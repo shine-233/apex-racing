@@ -1,7 +1,10 @@
 import * as T from 'three'
 import {cars,tracks,route,wrap,clamp} from './catalog.js'
 import {Drive} from './drive.js'
-import {roadFrame} from './road-frame.js'
+import {roadFrame,fitWheelbase} from './road-frame.js'
+import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio} from './chase-camera.js'
+import {recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
+import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
 import {drawMap} from './race-map.js'
 import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
@@ -24,11 +27,18 @@ let inspecting=false,orthographic=false,photographing=false
 let graphicsLost=false
 let seat,adjusting=false
 const seatAxes=[['lift','座椅升高',-4,9,'cm'],['reach','座椅后移',-6,12,'cm'],['tilt','视线上仰',-5,5,'°']]
-const signalLabels={nextSlow:'前方慢行区　准备减速',slow80:'慢行区　限速 80 km/h',doubleYellow:'双黄旗　减速，准备停车',yellow:'黄旗　减速，禁止超车',green:'绿旗　赛道恢复畅通',blue:'蓝旗　留意后方快车',chequered:'方格旗　冲线'}
+const signalLabels={nextSlow:'前方慢行区　准备减速',slow80:'慢行区　限速 80 km/h',doubleYellow:'双黄旗　减速，准备停车',yellow:'黄旗　减速，禁止超车',green:'绿旗　赛道恢复畅通',blue:'蓝旗　留意接近的快车',chequered:'方格旗　冲线'}
 function displaySignal(signal){
   const panel=get('signal')
-  if(panel.dataset.flag===signal)return
-  panel.dataset.flag=signal;panel.textContent=signalLabels[signal]||''
+  let label=signalLabels[signal]||''
+  if(signal==='nextSlow'){
+    const distance=sim.slowZoneDistance?.(sim.progress)
+    if(Number.isFinite(distance)&&distance>0)label=`距慢行区 ${Math.ceil(distance/10)*10} m　准备减速`
+  }else if(signal==='slow80'&&Math.abs(sim.speed)*3.6>80){
+    label='慢行区超速　请降至 80 km/h'
+  }
+  if(panel.dataset.flag!==signal)panel.dataset.flag=signal
+  if(panel.textContent!==label)panel.textContent=label
 }
 let wingView=false,wingPosition=0,wingTarget=0
 const fidelity=car=>hasSpecialBody(car.id)?'专属曲面拟合':[1,2,4].includes(car.id)?'现代方程式共用车身':car.type==='X'?'原创概念车':'同级参数车身'
@@ -37,7 +47,6 @@ let renderer,car=cars[read('car',33)]||cars[33],track=tracks[read('track',3)]||t
 let rig,sim,scene,opponents=[],best=0,paused=false,loading=false,dirty=true,angle=-0.94,elevation=0.23,drag=null,zoom=1,lag=0,alertUntil=0,cameraYaw=0,disconnected=false
 const text=(id,value)=>{if(get(id).textContent!==String(value))get(id).textContent=value}
 const click=(id,handler)=>get(id).onclick=handler
-const format=value=>value?`${Math.floor(value/60)}:${(value%60).toFixed(3).padStart(6,'0')}`:'–:––.–––'
 const recordKey=()=>[track.recordId??track.id,car.id,+settings.wet,+settings.assist,+settings.stability,+settings.race,+settings.damage,+settings.wear].join('.')
 function showCar(index){
   if(rig)dispose(rig.root)
@@ -64,10 +73,13 @@ function showCar(index){
   resize()
 }
 function resize(){
-  renderer.setPixelRatio(settings.quality);renderer.setSize(innerWidth,innerHeight,false)
-  view.aspect=innerWidth/innerHeight;view.updateProjectionMatrix();dirty=true
+  const width=Math.max(1,innerWidth),height=Math.max(1,innerHeight)
+  renderer.setPixelRatio(settings.quality);renderer.setSize(width,height,false)
+  view.aspect=width/height
+  view.near=.06*Math.min(1,4/view.aspect)
+  view.updateProjectionMatrix();dirty=true
   const title=get('model');title.style.fontSize=''
-  const limit=innerWidth*(view.aspect<=1?0.56:0.325)
+  const limit=width*(view.aspect<=1?0.56:0.325)
   const measure=document.createElement('canvas').getContext('2d');measure.font=getComputedStyle(title).font||`700 ${getComputedStyle(title).fontSize} Race`
   const factor=limit/measure.measureText(car.name.toUpperCase()).width
   if(factor<1)title.style.fontSize=parseFloat(getComputedStyle(title).fontSize)*factor+'px'
@@ -148,9 +160,11 @@ function practiceMenu(parent){
     select.add(new Option(`${label}${mark.name}　${Math.round(mark.distance)} m`,mark.distance))
   }
   const preferred=sim?.practiceTarget??({US9:2465,US5:1911})[track.id]
-  if(preferred!=null)select.value=String(preferred)
+  if(preferred!=null&&track.landmarks.some(mark=>mark.distance===preferred))select.value=String(preferred)
+  if(sim?.practiceTarget!=null)text('restart','从起点重开')
   section.querySelector('button').onclick=()=>{
-    const target=Number(select.value)
+    const target=track.landmarks[select.selectedIndex]?.distance
+    if(!Number.isFinite(target))return
     if(sim)garage()
     else dialog.close()
     start(target)
@@ -181,13 +195,17 @@ function garage(){
   dirty=true;view.clearViewOffset();resize()
 }
 function position(){return sim.racePosition}
+function resetCamera(){
+  sim.cameraSerial=(sim.cameraSerial??0)+1
+  cameraYaw=sim.yaw;chaseBack=Infinity
+}
 function endAdjustment(){
   if(!adjusting)return
   adjusting=false;dialog.classList.remove('fit');get('hud').hidden=false
   get('seatPanel').remove();get('pausePanel').replaceWith(...get('pausePanel').children)
 }
 function adjustSeat(){
-  adjusting=true;settings.cam=1;store();get('hud').hidden=true
+  adjusting=true;settings.cam=1;resetCamera();store();get('hud').hidden=true
   const previous=document.createElement('div'),panel=document.createElement('div')
   previous.id='pausePanel';previous.hidden=true;previous.append(...get('contents').children)
   panel.id='seatPanel';dialog.classList.add('fit')
@@ -203,11 +221,13 @@ function adjustSeat(){
   click('seatReset',()=>{for(const [axis] of seatAxes)seat[axis]=0;preview()})
   click('seatDone',endAdjustment);preview();get('lift').focus()
 }
+let pausedAt=0
 function pause(finish=false){
   if(!sim||paused)return
-  paused=true;keys.clear();sound(null,false)
+  pausedAt=performance.now();paused=true;keys.clearForPause();sound(null,false)
   open(finish?'冲线 · 第 '+position()+' 名':disconnected?'手柄已断开':'比赛暂停',`<p>${track.title}　/　${car.brand} ${car.name}</p><p>${finish?'总用时 '+format(sim.clock):'本圈 '+format(sim.time)}　 最佳 ${format(best)}</p><div class="buttons">${finish?'':'<button id="resume" class="primary">继续驾驶</button>'}<button id="snapshot">绕车拍照</button><button id="restart">重新开始</button><button id="back">返回车库</button><button id="volume">${settings.sound?'关闭':'开启'}声音</button></div><p>W / S 加速与刹车，按住刹车可倒车。A / D 转向，空格手刹，E 升挡，Q 降挡，C 切换视角，R 复位，Esc 暂停。复位保留车损与胎耗，重新开赛后清零。</p>`,true)
   click('snapshot',()=>photoMode(true))
+  get('restart').parentElement.insertAdjacentHTML('beforebegin',raceReview(sim))
   if(!finish){
     click('resume',resume)
     const button=document.createElement('button');button.id='seat';button.textContent='调整驾驶坐姿';button.onclick=adjustSeat
@@ -242,12 +262,20 @@ function drawPhoto(){
   if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
   else renderer.render(scene,view)
 }
-function resume(){if(sim&&!sim.finished&&!graphicsLost){endAdjustment();paused=false;disconnected=false;dialog.close();lag=0;soundOn()}}
+function resume(){
+  if(!sim||!paused||sim.finished||graphicsLost||document.hidden)return
+  last=performance.now()
+  if(last-pausedAt>200)resetCamera()
+  keys.resumeDriving(sim.car??car)
+  endAdjustment();paused=false;disconnected=false;dialog.close();lag=0
+  if(settings.sound)soundOn()
+}
 function toast(message,duration=2200){text('toast',message);alertUntil=performance.now()+duration}
 function start(practiceTarget){
   if(loading||sim||graphicsLost)return
   if(inspecting)inspect(false)
-  soundOn();loading=true;get('go').disabled=true;text('hint','');text('toast','');text('loadingText','正在准备赛道…');get('loading').hidden=false
+  if(settings.sound)soundOn()
+  loading=true;get('go').disabled=true;text('hint','');text('toast','');text('loadingText','正在准备赛道…');get('loading').hidden=false
   requestAnimationFrame(()=>requestAnimationFrame(()=>{
     try{
       if(graphicsLost)return
@@ -259,12 +287,16 @@ function start(practiceTarget){
         sim.totalIndex=wrap(Math.round((practiceTarget-180)/path.step),path.count)
         sim.reset(true);sim.valid=false
       }
-      cameraYaw=sim.yaw
+      resetCamera()
       sim.player.paintColor=rig.finish[1].color.getHex()
       renderer.shadowMap.enabled=settings.quality>0.8
       scene=racetrack(path,{...settings,speeds:sim.limits});scene.add(rig.root)
+      configureEnvironment(renderer,scene)
       damageModel=deformation(rig.body,car)
       cabin=cockpit({...car,color:'#'+rig.finish[1].color.getHexString()},rig.body.userData.bonnet);cabinScene.environment=scene.environment;cabinScene.add(cabin.root)
+      sim.eyeOffset=cabin.eyeOffset
+      sim.seat=seat
+      sim.wiperBlades=cabin.wiperBlades
       opponents=sim.rivals.map((rival,index)=>{
         const model=vehicle(car,['#ffaf17','#2672df','#c72a19','#dedfed','#39ad82'][index],true)
         rival.paintColor=model.finish[1].color.getHex()
@@ -273,9 +305,11 @@ function start(practiceTarget){
       particles=effects(scene,path,settings,rig,opponents)
       if(settings.wet)reflections=rainReflections(renderer,[rig,...opponents],path,settings.reflections)
       best=read(recordKey(),0);text('best',format(best));text('raceName',track.title)
-      sim.onLap=()=>{
-        if(sim.lastValid&&(!best||sim.last<best)){best=sim.last;save(recordKey(),best);text('best',format(best));toast('个人最佳　'+format(best),3800)}
-        else toast(sim.lastValid?'单圈　'+format(sim.last):'本圈无效，重新计时',3000)
+      sim.onLap=(remaining,dt)=>{
+        recordRaceLap(sim,remaining,dt)
+        const personalBest=sim.lastValid&&(!best||sim.last<best)
+        if(personalBest){best=sim.last;save(recordKey(),best);text('best',format(best))}
+        toast(lapFeedback(sim,personalBest),personalBest?3800:3000)
         if(sim.finished)pause(true)
       }
       view.clearViewOffset();lag=0;paused=false;disconnected=false;get('garage').hidden=true;get('hud').hidden=false;drawRace(0)
@@ -298,8 +332,11 @@ function action(type){
     if(type==='mode'){settings.race=!settings.race;refresh()}
   }
   if(!sim||paused)return
-  if(type==='reset'){sim.reset();scene.userData.resetTrackSignal?.(sim);displaySignal('');cameraYaw=sim.yaw;toast('车辆复位 · 本圈无效')}
-  if(type==='cam'){settings.cam=(settings.cam+1)%5;store();toast(['追尾视角','驾驶舱','高位视角','引擎盖视角','前保险杠视角'][settings.cam],1000)}
+  if(type==='reset'){
+    keys.resetDriving();sound(null,false);sim.reset();particles?.reset(sim)
+    scene.userData.resetTrackSignal?.(sim);displaySignal('');resetCamera();toast('车辆复位 · 本圈无效')
+  }
+  if(type==='cam'){settings.cam=(settings.cam+1)%5;resetCamera();store();toast(['追尾视角','驾驶舱','高位视角','引擎盖视角','前保险杠视角'][settings.cam],1000)}
 }
 function inspect(enabled){
   inspecting=enabled;get('viewer').hidden=!enabled;get('garage').hidden=enabled;get('watermark').hidden=enabled
@@ -319,7 +356,8 @@ function preset(value){
 function drawGarage(){
   if(!dirty)return
   dirty=false
-  const portrait=innerWidth<=innerHeight,aspect=innerWidth/innerHeight
+  const width=Math.max(1,innerWidth),height=Math.max(1,innerHeight)
+  const portrait=width<=height,aspect=width/height
   renderer.shadowMap.enabled=settings.quality>0.8
   studio.userData.mirror.visible=!orthographic&&settings.quality>0.8&&elevation<0.95
   if(wingView){
@@ -343,7 +381,7 @@ function drawGarage(){
   view.clearViewOffset();view.fov=28;view.aspect=aspect;view.updateProjectionMatrix()
   const distance=(inspecting?Math.max(car.length/(0.394*aspect),car.length*1.18):Math.max(car.length/(0.4986*aspect*(portrait?0.88:0.563)),car.length*0.81/(portrait?0.39:0.61)))*zoom
   view.position.set(Math.sin(angle)*distance*Math.cos(elevation),middle+distance*Math.sin(elevation),-Math.cos(angle)*distance*Math.cos(elevation));view.lookAt(0,middle,0)
-  if(!inspecting)view.setViewOffset(innerWidth,innerHeight,portrait?0:-innerWidth*0.145,innerHeight*(portrait?0.46:0.382)*-1+innerHeight/2,innerWidth,innerHeight)
+  if(!inspecting)view.setViewOffset(width,height,portrait?0:-width*0.145,height*(portrait?0.04:0.118),width,height)
   renderer.render(studio,view)
 }
 const target=new T.Vector3()
@@ -374,45 +412,51 @@ function telemetry(){
   text('corner',`${next.turn?'T'+next.turn+'　':''}${next.name}　${next.direction==='R'?'↱':'↰'}　${Math.round(distance)} m`)
 }
 const slopeFrame={}
-function alignVehicle(root,point,yaw){
+let chaseBack=Infinity
+function alignVehicle(root,point,yaw,index,vehicleCar){
   roadFrame(point,yaw,slopeFrame)
+  fitWheelbase(slopeFrame,particles,index,root.position,yaw,vehicleCar)
   root.rotation.set(slopeFrame.pitch,-yaw,slopeFrame.roll,'YXZ')
 }
 function drawRace(elapsed){
+  dirty=false
   const {path,index,x,y,z,yaw,speed,rev}=sim,point=sim.road??path.get(index),cam=[0,4,1,2,3][settings.cam]
-  rig.root.visible=cam<3;rig.root.position.set(x,y+0.008,z);alignVehicle(rig.root,point,yaw)
+  rig.root.visible=cam<3;rig.root.position.set(x,y+0.008,z);alignVehicle(rig.root,point,yaw,index,car)
   rig.body.rotation.x=sim.pitch;rig.body.rotation.z=sim.roll;rig.body.position.y=sim.heave
-  rig.animate(sim.spin,sim.steer,sim.brake>0.08,sim.wheels,sim.trim,sim.airbrake,sim.speed,sim.rev,sim.clock,cabin.updateWipers(sim))
+  rig.animate(sim.spin,sim.steer,sim.brake>0.08,sim.wheels,sim.trim,sim.airbrake,sim.speed,sim.rev,sim.clock,cabin.updateWipers(sim,cam===4))
   damageModel.dent(sim.damage,sim)
   opponents.forEach((model,index)=>{
     const rival=sim.rivals[index],here=rival.road
     model.damage.dent(rival.damage,sim,rival)
     model.root.position.copy(here).add(target.set(here.rx*rival.side,0.008-here.bank*rival.side,here.rz*rival.side))
-    alignVehicle(model.root,here,here.yaw+rival.heading)
+    alignVehicle(model.root,here,here.yaw+rival.heading,Math.floor(rival.distance/path.step),rival.car??car)
     model.body.rotation.x=rival.pitch;model.body.rotation.z=rival.roll;model.body.position.y=rival.heave
     model.animate(0,rival.steer,rival.braking,rival.wheels,rival.trim,rival.airbrake??0,rival.speed,0,sim.clock)
   })
-  const delta=yaw-cameraYaw
-  cameraYaw+=Math.atan2(Math.sin(delta),Math.cos(delta))*(cam>=2?1:1-Math.exp(-elapsed*9))
+  cameraYaw=cam>=2?yaw:chaseYaw(cameraYaw,sim,elapsed)
   const back=[6.85,10.5,-1.18,-car.length/2-0.1,-0.24][cam],high=[2.42,4.98,car.height*0.68+0.33,0.59,car.height*0.801][cam]
   const measured=cam===4&&settings.measured?measuredFov(settings.screenHeight,settings.eyeDistance):0
   view.fov=measured||((cam===1?59:64)+clamp(speed/82)*9);view.updateProjectionMatrix()
   const east=Math.sin(cameraYaw),south=-Math.cos(cameraYaw)
   if(cam>=2){
+    chaseBack=Infinity
     view.position.set(0,high,back).applyQuaternion(rig.root.quaternion).add(rig.root.position)
     view.quaternion.copy(rig.root.quaternion)
     view.rotateX(Math.atan2(.22-high,32+back))
   }else{
     roadFrame(point,cameraYaw,slopeFrame)
-    view.position.set(x-east*back,y+high-back*slopeFrame.forward,z-south*back)
-    const ahead=cam===0?7:9
-    view.lookAt(x+east*ahead,y+.8+ahead*slopeFrame.forward,z+south*ahead)
+    const limit=chaseLimit(path,index,sim,east,south,back,view)
+    const distance=chaseDistance(chaseBack,limit,elapsed)
+    if(elapsed>0)chaseBack=distance
+    const ratio=chaseRatio(distance,back)
+    const ahead=chaseAim(cam===0?7:9,sim,elapsed)*ratio**3+.05*(1-ratio)
+    chaseFraming(sim,view,slopeFrame,back,distance,high,ahead,east,south,elapsed,rig.body)
   }
   if(cam===4){
     view.translateX(cabin.eyeOffset)
     view.translateY(seat.lift/100);view.translateZ(seat.reach/100);view.rotateX(seat.tilt*Math.PI/180)
     cabinView.position.set(0,seat.lift/100,seat.reach/100);cabinView.rotation.x=seat.tilt*Math.PI/180
-    cabinView.aspect=view.aspect;cabinView.fov=measured||Math.max(65,2*Math.atan(0.58/view.aspect)*180/Math.PI);cabinView.updateProjectionMatrix()
+    cabinView.aspect=view.aspect;cabinView.fov=measured||cabin.fov(view.aspect,seat);cabinView.updateProjectionMatrix()
   }
   scene.userData.update?.(sim)
   displaySignal(sim.trackSignal||'')
@@ -430,13 +474,14 @@ function drawRace(elapsed){
   if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
   else renderer.render(scene,view)
   document.querySelector('.speed').hidden=cam===4&&(!measured||measured>=60)
+  get('hud').classList.toggle('in-cabin',cam===4)
   if(cam===4){
     cabin.update(sim)
     renderer.autoClear=false;renderer.clearDepth();renderer.render(cabinScene,cabinView);renderer.autoClear=true
   }
   text('timer',format(sim.time||0.0001));text('lap',sim.practiceTarget!=null&&sim.lap===1?'弯道练习':(settings.race?`P${position()} / 6　${sim.lap}/3`:`第 ${sim.lap} 圈`)+(sim.valid?'':' · 无效'))
   text('velocity',Math.round(Math.abs(speed)*3.6))
-  text('gear',speed< -0.1?'R':car.cyl||sim.setup.gears.length>1?sim.gear:'D')
+  text('gear',sim.reversing?'R':car.cyl||sim.setup.gears.length>1?sim.gear:'D')
   const gear=get('gear')
   gear.classList.toggle('manual',sim.manualHold>0)
   if(sim.manualHold>0)gear.style.setProperty('--hold',sim.manualHold*40+'%')
@@ -453,7 +498,7 @@ function drawRace(elapsed){
 }
 let last=performance.now()
 function frame(now){
-  const elapsed=clamp((now-last)/1000,0,0.15);last=now
+  const elapsed=paused?0:clamp((now-last)/1000,0,0.15);last=now
   if(graphicsLost||renderer.getContext().isContextLost()){requestAnimationFrame(frame);return}
   const input=poll(action,sim?.car??car)
   if(!loading){
@@ -466,11 +511,20 @@ function frame(now){
       }
       drawGarage()
     }
-    else if(adjusting&&dirty){dirty=false;drawRace(0)}
+    else if(paused&&dirty)drawRace(0)
     else if(!paused){
       lag+=elapsed
-      while(lag>=1/120){sim.tick(1/120,input);sim.path.deposit?.(sim);lag-=1/120}
-      drawRace(elapsed);feedback(sim);sound(sim,settings.sound&&!paused&&sim.started)
+      while(!paused&&lag>=1/120){
+        sim.tick(1/120,input)
+        keys.consumeHandbrake(input)
+        if(!settings.race&&sim.started){
+          const split=recordTimeSplit(sim)
+          if(split)toast(split)
+        }
+        sim.path.deposit?.(sim);lag-=1/120
+      }
+      drawRace(elapsed)
+      if(!paused){feedback(sim);sound(sim,settings.sound&&sim.started)}
     }
   }
   requestAnimationFrame(frame)
@@ -484,8 +538,14 @@ function graphicsRecovery(){
     graphicsLost=true;keys.clear();drag=null;lag=0
     if(sim&&!paused)pause()
     document.body.append(notice);notice.showModal()
+    releaseContextResources(renderer,studio,scene,cabinScene)
   })
-  canvas.addEventListener('webglcontextrestored',()=>{
+  canvas.addEventListener('webglcontextrestored',()=>requestAnimationFrame(()=>{
+    if(renderer.getContext().isContextLost())return
+    configureShowroomMirror(renderer,studio)
+    configureEnvironment(renderer,studio)
+    configureEnvironment(renderer,scene)
+    if(scene)cabinScene.environment=scene.environment
     graphicsLost=false;dirty=true;last=performance.now()
     probe?.dispose();probe=null
     resize()
@@ -494,7 +554,7 @@ function graphicsRecovery(){
       drawPhoto()
     }else if(sim)drawRace(0)
     notice.close();notice.remove()
-  })
+  }))
 }
 function events(){
   click('photoExit',()=>photoMode(false))
@@ -519,6 +579,8 @@ function events(){
   click('about',()=>open('操作与数据说明',`<b>键盘与手柄</b><p>方向键或 WASD 驾驶，按住刹车倒车。空格手刹，C 切换镜头，R 复位，T 查看胎耗和温度，Esc 暂停。左摇杆转向，RT 油门，LT 刹车，Start 开始或暂停，暂停时 B 返回车库。暂停菜单可进入绕车拍照。</p>
     <p>多挡车型按 E 升挡、Q 降挡，也可在手柄设置中绑定拨片。换挡成功后保持手动控制 2.5 秒，期间仍有转速保护。</p>
     <b>成绩规则</b><p>起步开始计时。复位或超出路面 1.3 米会使本圈失效，下一圈恢复。三圈竞速按冲线名次结算，参考线红色段提示制动。最佳成绩保存在本浏览器。</p>
+    <b>计时挑战</b><p>游戏按里程将赛道等分成三段，分段用时与本场最佳有效圈的对应段比较。暂停后可查看分段成绩。弯道练习从目标前约 180 米起步，首次通过起点后才记录完整圈速。</p>
+    <b>竞速小地图</b><p>蓝色箭头代表你，周围的短弧指示近车方位。蓝旗时，蓝边标出从后方接近的快车。黄旗或慢行警示期间，黄边标出赛道上停住或缓慢移动的车辆。</p><p>橙色实点表示对手与你相差不到一圈，紫色上三角表示对手领先你至少一圈，浅蓝下三角表示对手落后你至少一圈，灰色空心环表示对手已冲线。排名表沿用这些标记。</p>
     <b>建模依据</b><p>${cars.filter(item=>hasSpecialBody(item.id)).length} 台车采用专属曲面，其余按类别共用车身。尺寸为建模输入，三角面数只表示网格密度。蒙扎按 5,793 米圈长和若干公开弯道半径设计。车身与赛道均未经实测点云校准。</p>
     <p>拉古纳塞卡与沃特金斯格伦地面高程来自 USGS 3DEP。地图数据 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" style="color:inherit">© OpenStreetMap contributors</a>，衍生数据按 ODbL 随源码开放。</p>
     <b>驾驶模型</b><p>每秒计算 120 次四轮接地力。路面积胶在干地提高抓地力，湿地会变滑。GT3 RS 尾翼自动减阻或辅助重刹。碰撞可能导致变形、动力与抓地力下降。动力、摩擦和声音未经实车标定。</p><p>使用 Three.js 渲染，许可随单文件内嵌。湿地反射采用屏幕空间光线追踪，精细档通过简化几何求交补充部分画面外的车辆倒影。未使用全场景硬件光追。</p>`))
@@ -527,8 +589,16 @@ function events(){
   canvas.onpointermove=event=>{if(!drag)return;orthographic=false;angle+=(event.clientX-drag[0])*0.009;elevation=clamp(elevation+(event.clientY-drag[1])*0.005,0.04,1.54);drag=[event.clientX,event.clientY];dirty=true}
   canvas.onlostpointercapture=()=>drag=null;canvas.onwheel=event=>{zoom=clamp(zoom+event.deltaY*0.001,inspecting?0.4:0.6,1.65);dirty=true}
   for(const button of document.querySelectorAll('[data-key]')){
-    button.onpointerdown=event=>{button.setPointerCapture(event.pointerId);keys.add(button.dataset.key)}
-    button.onlostpointercapture=()=>keys.delete(button.dataset.key)
+    const code='Touch'+button.dataset.key,pointers=new Set()
+    button.onpointerdown=event=>{
+      if(!sim||paused||loading||graphicsLost)return
+      button.setPointerCapture(event.pointerId)
+      if(!keys.has(code))pointers.clear()
+      pointers.add(event.pointerId);keys.add(code)
+    }
+    button.onpointerup=button.onpointercancel=button.onlostpointercapture=event=>{
+      if(pointers.delete(event.pointerId)&&!pointers.size)keys.delete(code)
+    }
   }
   window.addEventListener('keydown',event=>{
     if(dialog.open||loading||graphicsLost)return
@@ -538,15 +608,22 @@ function events(){
     if(sim&&code==='KeyT'&&!event.repeat)action('heat')
     if(sim||code.startsWith('Arrow'))event.preventDefault()
     if(!sim){if(code==='ArrowLeft')showCar(car.id-1);if(code==='ArrowRight')showCar(car.id+1);if(code==='Enter'&&event.target===document.body)start();return}
-    keys.add(code);if(event.repeat)return
+    if(event.repeat)return
+    keys.add(code)
     if(code==='Escape'||code==='KeyP')action('pause');if(code==='KeyR')action('reset');if(code==='KeyC')action('cam')
   })
   window.addEventListener('keyup',event=>keys.delete(event.code))
-  window.addEventListener('blur',()=>{keys.clear();if(sim)pause()});window.addEventListener('resize',resize)
+  const pauseDriving=()=>{keys.clear();if(sim)pause()}
+  window.addEventListener('blur',pauseDriving)
+  window.addEventListener('pagehide',pauseDriving)
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseDriving()})
+  window.addEventListener('resize',resize)
 }
 async function init(){
   get('loading').lastElementChild.id='loadingText'
   renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:'high-performance'})
+  configureShowroomMirror(renderer,studio)
+  configureEnvironment(renderer,studio)
   graphicsRecovery()
   renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.09
   renderer.shadowMap.type=T.PCFSoftShadowMap

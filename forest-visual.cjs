@@ -2,16 +2,74 @@ const {chromium}=require('playwright-core')
 const esbuild=require('esbuild')
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
+async function capture(page,spec,mobile){
+  const [track,distance,pan='0',weather]=spec.split('-')
+  const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet'])
+  assert.ok(info)
+  if(pan==='8')assert.ok(info.contrast>60&&info.changed>.12,JSON.stringify(info))
+  if(track==='US9'){
+    assert.ok(info.seam<.001,JSON.stringify(info))
+    assert.ok(info.trimmed>0,JSON.stringify(info))
+  }
+  if(track==='US5'||track==='US9'){
+    assert.ok(info.trees>50,JSON.stringify(info))
+    assert.ok(info.minGap>=-.001,JSON.stringify(info))
+  }
+  await page.screenshot({path:'wood-'+spec+(mobile?'-mobile':'')+'.jpg',quality:94})
+  console.log(spec,info)
+}
+async function withDeadline(page,spec,operation){
+  let timer,fail
+  const failure=new Promise((resolve,reject)=>{
+    fail=reject
+    timer=setTimeout(()=>reject(new Error('No result after 90 seconds')),90000)
+  })
+  const crash=()=>fail(new Error('Renderer crashed'))
+  const consoleError=message=>{if(message.type()==='error')fail(new Error(message.text().slice(0,1000)))}
+  page.on('pageerror',fail).on('crash',crash).on('console',consoleError)
+  try{await Promise.race([operation(),failure])}
+  catch(error){throw new Error(spec+': '+error.message,{cause:error})}
+  finally{
+    clearTimeout(timer)
+    page.off('pageerror',fail).off('crash',crash).off('console',consoleError)
+  }
+}
 async function run(){
   const entry=fs.readFileSync('main.js','utf8')+`
   window.inspection=(location,distance,pan,wet)=>{
     if(photographing)photoMode(false)
     if(sim)garage()
     showCar(34);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false});resize();start()
-    return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    return new Promise((resolve,reject)=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      try{
       if(!sim)return resolve(false)
       sim.index=Math.round(distance/sim.path.step);sim.totalIndex=sim.index;sim.progress=distance;sim.reset(true);sim.started=true;cameraYaw=sim.yaw;paused=true
+      if(pan===11){
+        const point=sim.path.get(sim.index),side=point.kerbMask&1?-1:1
+        const lateral=side*(point.width-.21)
+        sim.x=point.x+lateral*point.rx;sim.z=point.z+lateral*point.rz;sim.y=point.y-lateral*point.bank
+        sim.side=lateral
+        sim.yaw=cameraYaw=point.yaw
+      }
+      if(pan===6||pan===7){
+        const point=sim.path.get(sim.index),side=pan===6?1:-1
+        const inset=side>0?point.railInsetRight:point.railInsetLeft
+        const lateral=side*(point.width+5.52-(inset??0)-car.length/2-.18)
+        sim.x=point.x+lateral*point.rx;sim.z=point.z+lateral*point.rz;sim.y=point.y-lateral*point.bank
+        sim.yaw=cameraYaw=point.yaw-side*Math.PI/2
+        settings.cam=pan===6?0:2
+        chaseBack=Infinity
+      }
       drawRace(.016)
+      if(pan===6||pan===7){
+        if(chaseBack>car.length/2||chaseBack<1.1)throw Error('Chase camera outside barrier '+chaseBack)
+        view.updateMatrixWorld()
+        for(const lateral of [-1,1])for(const longitudinal of [-1,1])for(const height of [0,car.height]){
+          const corner=new T.Vector3(lateral*car.width/2,height,longitudinal*car.length/2)
+          const projected=rig.root.localToWorld(corner).project(view)
+          if(Math.abs(projected.x)>.98||Math.abs(projected.y)>.98||projected.z>=1)throw Error('Vehicle out of frame '+JSON.stringify(projected))
+        }
+      }
       if([24,35,55].includes(pan)){
         photoMode(true);get('photoLens').value=String(pan);angle=-2.33;drawPhoto()
         const local=rig.root.worldToLocal(view.position.clone())
@@ -24,24 +82,102 @@ async function run(){
         view.lookAt(point.x+side*point.rx*aim+point.rz*reach,point.y+3.9,point.z+side*point.rz*aim-point.rx*reach)
         renderer.render(scene,view)
       }
-      resolve({...renderer.info.render})
+      if(pan===9){
+        const point=sim.path.get(sim.index),edge=point.width+5.52-(point.railInsetLeft??0)
+        const focus=point.y+edge*point.bank
+        view.position.set(point.x-point.rx*(edge-2.3),focus+.72,point.z-point.rz*(edge-2.3))
+        view.lookAt(point.x-point.rx*edge+point.rz*1.42,focus+.62,point.z-point.rz*edge-point.rx*1.42)
+        renderer.render(scene,view)
+      }
+      const stats={...renderer.info.render}
+      if(pan===8||pan===10||pan===11){
+        const probe=document.createElement('canvas')
+        probe.width=96;probe.height=54
+        const context=probe.getContext('2d',{willReadFrequently:true})
+        function sample(){
+          context.drawImage(renderer.domElement,0,0,probe.width,probe.height)
+          const colors=context.getImageData(0,0,probe.width,probe.height).data
+          return Array.from({length:colors.length/4},(_,index)=>Math.round((colors[index*4]+colors[index*4+1]+colors[index*4+2])/3))
+        }
+        const chase=sample()
+        if(pan===10||pan===11){
+          const shade=rig.root.getObjectByName('underbody-occlusion')
+          if(pan===11){
+            const vertices=shade.geometry.attributes.position
+            const heights=Array.from({length:vertices.count},(_,index)=>vertices.getZ(index))
+            stats.projectionRange=Math.max(...heights)-Math.min(...heights)
+            if(!(stats.projectionRange>.035&&stats.projectionRange<.4))throw Error('Unexpected shoulder profile '+stats.projectionRange)
+          }
+          shade.visible=false;drawRace(0)
+          const unshaded=sample()
+          stats.contactPixels=unshaded.filter((value,index)=>value-chase[index]>3).length
+          if(!stats.contactPixels)throw Error('Missing ground occlusion')
+          shade.visible=true;drawRace(.016)
+        }else{
+          settings.cam=1;drawRace(.016)
+          const cabin=sample()
+          if(innerHeight<=580&&innerWidth>=innerHeight){
+            const map=get('map').getBoundingClientRect(),timing=document.querySelector('.top').getBoundingClientRect()
+            if(map.top<timing.bottom||map.bottom>innerHeight*.45)throw Error('Cockpit map overlaps timing or mirror zone')
+          }
+          stats.contrast=Math.min(Math.max(...chase)-Math.min(...chase),Math.max(...cabin)-Math.min(...cabin))
+          stats.changed=cabin.filter((value,index)=>Math.abs(value-chase[index])>15).length/cabin.length
+        }
+      }
+      if(location==='US9'){
+        stats.seam=0;stats.trimmed=0
+        for(const side of [-1,1]){
+          const mesh=scene.getObjectByName('laguna-bank-'+side),count=sim.path.count
+          const positions=mesh.geometry.attributes.position
+          for(let index=0;index<count;index++){
+            const outer=index*4+1,previous=((index+count-1)%count)*4+3
+            const first=mesh.position.clone().fromBufferAttribute(positions,outer)
+            const other=mesh.position.clone().fromBufferAttribute(positions,previous)
+            stats.seam=Math.max(stats.seam,first.distanceTo(other))
+            const point=sim.path.get(index),toe=scene.userData.bankToe(point,side)
+            if(toe){
+              stats.seam=Math.max(stats.seam,first.distanceTo(other.set(toe.east,toe.height,toe.south)))
+              if(toe.span<43&&Math.abs(index*sim.path.step-2490)<65)stats.trimmed++
+            }
+          }
+        }
+      }
+      const available=scene.userData.woodlandClearance
+      if(available){
+        stats.trees=0;stats.minGap=Infinity
+        scene.traverse(mesh=>{
+          if(!mesh.isInstancedMesh||!mesh.geometry.userData.crownRadius)return
+          const matrix=mesh.matrix.clone()
+          for(let index=0;index<mesh.count;index++){
+            mesh.getMatrixAt(index,matrix)
+            const frame=matrix.elements,width=Math.hypot(frame[0],frame[1],frame[2])
+            const radius=width*mesh.geometry.userData.crownRadius
+            const margin=available(frame[12],frame[14])-radius
+            stats.minGap=Math.min(stats.minGap,margin);stats.trees++
+          }
+        })
+      }
+      resolve(stats)
+      }catch(error){reject(new Error(location+' '+distance+' view '+pan+': '+error.message))}
     })))
   }`
   const script=esbuild.buildSync({stdin:{contents:entry,resolveDir:__dirname},bundle:true,write:false}).outputFiles[0].text
   const html=fs.readFileSync('index.html','utf8').replace('STYLES',()=>fs.readFileSync('design.css','utf8')).replace('<script>SCRIPT</script>','')
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
-    const page=await browser.newPage({viewport:{width:1152,height:648}}),errors=[]
-    page.on('pageerror',error=>{console.error(error);errors.push(error)})
-    page.on('console',message=>{if(message.type()==='error'){console.log(message.text().slice(0,1000));errors.push(message.text())}})
-    await page.setContent(html);await page.addScriptTag({content:script});await page.waitForSelector('#loading',{state:'hidden'})
-    for(const spec of process.argv.slice(2)){
-      const [track,distance,pan,weather]=spec.split('-')
-      const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet'])
-      assert.ok(info)
-      await page.screenshot({path:'wood-'+spec+'.jpg',quality:94});console.log(spec,info)
+    const mobile=process.argv.includes('--mobile')
+    const reuse=process.argv.includes('--reuse')
+    let page
+    for(const spec of process.argv.slice(2).filter(value=>!value.startsWith('--'))){
+      if(!page){
+        page=await browser.newPage({viewport:mobile?{width:844,height:390}:{width:1152,height:648},isMobile:mobile,hasTouch:mobile})
+        await withDeadline(page,spec+' startup',async()=>{
+          await page.setContent(html);await page.addScriptTag({content:script});await page.waitForSelector('#loading',{state:'hidden'})
+        })
+      }
+      await withDeadline(page,spec,()=>capture(page,spec,mobile))
+      if(!reuse){await page.close();page=null}
     }
-    assert.equal(errors.length,0)
   }finally{await browser.close()}
 }
 run().catch(error=>{console.error(error);process.exitCode=1})

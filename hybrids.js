@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,marking,mirrorMount,honeycomb} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,marking,ovalMirror,honeycomb,roadWindow,roadHandle} from './coachkit.js'
 
 const ferrariBody=[
   [-2.342,0.849,0.383,0.501,0.061],[-2.22,0.894,0.465,0.562,0.065],[-1.966,0.946,0.541,0.702,0.072],
@@ -45,7 +45,7 @@ export function hybrid(config){
       const engine=spider?0:0.498*ease((1.689-depth)/0.088)
       return mix(reach(depth),engine,ease((depth-rearWall)/0.082))*ease((depth-cowl+0.064)/0.064)
     },
-    glazing:{windowUV,columns:57,rows:24,color:spider?0x1b3343:0x182c3c,opacity:spider?0.372:0.414,metalness:0.354,roughness:0.094},
+    glazing:{windowUV,columns:57,rows:24,road:true,engineCover:!spider,sensors:false,color:spider?0x1b3343:0x182c3c,opacity:spider?0.372:0.414,metalness:0.354,roughness:0.094},
     crease:(depth,ratio)=>{
       const rear=-0.019*hump((ratio-0.509)*10)*hump((depth-1.159)/0.784)
       if(spider)return 0.016*hump((ratio-0.322-0.187*(depth+2.133))*25)*hump((depth+1.578)/0.668)+rear
@@ -68,7 +68,8 @@ export function hybrid(config){
   const alloy=steel(0x9e9692,0.78,0.247),ruby=steel(0x770b18,0.441,0.134),lemon=steel(0xc6df29,0.442,0.244)
   const collars=spider&&!low?[0xac8d5a,0x724e52,0x4b405e,0x404963,0x353e48].map(tint=>steel(tint,0.787,0.316)):null
   const bands=spider?[[-1.186,-1.079,black],[-1.079,-0.298,glass],[-0.298,-0.251,black],[-0.251,0.392,carbon],[0.392,0.591,paint],[0.591,0.777,glass],[0.777,0.809,carbon]]:[[-1.254,-1.126,black],[-1.126,-0.316,glass],[-0.316,0.58,carbon],[0.58,1.749,glass],[1.749,1.832,black]]
-  const {roof,pillar}=cabin(stations,bands,depth=>0.185*hump((depth+1.117)*2.378)-(spider?0.031:0.084)*hump((depth-1.197)*2.961),reach,0.053)
+  const {roof,pillar,doorJoints}=cabin(stations,bands,depth=>0.185*hump((depth+1.117)*2.378)-(spider?0.031:0.084)*hump((depth-1.197)*2.961),reach,0.053)
+  roadWindow(config,windowUV,57,24).frame(kit,pillar)
   if(spider){
     const lower=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.493-0.101*ratio-0.044*ratio**7),0.116+0.102*ratio,0.018+push)
     grid(inlet,47,9,lower);border(carbon,0.009,lower)
@@ -114,9 +115,13 @@ export function hybrid(config){
     grid(glass,57,24,sideglass);border(black,0.01,sideglass,48,22)
     trim(spider?paint:carbon,0.019,along=>roof(side,mix(-1.091,spider?0.521:0.599,along),0.992,0.002),47)
     trim(black,0.005,along=>roof(side,mix(-1.069,-0.311,along),0.942,0.004),36)
-    if(spider){
-      trim(black,0.003,along=>wall(side,-0.76+0.078*along,0.193+0.473*along,0.004),26)
-      trim(black,0.003,along=>wall(side,mix(-0.762,0.159,along),0.193,0.004),36)
+    if(!low&&spider){
+      for(const depth of [-0.251,0.392])trim(black,0.003,across=>roof(side,depth,across,0.002),28)
+      trim(black,0.0025,along=>roof(side,-0.251+0.643*along,0.004,0.002),22)
+    }
+    if(!low&&!spider){
+      trim(black,0.003,along=>roof(side,-0.316+0.767*along,0.469+0.042*wave(along),0.002),28)
+      trim(black,0.003,across=>roof(side,0.451-0.124*ease(across),0.469+0.531*across,0.002),18)
     }
     if(!spider)trim(black,0.0023,along=>cap(side,mix(-2.17,-1.09,along),0.308+0.305*along+0.044*wave(along),0.003),42)
     const arm=(along,ratio)=>{
@@ -124,8 +129,7 @@ export function hybrid(config){
       return [mix(base[0],side*1.022,along),mix(base[1],0.879,along)-0.061*wave(along)+0.024*ratio,mix(base[2],-0.627,along)+0.045*ratio]
     }
     grid(carbon,17,5,arm);border(carbon,0.01,arm,17,5)
-    mirrorMount(config.parent,side,arm(0,0.5),[side*1.024,0.887,-0.613],[side*1.024,0.884,-0.532],0.103,0.04,{elbow:arm(0.5,0.5),support:arm(1,0.5)})
-    oval(paint,[side*1.024,0.887,-0.613],[0.114,0.049,0.073]);oval(silver,[side*1.024,0.884,-0.569],[0.103,0.04,0.037])
+    ovalMirror(kit,config,side,paint,arm(0,0.5),[side*1.024,0.887,-0.613],[side*1.024,0.884,-0.532],[0.114,0.049,0.073],[0.103,0.04],{elbow:arm(0.5,0.5),support:arm(1,0.5),sweep:spider?0.214:0.263})
     if(spider){
       const intake=(along,ratio,push=0)=>{
         const start=0.49-0.082*ratio+0.041*(1-ratio)**6
@@ -138,16 +142,18 @@ export function hybrid(config){
         grid(carbon,32,4,blade);trim(grate,0.0028,along=>blade(along,1),31)
       }
       if(!low)for(const station of [0.283,0.746])trim(grate,0.004,ratio=>intake(station,ratio,0.009),16)
+      const sillHeight=(along,ratio)=>0.185+0.026*along+0.142*wave(along)**0.656*ratio
       const recess=(along,ratio,push=0)=>{
         const depth=-0.839+1.249*along+0.092*ratio*along
-        const height=0.185+0.026*along+0.142*wave(along)**0.656*ratio
-        return wall(side,depth,height,0.006+push)
+        return wall(side,depth,sillHeight(along,ratio),0.006+push)
       }
       grid(carbon,52,14,recess)
       grid(paint,52,14,(along,ratio)=>recess(along,0.891+0.671*ratio,0.003+0.012*wave(ratio)))
       trim(grate,0.004,along=>recess(along,0.889,0.007),41)
       const cut=(along,ratio,push=0)=>wall(side,0.156+0.243*ratio+0.062*wave(ratio)+along*(0.054+0.045*wave(ratio)),0.194+0.517*ratio,0.013+push)
-      trim(black,0.003,ratio=>cut(0,ratio,0.009),38)
+      const sill=depth=>sillHeight((depth+0.839)/(1.249+0.092*1.562),1.562)+0.01
+      doorJoints(side,sill,[[-0.76,-0.682,-0.965,0.007],[0.293,0.399,0.476,0.021]])
+      roadHandle(config,kit,wall,side,0.195,0.615,0.138,paint,'flush')
       grid(carbon,8,12,(along,ratio)=>cut(along,0.723+0.171*ratio,0.009))
       trim(grate,0.005,ratio=>cut(1,0.723+ratio*0.171,0.012),11)
       const head=(around,ratio,raise=0)=>{
@@ -248,9 +254,10 @@ export function hybrid(config){
       if(!low)for(let rivet=1;rivet<6;rivet++)oval(alloy,nacelle(rivet/6,0.952,0.005),[0.008,0.004,0.008])
       trim(lemon,0.004,along=>wall(side,mix(-0.789,0.842,along),0.14,0.058),36)
     }else{
+      const lower=along=>0.216+0.199*along**1.61-0.033*wave(along)
       const scoop=(along,ratio,push=0)=>{
         const depth=mix(-0.803,0.799,along)
-        const base=0.216+0.199*along**1.61-0.033*wave(along)
+        const base=lower(along)
         const top=0.675+0.037*wave(along)-0.26*along**5
         const bulge=0.051*wave(along)**0.742*wave(ratio)**0.763
         return wall(side,depth,mix(base,top,ratio),0.003+bulge+push)
@@ -260,10 +267,25 @@ export function hybrid(config){
       grid(inlet,27,13,air)
       trim(black,0.0026,along=>air(along,1),23)
       trim(black,0.0026,along=>air(0,along),13)
-      trim(black,0.0028,along=>scoop(0.664+0.079*along,along,0.009),52)
-      trim(black,0.0028,along=>scoop(0.01+0.064*along,along,0.004),43)
-      trim(black,0.0028,along=>scoop(0.01+0.654*along,0,0.004),45)
-      trim(black,0.0028,along=>wall(side,0.261,0.192+0.106*along,0.005),18)
+      const sill=depth=>lower((depth+0.803)/1.602)-0.007
+      const edge=(start,end)=>{
+        const bottom=mix(-0.803,0.799,start),top=mix(-0.803,0.799,end)
+        const profile=along=>{
+          if(along<0.024)return blend(wall(side,bottom,sill(bottom)),scoop(start,0,0.004),along/0.024)
+          if(along<0.948){
+            const progress=(along-0.024)/0.924
+            return scoop(mix(start,end,progress),progress,0.004)
+          }
+          return blend(scoop(end,1,0.004),wall(side,top,kit.deck(top,1)),(along-0.948)/0.052)
+        }
+        return [bottom,top,end<0.5?-1.033:0.654,0,profile]
+      }
+      doorJoints(side,sill,[edge(0.01,0.074),edge(0.664,0.704)])
+      const release=(along,ratio,lift=0)=>scoop(0.611+0.061*along,0.822+0.069*ratio+0.013*wave(along),0.004+lift)
+      grid(inlet,22,6,release).name='door-handle'
+      border(carbon,0.0023,release,18,6)
+      grid(paint,18,5,(along,ratio)=>release(0.072+0.856*along,0.479+0.451*ratio,0.004+0.005*wave(along)))
+      trim(black,0.0028,along=>wall(side,0.261,mix(0.192,sill(0.261),along),0.005),18)
       trim(paint,0.006,along=>scoop(0.669+0.331*along,0,0.008),26)
       const shield=(along,ratio)=>wall(side,-0.893+0.072*(along-0.5)*ratio**0.365,0.593+0.086*ratio+0.011*wave(along)*ratio,0.006)
       grid(lemon,16,15,shield);border(carbon,0.0016,shield,16,15)

@@ -16,7 +16,7 @@ const kerbPeaks=new WeakMap()
 
 export const rainfallWind={east:2.215,south:0.7}
 
-export const unpaved=wheel=>wheel.road==='runoff'?0:wheel.looseShare||(wheel.road==='grass'?1:0)
+export const unpaved=wheel=>wheel.road==='runoff'?wheel.gravelShare||0:wheel.looseShare||(wheel.road==='grass'?1:0)
 export const kerbContact=wheel=>wheel.curbShare||(wheel.road==='curb'?1:0)
 export const paverContact=wheel=>wheel.paverShare||(wheel.road==='paver'?1:0)
 export const abrasiveContact=wheel=>.42*(wheel.runoffShare||0)+.58*(wheel.redZoneShare||0)
@@ -83,9 +83,13 @@ export function releaseWater(wheel,clock,speed,wear,connected){
   return Math.max(depth,state.retained)
 }
 
-export function displacedWater(wheel,contact=Math.sqrt(clamp(wheel.load/wheel.staticLoad,0,1.6)),clock){
+export function retainedWater(wheel,clock){
   const state=tyreWater.get(wheel)
-  const depth=state&&state.clock===clock?Math.max(wheel.water,state.retained):wheel.water
+  return state&&state.clock===clock?Math.max(wheel.water,state.retained):wheel.water
+}
+
+export function displacedWater(wheel,contact=Math.sqrt(clamp(wheel.load/wheel.staticLoad,0,1.6)),clock){
+  const depth=retainedWater(wheel,clock)
   return contact*Math.sqrt(clamp(depth/2.5)*clamp((wheel.treadWidth??.27)/.27,.65,1.54))*(1+wheel.hydro)
 }
 

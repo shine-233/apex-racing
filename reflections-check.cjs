@@ -2,13 +2,14 @@ const assert=require('node:assert/strict')
 const {build}=require('esbuild')
 const {chromium}=require('playwright-core')
 
-function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights}){
+async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights,restore,showroom}){
   const {THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater}=window.modules
   const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true})
-  if(byte){
+  function useByteTargets(){
     const has=renderer.extensions.has.bind(renderer.extensions)
     renderer.extensions.has=name=>name!=='EXT_color_buffer_float'&&has(name)
   }
+  if(byte)useByteTargets()
   renderer.setPixelRatio(2)
   renderer.setSize(240,140,false)
   const camera=new THREE.PerspectiveCamera(38,240/140,.06,2600)
@@ -49,6 +50,154 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     camera.lookAt(0,0,4.12)
   }
   aim()
+  async function resetContext(){
+    const extension=context.getExtension('WEBGL_lose_context')
+    if(!extension)throw Error('WEBGL_lose_context unavailable')
+    const waitEvent=name=>new Promise((resolve,reject)=>{
+      const deadline=setTimeout(()=>reject(Error('Timed out waiting for '+name)),8000)
+      renderer.domElement.addEventListener(name,()=>{clearTimeout(deadline);resolve()},{once:true})
+    })
+    const lost=waitEvent('webglcontextlost')
+    extension.loseContext()
+    await lost
+    const recovered=waitEvent('webglcontextrestored')
+    await new Promise(resolve=>setTimeout(resolve,60))
+    extension.restoreContext()
+    await recovered
+  }
+  if(showroom){
+    const garage=window.modules.showroom(),mirror=garage.userData.mirror
+    const source=garage.environment
+    const setTarget=renderer.setRenderTarget.bind(renderer)
+    renderer.setRenderTarget=(buffer,...args)=>{
+      if(!renderer.extensions.has('EXT_color_buffer_float')&&buffer&&buffer.texture.type!==THREE.UnsignedByteType){
+        throw Error('Unsupported showroom render target: '+buffer.texture.type)
+      }
+      setTarget(buffer,...args)
+    }
+    const car=cars.find(entry=>entry.id===33),driver=vehicle(car,'#d83607',false)
+    const light=garage.children.find(child=>child.isLight&&child.castShadow)
+    garage.add(driver.root)
+    renderer.shadowMap.enabled=true
+    camera.position.set(3,1.8,5);camera.lookAt(0,.45,0)
+    const target=mirror.getRenderTarget()
+    const status=()=>({textures:renderer.info.memory.textures,shadow:!!light.shadow.map,byte:target.texture.type===THREE.UnsignedByteType,filtered:garage.environment!==source})
+    const configure=()=>{
+      window.modules.configureShowroomMirror(renderer,garage)
+      window.modules.configureEnvironment(renderer,garage)
+      const sky=garage.environment
+      const rain=new THREE.Scene()
+      rain.environment=rain.background=source
+      rain.backgroundBlurriness=.11
+      window.modules.configureEnvironment(renderer,rain)
+      if(rain.environment!==sky||rain.background!==sky)throw Error('Rain and garage must share the prefilter for identical skies')
+      window.modules.configureEnvironment(renderer,garage)
+      if(garage.environment!==sky)throw Error('Repeated setup should reuse the environment')
+    }
+    let resets=0,disposed=false
+    driver.finish[0].addEventListener('dispose',()=>{disposed=true})
+    renderer.domElement.addEventListener('webglcontextlost',()=>window.modules.releaseContextResources(renderer,garage))
+    renderer.domElement.addEventListener('webglcontextrestored',()=>{
+      if(++resets===1||byte)useByteTargets()
+      configure()
+    })
+    configure()
+    const initial=pixels(garage)
+    result.original=status()
+    mirror.visible=false
+    result.mirror=delta(initial,pixels(garage))
+    mirror.visible=true
+    for(const key of ['limited','recovered']){
+      await resetContext()
+      const first=pixels(garage)
+      result[key]={...status(),...delta(initial,first),repeat:delta(first,pixels(garage)).changed,disposed}
+      if(key==='limited'){
+        source.dispose()
+        const freed=renderer.info.memory.textures
+        configure()
+        const fresh=pixels(garage)
+        result.reallocated={...status(),freed,...delta(first,fresh)}
+      }
+    }
+    dispose(driver.root);mirror.dispose();light.shadow.dispose();source.dispose();dispose(garage)
+    result.cleanup={error:context.getError()}
+    renderer.dispose()
+    return result
+  }
+  if(restore){
+    const canvas=renderer.domElement
+    let restored=0,cubeType,roadType
+    canvas.addEventListener('webglcontextrestored',()=>{
+      restored++
+      if(byte||restored===1)useByteTargets()
+    })
+    studio.onBeforeRender=()=>{
+      const target=renderer.getRenderTarget()
+      if(!target)return
+      if(target.isWebGLCubeRenderTarget)cubeType=target.texture.type
+      else roadType=target.texture.type
+    }
+    const model=cars.find(entry=>entry.id===33),driver=vehicle(model,'#2672df',false)
+    const damage=deformation(driver.body,model)
+    damage.dent({total:.8,right:.4,rear:.8})
+    const sky=new THREE.DataTexture(new Uint8Array(336*256*4),336,256)
+    sky.mapping=THREE.CubeUVReflectionMapping
+    sky.needsUpdate=true
+    studio.environment=sky
+    studio.add(driver.root)
+    canvas.addEventListener('webglcontextlost',()=>window.modules.releaseContextResources(renderer,studio,null))
+    const wetRoad=rainReflections(renderer,[driver]),local=paintProbe(renderer,driver,2)
+    const textureCount=()=>renderer.info.memory.textures
+    const positionCamera=()=>{
+      camera.position.set(3,1.9,5)
+      camera.lookAt(0,.65,0)
+    }
+    const render=(tint,force)=>{
+      studio.background=new THREE.Color(tint)
+      local.update(studio,force,{clock:4})
+      studio.background.set(0)
+      positionCamera()
+      floor.visible=false
+      const paint=pixels(studio)
+      floor.visible=true
+      driver.root.visible=false
+      camera.position.set(0,1.6,6);camera.lookAt(0,1.6,0)
+      const road=pixels(studio,wetRoad)
+      driver.root.visible=true
+      return {paint,road}
+    }
+    try{
+      positionCamera()
+      pixels(studio)
+      result.before={textures:textureCount()}
+      const initial=render(0xff0000,true),nativeType=roadType
+      const blue=render(0x0000ff,true)
+      result.initialColour=delta(blue.road,initial.road)
+      result.carColour=delta(blue.paint,initial.paint)
+      result.inUse={textures:textureCount()}
+      for(const [key,tint,reference] of [['red',0xff0000,initial],['blue',0x0000ff,blue]]){
+        await resetContext()
+        cubeType=roadType=null
+        const recoveredFrame=render(tint,false)
+        const expected=key==='red'?THREE.UnsignedByteType:nativeType
+        const format=cubeType===expected&&roadType===expected
+        const fresh=render(tint,true)
+        result[key]={...delta(fresh.road,recoveredFrame.road),paint:delta(fresh.paint,recoveredFrame.paint).changed,textures:textureCount(),format}
+        if(nativeType===expected)for(const layer of ['road','paint']){
+          if(delta(reference[layer],recoveredFrame[layer]).changed)throw Error('Matching render formats should recover the original '+layer)
+        }
+      }
+    }finally{
+      local.dispose()
+      result.disposeProbe={textures:textureCount(),error:context.getError()}
+      wetRoad.dispose()
+      result.disposed={textures:textureCount(),error:context.getError()}
+      damage.restore();dispose(driver.root);sky.dispose();dispose(floor)
+      result.cleanup={textures:textureCount(),error:context.getError()}
+      renderer.dispose()
+    }
+    return result
+  }
   if(probeCost){
     const root=new THREE.Group()
     const probe=paintProbe(renderer,{root,finish:[]},2)
@@ -104,11 +253,105 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
       delete performance.now
     }
     if(renderer.info.memory.textures)throw Error('Probe leaked render targets')
+    const events=new EventTarget(),restoredRenderer=Object.create(renderer)
+    const vehicle={root,body:new THREE.Group(),finish:[]}
+    restoredRenderer.domElement=events
+    const refreshed=paintProbe(restoredRenderer,vehicle,2),wetRoad=rainReflections(restoredRenderer,[vehicle])
+    const has=renderer.extensions.has.bind(renderer.extensions)
+    let cubeType,roadType
+    studio.onBeforeRender=()=>{
+      const target=renderer.getRenderTarget()
+      if(target.isWebGLCubeRenderTarget)cubeType=target.texture.type
+      else roadType=target.texture.type
+    }
+    try{
+      for(const key of ['native','downgrade','recover']){
+        events.dispatchEvent(new Event('webglcontextlost'))
+        restoredRenderer.extensions={has:name=>key==='downgrade'&&name==='EXT_color_buffer_float'?false:has(name)}
+        events.dispatchEvent(new Event('webglcontextrestored'))
+        cubeType=roadType=null
+        refreshed.update(studio,false,state)
+        pixels(studio,wetRoad,state.clock)
+        const expected=restoredRenderer.extensions.has('EXT_color_buffer_float')?THREE.HalfFloatType:THREE.UnsignedByteType
+        result[key]={cube:cubeType===expected,road:roadType===expected,textures:renderer.info.memory.textures}
+      }
+    }finally{
+      refreshed.dispose();wetRoad.dispose()
+    }
+    restoredRenderer.extensions={has(){throw Error('Context listener survived disposal')}}
+    events.dispatchEvent(new Event('webglcontextrestored'))
+    if(renderer.info.memory.textures)throw Error('Restored context leaked render targets')
     renderer.dispose()
     return result
   }
   if(surface){
     studio.background=new THREE.Color(0)
+    const layerTarget=new THREE.WebGLRenderTarget(2,1,{depthBuffer:false})
+    const layerScene=new THREE.Scene()
+    const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
+      vertexShader:'void main(){gl_Position=vec4(position,1.);}',
+      fragmentShader:`${window.modules.vehicleLayers}
+        void main(){
+          vec4 front=vec4(0.),behind=vec4(0.);
+          float first=3.,cutoff=3.;
+          vehicleLayer(4.,vec3(1.),1.,front,behind,first,cutoff);
+          vehicleLayer(2.5,vec3(0.),1.,front,behind,first,cutoff);
+          if(gl_FragCoord.x<1.)vehicleLayer(2.,vec3(0.,1.,0.),1.,front,behind,first,cutoff);
+          vehicleLayer(.5,vec3(1.,0.,0.),.25,front,behind,first,cutoff);
+          if(gl_FragCoord.x>1.)vehicleLayer(2.,vec3(0.,1.,0.),1.,front,behind,first,cutoff);
+          vehicleLayer(.1,vec3(1.),0.,front,behind,first,cutoff);
+          gl_FragColor=vec4(vehicleComposite(vec3(0.,0.,1.),front,behind),first);
+        }`
+    }))
+    layerSheet.frustumCulled=false
+    layerScene.add(layerSheet)
+    try{
+      const data=new Uint8Array(8)
+      renderer.setRenderTarget(layerTarget)
+      renderer.render(layerScene,camera)
+      renderer.readRenderTargetPixels(layerTarget,0,0,2,1,data)
+      result.layerOrder=Array.from(data)
+    }finally{
+      renderer.setRenderTarget(null)
+      layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
+    }
+    const testCar=vehicle(cars.find(car=>car.id===33),'#d43603',false)
+    const shadow=testCar.root.getObjectByName('underbody-occlusion')
+    const patch=testCar.root.getObjectByName('wheel-contact')
+    for(const child of testCar.root.children)child.visible=false
+    studio.add(testCar.root)
+    const contactPass=rainReflections(renderer,[testCar])
+    const after=studio.onAfterRender,originalColor=floor.material.color.clone()
+    floor.material.color.set(0xdddddd)
+    function readGround(mesh,visible){
+      let sample
+      const {x,z}=mesh.position
+      camera.position.set(x,3,z+.01);camera.lookAt(x,0,z)
+      mesh.visible=visible
+      studio.onAfterRender=()=>{
+        const target=renderer.getRenderTarget()
+        const half=target.texture.type===THREE.HalfFloatType
+        const data=half?new Uint16Array(4):new Uint8Array(4)
+        renderer.readRenderTargetPixels(target,target.width>>1,target.height>>1,1,1,data)
+        sample=Array.from(data,value=>half?THREE.DataUtils.fromHalfFloat(value):value/255)
+      }
+      pixels(studio,contactPass)
+      mesh.visible=false
+      return sample
+    }
+    try{
+      for(const ratio of [1,1.35,2]){
+        renderer.setPixelRatio(ratio)
+        for(const [name,mesh] of [['shadow',shadow],['patch',patch]]){
+          const bare=readGround(mesh,false),covered=readGround(mesh,true)
+          result[name+ratio]={darkening:bare[0]-covered[0],maskError:Math.abs(bare[3]-covered[3])}
+        }
+      }
+    }finally{
+      studio.onAfterRender=after
+      floor.material.color.copy(originalColor)
+      studio.remove(testCar.root);contactPass.dispose();dispose(testCar.root)
+    }
     camera.position.set(0,1.6,6);camera.lookAt(0,1.6,0)
     const empty={root:new THREE.Group(),body:new THREE.Group(),finish:[]}
     const capturePass=rainReflections(renderer,[empty]),localProbe=paintProbe(renderer,empty,2)
@@ -120,6 +363,15 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     }
     const untouched=pixels(studio,capturePass)
     result.capturedSky=delta(localColor(0x0000ff),localColor(0xff0000))
+    const maxTextureSize=renderer.capabilities.maxTextureSize
+    try{
+      for(const limit of [320,240]){
+        renderer.capabilities.maxTextureSize=limit
+        result['scaledSky'+limit]=delta(localColor(0x0000ff),localColor(0xff0000))
+      }
+    }finally{
+      renderer.capabilities.maxTextureSize=maxTextureSize
+    }
     result.staleSky=delta(pixels(studio,capturePass,5),localColor(0x0000ff,5))
     function wallSky(distance){
       const width=18,level=(distance-1.2)*.22-.5
@@ -289,6 +541,22 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
       if(Math.min(split[offset],split[offset+2])>5)mixed++
     }
     result.splitDepth={nearRed,farBlue,mixed}
+    panel.material.onBeforeCompile=shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>','#include <opaque_fragment>\ngl_FragColor.a=.2;')
+    }
+    panel.material.needsUpdate=true
+    panel.position.z=-27.01
+    for(const ratio of [1,1.35,2]){
+      renderer.setPixelRatio(ratio)
+      const frame=pixels(studio,pass)
+      const {drawingBufferWidth:width,drawingBufferHeight:height}=context
+      let red=0,blue=0
+      for(let row=Math.ceil(.18*height);row<.37*height;row++)for(let column=Math.floor(width/2)-10;column<width/2+10;column++){
+        const offset=(row*width+column)*4
+        if(frame[offset]>18){red++;blue=Math.max(blue,frame[offset+2])}
+      }
+      result['contact'+ratio]={red,blue}
+    }
     studio.remove(foreground)
     foreground.geometry.dispose();foreground.material.dispose();panel.material.dispose()
     panel.material=stripes;floor.material.roughness=.097
@@ -347,6 +615,20 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     waterLayer.bindRoad(sample)
     const sheltered=waterPixels()
     result.sheltered=delta(exposed,sheltered)
+    const mask=sample.attributes.pavementGradient
+    const ambient=gauge.children[1]
+    const direct=new THREE.DirectionalLight(0xffffff,Math.PI*.5)
+    direct.position.set(0,0,3)
+    gauge.add(direct)
+    for(const sky of [true,false]){
+      ambient.visible=sky;direct.visible=!sky
+      const read=amount=>{
+        for(let index=0;index<mask.count;index++)mask.setW(index,amount)
+        mask.needsUpdate=true
+        return waterPixels()
+      }
+      result[sky?'skyOcclusion':'directOcclusion']=delta(read(.95),read(0))
+    }
     meter.dispose();sample.dispose()
     pass.dispose();renderer.dispose()
     return result
@@ -626,17 +908,28 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
       const activeSlots=surface=>{
         const {program}=renderer.properties.get(surface).currentProgram
         const count=context.getProgramParameter(program,context.ACTIVE_UNIFORMS)
-        let vectors=0,traffic=0
+        let vectors=0,traffic=0,probes=0
         for(let index=0;index<count;index++){
           const {type,size,name}=context.getActiveUniform(program,index)
           const rows=type===context.FLOAT_MAT4?4:type===context.FLOAT_MAT3?3:type===context.FLOAT_MAT2?2:1
           vectors+=size*rows
           if(name.startsWith('traffic'))traffic+=size*rows
+          if(type===context.SAMPLER_CUBE&&name.startsWith('probe'))probes+=size
         }
-        return {vectors,traffic}
+        return {vectors,traffic,probes}
       }
       result.paintSlots=activeSlots(rig.finish[1])
       result.glassSlots=activeSlots(rig.finish[0])
+      renderer.setDrawingBufferSize(480/1.35,280/1.35,1.35)
+      const photoBlue=opponentPaint('#0156fe')
+      result.snapshot=delta(damagedBlue,photoBlue)
+      result.photoTint=delta(photoBlue,opponentPaint('#ff1101'))
+      result.photoPaint=activeSlots(rig.finish[1])
+      result.photoGlass=activeSlots(rig.finish[0])
+      renderer.setDrawingBufferSize(600,350,.8)
+      result.fastSnapshot=delta(damagedBlue,opponentPaint('#0156fe'))
+      renderer.setDrawingBufferSize(240,140,2)
+      result.returnRace=delta(damagedBlue,opponentPaint('#0156fe'))
       playerDamage.restore()
       profile.remove(lighting)
       sample.visible=true;rig.body.visible=false
@@ -665,7 +958,7 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     }finally{
       delete performance.now
     }
-      probe.dispose();renderer.dispose()
+    probe.dispose();renderer.dispose()
     return result
   }
   if(finish){
@@ -886,7 +1179,8 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
           const mount=model.root.children.find(part=>part.isGroup&&Math.abs(part.position.z-hub.z)<.01&&Math.abs(part.position.x-hub.x)<.01)
           if(!mount)throw Error('Missing wheel mount for '+key)
           const fit=mount.userData.brakeFit
-          const rim=hub.z<0?bounds.low.w:bounds.high.w
+          const rimProfile=hub.z<0?bounds.low.w:bounds.high.w
+          const rim=rimProfile<0?-rimProfile%64*.00635:rimProfile
           if(Math.abs(rim-(fit?.rim??hub.w*.54))>.001||rim>=hub.w)throw Error('Incorrect rim radius for '+key)
           if(bounds.headHeight.w%32!==(fit?.spokes??0))throw Error('Incorrect spoke count for '+key)
         }
@@ -950,10 +1244,11 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     convoy.dispose()
     rig.root.position.z=0
     camera.position.set(0,.5,8);camera.lookAt(0,0,5)
-    function wallPass(id,side,distance,level=0){
+    function wallPass(id,side,distance,level=0,center=561){
       const width=5.5,span=width+5.52-(id==='MC'?1.475:id==='US7'||id==='US8'?.075:0)
-      const get=index=>Object.assign(new THREE.Vector3((index-561)*3,level,distance-side*span),{rx:0,rz:1,bank:0,width})
-      const pass=rainReflections(renderer,[rig],{track:{id,width,length:3337},count:1112,step:3,get})
+      const get=index=>Object.assign(new THREE.Vector3((index-center)*3,level,distance-side*span),{rx:0,rz:1,bank:0,width})
+      const track={...tracks.find(entry=>entry.id===id),id,width,length:6000}
+      const pass=rainReflections(renderer,[rig],{track,count:2000,step:3,get})
       const signal=delta(bulbs(false,pass),bulbs(true,pass))
       if(id==='MC'&&distance>0&&side===-1){
         rig.root.visible=false
@@ -978,6 +1273,9 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     result.martinsvilleOuter=wallPass('US8',1,3,-.65)
     result.concretePanel=wallPass('US9',1,3)
     result.concreteMesh=wallPass('US9',1,3,-1)
+    result.glenInner=wallPass('US5',1,3,-1,1667)
+    result.glenOuter=wallPass('US5',-1,3,-1,1667)
+    result.glenBothLow=wallPass('US5',-1,3,-1,1301)
     result.window=wallPass('MC',-1,4.35)
     result.concrete=wallPass('MC',1,4.35)
     function crestPass(rise,shift=0,direction=1){
@@ -1229,21 +1527,44 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
   const gallery=rainReflections(renderer,convoy,{count:2000,track:galleryTrack,step:3,points:galleryPoints,get:index=>galleryPoints[(index+2000)%2000]})
   const captureConvoy=()=>pixels(studio,gallery,4,126)
   const full=captureConvoy()
-  const program=context.getParameter(context.CURRENT_PROGRAM)
-  const active=context.getProgramParameter(program,context.ACTIVE_UNIFORMS)
-  let vectors=0,vehicles=0
-  for(let index=0;index<active;index++){
-    const uniform=context.getActiveUniform(program,index)
-    const vehicle=uniform.name.match(/^vehicleHulls\[(\d+)\]\.sphere$/)
-    if(vehicle)vehicles++
-    if(!['projectionMatrix','modelViewMatrix'].includes(uniform.name))vectors+=uniform.size*(uniform.type===context.FLOAT_MAT4?4:1)
+  function galleryBudget(){
+    const program=context.getParameter(context.CURRENT_PROGRAM)
+    const active=context.getProgramParameter(program,context.ACTIVE_UNIFORMS)
+    let vectors=0,vehicles=0,samplers=0,wallSamples=0
+    for(let index=0;index<active;index++){
+      const uniform=context.getActiveUniform(program,index)
+      if(/^vehicleHulls\[(\d+)\]\.sphere$/.test(uniform.name))vehicles++
+      if(uniform.name==='wallSegments[0]')wallSamples=uniform.size
+      if(uniform.type===context.SAMPLER_2D||uniform.type===context.SAMPLER_CUBE)samplers+=uniform.size
+      if(!['projectionMatrix','modelViewMatrix'].includes(uniform.name))vectors+=uniform.size*(uniform.type===context.FLOAT_MAT4?4:1)
+    }
+    return {vectors,vehicles,samplers,wallSamples,available:context.getParameter(context.MAX_FRAGMENT_UNIFORM_VECTORS)}
   }
-  result.galleryBudget={vectors,vehicles,available:context.getParameter(context.MAX_FRAGMENT_UNIFORM_VECTORS)}
+  result.galleryBudget=galleryBudget()
   result.galleryStatic=delta(full,captureConvoy())
   const liveTextures=renderer.info.memory.textures
+  const maxSide=renderer.capabilities.maxTextureSize,priorRender=studio.onBeforeRender
+  try{
+    renderer.capabilities.maxTextureSize=240
+    studio.onBeforeRender=()=>{
+      const target=renderer.getRenderTarget()
+      result.reducedTarget={width:target.width,height:target.height,depthWidth:target.depthTexture.image.width,depthHeight:target.depthTexture.image.height}
+    }
+    const reduced=captureConvoy()
+    result.reducedStatic=delta(reduced,captureConvoy())
+    result.reducedDetail=delta(full,reduced)
+  }finally{
+    renderer.capabilities.maxTextureSize=maxSide
+    studio.onBeforeRender=priorRender
+  }
+  result.restoredTarget=delta(full,captureConvoy())
   for(const ratio of [1.35,.8,2,.8,1.35,2]){
     renderer.setPixelRatio(ratio)
     const view=captureConvoy()
+    const key=ratio===2?'galleryBudget':ratio===1.35?'balancedBudget':'fastBudget'
+    const slots=galleryBudget()
+    if(result[key]&&JSON.stringify(slots)!==JSON.stringify(result[key]))throw Error('Shader resources drifted after switching to '+ratio)
+    result[key]=slots
     if(renderer.info.memory.textures!==liveTextures)throw Error('Frame buffers accumulated during quality changes')
     if(ratio===2&&delta(full,view).changed)throw Error('Six-car reflections failed to recover at full quality')
   }
@@ -1411,6 +1732,7 @@ async function checkTiming(){
   const {reflectionHulls}=await import('./reflection-hulls.js')
   const {wetGrip}=await import('./tyres.js')
   const {gravelContact}=await import('./weather-cover.js')
+  const {hasCatchFence}=await import('./surface.js')
   const monaco=route(tracks.find(track=>track.id==='MC'))
   const section=new THREE.BufferGeometry()
   const roadUV=new THREE.BufferAttribute(new Float32Array(monaco.count*2),2)
@@ -1469,7 +1791,7 @@ async function checkTiming(){
   wakeLayer.update(.08,wakeCar)
   assert.equal(wakeAt(5003,1),0,'Returning traffic should not displace water while absent')
   wakeCar.rivals=[]
-  for(const fps of [15,24,30,60,120,240]){
+  for(const fps of [15,24,30,60,90,120,144,165,240]){
     wakeCar.speed=40;wakeCar.progress=4998
     wakeLayer.update(0,wakeCar)
     wakeCar.progress=5002
@@ -1477,7 +1799,13 @@ async function checkTiming(){
     const initial=wakeAt(5000)
     assert.ok(wakeAt(4999)<initial&&wakeAt(5001)>initial,'Water should begin to return before the wheel reaches the end of a frame')
     wakeCar.speed=0
-    for(let step=1;step<=fps;step++)wakeLayer.update(.1+step/fps,wakeCar)
+    const stoppedVersion=wakeTexture.version
+    for(let step=1;step<=fps;step++){
+      const before=wakeAt(5000),version=wakeTexture.version
+      wakeLayer.update(.1+step/fps,wakeCar)
+      if(before!==wakeAt(5000))assert.equal(wakeTexture.version,version+1,'Changed tyre marks must reach the renderer immediately')
+    }
+    assert.equal(wakeTexture.version-stoppedVersion,Math.min(30,fps),'A stopped car should only upload water recovery ticks at '+fps+' FPS')
     assert.ok(Math.abs(wakeAt(5000)-initial*Math.exp(-2.4))<2,'Water displaced by a tyre should recover consistently at '+fps+' FPS')
   }
   wakeTexture.dispose()
@@ -1592,7 +1920,53 @@ async function checkTiming(){
   const tunnel=rainReflections(tunnelRenderer,Array(6).fill(rig),route(tracks.find(track=>track.id==='MC')))
   tunnel.render(scene,camera,0,1695,0)
   tunnel.dispose()
-  assert.ok(uniformBudget>0&&uniformBudget<=222,'WebGL2 fragment uniform budget exceeded')
+  assert.ok(uniformBudget>0&&uniformBudget<=216,'WebGL2 fragment uniform budget exceeded')
+  const screen=new THREE.Vector2(),output=new THREE.Vector2(),capabilities={maxTextureSize:4096}
+  let selectedRatio=2,currentTarget,disposals=0
+  const limited=rainReflections({...tunnelRenderer,capabilities,getPixelRatio:()=>selectedRatio,getDrawingBufferSize:size=>size.copy(screen),
+    setRenderTarget(target){
+      if(!target)return
+      if(!currentTarget){
+        currentTarget=target
+        target.addEventListener('dispose',()=>disposals++)
+      }else assert.equal(target,currentTarget)
+      output.set(target.width,target.height)
+    },render(view){
+      if(view===scene)return
+      const {rainFrame}=view.children[0].material.uniforms
+      assert.ok(Math.abs(rainFrame.value.x*output.x-1)<1e-8&&Math.abs(rainFrame.value.y*output.y-1)<1e-8,'SSR sampling must follow constrained target dimensions')
+      assert.equal(rainFrame.value.w,+!output.equals(screen),'Only scaled targets need filtered surface depth')
+    }})
+  for(const [width,height,expected] of [[7680,4320,[4096,2304]],[4320,7680,[2304,4096]],[15360,2,[4096,1]],[1920,1080,[1920,1080]]]){
+    screen.set(width,height)
+    limited.render(scene,camera,0)
+    assert.deepEqual(output.toArray(),expected,'Wet roads should fit the texture limit while retaining the viewport aspect ratio')
+  }
+  capabilities.maxTextureSize=16384
+  for(const [ratio,capWidth,capHeight] of [[2,5120,2880],[1.35,3840,2160],[.8,2560,1440],[2,5120,2880]]){
+    selectedRatio=ratio
+    for(const [width,height] of [[7680,4320],[4320,7680],[8192,2160],[3300,9000],[capWidth,capHeight],[capWidth+1,capHeight],[1920,1080]]){
+      screen.set(width,height)
+      limited.render(scene,camera,0)
+      const pixels=capWidth*capHeight
+      assert.ok(output.x*output.y<=pixels,'Colour and depth should honour the selected pixel budget')
+      if(width*height<=pixels)assert.deepEqual(output.toArray(),screen.toArray())
+      else{
+        assert.ok(output.x*output.y>pixels*.999,'Ultra-wide or portrait targets should use their available budget')
+        assert.ok(Math.abs(output.x*height-output.y*width)<=Math.max(width,height),'Aspect ratio should remain within one texel')
+      }
+    }
+  }
+  screen.set(7680,4320)
+  limited.render(scene,camera,0)
+  const initialDisposals=disposals
+  for(const [width,height,expected] of [[15360,8640,0],[5120,2880,0],[0,0,0],[4320,7680,1],[780,1688,2],[780,1688,2]]){
+    screen.set(width,height)
+    limited.render(scene,camera,0)
+    assert.equal(disposals-initialDisposals,expected,'Supersampling changes should only release the target when the constrained dimensions change')
+  }
+  limited.dispose()
+  assert.equal(disposals-initialDisposals,3,'Closing the wet road must free the final mobile-size target')
   let lens
   const perspective=new THREE.PerspectiveCamera(42,1.8,.06,2600)
   perspective.setViewOffset(1920,1080,253,112,1024,768)
@@ -1735,6 +2109,28 @@ async function checkTiming(){
     assert.equal(checked,2)
   }
   const glen=tracks.find(track=>track.id==='US5')
+  const glenRoute=route(glen)
+  for(const path of [bridge,glenRoute]){
+    let low=0,high=0
+    const rails=rainReflections({...tunnelRenderer,render(view){
+      if(view===scene)return
+      const {defines,uniforms}=view.children[0].material
+      const count=defines.WALL_COUNT,start=Math.round(uniforms.wallFrame.value.x/path.step)
+      for(const side of [-1,1]){
+        const mask=uniforms.wallSegments.value[side<0?count:count*2+1].w
+        assert.equal(mask,Math.fround(mask))
+        for(let panel=0;panel<count*2;panel++){
+          const distance=(start+panel+.5)*path.step
+          const fenced=hasCatchFence(path.track.id,distance,side)
+          assert.equal((mask&(1<<panel))===0,fenced,'Wet road fence coverage mismatch at '+distance)
+          if(fenced)high++;else low++
+        }
+      }
+    }},[],path)
+    for(let row=0;row<path.count;row+=16)rails.render(scene,survey,0,row*path.step)
+    rails.dispose()
+    assert.ok(low>0&&high>low)
+  }
   for(const [code,at,depth,turn,level,half,across=0] of [
     ['FR',759,6,0,-3.5,null],['CA',1740,14.9,0,6.305,47],['AE',4340,13.4,0,8.315,null],
     ['SG',null,34.63,-.159,17.59,126],['US2',null,41.2,.23,7.2,80.5],
@@ -1845,6 +2241,16 @@ async function checkTiming(){
     assert.equal(shader.uniforms.probeMix.value,1,'The restored context must not use an old texture for blending')
     probe.update(scene,false,{clock:5.35})
     assert.equal(faces-beforeRestore,6,'The restored capture should be reused until simulation resumes')
+    const {probeBefore,probeAfter}=shader.uniforms
+    for(const supported of [true,false]){
+      renderer.extensions.has=()=>supported
+      renderer.domElement.dispatchEvent(new Event('webglcontextrestored'))
+      probe.update(scene,false,{clock:5.35})
+      now+=380;root.position.x+=8
+      probe.update(scene,false,{clock:5.73})
+      assert.notEqual(probeBefore.value,probeAfter.value,'The moving probe must have two distinct texture captures')
+      for(const capture of [probeBefore,probeAfter])assert.equal(capture.value.type,supported?THREE.HalfFloatType:THREE.UnsignedByteType,'Both capture targets must follow the restored framebuffer format')
+    }
     function lightFrames(longitudinal,yaw,heading,impact=null,type='G',rotation=0,wetTyre=false,damage=true){
       const frames=[]
       const start=now+1000
@@ -1945,6 +2351,13 @@ async function checkTiming(){
     for(const [progress,left,right] of [[2500,1,1],[2510,1,0],[2600,0,0],[2655,1,1]]){
       probe.update(scene,true,{road,side:0,path:bridge,progress})
       assert.deepEqual(shader.uniforms.fenceCoverage.value.toArray(),[left,right])
+    }
+    for(const [distance,left,right] of [[293,1,1],[294,1,0],[408,1,1],[1296,0,1],[1362,0,0],[1908,1,0],[1920,1,1],
+      [3100,1,1],[3200,0,0],[3895,0,0],[4277,0,0],[4279,1,0],[4411,1,1],[5001,1,0],[5100,1,1]]){
+      for(const lap of [-1,0,1]){
+        probe.update(scene,true,{road,side:0,path:glenRoute,progress:distance+lap*glen.length})
+        assert.deepEqual(shader.uniforms.fenceCoverage.value.toArray(),[left,right])
+      }
     }
     for(const [turn,channel] of [[8,'y'],['8A','x'],[11,'y']]){
       const apex=Math.round(laguna.track.landmarks.find(mark=>mark.turn===turn).distance/laguna.step)
@@ -2179,6 +2592,15 @@ async function checkTiming(){
     assert.equal(frozen,moving,'Frozen photo should preserve reflected wheel motion')
     assert.equal(clarity(-85/fps,2/fps),0)
     assert.equal(clarity(0,0),1)
+    for(const section of [root,body]){
+      section.visible=false
+      clarity(-4,.1)
+      assert.equal(shape.sphere.w,0,'Hidden vehicles must not occlude the road')
+      section.visible=true
+      assert.equal(clarity(-14,.2),1,'Reappearing wheels must not blur from hidden rotations')
+      assert.ok(shape.sphere.w>0,'The first visible frame should include the restored hull')
+      clarity(0,0)
+    }
     wetFinish([rig],true)
     for(let frame=0;frame<=fps;frame++){
       const time=frame/fps
@@ -2213,6 +2635,334 @@ async function checkTiming(){
   console.table(results)
 }
 
+function mockCanvas(){
+  const context=new Proxy({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),
+    createRadialGradient:()=>({addColorStop(){}})},{get:(target,name)=>target[name]??(()=>{})})
+  globalThis.document={createElement:()=>({getContext:()=>context})}
+}
+
+function unpackAxle(Vector3,packed){
+  const axis=new Vector3().copy(packed)
+  if(axis.x>1)axis.x=Math.sqrt(Math.max(0,1-axis.y**2-axis.z**2))
+  return axis
+}
+
+async function checkOpenings(){
+  mockCanvas()
+  const THREE=await import('three')
+  const {cars}=await import('./catalog.js')
+  const {vehicle,dispose}=await import('./models.js')
+  const {reflectionHulls}=await import('./reflection-hulls.js')
+  const camera=new THREE.PerspectiveCamera(45,16/9,.06,2600)
+  camera.position.set(5,.65,0);camera.lookAt(0,.1,0);camera.updateMatrixWorld()
+  const report=[]
+  for(const [id,front,rear] of [[34,.375,.393],[33,.387,.394],[6,.387,.387],[38,.329,.348]]){
+    const car=cars.find(item=>item.id===id),rig=vehicle(car,car.color,false)
+    const profile=reflectionHulls([rig]),hull=profile.uniforms.vehicleHulls.value[0]
+    const mounts=rig.root.children.filter(child=>child.userData.getContactShadow)
+    let peak=0,former=0,drift=0,turns=0,samples=0,edgeJump=0
+    const initial=[]
+    for(let frame=0;frame<=60;frame++){
+      const steer=.44*Math.sin(frame*Math.PI/30),pitch=.052*Math.sin(frame*Math.PI/15)
+      rig.body.rotation.set(pitch,0,steer*.13)
+      rig.animate(0,0,false,Array.from({length:4},(_,index)=>({steer:index<2?steer:0,camber:-.04,bump:.02*Math.sin(frame*.34+index)})))
+      rig.root.updateMatrixWorld(true)
+      profile.update(camera,frame/60)
+      for(const [index,mount] of mounts.entries()){
+        const hub=hull.hubs[index],axis=unpackAxle(THREE.Vector3,hull.axes[index])
+        const packed=Math.fround(hull.axes[index].x),radius=hub.w>1?hub.w%4096/4096:hub.w
+        assert.ok(packed>1,car.name+' missing arch '+index)
+        if(!frame)initial.push(packed)
+        assert.equal(packed,initial[index],'Wheel arch must remain fixed to the bodyshell')
+        const station=packed%4096*.0005*Math.sign(hub.z),width=radius+(Math.floor(packed/4096)%64)*.001
+        const measured=mount.position.z<0?front:rear
+        if(!frame)for(const travel of [1,2,4,6]){
+          const feather=Math.min(.026,.008+.005*travel)
+          let last=1
+          for(let step=0;step<=8;step++){
+            const separation=width+.004*step
+            const weight=THREE.MathUtils.smoothstep(width**2-separation**2,-2*width*feather,0)
+            edgeJump=Math.max(edgeJump,Math.abs(weight-last))
+            last=weight
+          }
+          assert.equal(last,0,'Wheel-well shading should end before the broad paint surface')
+        }
+        const halfWidth=hull.axes[index].w<0?-hull.axes[index].w%2048/4096:hull.axes[index].w
+        const side=Math.sign(mount.position.x)
+        for(const level of [.15,.2,.25,.3])for(const edge of [-1,1]){
+          const radialRise=Math.max(0,level-radius)
+          const expected=mount.position.z+edge*Math.sqrt(measured**2-radialRise**2)
+          const actual=station+edge*Math.sqrt(width**2-radialRise**2)
+          peak=Math.max(peak,Math.abs(actual-expected))
+          drift=Math.max(drift,Math.abs(hub.z-mount.position.z))
+          const offset=new THREE.Vector3(mount.position.x+side*halfWidth-hub.x,level-hub.y,expected-hub.z)
+          const axial=offset.dot(axis)
+          const gap=offset.addScaledVector(axis,-axial).length()-radius-.027
+          if(!frame)former=Math.max(former,gap)
+          if(Math.abs(axial)>halfWidth+.078)turns++
+          samples++
+        }
+      }
+    }
+    assert.ok(peak<.0005&&former>.033&&drift>.012&&turns>0,car.name+' wheel-arch transition')
+    assert.ok(edgeJump<.5,'Arch shading should not jump across the lip')
+    report.push({car:car.name,samples,formerShortfallMM:former*1000,hubMotionMM:drift*1000,steeringMisses:turns,peakMM:peak*1000,edgeJump})
+    dispose(rig.root)
+  }
+  console.table(report)
+}
+
+async function checkPose(){
+  mockCanvas()
+  const THREE=await import('three')
+  const {cars}=await import('./catalog.js')
+  const {chassis}=await import('./tyres.js')
+  const {vehicle,dispose}=await import('./models.js')
+  const {reflectionHulls}=await import('./reflection-hulls.js')
+  const camera=new THREE.PerspectiveCamera(64,16/9,.06,2600)
+  const report=[]
+  const {smoothstep,clamp}=THREE.MathUtils
+  const shoulder=rise=>smoothstep(rise,.12,.48)*(1-smoothstep(rise,.56,.93))
+  for(let sample=1;sample<100;sample++){
+    const rise=sample/100,inner=clamp((rise-.12)/.36,0,1),outer=clamp((rise-.56)/.37,0,1)
+    const slope=6*(inner*(1-inner)/.36-outer*(1-outer)/.37)
+    const measured=(shoulder(rise+.000001)-shoulder(rise-.000001))/.000002
+    assert.ok(Math.abs(slope-measured)<.00002,'The reflected shoulder normal must follow the tyre bulge')
+  }
+  for(const car of [cars.find(item=>item.name==='458 Italia'),cars.find(item=>item.id===1)]){
+    const rig=vehicle(car,car.color,false),profile=reflectionHulls([rig])
+    const hull=profile.uniforms.vehicleHulls.value[0]
+    const mounts=rig.root.children.filter(child=>child.userData.getContactShadow)
+    assert.equal(mounts.length,4)
+    assert.equal(mounts.filter(pivot=>pivot.userData.getContactShadow().name==='wheel-contact').length,4)
+    const radii=[]
+    for(const pivot of mounts){
+      const index=(pivot.position.z>0?2:0)+(pivot.position.x>0?1:0)
+      pivot.traverse(part=>{if(part.material?.userData.deflection)radii[index]=part.material.userData.deflection.radius})
+    }
+    assert.equal(radii.filter(Number.isFinite).length,4)
+    const {wheels}=chassis(car,true,'US5')
+    rig.animate(0,0,false,wheels)
+    rig.root.updateMatrixWorld(true)
+    camera.position.set(0,2.42,6.85);camera.lookAt(0,0,0);camera.updateMatrixWorld(true)
+    profile.update(camera,-1)
+    let rawMM=0,clippedMM=0
+    for(const [index,hub] of hull.hubs.entries()){
+      const {w:width,y:sine}=hull.axes[index]
+      const pivot=mounts[index],fit=pivot.userData.brakeFit
+      const wheel=hub.z<0?hull.low:hull.high,packedRim=Math.fround(wheel.w)
+      const rim=packedRim<0?-packedRim%64*.00635:packedRim
+      assert.ok(Math.abs(rim-fit.rim)<.000001,'Reflected rim radius must survive caliper packing')
+      assert.equal(packedRim<0,Boolean(fit.spokes&&!fit.drum),'Closed wheel covers should conceal calipers')
+      if(packedRim<0){
+        const caliper=pivot.children.find(mesh=>mesh.material?.name==='wheel-caliper')
+        const channels=[64,2048,65536].map(factor=>(Math.floor(-packedRim/factor)%32/31)**2)
+        caliper.material.color.toArray().forEach((value,channel)=>assert.ok(Math.abs(channels[channel]-value)<.033,'Caliper enamel should match the model'))
+      }
+      const halfWidth=width<0?-width%2048/4096:width
+      const packed=Math.fround(hub.w)
+      assert.ok(packed>1&&packed<4096,'Normal camber requires the contact plane without any pressure loss')
+      const radius=packed/4096,depth=radius*Math.sqrt(1-sine*sine)+halfWidth*Math.abs(sine)
+      rawMM=Math.max(rawMM,(depth-hub.y)*1000)
+      clippedMM=Math.max(clippedMM,Math.abs(Math.min(depth,radius)-hub.y)*1000)
+    }
+    assert.ok(rawMM>2&&clippedMM<.001,'The cambered tyre shoulder must not protrude below the road')
+    const parkedRims=[hull.low.w,hull.high.w]
+    rig.animate(0,0,false,wheels.map(wheel=>({...wheel,load:0,contactLength:0})))
+    rig.root.updateMatrixWorld(true)
+    profile.update(camera,-.5)
+    assert.ok(hull.hubs.every(hub=>hub.w>.2&&hub.w<1),'Unloaded tyres should keep a round profile')
+    let hubError=0,spokeError=0,tiltError=0,oldError=0,trayError=0,caliperError=0
+    for(let frame=0;frame<=120;frame++){
+      const turn=frame*Math.PI/60,lean=Math.sin(turn),braking=Math.sin(2*turn)
+      rig.root.position.set(250+7*Math.sin(turn),8-2*lean,520+7*Math.cos(turn))
+      rig.root.rotation.set(.11*braking,turn,.18*lean,'YXZ')
+      rig.body.rotation.set(.068*braking,0,.083*lean)
+      rig.body.position.y=.022*Math.cos(2*turn)
+      rig.animate(0,0,false,radii.map((radius,index)=>({
+        steer:index<2?.41*lean:0,camber:.06*braking,bump:.012*Math.sin(turn+index),spin:turn*(8+index),
+        rollingRadius:radius-.018,pressureLoss:.84,contactLength:.18,load:3200,staticLoad:3000
+      })))
+      rig.root.updateMatrixWorld(true)
+      camera.position.set(3*lean,2.42,6.85).applyMatrix4(rig.root.matrixWorld)
+      camera.lookAt(rig.root.position);camera.updateMatrixWorld(true)
+      profile.update(camera,frame/60)
+      assert.deepEqual([hull.low.w,hull.high.w],parkedRims,'Wheel rotation must not change caliper finish or size')
+      const bodyToWorld=hull.rotation.clone().invert()
+      const translated=point=>point.clone().sub(hull.translation).applyQuaternion(bodyToWorld).applyMatrix4(camera.matrixWorld)
+      const direction=point=>point.clone().applyQuaternion(bodyToWorld).applyQuaternion(camera.quaternion)
+      const packed=Math.fround(hull.translation.w),code=Math.abs(packed)
+      const east=(code%4096-2048)/2047,south=(Math.floor(code/4096)-2048)/2047
+      const up=direction(new THREE.Vector3(east,Math.sign(packed)*Math.sqrt(Math.max(0,1-east**2-south**2)),south))
+      const reference=new THREE.Vector3(0,1,0).applyQuaternion(rig.root.quaternion)
+      tiltError=Math.max(tiltError,reference.angleTo(up))
+      const road=new THREE.Vector3(.07*lean,1,.04*braking).normalize().applyQuaternion(rig.root.quaternion)
+      oldError=Math.max(oldError,reference.angleTo(road))
+      const {floorBox}=hull
+      const corner=new THREE.Vector3(floorBox.x,floorBox.w,floorBox.y+floorBox.z)
+      trayError=Math.max(trayError,translated(corner).distanceTo(corner.applyMatrix4(rig.body.matrixWorld)))
+      for(const [index,pivot] of mounts.entries()){
+        const axle=pivot.children[0],hub=hull.hubs[index],axis=unpackAxle(THREE.Vector3,hull.axes[index])
+        const position=translated(new THREE.Vector3().copy(hub))
+        assert.ok(hub.w>4096,'A collapsed tyre must carry contact geometry')
+        hubError=Math.max(hubError,position.distanceTo(new THREE.Vector3().setFromMatrixPosition(axle.matrixWorld)))
+        assert.ok(direction(axis).distanceTo(new THREE.Vector3().setFromMatrixColumn(axle.matrixWorld,0))<1e-8,'Wheel axis should match steering and camber')
+        const brakeReference=new THREE.Vector3().setFromMatrixColumn(pivot.matrixWorld,2)
+        caliperError=Math.max(caliperError,direction(axis).cross(up).angleTo(brakeReference))
+        const phase=(Math.abs(Math.fround(hull.wheelMotion.getComponent(index)))%512)*Math.PI/256
+        const forward=new THREE.Vector3(-axis.z,0,axis.x).normalize()
+        const spoke=new THREE.Vector3().crossVectors(forward,axis).applyAxisAngle(axis,phase)
+        spokeError=Math.max(spokeError,direction(spoke).angleTo(new THREE.Vector3().setFromMatrixColumn(axle.matrixWorld,1)))
+      }
+    }
+    assert.ok(hubError<1e-8&&trayError<1e-8,'Suspension travel should not double the chassis tilt')
+    assert.ok(spokeError<=Math.PI/512+1e-7,'Reflected wheel phase should stay within half a quantization step')
+    assert.ok(caliperError<.00036,'The stationary caliper must follow steering and pitch independently of wheel spin')
+    assert.ok(tiltError<.00036&&oldError>.06,'The contact plane should follow the wheel carrier, not the remote reflection point')
+    report.push({car:car.name,frames:121,rawMM,clippedMM,hubError,trayError,spokeDegrees:THREE.MathUtils.radToDeg(spokeError),caliperDegrees:THREE.MathUtils.radToDeg(caliperError),oldDegrees:THREE.MathUtils.radToDeg(oldError),newDegrees:THREE.MathUtils.radToDeg(tiltError)})
+    dispose(rig.root)
+  }
+  console.table(report)
+}
+
+async function checkTail(){
+  mockCanvas()
+  const THREE=await import('three')
+  const {cars,tracks,route}=await import('./catalog.js')
+  const {Drive}=await import('./drive.js')
+  const {roadFrame}=await import('./road-frame.js')
+  const {chaseAim,chaseFraming}=await import('./chase-camera.js')
+  const {vehicle,dispose}=await import('./models.js')
+  const {reflectionHulls}=await import('./reflection-hulls.js')
+  const car=cars.find(item=>item.name==='458 Italia'),path=route(tracks.find(track=>track.id==='US5'))
+  const sim=new Drive(path,car,{wet:true,race:false,cam:0})
+  sim.totalIndex=Math.round(3995/path.step);sim.reset(true)
+  const rig=vehicle(car,car.color,false),frame=roadFrame(sim.road,sim.yaw,{})
+  rig.root.position.set(sim.x,sim.y+.008,sim.z)
+  rig.root.rotation.set(frame.pitch,-sim.yaw,frame.roll,'YXZ')
+  rig.root.updateMatrixWorld(true)
+  const camera=new THREE.PerspectiveCamera(64,16/9,.06,2600)
+  chaseFraming(sim,camera,frame,6.85,6.85,2.42,chaseAim(7,sim),Math.sin(sim.yaw),-Math.cos(sim.yaw),.016,rig.body)
+  camera.updateMatrixWorld(true)
+  const geometry=reflectionHulls([rig])
+  geometry.update(camera)
+  const hull=geometry.uniforms.vehicleHulls.value[0]
+  const inverse=rig.root.matrixWorld.clone().invert()
+  const pavement=[]
+  function edge(station,side){
+    const point=path.get(station),offset=point.width*side
+    return new THREE.Vector3(point.x+point.rx*offset,point.y-point.bank*offset,point.z+point.rz*offset).applyMatrix4(inverse)
+  }
+  for(let index=sim.index-2;index<=sim.index;index++){
+    const left=edge(index,-1),right=edge(index,1),nextLeft=edge(index+1,-1),nextRight=edge(index+1,1)
+    pavement.push(new THREE.Triangle(left,right,nextLeft),new THREE.Triangle(right,nextRight,nextLeft))
+  }
+  const sun=new THREE.Vector3(75,51,-31).applyQuaternion(rig.root.quaternion.clone().invert()).normalize()
+  const normal=new THREE.Vector3(),surface=new THREE.Vector3(),vertex=new THREE.Vector3(),ray=new THREE.Vector3()
+  const view=new THREE.Ray(camera.position.clone().applyMatrix4(inverse)),orientation=rig.root.quaternion.clone().invert()
+  const matrix=new THREE.Matrix4(),lines=[]
+  const {floorBox,hubs}=hull
+  const contacts=[]
+  for(const hub of hubs)contacts.push(new THREE.Vector3(hub.x,hub.y-hub.w,hub.z))
+  for(const side of [-1,1])for(const end of [-1,1])contacts.push(new THREE.Vector3(floorBox.x*side,floorBox.w,floorBox.z+floorBox.y*end))
+  const localGround=new THREE.Plane(new THREE.Vector3(0,1,0),.008)
+  const readings=[]
+  for(const bias of [.022,.044,.088]){
+    let shifted=0,corrected=0,drift=0
+    for(const contact of contacts){
+      const target=localGround.projectPoint(contact,new THREE.Vector3()).multiplyScalar(2).sub(contact)
+      view.direction.subVectors(target,view.origin).normalize()
+      assert.ok(view.intersectPlane(localGround,surface))
+      const reflected=new THREE.Ray(surface.clone().addScaledVector(localGround.normal,bias),view.direction.clone().reflect(localGround.normal))
+      shifted=Math.max(shifted,reflected.distanceToPoint(contact))
+      const biased=target.clone().addScaledVector(localGround.normal,bias).applyMatrix4(rig.root.matrixWorld).project(camera)
+      const truth=target.applyMatrix4(rig.root.matrixWorld).project(camera)
+      drift=Math.max(drift,324*Math.abs(biased.y-truth.y))
+      reflected.origin.copy(surface).applyMatrix4(rig.root.matrixWorld).applyMatrix4(camera.matrixWorldInverse)
+      reflected.origin.set(...reflected.origin.toArray().map(Math.fround))
+      reflected.origin.applyMatrix4(camera.matrixWorld).applyMatrix4(inverse)
+      corrected=Math.max(corrected,reflected.distanceToPoint(contact))
+    }
+    assert.ok(shifted>bias*.8&&corrected<.000002,'The depth offset must not move virtual tyre or undertray geometry')
+    readings.push({bias,shifted,corrected,drift})
+  }
+  console.table(readings)
+  const planes=[]
+  for(const [prefix,axes] of [['',[[1,0,0],[0,1,0],[0,0,1]]],['sum',[[0,1,1],[1,0,1],[1,1,0]]],['diff',[[0,1,-1],[-1,0,1],[1,-1,0]]]]){
+    const low=prefix?hull[prefix+'Low']:hull.low,high=prefix?hull[prefix+'High']:hull.high
+    axes.forEach((axis,index)=>{
+      const normal=new THREE.Vector3(...axis)
+      planes.push([normal,high.getComponent(index)],[normal.clone().negate(),-low.getComponent(index)])
+    })
+  }
+  for(const [slope,top] of [[[0,1,-.26],hull.diffHigh.w],[[0,1,.17],hull.sumHigh.w],[[-.3,1,0],hull.diffLow.w],[[.3,1,0],hull.sumLow.w]]){
+    planes.push([new THREE.Vector3(...slope),top])
+  }
+  function coverage(reflected){
+    let near=0,far=18
+    for(const [normal,offset] of planes){
+      const distance=offset-reflected.origin.dot(normal),rate=reflected.direction.dot(normal)
+      if(rate<0)near=Math.max(near,distance/rate)
+      else if(rate>0)far=Math.min(far,distance/rate)
+      else if(distance<0)return null
+      if(near>=far)return null
+    }
+    const middle=reflected.at((near+far)/2,new THREE.Vector3())
+    const inset=Math.min(middle.x-hull.low.x,hull.high.x-middle.x,middle.z-hull.low.z,hull.high.z-middle.z)
+    const softness=.045+Math.min(.095,near*.012)
+    return {
+      weight:THREE.MathUtils.smoothstep(Math.min(inset,(far-near)*.5),0,softness),
+      former:THREE.MathUtils.smoothstep(far-near,0,.09)
+    }
+  }
+  for(let row=520;row<=600;row+=10){
+    view.direction.set(0,1-row/324,.5).unproject(camera).sub(camera.position).applyQuaternion(orientation).normalize()
+    const triangle=pavement.find(face=>view.intersectTriangle(face.a,face.b,face.c,false,surface))
+    triangle.getNormal(normal)
+    if(normal.y<0)normal.negate()
+    const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,surface)
+    const limits=[Infinity,-Infinity,Infinity,-Infinity]
+    rig.root.traverseVisible(mesh=>{
+      if(!mesh.isMesh||!mesh.castShadow)return
+      const pos=mesh.geometry.attributes.position
+      matrix.multiplyMatrices(inverse,mesh.matrixWorld)
+      for(let index=0;index<pos.count;index++){
+        vertex.fromBufferAttribute(pos,index).applyMatrix4(matrix)
+        const height=plane.distanceToPoint(vertex)
+        for(let mode=0;mode<4;mode+=2){
+          ray.copy(vertex).addScaledVector(mode?normal:sun,mode?-2*height:-height/sun.dot(normal))
+          ray.applyMatrix4(rig.root.matrixWorld).project(camera)
+          if(Math.abs(324*(1-ray.y)-row)>5)continue
+          limits[mode]=Math.min(limits[mode],Math.round(576*(ray.x+1)))
+          limits[mode+1]=Math.max(limits[mode+1],Math.round(576*(ray.x+1)))
+        }
+      }
+    })
+    const [shadeLeft,shadeRight,mirrorLeft,mirrorRight]=limits
+    let hullLeft=Infinity,hullRight=-Infinity,jump=0,prior=0,oldJump=0,oldPrior=0,center=0
+    for(let column=420;column<720;column++){
+      view.direction.set(column/576-1,1-row/324,.5).unproject(camera).sub(camera.position).applyQuaternion(orientation).normalize()
+      if(!view.intersectPlane(plane,surface))continue
+      const reflected=new THREE.Ray(surface.clone(),view.direction.clone().reflect(normal))
+      const sample=coverage(reflected)
+      const weight=sample?.weight??0,former=sample?.former??0
+      jump=Math.max(jump,Math.abs(weight-prior))
+      oldJump=Math.max(oldJump,Math.abs(former-oldPrior))
+      prior=weight;oldPrior=former
+      if(column===576)center=weight
+      if(!sample)continue
+      hullLeft=Math.min(hullLeft,column);hullRight=Math.max(hullRight,column)
+    }
+    lines.push({row,shadeLeft,shadeRight,mirrorLeft,mirrorRight,hullLeft,hullRight,oldJump,jump,center})
+  }
+  console.table(lines)
+  const flank=lines.filter(line=>line.row>=530&&line.row<=580)
+  assert.ok(flank.every(line=>line.mirrorLeft-line.hullLeft>8&&line.hullLeft-line.shadeLeft>15),'The test view should separate the fallback body from the mirror and sun shadow')
+  assert.ok(flank.every(line=>line.center===1),'Keep full coverage in the middle of the rear bumper')
+  assert.ok(flank.every(line=>line.jump<.3&&line.jump<line.oldJump),'Taper the fallback reflection through the rear corners')
+  dispose(rig.root)
+}
+
 async function checkLamps(){
   const {PerspectiveCamera,Vector3}=await import('three')
   const {wetFinish,updateWetFinish}=await import('./vehicle-finish.js')
@@ -2220,12 +2970,10 @@ async function checkLamps(){
   const {deformation}=await import('./crumple.js')
   const {lampPower}=await import('./scrape.js')
   const {headLamps,tailLamps,reflectionHulls}=await import('./reflection-hulls.js')
-  const context=new Proxy({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),
-    createRadialGradient:()=>({addColorStop(){}})},{get:(target,name)=>target[name]??(()=>{})})
-  globalThis.document={createElement:()=>({getContext:()=>context})}
+  mockCanvas()
   const {vehicle,dispose}=await import('./models.js')
   const camera=new PerspectiveCamera()
-  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0
+  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,openings=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0
   for(const low of [true,false])for(const car of cars){
     const rig=vehicle(car,car.color,low)
     const damage=deformation(rig.body,car),key=car.name+(low?' rival':' player')
@@ -2317,7 +3065,7 @@ async function checkLamps(){
       }
       rig.animate(0,0,true);profile.update(camera)
     }
-    const {brakeGlow,hubs,axes,fromView,wing}=profile.uniforms.vehicleHulls.value[0]
+    const {brakeGlow,hubs,axes,rotation,translation,wing}=profile.uniforms.vehicleHulls.value[0]
     if(!low&&[1,2,4].includes(car.id)){
       const mode=wetTyre=>{
         rig.animate(0,0,false,Array.from({length:4},()=>({wetTyre,water:1,dirt:.5})))
@@ -2384,7 +3132,9 @@ async function checkLamps(){
     hubs.forEach((hub,index)=>{
       const fit=mounts[index]?.userData.brakeFit
       const heat=Math.fround(brakeGlow.getComponent(index))
-      const pattern=Math.floor(Math.fround(profile.uniforms.vehicleHulls.value[0].wheelMotion.getComponent(index))/32768)%4
+      const motion=Math.fround(profile.uniforms.vehicleHulls.value[0].wheelMotion.getComponent(index))
+      const pattern=Math.floor(Math.abs(motion)/32768)%4
+      assert.equal(motion<0,fit?.machining?.pairedSlots===6,key+' staggered brake slots')
       assert.equal(pattern,fit?.machining?fit.machining.slotted?1:fit.machining.dimpled?3:2:0,key+' reflected disc machining')
       const appearance=Math.fround(headHeight.w)
       assert.equal(appearance%32,fit?.spokes??0,key+' reflected spoke count')
@@ -2415,13 +3165,16 @@ async function checkLamps(){
     mounts.forEach((mount,index)=>{
       assert.ok(mount,key+' missing corner '+index)
       const forward=new Vector3(1,0,0).transformDirection(mount.matrixWorld)
-      const reflected=new Vector3().copy(axes[index]).transformDirection(rig.body.matrixWorld)
+      const reflected=unpackAxle(Vector3,axes[index]).transformDirection(rig.body.matrixWorld)
+      if(axes[index].x>1){
+        const packed=Math.fround(axes[index].x)
+        assert.ok(Math.abs(packed%4096*.0005-Math.abs(mount.position.z))<.000251,key+' fitted wheel station')
+        openings++
+      }
       assert.ok(forward.distanceTo(reflected)<1e-8,key+' reflected steering and camber')
       const center=mount.getWorldPosition(new Vector3()).applyMatrix4(camera.matrixWorldInverse)
-      fromView.forEach((row,component)=>{
-        const coordinate=center.dot(row)+row.w
-        assert.ok(Math.abs(coordinate-hubs[index].getComponent(component))<1e-8,key+' hub position after suspension travel')
-      })
+      center.applyQuaternion(rotation).add(translation)
+      assert.ok(center.distanceTo(hubs[index])<1e-8,key+' hub position after suspension travel')
       wheelChecks++
     })
     camera.position.set(0,0,0);camera.quaternion.identity();camera.updateMatrixWorld()
@@ -2458,22 +3211,492 @@ async function checkLamps(){
     dispose(rig.root);models++
     if(front)headlights++
   }
-  console.log({models,headlights,impacts,discs,wheelChecks,screens,screenVertices,rearScreens,rearVertices,wings})
+  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings})
+}
+
+async function checkOcclusion(){
+  const THREE=await import('three')
+  const {tracks,route}=await import('./catalog.js')
+  const {roadWater}=await import('./reflections.js')
+  function sampleRoad(path,stations){
+    const geometry=new THREE.BufferGeometry(),uv=new THREE.BufferAttribute(new Float32Array(stations.length*2),2)
+    stations.forEach(([distance,side],index)=>uv.setXY(index,(side+1)*.5,distance/(2*path.track.width)))
+    geometry.setAttribute('uv',uv)
+    const layer=roadWater(path)
+    layer.bindRoad(geometry)
+    const shader={...THREE.ShaderLib.standard,uniforms:{}}
+    layer(shader)
+    assert.ok(shader.fragmentShader.includes('reflectedLight.indirectSpecular*=')&&shader.fragmentShader.includes('reflectedLight.indirectDiffuse*='))
+    const values=geometry.attributes.pavementGradient
+    const darkness=stations.map((entry,index)=>values.getW(index))
+    assert.ok(darkness.every(value=>value>=0&&value<=1))
+    if(path.track.id!=='MC')assert.ok(stations.every((entry,index)=>values.getZ(index)===1),'Bridge occlusion must not change standing water')
+    geometry.dispose()
+    return darkness
+  }
+  const points=Array.from({length:1000},(_,index)=>({x:0,y:0,z:1740-index*3,rx:1,rz:0,grade:0,bank:0,yaw:0,width:6}))
+  const path={track:{id:'CA',length:3000,width:6},count:1000,step:3,points,get:index=>points[index]}
+  const stations=[[1740,0],[1740,1],[1749,-1],[1758,0],[1770,1]]
+  const predicted=sampleRoad(path,stations)
+  function integrate(height,depth,width,center,lateral){
+    const area=depth*width/(160*640)
+    let integrated=0
+    for(let row=0;row<160;row++)for(let column=0;column<640;column++){
+      const along=center+depth*((row+.5)/160-.5),across=width*((column+.5)/640-.5)-lateral
+      integrated+=area*height**2/(Math.PI*(height**2+along**2+across**2)**2)
+    }
+    return integrated
+  }
+  const report=stations.map(([distance,side],index)=>{
+    const integrated=integrate(7.08,14.9,94,1740-distance,side*6)
+    assert.ok(Math.abs(integrated-predicted[index])<.00002,'Rectangular bridge should match cosine-weighted numerical integration')
+    return {distance,side,integrated,predicted:predicted[index]}
+  })
+  console.table(report)
+  for(const [id,height,depth,width,offset] of [['SG',19.895,16.71,252,8.96],['US2',8.465,19.72,161,10.74]]){
+    const landmarks=Array.from({length:12},()=>({entry:1808,distance:1740}))
+    const [below]=sampleRoad({...path,track:{...path.track,id,landmarks}},[[1740,0]])
+    const separate=2*integrate(height,depth,width,offset,0)
+    const solid=integrate(height,depth+2*offset,width,0,0)
+    assert.ok(Math.abs(below-separate)<.00002&&below<solid-.02,id+' should pass indirect light through the space between both decks')
+  }
+  const data=[]
+  for(const id of ['MC','CA','JP','US2','SG','FR','CN','US5','US9','IT']){
+    const course=route(tracks.find(track=>track.id===id))
+    const rows=Array.from({length:course.count},(_,row)=>[row*course.step,0])
+    const shading=sampleRoad(course,rows),peak=Math.max(...shading)
+    const at=station=>shading[Math.round(station/course.step)]
+    assert.ok(peak>.15&&peak<=1&&Math.min(...shading)===0,id+' should have sheltered and open pavement')
+    if(id==='MC'){
+      assert.ok(at(1551)<.04&&at(1575)>.38&&at(1575)<.62&&at(1695)>.99)
+      assert.ok(at(1815)>.38&&at(1815)<.62&&at(1839)<.04)
+    }
+    if(id==='JP')assert.ok(at(2610)>.6&&at(4691)===0,'Only the lower deck should lose sky light')
+    data.push({id,peak,distance:Math.round(shading.indexOf(peak)*course.step)})
+  }
+  console.table(data)
+}
+
+async function checkContacts(){
+  const THREE=await import('three')
+  const {MathUtils,DataUtils}=THREE
+  const {underbody}=await import('./underbody.js')
+  const {rainReflections}=await import('./reflections.js')
+  const root=new THREE.Group(),body=new THREE.Group(),car={width:1.8,length:4.2}
+  const chassis=new THREE.Mesh(new THREE.BoxGeometry(1.8,.65,4.2),new THREE.MeshBasicMaterial())
+  chassis.position.y=.45
+  body.add(chassis);root.add(body)
+  underbody(root,body,car)
+  const shadow=root.getObjectByName('underbody-occlusion'),contact=shadow.material
+  const patches=Array.from({length:3},()=>new THREE.MeshBasicMaterial({transparent:true,depthWrite:false}))
+  for(const material of [...patches,patches[0]]){
+    const patch=new THREE.Mesh(shadow.geometry,material)
+    patch.name='wheel-contact'
+    root.add(patch)
+  }
+  const world=new THREE.Scene(),camera=new THREE.PerspectiveCamera(),rig={root,body,finish:[]}
+  world.add(root)
+  const shader={uniforms:{},fragmentShader:THREE.ShaderLib.basic.fragmentShader}
+  contact.onBeforeCompile(shader)
+  const initial=[contact.blending,contact.blendSrcAlpha,contact.blendDstAlpha]
+  const restored=()=>{
+    assert.deepEqual([contact.blending,contact.blendSrcAlpha,contact.blendDstAlpha],initial)
+    for(const patch of patches)assert.deepEqual([patch.blending,patch.blendSrcAlpha,patch.blendDstAlpha],[THREE.NormalBlending,null,null])
+  }
+  let ratio=1,failed=false,active=null
+  const renderer={domElement:new EventTarget(),extensions:{has:()=>false},getPixelRatio:()=>ratio,
+    getDrawingBufferSize:size=>size.set(320,180),getRenderTarget:()=>active,getActiveCubeFace:()=>0,getActiveMipmapLevel:()=>0,
+    setRenderTarget(target){active=target},render(view){
+      if(view!==world){restored();return}
+      if(!active){restored();return}
+      for(const material of [contact,...patches]){
+        assert.equal(material.blending,THREE.CustomBlending)
+        assert.equal(material.blendSrc,THREE.SrcAlphaFactor)
+        assert.equal(material.blendDst,THREE.OneMinusSrcAlphaFactor)
+        assert.equal(material.blendSrcAlpha,THREE.ZeroFactor)
+        assert.equal(material.blendDstAlpha,THREE.OneFactor)
+      }
+      if(failed)throw Error('Interrupted road capture')
+    }}
+  const pass=rainReflections(renderer,[rig]),bypass=rainReflections(renderer,[rig],null,false)
+  for(ratio of [1,1.35,2]){
+    pass.render(world,camera,0);restored()
+    bypass.render(world,camera,0);restored()
+    initial[1]=contact.blendSrcAlpha=THREE.OneFactor
+    initial[2]=contact.blendDstAlpha=THREE.OneMinusSrcAlphaFactor
+    failed=true
+    assert.throws(()=>pass.render(world,camera,1),/Interrupted road capture/)
+    assert.equal(active,null);restored();failed=false
+    initial[1]=initial[2]=contact.blendSrcAlpha=contact.blendDstAlpha=null
+  }
+  pass.dispose();bypass.dispose()
+  for(const patch of patches)patch.dispose()
+  const {width,height,data}=contact.map.image
+  const contacts=[]
+  for(const [lift,roll,pitch] of [[0,0,0],[.11,0,0],[0,.06,-.025]]){
+    body.position.y=lift;body.rotation.set(pitch,0,roll)
+    shadow.onBeforeRender()
+    const tilt=shader.uniforms.contactLift.value
+    let rejected=0,opaque=0
+    for(let row=0;row<height;row++)for(let column=0;column<width;column++){
+      const rise=tilt.x*((column+.5)/width-.5)+tilt.y*((row+.5)/height-.5)+tilt.z
+      const alpha=data[row*width+column]/255*contact.opacity*MathUtils.clamp(1-2.8*rise,.14,1.13)
+      const mixed=MathUtils.lerp(.15,1,alpha)
+      if(mixed>=.54)rejected++
+      if(mixed>.7)opaque++
+    }
+    contacts.push({lift,roll,pitch,rejected,opaque})
+  }
+  assert.ok(contacts[0].opaque>0&&contacts[0].rejected>contacts[1].rejected,'Contact opacity should reproduce road mask loss before the separate alpha blend')
+  console.table(contacts)
+  contact.map.dispose();contact.dispose();shadow.geometry.dispose();chassis.material.dispose();chassis.geometry.dispose()
+  const quantize={RGBA8:value=>Math.round(value*255)/255,RGBA16F:value=>DataUtils.fromHalfFloat(DataUtils.toHalfFloat(value))}
+  const report=[]
+  for(const [format,store] of Object.entries(quantize)){
+    let fast=0,balanced=0,filtered=0,phantom=0,classifications=0
+    for(const film of [.15,.195,.24]){
+      const road=store(film)
+      for(let mask=0;mask<16;mask++){
+        const samples=[1,2,4,8].map(bit=>mask&bit?1:road)
+        const solidEdge=MathUtils.smoothstep(samples.reduce((sum,value)=>sum+value,0)*.25,.246,.34)
+        assert.equal(solidEdge,Number(mask!==0),'A scaled normal must reject even a single opaque corner and keep all-road samples')
+        classifications++
+        for(let horizontal=0;horizontal<=64;horizontal++)for(let vertical=0;vertical<=64;vertical++){
+          const across=horizontal/64,along=vertical/64
+          const lower=MathUtils.lerp(samples[0],samples[1],across),upper=MathUtils.lerp(samples[2],samples[3],across)
+          const alpha=MathUtils.lerp(lower,upper,along),coverage=(1-alpha)/(1-road)
+          fast=Math.max(fast,coverage)
+          balanced=Math.max(balanced,coverage*MathUtils.smoothstep(alpha,.68,.96))
+          filtered=Math.max(filtered,coverage*MathUtils.smoothstep(alpha,.992,1))
+          if(alpha<.54){
+            const roadDepth=6,tyreDepth=5.5
+            const error=roadDepth-1/MathUtils.lerp(1/tyreDepth,1/roadDepth,coverage)
+            phantom=Math.max(phantom,error)
+            assert.ok(error*(1-solidEdge)<1e-6,'A mixed depth sample must not contribute to wet reflection')
+          }
+        }
+      }
+    }
+    assert.ok(fast>.99&&balanced>.1&&filtered<.003,'Wet road colour should barely contribute to an opaque reflection tap')
+    assert.ok(phantom>.18,'Test setup should expose a false contact plane')
+    report.push({format,classifications,fast,balanced,filtered,phantom})
+  }
+  console.table(report)
+}
+
+async function checkBudget(){
+  const THREE=await import('three')
+  const {rainReflections,paintProbe}=await import('./reflections.js')
+  const mib=bytes=>Number((bytes/1048576).toFixed(2))
+  function cost(target){
+    const {width,height,texture,depthBuffer,depthTexture,isWebGLCubeRenderTarget}=target
+    assert.equal(texture.format,THREE.RGBAFormat)
+    assert.equal(target.samples,0)
+    assert.equal(target.stencilBuffer,false)
+    if(depthTexture)assert.equal(depthTexture.type,THREE.UnsignedIntType)
+    const faces=isWebGLCubeRenderTarget?6:1
+    const channels=texture.type===THREE.HalfFloatType?8:4
+    let texels=width*height
+    if(texture.generateMipmaps)for(let level=1;Math.max(width,height)>=2**level;level++){
+      texels+=Math.max(1,width>>level)*Math.max(1,height>>level)
+    }
+    return faces*(texels*channels+(depthBuffer?4*width*height:0))
+  }
+  const report=[]
+  for(const [width,height] of [[390,844],[1920,1080],[2560,1440],[3840,2160]])for(const ratio of [.8,1.35,2]){
+    const row={view:width+'x'+height,ratio}
+    for(const floating of [false,true]){
+      const live=new Set(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera()
+      const rig={root:new THREE.Group(),body:new THREE.Group(),finish:[]}
+      const renderer={domElement:new EventTarget(),shadowMap:{},xr:{enabled:false},coordinateSystem:THREE.WebGLCoordinateSystem,
+        getPixelRatio:()=>ratio,extensions:{has:()=>floating},getRenderTarget:()=>null,getActiveCubeFace:()=>0,getActiveMipmapLevel:()=>0,
+        getDrawingBufferSize:size=>size.set(Math.floor(width*ratio),Math.floor(height*ratio)),render(){},
+        setRenderTarget(target){
+          if(!target||live.has(target))return
+          live.add(target)
+          target.addEventListener('dispose',()=>live.delete(target))
+        }}
+      const paint=paintProbe(renderer,rig,2),road=rainReflections(renderer,[rig])
+      let clock=0
+      Object.defineProperty(performance,'now',{configurable:true,value:()=>clock})
+      try{
+        paint.update(scene,false,{clock:0})
+        rig.root.position.x=9;clock=420
+        paint.update(scene,false,{clock:.42})
+        road.render(scene,camera,.42)
+        const targets=Array.from(live)
+        assert.equal(targets.length,ratio===2?3:1,'Only detailed motion should use two local captures')
+        const field=targets.find(target=>!target.isWebGLCubeRenderTarget)
+        row.offscreen=field.width+'x'+field.height
+        const full=Math.floor(width*ratio)*Math.floor(height*ratio)
+        if(width<=2560)assert.equal(field.width*field.height,full,'The existing 1440p supersampling level should remain available')
+        if(width===3840)assert.equal(row.offscreen,ratio===2?'5120x2880':ratio===1.35?'3840x2160':'2560x1440')
+        const total=targets.reduce((bytes,target)=>bytes+cost(target),0)
+        row[floating?'halfSavedMiB':'byteSavedMiB']=mib((full-field.width*field.height)*(floating?12:8))
+        row[floating?'halfMiB':'byteMiB']=mib(total)
+        row[floating?'halfRoadMiB':'byteRoadMiB']=mib(cost(field))
+      }finally{
+        delete performance.now
+        paint.dispose();road.dispose()
+      }
+      assert.equal(live.size,0,'Disposed render targets should all be released')
+    }
+    assert.ok(row.halfMiB>row.byteMiB)
+    report.push(row)
+  }
+  console.table(report)
+  const camera=new THREE.PerspectiveCamera(42,16/9,.06,2600)
+  const plane=new THREE.Vector3(.13,1,.08).normalize()
+  const inverse=camera.projectionMatrixInverse.elements
+  const slope=[]
+  for(const [width,height,screenWidth,screenHeight] of [[5120,2880,7680,4320],[3840,2160,5184,2916],[2560,1440,3072,1728],[240,140,480,280]]){
+    function sample(column,row){
+      const direction=new THREE.Vector3((2*(column+.5)/width-1)*inverse[0],(2*(row+.5)/height-1)*inverse[5],-1)
+      direction.multiplyScalar(-1.6/plane.dot(direction))
+      const depth=direction.applyMatrix4(camera.projectionMatrix).z
+      const quantized=Math.fround(Math.round((depth+1)*.5*16777215)/16777215)
+      return Math.fround(Math.fround((2*quantized-1)*Math.fround(inverse[11]))+Math.fround(inverse[15]))
+    }
+    function position(column,row,filtered){
+      const horizontal=(column+.5)/screenWidth,vertical=(row+.5)/screenHeight
+      const across=horizontal*width-.5,along=vertical*height-.5
+      const left=Math.floor(across),bottom=Math.floor(along)
+      const lower=THREE.MathUtils.lerp(sample(left,bottom),sample(left+1,bottom),across-left)
+      const upper=THREE.MathUtils.lerp(sample(left,bottom+1),sample(left+1,bottom+1),across-left)
+      const weight=filtered?THREE.MathUtils.lerp(lower,upper,along-bottom):sample(Math.round(across),Math.round(along))
+      return new THREE.Vector3((horizontal*2-1)*inverse[0],(vertical*2-1)*inverse[5],-1).divideScalar(weight)
+    }
+    function error(filtered,distant=false){
+      let total=0,count=0
+      for(let row=8;row<screenHeight*(distant?.52:.35);row+=2){
+        const column=2*(row*7%(screenWidth/2-2))
+        const origin=position(column,row,filtered)
+        if(distant&&(origin.z> -19||origin.z< -86))continue
+        const across=position(column+1,row,filtered).sub(origin),along=position(column,row+1,filtered).sub(origin)
+        if(distant){
+          const ratioX=width/screenWidth,ratioY=height/screenHeight
+          const centerX=(Math.floor((column+.5)*ratioX)+.5)/ratioX-.5
+          const centerY=(Math.floor((row+.5)*ratioY)+.5)/ratioY-.5
+          const center=position(centerX,centerY,false)
+          function stabilize(tangent,offsetX,offsetY,scale){
+            const left=center.clone().sub(position(centerX-offsetX,centerY-offsetY,false)).multiplyScalar(scale)
+            const right=position(centerX+offsetX,centerY+offsetY,false).sub(center).multiplyScalar(scale)
+            const difference=Math.max(Math.abs(left.z+right.z-4*tangent.z),Math.abs(left.z-right.z))
+            const confidence=1-THREE.MathUtils.smoothstep(difference/Math.max(.003,2*tangent.length()),.12,.42)
+            tangent.lerp(left.add(right).multiplyScalar(.25),confidence)
+          }
+          stabilize(across,2/ratioX,0,ratioX)
+          stabilize(along,0,2/ratioY,ratioY)
+        }
+        total+=THREE.MathUtils.radToDeg(across.cross(along).angleTo(plane))
+        count++
+      }
+      return total/count
+    }
+    const nearestDegrees=error(false),filteredDegrees=error(true),distantDegrees=error(true,true)
+    assert.ok(filteredDegrees<1&&filteredDegrees<nearestDegrees*.05,'Upscaled depth should retain the slope of a banked plane')
+    assert.ok(distantDegrees<.06,'Distant slope reconstruction must compensate for the source pixel spacing')
+    slope.push({width,height,nearestDegrees,filteredDegrees,distantDegrees})
+  }
+  console.table(slope)
+  const {configureEnvironment,releaseContextResources}=await import('./graphics-recovery.js')
+  const skies=[]
+  for(const width of [2048,3072])for(const floating of [false,true]){
+    let peak=0
+    const active=new Set(),scene=new THREE.Scene()
+    const usage=()=>Array.from(active).reduce((bytes,target)=>bytes+cost(target),0)
+    const renderer={xr:{enabled:true},autoClear:true,compile(){},render(){},extensions:{has:()=>floating},
+      getRenderTarget:()=>null,getActiveCubeFace:()=>0,getActiveMipmapLevel:()=>0,
+      setRenderTarget(target){
+        if(!target||active.has(target))return
+        active.add(target)
+        target.addEventListener('dispose',()=>active.delete(target))
+        peak=Math.max(peak,usage())
+      }}
+    const source=new THREE.CanvasTexture({width,height:width/2})
+    source.mapping=THREE.EquirectangularReflectionMapping
+    scene.environment=scene.background=source
+    scene.backgroundBlurriness=.11
+    configureEnvironment(renderer,scene)
+    const generator=floating?new THREE.PMREMGenerator(renderer):null
+    const filtered=generator?.fromEquirectangular(source)
+    const output=filtered?.texture??scene.environment
+    assert.equal(output.type,floating?THREE.HalfFloatType:THREE.UnsignedByteType)
+    assert.equal(renderer.autoClear,true)
+    assert.equal(renderer.xr.enabled,true)
+    assert.equal(scene.background,scene.environment)
+    assert.equal(active.size,floating?2:1)
+    skies.push({source:width+'x'+width/2,format:floating?'RGBA16F':'RGBA8',output:output.image.width+'x'+output.image.height,
+      prefilterPeakMiB:mib(peak),retainedMiB:mib(usage())})
+    filtered?.dispose()
+    generator?.dispose()
+    releaseContextResources(renderer,scene)
+    assert.equal(active.size,0,'The filtered sky should not retain old WebGL targets')
+  }
+  console.table(skies)
+}
+
+async function checkResourceLifecycle(){
+  const THREE=await import('three')
+  const {releaseContextResources}=await import('./graphics-recovery.js')
+  const counts=new Map()
+  function watch(name,resource){
+    counts.set(name,0)
+    resource.addEventListener('dispose',()=>counts.set(name,counts.get(name)+1))
+    return resource
+  }
+  const garage=new THREE.Scene(),race=new THREE.Scene(),cabin=new THREE.Scene()
+  const sky=watch('sky',new THREE.Texture())
+  race.background=race.environment=cabin.environment=sky
+  const floor=watch('floor map',new THREE.Texture())
+  const programMap=watch('shader map',new THREE.Texture())
+  const shape=watch('shared geometry',new THREE.BoxGeometry())
+  const paint=watch('shared material',new THREE.MeshStandardMaterial({map:floor}))
+  const trees=watch('instance buffers',new THREE.InstancedMesh(shape,paint,3))
+  const poses=watch('morphs',new THREE.DataTexture(new Uint8Array(4),1,1))
+  trees.morphTexture=poses
+  trees.visible=false
+  race.add(trees)
+  garage.add(new THREE.Mesh(shape,paint))
+  const lamp=new THREE.DirectionalLight()
+  lamp.shadow.map=watch('shadow',new THREE.WebGLRenderTarget(1,1))
+  lamp.shadow.mapPass=watch('filtered shadow',new THREE.WebGLRenderTarget(1,1))
+  race.add(lamp)
+  const mirror=watch('mirror',new THREE.WebGLRenderTarget(1,1))
+  watch('mirror colour',mirror.texture)
+  const glass=new THREE.Mesh(shape,[paint,new THREE.ShaderMaterial({uniforms:{glass:{value:mirror.texture}}})])
+  glass.isReflector=true
+  glass.getRenderTarget=()=>mirror
+  garage.add(glass)
+  const sideMirror=watch('side mirror',new THREE.WebGLRenderTarget(1,1))
+  cabin.userData.releaseMirrorTargets=()=>sideMirror.dispose()
+  const dashboard=watch('dashboard',new THREE.ShaderMaterial({uniforms:{screens:{value:[floor,sideMirror.texture]}}}))
+  cabin.add(new THREE.Mesh(shape,dashboard))
+  const uniforms={offset:{value:new THREE.Vector3()},layer:{value:[sky,programMap]}}
+  const renderer={properties:{get:surface=>surface===paint?{uniforms}:{}}}
+  for(let cycle=1;cycle<=4;cycle++){
+    lamp.shadow.needsUpdate=false
+    releaseContextResources(renderer,garage,undefined,race,cabin)
+    assert.equal(lamp.shadow.needsUpdate,true)
+    assert.equal(trees.morphTexture,poses,'The retained instance morph data is needed after recovery')
+    assert.equal(trees.parent,race)
+    assert.equal(paint.map,floor)
+    assert.equal(cabin.environment,sky)
+    for(const [name,count] of counts){
+      const retained=['shared material','dashboard','mirror colour'].includes(name)
+      assert.equal(count,retained?0:cycle,name+' disposal count')
+    }
+  }
+  console.table(Object.fromEntries(counts))
+}
+
+async function checkRaceRecovery(){
+  const {readFileSync}=require('node:fs')
+  const {join}=require('node:path')
+  const driving=process.argv.includes('--driving')
+  const source=name=>readFileSync(join(__dirname,name),'utf8')
+  const output=await build({entryPoints:[join(__dirname,'main.js')],bundle:true,write:false,target:'es2022'})
+  const html=source('index.html').replace('STYLES',()=>source('design.css')).replace('SCRIPT',()=>output.outputFiles[0].text.replace(/<\/script/gi,'<\\/script'))
+  const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
+  try{
+    const page=await browser.newPage({viewport:{width:960,height:540}}),errors=[]
+    page.setDefaultTimeout(75000)
+    page.on('pageerror',error=>errors.push(error.message))
+    page.on('console',message=>{if(message.type()==='error'||message.text().includes('INVALID_'))errors.push(message.text())})
+    await page.route('http://localhost/game',route=>route.fulfill({status:200,body:html,contentType:'text/html; charset=utf-8'}))
+    await page.addInitScript(byte=>{
+      const prototype=WebGL2RenderingContext.prototype,original=prototype.getExtension
+      if(byte)prototype.getExtension=function(name){
+        return name==='EXT_color_buffer_float'||name==='EXT_color_buffer_half_float'?null:original.call(this,name)
+      }
+      const epochs=new WeakMap()
+      let epoch=0
+      window.addEventListener('webglcontextrestored',()=>epoch++,true)
+      for(const type of ['Texture','Buffer','VertexArray','Renderbuffer','Framebuffer','Program']){
+        const create=prototype['create'+type],remove=prototype['delete'+type]
+        prototype['create'+type]=function(...args){
+          const resource=create.call(this,...args)
+          if(resource)epochs.set(resource,epoch)
+          return resource
+        }
+        prototype['delete'+type]=function(resource){
+          if(epochs.get(resource)<epoch)console.error(Error('Stale '+type+' deletion').stack)
+          return remove.call(this,resource)
+        }
+      }
+    },process.argv.includes('--byte'))
+    const inspect=async name=>{
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+      const error=await page.locator('#render').evaluate(canvas=>canvas.getContext('webgl2').getError())
+      const clock=await page.textContent('#timer')
+      console.log(name,'WebGL',error,clock)
+      assert.deepEqual(errors,[])
+      assert.equal(error,0)
+      return clock
+    }
+    await page.goto('http://localhost/game')
+    await page.locator('#loading').waitFor({state:'hidden'})
+    await inspect('garage')
+    await page.click('#conditions')
+    await page.locator('#toggles input').first().check()
+    if(driving)await page.selectOption('#pixels','2')
+    await page.click('#ok');await page.click('#go')
+    await page.waitForSelector('#hud:not([hidden])')
+    await inspect('wet track')
+    await page.keyboard.press('c')
+    await inspect('cockpit')
+    if(driving){
+      await page.keyboard.down('w')
+      await page.waitForFunction(()=>Number(document.querySelector('#velocity').textContent)>6)
+      await inspect('moving')
+    }
+    await page.locator('#render').evaluate(canvas=>{
+      window.loss=canvas.getContext('webgl2').getExtension('WEBGL_lose_context')
+      window.loss.loseContext()
+    })
+    await page.waitForSelector('#graphics[open]')
+    const parked=await page.textContent('#timer')
+    if(driving){
+      await page.keyboard.up('w')
+      assert.notEqual(parked,'0:00.000')
+    }
+    await page.waitForTimeout(200)
+    await page.evaluate(()=>window.loss.restoreContext())
+    await page.waitForSelector('#graphics',{state:'hidden'})
+    assert.equal(await inspect('recovered'),parked)
+    await page.click('#resume')
+    if(driving)await page.waitForFunction(time=>document.querySelector('#timer').textContent!==time,parked)
+    await inspect('active')
+    await page.keyboard.press('Escape')
+    await page.click('#back')
+    await inspect('garage again')
+    await page.click('#next')
+    await inspect('next car')
+  }finally{await browser.close()}
 }
 
 async function run(){
+  if(process.argv.includes('--openings'))return checkOpenings()
+  if(process.argv.includes('--pose'))return checkPose()
+  if(process.argv.includes('--tail'))return checkTail()
+  if(process.argv.includes('--occlusion'))return checkOcclusion()
+  if(process.argv.includes('--contacts'))return checkContacts()
+  if(process.argv.includes('--resources'))return checkResourceLifecycle()
+  if(process.argv.includes('--budget'))return checkBudget()
+  if(process.argv.includes('--race-recovery'))return checkRaceRecovery()
   if(process.argv.includes('--lamps'))return checkLamps()
   if(process.argv.includes('--timing'))return checkTiming()
   const bundle=await build({stdin:{resolveDir:__dirname,contents:`
     import * as THREE from 'three'
     import {cars,tracks,route} from './catalog.js'
-    import {racetrack} from './world.js'
+    import {racetrack,showroom} from './world.js'
     import {vehicle,dispose} from './models.js'
     import {deformation} from './crumple.js'
     import {rainReflections,paintProbe,roadWater} from './reflections.js'
-    import {reflectionHulls} from './reflection-hulls.js'
+    import {releaseContextResources,configureShowroomMirror,configureEnvironment} from './graphics-recovery.js'
+    import {reflectionHulls,vehicleLayers} from './reflection-hulls.js'
     import {wetGrip} from './tyres.js'
-    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,wetGrip}
+    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
   `},bundle:true,write:false,target:'es2022'})
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
@@ -2485,10 +3708,46 @@ async function run(){
     const fleet=process.argv.includes('--fleet'),byte=process.argv.includes('--byte'),edge=process.argv.includes('--edge')
     const surface=process.argv.includes('--surface'),probeCost=process.argv.includes('--probe-cost')
     const finish=process.argv.includes('--finish'),barrier=process.argv.includes('--barrier')
-    const headlights=process.argv.includes('--headlights')
-    const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
+    const headlights=process.argv.includes('--headlights'),restore=process.argv.includes('--restore')
+    const showroom=process.argv.includes('--showroom')
+    const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
     console.table(result)
     assert.deepEqual(errors,[])
+    if(showroom){
+      assert.ok(result.mirror.changed>100,'Showroom mirror must be visible')
+      assert.equal(result.limited.byte,true)
+      assert.equal(result.recovered.byte,result.original.byte)
+      for(const key of ['limited','recovered']){
+        const status=result[key]
+        assert.equal(status.disposed,false,'The game needs the original materials after recovery')
+        assert.equal(status.shadow,true,'The showroom should retain its shadow map')
+        assert.equal(status.filtered,status.byte)
+        assert.equal(status.textures,result.original.textures+Number(result.original.byte)-Number(status.byte))
+        assert.equal(status.repeat,0)
+      }
+      assert.equal(result.recovered.changed,0,'The restored showroom should match the original frame')
+      assert.equal(result.reallocated.changed,0,'Recreating the byte environment must preserve showroom reflections')
+      assert.equal(result.reallocated.freed,result.limited.textures-2,'Disposing the original should also release the filtered sky')
+      assert.equal(result.reallocated.textures,result.limited.textures,'Filtering the sky again must not allocate permanent extra textures')
+      assert.equal(result.cleanup.error,0)
+      return
+    }
+    if(restore){
+      assert.ok(result.initialColour.red>100,'The road must reflect the local environment before context loss')
+      assert.ok(result.carColour.red>100,'The dented body must reflect the local environment before context loss')
+      for(const key of ['red','blue']){
+        assert.equal(result[key].changed,0,'Restored road retained an invalid or stale capture')
+        assert.equal(result[key].paint,0,'Restored paint retained an invalid or stale capture')
+        assert.ok(result[key].format,'Both restored targets should follow the current extension capabilities')
+        assert.equal(result[key].textures,result.inUse.textures,'Restore must retain the initial texture budget')
+      }
+      assert.equal(result.disposeProbe.error,0,'Released paint should not refer to lost WebGL handles')
+      assert.equal(result.disposed.error,0,'Released wet roads should not refer to lost WebGL handles')
+      assert.equal(result.cleanup.error,0,'Released GT3 and ground should not refer to lost WebGL handles')
+      assert.equal(result.inUse.textures,result.before.textures+3,'One cube map, colour and depth should be allocated')
+      assert.equal(result.disposed.textures,result.before.textures,'The restored context leaked reflection textures')
+      return
+    }
     if(headlights){
       for(const key of ['direct','repaired','back','aimReset'])assert.equal(result[key].changed,0,key)
       assert.ok(result.aimShift.changed>5,'Lens tilt must alter reflected headlight intensity')
@@ -2502,6 +3761,8 @@ async function run(){
       assert.deepEqual(result.martinsvilleOuter,result.speedwayOuter)
       assert.equal(result.concretePanel.changed,0)
       assert.ok(result.concreteMesh.bright>100)
+      assert.deepEqual(result.glenInner,result.glenBothLow,'Unfenced panels must leave the same headlight reflection on either side')
+      assert.ok(result.glenInner.bright>result.glenOuter.bright,'Only the outer mesh at Watkins Glen T11 should attenuate high rays')
       assert.ok(result.straightRail.right>100&&result.bentRail.right<result.straightRail.right*.75,'A rail bending across the reflection twice should hide the nearer lamp')
       assert.equal(result.straightRail.left,result.bentRail.left,'A single bend should not darken the opposite lamp')
       assert.ok(result.openMesh.right<result.straightRail.right&&result.doubleMesh.right<result.openMesh.right*.97,'Two mesh crossings should attenuate light twice')
@@ -2562,9 +3823,18 @@ async function run(){
       assert.ok(result.actualWheel.changed>10,'The player finish should respond to steering on the other car')
       assert.equal(result.actualRestored.changed,0,'Restoring the livery and steering should restore the original body reflection')
       assert.ok(result.damagedTint.red>100,'The damaged player finish should still reflect the other vehicle')
+      assert.ok(result.photoTint.red>100,'Snapshot sampling should preserve the reflected opponent livery')
+      assert.equal(result.snapshot.changed,0,'The single-capture shader should preserve the same still photograph')
+      assert.equal(result.fastSnapshot.changed,0,'Fast and balanced photos should use the same parallax at equal resolution')
+      assert.equal(result.returnRace.changed,0,'Dynamic capture should resume without retaining the snapshot shader')
       for(const material of [result.paintSlots,result.glassSlots]){
         assert.ok(material.vectors<224,'The damaged reflection shader should leave room below WebGL minimum fragment uniform vectors')
         assert.ok(material.traffic>0&&material.traffic<=77,'The four captured traffic poses should use compact orientations')
+        assert.equal(material.probes,2,'Dynamic reflections need both current and previous environment samples')
+      }
+      for(const material of [result.photoPaint,result.photoGlass]){
+        assert.equal(material.probes,1,'A single capture should use only one cubemap sampler')
+        assert.ok(material.traffic>0&&material.traffic<=39,'Snapshot mode should drop previous opponent poses')
       }
       assert.ok(result.noWheel.changed>100,'Exposed wheels should affect the reflected Formula car silhouette')
       assert.ok(result.turnedWheel.changed>50,'Steering should rotate the reflected tyre cylinders')
@@ -2601,6 +3871,10 @@ async function run(){
       return
     }
     if(probeCost){
+      for(const key of ['native','downgrade','recover']){
+        assert.ok(result[key].cube&&result[key].road,'Both targets must recheck float texture support after '+key)
+        assert.equal(result[key].textures,result.native.textures,'A format transition must reuse the same number of textures')
+      }
       for(const key of ['initial','resumed','movement','reused','forced','nearWall','arriving','alongside','departed','retry']){
         assert.equal(result[key].matrices,1,key)
         assert.equal(result[key].faces,6,key)
@@ -2617,6 +3891,10 @@ async function run(){
       assert.ok(result.rainMotion.changed>100,'The rain ripples should disturb the reflected stripes')
       for(const key of ['rainFrozen','rainLongSession','rainUnderCover'])assert.equal(result[key].changed,0,key)
       assert.ok(result.capturedSky.red>100&&result.capturedSky.changed<480*160,'Offscreen scenery should only appear in the wet road')
+      for(const limit of [320,240]){
+        const coverage=result['scaledSky'+limit].red/result.capturedSky.red
+        assert.ok(coverage>.9&&coverage<1.1,'Upscaling a flat road should preserve the reflected sky area at '+limit)
+      }
       const {near,middle,edge:wallEdge,far:open}=result.wallSky
       assert.ok(near===0&&middle>near&&wallEdge>middle&&open>wallEdge,'Distant walls should gradually reveal the reflected sky')
       for(const code of ['FR','CA','AE','CN','SG','US2','JP','IT','GB','US9','Monterey','Laguna','Perimeter','Corkscrew','Truss','Gallery'])assert.ok(result[code+'Bridge'].changed>100,code+' overhead structure should change the road reflection')
@@ -2638,10 +3916,24 @@ async function run(){
       assert.equal(result.repeated.changed,0,'Tyre wakes should not repeat beyond the moving texture')
       assert.equal(result.refilled.changed,0,'Reset should restore the untouched water film')
       assert.ok(result.sheltered.bright>100,'Tunnel protection should lighten the deep puddles')
+      assert.ok(result.skyOcclusion.bright>480*270,'A roof should reduce ambient illumination on wet pavement')
+      assert.equal(result.directOcclusion.changed,0,'Sky occlusion should not darken direct headlights')
       assert.ok(result.puddle.brightness>result.rubber.brightness&&result.rubber.brightness>result.asphalt.brightness,'Rougher surfaces should reflect less light')
       assert.ok(result.puddle.contrast>result.rubber.contrast&&result.rubber.contrast>result.asphalt.contrast,'A puddle should preserve more stripe detail')
       assert.ok(result.splitDepth.nearRed>100&&result.splitDepth.farBlue>100,'Both reflected depth planes should remain visible')
       assert.equal(result.splitDepth.mixed,0,'The reflection filter must not mix objects at different depths')
+      assert.deepEqual(result.layerOrder.slice(0,4),result.layerOrder.slice(4),'Reflection layers must not depend on insertion order')
+      assert.ok(result.layerOrder.every((channel,index)=>Math.abs(channel-[64,191,0,128][index%4])<=1),'A partially covered vehicle edge should reveal the next surface without background leakage')
+      for(const ratio of [1,1.35,2]){
+        const {red,blue}=result['contact'+ratio]
+        for(const name of ['shadow','patch']){
+          const {darkening,maskError}=result[name+ratio]
+          assert.ok(darkening>.1,name+' should still darken the road at ratio '+ratio)
+          assert.equal(maskError,0,name+' must not overwrite road roughness at ratio '+ratio)
+        }
+        assert.ok(red>60,'Expected a red object reflection close to the road edge at ratio '+ratio)
+        assert.ok(blue<=5,'A wet surface must not bleed blue into a red reflection at ratio '+ratio)
+      }
       const far=[52,63,74,92].map(distance=>result['distance'+distance].brightness)
       assert.ok(far[0]>far[1]&&far[1]>far[2]&&far[2]>far[3],'Distant reflections should fade continuously')
       return
@@ -2690,7 +3982,19 @@ async function run(){
     assert.equal(result.contactOrder.changed,0,'Overlapping tyres or floor panels depend on vehicle order')
     assert.equal(result.galleryStatic.changed,0,'A frozen six-car field under a bridge should be stable')
     assert.equal(result.galleryBudget.vehicles,6,'All six vehicle hulls should be active under the bridge')
-    assert.ok(result.galleryBudget.vectors<=Math.min(result.galleryBudget.available,224),'Six vehicles plus the bridge must fit the WebGL2 fragment budget')
+    assert.deepEqual(result.reducedTarget,{width:240,height:140,depthWidth:240,depthHeight:140},'The depth and colour textures must scale together')
+    assert.equal(result.reducedStatic.changed,0,'The constrained target should not flicker at a fixed time')
+    assert.ok(result.reducedDetail.changed>100,'The smaller texture should affect sampling at native resolution')
+    assert.equal(result.restoredTarget.changed,0,'Restoring the texture budget should recover the full framebuffer')
+    assert.ok(result.galleryBudget.vectors<=Math.min(result.galleryBudget.available,216),'Six vehicles plus the bridge must fit the WebGL2 fragment budget')
+    assert.equal(result.galleryBudget.samplers,4,'Detailed wet roads should reuse the two probe maps')
+    for(const mode of ['balancedBudget','fastBudget']){
+      const budget=result[mode]
+      assert.equal(budget.vehicles,0,'Only detailed roads should upload vehicle hulls')
+      assert.equal(budget.samplers,2,'Fallback should only bind the colour and depth textures')
+      assert.equal(budget.wallSamples,mode==='fastBudget'?0:18,'Only balanced roads should retain the bridge and wall samples')
+      assert.ok(budget.vectors<=(mode==='fastBudget'?13:38),'Fallback shader exceeds the expected uniform budget')
+    }
     assert.ok(result.solo.changed>100,'Hiding rivals should remove their reflections')
     for(const key of ['tunnel','medium'])assert.ok(result[key].bright>20,'Tunnel lighting at '+key)
   }finally{await browser.close()}

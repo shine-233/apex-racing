@@ -35,6 +35,9 @@ async function pollDiagnostics(){
     assert.deepEqual(actions,['pause'])
     press(7,0.09);press(6,0);press(0,0)
     assert.deepEqual(frame(),neutral)
+    press(7,0.85);assert.equal(frame().throttle,0)
+    press(7,0.03);frame();press(7,0.85);assert.equal(frame().throttle,0)
+    press(7,0.029);assert.deepEqual(frame(),neutral)
     press(7,0.85);assert.equal(frame().throttle,0.85)
     keys.add('KeyW');press(7,NaN);assert.equal(frame().throttle,1)
     press(7,1);keys.clear();assert.deepEqual(frame(),neutral)
@@ -82,8 +85,8 @@ async function pollDiagnostics(){
     assert.equal(frame().steer,0)
     recenter();assert.equal(frame().wheelSteer,true)
     clock+=260;secondary.axes[0]=-0.5
-    assert.equal(frame().steer,0);keys.add('KeyA');assert.equal(frame().steer,-1);keys.clear()
-    recenter();assert.equal(frame().steer<0,true)
+    assert.equal(frame().steer,-baseSteer);keys.add('KeyA');assert.equal(frame().steer,-1);keys.clear()
+    secondary.axes[0]=0.5;assert.equal(frame().steer,baseSteer)
     console.log('Steering held at neutral until recentring after layout change, handover, missing sensor or sample gap')
     const paddle=(now,up,down)=>{
       clock=now;secondary.buttons[12].value=up;secondary.buttons[13].value=down
@@ -124,6 +127,7 @@ async function pollDiagnostics(){
       const input=frame()
       assert.equal(input.hand,down);assert.equal(input.drs,down)
     }
+    nodes.hud={hidden:false}
     keys.add('Space');secondary.buttons[15].value=0.45;assert(frame().hand)
     keys.clear();assert(!frame().hand)
     console.log('Handbrake and DRS threshold jitter, signal loss and keyboard isolation passed')
@@ -147,7 +151,7 @@ async function pollDiagnostics(){
     press(1,0);frame();press(1,1);frame();assert.deepEqual(actions,['pause','mode'])
     controller.connected=false;assert.equal(frame().steer,0);recenter();assert(frame().steer<0)
     console.log('Initial connection, input gating, keyboard fallback, duplicate pads, layout change and reconnect passed')
-    nodes.hud={hidden:true}
+    nodes.hud.hidden=true
     const heat=(time,value)=>{clock=time;secondary.buttons[10].value=value;frame()}
     actions.length=0
     heat(1200,1);nodes.hud.hidden=false;heat(1300,1);heat(1400,0)
@@ -196,8 +200,16 @@ async function pollDiagnostics(){
     await rumble(3550)
     assert.equal(effects[3].type,'trigger-rumble');assert.equal(effects.length,4)
     secondary.connected=false;frame()
-    assert.equal(effects[4].type,'trigger-rumble');assert.equal(effects[4].settings.duration,0)
-    assert.equal(effects[4].settings.leftTrigger,0);assert.equal(effects[4].settings.rightTrigger,0)
+    assert.equal(effects.length,4)
+    secondary.connected=true;frame()
+    secondary.vibrationActuator.playEffect=(type,settings)=>{
+      effects.push({type,settings})
+      return settings.duration?new Promise(()=>{}):Promise.resolve('complete')
+    }
+    await rumble(3660);assert(effects[4].settings.duration>0)
+    secondary.connected=false;frame()
+    assert.equal(effects[5].type,'trigger-rumble');assert.equal(effects[5].settings.duration,0)
+    assert.equal(effects[5].settings.leftTrigger,0);assert.equal(effects[5].settings.rightTrigger,0)
     console.log('Independent trigger motors, dual-rumble fallback, preemption and disconnection passed')
     const routes=[]
     const grips={effects:['dual-rumble'],playEffect:async type=>{routes.push(type);return 'complete'}}
@@ -210,7 +222,10 @@ async function pollDiagnostics(){
     console.log('Secondary trigger interface, duplicate motors and fallback across interfaces passed')
     const pulses=[]
     let rejectStop
-    secondary.vibrationActuator={pulse:async(strength,duration)=>{pulses.push([strength,duration]);return true},reset:async()=>{throw new Error('Unsupported reset')}}
+    secondary.vibrationActuator={pulse:async(strength,duration)=>{
+      pulses.push([strength,duration])
+      return duration&&pulses.length<4?new Promise(()=>{}):true
+    },reset:async()=>{throw new Error('Unsupported reset')}}
     secondary.connected=true;frame();await rumble(4000)
     secondary.connected=false;frame();await new Promise(resolve=>setImmediate(resolve))
     assert.equal(pulses.length,2);assert.deepEqual(pulses[1],[0,0])
@@ -222,18 +237,20 @@ async function pollDiagnostics(){
     assert.equal(pulses.length,4);assert(pulses[3][0]>0)
     console.log('Rejected stop fallback and late stop after same-device reconnection passed')
     const commands=[]
-    let rejectDrive
+    let rejectDrive,holdingImpact=false
     secondary.vibrationActuator={
       playEffect(type,{duration}){
         commands.push(duration)
         if(commands.length===1)return new Promise((resolve,reject)=>{rejectDrive=reject})
+        if(holdingImpact)return new Promise(()=>{})
         return Promise.resolve('complete')
       },
       async reset(){commands.push(0)},
       async pulse(){commands.push(-1);return true}
     }
+    const crash={speed:12,wheels:[],impact:0.82,resetSerial:1}
     const impactSignal=async time=>{
-      clock=time;feedback({speed:12,wheels:[],impact:0.82});await new Promise(resolve=>setImmediate(resolve))
+      clock=time;feedback(crash);await new Promise(resolve=>setImmediate(resolve))
     }
     await impactSignal(4500);assert.deepEqual(commands,[110])
     nodes.dialog.open=true;frame();frame();await impactSignal(4520)
@@ -243,9 +260,10 @@ async function pollDiagnostics(){
     assert.deepEqual(commands,[110,0]);await rumble(5010)
     assert.deepEqual(commands,[110,0,45])
     console.log('Pause stopped pending motor requests without replaying collisions on resume')
+    const steeringRun={speed:9,wheels:[]}
     const turnWheel=async(time,position)=>{
       clock=time;secondary.axes[0]=position;formulaInput()
-      feedback({speed:9,wheels:[]});await new Promise(resolve=>setImmediate(resolve))
+      feedback(steeringRun);await new Promise(resolve=>setImmediate(resolve))
     }
     await turnWheel(5110,0);await turnWheel(5150,0);await turnWheel(5160,0.75);await turnWheel(5310,0.85)
     assert.deepEqual(commands,[110,0,45,41])
@@ -256,16 +274,18 @@ async function pollDiagnostics(){
     await turnWheel(5950,0);await turnWheel(6050,-1);assert.deepEqual(commands,[110,0,45,41,41])
     secondary.axes[0]=0.5
     console.log('Long-travel wheel stop, repeat suppression and keyboard handover passed')
-    await impactSignal(6400)
+    holdingImpact=true;await impactSignal(6400);holdingImpact=false
     assert.equal(commands.at(-1),110)
     secondary.connected=false;frame();secondary.connected=true;frame()
     assert.equal(commands.at(-1),0)
     const stopped=commands.length
     await impactSignal(6850)
     assert.equal(commands.length,stopped)
-    clock=6900;feedback({speed:12,wheels:[],impact:0})
+    clock=6900;crash.impact=0;feedback(crash);crash.impact=0.82
     await impactSignal(7100)
     assert.equal(commands.length,stopped+1);assert.equal(commands.at(-1),110)
+    crash.resetSerial++;await impactSignal(7400)
+    assert.equal(commands.length,stopped+2);assert.equal(commands.at(-1),110)
     console.log('Reconnect ignored the previous collision but preserved the next impact')
     assert.equal(frame().steer,0);recenter()
     const pedals={index:2,id:'Foot controls',axes:[1,-1],buttons:[],connected:true,mapping:''}
@@ -375,6 +395,12 @@ async function pollDiagnostics(){
     wheel.axes[0]=NaN;assert.equal(formulaInput().steer,0)
     wheel.axes[0]=0.19;clock+=40;formulaInput();clock+=40;assert.equal(formulaInput().steer,0)
     console.log('High-gain asymmetric reversed steering checks final vehicle target before unlocking')
+    secondary.connected=false;frame();secondary.connected=true
+    secondary.buttons[12].value=0;secondary.buttons[13].value=0
+    navigator.getGamepads=()=>[secondary]
+    frame();clock+=16
+    assert.equal(paddle(clock,1,0)?.direction,1)
+    console.log('First paddle press after a neutral reconnect sample was accepted')
   }finally{
     keys.clear()
     for(const [key,descriptor] of Object.entries(original)){
@@ -458,6 +484,18 @@ async function unitDiagnostics(){
   assert.equal(findShort(435,0.1),undefined)
   assert.equal(findShort(475,0.1).candidate,hybrid)
   assert.match(findTrigger()(390,NaN).message,/扳机信号异常/)
+  for(const [rest,full] of [[0.92,0.08],[0.86,0.65]]){
+    hybrid.pad.buttons[0].value=full
+    const hints=[]
+    const find=searchByControl([hybrid],0,message=>hints.push(message),()=>({brake:'b0',brakeRange:{rest,full}}))
+    const sample=(time,value)=>{hybrid.pad.buttons[0].value=value;return find([hybrid],time)}
+    for(const time of [10,60,110])assert.equal(sample(time,rest),undefined)
+    for(const time of [150,250,370,480])assert.equal(sample(time,full),undefined)
+    assert.match(hints[0],/完全松开 B0/)
+    assert.equal(sample(490,rest),undefined)
+    assert.equal(sample(524,rest),undefined)
+    assert.equal(sample(525,rest).candidate,hybrid)
+  }
   const findHints=[]
   const lostTrigger=findTrigger(message=>findHints.push(message))
   assert.equal(lostTrigger(710,0.1),undefined);assert.equal(lostTrigger(755,0.1),undefined)
@@ -673,11 +711,30 @@ async function unitDiagnostics(){
   assert.equal(digitalReport.turnKeys.turnLeft.length,digitalReport.trace.offsetMs.length)
   assert.equal(digitalReport.turnKeys.turnRight.at(-1),0.86)
   assert.equal(report.timing.medianMs,45);assert.equal(report.timing.p95Ms,45);assert.equal(report.timing.interruptions,3)
+  const stamped=stats.times.map(time=>time-5)
+  const measureTimestamp=stamps=>controllerReport({...stats,stamps},migrated.profile,sensor).timing.timestamp
+  const measuredStamp=measureTimestamp(stamped)
+  assert.equal(measuredStamp.status,'ready');assert.equal(measuredStamp.changes,39)
+  assert.equal(measuredStamp.medianAgeMs,5);assert.equal(measuredStamp.p95AgeMs,5)
+  assert.equal(measuredStamp.observedHz,1000/45)
+  for(const [value,status] of [[0,'unavailable'],[NaN,'unavailable'],[Infinity,'unavailable'],[1e12,'unavailable'],[5,'sparse']]){
+    const invalid=measureTimestamp(stamped.map(()=>value))
+    assert.equal(invalid.status,status);assert.equal(invalid.observedHz,null);assert.equal(invalid.medianAgeMs,null)
+  }
+  const reversed=stamped.slice();reversed[latest]=10
+  assert.equal(measureTimestamp(reversed).status,'nonmonotonic')
+  const repeated=measureTimestamp(stats.times.map(time=>95+Math.floor((time-100)/90)*90))
+  assert.equal(repeated.changes,19);assert.equal(repeated.medianAgeMs,5)
+  const delayed={...stats,now:stats.now+5000,times:stats.times.map(time=>time+5000),stamps:stamped}
+  const staleUpdates=controllerReport(delayed,migrated.profile,sensor).timing.timestamp
+  assert.equal(staleUpdates.status,'stale');assert.equal(staleUpdates.stale,39)
+  assert.equal(staleUpdates.observedHz,null);assert.equal(staleUpdates.medianAgeMs,null)
   for(const rate of [4,8,12,20,30,60,120,144,240,500,1000]){
     const frames={...stats,times:new Float64Array(2048),values:Array.from({length:3},()=>new Float64Array(2048)),cursor:0,interruptions:0,buttons:[],raw:[0.12,-1,0.92],now:0}
     for(let frame=1;frame<=rate*3;frame++)recordSensorFrame(frames,frame*1000/rate)
     const measured=controllerReport(frames,{...migrated.profile,...wheelProfile},sensor)
     assert.equal(measured.timing.samples,rate*2+1)
+    assert(Math.abs(measured.timing.observedHz-rate)<1e-7)
     assert.equal(measured.timing.interruptions,0)
     assert(Math.abs(measured.timing.medianMs-1000/rate)<1e-7)
     assert.equal(measured.trace.offsetMs[0],-2000)
@@ -701,6 +758,9 @@ async function unitDiagnostics(){
   assert.deepEqual(history.offsetMs,[-2000,-1000,0]);assert.deepEqual(history.raw.steer,[1,0,-1])
   assert.deepEqual(history.output.steer,[-1,0,1]);assert.deepEqual(history.output.throttle,[1,null,0])
   const separate={profile:migrated.profile,values:{throttle:[1,0,-1,NaN],brake:[0.08,0,0.92,0.5]},id:'Private pedals'}
+  const splitStamp=controllerReport({...stats,stamps:stamped,pedals:{...separate,stamps:stats.times.map(time=>time-8),values:{throttle:stats.values[1],brake:stats.values[2]}}},migrated.profile,sensor)
+  assert.equal(splitStamp.pedals.timestamp.medianAgeMs,8)
+  assert.equal(splitStamp.timing.timestamp.medianAgeMs,5)
   const splitReport=controllerReport({...stats,...trace,values:[...trace.values,Array(4).fill(0.92)],pedals:separate},migrated.profile,sensor)
   assert(!JSON.stringify(splitReport).includes('Private'))
   assert.deepEqual(splitReport.pedals.raw.throttle,[-1,null,1])
@@ -787,6 +847,9 @@ async function unitDiagnostics(){
   assert.equal(snapshot.vibration.responses['dual-rumble'].complete,2)
   assert.equal(report.vibration.triggerRumble,false)
   assert(controllerReport(stats,migrated.profile,{...sensor,vibrationActuator:{playEffect(){},effects:['trigger-rumble']}}).vibration.triggerRumble)
+  const indexedMotors={0:{effects:{0:'trigger-rumble',length:1},playEffect(){}},1:{pulse(){}},length:2}
+  const indexedReport=controllerReport(stats,migrated.profile,{...sensor,vibrationActuator:null,hapticActuators:indexedMotors}).vibration
+  assert(indexedReport.triggerRumble&&indexedReport.pulse&&!indexedReport.dualRumble)
   assert.equal(controllerReport(stats,migrated.profile,sensor,true).deviceId,sensor.id)
   assert.equal(controllerReport(stats,migrated.profile,{...sensor,id:'Replacement pad'},true).deviceId,sensor.id)
   assert.throws(()=>parsePadBackup(report,sensor.id),/版本/)
@@ -810,9 +873,15 @@ async function unitDiagnostics(){
     samplePedalTravel(capture,full,500)
     assert.match(pedalTravelIssue(capture,full,500),/尚未稳定/)
     samplePedalTravel(capture,full,520)
-    assert.equal(pedalTravelIssue(capture,full,521),'')
-    assert.match(pedalTravelIssue(capture,full,880),/尚未稳定/)
+    assert.match(pedalTravelIssue(capture,full,521),/尚未稳定/)
     assert.match(pedalTravelIssue(capture,(rest+full)/2,540),/低于刚才/)
+    samplePedalTravel(capture,full+0.006,650)
+    samplePedalTravel(capture,full-0.006,720)
+    assert.equal(pedalTravelIssue(capture,full+0.005,721),'')
+    assert(Math.abs(capture.heldValue-full)<1e-7)
+    assert.match(pedalTravelIssue(capture,full+0.02,725),/尚未稳定/)
+    assert.match(pedalTravelIssue(capture,NaN,740),/尚未稳定/)
+    assert.match(pedalTravelIssue(capture,full,980),/尚未稳定/)
   }
   const crossed={rest:0.5}
   for(const [value,now] of [[0.1,40],[0.1,70],[0.9,90],[0.9,110]])samplePedalTravel(crossed,value,now)
@@ -873,6 +942,27 @@ async function unitDiagnostics(){
   hold(-0.6,800);assert(!travel.ready)
   hold(0.2,1200);assert(travel.ready);assert.equal(travel.low,-0.6)
   assert(!recordSteeringTravel(travel,NaN,1700));assert(!recordSteeringTravel(travel,0.2,30001))
+  for(const times of [[0,160,100,220],[0,160,160,220],[0,80,160,NaN]]){
+    const steering={start:0,center:0,low:-0.6,high:0.32}
+    const pedal={rest:0,deadline:30000}
+    for(const [index,time] of times.entries()){
+      recordSteeringTravel(steering,index===2?0.001:0,time)
+      samplePedalTravel(pedal,index===2?0.999:1,time)
+    }
+    assert(!steering.ready);assert(!pedal.held);assert.equal(pedal.full,undefined)
+    samplePedalTravel(pedal,0,260)
+    for(const time of [300,380,460,520]){
+      assert(recordSteeringTravel(steering,0,time))
+      samplePedalTravel(pedal,1,time)
+    }
+    assert(steering.ready);assert.equal(steering.low,-0.6);assert.equal(steering.high,0.32)
+    assert(pedal.held);assert.equal(pedal.full,1)
+    assert.match(pedalTravelIssue(pedal,1,519),/尚未稳定/)
+    for(const time of [560,640,720,800])samplePedalTravel(pedal,0,time)
+    assert.equal(returnedPedal(pedal,0,799),null)
+    assert.equal(returnedPedal(pedal,0,NaN),null)
+    assert.deepEqual(returnedPedal(pedal,0,800),{rest:0,full:1})
+  }
   const {combinedPedals,stablePedalPoint,sharesFullAxis}=await import('./controls.js')
   for(const [rest,throttle,brake] of [[0.125,0.75,-0.25],[-0.125,-0.75,0.25],[0,0.2,-0.2],[0.8,1,-1]]){
     const pair=combinedPedals(1,rest,throttle,brake)
@@ -909,7 +999,13 @@ async function unitDiagnostics(){
     for(const [time,value,axis=-1] of frames)identifyBinding(state,{buttons:[{value}],axes:[axis]},time)
     return matches
   }
-  assert.deepEqual(identify('throttle',[[10,1],[85,1,0.2],[110,1,0.8]]),['f0'])
+  const dualSignal=[[10,1],[85,1,0.2],[110,1,0.8]]
+  assert.deepEqual(identify('throttle',dualSignal),[])
+  const dualHold=[...dualSignal,[175,1,0.8],[205,1,0.8]]
+  assert.deepEqual(identify('throttle',dualHold),[])
+  assert.deepEqual(identify('throttle',[...dualHold,[230,1,0.8]]),['f0'])
+  assert.deepEqual(identify('throttle',[[10,0,1],[60,0,0.5],[110,0,0.9],[160,0,0.4]]),[])
+  assert.deepEqual(identify('brake',[[10,1],[130,1]]),[])
   assert.deepEqual(identify('brake',[[10,1],[50,1],[130,1]]),['b0'])
   assert.deepEqual(identify('brake',[[10,1],[40,0],[130,1]]),[])
   assert.deepEqual(identify('brake',[[10,1],[430,1]]),[])
@@ -917,6 +1013,10 @@ async function unitDiagnostics(){
   assert.deepEqual(identify('brake',shortTrigger),[])
   const shortRelease=[...shortTrigger,[520,0.02]]
   for(const field of ['brake','throttle']){
+    const threshold=[[10,0.59],[100,0.61],[190,0.59],[280,0.61],[330,0.59],[340,0.61],[350,0]]
+    assert.deepEqual(identify(field,threshold),[])
+    assert.deepEqual(identify(field,[...threshold,[385,0]]),['b0'])
+    assert.deepEqual(identify(field,[[10,0.59],[100,0.7],[180,0.8],[220,1]]),['b0'])
     assert.deepEqual(identify(field,shortRelease),[])
     assert.deepEqual(identify(field,[...shortRelease,[554,0.01]]),[])
     assert.deepEqual(identify(field,[...shortRelease,[555,0.01]]),['b0'])
@@ -924,8 +1024,24 @@ async function unitDiagnostics(){
     assert.deepEqual(identify(field,[...shortRelease,[534,0.04],[560,0.02],[595,0.02]]),['b0'])
     assert.deepEqual(identify(field,[...shortRelease,[800,0.02],[840,0.01]]),[])
     assert.deepEqual(identify(field,[...shortRelease,[540,NaN],[560,0.02],[600,0.02]]),[])
+    const aborted=[]
+    const reverse={field,reversePoints:[{},{}],note:{},saveReverse:{hidden:true},deadline:12000,finish:(code,hint)=>aborted.push([code,hint])}
+    const reverseSample=(time,first,second=0.9)=>identifyBinding(reverse,{buttons:[{value:first},{value:second}]},time)
+    for(const time of [10,90,170,250])reverseSample(time,0.82)
+    reverseSample(300,0.42);reverseSample(320,0.82)
+    assert.equal(reverse.reverseCapture,null)
+    for(const time of [350,430,510,590])reverseSample(time,0.19)
+    assert(reverse.saveReverse.hidden)
+    for(const time of [650,730,810,890])reverseSample(time,0.82)
+    assert(!reverse.saveReverse.hidden)
+    assert.match(reverse.note.textContent,/82\.0%.*19\.0%/)
+    reverseSample(900,0.24)
+    assert(reverse.saveReverse.hidden)
+    assert.deepEqual(aborted,[])
+    reverseSample(940,0.24,0.21)
+    assert.match(aborted[0][1],/多个扳机/)
   }
-  assert.deepEqual(identify('throttle',[...shortTrigger,[490,0.3,0.5],[510,0.35,0.9]]),['f0'])
+  assert.deepEqual(identify('throttle',[...shortTrigger,[490,0.3,0.5],[510,0.35,0.9],[540,0.35,0.9],[610,0.35,0.9],[630,0.35,0.9]]),['f0'])
   for(const field of ['brake','throttle']){
     const matches=[]
     const learning={field,buttons:[0,0],axes:[],note:{},deadline:12000,finish:code=>matches.push(code)}
@@ -942,12 +1058,41 @@ async function unitDiagnostics(){
   assert.deepEqual(identify('hand',[[10,1,0.7]]),['b0'])
   const shortPress=[[10,0,-0.75],[130,0,-0.76],[240,0,-0.75],[335,0,-0.75]]
   assert.deepEqual(identify('hand',shortPress,true),['f0'])
-  assert.deepEqual(identify('hand',[[10,1],[85,1,0.2],[110,1,0.8]],true),['f0'])
+  assert.deepEqual(identify('hand',[...dualHold,[230,1,0.8]],true),['f0'])
   assert.deepEqual(identify('brake',shortPress),['f0'])
   assert.deepEqual(identify('brake',shortPress.slice(0,3)),[])
+  const boundaryHold=[[0,0,-0.615],[70,0,-0.625],[160,0,-0.615],[240,0,-0.625],[320,0,-0.615],[389,0,-0.625]]
+  assert.deepEqual(identify('brake',boundaryHold),[])
+  assert.deepEqual(identify('brake',[...boundaryHold,[390,0,-0.615]]),['f0'])
   assert.deepEqual(identify('brake',[...shortPress.slice(0,3),[510,0,-0.75]]),[])
   assert.deepEqual(identify('brake',[...shortPress.slice(0,3),[330,0,-0.68]]),[])
-  assert.deepEqual(identify('brake',[[10,0,-0.75],[110,0,-0.44],[120,0,-0.42]]),['f0'])
+  const extending=[[10,0,-0.75],[110,0,-0.44],[120,0,-0.42],[180,0,-0.42]]
+  assert.deepEqual(identify('brake',[...extending,[229,0,-0.42]]),[])
+  assert.deepEqual(identify('brake',[...extending,[230,0,-0.42]]),['f0'])
+  for(const interruption of [[0,0],[-0.8,0],[0.8,0.8],[0,0.8],[0.25,0]]){
+    const matches=[]
+    const search={field:'steer',axes:[0,0],buttons:[],note:{},deadline:12000,finish:code=>matches.push(code)}
+    const turn=(time,axes=[0.8,0])=>identifyBinding(search,{axes,buttons:[]},time)
+    turn(10);turn(50);turn(105);turn(115,interruption)
+    turn(130,[0,0]);turn(150);turn(210);turn(265);turn(269)
+    assert.deepEqual(matches,[])
+    turn(270)
+    assert.deepEqual(matches,['a0'])
+  }
+  for(const [field,rest,full,code] of [['steer',0,-0.84,'i0'],['brake',1,-0.7,'r0'],['throttle',-1,0.8,'f0']]){
+    const matches=[]
+    const search={field,axes:[rest,NaN],buttons:[],note:{},deadline:12000,finish:code=>matches.push(code)}
+    const send=(time,axis)=>identifyBinding(search,{axes:[axis,axis],buttons:[]},time)
+    send(0,rest);send(40,full);send(80,NaN)
+    assert.match(search.note.textContent,/A0.*信号异常/)
+    for(const time of [120,180,240,300])send(time,full)
+    send(320,rest);send(600,rest);send(630,rest)
+    for(const time of [640,690,740,790])send(time,full)
+    assert.deepEqual(matches,[])
+    send(820,rest);send(855,rest)
+    for(const time of [860,910,960,1010])send(time,full)
+    assert.deepEqual(matches,[code])
+  }
   const shortSteering=[]
   const steeringSearch={field:'steer',buttons:[],axes:[0],note:{},deadline:12000,finish:code=>shortSteering.push(code)}
   for(const time of [0,120,240,360])identifyBinding(steeringSearch,{axes:[-0.23],buttons:[]},time)
@@ -1070,6 +1215,36 @@ async function unitDiagnostics(){
   assert.deepEqual(pedalRumble({slipRatio:-0.95},{brake:1}),{leftTrigger:0.75,rightTrigger:0})
   assert.deepEqual(pedalRumble({slipRatio:-0.95},{brake:0}),{leftTrigger:0,rightTrigger:0})
   assert.deepEqual(pedalRumble({tc:true},{speed:-8,reverseTime:1}),{leftTrigger:0.44,rightTrigger:0})
+  assert.deepEqual(pedalRumble({tc:true},{speed:-8,reversing:true}),{leftTrigger:0.44,rightTrigger:0})
+  assert.deepEqual(pedalRumble({tc:true},{speed:8,reversing:false,reverseTime:1}),{leftTrigger:0,rightTrigger:0.44})
+  const delayedTraction=(now,reversing=true)=>{
+    const state={pending:true},wheel={load:3000,staticLoad:3000,tc:true}
+    const sim={speed:-8,reversing:true,throttle:1,wheels:[wheel]}
+    assert.equal(drivingPulse(sim,state,0,1),null)
+    state.pending=false;wheel.tc=false;sim.reversing=reversing
+    return drivingPulse(sim,state,now,1)
+  }
+  assert.equal(delayedTraction(55).source,'倒车牵引力控制')
+  assert.equal(delayedTraction(56),null)
+  assert.equal(delayedTraction(10,false),null)
+  const brakeCue=(wheel,state={},now=0,brake=0.6)=>drivingPulse({speed:24,brake,wheels:[{load:3000,staticLoad:3000,...wheel}]},state,now,1)
+  const wetDisc={brakeEfficiency:0.91,rotorFilm:0.56},hotDisc={brakeEfficiency:0.72,rotorFilm:0}
+  const wetState={},hotState={}
+  assert.equal(brakeCue(wetDisc,wetState).source,'制动盘水膜')
+  assert.equal(brakeCue(wetDisc,wetState,500),null)
+  assert.equal(brakeCue(wetDisc,wetState,510,0),null)
+  assert.equal(brakeCue(wetDisc,wetState,580).duration,37)
+  assert.equal(brakeCue(hotDisc,hotState).source,'制动热衰减')
+  assert.equal(brakeCue(hotDisc,hotState,599),null)
+  assert.equal(brakeCue(hotDisc,hotState,600).duration,91)
+  for(const wheel of [wetDisc,hotDisc]){
+    assert.equal(brakeCue({...wheel,load:0}),null)
+    assert.equal(brakeCue({...wheel,abs:true}).source,'ABS')
+    assert.equal(brakeCue({...wheel,slipRatio:-0.95}).source,'抱死')
+    assert.equal(brakeCue(wheel,{},0,0),null)
+    assert.equal(brakeCue(wheel).throttlePulse,0)
+    assert(brakeCue(wheel).brakePulse>brakeCue(wheel,{},0,0.3).brakePulse)
+  }
   const road={width:5,yaw:0}
   const wall={speed:28,side:9.48,road,yaw:0,yawRate:0,lat:0,progress:12,path:{step:2,get:()=>road},car:{width:2,length:4}}
   const slide=changes=>drivingPulse({...wall,...changes},{},0,1)
@@ -1209,6 +1384,20 @@ async function unitDiagnostics(){
   flatState.pending=true;assert.equal(flat(544,-18),null)
   flatState.pending=false;assert.equal(flat(608,-17),null)
   assert.equal(flat(920,-4),null)
+  for(const direction of [1,-1]){
+    const delayed=(delay,phase)=>{
+      const wheel={...worn,rimSpeed:direction*20,flatAngle:0,spin:direction*0.4}
+      const pending={pending:true},sim={speed:direction*20,wheels:[wheel]}
+      assert.equal(drivingPulse(sim,pending,0,1),null)
+      wheel.spin=-direction*0.2
+      assert.equal(drivingPulse(sim,pending,10,1),null)
+      pending.pending=false;wheel.spin=-direction*phase
+      return drivingPulse(sim,pending,10+delay,1)
+    }
+    assert.equal(delayed(12,0.85).source,'胎面磨平')
+    assert.equal(delayed(12,1.7),null)
+    assert.equal(delayed(29,0.85),null)
+  }
   const stopState={},bump={compression:0.04,load:3100,staticLoad:3000,bumpVelocity:0.6,velocity:0.2}
   const bottom=(now,stop,wheel={},speed=30)=>drivingPulse({speed,wheels:[{...bump,...wheel,stop}]},stopState,now,1)
   assert.equal(bottom(0,0.8),null);assert.equal(bottom(16,0.85),null)
@@ -1222,6 +1411,25 @@ async function unitDiagnostics(){
   stopState.pending=true;assert.equal(bottom(380,1),null)
   stopState.pending=false;assert.equal(bottom(430,0.9).source,'悬架触底')
   assert.equal(bottom(540,0),null);assert.equal(bottom(820,0.8),null)
+  for(const [loadState,expected] of [[{load:undefined,staticLoad:undefined},'悬架触底'],[{load:0},undefined],[{airborne:true},undefined]]){
+    const state={}
+    const signal=stop=>({speed:30,wheels:[{...bump,...loadState,stop}]})
+    assert.equal(drivingPulse(signal(0),state,0,1),null)
+    assert.equal(drivingPulse(signal(0.8),state,20,1)?.source,expected)
+  }
+  for(const side of [0,1]){
+    const state={}
+    const compression=(now,first,second,rear)=>{
+      const stops=[first,second,rear,0]
+      const wheels=stops.map((value,index)=>({...bump,stop:side?stops[index^1]:value,front:index<2}))
+      return drivingPulse({speed:30,wheels},state,now,1)
+    }
+    assert.equal(compression(0,0,0,0),null)
+    assert.equal(compression(16,0.8,0,0)?.source,'悬架触底')
+    assert.equal(compression(40,0.8,0.8,0),null)
+    assert.equal(compression(116,0.8,0.8,0),null)
+    assert.equal(compression(140,0.8,0.8,0.9)?.source,'悬架触底')
+  }
   const hydro=sample({hydro:0.3})
   assert.equal(hydro.source,'水膜');assert(hydro.strong>hydro.weak)
   assert.equal(sample({hydro:0.01}),null)
@@ -1427,14 +1635,19 @@ async function simulationDiagnostics(all=false){
   let reverseCues=0
   for(const car of cars){
     const sim=new Drive(paths[0],car,{assist:false,stability:true,wet:true}),state={}
+    let lastIntervention=-Infinity
     sim.started=true
     for(let frame=0;frame<480;frame++){
       sim.tick(1/120,{throttle:0,brake:1,steer:0,hand:false})
-      const pulse=drivingPulse(sim,state,frame*1000/120,1)
-      if(!pulse||sim.reverseTime<=0.42)continue
+      const now=frame*1000/120
+      if(!sim.reversing||!sim.throttle)lastIntervention=-Infinity
+      if(sim.reversing&&sim.tc&&sim.wheels.some(wheel=>wheel.tc&&wheel.load>0))lastIntervention=now
+      const pulse=drivingPulse(sim,state,now,1)
+      if(!pulse||!sim.reversing)continue
       assert(!pulse.throttlePulse,car.name)
       if(pulse.source!=='倒车牵引力控制')continue
-      assert(sim.tc&&sim.speed<0&&pulse.brakePulse>0,car.name)
+      assert(now-lastIntervention<=55&&sim.speed<0&&pulse.brakePulse>0,car.name)
+      lastIntervention=-Infinity
       reverseCues++
     }
   }
@@ -1530,8 +1743,12 @@ async function simulationDiagnostics(all=false){
     sim.damage.corners=[0,1,0,0]
     wheel.lostCharge=0.8*wheel.pressureKPa/(wheel.gasTemp+273.15)
     sim.reset(true);sim.speed=21;sim.side=7.73-wheel.offset
-    for(let frame=0;frame<frequency/24;frame++)contactPatch(sim,1/frequency,bend,0,0)
-    assert(wheel.rimStrike<0.08);assert(wheel.rimStrikePeak>0.6)
+    for(let frame=0;frame<frequency/30;frame++)contactPatch(sim,1/frequency,bend,0,0)
+    const peak=wheel.rimStrikePeak
+    assert(peak>0.6,`${car.name} rim impact did not register at ${frequency} Hz`)
+    for(let frame=0;frame<frequency/60;frame++)contactPatch(sim,1/frequency,bend,0,0)
+    assert(wheel.rimStrike<0.08,`${car.name} rim impact did not settle by 50 ms at ${frequency} Hz`)
+    assert.equal(wheel.rimStrikePeak,peak)
     const pulse=drivingPulse(sim,{},0,1)
     assert.equal(pulse?.source,'轮圈冲击',`${car.name} at ${frequency} Hz`)
     assert.equal(pulse.duration,34);assert.equal(wheel.rimStrikePeak,0)
@@ -1671,7 +1888,7 @@ async function simulationDiagnostics(all=false){
     const compressionState={}
     let bottomed=0
     for(let frame=0;frame<1000;frame++){
-      formula.tick(1/120,{throttle:1,brake:0,steer:frame>=950?0.9:0,hand:false})
+      formula.tick(1/120,{throttle:1,brake:0,steer:0,hand:false})
       if(frame%interval!==phase)continue
       const pulse=drivingPulse(formula,compressionState,frame*1000/120,0.75)
       if(pulse?.source==='悬架触底')bottomed++
@@ -1738,6 +1955,21 @@ async function diagnostics(){
   const choose=(label,value)=>page.locator(`[aria-label="${label}"]`).selectOption(value)
   const read=label=>page.locator(`[aria-label="${label}"]`).inputValue()
   const learned=field=>page.waitForSelector(`#learn${field}[aria-pressed="false"]`,{timeout:16000})
+  const expectMotorResult=async (selector,message)=>{
+    await page.waitForSelector(`${selector}:enabled`,{timeout:4000})
+    assert.equal(await text('#padNote'),message)
+  }
+  const motorRejected='振动接口未接受此次请求，请检查浏览器权限或手柄连接。'
+  const stableBaseline=()=>page.evaluate(()=>new Promise(resolve=>{
+    let start=performance.now(),last=start,frames=0
+    function sample(now){
+      if(now-last>250){start=now;frames=0}
+      last=now
+      if(++frames>=5&&now-start>=300)resolve()
+      else requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+  }))
   const ready=()=>page.waitForFunction(()=>document.querySelector('#loading')?.hidden&&document.querySelector('#device')?.textContent.includes('已连接'))
   const idle={axes:[0,0,0,0],buttons:{0:0,6:0,7:0}}
   try{
@@ -1750,8 +1982,12 @@ async function diagnostics(){
       window.effects=[];window.motorResets=0
       window.testPad={id:'Standard Pad 1',mapping:'standard',index:0,connected:true,timestamp:0,axes:[0,0,0,0],
         buttons:Array.from({length:17},()=>({pressed:false,touched:false,value:0})),
-        vibrationActuator:{type:'dual-rumble',effects:['dual-rumble'],reset:async()=>{window.motorResets++},playEffect:async(type,settings)=>{
+        vibrationActuator:{type:'dual-rumble',effects:['dual-rumble'],reset:async()=>{
+          window.motorResets++
+          window.finishMotor?.('preempted');window.finishMotor=null
+        },playEffect:async(type,settings)=>{
           window.effects.push({type,...settings})
+          if(window.holdMotor&&settings.duration)return new Promise(resolve=>{window.finishMotor=resolve})
           return 'complete'
         }}}
       Object.defineProperty(navigator,'getGamepads',{value:()=>{
@@ -1828,7 +2064,9 @@ async function diagnostics(){
     assert.equal(await page.locator('#mapthrottle option[value="p2"]').count(),0)
     await page.click('#combinedPedals summary')
     await input({axes:[0,0.125]})
+    await stableBaseline()
     await page.click('#combinedDetect')
+    assert.equal(await page.locator('#combinedDetect').getAttribute('aria-pressed'),'true')
     await input({axes:[0,-0.75]})
     await page.waitForSelector('#combinedDetect[aria-pressed="false"]')
     assert.equal(await page.locator('#combinedAxis').inputValue(),'1')
@@ -1958,6 +2196,25 @@ async function diagnostics(){
     assert.equal(report.buttons[13].presses,1);assert.equal(report.inputs.throttle.output,0.63)
     assert.equal(report.trace.output.throttle.at(-1),0.63);assert.equal(report.trace.offsetMs.at(-1),0)
     assert(report.vibration.dualRumble)
+    await page.evaluate(()=>{
+      const update=()=>{
+        window.testPad.timestamp=performance.now()-5
+        window.timestampFrame=requestAnimationFrame(update)
+      }
+      update()
+    })
+    await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('主设备时间戳更新 '))
+    const {timing}=await saveReport()
+    assert.equal(timing.timestamp.status,'ready')
+    assert(timing.timestamp.observedHz>0&&timing.timestamp.observedHz<=timing.observedHz)
+    assert(timing.timestamp.medianAgeMs>=5&&timing.timestamp.p95AgeMs>=timing.timestamp.medianAgeMs)
+    await page.evaluate(()=>cancelAnimationFrame(window.timestampFrame))
+    await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('主设备时间戳更新次数不足'))
+    const stalled=(await saveReport()).timing
+    assert.equal(stalled.timestamp.status,'sparse')
+    assert.equal(stalled.timestamp.observedHz,null);assert.equal(stalled.timestamp.medianAgeMs,null)
+    assert(stalled.observedHz>0)
+    console.log('Browser cadence remained available after a stopped Gamepad timestamp cleared its rate and age')
     await page.check('#reportIdentity')
     assert.equal((await saveReport()).deviceId,'Standard Pad 1')
     assert(!await page.isChecked('#reportIdentity'))
@@ -1969,7 +2226,9 @@ async function diagnostics(){
     await input({axes:[0.04,0,0,0],buttons:{0:0,6:0.05,7:0.04}})
     await page.click('#resetDiagnostics')
     await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('中点偏差 0.040'))
-    assert.match(await text('#diagnostics'),/浏览器采样 \d+ 次，间隔中位数/)
+    assert.match(await text('#diagnostics'),/浏览器采样 \d+ 次，约 [\d.]+ Hz，间隔中位数/)
+    assert.match(await text('#diagnostics'),/主设备时间戳/)
+    assert.match(await text('#diagnostics'),/无法测量硬件轮询率或按键到画面的实际延迟/)
     assert.match(await text('#diagnostics'),/油门 B7.*峰峰值 0.000/)
     assert.match(await text('#diagnostics'),/当前偏差 0\.040/)
     assert.match(await text('#diagnostics'),/油门 B7.*原始 0\.040.*校准后 4\.0%/)
@@ -1999,13 +2258,16 @@ async function diagnostics(){
     await page.click('#resetDiagnostics')
     assert.equal(await text('#sensorSnapshot'),savedSnapshot)
     await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('油门 B7　峰峰值 0.000'))
-    assert.match(await text('#diagnostics'),/按键采样：尚无按键操作/)
+    const idleTriggers=await text('#diagnostics')
+    assert.match(idleTriggers,/B6 按下 0 次 \/ 松开 0 次 · 峰值 0\.050 · 未达到 50% 采样阈值/)
+    assert.match(idleTriggers,/B7 按下 0 次 \/ 松开 0 次 · 峰值 0\.040 · 未达到 50% 采样阈值/)
     await input({axes:[0.06,0,0,0],buttons:{7:0.09}})
     await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('油门 B7　峰峰值 0.050'))
     assert.match(await text('#diagnostics'),/静置/)
     await input({buttons:{7:0.012,6:0.005}})
     await page.click('#resetDiagnostics')
     await page.waitForSelector('#applyDeadthrottle:visible')
+    assert.match(await text('#diagnostics'),/按键采样：尚无按键操作/)
     assert.equal(await text('#applyDeadthrottle'),'采用油门死区 2%')
     assert.equal(await text('#applyDeadbrake'),'采用刹车死区 1%')
     await page.evaluate(()=>{
@@ -2041,7 +2303,13 @@ async function diagnostics(){
     await page.click('#learnhand')
     await page.click('#sensorPanel summary')
     await page.waitForFunction(()=>!document.querySelector('#captureSensors').disabled)
-    await page.evaluate(()=>window.dispatchEvent(new Event('blur')))
+    await page.evaluate(()=>{
+      window.holdMotor=true
+      document.querySelector('#vibrate').click()
+      if(!window.finishMotor)throw Error('Missing active vibration before blur')
+      window.dispatchEvent(new Event('blur'))
+      window.holdMotor=false
+    })
     assert(await page.locator('#captureSensors').isDisabled())
     assert(await page.locator('#sensorMeters').isHidden())
     assert.match(await text('#sensorSnapshot'),/失焦前/)
@@ -2055,30 +2323,40 @@ async function diagnostics(){
     await page.click('#readInputs');assert.match(await text('#readingSummary'),/油门 100%，需先松开/)
     assert.match(await text('#readingSummary'),/转向向左 100%，请先回正/)
     await input({buttons:{0:0,6:0.09,7:0.1}})
-    assert.match(await text('#inputRecovery'),/松开油门，曲线处理前的行程低于 10%/)
+    assert.match(await text('#inputRecovery'),/松开油门、刹车.*低于 3%/)
+    await input({buttons:{6:0.029,7:0.03}})
+    assert.match(await text('#inputRecovery'),/松开油门。.*低于 3%/)
     await input(idle);await page.waitForSelector('#inputRecovery',{state:'hidden'})
     await page.evaluate(()=>{window.testPad.vibrationActuator=null})
     await page.click('#vibrate')
     await page.waitForFunction(()=>document.querySelector('#padNote').textContent.includes('未提供'))
-    assert.equal(await page.evaluate(()=>window.effects.length),2)
+    assert.equal(await page.evaluate(()=>window.effects.length),3)
     await page.evaluate(()=>{
       window.pulses=[]
-      window.testPad.hapticActuators=[{pulse:async(strength,duration)=>{window.pulses.push([strength,duration]);return true}}]
+      window.testPad.hapticActuators=[{pulse:async(strength,duration)=>{
+        window.pulses.push([strength,duration])
+        if(window.pulses.length===2)return new Promise(resolve=>{window.finishPulse=resolve})
+        if(!duration)window.finishPulse?.(false)
+        return true
+      }}]
     })
     await page.click('#vibrate')
+    await page.waitForFunction(()=>document.querySelector('#padNote').textContent.includes('单马达接口已响应'))
+    await page.click('#vibrate')
     await page.locator('[aria-label="路感振动"]').uncheck()
-    assert.deepEqual(await page.evaluate(()=>window.pulses),[[0.6,250],[0,0]])
+    assert.deepEqual(await page.evaluate(()=>window.pulses),[[0.6,250],[0.6,250],[0,0]])
     await page.locator('[aria-label="路感振动"]').check()
     await page.evaluate(()=>{window.testPad.vibrationActuator={playEffect:async()=>{throw new Error('Unsupported')}}})
     await page.click('#vibrate')
     assert.deepEqual(await page.evaluate(()=>window.pulses.at(-1)),[0.6,250])
     await page.evaluate(()=>{window.testPad.vibrationActuator={playEffect:()=>new Promise(()=>{})}})
     await page.click('#vibrate')
-    await page.waitForFunction(()=>!document.querySelector('#vibrate').disabled,null,{timeout:4000})
-    assert.match(await text('#padNote'),/已停止/)
+    await expectMotorResult('#vibrate','设备在 900 毫秒内没有响应，已停止试振。请检查手柄连接。')
     assert(await page.locator('#pulsePreview').isEnabled())
     await page.evaluate(()=>{window.testPad.vibrationActuator={playEffect:async()=>'preempted'}})
-    await page.click('#vibrate');assert.equal(await page.evaluate(()=>window.pulses.length),3)
+    await page.click('#vibrate')
+    await expectMotorResult('#vibrate','试振被其他振动请求中断，请稍后重试。')
+    assert.equal(await page.evaluate(()=>window.pulses.length),4)
     await page.click('#sensorPanel summary')
     await page.waitForFunction(()=>!document.querySelector('#captureSensors').disabled)
     const {responses,lastCommand}=(await saveReport()).vibration
@@ -2166,7 +2444,7 @@ async function diagnostics(){
     await page.click('#sensorPanel summary')
     await page.evaluate(()=>{window.rejectTrigger=true})
     await page.click('#testleftTrigger')
-    await page.waitForFunction(()=>document.querySelector('#padNote').textContent.includes('未完成'))
+    await expectMotorResult('#testleftTrigger',motorRejected)
     assert.equal(await page.evaluate(()=>window.triggerCommands.length),3)
     await page.selectOption('#pulseType','ABS');await page.click('#pulsePreview')
     await page.waitForFunction(()=>document.querySelector('#padNote').textContent.includes('已改用握把双马达'))
@@ -2185,7 +2463,12 @@ async function diagnostics(){
       return page.evaluate(()=>window.triggerCommands.at(-1))
     }
     const previews=await page.locator('#pulseType option').evaluateAll(options=>options.map(option=>option.value))
-    assert.equal(new Set(previews).size,28)
+    assert.deepEqual(previews,[
+      '路肩','草地','缓冲区','换挡','轮圈受损','悬架触底','ABS','牵引力控制','抱死','滑移','水膜','擦墙','碰撞',
+      '胎面磨平','胎面泥沙','轮胎失压','轮圈冲击','制动盘水膜','制动热衰减','倒车牵引力控制',
+      '坡底增载','坡顶卸载','转向回正','向左跑偏','向右跑偏','DRS 就绪','方向盘打满','植草砖',
+      '砂石','稳定辅助减压','起步空转','恢复抓地','车轮落地','前轮侧滑','后轮侧滑'
+    ])
     for(const source of previews){
       const count=await page.evaluate(()=>window.triggerCommands.length)
       const effect=await previewEffect(source)
@@ -2201,6 +2484,10 @@ async function diagnostics(){
     assert.equal((await previewEffect('坡底增载')).duration,86)
     assert.equal((await previewEffect('坡顶卸载')).duration,42)
     const reverseCue=await previewEffect('倒车牵引力控制')
+    for(const source of ['制动盘水膜','制动热衰减']){
+      const cue=await previewEffect(source)
+      assert(cue.leftTrigger>0);assert.equal(cue.rightTrigger,0)
+    }
     assert(reverseCue.leftTrigger>0);assert.equal(reverseCue.rightTrigger,0)
     assert(leftCue.strongMagnitude>leftCue.weakMagnitude)
     assert.equal(leftCue.strongMagnitude,rightCue.weakMagnitude)
@@ -2227,7 +2514,7 @@ async function diagnostics(){
       window.secondPad.vibrationActuator={playEffect:async()=>false,pulse:async()=>{window.pulseFallback++;return true}}
     })
     await page.click('#teststrong')
-    await page.waitForFunction(()=>document.querySelector('#padNote').textContent.includes('未完成'))
+    await expectMotorResult('#teststrong',motorRejected)
     assert.equal(await page.evaluate(()=>window.pulseFallback),0)
     await page.evaluate(()=>{window.secondPad.vibrationActuator=window.savedMotor})
     console.log('Grip channels isolated, independent gains and no single-motor substitution passed')
@@ -2321,14 +2608,30 @@ async function diagnostics(){
     assert.equal(await text('#meterbrake'),'27%')
     assert.match(await text('#meterSource'),/接口 4/)
     await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('分体油门 B7　原始 0.620'))
+    await page.evaluate(()=>{
+      const update=()=>{
+        window.secondPad.timestamp=performance.now()-8
+        window.pedalFrame=requestAnimationFrame(update)
+      }
+      update()
+    })
+    await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('分体踏板时间戳更新 '))
     const pairedReport=await saveReport()
+    assert.equal(pairedReport.pedals.timestamp.status,'ready')
+    assert(pairedReport.pedals.timestamp.medianAgeMs>=8)
+    assert.equal(pairedReport.timing.timestamp.observedHz,null)
     assert.equal(pairedReport.pedals.inputs.throttle.output,0.62)
     assert.equal(pairedReport.pedals.inputs.brake.output,0.27)
     await page.waitForFunction(()=>document.querySelector('#tracethrottle').getAttribute('d')?.endsWith('400.0 14.2'))
-    await page.evaluate(()=>{window.secondPad.connected=false});await input({})
+    await page.evaluate(()=>{cancelAnimationFrame(window.pedalFrame);window.secondPad.connected=false});await input({})
     assert.equal(await page.inputValue('#pedalSource'),'-2');assert.match(await text('#pedalReading'),/归零/)
     assert.equal(await text('#meterthrottle'),'断开');assert.equal(await page.getAttribute('#tracethrottle','d'),'')
     assert.match(await text('#sensorSnapshot'),/分体踏板.*62%.*27%/)
+    const pedalSnapshot=await saveReport(true)
+    assert.equal(pedalSnapshot.captureReason,'踏板断开前')
+    assert.equal(pedalSnapshot.pedals.timestamp.status,'ready')
+    assert(pedalSnapshot.pedals.timestamp.medianAgeMs>=8)
+    assert.equal(pedalSnapshot.timing.timestamp.observedHz,null)
     await page.click('#sensorPanel summary')
     await page.evaluate(()=>{window.secondPad.connected=true});await input({})
     assert.equal(await page.inputValue('#pedalSource'),'-2')
@@ -2363,7 +2666,7 @@ async function diagnostics(){
     assert(await page.locator('#applyDead').isDisabled())
     assert(await page.locator('#useDiagnosticCenter').isDisabled())
     await page.click('#sensorPanel summary')
-    assert(await page.locator('#zero').isEnabled())
+    await page.waitForSelector('#zero:enabled')
     await input({axes:[0,0,0,0]});assert.equal(await text('#outsteer'),'0%')
     await page.evaluate(()=>{
       window.originalSave=Storage.prototype.setItem
@@ -2380,6 +2683,14 @@ async function diagnostics(){
     await input({id:'Standard Pad 1',...idle})
     console.log('Duplicate pads, port changes, corrupt profiles, blur reset and sensor recovery passed')
     await input({buttons:{7:0.12,6:0.92}})
+    await page.waitForSelector('#calibrateThrottle:enabled')
+    await page.evaluate(()=>{
+      window.testPad.buttons[7].value=0.48
+      document.querySelector('#calibrateThrottle').click()
+      window.testPad.buttons[7].value=0.12
+    })
+    assert.match(await text('#rangeNote'),/还不稳定/)
+    assert(await page.locator('#cancelPedal').isHidden())
     await page.click('#calibrateThrottle');await page.click('#cancelPedal')
     assert.match(await text('#rangeNote'),/校准已取消/)
     assert(await page.locator('#cancelPedal').isHidden())
@@ -2400,9 +2711,13 @@ async function diagnostics(){
     await input({buttons:{7:0.88}});await input({buttons:{7:0.39}})
     await page.click('#calibrateThrottle');assert.match(await text('#rangeNote'),/低于刚才/)
     assert(await page.locator('#cancelPedal').isVisible())
-    await input({buttons:{7:0.88}});await page.click('#calibrateThrottle')
+    await input({buttons:{7:0.88}})
+    await page.waitForFunction(()=>document.querySelector('#rangeNote').textContent.includes('已采到油门'))
+    await page.click('#calibrateThrottle')
     await input({});assert.match(await text('#inputRecovery'),/松开油门/)
-    await page.click('#calibrateBrake');await input({buttons:{6:0.08}});await page.click('#calibrateBrake')
+    await page.click('#calibrateBrake');await input({buttons:{6:0.08}})
+    await page.waitForFunction(()=>document.querySelector('#rangeNote').textContent.includes('已采到刹车'))
+    await page.click('#calibrateBrake')
     await input({buttons:{7:0.31,6:0.71}})
     assert.match(await text('#inputRecovery'),/松开油门、刹车/)
     await input({buttons:{7:0.12,6:0.92}});assert(await page.locator('#inputRecovery').isHidden())
@@ -2438,12 +2753,34 @@ async function diagnostics(){
     assert.equal(await text('#outthrottle'),'50%')
     await page.click('#clearRanges');await input(idle)
     console.log('Trigger calibration, reverse travel, clamping, device isolation and clear passed')
+    await input({buttons:{4:0.92}});await page.check('#reverseLearn')
+    await page.click('#learnbrake')
+    await page.waitForFunction(()=>document.querySelector('#bindings').textContent.includes('只将刹车扳机按到底'))
+    await input({buttons:{4:0.08}})
+    await page.waitForFunction(()=>document.querySelector('#bindings').textContent.includes('已采到反向刹车 B4'))
+    await input({buttons:{4:0.92}});await page.waitForSelector('#saveReversebrake:visible')
+    assert.equal(await read('刹车'),'b6')
+    await page.evaluate(()=>{
+      window.testPad.buttons[4].value=0.37
+      document.querySelector('#saveReversebrake').click()
+      window.testPad.buttons[4].value=0.92
+    })
+    assert.equal(await read('刹车'),'b6')
+    await page.click('#saveReversebrake');await learned('brake')
+    assert.equal(await read('刹车'),'b4')
+    await input({buttons:{4:0.92}});assert.equal(await text('#outbrake'),'0%')
+    await input({buttons:{4:0.5}});assert.equal(await text('#outbrake'),'50%')
+    await input({buttons:{4:0.08}});assert.equal(await text('#outbrake'),'100%')
+    await input({buttons:{4:0.92}});await page.click('#learnbrake');await page.uncheck('#reverseLearn')
+    await learned('brake');assert.equal(await read('刹车'),'b4')
+    await choose('刹车','b6');await input({buttons:{4:0}})
+    console.log('Reversed analog button discovery, preview, live recheck, cancellation and pedal output passed')
     await choose('转向','i2');await choose('油门','f1')
     const jumpAndClick=(value,selector)=>page.evaluate(({value,selector})=>{
       window.testPad.axes[2]=value
       document.querySelector(selector).click()
     },{value,selector})
-    await input({axes:[0,0.5,0,0]});await jumpAndClick(0.4,'#zero')
+    await input({axes:[0,0.5,0,0]});await page.waitForSelector('#zero:enabled');await jumpAndClick(0.4,'#zero')
     assert.match(await text('#steerNote'),/还不稳定/)
     await input({axes:[0,0.5,0.2,0]});await page.click('#zero');await input({})
     assert.equal(await text('#outsteer'),'0%');assert.equal(await text('#outthrottle'),'75%')
@@ -2453,7 +2790,8 @@ async function diagnostics(){
     assert(await page.locator('#applyTravel').isDisabled())
     await page.click('#startTravel');assert(await page.locator('#applyTravel').isHidden())
     assert.match(await text('#steerNote'),/左 1\.000/)
-    await input({axes:[0,0.5,0.2,0]});await page.click('#startTravel')
+    await input({axes:[0,0.5,0.2,0]});await stableBaseline();await page.click('#startTravel')
+    assert.equal(await page.getAttribute('#startTravel','aria-pressed'),'true')
     await input({axes:[0,0.5,-0.6,0]})
     await page.waitForFunction(()=>document.querySelector('#travelNote').textContent.includes('右 -0.600'))
     assert.match(await text('#travelNote'),/向左打满/)
@@ -2469,7 +2807,7 @@ async function diagnostics(){
     assert.match(await text('#steerNote'),/左 0\.800.*中 0\.200.*右 -0\.600/)
     await page.click('#steerLeft');assert.match(await text('#steerNote'),/打满/)
     await jumpAndClick(1,'#steerLeft');assert.match(await text('#steerNote'),/还不稳定/)
-    await input({axes:[0,0.5,1,0]});await disconnectedClick('#steerLeft')
+    await input({axes:[0,0.5,1,0]});await page.waitForSelector('#steerLeft:enabled');await disconnectedClick('#steerLeft')
     await input({});assert.match(await text('#steerNote'),/左 0\.800/)
     await input({axes:[0,0.5,0.8,0]});await page.click('#steerLeft');await input({})
     assert.equal(await text('#outsteer'),'-100%')
@@ -2485,8 +2823,11 @@ async function diagnostics(){
     assert(await page.locator('#useDiagnosticCenter').isDisabled())
     await page.click('#sensorPanel summary')
     await page.click('#startTravel');assert.match(await text('#travelNote'),/先回正/)
-    await page.click('#zero');assert.match(await text('#steerNote'),/左 1\.000.*中 0\.225.*右 -0\.600.*最左/)
-    await input({axes:[0,0.5,0.2,0]});await page.click('#zero')
+    await page.click('#zero');assert.match(await text('#steerNote'),/新中点距已记录端点不足 0\.1，原中点和行程已保留/)
+    await input({axes:[0,0.5,0.32,0]});assert.equal(await text('#outsteer'),'-100%')
+    await input({axes:[0,0.5,-0.6,0]});assert.equal(await text('#outsteer'),'100%')
+    await input({axes:[0,0.5,0.2,0]});assert.equal(await text('#outsteer'),'0%')
+    await stableBaseline();await page.click('#zero')
     await input({axes:[0,0.5,0.8,0]});await page.click('#steerLeft')
     await input({axes:[0,0.5,0.5,0]})
     const halfTravel=Math.round(100*((0.5-0.07)/(1-0.07))**1.35)
@@ -2570,8 +2911,21 @@ async function diagnostics(){
     assert(await page.locator('#wheelTravelNote').isHidden())
     assert(await page.locator('#zero').isDisabled())
     console.log('Asymmetric reversed axis, calibrated midpoint, range persistence and unbound steering passed')
+    await input({axes:[-0.3,-1,0.08,1]})
     await input({axes:[0.02,-1,0.08,1],buttons:{11:1}})
-    await page.click('#learnsteer')
+    await stableBaseline();await jumpAndClick(0.55,'#learnsteer')
+    await page.waitForFunction(()=>document.querySelector('#bindings').textContent.includes('A2 尚未回正'))
+    assert.match(await text('#bindings'),/A2 尚未回正.*请先回正至 0\.080/)
+    await input({axes:[0.02,-1,0.08,1]})
+    await page.waitForFunction(()=>!document.querySelector('#bindings').textContent.includes('A2 尚未回正'))
+    assert.equal(await read('转向'),'-')
+    await input({axes:[NaN,-1,0.08,1]})
+    assert.match(await text('#bindings'),/A0 信号异常/)
+    await input({axes:[0.95,-1,0.08,1]})
+    assert.match(await text('#bindings'),/A0 尚未回正.*请先回正至 0\.020/)
+    await input({axes:[0.02,-1,0.08,1]})
+    await page.waitForFunction(()=>!document.querySelector('#bindings').textContent.includes('A0 尚未回正'))
+    assert.equal(await read('转向'),'-')
     await input({axes:[-0.07,-0.96,0.16,0.98]})
     assert.equal(await read('转向'),'-')
     await input({axes:[0.88,-1,-0.8,1]})
@@ -2579,8 +2933,10 @@ async function diagnostics(){
     assert.match(await text('#bindings'),/同时变化，请仅操作目标轴/)
     await input({axes:[0,-1,-0.8,1]});await learned('steer')
     assert.equal(await read('转向'),'i2')
+    await stableBaseline()
     await page.click('#learnbrake');await input({axes:[0,-1,-0.8,-0.8]});await learned('brake')
     assert.equal(await read('刹车'),'r3')
+    await stableBaseline()
     await page.click('#learnthrottle');await input({axes:[0,0.75,-0.8,-0.8],buttons:{7:1}});await learned('throttle')
     assert.equal(await read('油门'),'f1')
     await input({buttons:{7:0}})
@@ -2643,9 +2999,12 @@ async function diagnostics(){
     assert(await page.locator('.speed').evaluate(node=>node.hidden))
     await tap(3)
     assert(!await page.locator('.speed').evaluate(node=>node.hidden))
-    const beforePause=await page.evaluate(()=>window.motorResets)
+    const beforePause=await page.evaluate(()=>{window.holdMotor=true;return window.motorResets})
+    await input({buttons:{7:1}})
+    await page.waitForFunction(()=>!!window.finishMotor)
     await input({buttons:{9:1,1:1}});await input({buttons:{9:0,1:0}});await page.waitForSelector('dialog[open]')
     assert(await page.evaluate(()=>window.motorResets)>beforePause)
+    await input(idle)
     await tap(9);await page.waitForSelector('dialog[open]',{state:'detached'})
     const afterPause=await page.evaluate(()=>window.effects.length)
     await input({buttons:{7:1}})
@@ -2653,18 +3012,21 @@ async function diagnostics(){
     const resetCount=await page.evaluate(()=>window.motorResets)
     await input({connected:false});await page.waitForSelector('dialog[open]')
     assert(await page.evaluate(()=>window.motorResets)>resetCount)
+    await page.evaluate(()=>{window.holdMotor=false})
     const disconnected=await text('#title')
     await input({connected:true,axes:[0.65,0,0,0],buttons:{7:1,9:1}})
     assert(await page.locator('dialog[open]').isVisible())
     assert.equal(await text('#title'),'手柄已连接')
     assert.match(await text('#reconnectStatus'),/转向轴回正.*松开油门/)
     await input({axes:[0,0,0,0],buttons:{9:0}})
-    await page.waitForFunction(()=>document.querySelector('#reconnectStatus').textContent==='请先松开油门。')
+    await page.waitForFunction(()=>/（接口 1，配置 1）。请先松开油门。$/.test(document.querySelector('#reconnectStatus').textContent))
     await tap(9);await page.waitForSelector('dialog[open]',{state:'detached'})
     assert.equal(await page.locator('#gas').evaluate(node=>parseFloat(node.style.width)),0)
     await input({buttons:{7:0.1}});await input({buttons:{7:0.8}})
     assert.equal(await page.locator('#gas').evaluate(node=>parseFloat(node.style.width)),0)
     await input({buttons:{7:0.09}});await input({buttons:{7:0.75}})
+    assert.equal(await page.locator('#gas').evaluate(node=>parseFloat(node.style.width)),0)
+    await input({buttons:{7:0.029}});await input({buttons:{7:0.75}})
     await page.waitForFunction(()=>parseFloat(document.querySelector('#gas').style.width)>35)
     await page.keyboard.down('w')
     await input({buttons:{7:NaN}});await input({buttons:{7:0.85}})

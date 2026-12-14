@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,noseRoundel,marking,mirrorMount} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,noseRoundel,marking,ovalMirror} from './coachkit.js'
 
 const shell=[
   [-2.047,0.654,0.362,0.424,0.092],[-1.981,0.729,0.417,0.514,0.094],[-1.819,0.82,0.452,0.618,0.098],
@@ -28,7 +28,7 @@ export function maranello(config){
   })
   const {inlet,grate,lens,grid,trim,line,oval,border,duct,outlet,cap,wall,face,cabin,nose,tail}=kit
   const enamel=steel(0xf7f1e5,0.16,0.31),gasket=steel(0x111315,0.097,0.549),amber=steel(0xd27216,0.416,0.217),ruby=steel(0x800a13,0.51,0.152)
-  const {roof,pillar}=cabin(canopy,[[-1.113,-1.029,gasket],[-1.029,-0.242,glass],[-0.242,-0.217,gasket],[-0.217,0.331,paint],[0.331,0.364,black],[0.364,1.396,glass],[1.396,1.451,paint]],depth=>0.346*hump((depth+0.978)*2.027)-0.101*hump((depth-1.089)*2.436),depth=>0.894-0.163*ease((depth-0.444)/0.756),0.078)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.113,-1.029,gasket],[-1.029,-0.242,glass],[-0.242,-0.217,gasket],[-0.217,0.331,paint],[0.331,0.364,black],[0.364,1.396,glass],[1.396,1.451,paint]],depth=>0.346*hump((depth+0.978)*2.027)-0.101*hump((depth-1.089)*2.436),depth=>0.894-0.163*ease((depth-0.444)/0.756),0.078)
   interior.fit(kit,roof,pillar)
   if(!low){
     const wrinkle=steel(0x841d16,0.331,0.561),brass=steel(0xbb8e4e,0.771,0.274)
@@ -68,23 +68,21 @@ export function maranello(config){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.009:0)+push)
     grid(glass,59,28,window);border(gasket,0.01,window,49,24)
     trim(silver,0.004,along=>window(along,0.983,0.008),36)
-    trim(gasket,0.009,ratio=>window(0.78-0.088*ratio,ratio,0.008),23)
+    const post=windowUV(0.692,1)[0]
+    interior.post(kit,pillar,side,windowUV(0.78,0)[0],post,0.018,gasket)
     if(!low){
-      const slider=(along,ratio)=>window(0.28+0.342*along,0.371+0.477*ratio,0.006)
-      border(silver,0.003,slider,18,15)
+      interior.slider(kit,(along,ratio,push=0)=>window(0.28+0.342*along,0.371+0.477*ratio,0.006+push))
       for(let stud=1;stud<15;stud++)oval(silver,window(stud/15,0.975,0.013),[0.004,0.005,0.005])
     }
     trim(paint,0.014,along=>roof(side,mix(-0.971,0.742,along),0.999,0.002),49)
     trim(silver,0.004,along=>roof(side,mix(-1.011,-0.242,along),0.964,0.005),29)
     trim(black,0.003,along=>roof(side,mix(-0.213,0.334,along),0.332,0.002),27)
     trim(black,0.003,ratio=>roof(side,0.334,0.332+ratio*0.669,0.002),18)
-    trim(black,0.003,ratio=>wall(side,-0.721+ratio*0.157,0.197+ratio*0.274,0.004),21)
-    trim(black,0.003,along=>wall(side,-0.721+along*0.924,0.197,0.003),24)
-    trim(black,0.003,ratio=>wall(side,0.203+ratio*0.237,0.197+ratio*0.309,0.004),21)
-    trim(silver,0.008,along=>wall(side,0.237+along*0.102,0.498,0.011),11)
+    doorJoints(side,0.197,[[-0.721,-0.564,-0.747,0.011],[0.203,0.44,post,0.007]])
+    interior.latch(kit,side,0.288,0.46,0.102)
     const mount=cap(side,-0.697,0.938,0.002),mirror=[0.884*side,0.759,-0.608]
-    mirrorMount(config.parent,side,mount,mirror,[side*0.884,0.759,-0.507],0.057,0.05)
-    line(silver,0.014,mount,mirror);oval(paint,mirror,[0.064,0.058,0.108]);oval(silver,[side*0.884,0.759,-0.543],[0.057,0.05,0.036])
+    ovalMirror(kit,config,side,paint,mount,mirror,[side*0.884,0.759,-0.507],[0.064,0.058,0.108],[0.057,0.05],{sweep:0.304})
+    line(silver,0.014,mount,mirror)
     const light=(around,ratio,lift=0)=>{
       const angle=2*Math.PI*around,depth=-1.814+0.219*ratio*Math.cos(angle)
       return cap(side,depth,0.8+0.169*ratio*Math.sin(angle),0.011+lift)

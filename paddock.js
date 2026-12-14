@@ -319,7 +319,7 @@ function timingFeed(release){
     ctx.fillStyle='#f1faff';ctx.font='bold 24px Arial';ctx.fillText(sim.finished?'FINISH':sim.settings.race?'P'+sim.racePosition:'PIT   /   LIVE',15,27);ctx.fillText('LAP  '+String(sim.lap).padStart(2,'0'),371,27)
     ctx.fillStyle=valid?'#ecf8ff':'#ff9c85';ctx.font='bold 22px Consolas';ctx.fillText((showLast?'LAST ':'TIME ')+clock,176,27,175)
     ctx.font='bold 42px Consolas';ctx.fillText(String(speed).padStart(3,'0')+' KM/H',17,88)
-    ctx.fillStyle='#efb236';ctx.fillText('G '+(sim.speed<0?'R':sim.gear),400,88)
+    ctx.fillStyle='#efb236';ctx.fillText('G '+(sim.reversing?'R':sim.gear),400,88)
     ctx.fillStyle='#2d4554'
     for(let line=0;line<5;line++)ctx.fillRect(13,105+line*26,484,2)
     for(let line=0;line<13;line++)ctx.fillRect(13+line*40,105,2,106)
@@ -798,7 +798,38 @@ function headsetCrew(){
   return {geometry,material,driver}
 }
 
+function foldedBench(wet,release){
+  const outline=[[-.5,-.5],[-.5,.27],[-.456,.473],[-.39,.5],[-.14,.5],[-.125,.424],[-.11,.5],[.11,.5],[.125,.424],[.14,.5],[.39,.5],[.456,.473],[.5,.27],[.5,-.5],[.42,-.5],[.42,-.32],[.461,-.32],[.461,.27],[-.461,.27],[-.461,-.32],[-.42,-.32],[-.42,-.5]]
+  const contour=outline.map(corner=>new T.Vector2(...corner)),caps=T.ShapeUtils.triangulateShape(contour,[])
+  const vertices=[],colors=[],indices=[]
+  function corner(index,along,tone){
+    vertices.push(...outline[index],along)
+    colors.push(tone,tone,tone)
+  }
+  for(let index=0;index<outline.length;index++){
+    const next=(index+1)%outline.length,base=vertices.length/3
+    const shade=vertex=>index>12?.39:vertex===5||vertex===8?.62:outline[vertex][1]<0?.54:1
+    for(const vertex of [index,next])for(const end of [-.5,.5])corner(vertex,end,shade(vertex))
+    indices.push(base,base+1,base+2,base+2,base+1,base+3)
+  }
+  for(const end of [-.5,.5]){
+    const base=vertices.length/3
+    for(let index=0;index<outline.length;index++)corner(index,end,.77)
+    for(const [first,second,third] of caps)indices.push(base+first,base+(end<0?third:second),base+(end<0?second:third))
+  }
+  const geometry=new T.BufferGeometry(),proxy=new T.BoxGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(indices);geometry.computeVertexNormals()
+  const metal=new T.MeshStandardMaterial({vertexColors:true,metalness:.61,roughness:wet?.29:.54,envMapIntensity:wet?.86:.57})
+  geometry.userData.bleacher=proxy
+  geometry.name='folded-bleacher';proxy.name='distant-bleacher'
+  release.push(geometry,metal,proxy)
+  return {geometry,metal}
+}
+
 export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet,detail,singleBay}){
+  const bleacher=detail&&(track.id==='US5'||track.id==='US9')?foldedBench(wet,release):null
   const crew=detail?headsetCrew():null
   const aimCar={value:new T.Vector3()}
   let broadcast
@@ -1616,7 +1647,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     if(detail)for(const along of [-3.09,-1.71,1.57,3.45])person(point,edge(front-.79),8.64,along,-side,along>0?navy:steelBlue,1)
   }
   function lagunaBridge(outside,sign){
-    const point=outside(27.9,4),deck=7.53,blue=0x425968
+    const point=outside(27.9,4),deck=7.53,blue=0x425968,flights=[]
     point.grade=0
     block(point,-2.1,deck-.24,0,35.64,.48,3.92,stone,0,0,true)
     for(const side of [-1,1]){
@@ -1641,7 +1672,12 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     for(let index=-4;index<=3;index++){
       const across=4.09*index
       block(point,across,deck-.62,0,.28,.315,3.81,slate)
+      block(point,across,deck-.791,0,.387,.058,3.89,blue)
       if(detail)block(point,across+.24,deck-.532,-1.27,.19,.117,.79,ivory,0,0,false,display)
+    }
+    for(const edge of [-1.79,1.79]){
+      block(point,-2.1,deck-.632,edge,35.41,.267,.087,blue)
+      block(point,-2.1,deck-.792,edge,35.41,.064,.306,nickel)
     }
     for(const nodes of [[[27.9,-19.8,deck],[35.9,-31.2,deck],[56.8,-38.4,0]],[[27.9,15.6,deck],[42.9,21.4,0]]]){
       for(let index=1;index<nodes.length;index++){
@@ -1650,18 +1686,21 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         flight.x+=flight.rx*left
         flight.z+=flight.rz*left
         Object.assign(flight,{yaw,rx:Math.cos(yaw),rz:Math.sin(yaw),grade:0,y:point.y})
-        const base=index===nodes.length-1?outside(end,4).y-point.y:deck
-        const steps=base===deck?1:Math.max(1,Math.ceil(Math.abs(top-base)/.164)),run=length/steps,rise=(top-base)/steps
-        for(let stair=0;stair<steps;stair++)block(flight,0,top-rise*stair-.175,(stair+.5)*run,3.48,.35,run+.041,stone,0,0,true)
         block(flight,0,(top-4)/2,0,3.52,top+4,2.92,stone,0,0,true)
+        if(index===nodes.length-1){
+          flights.push({flight,length,top})
+          continue
+        }
+        block(flight,0,top-.175,length/2,3.48,.35,length+.041,stone,0,0,true)
         for(const side of [-1,1]){
           const east=side*1.64,count=Math.ceil(length/1.53)
-          for(let part=0;part<=count;part++)block(flight,east,top+(base-top)*part/count+.46,length*part/count,.081,1.31,.081,blue)
-          for(const height of [.39,.76,1.12])beam(flight,[east,top+height,0],[east,base+height,length],.067,nickel)
-          beam(flight,[east,top-.32,0],[east,base-.32,length],.29,blue)
+          for(let part=0;part<=count;part++)block(flight,east,top+.46,length*part/count,.081,1.31,.081,blue)
+          for(const height of [.39,.76,1.12])beam(flight,[east,top+height,0],[east,top+height,length],.067,nickel)
+          beam(flight,[east,top-.32,0],[east,top-.32,length],.29,blue)
         }
       }
     }
+    return flights
   }
   function teamHauler(point,center,team){
     const paint=paints[team],white=0xeae8de
@@ -1944,7 +1983,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     }
     for(let postIndex=-6;postIndex<=6;postIndex++)block(press,-5.29,7.96,postIndex*1.41,.072,1.24,.069,teal)
     for(const level of [7.88,8.53])block(press,-5.29,level,0,.068,.068,17.13,ivory)
-    lagunaBridge(outside,sign)
+    return lagunaBridge(outside,sign)
   }
   function glenPits(pitStation,before,after){
     const count=43,span=(before+after)/count,blue=0x4676a6,navy=0x1b3556
@@ -2318,6 +2357,14 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       for(const floor of [9.03,13.32])block(point,back+0.47,floor,0,10.72,0.49,bay+0.09,ivory,0,0,true)
       block(point,back+5.81,9.11,0,0.24,0.91,bay,0x203344)
       block(point,back+5.97,8.71,0,0.11,0.13,bay,rosso)
+      block(point,back+5.52,8.613,0,.328,.063,bay,slate)
+      block(point,back+5.52,8.712,0,.093,.157,bay,nickel)
+      if(detail)for(const along of [-bay/2,0]){
+        block(point,back+2.818,8.674,along,5.65,.209,.093,slate)
+        block(point,back+2.818,8.548,along,5.65,.058,.228,nickel)
+        block(point,back+5.717,8.655,along,.089,.32,.391,slate)
+        for(const shift of [-.108,.108])block(point,back+5.777,8.552,along+shift,.047,.055,.055,ivory)
+      }
       const boothWidth=bay/6
       for(let pane=-3;pane<3;pane++){
         const along=pane*boothWidth
@@ -2338,6 +2385,29 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     }
     block(point,front,ridge-0.36,0,0.27,0.89,bay+0.07,center?0x294357:0xb6bebe)
     block(point,front+0.12,ridge-0.75,0,0.17,0.14,bay,center?rosso:slate)
+    const valley=Math.max(roofBack,front-11.75),level=roofHeight(valley)
+    block(point,valley,level-.314,0,.388,.128,bay+.04,slate)
+    block(point,front+.163,ridge+.047,0,.082,.092,bay+.041,ivory)
+    if(detail){
+      block(point,front-.327,ridge-.673,0,.528,.061,bay,nickel)
+      block(point,front-.546,ridge-.559,0,.063,.198,bay,slate)
+      for(const along of [-bay/2,0]){
+        block(point,front-.311,ridge-.42,along,.078,.74,.092,slate,.664)
+        block(point,front+.147,ridge-.402,along,.043,.528,.242,nickel)
+        for(const rise of [-.571,-.228])block(point,front+.178,ridge+rise,along,.041,.055,.061,slate)
+        block(point,valley,level-.412,along,.413,.084,.273,nickel)
+      }
+      if(center){
+        for(const offset of [1.39,3.91]){
+          const across=front-offset,up=roofHeight(across)-.35
+          block(point,across,up,0,.118,.116,bay,slate)
+          for(const along of [-bay*.25,bay*.25]){
+            block(point,across,up-.117,along,.261,.126,1.71,black)
+            block(point,across,up-.193,along,.196,.036,1.58,ivory)
+          }
+        }
+      }
+    }
     for(const along of [-bay/2,0]){
       const high=roofHeight(back),base=along===0?0.39:0.27
       block(point,back,high/2-0.48,along,base,high+1.02,base,ivory,0,0,true)
@@ -2354,6 +2424,14 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       for(const shift of [-4.93,4.93]){
         beam(point,apex,[front-1.27,ridge,shift],0.075,slate)
         beam(point,apex,[roofBack,roofHeight(roofBack),shift],0.074,slate)
+        if(detail){
+          for(const anchor of [front-1.27,roofBack]){
+            const height=roofHeight(anchor)
+            block(point,anchor,height+.117,shift,.47,.089,.394,slate)
+            block(point,anchor,height+.244,shift,.198,.263,.089,nickel)
+            for(const face of [-1,1])block(point,anchor,height+.278,shift+face*.066,.091,.093,.052,slate)
+          }
+        }
       }
     }
   }
@@ -2480,6 +2558,24 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       viewingDeck(point,shift,back,highest,beamSpan)
     }
     const exposed=wet&&!covered&&!['CN','BH','AE','QA','MY'].includes(track.id)
+    if(monza&&number===10&&index===2){
+      const platform=highest+1.64
+      block(point,shift(back+1.91),platform,0,3.652,.236,4.786,slate,0,0,true)
+      for(const end of [-1,1]){
+        const along=2.27*end
+        for(const row of [.24,3.58]){
+          const edge=shift(back+row)
+          block(point,edge,(platform-3.85)*.5,along,.157,platform+3.85,.156,nickel)
+          block(point,edge,platform+.62,along,.067,1.23,.062,ivory)
+          for(const rise of [.66,1.22])block(point,edge,platform+rise,0,.058,.062,4.61,ivory)
+          if(detail)beam(point,[edge,1.31,along],[edge,platform-.27,-along],.089,nickel)
+        }
+        for(const rise of [.66,1.22])block(point,shift(back+1.91),platform+rise,along,3.412,.061,.066,ivory)
+        beam(point,[shift(back+.24),platform-3.28,along],[shift(back+3.58),platform-.15,along],.101,nickel)
+      }
+      camera(point,shift(back+1.03),platform+.118,0,-side)
+      if(detail)person(point,shift(back+1.88),platform+.118,.34,-side,0x36564f,1)
+    }
     if(track.id==='US5'){
       const depth=back+(access?3.72:1.18)
       block(point,shift(depth*.5+.74),-2.39,0,depth-1.48,4.62,bay+.026,stone)
@@ -2611,7 +2707,8 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         for(let row=1;row<rows;row++){
           const across=shift(2.91+row*.83),rise=2.12+row*.46
           const span=aisle?bay-1.63:bay,along=(bay-span)/2
-          block(point,across,rise+.392,along,.348,.086,span,nickel)
+          if(bleacher)piece(bleacher.geometry,bleacher.metal,point,across,rise+.392,along,.348,.086,span,nickel)
+          else block(point,across,rise+.392,along,.348,.086,span,nickel)
           if(detail)for(const offset of [-.37,.37])block(point,across,rise+.195,along+span*offset,.112,.392,.099,slate)
         }
         if(!covered&&!access&&index%6===2&&(track.id!=='US8'||number==='B')){
@@ -3687,5 +3784,5 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     if(apron?.userData.rainClock)apron.userData.rainClock.value=fanClock.value
     feed.update(sim)
   }
-  return {tribune,terrace,stairs,pit,loadingBay,serviceBay,estorilTechnical,castelletAnnex,neversSuites,highveldDeck,walkway,control,marshals,canopy,sakhirSuites,trioval,paperclip,glenPits,lagunaPits,motodrom,classicPits,harbourPits,eifelStand,enduranceSeats,enduranceStand,cornicheStand,floodlights,marinaLights,marinaSuite,plazaSuite,monzaBox,montrealPaddock,podium,flag,contact,person,deckLights,wind:cloth.wind,screen,fans,crew,aimCar}
+  return {tribune,terrace,stairs,pit,loadingBay,serviceBay,estorilTechnical,castelletAnnex,neversSuites,highveldDeck,walkway,control,marshals,canopy,sakhirSuites,trioval,paperclip,glenPits,lagunaPits,motodrom,classicPits,harbourPits,eifelStand,enduranceSeats,enduranceStand,cornicheStand,floodlights,marinaLights,marinaSuite,plazaSuite,monzaBox,montrealPaddock,podium,flag,contact,person,deckLights,wind:cloth.wind,screen,screenFace:feed.material,fans,crew,aimCar}
 }

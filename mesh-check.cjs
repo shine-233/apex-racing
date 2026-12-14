@@ -7,6 +7,13 @@ async function check(){
  import {Box3,Vector3} from 'three'
  window.validate=()=>cars.map(car=>{
    const rig=vehicle(car,car.color)
+   const shade=rig.root.getObjectByName('underbody-occlusion')
+   const {data,width,height}=shade.material.map.image
+   if(data.length!==width*height||data[(height>>1)*width+(width>>1)]<65)throw Error(car.name+' empty contact footprint')
+   if(car.type==='F'){
+     const gap=data[Math.round(height*(.5+car.base*.36/(car.length+1.6)))*width+Math.round(width*(.5+.37*car.width/(car.width+1.6)))]
+     if(gap>155)throw Error(car.name+' filled open-wheel gap '+gap)
+   }
    if(car.id===33){
      const {flap,updateStrut}=rig.body.userData
      if(!flap||!updateStrut)throw Error('Missing GT3 RS actuator')
@@ -32,9 +39,24 @@ async function check(){
      rig.animate(0,0,false,null,1,1,60)
    }
    const size=new Box3().setFromObject(rig.body,true).getSize(new Vector3())
+   const materials=new Set()
+   for(const part of rig.body.children){
+     if(!part.isMesh||part.isInstancedMesh)continue
+     const {geometry,material}=part,{position,normal}=geometry.attributes
+     if(materials.has(material))throw Error(car.name+' duplicate body batch')
+     materials.add(material)
+     if(geometry.index||position.count%3||position.count!==normal.count)throw Error(car.name+' invalid damage triangles')
+     for(const attribute of [position,normal]){
+       if(attribute.itemSize!==3||attribute.isInterleavedBufferAttribute||!(attribute.array instanceof Float32Array))throw Error(car.name+' invalid damage buffer')
+     }
+     if(position.array.buffer===normal.array.buffer)throw Error(car.name+' aliased damage buffers')
+   }
+   if(!materials.size)throw Error(car.name+' empty body')
    rig.root.traverse(part=>{
      if(!part.isMesh)return
-     for(const attribute of Object.values(part.geometry.attributes))if(!attribute.array.every(Number.isFinite))throw Error(car.name+' invalid vertices')
+     for(const attribute of Object.values(part.geometry.attributes)){
+       if(attribute.count!==part.geometry.attributes.position.count||!attribute.array.every(Number.isFinite))throw Error(car.name+' invalid vertices')
+     }
    })
    dispose(rig.root)
    return [car.name,rig.triangles,...size.toArray().map(value=>value.toFixed(3))]

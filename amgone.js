@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,ease,hump,wave,coupeCabin,hingedWing} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,coupeCabin,hingedWing,roadWindow,roadHandle} from './coachkit.js'
 
 const body=[
   [-2.27,0.854,0.425,0.447,0.073],[-2.179,0.922,0.484,0.563,0.084],[-1.954,0.96,0.549,0.674,0.096],
@@ -19,14 +19,16 @@ export function amgone(config){
   const windowUV=(along,ratio)=>[mix(-0.369-0.614*ratio+0.102*ratio**8,0.452+0.438*ratio-0.091*ratio**7,along),mix(0.055+0.311*along**6,0.942-0.088*along**4,ratio)]
   const kit=coachkit(config,{body,floor:0.109,front:0.187,back:0.151,
     opening:depth=>low?0:0.827*ease((depth+0.909)/0.087)*ease((0.673-depth)/0.091),
-    glazing:{windowUV,columns:53,rows:19,color:0x203844,opacity:0.381,metalness:0.325,roughness:0.094},
+    glazing:{windowUV,columns:53,rows:19,road:true,sensors:false,color:0x203844,opacity:0.381,metalness:0.325,roughness:0.094},
     crease:(depth,ratio)=>-0.062*hump((depth+1.423)/0.549)*hump((ratio-0.511)/0.132)+0.013*hump((depth+1.661)/0.62)*hump((ratio-0.601)/0.017)-0.017*hump((depth-1.142)/0.621)*hump((ratio-0.608)/0.071),
     scallop:(depth,level)=>hump((depth+0.253)/0.651)*(-0.082*hump((level-0.365)/0.18)+0.016*hump((level-0.564)/0.047)),
     fascia:(end,level,ratio)=>end<0?-0.099*hump((level-0.222)/0.148)+0.029*hump(ratio/0.325):-0.113*hump((level-0.434)/0.201)
   })
   const {carbon,inlet,grate,lens,grid,trim,oval,block,border,duct,outlet,cap,wall,face,cabin,mirror,tail}=kit
   const turquoise=steel(0x00b9bf,0.421,0.225),scarlet=steel(0xe3240a,0.381,0.216),ruby=steel(0x760b14,0.487,0.167)
-  const {roof,pillar}=cabin(canopy,[[-1.208,-1.108,black],[-1.108,-0.381,glass],[-0.381,0.594,paint],[0.594,1.922,carbon]],depth=>0.206*hump((depth+1.051)/0.548)-0.273*hump((depth-1.67)/0.628),depth=>0.837-0.224*ease((depth-0.663)/0.637),0.051)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.208,-1.108,black],[-1.108,-0.381,glass],[-0.381,0.594,paint],[0.594,1.922,carbon]],depth=>0.206*hump((depth+1.051)/0.548)-0.273*hump((depth-1.67)/0.628),depth=>0.837-0.224*ease((depth-0.663)/0.637),0.051)
+  const frames=roadWindow(config,windowUV,53,19)
+  frames.frame(kit,pillar)
   if(!low){
     coupeCabin(kit,{roof,pillar,black,white,silver,cowl:-0.822,divider:0.582,seatDepth:-0.223,center:0.315,height:1.012,dashLevel:0.721,frontHeader:-0.381,rearHeader:0.594,rearEnd:1.308,rearSeats:false,digital:true,midEngine:false,accent:turquoise,road:24,instrument:'wide'})
     grid(carbon,27,11,(along,ratio)=>{
@@ -102,13 +104,17 @@ export function amgone(config){
   for(const side of [-1,1]){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.009:0)+push)
     grid(glass,53,19,window);border(black,0.014,window,47,18)
-    trim(black,0.012,ratio=>window(0.802-0.065*ratio,ratio,0.008),19)
+    frames.post(kit,pillar,side,windowUV(0.802,0)[0],windowUV(0.737,1)[0],0.024)
     trim(black,0.015,along=>roof(side,mix(-1.129,-0.368,along),0.989,0.006),31)
     trim(black,0.013,along=>roof(side,-0.378,along,0.004),26)
     mirror(side,cap(side,-0.718,0.869),[side*0.997,0.934,-0.634],0.931,carbon)
-    trim(black,0.004,ratio=>wall(side,0.199+ratio*0.239,0.143+ratio*0.619,0.005),27)
-    trim(black,0.004,along=>wall(side,-0.794+along*0.993,0.146,0.003),29)
-    trim(black,0.009,along=>wall(side,0.187+along*0.133,0.711,0.004),12)
+    const sill=depth=>0.263+0.016*wave((depth+0.616)/1.297)
+    doorJoints(side,sill,[[-0.405,-0.742,-0.881,0.048],[0.243,0.438,windowUV(0.737,1)[0],-0.007]])
+    roadHandle(config,kit,wall,side,0.187,0.659,0.133,carbon,'flush')
+    if(!low){
+      trim(black,0.0027,along=>roof(side,-0.378+0.767*along,0.515+0.104*wave(along),0.002),32)
+      trim(black,0.0027,across=>roof(side,mix(0.389,windowUV(0.802,0)[0],ease(across)),0.515+0.485*across,0.002),21)
+    }
     const sidePort=(along,ratio)=>wall(side,-0.892+along*(0.516-0.219*ratio),0.218+ratio*0.347-0.059*along,0.015)
     grid(inlet,28,15,sidePort);border(carbon,0.011,sidePort)
     const sideVane=(along,ratio)=>wall(side,-0.939+0.332*along*(1-0.742*ratio),0.121+0.424*ratio,0.021+0.084*along*(1-ratio))

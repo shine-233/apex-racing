@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,engineBank,marking,honeycomb} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,engineBank,marking,honeycomb,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.346,0.912,0.588,0.688,0.061],[-2.264,0.943,0.621,0.706,0.072],[-2.041,0.984,0.659,0.758,0.071],
@@ -22,7 +22,7 @@ export function chiron(config){
   const {paint,glass,black,silver,red,white,low}=config
   const kit=coachkit(config,{body,floor:0.106,front:0.315,back:0.187,
     opening:depth=>low?0:0.867*ease((depth-cowl+0.067)/0.067)*ease((rearWall-depth+0.072)/0.072),
-    glazing:{windowUV,columns:62,rows:23,color:0x1b3040,opacity:0.437,metalness:0.318,roughness:0.088},
+    glazing:{windowUV,columns:62,rows:23,road:true,color:0x1b3040,opacity:0.437,metalness:0.318,roughness:0.088},
     crease:(depth,ratio)=>0.018*hump(ratio*23)*hump((depth+1.683)*2.33)-0.016*hump((ratio-0.423)*11)*hump((depth+1.689)/0.69)+0.043*hump(ratio*19)*hump((depth-1.684)/0.539)-0.031*hump((ratio-0.472)*6)*hump((depth-1.989)/0.546),
     scallop:(depth,level)=>-0.054*hump((depth-0.332)/0.41)*hump((level-0.449)/0.184)+0.023*hump((level-0.193-depth*0.031)*15)*hump(depth/0.914)-0.043*hump((depth+0.986)*12)*hump((level-0.599)*8),
     fascia:(end,level,ratio)=>end<0?0.038*hump(ratio*4.15)-0.076*hump((level-0.347)*8.6)*hump((ratio-0.527)*3.48)-0.067*hump((level-0.51-0.1*ratio)*23)*hump((ratio-0.701)*3.5)+0.031*hump((level-0.407-0.069*ratio)*22):-0.081*hump((level-0.522)*5.8)-0.053*ease((0.402-level)/0.261),
@@ -37,8 +37,9 @@ export function chiron(config){
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,duct,outlet,cap,wall,face,mirror,cabin,nose}=kit
   const clear=steel(0xbcc7cd,0.72,0.162),enamel=steel(0xd80828,0.31,0.227),netting=honeycomb(71)
-  const {roof,pillar}=cabin(canopy,[[-1.242,-1.12,black],[-1.12,-0.355,glass],[-0.355,-0.309,black],[-0.309,0.681,paint],[0.681,1.62,paint]],
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.242,-1.12,black],[-1.12,-0.355,glass],[-0.355,-0.309,black],[-0.309,0.681,paint],[0.681,1.62,paint]],
     depth=>0.179*hump((depth+1.22)*2.22)-0.081*hump((depth-1.152)*1.941),depth=>0.867-0.054*ease((depth-0.631)/0.719),0.048)
+  roadWindow(config,windowUV,62,23).frame(kit,pillar)
   const horseshoe=(along,ratio,push=0)=>{
     const across=2*along-1
     return face(-1,across*(0.168+0.065*ratio+0.021*wave(ratio)),mix(0.117,0.561-0.187*(1-Math.sqrt(1-across**2)),ratio),0.015+push)
@@ -102,9 +103,7 @@ export function chiron(config){
       return blend(point,sideglass(1,1-along),ratio)
     })
     trim(carbon,0.011,along=>roof(side,mix(-0.286,0.373,along),1,0.005),25)
-    trim(black,0.0023,along=>wall(side,-0.891-0.017*along,0.186+along*0.488,0.004),25)
-    trim(black,0.0023,along=>wall(side,mix(-0.891,0.145,along),0.186,0.005),28)
-    trim(black,0.0023,along=>wall(side,0.145+0.254*along,0.186+along*0.508,0.005),28)
+    doorJoints(side,0.201,[[-0.876,-0.891,-0.974,0.003],[0.145,0.462,windowUV(1,1)[0],0.018]])
     const recess=(around,reach)=>wall(side,0.207+Math.cos(around*2*Math.PI)*0.083*reach,0.583+Math.sin(around*2*Math.PI)*0.047*reach,0.005+0.008*reach**2)
     grid(carbon,36,7,recess)
     trim(paint,0.009,ratio=>recess(ratio,1),36)
@@ -112,7 +111,7 @@ export function chiron(config){
       const theta=around*2*Math.PI
       return wall(side,0.104+along*0.215,0.583+0.015*Math.sin(theta)*wave(along)**0.5,0.008+0.031*wave(along)**0.75+0.014*Math.cos(theta)*wave(along))
     }
-    grid(paint,18,32,handle)
+    grid(paint,18,32,handle).name='door-handle'
     trim(clear,0.0024,along=>handle(0.017,along),23)
     const light=(along,ratio,push=0)=>{
       const across=0.281+0.691*along-0.059*along**6*(1-ratio)**2-0.018*along**9*ratio**7

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {beginSteering,coachTools,mirrorMount,windscreenArms} from './coachkit.js'
+import {beginSteering,coachTools,mirrorMount,roadScreen,sillTray,windscreenArms} from './coachkit.js'
 
 const clamp=value=>Math.max(0,Math.min(1,value))
 const mix=(start,end,ratio)=>start+(end-start)*ratio
@@ -59,6 +59,39 @@ const bumperSweep=(depth,ratio)=>{
   return (0.112*nose-0.103*tail)*ratio**2+(0.066*nose-0.046*tail)*ratio**8
 }
 const top=(side,depth,ratio,rise=0)=>[side*widthAt(depth)*ratio,hood(depth,ratio)+rise,depth+bumperSweep(depth,ratio)]
+
+const rearPost=ratio=>.596-.103*ratio
+const rearJoint=(depth,drop)=>depth+.031*Math.sin(drop*Math.PI)-.248*drop*drop
+
+function rearBoundary(edge,height){
+  let first=0,last=edge.length-1
+  while(last-first>1){
+    const middle=(first+last)>>1
+    if(height<edge[middle][1])first=middle
+    else last=middle
+  }
+  const high=edge[first],low=edge[last]
+  return mix(high[0],low[0],clamp((high[1]-height)/(high[1]-low[1])))
+}
+
+function carbonPanels(mesh,point,doorEdge){
+  const {position}=mesh.geometry.attributes
+  const weight=new Uint8Array(position.count)
+  for(let index=0;index<position.count;index++){
+    point.fromBufferAttribute(position,index).applyMatrix4(mesh.matrix)
+    const lateral=Math.abs(point.x),level=point.y,depth=point.z
+    const bonnet=depth>=-2.175&&depth<=-.87&&lateral<.40+.144*(depth+2.175)&&level>.49&&level<.865
+    if(bonnet)weight[index]=255
+    if(!doorEdge||bonnet)continue
+    if(level>=.177&&level<=.875&&depth>=-1.59&&depth<.648&&lateral>.72){
+      weight[index]=Math.round(255*clamp(.5+(rearBoundary(doorEdge,level)-depth)/.22))
+    }
+    const fender=depth>=-1.99&&depth<=-.71&&lateral>.57&&level>.45&&level<.93
+    const roof=depth>=-.21&&depth<=.75&&level>1.16&&lateral<.58
+    if(fender||roof)weight[index]=255
+  }
+  mesh.geometry.setAttribute('panelCarbon',new T.BufferAttribute(weight,1,true))
+}
 const cap=(side,depth,east,rise=0)=>top(side,depth,east/widthAt(depth),rise)
 export {top as gt3Top,cap as gt3Cap}
 
@@ -96,7 +129,8 @@ export function gt3Outlets({side,touring,low,patch,line,black,voidMat,graphite})
 export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,low}){
   const fixedWing=car.id===61,touring=car.id===60||fixedWing
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>4)
-  if(chassis){chassis.scale.z=0.906;chassis.scale.x=0.722;chassis.position.y=0.127}
+  const frontInside=0.465
+  if(chassis){chassis.scale.z=0.906;chassis.scale.x=2*frontInside*(touring?car.width/1.90:1)/chassis.geometry.parameters.width;chassis.position.y=0.127}
   const startIndex=parent.children.length
   const floor=0.108,front=stations[0][0],rear=stations.at(-1)[0],axle=car.base/2
   const frontRadius=car.wheels?.[0]?.[2]??radius,rearRadius=car.wheels?.[1]?.[2]??0.36
@@ -105,9 +139,11 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   const steel=(color,metalness,roughness)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
   const graphite=steel(0x22252c,0.39,0.29),voidMat=steel(0x05070a,0.05,0.86),lens=steel(0x152029,0.52,0.105)
   graphite.userData.trimScuffs=true
+  voidMat.userData.panelFollower=true
   const lipstick=steel(0xc8091d,0.22,0.265),aluminum=steel(0x69717a,0.74,0.24)
   const amber=new T.MeshBasicMaterial({color:0xf79f23,side:T.DoubleSide})
   const clearLens=steel(0xc0d3e0,0.46,0.094)
+  clearLens.userData.lampCover=low?'front':'both'
   clearLens.transparent=true;clearLens.opacity=0.275;clearLens.depthWrite=false;clearLens.forceSinglePass=true
   if(!low){
     glass.color.set(0x233443)
@@ -134,7 +170,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   function line(material,coords,size,resolution=16){
     const path=coords.length===2?new T.LineCurve3(vec(coords[0]),vec(coords[1])):new T.CatmullRomCurve3(coords.map(vec))
     const count=coords.length===2?1:low?Math.max(3,Math.ceil(resolution/3)):resolution
-    make(new T.TubeGeometry(path,count,size,low?4:size<0.005?5:8,false),material)
+    return make(new T.TubeGeometry(path,count,size,low?4:size<0.005?5:8,false),material)
   }
   const oval=(material,position,size)=>{
     const ball=make(new T.SphereGeometry(1,low?10:24,low?6:14),material)
@@ -211,7 +247,13 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     return offset(point,side*(push+0.018*Math.sin(amount*Math.PI)),0.015*Math.sin(amount*Math.PI))
   }
   const cowl=-0.737,shelf=1.411
-  if(!low)gt3Cabin({parent,patch,oval,line,slab,letterwork,graphite,black,lipstick:touring?graphite:lipstick,aluminum,silver,lens,cowl,shelf,cap,crown,beltWidth,touring})
+  if(!low){
+    gt3Cabin({parent,patch,oval,line,slab,letterwork,graphite,black,lipstick:touring?graphite:lipstick,aluminum,silver,lens,cowl,shelf,cap,crown,beltWidth,touring})
+    const trim=(material,gauge,project,count)=>line(material,steps(count,project),gauge,count)
+    const frame={grid:patch,trim,grate:aluminum,inlet:voidMat,carbon:graphite,lens}
+    roadScreen(frame,crown,-0.965,-0.213,false,false)
+    roadScreen(frame,crown,1.546,0.741,true)
+  }
   for(const side of [-1,1]){
     if(low)patch(paint,206,58,(along,across)=>top(side,mix(front,rear,along),1-(1-across)**1.82))
     else for(const [start,end,inside] of [[front,cowl,false],[cowl,shelf,true],[shelf,rear,false]]){
@@ -226,40 +268,49 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
         return flank(side,depth,mix(edgeHeight(depth),floor,ratio))
       })
     }
+    const trayTools={grid:patch,trim:(material,gauge,project,count)=>line(material,steps(count,project),gauge,count)}
+    sillTray(trayTools,graphite,aluminum,side,flank,floor,doorStart,doorEnd,low)
     for(const end of [-1,1]){
       const centerHeight=end<0?frontRadius:rearRadius,opening=end<0?arch:rearArch
+      const inside=end<0?frontInside:0.536
+      const height=(phase,extra=0)=>centerHeight+Math.sin(phase)*(opening+extra)+(end<0?(touring?0.022:0.005)*ease(Math.sin(phase)/0.66):0)
+      const spread=phase=>end<0&&touring?0.019*ease(Math.sin(phase)/0.55)*ease((1-Math.sin(phase))/0.16):0
       const wheel=(phase,push=0,extra=0)=>{
         const depth=end*axle-Math.cos(phase)*(opening+extra)
-        return flank(side,depth,centerHeight+Math.sin(phase)*(opening+extra),push)
+        return flank(side,depth,height(phase,extra),push+spread(phase))
       }
-      patch(paint,85,16,(along,ratio)=>{
+      patch(paint,82,16,(along,ratio)=>{
         const phase=along*Math.PI,depth=end*axle-opening*Math.cos(phase)
-        return flank(side,depth,mix(edgeHeight(depth),centerHeight+Math.sin(phase)*opening,ratio))
-      })
+        return flank(side,depth,mix(edgeHeight(depth),height(phase),ratio),spread(phase)*ease(ratio))
+      }).name='wheel-fender'
       const lip=(along,ratio)=>{
         const angle=along*Math.PI,breadth=0.014+0.009*(1-Math.sin(angle))
         return wheel(angle,0.001+0.011*(1-ratio)**2+0.004*Math.sin(Math.PI*ratio),ratio*breadth)
       }
-      patch(paint,82,8,lip)
+      patch(paint,82,8,lip).name='wheel-lip'
       line(black,steps(69,along=>lip(along,0)),0.0038,77)
       const liner=(along,ratio)=>{
         const point=lip(along,0)
-        point[0]=mix(point[0],side*0.536,ratio)
+        const inset=(Math.abs(point[0])-inside)*ratio**2.2
+        point[0]-=side*inset
+        const rise=(touring?0.059:0.039)*ease(inset/0.017)*Math.sin(Math.PI*along)**0.7
+        const ceiling=hood(point[2],Math.abs(point[0])/widthAt(point[2]))-0.008
+        point[1]+=Math.max(0,Math.min(rise,ceiling-point[1]))
         return point
       }
-      patch(voidMat,82,2,liner)
-      patch(voidMat,55,3,(along,ratio)=>{
+      patch(voidMat,82,16,liner).name='wheel-liner'
+      patch(voidMat,82,3,(along,ratio)=>{
         const point=liner(along,1)
-        point[1]=mix(0.101,point[1]+0.005,ratio)
+        point[1]=mix(0.101,point[1],ratio)
         return point
-      })
+      }).name='wheel-back'
       for(const sign of [-1,1]){
         const depth=end*axle+sign*opening
-        patch(voidMat,2,8,(along,ratio)=>{
-          const point=flank(side,depth,mix(floor,centerHeight,ratio))
-          point[0]=mix(point[0],side*0.536,along)
+        patch(voidMat,16,8,(along,ratio)=>{
+          const point=flank(side,depth,mix(floor,centerHeight,ratio),0.012)
+          point[0]=mix(point[0],side*inside,along**2.2)
           return point
-        })
+        }).name='wheel-throat'
         const edge=(along,ratio)=>flank(side,depth+sign*ratio*0.023,mix(floor,centerHeight,along),0.001+0.011*(1-ratio)**2+0.004*Math.sin(Math.PI*ratio))
         patch(end===sign||sign>0?graphite:paint,21,7,edge)
         line(black,steps(19,along=>edge(along,0)),0.004,21)
@@ -269,7 +320,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     for(const [start,end,material] of roofAreas){
       patch(material,Math.max(4,Math.round((end-start)*42)),20,(along,ratio)=>crown(side,mix(start,end,along),ratio))
     }
-    const post=ratio=>0.596-0.103*ratio
+    const post=rearPost
     const openingRatio=(depth,ratio)=>{
       const lower=0.816-0.097*ease((depth-0.434)/0.776)-0.239*ease((-depth-0.19)*1.95)
       const upper=0.084+0.059*ease((depth-0.484)*1.64)+0.195*ease((-depth-0.016)*2.05)
@@ -287,7 +338,16 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       patch(paint,47,36,(along,ratio)=>sash(edge?mix(rearEdge(ratio),1.956,along):mix(-1.041,frontEdge(ratio),along),ratio))
     }
     const pillar=(along,ratio)=>sash(post(ratio)+0.083*along,ratio,0.003+0.003*Math.sin(along*Math.PI))
-    patch(black,9,28,pillar)
+    patch(black,9,28,pillar).name='window-post'
+    if(!low){
+      const backing=(along,ratio)=>sash(post(ratio)+0.083*along,ratio,-0.034-0.006*Math.sin(along*Math.PI))
+      patch(graphite,9,28,backing).name='window-liner'
+      for(const edge of [0,1]){
+        patch(voidMat,28,4,(along,ratio)=>interpolate(backing(edge,along),pillar(edge,along),ratio))
+        patch(graphite,9,4,(along,ratio)=>interpolate(backing(along,edge),pillar(along,edge),ratio))
+        line(black,steps(24,along=>backing(edge,along)),0.004,25)
+      }
+    }
     for(const quarter of [false,true]){
       const pane=(along,ratio,push=0)=>{
         const start=quarter?post(ratio)+0.083:frontEdge(ratio)
@@ -298,7 +358,12 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       for(const edge of [0,1]){
         line(black,steps(37,along=>pane(along,edge)),0.012,43)
         line(black,steps(38,ratio=>pane(edge,ratio)),0.011,44)
-        if(!low)line(car.id===60?silver:graphite,steps(36,along=>pane(along,edge,0.011)),touring?0.005:0.0026,39)
+        if(!low){
+          line(car.id===60?silver:graphite,steps(36,along=>pane(along,edge,0.011)),touring?0.005:0.0026,39)
+          patch(voidMat,54,4,(along,ratio)=>pane(along,edge,-0.019*ratio))
+          patch(voidMat,36,4,(along,ratio)=>pane(edge,along,-0.019*ratio))
+          line(black,steps(36,along=>pane(along,edge,-0.019)),0.0048,38)
+        }
         if(touring&&quarter===Boolean(edge))line(fixedWing?graphite:silver,steps(32,ratio=>pane(edge,ratio,0.011)),0.005,36)
       }
     }
@@ -340,22 +405,33 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       if(!low)for(let bar=1;bar<5;bar++)line(black,steps(14,ratio=>quarterIntake(bar*0.158,ratio,0.003)),0.0026,17)
     }
     if(!low){
-      for(const seam of [-0.661,post(1)]){
-        const start=sash(seam,1),joint=windowPoint(side,seam,1,0.002)
+      const feet=[]
+      for(const seam of [frontEdge(1),post(1)]){
+        const joint=windowPoint(side,seam,1,0.002)
         const depth=joint[2]+(seam>0?0.042:-0.046)
-        line(black,[start,joint],0.0028)
-        line(black,steps(16,ratio=>top(side,mix(joint[2],depth,ratio),mix(0.789/widthAt(joint[2]),1,ratio),0.003)),0.0028,19)
-        line(black,steps(27,ratio=>{
-          const position=depth+(seam>0?0.031*Math.sin(ratio*Math.PI)-0.248*ratio**2:-0.025*Math.sin(Math.PI*ratio)+0.055*ratio**4)
-          return flank(side,position,mix(edgeHeight(position),0.165,ratio),0.003)
-        }),0.0028,33)
+        const frame=along=>windowPoint(side,seam,mix(1,openingRatio(seam,1),along),0.002*(1-along))
+        line(black,steps(10,frame),0.0028,11).name='door-frame'
+        const shoulder=along=>{
+          const point=top(side,mix(depth,joint[2],ease(along)),mix(1,beltWidth(joint[2])/widthAt(joint[2]),along**1.72))
+          point[0]+=side*(0.003-0.001*along)
+          return point
+        }
+        line(black,steps(22,shoulder),0.0028,24).name='door-shoulder'
+        const upright=along=>{
+          const ratio=1-along
+          const position=seam>0?rearJoint(depth,ratio):depth-0.025*Math.sin(Math.PI*ratio)+0.055*ratio**4
+          return flank(side,position,mix(edgeHeight(position),0.177,ratio),0.003+0.0016*ease((ratio-0.711)/0.123))
+        }
+        line(black,steps(42,upright),0.0028,44).name='door-edge'
+        feet.push(upright(0)[2])
       }
+      line(black,steps(37,along=>flank(side,mix(...feet,along),0.177,0.0046)),0.0028,39).name='door-sill'
       const handle=(around,ratio,push=0)=>{
         const depth=0.356+0.113*ratio*Math.cos(tau*around)
         return flank(side,depth,0.691+0.025*ratio*Math.sin(tau*around)+0.047*(depth-0.356),0.005+push)
       }
       patch(voidMat,36,4,handle)
-      patch(paint,36,9,(around,ratio)=>handle(around,ratio*0.886,0.003+0.016*(1-ratio**2)))
+      patch(paint,36,9,(around,ratio)=>handle(around,ratio*0.886,0.003+0.016*(1-ratio**2))).name='door-handle'
       line(aluminum,steps(21,along=>handle(0.5+0.5*along,0.806,0.009)),0.0018,22)
       line(black,steps(24,ratio=>cap(side,mix(-2.175,-0.955,ratio),0.397+0.176*ratio,0.003)),0.003,31)
       line(black,steps(12,ratio=>cap(side,-2.175,0.397*ratio,0.002)),0.003,15)
@@ -453,10 +529,10 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     const scoop=(along,ratio)=>mouth(along,ratio,0.005+0.035*(1-along)**4+0.023*(1-ratio)**5+0.011*ratio**5)
     patch(black,25,19,scoop)
     line(graphite,steps(21,ratio=>scoop(0,ratio)),0.008,24)
-    const blinker=(along,ratio)=>face(-1,side*(0.572+0.322*along+0.024*ratio),0.342+0.027*along+0.025*ratio,0.033+0.008*Math.sin(Math.PI*along))
+    const blinker=(along,ratio,push=0)=>face(-1,side*(0.572+0.322*along+0.024*ratio),0.342+0.027*along+0.025*ratio,0.033+0.008*Math.sin(Math.PI*along)+push)
     patch(lens,25,7,blinker)
     line(black,steps(19,along=>blinker(along,0.854)),0.011,22)
-    line(white,steps(19,along=>blinker(mix(0.107,0.862,along),0.344)),0.005,20)
+    line(white,steps(19,along=>blinker(mix(0.107,0.862,along),0.344,0.004)),0.005,20)
     line(graphite,steps(24,along=>cap(side,mix(-2.175,-2.149,along),mix(0.397,0.798,along),0.002)),0.0017,28)
     const winglet=(along,ratio)=>{
       const depth=mix(front,-axle-arch,along),point=flank(side,depth,floor)
@@ -496,7 +572,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
         return headlight(east,rise,-0.008+lift)
       }
       patch(aluminum,29,5,diode)
-      patch(white,29,5,(around,ratio)=>diode(around,ratio*0.723,0.006))
+      patch(white,29,5,(around,ratio)=>diode(around,ratio*0.723,0.0085))
       line(black,steps(27,around=>diode(around,1)),0.004,29)
       if(!low){
         line(silver,steps(19,around=>diode(around,0.847,0.004)),0.0017,23)
@@ -551,7 +627,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     return point
   })
   patch(red,100,4,strip)
-  line(lipstick,steps(73,along=>strip(along,0.14,0.002)),0.0035,81)
+  line(lipstick,steps(73,along=>strip(along,-0.082,0.001)),0.0026,81)
   line(black,steps(108,along=>tail(along,0,0.001)),0.005,113)
   line(black,steps(74,along=>tail(along,1,0.003)),0.005,86)
   if(!low)patch(clearLens,128,11,(along,ratio)=>tail(along,ratio,0.004+0.013*Math.sin(Math.PI*ratio)**0.439))
@@ -604,15 +680,17 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   }
   for(const side of [-1,1]){
     const pipeX=side*0.069
-    const pipe=(material,outer,inner,depth,back)=>{
-      patch(material,36,2,(along,ratio)=>{
-        const radial=mix(outer,inner,ratio)
-        return [pipeX+Math.cos(tau*along)*radial,0.19+Math.sin(tau*along)*radial,back-ratio*depth]
-      })
+    const pipe=(around,radius,depth)=>[pipeX+Math.cos(tau*around)*radius,0.19+Math.sin(tau*around)*radius,depth]
+    const coating=car.id===60?silver:graphite
+    patch(coating,48,6,(around,ratio)=>pipe(around,0.056+0.0018*Math.sin(Math.PI*ratio),2.315-0.061*ratio))
+    patch(car.id===60?silver:aluminum,48,8,(around,ratio)=>pipe(around,0.054+0.002*Math.cos(Math.PI*ratio),2.315+0.0023*Math.sin(Math.PI*ratio))).name='outlet-rim'
+    patch(graphite,48,4,(around,ratio)=>pipe(around,0.052-0.003*ratio,2.315-0.008*ratio))
+    patch(voidMat,48,7,(around,ratio)=>pipe(around,0.049-0.003*ratio,2.307-0.016*ratio))
+    patch(voidMat,48,4,(around,ratio)=>pipe(around,0.046*ratio,2.2898+0.0012*ratio)).name='outlet-bore'
+    if(!low){
+      line(aluminum,steps(47,around=>pipe(around,0.0578,2.301)),0.0012,49)
+      line(graphite,steps(47,around=>pipe(around,0.0483,2.304)),0.0009,49)
     }
-    pipe(car.id===60?silver:graphite,0.056,0.057,0.062,2.316)
-    pipe(car.id===60?silver:aluminum,0.056,0.052,0.005,2.316)
-    pipe(voidMat,0.052,0.047,0.049,2.311)
     const floorPanel=(along,ratio)=>{
       const distance=mix(0.176,0.682,ratio)
       return [side*distance,0.097+0.147*along**1.73-0.043*ratio**6,1.782+along*(0.519-0.089*ratio**2)]
@@ -667,11 +745,14 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     patch(lens,5,9,(along,ratio)=>interpolate(sideLamp(1,ratio),tail(side>0?1:0,ratio),along))
     line(red,steps(18,along=>sideLamp(0.287+0.713*along,0.769)),0.007,20)
     line(red,[sideLamp(1,0.769),strip(side>0?1:0,0.5)],0.007)
-    const tailEnd=(along,level)=>tail(0.5+side*(0.316+0.173*along),level,0.012)
+    const tailEnd=(along,level,push=0)=>tail(0.5+side*(0.316+0.173*along),level,0.012+push)
     line(lipstick,steps(17,along=>tailEnd(along,0.292+0.113*along)),0.008,21)
     line(aluminum,steps(17,along=>tailEnd(along,0.163+0.067*along)),0.003,21)
     if(!low){
-      for(let diode=0;diode<19;diode++)line(red,[tailEnd(diode/19,0.248),tailEnd(diode/19,0.412)],0.002)
+      for(let diode=0;diode<19;diode++){
+        const along=(diode+0.5)/19,level=0.292+0.113*along
+        line(red,[tailEnd(along,level-0.068,0.008),tailEnd(along,level+0.068,0.008)],0.002)
+      }
       for(let optic=0;optic<4;optic++)line(aluminum,steps(11,ratio=>sideLamp(0.065+optic*0.055,0.141+ratio*0.711)),0.0025,13)
       for(const distance of [0.426,0.587]){
         const sensor=apron(0.5+side*distance*0.5,0.525)
@@ -811,6 +892,13 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     }
   }
   const fixedEnd=axle+arch+0.05,ends=[],bounds=new T.Box3()
+  const carbonPoint=new T.Vector3()
+  const rearStart=windowPoint(1,rearPost(1),1)[2]+.042
+  const doorEdge=touring?null:steps(42,drop=>{
+    const depth=rearJoint(rearStart,drop)
+    return [depth,mix(edgeHeight(depth),.177,drop)]
+  })
+  paint.userData.panelCarbon=true
   for(const mesh of parent.children.slice(startIndex)){
     if(!mesh.isMesh)continue
     if(touring){
@@ -819,6 +907,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       mesh.scale.x*=widthScale;mesh.scale.y*=heightScale
     }
     mesh.updateMatrix()
+    if(mesh.material===paint)carbonPanels(mesh,carbonPoint,doorEdge)
     const geometry=mesh.geometry
     geometry.computeBoundingBox()
     const box=geometry.boundingBox.clone().applyMatrix4(mesh.matrix)

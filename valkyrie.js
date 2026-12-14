@@ -35,7 +35,13 @@ export function valkyrie(config){
     const vane=0.079*hump((depth+1.251)/0.372)*hump((ratio-0.524)/0.099)
     const trough=0.085*hump((depth-1.403)/0.718)*hump((ratio-0.555)/0.153)
     const shoulder=ease((ratio-0.398)/0.431),roll=1-Math.sqrt(1-ease((ratio-0.82)/0.18)**2)
-    const height=mix(at(sections,depth,2),at(sections,depth,3),shoulder)-at(sections,depth,4)*roll-vane-trough
+    let height=mix(at(sections,depth,2),at(sections,depth,3),shoulder)-at(sections,depth,4)*roll-vane-trough
+    const [track,width,level]=car.wheels[depth<0?0:1],arch=level+0.116,distance=Math.abs(depth)-axle
+    if(Math.abs(distance)<arch){
+      const ceiling=level+Math.sqrt(arch**2-distance**2)
+      const overlap=ease((spread*ratio-(track-width)/2+0.119)/0.091)
+      height+=overlap*Math.max(0,ceiling-height)
+    }
     return [side*spread*ratio,height+offset,depth+front*0.09*ratio**4-rear*0.109*ratio**3]
   }
   parent.userData.bonnet={nose,cap:sheet}
@@ -118,7 +124,8 @@ export function valkyrie(config){
   grid(carbon,39,61,scoop)
   grid(inlet,36,5,(along,ratio)=>{const point=scoop(along,0);point[1]-=0.059*ratio;return point})
   trim(carbon,0.008,along=>scoop(along,0),31)
-  if(!low)windscreenArms(parent,car,bubble,-1.254,-0.527)
+  const windscreen=(side,depth,ratio,lift=0)=>bubble(side,depth-(low?0:0.216*ratio*(depth+1.254)/0.727),ratio,lift)
+  if(!low)windscreenArms(parent,car,windscreen,-1.254,-0.527)
   const wing=(along,ratio,under=0)=>{
     const across=along*2-1
     return [across*0.716,0.821-0.074*across**2+0.063*ratio-0.019*wave(ratio)-under*(0.008+0.028*wave(ratio)),1.941+0.239*ratio-0.049*across**2]
@@ -156,10 +163,39 @@ export function valkyrie(config){
     }
     const window=(along,ratio)=>bubble(side,...windowUV(along,ratio),low?0.006:0)
     grid(glass,47,24,window);border(black,0.012,window,44,19)
-    trim(black,0.014,along=>bubble(side,-0.522-(low?0:0.216*along),along,0.004),31)
-    trim(black,0.012,along=>bubble(side,-1.255,along,0.005),28)
-    trim(black,0.004,along=>bubble(side,-0.532+0.888*along,0.235,0.003),26)
-    trim(black,0.004,ratio=>sheet(side,0.353,0.556+0.444*ratio,0.003),21)
+    trim(black,0.014,along=>windscreen(side,-0.527,along,0.004),31)
+    trim(black,0.012,along=>windscreen(side,-1.254,along,0.005),28)
+    const doorFront=ratio=>-0.494-(low?0:0.216*ratio)
+    const doorRear=ratio=>0.356-0.014*wave(ratio)
+    const doorBase=0.9993,doorTop=0.235
+    const frame=[
+      along=>[mix(doorFront(doorTop),doorRear(doorTop),along),doorTop],
+      along=>{const ratio=mix(doorTop,doorBase,along);return [doorRear(ratio),ratio]},
+      along=>[mix(doorRear(doorBase),doorFront(doorBase),along),doorBase],
+      along=>{const ratio=mix(doorBase,doorTop,along);return [doorFront(ratio),ratio]}
+    ]
+    for(const edge of frame){
+      trim(black,0.0032,along=>bubble(side,...edge(along),0.002),43).name='canopy-joint'
+      if(!low)trim(inlet,0.005,along=>bubble(side,...edge(along),-0.013),43)
+    }
+    const seat=bubble(side,doorRear(doorBase),1)
+    trim(black,0.0032,ratio=>sheet(side,seat[2],mix(Math.abs(seat[0])/span(seat[2]),1,ratio),0.002),21)
+    if(!low){
+      const pane=(along,ratio,lift=-0.003)=>windscreen(side,mix(-1.254,-0.527,along),ratio,lift)
+      for(const edge of [0,1]){
+        grid(inlet,39,4,(across,along)=>pane(edge+(1-2*edge)*(0.037+0.025*across**8)*along,across))
+        grid(carbon,47,4,(along,ratio)=>bubble(side,...windowUV(along,edge),-0.018*ratio))
+        grid(carbon,24,4,(along,ratio)=>bubble(side,...windowUV(edge,along),-0.018*ratio))
+      }
+      grid(inlet,39,4,(along,ratio)=>pane(along,1-0.004*ratio**2))
+      border(inlet,0.006,(along,ratio)=>bubble(side,...windowUV(along,ratio),-0.018),47,24)
+      for(const depth of [-0.371,0.197]){
+        const hinge=(along,ratio)=>bubble(side,depth+0.098*along,0.216+0.038*ratio,0.004+0.003*wave(ratio))
+        grid(carbon,13,7,hinge)
+        trim(grate,0.002,along=>hinge(along,0.5),12)
+        for(const along of [0.291,0.709])trim(black,0.0015,ratio=>hinge(along,ratio),8)
+      }
+    }
     const arches=[-1,1].map((end,index)=>{
       const level=car.wheels?.[index]?.[2]??radius
       return {center:end*axle,level,size:level+0.035}
@@ -167,19 +203,25 @@ export function valkyrie(config){
     const frontGap=-axle+arches[0].size,backGap=axle-arches[1].size
     for(const {center,level,size} of arches){
       const arc=(along,extra=0,push=0)=>flank(side,center-(size+extra)*Math.cos(along*Math.PI),level+(size+extra)*wave(along),push)
-      grid(paint,65,10,(along,ratio)=>{
+      grid(paint,62,10,(along,ratio)=>{
         const depth=center-size*Math.cos(along*Math.PI)
         return flank(side,depth,mix(level+size*wave(along),sheet(side,depth,1)[1],ratio))
-      })
-      grid(paint,61,6,(along,ratio)=>arc(along,0.017*ratio,0.001+0.003*wave(ratio)))
-      grid(inlet,62,6,(along,ratio)=>{
-        const point=arc(along);point[0]=mix(point[0],0.573*side,ratio);return point
-      })
+      }).name='wheel-fender'
+      const lip=(along,ratio)=>arc(along,0.017*ratio,0.001+0.003*wave(ratio))
+      grid(paint,62,6,lip).name='wheel-lip'
+      const linerRows=low&&center<0?38:15
+      grid(inlet,62,linerRows,(along,ratio)=>{
+        const point=lip(along,0),slide=ratio**2.35
+        point[0]=mix(point[0],0.573*side,slide)
+        const ceiling=sheet(side,point[2],Math.abs(point[0])/span(point[2]))[1]-0.009
+        point[1]+=Math.min(0.069*wave(along)**0.57,ceiling-point[1])*ease(slide/0.045)
+        return point
+      }).name='wheel-liner'
       for(const edge of [-1,1]){
         const depth=center+edge*size
-        grid(inlet,8,9,(along,ratio)=>{
-          const point=flank(side,depth,mix(at(sections,depth,5),level,ratio));point[0]=mix(point[0],0.568*side,along);return point
-        })
+        grid(inlet,linerRows,9,(along,ratio)=>{
+          const point=flank(side,depth,mix(at(sections,depth,5),level,ratio),0.001*ratio);point[0]=mix(point[0],0.573*side,along**2.35);return point
+        }).name='wheel-throat'
         for(const height of [0.229,0.429])line(grate,0.019,[side*0.177,height,center+edge*0.323],[side*0.682,height+0.017,center])
       }
     }
@@ -263,10 +305,14 @@ export function valkyrie(config){
       trim(ruby,0.012,led,9)
       trim(red,0.005,along=>{const point=led(along);point[2]+=0.011;return point},9)
     }
-    const rear=(along,ratio)=>blend(sheet(side,tail,along),[side*along*0.866,0.503+0.182*along**4,2.063-0.05*along],ratio)
+    const rear=(along,ratio)=>{
+      const point=blend(sheet(side,tail,along),[side*along*0.866,0.503+0.182*along**4,2.063-0.05*along],ratio)
+      point[2]-=0.069*ease((0.257-along)/0.093)*ease(ratio/0.13)*ease((1-ratio)/0.242)
+      return point
+    }
     grid(carbon,46,11,rear)
     line(carbon,0.019,[side*0.644,0.61,2.063],wing(side>0?0.966:0.034,0.693))
-    outlet([side*0.078,0.664,2.202],0.068,0.062,titanium)
+    outlet([side*0.078,0.664,2.228],0.068,0.062,titanium)
     line(carbon,0.061,[side*0.092,0.639,2.156],[side*0.18,0.598,1.769])
     grid(carbon,32,17,(along,ratio)=>{
       const depth=1.541+0.613*along,level=sheet(side,depth,0.185*ratio)[1]

@@ -322,6 +322,17 @@ export function wetFinish(vehicles,active){
   }
 }
 
+export function updateSurfaceWater(wet,elapsed,cover,wind){
+  const target=1-.46*cover
+  const decay=Math.exp(-elapsed/(target<wet.value?3.8:1.1))
+  wet.value=target+(wet.value-target)*decay
+  if(wet.mist){
+    const exposure=1-cover
+    const lifetime=(exposure<wet.mist.value?2.65:.64)/(1+1.6*Math.abs(wind))
+    wet.mist.value=exposure+(wet.mist.value-exposure)*Math.exp(-elapsed/lifetime)
+  }
+}
+
 export function updateWetFinish(rig,clock,cover,speed=0,wash=null,phase,motion=null){
   for(const surface of rig.finish){
     const wet=wetSurfaces.get(surface)
@@ -353,14 +364,7 @@ export function updateWetFinish(rig,clock,cover,speed=0,wash=null,phase,motion=n
     }
     else{
       const elapsed=clock-wet.clock
-      const target=1-.46*cover
-      const decay=Math.exp(-elapsed/(target<wet.value?3.8:1.1))
-      wet.value=target+(wet.value-target)*decay
-      if(wet.mist){
-        const exposure=1-cover
-        const lifetime=(exposure<wet.mist.value?2.65:.64)/(1+1.6*Math.abs(wind))
-        wet.mist.value=exposure+(wet.mist.value-exposure)*Math.exp(-elapsed/lifetime)
-      }
+      updateSurfaceWater(wet,elapsed,cover,wind)
       const prior=elapsed<=.15?.5:0
       wet.distance+=elapsed*2.8*(along+(flow[2]-along)*prior)
       wet.drift+=elapsed*2.8*(across+(wet.crossflow.value[1]-across)*prior)

@@ -2,6 +2,7 @@ export {tracks} from './layouts.js'
 import {Vector3,CatmullRomCurve3} from 'three'
 import {dimensions} from './dimensions.js'
 import {fitWheels} from './wheelFitment.js'
+import {markLagunaLips} from './laguna.js'
 
 
 const specs={
@@ -49,9 +50,9 @@ Porsche|911 GT3 RS|S 525 1450 296 RWD 6 9000 d6e5ed
 Ferrari|458 Italia|S 570 1485 325 RWD 8 9000 f12312
 Lamborghini|Revuelto|H 1015 1850 350 AWD 12 9500 f07905
 Nissan|GT-R Nismo|S 600 1720 315 AWD 6 7100 ecf2ee
-Toyota|GR Supra|S 387 1530 250 RWD 6 7000 d33024
+Toyota|GR Supra|S 387 1542 250 RWD 6 7000 d33024
 Honda|NSX-R|S 280 1270 280 RWD 6 8450 faf9ee
-Mazda|MX-5|S 184 1065 219 RWD 4 7500 b72429
+Mazda|MX-5|S 184 1074 219 RWD 4 7500 b72429
 Toyota|GR Yaris Rally1|R 500 1260 201 AWD 4 8500 ebebee
 Subaru|Impreza WRC|R 310 1230 214 AWD 4 7900 0b42be
 Audi|Quattro S1|R 510 1090 227 AWD 5 8500 fdc123
@@ -80,25 +81,28 @@ export const cars=data.split('\n').map((row,id)=>{
   const [category,grip,drag,down,base,length,width,height]=specs[type]
   const classic=id===3||id===5
   const profile={id,brand,name,type,hp:+hp,mass:+mass,limit:+limit,drive,cyl:+cyl,rpm:+rpm,color:'#'+color,category,grip:classic?1.45:grip,drag,down:classic?2:down,base,length,width,height}
-  if(id===33)Object.assign(profile,{base:2.457,length:4.572,width:1.90,height:1.322,grip:1.38,drag:0.87,down:2.12,color:'#e7eaef',wheels:[[1.58,0.275,0.353],[1.534,0.335,0.36]]})
-  if(id===34)Object.assign(profile,{base:2.65,length:4.527,width:1.937,height:1.213,wheels:[[1.672,0.235,0.336],[1.606,0.295,0.357]]})
+  if(id===33)Object.assign(profile,{base:2.457,length:4.572,width:1.90,height:1.322,grip:1.38,drag:0.87,down:2.12,turnRadius:5.25,rearSteer:[-0.052,0.026],color:'#e7eaef',wheels:[[1.58,0.275,0.353],[1.534,0.335,0.36]]})
+  if(id===34)Object.assign(profile,{base:2.65,length:4.527,width:1.937,height:1.213,down:140*9.81/(0.612*(200/3.6)**2),aeroFront:0.41,wheels:[[1.672,0.235,0.336],[1.606,0.295,0.357]]})
   dimensions(profile)
   if(id===4)profile.wheelRadius=0.335
   if(id===23)profile.wheels=[[1.656,0.265,0.34675],[1.582,0.325,0.3642]]
   if(id===24)profile.wheels=[[1.675,0.285,0.34105],[1.625,0.335,0.3545]]
   if(id===25)profile.wheels=[[1.663,0.245,0.33975],[1.593,0.315,0.3485]]
   if(id===26)profile.wheels=[[1.721,0.265,0.34675],[1.666,0.325,0.3642]]
-  if(id===27)profile.wheels=[[1.749,0.285,0.354],[1.661,0.355,0.355]]
+  if(id===27)profile.wheels=[[1.749,0.285,0.3395],[1.661,0.355,0.35545]]
   if(id===28)profile.wheels=[[1.677,0.265,0.3208],[1.597,0.345,0.3575]]
   if(id===29)profile.wheels=[[1.625,0.265,0.34675],[1.565,0.325,0.3642]]
   if(id===30)profile.wheels=[[1.731,0.255,0.34325],[1.631,0.355,0.35545]]
   if(id===31)profile.wheels=[[1.535,0.235,0.32165],[1.455,0.315,0.35765]]
   if(id===32)profile.wheels=[[1.661,0.275,0.35025],[1.621,0.315,0.36425]]
   if(id===35)profile.wheels=[[1.72,0.265,0.347],[1.67,0.345,0.37]]
-  if(id===36)profile.wheels=[[1.6,0.255,0.356],[1.6,0.285,0.354]]
-  if(id===37)profile.wheels=[[1.594,0.255,0.331],[1.589,0.275,0.337]]
-  if(id===38)profile.wheels=[[1.51,0.215,0.299],[1.54,0.255,0.318]]
-  if(id===39)profile.wheels=[[1.496,0.205,0.308],[1.503,0.205,0.308]]
+  if(id===36)Object.assign(profile,{turnRadius:5.7,wheels:[[1.6,0.255,0.356],[1.6,0.285,0.354]]})
+  if(id===37)Object.assign(profile,{turnRadius:(34.1*0.3048-0.255)/2,wheels:[[1.594,0.255,0.331],[1.589,0.275,0.337]]})
+  if(id===38){
+    const dragArea=0.547,frontalArea=dragArea/0.32
+    Object.assign(profile,{drag:dragArea,down:frontalArea*0.1,aeroFront:0.04/0.1,turnRadius:5.8,wheels:[[1.51,0.215,0.299],[1.54,0.255,0.318]]})
+  }
+  if(id===39)Object.assign(profile,{turnRadius:15.4*0.3048-0.205/2,wheels:[[1.496,0.205,0.308],[1.503,0.205,0.308]]})
   if(id===44)profile.wheels=[[1.578,0.275,0.33755],[1.568,0.285,0.3395]]
   if(id===45)profile.wheels=[[1.616,0.285,0.3649],[1.616,0.285,0.3649]]
   if(id===46)profile.wheels=[[1.60782,0.275,0.33755],[1.58242,0.305,0.3328]]
@@ -181,7 +185,7 @@ export function route(track){
     markSections('kerbMask',4,[[4024,4135]])
     for(let index=Math.round(321/step);index<Math.round(377/step);index++)get(index).lowKerb=true
     markSections('apronMask',1,[[312,612],[1886,1934],[2038,2481],[3931,4135],[4981,5154]])
-    markSections('apronMask',2,[[1873,1911],[1936,2055],[2478,2545],[4348,4412],[4673,4898]])
+    markSections('apronMask',2,[[1873,1911],[1936,2055],[2478,2545],[4284,4412],[4673,4898]])
     railProfile(-1,[[280,5.52],[337,13.5],[440,13.5],[574,5.52]])
     railProfile(-1,[[1790,5.52],[1827,2.5],[1886,3],[1943,13.5],[2044,13.5],[2089,11],[2143,6.3],[2166,5.7],[2202,7],[2254,13.5],
       [2345,13.5],[2360,10.7],[2382,9.4],[2404,7.5],[2434,6.4],[2465,4.6],[2486,4.2],[2515,1.9],[2607,1.9],[2654,2.8],[2700,4.2],
@@ -189,19 +193,30 @@ export function route(track){
     railProfile(1,[[1880,5.52],[1904,3.8],[1944,13.5],[2032,13.5],[2110,9.5],[2146,3.6],[2163,3.1],[2184,2.6],[2218,4.7],[2250,4],[2270,4.4],[2305,5.52]])
     railProfile(-1,[[3204,5.52],[3256,13.5],[3298,13.5],[3306,11.7],[3350,5.52]])
     railProfile(-1,[[3910,5.52],[3978,13.5],[4049,13.5],[4144,5.52]])
+    railProfile(1,[[4260,5.52],[4278,7.1],[4290,11.3],[4302,13.5],[4347,13.5],[4359,8.4],[4374,3.8],[4392,2.4],[4449,2.7],[4485,5.52]])
     railProfile(1,[[4645,5.52],[4716,13.5],[4854,13.5],[4903,5.52]])
     railProfile(-1,[[4530,5.52],[4581,1.9],[4664,1.9],[4718,2.5],[4779,2.9],[4824,3.2],[4847,2.7],[4924,2.7],[4956,1.9],[4981,1.9],[5013,5.52]])
     railProfile(1,[[4916,5.52],[4956,2.8],[4977,2.9],[4994,3.7],[5031,3.5],[5075,4.5],[5098,3.7],[5144,5.52]])
-    for(const [side,begin,end] of [[-1,3950,4094],[1,4692,4876]]){
-      for(let index=Math.round(begin/step);index<=Math.round(end/step);index++){
+    const gravelProfiles=[
+      [-1,[[3951,0],[3978,.18],[3996,.49],[4014,.61],[4032,.59],[4053,.48],[4068,.35],[4089,.13],[4095,0]]],
+      [1,[[4692,0],[4716,.12],[4740,.39],[4761,.47],[4782,.55],[4842,.55],[4860,.42],[4875,0]]]
+    ]
+    for(const [side,profile] of gravelProfiles){
+      const start=Math.round(profile[0][0]/step),stop=Math.round(profile.at(-1)[0]/step)
+      let segment=1
+      for(let index=start;index<=stop;index++){
         const point=get(index),rail=5.52-(side<0?point.railInsetLeft:point.railInsetRight)
-        const ramp=clamp(Math.min(index*step-begin,end-index*step)/26)
+        const station=index*step
+        while(segment<profile.length-1&&station>profile[segment][0])segment++
+        const [from,near]=profile[segment-1],[to,far]=profile[segment]
+        const fraction=clamp((station-from)/(to-from))
         point.gravelSide=side
-        point.gravelEdge=rail-(rail-7.35)*ramp*ramp*(3-2*ramp)
+        point.gravelEdge=rail-(rail-1.56)*(near+(far-near)*fraction)
       }
     }
   }
   if(track.id==='US9'){
+    markLagunaLips(get,step)
     const turns=new Map(track.landmarks.map(bend=>[bend.turn,bend]))
     const left=[[422,483],[504,556],[671,751],[823,1004],[1096,1196],[1498,1578],[1930,1976],[2234,2311],[2440,2521],[2738,2780],[2898,2951],[3260,3314]]
     const right=[[273,331],[556,635],[764,826],[1030,1086],[1227,1487],[1632,1925],[1968,2080],[2356,2444],[2452,2542],[2619,2698],[2800,2846],[2966,3036],[3163,3273],[3300,3412]]

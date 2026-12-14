@@ -2,10 +2,131 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {generator} from './materials.js'
 import {railInset,roadHeight} from './surface.js'
+import {serviceClearance} from './terrain.js'
+import {outerLoopCamp} from './waterfront.js'
 
 const tau=2*Math.PI
+export const innerLoopSite=1863
+export const outerLoopSite=2220
 let atlas
 let atlasUsers=0
+
+export function innerLoopScreen(path){
+  const tower=path.get(Math.round(innerLoopSite/path.step)),driver=path.get(Math.round(1764/path.step))
+  const across=35.6+tower.width-path.track.width
+  const east=tower.x+tower.rx*across-tower.rz*.9,south=tower.z+tower.rz*across+tower.rx*.9
+  const yaw=Math.atan2(east-driver.x,driver.z-south)
+  return {x:east,y:tower.y,z:south,rx:Math.cos(yaw),rz:Math.sin(yaw),yaw,grade:0,bank:0}
+}
+
+export function woodlandClearance(path){
+  const {track,points}=path
+  const park=track.id==='IT'||track.id==='BE'
+  if(track.id!=='US5'&&track.id!=='US9'&&!park)return null
+  const cells=new Map(),key=(east,south)=>Math.floor(east/32)*65536+Math.floor(south/32)
+  const clearings=park?new Map():null
+  function reserve(point,side,length,depth){
+    const offset=side*((point.width??track.width)+4+depth/2)
+    const east=point.x+point.rx*offset,south=point.z+point.rz*offset
+    const extent=Math.hypot(length,depth/2)+32
+    const zone={east,south,rx:point.rx,rz:point.rz,length,half:depth/2}
+    for(let column=Math.floor((east-extent)/32);column<=Math.floor((east+extent)/32);column++){
+      for(let row=Math.floor((south-extent)/32);row<=Math.floor((south+extent)/32);row++){
+        const cell=column*65536+row
+        if(!clearings.has(cell))clearings.set(cell,[])
+        clearings.get(cell).push(zone)
+      }
+    }
+  }
+  const heel=[]
+  if(track.id==='US5')for(let station=3750;station<=4130;station+=10){
+    const point=path.get(Math.round(station/path.step))
+    const bend=T.MathUtils.smoothstep(station,3860,3960)*(1-T.MathUtils.smoothstep(station,4050,4130))
+    heel.push({east:point.x,south:point.z,radius:39+8*bend+2.6*Math.sin(station*.052)})
+  }
+  const tower=heel.length?path.get(Math.round(innerLoopSite/path.step)):null
+  const scaffold=heel.length?path.get(Math.round(outerLoopSite/path.step)):null
+  function meadow(east,south){
+    if(park){
+      const zones=clearings.get(key(east,south))
+      if(!zones)return Infinity
+      let gap=Infinity
+      for(const zone of zones){
+        const offset=east-zone.east,shift=south-zone.south
+        const across=Math.abs(offset*zone.rx+shift*zone.rz)-zone.half
+        const along=Math.abs(offset*zone.rz-shift*zone.rx)-zone.length
+        gap=Math.min(gap,Math.max(across,along))
+      }
+      return gap
+    }
+    if(!tower)return Infinity
+    if(south>1040&&east>575){
+      const gap=Math.max(Math.abs(east-outerLoopCamp.east)-60,Math.abs(south-outerLoopCamp.south)-26)
+      const offset=east-scaffold.x+scaffold.rx*29,depth=south-scaffold.z+scaffold.rz*29
+      return Math.min(gap,Math.sqrt(offset*offset+depth*depth)-10)
+    }
+    const across=(east-tower.x)*tower.rx+(south-tower.z)*tower.rz
+    const along=(east-tower.x)*tower.rz-(south-tower.z)*tower.rx
+    if(along> -205&&along<45&&Math.abs(across-27)<50){
+      const base=Math.max(Math.abs(across-27)-18,Math.abs(along+12)-25)
+      const approach=Math.max(7-across,.97*(across-44-along*.21),-185-along,along+22)
+      return Math.min(base,approach)
+    }
+    if(east<0||east>330||south<620||south>1080)return Infinity
+    let gap=Infinity
+    for(const sample of heel)gap=Math.min(gap,Math.sqrt((east-sample.east)**2+(south-sample.south)**2)-sample.radius)
+    return gap
+  }
+  for(const side of [-1,1]){
+    const rails=points.map(point=>{
+      const offset=side*((point.width??track.width)+Math.max(.04,5.52-railInset(point,side)))
+      return [point.x+point.rx*offset,point.z+point.rz*offset]
+    })
+    for(const [index,[east,south]] of rails.entries()){
+      const [end,bottom]=rails[(index+1)%rails.length],across=end-east,along=bottom-south
+      const rail={east,south,across,along,inverse:1/Math.max(1e-8,across*across+along*along)}
+      for(let column=Math.floor(Math.min(east,end)/32);column<=Math.floor(Math.max(east,end)/32);column++){
+        for(let row=Math.floor(Math.min(south,bottom)/32);row<=Math.floor(Math.max(south,bottom)/32);row++){
+          const cell=column*65536+row
+          if(!cells.has(cell))cells.set(cell,[])
+          cells.get(cell).push(rail)
+        }
+      }
+    }
+  }
+  function clearance(east,south){
+    let nearest=32**2
+    const center=key(east,south)
+    for(let column=-1;column<=1;column++)for(let row=-1;row<=1;row++){
+      const rails=cells.get(center+column*65536+row)
+      if(!rails)continue
+      for(const rail of rails){
+        const offset=east-rail.east,shift=south-rail.south
+        const ratio=T.MathUtils.clamp((offset*rail.across+shift*rail.along)*rail.inverse,0,1)
+        nearest=Math.min(nearest,(offset-rail.across*ratio)**2+(shift-rail.along*ratio)**2)
+      }
+    }
+    return Math.min(Math.sqrt(nearest)-.46,serviceClearance(track.id,east,south),meadow(east,south))
+  }
+  if(heel.length||park)clearance.meadow=meadow
+  if(park)clearance.reserve=reserve
+  return clearance
+}
+
+export function parkDensity(station,side){
+  const band=(start,end)=>T.MathUtils.smoothstep(station,start-64,start+32)*(1-T.MathUtils.smoothstep(station,end-32,end+64))
+  const woods=.57*band(766,1530)+.72*band(1800,3290)+.38*band(3970,4480)+.49*band(4870,5200)
+  const edge=.18*Math.sin(station*.041+side*1.6)+.11*Math.sin(station*.086-side*.72)
+  return T.MathUtils.clamp(.22+woods+edge,.04,1)
+}
+
+export function crownRadius(geometry){
+  if(geometry.userData.crownRadius!==undefined)return geometry.userData.crownRadius
+  const vertices=geometry.attributes.position
+  let radius=0
+  for(let index=0;index<vertices.count;index++)radius=Math.max(radius,vertices.getX(index)**2+vertices.getZ(index)**2)
+  return geometry.userData.crownRadius=Math.sqrt(radius)
+}
 
 export function* pineWhorls(levels,base,top){
   const random=generator(7837+levels*231)
@@ -211,7 +332,23 @@ function specimen(kind,detail){
       indices.push(start,start+1,start+2,start,start+2,start+3)
     }
   }
-  if(detail){
+  if(detail&&bush){
+    const foot=new T.Vector3(0,-.23,0)
+    for(let shoot=0;shoot<15;shoot++){
+      const angle=shoot*2.39996+random()*.36,outer=shoot<10
+      const reach=outer?.26+random()*.12:.075+random()*.12
+      const direction=new T.Vector3(Math.sin(angle),0,Math.cos(angle))
+      const tip=direction.clone().multiplyScalar(reach).setY(outer?.18+random()*.18:.46+random()*.16)
+      const elbow=foot.clone().lerp(tip,.57).addScaledVector(direction,.043)
+      stem([foot,elbow,tip],[.025,.017,.006],3)
+      for(const side of [-1,1]){
+        const joint=elbow.clone().lerp(tip,random()*.82)
+        const light=.84+joint.y*.97+random()*.19
+        branch(joint,-angle+side*.84,outer?.55+random()*.4:.23,.45,.42+random()*.16,side<0?1:2,light)
+      }
+      branch(tip,-angle,.23,.42,.33+random()*.16,1+shoot%2,outer?1.2:1.44)
+    }
+  }else if(detail){
     const trunk=[],radii=[],lean=(fir?0.015:0.086)*(random()-0.5),phase=random()*tau
     const rise=fir?0.955:0.753
     const center=up=>new T.Vector3(lean*up+Math.sin(up*11)*0.006,up,(Math.sin(phase+up*8)-Math.sin(phase))*0.008)
@@ -300,18 +437,22 @@ export function woodland(track,wall,piece,clear){
     const sample=specimen(kind,false)
     sample.userData.woodland=true
     sample.userData.drawDistance=kind===3?194:758
-    if(kind!==3)sample.userData.near=specimen(kind,true)
+    sample.userData.near=specimen(kind,true)
+    if(track.id==='US5'||track.id==='US9'||monza||track.id==='BE'){
+      sample.userData.crownRadius=Math.max(crownRadius(sample),crownRadius(sample.userData.near))
+    }
     samples.set(kind,sample)
     return sample
   }
-  const random=generator(27449+track.index*311)
+  const forestRandom=generator(27449+track.index*311)
   const monza=track.id==='IT',alpine=track.region==='hill',coast=track.region==='coast'
   const firRate=alpine?0.76:monza?0.068:coast?0.29:0.172
-  function plant(point,side,dist){
+  function plant(point,side,dist,specimen,density=.65){
     const edge=side*dist,margin=dist-wall
     if(!clear(point,edge,wall+4.4))return
-    const kind=random()<firRate?2:random()<0.45?1:0
-    const height=(monza?12.8:alpine?11.9:7.8)+random()*(alpine?11.6:8.9)
+    const random=specimen?generator(specimen.station):forestRandom
+    const kind=specimen?.kind??(random()<firRate?2:random()<0.45?1:0)
+    const height=specimen?.height??((monza?9.2+4.6*density+Math.min(3,margin*.07):alpine?11.9:7.8)+random()*(alpine?11.6:8.9))
     const yaw=random()*tau,span=height*(kind===1?0.69:0.88)*(0.88+random()*0.34)
     const shade=new T.Color().setRGB(0.52+0.43*random(),0.68+0.31*random(),0.82+0.53*random())
     const inset=railInset(point,side),width=point.width??track.width
@@ -320,7 +461,7 @@ export function woodland(track,wall,piece,clear){
     const innerHeight=roadHeight(point,lateral,wall)-.069,outerHeight=roadHeight(point,outer,wall)-3.82
     const descent=T.MathUtils.lerp(innerHeight,outerHeight,(margin+inset)/(44-wall+inset))-roadHeight(point,side*(width+dist-track.width),wall)
     piece(model(kind),flat,point,edge,descent,0,span,height,span,shade,yaw,0,0,margin<17)
-    if(margin<20&&random()<(monza?0.84:0.52)){
+    if(!specimen&&margin<20&&random()<(monza?.23+.62*density:.52)){
       const width=2.2+random()*4.72,up=1.14+random()*2.36
       piece(model(3),flat,point,edge-side*1.72,descent+0.13,random()*3-1.5,width,up,width,shade,yaw+0.63)
     }

@@ -1,5 +1,5 @@
 import {Group} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,noseRoundel,marking,mirrorMount} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,noseRoundel,marking,ovalMirror} from './coachkit.js'
 
 const body=[
   [-2.035,0.808,0.315,0.366,0.071],[-1.969,0.881,0.367,0.43,0.072],[-1.817,0.925,0.414,0.536,0.069],
@@ -28,7 +28,7 @@ export function kurzheck(config){
   })
   const {inlet,lens,grate,grid,trim,line,oval,border,duct,outlet,cap,wall,face,cabin,nose,tail}=kit
   const orange=steel(0xf9680b,0.19,0.277),enamel=steel(0xf8f5ea,0.136,0.291),gasket=steel(0x111319,0.11,0.56),amber=steel(0xf1801c,0.431,0.177)
-  const {roof,pillar}=cabin(canopy,[[-1.419,-1.304,gasket],[-1.304,-0.449,glass],[-0.449,-0.414,gasket],[-0.414,0.279,paint],[0.279,0.579,glass],[0.579,0.658,paint]],depth=>0.328*hump((depth+1.306)*2.082)-0.07*hump((depth-0.643)*3.64),depth=>0.828-0.187*ease((depth-0.272)/0.384),0.064)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.419,-1.304,gasket],[-1.304,-0.449,glass],[-0.449,-0.414,gasket],[-0.414,0.279,paint],[0.279,0.579,glass],[0.579,0.658,paint]],depth=>0.328*hump((depth+1.306)*2.082)-0.07*hump((depth-0.643)*3.64),depth=>0.828-0.187*ease((depth-0.272)/0.384),0.064)
   interior.fit(kit,roof,pillar)
   const band=(project,start,end,span)=>{
     const surface=(along,ratio)=>project(along<0.5?-1:1,mix(start,end,ratio),Math.abs(2*along-1)*span,0.003)
@@ -87,18 +87,18 @@ export function kurzheck(config){
   for(const side of [-1,1]){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.011:0)+push)
     grid(glass,56,22,window);border(black,0.009,window,47,21)
-    const slider=(along,ratio)=>window(0.369+along*0.392,0.28+ratio*0.573,0.006)
-    border(silver,0.004,slider,24,14)
+    interior.slider(kit,(along,ratio,push=0)=>window(0.369+along*0.392,0.28+ratio*0.573,0.006+push))
     if(!low)for(let stud=1;stud<16;stud++)oval(silver,window(stud/16,0.978,0.009),[0.004,0.005,0.005])
     trim(paint,0.015,along=>roof(side,mix(-1.284,0.497,along),0.997,0.004),43)
     trim(black,0.003,along=>roof(side,mix(-0.418,0.261,along),0.429,0.002),21)
     trim(black,0.003,ratio=>roof(side,0.261,0.429+ratio*0.569,0.002),17)
-    trim(black,0.003,ratio=>wall(side,-0.681+0.177*ratio,0.155+0.331*ratio,0.003),22)
-    trim(black,0.003,along=>wall(side,-0.681+along*0.931,0.155,0.003),23)
-    trim(black,0.003,ratio=>wall(side,0.249+0.088*ratio,0.156+0.319*ratio,0.003),22)
+    const threshold=depth=>0.184+0.027*((depth-kit.startDoor)/(kit.endDoor-kit.startDoor))**4
+    doorJoints(side,threshold,[[-0.681,-0.504,-1.051,0.017],[0.171,0.337,0.459,-0.006]])
+    interior.latch(kit,side,0.173,0.424,0.082)
     const mirror=[side*0.944,0.822,-0.865]
-    mirrorMount(config.parent,side,cap(side,-0.909,0.932),mirror,[side*0.944,0.822,-0.781],0.059,0.041)
-    line(silver,0.011,cap(side,-0.909,0.932),mirror);oval(orange,mirror,[0.068,0.046,0.094]);oval(silver,[side*0.944,0.822,-0.812],[0.059,0.041,0.031])
+    const mount=cap(side,-0.909,0.932)
+    ovalMirror(kit,config,side,orange,mount,mirror,[side*0.944,0.822,-0.781],[0.068,0.046,0.094],[0.059,0.041],{sweep:0.276})
+    line(silver,0.011,mount,mirror)
     const lensCover=(along,ratio,lift=0)=>cap(side,-1.995+0.347*along+0.026*ratio,0.569+0.033*along+(0.361-0.035*along)*ratio,0.011+lift)
     grid(lens,31,26,lensCover);border(silver,0.007,lensCover,25,22)
     for(const across of [0.259,0.719]){
@@ -131,12 +131,25 @@ export function kurzheck(config){
     const ramp=(along,ratio)=>cap(side,1.689+0.324*along,0.557+0.408*ratio,0.005+0.054*along**2)
     grid(paint,23,25,ramp);border(paint,0.011,ramp,21,23)
     for(const edge of [0,1])grid(paint,22,6,(along,ratio)=>{const point=ramp(along,edge);point[1]-=0.054*along**2*ratio;return point})
-    for(const diag of [-1,1])line(grate,0.019,face(1,side*0.029,0.338+0.178*diag,0.039),face(1,side*0.626,0.386-0.217*diag,0.046))
+    for(const diag of [-1,1]){
+      const start=face(1,side*0.029,0.338+0.178*diag,0.039),end=face(1,side*0.626,0.386-0.217*diag,0.046)
+      if(diag<0)line(grate,0.019,start,end)
+      else{
+        const elbow=face(1,side*0.348,0.141,0.044)
+        line(grate,0.019,start,elbow);line(grate,0.019,elbow,end)
+        oval(grate,elbow,[0.019,0.019,0.019])
+      }
+    }
     outlet(face(1,side*0.414,0.266,0.119),0.069,0.069)
     line(grate,0.013,face(1,side*0.228,0.446,0.056),face(1,side*0.65,0.438,0.057))
     line(silver,0.009,face(1,side*0.629,0.175,0.054),face(1,side*0.759,0.516,0.062))
     const lamp=(along,ratio,push=0)=>face(1,side*(0.677+0.231*along),0.568+0.095*ratio,0.043+push)
-    grid(red,16,7,lamp);border(silver,0.007,lamp,16,7);grid(amber,6,6,(along,ratio)=>lamp(0.68+along*0.316,ratio,0.004))
+    grid(gasket,24,8,lamp);border(silver,0.005,lamp,23,9)
+    const cell=(along,ratio)=>lamp(along,0.073+0.854*ratio,0.004+0.004*wave(ratio))
+    grid(red,18,9,(along,ratio)=>cell(0.043+0.606*along,ratio))
+    grid(amber,8,9,(along,ratio)=>cell(0.685+0.272*along,ratio))
+    trim(silver,0.0021,ratio=>cell(0.667,ratio),12)
+    if(!low)for(let rib=1;rib<13;rib++)trim(gasket,0.0006,ratio=>cell(0.052+0.069*rib,ratio),8)
     const roundel=(around,ratio)=>wall(side,-0.184+0.154*ratio*Math.sin(2*Math.PI*around),0.312+0.142*ratio*Math.cos(2*Math.PI*around),0.011)
     grid(enamel,47,9,roundel)
     marking(grid,gasket,'7',(along,ratio)=>wall(side,-0.184-side*0.126*(along-0.5),0.391-0.164*ratio,0.015),1.264)

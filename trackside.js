@@ -3,14 +3,19 @@ import {DecalGeometry} from 'three/addons/geometries/DecalGeometry.js'
 import {texture} from './models.js'
 import {generator} from './materials.js'
 import {flags} from './flags.js'
-import {pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roadHeight,concreteWall,speedwayWall} from './surface.js'
+import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,railInset,roadHeight,concreteWall,speedwayWall} from './surface.js'
 import {kerbZones} from './tyres.js'
 import {drsLines} from './aero.js'
+import {lagunaMarkers,markerInterval} from './laguna.js'
+import {roadContact} from './effects.js'
+import {blueFlagGap} from './lap-results.js'
 
 const ink=0x232933,steel=0x8997a0,white=0xf1f1e8,orange=0xf5601d,carbon=0x191d20,red=0xcb2725,navy=0x21394c
 const wallInset=.85
+const glenTireWalls={1:[339,432],5:[2256,2376],6:[2754,2862],7:[3255,3333],8:[3978,4053],9:[4284,4359],10:[4716,4800],11:[5016,5046]}
 const concreteRail=track=>concreteWall(track.id)
 const circuitLamps={
+  US5:[[305,-1],[640,1],[930,-1],[1212,1],[1510,-1],[1871,-1],[2167,1],[2514,-1],[2751,1],[3151,-1],[3426,-1],[3901,-1],[4241,1],[4630,1],[4983,-1]],
   DE:[[5,-1],[278,-1],[474,-1],[556,-1],[741,1],[806,1],[1006,-1],[1286,1],[1608,-1],[1978,-1],[2422,-1],[2795,-1],[3109,1],[3369,-1],[3604,-1],[4218,1],[4587,-1],[4713,-1]],
   DE3:[[10,-1],[235,-1],[488,1],[659,-1],[1127,-1],[1468,1],[1875,-1],[2139,-1],[2547,1],[2968,-1],[3307,-1],[3625,1],[3826,-1],[4036,-1],[4421,-1]],
   TR:[[-37,-1],[249,1],[582,-1],[978,1],[1361,1],[1611,1],[1838,1],[2113,-1],[2413,1],[2628,-1],[2781,1],[2984,1],[3331,-1],[3672,-1],[3942,-1],[4172,1],[4356,1],[4625,1],[4927,1],[5045,1]],
@@ -43,7 +48,9 @@ const circuitLamps={
   BE:[[0,1],[149,1],[423,-1],[746,-1],[976,-1],[1397,-1],[2160,-1],[2598,-1],[2800,-1],[3057,-1],[3411,1],[3715,1],[4098,-1],[4465,1],[4628,-1],[5041,-1],[5474,-1],[5683,-1],[6233,1],[6493,-1],[6744,1]],
   NL:[[12,1],[297,-1],[513,-1],[612,-1],[758,-1],[1021,1],[1229,-1],[1641,-1],[1843,-1],[2074,-1],[2310,-1],[2545,-1],[2830,1],[3206,-1],[3434,1],[3519,-1],[3710,-1],[3955,-1]]
 }
-const circuitMarshals={DE:[
+const circuitMarshals={US5:[
+  ['1',301,-1],['2',630,1],['3',938,-1],['4',1218,1],['4A',1516,-1],['4B',1878,-1],['5',2309,1],['6',2696,1],['6A',2956,-1],['7',3176,-1],['7A',3432,-1],['8',3913,-1],['9',4249,1],['10',4641,1],['11',4995,-1]
+],DE:[
   ['1',62,-1],['2',152,-1],['3',302,-1],['4',481,1],['5',553,-1],['6',612,-1],['7',687,1],['8',762,1],['9',807,1],['10',938,-1],['11',982,1],['12',1027,-1],['13',1168,1],['14',1300,1],['15',1369,-1],['16',1589,-1],['17',1701,-1],['18',1734,1],['19',1812,1],['20',1860,-1],['21',1938,1],['22',1976,1],['23',2033,1],['24',2093,-1],['25',2262,-1],['26',2410,-1],['27',2511,1],['28',2537,-1],['29',2704,-1],['30',2810,1],['31',2918,-1],['32',2951,1],['33',3133,1],['34',3326,-1],['35',3393,-1],['36',3483,-1],['37',3512,1],['38',3575,-1],['39',3628,1],['40',3802,-1],['40A',4027,-1],['41',4071,1],['42',4186,1],['43',4577,-1],['44',4627,1],['45',4665,-1],['46',4732,-1],['47',4787,1],['48',4884,-1],['49',4936,1],['50',5107,1]
 ],DE3:[
   ['1',73,-1],['2',234,-1],['3',303,-1],['4',388,1],['5',481,1],['6',498,-1],['7',553,-1],['7A',562,1],['8',617,-1],['8A',624,1],['9',671,-1],['10',706,1],['10A',735,1],['11',753,-1],['12',792,-1],['13',853,-1],['14',931,1],['15',1060,1],['16',1112,-1],['17',1217,1],['18',1261,-1],['19',1313,1],['20',1436,1],['21',1493,-1],['22',1582,1],['23',1663,1],['24',1736,-1],['25',1852,-1],['26',1997,1],['27',1978,-1],['28',2014,-1],['29',2099,-1],['29A',2162,-1],['30',2205,1],['31',2261,-1],['31A',2314,1],['32',2368,-1],['32A',2416,-1],['33',2487,1],['34',2522,-1],['35',2593,1],['35A',2613,1],['36',2644,1],['37',2675,-1],['38',2755,1],['39',2824,-1],['39A',2873,1],['40',2963,-1],['40A',3075,-1],['41',3157,-1],['42',3202,-1],['43',3241,1],['44',3310,1],['45',3351,-1],['46',3369,1],['47',3463,-1],['48',3526,1],['49',3641,1],['50',3729,-1],['51',3750,1],['52',3801,-1],['53',3947,1],['54',4225,-1],['55',4300,-1],['56',4312,1],['57',4377,-1],['58',4476,-1]
@@ -649,7 +656,7 @@ function marshalFlags(scene,posts,finish,oval){
   }
 }
 
-function signalZone(posts,{incident,clear,blocked},time,length,approachLimit=550,exitLimit=360){
+function signalZone(posts,{incident,clear,blocked},time,length,approachLimit,exitLimit){
   let warning,clearance,behind=approachLimit,ahead=exitLimit
   for(const post of posts){
     const approach=(incident-post.position+length)%length
@@ -686,12 +693,9 @@ function blueFlags(posts,lamps,length){
     if(sim.finished||!sim.rivals?.length)return state
     for(const rival of sim.rivals){
       if(rival.finished)continue
-      const lead=rival.distance-sim.progress,margin=Math.abs(lead)
-      const laps=Math.round(margin/length)
-      if(!laps)continue
-      const gap=laps*length-margin
+      const lead=rival.distance-sim.progress
       const speed=lead>0?rival.speed:sim.speed
-      if(speed<5||gap<=0||gap>Math.max(8,speed*1.2))continue
+      if(!Number.isFinite(blueFlagGap(Math.abs(lead),speed,length)))continue
       const distance=lead>0?sim.progress:rival.distance
       if(lead>0)state.player=true
       display(posts,distance)
@@ -717,7 +721,7 @@ function driverSignal(sim,lamps,length,time,finishing,blue){
   }
   if(closest?.slow&&time<closest.clear&&closest.slow!=='green')return closest.slow
   if(warning==='doubleYellow')return warning
-  if(closest&&time<closest.clear&&passed<750){
+  if(closest&&time<closest.clear&&(closest.lenses||passed<750)){
     if(time<closest.blockedUntil)return 'doubleYellow'
     if(closest.caution)return 'yellow'
     if(passed<Math.max(48,sim.speed*1.55)&&!warning)warning='green'
@@ -899,6 +903,7 @@ function sartheSlowZones(scene,posts,length,pit){
     }
     return nearest
   }
+  distance.zones=active
   function update(sim,time,incidents,reset){
     if(reset)for(const zone of zones){zone.until=-1;zone.release=-Infinity}
     for(const {incident,clear,blocked} of incidents){
@@ -955,6 +960,56 @@ function sartheSlowZones(scene,posts,length,pit){
   return update
 }
 
+function glenCautionLights(stations,position,add,obstacles,markers,step){
+  const amber=0xe6a11b,heights=[2.562,2.921]
+  const hood=new T.CylinderGeometry(.5,.5,1,20,1,true,-Math.PI*.58,Math.PI*1.16)
+  const bracket=model(({box,disc})=>{
+    disc(steel,0,1.49,-.158,.112,3.845,.112)
+    box(0x878580,0,-.123,-.158,.368,.345,.368)
+    box(steel,0,.067,-.158,.277,.036,.277)
+    for(const side of [-1,1])for(const end of [-1,1])disc(ink,.101*side,.096,-.158+.101*end,.028,.024,.028)
+    disc(ink,0,1.162,-.158,.149,.198,.149)
+  })
+  const mounted=model(({box,disc})=>{
+    disc(steel,0,2.736,-.158,.112,1.357,.112)
+    box(steel,0,2.113,-.128,1.216,.091,.083)
+  })
+  const hardware=model(({box,disc,piece})=>{
+    for(const height of heights){
+      box(amber,0,height,0,.404,.358,.216)
+      box(ink,0,height,-.132,.181,.139,.059)
+      disc(carbon,0,height,.115,.333,.026,.333,Math.PI/2)
+      disc(0x754113,0,height,.132,.292,.014,.292,Math.PI/2)
+      piece(hood,0x46371f,0,height,.238,.334,.236,.334,-Math.PI/2)
+      for(const side of [-1,1])disc(steel,side*.179,height+.14,.115,.018,.021,.018,Math.PI/2)
+    }
+    box(ink,0,3.421,-.16,.725,.037,.424,.18)
+    box(0x274258,0,3.443,-.156,.703,.012,.396,.18)
+    for(const side of [-1,1])box(steel,side*.204,3.45,-.154,.012,.014,.41,.18)
+  })
+  hood.dispose()
+  function standalone(distance,side){
+    const index=Math.floor(distance/step),ratio=distance/step-index
+    const place=position(index*step,side,.33),next=position((index+1)*step,side,.33)
+    place.station=distance
+    place.east+=(next.east-place.east)*ratio
+    place.up+=(next.up-place.up)*ratio
+    place.south+=(next.south-place.south)*ratio
+    const delta=next.row.yaw-place.row.yaw
+    return {place,angle:-side*.238-ratio*Math.atan2(Math.sin(delta),Math.cos(delta))}
+  }
+  const lamps=[]
+  for(const [distance,side] of stations){
+    const marker=markers.find(item=>item.side===side&&Math.abs(item.station-distance)<1)
+    const {place,angle}=marker??standalone(distance,side)
+    add(marker?mounted:bracket,place,angle)
+    const base=add(hardware,place,angle)
+    obstacles.push({...place,radius:.48})
+    lamps.push({position:marker?.station??distance,clear:-1,lenses:heights.map(height=>base.clone().multiply(new T.Matrix4().makeTranslation(0,height,.141)))})
+  }
+  return lamps
+}
+
 function hazardPanels(scene,posts,lamps,length,slowZones){
   if(!lamps.length)return
   const ordinary=slowZones?posts.map(({position})=>({position,clear:-1,blockedUntil:-1})):posts
@@ -971,14 +1026,34 @@ function hazardPanels(scene,posts,lamps,length,slowZones){
     material.addEventListener('dispose',()=>map.dispose())
     return material
   }
-  const material=ledMaterial(false)
-  const panels=new T.InstancedMesh(new T.PlaneGeometry(width,height),material,lamps.length)
+  function amberLens(){
+    const map=texture(128,128,context=>{
+      const tint=context.createRadialGradient(64,61,1,64,64,64)
+      tint.addColorStop(0,'#fff6b8');tint.addColorStop(.33,'#ffde56')
+      tint.addColorStop(.83,'#ffb30c');tint.addColorStop(1,'#e8780c')
+      context.fillStyle=tint;context.fillRect(0,0,128,128)
+      for(let radius=7;radius<62;radius+=4){
+        context.beginPath();context.arc(64,64,radius,0,Math.PI*2)
+        context.strokeStyle='#c954002f';context.lineWidth=1.1;context.stroke()
+        context.beginPath();context.arc(64,63.4,radius-.8,Math.PI,2*Math.PI)
+        context.strokeStyle='#fff7bf73';context.lineWidth=.85;context.stroke()
+      }
+    })
+    const material=new T.MeshBasicMaterial({map,toneMapped:false})
+    material.addEventListener('dispose',()=>map.dispose())
+    return material
+  }
+  const twin=Boolean(lamps[0].lenses)
+  const marshalApproach=twin?length:550,marshalExit=twin?length:360,lampRange=twin?length:750
+  const panels=twin?new T.InstancedMesh(new T.CircleGeometry(.145,24),amberLens(),lamps.length*2):
+    new T.InstancedMesh(new T.PlaneGeometry(width,height),ledMaterial(false),lamps.length)
+  if(twin)panels.name='glen-caution-lenses'
   const doubleYellow=[-1,1].map(side=>new T.Matrix4().makeScale(.49,1,1).setPosition(side*width*.255,0,0))
   const transform=new T.Matrix4()
   panels.instanceMatrix.setUsage(T.DynamicDrawUsage)
   panels.visible=false;panels.frustumCulled=false
   scene.add(panels)
-  const finishLamp=lamps.find(lamp=>Math.min(lamp.position,length-lamp.position)<55)
+  const finishLamp=!twin&&lamps.find(lamp=>Math.min(lamp.position,length-lamp.position)<55)
   let chequered
   if(finishLamp){
     chequered=new T.Mesh(panels.geometry,ledMaterial(true))
@@ -996,8 +1071,8 @@ function hazardPanels(scene,posts,lamps,length,slowZones){
     }
     for(const incident of incidents){
       if(slowZones&&incident.blocked)continue
-      signalZone(ordinary,incident,time,length)
-      if(lamps!==posts)signalZone(lamps,incident,time,length,750,750)
+      signalZone(ordinary,incident,time,length,marshalApproach,marshalExit)
+      if(lamps!==posts)signalZone(lamps,incident,time,length,lampRange,lampRange)
     }
     if(slowZones){
       for(let index=0;index<posts.length;index++){
@@ -1012,6 +1087,12 @@ function hazardPanels(scene,posts,lamps,length,slowZones){
       if(post===finishLamp&&chequered.visible)continue
       const warning=time<post.clear
       const blocked=time<post.blockedUntil
+      if(twin){
+        if(!warning||!post.caution)continue
+        if(blocked)panels.setMatrixAt(count++,post.lenses[1-(tick>>1)%2])
+        panels.setMatrixAt(count++,post.lenses[(tick>>1)%2])
+        continue
+      }
       if(warning?tick%4>=2&&(post.slow||post.caution&&!blocked):!post.blue)continue
       const {elements}=post.screen
       if((sim.x-elements[12])**2+(sim.z-elements[14])**2>410**2)continue
@@ -1019,7 +1100,8 @@ function hazardPanels(scene,posts,lamps,length,slowZones){
       panels.setColorAt(count++,warning?(post.caution?amber:green):blue)
     }
     panels.count=count;panels.visible=count>0
-    if(count){panels.instanceMatrix.needsUpdate=true;panels.instanceColor.needsUpdate=true}
+    if(count)panels.instanceMatrix.needsUpdate=true
+    if(count&&!twin)panels.instanceColor.needsUpdate=true
   }
 }
 
@@ -1052,8 +1134,10 @@ function closeRailJoints(scene,path,settings){
   if(settings.quality<=.8||stockOval(path.track)||concreteRail(path.track))return
   const {track,get,step,count}=path,stride=Math.max(1,Math.round(6/step))
   const total=Math.ceil(count/stride),reach=settings.quality===2?13:8
+  const before=track.id==='US5'?pitBounds.US5[0]+11:345
+  const after=track.id==='US5'?pitBounds.US5[1]+29:345
   const tint=track.id==='US5'?0x6a9acc:track.id==='JP'?0xd4d9d9:0x949ea5
-  const joint=model(({box,disc})=>{
+  function buildJoint({box,disc},high){
     for(const height of [.148,.442,.736]){
       box(0x464e56,0,height+.011,.116,.172,.075,.032)
       box(tint,0,height+.011,.135,.147,.068,.012)
@@ -1064,6 +1148,11 @@ function closeRailJoints(scene,path,settings){
     }
     box(ink,0,.962,.023,.126,.114,.045)
     box(steel,0,.962,.051,.098,.093,.013)
+    if(!high){
+      box(tint,0,.412,-.071,.154,1.21,.133)
+      box(steel,0,1.005,-.076,.174,.045,.151)
+      return
+    }
     box(tint,0,2.372,.008,.163,2.756,.032)
     box(0x535b5f,0,2.372,.028,.096,2.745,.014)
     for(const height of [1.215,2.51,3.62]){
@@ -1073,34 +1162,46 @@ function closeRailJoints(scene,path,settings){
     box(steel,0,3.748,-.032,.202,.193,.162)
     box(tint,0,4.128,.165,.157,.924,.026,.489)
     box(ink,0,4.492,.393,.167,.081,.123,.489)
-  })
+  }
+  const joint=model(parts=>buildJoint(parts,true))
+  const low=track.id==='US5'?model(parts=>buildJoint(parts,false)):null
   const surface=new T.MeshStandardMaterial({vertexColors:true,metalness:.43,roughness:settings.wet ? .33 : .62})
-  const joints=new T.InstancedMesh(joint,surface,(2*reach+1)*2)
-  joints.instanceMatrix.setUsage(T.DynamicDrawUsage)
-  joints.frustumCulled=false;joints.receiveShadow=true;joints.visible=false
-  scene.add(joints)
+  function batch(geometry){
+    const mesh=new T.InstancedMesh(geometry,surface,(2*reach+1)*2)
+    mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    mesh.frustumCulled=false;mesh.receiveShadow=true;mesh.visible=false
+    scene.add(mesh)
+    return mesh
+  }
+  const joints=batch(joint),posts=low?batch(low):null
   let last=-1
   return sim=>{
     const station=((sim.progress%track.length)+track.length)%track.length
     const nearest=Math.round(station/step/stride)
     if(nearest===last)return
     last=nearest
-    let active=0
+    let active=0,short=0
     for(let offset=-reach;offset<=reach;offset++){
       const index=((nearest+offset+total)%total)*stride,distance=index*step
-      if(distance<345||distance>track.length-345||track.id==='MC'&&distance>=1564&&distance<=1828)continue
+      if(distance<after||distance>track.length-before||track.id==='MC'&&distance>=1564&&distance<=1828)continue
       const point=get(index)
       for(const side of [-1,1]){
-        if(!hasCatchFence(track.id,distance,side))continue
+        const high=hasCatchFence(track.id,distance,side)
+        if(!high&&!posts)continue
         const edge=side*(point.width+5.52-railInset(point,side))
         const slope=(railInset(get(index+1),side)-railInset(get(index-1),side))/(2*step)
         matrix.makeRotationY(-point.yaw-side*Math.PI/2+side*Math.atan2(slope,1-edge*point.curve))
         matrix.setPosition(point.x+point.rx*edge,roadHeight(point,edge,track.width+5.52),point.z+point.rz*edge)
-        joints.setMatrixAt(active++,matrix)
+        if(high)joints.setMatrixAt(active++,matrix)
+        else posts.setMatrixAt(short++,matrix)
       }
     }
     joints.count=active;joints.visible=active>0
     if(active)joints.instanceMatrix.needsUpdate=true
+    if(posts){
+      posts.count=short;posts.visible=short>0
+      if(short)posts.instanceMatrix.needsUpdate=true
+    }
   }
 }
 
@@ -1617,16 +1718,16 @@ function wallScuffs(scene,tiles,tires,buffer){
     record.time=sim.clock;record.side=side;record.progress=progress
     const rail=railInset(contact,side)
     const guarded=(side<0?contact.wallInsetLeft:contact.wallInsetRight)-rail>.33
-    const lateral=side*(contact.width+5.52-(guarded?wallInset:rail+(concrete?0:.075)))
+    const lateral=side*(contact.width+5.52-rail-(guarded?wallInset:concrete?0:.075))
     projector.set(contact.x+contact.rx*lateral,contact.y-contact.bank*lateral+Math.min(.61,car.height*.31),contact.z+contact.rz*lateral)
     const gap=progress+corner-station*sim.path.step
     projector.x+=gap*contact.rz;projector.z-=gap*contact.rx;projector.y+=gap*contact.grade
     size.set(streak,.18+.26*force,.48)
     angles.set(0,-contact.yaw-side*Math.PI/2,side*contact.grade,'YXZ')
-    if((concrete||sim.path.track.id==='US5')&&!guarded){
+    if(sim.path.track.id==='US5'||concrete&&!guarded){
       const segment=Math.floor(position),ratio=position-segment
       const start=sim.path.get(segment),end=sim.path.get(segment+1)
-      const face=concrete?5.506:5.445
+      const face=guarded?5.52-wallInset:concrete?5.506:5.445
       const from=side*(start.width+face-railInset(start,side)),to=side*(end.width+face-railInset(end,side))
       const east=start.x+start.rx*from,south=start.z+start.rz*from,up=start.y-start.bank*from
       const across=end.x+end.rx*to-east,along=end.z+end.rz*to-south,rise=end.y-end.bank*to-up
@@ -1784,7 +1885,7 @@ function distantModels(tires,buffer,post,photo,van){
   return models
 }
 
-function distanceFrame(detail,mounted=false){
+function distanceFrame(detail,mounted=false,italian=false){
   return model(({box,disc})=>{
     if(mounted){
       box(0x202831,0,.63,-.041,1.902,1.204,.072)
@@ -1813,6 +1914,15 @@ function distanceFrame(detail,mounted=false){
       box(0x353c41,across,.066,-.72,.124,.043,.123)
       box(0x353c41,across,1.003,-.172,.092,.108,.061)
       box(0xd8dcd9,0,.624+side*.382,-.119,1.786,.04,.042)
+      if(italian){
+        box(0x414648,across,.062,-.359,.053,.018,.59)
+        box(0xd1d4cd,side*.931,.63,.008,.032,1.193,.024)
+        for(const end of [-1,1]){
+          box(0x747b7a,across+end*.049,.089,-.706,.019,.081,.102)
+          disc(0xabb1ae,across+end*.067,.105,-.709,.036,.023,.036,0,0,Math.PI/2)
+          box(0x393f40,side*.923,.63+end*.579,.022,.06,.059,.012)
+        }
+      }
       for(const end of [-1,1]){
         disc(0x979c9d,side*.886,.63+end*.544,.002,.032,.012,.032,Math.PI/2)
         disc(0x484d52,side*.886,.63+end*.544,.01,.013,.008,.013,Math.PI/2)
@@ -2106,9 +2216,10 @@ function brakeMarkers(scene,boards,sites,wet,atlas){
         const pitch=marker.side*(progress*(Math.PI/2-.055)-recoil)
         const slide=Math.min(1,marker.elapsed/Math.max(.01,marker.slideTime))
         const travel=marker.side*marker.slide*slide*(2-slide)
-        const rise=.082*progress+.075*Math.sin(ratio*Math.PI)-travel*marker.grade
+        const localGrade=marker.fitted?0:marker.grade
+        const rise=.082*progress+.075*Math.sin(ratio*Math.PI)-travel*localGrade
         const twist=marker.spin*(1-(1-slide)**2)
-        pose.makeRotationX(marker.grade*progress).multiply(turn.makeRotationY(twist)).multiply(turn.makeRotationX(pitch))
+        pose.makeRotationX(localGrade*progress).multiply(turn.makeRotationY(twist)).multiply(turn.makeRotationX(pitch))
         pose.setPosition(travel*twist*.34,rise,travel).premultiply(marker.base)
         mesh.setMatrixAt(index,pose)
         pose.scale(scale.set(1,1,1/(1+13*Math.abs(Math.sin(pitch)))))
@@ -2189,8 +2300,9 @@ function brakingZones(path,turns){
   const mapped=track.landmarks?.some(mark=>Number.isFinite(mark.entry))
   if(mapped){
     for(const [index,turn] of turns.entries()){
-      if(track.id==='US9'&&turn.turn===8){
-        zones.push({entry:turn.entry,side:turn.side,available:122})
+      if(track.id==='US9'){
+        const markers=lagunaMarkers(turn)
+        if(markers)zones.push({...markers,side:turn.side})
         continue
       }
       if(track.id==='US5'&&turn.turn==='4A'){
@@ -2521,7 +2633,8 @@ export function trackside(scene,path,settings,boards){
   }
   function add(geometry,place,angle,color=0xffffff,lateral=1,tilt=0){
     const {row,east,south,up}=place
-    const tile=geometry===arrow||geometry===reverseArrow||geometry===nameplate||geometry===drsBoard?0:Math.floor(east/235)*30000+Math.floor(south/235)
+    const tileSpan=glen&&geometry===tires?54:235
+    const tile=geometry===arrow||geometry===reverseArrow||geometry===nameplate||geometry===drsBoard?0:Math.floor(east/tileSpan)*30000+Math.floor(south/tileSpan)
     const key=geometry.id+'_'+tile
     if(!batches.has(key))batches.set(key,{geometry,instances:[]})
     quaternion.setFromEuler(rotation.set(tilt,angle-row.yaw,0,'YXZ'))
@@ -2531,8 +2644,9 @@ export function trackside(scene,path,settings,boards){
   }
   let drsBoard
   const glen=track.id==='US5',laguna=track.id==='US9'
-  const frame=distanceFrame(true,glen),boardSites=new Map()
-  const interval=laguna||glen?30.48:50
+  const frame=distanceFrame(true,glen,monza&&settings.quality>.8),boardSites=new Map(),glenMarkers=[]
+  const contact=laguna?roadContact(path,settings.quality):null
+  const interval=laguna||glen?markerInterval:50
   for(const {entry,side,available} of brakingZones(path,turns)){
     for(let order=0;order<(glen?5:laguna?4:3);order++){
       const distance=(order+1)*interval
@@ -2540,23 +2654,43 @@ export function trackside(scene,path,settings,boards){
       const station=(entry-distance+track.length)%track.length
       if(tunnel(station)||pitShoulder(track,station,side))continue
       const index=Math.floor(station/step),ratio=station/step-index
-      const inset=glen?-1.055:-1.66
+      const inset=glen?0:-1.66
       const board=position(index*step,side,inset,!laguna),next=position((index+1)*step,side,inset,!laguna)
       if(!laguna&&!glen&&(railInset(board.row,side)||railInset(next.row,side)))continue
+      const lesmo=monza&&entry>=turns[5].entry&&entry<=turns[6].entry
+      const slope=laguna||lesmo?Math.atan2(next.up-board.up,Math.hypot(next.east-board.east,next.south-board.south)):0
       board.east+=(next.east-board.east)*ratio
       board.up+=(next.up-board.up)*ratio
       board.south+=(next.south-board.south)*ratio
-      if(glen)board.up+=1.042
+      const delta=next.row.yaw-board.row.yaw
+      const angle=-ratio*Math.atan2(Math.sin(delta),Math.cos(delta))
+      if(glen){
+        const heading=board.row.yaw-angle
+        board.east-=side*1.035*Math.cos(heading)+.131*Math.sin(heading)
+        board.south-=side*1.035*Math.sin(heading)-.131*Math.cos(heading)
+        board.up+=1.042
+      }
       if(!roadClear(board.east,board.south,glen?.79:1.24))continue
       obstacles.push({...board,radius:1.28})
-      const delta=next.row.yaw-board.row.yaw
-      const base=add(frame,board,-ratio*Math.atan2(Math.sin(delta),Math.cos(delta)))
+      if(glen&&!order)glenMarkers.push({side,station,angle,place:{...board,up:board.up-1.042}})
+      const base=add(frame,board,angle,0xffffff,1,slope)
       if(boards){
         const {grade,bank,curve}=board.row
         const gravel=Math.sign(curve)===-side&&Math.abs(curve)>.004||laguna&&railInset(board.row,side)<0
         const drag=track.city?0.54:gravel||track.desert?0.93:0.76
-        if(!glen)base.multiply(new T.Matrix4().makeRotationZ(-bank))
-        boardSites.set(base,{base,order,grade,drag,mounted:glen})
+        const cross=laguna||lesmo?Math.atan(T.MathUtils.lerp(bank,next.row.bank,ratio)+(lesmo?side*.008/3.96:0)):bank
+        if(!glen)base.multiply(new T.Matrix4().makeRotationZ(-cross))
+        if(lesmo)base.elements[13]+=.05-.016-inset*.008/3.96-.001
+        if(laguna){
+          let clearance=Infinity
+          for(const foot of [-.642,.642])for(const edge of [-.068,.068])for(const end of [-.7925,.0705]){
+            center.set(foot+edge,-.05,end).applyMatrix4(base)
+            const ground=contact.roadHeight(index,center.x,center.z,board.up-.006)-.009
+            clearance=Math.min(clearance,ground-center.y)
+          }
+          base.elements[13]+=clearance-.001
+        }
+        boardSites.set(base,{base,order,grade:laguna||lesmo?slope:grade,drag,mounted:glen,fitted:laguna||lesmo})
       }
     }
   }
@@ -2570,7 +2704,9 @@ export function trackside(scene,path,settings,boards){
         const nearest=Math.round(target/spacing)
         let busy=false
         for(let serial=nearest-2;serial<=nearest+2;serial++){
-          const gap=Math.abs(serial*spacing-target)
+          const station=serial*spacing
+          if(glen&&(!hasCatchFence(track.id,station,side)||glenBootClearance(station)))continue
+          const gap=Math.abs(station-target)
           if(serial%47===17&&gap<radius+4||serial%15===(gulf&&side<0?10:3)&&gap<radius+1.41)busy=true
         }
         if(busy)continue
@@ -2603,12 +2739,12 @@ export function trackside(scene,path,settings,boards){
     }
   }
   const springSigns=new Map([[arrow,.055],[reverseArrow,.055]])
-  if(track.id==='FR'||track.id==='JP'){
+  if(track.id==='FR'||track.id==='JP'||glen&&!settings.race){
     const taper=new T.CylinderGeometry(.039,.15,.684,16)
     const cone=model(({box,disc,piece})=>{
       box(carbon,0,.041,0,.409,.082,.41)
       piece(taper,0xfa5020,0,.419,0,1,1,1)
-      for(const height of [.275,.498]){
+      if(!glen)for(const height of [.275,.498]){
         const band=new T.CylinderGeometry(.15-(height-.025)*.162,.15-(height-.132)*.162,.107,16)
         piece(band,white,0,height,0,1,1,1);band.dispose()
       }
@@ -2616,7 +2752,12 @@ export function trackside(scene,path,settings,boards){
     })
     taper.dispose()
     springSigns.set(cone,.154)
-    if(track.id==='JP'){
+    if(glen){
+      for(const [station,side] of [[288,-1],[351,1],[1881,-1],[1908,1],[1947,-1],[3426,-1],[3996,1],[4311,-1],[4632,1],[4731,-1],[4977,-1]]){
+        const place=position(station,side,1.31-5.52,false)
+        add(cone,place,0,0xffffff,1,place.row.grade).multiply(new T.Matrix4().makeRotationZ(-place.row.bank))
+      }
+    }else if(track.id==='JP'){
       for(const [station,side,edge] of [[2520,-1,.53],[2558,-1,.46],[2586,1,3.81],[2590,1,3.21],[2594,1,2.63],[2598,1,2.26]]){
         const place=position(station,side,edge-5.52)
         add(cone,place,0).multiply(new T.Matrix4().makeRotationZ(-place.row.bank))
@@ -2762,7 +2903,7 @@ export function trackside(scene,path,settings,boards){
   const square=track.id==='US4'
   const mappedLamps=square?[[16,-1],[254,-1],...turns.map(turn=>[turn.entry-22,turn.side]),[2280,-1],[3620,-1],[3950,-1]]:circuitLamps[track.id]
   const distant=distantModels(tires,buffer,post,photo,van)
-  const lamps=track.id==='DE2'?eifelSignals(path,site,add,distant):mappedLamps?[]:posts
+  const lamps=glen?glenCautionLights(mappedLamps,position,add,obstacles,glenMarkers,step):track.id==='DE2'?eifelSignals(path,site,add,distant):mappedLamps?[]:posts
   let housing
   function addPost(place,side,code){
     const base=add(post,place,-side*1.197)
@@ -2776,7 +2917,7 @@ export function trackside(scene,path,settings,boards){
     const screen=panel.clone().multiply(new T.Matrix4().makeTranslation(0,0,.119))
     posts.push({base,screen,position:place.station,clear:-1,side,code})
   }
-  if(mappedLamps){
+  if(mappedLamps&&!glen){
     housing=signalHousing(square)
     const bracket=track.id==='MC'&&model(({box,disc})=>{
       box(steel,-1.261,3.43,0,.107,1.12,.706,0,-.445)
@@ -2843,7 +2984,7 @@ export function trackside(scene,path,settings,boards){
     const {side,entry,exit,distance}=mark
     const feature=monza&&index===0
     const corkscrew=laguna&&mark.turn===8
-    if(track.id!=='DE2'&&track.id!=='US7'&&!(laguna&&(mark.turn===7||mark.turn==='8A'))&&(entry-lastSign>137||corkscrew)){
+    if(!glen&&track.id!=='DE2'&&track.id!=='US7'&&!(laguna&&(mark.turn===7||mark.turn==='8A'))&&(entry-lastSign>137||corkscrew)){
       const place=site(entry-(corkscrew?146:feature?87:74),side,-2.211,1.682,shifts)
       if(place){
         atlas.place(index,add(nameplate,place,-side*0.119),0,1.845,0.053,3.268,0.806)
@@ -2870,7 +3011,7 @@ export function trackside(scene,path,settings,boards){
       const place=site(feature?entry-3:exit+6,side,1.847,1.067,shifts)
       if(place)add(photo,place,-side*(0.7+random()*0.54))
     }
-    if((mark.radius??0)>202||track.id==='US7'||track.id==='DE2'||track.id==='FR2'||laguna&&[7,8,'8A',11].includes(mark.turn)||kerbZones[track.id]?.some(zone=>zone.turn===mark.serial))continue
+    if(glen||(mark.radius??0)>202||track.id==='US7'||track.id==='DE2'||track.id==='FR2'||laguna&&[7,8,'8A',11].includes(mark.turn)||kerbZones[track.id]?.some(zone=>zone.turn===mark.serial))continue
     for(const offset of feature?[-6,0,6,12]:[0,9,18]){
       const place=site(entry+offset,side,-1.397,0.675)
       if(place)add(side<0?arrow:reverseArrow,place,-side*0.413)
@@ -2900,20 +3041,22 @@ export function trackside(scene,path,settings,boards){
     const {side,distance,entry,exit}=mark
     const field=side<0?'wallInsetLeft':'wallInsetRight'
     if(stockOval(track)||(mark.radius??0)>220||eifelProtection&&!eifelProtection.has(mark.name))continue
+    const tireWall=glen&&glenTireWalls[mark.turn]
+    if(glen&&!tireWall)continue
     const first=monza&&index===0
-    const start=Math.round(Math.max(entry-(first?52:18),distance-76,ahead)/step)
+    const start=Math.round((tireWall?tireWall[0]:Math.max(entry-(first?52:18),distance-76,ahead))/step)
     const degner=track.id==='JP'&&mark.name==='Degner II'
-    const stop=Math.round((degner?2591:Math.min(exit+13,distance+53,track.length-behind))/step)
+    const stop=Math.round((tireWall?tireWall[1]:degner?2591:Math.min(exit+13,distance+53,track.length-behind))/step)
     let serial=0
     for(let station=start;station<stop;station++){
       const key=station*3+side
       if(blocked.has(key)||tunnel(station*step))continue
       blocked.add(key)
       const from=position(station*step,side,-0.572),to=position((station+1)*step,side,-0.572)
-      if(railInset(from.row,side)||railInset(to.row,side))continue
+      if(!glen&&(railInset(from.row,side)||railInset(to.row,side)))continue
       const across=to.east-from.east,along=to.south-from.south,span=Math.hypot(across,along)
       if(span<1.33||span>6.51||Math.abs(to.up-from.up)>0.63)continue
-      const rubber=eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance)
+      const rubber=glen||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
       const units=Math.round(span/(rubber?0.681:1.374)),width=span/units
       const angle=-Math.atan2(across,-along)+from.row.yaw-side*Math.PI/2
       let placed=false
@@ -2928,12 +3071,13 @@ export function trackside(scene,path,settings,boards){
         placed=true
       }
       if(placed){
-        from.row[field]=to.row[field]=wallInset
+        from.row[field]=wallInset+railInset(from.row,side)
+        to.row[field]=wallInset+railInset(to.row,side)
         for(let offset=1;offset*step<6;offset++){
           const amount=wallInset*(1-T.MathUtils.smoothstep(offset*step,0,6))
           const before=get(station-offset),after=get(station+1+offset)
-          if(!railInset(before,side))before[field]=Math.max(before[field],amount)
-          if(!railInset(after,side))after[field]=Math.max(after[field],amount)
+          if(glen||!railInset(before,side))before[field]=Math.max(before[field],amount+railInset(before,side))
+          if(glen||!railInset(after,side))after[field]=Math.max(after[field],amount+railInset(after,side))
         }
       }
     }
@@ -2980,6 +3124,7 @@ export function trackside(scene,path,settings,boards){
     new T.MeshStandardMaterial({vertexColors:true,roughness:settings.wet?0.49:0.78,metalness:0.062,side:T.DoubleSide})
   const pitExit=sarthe?sarthePitExit(scene,position,add):null
   const tiles=[],postsToAnimate=[]
+  const middleTires=glen&&settings.quality>.8?tireStack(.8):null
   distant.set(frame,distanceFrame(false,glen))
   let worn
   if(tower)distant.set(tower,mediaTower(false))
@@ -2991,6 +3136,7 @@ export function trackside(scene,path,settings,boards){
     instances.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
     if(springSigns.has(geometry))postsToAnimate.push(flexiblePosts(mesh,instances,springSigns.get(geometry)))
     if((geometry===frame||geometry===drsBoard)&&boards){
+      if(geometry===frame)mesh.name='braking-board-frames'
       mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
       instances.forEach(([base],slot)=>Object.assign(boardSites.get(base),{frame:mesh,slot}))
       if(geometry===drsBoard){mesh.computeBoundingSphere();mesh.boundingSphere.radius+=3.1}
@@ -3001,9 +3147,15 @@ export function trackside(scene,path,settings,boards){
       mesh.computeBoundingSphere()
       if(geometry===frame)mesh.boundingSphere.radius+=3.1
       const {center,radius}=mesh.boundingSphere
-      const reach=settings.quality===0.8?82:settings.quality===2?185:127
+      const middle=geometry===tires?middleTires:null
+      const reach=middle?(settings.quality===2?82:58):settings.quality===0.8?82:settings.quality===2?185:127
       const near=reach+radius,far=radius+(settings.wet?490:860)
-      tiles.push({mesh,center,radius,geometry,low:distant.get(geometry),near:near**2,leave:(near+14)**2,far:far**2,hide:(far+24)**2})
+      const tile={mesh,center,radius,geometry,low:distant.get(geometry),near:near**2,leave:(near+14)**2,far:far**2,hide:(far+24)**2}
+      if(middle){
+        const range=radius+(settings.quality===2?185:127)
+        tile.middle=middle;tile.approach=range**2;tile.depart=(range+14)**2
+      }
+      tiles.push(tile)
     }
     scene.add(mesh)
   }
@@ -3033,7 +3185,8 @@ export function trackside(scene,path,settings,boards){
         const distance=(sim.x-tile.center.x)**2+(sim.z-tile.center.z)**2
         tile.mesh.visible=distance<(tile.mesh.visible?tile.hide:tile.far)
         const reach=tile.mesh.geometry===tile.geometry?tile.leave:tile.near
-        tile.mesh.geometry=distance<reach?tile.geometry:tile.low
+        const medium=tile.middle&&distance<(tile.mesh.geometry===tile.low?tile.approach:tile.depart)
+        tile.mesh.geometry=distance<reach?tile.geometry:medium?tile.middle:tile.low
       }
       scuffs?.update()
     }
@@ -3047,6 +3200,7 @@ export function trackside(scene,path,settings,boards){
     if(driver)driver.trackSignal=''
     if(driver&&slowZones)driver.slowZoneDistance=null
     driver=null
+    middleTires?.dispose()
     for(const [full,low] of distant){full.dispose();low.dispose()}
     dispose?.()
   }

@@ -32,7 +32,8 @@ export function landmarks(scene,path,settings={}){
   const {track,get,step}=path
   if(['IT','IT2','DE2'].includes(track.id))courseDetails(scene,path,settings)
   if(!['IT','IT2','JP','BE','DE','DE2','FR','GB','AT','MC','US','BH','BR','AZ','CA','SG','AE','US2','US3','US9','MX','MY','SA'].includes(track.id))return
-  const geometry=new T.BoxGeometry(),material=new T.MeshLambertMaterial()
+  const geometry=new T.BoxGeometry(),material=track.id==='US9'&&settings.quality>.8?
+    new T.MeshStandardMaterial({metalness:.19,roughness:settings.wet?.39:.73,envMapIntensity:settings.wet?.76:.51}):new T.MeshLambertMaterial()
   const boards=[],transforms=[],paints=[]
   const frame=new T.Matrix4(),transform=new T.Matrix4(),rotation=new T.Quaternion(),scale=new T.Vector3()
   const position=new T.Vector3(),angle=new T.Euler(),axis=new T.Vector3(1,0,0)
@@ -110,7 +111,35 @@ export function landmarks(scene,path,settings={}){
     sign(0,7.81,-1.49,2*span+1.48,1.9,title,'#202c37')
   }
   function montereyCrossings(){
-    const approaches=[]
+    const approaches=[],decks=[]
+    function stairs(surface,lane,direction,start,length,deck,count,width){
+      const run=length/count,reach=start+length,pad=width+.2
+      let base=-Infinity
+      for(const edge of [-pad/2,pad/2])for(const forward of [0,1.58]){
+        position.set(lane+edge,0,-direction*(reach+forward)).applyMatrix4(frame)
+        base=Math.max(base,surface(position.x,position.z)-position.y+.04)
+      }
+      const drop=(deck-base)/(count+1)
+      box(lane,base-.61,direction*(reach+.79),pad,1.22,1.58,stone)
+      for(let stair=0;stair<count;stair++)box(lane,deck-.135-drop*(stair+1),direction*(start+run*(stair+.5)),width,.27,run+.02,stone)
+      for(const edge of sides){
+        const east=lane+edge*(width/2-.096)
+        for(const rise of [-.247,.57,1.04])beam([east,deck+rise,direction*start],[east,base+rise,direction*reach],rise<0?.28:.067,steel)
+        const posts=Math.ceil(length/1.29)
+        for(let post=0;post<=posts;post++){
+          const ratio=post/posts
+          box(east,T.MathUtils.lerp(deck,base,ratio)+.39,direction*(start+length*ratio),.079,1.32,.073,white)
+        }
+      }
+    }
+    for(const {flight,length,top} of scene.userData.lagunaFlights??[]){
+      approaches.push((groundAt,surface)=>{
+        frame.makeRotationY(-flight.yaw)
+        frame.setPosition(flight.x,flight.y,flight.z)
+        stairs(surface,0,1,1.46,length-1.46,top,length>20?54:48,3.48)
+      })
+    }
+    delete scene.userData.lagunaFlights
     for(const [station,left,right,turn,width,title] of lagunaSpans){
       site(station,0,turn,false,true)
       const road=width>5,span=left+right,center=(right-left)/2,half=width/2
@@ -119,24 +148,31 @@ export function landmarks(scene,path,settings={}){
       box(center,7.45,0,span,.06,width-.25,slate)
       for(const end of [-left,right]){
         const side=Math.sign(end)
-        box(end,1.11,0,1.77,11.81,width+.22,stone)
+        box(end,.626,0,1.77,10.842,width+.22,stone)
         box(end,6.65,0,2.82,.84,width+.72,finish)
-        for(const shift of [-half+.26,half-.26]){
+        for(const face of sides){
+          const shift=face*(half-.26),row=face*(half-.43)
           beam([end,3.33,shift],[end-side*3.26,6.81,shift],.49,stone)
-          box(end,5.96,shift,.97,.27,.91,slate)
+          box(end,6.174,row,1.62,.123,1.01,slate)
+          box(end,6.078,row,1.91,.081,1.12,steel)
         }
         const reference=frame.clone()
-        approaches.push(groundAt=>{
+        approaches.push((groundAt,surface)=>{
           frame.copy(reference)
           const level=(across,along)=>{
             position.set(across,0,-along).applyMatrix4(frame)
-            return groundAt(position.x,position.z)-position.y
+            return (road?groundAt:surface)(position.x,position.z)-position.y
           }
           if(road){
             const start=distance=>end+side*distance
+            const toe=distance=>{
+              let ground=Infinity
+              for(let sample=-4;sample<=4;sample++)ground=Math.min(ground,level(start(distance),sample*half/4))
+              return ground-.11
+            }
             let length=15
-            while(length<48&&Math.abs(level(start(length),0)-7.47)>.19*length)length+=3
-            const target=level(start(length),0)-.18
+            while(length<48&&Math.abs(toe(length)-7.47)>.19*length)length+=3
+            const target=toe(length)
             const elevation=distance=>T.MathUtils.lerp(7.47,target,distance/length)
             for(let distance=0;distance<length;distance+=3){
               const first=start(distance),last=start(distance+3),rise=elevation(distance),next=elevation(distance+3)
@@ -148,25 +184,25 @@ export function landmarks(scene,path,settings={}){
                 beam([first,rise+.33,shift],[last,next+.33,shift],.71,finish,.26)
                 beam([first,rise+.86,shift],[last,next+.86,shift],.096,steel)
                 box(first,rise+.71,shift,.107,.37,.116,steel)
+                if(distance===length-3)box(last,next+.37,shift,.21,1.01,.23,steel)
+                if(detail&&distance%6===0){
+                  const face=shift+Math.sign(shift)*.139
+                  box(first,rise+.39,face,.13,.281,.037,slate)
+                  box(first,rise+.402,face+Math.sign(shift)*.026,.082,.203,.026,0xe9b543)
+                }
               }
             }
             return
           }
-          const direction=station<1000?1:-1,run=.289
-          let count=42
-          for(let pass=0;pass<3;pass++)count=T.MathUtils.clamp(Math.ceil((7.44-level(end+side*1.43,direction*(half+count*run)))/.17),6,82)
-          const drop=(7.44-level(end+side*1.43,direction*(half+count*run)))/count
-          box(end+side*1.43,7.23,0,3.17,.48,width,finish)
-          for(let stair=0;stair<count;stair++)box(end+side*1.43,7.35-drop*stair,direction*(half+run*(stair+.5)),2.88,.27,run+.02,stone)
-          for(const edge of [.088,2.78]){
-            const east=end+side*edge
-            for(const height of [7.01,8.51])beam([east,height,direction*half],[east,height-count*drop,direction*(half+run*count)],height<8?.28:.067,steel)
-            for(let stair=0;stair<=count;stair+=3)box(east,7.89-drop*stair,direction*(half+run*stair),.079,1.32,.073,white)
-          }
+          const lane=end+side*1.43,deck=7.48
+          box(lane,deck-.24,0,3.17,.48,width,finish)
+          stairs(surface,lane,station<1000?1:-1,half,14.45,deck,50,2.88)
         })
       }
       for(const shift of [-half,half]){
         box(center,6.81,shift,span+.52,.54,.25,steel)
+        box(center,6.551,shift,span+.59,.078,.42,slate)
+        box(center,7.028,shift,span+.59,.074,.39,finish)
         box(center,7.88,shift,span+.13,.87,.24,finish)
         fence(-left,right,8.19,shift,2.06,steel)
         if(road)continue
@@ -180,15 +216,46 @@ export function landmarks(scene,path,settings={}){
       const height=road?1.36:2.16,level=road?7.98:8.45
       box(center,level,-half-.18,span-1,height+.16,.21,slate)
       sign(center,level,-half-.299,span-1.12,height,title,panel,ink)
+      const silhouette=transforms.length
       if(detail)for(let index=0;index<15;index++){
         const across=(index+.5)*span/15-left
         box(across,6.87,0,.166,.31,width,steel)
+        box(across,6.708,0,.252,.045,width-.24,slate)
+        for(const side of sides)box(across,6.79,side*(half+.15),.061,.392,.083,finish)
         if(index%3===1)box(across,6.69,-half+.65,.24,.096,.83,white)
       }
+      if(detail)for(const end of [-left,right]){
+        const side=Math.sign(end),drain=end+side*1.013
+        for(const face of sides){
+          const row=face*(half-.43)
+          box(drain,3.91,row,.141,4.69,.141,steel)
+          for(const rise of [1.89,3.68,5.53])box(drain-.029*side,rise,row,.243,.098,.23,slate)
+          beam([drain,1.57,row],[drain+side*.38,1.13,row],.14,steel)
+        }
+        box(end,6.78,-half-.378,1.12,.42,.042,steel)
+        for(const shift of [-.39,.39])for(const rise of [6.664,6.888])box(end+shift,rise,-half-.414,.058,.059,.045,white)
+      }
+      const mesh=flush()
+      mesh.name=`monterey-deck-${station}`
+      if(detail){
+        const origin=new T.Vector3(center,0,0).applyMatrix4(frame)
+        decks.push({mesh,origin,silhouette,total:mesh.count})
+      }
     }
-    scene.userData.fitLagunaCrossings=groundAt=>{
-      for(const approach of approaches)approach(groundAt)
-      flush()
+    if(detail){
+      const update=scene.userData.update
+      scene.userData.update=sim=>{
+        update?.(sim)
+        for(const {mesh,origin,silhouette,total} of decks){
+          const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
+          if(distance<146**2)mesh.count=total
+          else if(distance>162**2)mesh.count=silhouette
+        }
+      }
+    }
+    scene.userData.fitLagunaCrossings=(groundAt,surface=groundAt)=>{
+      for(const approach of approaches)approach(groundAt,surface)
+      flush().name='monterey-approaches'
       delete scene.userData.fitLagunaCrossings
     }
   }
@@ -221,11 +288,50 @@ export function landmarks(scene,path,settings={}){
       box(0,up+0.67,side*7.17,span*2+2.36,0.14,0.54,0x817e75)
       fence(-span-1,span+1,up+0.66,side*7.2,1.92,rust)
     }
+    for(const side of sides){
+      const drain=side*(span+.39)
+      box(drain,3.08,-7.42,.189,8.27,.182,0x777367)
+      box(drain,7.09,-7.398,.42,.359,.313,0x8e8a7f)
+      box(side*span,6.17,-7.38,2.62,.158,.229,0x615e57)
+      box(side*span,2.48,-7.154,1.99,5.65,.061,0x9c9789)
+      box(side*(span-1.09),2.62,-7.08,.19,6.08,.322,stone)
+      box(side*7.98,7.72,-7.35,5.33,.046,.033,0x706e61)
+    }
+    const silhouette=transforms.length
+    if(detail)for(const side of sides){
+      const drain=side*(span+.39)
+      for(let ring=0;ring<6;ring++){
+        const up=.23+ring*1.24
+        box(drain,up,-7.38,.287,.076,.324,0x4f534f)
+        for(const end of sides)box(drain+end*.157,up,-7.253,.072,.102,.123,rust)
+      }
+      for(let index=0;index<7;index++){
+        const up=.26+index*.729
+        box(side*span,up,-7.191,1.977,.023,.024,0x69665c)
+        for(const end of sides)box(side*span+end*.674,up+.373,-7.191,.066,.063,.023,0x757367)
+      }
+      for(let strip=0;strip<4;strip++){
+        const edge=side*(2.24+strip*2.41)
+        box(edge,6.574,0,.085,.358,14.42,0x666458)
+        for(const depth of [-6.64,-3.32,0,3.32,6.64])box(edge,6.233,depth,.357,.183,.7,0x55574e)
+      }
+    }
     if(detail)for(let index=0;index<51;index++){
       const edge=span*2*(index/50-0.5),length=0.08+0.67*Math.sin(index*3.78)**2
       box(edge,7.88-length/2,-7.337,0.026+0.1*Math.cos(index*2)**2,length,0.012,0x969184)
     }
     sign(0,7.26,-7.357,10.5,1.08,'MONZA    •    1922','#234137','#efede6')
+    const deck=flush()
+    deck.name='serraglio-banking'
+    if(detail){
+      const update=scene.userData.update,origin=sample(3027),total=deck.count
+      scene.userData.update=sim=>{
+        update?.(sim)
+        const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
+        if(distance<172**2)deck.count=total
+        else if(distance>189**2)deck.count=silhouette
+      }
+    }
   }
   function clock(){
     const edge=-site(-231)-3.37
@@ -999,38 +1105,56 @@ export function landmarks(scene,path,settings={}){
   }
   function tunnel(){
     hotelIsland()
-    const strips=[]
+    const strips=[],tilt=new T.Matrix4()
+    const altitude=station=>{
+      const sample=station/step,index=Math.floor(sample)
+      return T.MathUtils.lerp(get(index).y,get(index+1).y,sample-index)
+    }
     for(let index=0;index<40;index++){
       const station=1578+index*6,wall=site(station,0,0,index>0,true)-0.92
-      box(0,8.41,0,wall*2+2.32,1.34,6.45,0x666567)
-      box(0,9.17,0,wall*2+2.47,0.21,6.44,stone)
-      box(wall,3.31,0,1.11,9.25,6.48,0x777878)
+      const entry=altitude(station-3),exit=altitude(station+3)
+      const slope=(exit-entry)/6,pitch=Math.atan(slope),lengthScale=Math.hypot(1,slope)
+      frame.elements[13]=(entry+exit)*.5
+      tilt.makeRotationX(pitch)
+      function span(edge,up,width,height,depth,tint){
+        box(edge,up,0,width,height,depth*lengthScale,tint,0,0,pitch)
+      }
+      span(0,8.41,wall*2+2.32,1.34,6.45,0x666567)
+      span(0,9.17,wall*2+2.47,0.21,6.44,stone)
+      span(wall,3.31,1.11,9.25,6.48,0x777878)
       box(-wall,3.57,0,1.18,9.09,1.15,0xc5c2b9)
       for(const side of sides){
-        box(side*wall,1.22,0,1.29,0.56,6.54,index%3?white:red)
-        box(side*wall,6.7,0,1.31,2.23,6.49,0xafafad)
-        box(side*(wall-0.72),2.15,0,0.13,0.23,6.49,0xd35b3f)
-        box(side*4.71,7.29,0,0.46,0.19,6.5,slate)
+        span(side*wall,1.22,1.29,0.56,6.54,index%3?white:red)
+        span(side*wall,6.7,1.31,2.23,6.49,0xafafad)
+        span(side*(wall-0.72),2.15,0.13,0.23,6.49,0xd35b3f)
+        span(side*4.71,7.29,0.46,0.19,6.5,slate)
         const light=frame.clone().multiply(new T.Matrix4().makeTranslation(side*4.71,7.07,0))
-        light.scale(scale.set(0.37,0.25,4.7))
+        light.multiply(tilt).scale(scale.set(0.37,0.25,4.7*lengthScale))
         strips.push(light)
         if(detail){
-          box(side*(wall-0.74),6.03,0,0.14,0.56,6.5,0x4e5254)
+          span(side*(wall-0.74),6.03,0.14,0.56,6.5,0x4e5254)
           beam([side*(wall-2),7.67,0],[side*(wall-0.51),5.73,0],0.45,0xbdbdb3)
-          box(side*(wall-1.09),7.17,0,.17,.19,6.46,steel)
-          for(const forward of [-1.74,1.74])box(side*4.71,7.52,forward,.08,.46,.09,stone)
-          for(let strip=-2;strip<=2;strip++)box(side*4.71,6.933,strip*.9,.36,.025,.04,steel)
+          span(side*(wall-1.09),7.17,.17,.19,6.46,steel)
+          for(const forward of [-1.74,1.74])box(side*4.71,7.52+forward*slope,forward,.08,.46,.09,stone)
+          for(let strip=-2;strip<=2;strip++)box(side*4.71,6.933+strip*.9*slope,strip*.9,.36,.025,.04,steel,0,0,pitch)
           if(index%4===0)box(side*(wall-.71),4.21,0,.18,.81,.18,0xd89c55)
         }
       }
       box(0,7.53,0,wall*2,0.24,0.35,0x393d3e)
       if(detail){
-        for(const height of [2.46,3.15,3.84,4.53,5.22])box(wall-0.568,height,0,0.044,0.045,6.42,0x585b5d)
-        box(wall-0.59,3.55,-2.9,0.081,4.11,0.082,0x555758)
-        for(const height of [1.69,5.41])box(-wall+0.09,height,0,0.71,0.21,6.48,0x969593)
+        for(const height of [2.46,3.15,3.84,4.53,5.22])span(wall-0.568,height,0.044,0.045,6.42,0x585b5d)
+        box(wall-0.59,3.55-2.9*slope,-2.9,0.081,4.11,0.082,0x555758)
+        for(const height of [1.69,5.41])span(-wall+0.09,height,0.71,0.21,6.48,0x969593)
+        span(-wall+.43,1.795,.11,.057,6.48,0xc2c6c4)
+        span(-wall+.38,5.28,.12,.075,6.48,0x515b60)
+        box(-wall+.648,2.15,0,.116,.46,.42,0x596267)
+        for(const height of [1.979,2.321])for(const shift of [-.14,.14]){
+          box(-wall+.72,height,shift,.048,.054,.054,0xc6c9bd)
+        }
         for(const shift of [-1,1]){
-          box(-wall+0.16,3.55,shift*0.61,0.74,3.61,0.12,0xa3a4a3)
-          beam([-wall+0.22,5.51,shift*2.17],[-wall+0.22,4.33,shift*0.6],0.33,0xb4b5af)
+          box(-wall+0.16,3.55+shift*.61*slope,shift*0.61,0.74,3.61,0.12,0xa3a4a3)
+          box(-wall+.56,3.55+shift*.56*slope,shift*.56,.092,3.58,.059,0x777e7e)
+          beam([-wall+0.22,5.51+shift*2.17*slope,shift*2.17],[-wall+0.22,4.33+shift*.6*slope,shift*0.6],0.33,0xb4b5af)
         }
         if(index%6===5){
           box(wall-0.658,2.74,0,0.17,2.54,1.45,slate)
@@ -1047,34 +1171,50 @@ export function landmarks(scene,path,settings={}){
     }
     const luminaires=new T.InstancedMesh(geometry,new T.MeshBasicMaterial({color:0xfff4d7,toneMapped:false}),strips.length)
     strips.forEach((matrix,index)=>luminaires.setMatrixAt(index,matrix))
+    luminaires.name='monaco-tunnel-lamps'
     scene.add(luminaires)
-    const paving=[],tones=[],faces=[]
-    const lanes=[-1,-0.86,-0.64,0,0.64,0.86,1]
-    for(let index=Math.floor(1568/step);index<=Math.ceil(1822/step);index++){
-      const point=get(index),station=index*step
+    const first=Math.floor(1568/step),last=Math.ceil(1822/step),divisions=detail?3:2
+    const rows=(last-first)*divisions+1,columns=13
+    const paving=new Float32Array(rows*columns*3),tones=new Float32Array(rows*columns*4)
+    const faces=new Uint16Array((rows-1)*(columns-1)*6)
+    let cursor=0
+    for(let row=0;row<rows;row++){
+      const sample=first+row/divisions,station=sample*step,index=Math.floor(sample),ratio=sample-index
+      const from=get(index),to=get(index+1),mix=(start,end)=>T.MathUtils.lerp(start,end,ratio)
+      const width=mix(from.width,to.width),wall=width+4.045
+      const lanes=[-wall-.1,-wall+.46,-width-1.56,-width,-4.71,-2.91,0,2.91,4.71,width,width+1.56,wall-.46,wall+.1]
       const shade=T.MathUtils.smoothstep(station,1568,1587)*(1-T.MathUtils.smoothstep(station,1796,1822))
-      const rhythm=0.5+0.5*Math.cos((station-1578)*Math.PI/3)
-      const base=paving.length/3
-      for(const [column,lane] of lanes.entries()){
-        const edge=point.width*lane
-        const light=0.11*Math.exp(-((Math.abs(edge)-4.71)**2)/2.7)*(0.56+0.44*rhythm)
-        const daylight=lane<0?0.21*lane**2*(1-rhythm):0
-        paving.push(point.x+point.rx*edge,point.y-point.bank*edge+0.005,point.z+point.rz*edge)
-        tones.push(0.018+light*0.39,0.022+light*0.3,0.033+light*0.19,shade*(0.48-light-daylight))
-        if(base&&column){
-          const here=base+column,back=here-lanes.length
-          faces.push(back-1,back,here-1,here-1,back,here)
+      const lampGap=Math.abs(((station-1575)%6+6)%6-3)
+      const rhythm=1-T.MathUtils.smoothstep(lampGap,1.15,3)
+      const window=T.MathUtils.smoothstep(lampGap,.36,1.68)
+      for(const [column,edge] of lanes.entries()){
+        const distance=Math.abs(edge),contact=T.MathUtils.smoothstep(distance,wall-1.15,wall)
+        const light=.11*Math.exp(-((distance-4.71)**2)/2.7)*(.56+.44*rhythm)
+        const daylight=T.MathUtils.smoothstep(-edge,-1.2,wall)*(.23+.77*window)*(settings.wet?.16:.26)
+        const vertex=row*columns+column
+        paving[vertex*3]=mix(from.x,to.x)+mix(from.rx,to.rx)*edge
+        paving[vertex*3+1]=mix(from.y,to.y)-mix(from.bank,to.bank)*edge+.018
+        paving[vertex*3+2]=mix(from.z,to.z)+mix(from.rz,to.rz)*edge
+        tones[vertex*4]=.018+light*.39+daylight*.025
+        tones[vertex*4+1]=.022+light*.3+daylight*.052
+        tones[vertex*4+2]=.033+light*.19+daylight*.08
+        tones[vertex*4+3]=shade*(.48-light-daylight+.125*contact)
+        if(row&&column){
+          const back=vertex-columns
+          faces[cursor++]=back-1;faces[cursor++]=back;faces[cursor++]=vertex-1
+          faces[cursor++]=vertex-1;faces[cursor++]=back;faces[cursor++]=vertex
         }
       }
     }
     const shadeGeometry=new T.BufferGeometry()
-    shadeGeometry.setAttribute('position',new T.Float32BufferAttribute(paving,3))
-    shadeGeometry.setAttribute('color',new T.Float32BufferAttribute(tones,4))
-    shadeGeometry.setIndex(faces)
+    shadeGeometry.setAttribute('position',new T.BufferAttribute(paving,3))
+    shadeGeometry.setAttribute('color',new T.BufferAttribute(tones,4))
+    shadeGeometry.setIndex(new T.BufferAttribute(faces,1))
     const shadeMaterial=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,depthWrite:false,
       blending:T.CustomBlending,blendSrc:T.SrcAlphaFactor,blendDst:T.OneMinusSrcAlphaFactor,
       blendSrcAlpha:T.ZeroFactor,blendDstAlpha:T.OneFactor})
     const shading=new T.Mesh(shadeGeometry,shadeMaterial)
+    shading.name='monaco-tunnel-shade'
     shading.renderOrder=-1
     scene.add(shading)
     roadside(1873,1,'NOUVELLE CHICANE')

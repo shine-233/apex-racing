@@ -1,5 +1,5 @@
 import {Group,Vector3} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.304,0.881,0.426,0.461,0.046],[-2.216,0.922,0.497,0.558,0.061],[-1.967,0.959,0.56,0.713,0.069],
@@ -68,7 +68,7 @@ export function huayra(config){
   const {paint,black,glass,silver,red,white,low}=config
   const kit=coachkit(config,{body,floor:0.103,front:0.214,back:0.147,
     opening:depth=>low?0:mix(reach(depth),0.495,ease((depth-divider)/0.084))*ease((depth-cowl+0.081)/0.081)*ease((1.542-depth)/0.073),
-    glazing:{windowUV:sideUV,columns:62,rows:24,color:0x173340,opacity:0.39,metalness:0.36,roughness:0.083},
+    glazing:{windowUV:sideUV,columns:62,rows:24,road:true,sensors:false,engineCover:true,color:0x173340,opacity:0.39,metalness:0.36,roughness:0.083},
     crease:(depth,ratio)=>-0.026*hump((ratio-0.496)*11)*hump((depth+1.581)/0.611)+0.016*hump((ratio-0.881)*17)*hump((depth-1.253)/0.799),
     scallop:(depth,level)=>hump(depth/1.038)*(-0.048*hump((level-0.388-0.138*depth)*7.313)+0.029*hump((level-0.222-0.067*depth)*13.654)),
     fascia:(end,level,ratio)=>end<0?0.062*hump(ratio*5.16)-0.056*hump((level-0.255)*11):-0.067*hump((level-0.186)*7)-0.019*hump((level-0.642)*11),
@@ -85,7 +85,9 @@ export function huayra(config){
   const {carbon,inlet,grate,lens,grid,trim,path,oval,border,outlet,cap,wall,face,cabin,nose}=kit
   const addPanel=low?null:aeroPanels(config.parent,kit)
   const ruby=steel(0x760719,0.518,0.149),brass=steel(0xb88758,0.734,0.19),blue=steel(0x225d9a,0.462,0.196)
-  const {pillar,roof}=cabin(canopy,[[-1.294,-1.147,black],[-1.147,-0.366,glass],[-0.366,-0.315,black],[-0.315,0.554,carbon],[0.554,1.483,glass],[1.483,1.908,carbon]],depth=>0.232*hump((depth+1.136)*2.32)-0.081*hump((depth-1.361)*2.088),reach,0.059)
+  const {pillar,roof,doorJoints}=cabin(canopy,[[-1.294,-1.147,black],[-1.147,-0.366,glass],[-0.366,-0.315,black],[-0.315,0.554,carbon],[0.554,1.483,glass],[1.483,1.908,carbon]],depth=>0.232*hump((depth+1.136)*2.32)-0.081*hump((depth-1.361)*2.088),reach,0.059)
+  const frames=roadWindow(config,sideUV,62,24)
+  frames.frame(kit,pillar)
   const amber=steel(0xd68227,0.237,0.138)
   const glassCap=steel(0x57788c,0.431,0.058)
   glassCap.transparent=true;glassCap.opacity=0.223;glassCap.depthWrite=false;glassCap.forceSinglePass=true
@@ -115,10 +117,20 @@ export function huayra(config){
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...sideUV(along,ratio),low?0.011:0)
     grid(glass,62,24,window);border(black,0.012,window,54,22)
-    trim(black,0.012,ratio=>pillar(side,0.259+0.202*ratio,0.065+0.848*ratio,0.019),21)
+    frames.post(kit,pillar,side,0.259,0.461,0.024)
     trim(paint,0.016,along=>roof(side,mix(-1.133,0.58,along),0.996,0.004),45)
     trim(black,0.006,along=>roof(side,mix(-1.083,-0.371,along),0.952,0.003),24)
     trim(blue,0.007,along=>roof(side,mix(-0.293,1.747,along),0.417,0.004),54)
+    if(!low){
+      trim(black,0.003,along=>roof(side,mix(-0.315,0.342,along),0.441,0.002),29)
+      trim(black,0.003,across=>roof(side,0.342-0.083*ease(across),0.441+0.559*across,0.002),22)
+      trim(black,0.003,across=>roof(side,-0.315+0.017*across,0.441+0.559*across,0.002),22)
+      for(const depth of [-0.185,0.199]){
+        const hinge=(along,across)=>roof(side,depth+0.076*along,0.424+0.039*across,0.005+0.004*wave(across))
+        grid(grate,14,8,hinge)
+        for(const along of [0.23,0.77])trim(black,0.0012,across=>hinge(along,across),9)
+      }
+    }
     const mirrorBase=cap(side,-0.923,0.911,0.007)
     mirrorMount(config.parent,side,mirrorBase,[1.078*side,0.961,-0.934],[1.076*side,0.959,-0.824],0.069,0.049,{lean:-0.39,elbow:[1.049*side,0.882,-0.971],support:[1.079*side,0.933,-0.939]})
     path(paint,0.014,[mirrorBase,[0.966*side,0.779,-0.932],[1.049*side,0.882,-0.971],[1.079*side,0.933,-0.939]],21)
@@ -132,13 +144,16 @@ export function huayra(config){
     grid(reflective,44,9,(angle,ratio)=>mirror(angle,0.843*ratio,0.007-0.004*ratio**2))
     trim(black,0.002,angle=>mirror(angle,0.838,0.005),37)
     trim(blue,0.002,angle=>mirror(angle,0.982,-0.016),37)
-    trim(black,0.0022,along=>wall(side,-0.782+0.063*along,0.193+0.471*along,0.003),28)
-    trim(black,0.0022,along=>wall(side,0.134+0.147*along,0.267+0.395*along,0.003),31)
-    oval(black,wall(side,0.288,0.529,0.004),[0.007,0.034,0.024])
-    oval(silver,wall(side,0.281,0.527,0.009),[0.007,0.024,0.017])
+    const threshold=depth=>0.198+0.166*ease(((depth+0.976)/1.931-0.226)/0.733)
+    doorJoints(side,depth=>threshold(depth)+0.015,[[-0.7,-0.748,-1.056,-0.005],[0.212,0.399,0.461,0.039]])
+    const latch=(around,radius,lift=0)=>wall(side,0.288+0.024*radius*Math.cos(2*Math.PI*around),0.529+0.034*radius*Math.sin(2*Math.PI*around),0.005+lift)
+    grid(black,32,5,latch).name='door-handle'
+    trim(silver,0.002,around=>latch(around,0.847,0.002),32)
+    grid(silver,32,6,(around,radius)=>latch(around,0.672*radius,0.005-0.004*radius**2))
+    if(!low)trim(grate,0.0015,along=>wall(side,0.288,0.522+0.014*along,0.01),8)
     const sill=(along,ratio,push=0)=>{
       const depth=-0.976+1.931*along
-      return wall(side,depth,mix(0.115,0.198+0.166*ease((along-0.226)/0.733),ratio),0.013+0.047*(1-ratio)**2+push)
+      return wall(side,depth,mix(0.115,threshold(depth),ratio),0.013+0.047*(1-ratio)**2+push)
     }
     grid(carbon,68,15,sill);border(carbon,0.007,sill,52,14)
     trim(grate,0.013,along=>sill(0.582+0.413*along,0.89-0.376*ease(along*3.3),0.007),29)

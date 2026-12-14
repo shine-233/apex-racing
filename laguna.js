@@ -37,6 +37,50 @@ function adjustStart(nodes){
   nodes.splice(1,2,new Vector3(0,0,-12),new Vector3(-.45,0,-26),new Vector3(-1.95,0,-40),new Vector3(-4.5,0,-56))
 }
 
+export const lagunaShoulder=1.63
+export const lagunaStripe={inner:1.49,outer:1.57}
+export const markerInterval=30.48
+
+export function lagunaMarkers(turn){
+  const offset=({2:-47,3:-markerInterval,4:-markerInterval,5:0,6:0,8:-markerInterval,10:0,11:0})[turn.turn]
+  if(offset===undefined)return
+  return {entry:turn.entry+offset+markerInterval,available:markerInterval*4}
+}
+
+export function lagunaKerbColor(station,side){
+  if(side>0&&station<335||side<0&&station>=2736&&station<2745)return 0xf3f1e7
+  return Math.floor(station/3)%2?0xcb322d:0xf3f1e7
+}
+
+export const yellowLip={inner:1.065,outer:1.435,bevel:.115,height:.098}
+export const lipBands=[yellowLip.inner,yellowLip.inner+yellowLip.bevel,yellowLip.outer-yellowLip.bevel,yellowLip.outer]
+
+export function markLagunaLips(get,step){
+  for(const [side,spans] of [
+    [-1,[[449,467],[513,531],[1546,1567],[1946,1961],[2457,2473],[2753,2774]]],
+    [1,[[786,804],[1049,1070],[2999,3017]]]
+  ])for(const [start,end] of spans){
+    const first=Math.round(start/step),last=Math.round(end/step)
+    for(let index=first+1;index<last;index++)get(index).lip=side*yellowLip.height
+  }
+}
+
+export function lipProfile(margin){
+  const {inner,outer,bevel}=yellowLip
+  return Math.max(0,Math.min(1,(margin-inner)/bevel,(outer-margin)/bevel))
+}
+
+export function lipCoverage(edge,width){
+  const {inner,outer,bevel}=yellowLip
+  function area(margin){
+    if(margin<inner)return 0
+    if(margin<inner+bevel)return (margin-inner)**2/(2*bevel)
+    if(margin<=outer-bevel)return margin-inner-bevel*.5
+    return outer-inner-bevel-Math.max(0,outer-margin)**2/(2*bevel)
+  }
+  return (area(edge+width*.5)-area(edge-width*.5))/width
+}
+
 export function lagunaSeca(length){
   const turns=[
     [1,'Crest',226,-150,180,270],[2,'Andretti Hairpin',490,-36,430,553],

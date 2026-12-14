@@ -5,6 +5,8 @@ import {shiftPattern} from './coachkit.js'
 const tau=Math.PI*2
 const light='#f6f9fb',subtle='#b4c3d2',red='#ff453d'
 
+export const indicatedGear=(sim,forward=sim.gear)=>sim.reversing?'R':forward
+
 function label(ctx,value,east,down,size,color=light,weight=600,slant=false){
   ctx.font=`${slant?'italic ':''}${weight} ${size}px Arial,sans-serif`
   ctx.fillStyle=color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(value,east,down)
@@ -112,7 +114,7 @@ function telemetry(car,compact){
   function update(sim){
     if(previous===sim.clock||sim.clock>previous&&sim.clock-previous<(compact?0.09:0.032))return
     previous=sim.clock
-    const speed=Math.round(Math.abs(sim.speed)*3.6),gear=sim.speed< -0.1?'R':car.cyl?sim.gear:'D'
+    const speed=Math.round(Math.abs(sim.speed)*3.6),gear=indicatedGear(sim,car.cyl?sim.gear:'D')
     ctx.fillStyle='#070b10';ctx.fillRect(0,0,width,height)
     if(compact){
       ctx.fillStyle='#131920';ctx.fillRect(0,0,width,54)
@@ -222,7 +224,7 @@ function segmentedDisplay(car){
         ctx.fillRect(east+left*scale,down+top*scale,width*scale,height*scale)
       }
     }
-    if(sim.speed< -0.1)label(ctx,'R',64,112,157,lit,900)
+    if(sim.reversing)label(ctx,'R',64,112,157,lit,900)
     else digit(sim.gear,15,17,1.77)
     line(ctx,[127,15],[127,209],lit,3)
     const seconds=String(Math.floor(sim.time*10)%600).padStart(3,'0')
@@ -293,7 +295,7 @@ function italiaPanel(car){
     else label(screen,`LAP  ${sim.lap}`,1116,252,37,subtle)
     warnings(screen,sim,1116,309,28)
     needle(screen,720,208,Math.PI*(0.75+sim.rev*1.5*limit),175,'#352820')
-    label(screen,sim.speed< -0.1?'R':sim.gear,720,307,89,sim.rev>0.95?red:light,700,true)
+    label(screen,indicatedGear(sim),720,307,89,sim.rev>0.95?red:light,700,true)
     glint(screen,1440,416);map.needsUpdate=true
   }}
 }
@@ -348,12 +350,8 @@ function f1Panel(car){
   }
   return digitalSurface(1440,416,0.032,(ctx,sim,speed)=>{
     ctx.drawImage(plate,0,0)
-    const auxiliary=nismo?sim.boost:Math.max(...sim.wheels.map(wheel=>wheel.brakeTemp))/1000
-    needle(ctx,310,208,sweep(speed/(nismo?360:400)),132,'#ec6432')
-    needle(ctx,720,208,sweep(sim.rev*car.rpm/8000),174,nismo?'#ffffff':'#ec6432')
-    needle(ctx,1130,208,sweep(auxiliary),132,'#ec6432')
     label(ctx,speed,310,272,47,'#e5c196',700)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,720,310,61,sim.rev>0.95?red:'#e5c196',700)
+    label(ctx,indicatedGear(sim),720,310,61,sim.rev>0.95?red:'#e5c196',700)
     label(ctx,clock(sim.time),1130,269,30,sim.valid?'#e5c196':red,700)
     glint(ctx,1440,416)
   })
@@ -401,7 +399,7 @@ function mx5Panel(car){
     label(ctx,(distance/1000).toFixed(1)+' km',331,153,37,light,700)
     label(ctx,'TYRE '+Math.round(avgTire)+' °C',331,209,26,avgTire>115?red:light,600)
     ctx.fillStyle='#070a0d';ctx.fillRect(674,267,92,80)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,720,310,63,'#e5ebe9',700)
+    label(ctx,indicatedGear(sim),720,310,63,'#e5ebe9',700)
     ctx.fillStyle='#070a0d';ctx.fillRect(1059,283,100,46)
     label(ctx,speed,1109,307,42,light,700)
     label(ctx,clock(sim.time),331,258,28,sim.valid?light:red,600)
@@ -413,31 +411,34 @@ function mx5Panel(car){
 function nsxrPanel(car){
   const plate=document.createElement('canvas');plate.width=1440;plate.height=416
   const face=plate.getContext('2d'),sweep=fraction=>Math.PI*(0.75+1.5*T.MathUtils.clamp(fraction,0,1))
-  face.fillStyle='#090d12';face.fillRect(0,0,1440,416)
+  face.fillStyle='#101011';face.fillRect(0,0,1440,416)
+  for(let row=0;row<52;row++)for(let east=(row%4-3)*4;east<1440;east+=16){
+    face.fillStyle='#1b1b1c';face.fillRect(east,row*8,7,7)
+    face.fillStyle='#252526';face.fillRect(east,row*8,2,7)
+    face.fillStyle='#171719';face.fillRect(east+8,row*8,7,3)
+  }
   for(const [east,radius,title,maximum,steps] of [[372,198,'×1000 r/min',9,9],[1068,198,'km/h',320,8]]){
     const faceGradient=face.createRadialGradient(east-radius*0.15,170,4,east,208,radius)
-    faceGradient.addColorStop(0,'#16334b');faceGradient.addColorStop(0.82,'#0b1e30');faceGradient.addColorStop(1,'#050b11')
+    faceGradient.addColorStop(0,'#29292a');faceGradient.addColorStop(0.82,'#151516');faceGradient.addColorStop(1,'#08080a')
     circle(face,east,208,radius,faceGradient)
-    ring(face,east,208,radius-6,0,tau,'#687c88',4)
-    ring(face,east,208,radius-13,0,tau,'#304b5d',3)
+    ring(face,east,208,radius-8,0,tau,'#d9241b',7)
+    ring(face,east,208,radius-13,0,tau,'#6b130c',2)
     if(east===372)ring(face,east,208,radius-21,sweep(car.rpm/9000),sweep(1),'#df3e40',11)
     for(let tick=0;tick<=steps*5;tick++){
       const fraction=tick/(steps*5),angle=sweep(fraction),major=tick%5===0
       const point=distance=>[east+Math.cos(angle)*distance,208+Math.sin(angle)*distance]
-      line(face,point(radius*0.91),point(radius*(major?0.76:0.84)),east===372&&fraction*9000>=car.rpm?'#ff6560':'#dce3e8',major?4:1.7)
-      if(major)label(face,Math.round(maximum*fraction),...point(radius*0.62),24,'#e5ebef',700)
+      line(face,point(radius*0.91),point(radius*(major?0.76:0.84)),east===372&&fraction*9000>=car.rpm?'#ff4436':'#ff9c48',major?4:1.7)
+      if(major)label(face,Math.round(maximum*fraction),...point(radius*0.62),24,'#ff882e',700)
     }
-    label(face,title,east,208+radius*0.33,20,'#a7c7dc',700)
+    label(face,title,east,208+radius*0.33,20,'#ff9a48',700)
   }
   label(face,'NSX-R',720,75,42,'#f84335',800,true)
   label(face,'km/h',720,229,28,subtle)
   return digitalSurface(1440,416,0.032,(screen,sim,speed)=>{
     screen.drawImage(plate,0,0)
-    needle(screen,372,208,sweep(sim.rev*car.rpm/9000),168,sim.rev>0.94?red:'#f0ece2')
-    needle(screen,1068,208,sweep(speed/320),168,'#f0ece2')
-    label(screen,speed,720,167,96,'#ffbf7c',700)
-    screen.fillStyle='#07111a';screen.fillRect(585,251,270,69)
-    label(screen,sim.speed< -0.1?'R':sim.gear,620,288,50,light,700)
+    label(screen,speed,720,167,96,'#ff9c48',700)
+    screen.fillStyle='#09090a';screen.fillRect(585,251,270,69)
+    label(screen,indicatedGear(sim),620,288,50,light,700)
     label(screen,clock(sim.time),766,287,42,sim.valid?light:red,600)
     warnings(screen,sim,720,352,26)
     glint(screen,1440,416)
@@ -462,19 +463,14 @@ function spyderPanel(car){
   }
   return digitalSurface(1440,416,0.032,(screen,sim,speed)=>{
     screen.drawImage(face,0,0)
-    const revs=sim.rev*car.rpm,braking=sim.brake>0.01
-    needle(screen,322,208,sweep(speed/350),121,'#e8e7dc')
-    needle(screen,720,208,sweep(revs/10000),165,sim.rev>0.95?red:'#f3f0e7')
+    const braking=sim.brake>0.01
     const battery=sim.energy,net=battery?battery.driveKW-battery.regenKW:0
-    const capacity=battery&&(net<0?battery.recovery:battery.peak)*0.001
     const tint=battery?net<0?'#49eeb2':'#b9f947':braking?red:'#b9f947'
-    const fraction=capacity?Math.abs(net)/capacity:braking?sim.brake:sim.throttle
-    needle(screen,1118,208,sweep(fraction),121,tint)
     label(screen,battery?net<0?'REGEN %':'E-POWER %':braking?'BRK %':'GAS %',1118,167,21,tint)
     label(screen,speed,322,265,47,light,700)
     if(battery)roadEnergy(screen,battery,1118,261,220,'#b9f947')
     else label(screen,clock(sim.time),1118,265,30,sim.valid?light:red,600)
-    label(screen,sim.speed< -0.1?'R':sim.gear,720,294,70,sim.rev>0.95?red:light,700)
+    label(screen,indicatedGear(sim),720,294,70,sim.rev>0.95?red:light,700)
     label(screen,'918',720,352,26,'#b9f947',700,true)
     glint(screen,1440,416)
   })
@@ -494,7 +490,7 @@ function jeskoPanel(car){
     }
     label(ctx,speed,400,191,169,light,600)
     label(ctx,'km/h',400,287,39,subtle)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,135,292,104,accent,700)
+    label(ctx,indicatedGear(sim),135,292,104,accent,700)
     label(ctx,'LAP',657,248,31,subtle)
     label(ctx,sim.lap,657,310,61,light)
     line(ctx,[29,366],[771,366],'#344148',3)
@@ -568,7 +564,7 @@ function electricHud(showGear=false){
     const turn=upcoming(sim)
     ctx.shadowBlur=11;ctx.shadowColor='#092333';ctx.shadowOffsetY=3
     const offset=turn?0:167
-    if(showGear)label(ctx,sim.speed< -0.1?'R':sim.gear,offset+53,83,82,'#a8f3d4',700)
+    if(showGear)label(ctx,indicatedGear(sim),offset+53,83,82,'#a8f3d4',700)
     label(ctx,speed,offset+(showGear?213:161),78,showGear?113:139,'#eefeff',700)
     label(ctx,'km/h',offset+(showGear?374:349),93,showGear?36:43,'#cef8ff')
     if(turn){
@@ -650,7 +646,7 @@ function plaidPanel(){
     label(ctx,clock(sim.time),174,141,63,sim.valid?ink:red,500)
     label(ctx,'LAP   '+sim.lap,168,202,34,subtle,500)
     warnings(ctx,sim,171,281,31)
-    const reverse=sim.speed< -0.1
+    const reverse=sim.reversing
     for(const [index,letter] of ['R','D'].entries())label(ctx,letter,412,136+index*76,index===Number(!reverse)?55:41,index===Number(!reverse)?ink:'#69747d',600)
     label(ctx,speed,621,134,185,ink,500)
     label(ctx,'km/h',621,242,39,subtle,500)
@@ -710,7 +706,7 @@ function taycanPanel(car,mode){
     const demand=net<0?-net*1000/energy.recovery:net*1000/energy.dischargeLimit
     const tone=net<0?'#74dbb6':active?'#ffb92b':'#d8edff'
     ring(ctx,800,221,203,phase(0),phase(Math.min(1,demand)),tone,15)
-    label(ctx,sim.speed< -0.1?'R':`D${sim.gear}`,800,108,46,light)
+    label(ctx,indicatedGear(sim,`D${sim.gear}`),800,108,46,light)
     label(ctx,speed,800,208,125,light)
     label(ctx,'km/h',800,281,32,subtle)
     label(ctx,Math.round(net)+' kW',800,354,37,tone)
@@ -729,7 +725,7 @@ function electricHyperPanel(car,mode){
     ctx.fillStyle='#04090e';ctx.fillRect(0,0,640,256)
     label(ctx,speed,319,110,139,light)
     label(ctx,'km/h',319,206,35,subtle)
-    label(ctx,sim.speed< -0.1?'R':'D',88,104,82,accent)
+    label(ctx,indicatedGear(sim,'D'),88,104,82,accent)
     label(ctx,Math.round(sim.energy.soc*100)+'%',541,103,52,accent)
     for(const side of [-1,1]){
       const across=320+side*226,value=side<0?sim.brake:sim.throttle
@@ -809,7 +805,7 @@ function ioniqPanel(car,mode){
     label(ctx,'N',600,117,58,'#a9dcff',900,true)
     label(ctx,speed,600,236,137,light)
     label(ctx,'km/h',600,324,35,subtle)
-    label(ctx,sim.speed< -0.1?'R':'D',600,407,57,light)
+    label(ctx,indicatedGear(sim,'D'),600,407,57,light)
     label(ctx,'BATTERY',211,130,35,subtle)
     label(ctx,Math.round(energy.soc*100)+'%',211,229,77,light)
     label(ctx,Math.round(energy.temperature)+' °C',211,330,45,energy.temperature>58?red:tint)
@@ -828,7 +824,7 @@ function electricPanel(car){
     ctx.fillStyle=gradient;ctx.fillRect(0,0,1152,324)
     label(ctx,car.id===47?'ULTRA':car.brand.toUpperCase(),576,40,38,accent,800,true)
     label(ctx,speed,575,150,174,light,600);label(ctx,'km/h',576,254,34,subtle)
-    label(ctx,sim.speed< -0.1?'R':'D',335,142,81,light,600)
+    label(ctx,indicatedGear(sim,'D'),335,142,81,light,600)
     const battery=sim.energy,watts=battery?battery.regenKW>0?-battery.regenKW:battery.driveKW:0
     label(ctx,battery?`${Math.round(battery.soc*100)}%`:'READY',334,215,36,battery?.soc<0.15?red:'#76e9a8')
     const demand=battery?watts/(car.hp*0.7355):sim.brake>0?-sim.brake:sim.throttle
@@ -856,7 +852,7 @@ function grandPrixPanel(car){
     label(ctx,'L'+sim.lap,326,42,52,light,700)
     label(ctx,clock(sim.time),589,42,62,sim.valid?light:red,700)
     ctx.fillStyle=sim.rev>0.95?red:accent;ctx.fillRect(12,92,214,246)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,112,221,232,'#040609',900,true)
+    label(ctx,indicatedGear(sim),112,221,232,'#040609',900,true)
     label(ctx,speed,407,178,164,light,800,true)
     const open=sim.trim>0.1
     if(open||sim.drsReady){
@@ -958,7 +954,7 @@ function gtDisplay(car){
     }
     label(ctx,Math.round(car.rpm*sim.rev)+' RPM',drive,116,49,shift?red:light,800)
     ctx.fillStyle=shift?red:accent;ctx.fillRect(drive-225,155,151,238)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,drive-156,285,201,'#091017',900,true)
+    label(ctx,indicatedGear(sim),drive-156,285,201,'#091017',900,true)
     label(ctx,speed,drive+74,233,143,light,800,true)
     label(ctx,'km/h',drive+77,307,36,subtle)
     warnings(ctx,sim,drive+77,364,33)
@@ -1050,7 +1046,7 @@ function racePanel(car){
     label(ctx,clock(sim.time),233,225,85,sim.valid?light:red,700)
     label(ctx,`${Math.round(car.rpm*sim.rev)} RPM`,233,327,58,light,700)
     ctx.fillStyle=flashing?'#ff4425':accent;ctx.fillRect(467,93,184,246)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,555,236,240,'#030a11',900,true)
+    label(ctx,indicatedGear(sim),555,236,240,'#030a11',900,true)
     label(ctx,speed,811,200,162,light,800,true)
     label(ctx,'km/h',806,300,41,subtle)
     warnings(ctx,sim,709,374,35)
@@ -1095,7 +1091,7 @@ function rallyGauges(car){
       TYRE:Math.max(...sim.wheels.map(wheel=>wheel.temperature)),BRAKE:Math.max(...sim.wheels.map(wheel=>wheel.brakeTemp))}
     for(const [east,radius,title] of dials){
       needle(screen,east,208,phase(T.MathUtils.clamp(values[title]/scales[title][0],0,1)),radius-22,'#ff4a1b')
-      if(title==='RPM')label(screen,sim.speed< -0.1?'R':sim.gear,east,316,39,accent)
+      if(title==='RPM')label(screen,indicatedGear(sim),east,316,39,accent)
     }
     glint(screen,1440,416)
   })
@@ -1154,11 +1150,13 @@ function dualDials(car){
   label(ctx,'km/h',720,248,28,subtle)
   return digitalSurface(1440,416,0.032,(screen,sim,speed)=>{
     screen.drawImage(plate,0,0)
-    needle(screen,372,208,Math.PI*(0.74+1.52*car.rpm*sim.rev/1000/rpmRange),169,accent)
-    needle(screen,1068,208,Math.PI*(0.74+1.52*Math.min(1,speed/speedRange)),169,accent)
+    if(car.id!==59){
+      needle(screen,372,208,Math.PI*(0.74+1.52*car.rpm*sim.rev/1000/rpmRange),169,accent)
+      needle(screen,1068,208,Math.PI*(0.74+1.52*Math.min(1,speed/speedRange)),169,accent)
+    }
     label(screen,speed,720,181,123,light,700)
     screen.fillStyle=sim.rev>0.945?red:'#344452';screen.fillRect(586,279,70,70)
-    label(screen,sim.speed< -0.1?'R':car.id===59?'D':sim.gear,620,316,59,light,700)
+    label(screen,indicatedGear(sim,car.id===59?'D':sim.gear),620,316,59,light,700)
     label(screen,clock(sim.time),763,316,48,sim.valid?light:red)
     if(sim.tc||sim.abs||sim.damage?.total>0.05||pressureWarning(sim))warnings(screen,sim,720,87,28)
     glint(screen,1440,416)
@@ -1193,7 +1191,7 @@ function huayraPanel(car){
       ring(ctx,east,208,19,0,tau,bronze,4);circle(ctx,east,208,6,'#bdc4cd')
     }
     label(ctx,speed,720,168,95,light,700,true)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,630,266,61,sim.rev>0.945?red:bronze,700)
+    label(ctx,indicatedGear(sim),630,266,61,sim.rev>0.945?red:bronze,700)
     label(ctx,clock(sim.time),754,266,41,sim.valid?light:red)
     warnings(ctx,sim,720,320,25)
     glint(ctx,1440,416)
@@ -1230,7 +1228,7 @@ function chironPanel(car){
   label(face,'LAP',1061,136,26,subtle)
   return digitalSurface(1440,416,0.032,(ctx,sim,speed)=>{
     ctx.drawImage(plate,0,0)
-    const revs=sim.rev*car.rpm,gear=sim.speed< -0.1?'R':sim.gear
+    const revs=sim.rev*car.rpm,gear=indicatedGear(sim)
     ring(ctx,379,208,123,Math.PI*0.765,Math.PI*(0.765+1.47*Math.min(1,revs/8000)),sim.rev>0.946?red:blue,14)
     for(let tick=0;tick<=8;tick++){
       const angle=Math.PI*(0.765+1.47*tick/8)
@@ -1253,7 +1251,7 @@ function hyperCluster(car,slim){
   const valkyrie=car.id===23,senna=car.id===25,accent=valkyrie?'#beef59':senna?'#ff9e31':'#5ee9d7'
   const width=valkyrie?850:1200,height=slim?174:valkyrie?480:460
   return digitalSurface(width,height,0.032,(ctx,sim,speed)=>{
-    const gear=sim.speed< -0.1?'R':sim.gear,rpm=Math.round(sim.rev*car.rpm)
+    const gear=indicatedGear(sim),rpm=Math.round(sim.rev*car.rpm)
     const shift=sim.rev>0.95,tone=shift?red:accent
     const shade=ctx.createLinearGradient(0,0,0,height)
     shade.addColorStop(0,shift?'#520c14':'#152332');shade.addColorStop(1,'#020508')
@@ -1347,7 +1345,7 @@ function revueltoPanel(car,mode){
   if(mode==='passenger')return digitalSurface(960,224,0.065,(ctx,sim,speed)=>{
     ctx.fillStyle='#090e13';ctx.fillRect(0,0,960,224)
     label(ctx,speed,148,93,122,light,800,true);label(ctx,'km/h',146,182,36,subtle)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,379,93,122,'#ffca45',800,true);label(ctx,'GEAR',379,182,31,subtle)
+    label(ctx,indicatedGear(sim),379,93,122,'#ffca45',800,true);label(ctx,'GEAR',379,182,31,subtle)
     for(const [index,title,value,color] of [[0,'GAS',sim.throttle,'#60e9b1'],[1,'BRK',sim.brake,red]]){
       const down=73+index*81
       label(ctx,title,560,down,37,light)
@@ -1374,7 +1372,7 @@ function revueltoPanel(car,mode){
       line(ctx,point(206),point(183),tint,13)
       if(step%5===0)label(ctx,step/5,...point(154),31,light)
     }
-    label(ctx,sim.speed< -0.1?'R':sim.gear,600,207,151,accent,800,true)
+    label(ctx,indicatedGear(sim),600,207,151,accent,800,true)
     label(ctx,Math.round(rpm),600,314,53,light,700,true)
     label(ctx,'RPM',600,367,29,subtle)
     label(ctx,speed,167,202,127,light,800,true);label(ctx,'km/h',167,300,34,subtle)
@@ -1404,9 +1402,7 @@ function fitPanel(car){
   circle(ctx,1100,208,147,'#111b25');ring(ctx,1100,208,145,0,tau,'#84939f',6)
   return digitalSurface(1440,416,0.033,(screen,sim,speed)=>{
     screen.drawImage(face,0,0)
-    needle(screen,339,208,phase(sim.rev*car.rpm/8000),123,'#ef6134')
-    needle(screen,720,208,phase(Math.min(speed/220,1)),172,'#f45130')
-    label(screen,sim.speed< -0.1?'R':'D',1100,130,54,'#a5fbd3')
+    label(screen,indicatedGear(sim,'D'),1100,130,54,'#a5fbd3')
     label(screen,speed+' km/h',1100,207,41,light)
     label(screen,clock(sim.time),1100,269,32,sim.valid?subtle:red)
     glint(screen,1440,416)
@@ -1449,7 +1445,7 @@ function avantPanel(car,mode){
     }
     needle(ctx,600,220,phase(sim.rev*scale),200,red)
     circle(ctx,600,220,106,'#0a0e13')
-    label(ctx,sim.speed< -0.1?'R':sim.gear,600,203,120,light,700)
+    label(ctx,indicatedGear(sim),600,203,120,light,700)
     label(ctx,'× 1000 RPM',600,276,23,subtle)
     label(ctx,speed,600,358,71,light)
     label(ctx,'km/h',600,409,24,subtle)
@@ -1505,7 +1501,7 @@ function mView(car,mode){
         ctx.fillRect(586+side*(226-29*lamp),40,26,15)
       }
     }
-    label(ctx,sim.speed< -0.1?'R':sim.gear,600,137,115,sim.rev>0.97?red:light,700)
+    label(ctx,indicatedGear(sim),600,137,115,sim.rev>0.97?red:light,700)
     label(ctx,speed,600,260,125,light,700)
     label(ctx,'km/h',600,337,32,subtle)
     warnings(ctx,sim,600,399,25)
@@ -1530,7 +1526,7 @@ function cooperPanel(car){
     label(ctx,'COOPER S',384,252,30,tint,700,true)
     route??=routeDisplay(sim.path,384,393,306,192)
     route(ctx,sim.index,'#ffa744')
-    label(ctx,sim.speed< -0.1?'R':'D'+sim.gear,147,362,52,light,700)
+    label(ctx,indicatedGear(sim,'D'+sim.gear),147,362,52,light,700)
     label(ctx,'GEAR',147,410,23,subtle)
     label(ctx,Math.round(rpm),621,362,43,light,700)
     label(ctx,'RPM',621,410,23,subtle)
@@ -1543,7 +1539,7 @@ function cooperPanel(car){
 function sportDials(car){
   const supra=car.id===37
   return digitalSurface(1200,440,0.032,(ctx,sim,speed)=>{
-    const rpm=sim.rev*car.rpm,gear=sim.speed< -0.1?'R':sim.gear
+    const rpm=sim.rev*car.rpm,gear=indicatedGear(sim)
     ctx.fillStyle=supra?'#101216':'#0c101b';ctx.fillRect(0,0,1200,440)
     if(!supra)for(let row=0;row<9;row++)for(let column=0;column<22;column++){
       const east=column*58+(row%2)*29,down=row*50
@@ -1580,7 +1576,7 @@ function sportDials(car){
 function sportsManualPanel(car){
   const civic=car.id===55,accent=civic?'#ff4836':'#6acdfa'
   return digitalSurface(1200,440,0.028,(ctx,sim,speed)=>{
-    const rpm=Math.round(sim.rev*car.rpm),gear=sim.speed< -0.1?'R':sim.gear
+    const rpm=Math.round(sim.rev*car.rpm),gear=indicatedGear(sim)
     const background=ctx.createLinearGradient(0,0,0,440)
     background.addColorStop(0,civic?'#290f14':'#172536');background.addColorStop(1,'#050810')
     ctx.fillStyle=background;ctx.fillRect(0,0,1200,440)
@@ -1619,7 +1615,7 @@ function suvPanel(car){
   const urus=car.id===52,accent=urus?'#ffd04e':'#dcbc92'
   return digitalSurface(1200,440,0.032,(ctx,sim,speed)=>{
     ctx.fillStyle='#080e13';ctx.fillRect(0,0,1200,440)
-    const gear=sim.speed< -0.1?'R':sim.gear
+    const gear=indicatedGear(sim)
     if(urus){
       for(let row=0;row<9;row++){
         const width=row*28
@@ -1704,7 +1700,7 @@ function performancePanel(car){
       line(ctx,position(175),position(tick%5?165:153),light,tick%5?2:4)
       if(tick%5===0)label(ctx,tick/5,...position(137),23,light,700,true)
     }
-    label(ctx,sim.speed< -0.1?'R':sim.gear,720,131,73,sim.rev>.945?red:accent,800,true)
+    label(ctx,indicatedGear(sim),720,131,73,sim.rev>.945?red:accent,800,true)
     label(ctx,speed,720,226,117,light,800,true);label(ctx,'km/h',720,299,30,subtle)
     label(ctx,`${Math.round(sim.rev*car.rpm)} rpm`,720,366,35,light,700)
     label(ctx,car.name.toUpperCase(),315,127,33,accent,700,true)
@@ -1802,7 +1798,7 @@ function flatSixCluster(car){
       ctx.fillStyle='#04070b'
       ctx.fillRect(12,39,251,343);ctx.fillRect(1177,39,251,343)
     }else if(!rs){
-      label(ctx,sim.speed< -0.1?'R':'D'+sim.gear,134,231,70,light,700)
+      label(ctx,indicatedGear(sim,'D'+sim.gear),134,231,70,light,700)
       for(const wheel of sim.wheels){
         const temperature=Math.round(wheel.temperature)
         label(ctx,temperature,1306+wheel.side*43,wheel.front?207:252,35,temperature>120?red:temperature<54?'#94cafa':light,700)
@@ -1818,7 +1814,7 @@ function flatSixCluster(car){
     }else{
       label(ctx,ready?'DRS READY':'TRACK',1055,147,ready?25:30,ready?'#ffdf74':subtle)
       if(focused){
-        label(ctx,sim.speed< -0.1?'R':sim.gear,1055,229,105,sim.rev>0.965?red:light,700)
+        label(ctx,indicatedGear(sim),1055,229,105,sim.rev>0.965?red:light,700)
         label(ctx,'PDK',1055,292,27,subtle)
       }else{
         route??=routeDisplay(sim.path,1055,230,150,97);route(ctx,sim.index,'#fcec56')
@@ -1826,7 +1822,7 @@ function flatSixCluster(car){
     }
     ctx.fillStyle='#0a111f';ctx.fillRect(631,248,178,66)
     label(ctx,speed,695,273,56,light,700);label(ctx,'km/h',695,308,20,subtle)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,776,278,47,light,700)
+    label(ctx,indicatedGear(sim),776,278,47,light,700)
     if(sim.tc||sim.abs||sim.damage?.total>0.05||pressureWarning(sim)||sim.wheels.some(wheel=>wheel.brakeTemp>750))warnings(ctx,sim,386,315,25)
     glint(ctx,1440,416)
   })
@@ -1868,7 +1864,7 @@ export function instrumentPanel(car,mode){
   if(car.id===26)return mode==='console'?hyperConsole(car):mode==='stopwatch'?mechanicalGmeter():jeskoPanel(car)
   if([23,24,25].includes(car.id))return mode==='console'?hyperConsole(car):hyperCluster(car,mode==='slim')
   if(car.id===31&&!mode)return f1Panel(car)
-  if(car.id===39&&!mode)return mx5Panel(car)
+  if(car.id===39)return mode==='console'?hyperConsole(car):mx5Panel(car)
   if(car.id===38&&!mode)return {...nsxrPanel(car),bezel:'dual'}
   if(car.id===49&&!mode)return plaidPanel()
   if(car.id===29&&!mode)return spyderPanel(car)
@@ -1899,7 +1895,7 @@ export function instrumentPanel(car,mode){
     const fraction=car.cyl?rpm/scale:sim.throttle||0
     needle(ctx,419,208,Math.PI*(0.75+1.5*Math.min(1,speed/400)),136,red)
     needle(ctx,720,208,Math.PI*(0.735+1.53*fraction),175,'#ff302d')
-    const gear=sim.speed< -0.1?'R':car.cyl?sim.gear:'D'
+    const gear=indicatedGear(sim,car.cyl?sim.gear:'D')
     ctx.fillStyle='#080d13';ctx.fillRect(620,248,200,114)
     ctx.fillStyle=sim.rev>0.94?'#d01716':'#29323e';ctx.fillRect(627,263,55,65)
     label(ctx,gear,653,296,49,light,700,true)

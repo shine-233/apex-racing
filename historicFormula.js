@@ -1,4 +1,4 @@
-import {at,blend,coachTools,ease,hump,mix,mirrorMount,steel,wave,wingLettering} from './coachkit.js'
+import {at,blend,coachTools,ease,hump,mix,ovalMirror,steel,wave,wingLettering} from './coachkit.js'
 import {articulatedSuspension,driverHead,drivingSuit} from './formula.js'
 
 const mclaren={
@@ -121,10 +121,8 @@ export function historicFormula(config){
     grid(glass,39,9,visor);trim(black,.005,along=>visor(along,1),33)
     const glassCenter=[side*(groundEffect?.397:.345),groundEffect?.681:.632,wind+.147]
     const anchor=flank(side,wind+.175,.054)
-    mirrorMount(parent,side,anchor,glassCenter,[glassCenter[0],glassCenter[1],glassCenter[2]+.052],.054,.027)
+    ovalMirror(tools,config,side,groundEffect?paint:accent,anchor,glassCenter,[glassCenter[0],glassCenter[1],glassCenter[2]+.052],[.063,.032,.045],[.054,.027],{sweep:.144})
     line(silver,.009,anchor,glassCenter)
-    oval(groundEffect?paint:accent,glassCenter,[.063,.032,.045])
-    oval(silver,[glassCenter[0],glassCenter[1],glassCenter[2]+.028],[.054,.027,.024])
     path(groundEffect?silver:shell,.016,[[side*.084,.655,rest+.086],[side*.076,bar-.047,rest+.133],[side*.046,bar-.013,rest+.143],[0,bar,rest+.143]],16)
     line(groundEffect?silver:shell,.012,[side*.058,bar-.025,rest+.143],[side*.123,.622,.707])
     if(!low){

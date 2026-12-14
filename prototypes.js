@@ -1,4 +1,4 @@
-import {at,blend,coachTools,ease,hump,mix,steel,wave,windscreenArms,wingLettering,marking} from './coachkit.js'
+import {at,blend,coachTools,ease,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -59,7 +59,7 @@ export function prototypeBody(car,radius=car.wheelRadius??0.35){
   const wheelClearance=(depth,across,height)=>{
     const wheel=car.wheels?.[depth<0?0:1]
     if(!wheel)return height
-    const [track,breadth,level]=wheel,span=level+0.063,delta=Math.abs(depth)-axle
+    const [track,breadth,level]=wheel,span=level+0.073,delta=Math.abs(depth)-axle
     if(Math.abs(delta)>=span)return height
     const overlap=ease((across-(track-breadth)/2+0.115)/0.111)
     const roof=level+Math.sqrt(span**2-delta**2)
@@ -92,13 +92,42 @@ export function prototypeBody(car,radius=car.wheelRadius??0.35){
 
 const raceNumbers=['51','06','08','93','02','55']
 
+function fenderMirror(config,tools,mirror,side,shell,glass){
+  const {car,parent,black,low}=config
+  const {path,grid,trim,oval,carbon,grate}=tools
+  const {center,lens,stem}=mirror
+  const unit=point=>{const length=Math.hypot(...point);return point.map(value=>value/length)}
+  const toward=unit([lens[0]-roadEye(car.id),lens[1]-car.height*0.801,lens[2]+0.24])
+  const aim=unit([side*0.312,-0.066,1])
+  const [east,up,south]=unit(aim.map((value,index)=>value-toward[index]))
+  const reach=Math.hypot(east,south)
+  const ring=(around,wide,high,depth)=>{
+    const angle=around*Math.PI*2,across=wide*Math.cos(angle),rise=high*Math.sin(angle)
+    return [lens[0]+east*depth+(south*across-east*up*rise)/reach,lens[1]+up*depth+reach*rise,lens[2]+south*depth-(east*across+south*up*rise)/reach]
+  }
+  mirrorMount(parent,side,stem[0],center,lens,0.064,0.03,{elbow:stem[1],support:stem[2]})
+  path(carbon,0.014,stem,18).name='fender-mirror-stem'
+  grid(shell,40,14,(around,along)=>{
+    const angle=along*Math.PI/2,span=Math.sin(angle)
+    return ring(around,0.078*span,0.037*span,-0.007-0.095*Math.cos(angle))
+  }).name='fender-mirror-shell'
+  grid(black,40,5,(around,ratio)=>ring(around,0.078-0.014*ratio,0.037-0.007*ratio,-0.007+0.007*ratio+0.003*wave(ratio))).name='fender-mirror-seal'
+  grid(glass,40,9,(around,ratio)=>ring(around,0.064*ratio,0.03*ratio,0.001*(1-ratio**2))).name='fender-mirror-pane'
+  if(low)return
+  trim(carbon,0.0016,around=>ring(around,0.065,0.031,0),42)
+  trim(grate,0.0014,around=>ring(around,0.078,0.037,-0.007),42)
+  oval(carbon,stem[0],[0.024,0.013,0.036])
+  for(const end of [-1,1])oval(grate,[stem[0][0],stem[0][1]+0.009,stem[0][2]+0.023*end],[0.004,0.003,0.004])
+}
+
 export function prototypes(config){
   const {parent,car,paint,black,glass,white,silver,red,radius,low}=config
   const {id,height}=car
   const {screen,nose,sill,wing,leg,intake}=profiles[id]
   const {front,rear,deck,half,axle,period,center,crown,archShape,accent,mirrorAt}=prototypeBody(car,radius)
-  const tools=coachTools(config),{carbon,inlet,trim,grid,oval,border,duct,path}=tools
+  const tools=coachTools(config),{carbon,inlet,trim,grid,oval,border,duct}=tools
   const stripe=steel(accent,0.278,0.235),pearl=steel(0xf5f6fa,0.34,0.27)
+  const mirrorGlass=low?silver:steel(0xb3c6d6,0.95,0.071)
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>2.5)
   if(chassis){chassis.scale.set(0.513,0.458,0.91);chassis.position.y=0.084}
   parent.userData.hasRearWing=true
@@ -174,18 +203,24 @@ export function prototypes(config){
     }
     for(const wheel of [frontWheel,rearWheel]){
       const {axis,size,level}=wheel
+      const [track,tyreWidth]=car.wheels[axis<0?0:1]
+      const innerWall=Math.min(half-0.386,(track-tyreWidth)/2-0.035)
       const edge=(along,padding=0,push=0)=>sideAt(side,axis-(size+padding)*Math.cos(Math.PI*along),level+(size+padding)*wave(along),push)
-      grid(paint,58,13,(along,ratio)=>{
+      grid(paint,62,13,(along,ratio)=>{
         const depth=axis-size*Math.cos(Math.PI*along),ceiling=crown(side,depth,1)[1]
         return sideAt(side,depth,mix(level+size*wave(along),ceiling,ratio))
-      })
-      grid(paint,55,6,(along,ratio)=>edge(along,0.017*ratio,0.001+0.005*wave(ratio)))
-      grid(inlet,58,7,(along,ratio)=>{
-        const point=edge(along);point[0]=mix(point[0],side*(half-0.386),ratio);point[1]-=0.021*ratio;return point
-      })
-      for(const sign of [-1,1])grid(inlet,6,6,(along,ratio)=>{
-        const point=sideAt(side,axis+sign*size,mix(level,sill,ratio));point[0]=mix(point[0],side*(half-0.386),along);return point
-      })
+      }).name='wheel-fender'
+      const lip=(along,ratio)=>edge(along,0.017*ratio,0.001+0.005*wave(ratio))
+      grid(paint,62,6,lip).name='wheel-lip'
+      grid(inlet,62,15,(along,ratio)=>{
+        const point=lip(along,0),slide=ratio**2.35
+        point[0]=mix(point[0],side*innerWall,slide)
+        point[1]+=0.033*ease(slide/0.034)*wave(along)**0.57
+        return point
+      }).name='wheel-liner'
+      for(const sign of [-1,1])grid(inlet,15,6,(along,ratio)=>{
+        const point=sideAt(side,axis+sign*size,mix(level,sill,ratio),0.001*(1-ratio));point[0]=mix(point[0],side*innerWall,along**2.35);return point
+      }).name='wheel-throat'
     }
     const podFace=(along,ratio,push=0)=>{
       const point=crown(side,front,along)
@@ -214,6 +249,36 @@ export function prototypes(config){
     grid(glass,36,19,window);border(black,0.011,window,32,14)
     trim(black,0.014,ratio=>roof(side,mix(windshield,header,ratio),0.965,0.004),34)
     trim(black,0.012,ratio=>roof(side,header,ratio,0.004),28)
+    const rail=period?0.396:0.487
+    const joint=(along,ratio,offset=0.002)=>{
+      const across=mix(rail,0.986,ratio),height=Math.max(0,(across-0.673)/0.298)
+      const point=roof(side,mix(header+0.006,rearFrame(height)+0.036,along),across)
+      point[0]+=side*offset*across
+      point[1]+=offset*(1-across**4)
+      return point
+    }
+    for(const edge of [along=>joint(along,0),along=>joint(1,along),along=>joint(1-along,1),along=>joint(0,1-along)]){
+      trim(black,0.0033,edge,39).name='canopy-joint'
+    }
+    if(!low){
+      const rebate=(along,ratio,depth)=>{
+        const point=window(along,ratio)
+        point[0]-=side*0.017*depth
+        point[1]-=0.011*depth*(1-ratio**3)
+        return point
+      }
+      for(const edge of [0,1]){
+        grid(carbon,36,4,(along,ratio)=>rebate(along,edge,ratio))
+        grid(carbon,19,4,(along,ratio)=>rebate(edge,along,ratio))
+        grid(inlet,30,4,(along,ratio)=>roof(side,mix(windshield,header,edge+(1-2*edge)*ratio*(0.032+0.037*along**8)),0.964*along,-0.003))
+      }
+      border(inlet,0.006,(along,ratio)=>rebate(along,ratio,1),36,19)
+      grid(inlet,37,6,(along,ratio)=>roof(side,mix(windshield,header,along),0.965+0.035*ratio,-0.002))
+      const socket=(around,radius,offset=0)=>joint(0.848+0.061*radius*Math.cos(Math.PI*2*around),0.26+0.071*radius*Math.sin(Math.PI*2*around),0.005+offset)
+      grid(carbon,29,5,socket)
+      trim(silver,0.0016,around=>socket(around,1,0.002),27)
+      trim(stripe,0.005,along=>joint(0.811+0.074*along,0.26,0.009),11)
+    }
     const skirt=(along,ratio)=>{
       const depth=mix(-axle+frontWheel.size,axle-rearWheel.size,along),point=flank(side,depth,0.978)
       point[0]=mix(point[0]-0.219*side,side*(half-0.011),ratio);point[1]=0.062+0.024*along**2+0.017*ratio
@@ -221,9 +286,7 @@ export function prototypes(config){
     }
     grid(carbon,44,9,skirt);border(carbon,0.008,skirt,38,9)
     sidework({id,side,axle,tools,frontWheel,rearWheel,flank,crown,skirt,window,stripe,pearl,paint,silver,low})
-    const mirror=mirrorAt(side)
-    path(carbon,0.014,mirror.stem,12)
-    oval(id===10?stripe:paint,mirror.center,[0.078,0.037,0.061]);oval(silver,mirror.lens,[0.064,0.03,0.035])
+    fenderMirror(config,tools,mirrorAt(side),side,id===10?stripe:paint,mirrorGlass)
     optics({id,side,front,axle,period,tools,crown,podFace,center,white,silver,stripe,pearl,paint,low})
   }
   tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing,leg,intake,period,roof,crown,center,paint,red,stripe,pearl,silver,low})
@@ -389,13 +452,20 @@ function sidework({id,side,axle,tools,frontWheel,rearWheel,flank,crown,skirt,win
     border(carbon,.004,field,27,13)
     marking(grid,inlet,raceNumbers[id-6],(along,ratio)=>field(.115+.738*along+.043*(1-ratio),.123+.754*ratio,.005),1.328)
   }
-  const slider=(along,ratio)=>{
+  const slider=(along,ratio,push=0)=>{
     const point=window(.164+.414*along,.223+.552*ratio)
-    point[0]+=side*.012
+    point[0]+=side*(.006+push)
+    point[1]+=(.004+push*.5)*(1-ratio**2)
     return point
   }
   border(grate,.004,slider,15,10)
-  for(const stop of [.062,.938])for(const edge of [.049,.951])oval(silver,slider(stop,edge),[.006,.005,.005])
+  border(carbon,.005,(along,ratio)=>slider(along,ratio,-.013),19,13)
+  for(const edge of [0,1]){
+    trim(grate,.003,along=>slider(-.072+1.484*along,edge,.002),20)
+    for(const stop of [-.052,.061,.939,1.393])oval(silver,slider(stop,edge,.004),[.003,.004,.004])
+  }
+  trim(grate,.004,ratio=>slider(.652,ratio,.002),13)
+  trim(silver,.005,ratio=>slider(.53,.346+.308*ratio,.004),9)
 }
 
 function optics({id,side,front,axle,period,tools,crown,podFace,center,white,silver,stripe,pearl,paint,low}){
@@ -429,7 +499,7 @@ function optics({id,side,front,axle,period,tools,crown,podFace,center,white,silv
     for(const col of [0.276,0.727])for(const row of period?[0.621]:[0.286,0.682]){
       const point=light(col,row,0.012),scale=period?0.061:id===8?0.042:0.032
       oval(silver,point,[scale,scale*0.834,scale*0.697])
-      oval(white,[point[0],point[1]+0.014,point[2]-0.013],[scale*0.789,scale*0.728,scale*0.623])
+      oval(white,[point[0],point[1]+0.014,point[2]-(period?0.023:0.013)],[scale*0.789,scale*0.728,scale*0.623])
     }
     if(!period)trim(white,0.007,ratio=>light(0.893,ratio,0.009),22)
     if(id===10)border(stripe,0.006,(along,ratio)=>light(along,ratio,0.007),26,17)
@@ -514,7 +584,7 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
     if(id===9){
       for(const nib of [.134,.422,.716]){
         const claw=(along,ratio)=>lamp(nib+.114*ratio+(.098-.064*ratio)*along,.076+.847*ratio,.011)
-        grid(red,6,13,claw);border(ruby,.004,claw,6,11)
+        grid(red,6,13,claw);border(ruby,.0022,claw,6,11)
       }
       const fin=(along,ratio)=>{
         const point=crown(side,mix(axle-0.276,rear,along),0.655-0.177*along)

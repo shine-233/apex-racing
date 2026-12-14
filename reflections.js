@@ -7,6 +7,15 @@ import {roadFrame} from './road-frame.js'
 import {concreteWall,guardrailPaint,hasCatchFence,roadHeight,speedwayWall} from './surface.js'
 
 const reflectionType=renderer=>renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType
+function fitWetTarget(size,ratio,limit){
+  const budget=ratio>=2?5120*2880:ratio>1?3840*2160:2560*1440
+  const longest=Math.max(size.x,size.y)
+  const pixels=size.x*size.y
+  const scale=Math.min(pixels>budget?Math.sqrt(budget/pixels):1,limit>0?limit/longest:1)
+  if(scale>=1)return false
+  size.multiplyScalar(scale).floor().clampScalar(1,longest)
+  return true
+}
 const roadWakes=new WeakMap()
 
 function tyreWake(path){
@@ -17,6 +26,7 @@ function tyreWake(path){
   texture.needsUpdate=true
   const frame=new T.Vector4(length,1/span,0,0),amounts=new Float32Array(data.length)
   const history=new Map()
+  const recoveryTick=clock=>Math.floor(clock*30+1e-8)
   let time=-1,center=0,lastPrint=-1,age=0,ageScale=1
   function trace(vehicle,position,angle,dt){
     if(!vehicle.wheels)return
@@ -72,7 +82,7 @@ function tyreWake(path){
         amounts.fill(0,offset,offset+columns)
       }
       age+=dt
-      if(age>=1/30){
+      if(recoveryTick(clock)!==recoveryTick(time)){
         if(lastPrint>=0&&clock-lastPrint>2){data.fill(0);amounts.fill(0);lastPrint=-1}
         if(lastPrint>=0){
           const recovery=Math.exp(-age*2.4)
@@ -90,7 +100,8 @@ function tyreWake(path){
     for(const rival of sim.rivals??[])if(rival.road)trace(rival,rival.distance,rival.heading,dt)
     for(const [wheel,position] of history)if(position.time!==time)history.delete(wheel)
     const active=lastPrint>=0&&time-lastPrint<2
-    if(active||frame.w!==0)texture.needsUpdate=true
+    const changed=lastPrint===time||age===0||start!==end
+    if(active?changed:frame.w!==0)texture.needsUpdate=true
     frame.set(length,1/span,center%length,active?center%span+span*2:0)
   }
   return {texture,frame,update,dispose:()=>texture.dispose()}
@@ -107,8 +118,8 @@ export function roadWater(path,writeMask=true){
     shader.uniforms.wakeFrame={value:wake.frame}
     shader.uniforms.poolFrequency={value:frequency}
     shader.uniforms.roadSpan={value:2*path.track.width}
-    const surfaceData=bound?'varying vec3 roadGradient;':'varying vec3 roadPoint;'
-    const gradientInput=bound?'attribute vec3 pavementGradient;':''
+    const surfaceData=bound?'varying vec4 roadGradient;':'varying vec3 roadPoint;'
+    const gradientInput=bound?'attribute vec4 pavementGradient;':''
     shader.vertexShader=`${gradientInput} ${surfaceData} varying vec2 roadPosition; uniform float roadSpan;\n`+
       shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         ${bound?'roadGradient=pavementGradient;':'roadPoint=position;'}
@@ -144,6 +155,9 @@ export function roadWater(path,writeMask=true){
         .replace('#include <normal_fragment_maps>',`vec3 drySurfaceNormal=normal;
           #include <normal_fragment_maps>
           normal=normalize(mix(normal,drySurfaceNormal,.82*standingWater));`)
+    if(bound)shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',`#include <aomap_fragment>
+      reflectedLight.indirectDiffuse*=1.-.68*roadGradient.w;
+      reflectedLight.indirectSpecular*=1.-.84*roadGradient.w;`)
     if(writeMask)shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`#include <opaque_fragment>
           float mirrorFinish=clamp((.26-roughnessFactor)/.163,0.,1.);
           gl_FragColor.a=.24-.09*mirrorFinish;`)
@@ -151,13 +165,15 @@ export function roadWater(path,writeMask=true){
   applyWater.bindRoad=geometry=>{
     geometry.addEventListener('dispose',wake.dispose)
     const {uv}=geometry.attributes
-    const gradients=new T.BufferAttribute(new Float32Array(uv.count*3),3)
+    const gradients=new T.BufferAttribute(new Float32Array(uv.count*4),4)
+    const obscured=roadOcclusion(path)
     const distanceScale=2*path.track.width/path.step
     for(let index=0;index<uv.count;index++){
       const station=Math.round(uv.getY(index)*distanceScale)
       const sample=path.get(station)
       const cover=path.track.id==='MC'?shelter(path.track,station*path.step):0
-      gradients.setXYZ(index,sample.grade,sample.bank,1-.9*cover)
+      const side=(uv.getX(index)*2-1)*(sample.width??path.track.width)
+      gradients.setXYZW(index,sample.grade,sample.bank,1-.9*cover,obscured(station*path.step,sample,side))
     }
     geometry.setAttribute('pavementGradient',gradients)
     bound=true
@@ -227,6 +243,64 @@ function bridgeFrame(path,section,entrance,exit,frame){
   }
 }
 
+function deckVolume(path,section,start,end,bounds,origin,axis,shape){
+  const height=section?bridgeFrame(path,section,start,end,bounds):undefined
+  if(!Number.isFinite(height)){origin.w=0;return}
+  const id=path.track.id
+  if(id==='JP'){
+    const depth=.48/Math.hypot(1,end.z),shift=depth*end.z
+    origin.set(end.x-start.w*shift,bounds.z-depth,end.y+start.z*shift,end.w)
+    axis.set(start.z,start.w,bounds.w+3,0)
+    shape.set(0,end.z,.28)
+  }else{
+    const banking=id==='IT'&&section[1]===15
+    const extent=section[1]===4?1.54:id==='CN'?10.76:banking?7.255:id==='US5'&&section[1]===7.35?3.17:section[1]*.5
+    const gap=id==='SG'?.605:id==='US2'?.88:id==='FR'?-1:0
+    const halfDepth=slabThickness(id,section[1])*.5
+    const halfSpan=bounds.w+(id==='US9'?(section[1]===3.92?.12:.17):banking?-.45:0)
+    const level=banking?height+halfDepth/Math.cos(.046):height+halfDepth
+    origin.set((start.x+end.x)*.5,level,(start.y+end.y)*.5,extent)
+    axis.set(start.z,start.w,halfSpan,gap)
+    shape.set(banking?Math.tan(.046):0,0,halfDepth)
+  }
+}
+
+function skyCorner(along,across,height){
+  const forward=Math.hypot(along,height),lateral=Math.hypot(across,height)
+  return (along/forward*Math.atan(across/forward)+across/lateral*Math.atan(along/lateral))/(2*Math.PI)
+}
+
+function roadOcclusion(path){
+  if(!path.points)return ()=>0
+  const {track}=path
+  const origin=new T.Vector4(),axis=new T.Vector4(),shape=new T.Vector3()
+  const start=new T.Vector4(),end=new T.Vector4(),bounds=new T.Vector4()
+  let current=null
+  return (distance,sample,side)=>{
+    const section=coveredSection(track,distance)
+    if(!section)return 0
+    const delta=T.MathUtils.euclideanModulo(distance-section[0]+track.length*.5,track.length)-track.length*.5
+    const fade=1-T.MathUtils.smoothstep(Math.abs(delta)-section[1]*.5,36,50)
+    if(track.id==='MC'){
+      const near=section[1]*.5-delta,far=section[1]*.5+delta
+      return fade*.5*(near/Math.hypot(7.07,near)+far/Math.hypot(7.07,far))
+    }
+    if(current!==section){
+      current=section
+      deckVolume(path,section,start,end,bounds,origin,axis,shape)
+    }
+    if(!origin.w)return 0
+    const east=sample.x+side*sample.rx-origin.x,south=sample.z+side*sample.rz-origin.z
+    const along=east*axis.x+south*axis.y,across=south*axis.x-east*axis.y
+    const rise=axis.w<0?Math.sqrt(Math.max(0,axis.z**2-across**2)):shape.x*along+shape.y*across-shape.z
+    const height=origin.y+rise-roadHeight(sample,side,track.width+5.52)
+    if(height<=0)return 0
+    const edge=offset=>skyCorner(offset-along,axis.z-across,height)-skyCorner(offset-along,-axis.z-across,height)
+    const slot=axis.w>0?edge(axis.w)-edge(-axis.w):0
+    return fade*T.MathUtils.clamp(edge(origin.w)-edge(-origin.w)-slot,0,1)
+  }
+}
+
 const probeLighting=`
   #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_CUBE_UV)
     uniform samplerCube probeBefore,probeAfter;
@@ -249,9 +323,6 @@ const probeLighting=`
     };
     uniform ProbeTraffic trafficBefore[2],trafficAfter[2];
     uniform vec3 trafficSize;
-    vec3 turnVector(vec4 rotation,vec3 point){
-      return point+2.*cross(rotation.xyz,cross(rotation.xyz,point)+rotation.w*point);
-    }
     vec4 trafficLookup(vec3 direction,vec3 offset,ProbeTraffic pose,float opaqueDistance,out float depth){
       depth=18.;
       if(pose.center.w<.5)return vec4(0.);
@@ -442,10 +513,12 @@ const probeLighting=`
       vec3 offset=(cameraPosition-roadCenter)-vViewPosition*mat3(viewMatrix);
       vec4 current=probeLookup(direction,offset,afterShift,latestEye,roughness,trafficAfter);
       vec3 local=textureLod(probeAfter,current.xyz,current.w).rgb;
+      #ifndef PROBE_SNAPSHOT
       if(probeMix<1.){
         vec4 prior=probeLookup(direction,offset,beforeShift,previousEye,roughness,trafficBefore);
         local=mix(textureLod(probeBefore,prior.xyz,prior.w).rgb,local,probeMix);
       }
+      #endif
       vec3 sky=textureCubeUV(envMap,envMapRotation*direction,roughness).rgb;
       float weight=.94*(1.-smoothstep(.24,.6,roughness));
       return vec4(mix(sky,local*(1.06/max(.05,envMapIntensity)),weight),1.);
@@ -570,13 +643,22 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     trafficBefore:{value:[trafficPose(),trafficPose()]},trafficAfter:{value:[trafficPose(),trafficPose()]},trafficSize:{value:new T.Vector3()},
     beforeShift:{value:new T.Vector3()},afterShift:{value:new T.Vector3()}}
   let timestamp=-Infinity,lastUpdate=-Infinity,duration=1,activeIndex=-1,disposed=false,covered=null,lastClock=null
-  let lastClearance=Infinity,captureClock=null
+  let lastClearance=Infinity,captureClock=null,snapshot=false
   const capture={renderer,scene:null,clock:null,uniforms,current:uniforms.latestEye.value,prior:uniforms.previousEye.value}
   function invalidate(){
     timestamp=-Infinity
     if(roadCaptures.get(rig)===capture)roadCaptures.delete(rig)
   }
-  renderer.domElement.addEventListener('webglcontextrestored',invalidate)
+  function loseContext(){
+    invalidate()
+    for(const target of targets)target.dispose()
+  }
+  function restoreContext(){
+    invalidate()
+    for(const target of targets)target.texture.type=reflectionType(renderer)
+  }
+  renderer.domElement.addEventListener('webglcontextlost',loseContext)
+  renderer.domElement.addEventListener('webglcontextrestored',restoreContext)
   function attach(surface){
     const attached=surfaces.get(surface)
     if(attached&&surface.onBeforeCompile===attached.inject)return
@@ -586,16 +668,17 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       if(cache.includes(attached.signature))return
       attached.active=false
     }
-    const layer={compile,key,active:true}
+    const layer={compile,key,active:true,snapshot}
     surfaces.set(surface,layer)
     layer.inject=function(shader,context){
       if(!layer.active)restoreProbe(this)
       compile.call(this,shader,context)
       if(!layer.active)return
       Object.assign(shader.uniforms,uniforms)
+      if(layer.snapshot)shader.defines={...shader.defines,PROBE_SNAPSHOT:1}
       shader.fragmentShader=shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>',probeLighting)
     }
-    layer.signature=cache+'-local-probe-v9'
+    layer.signature=cache+(snapshot?'-photo-probe-v10':'-local-probe-v10')
     layer.cacheKey=()=>layer.active?layer.signature:cache
     probeCallbacks.set(layer.inject,layer)
     surface.onBeforeCompile=layer.inject
@@ -757,6 +840,9 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       if(activeIndex>=0)release()
       return
     }
+    const singleFrame=!detailed
+    if(activeIndex>=0&&snapshot!==singleFrame)release()
+    snapshot=singleFrame
     if(activeIndex>=0)for(const surface of rig.finish)if(!surface.envMap)attach(surface)
     const elapsed=now-timestamp,distance=position.distanceTo(last)
     const resumed=now-lastUpdate>650&&elapsed>650
@@ -765,26 +851,7 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     const section=sim?.path?.track&&sim.path.get&&Number.isFinite(sim.progress)?coveredSection(sim.path.track,sim.progress):null
     if(section!==deckSection||deckPath!==sim?.path){
       deckSection=section;deckPath=sim?.path
-      const height=section?bridgeFrame(deckPath,section,deckStart,deckEnd,deckBounds):undefined
-      if(Number.isFinite(height)){
-        const id=deckPath.track.id
-        if(id==='JP'){
-          const depth=.48/Math.hypot(1,deckEnd.z),shift=depth*deckEnd.z
-          deckOrigin.set(deckEnd.x-deckStart.w*shift,deckBounds.z-depth,deckEnd.y+deckStart.z*shift,deckEnd.w)
-          deckAxis.set(deckStart.z,deckStart.w,deckBounds.w+3,0)
-          deckShape.set(0,deckEnd.z,.28)
-        }else{
-          const banking=id==='IT'&&section[1]===15
-          const extent=section[1]===4?1.54:id==='CN'?10.76:banking?7.255:id==='US5'&&section[1]===7.35?3.17:section[1]*.5
-          const gap=id==='SG'?.605:id==='US2'?.88:id==='FR'?-1:0
-          const halfDepth=slabThickness(id,section[1])*.5
-          const halfSpan=deckBounds.w+(id==='US9'?(section[1]===3.92?.12:.17):banking?-.45:0)
-          const level=banking?height+halfDepth/Math.cos(.046):height+halfDepth
-          deckOrigin.set((deckStart.x+deckEnd.x)*.5,level,(deckStart.y+deckEnd.y)*.5,extent)
-          deckAxis.set(deckStart.z,deckStart.w,halfSpan,gap)
-          deckShape.set(banking?Math.tan(.046):0,0,halfDepth)
-        }
-      }else deckOrigin.w=0
+      deckVolume(deckPath,section,deckStart,deckEnd,deckBounds,deckOrigin,deckAxis,deckShape)
     }
     if(Number.isFinite(road?.rx)&&Number.isFinite(road.rz)&&Number.isFinite(road.bank)&&Number.isFinite(road.grade)){
       const slope=road.grade/Math.sqrt(Math.max(.001,1-road.grade*road.grade))
@@ -798,7 +865,7 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     if(tunnel)limits.set(1.54,7.74,7.74,7.07)
     else if(oval)limits.set(.921,1.244,4.54,0)
     else limits.set(1.02,1.02,4.54,0)
-    const station=code==='JP'&&Number.isFinite(sim.progress)?T.MathUtils.euclideanModulo(sim.progress,sim.path.track.length):0
+    const station=sim?.path?.track?.length&&Number.isFinite(sim.progress)?T.MathUtils.euclideanModulo(sim.progress,sim.path.track.length):0
     uniforms.fenceCoverage.value.set(+hasCatchFence(code,station,-1),+hasCatchFence(code,station,1))
     if(road&&Number.isFinite(sim.side)&&Number.isFinite(road.width)&&Number.isFinite(road.rx)&&Number.isFinite(road.rz)){
       const left=road.wallInsetLeft??0,right=road.wallInsetRight??0
@@ -905,7 +972,8 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
   }
   return {update,dispose(){
     if(disposed)return
-    renderer.domElement.removeEventListener('webglcontextrestored',invalidate)
+    renderer.domElement.removeEventListener('webglcontextlost',loseContext)
+    renderer.domElement.removeEventListener('webglcontextrestored',restoreContext)
     release();opponents=[];disposed=true
   }}
 }
@@ -929,19 +997,34 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     if(path)wetFinish(vehicles,false)
     vehicles=[];path=null
   }}
-  let hullEnabled=renderer.getPixelRatio()>=2
+  const initialRatio=renderer.getPixelRatio()
+  const contactMaterials=new Map()
+  for(const {root} of vehicles)for(const child of root.children){
+    if(child.name!=='underbody-occlusion'&&child.name!=='wheel-contact')continue
+    const {material}=child
+    if(material)contactMaterials.set(material,{material,enabled:false,source:null,destination:null})
+  }
+  let fastFilter=initialRatio<=1,hullEnabled=initialRatio>=2
   let hulls=hullEnabled?reflectionHulls(vehicles):null
   const size=new T.Vector2(),depth=new T.DepthTexture(1,1,T.UnsignedIntType)
   const target=new T.WebGLRenderTarget(1,1,{type:reflectionType(renderer),depthTexture:depth})
+  const loseContext=()=>{
+    plane.geometry.dispose()
+    target.dispose()
+  }
+  const restoreContext=()=>{target.texture.type=reflectionType(renderer)}
+  renderer.domElement?.addEventListener('webglcontextlost',loseContext)
+  renderer.domElement?.addEventListener('webglcontextrestored',restoreContext)
   const scene=new T.Scene(),screen=new T.OrthographicCamera(-1,1,1,-1,0,2)
   const wallCount=8
   const wallData=Array.from({length:(wallCount+1)*2},()=>new T.Vector4())
   const bends=Array.from({length:wallCount/2},()=>new T.Vector4()),midpoint=new T.Vector4()
   const entrance=new T.Vector4(),exit=new T.Vector4()
   let wallShelter=null
-  let wallCursor=-1,wallAnchor=-1,wallEnabled=Boolean(path?.get&&path.count>1&&renderer.getPixelRatio()>=1.35)
+  let wallCursor=-1,wallAnchor=-1,wallEnabled=Boolean(path?.get&&path.count>1&&initialRatio>=1.35)
   function defines(){
     const options={}
+    if(fastFilter)options.FAST_FILTER=1
     if(hullEnabled)options.PRECISE_FILTER=1
     if(hullEnabled&&hulls.count)options.VEHICLE_COUNT=hulls.count
     if(hullEnabled&&vehicles.length)options.ROAD_CAPTURE=1
@@ -985,8 +1068,14 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     uniform vec4 inverseScreen,inverseDepth;
     uniform vec4 rainFrame;
     #define pixelSize rainFrame.xy
-    #define strideRatio rainFrame.z
-    #define rainClock rainFrame.w
+    #define rainClock rainFrame.z
+    #ifdef FAST_FILTER
+      const float strideRatio=1.26;
+      const int maxSteps=28;
+    #else
+      const float strideRatio=1.184;
+      const int maxSteps=42;
+    #endif
     #ifdef WALL_COUNT
       uniform vec4 wallSegments[(WALL_COUNT+1)*2];
       uniform vec4 wallBends[WALL_COUNT/2];
@@ -1020,10 +1109,20 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       float sampleDepth=texture2D(depth,uv).r*2.-1.;
       return inverseDepth.xy*sampleDepth+inverseDepth.zw;
     }
-    vec3 unproject(vec2 uv){
-      vec2 projected=viewDepth(uv);
+    vec3 viewPoint(vec2 uv,vec2 projected){
       vec2 lateral=inverseScreen.xy*(uv*2.-1.)+inverseScreen.zw;
       return vec3(lateral,projected.x)/projected.y;
+    }
+    vec3 unproject(vec2 uv){return viewPoint(uv,viewDepth(uv));}
+    vec3 surfacePoint(vec2 uv,out float solidEdge){
+      solidEdge=0.;
+      if(rainFrame.w<=0.)return unproject(uv);
+      vec2 grid=uv/pixelSize-.5;
+      vec2 base=(floor(grid)+.5)*pixelSize,blend=fract(grid);
+      solidEdge=smoothstep(.246,.34,texture2D(image,base+.5*pixelSize).a);
+      vec2 lower=mix(viewDepth(base),viewDepth(base+vec2(pixelSize.x,0.)),blend.x);
+      vec2 upper=mix(viewDepth(base+vec2(0.,pixelSize.y)),viewDepth(base+pixelSize),blend.x);
+      return viewPoint(uv,mix(lower,upper,blend.y));
     }
     float depthAt(vec2 uv){
       vec2 projected=viewDepth(uv);
@@ -1072,12 +1171,18 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     }
     vec3 filterNeighbor(vec2 texel,vec2 colorUV,vec3 center,float reference,float tolerance){
       vec4 neighbor=texture2D(image,colorUV);
-      float difference=abs(depthAt(texel)-reference);
-      float weight=smoothstep(.68,.96,neighbor.a)*(1.-smoothstep(tolerance,tolerance*2.,difference));
+      #ifdef PRECISE_FILTER
+        float weight=smoothstep(.68,.96,neighbor.a);
+      #else
+        float weight=smoothstep(.992,1.,neighbor.a);
+      #endif
+      #ifndef FAST_FILTER
+        float difference=abs(depthAt(texel)-reference);
+        weight*=1.-smoothstep(tolerance,tolerance*2.,difference);
+      #endif
       return mix(center,neighbor.rgb,weight);
     }
     vec3 reflectionTap(vec2 uv,vec3 center,float reference,float tolerance){
-      if(strideRatio>1.2)return texture2D(image,uv).rgb;
       vec2 sampleCoord=uv/pixelSize;
       vec2 texel=(floor(sampleCoord)+.5)*pixelSize;
       #ifdef PRECISE_FILTER
@@ -1108,9 +1213,9 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       }
       return mix(center,outer*.25,weight);
     }
-    vec3 roadTangent(vec3 origin,vec3 tangent,vec2 offset){
-      vec3 left=origin-unproject(coord-offset);
-      vec3 right=unproject(coord+offset)-origin;
+    vec3 roadTangent(vec2 anchor,vec3 origin,vec3 tangent,vec2 offset,float scale){
+      vec3 left=(origin-unproject(anchor-offset))*scale;
+      vec3 right=(unproject(anchor+offset)-origin)*scale;
       float span=length(tangent)*2.;
       float error=max(abs(left.z+right.z-4.*tangent.z),abs(left.z-right.z));
       float confidence=1.-smoothstep(.12,.42,error/max(.003,span));
@@ -1478,7 +1583,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         previous=current;
       }
     #endif
-    vec3 geometricReflection(vec3 origin,vec3 ray,vec3 base,float strength,float limit,float water,vec3 pavementNormal){
+    vec3 geometricReflection(vec3 origin,vec3 ray,vec3 base,float strength,float limit,float water,vec3 surface){
       float nearest=min(limit,26.);
       vec3 background=base;
       vec4 meshLayer=vec4(0.);
@@ -1540,9 +1645,10 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
               float top=4.54;
               #ifdef SPEEDWAY_WALL
                 if(side==0)top=.921;
-              #elif defined(SUZUKA_WALL)
-                float segment=firstStation+(floor(stepOffset)+.5)*wallStep;
-                if(segment>(side==0?2550.:2502.)&&segment<2651.)top=1.02;
+              #elif defined(SUZUKA_WALL) || defined(GLEN_BRIDGE)
+                int panel=(section-1)*2+halfIndex;
+                int lowPanels=int(wallSegments[offset+WALL_COUNT].w);
+                if((lowPanels&(1<<panel))!=0)top=1.02;
               #endif
               #ifdef MONACO_TUNNEL
                 float station=firstStation+stepOffset*wallStep;
@@ -1589,6 +1695,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
                 float sheen=pow(clamp(1.-facing,0.,1.),3.);
                 vec3 steel=RAIL_TONE+sheen*vec3(.19,.23,.26);
                 #ifdef SUZUKA_WALL
+                float segment=firstStation+(floor(stepOffset)+.5)*wallStep;
                 if(side>0&&abs(segment-2568.)<1.501)steel=vec3(.69,.106,.0034);
                 #endif
                 vec3 wall=mix(vec3(.028,.032,.036),steel,rail);
@@ -1644,12 +1751,13 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       #endif
       float cone=.012*(1.-water)*(1.-water);
       float obstacle=nearest;
-      vec3 reflected=missingReflection(origin,ray,base,strength,obstacle,background,cone,pavementNormal);
+      vec3 reflected=missingReflection(surface,ray,base,strength,obstacle,background,cone);
       if(rearDistance<obstacle)reflected=mix(reflected,rearLayer.rgb,rearLayer.w);
       if(meshDistance<obstacle)return mix(reflected,meshLayer.rgb,meshLayer.w);
       return reflected;
     }
-    vec3 trace(vec3 origin,vec3 ray,vec3 base,float strength,float water,float bias,float grazing,vec3 pavementNormal){
+    vec3 trace(vec3 surface,vec3 ray,vec3 base,float strength,float water,float bias,float grazing,vec3 pavementNormal){
+      vec3 origin=surface+bias*pavementNormal;
       float start=bias;
       float stride=max(.052,bias);
       float maxStride=strideRatio<1.2?mix(14.,5.6,grazing):20.;
@@ -1657,7 +1765,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       vec3 screenHit=base;
       vec4 clipOrigin=projection*vec4(origin,1.);
       vec4 clipRay=projection*vec4(ray,0.);
-      for(int index=0;index<42;index++){
+      for(int index=0;index<maxSteps;index++){
         float travel=start+stride;
         if(travel>90.)break;
         vec4 clip=clipOrigin+travel*clipRay;
@@ -1712,18 +1820,22 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         }
         start=travel;stride=min(stride*strideRatio,maxStride);
       }
-      return mix(geometricReflection(origin,ray,base,strength,limit,water,pavementNormal),screenHit,confidence);
+      return mix(geometricReflection(origin,ray,base,strength,limit,water,surface),screenHit,confidence);
     }
     void main(){
       vec4 source=texture2D(image,coord);
-      vec3 origin=unproject(coord);
+      float solidEdge;
+      vec3 origin=surfacePoint(coord,solidEdge);
+      vec2 scale=rainFrame.w>0.?fwidth(coord)/pixelSize:vec2(1.);
       vec3 horizontal=dFdx(origin),vertical=dFdy(origin);
       float range=strideRatio<1.2?86.:72.;
       bool pavement=roadPixel(source.a)&&origin.z> -range;
       float stabilization=smoothstep(8.,19.,-origin.z);
       if(pavement&&stabilization>0.&&strideRatio<1.2){
-        horizontal=mix(horizontal,roadTangent(origin,horizontal,vec2(pixelSize.x*2.,0.)),stabilization);
-        vertical=mix(vertical,roadTangent(origin,vertical,vec2(0.,pixelSize.y*2.)),stabilization);
+        vec2 anchor=rainFrame.w>0.?(floor(coord/pixelSize)+.5)*pixelSize:coord;
+        vec3 center=rainFrame.w>0.?unproject(anchor):origin;
+        horizontal=mix(horizontal,roadTangent(anchor,center,horizontal,vec2(pixelSize.x*2.,0.),scale.x),stabilization);
+        vertical=mix(vertical,roadTangent(anchor,center,vertical,vec2(0.,pixelSize.y*2.),scale.y),stabilization);
       }
       vec3 gradient=cross(horizontal,vertical);
       vec3 normal=gradient*inversesqrt(max(dot(gradient,gradient),1.e-24));
@@ -1731,6 +1843,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       float footprint=max(length(dFdx(point)),length(dFdy(point)));
       vec3 worldNormal=mat3(toWorld)*normal;
       float edgeContinuity=(1.-smoothstep(.04,.32,fwidth(source.a)))*(1.-smoothstep(.24,.54,source.a));
+      edgeContinuity*=1.-min(1.,solidEdge+fwidth(solidEdge));
       if(pavement&&worldNormal.y>.65&&edgeContinuity>.01){
         vec3 incident=normalize(origin);
         float puddles=mix(noise(point*1.18),.5,smoothstep(.13,.62,footprint));
@@ -1752,7 +1865,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         float fresnel=.15+.85*pow(1.-incidence,3.);
         float fade=1.-smoothstep(48.,range,-origin.z);
         float bias=clamp(footprint*.13,.022,.088);
-        vec3 reflected=trace(origin+bias*geometricNormal,ray,source.rgb,fade*fresnel*(.41+.5*water),water,bias,grazing,geometricNormal);
+        vec3 reflected=trace(origin,ray,source.rgb,fade*fresnel*(.41+.5*water),water,bias,grazing,geometricNormal);
         source.rgb=mix(source.rgb,reflected,edgeContinuity);
       }
       gl_FragColor=vec4(source.rgb,1.);
@@ -1763,9 +1876,9 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
   const plane=new T.Mesh(new T.PlaneGeometry(2,2),material);plane.frustumCulled=false;scene.add(plane)
   function setQuality(ratio){
     const detailed=ratio>=2,walls=Boolean(path?.get&&path.count>1&&ratio>=1.35)
-    if(hullEnabled===detailed&&wallEnabled===walls)return
+    if(hullEnabled===detailed&&wallEnabled===walls&&fastFilter===(ratio<=1))return
     if(detailed)hulls??=reflectionHulls(vehicles)
-    hullEnabled=detailed;wallEnabled=walls;wallCursor=wallAnchor=-1
+    fastFilter=ratio<=1;hullEnabled=detailed;wallEnabled=walls;wallCursor=wallAnchor=-1
     material.dispose()
     if(detailed)material.uniforms.vehicleHulls=hulls.uniforms.vehicleHulls
     material.defines=defines()
@@ -1824,6 +1937,14 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
           bends[position>>2].setComponent(position%4,code)
         }
       }
+      if(track.id==='JP'||track.id==='US5'){
+        let lowPanels=0
+        for(let panel=0;panel<wallCount*2;panel++){
+          const station=(anchor-wallCount+panel+.5)*step
+          if(!hasCatchFence(track.id,station,side))lowPanels|=1<<panel
+        }
+        wallData[start+wallCount].w=lowPanels
+      }
     }
   }
   function updateCapture(world,clock,progress){
@@ -1845,14 +1966,38 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     if(disposed)return
     renderer.getDrawingBufferSize(size)
     if(!size.x||!size.y)return
+    const ratio=renderer.getPixelRatio()
+    const scaled=fitWetTarget(size,ratio,renderer.capabilities?.maxTextureSize)
     target.setSize(size.x,size.y)
-    setQuality(renderer.getPixelRatio())
+    setQuality(ratio)
     updateWalls(camera,progress)
     updateFinish(clock,progress??(wallCursor>=0?wallCursor*path.step:null),speed,sim)
     updateCapture(world,clock,progress)
-    material.uniforms.rainFrame.value.set(1/size.x,1/size.y,renderer.getPixelRatio()<=1?1.26:1.184,clock*1.85%256)
+    material.uniforms.rainFrame.value.set(1/size.x,1/size.y,clock*1.85%256,+scaled)
     const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel()
-    try{renderer.setRenderTarget(target);renderer.render(world,camera)}finally{renderer.setRenderTarget(previous,face,level)}
+    try{
+      renderer.setRenderTarget(target)
+      for(const contact of contactMaterials.values()){
+        const {material}=contact
+        if(material.blending!==T.NormalBlending||material.premultipliedAlpha)continue
+        contact.enabled=true
+        contact.source=material.blendSrcAlpha
+        contact.destination=material.blendDstAlpha
+        material.blending=T.CustomBlending
+        material.blendSrcAlpha=T.ZeroFactor
+        material.blendDstAlpha=T.OneFactor
+      }
+      renderer.render(world,camera)
+    }finally{
+      for(const contact of contactMaterials.values()){
+        if(!contact.enabled)continue
+        contact.enabled=false
+        contact.material.blending=T.NormalBlending
+        contact.material.blendSrcAlpha=contact.source
+        contact.material.blendDstAlpha=contact.destination
+      }
+      renderer.setRenderTarget(previous,face,level)
+    }
     if(hullEnabled)hulls.update(camera,clock)
     material.uniforms.projection.value.copy(camera.projectionMatrix)
     const inverse=camera.projectionMatrixInverse.elements
@@ -1864,6 +2009,9 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     if(disposed)return
     disposed=true
     if(path)wetFinish(vehicles,false)
+    renderer.domElement?.removeEventListener('webglcontextlost',loseContext)
+    renderer.domElement?.removeEventListener('webglcontextrestored',restoreContext)
+    contactMaterials.clear()
     hulls=null;vehicles=[];path=null;wallShelter=null;wallData.length=bends.length=0
     material.uniforms.vehicleHulls.value=[]
     material.uniforms.image.value=null

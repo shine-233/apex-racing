@@ -1,4 +1,4 @@
-import {coachkit,steel,blend,mix,wave,ease,hump,coupeCabin} from './coachkit.js'
+import {coachkit,steel,blend,mix,wave,ease,hump,coupeCabin,roadWindow,roadHandle} from './coachkit.js'
 
 const body=[
   [-2.321,0.845,0.412,0.482,0.054],[-2.249,0.948,0.471,0.535,0.066],[-2.067,1.042,0.527,0.659,0.081],
@@ -23,7 +23,7 @@ export function volt(config){
   const {paint,glass,black,white,red,silver,low}=config
   const kit=coachkit(config,{body,floor:0.111,front:0.281,back:0.198,
     opening:depth=>low?0:reach(depth)*ease((depth+1.051)/0.113)*ease((1.604-depth)/0.128),
-    glazing:{windowUV,columns:62,rows:25,color:0x1b3949,opacity:0.318,metalness:0.349,roughness:0.079},
+    glazing:{windowUV,columns:62,rows:25,road:true,sensors:false,engineCover:true,color:0x1b3949,opacity:0.318,metalness:0.349,roughness:0.079},
     crease:(depth,ratio)=>{
       const ridge=0.351+0.168*(depth+2.2),hood=hump((depth+1.641)/0.59)
       return hood*(0.024*hump((ratio-ridge)*27)-0.074*hump((ratio-ridge+0.099)*10.1))
@@ -39,8 +39,10 @@ export function volt(config){
   })
   const {carbon,grate,inlet,lens,grid,trim,border,duct,oval,line,mirror,cap,face,wall,cabin,nose,tail}=kit
   const ruby=steel(0x750616,0.442,0.144),titanium=steel(0x92897e,0.868,0.21),amber=steel(0xef7f16,0.339,0.184)
-  const {roof,pillar}=cabin(canopy,[[-1.391,-1.294,black],[-1.294,-0.423,glass],[-0.423,-0.397,black],[-0.397,0.44,carbon],
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.391,-1.294,black],[-1.294,-0.423,glass],[-0.423,-0.397,black],[-0.397,0.44,carbon],
     [0.44,0.508,black],[0.508,1.621,glass],[1.621,1.863,carbon]],depth=>0.302*hump((depth+1.236)/0.573)-0.14*hump((depth-1.555)/0.572),reach,0.062)
+  const frames=roadWindow(config,windowUV,62,25)
+  frames.frame(kit,pillar)
   if(!low)voltCabin(kit,{roof,pillar,black,silver,amber,titanium})
   const splitter=(along,ratio)=>{
     const across=2*along-1,point=face(-1,across,0.112+0.021*ratio+0.068*across**8,0.123-0.242*ratio)
@@ -72,7 +74,8 @@ export function volt(config){
   for(const side of [-1,1]){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),push+(low?0.008:0))
     grid(glass,62,25,window);border(black,0.012,window,53,23)
-    trim(carbon,0.019,ratio=>window(0.835-0.098*ratio,ratio,0.01),24)
+    const post=windowUV(0.737,1)[0]
+    frames.post(kit,pillar,side,windowUV(0.835,0)[0],post,0.038,carbon)
     trim(paint,0.017,along=>roof(side,mix(-1.219,0.923,along),0.987,0.004),53)
     trim(black,0.011,along=>roof(side,mix(0.482,1.653,along),0.891,0.005),42)
     trim(black,0.013,ratio=>roof(side,-0.422,ratio,0.004),26)
@@ -115,12 +118,12 @@ export function volt(config){
     for(let stop=0;stop<4;stop++)trim(grate,0.006,ratio=>inletSide(0.622+0.093*stop-0.056*ratio,0.089+0.683*ratio),16)
     const skirt=(along,ratio)=>wall(side,-0.984+1.958*along,0.119+0.083*ratio+0.199*along**5,0.017+0.071*(1-ratio))
     grid(carbon,51,9,skirt);trim(titanium,0.006,along=>skirt(along,0.237),47)
+    const sill=depth=>0.215+0.199*((depth+0.984)/1.958)**5
+    doorJoints(side,sill,[[-0.839,-0.901,-0.982,-0.003],[-0.039,0.403,post,-0.026]])
+    roadHandle(config,kit,wall,side,0.14,0.678,0.156,titanium,'flush')
     if(!low){
-      const seam=(along,ratio)=>wall(side,mix(-0.839-0.062*ratio,0.159+0.363*ratio,along),0.215+0.537*ratio,0.004)
-      for(const edge of [0,1])trim(black,0.003,ratio=>seam(edge,ratio),23)
-      trim(black,0.003,along=>seam(along,0),39)
-      const grip=seam(0.839,0.946)
-      oval(inlet,grip,[0.013,0.021,0.096]);grip[0]+=side*0.012;oval(titanium,grip,[0.008,0.011,0.079])
+      trim(black,0.003,along=>roof(side,-0.397+0.774*along,0.517+0.03*wave(along),0.002),28)
+      trim(black,0.003,across=>roof(side,mix(0.377,windowUV(0.835,0)[0],ease(across)),0.517+0.483*across,0.002),19)
       const gill=(along,ratio)=>cap(side,-1.619+0.353*along+0.094*ratio,0.798+0.12*ratio,0.009)
       grid(inlet,24,11,gill);border(carbon,0.006,gill,19,9)
       for(let rib=0;rib<6;rib++)trim(carbon,0.009,ratio=>gill(0.063+0.166*rib,ratio),11)

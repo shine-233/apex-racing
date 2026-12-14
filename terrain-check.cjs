@@ -1,0 +1,1039 @@
+const assert=require('node:assert/strict')
+
+const banksOnly=process.argv.includes('--banks')
+const geometryOnly=process.argv.includes('--geometry')
+const bundle=geometryOnly?null:require('esbuild').buildSync({
+  stdin:{contents:`${banksOnly?"export {racetrack} from './world.js';":''}export {terrain} from './terrain.js';export {tracks,route} from './catalog.js';export {roadHeight} from './surface.js';export {dispose} from './models.js';export {Scene,Vector3,FogExp2,PerspectiveCamera,OrthographicCamera,WebGLRenderer,HemisphereLight,DirectionalLight} from 'three'`,resolveDir:__dirname},
+  bundle:true,write:false,format:'iife',globalName:'environment',target:'es2022'
+})
+
+function measure({id,wet,quality,gpu,offline},environment=globalThis.environment){
+  const {terrain,tracks,route,dispose,Scene,Vector3,FogExp2}=environment
+  const path=route(tracks.find(track=>track.id===id)),scene=new Scene(),start=path.get(0)
+  scene.fog=new FogExp2(wet?0x899ca9:0x9bb0c2,wet?.0041:.00217)
+  scene.userData.sunOffset=new Vector3(75*start.rx+31*start.rz,51,75*start.rz-31*start.rx)
+  let groundAt
+  scene.userData.fitWoodlandRoots=sample=>{groundAt=sample}
+  terrain(scene,path,{wet,quality,reflections:true})
+  const meshes=[],geometry=new Set(),material=new Set(),buffers=new Set(),instances=new Set()
+  const tiles=[],boxes=new Set(),leaves=new Set(),paint=new Set(),stones=new Set()
+  const record={id,wet,quality,triangles:0,instances:0,vehicles:0,wheels:0,contactError:0,woodland:0,understory:0}
+  if(id==='US5')record.campers=[0,0]
+  record.foothills=0;record.rootGap=0
+  const banks=new Map(),period=Math.round(path.count*path.step/12)
+  record.cuttings={rows:0,segments:0,borders:0,heightError:0,oldError:0}
+  const bytes=set=>Array.from(set).reduce((sum,buffer)=>sum+buffer.byteLength,0)
+  scene.traverse(mesh=>{
+    if(!mesh.isMesh)return
+    meshes.push(mesh)
+    const shape=mesh.geometry,finish=mesh.material
+    geometry.add(shape);material.add(finish)
+    for(const attribute of Object.values(shape.attributes))buffers.add(attribute.array.buffer)
+    if(shape.index)buffers.add(shape.index.array.buffer)
+    const count=mesh.isInstancedMesh?mesh.count:1
+    record.triangles+=(shape.index??shape.attributes.position).count*count/3
+    if(mesh.isInstancedMesh){
+      record.instances+=count
+      instances.add(mesh.instanceMatrix.array.buffer)
+      if(mesh.instanceColor)instances.add(mesh.instanceColor.array.buffer)
+      if(!mesh.instanceMatrix.array.every(Number.isFinite))throw Error(id+' non-finite matrix')
+      if(id==='US5'&&shape.type==='BoxGeometry'){
+        const values=mesh.instanceMatrix.array
+        for(let base=0;base<values.length;base+=16){
+          const across=values[base+12]-694,along=values[base+14]-1234
+          if(Math.abs(across)>54||Math.abs(along)>22)continue
+          const size=offset=>Math.hypot(values[base+offset],values[base+offset+1],values[base+offset+2])
+          if(Math.abs(size(0)-2.46)<.001&&Math.abs(size(4)-2.48)<.001&&Math.abs(size(8)-6.52)<.001)record.campers[along<0?0:1]++
+        }
+      }
+    }
+    if(mesh.name==='parking-shells'){
+      record.vehicles+=count
+      if(id==='US9')for(let offset=14;offset<mesh.instanceMatrix.array.length;offset+=16){
+        if(Math.abs(mesh.instanceMatrix.array[offset]-46)<6.1)throw Error('Wolf Hill cross aisle blocked')
+      }
+    }
+    if(mesh.name==='parking-wheels'){
+      record.wheels+=count
+      if(shape.index.count!==192||!shape.attributes.color||mesh.instanceColor)throw Error('Wheel and hub geometry')
+      const matrices=mesh.instanceMatrix.array
+      for(let offset=0;offset<matrices.length;offset+=16){
+        const east=matrices[offset+12]-.33*matrices[offset+4]
+        const level=matrices[offset+13]-.33*matrices[offset+5]
+        const south=matrices[offset+14]-.33*matrices[offset+6]
+        record.contactError=Math.max(record.contactError,Math.abs(level-groundAt(east,south)))
+      }
+    }
+    if(mesh.name==='terrain-woodland'){
+      record.woodland+=count
+      if(id!=='US8'){
+        const axes=mesh.instanceMatrix.array
+        for(let base=0;base<axes.length;base+=16){
+          const segments=Math.max(2,Math.ceil(Math.hypot(axes[base],axes[base+2])/4))
+          for(let index=0;index<=segments;index++){
+            const fraction=index/segments-.5
+            const ground=groundAt(axes[base+12]+axes[base]*fraction,axes[base+14]+axes[base+2]*fraction)
+            const bottom=axes[base+13]-axes[base+5]*.5+axes[base+1]*fraction
+            record.rootGap=Math.max(record.rootGap,bottom-ground)
+          }
+        }
+      }
+    }
+    if(mesh.name==='terrain-foothills'){
+      const {position,color}=shape.attributes,columns=quality>.8?576:288,rows=quality>.8?28:15
+      if(position.count!==columns*(rows+1)||shape.index.count!==columns*rows*6)throw Error(id+' foothill grid')
+      if(!position.array.every(Number.isFinite)||!color.array.every(value=>Number.isFinite(value)&&value>=0))throw Error(id+' foothill attributes')
+      for(let row=1;row<=rows;row++){
+        const offset=(row-1)*6,peer=(columns-1)*(rows+1)+row
+        if(shape.index.array[offset]!==row||shape.index.array[offset+2]!==peer)throw Error(id+' open horizon')
+      }
+      record.foothills+=position.count
+    }
+    if(mesh.name==='terrain-understory')record.understory+=count
+    if(mesh.name==='terrain-tile')tiles.push(shape)
+    if(mesh.name==='terrain-cutting'){
+      const {position,uv,normal}=shape.attributes,stats=record.cuttings
+      stats.segments+=shape.index.count/24
+      stats.rows+=position.count/5
+      for(let row=0;row<position.count;row+=5){
+        const index=Math.round(uv.getY(row)*path.count/period)%path.count,point=path.get(index)
+        const east=position.getX(row)-point.x,south=position.getZ(row)-point.z
+        const span=east*point.rx+south*point.rz,side=Math.sign(span),wall=path.track.width+5.52
+        const height=environment.roadHeight(point,span,wall)-3.82
+        stats.heightError=Math.max(stats.heightError,Math.abs(position.getY(row)-height))
+        stats.oldError=Math.max(stats.oldError,Math.abs(height-(point.y-side*wall*point.bank-3.82)))
+        const key=index*2+(side>0?1:0),peer=banks.get(key)
+        if(peer){
+          stats.borders++
+          for(const name of ['position','normal','color'])for(let offset=0;offset<15;offset++){
+            const current=shape.attributes[name].array[row*3+offset]
+            if(current!==peer.shape.attributes[name].array[peer.row*3+offset])throw Error(id+' discontinuity in '+name)
+          }
+        }
+        banks.set(key,{row,shape})
+        for(let offset=0;offset<5;offset++){
+          const length=Math.hypot(normal.getX(row+offset),normal.getY(row+offset),normal.getZ(row+offset))
+          if(!(Math.abs(1-length)<.0001))throw Error(id+' invalid cutting normal')
+        }
+      }
+    }
+    if(shape.type==='BoxGeometry')boxes.add(shape)
+    if(shape.type==='DodecahedronGeometry')stones.add(shape)
+    if(shape.type==='PlaneGeometry'&&shape.parameters.widthSegments===2&&shape.parameters.heightSegments===2)leaves.add(shape)
+    if(mesh.isInstancedMesh&&finish.isMeshLambertMaterial&&!finish.map&&!finish.vertexColors&&finish.side===0&&mesh.name!=='parking-shells')paint.add(finish)
+  })
+  if(!tiles.length)throw Error(id+' missing terrain')
+  const used=new Uint8Array(tiles[0].attributes.position.count)
+  for(const tile of tiles)for(const index of tile.index.array){
+    if(index>=used.length)throw Error(id+' invalid terrain index')
+    used[index]=1
+  }
+  if(used.includes(0))throw Error(id+' unreferenced terrain vertices')
+  record.terrainVertices=used.length
+  for(const tile of tiles)for(const [name,attribute] of Object.entries(tiles[0].attributes)){
+    if(tile.attributes[name]!==attribute)throw Error(id+' copied terrain '+name)
+  }
+  const visible=[]
+  let renderer,camera
+  if(gpu){
+    renderer=window.terrainRenderer??=new environment.WebGLRenderer({antialias:false})
+    renderer.setSize(360,202)
+    camera=new environment.PerspectiveCamera(68,360/202,.1,3100)
+    scene.add(new environment.HemisphereLight(0xf0f8ff,0x65603d,2))
+    record.drawCalls=[]
+    record.drawTriangles=[]
+  }
+  for(let sample=0;sample<24;sample++){
+    const index=Math.floor(path.count*sample/24),point=path.get(index)
+    scene.userData.update({...point,clock:sample})
+    if(renderer&&sample%6===0){
+      camera.position.set(point.x,point.y+12,point.z)
+      const target=path.get(index+Math.round(73/path.step))
+      camera.lookAt(target.x,target.y,target.z)
+      renderer.render(scene,camera)
+      record.drawCalls.push(renderer.info.render.calls)
+      record.drawTriangles.push(renderer.info.render.triangles)
+    }
+    let batches=0
+    scene.traverseVisible(mesh=>{if(mesh.isMesh)batches++})
+    visible.push(batches)
+  }
+  if(id==='US9'&&renderer){
+    const survey=new environment.OrthographicCamera(-9,9,5.05,-5.05,.1,100)
+    survey.position.set(245,groundAt(245,24.5)+25,24.5)
+    survey.up.set(0,0,-1);survey.lookAt(245,groundAt(245,24.5),24.5)
+    scene.userData.update(survey.position)
+    for(const mesh of meshes)mesh.visible=mesh.name==='terrain-tile'
+    renderer.render(scene,survey)
+    const context=renderer.getContext(),pixels=new Uint8Array(360*4)
+    context.readPixels(0,101,360,1,context.RGBA,context.UNSIGNED_BYTE,pixels)
+    let stripes=0
+    for(let offset=4;offset<pixels.length;offset+=4)if(pixels[offset+1]-pixels[offset-3]>30)stripes++
+    if(stripes<5)throw Error('Wolf Hill stall lines missing, found '+stripes)
+  }
+  scene.userData.update({x:10000,y:0,z:10000,clock:25})
+  scene.traverseVisible(mesh=>{
+    if(mesh.name==='terrain-tile'||mesh.name==='terrain-woodland')throw Error(id+' distant terrain still active')
+  })
+  const pending=new Set([...geometry,...material,...meshes.filter(mesh=>mesh.isInstancedMesh)])
+  if(renderer)record.resident={...renderer.info.memory}
+  const uniformMaps=new Map()
+  for(const finish of material){
+    const key=finish.customProgramCacheKey()
+    if(!key.includes('speedway-lots-')&&!key.includes('harbor-cross-flow-'))continue
+    if(key.includes('harbor-cross-flow-')){
+      const {image,generateMipmaps}=finish.bumpMap
+      if(image.width!==512||image.height!==512||image.data?.length!==512*512||!generateMipmaps)throw Error(id+' wave texture dimensions')
+      if(!offline&&(!image.data.some(value=>value>139)||!image.data.some(value=>value<118)))throw Error(id+' empty waves')
+    }
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    finish.onBeforeCompile(shader)
+    for(const name of ['speedwayLots','basinHeights']){
+      const map=shader.uniforms[name]?.value
+      if(map){pending.add(map);uniformMaps.set(name,map)}
+    }
+  }
+  const paving=uniformMaps.get('speedwayLots'),basin=uniformMaps.get('basinHeights')
+  if(!paving||paving.image.width!==2048||paving.image.height!==2048)throw Error(id+' parking texture')
+  if(id==='US9'&&!offline){
+    const road=paving.image.getContext('2d').getImageData(1280+186,1024+46,207,1).data
+    for(let channel=3;channel<road.length;channel+=4)if(road[channel]!==255)throw Error('Wolf Hill cross road gap')
+  }
+  if(!!basin!==(quality>.8&&id!=='US8'))throw Error(id+' reflection field')
+  record.basinBytes=basin?.image.data.byteLength??0
+  let releases=0
+  for(const map of uniformMaps.values())map.addEventListener('dispose',()=>releases++)
+  for(const item of pending)item.addEventListener('dispose',()=>pending.delete(item))
+  scene.userData.dispose?.();dispose(scene)
+  if(releases!==uniformMaps.size)throw Error(id+' texture disposal count '+releases)
+  if(paving.image.width||paving.image.height)throw Error(id+' parking canvas retained')
+  if(renderer){
+    renderer.renderLists.dispose()
+    record.remaining={...renderer.info.memory}
+    if(renderer.getContext().getError()!==0)throw Error(id+' WebGL error')
+  }
+  return {...record,meshes:meshes.length,geometry:geometry.size,materials:material.size,tiles:tiles.length,
+    boxes:boxes.size,leaves:leaves.size,paint:paint.size,stones:stones.size,unreleased:pending.size,
+    geometryBytes:bytes(buffers),instanceBytes:bytes(instances),
+    minVisible:Math.min(...visible),maxVisible:Math.max(...visible)}
+}
+
+function fittedBanks({wet,quality}){
+  const {racetrack,tracks,route,dispose,Vector3}=environment
+  const path=route(tracks.find(track=>track.id==='US9'))
+  const scene=racetrack(path,{wet,quality,reflections:true,grid:false,line:false})
+  const road={},edges=[],period=Math.round(path.count*path.step/12)
+  scene.traverse(mesh=>{
+    if(mesh.name.startsWith('laguna-bank-'))road[mesh.name.slice(12)]=mesh.geometry.attributes.position
+    if(mesh.name==='terrain-cutting')edges.push(mesh.geometry.attributes)
+  })
+  const terrainPoint=new Vector3(),roadPoint=new Vector3(),toe=new Vector3()
+  let adjusted=0,matched=0,error=0
+  for(const side of [-1,1]){
+    for(let index=0;index<path.count;index++){
+      const bank=scene.userData.bankToe(path.get(index),side)
+      if(!bank)continue
+      adjusted++
+      toe.set(bank.east,bank.height,bank.south)
+      for(const row of [index*4+1,((index+path.count-1)%path.count)*4+3]){
+        roadPoint.fromBufferAttribute(road[side],row)
+        error=Math.max(error,roadPoint.distanceTo(toe))
+      }
+    }
+  }
+  for(const {position,uv} of edges)for(let row=0;row<position.count;row+=5){
+    const index=Math.round(uv.getY(row)*path.count/period)%path.count,point=path.get(index)
+    terrainPoint.fromBufferAttribute(position,row)
+    const side=Math.sign((terrainPoint.x-point.x)*point.rx+(terrainPoint.z-point.z)*point.rz)
+    if(scene.userData.bankToe(point,side))throw Error('Duplicate slope '+index)
+    roadPoint.fromBufferAttribute(road[side],index*4+1)
+    error=Math.max(error,roadPoint.distanceTo(terrainPoint))
+    matched++
+  }
+  scene.userData.dispose?.();dispose(scene)
+  return {wet,quality,adjusted,matched,error}
+}
+
+function reliefView(sample){
+  const {terrain,tracks,route,Scene,Vector3,FogExp2,PerspectiveCamera,WebGLRenderer,HemisphereLight,DirectionalLight,dispose}=environment
+  const lake=sample==='US9-lake',id=lake?'US9':sample
+  const width=innerWidth,height=innerHeight
+  const renderer=window.terrainRenderer??=new WebGLRenderer({antialias:false,preserveDrawingBuffer:true})
+  renderer.setSize(width,height)
+  document.body.style.margin='0'
+  renderer.domElement.style.display='block'
+  document.body.append(renderer.domElement)
+  const path=route(tracks.find(track=>track.id===id)),scene=new Scene()
+  scene.fog=new FogExp2(0x9bb0c2,.00217)
+  scene.userData.sunOffset=new Vector3(75,51,31)
+  terrain(scene,path,{wet:false,quality:2,reflections:true})
+  let tile
+  scene.traverse(mesh=>{
+    if(!mesh.isMesh)return
+    mesh.visible=mesh.name==='terrain-tile'
+    if(mesh.visible)tile??=mesh
+  })
+  const {position,normal,color,lakeShore}=tile.geometry.attributes
+  const target=new Vector3(),outward=new Vector3(),start=path.get(0)
+  let nearest=Infinity
+  for(let index=0;index<position.count;index++){
+    const level=normal.getY(index),red=color.getX(index),green=color.getY(index)
+    if(lake){
+      if(lakeShore.getX(index)<.99||Math.abs(position.getY(index)+9.12)>.08)continue
+    }else if(id==='MC'?level>.65||level<.32:id==='US5'?green<red+.08||level<.85:red<green+.04||level<.85||lakeShore.getX(index)>.01)continue
+    const distance=(position.getX(index)-start.x)**2+(position.getZ(index)-start.z)**2
+    if(distance>=nearest)continue
+    nearest=distance
+    target.fromBufferAttribute(position,index);outward.fromBufferAttribute(normal,index)
+  }
+  if(!Number.isFinite(nearest))throw Error('No terrain sample '+id)
+  const camera=new PerspectiveCamera(46,width/height,.1,400)
+  const side=new Vector3().crossVectors(outward,new Vector3(0,0,1)).normalize()
+  camera.position.copy(target).addScaledVector(outward,5)
+  camera.lookAt(target)
+  scene.userData.update({...target,clock:0})
+  const sun=new DirectionalLight(0xfff3e0,3)
+  sun.position.copy(outward).addScaledVector(side,1.6)
+  scene.add(sun,new HemisphereLight(0xe1efff,0x887048,1.1))
+  const context=renderer.getContext()
+  function draw(){
+    renderer.render(scene,camera)
+    const pixels=new Uint8Array(width*height*4)
+    context.readPixels(0,0,width,height,context.RGBA,context.UNSIGNED_BYTE,pixels)
+    return pixels
+  }
+  const material=tile.material,compile=material.onBeforeCompile,key=material.customProgramCacheKey()
+  const detailed=draw()
+  material.customProgramCacheKey=()=>`${key}-flat`
+  material.onBeforeCompile=shader=>{
+    compile.call(material,shader)
+    shader.fragmentShader=shader.fragmentShader.replace('normal=normalize(normal-incline*faceDirection);','')
+  }
+  material.needsUpdate=true
+  const flat=draw()
+  material.customProgramCacheKey=()=>key;material.onBeforeCompile=compile;material.needsUpdate=true
+  camera.position.addScaledVector(side,.3)
+  const moved=draw()
+  let affected=0,motion=0,visible=0
+  for(let offset=1;offset<detailed.length;offset+=4){
+    if(detailed[offset])visible++
+    if(Math.abs(detailed[offset]-flat[offset])>1)affected++
+    if(Math.abs(detailed[offset]-moved[offset])>1)motion++
+  }
+  scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
+  return {sample,width,height,affected,motion,visible,pixels:width*height}
+}
+
+function checkGeometry(sample){
+  const {id,wet,quality}=sample
+  assert.equal(sample.unreleased,0)
+  assert.equal(sample.boxes,1)
+  assert.equal(sample.paint,1)
+  assert(sample.leaves<=1&&sample.stones<=1)
+  assert(sample.materials<=19&&sample.geometryBytes+sample.instanceBytes<13*1024*1024)
+  assert(sample.tiles>1&&sample.vehicles>0&&sample.woodland>0)
+  if(id==='US5')assert(sample.campers.every(count=>count>0))
+  assert.equal(sample.wheels,quality>.8?sample.vehicles*4:0)
+  assert(sample.contactError<.0001)
+  assert(sample.cuttings.heightError<.0001)
+  if(id!=='US8'){
+    assert(sample.cuttings.rows<sample.cuttings.segments*1.25)
+    assert(sample.cuttings.borders>0)
+  }
+  assert.equal(sample.understory>0,quality>.8&&id!=='US8')
+  assert.equal(sample.foothills>0,!wet&&id!=='US8')
+  assert(sample.rootGap<.001)
+  assert(sample.minVisible>0&&sample.maxVisible<=sample.meshes)
+  if(id!=='US8')assert(sample.minVisible<sample.meshes)
+}
+
+function tunnelGeometry(scene,path,groundAt,roadHeight,quality){
+  const {step,get,track}=path,shading=scene.getObjectByName('monaco-tunnel-shade')
+  const lamps=scene.getObjectByName('monaco-tunnel-lamps'),wall=scene.getObjectByName('monaco-retaining-wall')
+  assert.equal(lamps.count,80)
+  const poses=lamps.instanceMatrix.array
+  let lampGap=0,levelGap=0
+  for(let base=0;base<poses.length;base+=16){
+    for(const [first,second] of [[0,4],[0,8],[4,8]]){
+      let dot=0
+      for(let axis=0;axis<3;axis++)dot+=poses[base+first+axis]*poses[base+second+axis]
+      assert(Math.abs(dot)<.000001)
+    }
+    if(base<32)continue
+    const previous=base-32
+    const exit=poses[previous+13]-poses[previous+9]*3/4.7,entry=poses[base+13]+poses[base+9]*3/4.7
+    lampGap=Math.max(lampGap,Math.abs(exit-entry))
+    levelGap=Math.max(levelGap,Math.abs(poses[previous+13]-poses[base+13]))
+  }
+  assert(lampGap<.00001&&levelGap>.12)
+  const {position,color}=shading.geometry.attributes,columns=13,rows=position.count/columns,divisions=quality>.8?3:2
+  const start=Math.floor(1568/step)
+  let clearance=Infinity,change=0,previous=0,sideLight=0
+  assert.equal(rows,(Math.ceil(1822/step)-start)*divisions+1)
+  for(let row=0;row<rows;row++){
+    const sample=start+row/divisions,station=sample*step,base=row*columns,center=base+6
+    const opacity=color.getW(center)
+    assert(opacity>=0&&opacity<.5)
+    if(station<=1568||station>=1822)assert.equal(opacity,0)
+    if(station>=1587&&station<=1796){
+      assert(opacity>.45)
+      assert(color.getW(base)>0&&color.getW(base+12)>0)
+      sideLight=Math.max(sideLight,color.getW(base+11)-color.getW(base+1))
+    }
+    if(row&&station<1590)assert(opacity>=previous)
+    if(row&&station>1797)assert(opacity<=previous)
+    change=Math.max(change,Math.abs(opacity-previous));previous=opacity
+    if(row%divisions)continue
+    const point=get(sample)
+    for(let column=0;column<columns;column++){
+      const east=position.getX(base+column),south=position.getZ(base+column)
+      const edge=(east-point.x)*point.rx+(south-point.z)*point.rz
+      const road=roadHeight(point,edge,track.width+5.52)
+      assert(Math.abs(position.getY(base+column)-road-.018)<.0001)
+      if(column===0||column===12)assert(Math.abs(edge)>point.width+4.045)
+      clearance=Math.min(clearance,road-groundAt(east,south))
+    }
+  }
+  assert(change<.065&&clearance>2&&sideLight>.1)
+  const points=wall.geometry.attributes.position,first=Math.floor(1540/step),last=Math.floor(1880/step)
+  let gap=0,burial=Infinity
+  for(let index=first;index<=last;index++){
+    const point=get(index),edge=-(point.width+5.52+3.5),base=points.count-(last-index+1)*7
+    const east=point.x+edge*point.rx,south=point.z+edge*point.rz,upper=roadHeight(point,edge,track.width+5.52)-3.82
+    assert(Math.abs(east-points.getX(base))<.0001&&Math.abs(south-points.getZ(base))<.0001)
+    assert(Math.abs(upper-points.getY(base))<.0001)
+    gap=Math.max(gap,upper-groundAt(east,south))
+    burial=Math.min(burial,groundAt(points.getX(base+6),points.getZ(base+6))-points.getY(base+6))
+  }
+  assert(gap>0&&burial>1)
+  const {position:quay,uv:paving}=scene.getObjectByName('hercules-quay').geometry.attributes
+  const sections=Math.floor(2950/step)-last
+  assert.equal(quay.count,sections*32+24)
+  let quayBurial=Infinity
+  for(let section=0;section<=sections;section++){
+    const toe=section===sections?sections*32-1:section*32+30
+    const bed=groundAt(quay.getX(toe),quay.getZ(toe))
+    quayBurial=Math.min(quayBurial,bed-quay.getY(toe))
+    if(section===sections)continue
+    const front=section*32+20
+    const run=Math.hypot(quay.getX(front+1)-quay.getX(front),quay.getZ(front+1)-quay.getZ(front))
+    for(const strip of [0,2,4]){
+      for(let corner=0;corner<4;corner++){
+        const site=section*32+strip*4+corner
+        assert(Math.abs(paving.getX(site)*10-quay.getX(site))<.0002)
+        assert(Math.abs(paving.getY(site)*9-quay.getZ(site))<.0002)
+      }
+    }
+    for(let site=front;site<=toe;site+=2){
+      assert(Math.abs((paving.getX(site+1)-paving.getX(site))*10-run)<.0002)
+      assert(Math.abs(paving.getY(site)*9-quay.getY(site))<.0001)
+      if(section)assert.equal(paving.getX(site),paving.getX(site-31))
+    }
+  }
+  assert(quayBurial>.89)
+  for(const end of [0,1]){
+    const cap=sections*32+end*12,row=end?(sections-1)*32+1:0
+    for(let band=0;band<=5;band++){
+      const corner=cap+band*2,peer=row+band*4
+      assert.equal(quay.getX(corner),quay.getX(peer))
+      assert.equal(quay.getY(corner),quay.getY(peer))
+      assert.equal(quay.getZ(corner),quay.getZ(peer))
+      assert(quay.getY(corner+1)<groundAt(quay.getX(corner),quay.getZ(corner)))
+    }
+  }
+  const tip=points.count-7
+  assert(Math.hypot(points.getX(tip)-quay.getX(2),points.getZ(tip)-quay.getZ(2))<.0001)
+  assert(quay.getY(2)>points.getY(tip))
+  assert(quay.getY(sections*32+3)<points.getY(tip))
+  const apronGaps=[]
+  const hillCount=(Math.floor(917/step)-Math.floor(347/step)+1)*6
+  for(const end of [0,1]){
+    const cap=hillCount+end*7,outer=end?hillCount-6:0
+    for(let corner=0;corner<6;corner++){
+      assert.equal(points.getX(cap+corner),points.getX(outer+corner))
+      assert.equal(points.getY(cap+corner),points.getY(outer+corner))
+      assert.equal(points.getZ(cap+corner),points.getZ(outer+corner))
+    }
+    for(const foot of [cap+5,cap+6])assert(points.getY(foot)<groundAt(points.getX(foot),points.getZ(foot)))
+  }
+  let shoulder=hillCount+14
+  const wallUV=wall.geometry.attributes.uv
+  for(const [side,from,to] of [[-1,240,1540],[1,240,347],[1,917,2074],[-1,2950,3260]]){
+    let peak=0
+    const beginning=Math.floor(from/step),end=Math.floor(to/step)
+    const firstRow=beginning-Number(from===917),lastRow=end+Number(to===347)
+    for(let row=firstRow;row<=lastRow;row++,shoulder+=4){
+      const index=Math.max(beginning,Math.min(end,row)),turn=row-index
+      const point=get(index),reach=turn ? .32 : 3.5,edge=side*(point.width+5.52+reach)
+      const east=points.getX(shoulder),south=points.getZ(shoulder),up=points.getY(shoulder)
+      assert(Math.hypot(east-point.x-point.rx*edge,south-point.z-point.rz*edge)<.0001)
+      assert(Math.abs(up-roadHeight(point,edge,track.width+5.52)+.069+3.751*reach/3.5)<.0001)
+      const drop=up-groundAt(east,south)
+      if(!turn)peak=Math.max(peak,drop)
+      const toe=shoulder+3
+      assert(groundAt(points.getX(toe),points.getZ(toe))-points.getY(toe)>.89)
+      if(turn){
+        const inset=(points.getX(toe)-east)*point.rz-(points.getZ(toe)-south)*point.rx
+        assert(Math.abs(inset*turn-.18)<.0001)
+      }
+      if(row>firstRow){
+        const length=Math.hypot(east-points.getX(shoulder-4),south-points.getZ(shoulder-4))
+        const span=10*(wallUV.getX(shoulder)-wallUV.getX(shoulder-4))
+        assert(length>.2&&Math.abs(length-span)<.0003)
+      }
+      if(index===beginning&&from===2950){
+        const cap=sections*32+14
+        assert(Math.hypot(east-quay.getX(cap),south-quay.getZ(cap))<.0001)
+        assert(quay.getY(cap)>up&&quay.getY(cap+1)<up)
+      }else if(!turn&&(row===firstRow||row===lastRow))assert(drop<=0)
+      for(let neighbor=0;neighbor<path.count;neighbor++){
+        const distance=Math.abs(neighbor-index)
+        if(Math.min(distance,path.count-distance)*step<60)continue
+        const other=get(neighbor)
+        assert(Math.hypot(east-other.x,south-other.z)>other.width+5.52+.18)
+      }
+    }
+    apronGaps.push(peak)
+  }
+  assert.equal(shoulder,points.count-(last-first+1)*7)
+  return {rows,clearance,change,sideLight,gap,burial,lampGap,levelGap,quayBurial,apronGaps}
+}
+
+function gardenGeometry(scene,path,groundAt,quality,wet){
+  const garden=scene.getObjectByName('monaco-hairpin-garden'),bed=garden.geometry
+  const tree=scene.getObjectByName('monaco-hairpin-palm')
+  const pose=tree.instanceMatrix.array,soil=bed.attributes.position,palm=tree.geometry.attributes.position
+  const east=soil.getX(0),south=soil.getZ(0)
+  assert(Math.abs(east-pose[12])<.0001&&Math.abs(south-pose[14])<.0001)
+  assert(pose[13]+pose[5]*palm.getY(0)<soil.getY(0))
+  for(const mesh of [bed,tree.geometry]){
+    for(const field of Object.values(mesh.attributes))assert(field.array.every(Number.isFinite))
+    assert(mesh.index.array.every(index=>index<mesh.attributes.position.count))
+  }
+  let clearance=Infinity,radius=0,crown=0,burial=Infinity
+  for(let site=0;site<soil.count;site++)radius=Math.max(radius,Math.hypot(soil.getX(site)-east,soil.getZ(site)-south))
+  for(let site=0;site<palm.count;site++)crown=Math.max(crown,Math.hypot(palm.getX(site)*pose[0],palm.getZ(site)*pose[10]))
+  for(let section=0;section<(quality>.8?96:48);section++){
+    const toe=1+section*9
+    burial=Math.min(burial,groundAt(soil.getX(toe),soil.getZ(toe))-soil.getY(toe))
+  }
+  const offset=point=>[point.x-(point.width+5.52)*point.rx-east,point.z-(point.width+5.52)*point.rz-south]
+  for(let index=0;index<path.count;index++){
+    const [start,depth]=offset(path.get(index)),[end,far]=offset(path.get(index+1))
+    const across=end-start,along=far-depth
+    const ratio=Math.max(0,Math.min(1,-(start*across+depth*along)/(across**2+along**2)))
+    clearance=Math.min(clearance,Math.hypot(start+ratio*across,depth+ratio*along))
+  }
+  const reserve=quality>.8?(wet?.51:.26):0
+  assert(burial>.64&&clearance-radius>.6&&clearance-crown>reserve)
+  assert(bed.attributes.normal.normalized&&bed.attributes.color.normalized)
+  const levels=[]
+  for(const distance of [200,115,32]){
+    const camera={matrixWorld:tree.matrixWorld.clone().makeTranslation(east+distance,soil.getY(0),south)}
+    garden.onBeforeRender(null,scene,camera)
+    levels.push((bed.drawRange.count+tree.geometry.index.count)/3)
+  }
+  assert(levels[0]>0&&levels[0]<levels[1]&&levels[1]<levels[2])
+  assert.equal(bed.drawRange.count,bed.index.count)
+  const bytes=Object.values(bed.attributes).reduce((total,attr)=>total+attr.array.byteLength,bed.index.array.byteLength)
+  return {levels,bytes,margin:clearance-radius,burial,crown}
+}
+
+function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
+  const ribbons=[],hulls=[]
+  scene.traverse(mesh=>{
+    if(mesh.name==='hercules-water-contact')ribbons.push(mesh)
+    if(mesh.name==='yacht-hulls')hulls.push(mesh.geometry)
+  })
+  if(quality<=.8){assert.equal(ribbons.length,0);return null}
+  assert(ribbons.length>0)
+  const shore=scene.getObjectByName('hercules-quay').geometry.attributes.position
+  const level=boats.values().next().value[13]+.03,expected=[]
+  let triangles=0,boatsides=0,quay=0,piers=0,bytes=0,error=0
+  for(const hull of hulls){
+    const points=hull.attributes.position
+    for(let site=0;site<hull.index.count;site+=3){
+      const bottom=hull.index.array[site],top=hull.index.array[site+1]
+      if(points.getY(bottom)>=level||points.getY(top)<=level)continue
+      const next=hull.index.array[site+2]
+      for(const foot of [bottom,next]){
+        const ratio=(level-points.getY(foot))/(points.getY(top)-points.getY(foot))
+        expected.push([points.getX(foot)*(1-ratio)+points.getX(top)*ratio,points.getZ(foot)*(1-ratio)+points.getZ(top)*ratio])
+      }
+    }
+  }
+  assert.equal(expected.length,boats.size*64)
+  const shoreSamples=new Set()
+  for(let site=20;site<shore.count-24;site+=32){
+    for(const corner of [site,site+1])shoreSamples.add(`${shore.getX(corner)},${shore.getZ(corner)}`)
+  }
+  const hullSamples=[]
+  for(const mesh of ribbons){
+    const shape=mesh.geometry,{position,uv}=shape.attributes
+    assert(uv.normalized&&position.array.every(Number.isFinite))
+    assert(shape.index.array.every(index=>index<position.count))
+    triangles+=shape.index.count/3
+    bytes+=position.array.byteLength+uv.array.byteLength+shape.index.array.byteLength
+    const {center,radius}=shape.boundingSphere
+    for(const distance of [radius+300,0]){
+      const camera={matrixWorld:mesh.matrixWorld.clone().makeTranslation(center.x+distance,center.y,center.z)}
+      mesh.onBeforeRender(null,scene,camera)
+      assert.equal(shape.drawRange.count,distance?0:shape.index.count)
+    }
+    for(let site=0;site<position.count;site+=2){
+      const east=position.getX(site),south=position.getZ(site)
+      assert(Math.abs(position.getY(site)-level)<.00001)
+      assert.equal(position.getY(site),position.getY(site+1))
+      const width=Math.hypot(east-position.getX(site+1),south-position.getZ(site+1))
+      assert(width>.2&&width<1.62)
+      assert.equal(uv.getX(site),0);assert.equal(uv.getX(site+1),1)
+      const amount=uv.array[site*2+1]
+      if(amount===143){boatsides++;hullSamples.push([east,south])}
+      else if(amount===210){quay++;shoreSamples.delete(`${east},${south}`)}
+      else{assert(amount===184||amount===255);piers++}
+    }
+  }
+  assert.equal(shoreSamples.size,0)
+  assert.equal(hullSamples.length,expected.length)
+  for(const points of [hullSamples,expected])points.sort((left,right)=>left[0]-right[0])
+  for(let index=0;index<expected.length;index++){
+    const [east,south]=expected[index]
+    let nearest=Infinity
+    for(let other=index;other>=0&&hullSamples[other][0]>east-.001;other--){
+      nearest=Math.min(nearest,Math.hypot(east-hullSamples[other][0],south-hullSamples[other][1]))
+    }
+    for(let other=index+1;other<hullSamples.length&&hullSamples[other][0]<east+.001;other++){
+      nearest=Math.min(nearest,Math.hypot(east-hullSamples[other][0],south-hullSamples[other][1]))
+    }
+    error=Math.max(error,nearest)
+  }
+  assert(error<.0002&&piers>0)
+  const {vertexShader,fragmentShader}=ShaderLib.basic,shader={vertexShader,fragmentShader,uniforms:{}}
+  ribbons[0].material.onBeforeCompile(shader)
+  assert(shader.uniforms.coastMask.value.isDataTexture)
+  if(reflectionShader){
+    assert.equal(shader.uniforms.waveTime,reflectionShader.uniforms.waveTime)
+    assert.equal(shader.uniforms.coastMask.value,reflectionShader.uniforms.coastMask.value)
+  }
+  assert.equal(shader.uniforms.washReach.value,wet?137:205)
+  assert(shader.fragmentShader.includes('fwidth(band)')&&shader.vertexShader.includes('washFade='))
+  return {triangles,bytes,boatsides,quay,piers,error}
+}
+
+function shadowCoverage({Scene,ShaderLib,dispose,waterShadows}){
+  const data=new Uint8Array(128*128).fill(157)
+  data[42*128+85]=156
+  const mask={image:{data,width:128,height:128}},bounds={x:0,y:0,z:1}
+  for(const count of [1,3]){
+    const scene=new Scene()
+    const poses=[[28,0,41,.26,1],[84,0,42,.53,1],[5,0,5,0,1]]
+    waterShadows(scene,poses.slice(0,count),{mask,bounds,monaco:true})
+    const mesh=scene.getObjectByName('boat-shadows')
+    const {vertexShader,fragmentShader}=ShaderLib.basic,shader={vertexShader,fragmentShader,uniforms:{}}
+    mesh.material.onBeforeCompile(shader)
+    if(count===1){
+      assert.equal(mesh.geometry.attributes.waterOnly,undefined)
+      assert.equal(shader.uniforms.coastMask,undefined)
+    }else{
+      assert.deepEqual([...mesh.geometry.attributes.waterOnly.array],[1,0,0])
+      assert(shader.fragmentShader.includes('if(openWater<.5)'))
+      assert.equal(shader.uniforms.coastMask.value,mask)
+    }
+    dispose(scene)
+  }
+}
+
+function flatProjection(){
+  for(const height of [.4,2,15,68])for(const start of [0,3.81]){
+    const end=start?33:8.62,near=height/(height+start),far=height/(height+end)
+    for(const rise of [.02,.23,.47,.68,.997]){
+      const level=start+rise*(end-start),ratio=height/(height+level)
+      const blend=(ratio-near)/(far-near)
+      const recovered=((1-blend)*near*start+blend*far*end)/ratio
+      assert(Math.abs(level-recovered)<1e-10)
+    }
+  }
+}
+
+function checkArcades(scene,path,groundAt,quality,waterfront,Raycaster){
+  const site=waterfront(path.track,path),arches=[],footings=[],obstacles=[]
+  const buildings=site.site.buildings
+  let nearby=0,distant=0,clearance=Infinity,burial=Infinity
+  scene.traverse(mesh=>{
+    if(mesh.isMesh&&mesh.name!=='monaco-port-arcades'&&!mesh.material.transparent)obstacles.push(mesh)
+    if(mesh.name==='monaco-port-arcades'){
+      arches.push(mesh)
+      const shape=mesh.geometry,{center,radius}=shape.boundingSphere
+      assert(shape.attributes.color.normalized&&shape.attributes.normal.normalized)
+      assert(shape.attributes.position.array.every(Number.isFinite))
+      assert(shape.index.array.every(index=>index<shape.attributes.position.count))
+      nearby+=shape.index.count/3
+      if(quality<=.8)distant+=shape.index.count/3
+      else{
+        const camera={matrixWorld:mesh.matrixWorld.clone().makeTranslation(center.x+radius+210,center.y,center.z)}
+        mesh.onBeforeRender(null,scene,camera)
+        distant+=shape.drawRange.count/3
+        camera.matrixWorld.makeTranslation(center.x,center.y,center.z)
+        mesh.onBeforeRender(null,scene,camera)
+        assert.equal(shape.drawRange.count,shape.index.count)
+      }
+    }
+    if(!mesh.isInstancedMesh||mesh.geometry.type!=='BoxGeometry')return
+    const values=mesh.instanceMatrix.array
+    for(let base=0;base<values.length;base+=16){
+      if(Math.abs(Math.hypot(values[base],values[base+2])-17.8)<.0001)footings.push(values.subarray(base,base+16))
+    }
+  })
+  assert(buildings.length===6&&arches.length>0&&nearby>0)
+  assert(quality>.8?nearby>distant:nearby===distant)
+  for(const {point,east,south,span} of buildings){
+    assert(site.reserved(east,south))
+    const bottom=footings.find(matrix=>Math.hypot(matrix[12]-east,matrix[14]-south)<.001)
+    assert(bottom)
+    for(const across of [-8.9,8.9])for(const along of [-span/2-.48,span/2+.48]){
+      const bed=groundAt(east+point.rx*across+point.rz*along,south+point.rz*across-point.rx*along)
+      burial=Math.min(burial,bed-(bottom[13]-bottom[5]/2))
+    }
+    for(const other of path.points){
+      const dx=other.x-east,dz=other.z-south
+      const lateral=Math.max(0,Math.abs(dx*point.rx+dz*point.rz)-9.25)
+      const depth=Math.max(0,Math.abs(dx*point.rz-dz*point.rx)-span*.5-.55)
+      clearance=Math.min(clearance,Math.hypot(lateral,depth)-other.width-5.52)
+    }
+  }
+  assert(clearance>2&&burial>1.29)
+  const rays=new Raycaster(),hits=[]
+  for(const [station,section] of [[1806,0],[2832,4]]){
+    const base=path.get(Math.round(station/path.step)),eye=base.clone(),target=eye.clone()
+    const {point,east,south}=buildings[section]
+    eye.y+=1
+    target.set(east-point.rx*8.51,point.y-(point.width+5.52)*point.bank+4.84,south-point.rz*8.51)
+    const direction=target.sub(eye).normalize()
+    assert(direction.x*base.rz-direction.z*base.rx>.77)
+    rays.set(eye,direction)
+    rays.far=100
+    const result=rays.intersectObjects(arches,false)
+    assert(result.length>0)
+    rays.far=result[0].distance-.03
+    const blocked=rays.intersectObjects(obstacles,false)
+    assert(!blocked.length,`port residence at ${station} blocked by ${blocked[0]?.object.name} at ${blocked[0]?.distance}`)
+    hits.push(result[0].distance)
+  }
+  return {nearby,distant,clearance,burial,hits}
+}
+
+function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Raycaster,herculesDocks,landmarks,roadHeight,waterfront},wet,quality,reflections=true){
+  const scene=new Scene(),path=route(tracks.find(track=>track.id==='MC'))
+  scene.fog=new FogExp2(wet?0x899ca9:0x9bb0c2,wet?.0041:.00217)
+  const mirrored=quality>.8&&reflections
+  let groundAt
+  scene.userData.fitWoodlandRoots=sample=>{groundAt=sample}
+  terrain(scene,path,{quality,wet,reflections})
+  const buildings=scene.children.length
+  landmarks(scene,path,{quality,wet})
+  const tunnel=tunnelGeometry(scene,path,groundAt,roadHeight,quality)
+  tunnel.garden=gardenGeometry(scene,path,groundAt,quality,wet)
+  const structures=scene.children.slice(buildings),eye=path.get(Math.round(1625/path.step)).clone()
+  eye.y+=1
+  const cast=new Raycaster(),tip=eye.clone()
+  cast.far=50
+  scene.updateMatrixWorld()
+  const arcades=checkArcades(scene,path,groundAt,quality,waterfront,Raycaster)
+  tunnel.masts=0;tunnel.clearTips=0
+  const water=scene.getObjectByName('terrain-water'),coast=new Map(),edges=new Map()
+  const {position,normal}=water.geometry.attributes
+  const quay=scene.getObjectByName('hercules-quay').geometry.attributes.position
+  const connected=[],berthEntries=[],bollards=[]
+  const reflection=scene.getObjectByName('yacht-reflections'),boats=new Map()
+  const mastReflection=scene.getObjectByName('sailboat-mast-reflections'),poles=new Map()
+  const hulls={vertices:0,triangles:0,bytes:0}
+  let unmasked=0
+  const key=(points,index)=>`${points.getX(index)},${points.getZ(index)}`
+  let pairs=0,segments=0,ridges=0,borders=0
+  const used=new Uint8Array(position.count)
+  for(const index of water.geometry.index.array){
+    assert(index<position.count)
+    used[index]=1
+  }
+  assert(!used.includes(0))
+  for(let index=0;index<position.count;index++){
+    assert(Math.abs(normal.getY(index)-1)<.0001)
+    const point=key(position,index)
+    assert(!coast.has(point),'coincident water vertices')
+    coast.set(point,position.getY(index))
+  }
+  assert.equal(water.renderOrder,3)
+  if(quality>.8){
+    const {vertexShader,fragmentShader}=ShaderLib.standard,shader={vertexShader,fragmentShader,uniforms:{}}
+    water.material.onBeforeCompile(shader)
+    assert.equal(shader.fragmentShader.match(/vec2 inverseCourse=/g)?.length??0,mirrored?7:0)
+    assert.equal(shader.fragmentShader.match(/vec2 lamp=/g)?.length??0,mirrored?2:0)
+  }else{
+    const {vertexShader,fragmentShader}=ShaderLib.standard,shader={vertexShader,fragmentShader,uniforms:{}}
+    water.material.onBeforeCompile(shader)
+    assert.equal(shader.fragmentShader.match(/texture2D\(bumpMap,/g)?.length,1)
+    assert(!shader.fragmentShader.includes('#include <normal_fragment_maps>'))
+    assert(!shader.fragmentShader.includes('dockDistance'))
+  }
+  scene.traverse(mesh=>{
+    if(mesh.name==='yacht-fittings'){
+      const poses=mesh.instanceMatrix.array
+      for(let base=0;base<poses.length;base+=16){
+        if(poses[base+5]<20)continue
+        poles.set(`${poses[base+12]},${poses[base+14]}`,[poses[base+13],poses[base+5],poses[base+8],poses[base+10]])
+        tip.set(poses[base+12],poses[base+13]+poses[base+5]*.5,poses[base+14])
+        assert(groundAt(tip.x,tip.z)<water.geometry.attributes.position.getY(0)-2.6)
+        cast.set(eye,tip.sub(eye).normalize())
+        if(!cast.intersectObjects(structures,false).length)tunnel.clearTips++
+        tunnel.masts++
+      }
+    }
+    if(mesh.name==='yacht-hulls'){
+      const {attributes,index}=mesh.geometry,{position,color,normal}=attributes
+      assert(color.normalized&&normal.normalized)
+      assert.equal(position.count,normal.count)
+      assert.equal(position.count,color.count)
+      assert(index.array.every(value=>value<position.count))
+      for(let site=0;site<normal.count;site++){
+        const length=Math.hypot(normal.getX(site),normal.getY(site),normal.getZ(site))
+        assert(Math.abs(length-1)<.00003)
+      }
+      hulls.vertices+=position.count;hulls.triangles+=index.count/3
+      hulls.bytes+=index.array.byteLength+position.array.byteLength+normal.array.byteLength+color.array.byteLength
+    }
+    if(mesh.name==='boat-shadows'){
+      const values=mesh.instanceMatrix.array
+      const mask=mesh.geometry.attributes.waterOnly
+      unmasked+=mask?mask.array.reduce((sum,value)=>sum+value,0):mesh.count
+      for(let index=0;index<mesh.count;index++){
+        const base=index*16,coordinate=`${values[base+12]},${values[base+14]}`
+        assert(!boats.has(coordinate))
+        boats.set(coordinate,values.subarray(base,base+16))
+      }
+    }
+    if(mesh.isInstancedMesh&&mesh.geometry.type==='BoxGeometry'){
+      const values=mesh.instanceMatrix.array
+      for(let base=0;base<values.length;base+=16){
+        if(Math.abs(values[base+5]-.56)<.001&&Math.abs(Math.hypot(values[base],values[base+2])-.19)<.001&&Math.abs(Math.hypot(values[base+8],values[base+10])-.33)<.001){
+          bollards.push([values[base+12]-.2*values[base]/.19,values[base+14]-.2*values[base+2]/.19])
+        }
+        if(Math.abs(values[base+5]-.28)>.001||Math.abs(values[base+2]+4.5)>.001)continue
+        const length=values[base+8],south=values[base+14],west=values[base+12]-length*.5
+        const dock=herculesDocks.find(dock=>dock.slips&&dock.south===south)
+        if(!dock)continue
+        assert(Math.abs(west+length-dock.east-dock.length)<.001)
+        for(const depth of [south-2.25,south,south+2.25]){
+          let overlap=-Infinity
+          for(let index=20;index<quay.count-24;index+=32){
+            const start=quay.getZ(index),end=quay.getZ(index+1)
+            if((start>depth)===(end>depth))continue
+            const ratio=(depth-start)/(end-start)
+            const east=quay.getX(index)*(1-ratio)+quay.getX(index+1)*ratio
+            if(east<dock.east)overlap=Math.max(overlap,east-west)
+          }
+          assert(overlap>0&&overlap<4,'dock must meet quay and stay off raceway')
+        }
+        connected.push(Math.round(dock.east-west))
+        berthEntries.push([west,south])
+      }
+    }
+    if(mesh.name==='terrain-ridgeline'){
+      const {attributes,index}=mesh.geometry,rows=quality>.8?6:4,columns=quality>.8?768:384
+      assert.equal(attributes.position.count,columns*(rows+1))
+      assert.equal(index.count,columns*rows*6)
+      for(const field of Object.values(attributes))assert(field.array.every(Number.isFinite))
+      for(let row=1;row<=rows;row++){
+        const last=index.count-6*(rows-row+1)
+        assert.equal(index.array[last],row)
+        assert.equal(index.array[last+2],(columns-1)*(rows+1)+row)
+      }
+      ridges++
+    }
+    if(mesh.name!=='terrain-embankment')return
+    const {position,normal}=mesh.geometry.attributes
+    pairs+=position.count/2;segments+=mesh.geometry.index.count/6
+    const local=new Set()
+    for(let index=0;index<position.count;index+=2){
+      const corner=key(position,index),across=normal.getX(index),along=normal.getZ(index)
+      assert.equal(corner,key(position,index+1))
+      assert(!local.has(corner),'wall corner not shared')
+      local.add(corner)
+      assert(Math.abs(position.getY(index)-coast.get(corner)-.014)<.0001)
+      assert(position.getY(index+1)<coast.get(corner))
+      assert(Math.abs(Math.hypot(across,along)-1)<.0001)
+      assert.equal(across,normal.getX(index+1));assert.equal(along,normal.getZ(index+1))
+      if(edges.has(corner)){
+        assert.deepEqual(edges.get(corner),[across,along]);borders++
+      }
+      edges.set(corner,[across,along])
+    }
+  })
+  assert(pairs>0&&pairs<segments*2&&borders>0)
+  assert.equal(connected.length,5)
+  const rings=scene.getObjectByName('hercules-quay-life-rings')
+  const quayUV=scene.getObjectByName('hercules-quay').geometry.attributes.uv
+  let next=6,posts=0,ladders=0
+  for(let site=20;site<quay.count-24;site+=32){
+    const start=quayUV.getX(site)*10,end=quayUV.getX(site+1)*10
+    for(;next<end;next+=12){
+      const ratio=(next-start)/(end-start)
+      const east=quay.getX(site)*(1-ratio)+quay.getX(site+1)*ratio
+      const south=quay.getZ(site)*(1-ratio)+quay.getZ(site+1)*ratio
+      if(berthEntries.some(([west,depth])=>Math.abs(west-east)<8&&Math.abs(depth-south)<4))continue
+      if(next%72===30){
+        if(quality>.8){
+          const pose=rings.instanceMatrix.array,base=ladders*16
+          assert(Math.abs(Math.hypot(east-pose[base+12],south-pose[base+14])-Math.hypot(.34,1.12))<.0003)
+        }
+        ladders++
+      }else{
+        assert(bollards.some(([anchor,depth])=>Math.hypot(anchor-east,depth-south)<.0003))
+        posts++
+      }
+    }
+  }
+  assert.equal(bollards.length,posts)
+  assert.equal(rings?.count??0,quality>.8?ladders:0)
+  tunnel.fixtures={posts,ladders}
+  assert.equal(tunnel.masts,4)
+  assert(tunnel.clearTips>=1)
+  assert(boats.size>0)
+  assert(unmasked>0&&unmasked<=boats.size)
+  assert(hulls.triangles>boats.size*500)
+  assert.equal(!!reflection,mirrored)
+  assert.equal(!!mastReflection,mirrored)
+  const {vertexShader,fragmentShader}=ShaderLib.basic,shader={vertexShader,fragmentShader,uniforms:{}}
+  if(reflection){
+    assert.equal(reflection.count,boats.size)
+    assert.equal(reflection.geometry.index.count,6)
+    assert.equal(mastReflection.geometry.index.count,6)
+    const values=reflection.instanceMatrix.array,tints=new Set()
+    for(let index=0;index<reflection.count;index++){
+      const base=index*16,coordinate=`${values[base+12]},${values[base+14]}`
+      const shadow=boats.get(coordinate)
+      assert(shadow)
+      assert(Math.abs(values[base+13]-shadow[13]-.023)<.00001)
+      for(const offset of [0,2]){
+        assert(Math.abs(values[base+offset]*16-shadow[offset])<.00001)
+        assert(Math.abs(values[base+8+offset]*43+shadow[4+offset])<.00001)
+      }
+      tints.add(reflection.instanceColor.getX(index))
+    }
+    assert(tints.size>1)
+    reflection.material.onBeforeCompile(shader)
+    assert(shader.vertexShader.includes('hullDistance>=harborReach'))
+    assert(shader.fragmentShader.includes('#include <color_fragment>'))
+    assert(shader.fragmentShader.includes('coastMask'))
+    assert.equal(mastReflection.count,poles.size)
+    const columns=mastReflection.instanceMatrix.array
+    for(let base=0;base<columns.length;base+=16){
+      const [center,height,across,along]=poles.get(`${columns[base+12]},${columns[base+14]}`)
+      const level=columns[base+13]-.065
+      assert(Math.abs(center-height/2-level-Math.hypot(columns[base],columns[base+2]))<.00001)
+      assert(Math.abs(center+height/2-level-columns[base+5])<.00001)
+      assert(Math.hypot(columns[base+8]*.45-across,columns[base+10]*.45-along)<.00001)
+    }
+    const projected={vertexShader,fragmentShader,uniforms:{}}
+    mastReflection.material.onBeforeCompile(projected)
+    assert(projected.vertexShader.includes('range>=mastReach'))
+    assert.equal(projected.uniforms.waveTime,shader.uniforms.waveTime)
+    assert.equal(projected.uniforms.coastMask.value,shader.uniforms.coastMask.value)
+    assert(projected.vertexShader.includes('mastPoint=')&&projected.fragmentShader.includes('mastFade*stroke'))
+  }
+  const contact=contactGeometry(scene,boats,quality,wet,ShaderLib,mirrored?shader:null)
+  assert.equal(ridges,wet?0:3)
+  scene.userData.dispose?.();dispose(scene)
+  return {id:'MC',wet,quality,reflections,water:position.count,segments,pairs,borders,ridges,connected,boats:boats.size,unmasked,hulls,tunnel,contact,arcades}
+}
+
+async function offlineGeometry(){
+  if(banksOnly||process.argv.includes('--relief')||process.argv.includes('--gpu'))throw Error('--geometry must run separately from browser checks')
+  const skip=()=>{},gradient=()=>({addColorStop:skip})
+  const blank=(width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4)})
+  globalThis.document={createElement:()=>{
+    const context=new Proxy({createImageData:blank,createLinearGradient:gradient,createRadialGradient:gradient,
+      getImageData:(east,south,width,height)=>blank(width,height),measureText:()=>({width:21})},
+      {get:(target,key)=>target[key]??skip})
+    return {getContext:()=>context}
+  }}
+  const {terrain}=await import('./terrain.js'),{tracks,route}=await import('./catalog.js')
+  const {roadHeight}=await import('./surface.js'),{dispose}=await import('./models.js')
+  const {Scene,Vector3,FogExp2,ShaderLib,Raycaster}=await import('three')
+  const {herculesDocks,waterShadows,waterfront}=await import('./waterfront.js')
+  const {landmarks}=await import('./landmarks.js')
+  const environment={terrain,tracks,route,roadHeight,dispose,Scene,Vector3,FogExp2,ShaderLib,Raycaster,herculesDocks,landmarks,waterShadows,waterfront}
+  shadowCoverage(environment)
+  flatProjection()
+  let completed=0
+  for(const wet of [false,true])for(const quality of [2,1.35,.8]){
+    for(const reflections of quality>.8?[true,false]:[true]){
+      console.log(JSON.stringify(harborGeometry(environment,wet,quality,reflections)))
+      completed++
+    }
+  }
+  for(const id of ['US5','US9','US8'])for(const wet of [false,true])for(const quality of [2,1.35,.8]){
+    const sample=measure({id,wet,quality,offline:true},environment)
+    console.log(JSON.stringify(sample))
+    checkGeometry(sample)
+    completed++
+  }
+  console.log(`${completed} terrain geometry samples passed; canvas drawing and WebGL not tested`)
+}
+
+async function run(){
+  if(geometryOnly)return offlineGeometry()
+  const {chromium}=require('playwright-core')
+  const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
+  try{
+    const page=await browser.newPage(),errors=[]
+    page.on('pageerror',error=>errors.push(error.message))
+    page.on('console',message=>{if(message.type()==='error')errors.push(message.text())})
+    await page.addScriptTag({content:bundle.outputFiles[0].text})
+    if(banksOnly){
+      for(const wet of [false,true])for(const quality of [2,1.35,.8]){
+        const result=await page.evaluate(fittedBanks,{wet,quality})
+        console.log(JSON.stringify(result))
+        assert.deepEqual(errors,[])
+        assert(result.adjusted>0&&result.matched>0&&result.error<.0001)
+      }
+      return
+    }
+    if(process.argv.includes('--relief')){
+      for(const id of ['MC','US5','US9','US9-lake'])for(const [width,height] of [[960,540],[390,844]]){
+        await page.setViewportSize({width,height})
+        const result=await page.evaluate(reliefView,id)
+        console.log(JSON.stringify(result))
+        await page.screenshot({path:`${__dirname}/terrain-relief-${id}-${width}.jpg`,quality:93})
+        assert.deepEqual(errors,[])
+        assert(result.visible>result.pixels*.85&&result.motion>result.pixels*.1&&result.affected>result.pixels*.01)
+      }
+      await page.evaluate(()=>window.terrainRenderer.dispose())
+      return
+    }
+    const render=process.argv.includes('--gpu')
+    let cachedTextures=0
+    for(const id of ['US5','US9','US8'])for(const wet of [false,true])for(const quality of [2,1.35,.8]){
+      const sample=await page.evaluate(measure,{id,wet,quality,gpu:render})
+      console.log(JSON.stringify(sample))
+      assert.deepEqual(errors,[])
+      if(render){
+        assert.equal(sample.remaining.geometries,0)
+        assert.equal(sample.remaining.textures,sample.resident.textures-(sample.basinBytes?2:1))
+        cachedTextures=sample.remaining.textures
+        assert(sample.drawCalls.every(count=>count>0))
+      }
+      checkGeometry(sample)
+    }
+    if(render){
+      for(const id of ['US9','US5','US8']){
+        const repeat=await page.evaluate(measure,{id,quality:1.35,wet:false,gpu:true})
+        assert.deepEqual(repeat.remaining,{geometries:0,textures:cachedTextures})
+        assert.deepEqual(errors,[])
+      }
+      console.log(`Reloaded all three tracks, 0 geometries and ${cachedTextures} shared textures remain`)
+    }
+    await page.evaluate(()=>window.terrainRenderer?.dispose())
+  }finally{await browser.close()}
+}
+
+run().catch(error=>{console.error(error);process.exitCode=1})

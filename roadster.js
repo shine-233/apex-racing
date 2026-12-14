@@ -1,4 +1,4 @@
-import {at,coachkit,coachTools,steel,mix,hump,wave,ease,blend,roadEye,windscreenArms,marking} from './coachkit.js'
+import {at,coachkit,coachTools,steel,mix,hump,wave,ease,blend,roadEye,roadHandle,roadScreen,windscreenArms,marking} from './coachkit.js'
 import {driverHead,drivingSuit} from './formula.js'
 
 const body=[
@@ -27,7 +27,37 @@ export function roadster(config){
     return [(0.716-0.143*ratio)*across,0.768+ratio*0.438-0.044*ratio*across**2,-0.588+ratio*0.547+across**2*(0.149-0.087*ratio)-0.024*wave(ratio)]
   }
   grid(windscreen,55,26,glass);border(black,0.02,glass,51,22)
-  if(!low)windscreenArms(config.parent,config.car,(side,depth,ratio)=>glass(0.5+side*ratio/2,depth),0,1)
+  if(!low){
+    const pane=(side,depth,ratio)=>glass(0.5+side*ratio/2,depth)
+    windscreenArms(config.parent,config.car,pane,0,1)
+    roadScreen(kit,pane,0,1,false,false)
+    const latch=(along,ratio)=>{
+      const point=glass(0.459+0.082*along,0.986)
+      point[1]+=0.009-0.007*wave(ratio)
+      point[2]+=0.015+0.053*ratio
+      return point
+    }
+    grid(grate,14,8,latch);border(carbon,0.004,latch,12,8)
+    trim(black,0.008,along=>latch(0.127+0.746*along,0.944),11)
+    for(const side of [-1,1]){
+      const visor=(along,ratio)=>{
+        const point=pane(side,0.988,0.182+0.722*along)
+        point[1]-=0.005+0.066*ratio-0.006*wave(along)
+        point[2]+=0.021+0.017*ratio+0.006*wave(ratio)
+        return point
+      }
+      grid(leather,26,8,visor);border(black,0.005,visor,23,7)
+      for(const pin of [0.074,0.926])line(grate,0.008,visor(pin,0.034),pane(side,0.988,0.182+0.722*pin))
+      const runner=(along,ratio)=>{
+        const point=pane(side,along,1)
+        point[0]+=side*(0.012+0.014*wave(ratio))
+        point[2]+=0.043*ratio
+        return point
+      }
+      grid(carbon,26,7,runner);trim(black,0.008,along=>runner(along,1),24)
+      trim(grate,0.0025,along=>runner(along,0.638),26)
+    }
+  }
   trim(carbon,0.024,along=>glass(along,1),56)
   trim(black,0.022,along=>glass(along,0),56)
   line(black,0.011,glass(0.5,0.954),[0,1.109,0.018])
@@ -132,10 +162,48 @@ export function roadster(config){
     trim(grate,0.021,along=>{const point=hoop(along);point[2]+=0.027;return point},41)
     oval(black,[east,0.793,0.913],[0.324,0.041,0.135])
     mirror(side,wall(side,-0.204,0.706),[0.903*side,0.856,-0.219],0.904,black)
-    for(const edge of [-0.579,0.665])trim(black,0.003,along=>wall(side,edge+0.051*wave(along),0.234+0.457*along,0.004),29)
-    trim(black,0.003,along=>wall(side,mix(-0.579,0.665,along),0.234,0.004),28)
-    trim(carbon,0.013,along=>wall(side,0.418+0.161*along,0.656,0.005),11)
-    trim(paint,0.009,along=>wall(side,0.425+0.148*along,0.662,0.014),10)
+    const front=-0.579,rear=0.665,hinge=-0.439
+    for(const edge of [front,rear]){
+      const door=along=>{
+        const depth=edge+0.051*wave(along)
+        return wall(side,depth,mix(0.234,kit.deck(depth,1),along),0.002)
+      }
+      trim(black,0.00245,door,32).name='door-edge'
+      const anchor=edge===front?hinge:edge
+      const shoulder=along=>{
+        const point=cap(side,mix(edge,anchor,ease(along)),mix(1,0.878,along**1.72),0.002*along)
+        point[0]+=side*0.002*(1-along)
+        return point
+      }
+      trim(black,0.00245,shoulder,21).name='door-shoulder'
+    }
+    const belt=along=>cap(side,mix(hinge,rear,along),0.878,0.002)
+    trim(black,0.007,belt,43).name='door-belt'
+    trim(black,0.00245,along=>wall(side,mix(front,rear,along),0.234,0.002),32).name='door-sill'
+    roadHandle(config,kit,wall,side,0.418,0.658,0.161,paint)
+    if(!low){
+      const lining=(along,ratio)=>{
+        const station=mix(hinge,rear,along)
+        const point=cap(side,station,mix(0.878,0.851,ratio),0.003+0.004*wave(ratio))
+        if(station< -0.319)point[1]-=0.005*ease((-0.319-station)/0.12)*ratio
+        return point
+      }
+      grid(carbon,48,5,lining);trim(grate,0.002,along=>lining(along,0.628),42)
+      const armrest=(along,ratio)=>{
+        const point=inner(0.282+0.405*along,0.327+0.063*ratio)
+        point[0]-=side*(0.024+0.051*wave(along)*wave(ratio))
+        return point
+      }
+      grid(leather,27,12,armrest);border(padding,0.005,armrest,24,9)
+      trim(seam,0.0016,along=>armrest(along,0.761),25)
+      for(const switchAt of [0.179,0.268]){
+        const point=armrest(switchAt,0.51)
+        point[1]+=0.009
+        block(grate,point,[0.024,0.013,0.041]).rotation.x=0.14
+        point[1]+=0.008
+        block(silver,point,[0.016,0.002,0.005])
+      }
+    }
     trim(black,0.0028,along=>cap(side,mix(nose,-0.522,along),0.49+0.29*along,0.003),46)
     trim(black,0.0024,along=>face(-1,side*0.49*along,0.536+0.058*along**4,0.004),29)
     const head=(along,ratio,lift=0)=>{

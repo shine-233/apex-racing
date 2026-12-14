@@ -2,10 +2,10 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {cityFacade,facade,generator,signMap,spectators} from './materials.js'
 import {garageFacade,paddock} from './paddock.js'
-import {woodland} from './woodland.js'
+import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite} from './woodland.js'
 import {waterfront} from './waterfront.js'
 import {sakhirTower,foroSolSections} from './landmarks.js'
-import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset} from './surface.js'
+import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance} from './surface.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
 
 const white=0xebeef1,concrete=0xb7b8b6,shadow=0x3d454a,steel=0x9ba2a3,red=0xd42b25,grey=0x68717a
@@ -446,25 +446,32 @@ function sectionTiming(track){
 function pitBoard(point,side,wall,block,piece,box,structure,quad,release){
   const map=texture(384,448,()=>{}),context=map.image.getContext('2d')
   release.push(map)
-  const display=lit(map),yaw=-side*.34,edge=side*(wall-1.12)
+  const display=lit(map),yaw=-side*.34,edge=side*(wall-1.12),lift=1.04
   const panel=(across,up,forward,width,height,depth,color,geometry=box,material=structure)=>{
     const east=edge+across*Math.cos(yaw)-forward*Math.sin(yaw)
     const along=across*Math.sin(yaw)+forward*Math.cos(yaw)
-    piece(geometry,material,point,east,up,along,width,height,depth,color,yaw)
+    piece(geometry,material,point,east,up+lift,along,width,height,depth,color,yaw)
   }
   const black=0x141a1f
+  const bolt=new T.CylinderGeometry(.5,.5,1,6).rotateX(Math.PI/2)
   panel(0,2.125,0,1.44,1.68,.06,black)
   panel(0,2.125,-.038,1.39,1.63,1,0xffffff,quad,display)
   for(const end of [-1,1]){
     panel(end*.726,2.125,0,.059,1.75,.082,steel)
     panel(0,2.125+end*.847,0,1.49,.064,.079,steel)
-    for(const up of [1.4,1.88,2.39,2.86])panel(end*.723,up,-.051,.039,.039,.027,shadow)
+    for(const up of [1.4,1.88,2.39,2.86]){
+      panel(end*.723,up,-.044,.049,.049,.008,shadow,bolt)
+      panel(end*.723,up,-.055,.031,.031,.019,0xc0c6c7,bolt)
+    }
     panel(side*1.012,2.125+end*.59,.072,.83,.058,.071,grey)
   }
   for(const up of [1.842,2.41])panel(0,up,-.047,1.41,.026,.031,grey)
   const anchor=side*(wall+.135)
-  block(point,anchor,1.51,-.37,.107,3.19,.091,grey)
-  for(const up of [1.53,2.72])block(point,anchor,up,-.37,.25,.129,.22,steel)
+  block(point,anchor,1.51+lift/2,-.37,.107,3.19+lift,.091,grey)
+  for(const up of [1.53,2.72]){
+    block(point,anchor,up+lift,-.37,.25,.129,.22,steel)
+    for(const offset of [-.087,.087])piece(bolt,structure,point,anchor+offset,up+lift,-.49,.045,.045,.028,shadow)
+  }
   let previous=''
   return sim=>{
     if((sim.x-point.x)**2+(sim.z-point.z)**2>220**2)return
@@ -477,18 +484,150 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release){
     previous=key
     context.fillStyle='#0f1315';context.fillRect(0,0,384,448)
     context.textAlign='center';context.textBaseline='middle'
+    const wear=generator(3614)
     for(const [row,text] of lines.entries()){
       const height=72+row*153,slot=350/text.length
+      const plate=context.createLinearGradient(0,height-61,0,height+61)
+      plate.addColorStop(0,'#1c2021');plate.addColorStop(.14,'#373d3e')
+      plate.addColorStop(.59,'#262c2d');plate.addColorStop(1,'#181c1d')
       for(let letter=0;letter<text.length;letter++){
         const left=17+letter*slot
-        context.fillStyle='#202628';context.fillRect(left+2,height-61,slot-4,122)
+        context.fillStyle=plate;context.fillRect(left+2,height-61,slot-4,122)
+        context.fillStyle='#646e6a';context.fillRect(left+2,height-61,slot-4,1.6)
+        context.fillStyle='#ffffff25';context.fillRect(left+2,height-60,1.5,118)
         context.fillStyle=row===1?'#f0f2e9':text==='VOID'?'#f54e29':'#f7fa30'
         context.font='900 139px Arial, sans-serif';context.fillText(text[letter],left+slot/2,height+6,slot-10)
-        context.fillStyle='#717775';context.fillRect(left+slot/2-4,height-61,8,5)
+        context.fillStyle='#9ea6a4';context.fillRect(left+slot/2-6,height-64,12,8)
+        context.fillStyle='#313535';context.fillRect(left+slot/2-3,height-63,6,4)
+        for(let scratch=0;scratch<20;scratch++){
+          context.fillStyle=scratch%3?'#131a1e42':'#ece9da45'
+          context.fillRect(left+3+wear()*(slot-10),height-59+wear()*117,1+wear()*4,1)
+        }
       }
     }
     map.needsUpdate=true
   }
+}
+function glenBridgeBank(path,offset,wall,station,origin){
+  const first=Math.round(station/path.step),faces=[]
+  for(const side of [-1,1]){
+    let inner,outer
+    for(let index=first-4;index<=first+Math.ceil(30/path.step);index++){
+      const sample=path.get(index)
+      const nextInner=new T.Vector3(...offset(sample,side*(wall-railInset(sample,side)),-.069))
+      const nextOuter=new T.Vector3(...offset(sample,side*44,-3.82))
+      if(inner)faces.push([inner,outer,nextInner],[outer,nextOuter,nextInner])
+      inner=nextInner;outer=nextOuter
+    }
+  }
+  const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0)),hit=new T.Vector3()
+  return (across,along,width=0,depth=0)=>{
+    let top=-Infinity
+    for(const east of width?[across-width/2,across+width/2]:[across])for(const forward of depth?[along-depth/2,along+depth/2]:[along]){
+      ray.origin.set(origin.x+origin.rx*east+origin.rz*forward,origin.y+12,origin.z+origin.rz*east-origin.rx*forward)
+      for(const [start,end,third] of faces)if(ray.intersectTriangle(start,end,third,false,hit))top=Math.max(top,hit.y-origin.y)
+    }
+    return Number.isFinite(top)?top:-3.82
+  }
+}
+
+function innerLoopTower(path,block,piece,decal,structure,screenFace,fine){
+  const point={...path.get(Math.round(innerLoopSite/path.step)),grade:0,bank:0},edge=26.2,display=innerLoopScreen(path)
+  const enamel=0xe6e4dc,graphite=0x323d44,blue=0x234d73
+  const drum=new T.CylinderGeometry(.5,.5,1,fine?32:16)
+  const band=(height,width,rise,shade,casts=false)=>piece(drum,structure,point,edge,height,0,width,rise,width,shade,0,0,0,casts)
+  band(-.73,5.94,5.6,concrete)
+  band(7.54,5.04,11.46,enamel,true)
+  for(const height of [2.28,5.73,9.21,12.79])band(height,5.11,.072,0xb8bec0)
+  band(2.03,5.22,.45,blue)
+  band(13.31,5.39,.24,steel)
+  band(13.52,5.18,.21,red)
+  band(13.67,4.87,.14,enamel)
+  band(13.78,1.12,.22,grey)
+  block(display,0,6.12,0,10.32,5.52,.68,graphite,0,0,true)
+  decal(display,0,6.14,-.35,9.86,4.93,screenFace,0)
+  block(display,0,8.94,-.08,10.56,.16,1.17,steel)
+  block(display,0,3.38,-.05,10.36,.26,.81,blue)
+  for(const side of [-1,1]){
+    const post=side*3.59
+    block(display,post,-1.07,.66,1.37,5.08,1.61,concrete)
+    block(display,post,5.03,.57,.42,7.44,.55,grey)
+    block(display,0,2.4,.57,.16,Math.hypot(7.18,2.03),.17,steel,side*Math.atan2(7.18,2.03))
+  }
+  if(!fine)return
+  for(const side of [-1,1])block(point,edge+side*.31,7.8,2.76,.068,13.21,.069,grey)
+  for(let rung=0;rung<41;rung++)block(point,edge,1.53+rung*.31,2.76,.68,.041,.046,steel)
+  const radius=2.52,mid=radius*Math.cos(Math.PI/16),chord=2*radius*Math.sin(Math.PI/16)
+  for(let index=0;index<16;index++){
+    const angle=Math.PI*(index+.5)/8
+    const radial=Math.cos(angle),ahead=Math.sin(angle)
+    block(point,edge+radial*radius,14.06,ahead*radius,.057,1.27,.057,grey)
+    if(index===3)continue
+    const half=angle+Math.PI/16
+    for(const level of [14.06,14.65])piece(drum,structure,point,edge+mid*Math.cos(half),level,mid*Math.sin(half),.052,chord,.052,steel,half,0,Math.PI/2)
+  }
+  for(let bar=-4;bar<=4;bar++)block(display,bar*1.14,6.12,.35,.09,5.53,.1,grey)
+  block(display,0,3.17,.96,10.43,.14,1.24,steel)
+  for(let post=-3;post<=3;post++)block(display,post*1.68,3.71,1.53,.062,1.08,.063,grey)
+  for(const level of [3.77,4.25])block(display,0,level,1.53,10.24,.056,.064,steel)
+}
+function innerLoopGate(path,station,wall,offset,block,fine){
+  const first=Math.round(station/path.step),dark=0x46525b
+  const node=(index,height)=>{
+    const point=path.get(index),lean=Math.max(height-3.75,0)*.41/.77
+    return offset(point,wall-railInset(point,1)-lean-.047,height)
+  }
+  const member=(from,to,size,color)=>{
+    const across=to[0]-from[0],rise=to[1]-from[1],forward=to[2]-from[2]
+    const yaw=Math.atan2(-across,forward)
+    const point={x:(from[0]+to[0])/2,y:(from[1]+to[1])/2,z:(from[2]+to[2])/2,
+      grade:0,bank:0,rx:Math.cos(yaw),rz:Math.sin(yaw),yaw}
+    block(point,0,0,0,size,size,Math.hypot(across,rise,forward)+.035,color,0,-Math.atan2(rise,Math.hypot(across,forward)))
+  }
+  for(let index=first;index<=first+2;index++){
+    const middle=index===first+1,point=path.get(index),rail=wall-railInset(point,1)
+    member(node(index,1.02),node(index,3.75),middle?.083:.138,dark)
+    member(node(index,3.75),node(index,4.52),middle?.083:.138,dark)
+    if(index<first+2)for(const level of [1.08,2.4,3.68,4.52])member(node(index,level),node(index+1,level),level===2.4?.059:.105,dark)
+    if(!fine)continue
+    if(middle){
+      block(point,rail-.103,1.84,0,.098,.248,.291,steel)
+      block(point,rail-.168,1.84,0,.058,.063,.382,grey)
+    }else for(const level of [1.29,2.4,3.52]){
+      block(point,rail-.096,level,0,.113,.139,.29,steel)
+      for(const end of [-1,1])block(point,rail-.161,level,end*.099,.036,.051,.056,dark)
+    }
+  }
+}
+function outerLoopScaffold(sample,block,fine){
+  const point={...sample,grade:0,bank:0},edge=-29
+  const post=0x5d686f,deck=0x44545c
+  for(const side of [-1,1]){
+    for(const face of [-1,1]){
+      block(point,edge+side*2.15,-1.62,face*1.72,.88,5.63,.88,concrete)
+      block(point,edge+side*2.15,5.71,face*1.72,.188,9.64,.188,post)
+      block(point,edge+side*1.21,12.14,face*1.25,.148,3.54,.148,post)
+      for(const mid of [3.39,7.99]){
+        block(point,edge,mid,side*1.72,.122,Math.hypot(4.3,4.6),.122,steel,face*Math.atan2(4.3,4.6))
+        block(point,edge+side*2.15,mid,0,.122,Math.hypot(3.44,4.6),.122,steel,0,face*Math.atan2(3.44,4.6))
+      }
+    }
+    for(const level of [1.09,5.69,10.29,11.46]){
+      block(point,edge,level,side*1.72,4.49,.117,.127,grey)
+      block(point,edge+side*2.15,level,0,.127,.117,3.61,grey)
+    }
+    block(point,edge,12.16,side*1.25,.098,Math.hypot(2.42,3.45),.098,steel,side*Math.atan2(2.42,3.45))
+  }
+  block(point,edge,10.27,0,4.81,.32,3.86,deck,0,0,true)
+  block(point,edge,13.93,0,2.99,.23,3.01,post,0,0,true)
+  if(!fine)return
+  for(const side of [-1,1]){
+    for(const end of [-1,1])block(point,edge+side*2.15,10.91,end*1.72,.091,1.14,.091,post)
+    block(point,edge+side*.37,5.85,1.99,.074,11.21,.074,steel)
+    block(point,edge,10.98,side*1.72,4.38,.074,.074,post)
+    block(point,edge+side*2.15,10.98,0,.074,.074,3.54,post)
+  }
+  for(let rung=0;rung<33;rung++)block(point,edge,.49+rung*.307,1.99,.78,.062,.07,steel)
 }
 function timingPylon(point,edge,block,decal,release,track,second){
   const map=texture(256,768,()=>{}),ctx=map.image.getContext('2d')
@@ -1350,11 +1489,18 @@ export function surroundings(scene,path,offset,wall,settings={}){
     }
     return true
   }
+  const clearance=woodlandClearance(path)
+  if(clearance)scene.userData.woodlandClearance=clearance
   const zero=new T.Vector3(),axis=new T.Vector3(0,1,0),scale=new T.Vector3()
   const matrix=new T.Matrix4(),qWorld=new T.Quaternion(),qLocal=new T.Quaternion()
   function piece(geo,mat,point,east,height,forward,width,up,depth,color,rotY=0,rotZ=0,rotX=0,casts=false){
     const [worldX,worldY,worldZ]=offset(point,east,height)
     const pos=zero.set(worldX+point.rz*forward,worldY+point.grade*forward,worldZ-point.rx*forward)
+    if(clearance&&geo.userData.crownRadius){
+      const ratio=clearance(pos.x,pos.z)/(width*geo.userData.crownRadius)
+      if(ratio<.63)return
+      if(ratio<1){width*=ratio;depth*=ratio;up*=Math.sqrt(ratio)}
+    }
     qWorld.setFromAxisAngle(axis,-point.yaw)
     if(rotY||rotZ||rotX)qWorld.multiply(qLocal.setFromEuler(new T.Euler(rotX,rotY,rotZ,'YXZ')))
     matrix.compose(pos,qWorld,scale.set(width,up,depth))
@@ -1362,7 +1508,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
       const basis=matrix.elements
       for(let column=0;column<12;column+=4)basis[column+1]+=point.grade*(point.rz*basis[column]-point.rx*basis[column+2])
     }
-    const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew?128:mat===structure||mat===castStone?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
+    const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher?128:mat===structure||mat===castStone?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
     const grandstand=geo===box&&point.grandstand!==undefined?point.grandstand:null
     const tile=grandstand!==null?'stand'+grandstand:stride?Math.floor(worldX/stride)*30000+Math.floor(worldZ/stride):0
     const id=mat.id+'_'+geo.id+'_'+tile+'_'+casts
@@ -1397,7 +1543,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
   const gantry=laguna?{...pitStation(27.9,4),rx:get(0).rx,rz:get(0).rz,yaw:get(0).yaw,grade:0}:get(Math.round(36/step))
   const updateTiming=hasGantry||laguna?timingPanels(gantry,block,piece,release):null
   const boardPoint=get(Math.round(57/step))
-  const updateBoard=hasGantry&&Math.abs(boardPoint.curve)<.002?pitBoard(boardPoint,infield,wall,block,piece,box,structure,quad,release):null
+  const updateBoard=hasGantry&&Math.abs(boardPoint.curve)<.002?pitBoard(boardPoint,infield,wall-railInset(boardPoint,infield),block,piece,box,structure,quad,release):null
   const updateHands=['IT','BE','GB','IT2','FR3','DE','DE3'].includes(track.id)?lapChronograph(scene,gantry,wall,block,release):null
   const updateClock=track.id==='FR'?enduranceClock(get(0),wall+13.56,block,decal,release):null
   const startSign=gantryFace(track,release,bridgeSign)
@@ -1504,6 +1650,26 @@ export function surroundings(scene,path,offset,wall,settings={}){
       block(gantry,across+Math.cos(angle)*.471,5.79,-.694-Math.sin(angle)*.471,.047,5.92,.039,grey)
     }
     for(const rail of [-1,1])block(gantry,across+rail*.318,9.1,-.68,.081,1.48,.067,steel)
+    if(monza){
+      block(gantry,across-side*.144,8.849,-.317,.984,.09,.937,grey)
+      for(const rail of [-1,1]){
+        const edge=across+rail*.318
+        block(gantry,edge,8.8,-.296,.098,.151,1.14,steel)
+        block(gantry,edge,8.481,-.364,.089,Math.hypot(.67,.61),.083,grey,0,-Math.atan2(.61,.67))
+        block(gantry,edge,9.813,.046,.067,.071,1.52,white)
+        block(gantry,edge,9.332,.778,.068,1.051,.072,white)
+        if(settings.quality>.8)for(const rise of [3.03,4.71,6.39,8.07]){
+          block(gantry,edge,rise,-.601,.167,.094,.254,steel)
+          block(gantry,edge,rise,-.745,.058,.059,.042,white)
+        }
+      }
+    }
+  }
+  if(monza&&settings.quality>.8)for(let post=-10;post<=10;post+=2){
+    const across=post*walkway/12
+    block(gantry,across,8.758,.378,.135,.128,1.838,0x424d56)
+    block(gantry,across,8.687,.378,.211,.032,1.836,steel)
+    block(gantry,across,9.18,-.591,.191,.089,.042,grey)
   }
   }
   light=new T.MeshBasicMaterial({map:lensMap,color:0xff7f61,toneMapped:false})
@@ -1519,7 +1685,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
   for(const side of [-1,1]){
     block(gantry,side*2.34,6.26,-0.024,0.13,1.14,0.35,steel)
     block(gantry,side*2.34,6.48,-0.024,1.12,0.064,0.17,grey,side*0.62)
-    if(!laguna)for(let rung=0;rung<17;rung++)block(gantry,side*(wall+0.41),1.13+rung*0.33,-0.643,0.56,0.041,0.08,steel)
+    if(!laguna)for(let rung=0;rung<(monza?24:17);rung++)block(gantry,side*(wall+0.41),1.13+rung*0.33,-0.643,0.56,0.041,0.08,steel)
   }
   for(let col=-2;col<=2;col++){
     const east=col*0.814
@@ -2186,7 +2352,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
   if(daytona)details.trioval(scene,path,startSign)
   if(martinsville)details.paperclip(path,before,startSign)
   if(glen)details.glenPits(pitStation,before,after)
-  if(laguna)details.lagunaPits(pitStation,garageSites,startSign,get(Math.round(856/step)))
+  if(laguna)scene.userData.lagunaFlights=details.lagunaPits(pitStation,garageSites,startSign,get(Math.round(856/step)))
   if(monaco)details.harbourPits(pitStation,garageSites,before,after)
   if(nordschleife)details.eifelStand(pitStation,before,after)
   if(historicSouth)details.classicPits(pitStation,garageSites,before,after)
@@ -2994,11 +3160,30 @@ export function surroundings(scene,path,offset,wall,settings={}){
     }
   }
   if(track.id==='US5'){
+    innerLoopTower(path,block,piece,decal,structure,details.screenFace,settings.quality>.8)
+    for(const gate of [1956,2022])innerLoopGate(path,gate,wall,offset,block,settings.quality>.8)
+    outerLoopScaffold(get(Math.round(outerLoopSite/step)),block,settings.quality>.8)
+    landmarks.push([innerLoopSite,1,16],[outerLoopSite,-1,12])
+    for(const [station,setback,kind,height] of [[4287,11,0,15.2],[4302,14,1,16.9],[4326,17,0,11.8],[4341,16,1,10.6],[4353,18,0,12.4]]){
+      const sample=get(Math.round(station/step))
+      trees.plant(sample,1,wall-railInset(sample,1)+setback,{station,kind,height})
+    }
     const station=track.landmarks[0].exit+49
     const point={...get(Math.round(station/step)),bank:0,grade:0,width:track.width}
-    const blue=0x336e9e,stanchion=wall+4.12,span=stanchion*2+5.12
-    const landing=get(Math.round((station+20.72)/step))
+    const blue=0x336e9e
+    const support=side=>{
+      let limit=wall
+      for(let index=-2;index<=Math.ceil(23/step);index++){
+        const sample=get(Math.round(station/step)+index)
+        const across=side*(sample.width+5.52-railInset(sample,side))
+        const east=sample.x+sample.rx*across-point.x,south=sample.z+sample.rz*across-point.z
+        limit=Math.max(limit,side*(east*point.rx+south*point.rz))
+      }
+      return side*(limit+4.12)
+    }
+    const leftPier=support(-1),rightPier=support(1),room=(leftPier+rightPier)/2,span=rightPier-leftPier+5.12
     const crossing=track.glenBridge,anchor={...get(Math.round(crossing/step)),bank:0,grade:0,width:track.width}
+    const turnBank=glenBridgeBank(path,offset,wall,station,point),straightBank=glenBridgeBank(path,offset,wall,crossing,anchor)
     const center=1.85,length=56.1,bay=length/18
     landmarks.push([station,0,23],[crossing,0,24])
     const lattice=texture(256,256,context=>{
@@ -3013,13 +3198,29 @@ export function surroundings(scene,path,offset,wall,settings={}){
     release.push(lattice)
     const screen=new T.MeshLambertMaterial({map:lattice,side:T.DoubleSide,alphaTest:.38,alphaToCoverage:true})
     block(anchor,center,7.04,0,length,.27,3.6,concrete,0,0,true)
+    for(const edge of [-1.63,0,1.63]){
+      block(anchor,center,6.777,edge,length,.21,.106,0x284c6b)
+      block(anchor,center,6.654,edge,length,.064,.312,blue)
+      if(settings.quality>.8)block(anchor,center,6.883,edge,length,.041,.289,steel)
+    }
     for(let column=0;column<=18;column++){
       const edge=center+(column-9)*bay
       for(const level of [6.775,10.04])block(anchor,edge,level,0,.184,.27,3.58,blue)
+      if(settings.quality>.8){
+        block(anchor,edge,6.632,0,.29,.047,3.56,0x254866)
+        if(column%3===0){
+          block(anchor,edge,6.558,0,.25,.093,1.12,shadow)
+          block(anchor,edge,6.501,0,.197,.027,.99,white)
+        }
+      }
       for(const side of [-1,1]){
         const row=side*1.69
         block(anchor,edge,8.56,row,.16,3.1,.19,white)
         for(const level of [7.21,9.96])block(anchor,edge,level,row+side*.11,.37,.35,.065,steel)
+        if(settings.quality>.8)for(const level of [7.21,9.96])for(const bolt of [-.115,.115]){
+          block(anchor,edge+bolt,level+.081,row+side*.159,.057,.057,.042,white)
+          block(anchor,edge+bolt,level-.081,row+side*.159,.057,.057,.042,0x363e49)
+        }
         if(column===18)continue
         const middle=edge+bay/2
         block(anchor,middle,8.59,row,.155,Math.hypot(2.91,bay),.16,white,(column%2?1:-1)*Math.atan2(bay,2.91))
@@ -3040,20 +3241,21 @@ export function surroundings(scene,path,offset,wall,settings={}){
         block(anchor,pier-side*1.34,5.33,face*1.47,.27,3.74,.28,blue,side*.785)
       }
       block(anchor,pier,6.48,0,.69,.34,3.72,steel)
-      const ground=get(Math.round((crossing+2.8)/step)),base=ground.y-anchor.y-side*ground.bank*wall-.63
+      const base=straightBank(end+side*2.7,0,2.02,1.88)+.045
       const rise=(7.175-base)/2,run=6.24
       for(const [level,ahead] of [[7.175,0],[7.175-rise,8.04]]){
         const across=end+side*1.8
         block(anchor,across,level-.12,ahead,3.6,.24,1.8,steel,0,0,true)
         for(const rail of [-1,1]){
-          block(anchor,across+rail*1.66,(level-2)/2,ahead,.23,level+2,.24,grey)
+          const foot=straightBank(across+rail*1.66,ahead)-.36
+          block(anchor,across+rail*1.66,(level+foot)/2,ahead,.23,level-foot,.24,grey)
           block(anchor,across+rail*1.66,level+.52,ahead+(ahead?.84:-.84),.082,1.11,.082,white)
         }
         for(const height of [.52,1.09])block(anchor,across,level+height,ahead+(ahead?.84:-.84),3.42,.075,.081,white)
         const lane=across+side*(ahead?.9:-.9),direction=ahead?-1:1,midpoint=level-rise/2
         for(let tread=0;tread<24;tread++){
           const progress=(tread+.5)/24
-          block(anchor,lane,level-rise*progress,ahead+direction*(.9+run*progress),1.69,.098,.277,steel)
+          block(anchor,lane,level-rise*(tread+1)/25-.049,ahead+direction*(.9+run*progress),1.69,.098,.277,steel)
         }
         for(const rail of [-1,1]){
           const edge=lane+rail*.82,angle=-direction*Math.atan2(rise,run),span=Math.hypot(rise,run)
@@ -3062,11 +3264,11 @@ export function surroundings(scene,path,offset,wall,settings={}){
           for(let post=0;post<=6;post++)block(anchor,edge,level+.52-rise*post/6,ahead+direction*(.9+run*post/6),.076,1.15,.076,steel)
         }
       }
-      block(anchor,end+side*2.7,base-.73,0,2.02,1.49,1.88,concrete)
+      block(anchor,end+side*2.7,base-.745,0,2.02,1.49,1.88,concrete)
       for(let visitor=0;visitor<4;visitor++)details.person(anchor,center+side*(15.41+visitor*2.17),7.175,visitor%2?.74:-.61,side,[white,red,grey,blue][visitor],visitor%3)
     }
     for(const side of [-1,1]){
-      const edge=side*stanchion
+      const edge=side<0?leftPier:rightPier
       for(const direction of [-1,1]){
         block(point,edge,2.28,direction*2.44,.54,8.74,.54,steel,0,0,true)
         block(point,edge,-.21,direction*2.44,1.37,2.16,1.39,concrete)
@@ -3074,38 +3276,63 @@ export function surroundings(scene,path,offset,wall,settings={}){
         block(point,edge-side*1.06,4.99,direction*2.43,.25,3.84,.29,steel,side*.72)
       }
       block(point,edge,6.49,0,1.59,.49,6.92,concrete)
-      block(point,edge+side*1.72,6.86,7.27,2.29,.34,8.62,grey)
-      const ground=landing.y-point.y-side*landing.bank*wall-.73
-      const drop=6.78-ground,gradient=-Math.atan2(drop,8.91),flight=Math.hypot(drop,8.91)
-      for(let stepIndex=0;stepIndex<34;stepIndex++){
-        block(point,edge+side*1.72,6.78-stepIndex*drop/33,11.81+stepIndex*.27,2.19,.183,.288,steel)
+      const lane=edge+side*1.72,floor=8.01,start=7.57,run=13.44,midway=start+run/2
+      const pad=start+run+.825,base=turnBank(lane,pad,2.42,1.65)+.045
+      block(point,lane,floor-.17,5.37,2.29,.34,4.4,grey)
+      block(point,lane,base-.46,pad,2.42,.92,1.65,concrete)
+      const drop=floor-base,gradient=-Math.atan2(drop,run),flight=Math.hypot(drop,run)
+      const steps=Math.ceil(drop/.19)-1,depth=run/steps
+      for(let stepIndex=0;stepIndex<steps;stepIndex++){
+        block(point,lane,floor-(stepIndex+1)*drop/(steps+1)-.0915,start+(stepIndex+.5)*depth,2.19,.183,depth+.008,steel)
       }
+      block(point,lane,floor+1.115,3.097,1.49,2.23,.121,blue)
+      block(point,lane,floor+1.46,3.168,1.26,1.22,.048,0x44667a)
+      block(point,lane,floor+.99,3.231,1.19,.069,.097,white)
       for(const rail of [-1,1]){
-        const across=edge+side*1.72+rail*1.07
-        block(point,across,8.07,7.28,.073,.078,8.67,white)
-        block(point,across,8.07-drop/2,16.26,.068,.073,flight+.24,white,0,gradient)
-        block(point,across,6.61-drop/2,16.26,.212,.37,flight+.23,grey,0,gradient)
-        for(let peg=0;peg<7;peg++)block(point,across,7.41-peg*drop/6,11.81+peg*1.485,.071,1.31,.071,steel)
-        for(let post=0;post<5;post++)block(point,across,7.48,3.11+post*1.74,.089,1.26,.089,steel)
-        block(point,across,3.08,11.14,.229,7.43,.217,grey)
+        const across=lane+rail*1.07,foot=turnBank(across,start-.37)-.36
+        block(point,across,floor+1.04,5.37,.073,.078,4.4,white)
+        block(point,across,floor+1.04-drop/2,midway,.068,.073,flight+.24,white,0,gradient)
+        block(point,across,floor-.17-drop/2,midway,.212,.37,flight+.23,grey,0,gradient)
+        for(let peg=0;peg<=10;peg++)block(point,across,floor+.38-peg*drop/10,start+peg*run/10,.071,1.31,.071,steel)
+        for(let post=0;post<3;post++)block(point,across,floor+.45,3.17+post*4.4/3,.089,1.26,.089,steel)
+        block(point,across,(floor-.26+foot)/2,start-.37,.229,floor-.26-foot,.217,grey)
       }
     }
-    block(point,0,7.34,0,span,1.34,6.34,blue,0,0,true)
-    block(point,0,9.29,0,span-.31,2.47,6.05,0x93b5cc,0,0,true,glass)
-    block(point,0,10.68,0,span+.4,.34,7.35,white,0,0,true,roofMetal)
-    for(let pane=-9;pane<=9;pane++){
-      const east=pane*(span-.46)/18
+    block(point,room,7.34,0,span,1.34,6.34,blue,0,0,true)
+    block(point,room,9.29,0,span-.31,2.47,6.05,0x93b5cc,0,0,true,glass)
+    block(point,room,10.68,0,span+.4,.34,7.35,white,0,0,true,roofMetal)
+    const panes=Math.round((span-.46)/2.14),pitch=(span-.46)/panes
+    for(let pane=0;pane<=panes;pane++){
+      const east=room+(pane-panes/2)*pitch
       for(const side of [-1,1]){
         block(point,east,9.29,side*3.08,.13,2.47,.14,white)
         block(point,east,6.56,side*2.86,.09,.78,.13,grey)
-        if(pane<9)block(point,east+span/36,6.51,side*2.85,2.19,.135,.144,steel,pane%2?.34:-.34)
+        if(pane<panes)block(point,east+pitch/2,6.51,side*2.85,Math.hypot(pitch,.72),.135,.144,steel,(pane%2?1:-1)*Math.atan2(.72,pitch))
+        if(settings.quality>.8){
+          block(point,east,10.438,side*3.318,.074,.089,.657,steel)
+          block(point,east,6.23,side*2.966,.274,.244,.055,0x424e56)
+          for(const shift of [-.082,.082])block(point,east+shift,6.23,side*3.012,.053,.057,.052,white)
+        }
       }
     }
-    for(const edge of [-2.87,0,2.87])block(point,0,6.11,edge,span,.164,.34,grey)
+    for(const edge of [-2.87,0,2.87]){
+      block(point,room,6.11,edge,span,.164,.34,grey)
+      block(point,room,6.38,edge,span,.531,.083,0x344653)
+      block(point,room,6.636,edge,span,.089,.326,steel)
+    }
+    if(settings.quality>.8)for(let panel=0;panel<=panes;panel+=2){
+      const across=room+(panel-panes/2)*pitch
+      block(point,across,6.409,0,.108,.409,5.62,0x3c4f5d)
+      block(point,across,6.221,0,.223,.048,5.79,steel)
+    }
     for(const side of [-1,1]){
-      block(point,0,7.39,side*3.24,span,.085,.08,white)
-      decal(point,0,7.31,side*3.32,span-.37,1.23,bridgeSign,side===-1?0:2)
-      for(let zone=-1;zone<=1;zone++)decal(point,zone*span*.31,8.87,side*3.15,span*.288,1.55,crowd,side===-1?0:2,0x88959f)
+      block(point,room,10.47,side*3.62,span+.39,.157,.129,steel)
+      block(point,room,10.379,side*3.589,span+.31,.058,.079,shadow)
+      block(point,room,8.042,side*3.17,span,.081,.321,white)
+      block(point,room,7.97,side*3.178,span,.065,.243,0x263c4d)
+      block(point,room,7.39,side*3.24,span,.085,.08,white)
+      decal(point,room,7.31,side*3.32,span-.37,1.23,bridgeSign,side===-1?0:2)
+      for(let zone=-1;zone<=1;zone++)decal(point,room+zone*span*.31,8.87,side*3.15,span*.288,1.55,crowd,side===-1?0:2,0x88959f)
     }
   }
   if(track.id==='DE'){
@@ -3615,6 +3842,24 @@ export function surroundings(scene,path,offset,wall,settings={}){
     lotusStands(hairpin.exit+6*bay+13,-1,6,'K','HAIRPIN EXIT')
   }
   scene.userData.spectatorZones=reserved
+  if(monza||track.id==='BE'){
+    for(const [distance,side] of reserved)clearance.reserve(get(Math.round(distance/step)),side,bay*.5+2,25)
+    for(const [distance,edge,extent] of landmarks){
+      const point=get(Math.round(distance/step))
+      for(const side of [-1,1])if(!edge||side===edge)clearance.reserve(point,side,extent+3,edge?32:47)
+    }
+    if(pitPlan)for(const side of [-1,1])clearance.reserve(get(Math.round(pitCenter/step)),side,pitHalf+23,side===infield?67:42)
+    if(track.id==='BE'){
+      const valley=track.landmarks[1].distance
+      for(let distance=valley-93;distance<=valley+255;distance+=12){
+        const point=get(Math.round(distance/step))
+        const climb=T.MathUtils.smoothstep(distance,valley+4,valley+116)
+        const summit=T.MathUtils.smoothstep(distance,valley+152,valley+249)
+        clearance.reserve(point,-1,7,8+10*climb+14*summit)
+        clearance.reserve(point,1,7,6+8*(1-climb)+7*summit)
+      }
+    }
+  }
   const pylonStation=indy?infield*67:istanbul?224:miami?136:zandvoort?159:after+(monza?0:10)
   const pylon=lemans?pitStation(pylonStation,4.51):get(Math.round(pylonStation/step)),pylonEdge=infield*(wall+(indy?9.57:lemans?8.6:3.16))
   const updatePylon=!martinsville&&!nordschleife&&!laguna&&Math.abs(pylon.curve)<0.004&&clear(pylon,pylonEdge,wall+2.15)?timingPylon(pylon,pylonEdge,block,decal,release,track,monza?get(Math.round(-231/step)):null):null
@@ -3721,21 +3966,65 @@ export function surroundings(scene,path,offset,wall,settings={}){
     block(point,edge-side*2.73,roof+1.56,2.31,0.18,1.74,5.96,shadow)
     if(random()>0.64)block(point,edge,roof+6.9,1.9,0.15,8,0.15,steel)
   }
+  function fencePost(point,side,rail){
+    block(point,side*(rail+.06),1.88,0,.12,3.86,.087,shadow)
+    block(point,side*(rail-.18),4.13,0,.092,.97,.081,shadow,side*.52)
+  }
+  function monzaFence(index,point,side,edge){
+    const nextIndex=index+postStep>=count?0:index+postStep,next=get(nextIndex)
+    const [east,base,south]=offset(point,edge-side*.114,0)
+    const [last,end,far]=offset(next,side*(wall-railInset(next,side)-.054),0)
+    const forward=(last-east)*point.rz-(far-south)*point.rx
+    const lateral=(last-east)*point.rx+(far-south)*point.rz
+    const length=Math.hypot(forward,lateral),pitch=Math.atan2(end-base,length)
+    const frame={...point,x:east,y:base,z:south,bank:0,grade:0}
+    for(const height of [1.23,2.51,3.63]){
+      piece(box,structure,frame,lateral/2,height+(end-base)/2,forward/2,.019,.022,Math.hypot(length,end-base),grey,-Math.atan2(lateral,forward),0,pitch)
+      if(nextIndex*step>=after+29&&nextIndex*step<=count*step-before-11){
+        const endEdge=side*(wall-railInset(next,side))
+        block(next,endEdge-.032*side,height,0,.068,.112,.232,0x9ca7af)
+        for(const shift of [-.076,.076])block(next,endEdge-.071*side,height,shift,.031,.048,.047,shadow)
+      }
+    }
+    if(index/postStep%4!==0)return
+    block(point,edge-side*.199,3.936,0,.062,Math.hypot(.398,.875),.087,steel,side*Math.atan2(.398,.875))
+    block(point,edge,3.498,0,.192,.107,.103,grey)
+    for(const height of [1.23,2.51,3.63]){
+      block(point,edge-side*.114,height,.36,.053,.058,.383,steel)
+      for(const tip of [.157,.561])block(point,edge-side*.114,height,tip,.076,.081,.057,shadow)
+    }
+    if(side===1)return
+    block(point,edge+side*.391,1.952,0,.078,Math.hypot(1.74,.782),.091,steel,side*Math.atan2(.782,1.74))
+    block(point,edge+side*.782,1.064,0,.231,.087,.217,grey)
+    block(point,edge+side*.782,.238,0,.163,1.594,.166,steel)
+  }
+  if(glen)for(let index=0;index<count;index++)for(const side of [-1,1]){
+    const station=index*step
+    const before=hasCatchFence(track.id,station-step/2,side),after=hasCatchFence(track.id,station+step/2,side)
+    if(before===after)continue
+    const point=get(index),rail=wall-railInset(point,side)
+    if(index%postStep!==0||!hasCatchFence(track.id,station,side))fencePost(point,side,rail)
+    block(point,side*(rail+.13),2.37,0,.104,2.91,.153,grey)
+    if(settings.quality<=.8)continue
+    for(const level of [1.14,2.41,3.72]){
+      block(point,side*(rail+.053),level,0,.226,.124,.245,steel)
+      for(const end of [-1,1])block(point,side*(rail-.069),level,end*.08,.036,.047,.048,grey)
+    }
+    block(point,side*(rail-.411),4.51,0,.146,.1,.167,steel,side*.52)
+  }
   for(let index=0;index<count;index+=postStep){
     const point=get(index),distance=index*step,serial=index/postStep
     const straight=distance<after+29||distance>count*step-before-(zandvoort?56:11)
     for(const side of [-1,1]){
-      if(hasCatchFence(track.id,distance,side)){
-        const rail=wall-railInset(point,side)
-        block(point,side*(rail+0.06),1.88,0,0.12,3.86,0.087,shadow)
-        block(point,side*(rail-0.18),4.13,0,0.092,0.97,0.081,shadow,side*0.52)
-      }
+      const fenced=hasCatchFence(track.id,distance,side),rail=wall-railInset(point,side)
+      if(fenced)fencePost(point,side,rail)
       if(martinsville||railInset(point,side)<0)continue
-      if(!daytona&&straight&&settings.quality>.8){
-        const edge=side*(wall+.06),glen=track.id==='US5',tint=glen?0x6597ca:0x9ca7af
+      if(fenced&&!daytona&&straight&&settings.quality>.8){
+        const edge=side*(rail+.06),glen=track.id==='US5',tint=glen?0x6597ca:0x9ca7af
         const module=track.length/32
         const clearance=Math.abs((distance+module/2-14)%module-module/2)
         if(track.id!=='US6'||clearance>1.83){
+          if(monza)monzaFence(index,point,side,edge)
           for(const flange of [-1,1])block(point,edge+side*flange*.068,2.33,0,.022,2.72,.154,steel)
           block(point,edge,3.72,0,.186,.22,.204,grey)
           block(point,edge,1.11,0,.245,.173,.266,tint)
@@ -3744,7 +4033,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
             block(point,edge-side*.092,height,0,.068,.112,.232,tint)
             for(const offset of [-.076,.076])block(point,edge-side*.131,height,offset,.031,.048,.047,shadow)
           }
-          for(const height of [.148,.442,.736]){
+          if(!concreteWall(track.id))for(const height of [.148,.442,.736]){
             block(point,edge-side*.181,height,0,.038,.092,.138,tint)
             block(point,edge-side*.204,height,0,.022,.041,.044,grey)
           }
@@ -3759,6 +4048,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
       if(portimao&&straight&&side>0)continue
       if(kyalami&&side>0&&(distance<111||distance>track.length-111))continue
       if(track.id==='DE'&&side<0&&(distance<327||distance>track.length-276))continue
+      const glenSightline=glen&&(!fenced||glenBootClearance(distance))
       if(track.id==='SG'||track.id==='SA'||track.id==='US3'){
         if((!straight||Math.abs(distance-36)>12)&&serial%2===0&&clear(point,side*(wall+0.93),wall)){
           const length=postStep*step*2*(1-side*point.curve*(point.width+3.89))
@@ -3766,12 +4056,12 @@ export function surroundings(scene,path,offset,wall,settings={}){
         }
       }else if(gulf&&!straight&&serial%15===(side===1?3:10)&&clear(point,side*(wall+1.49),wall)){
         details.floodlights(point,side,track.id==='QA'?16.9:14.3)
-      }else if(!gulf&&serial%15===3&&!straight){
+      }else if(!gulf&&!glenSightline&&serial%15===3&&!straight){
         block(point,side*(wall+0.78),4.97,0,0.177,10.22,0.177,steel)
         block(point,side*(wall+0.27),10.14,0,1.32,0.18,0.27,grey,-side*0.21)
         block(point,side*(wall-0.52),10.25,0,0.62,0.44,1.32,white,side*0.29)
       }
-      if(serial%47===17&&!straight&&clear(point,side*(wall+3.31),wall+2)){
+      if(!glenSightline&&serial%47===17&&!straight&&clear(point,side*(wall+3.31),wall+2)){
         block(point,side*(wall+3.31),1.09,0,2.78,2.46,3.06,concrete)
         for(const shift of [-1.38,1.38])block(point,side*(wall+2.19),3.15,shift,0.142,2.41,0.153,white)
         block(point,side*(wall+3.31),4.31,0,3.29,0.25,3.55,red,0,0,true)
@@ -3790,6 +4080,14 @@ export function surroundings(scene,path,offset,wall,settings={}){
         if(serial%6===0&&clear(point,setback,widestWall+61))piece(dune,structure,point,setback,-3,0,28,6+random()*13,59,0xcea878)
       }else{
         if(daytona)continue
+        if(monza){
+          const density=parkDensity(distance,side)
+          const plant=(margin,jitter)=>trees.plant(get(index+Math.round((random()-.5)*jitter/step)),side,wall+margin,null,density)
+          if(!straight&&random()<density)plant(6.5+random()*8.1,4)
+          if(!straight&&random()<.48+.48*density)plant(17+random()*13,7)
+          if(random()<.36+.23*density)plant(36+random()*20,10)
+          continue
+        }
         if(shanghai||track.region==='coast'){
           const grove=Math.sin(distance*0.014+side*1.85)+0.41*Math.sin(distance*0.033+side)
           if(!straight&&grove>0.9&&serial%3===0)treeline(point,side,wall+12+random()*5)
@@ -3810,7 +4108,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
       mesh.setMatrixAt(index,transform)
       mesh.setColorAt(index++,color)
     }
-    mesh.castShadow=casts;mesh.receiveShadow=mat===structure||mat===castStone||mat===glass||mat===roofMetal||crowdMaterials.has(mat)||cityStyles.includes(mat)||!!geo.userData.seats||!!mat.userData.apron
+    mesh.castShadow=casts;mesh.receiveShadow=mat===structure||mat===castStone||mat===glass||mat===roofMetal||crowdMaterials.has(mat)||cityStyles.includes(mat)||!!geo.userData.seats||!!geo.userData.bleacher||!!mat.userData.apron
     const reach=geo.userData.drawDistance??(geo.userData.crew?295:crowdMaterials.has(mat)?425:scene.fog.density>0.003?587:1050)
     mesh.computeBoundingSphere()
     if(geo.userData.terraceSupport)supports.push(mesh)
@@ -3820,24 +4118,32 @@ export function surroundings(scene,path,offset,wall,settings={}){
     }
     const {center,radius}=mesh.boundingSphere
     const near=geo.userData.seats?reach:geo.userData.crew?76:geo===terraces.terrace?106:128
-    distantBatches.push({mesh,geo,grandstand,east:center.x,south:center.z,limit:((geo.userData.seats?425:reach)+radius)**2,detail:(radius+near)**2,
+    distantBatches.push({mesh,geo,mat,grandstand,east:center.x,south:center.z,limit:((geo.userData.seats?425:reach)+radius)**2,detail:(radius+near)**2,
       fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.length+fine.length,coarse:items.length})
     scene.add(mesh)
   }
-  if(laguna)scene.userData.fitWoodlandRoots=groundAt=>{
-    for(const {geo,mesh} of distantBatches){
+  if(laguna||glen||monza||track.id==='BE')scene.userData.fitWoodlandRoots=groundAt=>{
+    for(const batch of distantBatches){
+      const {geo,mesh}=batch
       if(!geo.userData.woodland||!geo.userData.near)continue
       let altered=false
       for(let index=0;index<mesh.count;index++){
         mesh.getMatrixAt(index,matrix)
         const transform=matrix.elements,ground=groundAt(transform[12],transform[14])
         if(!Number.isFinite(ground))continue
-        if(transform[13]<=ground)continue
+        if(Math.abs(transform[13]-ground)<.00005)continue
         transform[13]=ground
         mesh.setMatrixAt(index,matrix)
         altered=true
       }
-      if(altered){mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere()}
+      if(altered){
+        mesh.instanceMatrix.needsUpdate=true
+        mesh.computeBoundingSphere()
+        const {center,radius}=mesh.boundingSphere
+        batch.east=center.x;batch.south=center.z
+        batch.limit=((geo.userData.drawDistance??758)+radius)**2
+        batch.detail=(radius+128)**2
+      }
     }
     delete scene.userData.fitWoodlandRoots
   }
@@ -3888,7 +4194,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     details.crew?.driver.value.set(sim.x,sim.z,sim.clock)
     const startArea=daytona||martinsville||sim.index*step<after+185||sim.index*step>track.length-before-185
     if(reserved.length||startArea)details.wind(sim.clock)
-    if(startArea||laguna&&Math.abs(sim.index*step-856)<180)details.screen(sim)
+    if(startArea||laguna&&Math.abs(sim.index*step-856)<180||glen&&Math.abs(sim.index*step-innerLoopSite)<330)details.screen(sim)
     if((lastEast-sim.x)**2+(lastSouth-sim.z)**2<12**2)return
     lastEast=sim.x;lastSouth=sim.z
     for(const batch of distantBatches){
@@ -3898,6 +4204,11 @@ export function surroundings(scene,path,offset,wall,settings={}){
       if(batch.geo===terraces.terrace){
         if(distance<batch.detail)batch.mesh.geometry=batch.geo
         else if(distance>batch.detail*1.12)batch.mesh.geometry=terraces.distant
+        continue
+      }
+      if(batch.geo.userData.bleacher){
+        if(distance<batch.detail){batch.mesh.geometry=batch.geo;batch.mesh.material=batch.mat}
+        else if(distance>batch.detail*1.12){batch.mesh.geometry=batch.geo.userData.bleacher;batch.mesh.material=structure}
         continue
       }
       if(batch.geo.userData.crew){

@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadInterior} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,liftingWing,marking,honeycomb,blend} from './coachkit.js'
 
 const taycan=[
   [-2.453,0.829,0.582,0.621,0.098],[-2.349,0.897,0.628,0.708,0.091],[-2.112,0.952,0.683,0.819,0.084],
@@ -37,35 +37,62 @@ export function fastback(config){
     ...interior,
     crease:(depth,ratio)=>hump((depth+1.694)/0.726)*(0.017*hump((ratio-0.245-0.173*(depth+2.354))*31)-(turbo?0.034:0.012)*hump((ratio-0.482)*10.317)),
     scallop:(depth,level)=>hump(depth/1.546)*(0.017*hump((level-0.789-depth*0.048)*37)-(turbo?0.057:0.035)*hump((level-0.418-0.042*depth)*6.2)+0.012*hump((level-0.266)*18)),
-    fascia:(end,level,ratio)=>end<0?(turbo?0.039:0.054)*hump((level-0.429)*6.571)-0.028*hump((level-0.229)*8.743):0.039*hump((level-0.433)*8.029)-0.024*hump((level-0.611)*8.287)*(1-ratio)
+    fascia:(end,level,ratio)=>end<0?(turbo?0.039:0.054)*hump((level-0.429)*6.571)-0.028*hump((level-0.229)*8.743):0.039*hump((level-0.433)*8.029)-0.024*hump((level-0.611)*8.287)*(1-ratio),
+    bumperShape(point,depth,ratio){
+      const rear=depth>0
+      const curl=ease((Math.abs(depth)-2.057)/0.336)*ease((ratio-0.733)/0.267)*ease(((rear?0.801:0.488)-point[1])/0.172)
+      const taper=ease((depth-2.052)/0.353)*ease((0.434-point[1])/0.29)
+      point[0]*=1-0.054*curl-0.032*taper
+      point[1]+=taper**2*(0.023+0.051*ratio**4)
+      point[2]-=curl*(rear?0.064:-0.049)+taper*(0.091+0.039*ratio**2)
+      return point
+    }
   })
   const {inlet,lens,grate,carbon,grid,trim,oval,block,border,duct,cap,wall,face,cabin,mirror,nose,tail}=kit
   const ruby=steel(0x690610,0.497,0.142),smoke=steel(0x2a323f,0.714,0.139),brass=steel(0xb49a74,0.712,0.179)
   const bands=turbo?[[-1.168,-1.087,black],[-1.087,-0.178,glass],[-0.178,-0.153,black],[-0.153,0.907,paint],[0.907,0.939,black],[0.939,1.993,glass],[1.993,2.114,paint]]:[[-1.106,-1.046,black],[-1.046,-0.172,glass],[-0.172,-0.134,black],[-0.134,0.944,glass],[0.944,0.983,black],[0.983,2.087,glass],[2.087,2.157,paint]]
-  const {roof,pillar}=cabin(top,bands,depth=>0.232*hump((depth+1.034)*2.45)-0.103*hump((depth-1.616)*2.153),depth=>0.889-0.127*ease((depth-1.179)/0.848),turbo?0.069:0.058)
+  const {roof,pillar,doorJoints}=cabin(top,bands,depth=>0.232*hump((depth+1.034)*2.45)-0.103*hump((depth-1.616)*2.153),depth=>0.889-0.127*ease((depth-1.179)/0.848),turbo?0.069:0.058)
   interior.fit(kit,roof,pillar)
   const opening=(along,ratio,push=0)=>face(-1,(along*2-1)*(turbo?0.584-0.079*ratio:0.678-0.127*ratio),0.158+ratio*(turbo?0.188:0.128)+0.012*wave(along),0.013+push)
-  duct(opening,35,6,carbon,0.01)
+  const screen=low?inlet:honeycomb(turbo?54:48)
+  grid(screen,46,13,opening);border(carbon,0.01,opening,41,11)
   for(const level of [0.333,0.667])trim(grate,0.009,along=>opening(along,level,0.008),39)
   const diffuser=(along,ratio)=>face(1,along*2-1,0.121+(turbo?0.231:0.145)*ratio+0.057*(2*along-1)**6,0.019+0.012*ratio)
   grid(carbon,62,16,diffuser);border(carbon,0.012,diffuser,58,12)
-  const plate=(along,ratio)=>face(1,0.601*(along-0.5),(turbo?0.497:0.594)+0.152*ratio,0.015)
+  const plate=(along,ratio)=>[0.471*(along-0.5),(turbo?0.497:0.594)+0.136*ratio,tail+(turbo?0.044:0.017)-0.009*ratio]
   grid(black,26,9,plate);border(grate,0.009,plate)
   kit.showPlate(plate)
+  if(!low){
+    const pocket=(along,ratio)=>face(1,(along*2-1)*(0.376+0.071*ratio),(turbo?0.472:0.568)+0.187*ratio,0.003)
+    border(grate,0.002,pocket,41,13)
+    oval(lens,face(1,0,turbo?0.661:0.756,0.014),[0.016,0.011,0.009])
+  }
   const lip=(along,ratio)=>{
-    const across=along*2-1,point=cap(across<0?-1:1,tail-(turbo?0.176:0.092)*(1-ratio),Math.abs(across)*(turbo?0.867:0.919),0.011+(turbo?0.081:0.027)*ratio**1.45)
+    const across=along*2-1,point=cap(across<0?-1:1,tail-(turbo?0.176:0.092)*(1-ratio),Math.abs(across)*(turbo?0.867:0.919),0.011+(turbo?0.004:0.027)*ratio**1.45)
     point[2]+=ratio*0.018;return point
   }
-  grid(carbon,62,14,lip);border(carbon,0.008,lip,56,13)
+  const bridge=(along,ratio,push=0)=>face(1,2*along-1,0.788+0.073*ratio-0.027*(2*along-1)**6,0.014+push)
   if(turbo){
-    grid(carbon,57,4,(along,ratio)=>{const point=lip(along,1);point[1]+=ratio*0.018;return point})
-    const bridge=(along,ratio,push=0)=>face(1,2*along-1,0.788+0.073*ratio-0.027*(2*along-1)**6,0.014+push)
+    const moving=liftingWing(config,kit,lip,{rise:0.088,angle:0.197,start:94,spacing:0.225,edge:carbon})
+    moving(()=>{
+      const gurney=(along,ratio)=>{const point=lip(along,1);point[1]+=ratio*0.018;return point}
+      grid(carbon,57,4,gurney)
+      trim(grate,0.0028,along=>gurney(along,1),55)
+    })
     grid(ruby,69,8,bridge);border(smoke,0.007,bridge,63,8)
     trim(red,0.01,along=>bridge(along,0.789,0.009),64)
-    if(!low)for(let segment=0;segment<7;segment++)trim(silver,0.003,along=>bridge(0.379+0.037*segment+0.019*along,0.329,0.009),4)
+    if(!low){
+      marking(grid,silver,'PORSCHE',(along,ratio)=>bridge(0.357+0.286*along,0.524-0.359*ratio,0.009),0.839)
+      marking(grid,smoke,'TURBO GT',(along,ratio)=>face(1,(along-0.5+0.043*(1-ratio))*0.256,0.742-0.038*ratio,0.009))
+      for(let index=0;index<26;index++)for(const side of [-1,1]){
+        const station=0.5+side*(0.181+index*0.012)
+        trim(red,0.0017,ratio=>bridge(station+side*0.004*ratio,0.193+0.352*ratio,0.006),5)
+      }
+    }
     const badge=cap(1,nose+0.061,0,0.008)
     oval(brass,badge,[0.029,0.012,0.038]);oval(black,[0,badge[1]+0.007,badge[2]],[0.016,0.009,0.024])
   }else{
+    grid(carbon,62,14,lip);border(carbon,0.008,lip,56,13)
     const rearStrip=(along,ratio)=>face(1,0.977*(along*2-1),0.829+0.04*ratio+0.024*wave(along),0.018)
     grid(smoke,54,6,rearStrip);border(black,0.004,rearStrip,47,5)
     const upper=(along,ratio)=>face(-1,(2*along-1)*0.544,0.548+0.038*ratio+0.025*(2*along-1)**2,0.013)
@@ -75,30 +102,42 @@ export function fastback(config){
       trim(silver,0.006,along=>badge(2*along-1,0.569+0.161*wave(along)),17)
       grid(silver,9,11,(along,ratio)=>badge((2*along-1)*(0.049+0.219*ratio),-0.677+1.268*ratio))
     }
+    if(!low){
+      const plaque=(along,ratio,push=0)=>face(1,0.524+0.174*along,0.712-0.052*ratio,0.013+push)
+      grid(smoke,11,5,plaque);border(black,0.002,plaque,11,5)
+      marking(grid,silver,'PLAID',(along,ratio)=>plaque(0.084+0.832*along,0.212+0.607*ratio,0.004))
+    }
   }
   for(const side of [-1,1]){
     const panel=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.011:0)+push)
     grid(glass,79,24,panel);border(black,0.012,panel,65,24)
     trim(carbon,0.012,along=>roof(side,mix(turbo?-1.069:-1.024,1.443,along),0.989,0.003),59)
     trim(black,0.004,along=>roof(side,mix(-1.023,-0.186,along),0.944,0.003),29)
-    const post=(along,ratio)=>pillar(side,0.207+0.117*along+0.064*ratio,0.061+0.866*ratio,0.017)
-    grid(carbon,9,27,post);border(black,0.005,post,7,21)
-    trim(carbon,0.011,ratio=>pillar(side,0.787+0.288*ratio,0.055+0.811*ratio,0.017),22)
+    interior.post(kit,pillar,side,0.2655,0.3295,0.117,carbon)
+    interior.post(kit,pillar,side,0.787,1.075,0.026,carbon)
     trim(black,0.008,along=>panel(along,0.958,0.006),53)
     mirror(side,pillar(side,-0.781,0.882),[side*(turbo?1.013:1.006),turbo?0.998:1.04,-0.671],1.01,turbo?carbon:paint)
-    for(const seam of [-0.929,0.349,1.094]){
-      const start=seam>1?0.721:seam===0.349?0.224:-0.968
-      trim(black,0.003,ratio=>wall(side,mix(start,seam,ratio)+(seam>1?0.056:0.017)*wave(ratio),0.218+(turbo?0.606:0.643)*ratio+0.038*seam*ratio,0.003),33)
-      trim(black,0.003,ratio=>cap(side,seam,0.891+0.109*ratio,0.004),17)
-    }
-    trim(black,0.003,along=>wall(side,mix(-0.969,0.723,along),0.218,0.004),43)
-    for(const depth of [0.037,0.877]){
-      const handle=along=>wall(side,depth+0.153*along,(turbo?0.777:0.823)+0.04*depth,0.007)
-      trim(black,0.015,handle,13);trim(turbo?paint:smoke,0.011,along=>{const point=handle(along);point[0]+=side*0.007;return point},13)
-    }
+    const hinge=turbo?[-0.946,-0.877,-0.951,0.007]:[-0.968,-0.929,-0.951]
+    doorJoints(side,0.218,[hinge,[0.224,0.349,0.3295],[0.721,1.094,1.075,0.056]])
+    for(const depth of [0.037,0.877])roadHandle(config,kit,wall,side,depth,(turbo?0.777:0.823)+0.04*depth,0.153,turbo?paint:smoke,'flush')
     trim(black,0.003,along=>cap(side,mix(nose,-1.123,along),0.387+0.257*along+0.027*wave(along),0.003),47)
-    const rearCorner=(along,ratio)=>wall(side,mix(tail-0.366,tail,along),(turbo?0.767:0.779)+ratio*(turbo?0.069:0.119)+0.037*(1-along),0.01)
-    grid(ruby,27,11,rearCorner);trim(red,0.008,along=>rearCorner(along,0.734),26)
+    const lamp=(along,ratio,push=0)=>face(1,side*(0.337+0.663*along),0.761+0.133*ratio+0.031*wave(along),0.025+push)
+    const rearCorner=(along,ratio,push=0)=>{
+      const taper=ease((0.406-along)/0.406)
+      const level=0.761+(turbo?0.073:0.133)*ratio+0.033*(1-along)+taper*(turbo?0.047:0.082)*(1-ratio)
+      return wall(side,mix(tail-0.366,tail,along),level,0.01+push)
+    }
+    const elbow=(along,ratio,push=0)=>{
+      const start=rearCorner(1,ratio,push),end=turbo?bridge(0.5+0.5*side,ratio,push):lamp(1,ratio,push)
+      const corner=[start[0],start[1],end[2]]
+      return blend(blend(start,corner,along),blend(corner,end,along),along)
+    }
+    grid(ruby,27,11,rearCorner);grid(ruby,8,11,elbow)
+    for(const level of turbo?[0.789]:[0.199,0.843]){
+      trim(red,0.008,along=>rearCorner(along,level,0.008),26)
+      trim(red,0.008,along=>elbow(along,level,0.008),8)
+    }
+    for(const edge of [0,1])trim(smoke,0.004,along=>rearCorner(along,edge),26)
     if(turbo){
       const light=(along,ratio,lift=0)=>cap(side,-2.334+0.227*along+0.146*ratio,0.483+0.076*along+(0.401-0.069*along)*ratio,0.008+lift)
       grid(lens,28,32,light);border(smoke,0.009,light,24,28)
@@ -106,9 +145,13 @@ export function fastback(config){
         trim(white,0.009,ratio=>light(level,offset+0.275*ratio,0.011),17)
         trim(silver,0.004,ratio=>light(level+0.077,offset+0.257*ratio,0.007),17)
       }
-      for(let cell=0;cell<5;cell++)oval(white,light(0.47,0.263+0.122*cell,0.01),[0.012,0.007,0.014])
+      for(let cell=0;cell<5;cell++){
+        const matrix=(along,ratio,push=0)=>light(0.424+0.146*along,0.187+0.13*cell+0.106*ratio,0.009+push)
+        grid(grate,6,5,matrix);border(smoke,0.0015,matrix,6,5)
+        if(!low)for(let segment=0;segment<3;segment++)grid(white,4,3,(along,ratio)=>matrix(0.119+0.762*along,0.043+0.316*segment+0.244*ratio,0.004))
+      }
       const cheek=(along,ratio,push=0)=>face(-1,side*(0.604+0.361*along+0.177*ratio*(1-along)),0.173+0.274*ratio+0.089*along,0.011+push)
-      duct(cheek,11,9,carbon,0.01)
+      grid(screen,21,16,cheek);border(carbon,0.01,cheek)
       trim(carbon,0.021,along=>cheek(along,0.37,0.019),25)
       trim(carbon,0.014,ratio=>cheek(0.789,ratio,0.019),17)
       const blade=(along,ratio)=>wall(side,mix(nose,-1.878,along),0.121+0.054*ratio+0.101*along**2,0.006+0.056*wave(ratio))
@@ -122,10 +165,12 @@ export function fastback(config){
       grid(lens,24,38,eye);border(black,0.007,eye,21,33)
       trim(white,0.01,ratio=>eye(0.886-0.142*wave(ratio),ratio,0.012),36)
       trim(white,0.008,ratio=>eye(0.098+0.121*wave(ratio),ratio*0.643,0.01),24)
-      for(let element=0;element<3;element++)oval(white,eye(0.454,0.293+element*0.182,0.015),[0.022,0.01,0.021])
+      for(let element=0;element<3;element++){
+        const beam=(angle,radius,lift=0)=>eye(0.454+0.152*radius*Math.sin(2*Math.PI*angle),0.293+element*0.182+0.067*radius*Math.cos(2*Math.PI*angle),0.013+lift)
+        kit.headlamp(beam,white)
+      }
       const port=(along,ratio,push=0)=>face(-1,side*(0.696+0.259*along+0.088*ratio*(1-along)),0.192+0.109*ratio+0.064*along,0.011+push)
       duct(port,9,5,black,0.01);trim(white,0.007,along=>port(0.131+0.774*along,0.729,0.013),17)
-      const lamp=(along,ratio,push=0)=>face(1,side*(0.337+0.651*along),0.761+0.133*ratio+0.031*wave(along),0.025+push)
       grid(ruby,37,12,lamp);border(smoke,0.008,lamp,33,12)
       trim(red,0.011,along=>lamp(along,0.843,0.008),31);trim(red,0.011,along=>lamp(along,0.199,0.008),32)
       trim(red,0.011,ratio=>lamp(0.051,0.199+0.644*ratio,0.008),11)

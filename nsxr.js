@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.222,0.793,0.453,0.468,0.054],[-2.141,0.813,0.51,0.549,0.055],[-1.93,0.848,0.594,0.664,0.059],
@@ -18,7 +18,7 @@ export function nsxr(config){
   const widthAtVent=depth=>(0.262+0.109*ease((depth+1.851)*2.601))*ease((depth+1.851)*26)*ease((-1.451-depth)*21)
   const kit=coachkit(config,{body,floor:0.147,front:0.196,back:0.109,
     opening:depth=>widthAtVent(depth)+(low?0:0.873*ease((depth-cowl+0.081)/0.081)*ease((divider-depth+0.071)/0.071)),
-    glazing:{windowUV,columns:63,rows:26,color:0x1e3441,opacity:0.366,metalness:0.347,roughness:0.094,frame:black},
+    glazing:{windowUV,columns:63,rows:26,road:true,sensors:false,color:0x1e3441,opacity:0.366,metalness:0.347,roughness:0.094,frame:black},
     crease:(depth,ratio)=>0.013*hump((ratio-0.512)*19)*hump((depth+1.543)/0.619)+0.033*ease((depth-1.624)*3.7)*ease((ratio-0.672)*5.9),
     scallop:(depth,level)=>0.013*hump((level-0.501-depth*0.041)*52)-0.038*hump((depth-0.271)/0.563)*hump((level-0.361)*6.63),
     fascia:(end,level,across)=>end<0?0.04*hump((level-0.359)*10):0.046*hump((level-0.47)*11)-0.029*hump((level-0.488)*13)*ease((0.379-across)*9)
@@ -26,7 +26,9 @@ export function nsxr(config){
   const {carbon,inlet,lens,grate,grid,trim,oval,border,outlet,cap,wall,face,mirror,cabin,nose}=kit
   const mesh=low?inlet:honeycomb(62),reflector=steel(0xabb1b4,0.617,0.147)
   const ruby=steel(0x810416,0.478,0.151),ember=steel(0xde7c12,0.4,0.138)
-  const {roof,pillar}=cabin(canopy,[[-1.213,-1.094,black],[-1.094,-0.247,glass],[-0.247,0.496,black],[0.496,1.547,glass],[1.547,1.628,paint]],depth=>0.216*hump((depth+1.119)*2.31)-0.12*hump((depth-1.367)*2.146),depth=>0.873-0.095*ease((depth-0.884)/0.745),0.048)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.213,-1.094,black],[-1.094,-0.247,glass],[-0.247,0.496,black],[0.496,1.547,glass],[1.547,1.628,paint]],depth=>0.216*hump((depth+1.119)*2.31)-0.12*hump((depth-1.367)*2.146),depth=>0.873-0.095*ease((depth-0.884)/0.745),0.048)
+  const frames=roadWindow(config,windowUV,63,26)
+  frames.frame(kit,pillar)
   if(!low)coupeCabin(kit,{roof,pillar,black,white,silver,cowl,divider,seatDepth:0.051,center:0.331,rightHand:true,height:1.031,dashLevel:0.662,frontHeader:-0.213,rearHeader:0.521,rearEnd:1.489,midEngine:true,accent:steel(0xb62329,0.071,0.643)})
   const grille=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.504-0.109*ratio-0.022*ratio**5),0.213+0.181*ratio,0.009+push)
   grid(mesh,48,17,grille);border(grate,0.006,grille,42,16)
@@ -36,7 +38,7 @@ export function nsxr(config){
     const plate=(along,ratio)=>face(-1,(0.5-along)*0.441,0.273+0.149*ratio,0.026)
     grid(black,28,9,plate);border(carbon,0.004,plate)
     marking(grid,white,'NSX',(along,ratio)=>face(-1,0.145-0.172*along,0.373-0.041*ratio,0.03),1.021)
-    marking(grid,red,'R',(along,ratio)=>face(-1,-0.045-0.076*along,0.384-0.063*ratio,0.03),1.237)
+    marking(grid,ruby,'R',(along,ratio)=>face(-1,-0.045-0.076*along,0.384-0.063*ratio,0.03),1.237)
   }
   const vent=(along,ratio)=>{
     const depth=-1.852+ratio*0.402,across=2*along-1
@@ -69,19 +71,21 @@ export function nsxr(config){
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.013:0)
     if(low)grid(black,106,19,(along,ratio)=>pillar(side,mix(-1.09,1.465,along),ratio,0.005))
     grid(glass,63,26,window);border(black,0.009,window,59,22)
-    grid(black,6,26,(along,ratio)=>pillar(side,0.347+0.042*along+ratio*0.099,0.024+ratio*0.943,0.021))
+    frames.post(kit,pillar,side,0.368,0.467,0.042)
     trim(black,0.013,along=>roof(side,mix(-1.079,1.487,along),0.982,0.004),63)
     trim(black,0.009,along=>roof(side,mix(-1.062,-0.216,along),0.94,0.003),33)
-    if(!low)for(let strip=0;strip<12;strip++)trim(lens,0.0016,ratio=>roof(side,0.597+strip*0.079,ratio,0.003),18)
     mirror(side,pillar(side,-0.691,0.909),[0.912*side,0.802,-0.576],0.876,black)
-    for(const edge of [-0.723,0.672])trim(black,0.003,along=>wall(side,edge+0.029*wave(along),0.218+(0.46+0.033*edge)*along,0.004),26)
-    trim(black,0.0029,along=>wall(side,mix(-0.722,0.673,along),0.218,0.005),35)
+    doorJoints(side,0.244,[[-0.723,-0.723,-0.967,0.029],[0.682,0.779,0.467,0.081]])
     trim(grate,0.003,along=>wall(side,mix(-0.918,0.813,along),0.594+0.062*along,0.005),36)
-    trim(carbon,0.017,along=>pillar(side,0.522+0.081*along,0.719+0.159*along,0.019),12)
+    const pocket=(along,ratio,push=0)=>pillar(side,0.465+0.075*along+0.063*ratio,0.534+0.329*ratio,0.01+push)
+    grid(inlet,10,14,pocket);border(black,0.003,pocket,10,14)
+    const lever=(along,ratio)=>pocket(0.218+0.562*along,0.073+0.846*ratio,0.005+0.009*wave(along)*wave(ratio))
+    grid(carbon,9,13,lever);border(grate,0.0018,lever,8,11)
+    if(!low)oval(silver,pocket(0.499,0.811,0.017),[0.002,0.005,0.005])
     oval(ember,wall(side,-0.935,0.598,0.008),[0.007,0.015,0.037])
     if(side===-1)trim(grate,0.002,around=>{
       const shape=value=>Math.sign(value)*Math.abs(value)**0.55
-      return wall(side,0.876+0.089*shape(Math.cos(2*Math.PI*around)),0.763+0.058*shape(Math.sin(2*Math.PI*around)),0.004)
+      return wall(side,0.898+0.086*shape(Math.cos(2*Math.PI*around)),0.763+0.058*shape(Math.sin(2*Math.PI*around)),0.004)
     },42)
     const sidevent=(along,ratio,push=0)=>{
       const depth=mix(0.159+0.072*ratio,0.645+0.112*ratio+0.047*wave(ratio),along)
@@ -113,8 +117,8 @@ export function nsxr(config){
     grid(reflector,15,8,signal);border(ruby,0.005,signal,15,8)
     if(!low)for(let rib=1;rib<9;rib++)trim(silver,0.0012,ratio=>signal(rib/9,ratio,0.003),9)
     const brake=(along,ratio,push=0)=>rear(0.5+side*(0.207+0.174*along),0.091+0.66*ratio,0.007+push)
-    grid(red,20,9,brake);border(ruby,0.006,brake,16,9)
-    if(!low)for(let rib=1;rib<14;rib++)trim(ruby,0.0014,ratio=>brake(rib/14,ratio,0.003),9)
+    grid(red,20,9,brake);border(ruby,0.0034,brake,16,9)
+    if(!low)for(let rib=1;rib<14;rib++)trim(ruby,0.0009,ratio=>brake(rib/14,ratio,0.001),9)
     const marker=(around,ratio,push=0)=>rear(0.5+side*(0.438+0.032*ratio*Math.cos(2*Math.PI*around)),0.408+0.358*ratio*Math.sin(2*Math.PI*around),0.008+push)
     grid(ember,39,6,marker);trim(ruby,0.004,around=>marker(around,1,0.003),36)
     trim(paint,0.009,along=>face(1,side*along,0.585+0.008*along,0.005),31)

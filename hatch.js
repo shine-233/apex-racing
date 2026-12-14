@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadInterior} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,blend,honeycomb,marking} from './coachkit.js'
 
 const miniBody=[
   [-1.929,0.721,0.788,0.807,0.112],[-1.851,0.793,0.843,0.879,0.098],[-1.672,0.839,0.892,0.907,0.077],
@@ -35,12 +35,22 @@ export function hatch(config){
     ...interior,
     crease:(depth,ratio)=>0.009*hump((ratio-0.571-0.209*(depth+1.766))*31)*hump((depth+1.375)/0.49),
     scallop:(depth,level)=>0.012*hump((level-0.832-depth*0.043)*36)-0.027*hump((level-0.401)*6.662)*hump(depth/0.926),
-    fascia:(end,level)=>end<0?0.02*hump((level-0.396)*7)-0.033*hump((level-0.271)*7):0.043*hump((level-0.497)*6)
+    fascia:(end,level)=>end<0?0.02*hump((level-0.396)*7)-0.033*hump((level-0.271)*7):0.043*hump((level-0.497)*6),
+    bumperShape(point,depth,ratio){
+      const rear=depth>0,extent=ease((Math.abs(depth)-(mini?1.683:1.858))/0.249)
+      const bend=extent*ease((ratio-0.652)/0.348)*ease(((rear?0.613:0.539)-point[1])/0.196)
+      const skirt=extent*ease((0.431-point[1])/0.304)
+      point[0]*=1-(mini?0.064:0.037)*bend-0.022*skirt
+      point[2]+=(rear?-1:1)*(0.053*bend+(rear?0.086:0.014)*skirt)
+      point[1]+=skirt**2*(0.012+0.039*ratio**4)
+      return point
+    }
   })
   const {carbon,inlet,lens,grate,grid,trim,line,oval,border,duct,outlet,cap,wall,face,mirror,cabin,nose}=kit
   const ruby=steel(0x6b0716,0.432,0.128),stripe=steel(0xd0091b,0.313,0.186)
+  const mesh=low?inlet:honeycomb(mini?39:28)
   const bands=mini?[[-0.743,-0.687,black],[-0.687,-0.291,glass],[-0.291,1.614,carbon],[1.614,1.658,black],[1.658,1.841,glass],[1.841,1.872,black]]:[[-0.994,-0.901,black],[-0.901,-0.127,glass],[-0.127,-0.097,black],[-0.097,1.689,paint],[1.689,1.742,black],[1.742,1.982,glass],[1.982,2.023,paint]]
-  const {roof,pillar}=cabin(mini?miniRoof:golfRoof,bands,depth=>(mini?0.142:0.187)*hump((depth+(mini?0.711:0.974))*2.416)-0.078*hump((depth-1.906)*2.267),()=>mini?0.908:0.881,mini?0.029:0.048)
+  const {roof,pillar,doorJoints}=cabin(mini?miniRoof:golfRoof,bands,depth=>(mini?0.142:0.187)*hump((depth+(mini?0.711:0.974))*2.416)-0.078*hump((depth-1.906)*2.267),()=>mini?0.908:0.881,mini?0.029:0.048)
   interior.fit(kit,roof,pillar)
   const spoiler=(along,ratio)=>{
     const across=2*along-1,point=roof(across<0?-1:1,mini?1.544:1.626,Math.abs(across),mini?0.013:0.015)
@@ -51,23 +61,36 @@ export function hatch(config){
   if(low)trim(black,0.012,along=>roof(1,mini?1.813:1.948,0.011+0.638*along,0.026),22)
   if(mini){
     const main=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.697-0.121*(2*ratio-1)**4),0.289+0.348*ratio+0.031*wave(along)*(2*ratio-1),0.013+push)
-    duct(main,29,11,silver,0.016)
+    grid(mesh,51,21,main);border(silver,0.016,main,45,17)
     trim(grate,0.021,along=>main(along,0.379,0.018),37)
+    if(!low){
+      marking(grid,stripe,'S',(along,ratio)=>main(0.271-0.064*along+0.014*ratio,0.803-0.128*ratio,0.011),1.344)
+      marking(grid,silver,'COOPER',(along,ratio)=>face(1,0.297+0.224*along,0.727-0.034*ratio,0.011))
+      marking(grid,stripe,'S',(along,ratio)=>face(1,0.545+0.065*along-0.009*ratio,0.733-0.047*ratio,0.011),1.374)
+    }
     const lower=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.661+0.031*ratio),0.163+0.079*ratio,0.011+push)
     duct(lower,24,3,carbon,0.008)
     const slit=(along,ratio)=>cap(along<0.5?-1:1,-1.789+0.077*ratio,Math.abs(along*2-1)*0.258,0.007)
     grid(inlet,26,6,slit);border(carbon,0.008,slit,24,6)
     for(const end of [-1,1]){
       const point=face(end,0,end<0?0.739:0.861,0.029)
-      line(silver,0.009,[point[0]-0.121,point[1],point[2]],[point[0]+0.121,point[1],point[2]])
+      for(const side of [-1,1])for(let row=0;row<4;row++){
+        const height=point[1]+0.021-row*0.013
+        line(silver,0.004,[side*0.029,height,point[2]],[side*(0.12-0.013*row),height,point[2]])
+      }
       oval(silver,point,[0.042,0.042,0.011]);oval(black,[0,point[1],point[2]+end*0.008],[0.036,0.036,0.008])
+      if(!low)marking(grid,silver,'MINI',(along,ratio)=>[end*(along-0.5)*0.052,point[1]+0.015*(0.5-ratio),point[2]+0.017*end])
     }
   }else{
     const grille=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.881+0.029*ratio),0.162+0.052*(2*along-1)**6+0.309*ratio,0.013+push)
-    duct(grille,49,11,carbon,0.012)
+    grid(mesh,61,24,grille);border(carbon,0.012,grille,51,15)
     const strip=(along,ratio,push=0)=>face(-1,(along*2-1)*0.536,0.562+ratio*0.143,0.016+push)
     grid(inlet,44,11,strip);trim(stripe,0.008,along=>strip(along,0.832,0.012),38)
-    trim(white,0.005,along=>strip(along,0.471,0.009),38)
+    for(const side of [-1,1])trim(white,0.005,along=>strip(0.5+side*(0.087+0.337*along),0.471,0.009),21)
+    if(!low){
+      marking(grid,stripe,'GTI',(along,ratio)=>strip(0.288-0.171*along+0.012*ratio,0.408-0.236*ratio,0.013),1.178)
+      marking(grid,stripe,'GTI',(along,ratio)=>face(1,-0.109+0.218*along-0.01*ratio,0.731-0.043*ratio,0.015),1.192)
+    }
     for(const end of [-1,1]){
       const badge=face(end,0,end<0?0.64:0.808,0.044)
       oval(black,badge,[0.072,0.072,0.012])
@@ -87,22 +110,14 @@ export function hatch(config){
     }
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?(mini?0.013:0.009):0)
     grid(glass,77,24,window);border(black,0.012,window,68,23)
-    for(const edge of mini?[0.437]:[0.227,0.988])grid(black,7,22,(along,ratio)=>pillar(side,edge+0.098*along+0.042*ratio,0.046+0.919*ratio,0.023))
+    for(const edge of mini?[0.437]:[0.227,0.988])interior.post(kit,pillar,side,edge+0.049,edge+0.091,0.098)
     trim(mini?black:paint,0.016,along=>roof(side,mix(mini?-0.682:-0.912,mini?1.794:1.943,along),0.991,0.003),63)
     mirror(side,pillar(side,mini?-0.559:-0.627,0.921),[side*(mini?0.936:0.951),1.062,mini?-0.497:-0.551],0.94,mini?carbon:paint)
-    const edges=mini?[-0.669,0.541]:[-0.769,0.321,1.128]
-    for(const edge of edges){
-      trim(black,0.003,along=>{
-        const depth=edge>1?edge-0.219*ease((0.774-along)*2.779):edge+0.011*wave(along)
-        return wall(side,depth,mix(0.213,kit.deck(depth,1),along),0.003)
-      },32)
-      trim(black,0.003,ratio=>cap(side,edge,0.879+0.121*ratio,0.004),15)
-    }
-    trim(black,0.003,along=>wall(side,mix(edges[0],mini?0.541:0.909,along),0.213,0.004),32)
+    const sill=depth=>0.225+0.027*((depth-kit.startDoor)/(kit.endDoor-kit.startDoor))**4
+    doorJoints(side,sill,mini?[[-0.669,-0.669,-0.596],[0.541,0.541,0.528]]:[[-0.769,-0.769,-0.738],[0.321,0.321,0.318],[0.909,1.128,1.079,0.039]])
     for(const edge of mini?[0.288]:[0.073,0.844]){
       const level=kit.deck(edge,1)-0.062
-      trim(black,0.017,along=>wall(side,edge+0.152*along,level,0.008),13)
-      trim(mini?silver:paint,0.014,along=>wall(side,edge+0.152*along,level+0.009,0.015),13)
+      roadHandle(config,kit,wall,side,edge,level,0.152,mini?silver:paint)
     }
     if(mini){
       for(const end of [-1,1]){
@@ -118,7 +133,14 @@ export function hatch(config){
       grid(lens,54,12,head)
       grid(paint,54,7,(around,ratio)=>{const point=head(around,1);point[2]+=0.152*ratio;point[1]-=ratio*0.056;return point})
       for(const [material,size,gauge] of [[silver,1,0.012],[black,0.894,0.013],[white,0.764,0.011],[silver,0.423,0.006]])trim(material,gauge,around=>head(around,size,0.011),51)
-      grid(white,32,5,(around,ratio)=>head(around,0.293*ratio,0.013))
+      kit.headlamp((around,ratio,push=0)=>head(around,0.384*ratio,0.014+push),white)
+      if(!low){
+        for(let segment=0;segment<36;segment++)trim(grate,0.0014,ratio=>head(segment/36,0.792+0.086*ratio,0.017),4)
+        const scuttle=(along,ratio,push=0)=>wall(side,-0.911+0.191*along,0.707+0.053*ratio+0.021*along,0.013+push)
+        grid(black,19,6,scuttle);border(silver,0.005,scuttle,17,5)
+        trim(white,0.006,along=>scuttle(0.441+0.492*along,0.493,0.007),13)
+        marking(grid,stripe,'S',(along,ratio)=>scuttle(0.192+side*(0.219*along-0.109),0.776-0.529*ratio,0.007))
+      }
       const fog=(around,ratio,push=0)=>face(-1,side*(0.811+0.089*ratio*Math.cos(around*Math.PI*2)),0.335+0.067*ratio*Math.sin(around*Math.PI*2),0.013+push)
       grid(inlet,31,5,fog);trim(silver,0.006,around=>fog(around,1),31);trim(white,0.006,around=>fog(around,0.619,0.008),28)
       const tail=(around,ratio,push=0)=>{
@@ -126,20 +148,47 @@ export function hatch(config){
         return face(1,side*(0.804+0.151*ratio*form(Math.cos(around*Math.PI*2))),0.766+0.16*ratio*form(Math.sin(around*Math.PI*2)),0.014+push)
       }
       grid(ruby,47,9,tail);trim(black,0.011,around=>tail(around,1),46)
-      for(const index of [0,0.125,0.25,0.375])trim(red,0.009,along=>tail(index,along*1.631-0.816,0.015),21)
+      for(const index of [0.125,0.375]){
+        trim(stripe,0.012,along=>tail(index,along*1.643-0.821,0.008),21)
+        trim(red,0.005,along=>tail(index,along*1.643-0.821,0.017),21)
+      }
+      for(const index of [0,0.25]){
+        trim(black,0.02,along=>tail(index,along*1.684-0.842,0.019),21)
+        trim(red,0.011,along=>tail(index,along*1.593-0.797,0.032),21)
+        if(!low)for(let rib=-7;rib<=7;rib++)oval(ruby,tail(index,rib*0.104,0.042),[0.002,0.002,0.003])
+      }
       trim(red,0.007,around=>tail(around,0.881,0.009),44)
+      trim(silver,0.003,around=>tail(around,0.958,0.008),49)
       outlet(face(1,side*0.084,0.218,0.071),0.055,0.052)
     }else{
       const head=(along,ratio,push=0)=>face(-1,side*(0.431+0.544*along-0.018*ratio),0.559+0.066*along+0.111*ratio,0.019+push)
       grid(lens,34,13,head);border(black,0.007,head,29,12)
       trim(stripe,0.007,along=>head(along,0.814,0.011),33)
       trim(white,0.008,along=>head(along,0.173+0.404*along**6,0.014),32)
-      for(const offset of [0.174,0.565])grid(white,12,6,(along,ratio)=>head(offset+0.216*along,0.345+ratio*0.286,0.011))
-      for(const [across,level] of [[0.751,0.293],[0.642,0.293],[0.697,0.349],[0.751,0.405],[0.642,0.405]])oval(white,face(-1,across*side,level,0.029),[0.017,0.016,0.009])
+      for(const offset of [0.282,0.669]){
+        kit.headlamp((angle,radius,push=0)=>head(offset+0.091*radius*Math.cos(2*Math.PI*angle),0.492+0.253*radius*Math.sin(2*Math.PI*angle),0.013+push),white)
+        trim(white,0.005,ratio=>head(offset+0.139+0.063*ratio,0.181+0.448*ratio,0.012),12)
+      }
+      for(const [across,level] of [[0.751,0.293],[0.642,0.293],[0.697,0.349],[0.751,0.405],[0.642,0.405]]){
+        const fog=(angle,radius,push=0)=>face(-1,side*(across+0.039*radius*Math.cos(2*Math.PI*angle)),level+0.027*radius*Math.sin(2*Math.PI*angle),0.022+push)
+        grid(grate,18,4,fog);trim(black,0.003,around=>fog(around,1),16)
+        grid(white,18,4,(around,ratio)=>fog(around,0.59*ratio,0.005+0.005*(1-ratio**2)))
+      }
       const tail=(along,ratio,push=0)=>face(1,side*(0.216+0.722*along),0.716+0.054*along+ratio*0.126,0.014+push)
       grid(ruby,37,13,tail);border(black,0.007,tail,29,11)
       trim(red,0.011,along=>tail(0.042+0.903*along,0.798,0.011),36)
       if(!low)for(let bar=0;bar<12;bar++)trim(red,0.006,ratio=>tail(0.159+bar*0.064+0.023*ratio,0.218+0.409*ratio,0.011),7)
+      const wrap=(along,ratio)=>wall(side,kit.tail-0.284*along,0.77+0.126*ratio+0.062*along+0.077*along**3*(1-ratio),0.008)
+      const elbow=(along,ratio)=>{
+        const start=tail(1,ratio),end=wrap(0,ratio),corner=[end[0],start[1],start[2]]
+        return blend(blend(start,corner,along),blend(corner,end,along),along)
+      }
+      grid(ruby,24,11,wrap);border(black,0.005,wrap,21,9)
+      grid(ruby,11,11,elbow)
+      trim(red,0.008,along=>elbow(along,0.798),11)
+      trim(red,0.008,along=>wrap(along,0.798),24)
+      trim(white,0.005,along=>tail(0.087+0.427*along,0.168,0.009),17)
+      trim(black,0.004,ratio=>tail(0.486+0.055*ratio,ratio,0.018),11)
       outlet(face(1,side*0.709,0.219,0.072),0.069,0.062)
     }
     trim(black,0.003,along=>cap(side,mix(nose+0.168,mini?-0.721:-0.911,along),0.557+0.216*along,0.003),37)

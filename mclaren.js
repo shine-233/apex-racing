@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.138,0.741,0.377,0.414,0.043],[-2.052,0.795,0.443,0.516,0.058],[-1.853,0.849,0.565,0.679,0.067],
@@ -32,7 +32,7 @@ export function mclaren(config){
   const {paint,black,glass,silver,red,white,low}=config
   const kit=coachkit(config,{body,floor:0.109,front:0.234,back:0.105,
     opening:depth=>low?0:mix(reach(depth),0.626,ease((depth-bulkhead)/0.062))*ease((depth-cowl+0.075)/0.075)*ease((1.62-depth)/0.071),
-    glazing:{windowUV:sideUV,columns:62,rows:21,color:0x223747,opacity:0.37,metalness:0.339,roughness:0.082},
+    glazing:{windowUV:sideUV,columns:62,rows:21,road:true,sensors:false,engineCover:true,color:0x223747,opacity:0.37,metalness:0.339,roughness:0.082},
     crease:(depth,ratio)=>0.018*hump((ratio-0.311-0.108*(depth+2.066))*24)*hump((depth+1.559)/0.491),
     scallop:(depth,level)=>{
       const nose=-0.034*ease((-1.753-depth)/0.383)*ease((0.238-level)/0.141)
@@ -45,7 +45,9 @@ export function mclaren(config){
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,outlet,cap,wall,face,mirror,cabin,nose,tail}=kit
   const amber=steel(0xe67813,0.281,0.155),ruby=steel(0x7c0a13,0.489,0.136),foil=steel(0xac873f,0.727,0.225)
-  const {roof,pillar}=cabin(canopy,[[-1.201,-1.101,black],[-1.101,-0.289,glass],[-0.289,-0.25,black],[-0.25,0.529,paint],[0.529,1.553,glass],[1.553,1.701,carbon]],depth=>0.201*hump((depth+1.109)*2.25)-0.12*hump((depth-1.307)*2.221),reach,0.051)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.201,-1.101,black],[-1.101,-0.289,glass],[-0.289,-0.25,black],[-0.25,0.529,paint],[0.529,1.553,glass],[1.553,1.701,carbon]],depth=>0.201*hump((depth+1.109)*2.25)-0.12*hump((depth-1.307)*2.221),reach,0.051)
+  const frames=roadWindow(config,sideUV,62,21)
+  frames.frame(kit,pillar)
   const glassCap=steel(0x52636e,0.439,0.059)
   glassCap.transparent=true;glassCap.opacity=0.216;glassCap.depthWrite=false;glassCap.forceSinglePass=true
   const hood=(along,ratio,rise=0)=>cap(along<0.5?-1:1,-1.784+0.593*ratio,Math.abs(2*along-1)*(0.099+0.117*ratio),0.004+rise)
@@ -104,9 +106,16 @@ export function mclaren(config){
     grid(glass,62,21,window);border(black,0.011,window,56,22)
     trim(paint,0.016,along=>roof(side,mix(-1.066,1.463,along),0.994,0.004),56)
     trim(black,0.006,along=>roof(side,mix(-1.023,-0.311,along),0.955,0.004),38)
-    const pane=(along,ratio)=>pillar(side,mix(-0.343-0.237*ratio,0.218+0.068*ratio,along),0.498+0.387*ratio,0.017)
+    const pane=(along,ratio,push=0)=>pillar(side,mix(-0.343-0.237*ratio,0.218+0.068*ratio,along),0.498+0.387*ratio,(low?0.017:0.004)+push)
     border(black,0.006,pane,26,11)
-    trim(black,0.011,ratio=>pillar(side,0.29+0.128*ratio,0.07+0.849*ratio,0.015),22)
+    frames.post(kit,pillar,side,0.29,0.418,0.022)
+    if(!low){
+      border(grate,0.002,(along,ratio)=>pane(0.012+0.976*along,0.035+0.93*ratio,-0.001),29,13)
+      border(carbon,0.005,(along,ratio)=>pane(along,ratio,-0.012),29,13)
+      trim(black,0.0025,along=>roof(side,mix(-0.25,0.421,along),0.408+0.023*wave(along),0.002),27)
+      trim(black,0.0025,along=>roof(side,0.421-0.131*ease(along),0.408+0.592*along,0.002),19)
+      trim(black,0.0025,along=>roof(side,-0.25+0.066*ease(along),0.408+0.592*along,0.002),19)
+    }
     mirror(side,pillar(side,-0.609,0.96),[0.939*side,0.809,-0.655],0.834)
     const cut=(along,ratio,push=0)=>{
       const depth=mix(-0.819+0.626*ratio,-0.682+0.531*ratio,along)
@@ -114,21 +123,54 @@ export function mclaren(config){
     }
     grid(inlet,10,31,cut)
     trim(paint,0.005,ratio=>cut(1,ratio,0.003),23)
-    trim(black,0.0026,ratio=>wall(side,-0.819-0.167*ratio,0.446+0.21*ratio,0.003),19)
-    trim(black,0.0027,ratio=>wall(side,-0.193+0.613*ratio-0.084*ratio**6,0.177+0.489*ratio,0.004),37)
+    const leading=along=>{
+      if(along<2/3){
+        const progress=along*1.5
+        return wall(side,mix(-0.214,-0.819,progress),mix(0.177,0.446,progress))
+      }
+      const progress=along*3-2
+      return wall(side,-0.819-0.167*progress,mix(0.446,kit.deck(-0.986,1),progress))
+    }
+    const trailing=along=>wall(side,-0.173+0.593*along-0.084*along**6,mix(0.177,kit.deck(0.336,1),along))
+    doorJoints(side,0.177,[[-0.214,-0.986,-0.936,0,leading],[-0.173,0.336,0.418,0,trailing]])
+    const latch=(around,radius,push=0)=>wall(side,0.204+0.022*radius*Math.cos(2*Math.PI*around),0.605+0.022*radius*Math.sin(2*Math.PI*around),0.004+push)
+    grid(black,26,6,latch).name='door-handle'
+    trim(silver,0.002,around=>latch(around,0.811,0.001),25)
+    grid(grate,26,6,(around,radius)=>latch(around,0.636*radius,0.002+0.002*radius**2))
     trim(black,0.0024,ratio=>wall(side,-0.193,0.179-0.071*ratio,0.004),12)
     trim(black,0.0023,along=>wall(side,mix(-0.819,-0.968,along),0.446-0.025*along,0.004),9)
     trim(black,0.0023,along=>wall(side,0.344+0.686*along,0.658+0.022*wave(along)-0.083*along**6,0.004),26)
     trim(black,0.0025,along=>wall(side,-0.193+1.178*along,0.177+0.289*along+0.084*along**9,0.004),38)
     trim(black,0.0022,along=>wall(side,1.648+0.476*along,0.595+0.128*along,0.004),27)
     const blade=(along,ratio)=>wall(side,-0.673+1.38*along,0.302+0.236*along+0.026*ratio,0.004+(0.027+0.025*wave(ratio))*ease((1-along)*2.71))
-    grid(paint,52,9,blade)
-    trim(carbon,0.002,along=>blade(along,0),39)
-    for(const edge of [0,1])grid(paint,41,3,(along,ratio)=>{
-      const point=blade(along,edge)
-      point[0]-=side*0.032*ratio
-      return point
-    })
+    const crossing=(edge,ratio)=>{
+      let lower=0,upper=1
+      for(let step=0;step<15;step++){
+        const along=(upper+lower)/2,point=edge(along),depth=(point[2]+0.673)/1.38
+        if(point[1]<0.302+0.236*depth+0.026*ratio)lower=along
+        else upper=along
+      }
+      return (edge(upper)[2]+0.673)/1.38
+    }
+    const cuts=[()=>0]
+    for(const edge of [leading,trailing]){
+      const start=crossing(edge,0),end=crossing(edge,1)
+      for(const gap of [-0.004,0.004])cuts.push(ratio=>mix(start,end,ratio)+gap)
+    }
+    cuts.push(()=>1)
+    for(const index of [0,2,4]){
+      const panel=(along,ratio)=>blade(mix(cuts[index](ratio),cuts[index+1](ratio),along),ratio)
+      grid(paint,22,9,panel)
+      trim(carbon,0.002,along=>panel(along,0),22)
+      const inside=(along,ratio,amount)=>{
+        const point=panel(along,ratio)
+        return blend(point,wall(side,point[2],point[1]),amount)
+      }
+      for(const edge of [0,1]){
+        grid(paint,22,3,(along,ratio)=>inside(along,edge,ratio))
+        grid(carbon,9,3,(along,ratio)=>inside(edge,along,ratio))
+      }
+    }
     oval(grate,wall(side,-0.892,0.504,0.004),[0.003,0.022,0.022])
     oval(amber,wall(side,-0.892,0.504,0.007),[0.005,0.017,0.017])
     trim(black,0.002,along=>cap(side,mix(-2.022,-1.077,along),0.342+0.156*along,0.003),31)
@@ -203,7 +245,7 @@ export function mclaren(config){
         continue
       }
       grid(color,108,21,(around,ratio)=>lamp(around,ratio,0.002+0.002*wave(around*36)**2+0.001*wave(10*ratio)**2))
-      for(const radius of [0.151,0.241,0.358,0.516,0.681,0.826,0.924])trim(across>0.7?amber:red,0.0016,around=>lamp(around,radius,0.004),46)
+      for(const radius of [0.151,0.241,0.358,0.516,0.681,0.826,0.924])trim(across>0.7?amber:red,0.0018,around=>lamp(around,radius,0.0067),62)
       for(let rib=0;rib<36;rib++)trim(color,0.0014,ratio=>lamp(rib/36,0.113+0.831*ratio,0.006),8)
       if(across<0.7)grid(lensCover,52,12,(around,ratio)=>lamp(around,ratio,0.009))
     }

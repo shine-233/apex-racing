@@ -2,12 +2,60 @@ import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {roadTyre} from './roadTyre.js'
 import {wheelBrake} from './wheelBrake.js'
-import {driveNut} from './slick.js'
-import {alloyFinish,frictionTrack,markFitting,wheelSurface} from './wheelSurface.js'
+import {driveNut,spokeGeometry} from './slick.js'
+import {alloyFinish,frictionTrack,lockFinish,markFitting,wheelSurface} from './wheelSurface.js'
 
 const tau=2*Math.PI
+function airBlade(rim,face,side){
+  const rows=[
+    [0.148,-0.018,0.022,0.017,0.001],
+    [0.154,-0.02,0.046,0.015,0.002],
+    [0.169,-0.021,0.086,0.013,0.003],
+    [0.187,-0.022,0.153,0.012,0.004],
+    [rim-0.032,-0.023,0.258,0.012,0.004],
+    [rim-0.021,-0.024,0.313,0.013,0.003],
+    [rim-0.016,-0.025,0.329,0.014,0.002],
+    [rim-0.015,-0.025,0.329,0.015,0.001]
+  ]
+  const points=[],indices=[],segments=10,span=segments+1
+  for(const [radius,start,end,inset,rise] of rows){
+    const first=points.length/3
+    for(let column=0;column<=segments;column++){
+      const blend=column/segments,angle=start+(end-start)*blend
+      const crown=rise*blend*(2-blend)+(column===segments?-0.0006:0)
+      const axial=face-inset+crown
+      points.push(side*axial,radius*Math.cos(angle),radius*Math.sin(angle))
+      if(first&&column){
+        const vertex=first+column
+        indices.push(vertex-span-1,vertex-1,vertex,vertex-span-1,vertex,vertex-span)
+      }
+    }
+  }
+  const count=points.length/3
+  for(let index=0;index<count;index++)points.push(points[index*3]-side*0.0024,points[index*3+1],points[index*3+2])
+  for(let index=indices.length-1;index>=0;index--)indices.push(indices[index]+count)
+  function edge(first,last){
+    indices.push(first,last,first+count,first+count,last,last+count)
+  }
+  for(let column=0;column<segments;column++){
+    edge(column,column+1)
+    edge(count-span+column+1,count-span+column)
+  }
+  for(let row=span;row<count;row+=span){
+    edge(row,row-span)
+    edge(row-1,row+segments)
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(points,3))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
 function fastenerHead(width,closed){
-  const profile=[[width-0.001,-0.019],[width,-0.017],[width,-0.011],[width-0.0015,-0.009],[closed?0:0.006,-0.009]]
+  const profile=[[width-0.001,-0.019],[width,-0.017],[width,-0.011],[width-0.0015,-0.009]]
+  if(closed)profile.push([width-0.0032,-0.009],[width-0.0041,-0.00965],[0,-0.0098])
+  else profile.push([0.0068,-0.009],[0.006,-0.0098],[0.006,-0.012])
   const points=[],indices=[]
   for(let flat=0;flat<6;flat++)for(let band=1;band<profile.length;band++){
     const start=points.length/3
@@ -83,7 +131,7 @@ const profiles={
   0:{inch:[20,21],disc:[410,390],spokes:5,shape:'swept',bolts:0,finish:0x373d43,caliper:0xc62a19},
   3:{inch:[13,13],disc:[275,265],thick:[25,24],pistons:[4,4],spokes:6,shape:'historic',bolts:0,finish:0x39393c,caliper:0x64625f,drilled:false},
   5:{inch:[13,13],disc:[265,255],thick:[24,23],pistons:[4,4],spokes:4,shape:'historic',bolts:0,finish:0x292a2b,caliper:0x827969,drilled:false},
-  6:{...hypercar,spokes:10,shape:'solid',finish:0x323338,caliper:0x717171},
+  6:{...hypercar,pistons:[6,6],spokes:10,shape:'solid',finish:0x323338,caliper:0x717171},
   7:{...hypercar,spokes:8,shape:'endurance',finish:0x35373c,caliper:0x727169},
   8:{...hypercar,spokes:10,shape:'solid',finish:0x313338,caliper:0x858277},
   9:{...hypercar,breadth:[13,13],spokes:5,shape:'fork',finish:0x404449,caliper:0x9d9b8f},
@@ -105,17 +153,17 @@ const profiles={
   25:{inch:[20,20],disc:[391,391],spokes:9,shape:'solid',bolts:0,finish:0x47494c,caliper:0xe86b21},
   26:{inch:[20,21],breadth:[9.5,12.5],disc:[410,395],thick:[38,32],spokes:5,shape:'blade',bolts:0,finish:0x424449,caliper:0xc6c9cb},
   27:{inch:[20,21],disc:[420,400],spokes:5,shape:'blade',bolts:5,finish:0x969da6,caliper:0x202633},
-  28:{inch:[19,20],disc:[398,380],spokes:5,shape:'fork',bolts:0,finish:0x939699,caliper:0xd9201c},
+  28:{inch:[19,20],disc:[398,380],thick:[36,34],spokes:5,shape:'fork',bolts:0,finish:0x939699,caliper:0xd9201c},
   29:{inch:[20,21],disc:[410,390],spokes:10,shape:'fork',bolts:0,finish:0x8b9398,caliper:0xc7ec28},
   30:{inch:[20,21],disc:[380,380],thick:[34,34],spokes:7,shape:'blade',bolts:0,finish:0x7a8086,caliper:0x2b4053},
-  31:{inch:[17,17],disc:[332,305],pistons:[4,4],spokes:5,shape:'solid',bolts:0,finish:0xaeafb2,caliper:0x484947},
+  31:{inch:[17,17],breadth:[9,11.5],disc:[332,305],pistons:[4,4],spokes:5,shape:'solid',bolts:0,finish:0xaeafb2,caliper:0x484947},
   32:{inch:[20,20],disc:[390,390],pistons:[6,6],spokes:5,shape:'swept',bolts:5,finish:0x636f7a,caliper:0x356282},
   33:{inch:[20,21],breadth:[10,13],disc:[410,390],spokes:10,shape:'fork',bolts:0,finish:0xc31e28,caliper:0xffc108},
   34:{inch:[20,20],breadth:[8.5,10.5],disc:[398,360],spokes:5,shape:'star',bolts:5,finish:0xc4cbd2,caliper:0xf2ba18},
   35:{inch:[20,21],breadth:[9.5,12],disc:[410,390],thick:[38,32],pistons:[10,4],spokes:5,shape:'fork',bolts:5,finish:0x31373b,caliper:0xfd9708},
   36:{inch:[20,20],breadth:[10,10.5],disc:[410,390],spokes:9,shape:'nismo',bolts:5,finish:0x27282b,caliper:0xeec22b},
   37:{inch:[19,19],breadth:[9,10],disc:[348,345],spokes:5,shape:'twin',bolts:5,finish:0x656975,caliper:0xb01118,drilled:false},
-  38:{inch:[17,17],breadth:[7,9],disc:[298,303],spokes:7,shape:'forged',bolts:5,finish:0xe1e3df,caliper:0x55565c,drilled:false},
+  38:{inch:[17,17],breadth:[7,9],disc:[298,303],spokes:7,shape:'forged',bolts:5,finish:0xe1e3df,caliper:0x55565c,drilled:false,pairedSlots:6},
   39:{inch:[17,17],breadth:[7,7],disc:[279,279],pistons:[2,2],spokes:8,shape:'solid',bolts:4,finish:0x676e77,caliper:0x7b8084,drilled:false,solidRear:true},
   40:{inch:[18,18],disc:[370,330],pistons:[4,4],spokes:15,shape:'rally',bolts:5,finish:0xa9abae,caliper:0x535253,drilled:false},
   41:{inch:[18,18],disc:[366,310],pistons:[6,4],spokes:10,shape:'rally',bolts:5,finish:0xb4934a,caliper:0x7f7770,drilled:false},
@@ -141,10 +189,21 @@ const profiles={
   61:{...gt3Road,finish:0x444649}
 }
 
+export function brakePackage(id,front){
+  const spec=profiles[id]??{...profiles[37],inch:[18,18],disc:[320,310]}
+  const end=front?0:1,drum=!front&&spec.drumRear===true,lining=spec.disc[end]/2000
+  const rotor=drum?lining+0.012:lining,vented=!drum&&(front||!spec.solidRear)
+  const thickness=(spec.thick?.[end]??(front?35:vented?29:12))/1000
+  const prototype=id>=6&&id<=11,competition=id>=15&&id<=22||prototype
+  return {spec,drum,lining,prototype,rotor,thickness,vented,competition,carbonVents:spec.carbonVents,
+    pistonCount:spec.pistons?.[end],drilled:spec.drilled!==false,dimpled:spec.dimpled,pairedSlots:spec.pairedSlots}
+}
+
 export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,rubber}){
   const italia=id===34,rs=id===33,end=front?0:1
-  const spec=profiles[id]??{...profiles[37],inch:[18,18],disc:[320,310]}
-  const classic=spec.shape==='classic',historic=spec.shape==='historic',prototype=id>=6&&id<=11,competition=id>=15&&id<=22||prototype
+  const {spec,drum,lining,prototype,...brakes}=brakePackage(id,front)
+  const {rotor,thickness,competition}=brakes
+  const classic=spec.shape==='classic',historic=spec.shape==='historic'
   const halfWidth=depth/2,inches=spec.inch[end],rim=inches*0.0127
   const bead=spec.breadth?spec.breadth[end]*0.0127:halfWidth-0.01
   const lip=bead+0.01
@@ -171,15 +230,15 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     part(axle,new T.CylinderGeometry(size,size,thickness,segments),material,offset,up,south).rotation.z=Math.PI/2
   }
   const tread=roadTyre(axle,rubber,side,radius,rim,halfWidth,inches,classic?'classic':prototype?'prototype':historic?'historic':competition?'slick':'road',bead,id,end,spec.supplier)
+  const {spokes,bolts,shape}=spec
+  const mountingAngle=tau/spokes
+  const valve=mountingAngle*(shape==='swept'?0.57:shape==='blade'?0.59:shape==='aero'?0.65:0.5)
+  if(competition)tread.userData.witness={value:new T.Vector3(Math.cos(valve),Math.sin(valve),side*(Math.PI/2-valve)/tau)}
   const damage=alloyFinish(alloy,rim,side,spec.shape==='milled'||italia||spec.shape==='touring',front,lip,tread,steel)
   profile(black,[[rim+0.005,lip-0.008],[rim+0.007,lip-0.003],[rim+0.01,lip-0.004]])
   profile(alloy,[[rim-0.017,-lip],[rim-0.017,lip-0.016],[rim-0.011,lip-0.005],[rim,lip-0.004],[rim+0.002,lip-0.012],[rim,-lip],[rim-0.017,-lip]])
   profile(alloy,[[rim-0.006,lip-0.005],[rim-0.003,lip-0.003],[rim,lip-0.006]])
   if(classic||historic)profile(silver,[[rim-0.024,face-0.015],[rim-0.022,face-0.006],[rim-0.021,lip-0.019],[rim-0.018,lip-0.01],[rim-0.01,lip-0.005]])
-  disk(black,rim-0.014,-lip*0.7,0.008)
-  const drum=!front&&spec.drumRear===true,lining=spec.disc[end]/2000
-  const rotor=drum?lining+0.012:lining,vented=front||!spec.solidRear
-  const thickness=(spec.thick?.[end]??(front?35:vented?29:12))/1000
   pivot.userData.brakeFit={rotor,barrel:rim-0.017,drum,spokes:spec.spokes,rim}
   if(!drum)frictionTrack(steel,rotor,rotor*0.47,id,front)
   wheelSurface(pivot,tread,steel,damage)
@@ -198,26 +257,17 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     const shield=part(pivot,new T.CylinderGeometry(rotor-0.002,rotor-0.002,0.002,80),dark,back-0.003)
     shield.rotation.z=Math.PI/2
     disk(dark,0.03,plane-0.003,0.011,48)
-  }else wheelBrake({pivot,axle,side,face,rotor,barrel:rim-0.017,thickness,front,vented,competition,carbonVents:spec.carbonVents,pistonCount:spec.pistons?.[end],drilled:spec.drilled!==false,dimpled:spec.dimpled,steel,silver,black,accent,dark,profile})
+  }else wheelBrake({pivot,axle,side,face,barrel:rim-0.017,front,steel,silver,black,accent,dark,profile,...brakes})
   function spoke(angle,points,finish=alloy,thickness=0.02){
-    const vertices=[],indices=[]
+    const vertices=[]
     for(const [distance,sweep,width,offset] of points){
-      const start=vertices.length/3
       for(const [edge,inset] of [[-1,0.003],[-0.81,0],[0.81,0],[1,0.003],[1,0.017],[0.81,0.02],[-0.81,0.02],[-1,0.017]]){
         const tangent=sweep+edge*width
         vertices.push((face-offset-inset*thickness/0.02)*side,distance*Math.cos(angle)-tangent*Math.sin(angle),distance*Math.sin(angle)+tangent*Math.cos(angle))
       }
-      if(start)for(let edge=0;edge<8;edge++){
-        const here=start+edge,next=start+(edge+1)%8
-        indices.push(here-8,next-8,here,here,next-8,next)
-      }
     }
-    const start=vertices.length/3,end=start+8
-    vertices.push(...vertices.slice(0,24),...vertices.slice(-24))
-    for(let corner=1;corner<7;corner++)indices.push(start,start+corner+1,start+corner,end,end+corner,end+corner+1)
-    const geo=new T.BufferGeometry();geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));geo.setIndex(indices);geo.computeVertexNormals();part(axle,geo,finish,0)
+    part(axle,spokeGeometry(vertices,side),finish,0)
   }
-  const {spokes,bolts,shape}=spec
   if(shape==='disc'){
     profile(alloy,[[0.059,face-0.026],[0.064,face-0.022],[0.071,face-0.009],[0.076,face-0.006],
       [0.126,face-0.006],[0.131,face-0.008],[0.135,face-0.011],[0.135,face-0.024],[0.061,face-0.034]])
@@ -306,7 +356,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
       disk(dark,0.005,face-0.023,0.004,16,0.058*Math.cos(recess),0.058*Math.sin(recess))
     }else if(shape==='aero'){
       spoke(angle,[[0.043,0,0.014,0.029],[0.092,0,0.011,0.015],[0.166,-0.003,0.009,0.005],[rim-0.012,-0.009,0.016,0.007]])
-      spoke(angle,[[0.139,-0.004,0.004,0.008],[0.177,0.007,0.019,0.007],[rim-0.029,0.015,0.044,0.005],[rim-0.018,0.014,0.051,0.006]],black)
+      fitting(airBlade(rim,face,side),5,0).rotation.x=angle
     }else if(shape==='milled'){
       spoke(angle,[[0.041,0,0.025,0.031],[0.083,0,0.024,0.018],[0.115,0,0.018,0.013]])
       for(const fork of [-1,1]){
@@ -337,6 +387,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   }
   const hub=hardware[id],circle=hub?hub.pcd/2000:0.051
   const porscheLock=rs||shape==='touring'
+  const recessedLock=id===24||id===26
   disk(alloy,Math.max(0.065,circle+0.015),face-0.037,0.026);disk(black,bolts?0.033:0.043,face-0.021,0.011)
   if(bolts){
     const width=hub?.thread===14?0.011:0.0101
@@ -354,21 +405,30 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
       const head=part(axle,hex,silver,face,level,south)
       head.rotation.set(angle,-Math.PI/2,-side*Math.PI/2,'XZY')
       if(!hub?.bolt){
-        disk(dark,0.006,face-0.01,0.002,18,level,south)
-        disk(black,0.0048,face-0.009,0.002,18,level,south)
+        disk(dark,0.006,face-0.013,0.002,18,level,south)
+        const stud=new T.CylinderGeometry(0.0041,0.0048,0.0017,16,1,false)
+        part(axle,stud,black,face-0.0112,level,south).rotation.z=-side*Math.PI/2
       }
     }
-  }else if((!competition||historic)&&!porscheLock){
+  }else if((!competition||historic)&&!porscheLock&&!recessedLock){
     disk(silver,0.035,face-0.013,0.016,12)
     disk(black,0.031,face-0.008,0.011,12)
   }
-  if(porscheLock){
+  if(recessedLock){
+    const height=face-(id===24?0.002:0.004)
+    profile(alloy,[[0.047,face-0.022],[0.046,face-0.016],[0.043,face-0.012],[0.041,face-0.011],[0.039,face-0.012],[0.038,face-0.016],[0.023,face-0.017]],56)
+    part(axle,driveNut(side,height),id===24?black:silver,0)
+    profile(silver,[[0.0224,height-0.009],[0.0224,height+0.001],[0.0216,height+0.0024],[0.0208,height+0.0024],[0.0202,height+0.0016],[0.0192,height+0.0016],[0.0188,height+0.001]],48)
+    profile(black,[[0.019,height-0.004],[0.019,height+0.0007],[0.0184,height+0.0011],[0.0175,height+0.001],[0.0168,height-0.0002],[0.016,height-0.0008],[0,height-0.0008]],48)
+    profile(alloy,[[0.016,height-0.001],[0.0157,height],[0.0149,height+0.00035],[0.0105,height+0.0007],[0,height+0.0011]],40)
+  }else if(porscheLock){
     profile(silver,[[0.045,face-0.021],[0.045,face-0.016],[0.042,face-0.014],[0.0415,face-0.013],[0.0395,face-0.013],[0.039,face-0.014],[0.031,face-0.014]])
     part(axle,driveNut(side,face+0.002),black,0)
     profile(silver,[[0.0224,face-0.007],[0.0224,face+0.003],[0.0218,face+0.004],[0.0208,face+0.004],[0.0204,face+0.003],[0.0196,face+0.003],[0.0192,face+0.002]])
     profile(black,[[0.0197,face-0.007],[0.0197,face+0.001],[0.0188,face+0.0023],[0.0173,face+0.0023],[0.017,face+0.0014],[0.016,face+0.0014],[0.0157,face+0.0023],[0.011,face+0.0028],[0,face+0.0031]],56)
   }else if(competition&&!historic){
     const lock=metal(side>0?0x1957ab:0xb82b22,0.63,0.31)
+    lockFinish(lock,side,face+0.008,tread)
     profile(silver,[[0.039,face-0.017],[0.039,face-0.012],[0.038,face-0.011],[0.021,face-0.011]])
     part(axle,driveNut(side,face+0.008),lock,0)
     profile(silver,[[0.022,face-0.013],[0.022,face+0.006],[0.021,face+0.007],[0.017,face+0.007],[0.016,face+0.006],[0.016,face-0.013]])
@@ -385,8 +445,6 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     for(let wing=0;wing<3;wing++)spoke(wing*tau/3,[[0.019,0,0.012,-0.005],[0.035,0,0.01,-0.009],[0.058,side*0.006,0.008,-0.013],[0.064,side*0.009,0.003,-0.013]],silver)
     disk(silver,0.024,face+0.003,0.009,36)
   }
-  const mountingAngle=tau/spokes
-  const valve=mountingAngle*(shape==='swept'?0.57:shape==='blade'?0.59:shape==='aero'?0.65:0.5)
   const level=Math.cos(valve)*(rim-0.022),south=Math.sin(valve)*(rim-0.022)
   function valvePart(points,steps,finish){
     const geometry=new T.LatheGeometry(points.map(([size,inset])=>new T.Vector2(size/1000,-inset/1000)),steps)

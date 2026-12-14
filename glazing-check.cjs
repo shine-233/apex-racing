@@ -1,8 +1,9 @@
 const assert=require('node:assert/strict')
 
 async function check(){
-  const {Group,MeshStandardMaterial,DoubleSide,Raycaster,Vector3,Box3,Matrix4,Color}=await import('three')
+  const {Group,MeshStandardMaterial,DoubleSide,Raycaster,Vector3,Box3,Matrix4,Color,Line3}=await import('three')
   const {cars}=await import('./catalog.js')
+  const {chassis}=await import('./tyres.js')
   const {sculpt}=await import('./sculpt.js')
   const {formulaCar}=await import('./formula.js')
   const {roadEye,steeringAngle}=await import('./coachkit.js')
@@ -13,8 +14,192 @@ async function check(){
   summary.helmetClearances=0
   summary.navigators=0
   summary.mirrorPairs=0
+  summary.fenderMirrors=0
+  summary.mirrorSightlines=0
+  summary.ovalMirrors=0
+  summary.doorJoints=0
+  summary.doorHandles=0
+  summary.windowPosts=0
+  summary.doorSightlines=0
+  summary.blockedSightlines=0
+  summary.compressedShoulders=0
+  summary.minimumLinerGapMm=Infinity
+  summary.linerSamples=0
+  summary.canopyJoints=0
+  summary.exhaustPorts=0
+  const blockedOutlets=[]
+  function outletFit(parent,car){
+    const sideExit=[16,17,20,22].includes(car.id)
+    const rims=parent.children.filter(mesh=>mesh.name==='outlet-rim')
+    const bores=parent.children.filter(mesh=>mesh.name==='outlet-bore')
+    if(sideExit||[33,60,61].includes(car.id))assert.equal(rims.length,2,`${car.name} pipe count`)
+    assert.equal(bores.length,rims.length)
+    if(!rims.length)return
+    const solid=parent.children.filter(mesh=>mesh.isMesh&&!mesh.material.transparent)
+    for(const [index,rim] of rims.entries()){
+      const bounds=new Box3().setFromObject(rim,true)
+      const center=bounds.getCenter(new Vector3()),size=bounds.getSize(new Vector3())
+      const sign=Math.sign(center.x)
+      direction.set(sideExit?-sign:0,0,sideExit?0:-1)
+      for(const segment of [-1,0,1]){
+        origin.copy(center).addScaledVector(direction,-0.25)
+        origin.y+=0.153*segment*size.y+0.0015
+        if(sideExit)origin.z+=0.002
+        else origin.x+=0.002
+        ray.set(origin,direction)
+        const [hit]=ray.intersectObjects(solid,false)
+        if(hit?.object!==bores[index]||hit.distance<=0.262)blockedOutlets.push([car.id,car.name,index,segment,hit?.object?.name,hit?.object?.material?.color.getHexString(),Math.round(1000*(hit?.distance-0.25))])
+      }
+      summary.exhaustPorts++
+    }
+  }
+  function canopyFit(parent,car){
+    const joints=parent.children.filter(mesh=>mesh.name==='canopy-joint').map(mesh=>mesh.geometry.parameters.path)
+    for(const side of [-1,1]){
+      const loop=joints.filter(path=>Math.sign(path.points[0].x)===side)
+      assert.equal(loop.length,4,car.name+' canopy edges')
+      for(const [index,path] of loop.entries()){
+        const next=loop[(index+1)%loop.length]
+        assert.ok(path.points.at(-1).distanceTo(next.points[0])<0.0001,car.name+' canopy corner')
+        assert.ok(path.getLength()>(car.id===23?0.39:0.21),car.name+' canopy span')
+        summary.canopyJoints++
+      }
+    }
+  }
+  function linerClearance(parent,car){
+    const liners=parent.children.filter(mesh=>mesh.name==='wheel-liner')
+    assert.equal(liners.length,4,car.name+' wheel liners')
+    const {travel,wheels}=chassis(car,false)
+    const classic=car.type==='C'
+    const sections=classic?[[0.029,0.004],[0.017,0.013],[0.005,0.033]]:[[0.026,0.001],[0.014,0.006],[0.003,0.02]]
+    for(const {front,side,offset,radius,tyreWidth,staticCamber,camberGain} of wheels){
+      for(const [index,compression] of [0,travel/2,travel].entries()){
+        const camber=Math.max(-Math.PI/45,Math.min(Math.PI/30,-staticCamber+compression*camberGain))
+        for(const shoulder of [-1,1])for(const [inset,drop] of sections){
+          const innerEdge=shoulder<0&&!classic&&inset===0.003?0.001:0
+          const east=shoulder*(tyreWidth/2-inset-innerEdge),up=radius-drop-innerEdge
+          const height=radius+compression+up*Math.cos(camber)+east*Math.sin(camber)
+          const position=offset+side*(east*Math.cos(camber)-up*Math.sin(camber))
+          origin.set(position,radius,(front?-1:1)*car.base/2)
+          ray.set(origin,direction.set(0,1,0))
+          const [hit]=ray.intersectObjects(liners,false)
+          assert.ok(hit,`${car.name} ${front?'front':'rear'} ${side} ${shoulder} uncovered shoulder`)
+          const gap=hit.point.y-height
+          assert.ok(gap>0.001,`${car.name} ${front?'front':'rear'} ${side} ${shoulder} at ${compression} liner gap ${gap}`)
+          summary.minimumLinerGapMm=Math.min(summary.minimumLinerGapMm,Math.floor(gap*10000)/10)
+          summary.linerSamples++
+          if(index===2)summary.compressedShoulders++
+        }
+      }
+    }
+  }
+  function doorFit(parent,glass,car){
+    const porsche=[33,60,61].includes(car.id)
+    const body=parent.children.filter(mesh=>mesh.isMesh&&!mesh.isInstancedMesh)
+    for(const mesh of body.filter(mesh=>mesh.name==='door-edge')){
+      const {path}=mesh.geometry.parameters
+      let blocked=0
+      for(let index=1;index<20;index++){
+        path.getPoint(index/20,origin).applyMatrix4(mesh.matrixWorld)
+        const side=Math.sign(origin.x)
+        origin.x+=side*0.119
+        ray.set(origin,direction.set(-side,0,0))
+        if(ray.intersectObjects(body,false)[0]?.object!==mesh)blocked++
+      }
+      assert.equal(blocked,0,`${car.name} ${path.points[0].toArray()} hidden door samples ${blocked}/19`)
+      summary.doorSightlines+=19
+      summary.blockedSightlines+=blocked
+    }
+    const panes=parent.children.filter(mesh=>mesh.material===glass).map(mesh=>mesh.geometry)
+    const segment=new Line3(),closest=new Vector3()
+    function glassGap(point){
+      let minimum=Infinity
+      for(const {attributes,index} of panes){
+        if(!index)continue
+        for(let vertex=0;vertex<index.count;vertex++){
+          segment.start.fromBufferAttribute(attributes.position,index.array[vertex])
+          if(Math.abs(segment.start.x-point.x)>0.087||Math.abs(segment.start.z-point.z)>0.087)continue
+          const next=vertex%3===2?vertex-2:vertex+1
+          segment.end.fromBufferAttribute(attributes.position,index.array[next])
+          segment.closestPointToPoint(point,true,closest)
+          minimum=Math.min(minimum,closest.distanceTo(point))
+        }
+      }
+      return minimum
+    }
+    for(const side of [-1,1]){
+      const curves=name=>parent.children.filter(mesh=>mesh.name===name).map(mesh=>mesh.geometry.parameters.path.points).filter(points=>Math.sign(points[0].x)===side)
+      const edges=curves('door-edge'),shoulders=curves('door-shoulder'),frames=curves('door-frame'),sills=curves('door-sill')
+      const skins=name=>parent.children.filter(mesh=>mesh.name===name).map(mesh=>mesh.geometry.attributes.position).filter(position=>Math.sign(position.getX(0))===side)
+      const posts=skins('window-post'),liners=skins('window-liner')
+      const coupe=porsche||car.id<=38||[39,40,42,50,57].includes(car.id),open=car.id===39
+      assert.equal(posts.length,open||[12,25,27,28,29].includes(car.id)?0:coupe?1:car.id===58?3:2,car.name+' post count')
+      assert.equal(liners.length,posts.length,car.name+' post trim')
+      for(const [index,post] of posts.entries()){
+        const liner=liners[index]
+        assert.equal(post.count,liner.count)
+        for(let vertex=0;vertex<post.count;vertex++){
+          const thickness=side*(post.getX(vertex)-liner.getX(vertex))
+          assert.ok(thickness>0.035&&thickness<0.048,`${car.name} post thickness ${thickness}`)
+          assert.equal(post.getZ(vertex),liner.getZ(vertex))
+          assert.equal(post.getY(vertex),liner.getY(vertex))
+        }
+        const foot=frames[(index+1)%frames.length].at(-1),landing=post.count-(porsche?10:5)
+        assert.ok(Math.abs(post.getZ(landing)-foot.z)<0.001&&Math.abs(post.getY(landing)-foot.y)<0.001,`${car.name} ${side} post ${index} foot`)
+        summary.windowPosts++
+      }
+      assert.equal(edges.length,coupe?2:3,car.name+' door count')
+      assert.equal(edges.length,shoulders.length)
+      if(open){
+        const [belt]=curves('door-belt')
+        assert.ok(belt,car.name+' open door gasket')
+        frames.push([belt[0]],[belt.at(-1)])
+      }
+      assert.equal(edges.length,frames.length)
+      assert.equal(edges.length-1,sills.length)
+      const handles=skins('door-handle')
+      assert.equal(handles.length,[38,50].includes(car.id)?0:sills.length,car.name+' door handles')
+      const borders=edges.map((edge,index)=>[...edge,...shoulders[index].slice(1),...frames[index].slice(1)])
+      const edgeAt=(edge,height)=>{
+        const upper=edge.findIndex(point=>point.y>=height)
+        if(upper<1)return NaN
+        const start=edge[upper-1],end=edge[upper]
+        return start.z+(end.z-start.z)*(height-start.y)/(end.y-start.y)
+      }
+      for(const [index,points] of handles.entries()){
+        let clearance=Infinity
+        for(let vertex=0;vertex<points.count;vertex++){
+          const height=points.getY(vertex),depth=points.getZ(vertex)
+          clearance=Math.min(clearance,depth-edgeAt(borders[index],height),edgeAt(borders[index+1],height)-depth)
+        }
+        assert.ok(clearance>0.015,`${car.name} ${side} door ${index} handle clearance ${clearance}`)
+        summary.doorHandles++
+      }
+      for(const [index,edge] of edges.entries()){
+        const label=`${car.name} ${side} door ${index}`
+        assert.ok(edge.at(-1).distanceTo(shoulders[index][0])<0.0001,label+' shoulder')
+        assert.ok(shoulders[index].at(-1).distanceTo(frames[index][0])<0.0001,label+' pillar')
+        if(!open){
+          const gap=glassGap(frames[index].at(-1))
+          assert.ok(gap<0.005,`${label} glass gap ${gap}`)
+        }
+        if(index>0)assert.ok(edge[0].distanceTo(sills[index-1].at(-1))<0.0001,label+' upper sill')
+        if(index<sills.length)assert.ok(edge[0].distanceTo(sills[index][0])<0.0001,label+' lower sill')
+        summary.doorJoints++
+      }
+    }
+  }
   function mirrorMounts(parent,car){
+    if(car.type==='P')parent.updateMatrixWorld(true)
     const mounts=parent.userData.bonnet?.mirrors
+    if([1,2,4].includes(car.id)){
+      const {frame,stem}=parent.userData.bonnet.halo
+      assert.equal(stem.length,2)
+      for(const point of [...frame[-1],...frame[1],...stem])assert.ok(point.length===3&&point.every(Number.isFinite),`${car.name} halo position`)
+      assert.deepEqual(frame[-1][0],frame[1][0])
+      assert.ok(stem[0][1]<stem[1][1]&&Math.hypot(...stem[1].map((value,index)=>value-frame[1][0][index]))<.005,`${car.name} halo joint`)
+      for(const side of [-1,1])assert.ok(frame[side].slice(1).every(point=>side*point[0]>0),`${car.name} halo side ${side}`)
+    }
     for(const side of [-1,1]){
       const mount=mounts?.[side]
       assert.ok(mount,`${car.name} mirror ${side}`)
@@ -27,6 +212,53 @@ async function check(){
       assert.ok(radiusX>=radiusY&&radiusY>0.01&&radiusX<0.16,`${car.name} mirror size`)
       assert.ok(size>0&&exponent>0&&exponent<=1&&Number.isFinite(lean),`${car.name} mirror profile`)
       assert.equal(!!mount.electronic,car.id===23)
+      if([3,5,12,14,28,29,34,47].includes(car.id)){
+        const member=part=>parent.children.find(mesh=>mesh.name===`pod-${part}`&&Math.sign(mesh.geometry.attributes.position.getX(0))===side)?.geometry.attributes.position
+        const pane=member('pane'),seal=member('seal'),shell=member('shell')
+        assert.ok(pane&&seal&&shell,`${car.name} missing pod surface`)
+        const start=new Vector3(),end=new Vector3()
+        assert.ok(start.fromBufferAttribute(pane,0).distanceTo(end.fromArray(lens))<0.0001,`${car.name} pod center`)
+        for(let col=0;col<45;col++){
+          start.fromBufferAttribute(shell,shell.count-45+col)
+          end.fromBufferAttribute(seal,col)
+          assert.ok(start.distanceTo(end)<1e-6,`${car.name} shell seal`)
+          start.fromBufferAttribute(seal,seal.count-45+col)
+          end.fromBufferAttribute(pane,pane.count-45+col)
+          assert.ok(start.distanceTo(end)<1e-6,`${car.name} pane seal`)
+        }
+        summary.ovalMirrors++
+      }
+      if(car.type==='P'){
+        const member=part=>parent.children.find(mesh=>mesh.name===`fender-mirror-${part}`&&Math.sign(mesh.geometry.attributes.position.getX(0))===side)
+        const pane=member('pane'),shell=member('shell'),seal=member('seal'),stem=member('stem')
+        assert.ok(pane,`${car.name} missing fender mirror ${side}`)
+        assert.ok(shell&&seal&&stem,`${car.name} incomplete fender mirror ${side}`)
+        const center=new Vector3().fromBufferAttribute(pane.geometry.attributes.position,0)
+        assert.ok(center.distanceTo(new Vector3(...lens))<0.0011,`${car.name} pane position`)
+        origin.set(roadEye(car.id),car.height*0.801,-0.24)
+        const solid=parent.children.filter(mesh=>mesh.isMesh&&!mesh.material.transparent)
+        const sight=new Raycaster(origin,direction,0.2)
+        for(const vertex of [0,2,7,12,17,22,27,32,37]){
+          const target=vertex?new Vector3().fromBufferAttribute(pane.geometry.attributes.position,41*6+vertex).lerp(center,0.031):new Vector3(...lens)
+          sight.set(origin,direction.subVectors(target,origin).normalize())
+          sight.far=origin.distanceTo(target)+0.005
+          const [hit]=sight.intersectObjects(solid,false)
+          assert.ok(hit?.object===pane,`${car.name} mirror viewing direction ${side} ${vertex}: ${hit?.object?.name} at ${hit?.distance}`)
+          summary.mirrorSightlines++
+        }
+        const path=stem.geometry.parameters.path
+        const station=new Vector3(),next=new Vector3()
+        let joint=false
+        for(let index=0;index<18;index++){
+          path.getPointAt(index/18,station)
+          path.getPointAt((index+1)/18,next)
+          ray.set(station,direction.subVectors(next,station).normalize())
+          const [hit]=ray.intersectObject(shell,false)
+          if(hit&&hit.distance<=station.distanceTo(next)){joint=true;break}
+        }
+        assert.ok(joint,`${car.name} mirror stem misses shell`)
+        summary.fenderMirrors++
+      }
     }
     summary.mirrorPairs++
   }
@@ -172,8 +404,18 @@ async function check(){
       update(0,55)
       const deployed=hinge.rotation.x
       assert.ok(hinge.position.y-center.y>0.08&&deployed<0,`${car.name} full deployment`)
-      update(1,55)
-      assert.ok(hinge.rotation.x>deployed&&hinge.rotation.x<=0,`${car.name} lower drag`)
+      if(car.id===50){
+        update(0,55,true,0)
+        const braking=hinge.rotation.x
+        assert.ok(braking<deployed-0.14,`${car.name} high downforce`)
+        for(const steer of [-0.12,0.12]){
+          update(0,55,false,steer)
+          assert.ok(Math.abs(braking-hinge.rotation.x)<1e-6,`${car.name} cornering`)
+        }
+      }else{
+        update(1,55)
+        assert.ok(hinge.rotation.x>deployed&&hinge.rotation.x<=0,`${car.name} lower drag`)
+      }
       update(0,0)
       assert.ok(hinge.position.equals(center)&&hinge.rotation.x===0,`${car.name} reset`)
     }else for(const trim of [0.5,1,0]){
@@ -287,11 +529,11 @@ async function check(){
     }else sculpt({car,parent,paint,glass,black:material(),silver:material(),red:material(),white:material(),radius:car.wheelRadius??0.35,low:false})
     if(car.type==='F'||car.type==='R')suspensionTravel(parent,car)
     if(car.type==='R')navigatorTravel(parent,car)
-    if(car.type!=='P')mirrorMounts(parent,car)
+    mirrorMounts(parent,car)
     if([1,2,4,6,7,8,9,10,15,16,17,18,19,20,21,22,23,24,28,34,40].includes(car.id))lightTravel(parent,car)
     pointerTravel(parent,car)
     if(car.id===12)fanTravel(parent)
-    if([23,24,25,27,28,29,32,35].includes(car.id))activeTravel(parent,car)
+    if([23,24,25,27,28,29,32,35,48,50,53].includes(car.id))activeTravel(parent,car)
     if(car.id===30)panelTravel(parent,car)
     if(car.id===47)diffuserTravel(parent,car)
     const {steeringWheel,setSteering}=parent.userData
@@ -312,6 +554,10 @@ async function check(){
     wiperTravel(parent,car)
     if([45,51,54,56,57,58].includes(car.id))wiperTravel(parent,car,true)
     parent.updateMatrixWorld(true)
+    outletFit(parent,car)
+    if(car.id===23||car.id>=6&&car.id<=11)canopyFit(parent,car)
+    else doorFit(parent,glass,car)
+    linerClearance(parent,car)
     if(car.id!==39)helmetClearance(parent,car)
     assert.ok(glass.transparent&&glass.opacity>0&&glass.opacity<1&&!glass.depthWrite,`${car.name} glass`)
     const size=new Box3().setFromObject(parent,true).getSize(new Vector3())
@@ -381,6 +627,8 @@ async function check(){
   assert.equal(summary.windscreens,covered.length)
   assert.equal(summary.wheelArches,covered.length*4)
   console.log(JSON.stringify(summary))
+  if(blockedOutlets.length)console.log(JSON.stringify(blockedOutlets))
+  assert.equal(blockedOutlets.length,0,'obstructed outlets')
 }
 
 check().catch(error=>{console.error(error);process.exitCode=1})

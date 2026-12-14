@@ -3,7 +3,7 @@ import {pitShoulder,railInset,roadHeight} from './surface.js'
 import {kerbZones} from './tyres.js'
 import {generator} from './materials.js'
 import {texture} from './models.js'
-import {pineWhorls} from './woodland.js'
+import {pineWhorls,crownRadius,parkDensity} from './woodland.js'
 
 const turn=Math.PI*2
 const mix=(start,end,ratio)=>start+(end-start)*ratio
@@ -108,7 +108,16 @@ function specimen(kind,detail){
       indices.push(here,here+1,next,next,here+1,next+1)
     }
   }
-  if(kind==='meadow'||kind==='flowers'){
+  if(kind==='lawn'){
+    for(let blade=0;blade<(detail?22:9);blade++){
+      const angle=random()*turn,radius=.37*Math.sqrt(random()),across=Math.cos(angle)*radius,along=Math.sin(angle)*radius
+      const width=.009+random()*.014,lean=random()*turn,up=.52+random()*.55
+      const base=point([across,-.06,along],new T.Color(0x687638))
+      point([across+width*Math.cos(lean),-.06,along+width*Math.sin(lean)],new T.Color(0x768644))
+      point([across-.043*Math.sin(lean),up,along+.043*Math.cos(lean)],new T.Color(blade%4?0xbbc865:0xd9c688))
+      indices.push(base,base+1,base+2)
+    }
+  }else if(kind==='meadow'||kind==='flowers'){
     const total=detail?4:2
     for(let index=0;index<total;index++){
       const angle=Math.PI*index/total
@@ -227,12 +236,18 @@ export function foliage(scene,path,settings){
   if(track.city||track.desert||track.id==='US7'||track.id==='US8')return
   const monza=track.id==='IT',mountain=track.region==='hill',high=settings.quality>0.8
   const wall=track.width+5.52,free=occupancy(scene,path)
+  const clearance=scene.userData.woodlandClearance
   const aprons=(kerbZones[track.id]??[]).map(zone=>{
     const turn=track.landmarks[zone.turn-1]
     return {side:zone.side,start:turn.distance+zone.start,end:zone.end===undefined?turn.exit+zone.exit:turn.distance+zone.end}
   })
   const atlas=leafAtlas(),material=new T.MeshLambertMaterial({map:atlas,alphaTest:0.37,side:T.DoubleSide,vertexColors:true})
+  material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <lights_fragment_end>',`#include <lights_fragment_end>
+      if(vMapUv.y>.5) reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.105,0.128,0.096);`)
+  }
   const varieties=['meadow','flowers','litter','shrub','oak','pine']
+  if(track.id==='US5')varieties.push('lawn')
   const samples={},tintColor=new T.Color()
   const batches=Object.fromEntries(varieties.map(kind=>[kind,{count:0,matrices:new Float32Array(0),colors:new Float32Array(0)}]))
   const span=Math.max(5,Math.round(54/step)),chunks=[]
@@ -242,29 +257,53 @@ export function foliage(scene,path,settings){
   }
   const position=new T.Vector3(),scale=new T.Vector3(),rotation=new T.Quaternion(),orientation=new T.Euler(),transform=new T.Matrix4()
   const inner=new T.Vector3(),outer=new T.Vector3(),corner=new T.Vector3()
+  const normal=new T.Vector3(),vertical=new T.Vector3(0,1,0),slopeRotation=new T.Quaternion()
   function bankVertex(target,point,side,far){
+    const toe=far&&scene.userData.bankToe?.(point,side)
+    if(toe)return target.set(toe.east,toe.height,toe.south)
     const inset=far?0:railInset(point,side)
     const lateral=side*((point.width??track.width)+(far?44-track.width:Math.max(.04,5.52-inset)))
     return target.set(point.x+point.rx*lateral,roadHeight(point,lateral,wall)-(far?3.82:.069),point.z+point.rz*lateral)
   }
-  function bankPosition(point,next,side,along,margin,up){
+  function vergeVertex(target,point,side,far){
+    const lateral=side*((point.width??track.width)+(far?5.52-railInset(point,side):1.56))
+    return target.set(point.x+point.rx*lateral,roadHeight(point,lateral,wall)-(far?.016:.008),point.z+point.rz*lateral)
+  }
+  function bankPosition(point,next,side,along,margin,up,mown=false){
     const inset=mix(railInset(point,side),railInset(next,side),along)
-    const ratio=(margin-5.52+inset)/(44-wall+inset)
-    bankVertex(inner,next,side,false)
-    bankVertex(outer,point,side,true)
+    const first=scene.userData.bankToe?.(point,side),second=scene.userData.bankToe?.(next,side)
+    const reach=mix(first?first.span-(point.width??track.width):44-track.width,second?second.span-(next.width??track.width):44-track.width,along)
+    const ratio=mown?(margin-1.56)/(3.96-inset):Math.min(1,(margin-5.52+inset)/(reach-5.52+inset))
+    const vertex=mown?vergeVertex:bankVertex
+    vertex(inner,next,side,false)
+    vertex(outer,point,side,true)
     if(along+ratio<=1){
-      bankVertex(corner,point,side,false)
+      vertex(corner,point,side,false)
       position.copy(corner).multiplyScalar(1-along-ratio).addScaledVector(inner,along).addScaledVector(outer,ratio)
     }else{
-      bankVertex(corner,next,side,true)
+      vertex(corner,next,side,true)
       position.copy(corner).multiplyScalar(along+ratio-1).addScaledVector(inner,1-ratio).addScaledVector(outer,1-along)
     }
     position.y+=up
+    if(mown){
+      T.Triangle.getNormal(inner,outer,corner,normal)
+      if(normal.y<0)normal.negate()
+      slopeRotation.setFromUnitVectors(vertical,normal)
+    }
   }
   function populate(chunk){
     const random=generator(13647+(track.index??0)*19417+chunk.index*317)
     const plant=(kind,width,height,tint,tilt=0,bank=0,yaw=random()*turn)=>{
-      orientation.set(tilt,yaw,bank,'YXZ');rotation.setFromEuler(orientation)
+      tintColor.set(tint).multiplyScalar(0.76+0.42*random())
+      if(clearance&&(kind==='oak'||kind==='pine'||kind==='shrub')){
+        const geometry=samples[kind]??=specimen(kind,high)
+        const reach=crownRadius(geometry)*width+height*1.2*Math.hypot(tilt,bank)
+        const ratio=clearance(position.x,position.z)/reach
+        if(ratio<.63)return
+        if(ratio<1){width*=ratio;height*=ratio}
+      }
+      if(kind==='lawn')rotation.setFromAxisAngle(vertical,yaw).premultiply(slopeRotation)
+      else rotation.setFromEuler(orientation.set(tilt,yaw,bank,'YXZ'))
       transform.compose(position,rotation,scale.set(width,height,width))
       const batch=batches[kind]
       if(batch.count*16===batch.matrices.length){
@@ -274,7 +313,7 @@ export function foliage(scene,path,settings){
         batch.matrices=matrices;batch.colors=colors
       }
       transform.toArray(batch.matrices,16*batch.count)
-      tintColor.set(tint).multiplyScalar(0.76+0.42*random()).toArray(batch.colors,3*batch.count)
+      tintColor.toArray(batch.colors,3*batch.count)
       batch.count++
     }
     for(let index=chunk.index;index<chunk.end;index++){
@@ -295,15 +334,17 @@ export function foliage(scene,path,settings){
         const hardstand=(point.apronMask|next.apronMask|get(index-1).apronMask)&(side<0?1:2)
         const paved=hardstand||point.paverSide===side||next.paverSide===side||get(index-1).paverSide===side||aprons.some(zone=>zone.side===side&&distance+step+.5>=zone.start&&distance-.5<=zone.end)
         if(!gravel&&!paved&&!pitShoulder(track,distance,side)){
+          const mown=track.id==='US5'&&distance>=3750&&distance<=4130
           const clumps=Math.round((high?11:5)*(0.54+growth)*(monza?1.34:1))
           for(let tuft=0;tuft<clumps;tuft++){
             const margin=tuft%3===0?4.77+random()*0.4:2.06+random()*2.9
             if(track.id==='US5'&&margin>5.15-Math.max(railInset(point,side),railInset(next,side)))continue
-            locate(random(),margin,-0.012)
+            if(mown)bankPosition(point,next,side,random(),margin,-.003,true)
+            else locate(random(),margin,-.012)
             if(!free(position,0.315,false))continue
-            const grassHeight=(margin>4.64?0.21:0.093)*(0.69+growth*0.76)*(0.76+random()*0.67)
-            const blooms=margin>3.6&&growth>0.61&&random()<0.147
-            plant(blooms?'flowers':'meadow',0.32+random()*0.37,grassHeight,blooms?0xffffff:random()<0.18?0xe7cd8d:0xecf6c3,point.grade,-point.bank,-point.yaw+random()*0.54)
+            const grassHeight=(mown?.043:margin>4.64?0.21:0.093)*(0.69+growth*0.76)*(0.76+random()*0.67)
+            const blooms=!mown&&margin>3.6&&growth>0.61&&random()<0.147
+            plant(mown?'lawn':blooms?'flowers':'meadow',0.32+random()*0.37,grassHeight,blooms?0xffffff:random()<0.18?0xe7cd8d:0xecf6c3,point.grade,-point.bank,-point.yaw+random()*0.54)
           }
           if(high&&random()<(monza?0.37:0.12)){
             locate(random(),2.35+random()*2.28,0.008)
@@ -313,14 +354,15 @@ export function foliage(scene,path,settings){
         if(distance<(monza?255:track.id==='CN'?278:162)||distance>count*step-(monza?179:track.id==='CN'?206:116))continue
         const clearing=Math.sin(distance/33+side*1.86)+0.47*Math.sin(distance/16.7-side*0.29)<-0.83
         if(clearing)continue
-        if(random()<(monza?0.53:0.26)){
+        const density=monza?parkDensity(distance,side):0
+        if(random()<(monza?.12+.49*density:0.26)){
           locate(random(),7.43+random()*2.74,-0.074)
           if(free(position,1.67,true)){
             const size=1.12+random()*1.46
             plant('shrub',size,size*0.94,random()<0.26?0xd4cb79:0xb6ca89)
           }
         }
-        if(random()<(monza?0.247:0.128)){
+        if(random()<(monza?.04+.23*density:0.128)){
           const pine=random()<(mountain?0.83:monza?0.133:0.258),height=(monza?8.9:7.4)+random()*5.4
           locate(random(),11.35+random()*4.85,-0.1)
           if(free(position,height*0.4+1.6,true)){
@@ -341,7 +383,7 @@ export function foliage(scene,path,settings){
       mesh.name=`vegetation-${kind}-${chunk.index}`;mesh.receiveShadow=true
       mesh.castShadow=high&&(kind==='oak'||kind==='pine')
       mesh.computeBoundingSphere()
-      const range=kind==='litter'?47:kind==='meadow'||kind==='flowers'?75:kind==='shrub'?114:high?201:132
+      const range=kind==='litter'||kind==='lawn'?47:kind==='meadow'||kind==='flowers'?75:kind==='shrub'?114:high?201:132
       chunk.objects.push({mesh,range:range+span*step/2})
       scene.add(mesh)
     }

@@ -1,3 +1,25 @@
+export function fitWheelbase(frame,ground,index,position,yaw,car){
+  const forward=Math.sin(yaw),right=Math.cos(yaw)
+  const length=car.base/Math.sqrt(1+frame.forward**2)
+  const front=car.wheels?.[0]?.[0]??car.width*.83,rear=car.wheels?.[1]?.[0]??car.width*.83
+  const height=position.y-.008
+  function sample(across,along){
+    const east=position.x+right*across+forward*along
+    const south=position.z+forward*across-right*along
+    const baseline=height+frame.forward*along+frame.right*across
+    const value=ground.deckHeight(index,east,south,baseline)
+    return Math.abs(value-baseline)<.5?value:baseline
+  }
+  const leftFront=sample(-front/2,length/2),rightFront=sample(front/2,length/2)
+  const leftRear=sample(-rear/2,-length/2),rightRear=sample(rear/2,-length/2)
+  frame.forward=(rightFront+leftFront-leftRear-rightRear)/(2*length)
+  frame.right=((rightFront-leftFront)/front+(rightRear-leftRear)/rear)*.5
+  frame.pitch=Math.atan(frame.forward)
+  frame.roll=Math.atan2(frame.right,Math.sqrt(1+frame.forward**2))
+  position.y=(leftFront+rightFront+leftRear+rightRear)*.25+.008
+  return frame
+}
+
 export function roadFrame(point,yaw,frame){
   const offset=yaw-point.yaw,cosine=Math.cos(offset),sine=Math.sin(offset)
   const grade=point.grade/Math.sqrt(Math.max(1e-8,1-point.grade**2))

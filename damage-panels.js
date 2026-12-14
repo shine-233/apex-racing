@@ -1,0 +1,976 @@
+import {Group,Mesh,MeshBasicMaterial,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,ShaderLib,Vector3,Color,Triangle} from 'three'
+import {deformation} from './crumple.js'
+import {vehicleFinish,finishMoisture,wetFinish,updateWetFinish} from './vehicle-finish.js'
+import {shelter} from './weather-cover.js'
+import {gt3} from './gt3.js'
+
+export function checkPanelLayout(body,car,low=false){
+  for(const [index,mesh] of body.children.entries()){
+    if(!mesh.isMesh)continue
+    const {geometry}=mesh,{position,normal}=geometry.attributes
+    const detail=car.name+(low?' low':'')+' body mesh '+index
+    if(geometry.index||!position||position.count%3)throw Error(detail+' requires unindexed triangles for deformation')
+    for(const attribute of [position,normal]){
+      if(!attribute||attribute.itemSize!==3||attribute.count!==position.count||attribute.isInterleavedBufferAttribute||attribute.normalized||!(attribute.array instanceof Float32Array))throw Error(detail+' requires matching contiguous float positions and normals')
+    }
+    if(position.array.buffer===normal.array.buffer)throw Error(detail+' requires independent position and normal buffers')
+  }
+}
+
+export function triangleCross(positions,index,edge,cross){
+  edge.set(positions[index+3]-positions[index],positions[index+4]-positions[index+1],positions[index+5]-positions[index+2])
+  cross.set(positions[index+6]-positions[index],positions[index+7]-positions[index+1],positions[index+8]-positions[index+2])
+  return cross.crossVectors(edge,cross)
+}
+
+export function checkJoints(body,car,damage){
+  const meshes=body.children.filter(mesh=>mesh.isMesh)
+  const points=meshes.map(mesh=>mesh.geometry.attributes.position.array)
+  const count=points.reduce((sum,buffer)=>sum+buffer.length/3,0)
+  const buckets=new Uint32Array(1<<18),next=new Uint32Array(count)
+  const groups=new Uint32Array(count),offsets=new Uint32Array(count),links=new Uint32Array(count)
+  let same=0,cross=0,size=0
+  function equal(buffer,item,index){
+    const source=points[groups[index]],offset=offsets[index]
+    return buffer[item]===source[offset]&&buffer[item+1]===source[offset+1]&&buffer[item+2]===source[offset+2]
+  }
+  for(const [group,buffer] of points.entries())for(let item=0;item<buffer.length;item+=3){
+    const key=buffer[item]+buffer[item+1]*31+buffer[item+2]*127
+    const hash=Math.imul(Math.floor(key*16777216),0x9e3779b1)>>>14
+    let link=buckets[hash]
+    while(link&&!equal(buffer,item,link-1))link=next[link-1]
+    groups[size]=group;offsets[size]=item
+    if(link){
+      links[size]=link
+      if(meshes[groups[link-1]].material===meshes[group].material)same++
+      else cross++
+    }else{
+      next[size]=buckets[hash]
+      buckets[hash]=size+1
+    }
+    size++
+  }
+  for(const sign of [-1,1]){
+    const total=sign<0?.54:.96
+    const contact={right:car.width*.34*sign,forward:car.base*.28*sign,paintRise:.12*sign}
+    damage.dent({front:total,rear:total,left:total,right:total,total,contact})
+    for(let index=0;index<count;index++){
+      const link=links[index]
+      if(!link||equal(points[groups[index]],offsets[index],link-1))continue
+      throw Error(car.name+' separated joint '+groups[index]+':'+offsets[index]/3+' and '+groups[link-1]+':'+offsets[link-1]/3+' at '+total)
+    }
+  }
+  damage.restore()
+  return {same,cross}
+}
+
+export function checkImpactAngles(body,car,damage){
+  const panels=body.children.filter(mesh=>mesh.isMesh).map(({geometry})=>{
+    const positions=geometry.attributes.position.array
+    return {positions,original:positions.slice()}
+  })
+  const edge=new Vector3(),before=new Vector3(),after=new Vector3()
+  let minimum=1,triangles=0,impacts=0
+  function strike(face,total,right,forward,paintRise){
+    damage.dent({[face]:total,total,contact:{right,forward,paintRise}})
+    impacts++
+    for(const [panel,{positions,original}] of panels.entries()){
+      for(let index=0;index<original.length;index+=9){
+        let changed=false
+        for(let item=index;item<index+9;item++)if(original[item]!==positions[item]){changed=true;break}
+        if(!changed)continue
+        const square=triangleCross(original,index,edge,before).lengthSq()
+        if(square<=1e-18)continue
+        const ratio=triangleCross(positions,index,edge,after).dot(before)/square
+        if(!(Number.isFinite(ratio)&&ratio>0&&after.lengthSq()>square*1e-10)){
+          throw Error(car.name+' invalid triangle '+JSON.stringify({face,total,right,forward,paintRise,panel,index,ratio}))
+        }
+        minimum=Math.min(minimum,ratio);triangles++
+      }
+    }
+    damage.restore()
+  }
+  for(const end of [-1,1])for(const side of [-1,1])for(const total of [.18,.52,.9]){
+    strike(end>0?'front':'rear',total,side*car.width*.365,end*car.length*.5,side*end*.06)
+    strike(side>0?'right':'left',total,side*car.width*.5,end*car.base*.24,-side*end*.06)
+  }
+  if(!triangles)throw Error(car.name+' no triangles moved')
+  return {impacts,triangles,minimum}
+}
+
+function checkCarbonEdge(car,position,weight){
+  const parent=new Group(),paint=new MeshPhysicalMaterial(),black=new MeshStandardMaterial()
+  gt3({parent,car,paint,black,glass:black.clone(),silver:black.clone(),red:black.clone(),white:black.clone(),low:false})
+  const curves=parent.children.filter(mesh=>mesh.name==='door-edge').map(mesh=>mesh.geometry.parameters.path)
+  const seam=curves.find(path=>{
+    const probe=path.getPoint(.65)
+    return probe.x>0&&probe.z>0
+  }).getPoints(1000)
+  const point=new Vector3(),end=new Vector3(),materials=new Set()
+  parent.traverse(mesh=>{
+    if(mesh.isMesh){mesh.geometry.dispose();materials.add(mesh.material)}
+  })
+  for(const material of materials)material.dispose()
+  let count=0,worst=0
+  for(let index=0;index<position.count;index++){
+    const next=index%3===2?index-2:index+1
+    const first=weight.getX(index),last=weight.getX(next)
+    if((first-.5)*(last-.5)>=0)continue
+    point.fromBufferAttribute(position,index).lerp(end.fromBufferAttribute(position,next),(.5-first)/(last-first))
+    if(point.x<.72||point.y<.22||point.y>.69||point.z<.27||point.z>.62)continue
+    const closest=seam.reduce((best,sample)=>Math.abs(sample.y-point.y)<Math.abs(best.y-point.y)?sample:best)
+    worst=Math.max(worst,Math.abs(point.z-closest.z))
+    count++
+  }
+  if(count<30||worst>.002)throw Error('GT3 RS carbon zone seam mismatch '+worst*1000+' mm at '+count+' samples')
+}
+
+export function checkDamageMaterials(rig,car,low,damage){
+  const {body}=rig,materials=new Set(),shared=new Set()
+  for(const mesh of body.children){
+    if(!mesh.isMesh||mesh.material!==rig.finish[1])continue
+    const {position,panelCarbon}=mesh.geometry.attributes
+    if(![33,60,61].includes(car.id)){
+      if(panelCarbon||mesh.material.userData.panelCarbon)throw Error(car.name+' inherited GT3 carbon zones')
+      continue
+    }
+    if(!panelCarbon?.normalized||panelCarbon.count!==position.count||panelCarbon.itemSize!==1||!mesh.material.userData.panelCarbon)throw Error(car.name+' missing GT3 carbon zones')
+    const samples=[0,0,0,0,0]
+    for(let index=0;index<position.count;index++){
+      const side=Math.abs(position.getX(index)),height=position.getY(index),depth=position.getZ(index)
+      let zone=-1
+      if(side>.8&&Math.abs(depth)<.2&&height>.36&&height<.54)zone=0
+      else if(side>.8&&depth<-.92&&depth>-1.41&&height>.75&&height<.84)zone=1
+      else if(side<.38&&depth<-1.59&&depth>-1.91&&height>.57&&height<.68)zone=2
+      else if(side<.4&&depth>.66&&depth<.742&&height>1.19)zone=3
+      else if(side<.49&&depth>1.97&&height>.24&&height<.51)zone=4
+      if(zone<0)continue
+      const expected=zone===2||car.id===33&&zone!==4
+      if(panelCarbon.getX(index)!==Number(expected))throw Error(car.name+' incorrect GT3 material at zone '+zone)
+      samples[zone]++
+    }
+    if(samples.some(count=>!count))throw Error(car.name+' incomplete GT3 panel material samples '+samples)
+    if(car.id===33)checkCarbonEdge(car,position,panelCarbon)
+  }
+  rig.root.traverse(node=>{
+    if(!node.isMesh)return
+    if(node.parent===body)materials.add(node.material)
+    else shared.add(node.material)
+  })
+  const state={front:.84,rear:.8,left:.52,right:.69,total:1,corners:[.95,.81,.79,.95]}
+  const sim={clock:0,speed:41,progress:1100,yaw:0,side:0,road:{yaw:0},path:{track:{id:'MC',length:3337}},settings:{damage:true,wet:true}}
+  const rival=low?{distance:1100,heading:0,speed:41,side:0,road:sim.road}:null
+  if(!low){wetFinish([rig],true);updateWetFinish(rig,0,0,41)}
+  damage.dent({total:0},sim,rival)
+  sim.clock=3.8
+  if(low)rival.distance=1695
+  else{sim.progress=1695;updateWetFinish(rig,sim.clock,1,41)}
+  damage.dent(state,sim,rival)
+  const stats={paint:0,glass:0,followers:0}
+  let motion
+  for(const material of materials){
+    const shader={...(material.isMeshPhysicalMaterial?ShaderLib.physical:material.isMeshBasicMaterial?ShaderLib.basic:ShaderLib.standard),uniforms:{}}
+    material.onBeforeCompile(shader)
+    const {panelMotion,scuffMoisture,crackMoisture}=shader.uniforms
+    if(material.userData.panelCarbon&&(!shader.vertexShader.includes('carbonWeight=panelCarbon;')||!shader.fragmentShader.includes('smoothstep(.48,.52,carbonWeight)')))throw Error('GT3 material zones disconnected from scuff shader')
+    if(panelMotion){
+      motion??=panelMotion.value
+      if(motion!==panelMotion.value)throw Error(car.name+' has independent panel motion on connected trim')
+    }
+    if(material.userData.panelFollower){
+      if(shared.has(material)===!!panelMotion||scuffMoisture)throw Error(car.name+' invalid follower or shared material override')
+      if(panelMotion)stats.followers++
+    }
+    if(!scuffMoisture&&!crackMoisture)continue
+    const target=scuffMoisture?.value??crackMoisture.value
+    const expected=scuffMoisture?.54+.46*Math.exp(-1):Math.exp(-3.8*(1+1.6*Math.tanh(1))/2.65)
+    if(!(Math.abs(target-expected)<1e-8))throw Error(car.name+' incorrect tunnel moisture '+target+' expected '+expected)
+    if(shader.fragmentShader.match(/uniform vec2 damageSpray;/g)?.length!==1)throw Error(car.name+' missing or duplicated damage spray')
+    if(scuffMoisture)stats.paint++
+    if(crackMoisture)stats.glass++
+  }
+  if(!stats.paint||stats.glass!==(car.type==='F'?0:1))throw Error(car.name+' missing or duplicated damage materials')
+  damage.restore()
+  if(!low)wetFinish([rig],false)
+  return stats
+}
+
+export function checkLampSurface(body,car,low,damage,renderer){
+  const result={samples:0,misses:[],error:0}
+  const point=new Vector3(),closest=new Vector3(),triangle=new Triangle()
+  const state={total:.95,front:.81,rear:.83,left:.57,right:.64,corners:[.9,.89,.87,.91],contact:{right:.28,forward:car.length*.38,paintRise:.035}}
+  for(const repeat of [false,true]){
+    if(repeat)Object.assign(state,{front:1,rear:1,left:.99,right:1,contact:{right:-.71,forward:-car.length*.41,paintRise:-.025}})
+    damage.dent(state)
+    const materials=new Set(body.children.map(mesh=>mesh.material).filter(material=>material&&(material.userData.lampCover||material.userData.headLight||material.userData.tailLight)))
+    for(const material of materials){
+      const tilt=material.userData.beamTilt
+      if(tilt){
+        const front=!!material.userData.headLight
+        for(const slot of [0,1]){
+          const slope=tilt.getComponent(slot*2),rise=tilt.getComponent(slot*2+1)
+          if(!Number.isFinite(slope+rise)||Math.abs(slope)>.145||Math.abs(rise)>.105||(!slope&&!rise))result.misses.push({low,repeat,slot,front,slope,rise})
+        }
+      }
+      const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      material.onBeforeCompile(shader,renderer)
+      const hits=shader.uniforms.lampHits?.value??shader.uniforms.coverHits?.value
+      if(!hits)continue
+      hits.forEach((hit,slot)=>{
+        if(!hit.w)return
+        result.samples++
+        point.copy(hit)
+        let error=Infinity
+        for(const mesh of body.children){
+          if(mesh.material!==material)continue
+          const vertices=mesh.geometry.attributes.position.array
+          for(let offset=0;offset<vertices.length;offset+=9){
+            triangle.a.fromArray(vertices,offset);triangle.b.fromArray(vertices,offset+3);triangle.c.fromArray(vertices,offset+6)
+            if(!triangle.getArea())continue
+            triangle.closestPointToPoint(point,closest)
+            error=Math.min(error,closest.distanceTo(point))
+          }
+        }
+        result.error=Math.max(result.error,error)
+        const front=material.userData.lampCover?slot<2:!!material.userData.headLight
+        if(!(error<.000001)||(hit.x>0)!==!!(slot%2)||(hit.z<0)!==front)result.misses.push({low,repeat,slot,front,error})
+      })
+    }
+  }
+  damage.restore()
+  if(result.samples!==8)result.misses.push({low,samples:result.samples})
+  return result
+}
+
+function surface(body,material,points){
+  const geometry=new BufferGeometry()
+  geometry.setAttribute('position',new Float32BufferAttribute(points,3))
+  geometry.computeVertexNormals()
+  body.add(new Mesh(geometry,material))
+  return geometry
+}
+
+function joinedPanels(car){
+  const body=new Group(),depth=-car.length*.5,base=car.height*.28
+  const paint=new MeshPhysicalMaterial(),trim=new MeshStandardMaterial(),glass=new MeshStandardMaterial()
+  trim.userData.trimScuffs=true
+  body.userData.glazing=glass
+  const panels=[paint,trim,glass].map((material,index)=>{
+    const edge=index===0?-.39:index===1?.39:.18
+    const geometry=surface(body,material,[0,base,depth,.018,base+.13,depth,edge,base+.033,depth+index*.019])
+    const {position,normal}=geometry.attributes
+    return {position,normal,geometry,material,source:position.array.slice(),initial:normal.array.slice(),compile:material.onBeforeCompile}
+  })
+  const damage=deformation(body,car),snapshot=[]
+  for(let pass=0;pass<2;pass++){
+    for(const [index,right] of [-.4,.57,-.48,.31].entries()){
+      const front=.25+index*.24
+      damage.dent({total:front,front,contact:{right,forward:-depth,paintRise:right*.19}})
+      const first=panels[0].position.array
+      if(first[2]<=panels[0].source[2])throw Error('Joined materials missed front dent')
+      for(const {position} of panels)for(let offset=0;offset<6;offset++){
+        if(position.array[offset]!==first[offset])throw Error('Separate paint, trim or glass positions at common edge')
+      }
+      if(!pass)snapshot.push(first.slice(0,6))
+      else if(snapshot[index].some((value,offset)=>first[offset]!==value))throw Error('Joined edge changed after restart')
+    }
+    damage.restore()
+    for(const {position,normal,source,initial,material,compile} of panels){
+      if(source.some((value,index)=>value!==position.array[index])||initial.some((value,index)=>value!==normal.array[index]))throw Error('Joined edge retained deformation')
+      if(material.onBeforeCompile!==compile)throw Error('Joined edge retained damaged surface')
+    }
+  }
+  for(const {geometry,material} of panels){geometry.dispose();material.dispose()}
+}
+
+function panelFollowers(car){
+  const root=new Group(),body=new Group(),wheel=new Group()
+  root.add(body,wheel)
+  const paint=new MeshPhysicalMaterial(),inlet=new MeshStandardMaterial(),shared=new MeshStandardMaterial()
+  inlet.userData.panelFollower=shared.userData.panelFollower=true
+  const compile=inlet.onBeforeCompile,cache=inlet.customProgramCacheKey
+  const points=[.12,.4,-car.length*.5,.17,.41,-car.length*.5,.14,.38,-car.length*.5]
+  const parts=[surface(body,paint,points),surface(body,inlet,points),surface(body,shared,points),surface(wheel,shared,points)]
+  const rig=deformation(body,car),damage={front:.68,total:.68}
+  rig.dent(damage,{damage,clock:.173,settings:{damage:true},speed:51,airDamageDrag:433})
+  const panel={...ShaderLib.physical,uniforms:{}},liner={...ShaderLib.standard,uniforms:{}}
+  paint.onBeforeCompile(panel);inlet.onBeforeCompile(liner)
+  if(!liner.uniforms.panelMotion?.value.lengthSq()||liner.fragmentShader!==ShaderLib.standard.fragmentShader)throw Error('Panel follower has no motion or changed the liner finish')
+  for(const name of ['panelMotion','panelSize','panelDamage','panelCenters','secondaryDamage','secondaryCenters']){
+    if(liner.uniforms[name].value!==panel.uniforms[name].value)throw Error('Panel follower did not share '+name)
+  }
+  if(shared.onBeforeCompile!==compile||shared.customProgramCacheKey!==cache)throw Error('Wheel material inherited panel vibration')
+  rig.restore()
+  if(inlet.onBeforeCompile!==compile||inlet.customProgramCacheKey!==cache)throw Error('Panel follower survived repair')
+  for(const geometry of parts)geometry.dispose()
+  paint.dispose();inlet.dispose();shared.dispose()
+}
+
+function panelRebound(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),depth=-car.length*.5
+  const geometry=surface(body,paint,[-.15,.4,depth,.15,.4,depth,.1,.5,depth])
+  const rig=deformation(body,car),wheels=Array.from({length:4},()=>({load:3000,staticLoad:3000,bumpVelocity:0,velocity:0}))
+  const damage={front:.6,right:.57,rear:.43,left:.38,total:.8}
+  const sim={clock:.051,settings:{damage:true},speed:31,airDamageDrag:0,wheels,damage,resetSerial:1}
+  const [,front,rear]=wheels
+  const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+  rig.dent(damage,sim)
+  paint.onBeforeCompile(shader)
+  const motion=shader.uniforms.panelMotion.value
+  const {position,normal}=geometry.attributes,versions=[position.version,normal.version]
+  let reference
+  for(const frequency of [60,120,240]){
+    sim.resetSerial++;sim.clock=.09
+    rig.dent(damage,sim)
+    sim.clock=.1
+    front.curbPeak=.91
+    rig.dent(damage,sim)
+    if(!motion.x||!motion.w||motion.y||motion.z||front.curbPeak!==.91)throw Error('Front right kerb peak missing or consumed')
+    front.curbPeak=0;rear.rimStrikePeak=.94
+    const frozen=motion.clone()
+    rig.dent(damage,sim)
+    if(!motion.equals(frozen))throw Error('Panel rebound advanced while paused')
+    rear.load=0
+    for(let frame=1;frame<=frequency/10;frame++){
+      sim.clock=.1+frame/frequency
+      rig.dent(damage,sim)
+      if(motion.y||motion.z)throw Error('Airborne wheel shook rear left panels')
+    }
+    if(!motion.x||!motion.w||reference&&motion.clone().sub(reference).length()>1e-12)throw Error('Panel decay depends on frame rate')
+    reference=motion.clone()
+    rear.load=rear.staticLoad;sim.clock+=.01;sim.resetSerial++
+    rig.dent(damage,sim)
+    if(!motion.y||!motion.z||motion.x||motion.w||rear.rimStrikePeak!==.94)throw Error('Rear left rim peak missing or reset retained rebound')
+    rear.rimStrikePeak=0
+  }
+  if(position.version!==versions[0]||normal.version!==versions[1])throw Error('Panel motion reuploaded body geometry')
+  rig.restore()
+  if(motion.lengthSq())throw Error('Repaired panel retained vibration')
+  geometry.dispose();paint.dispose()
+}
+
+function panelSnapshots(car){
+  const body=new Group(),material=new MeshStandardMaterial()
+  const panels=[-1,0,1].map(side=>{
+    const depth=side*car.length*.5,height=side?.4:car.height
+    const geometry=surface(body,material,[-.17,height,depth,.08,height,depth,0,height+.06,depth])
+    const {position,normal}=geometry.attributes,points=position.array.slice(),direction=normal.array.slice()
+    let copies=0
+    for(const attribute of [position,normal]){
+      const buffer=attribute.array
+      buffer.slice=(...args)=>{copies++;return Float32Array.prototype.slice.apply(buffer,args)}
+    }
+    return {geometry,copies:()=>copies,intact:()=>points.every((value,index)=>value===position.array[index])&&direction.every((value,index)=>value===normal.array[index])}
+  })
+  const damage=deformation(body,car),[front,roof,rear]=panels
+  damage.dent({front:.76,total:.76})
+  if(front.copies()!==2||front.intact()||!rear.intact()||rear.copies()||roof.copies())throw Error('Initial dent copied unaffected panels')
+  damage.dent({front:.95,rear:.91,total:.99})
+  if(front.copies()!==2||rear.copies()!==2||rear.intact()||roof.copies()||!roof.intact())throw Error('Late panel snapshot not isolated')
+  damage.restore()
+  for(const panel of panels){
+    if(!panel.intact())throw Error('Deferred snapshot lost original positions or normals')
+    panel.geometry.dispose()
+  }
+  material.dispose()
+}
+
+function passiveSnapshots(car){
+  const height=car.height,depth=-car.length/2,top=.72*height
+  let displaced=false
+  for(const shift of [.00015,-.00015]){
+    const body=new Group(),material=new MeshStandardMaterial()
+    const strip=surface(body,material,[0,top,depth,shift,.405*height,depth,0,.24*height,depth])
+    const roof=surface(body,material,[0,top,depth,.13,top+.11,depth,.14,top+.13,depth+.07])
+    const {position,normal}=roof.attributes,original=position.array.slice(),direction=normal.array.slice()
+    const damage=deformation(body,car)
+    damage.dent({front:1,total:1})
+    const moved=position.array.some((value,index)=>value!==original[index])
+    if(moved){
+      displaced=true
+      for(let axis=0;axis<3;axis++){
+        if(position.array[axis]!==strip.attributes.position.array[axis])throw Error('Separated joint during passive correction')
+      }
+      for(const attribute of [position,normal]){
+        if(!attribute.updateRanges.length)throw Error('Passive correction did not upload a buffer')
+        attribute.clearUpdateRanges()
+      }
+    }
+    damage.restore()
+    if(moved&&(!position.updateRanges.length||!normal.updateRanges.length))throw Error('Passive repair did not upload a buffer')
+    if(position.array.some((value,index)=>value!==original[index])||normal.array.some((value,index)=>value!==direction[index]))throw Error('Passive correction changed original panel')
+    strip.dispose();roof.dispose();material.dispose()
+  }
+  if(!displaced)throw Error('Passive correction was not exercised')
+}
+
+function slidingPaint(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),side=car.width*.5
+  const geometry=surface(body,material,[side,.3,0,side,.48,.05,side,.31,.25])
+  const damage=deformation(body,car),sim={clock:0,settings:{damage:true},speed:0}
+  const contact={right:side,forward:0,speed:8,slideForward:12,slideRight:0,paintColor:0x1548ff,paintRise:-.047}
+  const state={right:.65,total:.65,contact}
+  damage.dent(state,sim)
+  const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+  material.onBeforeCompile(shader)
+  const marks=shader.uniforms.transferStreaks.value,first=marks[3]
+  const height=shader.uniforms.panelRise.value.w+shader.uniforms.panelSize.value.z*.54
+  if(Math.abs(height-first.z)>1e-6)throw Error('Paint transfer and dent heights disagree')
+  const original=first.clone()
+  sim.clock=.001;state.contact={...contact,forward:.42}
+  damage.dent(state,sim)
+  if(marks[3]!==first||marks[7].w||first.y<=original.y)throw Error('Separated an overlapping paint transfer during its initial spread')
+  for(let tick=1;tick<=24;tick++){
+    sim.clock=.001+tick*.005;state.contact={...state.contact}
+    damage.dent(state,sim)
+  }
+  if(Math.abs(first.x-first.y+.42+1.65*(.088+12*.028))>1e-6)throw Error('Repeated contact restarted an active paint transfer')
+  state.contact={...contact,forward:-.85};damage.dent(state,sim)
+  if(marks[7]!==first||!marks[3].w)throw Error('Separated scrapes incorrectly joined')
+  damage.restore()
+  if(marks.some(mark=>mark.w))throw Error('Paint transfer survived repair')
+  geometry.dispose();material.dispose()
+}
+
+function timedTransfers(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),right=car.width*.5
+  const geometry=surface(body,paint,[right,.3,0,right,.48,.05,right,.31,.25])
+  const rig=deformation(body,car),sim={settings:{damage:true},speed:0}
+  const events=[0,.31,-.82,.49].map((forward,index)=>{
+    const clock=1+index/120,total=.27+index*.11
+    const contact={clock,serial:index+1,right,forward,speed:8,slideForward:12,slideRight:0,paintColor:index===2?0x873312:0x238701}
+    return {total,right:total,contact}
+  })
+  function replay(consumed){
+    for(const event of events.slice(0,consumed)){
+      sim.clock=event.contact.clock
+      rig.dent(event,sim)
+    }
+    const final={...events[3],priorContacts:events.slice(0,3)}
+    sim.clock=1+4/120
+    rig.dent(final,sim)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    paint.onBeforeCompile(shader)
+    const marks=shader.uniforms.transferStreaks.value
+    if(!(marks[3].y>marks[7].y&&marks[7].y>.1))throw Error('Paint transfer ignored its physics timestamp')
+    const snapshots=[]
+    for(const tick of [4,5,8,12,24]){
+      sim.clock=1+tick/120
+      rig.dent(final,sim)
+      snapshots.push(JSON.stringify(marks))
+    }
+    rig.restore()
+    return snapshots.join('')
+  }
+  const baseline=replay(4)
+  for(const consumed of [0,1,2,3])if(replay(consumed)!==baseline)throw Error('Timed paint transfer diverged after '+consumed+' earlier contacts')
+  geometry.dispose();paint.dispose()
+}
+
+function wallShelter(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),side=car.width*.5
+  const geometry=surface(body,material,[side,.3,0,side,.48,.05,side,.31,.25])
+  const damage=deformation(body,car),state={right:.65,total:.65}
+  const sim={clock:0,progress:1575,road:{yaw:0},path:{track:{id:'MC',length:3337}},settings:{damage:true,wet:true},speed:0}
+  for(const yaw of [0,Math.PI]){
+    sim.yaw=yaw
+    for(const forward of [car.length*.32,-car.length*.32]){
+      state.contact={wall:true,right:side,forward,speed:9,normalForward:0,normalRight:1,slideForward:-14,slideRight:0}
+      damage.dent(state,sim)
+    }
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const paints=shader.uniforms.wallPigments.value
+    if(!paints[3].w||paints[3].w!==paints[7].w)throw Error('Missing matching scrape residue at tunnel entrance')
+    sim.clock+=4
+    damage.dent(state,sim)
+    if((paints[3].w-paints[7].w)*Math.cos(yaw)<=0)throw Error('Shelter ignored the position of individual side scrapes')
+    damage.restore()
+  }
+  geometry.dispose();material.dispose()
+}
+
+function washDirection(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),side=car.width*.5
+  const geometry=surface(body,material,[side,.3,0,side,.48,.05,side,.31,.25])
+  const damage=deformation(body,car),state={left:.68,right:.65,total:.87}
+  function wash(speed,lat,turn,opponent){
+    const yaw=.37,heading=.21,road={yaw:yaw-heading}
+    const sim={clock:0,progress:0,road,yaw,speed,lat,yawRate:turn,settings:{damage:true,wet:true}}
+    const rival=opponent?{heading,road,yawRate:turn,distance:0,speed:speed*Math.cos(heading)-lat*Math.sin(heading),sideSpeed:lat*Math.cos(heading)+speed*Math.sin(heading)}:null
+    for(const direction of [-1,1]){
+      state.contact={wall:true,right:side*direction,forward:car.length*.32,speed:9,normalForward:0,normalRight:direction,slideForward:-14,slideRight:0}
+      damage.dent(state,sim,rival)
+    }
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    sim.clock=15;damage.dent(state,sim,rival)
+    const pigment=shader.uniforms.wallPigments.value
+    const difference=pigment[2].w-pigment[3].w
+    damage.restore()
+    return difference
+  }
+  const drift=wash(37,13,0,false),opponent=wash(37,13,0,true)
+  if(!(drift>0&&wash(37,-13,0,false)<0&&Math.abs(drift-opponent)<1e-8))throw Error('Lateral rain exposure differs between vehicle frames')
+  if(!(wash(37,0,7,false)>0&&wash(37,0,-7,false)<0&&wash(0,0,0,false)<0))throw Error('Yaw or crosswind missing from wall residue wash')
+  geometry.dispose();material.dispose()
+}
+
+function rivalFinish(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),glass=new MeshStandardMaterial()
+  const front=-car.length*.5,base=car.height*.72
+  body.userData.glazing=glass
+  const hood=surface(body,paint,[0,.31,front,.11,.39,front,.23,.33,front])
+  const screen=surface(body,glass,[-.2,base,front*.4,.2,base,front*.4,0,base+.06,front*.34])
+  const damage=deformation(body,car),state={front:.81,total:.81}
+  const sim={settings:{damage:true,wet:true},clock:0,progress:1695,path:{track:{id:'MC',length:3337}}}
+  const rival={distance:1100,speed:41,heading:0,side:0,road:{yaw:0}}
+  const read=material=>{
+    const shader={...ShaderLib.standard,uniforms:{}}
+    material.onBeforeCompile(shader)
+    return shader.uniforms
+  }
+  damage.dent(state,sim,rival)
+  const film=read(paint).scuffMoisture,mist=car.type==='F'?null:read(glass).crackMoisture
+  if(film.value!==1||mist&&mist.value!==1)throw Error('Rival scratches stayed dry in rain')
+  sim.clock=1;damage.dent(state,sim,rival)
+  if(film.value!==1||mist&&mist.value!==1)throw Error('Rival followed player into shelter')
+  rival.distance=1695;sim.progress=1100;sim.clock=4.8
+  damage.dent(state,sim,rival)
+  const covered=film.value,dried=mist?.value
+  if(Math.abs(covered-(.54+.46*Math.exp(-1)))>1e-9||mist&&!(dried<covered&&dried>0))throw Error('Rival rain film ignored tunnel')
+  rival.distance=1100;damage.dent(state,sim,rival)
+  if(film.value!==covered||mist&&mist.value!==dried)throw Error('Rival moisture changed on pause')
+  sim.clock=5.9;damage.dent(state,sim,rival)
+  if(!(film.value>covered&&film.value<1)||mist&&mist.value<=dried)throw Error('Rival moisture failed to return in rain')
+  sim.settings.wet=false;damage.dent(state,sim,rival)
+  if(film.value||mist?.value)throw Error('Dry rival retained rain after a session change')
+  damage.restore()
+  sim.settings.wet=true;sim.clock=8;damage.dent({total:0},sim,rival)
+  rival.distance=1695;sim.clock=9;damage.dent({total:0},sim,rival)
+  sim.clock=11.8;damage.dent(state,sim,rival)
+  if(Math.abs(read(paint).scuffMoisture.value-covered)>1e-9||mist&&Math.abs(read(glass).crackMoisture.value-dried)>1e-9)throw Error('Rival first hit forgot earlier rain exposure')
+  damage.restore();hood.dispose();screen.dispose();paint.dispose();glass.dispose()
+}
+
+function sprayLocation(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),front=car.length*.5
+  const geometry=surface(body,material,[-.3,.3,-front,.3,.3,-front,0,.45,-front])
+  const trim=new MeshStandardMaterial()
+  trim.userData.trimScuffs=true
+  const insert=surface(body,trim,[-.3,.17,-front,.3,.17,-front,0,.26,-front])
+  const glass=new MeshPhysicalMaterial(),depth=-car.length*.18,base=car.height*.72
+  const pane=surface(body,glass,[-.3,base,depth,.3,base,depth,0,base+.06,depth+.064])
+  body.userData.glazing=glass
+  vehicleFinish(material,glass)
+  const initial=glass.onBeforeCompile
+  const rig={finish:[material,glass],body}
+  wetFinish([rig],true)
+  const damage=deformation(body,car),state={front:.65,total:.65}
+  const sim={clock:0,progress:1695,path:{track:{id:'MC',length:3337}},settings:{damage:true,wet:true},speed:0}
+  for(const left of [1,0]){
+    finishMoisture(material).spray.value.set([left,1-left])
+    for(const direction of [-1,1]){
+      state.contact={wall:true,right:direction*car.width*.4,forward:front,speed:9,normalForward:1,normalRight:0,slideForward:0,slideRight:direction*14}
+      damage.dent(state,sim)
+    }
+    const shader={...ShaderLib.physical,uniforms:{}},trimShader={...ShaderLib.standard,uniforms:{}}
+    material.onBeforeCompile(shader);trim.onBeforeCompile(trimShader)
+    for(const program of [shader,trimShader]){
+      const spray=program.uniforms.damageSpray
+      if(spray!==finishMoisture(material).spray||spray.value[0]!==left||spray.value[1]!==1-left||!program.fragmentShader.includes('localWater(scuffMoisture,panelPoint)'))throw Error('Paint or trim grooves missed spray')
+    }
+    if(car.type!=='F'){
+      const glassShader={...ShaderLib.physical,uniforms:{}}
+      glass.onBeforeCompile(glassShader)
+      if(glassShader.uniforms.damageSpray!==shader.uniforms.damageSpray||!glassShader.fragmentShader.includes('localWater(crackMoisture,glassPosition)'))throw Error('Window cracks missed spray')
+      if(glassShader.uniforms.scuffMoisture||glassShader.fragmentShader.match(/uniform vec2 damageSpray;/g)?.length!==1)throw Error('Paint shader incorrectly applied to glazing')
+    }
+    const paints=shader.uniforms.wallPigments.value
+    if(!paints[0].w||paints[0].w!==paints[4].w)throw Error('Missing symmetric front scrapes')
+    sim.clock+=12;damage.dent(state,sim)
+    if((paints[4].w-paints[0].w)*(left?1:-1)<=0)throw Error('Front scrape ignored the side of incoming spray')
+    damage.restore()
+    if(glass.onBeforeCompile!==initial)throw Error('Repair left the physical window shader modified')
+  }
+  wetFinish([rig],false)
+  if(finishMoisture(material).spray.value.some(Boolean))throw Error('Groove mist survived the wet session')
+  geometry.dispose();material.dispose();insert.dispose();trim.dispose();pane.dispose();glass.dispose()
+}
+
+function lampSpray(car){
+  if(car.type==='F')return
+  for(const covered of [false,true]){
+    const body=new Group(),material=new MeshPhysicalMaterial(),front=car.length*.45
+    const head=new MeshBasicMaterial({color:0xf3feff}),tail=new MeshBasicMaterial({color:0xd41020})
+    const cover=new MeshStandardMaterial()
+    body.userData.stopLens=tail
+    vehicleFinish(material)
+    surface(body,material,[-.3,.3,-front,.3,.3,-front,0,.45,-front])
+    const lamps=depth=>[-1,1].flatMap(side=>[side*.58,.49,depth,side*.73,.49,depth,side*.64,.61,depth])
+    surface(body,head,lamps(-front));surface(body,tail,lamps(front))
+    if(covered){
+      cover.userData.lampCover='both'
+      surface(body,cover,[...lamps(-front-.003),...lamps(front+.003)])
+    }
+    const damage=deformation(body,car),state={front:.86,rear:.86,total:.98,corners:[.9,.9,.9,.9]}
+    const sim={clock:0,progress:1695,path:{track:{id:'MC',length:3337}},settings:{damage:true,wet:true},speed:0}
+    const spray=finishMoisture(material).spray.value
+    spray.set([1,0]);damage.dent(state,sim)
+    const moisture=material=>{
+      const shader={...(covered?ShaderLib.standard:ShaderLib.basic),uniforms:{}}
+      material.onBeforeCompile(shader)
+      const name=covered?'coverMoisture':'lampMoisture'
+      const values=shader.uniforms[name].value
+      const width=covered?4:2,slot=covered?'corner':'lensSide'
+      if(values.toArray().length!==width||!shader.fragmentShader.includes('uniform vec'+width+' '+name+';')||!shader.fragmentShader.includes(name+'['+slot+']'))throw Error('Lamp shader moisture dimensions did not match the damage state')
+      return values
+    }
+    const nose=moisture(covered?cover:head),rear=covered?nose:moisture(tail)
+    if(nose.x!==1||nose.y!==0)throw Error('Left lamp missed spray')
+    spray.set([0,1]);damage.dent(state,sim)
+    if(nose.x!==1||nose.y!==0)throw Error('Lamp spray changed on pause')
+    sim.clock+=2;damage.dent(state,sim)
+    if(!(nose.y>nose.x&&nose.x>0))throw Error('Lamp spray did not switch sides')
+    if(covered?rear.z||rear.w:rear.x||rear.y)throw Error('Front lamp spray reached rear lights')
+    sim.settings.wet=false;damage.dent(state,sim)
+    if(nose.lengthSq()||rear.lengthSq())throw Error('Dry session retained individual lamp spray')
+    spray.fill(0)
+    sim.path.track={id:'JP',length:5807}
+    sim.road={yaw:0}
+    for(const yaw of [0,Math.PI]){
+      sim.yaw=yaw
+      let first
+      for(const lap of [0,1]){
+        sim.progress=2590+lap*sim.path.track.length
+        sim.settings.wet=true;sim.clock+=.5;damage.dent(state,sim)
+        if((nose.x-nose.y)*Math.cos(yaw)<=0)throw Error('Diagonal bridge shadow ignored headlamp orientation')
+        if(first&&first.some((amount,index)=>Math.abs(amount-nose.getComponent(index))>1e-6))throw Error('Diagonal bridge shadow changed across laps')
+        first=nose.toArray()
+        sim.settings.wet=false;damage.dent(state,sim)
+      }
+    }
+    damage.restore()
+    state.contact={right:-.57,forward:front,paintRise:.032}
+    sim.settings.wet=true;sim.yaw=.35;sim.progress=2590;sim.clock+=.5
+    damage.dent(state,sim)
+    const lens=covered?cover:head
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    lens.onBeforeCompile(shader)
+    const anchors=(shader.uniforms.coverHits??shader.uniforms.lampHits).value
+    const water=moisture(lens)
+    for(let index=0;index<2;index++){
+      const {x:right,z:depth}=anchors[index]
+      const along=sim.progress-depth*Math.cos(sim.yaw)-right*Math.sin(sim.yaw)
+      const side=right*Math.cos(sim.yaw)-depth*Math.sin(sim.yaw)
+      const expected=1-shelter(sim.path.track,along,side)
+      if(Math.abs(water.getComponent(index)-expected)>1e-8)throw Error('First wet frame sampled an undeformed lamp')
+    }
+    damage.restore()
+    for(const end of [0,2])for(const first of [0,1]){
+      const amount={front:.34,rear:.34,total:.62,left:0,right:0}
+      const contact=index=>({serial:index===first?1:2,right:index?.77:-.77,paintRise:index?.043:-.043,forward:end?-front:front})
+      const firstCorners=[0,0,0,0]
+      firstCorners[end+first]=.97
+      const finalCorners=firstCorners.slice()
+      finalCorners[end+1-first]=.97
+      const initial={...amount,contact:contact(first),corners:firstCorners}
+      const final={...amount,contact:contact(1-first),corners:finalCorners}
+      function impacts(grouped){
+        if(!grouped)damage.dent(initial)
+        damage.dent(grouped?{...final,priorContacts:[initial]}:final)
+        const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+        const lamp=covered?cover:end?tail:head
+        lamp.onBeforeCompile(shader)
+        const uniform=shader.uniforms.coverHits??shader.uniforms.lampHits
+        const start=covered?end:0
+        const results=uniform.value.slice(start,start+2).map(value=>value.clone())
+        damage.restore()
+        return results
+      }
+      const single=impacts(false),grouped=impacts(true)
+      if(single.some((point,index)=>!point.w||!point.equals(grouped[index])))throw Error('Lamp fracture bound to the wrong impact in a batch')
+    }
+    for(const mesh of body.children)mesh.geometry.dispose()
+    for(const finish of [material,head,tail,cover])finish.dispose()
+  }
+}
+
+function groupedGlazing(car){
+  if(car.type==='F')return
+  const body=new Group(),material=new MeshStandardMaterial(),points=[]
+  const height=car.height*.72,offset=car.width*.12
+  for(const sign of [-1,1])for(const side of [-1,0,1]){
+    const east=offset*side*.78,depth=car.length*.18*sign
+    points.push(east,height,depth,east+.012,height,depth,east,height+.013,depth+.019)
+  }
+  const geometry=surface(body,material,points),damage=deformation(body,car)
+  body.userData.glazing=material
+  for(const direction of [-1,1])for(const side of [-1,1]){
+    const face=direction>0?'front':'rear',slot=direction>0?0:1
+    const event=(total,serial)=>({front:0,rear:0,left:0,right:0,[face]:total,total,contact:{serial,forward:direction*car.length*.5,right:offset*side*(serial===1?1:-1)}})
+    const initial=event(.54,1),final=event(.99,2)
+    function fracture(grouped){
+      if(!grouped)damage.dent(initial)
+      damage.dent(grouped?{...final,priorContacts:[initial]}:final)
+      const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      material.onBeforeCompile(shader)
+      const anchor=shader.uniforms.glassBreaks.value[slot].clone()
+      damage.restore()
+      return anchor
+    }
+    const point=fracture(false)
+    if(point.x*side<offset*.7||!point.w||!point.equals(fracture(true)))throw Error('Grouped contact moved the first glass crack')
+  }
+  geometry.dispose();material.dispose()
+}
+
+function groupedContacts(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),east=car.width*.5
+  const geometry=surface(body,material,[east,.31,-.34,east,.42,.015,east,.33,.41])
+  const position=geometry.attributes.position,damage=deformation(body,car)
+  const sim={clock:0,settings:{damage:true},speed:0}
+  const events=[-.33,.38,-.29,.34].map((fraction,index)=>{
+    const side=index%2?1:-1
+    const contact={serial:index+1,right:side*east,forward:car.base*fraction,speed:8,slideForward:14,slideRight:-9,normalForward:0,normalRight:side,wall:side<0,paintColor:index===1?0x1245ff:0x42a590}
+    return {front:0,rear:0,left:index<2?.34:.69,right:[0,.36,.36,.72][index],total:.4+index*.17,contact}
+  })
+  function snapshot(){
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const {panelCenters,secondaryCenters,secondaryDamage,wallScrapes,transferStreaks,transferPigments}=shader.uniforms
+    if(!wallScrapes.value[2].z||!transferStreaks.value[3].w||!transferStreaks.value[7].w)throw Error('Missing grouped impact marks')
+    return JSON.stringify([position.array,panelCenters.value,secondaryCenters.value,secondaryDamage.value,wallScrapes.value,transferStreaks.value,transferPigments.value])
+  }
+  for(const event of events)damage.dent(event,sim)
+  const baseline=snapshot()
+  damage.restore()
+  const final={...events[3],priorContacts:events.slice(0,3)}
+  for(const consumed of [0,1,2,3]){
+    for(let index=0;index<consumed;index++)damage.dent(events[index],sim)
+    const version=position.version
+    damage.dent(final,sim);damage.dent(final,sim)
+    if(snapshot()!==baseline||position.version!==version+1)throw Error('Grouped contact replay diverged after '+consumed+' earlier hits')
+    damage.restore()
+  }
+  geometry.dispose();material.dispose()
+}
+
+function fineContacts(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),front=car.length*.5,edge=car.width*.36
+  const geometry=surface(body,material,[-edge,.24,-front,-edge,.37,-front,-edge+.028,.24,-front])
+  const position=geometry.attributes.position,damage=deformation(body,car)
+  const dent=(total,side)=>damage.dent({front:total,total,contact:{right:edge*side,forward:front}})
+  for(const side of [-1,1]){
+    dent(.401,side)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const {secondaryDamage,secondaryCenters,panelCenters}=shader.uniforms,version=position.version
+    dent(.404,-side)
+    if(position.version!==version)throw Error('Sub-percent impact uploaded unchanged geometry')
+    dent(.407,side)
+    if(Math.abs(secondaryDamage.value.x-.003)>1e-8||Math.abs(secondaryCenters.value.x+edge*side)>1e-8||Math.abs(panelCenters.value.x-edge*side)>1e-8)throw Error('Sub-percent impact reassigned to later contact')
+    damage.restore()
+  }
+  geometry.dispose();material.dispose()
+}
+
+function stackedContacts(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),east=car.width*.5
+  const geometry=surface(body,material,[east,.31,0,east,.42,.015,east,.33,.041])
+  const damage=deformation(body,car)
+  const dent=(total,paintRise)=>damage.dent({right:total,total,contact:{right:east,forward:0,paintRise}})
+  for(const direction of [-1,1]){
+    dent(.27,0)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const offset=shader.uniforms.panelSize.value.z*.18*direction
+    damage.restore()
+    dent(.27,-offset);dent(.54,offset)
+    const split={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(split)
+    const {panelRise,secondaryRise,secondaryDamage}=split.uniforms
+    const near=(value,target)=>Math.abs(value-target)<1e-6
+    if(!near(panelRise.value.w,-offset)||!near(secondaryRise.value.w,offset)||!near(secondaryDamage.value.w,.27))throw Error('Stacked contacts merged into a central dent')
+    dent(.81,-offset*.8)
+    if(!near(panelRise.value.w,-offset*.9)||!near(secondaryRise.value.w,offset)||!near(secondaryDamage.value.w,.27))throw Error('Lower contact moved the upper dent')
+    dent(.9,offset*.6)
+    if(!near(panelRise.value.w,-offset*.9)||!near(secondaryRise.value.w,offset*.9)||!near(secondaryDamage.value.w,.36))throw Error('Upper contact moved the lower dent')
+    damage.restore()
+  }
+  geometry.dispose();material.dispose()
+}
+
+function barrierHeight(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),east=car.width*.5
+  const geometry=surface(body,material,[east,.32,0,east,.35,.02,east,.31,.05])
+  const damage=deformation(body,car)
+  for(const [id,level] of [['CA',.469],['JP',.442]])for(const side of [-1,1])for(const forward of [-.87,.87]){
+    const driver={heave:.019,roll:.02,pitch:-.017}
+    const pose={...driver,wallStation:840,side}
+    const contact={wall:true,right:side*east,forward,pose,speed:9,slideForward:18,slideRight:-9,normalForward:0,normalRight:side}
+    const sim={clock:0,path:{track:{id,length:5807},step:1},settings:{damage:true},heave:-.036,roll:-.021,pitch:.012}
+    damage.dent({total:.52,[side>0?'right':'left']:.52,contact},sim,side>0?{roll:.042,heave:-.06}:null)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const belt=shader.uniforms.panelSize.value.z
+    const height=shader.uniforms.panelRise.value[side>0?'w':'z']+belt*.54
+    const world=height+.008+driver.heave+driver.roll*contact.right+driver.pitch*forward
+    if(Math.abs(world-level)>1e-6)throw Error('Incorrect barrier dent height on '+id)
+    const face=side>0?3:2
+    const rub=shader.uniforms.wallScrapes.value[face],rise=shader.uniforms.wallRise.value[face]
+    if(Math.abs(height+rise-rub.w*forward-level)>1e-6)throw Error('Wall scrape moved with post-impact suspension rebound')
+    damage.restore()
+  }
+  geometry.dispose();material.dispose()
+}
+
+function barrierLayers(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),half=car.width*.5,depth=car.length*.5
+  const geometry=surface(body,paint,[half,.32,0,half,.35,.02,half,.31,.05])
+  const damage=deformation(body,car)
+  for(const id of ['JP','CA'])for(const face of [0,1,2,3]){
+    const sim={clock:0,path:{track:{id,length:5807},step:1},settings:{damage:true,wet:true}}
+    const direction=face===0||face===3?1:-1
+    const right=face<2?0:half*direction,forward=face<2?depth*direction:0
+    const normalForward=face<2?direction:0,normalRight=face<2?0:direction
+    const panel=['front','rear','left','right'][face]
+    const state={total:.52,[panel]:.52}
+    const strike=(height,station)=>{
+      const pose={heave:height,wallStation:station,side:1}
+      state.contact={wall:true,right,forward,pose,speed:9,slideForward:9,slideRight:9,normalForward,normalRight}
+      damage.dent(state,sim)
+    }
+    const offset=id==='JP'?.039:.059
+    strike(-offset,2568);strike(offset,840)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    paint.onBeforeCompile(shader)
+    const {wallRise,wallScrapes,wallPigments}=shader.uniforms
+    const primary=wallScrapes.value[face],secondary=wallScrapes.value[face+4]
+    const lower=wallPigments.value[face],upper=wallPigments.value[face+4]
+    if(!primary.z||!secondary.z||Math.abs(wallRise.value[face]+offset-.008)>1e-6||Math.abs(wallRise.value[face+4]-offset-.008)>1e-6)throw Error('Vertical wall scrapes lost their impact heights')
+    if(id==='JP'&&lower.equals(upper))throw Error('Vertical wall scrapes shared the same paint')
+    const previous=primary.z
+    sim.clock+=1
+    strike(offset-.005,840)
+    if(primary.z!==previous||secondary.z<=previous||!(lower.w<upper.w))throw Error('Fresh impact changed the older wall scrape')
+    damage.restore()
+  }
+  geometry.dispose();paint.dispose()
+}
+
+function barrierBoundary(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),east=car.width*.5
+  const geometry=surface(body,material,[east,.32,0,east,.35,.02,east,.31,.05])
+  const damage=deformation(body,car)
+  const length=5807,step=length/1936,path={track:{id:'JP',length},step}
+  const sim={clock:0,path,settings:{damage:true},side:1,yaw:0,road:{yaw:0}}
+  for(const entry of [true,false])for(const inside of [true,false])for(const lap of [-1,0,1]){
+    const boundary=(entry?856:857)*step+lap*length,shift=inside===entry?.0001:-.0001
+    const pose={wallStation:boundary+shift,side:1}
+    const contact={wall:true,right:east,forward:.75,pose,speed:9,slideForward:18,slideRight:-9,normalForward:0,normalRight:1}
+    sim.progress=boundary-shift-.75
+    damage.dent({total:.52,right:.52,contact},sim,lap?{side:1,distance:sim.progress,heading:0}:null)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const pigment=shader.uniforms.wallPigments.value[3]
+    if(new Color(pigment.x,pigment.y,pigment.z).getHex()!==(inside?0xff6d0e:0xe6e8e5))throw Error('Wall paint sampled after crossing the Suzuka color boundary')
+    damage.restore()
+  }
+  geometry.dispose();material.dispose()
+}
+
+function cornerSpread(car){
+  for(const direction of [-1,1])for(const lateral of [false,true]){
+    const body=new Group(),material=new MeshPhysicalMaterial(),points=[]
+    const fixed=direction*(lateral?car.width:car.length)*.5,height=car.height*.27,edge=lateral?car.base*.24:car.width*.365
+    for(const offset of [-edge,edge]){
+      const east=lateral?fixed:offset,depth=lateral?offset:fixed
+      points.push(east,height,depth,east+.01,height+.02,depth,east-.03,height+.015,depth+.01)
+    }
+    const geometry=surface(body,material,points),damage=deformation(body,car)
+    const face=lateral?(direction<0?'left':'right'):(direction<0?'front':'rear')
+    const positions=geometry.attributes.position.array,component=lateral?0:2
+    for(const side of [-1,1]){
+      let previous=0
+      for(const severity of [.18,.52,.9]){
+        const contact=lateral?{right:fixed,forward:-edge*side}:{right:edge*side,forward:-fixed}
+        damage.dent({[face]:severity,total:severity,contact})
+        const first=Math.abs(positions[component]-Math.fround(fixed)),last=Math.abs(positions[component+9]-Math.fround(fixed))
+        const ratio=side<0?last/first:first/last
+        if(!(ratio>previous&&ratio<.5)||severity===.18&&ratio>.13)throw Error('Incorrect spread from offset impact at '+face)
+        previous=ratio
+      }
+      damage.restore()
+    }
+    geometry.dispose();material.dispose()
+  }
+}
+
+function sparseImpacts(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),points=[],block=9*512
+  for(const depth of [-car.length*.5,0,car.length*.5])for(let index=0;index<512;index++){
+    points.push(0,.4,depth,.03,.4,depth,0,.43,depth)
+  }
+  const panel=surface(body,paint,points)
+  const rig=deformation(body,car),position=panel.attributes.position
+  rig.dent({front:.32,total:.32})
+  if(position.updateRanges.length!==1||position.updateRanges[0].start!==0||position.updateRanges[0].count!==block)throw Error('Forward collision modified unrelated faces')
+  for(const attribute of [position,panel.attributes.normal])attribute.clearUpdateRanges()
+  rig.dent({rear:.28,total:.28})
+  if(position.updateRanges.length!==2||position.updateRanges[1].start!==block*2)throw Error('Missing rear impact or front repair')
+  if(position.getZ(0)!==Math.fround(points[2])||position.array[block*2+2]>=Math.fround(points[block*2+2]))throw Error('Disjoint damage did not follow changed face')
+  for(const depth of [-1,1]){
+    const start=depth===1?block*2:0
+    rig.dent(depth===1?{rear:.47,total:.47}:{front:.47,total:.47})
+    if(position.array[start+2]===Math.fround(points[start+2]))throw Error('Revisited collision missed cached face')
+    for(let item=start+9;item<start+block;item++)if(position.array[item]!==position.array[start+item%9])throw Error('Repeated vertex separated from its source')
+  }
+  rig.restore();panel.dispose();paint.dispose()
+}
+
+function slicedUploads(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),points=[],slice=64*9
+  for(let vertex=0;vertex<512;vertex++){
+    const depth=vertex===177?-car.length*.5:vertex===408?car.length*.5:0
+    points.push(0,.4,depth,.03,.4,depth,0,.43,depth)
+  }
+  const panel=surface(body,paint,points),rig=deformation(body,car)
+  function range(first,last){
+    for(const attribute of [panel.attributes.position,panel.attributes.normal]){
+      const ranges=attribute.updateRanges
+      if(ranges.length!==1||ranges[0].start!==first*slice||ranges[0].count!==(last-first)*slice)throw Error('Incorrect partial upload '+JSON.stringify(ranges))
+    }
+  }
+  rig.dent({front:.32,total:.32});range(2,3)
+  rig.dent({rear:.47,total:.47});range(2,7)
+  rig.dent({rear:.54,total:.54});range(2,7)
+  for(const attribute of [panel.attributes.position,panel.attributes.normal])attribute.clearUpdateRanges()
+  rig.restore();range(6,7)
+  panel.dispose();paint.dispose()
+}
+
+export function checkPanels(car){
+  joinedPanels(car)
+  panelFollowers(car)
+  panelRebound(car)
+  panelSnapshots(car)
+  passiveSnapshots(car)
+  slidingPaint(car)
+  timedTransfers(car)
+  wallShelter(car)
+  washDirection(car)
+  rivalFinish(car)
+  sprayLocation(car)
+  lampSpray(car)
+  groupedGlazing(car)
+  groupedContacts(car)
+  fineContacts(car)
+  stackedContacts(car)
+  barrierHeight(car)
+  barrierLayers(car)
+  barrierBoundary(car)
+  cornerSpread(car)
+  sparseImpacts(car)
+  slicedUploads(car)
+}

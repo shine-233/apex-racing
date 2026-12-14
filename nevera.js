@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,liftingWing,honeycomb,marking} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,liftingWing,honeycomb,marking,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.362,0.846,0.546,0.603,0.08],[-2.254,0.899,0.591,0.674,0.075],[-2.018,0.951,0.634,0.771,0.077],
@@ -18,14 +18,16 @@ export function nevera(config){
   const {paint,black,glass,silver,red,white,low}=config
   const kit=coachkit(config,{body,floor:0.115,front:0.239,back:0.154,
     opening:depth=>low?0:reach(depth)*ease((depth-cowl+0.084)/0.084)*ease((divider-depth+0.11)/0.11),
-    glazing:{windowUV:sideUV,columns:59,rows:22,color:0x142839,opacity:0.43,metalness:0.343,roughness:0.091},
+    glazing:{windowUV:sideUV,columns:59,rows:22,road:true,color:0x142839,opacity:0.43,metalness:0.343,roughness:0.091},
     crease:(depth,ratio)=>0.014*hump((ratio-0.217-0.273*(depth+2.154))*22)*hump((depth+1.599)/0.688)-0.013*hump((ratio-0.502)*16)*hump((depth+1.383)/0.591),
     scallop:(depth,level)=>hump(depth/1.107)*(-0.056*hump((level-0.429-0.213*depth)*8.752)+0.026*hump((level-0.247-0.168*depth)*19.523)),
     fascia:(end,level,ratio)=>end<0?0.033*hump(ratio*3.414)-0.034*hump((level-0.251)*7.21):-0.049*hump((level-0.463)*6.895)
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,cap,wall,face,cabin,mirror,nose,tail}=kit
   const midnight=steel(0x162637,0.643,0.164),ruby=steel(0x78071a,0.431,0.191)
-  const {roof,pillar}=cabin(canopy,[[-1.169,-1.071,black],[-1.071,-0.288,glass],[-0.288,-0.235,black],[-0.235,0.611,carbon],[0.611,0.659,black],[0.659,1.627,glass],[1.627,1.77,carbon]],depth=>0.206*hump((depth+1.096)*2.339)-0.11*hump((depth-1.478)*2.05),reach,0.054)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.169,-1.071,black],[-1.071,-0.288,glass],[-0.288,-0.235,black],[-0.235,0.611,carbon],[0.611,0.659,black],[0.659,1.627,glass],[1.627,1.77,carbon]],depth=>0.206*hump((depth+1.096)*2.339)-0.11*hump((depth-1.478)*2.05),reach,0.054)
+  const frames=roadWindow(config,sideUV,59,22)
+  frames.frame(kit,pillar)
   const mesh=low?inlet:honeycomb(78)
   const center=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.394+0.159*ratio-0.038*ratio**7),0.184+0.224*ratio+0.031*wave(along),0.015+push)
   grid(mesh,49,16,center);border(midnight,0.009,center,46,14)
@@ -51,27 +53,52 @@ export function nevera(config){
     grid(glass,59,22,window);border(black,0.011,window,55,19)
     trim(paint,0.016,along=>roof(side,mix(-1.011,1.627,along),0.994,0.004),53)
     trim(black,0.007,along=>roof(side,mix(-1.016,-0.276,along),0.948,0.004),33)
-    grid(black,6,19,(along,ratio)=>pillar(side,0.374+0.069*along+0.197*ratio,0.074+0.771*ratio,0.017))
+    frames.post(kit,pillar,side,0.4085,0.6055,0.069)
     mirror(side,pillar(side,-0.639,0.941),[1.014*side,0.886,-0.592],0.942,midnight)
-    trim(black,0.003,along=>wall(side,-0.745+0.047*along,0.232+0.482*along,0.004),28)
-    trim(black,0.003,along=>wall(side,mix(-0.745,0.217,along),0.232+0.091*along**3,0.004),32)
     trim(black,0.003,along=>cap(side,mix(nose,-1.052,along),0.363+0.197*along,0.004),41)
     const latch=(along,ratio,push=0)=>wall(side,0.211+0.128*along,0.679+0.032*ratio+0.004*wave(along),0.008+push)
-    grid(carbon,12,4,latch);border(grate,0.0025,latch,12,4)
+    grid(carbon,12,4,latch).name='door-handle';border(grate,0.0025,latch,12,4)
     trim(silver,0.003,along=>latch(0.062+0.872*along,0.749,0.006),11)
     const tie=(along,ratio,push=0)=>{
       const depth=mix(-0.747-0.128*ratio,0.898+0.011*ratio,along)
       const level=0.277+0.048*along+0.209*along**4+ratio*(0.376+0.024*wave(along)-0.294*along**1.69)
       return wall(side,depth,level,0.009+push)
     }
-    grid(inlet,53,26,tie);border(midnight,0.008,tie,48,24)
+    const sill=depth=>0.232+0.078*((depth+0.792)/1.009)**3
     const inset=(along,ratio,push=0)=>tie(mix(0.119-0.033*ratio,0.614+0.067*wave(ratio)+0.11*ratio,along),0.117+0.782*ratio,0.006+0.032*wave(along)*wave(ratio)+push)
-    grid(paint,46,23,inset);border(carbon,0.008,inset,41,21)
+    const lip=(material,width,path,depth)=>{
+      let start=0,end=1
+      for(let step=0;step<14;step++){
+        const along=(start+end)/2
+        if(path(along)[2]<depth)start=along
+        else end=along
+      }
+      const gap=0.009/(path(1)[2]-path(0)[2])
+      for(const [from,to] of [[0,start-gap],[end+gap,1]])trim(material,width,along=>path(mix(from,to,along)),Math.ceil((to-from)*48))
+    }
+    grid(inlet,53,26,tie)
+    grid(paint,46,23,inset)
+    const upper=inset(0.938,1),lower=inset(0.938,0)
+    const transition=level=>mix(upper[2],0.488,(level-upper[1])/(kit.deck(0.488,1)-upper[1]))
+    for(const edge of [0,1]){
+      trim(midnight,0.008,ratio=>tie(edge,ratio),24)
+      trim(carbon,0.008,ratio=>inset(edge,ratio),21)
+      lip(midnight,0.008,along=>tie(along,edge),edge?transition(0.601):0.214)
+      lip(carbon,0.008,along=>inset(along,edge),edge?upper[2]:lower[2])
+    }
     if(!low)for(let slat=1;slat<=8;slat++)trim(grate,0.0027,ratio=>tie(0.01*slat,ratio,0.005),19)
-    trim(carbon,0.009,along=>tie(along,0.989,0.028),45)
-    trim(silver,0.003,along=>tie(along,0.977,0.036),45)
-    trim(black,0.003,ratio=>inset(0.938,ratio,0.003),23)
-    trim(black,0.003,ratio=>wall(side,0.364+0.124*ratio,0.578+0.167*ratio,0.007),17)
+    lip(carbon,0.009,along=>tie(along,0.989,0.028),transition(0.596))
+    lip(silver,0.003,along=>tie(along,0.977,0.036),transition(0.593))
+    const perimeter=along=>{
+      if(along<0.121){
+        const progress=along/0.121
+        return wall(side,mix(0.217,lower[2],progress),mix(sill(0.217),lower[1],progress),0.015*ease(progress*2.3))
+      }
+      if(along<0.714)return inset(0.938,(along-0.121)/0.593)
+      const progress=(along-0.714)/0.286
+      return wall(side,mix(upper[2],0.488,progress),mix(upper[1],kit.deck(0.488,1),progress),0.015*(1-progress))
+    }
+    doorJoints(side,sill,[[-0.792,-0.909,-0.92,-0.004],[0.217,0.488,0.6055,0,perimeter]])
     const lamp=(along,ratio,lift=0)=>cap(side,nose+0.046+0.301*along**1.468+ratio*(0.071+0.104*wave(along)),0.403+0.47*along+0.034*ratio,0.009+lift)
     grid(lens,42,12,lamp);border(black,0.008,lamp,36,11)
     trim(white,0.007,along=>lamp(0.036+0.938*along,0.771+0.082*wave(along),0.009),41)
@@ -199,7 +226,6 @@ function neveraCabin(kit,{silver,midnight,roof,pillar,black}){
     grid(carbon,43,21,cover);border(grate,0.011,cover,38,16)
     trim(midnight,0.018,along=>cover(along,0.786),29)
     for(let fin=0;fin<9;fin++)trim(grate,0.006,ratio=>cover(0.619+0.033*fin,0.058+0.573*ratio),14)
-    for(let wire=0;wire<8;wire++)trim(grate,0.00084,ratio=>roof(side,0.742+wire*0.108,ratio,-0.002),18)
   }
   const dash=(along,ratio)=>{
     const span=2*along-1

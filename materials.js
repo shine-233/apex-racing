@@ -11,8 +11,8 @@ function field(seed){
   return (horizontal,vertical,period)=>{
     const east=horizontal*period,south=vertical*period,base=Math.floor(east),row=Math.floor(south)
     const width=smooth(east-base),height=smooth(south-row)
-    const left=((base%period+period)%period)&255,right=(left+1)%period&255
-    const top=((row%period+period)%period)&255,bottom=((top+1)%period&255)*256
+    const left=period===256?base&255:base,right=left+1===period?0:left+1
+    const top=period===256?row&255:row,bottom=(top+1===period?0:top+1)*256
     return (values[top*256+left]*(1-width)+values[top*256+right]*width)*(1-height)+(values[bottom+left]*(1-width)+values[bottom+right]*width)*height
   }
 }
@@ -38,7 +38,10 @@ export function skyDome(lowland=false){
         const distortion=skyNoise(east,south,17)*0.028
         const across=east+distortion,along=south+distortion*0.49
         const base=skyNoise(across,along,12)*0.48+skyNoise(across,along,24)*0.226
-        const detail=skyNoise(across,along,48)*0.143+skyNoise(across,along,96)*0.082+skyNoise(across,along,192)*0.049+skyNoise(across,along,384)*0.02
+        if(base<0.196)continue
+        const billows=skyNoise(across,along,48)*0.143+skyNoise(across,along,96)*0.082
+        if(base+billows<0.421)continue
+        const detail=billows+skyNoise(across,along,192)*0.049+skyNoise(across,along,384)*0.02
         const depth=Math.min(1,Math.max(0,(base+detail-0.491)*5.74))
         if(!depth)continue
         const scattered=skyNoise(across+0.021,along,12)*0.48+skyNoise(across+0.014,along,24)*0.226
@@ -56,12 +59,17 @@ export function skyDome(lowland=false){
     glow.addColorStop(0,'#fffdf1');glow.addColorStop(0.012,'#fffcee');glow.addColorStop(0.073,'#fff6d69b');glow.addColorStop(0.41,'#ffefcb44');glow.addColorStop(1,'#fff8ee00')
     ctx.fillStyle=glow;ctx.fillRect(width/2-456,center-456,912,912)
     const horizon=height/2,top=horizon-16,veil=ctx.getImageData(0,top,width,80)
+    const crests=new Float64Array(width)
     for(let col=0;col<width;col++){
       const across=col/width,profile=noise(across,.34,17)*6+noise(across,.19,61)*3+noise(across,.41,171)*1.5
-      const crest=horizon-profile*(lowland?.12:1)
-      for(let row=0;row<veil.height;row++){
-        const level=top+row-horizon,index=(row*width+col)*4
-        const opacity=T.MathUtils.smoothstep(row+top,crest-4,crest+7)*(1-T.MathUtils.smoothstep(level,5,60))
+      crests[col]=horizon-profile*(lowland?.12:1)
+    }
+    for(let row=0;row<veil.height;row++){
+      const level=top+row-horizon,fade=1-T.MathUtils.smoothstep(level,5,60)
+      if(!fade)break
+      for(let col=0;col<width;col++){
+        const index=(row*width+col)*4,crest=crests[col]
+        const opacity=T.MathUtils.smoothstep(row+top,crest-4,crest+7)*fade
         veil.data[index]+=(161-veil.data[index])*opacity
         veil.data[index+1]+=(180-veil.data[index+1])*opacity
         veil.data[index+2]+=(192-veil.data[index+2])*opacity
@@ -82,13 +90,17 @@ export function pavement(grass=false){
   const random=generator(grass?779:121),noise=field(grass?169:907)
   return repeat(texture(1024,1024,ctx=>{
     const image=ctx.createImageData(1024,1024),pixels=image.data
+    const wear=new Float64Array(1024)
+    for(let column=0;column<wear.length;column++){
+      const east=column/1024
+      wear[column]=grass?3*Math.sin(Math.PI*4*east):3*Math.sin(Math.PI*8*east)+1.7*Math.sin(Math.PI*28*east)
+    }
     for(let row=0;row<1024;row++)for(let col=0;col<1024;col++){
       const east=col/1024,south=row/1024,index=(row*1024+col)*4
       const grain=(random()+random()-1)*(grass?42:20)+Math.max(random()-0.977,0)*735
       const fine=(noise(east,south,168)-0.5)*(grass?29:8)+(noise(east,south,58)-0.5)*7
       const coarse=(noise(east,south,9)-0.5)*(grass?19:7)+(noise(east,south,4)-0.5)*(grass?23:6)
-      const wear=grass?3*Math.sin(Math.PI*4*east):3*Math.sin(Math.PI*8*east)+1.7*Math.sin(Math.PI*28*east)
-      const value=grain+fine+coarse+wear
+      const value=grain+fine+coarse+wear[col]
       pixels[index]=(grass?91:99)+value;pixels[index+1]=(grass?113:100)+value;pixels[index+2]=(grass?73:100)+value;pixels[index+3]=255
     }
     ctx.putImageData(image,0,0)
@@ -203,9 +215,13 @@ export function facade(){
 export function cityFacade(residential){
   const random=generator(residential?517:761)
   return texture(768,1024,ctx=>{
-    const sky=ctx.createLinearGradient(0,0,0,1024)
-    sky.addColorStop(0,'#c2d1dc');sky.addColorStop(0.48,'#829cae');sky.addColorStop(1,'#354754')
-    ctx.fillStyle=residential?'#e4ded1':sky;ctx.fillRect(0,0,768,1024)
+    if(residential)ctx.fillStyle='#e4ded1'
+    else {
+      const sky=ctx.createLinearGradient(0,0,0,1024)
+      sky.addColorStop(0,'#c2d1dc');sky.addColorStop(0.48,'#829cae');sky.addColorStop(1,'#354754')
+      ctx.fillStyle=sky
+    }
+    ctx.fillRect(0,0,768,1024)
     for(let floor=0;floor<8;floor++){
       const top=floor*128
       for(let unit=0;unit<8;unit++){
@@ -233,9 +249,7 @@ export function cityFacade(residential){
   })
 }
 
-export function signMap(track){
-  const code=track.id.replace(/\d+$/,'')
-  const colors={
+const signColors={
     IT:['#152e39','#0e9855','#f6f6f0','#d92932'],BE:['#192733','#171c20','#f9ce30','#d52e39'],
     DE:['#222835','#12171e','#dd263e','#fac02e'],AT:['#243454','#dc1531','#fff','#dc1531'],
     GB:['#113565','#ef3648','#fff','#2841a9'],FR:['#243c71','#1c53b5','#fafbff','#e31443'],
@@ -248,27 +262,31 @@ export function signMap(track){
     US:['#142d5c','#e53944','#fff','#285cc4'],PT:['#166549','#59b66a','#f3d573','#e1423c'],
     AU:['#084638','#3bb78d','#f4cf2a','#fff'],SG:['#242056','#ed2643','#fff','#45a3de'],
     MX:['#113a41','#12aa6c','#fff','#d6213e'],ZA:['#144435','#ffca37','#fff','#27ad70']
-  }
-  const [base,...tones]=colors[code]??['#153c66','#41cbd7','#fff','#fa6d3c']
+}
+const defaultSignColors=['#153c66','#41cbd7','#fff','#fa6d3c']
+
+export function signMap(track){
+  const code=track.id.replace(/\d+$/,'')
+  const colors=signColors[code]??defaultSignColors
   const random=generator(83+track.index*29)
   const extent=new T.Box3().setFromPoints(track.points),size=extent.getSize(new T.Vector3()),mid=extent.getCenter(new T.Vector3())
   const scale=Math.min(280/Math.max(0.1,size.x),152/Math.max(0.1,size.z))
   return texture(2048,192,ctx=>{
-    ctx.fillStyle=base;ctx.fillRect(0,0,2048,192)
+    ctx.fillStyle=colors[0];ctx.fillRect(0,0,2048,192)
     const paint=ctx.createLinearGradient(0,0,0,192)
     for(const [level,tint] of [[0,'#070e1ba6'],[0.08,'#fcfdff21'],[0.61,'#fcfdff08'],[1,'#09101877']])paint.addColorStop(level,tint)
     ctx.fillStyle=paint;ctx.fillRect(0,0,2048,192)
     ctx.lineWidth=3;ctx.strokeStyle='#adc0cf';ctx.strokeRect(0,0,2048,192)
     for(const offset of [0,1968]){
       ctx.save();ctx.translate(offset,0);ctx.transform(1,0,-0.46,1,41,0)
-      tones.forEach((tone,index)=>{ctx.fillStyle=tone;ctx.fillRect(27*index,0,26,192)})
+      for(let index=0;index<3;index++){ctx.fillStyle=colors[index+1];ctx.fillRect(27*index,0,26,192)}
       ctx.restore()
     }
     ctx.save();ctx.translate(276,96);ctx.beginPath()
     for(const point of track.points)ctx.lineTo((point.x-mid.x)*scale,(point.z-mid.z)*scale)
     ctx.closePath();ctx.lineJoin='round';ctx.lineWidth=14;ctx.strokeStyle='#00000052';ctx.stroke()
     ctx.strokeStyle='#f5faff';ctx.lineWidth=8;ctx.stroke()
-    ctx.fillStyle=tones[2];ctx.beginPath();ctx.arc((track.points[0].x-mid.x)*scale,(track.points[0].z-mid.z)*scale,11,0,Math.PI*2);ctx.fill();ctx.restore()
+    ctx.fillStyle=colors[3];ctx.beginPath();ctx.arc((track.points[0].x-mid.x)*scale,(track.points[0].z-mid.z)*scale,11,0,Math.PI*2);ctx.fill();ctx.restore()
     ctx.fillStyle='#fff';ctx.textAlign='center';ctx.font='italic 900 139px Arial'
     ctx.shadowColor='#00000084';ctx.shadowOffsetY=7;ctx.shadowBlur=8
     ctx.fillText(track.name.toUpperCase(),1024,145,1120)

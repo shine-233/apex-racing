@@ -22,6 +22,9 @@ const width=2048,height=512
 const radial={ribs:[-0.55,-0.17,0.18,0.57],depth:0.007}
 const sportContact={ribs:[-0.56,-0.21,0.128,0.473],depth:0.007}
 const pZero={ribs:[-0.55,-0.143,0.265],depth:0.007,halfGap:0.0045}
+const re070={ribs:[-0.525,-0.165,0.184],depth:0.007,halfGap:0.0045}
+const nismoFront={ribs:[-0.54,-0.183,0.158],depth:0.007}
+const nismoRear={ribs:[-0.556,-0.228,0.072,0.347],depth:0.007}
 const corsa={ribs:[-0.546,-0.164,0.277],depth:0.0053}
 const trofeo={ribs:[-0.548,-0.179,0.175],depth:0.0045}
 const trofeoR={ribs:[-0.55,-0.195,0.204],depth:0.0045}
@@ -35,6 +38,7 @@ const narrowDrains=[47,118],wideDrains=[41,104,140]
 const slickLabels={slick:'DRY   GT3',prototype:'ENDURANCE',historic:'RACING   DRY'}
 const pilot4s='MICHELIN   PILOT SPORT 4S'
 const patterns=new Map([
+  ['BRIDGESTONE   POTENZA RE070',re070],
   ['MICHELIN   PILOT SPORT CUP 2 R',qualifying],['MICHELIN   PILOT SPORT CUP 2',trackDay],
   ['CONTINENTAL   SPORTCONTACT 7',sportContact],['PIRELLI   P ZERO',pZero],['PIRELLI   P ZERO CORSA',corsa],
   ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],['PIRELLI   P ZERO TROFEO R',trofeoR],[pilot4s,biCompound]
@@ -44,13 +48,18 @@ const roadMarkings={
   24:['MICHELIN   PILOT SPORT CUP 2 R','ZR'],
   25:['PIRELLI   P ZERO TROFEO R','ZR','(93Y)','(104Y)'],
   26:['MICHELIN   PILOT SPORT CUP 2','ZR'],
+  27:['MICHELIN   PILOT SPORT CUP 2','ZR','(99Y) BG2','(107Y) BG2'],
+  28:['PIRELLI   P ZERO CORSA','R'],
   29:['MICHELIN   PILOT SPORT CUP 2','R'],
   30:['PIRELLI   P ZERO CORSA','ZR'],
+  31:['GOODYEAR','ZR'],
   32:[pilot4s,'R'],
   33:['MICHELIN   PILOT SPORT CUP 2 R','ZR','(102Y)','(109Y)'],
+  34:['RADIAL   TUBELESS','ZR'],
   35:['BRIDGESTONE   POTENZA SPORT','ZR','(99Y)','(111Y)'],
-  36:['DUNLOP   RUN FLAT','ZRF'],
+  36:['DUNLOP   SP SPORT MAXX GT600 DSST CTT','ZRF','101Y','104Y'],
   37:['MICHELIN   PILOT SUPER SPORT','ZR','(96Y) ★','(100Y) ★'],
+  38:['BRIDGESTONE   POTENZA RE070','R','83Y','94Y'],
   39:['BRIDGESTONE   POTENZA S001','R','84W'],
   44:[pilot4s,'R','(100Y) ★','(99Y) ★'],
   45:['CONTINENTAL   SPORTCONTACT 7','ZR','(101Y) XL AO'],
@@ -68,10 +77,8 @@ const roadMarkings={
   61:['MICHELIN   PILOT SPORT CUP 2','ZR']
 }
 
-function mould(rubber,label,kind,supplier,pattern,rainSide=0,wide=false){
+function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
   const {ribs}=pattern
-  if(!markings.has(rubber))markings.set(rubber,new Map())
-  const maps=markings.get(rubber)
   const key=[label,kind,supplier,rainSide,rainSide&&wide].join('|')
   if(maps.has(key))return maps.get(key)
   const canvas=document.createElement('canvas')
@@ -125,6 +132,37 @@ function mould(rubber,label,kind,supplier,pattern,rainSide=0,wide=false){
       line([start+5,423],[start-2,388],[start+26,364],5.3)
       line([start+26,364],[start+40,351],[start+42,331],3.6)
       line([start+42,331],[start+43,313],[start+38,outside],1.8)
+    }
+  }
+  if(kind==='road'&&pattern===re070){
+    const [inside,center,outside]=ribs.map(rowAt)
+    for(let index=-1;index<=48;index++){
+      const start=(index+0.063*Math.sin(index*Math.PI/3))*width/48
+      line([start,46],[start+4,74],[start+15,inside],4.8)
+      line([start+15,inside],[start+19,inside+16],[start+31,center-16],2.3)
+      line([start+19,center],[start+27,center+12],[start+31,center+23],1.6)
+      if(index%2===0){
+        line([start+5,outside],[start+13,328],[start+26,363],3.6)
+        line([start+26,363],[start+28,371],[start+29,380],1.5)
+        line([start+42,424],[start+41,384],[start+37,357],3.9)
+        line([start+37,357],[start+36,347],[start+32,340],1.6)
+      }
+    }
+  }
+  if(kind==='road'&&(pattern===nismoFront||pattern===nismoRear)){
+    const front=pattern===nismoFront
+    const [inside,inner,outer]=ribs.map(rowAt),outside=rowAt(ribs.at(-1))
+    const blocks=front?32:52
+    for(let index=-1;index<=blocks;index++){
+      const start=(index+0.048*Math.sin(index*Math.PI/2))*width/blocks
+      line([start,46],[start+5,76],[start+14,inside],front?2.7:3.8)
+      line([start+10,inside],[start+12,inside+14],[start+(front?14:24),inner-(front?33:8)],front?1.6:2.4)
+      line([start+16,inner],[start+17,inner+5],[start+16,inner+13],1.65)
+      line([start+29,outer],[start+28,outer-7],[start+27,outer-14],1.65)
+      if(!front)line([start+28,outer],[start+30,outer+13],[start+38,outside-16],1.8)
+      line([start+5,424],[start-5,393],[start+4,368],3.1)
+      line([start+4,368],[start+12,348],[start+14,outside+8],front?2.25:3.35)
+      if(!front)line([start+21,379],[start+23,361],[start+29,353],1.6)
     }
   }
   if(kind==='road'&&pattern===corsa){
@@ -235,18 +273,23 @@ function mould(rubber,label,kind,supplier,pattern,rainSide=0,wide=false){
     brush.fillStyle='#101113';brush.fillRect(0,row+1.4,width,1)
   }
   brush.textAlign='center';brush.textBaseline='middle'
-  function stamp(text,center,size){
+  function stamp(text,center,size,limit=228){
     brush.font=`italic 900 ${size}px Arial, sans-serif`
-    brush.fillStyle='#0b0b0d';brush.fillText(text,center+1,467,228)
+    brush.fillStyle='#0b0b0d';brush.fillText(text,center+1,467,limit)
     if(kind==='road'){
       brush.lineWidth=1.1;brush.strokeStyle='#48484b'
-      brush.strokeText(text,center-0.33,464.5,228)
+      brush.strokeText(text,center-0.33,464.5,limit)
     }
-    brush.fillStyle=slickLabels[kind]?'#dbd8bf':kind==='classic'?'#c9c3ac':'#38383b';brush.fillText(text,center,465,228)
+    brush.fillStyle=slickLabels[kind]?'#dbd8bf':kind==='classic'?'#c9c3ac':'#38383b';brush.fillText(text,center,465,limit)
   }
   for(const interval of [0,width/2]){
     const legend=rainSide?(kind==='prototype'?'WET   ENDURANCE':'WET   GT3'):supplier??slickLabels[kind]??(kind==='classic'?'COMPETITION':'RADIAL    TUBELESS')
-    stamp(label,interval+265,kind==='road'&&label.length>20?20:25);stamp(legend,interval+778,kind==='road'?16:23)
+    stamp(label,interval+265,kind==='road'&&label.length>20?20:25)
+    const [maker,model]=kind==='road'?legend.split('   '):[]
+    if(model&&maker!=='RADIAL'){
+      stamp(maker,interval+646,21,135)
+      stamp(model,interval+804,15,172)
+    }else stamp(legend,interval+778,kind==='road'?16:23)
     if(kind==='road'){
       brush.font='bold 10px Arial, sans-serif'
       const side=interval===0?'OUTSIDE':'RADIAL'
@@ -272,9 +315,8 @@ function mould(rubber,label,kind,supplier,pattern,rainSide=0,wide=false){
 function wetCrown(face,radius,wide){
   const half=[]
   for(const band of wide?wideDrains:narrowDrains){
-    for(const shift of [-9,-7,-4,4,7,9]){
+    for(const [shift,cut] of [[-9,0],[-7,0],[-6.2,0.00055],[-4.8,0.00542],[-4,0.006],[4,0.006],[4.8,0.00542],[6.2,0.00055],[7,0],[9,0]]){
       const ratio=(band+shift)/215
-      const cut=Math.abs(shift)===4?0.006:0
       half.push([radius-0.0016*ratio**2-cut,face*ratio,238+band+shift])
     }
   }
@@ -287,15 +329,44 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const scale=kind==='prototype'?10:1
   const [supplier=raceSupplier,speed='R',primary,rear=primary]=roadMarkings[id]??[]
   const rating=end?rear:primary
-  const pattern=patterns.get(supplier)??radial
+  const pattern=id===36?(end?nismoRear:nismoFront):patterns.get(supplier)??radial
   const service=rating?`  ${rating}`:''
   const label=kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?`${widthMM/scale}/${Math.round(radius*2000/scale)}-${inches}`:`${widthMM}/${aspect}  ${speed}${inches}${service}`
-  const map=mould(rubber,label,kind,supplier,pattern)
+  if(!markings.has(rubber))markings.set(rubber,{maps:new Map(),profiles:new Map(),count:0})
+  const set=markings.get(rubber)
+  const map=mould(set.maps,label,kind,supplier,pattern)
   const compound=new T.MeshStandardMaterial({roughness:0.76,bumpScale:0.008,side:T.DoubleSide})
   attachMap(compound,map)
-  compound.addEventListener('dispose',()=>attachMap(compound,null))
+  set.count++
+  compound.addEventListener('dispose',function release(){
+    compound.removeEventListener('dispose',release)
+    attachMap(compound,null)
+    delete compound.userData.setRain
+    if(--set.count)return
+    for(const texture of set.maps.values()){
+      texture.image.width=0
+      texture.image.height=0
+    }
+    set.maps.clear()
+    set.profiles.clear()
+    markings.delete(rubber)
+  })
   contactPatch(compound,radius,rim,face,side,rim,kind==='road'?pattern.depth:0)
   compound.userData.wearPits=!!slickLabels[kind]
+  const mount=new T.Group()
+  axle.add(mount)
+  function install(geometry){
+    const mesh=new T.Mesh(geometry,compound)
+    mesh.rotation.z=-side*Math.PI/2
+    mount.add(mesh)
+    return mesh
+  }
+  const swappable=kind==='prototype'||kind==='slick'
+  const profileKey=[kind,radius,rim,bead,face,supplier].join('|')
+  if(!swappable&&set.profiles.has(profileKey)){
+    install(set.profiles.get(profileKey))
+    return compound
+  }
   const flare=Math.max(0,bead-face),middle=(radius+rim)/2
   const section=[[rim-0.004,-bead,0],[rim+0.018,-face-flare*0.85,15]]
   if(kind==='road'){
@@ -333,9 +404,9 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
     else section.push([rim+0.015,face-0.002,491])
     section.push([rim-0.004,bead,512])
   }
-  const mount=new T.Group(),mesh=new T.Mesh(shapeTyre(section,kind,radius,pattern),compound)
-  mesh.rotation.z=-side*Math.PI/2;mount.add(mesh);axle.add(mount)
-  if(kind==='prototype'||kind==='slick'){
+  const mesh=install(shapeTyre(section,kind,radius,pattern))
+  if(!swappable)set.profiles.set(profileKey,mesh.geometry)
+  else{
     const wide=widthMM>=320
     compound.userData.raceSlot={value:end*2+(side>0?1:0)}
     compound.userData.setRain=wet=>{
@@ -345,7 +416,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
       mesh.geometry=shapeTyre(profile,kind,radius,pattern)
       if(wet)compound.userData.drainage.value.set(0.006,0.0016,face)
       else compound.userData.drainage.value.setScalar(0)
-      attachMap(compound,wet?mould(rubber,label,kind,supplier,pattern,side,wide):map)
+      attachMap(compound,wet?mould(set.maps,label,kind,supplier,pattern,side,wide):map)
     }
   }
   return compound

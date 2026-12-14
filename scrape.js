@@ -3,6 +3,21 @@ import {wallClearance} from './drive.js'
 
 export const glassThreshold=0.52
 
+export function exposedTyre(car,body,reach,lateral){
+  if(car.type!=='F'||!lateral)return null
+  const wheel=body.wheels[(reach>=0?0:2)+(lateral>0?1:0)]
+  const along=reach-(wheel.front?1:-1)*car.base*.5,across=lateral-wheel.offset
+  const sine=Math.sin(wheel.steer),cosine=Math.cos(wheel.steer)
+  return Math.abs(along*cosine+across*sine)<=wheel.radius&&Math.abs(across*cosine-along*sine)<=wheel.tyreWidth*.5+.025?wheel:null
+}
+
+export function parallelTyre(car,body,reach,lateral,front){
+  if(car.type!=='F'||Math.abs(reach)>.025||Math.abs(lateral)<car.width*.49)return null
+  const wheel=body.wheels[(front?0:2)+(lateral>0?1:0)]
+  const extent=Math.abs(wheel.offset)+Math.abs(Math.cos(wheel.steer))*wheel.tyreWidth*.5+Math.abs(Math.sin(wheel.steer))*wheel.radius
+  return extent>=Math.abs(lateral)-.035?wheel:null
+}
+
 export function glassStrain(damage){
   const load=clamp((damage-glassThreshold)/(0.98-glassThreshold))
   return load*load*(3-2*load)
@@ -54,7 +69,7 @@ export function panelComposite(car){
 
 export function scrapeContact(sim,rival){
   const body=rival||sim,{road,side}=body
-  if(Math.abs(side)<=road.width)return null
+  if(!side||Math.abs(side)+(sim.wallReach??Math.hypot(sim.car.length,sim.car.width)/2)+0.082<=road.width)return null
   const heading=rival?rival.heading:sim.yaw-road.yaw,sign=Math.sign(side)
   const distance=(rival?rival.distance:sim.progress)/sim.path.step
   const index=Math.floor(distance)
@@ -62,8 +77,9 @@ export function scrapeContact(sim,rival){
   const pressure=clamp((Math.abs(side)-margin+0.082)/0.042)
   if(!pressure)return null
   const sine=Math.sin(heading),cosine=Math.cos(heading)
-  const along=rival?rival.speed:sim.speed*cosine-sim.lat*sine-sim.yawRate*projection
-  const across=rival?rival.sideSpeed:sim.speed*sine+sim.lat*cosine+sim.yawRate*station
+  const yawRate=body.yawRate??0
+  const along=(rival?rival.speed:sim.speed*cosine-sim.lat*sine)-yawRate*projection
+  const across=(rival?rival.sideSpeed:sim.speed*sine+sim.lat*cosine)+yawRate*station
   const slope=sign*taper,normal=Math.hypot(1,slope)
   const sliding=(along-slope*across)/normal
   const pan=clamp((projection*cosine-station*sine)/sim.car.width*1.74,-0.92,0.92)

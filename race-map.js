@@ -1,58 +1,731 @@
-import {wrap} from './catalog.js'
+import {blueFlagGap,mapRivalMarker,nextTimedSplit} from './lap-results.js'
 
 const layouts=new WeakMap()
-function layout(canvas,track,path,inset){
+const practiceGoals=new WeakMap()
+const displaySizes=new WeakMap()
+const resize=typeof ResizeObserver==='function'?new ResizeObserver(entries=>{
+  for(const {target,contentRect} of entries){
+    if(contentRect.width&&contentRect.height)displaySizes.set(target,contentRect)
+    else displaySizes.delete(target)
+  }
+}):null
+function mapDisplay(canvas){
+  if(canvas.nodeType!==1)return canvas
+  const cached=displaySizes.get(canvas)
+  if(cached)return cached
+  const bounds=canvas.getBoundingClientRect()
+  if(resize){
+    resize.observe(canvas)
+    if(bounds.width&&bounds.height)displaySizes.set(canvas,bounds)
+  }
+  return bounds.width&&bounds.height?bounds:canvas
+}
+const playerRadius=15,startRadius=9,trafficRadius=18,rivalRadius=9,minRivalRadius=4
+const arcStep=8,nearbyRange=12**2,nearbyExit=13**2
+const goalRadius=12,goalExpansion=6,goalWeight=1.6,goalTip=7,goalStroke=3
+const closeVehicles=new WeakMap()
+const highlightedMarkers=new WeakMap()
+const blueFlag='#46adff',yellowFlag='#ffdc37'
+const offsets=Array.from({length:12},(_,index)=>{
+  const angle=Math.ceil(index/2)*(index%2?1:-1)*Math.PI/6
+  return [Math.cos(angle),Math.sin(angle)]
+})
+let arrow
+function practiceGoal(game,length){
+  if(!game?.path||game.settings?.race||!Number.isFinite(game.practiceTarget)||!Number.isFinite(game.progress))return null
+  let goal=practiceGoals.get(game)
+  if(!goal||goal.target!==game.practiceTarget||goal.path!==game.path){
+    const target=game.practiceTarget
+    goal={target,path:game.path,distance:target+Math.ceil((game.progress-target)/length)*length,passed:false}
+    practiceGoals.set(game,goal)
+  }
+  if(game.resetSerial!==goal.resetSerial)goal.passed=false
+  if(game.progress>=goal.distance)goal.passed=true
+  goal.resetSerial=game.resetSerial
+  return goal
+}
+
+function suzukaDeck(points,step,mapX,mapY,scale){
+  if(!scale)return null
+  const line=new Path2D()
+  const reach=Math.min(100,Math.max(53,12/scale))
+  let station=0
+  for(let index=1;index<points.length;index++){
+    const from=points[index-1],to=points[index]
+    station+=step||Math.hypot(to.x-from.x,to.z-from.z)
+    if(station<4691-reach)continue
+    line.lineTo(mapX(from.x),mapY(from.z))
+    if(station>=4691+reach){
+      line.lineTo(mapX(to.x),mapY(to.z))
+      break
+    }
+  }
+  return line
+}
+
+function layout(canvas,track,path,zones,target,timed,inset){
   const {width,height}=canvas
   const cached=layouts.get(canvas)
-  if(cached?.track===track&&cached.path===path&&cached.width===width&&cached.height===height&&cached.inset===inset)return cached
+  if(cached?.track===track&&cached.path===path&&cached.width===width&&cached.height===height&&cached.zones===zones&&cached.target===target&&cached.timed===timed&&cached.inset===inset)return cached
   const points=path?.points??track.points
-  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity,shoulder=0
   for(const point of points){
     left=Math.min(left,point.x);right=Math.max(right,point.x)
     top=Math.min(top,point.z);bottom=Math.max(bottom,point.z)
+    if(path)shoulder=Math.max(shoulder,(point.width??track.width??0)+5.48-Math.min(0,point.wallInsetLeft??0,point.wallInsetRight??0))
   }
-  const scale=Math.min(width/(right-left||1),(height-inset)/(bottom-top||1))*0.84
-  const coords=points.map(point=>[(point.x-(left+right)/2)*scale+width/2,(point.z-(top+bottom)/2)*scale+(height+inset)/2])
+  const spanX=right-left||1,spanY=bottom-top||1
+  const fit=Math.min(width/spanX,(height-inset)/spanY)*0.84
+  const goalMargin=target==null?0:Math.ceil(goalRadius+goalExpansion+(goalTip+goalStroke/2)*goalWeight)
+  const margin=Math.max(goalMargin,trafficRadius+arcStep*(timed?0.5:1.5),playerRadius+2*(timed?minRivalRadius:rivalRadius))
+  const safeWidth=(width-2*margin)/(spanX+2*shoulder)
+  const safeHeight=(height-inset-2*margin)/(spanY+2*shoulder)
+  const scale=path?Math.max(0,Math.min(fit,safeWidth,safeHeight)):fit
+  const offsetX=(width-(left+right)*scale)/2,offsetY=(height+inset-(top+bottom)*scale)/2
+  const mapX=east=>east*scale+offsetX
+  const mapY=south=>south*scale+offsetY
   const course=new Path2D()
-  for(const pair of coords)course.lineTo(...pair)
+  for(const point of points)course.lineTo(mapX(point.x),mapY(point.z))
   course.closePath()
-  const entry={track,path,width,height,inset,coords,course}
+  const deck=track.id==='JP'?suzukaDeck(points,path?.step,mapX,mapY,scale):null
+  function sectionLine(start,end){
+    const line=new Path2D()
+    const first=start/path.step,last=(end>start?end:end+track.length)/path.step
+    const append=station=>{
+      const index=Math.floor(station),fraction=station-index
+      const from=path.get(index),to=path.get(index+1)
+      line.lineTo(mapX(from.x+(to.x-from.x)*fraction),mapY(from.z+(to.z-from.z)*fraction))
+    }
+    append(first)
+    for(let index=Math.floor(first)+1;index<last;index++)append(index)
+    append(last)
+    return line
+  }
+  const sections=zones?.map(zone=>{
+    const crossesLine=zone.start>zone.end&&zone.end>0
+    return {zone,line:sectionLine(zone.start,zone.end),
+      beforeFinish:crossesLine?sectionLine(zone.start,0):null,
+      afterFinish:crossesLine?sectionLine(0,zone.end):null}
+  })
+  function marker(distance){
+    const station=distance/path.step,index=Math.floor(station),fraction=station-index
+    const from=path.get(index),to=path.get(index+1)
+    const east=to.x-from.x,south=to.z-from.z
+    return {x:mapX(from.x+east*fraction),y:mapY(from.z+south*fraction),east,south}
+  }
+  const goal=target!=null?marker(target):null
+  const startX=mapX(points[0].x),startY=mapY(points[0].z)
+  const startAngle=points.length>1?Math.atan2(points[1].z-points[0].z,points[1].x-points[0].x):0
+  const flag={shape:'flag',sine:Math.sin(startAngle),cosine:Math.cos(startAngle)}
+  const drsEdges=zones?.flatMap(zone=>[marker(zone.start),marker(zone.end)])
+  const nearEdge=(edges,x,y)=>edges?.some(edge=>(edge.x-x)**2+(edge.y-y)**2<19**2)
+  const drsAtFinish=nearEdge(drsEdges,startX,startY)
+  const splits=[]
+  if(timed&&width>=240&&height>=160&&path?.get&&path.step>0){
+    for(const third of [1,2]){
+      const distance=track.length*third/3
+      const {x,y,east,south}=marker(distance)
+      const norm=Math.hypot(east,south)
+      if(!norm||(x-startX)**2+(y-startY)**2<24**2)continue
+      if(nearEdge(drsEdges,x,y))continue
+      if(splits.some(split=>(split.x-x)**2+(split.y-y)**2<28**2))continue
+      const deltaX=-south*10/norm,deltaY=east*10/norm
+      const line=new Path2D()
+      line.moveTo(x-deltaX,y-deltaY);line.lineTo(x+deltaX,y+deltaY)
+      splits.push({x,y,line,distance,third})
+    }
+  }
+  let slow
+  function slowOverlay(active){
+    if(!active?.length)return null
+    const count=active.length
+    if(slow?.zones.length===count&&slow.zones.every((zone,index)=>zone===active[index]))return slow
+    const lines=[],edges=[],approaches=[],hidden=new Set(),spans=[]
+    function reserve(start,stop){
+      for(const split of splits){
+        const inside=start<stop?split.distance>=start&&split.distance<stop:split.distance>=start||split.distance<stop
+        if(inside)hidden.add(split)
+      }
+    }
+    const wraps=active[0].start===0&&active[count-1].stop===track.length
+    let first=0
+    if(wraps){
+      while(first+1<count&&active[first].stop===active[first+1].start)first++
+      first++
+    }
+    if(first===count){
+      lines.push(course)
+      spans.push({start:0,stop:track.length,full:true})
+      reserve(0,track.length)
+    }
+    else{
+      let start=active[first].start
+      for(let index=first;index<first+count;index++){
+        const zone=active[index%count],{stop}=zone,next=active[(index+1)%count].start
+        if(zone.start===start&&Number.isFinite(zone.advance?.position)){
+          const advance=zone.advance.position
+          if(advance!==start&&!active.some(item=>advance>=item.start&&advance<item.stop)){
+            approaches.push(sectionLine(advance,start))
+            edges.push(marker(advance))
+            reserve(advance,start)
+          }
+        }
+        if(stop===next||stop===track.length&&next===0)continue
+        lines.push(sectionLine(start,stop))
+        spans.push({start,stop})
+        edges.push(marker(start),marker(stop))
+        reserve(start,stop)
+        start=next
+      }
+    }
+    for(const split of splits)if(nearEdge(edges,split.x,split.y))hidden.add(split)
+    slow={zones:active.slice(),spans,lines,approaches,finish:wraps||nearEdge(edges,startX,startY),hidden}
+    return slow
+  }
+  const entry={track,path,width,height,inset,zones,sections,course,deck,mapX,mapY,startX,startY,startAngle,flag,traffic:[[],[],[],[]],placed:[],nearby:[],target,goal,timed,splits,slowOverlay,drsAtFinish}
   layouts.set(canvas,entry)
   return entry
 }
 
+function mark(ctx,east,south,color,radius){
+  ctx.fillStyle=color;ctx.beginPath();ctx.arc(east,south,radius,0,Math.PI*2);ctx.fill()
+}
+
+function finishLine(ctx,east,south,angle,cell){
+  ctx.save();ctx.translate(east,south);ctx.rotate(angle)
+  ctx.fillStyle='#101b2a';ctx.fillRect(-cell-2,-2*cell-2,2*cell+4,4*cell+4)
+  ctx.fillStyle='#fff'
+  for(let row=0;row<4;row++)ctx.fillRect((row%2-1)*cell,(row-2)*cell,cell,cell)
+  ctx.restore()
+}
+
+function goalDirection(ctx,goal,radius,playerX,playerY,weight){
+  const norm=Math.hypot(goal.east,goal.south)
+  if(!norm)return
+  const forwardX=goal.east/norm,forwardY=goal.south/norm
+  const base=radius+1,reach=radius+goalTip*weight,halfWidth=6*weight
+  const deltaX=playerX-goal.x,deltaY=playerY-goal.y
+  const along=deltaX*forwardX+deltaY*forwardY
+  const across=Math.abs(deltaY*forwardX-deltaX*forwardY)
+  const clearance=playerRadius+goalStroke*weight/2
+  if(Math.max(0,base-along,along-reach)**2+Math.max(0,across-halfWidth)**2<clearance**2)return
+  const tipX=goal.x+forwardX*reach,tipY=goal.y+forwardY*reach
+  const baseX=goal.x+forwardX*base,baseY=goal.y+forwardY*base
+  ctx.beginPath();ctx.moveTo(tipX,tipY)
+  ctx.lineTo(baseX-forwardY*halfWidth,baseY+forwardX*halfWidth)
+  ctx.lineTo(baseX+forwardY*halfWidth,baseY-forwardX*halfWidth)
+  ctx.closePath();ctx.lineWidth=goalStroke*weight;ctx.strokeStyle='#101b2a';ctx.stroke()
+  ctx.fillStyle='#ffdc57';ctx.fill()
+}
+
+function highlighted(marker,outline){
+  let variants=highlightedMarkers.get(marker)
+  if(!variants){variants=new Map();highlightedMarkers.set(marker,variants)}
+  if(!variants.has(outline))variants.set(outline,{...marker,layer:3,outline})
+  return variants.get(outline)
+}
+
+function passingDirection(game,east,south){
+  if(!Number.isFinite(game.yaw))return '快车'
+  const sine=Math.sin(game.yaw),cosine=Math.cos(game.yaw)
+  const forward=east*sine-south*cosine,right=east*cosine+south*sine
+  const side=Math.abs(right)<(game.car?.width??2)/2?'':right<0?'左':'右'
+  if(Math.abs(forward)<(game.car?.length??5)/2)return side?side+'侧':'近车'
+  if(forward>0)return side?side+'前':'前方'
+  return side?side+'后':'后方'
+}
+
+function drawRival(ctx,east,south,marker,radius){
+  if(marker.outline){
+    mark(ctx,east,south,marker.outline,radius)
+    mark(ctx,east,south,'#101b2a',radius*.74)
+    radius*=.56
+  }
+  if(marker.shape==='dot')return mark(ctx,east,south,marker.color,radius)
+  ctx.beginPath()
+  if(marker.shape==='ring'){
+    ctx.arc(east,south,radius*.75,0,Math.PI*2)
+    ctx.fillStyle='#101b2a';ctx.fill()
+    ctx.lineWidth=radius*.5;ctx.strokeStyle=marker.color;ctx.stroke()
+    return
+  }
+  const offset=marker.shape==='up'?radius:-radius
+  ctx.moveTo(east,south-offset)
+  ctx.lineTo(east-radius*.8,south+offset*.6)
+  ctx.lineTo(east+radius*.8,south+offset*.6)
+  ctx.closePath();ctx.fillStyle=marker.color;ctx.fill()
+}
+
+function blockingMarker(placed,east,south,radius){
+  for(let index=0;index<placed.length;index+=4){
+    const deltaX=east-placed[index],deltaY=south-placed[index+1]
+    const marker=placed[index+2],size=placed[index+3]
+    if(marker?.shape==='flag'){
+      const along=Math.max(0,Math.abs(deltaX*marker.cosine+deltaY*marker.sine)-size-2)
+      const across=Math.max(0,Math.abs(deltaY*marker.cosine-deltaX*marker.sine)-size*2-2)
+      if(along**2+across**2<(radius+1)**2)return index
+    }else if(deltaX**2+deltaY**2<(radius+size+1)**2)return index
+  }
+  return -1
+}
+
+function queueRival(layer,east,south,marker,radius,gap){
+  let slot=layer.length
+  while(slot>0&&layer[slot-1]>gap){
+    for(let field=0;field<5;field++)layer[slot+field]=layer[slot-5+field]
+    slot-=5
+  }
+  layer[slot]=east;layer[slot+1]=south;layer[slot+2]=marker
+  layer[slot+3]=radius;layer[slot+4]=gap
+}
+
+function placeRival(ctx,map,east,south,marker,radius,playerX,playerY,yaw){
+  const {placed,width,height,inset}=map
+  if(blockingMarker(placed,east,south,radius)>=0){
+    const size=Math.min(6,radius)
+    const obstacle=blockingMarker(placed,east,south,size)
+    if(obstacle<0){
+      placed.push(east,south,marker,size)
+      return
+    }
+    const arc=placed[obstacle+2]===null
+    let deltaX=east-(arc?playerX:placed[obstacle]),deltaY=south-(arc?playerY:placed[obstacle+1])
+    if(deltaX*deltaX+deltaY*deltaY<1e-10){deltaX=east-playerX;deltaY=south-playerY}
+    const distance=Math.hypot(deltaX,deltaY)||1
+    const unitX=deltaX/distance,unitY=deltaY/distance
+    const sine=Math.sin(yaw),cosine=Math.cos(yaw)
+    const forward=(east-playerX)*sine-(south-playerY)*cosine
+    const right=(east-playerX)*cosine+(south-playerY)*sine
+    for(let pass=0;pass<2;pass++){
+      const candidate=pass?minRivalRadius:size
+      const limit=pass?32:20
+      for(let shift=pass&&candidate===size?24:4;shift<=limit;shift+=4){
+        for(const [dx,dy] of offsets){
+          const left=east+shift*(dx*unitX-dy*unitY),top=south+shift*(dy*unitX+dx*unitY)
+          if(left<candidate||left>width-candidate||top<inset+candidate||top>height-candidate)continue
+          if((left-playerX)**2+(top-playerY)**2<(playerRadius+candidate)**2)continue
+          if(forward*((left-playerX)*sine-(top-playerY)*cosine)<0)continue
+          if(right*((left-playerX)*cosine+(top-playerY)*sine)<0)continue
+          if(blockingMarker(placed,left,top,candidate)>=0)continue
+          if(shift>candidate){
+            ctx.beginPath();ctx.moveTo(east,south);ctx.lineTo(left,top)
+            ctx.lineWidth=3;ctx.strokeStyle='#101b2a';ctx.stroke()
+          }
+          placed.push(left,top,marker,candidate)
+          return
+        }
+      }
+    }
+    radius=minRivalRadius
+  }
+  placed.push(east,south,marker,radius)
+}
+
+function laneScale(vehicle){
+  return Math.max(.55,Math.min(1.45,1-(vehicle.road?.curve??0)*(vehicle.side??0)))
+}
+
+function nearbyLane(game,rival,along,limit){
+  const scale=(laneScale(game)+laneScale(rival))*.5
+  const across=rival.side-(game.side??0)
+  const distance=(along*scale)**2+across**2
+  if(!Number.isFinite(distance)||distance>=limit)return false
+  const contactReach=(game.car?.length??5)**2+(game.car?.width??2)**2+1
+  if(distance<=contactReach)return true
+  const turn=rival.road.yaw-game.road?.yaw
+  return !Number.isFinite(turn)||Math.cos(turn)>0
+}
+
+function overlappingRoad(game,rival,along,range){
+  if(!game.road||!(Math.abs(along)>=35*game.path?.step))return false
+  const {road,side}=rival
+  const centerGap=(road.x-game.road.x)**2+(road.z-game.road.z)**2
+  if(centerGap<(road.width+game.road.width)**2)return true
+  const elevation=road.y-(road.bank??0)*side
+  return range<nearbyExit&&Math.abs(elevation-game.y)>=game.car?.height
+}
+
+function finishBearing(game,rival,east,south,range){
+  if(range>=.01)return Math.atan2(south-game.z,east-game.x)
+  const forward=(game.road?.yaw??game.yaw??0)-Math.PI/2
+  if(!rival.finished||rival.finishTime>game.clock)return forward+Math.PI
+  if(rival.finishTime<game.clock)return forward
+  return forward+(rival.side<game.side?-Math.PI/2:Math.PI/2)
+}
+
+function gridMarker(layer,game,rival,marker,playerX,playerY,deltaX,deltaY,gap,blend){
+  const side=rival.side-game.side
+  const forward=Math.min(43,18+gap*.6)
+  const across=Math.max(-10,Math.min(10,side*5))
+  const sine=Math.sin(game.road.yaw),cosine=Math.cos(game.road.yaw)
+  const east=forward*sine+across*cosine,south=-forward*cosine+across*sine
+  const pixels=Math.hypot(deltaX,deltaY)
+  const radius=Math.max(minRivalRadius,Math.min(rivalRadius,pixels-playerRadius))
+  const scale=Math.max(1,(playerRadius+radius)/(pixels||1))
+  const left=playerX+deltaX*scale*(1-blend)+east*blend
+  const top=playerY+deltaY*scale*(1-blend)+south*blend
+  queueRival(layer,left,top,marker,radius+(5-radius)*blend,gap)
+}
+
+function queueNearby(nearby,count,range,marker,direction){
+  const vehicle=nearby[count]??{}
+  vehicle.range=range;vehicle.marker=marker;vehicle.direction=direction
+  let slot=count
+  while(slot>0){
+    const previous=nearby[slot-1]
+    if(previous.range>range||previous.range===range&&previous.marker.layer<=marker.layer)break
+    nearby[slot]=previous
+    slot--
+  }
+  nearby[slot]=vehicle
+}
+
+function angleGap(first,second){
+  if(first===null||second===null)return 0
+  const offset=Math.abs(first-second)
+  return Math.min(offset,Math.PI*2-offset)
+}
+
+function reserveNearby(placed,playerX,playerY,nearby,count,room){
+  let outer=0
+  for(let index=count-1;index>=0;index--){
+    const vehicle=nearby[index]
+    let occupied=0
+    for(let neighbor=index+1;neighbor<count;neighbor++){
+      const other=nearby[neighbor]
+      if(angleGap(vehicle.direction,other.direction)*trafficRadius<7)occupied|=1<<other.ring
+    }
+    let ring=0
+    while(occupied&(1<<ring))ring++
+    vehicle.ring=ring
+    outer=Math.max(outer,ring)
+    vehicle.spread=vehicle.direction===null?Math.PI:.32
+    for(let neighbor=index+1;neighbor<count;neighbor++){
+      const other=nearby[neighbor]
+      if(other.ring!==ring)continue
+      const gap=angleGap(vehicle.direction,other.direction)
+      const limit=gap*.5-1.5/trafficRadius
+      vehicle.spread=Math.min(vehicle.spread,limit)
+      other.spread=Math.min(other.spread,limit)
+    }
+  }
+  const step=outer?Math.max(2,Math.min(arcStep,(room-trafficRadius)/(outer+.5))):arcStep
+  for(let index=0;index<count;index++){
+    const {direction,spread,ring}=nearby[index]
+    const radius=trafficRadius+ring*step
+    const samples=Math.ceil(2*spread*radius/6)
+    for(let sample=0;sample<=samples;sample++){
+      const angle=(direction??0)-spread+2*spread*sample/samples
+      placed.push(playerX+Math.cos(angle)*radius,playerY+Math.sin(angle)*radius,null,step*.5)
+    }
+  }
+  return step
+}
+
+function drawNearby(ctx,playerX,playerY,nearby,count,step){
+  for(let index=0;index<count;index++){
+    const {direction,spread,marker,ring}=nearby[index]
+    const radius=trafficRadius+ring*step
+    const angle=direction??0
+    ctx.lineCap=count>1?'butt':'round'
+    ctx.beginPath();ctx.arc(playerX,playerY,radius,angle-spread,angle+spread)
+    ctx.lineWidth=step;ctx.strokeStyle=marker.outline??'#101b2a';ctx.stroke()
+    if(marker.outline){
+      ctx.lineWidth=step*.62;ctx.strokeStyle='#101b2a';ctx.stroke()
+    }
+    ctx.lineWidth=step*(marker.outline?0.4:0.625);ctx.strokeStyle=marker.color;ctx.stroke()
+  }
+  ctx.lineCap='round'
+}
+
+function slowExit(game,spans,length,reverse){
+  const station=game.progress-Math.floor(game.progress/length)*length
+  for(const {start,stop,full} of spans){
+    const inside=start<stop?station>=start&&station<stop:station>=start||station<stop
+    if(!inside)continue
+    if(reverse)return '慢行 80 km/h'
+    const remaining=stop-station+(station>=stop?length:0)
+    if(game.settings.race&&game.lap===3&&(full||remaining>=3*length-game.progress))return '限速 80 至终点'
+    if(full)return '全圈慢行 80 km/h'
+    return `慢行还剩 ${Math.ceil(remaining)} m`
+  }
+  return ''
+}
+
+function mapLabel(ctx,left,width,text,color,rowHeight,top=0){
+  if(width<100)return
+  ctx.font=`bold ${rowHeight-14}px Arial, sans-serif`
+  ctx.textBaseline='middle'
+  ctx.fillStyle='#101b2ae6';ctx.fillRect(left,top,width,rowHeight)
+  ctx.fillStyle=color;ctx.fillText(text,left+9,top+rowHeight/2,width-18)
+}
+
+function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,caution){
+  const {progress,settings,player}=game
+  const station=progress-Math.floor(progress/length)*length
+  const firstLap=!manualWing&&settings.race&&progress<length
+  const disabled=settings.wet||firstLap||game.finished
+  const braking=game.brake>0||game.handTravel>0
+  const ready=game.drsReady&&!braking
+  const waitingForPress=game.drsRequest===false
+  const opening=ready&&!waitingForPress
+  const open=game.trim>0.1
+  const activeColor=opening&&open?'#80ff50':ready&&waitingForPress&&!open?'#ffdf74':'#54f5d7'
+  let nearest=Infinity,nextDenied=false,inside=manualWing,eligible=manualWing,pending=false
+  ctx.lineWidth=10;ctx.lineCap='butt'
+  for(const {zone,line,beforeFinish,afterFinish} of sections??[]){
+    const {start,end,sensor}=zone
+    const active=start<end?station>=start&&station<end:station>=start||station<end
+    const distance=start-station+(start<station?length:0)
+    const upcoming=!settings.race||progress+distance<length*3
+    let allowed=active&&!disabled&&!reverse
+    let denied=false
+    if(settings.race&&!disabled&&!reverse&&(active||upcoming)){
+      const record=zone.drivers?.get(player)
+      const crossing=Math.floor((progress-sensor)/length)
+      const waiting=!record||record.crossing<crossing
+      const qualified=record?.crossing===crossing&&record.eligible===true
+      pending||=active&&waiting
+      allowed=active&&qualified
+      const nextSensor=sensor+(crossing+1)*length
+      denied=!waiting&&!qualified&&(active||nextSensor>progress+distance)
+    }
+    if(upcoming&&distance<nearest){
+      nearest=distance
+      nextDenied=denied
+    }
+    inside||=active
+    eligible||=allowed
+    const muted=caution||disabled||reverse||denied||(!active&&!upcoming)
+    const color=muted?'#98a9bf':allowed?activeColor:'#00dcb5'
+    if(beforeFinish&&settings.race&&!caution&&!disabled&&!reverse){
+      const carrying=station<end
+      ctx.strokeStyle=carrying?'#00dcb5':color
+      ctx.stroke(beforeFinish)
+      ctx.strokeStyle=!carrying&&progress>=2*length?'#98a9bf':color
+      ctx.stroke(afterFinish)
+    }else{
+      ctx.strokeStyle=color;ctx.stroke(line)
+    }
+  }
+  ctx.lineCap='round'
+  if(game.finished||caution||game.trackSignal==='blue'||reverse&&!settings.wet)return
+  const unavailable=disabled||(inside?!eligible&&!pending:nextDenied||!Number.isFinite(nearest))
+  const color=unavailable?'#98a9bf':eligible?activeColor:'#54f5d7'
+  const narrow=width<(rowHeight-14)*9+18
+  let status
+  if(settings.wet)status='雨天禁用'
+  else if(firstLap)status=game.lap>1?'未过线':'首圈禁用'
+  else if(open&&(!inside||!opening))status=braking?'制动收翼':'关闭中'
+  else if(!inside&&nextDenied)status='下区无资格'
+  else if(!inside)status=Number.isFinite(nearest)?(narrow?'距':'距区 ')+Math.ceil(nearest)+' m':'无后续区'
+  else if(!eligible)status=pending?'资格待定':'未获资格'
+  else if(braking)status='制动关闭'
+  else if(!ready)status=game.drsRequest===true?'已按·未开':manualWing?'待命':'区内待命'
+  else if(waitingForPress)status='就绪·按住'
+  else if(!open)status='开启中'
+  else status=Math.round(game.trim*100)+'%'
+  mapLabel(ctx,0,width,'DRS '+status,color,rowHeight)
+}
+
 export function drawMap(canvas,track,light=false,game=null){
   const ctx=canvas.getContext('2d')
-  const {width,height,coords,course}=layout(canvas,track,game?.path,game?.drsZones?.length?38:0)
+  const practice=practiceGoal(game,track.length)
+  const timed=game?.settings?.race===false
+  const gt3=game?.setup?.gt3===true
+  const manualWing=gt3&&typeof game.drsRequest==='boolean'
+  const display=game?.path?mapDisplay(canvas):canvas
+  const compact=display.width<140||display.height<100
+  const displayScale=Math.min(display.width/canvas.width,display.height/canvas.height)
+  const fontSize=Math.max(24,Math.min(56,Math.round(11/displayScale)))
+  const wingBar=game?.drsZones?.length||gt3
+  const slowZones=!game?.finished&&game?.slowZoneDistance?.zones
+  const statusBar=timed||game?.path&&track.id==='FR'||slowZones?.length
+  const compactBar=canvas.width<fontSize*15.5+36
+  const stacked=wingBar&&timed&&compactBar
+  const rowHeight=fontSize+14
+  const inset=stacked?rowHeight*2:wingBar||statusBar?rowHeight:0
+  const map=layout(canvas,track,game?.path,game?.drsZones,practice?.target,timed,inset)
+  const {width,height,course,sections,mapX,mapY,startX,startY,startAngle,traffic,placed,nearby,goal,splits,slowOverlay,drsAtFinish}=map
   ctx.clearRect(0,0,width,height);ctx.lineCap=ctx.lineJoin='round'
   if(game){ctx.lineWidth=17;ctx.strokeStyle='#101b2acf';ctx.stroke(course)}
   ctx.strokeStyle=light?'#f5f9ff':'#244de0';ctx.lineWidth=game?8:6;ctx.stroke(course)
-  const mark=(index,color,radius)=>{
-    ctx.fillStyle=color;ctx.beginPath();ctx.arc(...coords[wrap(index,coords.length)],radius,0,Math.PI*2);ctx.fill()
+  if(map.deck){
+    ctx.save();ctx.lineCap='butt';ctx.lineWidth=game?17:13
+    if(game)ctx.strokeStyle='#101b2a'
+    else ctx.globalCompositeOperation='destination-out'
+    ctx.stroke(map.deck);ctx.restore()
+    ctx.stroke(map.deck)
   }
-  if(game?.drsZones?.length){
-    const {step}=game.path
-    const station=wrap(game.progress,track.length)
-    let nearest=Infinity,active=false
-    for(const {start,end} of game.drsZones){
-      const span=wrap(end-start,track.length)
-      const inside=wrap(station-start,track.length)<span
-      active||=inside
-      nearest=Math.min(nearest,wrap(start-station,track.length))
-      ctx.strokeStyle=game.settings.wet?'#98a9bf':inside&&game.drsReady?'#80ff50':'#00dcb5'
-      ctx.lineWidth=10;ctx.beginPath()
-      for(let index=Math.round(start/step);index<=Math.round((start+span)/step);index+=2)ctx.lineTo(...coords[index%coords.length])
-      ctx.stroke()
+  if(!game)return mark(ctx,startX,startY,'#ff6033',10)
+  const showGoal=goal&&!practice.passed
+  const heading=game.yaw-game.road?.yaw
+  const alongSpeed=game.speed*Math.cos(heading)-(game.lat??0)*Math.sin(heading)
+  const reverse=game.reversing||game.speed< -0.5||alongSpeed< -0.5||Math.cos(heading)<-0.38
+  const toStart=timed&&!showGoal&&(practice&&game.lap===1||game.valid===false)&&game.progress<game.lap*track.length
+  const slow=slowOverlay(slowZones)
+  const exit=slow&&slowExit(game,slow.spans,track.length,reverse)
+  const signal=game.finished?'':game.trackSignal
+  const yellow=signal==='yellow'||signal==='doubleYellow'
+  const caution=yellow||signal==='nextSlow'||signal==='slow80'||!!exit
+  const showDistance=!caution&&(showGoal||toStart)&&!reverse
+  const next=nextTimedSplit(game)
+  const splitDistance=(game.lap-1)*track.length+track.length*next/3-game.progress
+  if(slow){
+    ctx.lineCap='butt'
+    if(slow.approaches.length){
+      ctx.lineWidth=10;ctx.strokeStyle='#ffe078';ctx.setLineDash([6,4])
+      for(const line of slow.approaches)ctx.stroke(line)
+      ctx.setLineDash([])
     }
-    const status=game.settings.wet?'雨天禁用':game.trim>0.05?Math.round(game.trim*100)+'%':game.drsReady?'就绪':game.settings.race&&game.lap===1?'首圈禁用':active?'区内待命':Math.ceil(nearest)+' m'
-    ctx.font='bold 24px Arial, sans-serif';ctx.textBaseline='top'
-    ctx.fillStyle='#101b2ae6';ctx.fillRect(0,0,186,38)
-    ctx.fillStyle=game.settings.wet?'#98a9bf':game.drsReady?'#80ff50':'#54f5d7'
-    ctx.fillText('DRS  '+status,9,7,168)
+    ctx.lineWidth=14;ctx.strokeStyle='#ffb21e'
+    for(const line of slow.lines)ctx.stroke(line)
+    ctx.lineCap='round'
   }
-  mark(0,'#ff6033',game?9:10)
-  if(game){
-    for(const rival of game.rivals)mark(Math.floor(rival.distance/game.path.step),'#ff9a44',9)
-    mark(game.index,'white',15);mark(game.index,'#1d53ed',11)
+  const playerX=mapX(game.x),playerY=mapY(game.z)
+  const separation=(playerX-startX)**2+(playerY-startY)**2
+  let covered=next===3&&separation<(playerRadius+startRadius)**2
+  if(next){
+    for(const split of splits){
+      const upcoming=split.third===next
+      if(split.third<next||compact&&!upcoming)continue
+      if(slow&&slow.hidden.has(split))continue
+      const {x,y,line}=split
+      if((x-playerX)**2+(y-playerY)**2<30**2){
+        if(upcoming)covered=true
+        continue
+      }
+      if(showGoal&&(x-goal.x)**2+(y-goal.y)**2<36**2)continue
+      const stroke=compact?6:upcoming?5:3
+      ctx.lineWidth=stroke+4;ctx.strokeStyle='#101b2a';ctx.stroke(line)
+      ctx.lineWidth=stroke;ctx.strokeStyle=upcoming?'#92d8ff':'#98a9bf';ctx.stroke(line)
+    }
+  }
+  const showSplit=next&&!caution&&!showDistance&&!reverse&&
+    splitDistance>0&&splitDistance<=(covered?800:180)&&
+    (!slow||typeof game.slowZoneDistance!=='function'||game.slowZoneDistance(game.progress,true)!==0)
+  const statusWidth=wingBar&&!compactBar?width-fontSize*9-18:width
+  const targetWidth=showDistance||showSplit?Math.min(statusWidth,Math.ceil(fontSize*7.5)+18):0
+  if(sections?.length||manualWing){
+    const drsWidth=Math.min(stacked?width:width-targetWidth,fontSize*9+18)
+    drawDrs(ctx,game,sections,track.length,reverse,drsWidth,rowHeight,manualWing,caution)
+  }
+  const constrained=slow?.finish||drsAtFinish
+  const cell=constrained?4:7
+  placed.length=0
+  if(game.settings.race){
+    placed.push(startX,startY,map.flag,cell)
+  }else if(separation>playerRadius**2&&(!showGoal||(goal.x-startX)**2+(goal.y-startY)**2>30**2)){
+    const radius=Math.min(constrained?6:startRadius,Math.sqrt(separation)-playerRadius)
+    if(constrained)mark(ctx,startX,startY,'#101b2a',radius)
+    mark(ctx,startX,startY,toStart?'#ffdc57':'#ff6033',constrained?radius*.7:radius)
+  }
+  if(showGoal){
+    const weight=Math.min(goalWeight,Math.max(1,.3/displayScale))
+    const radius=goalRadius+Math.max(0,goalExpansion-Math.hypot(goal.x-playerX,goal.y-playerY))
+    ctx.beginPath();ctx.arc(goal.x,goal.y,radius,0,Math.PI*2)
+    ctx.lineWidth=9*weight;ctx.strokeStyle='#101b2a';ctx.stroke()
+    ctx.lineWidth=5*weight;ctx.strokeStyle='#ffdc57';ctx.stroke()
+    goalDirection(ctx,goal,radius,playerX,playerY,weight)
+  }
+  if(exit){
+    const color=Math.abs(game.speed)*3.6>80?'#ff8661':'#ffcc56'
+    mapLabel(ctx,0,width,exit,color,rowHeight)
+  }else if(caution&&inset){
+    const warning=signal==='doubleYellow'?'双黄旗 准备停车':signal==='yellow'?'黄旗 禁止超车':signal==='nextSlow'?'前方慢行区':'慢行 80 km/h'
+    mapLabel(ctx,0,width,warning,yellowFlag,rowHeight)
+  }else if(showDistance){
+    const remaining=Math.ceil((toStart?game.lap*track.length:practice.distance)-game.progress)
+    const label=!toStart?'目标 ':!practice||game.lap>1||remaining>track.length?'距计时 ':'起点 '
+    mapLabel(ctx,stacked?0:width-targetWidth,targetWidth,label+remaining+' m','#ffdc57',rowHeight,stacked?rowHeight:0)
+  }else if(showSplit){
+    const label=next===3?'终点 ':`分段 ${next} `
+    mapLabel(ctx,stacked?0:width-targetWidth,targetWidth,label+Math.ceil(splitDistance)+' m','#92d8ff',rowHeight,stacked?rowHeight:0)
+  }
+  for(const layer of traffic)layer.length=0
+  let nearCount=0,passingGap=Infinity,passingLabel='快车'
+  const room=Math.min(playerX,width-playerX,playerY-inset,height-playerY)
+  const gridBlend=game.settings.race&&game.lap===1&&game.resetSerial===1&&!reverse?
+    Math.max(0,1-game.clock/2)*Math.max(0,Math.min(1,(room-33)/17)):0
+  for(let index=0;index<game.rivals.length;index++){
+    const rival=game.rivals[index]
+    const {road,side}=rival
+    const east=road.x+road.rx*side,south=road.z+road.rz*side
+    const rivalX=mapX(east),rivalY=mapY(south)
+    const deltaX=rivalX-playerX,deltaY=rivalY-playerY
+    const separation=deltaX*deltaX+deltaY*deltaY
+    const range=(east-game.x)**2+(south-game.z)**2
+    const gap=rival.distance-game.progress
+    const along=gap-Math.round(gap/track.length)*track.length
+    const persistent=closeVehicles.get(rival)===(game.resetSerial??0)
+    const limit=persistent?nearbyExit:nearbyRange
+    const close=game.settings.race&&!game.finished&&range<limit&&nearbyLane(game,rival,along,limit)
+    let marker=mapRivalMarker(game,index,track.length)
+    if(signal==='blue'&&!caution&&!rival.finished&&gap>0){
+      const distance=blueFlagGap(gap,rival.speed,track.length)
+      if(Number.isFinite(distance)){
+        marker=highlighted(marker,blueFlag)
+        if(distance<passingGap){
+          passingGap=distance
+          passingLabel=close?passingDirection(game,east-game.x,south-game.z):'快车'
+        }
+      }
+    }else if(caution&&!rival.finished&&Math.abs(side)<(road.width??6)+.72&&Math.hypot(rival.speed,rival.sideSpeed??0)<=1.6){
+      marker=highlighted(marker,yellowFlag)
+    }
+    const layer=traffic[marker.layer]
+    const priorityGap=rival.finished?Math.abs(game.clock-rival.finishTime):Math.abs(along)
+    if(close&&!persistent)closeVehicles.set(rival,game.resetSerial??0)
+    else if(!close&&persistent)closeVehicles.delete(rival)
+    if(close){
+      queueNearby(nearby,nearCount++,range,marker,range<0.01?null:Math.atan2(south-game.z,east-game.x))
+    }else if(gridBlend>0&&gap>0&&gap<50&&separation<45**2){
+      const blend=gridBlend*Math.min(1,(50-gap)/8,(45-Math.sqrt(separation))/8)
+      gridMarker(layer,game,rival,marker,playerX,playerY,deltaX,deltaY,gap,blend)
+    }else if(separation>=(playerRadius+rivalRadius)**2){
+      queueRival(layer,rivalX,rivalY,marker,rivalRadius,priorityGap)
+    }else if(separation<(playerRadius+minRivalRadius)**2&&overlappingRoad(game,rival,along,range)){
+      continue
+    }else if(game.finished){
+      const angle=finishBearing(game,rival,east,south,range)
+      const reach=playerRadius+rivalRadius
+      queueRival(layer,playerX+Math.cos(angle)*reach,playerY+Math.sin(angle)*reach,marker,rivalRadius,priorityGap)
+    }else{
+      if(separation<.01)continue
+      const pixels=Math.sqrt(separation)
+      const radius=Math.max(minRivalRadius,pixels-playerRadius)
+      const scale=(playerRadius+radius)/pixels
+      queueRival(layer,playerX+deltaX*scale,playerY+deltaY*scale,marker,radius,priorityGap)
+    }
+  }
+  if(inset&&Number.isFinite(passingGap)){
+    const distance=passingGap<.1?'<0.1':passingGap<10?passingGap.toFixed(1):Math.ceil(passingGap)
+    mapLabel(ctx,0,width,`蓝旗 ${passingLabel} ${distance} m`,'#81caff',rowHeight)
+  }
+  const step=nearCount&&reserveNearby(placed,playerX,playerY,nearby,nearCount,room)
+  const reserved=placed.length
+  for(let priority=traffic.length-1;priority>=0;priority--){
+    const layer=traffic[priority]
+    for(let index=0;index<layer.length;index+=5){
+      placeRival(ctx,map,layer[index],layer[index+1],layer[index+2],layer[index+3],playerX,playerY,game.yaw)
+    }
+  }
+  if(game.settings.race)finishLine(ctx,startX,startY,startAngle,cell)
+  for(let index=placed.length-4;index>=reserved;index-=4){
+    drawRival(ctx,placed[index],placed[index+1],placed[index+2],placed[index+3])
+  }
+  if(nearCount)drawNearby(ctx,playerX,playerY,nearby,nearCount,step)
+  const outline=caution?yellowFlag:'white'
+  if(Number.isFinite(game.yaw)){
+    if(!arrow){
+      arrow=new Path2D()
+      arrow.moveTo(0,-12.5);arrow.lineTo(10,7.5);arrow.lineTo(0,4);arrow.lineTo(-10,7.5);arrow.closePath()
+    }
+    ctx.save()
+    ctx.translate(playerX,playerY);ctx.rotate(game.yaw)
+    ctx.lineWidth=5;ctx.strokeStyle=outline;ctx.stroke(arrow)
+    ctx.fillStyle='#1d53ed';ctx.fill(arrow);ctx.restore()
+  }else{
+    mark(ctx,playerX,playerY,outline,playerRadius);mark(ctx,playerX,playerY,'#1d53ed',11)
   }
 }

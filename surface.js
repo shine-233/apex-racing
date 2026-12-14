@@ -63,14 +63,38 @@ export function guardrailPaint(id,side,station){
   return id==='US5'?0x669fd1:0x87949a
 }
 
+export function glenBootClearance(station){
+  return station>=3750&&station<=4485
+}
+
+export const glenPaint={
+  origin:1979,slope:.259,inner:3,outer:11,
+  bands:[[0,7.35],[8.4,11.93],[13.07,16.55],[17.7,20.69],[21.71,24.7]],
+  branch:{start:4339,end:4356.2,incline:.73,bend:.011,halfWidth:.078}
+}
+
 export function hasCatchFence(id,station,side){
   if(speedwayWall(id))return side>0
+  if(id==='US5'){
+    if(side>0&&station>=294&&station<408)return false
+    if(station>=(side<0?1296:1362)&&station<(side<0?1908:1920))return false
+    if(station>=3126&&station<3420)return false
+    if(station>=3780&&station<(side<0?4278:4410))return false
+    if(side>0&&station>=4938&&station<5085)return false
+  }
   return id!=='JP'||station<=(side<0?2550:2502)||station>=2651
 }
 
 export function railInset(point,side){
   return (side<0?point.railInsetLeft:point.railInsetRight)??0
 }
+
+export function kerbDivisions(track,quality){
+  return quality>.8||track.id==='US5'||track.id==='US9'?4:1
+}
+
+export const kerbProfile=[[0,-.008],[0,.012],[.81,.078],[1.05,.014],[1.05,-.008]]
+export const shoulderLevel=-.006
 
 export function roadHeight(point,lateral,wall){
   const limit=point.railInsetLeft===undefined?wall:point.width+5.52-Math.min(0,railInset(point,lateral))

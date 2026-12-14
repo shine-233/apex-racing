@@ -6,7 +6,7 @@ import {jeskoCover} from './jesko.js'
 import {slick} from './slick.js'
 import {formulaCar} from './formula.js'
 import {vehicleFinish} from './vehicle-finish.js'
-import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
+import {underbody} from './underbody.js'
 
 export const basic=color=>new T.MeshBasicMaterial({color,side:T.DoubleSide})
 export const touringSpoiler=speed=>T.MathUtils.smoothstep(speed*3.6,78,104)
@@ -39,10 +39,6 @@ export function texture(width,height,paint){
   const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;map.anisotropy=8
   return map
 }
-const shade=new T.MeshBasicMaterial({map:texture(256,256,ctx=>{
-  ctx.filter='blur(13px)';ctx.fillStyle='#000';ctx.fillRect(33,33,190,190)
-  ctx.filter='blur(4px)';ctx.fillRect(48,40,160,176)
-}),transparent:true,depthWrite:false,opacity:0.82})
 const contact=new T.MeshBasicMaterial({map:texture(128,128,ctx=>{
   const fade=ctx.createRadialGradient(64,64,1,64,64,63)
   fade.addColorStop(0,'#000');fade.addColorStop(0.35,'#000e');fade.addColorStop(1,'#0000')
@@ -53,12 +49,46 @@ function merge(parent){
   for(const mesh of [...parent.children]){
     if(!mesh.isMesh||mesh.isInstancedMesh)continue
     mesh.updateMatrix()
-    const geo=mesh.geometry.index?mesh.geometry.toNonIndexed():mesh.geometry.clone()
-    geo.deleteAttribute('uv');geo.applyMatrix4(mesh.matrix)
-    if(!groups.has(mesh.material))groups.set(mesh.material,[])
-    groups.get(mesh.material).push(geo);parent.remove(mesh);mesh.geometry.dispose()
+    if(!groups.has(mesh.material))groups.set(mesh.material,{parts:[],count:0})
+    const batch=groups.get(mesh.material)
+    batch.count+=mesh.geometry.index?.count??mesh.geometry.attributes.position.count
+    batch.parts.push(mesh)
+    parent.remove(mesh)
   }
-  for(const [material,geos] of groups)add(parent,mergeGeometries(geos),material)
+  for(const [material,{parts,count}] of groups){
+    const merged=new T.BufferGeometry(),slice=new T.BufferGeometry()
+    for(const [name,attribute] of Object.entries(parts[0].geometry.attributes)){
+      if(name==='uv')continue
+      const {array,itemSize,normalized,gpuType}=attribute
+      const target=new T.BufferAttribute(new array.constructor(count*itemSize),itemSize,normalized)
+      target.gpuType=gpuType
+      merged.setAttribute(name,target)
+    }
+    const channels=Object.entries(merged.attributes)
+    let offset=0
+    for(const {geometry,matrix} of parts){
+      const {index,attributes}=geometry,length=index?.count??attributes.position.count
+      for(const [name,target] of channels){
+        const source=attributes[name],size=target.itemSize
+        const span=target.array.subarray(offset*size,(offset+length)*size)
+        if(!index&&!source.isInterleavedBufferAttribute)span.set(source.array)
+        else{
+          const stride=source.data?.stride??size,base=source.offset??0,values=source.array
+          let cursor=0
+          for(let vertex=0;vertex<length;vertex++){
+            const start=base+(index?index.array[vertex]:vertex)*stride
+            for(let channel=0;channel<size;channel++)span[cursor++]=values[start+channel]
+          }
+        }
+        slice.setAttribute(name,new T.BufferAttribute(span,size,target.normalized))
+      }
+      slice.applyMatrix4(matrix)
+      offset+=length
+      geometry.dispose()
+    }
+    parts.length=0
+    add(parent,merged,material)
+  }
 }
 function combineCrew(parts){
   const surface=new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide})
@@ -143,7 +173,7 @@ export function vehicle(car,color,low=false){
     const pivot=new T.Group(),axle=new T.Group()
     const rest=custom?.[2]??radius
     if(!low){
-      const patch=add(root,new T.PlaneGeometry(depth*2.45,0.67),contact.clone(),east,0.018,end*base/2)
+      const patch=add(root,new T.PlaneGeometry(depth*2.45,0.67,6,6),contact.clone(),east,0.018,end*base/2)
       patch.rotation.x=-Math.PI/2
       patch.name='wheel-contact'
       pivot.userData.getContactShadow=()=>patch
@@ -210,7 +240,7 @@ export function vehicle(car,color,low=false){
   if(body.userData.suspension)for(const part of body.userData.suspension.frame.children)if(part.isGroup)merge(part)
   merge(body)
   if(driver)driver.visible=false
-  add(root,new T.PlaneGeometry(width*1.52,length*1.37),shade,0,0.036).rotation.x=-Math.PI/2
+  underbody(root,body,car,low)
   let triangles=0
   root.traverse(node=>{
     if(!node.isMesh)return
@@ -233,7 +263,7 @@ export function vehicle(car,color,low=false){
     body.userData.rearWiper?.update(sweep)
     if(body.userData.pointers)for(const pointer of body.userData.pointers)pointer.update(rev,speed)
     body.userData.formulaWing?.update(trim)
-    body.userData.activeWing?.update(trim,speed)
+    body.userData.activeWing?.update(trim,speed,brake,steer)
     body.userData.cornerAero?.update(speed,steer,brake,clock)
     body.userData.deploy?.(touringSpoiler(speed))
     if(flap){flap.rotation.x=0.35*trim-0.48*airbrake;body.userData.updateStrut?.(flap.rotation.x)}

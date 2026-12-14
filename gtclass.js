@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -54,7 +54,7 @@ export function gtclass(config){
   ]
   const kit=coachkit(config,{body,floor:0.081,front:round,back:round*0.653,
     opening:depth=>low?0:reach(depth)*ease((depth-cowl+0.093)/0.093)*ease((firewall-depth+0.102)/0.102),
-    glazing:{windowUV,columns:53,rows:22,color:0x203744,opacity:0.389,metalness:0.35,roughness:0.098},
+    glazing:{windowUV,columns:53,rows:22,road:true,sensors:false,heatedRear:false,color:0x203744,opacity:0.389,metalness:0.35,roughness:0.098},
     crease:(depth,ratio)=>{
       const channel=hump((depth+axle)/(mid?0.586:0.733)),ridge=0.384+0.066*(depth+axle)
       const bonnet=channel*((mid?0.027:0.016)*hump((ratio-ridge)/0.046)-(mid?0.074:0.038)*hump((ratio-ridge-0.124)/0.119))
@@ -89,7 +89,13 @@ export function gtclass(config){
     [header,lowRoof-0.055,top+0.006],[header+span*0.455,lowRoof,top],[corner,lowRoof-0.022,top-0.011],
     [mix(corner,hatch,0.393),mix(lowRoof,back,fastback?0.281:0.426),top-0.019],[hatch,kit.deck(hatch,0)-0.016,top+0.018]
   ]
-  const {roof,pillar}=cabin(canopy,[[screen,screen+0.07,black],[screen+0.07,header,glass],[header,corner,paint],[corner,hatch,mid?carbon:glass]],depth=>0.177*hump((depth-screen)/0.519)-0.123*hump((depth-hatch)/0.491),reach,0.052)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[screen,screen+0.07,black],[screen+0.07,header,glass],[header,corner,paint],[corner,hatch,mid?carbon:glass]],depth=>0.177*hump((depth-screen)/0.519)-0.123*hump((depth-hatch)/0.491),reach,0.052)
+  const frames=roadWindow(config,windowUV,53,22)
+  frames.frame(kit,pillar)
+  const upperPost=windowUV(mid?0.836:0.767,0)[0],lowerPost=windowUV(mid?0.803:0.693,1)[0]
+  const sill=depth=>0.192+0.107*((depth+axle-0.405)/(base-0.812))**8
+  const ductStart=ratio=>id===21?0.064+0.394*ratio:id===19?0.185+0.276*ratio:id===18?0.469+0.207*ratio**2:0.362+0.183*ratio
+  const ventEnd=ratio=>-axle+(id===16?0.838:id===20?0.702:id===15?0.513:0.622)+(id===15?0.021:0.091)*ratio
   if(!low)gtCabin(kit,{parent,roof,pillar,black,silver,amber,ruby,skyBlue,mid,cowl,firewall,header,corner,hatch,lowRoof,waist,id})
   if(id===19){
     const scoop=(along,ratio)=>{
@@ -189,24 +195,42 @@ export function gtclass(config){
   for(const side of [-1,1]){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.008:0)+push)
     grid(glass,53,22,window);border(black,0.014,window,47,19)
-    trim(black,0.014,ratio=>window(0.767-0.074*ratio,ratio,0.01),24)
+    frames.post(kit,pillar,side,upperPost,lowerPost,mid?0.045:0.061,carbon)
     trim(black,0.017,along=>roof(side,mix(screen,corner,along),0.991,0.005),39)
     if(mid)for(let slat=0;slat<8;slat++)trim(grate,0.017,ratio=>roof(side,mix(corner,hatch,0.144+0.107*slat),0.136+0.787*ratio,0.014),19)
     mirror(side,pillar(side,screen+0.318,0.891),[side*(half+0.068),waist+0.145,screen+0.393],0.924,carbon)
-    trim(black,0.004,ratio=>wall(side,0.412+ratio*0.154,mix(0.174,waist-0.038,ratio),0.005),23)
-    trim(black,0.004,along=>wall(side,mix(-axle+0.482,0.412,along),0.174,0.005),28)
+    const noseJoint=id===15?-0.586:ventEnd(0)+0.051
+    const frontTop=id===15?-0.604:ventEnd(1)+0.074
+    const frontJoint=[noseJoint,frontTop,windowUV(0,1)[0],id===15?0.006:0.014]
+    const rearJoint=[0.412,0.566,lowerPost,-0.015]
+    const doorDepth=along=>{
+      if(mid||id===15){
+        const bottom=ductStart(0)-0.028,top=ductStart(1)-0.028
+        const level=mix(sill(bottom),kit.deck(top,1),along)
+        const start=id===15?0.359:0.227
+        const phase=Math.max(0,Math.min(1,(level-start)/(waist-0.091-start)))
+        return [ductStart(phase)-0.028,level]
+      }
+      const depth=mix(rearJoint[0],rearJoint[1],along)+rearJoint[3]*wave(along)
+      return [depth,mix(sill(rearJoint[0]),kit.deck(depth,1),along)]
+    }
+    if(mid||id===15){
+      const bottom=ductStart(0)-0.028,top=ductStart(1)-0.028
+      const edge=along=>wall(side,...doorDepth(along))
+      doorJoints(side,sill,[frontJoint,[bottom,top,lowerPost,0,edge]])
+    }else doorJoints(side,sill,[frontJoint,rearJoint])
     const skirt=(along,ratio)=>wall(side,mix(-axle+0.405,axle-0.407,along),0.07+0.106*ratio+0.107*along**8,0.016+0.089*(1-ratio))
     grid(carbon,52,9,skirt);border(carbon,0.01,skirt,43,9);trim(silver,0.006,along=>skirt(along,0.302),41)
     const opening=(along,ratio)=>{
       const start=-axle+0.427+(mid?0.063:0.017)*(1-ratio)**3
-      const stop=-axle+(id===16?0.838:id===20?0.702:id===15?0.513:0.622)+(id===15?0.021:0.091)*ratio
+      const stop=ventEnd(ratio)
       if(id===15)return wall(side,mix(start,stop,along)+0.078*(1-ratio),0.497+0.203*ratio,0.009)
       return wall(side,mix(start,stop,along),mix(0.228+0.071*along,waist-0.133-0.034*along,ratio),0.012)
     }
     grid(inlet,23,19,opening);border(carbon,0.012,opening)
     for(let slat=0;slat<3;slat++)trim(grate,0.009,along=>opening(along,0.225+0.235*slat),12)
     const sideInlet=(along,ratio,push=0)=>{
-      const start=id===21?0.064+0.394*ratio:id===19?0.185+0.276*ratio:id===18?0.469+0.207*ratio**2:0.362+0.183*ratio
+      const start=ductStart(ratio)
       const end=axle-0.508+0.062*ratio+0.028*wave(ratio)
       const height=mix(id===15?0.359+0.083*along:0.227+0.057*along,waist-0.091+(id===15?0.004:0.124)*along,ratio)
       return wall(side,mix(start,end,along),height,0.014+0.042*along*wave(ratio)+push)
@@ -253,7 +277,7 @@ export function gtclass(config){
     }
     if(id===15){
       const eye=(around,reach,lift=0)=>{const angle=2*Math.PI*around;return cap(side,nose+0.291+reach*0.222*Math.sin(angle),0.747+reach*0.139*Math.cos(angle),0.015+0.021*(1-reach**2)+lift)}
-      grid(lens,41,12,eye);trim(white,0.008,around=>eye(around,0.932),39)
+      grid(lens,41,12,eye);trim(white,0.008,around=>eye(around,0.932,0.005),47)
       const optic=(across,depth,rise)=>eye(Math.atan2(depth,across)/(2*Math.PI),Math.hypot(across,depth),rise)
       for(const across of [-0.405,0.405])for(const depth of [-0.405,0.405])projector(optic,across,depth,0.243,0.161)
     }else{
@@ -357,25 +381,75 @@ export function gtclass(config){
       }
     }
     if(id===16||id===17||id===20||id===22){
-      const port=wall(side,0.614,0.158,0.083)
-      oval(grate,port,[0.033,0.063,0.11]);oval(inlet,[port[0]+side*0.017,port[1],port[2]],[0.027,0.053,0.091])
+      const [station,level,width,height]={16:[0.609,0.171,0.098,0.054],17:[0.677,0.177,0.102,0.049],20:[0.594,0.173,0.093,0.05],22:[0.643,0.175,0.109,0.048]}[id]
+      const tangency=wall(side,station,level,0.093)
+      const throat=(around,span,offset)=>{
+        const angle=2*Math.PI*around,run=width*span*Math.cos(angle),rise=height*span*Math.sin(angle)
+        return [tangency[0]+side*(offset-0.105*run),level+rise+0.034*run,station+run]
+      }
+      const guard=(around,ratio)=>{
+        const lip=throat(around,1.082,-0.018),edge=throat(around,1.317,0)
+        return blend(lip,wall(side,edge[2],edge[1],0.011),ratio)
+      }
+      grid(carbon,48,5,guard).name='outlet-guard'
+      grid(grate,48,4,(around,ratio)=>throat(around,1.082-0.082*ratio,-0.018+0.018*ratio)).name='outlet-neck'
+      grid(silver,48,7,(around,ratio)=>throat(around,0.944+0.056*Math.cos(Math.PI*ratio),0.004*wave(ratio))).name='outlet-rim'
+      grid(carbon,48,4,(around,ratio)=>throat(around,0.888-0.092*ratio,-0.021*ratio)).name='outlet-throat'
+      grid(inlet,48,5,(around,ratio)=>throat(around,0.796*ratio,-0.029+0.008*ratio)).name='outlet-bore'
+      if(!low){
+        trim(grate,0.0027,around=>guard(around,0.98),46)
+        for(let index=0;index<8;index++){
+          const angle=(index+0.5)/8,bolt=guard(angle,0.709)
+          grid(silver,8,3,(around,ratio)=>[bolt[0]+side*0.002*(1-ratio**2),bolt[1]+0.004*ratio*Math.cos(Math.PI*2*around),bolt[2]+0.004*ratio*Math.sin(Math.PI*2*around)])
+        }
+      }
     }else outlet(face(1,side*(id===15||id===18?0.115:0.497),id===19?0.541:0.38,0.117),0.073,0.057)
     if(!low){
-      const board=(along,ratio,push=0)=>wall(side,-0.188+side*(0.5-along)*0.394+0.048*(1-ratio),waist-0.138-0.318*ratio,0.009+push)
+      const boardCenter=Math.max(-0.188,frontTop+0.222)
+      const board=(along,ratio,push=0)=>wall(side,boardCenter+side*(0.5-along)*0.394+0.048*(1-ratio),waist-0.138-0.318*ratio,0.009+push)
       grid(flag,19,13,board);border(carbon,0.005,board,16,13)
       grid(carbon,16,3,(along,ratio)=>board(along,0.193*ratio,0.004))
       marking(grid,flag,'GT3',(along,ratio)=>board(0.08+0.353*along,0.042+0.109*ratio,0.008))
       const number=['92','88','46','51','63','23','64','77'][id-15]
       marking(grid,inlet,number,(along,ratio)=>board(0.127+0.693*along+0.051*(1-ratio),0.282+0.593*ratio,0.007),1.328)
       grid(amber,4,2,(along,ratio)=>board(0.766+0.198*along,0.043+0.105*ratio,0.007))
-      const handle=wall(side,id===15?0.186:0.262,waist-0.169,0.008)
-      oval(inlet,handle,[0.015,0.032,0.113]);oval(paint,[handle[0]+0.013*side,handle[1]+0.009,handle[2]],[0.016,0.016,0.097])
-      const slider=(along,ratio)=>window(0.302+along*0.316,0.245+ratio*0.524,0.009)
-      border(silver,0.005,slider,17,16)
-      for(const edge of [0,1])for(const join of [0,1])oval(grate,slider(edge,join),[0.011,0.011,0.011])
+      const grip=mid?(id===18?0.256:0.129):id===15?0.127:0.263
+      roadHandle(config,kit,wall,side,grip,waist-0.158,mid?0.141:0.167,paint,mid||id===15?'flush':'pull')
+      const slider=(along,ratio,push=0)=>{
+        const height=0.316+ratio*(lowRoof?0.387:0.361)
+        const start=windowUV(0,height)[0],end=windowUV(1,height)[0]
+        const depth=mix(upperPost,lowerPost,height)-0.386+(mid?0.271:0.259)*along
+        return window((depth-start)/(end-start),height,0.006+push)
+      }
+      border(inlet,0.0045,slider,22,13)
+      border(carbon,0.0045,(along,ratio)=>slider(along,ratio,-0.014),22,13)
+      for(const edge of [0,1]){
+        grid(grate,24,4,(along,ratio)=>slider(-0.298+1.413*along,edge+0.044*(ratio-0.5),0.003+0.003*wave(ratio)))
+        trim(silver,0.0015,along=>slider(-0.298+1.413*along,edge,0.006),23)
+        for(const joint of [-0.263,0.059,0.938,1.085])oval(grate,slider(joint,edge,0.007),[0.002,0.004,0.004])
+      }
+      trim(carbon,0.005,ratio=>slider(0.622,ratio,0.005),14)
+      trim(grate,0.007,ratio=>slider(0.532,0.292+0.416*ratio,0.009),11)
       if(id===17||id===18||id===22){
         const stripes=id===17?[skyBlue,steelBlue,ruby]:id===18?[amber,black]:[black,silver]
-        stripes.forEach((material,index)=>grid(material,27,4,(along,ratio)=>wall(side,0.022+0.619*along+0.066*index+0.063*ratio,0.206+along*(waist-0.283),0.013)))
+        stripes.forEach((material,index)=>{
+          const stripe=(along,ratio)=>[0.022+0.619*along+0.066*index+0.063*ratio,0.206+along*(waist-0.283)]
+          const breaks=Array.from({length:7},(_,row)=>{
+            let start=0,end=1
+            for(let step=0;step<16;step++){
+              const progress=(start+end)/2,[depth,height]=doorDepth(progress)
+              const along=(height-0.206)/(waist-0.283)
+              if(stripe(along,row/6)[0]<depth)start=progress
+              else end=progress
+            }
+            return Math.min(1,(doorDepth(end)[1]-0.206)/(waist-0.283))
+          })
+          for(const after of mid?[false]:[false,true])grid(material,26,6,(along,ratio)=>{
+            const joint=breaks[Math.round(6*ratio)]
+            const progress=after?mix(Math.min(1,joint+0.01),1,along):mix(0,joint-0.01,along)
+            return wall(side,...stripe(progress,ratio),0.0031)
+          })
+        })
       }
     }
   }

@@ -1,7 +1,7 @@
 import {clamp,wrap,speeds} from './catalog.js'
-import {chassis,powertrain,contactPatch,normalGravity,loadCurve,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation} from './tyres.js'
+import {chassis,powertrain,contactPatch,normalGravity,loadCurve,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation,steerWheels,impactWheels} from './tyres.js'
 import {drsZones,drsAllowed,aeroLoads,gt3Wing,speedWing,dragArea} from './aero.js'
-import {steeringLock} from './steering.js'
+import {steeringLock,rearSteerRatio} from './steering.js'
 import {frontDrive} from './transmission.js'
 import {brakingEfficiency} from './brakes.js'
 import {powerStorage,resetPower,powerLap,accountPower,rivalPower} from './energy.js'
@@ -12,7 +12,12 @@ const laneScale=(curve,side)=>clamp(1-curve*side,0.55,1.45)
 const timeAfterLine=(start,end,line,dt)=>end>start?dt*clamp((end-line)/(end-start)):0
 const intact=()=>({front:0,rear:0,left:0,right:0,total:0})
 
-function sampleRoad(path,index,ratio,road){
+export function pedalDemand(travel,speed,softness){
+  const blend=clamp(1-Math.abs(speed)/8)
+  return travel*(1-softness*blend*blend*(3-2*blend)*(1-travel)**2)
+}
+
+export function sampleRoad(path,index,ratio,road){
   const first=path.get(index),next=path.get(index+1)
   const acrossX=first.rx+(next.rx-first.rx)*ratio,acrossZ=first.rz+(next.rz-first.rz)*ratio
   const norm=Math.hypot(acrossX,acrossZ)
@@ -97,7 +102,7 @@ function rivalWall(sim,rival,moved,dt){
   const {push,scrape}=contactImpulse(1.16*closing,sliding,0,0,1,settings.wet?0.16:0.24)
   const cosine=Math.cos(heading),sine=Math.sin(heading)
   const localForward=normalForward*cosine+normalRight*sine,localRight=normalRight*cosine-normalForward*sine
-  recordWall(rival.damage,hit,heading,closing,rival.nextSpeed*cosine+rival.sideSpeed*sine,rival.sideSpeed*cosine-rival.nextSpeed*sine,rival.yawRate,localForward,localRight)
+  recordWall(rival,hit,heading,closing,rival.nextSpeed*cosine+rival.sideSpeed*sine,rival.sideSpeed*cosine-rival.nextSpeed*sine,localForward,localRight,station*path.step,sign,sim.clock)
   rival.nextSpeed=Math.max(0,rival.nextSpeed-push*normalForward-scrape*normalRight)
   rival.sideSpeed-=push*normalRight-scrape*normalForward
   rival.nextHeading=Math.atan2(rival.sideSpeed,Math.max(12,rival.nextSpeed))
@@ -179,13 +184,34 @@ function brakeAssist(sim,dt,off){
   return sim.assistBrake+clamp(requested-sim.assistBrake,-dt*rate,dt*rate)
 }
 
+function steeringResponse(current,target,dt,rate,gainScale){
+  if(current*target<0){
+    const returnGain=16*gainScale
+    const remaining=Math.abs(target)
+    const distance=Math.abs(current)
+    const linear=Math.min(distance,Math.max(0,distance+remaining-rate/returnGain))
+    const centerTime=linear/rate+Math.log1p((distance-linear)/remaining)/returnGain
+    if(dt>=centerTime){
+      current=0
+      dt-=centerTime
+    }
+  }
+  const returning=Math.abs(target)<Math.abs(current)||target*current<0
+  const gain=(returning?16:11)*gainScale
+  const error=Math.abs(target-current)
+  const linear=Math.max(0,error-rate/gain)
+  if(linear>=rate*dt)return current+Math.sign(target-current)*rate*dt
+  return target+(current-target>0?1:-1)*(error-linear)*Math.exp(-gain*(dt-linear/rate))
+}
+
 function launchSteer(sim,input,limit,dt){
   if(!sim.launchTime)return 0
   const {road,car,speed,side}=sim
-  if(!sim.settings.stability||input.wheelSteer||Math.abs(input.steer||0)>0.04||input.hand||input.handTravel>=0.045||speed<0||speed>32){
+  if(!sim.settings.stability||input.wheelSteer||input.steerNeutral||Math.abs(input.steer||0)>0.04||input.hand||input.handTravel>=0.045||speed<0||speed>32){
     sim.launchTime=0
     return 0
   }
+  if(sim.reversing||speed===0&&!input.throttle)return 0
   if(speed>0.25)sim.launchTime=Math.max(0,sim.launchTime-dt)
   const gain=clamp(sim.launchTime)*clamp((32-speed)/9)
   const angle=Math.sin(road.yaw-sim.yaw)
@@ -214,12 +240,21 @@ function wake(traffic,driver,car,length,curve,dt){
 
 function recordContact(damage,forward,right,speed,wall){
   if(!damage.contact)Object.defineProperty(damage,'contact',{writable:true})
+  else{
+    if(!damage.priorContacts)Object.defineProperty(damage,'priorContacts',{value:[]})
+    const {front,rear,left,right:flank,contact,priorContacts}=damage
+    if(priorContacts.length===3)priorContacts.shift()
+    priorContacts.push({front,rear,left,right:flank,total:damage.total,corners:damage.corners?.slice(),contact})
+  }
   damage.contact={serial:(damage.contact?.serial??0)+1,forward,right,speed,wall}
 }
 
-function recordWall(damage,hit,heading,closing,speed,lateral,yawRate,normalForward,normalRight){
+function recordWall(body,hit,heading,closing,speed,lateral,normalForward,normalRight,distance,side,clock){
+  const {damage,yawRate,heave,pitch,roll}=body
   const cosine=Math.cos(heading),sine=Math.sin(heading)
   recordContact(damage,hit.station*cosine+hit.projection*sine,hit.projection*cosine-hit.station*sine,closing,true)
+  damage.contact.clock=clock
+  damage.contact.pose={heave,pitch,roll,wallStation:distance+hit.station,side}
   damage.contact.slideForward=yawRate*damage.contact.right-speed
   damage.contact.slideRight=-yawRate*damage.contact.forward-lateral
   damage.contact.normalForward=normalForward
@@ -304,12 +339,17 @@ function wallContact(sim,sign,sine,cosine,extent,hit){
   const sliding=sim.speed*normalRight-sim.lat*normalForward+rotation*tangentArm
   const restitution=0.12+0.045*Math.exp(-closing/17)
   const {push,scrape}=contactImpulse((1+restitution)*closing,sliding,normalArm,tangentArm,1,settings.wet?0.16:0.24)
-  recordWall(sim.damage,hit,sim.yaw-sim.road.yaw,closing,sim.speed,sim.lat,sim.yawRate,normalForward,normalRight)
+  recordWall(sim,hit,sim.yaw-sim.road.yaw,closing,sim.speed,sim.lat,normalForward,normalRight,sim.progress,sign,sim.clock)
   sim.speed-=push*normalForward+scrape*normalRight
   sim.lat-=push*normalRight-scrape*normalForward
   sim.yawRate-=(normalArm*push+tangentArm*scrape)/inertiaRadius
+  impactWheels(sim)
   sim.impact=Math.max(sim.impact,clamp(closing/10))
   if(settings.damage!==false)dent(car,sim.damage,closing,normalForward,normalRight)
+}
+
+function impactPose(station,side,heading,{heave,pitch,roll}){
+  return {station,side,heading,heave,pitch,roll}
 }
 
 function vehicleContact(sim,rival,other){
@@ -335,6 +375,8 @@ function vehicleContact(sim,rival,other){
   axis(firstCos,firstSin,length);axis(-firstSin,firstCos,width)
   axis(nextCos,nextSin,length);axis(-nextSin,nextCos,width)
   if(overlap<0.0001)return false
+  const firstStation=rival.distance,firstOffset=rival.side
+  const nextStation=other.distance,nextOffset=other.side
   const share=other===player?1:0.5
   const firstSide=rival.side-overlap*across*share
   rival.distance-=overlap*along*share/scale
@@ -371,6 +413,7 @@ function vehicleContact(sim,rival,other){
     sim.speed+=push*localForward-scrape*localRight;sim.lat+=push*localRight+scrape*localForward
     const postImpact=sim.yawRate+(push*normalArm+scrape*tangentArm)*inverseRadius
     sim.yawRate=clamp(postImpact,Math.min(0,sim.yawRate)-2.16,Math.max(0,sim.yawRate)+2.16)
+    impactWheels(sim)
   }else other.speed=Math.max(0,other.speed)
   const first=vehiclePoint(car,firstCos,firstSin,along,across)
   const next=vehiclePoint(car,nextCos,nextSin,-along,-across)
@@ -378,6 +421,12 @@ function vehicleContact(sim,rival,other){
   recordVehicle(car,other.damage,next,first,-gap+first.forward*firstCos-first.right*firstSin,-side+first.forward*firstSin+first.right*firstCos,nextCos,nextSin,closing)
   relativeSlide(rival,other,nextRate,relativeAlong,relativeAcross,firstCos,firstSin,nextCos,nextSin)
   const firstHit=rival.damage.contact,nextHit=other.damage.contact
+  firstHit.clock=nextHit.clock=sim.clock
+  firstHit.pairId=nextHit.pairId=++sim.contactSerial
+  firstHit.otherId=sim.traffic.indexOf(other)
+  nextHit.otherId=sim.traffic.indexOf(rival)
+  firstHit.pose=impactPose(firstStation,firstOffset,rival.heading,rival)
+  nextHit.pose=impactPose(nextStation,nextOffset,other.heading,other===player?sim:other)
   firstHit.paintRise=(panelRise(other===player?sim:other,nextHit)-panelRise(rival,firstHit))*.5
   nextHit.paintRise=-firstHit.paintRise
   if(sim.settings.damage!==false){
@@ -500,15 +549,12 @@ function opponentLoads(sim,rival,dt,reserve,rolling){
   const loadedFront=setup.frontShare*weight+rival.frontAero-car.mass*acceleration*setup.cg/car.base
   const front=clamp(loadedFront/(car.mass*normal),0.13,0.856)
   const frontLoad=car.mass*normal*front,rearLoad=car.mass*normal*(1-front)
-  const shift=lateral*setup.cg/normal
-  const frontDelta=clamp(shift/setup.trackFront,-0.482,0.482)*frontLoad
-  const rearDelta=clamp(shift/setup.trackRear,-0.482,0.482)*rearLoad
-  antiRoll(rival.wheels,setup,dt,frontLoad,rearLoad,frontDelta,rearDelta)
+  const shift=car.mass*lateral*setup.cg
+  antiRoll(rival.wheels,setup,dt,frontLoad,rearLoad,shift,front)
   let brakeSupport=0,rollingForce=0
   const speedFactor=Math.tanh(rival.speed*2.1)
   for(const wheel of rival.wheels){
-    const load=wheel.front?frontLoad/2-wheel.side*frontDelta:rearLoad/2-wheel.side*rearDelta
-    suspension(wheel,setup,dt,wheel.rise,load)
+    suspension(wheel,setup,dt,wheel.rise,wheel.cornerLoad)
     wheel.capacity=wheel.contactGrip*wheel.load*car.grip
     wheel.rollingForce=rollingResistance(sim,wheel)*wheel.load*speedFactor
     wheel.scrubForce=wheel.scrubDrag*wheel.load*speedFactor
@@ -543,11 +589,15 @@ function opponentWheels(sim,rival,dt){
   const velocity=Math.hypot(speed,sideSpeed)
   const intended=rival.road.curve/rival.scale+rival.laneAccel/Math.max(64,speed*speed)
   const lock=steeringLock(car)
-  const target=clamp(Math.atan(intended*car.base),-lock,lock)
+  const rearRatio=rearSteerRatio(car,speed)
+  const target=clamp(Math.atan(intended*car.base/(1-rearRatio)),-lock,lock)
   const change=(target-rival.steer)*(1-Math.exp(-dt*14))
   const limit=dt*Math.min(2.65,1.07+18/Math.max(6,speed))
   rival.steer+=clamp(change,-limit,limit)
-  const curve=Math.tan(rival.steer)/car.base
+  const frontTurn=Math.tan(rival.steer),rearTurn=frontTurn*rearRatio
+  const curve=(frontTurn-rearTurn)/car.base
+  const rearWidth=curve*setup.trackRear/2
+  const travelScale=rearTurn?(Math.hypot(1+rearWidth,rearTurn)+Math.hypot(1-rearWidth,rearTurn))/2:1
   let lateralReserve=0
   for(const wheel of rival.wheels){
     const braking=rival.brakeForce*wheel.capacity*wheel.brakeEfficiency/(brakeSupport||1)
@@ -560,9 +610,9 @@ function opponentWheels(sim,rival,dt){
     lateralReserve+=wheel.lateralCapacity
     const slipRatio=driveSlip(longitudinal)
     const radiusRatio=1-curve*wheel.offset
-    const turn=wheel.front?curve*car.base:0
+    const turn=wheel.front?frontTurn:rearTurn
     wheel.steer=Math.atan2(turn,radiusRatio)+wheel.toeDamage
-    const hubSpeed=velocity*Math.hypot(radiusRatio,turn)
+    const hubSpeed=velocity*Math.hypot(radiusRatio,turn)/travelScale
     const brakeTorqueForce=wheel.load?0:(rival.brakeDemand??0)*wheel.staticLoad*wheel.brakeEfficiency/(9.81*car.mass)
     wheelRotation(wheel,dt,hubSpeed,hubSpeed*(1+slipRatio),brakeTorqueForce)
     wheel.rollingSpeed=speed
@@ -664,7 +714,11 @@ export class Drive {
     this.limits=speeds(path,car,settings.wet)
     this.rivals=Array.from({length:settings.race?5:0},(_,index)=>opponent(index,car,path,this.setup))
     this.player={damage:this.damage};this.traffic=[...this.rivals,this.player]
+    this.contactSerial=0
     this.reset(true)
+  }
+  get reversing(){
+    return this.reverseTime>0.42
   }
   get racePosition(){
     let position=1
@@ -675,12 +729,13 @@ export class Drive {
     return position
   }
   reset(first=false){
+    this.resetSerial=(this.resetSerial??0)+1
     resetPower(this.energy)
     this.manualHold=0
     this.handTravel=0
     this.steeringTorque=0;this.steeringPull=0
     this.boost=0;this.draft=0;this.player.draft=0;this.trim=0
-    this.hillHold=0;this.normalGravity=9.81;this.assistBrake=0;this.assistThrottle=1;this.surfaceGrip=1
+    this.hillHold=0;this.slopeBrake=false;this.reverseCoast=false;this.normalGravity=9.81;this.assistBrake=0;this.assistThrottle=1;this.surfaceGrip=1
     this.airbrake=0;this.downforce=0;this.frontAero=0;this.airDamageDrag=0;this.drsReady=false;this.drsRequest=null
     const pose=first?{index:this.totalIndex,side:0}:recoveryPose(this)
     this.totalIndex=pose.index;this.index=wrap(pose.index,this.path.count)
@@ -701,8 +756,8 @@ export class Drive {
     Object.assign(this,{x:point.x+side*point.rx,z:point.z+side*point.rz,y:point.y-point.bank*side,yaw:point.yaw,side,yawRate:0,speed:0,lat:0,gear:1,shift:0,rev:this.car.cyl?0.114:0,steer:0,accel:0,lateral:0,spin:0,impact:0,slip:0,reverseTime:0,throttle:0,brake:0,curb:0,roll:0,pitch:0,heave:0,sideTransfer:0,longTransfer:0,abs:false,tc:false})
     for(const wheel of this.wheels)Object.assign(wheel,{
       flatAngle:(wheel.flatAngle-wheel.spin)%(2*Math.PI),flatDepth:0,lockWork:0,crossLoad:0,rimStrike:0,rimStrikePeak:0,
-      compression:0,bump:0,bumpVelocity:0,velocity:0,stop:0,barForce:0,barLoad:0,spin:0,rotationRate:0,rotorLoss:0,airborne:false,landingSlip:0,landingHeat:0,rimSpeed:0,hubSpeed:0,overspeed:0,slip:0,steer:0,camber:wheel.staticCamber,
-      load:wheel.staticLoad,capacity:wheel.staticLoad*this.car.grip,slipRatio:0,slipAngle:0,abs:false,absRelease:0,tc:false,tcRelease:0,road:'asphalt',forceLong:0,forceLat:0,shoulderBias:0,
+      compression:0,bump:0,bumpVelocity:0,velocity:0,stop:0,barForce:0,barLoad:0,spin:0,rotationRate:0,rotorLoss:0,airborne:false,landingSlip:0,landingHeat:0,rimSpeed:0,hubSpeed:0,overspeed:0,spinHeat:0,spinBrakeHeat:0,slip:0,steer:0,camber:wheel.staticCamber,
+      load:wheel.staticLoad,capacity:wheel.staticLoad*this.car.grip,slipRatio:0,relaxedRatio:null,slipAngle:0,sideReserve:1,abs:false,absRelease:0,stabilityRelease:0,tc:false,tcRelease:0,road:'asphalt',forceLong:0,forceLat:0,shoulderBias:0,
       water:0,hydro:0,waterTrail:null,curb:0,curbPeak:0,curbShare:0,paintShare:0,looseShare:0,gravelShare:0,paverShare:0,runoffShare:0,redZoneShare:0,rollingSpeed:0,signedSpeed:0,brakeHeat:0,tyreHeat:0,shaftForce:0,shaftPower:0,recoverable:0,recoveryForce:0
     })
     for(const wheel of this.wheels)footprint(wheel)
@@ -744,51 +799,73 @@ export class Drive {
   tick(dt,input){
     if(this.finished)return
     const {path,car,settings,road:point,progress:start}=this
-    if(!this.started&&!input.throttle&&!input.brake)return
-    this.started=true;this.time+=dt;this.clock+=dt
+    const waiting=!this.started&&!input.throttle&&!input.brake
+    if(waiting&&!input.steer&&!this.steer)return
     const speed=Math.abs(this.speed)
     const off=Math.abs(this.side)>(point.width??path.track.width)
     const mu=car.grip*(settings.wet?0.73:1)*this.surfaceGrip
     const normal=clamp(this.normalGravity,6.87,12.26)+this.downforce/car.mass
-    const response=clamp((speed-14)/44)
+    const direct=input.wheelSteer===true
+    const response=direct?0:clamp((speed-14)/44)
     const speedBlend=response*response*(3-2*response)
     const lock=steeringLock(car)
-    const steerMax=input.wheelSteer===true?lock:Math.min(lock,0.032+car.base*mu*normal/(speed*speed+12)*1.48)
-    const target=clamp((input.steer||0)*steerMax+launchSteer(this,input,steerMax,dt),-steerMax,steerMax)
-    const returning=Math.abs(target)<Math.abs(this.steer)||target*this.steer<0
-    const steeringRate=Math.min(2.65,1.07+18/Math.max(6,speed))
-    const gain=(returning?16:11)*(1-0.19*speedBlend)
-    this.steer+=clamp((target-this.steer)*(1-Math.exp(-dt*gain)),-dt*steeringRate,dt*steeringRate)
+    const steerMax=direct?lock:Math.min(lock,0.032+car.base*mu*normal/(speed*speed+12)*1.48)
+    const assist=waiting?0:launchSteer(this,input,steerMax,dt)
+    const target=clamp((input.steer||0)*steerMax+assist,-steerMax,steerMax)
+    const steeringRate=direct?2.65:Math.min(2.65,1.07+18/Math.max(6,speed))
+    this.steer=steeringResponse(this.steer,target,dt,steeringRate,1-0.19*speedBlend)
+    if(waiting){
+      if(!target&&Math.abs(this.steer)<1e-8)this.steer=0
+      steerWheels(this)
+      return
+    }
+    this.started=true;this.time+=dt;this.clock+=dt
     this.assistBrake=brakeAssist(this,dt,off)
     const pedal=clamp(input.brake||0)
-    const brake=Math.max(pedal,this.assistBrake)
     this.handTravel=input.hand?1:Number.isFinite(input.handTravel)?clamp(input.handTravel):0
-    const canReverse=this.reverseTime>0.42?this.speed<0.25:speed<0.25&&Math.abs(this.lat)<0.45
-    if(canReverse&&pedal>0.35&&!input.throttle&&this.handTravel<0.045)this.reverseTime+=dt
+    const tilt=this.yaw-point.yaw
+    const slope=Math.abs(point.grade*Math.cos(tilt)-point.bank*Math.sin(tilt))
+    const reversing=this.reversing
+    const rotatingSpeed=Math.abs(this.yawRate)*this.wallReach
+    if(pedal<=0.35)this.slopeBrake=false
+    else if(!reversing&&slope>=0.017&&speed>=0.035)this.slopeBrake=true
+    const canReverse=reversing?this.speed<0.25&&pedal>0.015:!this.slopeBrake&&speed<0.035&&Math.abs(this.lat)+rotatingSpeed<0.45&&pedal>0.35
+    if(canReverse&&!input.throttle&&this.handTravel<0.045)this.reverseTime+=dt
     else this.reverseTime=0
-    const reverse=this.reverseTime>0.42&&pedal>0.35&&!input.throttle
-    const throttle=reverse?pedal:this.assistBrake>0?0:clamp(input.throttle||0,0,this.assistThrottle)
+    const reverse=this.reversing
+    this.reverseCoast=(reversing||this.reverseCoast)&&this.speed<0
+    const service=this.reverseCoast&&!reverse?Math.max(pedal,clamp(input.throttle||0)):pedal
+    const throttle=reverse?(pedal-0.015)/0.985:this.assistBrake>0||this.reverseCoast?0:clamp(input.throttle||0,0,this.assistThrottle)
+    const engagement=reverse&&!reversing&&dt>0?clamp((this.reverseTime-0.42)/dt):1
+    const brake=reverse?0:Math.max(pedalDemand(service,speed,0.36),this.assistBrake)
     this.throttle=throttle;this.drsRequest=input.drs
     const paddle=input.paddle&&input.paddle!==this.lastPaddle?input.paddle:null
     if(paddle)this.lastPaddle=paddle
-    const force=powertrain(this,dt,throttle,reverse,paddle?.direction)
-    contactPatch(this,dt,point,force,reverse?0:brake,this.handTravel)
+    const force=powertrain(this,dt,pedalDemand(throttle,speed,0.55)*engagement,reverse,paddle?.direction)
+    contactPatch(this,dt,point,force,brake,this.handTravel)
     const turn=this.yawRate*dt
     const forward=this.speed+this.accel*dt,right=this.lat+this.lateral*dt
     this.speed=forward*Math.cos(turn)+right*Math.sin(turn)
     this.lat=right*Math.cos(turn)-forward*Math.sin(turn)
-    if(speed<0.3&&(brake>0.045||this.handTravel>=0.045)&&!throttle)this.hillHold=1.25
+    const stopSpeed=0.035+0.265*clamp(Math.max(brake,this.handTravel)/0.32)
+    const settledAcross=Math.abs(this.lat)+Math.abs(this.yawRate)*this.wallReach<0.45
+    if(speed<stopSpeed&&settledAcross&&(service>0.045||this.assistBrake>0.045||this.handTravel>=0.045)&&!throttle)this.hillHold=1.25
     else this.hillHold=Math.max(0,this.hillHold-dt)
-    const tilt=this.yaw-point.yaw
-    const slope=Math.abs(point.grade*Math.cos(tilt)-point.bank*Math.sin(tilt))
-    const holding=this.hillHold>0||slope<0.017
-    if(speed<0.3&&holding&&!throttle&&Math.abs(this.lat)<0.45){this.speed=0;this.lat=0;this.yawRate=0}
-    this.yaw+=turn
+    const rollback=this.hillHold>0&&speed<1e-5&&(reverse?-this.speed:this.speed)<=0
+    const settled=brake>0&&Math.abs(this.speed)<1e-5&&Math.abs(this.accel)<0.001
+    const holding=!throttle&&(this.hillHold>0||slope<0.017&&speed<stopSpeed)||rollback||settled
+    if(speed<0.3&&holding&&settledAcross){
+      this.speed=0;this.lat=0;this.yawRate=0
+      if(speed<1e-5){this.accel=0;this.lateral=0}
+    }else{
+      if(throttle)this.hillHold=0
+      this.yaw+=turn
+    }
     this.spin-=this.speed*dt/0.35
     this.x+=(this.speed*Math.sin(this.yaw)+this.lat*Math.cos(this.yaw))*dt
     this.z+=(-this.speed*Math.cos(this.yaw)+this.lat*Math.sin(this.yaw))*dt
     this.impact=Math.max(0,this.impact-dt*3)
-    this.brake=reverse?0:brake
+    this.brake=reverse?0:Math.max(service,this.assistBrake)
     this.locate()
     this.updateOpponents(dt)
     const line=path.track.length*this.lap
@@ -799,7 +876,7 @@ export class Drive {
       this.time=this.finished?0:remaining
       if(this.finished)this.clock-=remaining
       else{this.lap++;powerLap(this.energy)}
-      this.onLap?.()
+      this.onLap?.(remaining,dt)
     }
   }
   updateOpponents(dt){

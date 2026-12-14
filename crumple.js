@@ -1,12 +1,14 @@
 import * as T from 'three'
 import {lampPower,glassStrain,glassThreshold,panelComposite,panelPulse,scrapeContact,suspensionStrike} from './scrape.js'
-import {damagedFlow,shelter} from './weather-cover.js'
-import {finishMoisture,windshieldProjector} from './vehicle-finish.js'
+import {damagedFlow,rainfallWind,shelter} from './weather-cover.js'
+import {finishMoisture,updateSurfaceWater,windshieldProjector} from './vehicle-finish.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {concreteWall,speedwayWall,guardrailPaint} from './surface.js'
 
 const edge=(value,start,end)=>T.MathUtils.smoothstep(value,start,end)
+const sprayAt=(spray,right,forward)=>spray?T.MathUtils.lerp(spray[0],spray[1],edge(right,-.54,.54))*(1-edge(-forward,-.22,.72)):0
 const severity=value=>Number.isFinite(value)?T.MathUtils.clamp(value,0,1):0
+const damageBand=value=>Math.round(value*100)|(value>glassThreshold?128:0)
 const solidBarrier=id=>concreteWall(id)||speedwayWall(id)
 const recent=new Uint32Array(4096)
 let normalCopies=new Uint32Array(0)
@@ -17,6 +19,14 @@ const sliceMask=index=>1<<(Math.floor(index/sliceSize)&7)
 const fixedVertex=65535
 const slotFor=key=>Math.imul(Math.floor(key*16777216),0x9e3779b1)>>>16
 
+function panelStrike(wheel){
+  if(!(wheel.load>0))return 0
+  const contact=Math.min(1,wheel.load/wheel.staticLoad)
+  const kerb=Math.max(wheel.curbPeak||0,contact*(wheel.curb||0))
+  const rim=Math.max(wheel.rimStrikePeak||0,wheel.rimStrike||0)
+  return Math.max(suspensionStrike(wheel),kerb*.67,rim)
+}
+
 function resetMaterial(material,compile,cache){
   material.onBeforeCompile=compile
   material.customProgramCacheKey=cache
@@ -24,21 +34,27 @@ function resetMaterial(material,compile,cache){
   material.needsUpdate=true
 }
 
-function lampSlope(panels,material,lamp,front,side,tilt){
+function lampSlope(panels,material,lamp,front,side,tilt,center=lamp.y){
   let count=0,east=0,up=0,depth=0,eastSq=0,upSq=0,cross=0,width=0,height=0
+  let upper=-Infinity
   for(const panel of panels){
     if(panel.material!==material)continue
     const {position,geometry}=panel,vertices=geometry.attributes.position.array
     for(let index=0;index<vertices.length;index+=3){
-      const lateral=vertices[index]-lamp.x,vertical=vertices[index+1]-lamp.y
-      if(Math.abs(lateral)>lamp.w+.002||Math.abs(vertical)>.105||Math.abs(vertices[index+2]-lamp.z)>.22)continue
+      const lateral=vertices[index]-lamp.x,vertical=vertices[index+1]-center
+      if(Math.abs(lateral)>lamp.w+.002||Math.abs(vertices[index+2]-lamp.z)>.22)continue
+      upper=Math.max(upper,vertices[index+1])
+      if(Math.abs(vertical)>.105)continue
       const shift=(vertices[index+2]-position[index+2])*(front?1:-1)
       count++;east+=lateral;up+=vertical;depth+=shift
       eastSq+=lateral*lateral;upSq+=vertical*vertical;cross+=lateral*vertical
       width+=lateral*shift;height+=vertical*shift
     }
   }
-  if(count<3)return
+  if(count<3){
+    if(center===lamp.y&&Number.isFinite(upper)&&upper-.05!==center)lampSlope(panels,material,lamp,front,side,tilt,upper-.05)
+    return
+  }
   eastSq+=count*.00016-east*east/count;upSq+=count*.00016-up*up/count
   cross-=east*up/count;width-=east*depth/count;height-=up*depth/count
   const area=eastSq*upSq-cross*cross
@@ -46,31 +62,36 @@ function lampSlope(panels,material,lamp,front,side,tilt){
   tilt.setComponent(side*2+1,T.MathUtils.clamp((height*eastSq-width*cross)/area,-.105,.105))
 }
 
-function lensAnchor(panels,material,lamp,contact,front){
+function lensAnchor(panels,material,lamp,contact,front,expanded=false){
   const target=new T.Vector3(lamp.x,lamp.y,lamp.z)
   if(Number.isFinite(contact?.right)){
     target.x+=T.MathUtils.clamp(contact.right-lamp.x,-lamp.w*.68,lamp.w*.68)
     target.y+=T.MathUtils.clamp(contact.paintRise||0,-.048,.048)
   }
   const triangle=new T.Triangle(),point=new T.Vector3(),weights=new T.Vector3()
+  const size=expanded?new T.Vector3(2*lamp.w+.04,.82,.91):new T.Vector3(2*lamp.w+.006,.27,.52)
+  const bounds=new T.Box3().setFromCenterAndSize(new T.Vector3(lamp.x,lamp.y,lamp.z),size)
   let source,offset,nearest=Infinity
   for(const panel of panels){
     if(panel.material!==material)continue
     const vertices=panel.geometry.attributes.position.array
     for(let index=0;index<vertices.length;index+=9){
-      if(Math.abs(vertices[index]-lamp.x)>lamp.w+.003||Math.abs(vertices[index+1]-lamp.y)>.135||Math.abs(vertices[index+2]-lamp.z)>.26)continue
       triangle.a.fromArray(vertices,index)
       triangle.b.fromArray(vertices,index+3)
       triangle.c.fromArray(vertices,index+6)
+      if(!bounds.containsPoint(triangle.a)&&!bounds.containsPoint(triangle.b)&&!bounds.containsPoint(triangle.c)&&!bounds.intersectsTriangle(triangle))continue
       triangle.getNormal(point)
-      if(point.z*(front?-1:1)<-.25||point.lengthSq()===0)continue
+      if(point.lengthSq()===0||(!expanded&&!material.userData.lampCover&&point.z*(front?-1:1)<-.25))continue
       triangle.closestPointToPoint(target,point)
+      if(point.x*lamp.x<=0||point.z*lamp.z<=0)continue
       const distance=point.distanceToSquared(target)
-      if(distance>=nearest||!triangle.getBarycoord(point,weights))continue
+      if(distance>=nearest||!bounds.containsPoint(point)||!triangle.getBarycoord(point,weights))continue
       source=vertices;offset=index;nearest=distance
     }
   }
-  if(!source)return
+  if(!source)return expanded?undefined:lensAnchor(panels,material,lamp,contact,front,true)
+  const first=new T.Vector3(),second=new T.Vector3()
+  let firstEast,secondEast,firstUp,secondUp,upright
   return (anchor,across,rise)=>{
     triangle.a.fromArray(source,offset)
     triangle.b.fromArray(source,offset+3)
@@ -78,47 +99,181 @@ function lensAnchor(panels,material,lamp,contact,front){
     point.copy(triangle.a).multiplyScalar(weights.x).addScaledVector(triangle.b,weights.y).addScaledVector(triangle.c,weights.z)
     anchor.set(point.x,point.y,point.z,anchor.w)
     triangle.getNormal(point)
-    if(point.lengthSq()<.5)point.set(0,0,front?-1:1)
-    across.set(1,0,0)
-    if(Math.abs(point.x)>.95)across.set(0,0,front?1:-1)
-    across.addScaledVector(point,-across.dot(point)).normalize()
-    rise.crossVectors(point,across)
-    if(rise.y<0)rise.negate()
+    if(point.lengthSq()<.5)return
+    first.subVectors(triangle.b,triangle.a)
+    second.subVectors(triangle.c,triangle.a)
+    if(upright===undefined){
+      across.set(1,0,0)
+      if(Math.abs(point.x)>.95)across.set(0,0,front?1:-1)
+      across.addScaledVector(point,-across.dot(point)).normalize()
+      rise.crossVectors(point,across)
+      firstEast=across.dot(first);secondEast=across.dot(second)
+      firstUp=rise.dot(first);secondUp=rise.dot(second)
+      upright=rise.y<0?-1:1
+    }
+    across.copy(first).multiplyScalar(secondUp).addScaledVector(second,-firstUp)
+    rise.copy(second).multiplyScalar(firstEast).addScaledVector(first,-secondEast)
+    across.add(rise.cross(point)).normalize()
+    rise.crossVectors(point,across).multiplyScalar(upright)
   }
 }
 
-function lampDamage(material,car,front=false){
+const localizedDamage=`
+      uniform vec4 panelDamage,panelSize,panelCenters,secondaryCenters,secondaryDamage;
+      vec2 panelMask(vec3 point,vec4 amplitude){
+        vec4 weights=mix(vec4(1.,0.,1.,0.),vec4(0.,1.,0.,1.),step(0.,point.zzxx));
+        vec4 localized=(panelDamage-secondaryDamage)*(1.-smoothstep(.35,1.1,abs(point.xxzz-panelCenters)/panelSize.xxww));
+        localized+=secondaryDamage*(1.-smoothstep(.35,1.1,abs(point.xxzz-secondaryCenters)/panelSize.xxww));
+        weights*=amplitude*localized;
+        return vec2(weights.x+weights.y,weights.z+weights.w)*smoothstep(vec2(.70,.72),vec2(.95,.92),abs(point.zx)/panelSize.yx);
+      }
+    `
+
+function panelMotion(shader,panels){
+  const {damage,dimensions,locations,motion}=panels
+  shader.uniforms.panelDamage={value:damage}
+  shader.uniforms.panelSize={value:dimensions}
+  shader.uniforms.panelCenters={value:locations.centers}
+  shader.uniforms.secondaryCenters={value:locations.secondary}
+  shader.uniforms.secondaryDamage={value:locations.extra}
+  shader.uniforms.panelMotion={value:motion}
+  shader.vertexShader=localizedDamage+'uniform vec4 panelMotion;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      vec2 flutter=panelMask(position,panelMotion)*(1.-smoothstep(.15,.48,abs(position.y/panelSize.z-.55)));
+      transformed.xz+=sign(position.xz)*flutter.yx;
+      transformed.y+=flutter.x*.43;`)
+}
+
+function followPanel(material,panels){
+  const compile=material.onBeforeCompile,cache=material.customProgramCacheKey,key=cache.call(material)
+  material.customProgramCacheKey=()=>`${key}-panel-motion`
+  material.onBeforeCompile=function(shader,renderer){
+    compile.call(this,shader,renderer)
+    panelMotion(shader,panels)
+  }
+  material.needsUpdate=true
+  return ()=>resetMaterial(material,compile,cache)
+}
+
+const damageSpray=`
+      uniform vec2 damageSpray;
+      float localWater(float moisture,vec3 point){
+        float mist=mix(damageSpray.x,damageSpray.y,smoothstep(-.54,.54,point.x));
+        return mix(moisture,1.,mist*(1.-smoothstep(-.22,.72,point.z)));
+      }
+    `
+
+const fractureFacet=`
+      vec3 edgeAlong=-dFdx(vViewPosition),edgeUp=-dFdy(vViewPosition);
+      vec3 glassRight=cross(edgeUp,nonPerturbedNormal),glassTop=cross(nonPerturbedNormal,edgeAlong);
+      float glassArea=dot(edgeAlong,glassRight);
+      vec3 facet=(dot(edgeDirection,glassEast)*glassRight+dot(edgeDirection,glassUp)*glassTop)*sign(glassArea)/max(abs(glassArea),1e-10);
+    `
+
+function coverDamage(material,panels){
+  const compile=material.onBeforeCompile,cache=material.customProgramCacheKey,key=cache.call(material)
+  const anchors=Array.from({length:4},()=>new T.Vector4(0,0,0,0))
+  const east=anchors.map(()=>new T.Vector3()),up=anchors.map(()=>new T.Vector3())
+  const wet=new T.Vector4(0,0,0,0),power=new T.Vector4(1,1,1,1),angle=new T.Vector4()
+  material.customProgramCacheKey=()=>`${key}-lens-cover`
+  material.onBeforeCompile=function(shader,renderer){
+    compile.call(this,shader,renderer)
+    panelMotion(shader,panels)
+    shader.uniforms.coverHits={value:anchors}
+    shader.uniforms.coverAcross={value:east};shader.uniforms.coverRise={value:up}
+    shader.uniforms.coverMoisture={value:wet};shader.uniforms.coverPower={value:power}
+    shader.uniforms.coverAngles={value:angle}
+    shader.vertexShader='varying vec3 coverPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      coverPoint=position;`)
+    shader.fragmentShader=`
+      varying vec3 coverPoint;
+      uniform vec4 coverHits[4],coverPower,coverAngles;
+      uniform vec3 coverAcross[4],coverRise[4];
+      uniform vec4 coverMoisture;
+      ${crackPattern}
+    `+shader.fragmentShader.replace('#include <lights_physical_fragment>',`
+      int housing=coverPoint.z<0.?0:1;
+      int corner=housing*2+(coverPoint.x<0.?0:1);
+      vec4 impact=coverHits[corner];
+      vec3 glassEast=dFdx(coverPoint),glassUp=dFdy(coverPoint);
+      float footprint=max(length(glassEast),length(glassUp));
+      vec3 edgeDirection=vec3(0.);
+      float load=smoothstep(.07,.76,1.-coverPower[corner]);
+      if(impact.w>0.&&load>0.){
+        vec3 offset=coverPoint-impact.xyz;
+        vec3 east=coverAcross[corner],up=coverRise[corner];
+        vec2 plane=vec2(dot(offset,east),dot(offset,up));
+        float radius=impact.w*(.35+.65*load);
+        vec3 line=radialCracks(plane,length(offset),load,footprint,coverAngles[corner],radius,impact.w);
+        float separation=abs(dot(offset,cross(east,up)));
+        float limit=.008+2.9*dot(offset,offset);
+        float fracture=line.x*(1.-smoothstep(.63*limit,limit,separation));
+        float bead=sin(plane.x*268.+plane.y*21.)*cos(plane.y*196.);
+        float film=coverMoisture[corner]*(.24+.62*smoothstep(.32,.88,bead))*(1.-smoothstep(.002,.009,footprint));
+        diffuseColor.a=mix(diffuseColor.a,.9,fracture*(1.-film*.65));
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.51,.64,.72),fracture*(1.-film*.53));
+        metalnessFactor=mix(metalnessFactor,.07,fracture);
+        roughnessFactor=mix(roughnessFactor,mix(.61,.09,film),fracture);
+        edgeDirection=fracture*(1.-film)*(line.y*east+line.z*up);
+      }
+      ${fractureFacet}
+      normal=normalize(normal+facet*(.34/max(1.,length(facet)))*(1.-smoothstep(.0017,.006,footprint)));
+      #include <lights_physical_fragment>`)
+  }
+  material.needsUpdate=true
+  function attach(front,hits,across,rise){
+    const start=front?0:2
+    for(let side=0;side<2;side++){
+      anchors[start+side]=hits[side];east[start+side]=across[side];up[start+side]=rise[side]
+    }
+  }
+  function update(front,light,retained,angles){
+    const start=front?0:2
+    wet.setComponent(start,retained.value.x);wet.setComponent(start+1,retained.value.y)
+    power.setComponent(start,light.x);power.setComponent(start+1,light.y)
+    angle.setComponent(start,angles.x);angle.setComponent(start+1,angles.y)
+  }
+  return {material,attach,update,restore:()=>resetMaterial(material,compile,cache)}
+}
+
+function lampDamage(material,car,panels,front=false){
   const compile=material.onBeforeCompile,cache=material.customProgramCacheKey
   const key=cache.call(material),light=new T.Vector3(1,1,car.length)
   const anchors=[new T.Vector4(),new T.Vector4()]
-  const bindings=[],across=anchors.map(()=>new T.Vector3(1,0,0)),rise=anchors.map(()=>new T.Vector3(0,1,0))
+  const bindings=[],strikes=[],across=anchors.map(()=>new T.Vector3(1,0,0)),rise=anchors.map(()=>new T.Vector3(0,1,0))
   const angles=new T.Vector2(-1.93,1.93)
-  const retained={value:0}
-  let exposedAt
+  const cover=(front||panels.cover?.material.userData.lampCover==='both')?panels.cover:null
+  cover?.attach(front,anchors,across,rise)
+  const retained={value:new T.Vector2()}
+  let exposedAt,needsLocation=true
   const tilt=new T.Vector4(0,0,0,0),rest=tilt.clone()
   material.userData.beamTilt=tilt
   const field=front?'headLight':'tailLight'
   material.userData[field]=light
-  material.customProgramCacheKey=()=>`${key}-${field}`
+  material.customProgramCacheKey=()=>`${key}-${field}${cover?'-covered':''}`
   material.onBeforeCompile=function(shader,renderer){
     compile.call(this,shader,renderer)
     shader.uniforms.lampPower={value:light}
+    panelMotion(shader,panels)
+    shader.vertexShader='uniform vec3 lampPower; varying float lensPower;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      float loss=mix(lampPower.x,lampPower.y,smoothstep(-.12,.12,position.x));
+      float depth=${front?'-':''}position.z/lampPower.z;
+      lensPower=mix(1.,loss,smoothstep(.29,.38,depth));`)
+    shader.fragmentShader='varying float lensPower;\n'+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+      diffuseColor.rgb*=lensPower;`)
+    if(cover)return
     shader.uniforms.lampHits={value:anchors}
     shader.uniforms.lampAcross={value:across}
     shader.uniforms.lampRise={value:rise}
     shader.uniforms.lampAngles={value:angles}
     shader.uniforms.lampMoisture=retained
-    shader.vertexShader='uniform vec3 lampPower; varying float lensPower; varying vec3 lensPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
-      lensPoint=position;
-      float loss=mix(lampPower.x,lampPower.y,smoothstep(-.12,.12,position.x));
-      float depth=${front?'-':''}position.z/lampPower.z;
-      lensPower=mix(1.,loss,smoothstep(.29,.38,depth));`)
-    shader.fragmentShader=`varying float lensPower;
+    shader.vertexShader='varying vec3 lensPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      lensPoint=position;`)
+    shader.fragmentShader=`
       varying vec3 lensPoint;
       uniform vec4 lampHits[2];
       uniform vec3 lampAcross[2],lampRise[2];
       uniform vec2 lampAngles;
-      uniform float lampMoisture;
+      uniform vec2 lampMoisture;
       ${crackPattern}
     `+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
       float footprint=max(length(dFdx(lensPoint)),length(dFdy(lensPoint)));
@@ -136,28 +291,44 @@ function lampDamage(material,car,front=false){
         crack=radialCracks(plane,length(offset),lost,footprint,lampAngles[lensSide],radius,hit.w).x;
         crack*=1.-smoothstep(.63*limit,limit,separation);
         float bead=sin(plane.x*268.+plane.y*21.)*cos(plane.y*196.);
-        float film=lampMoisture*(1.-smoothstep(.002,.009,footprint));
+        float film=lampMoisture[lensSide]*(1.-smoothstep(.002,.009,footprint));
         crack*=1.-film*(.25+.48*smoothstep(.32,.88,bead));
       }
-      diffuseColor.rgb*=lensPower*(1.-.82*crack);`)
+      diffuseColor.rgb*=1.-.82*crack;`)
   }
   material.needsUpdate=true
-  function update(left,right,sim,rival){
+  function update(left,right,damage){
+    for(let index=0;index<2;index++){
+      if(light.getComponent(index)<=.93||(index?right:left)>.93)continue
+      needsLocation=true
+      const previous=damage.priorContacts?.find(hit=>lampPower(hit,index?1:-1,front)<=.93)
+      strikes[index]=previous?.contact??damage.contact
+    }
     light.x=left;light.y=right
-    if(!sim?.settings?.wet){retained.value=0;exposedAt=undefined;return}
-    if(sim.clock===exposedAt)return
+  }
+  function collectWater(sim,rival){
+    if(!sim?.settings?.wet){retained.value.set(0,0);exposedAt=undefined;return}
+    if(Number.isFinite(sim.clock)&&sim.clock===exposedAt)return
     const driver=rival||sim
     const heading=rival?rival.heading:sim.yaw-sim.road?.yaw
-    const offset=(front?1:-1)*car.length*.42
-    const station=(rival?rival.distance:sim.progress)+offset*Math.cos(heading||0)
-    const side=(driver.side||0)+offset*Math.sin(heading||0)
-    const exposed=sim.path?.track&&Number.isFinite(station)?1-shelter(sim.path.track,station,side):1
+    const cosine=Math.cos(heading||0),sine=Math.sin(heading||0)
     const elapsed=sim.clock-exposedAt
-    const decay=Number.isFinite(elapsed)&&elapsed>=0?Math.exp(-elapsed/(exposed<retained.value?4.4:.32)):0
-    retained.value=exposed+(retained.value-exposed)*decay
+    for(let index=0;index<2;index++){
+      const anchor=anchors[index]
+      const forward=anchor.w?-anchor.z:(front?1:-1)*car.length*.42
+      const across=anchor.w?anchor.x:(index?1:-1)*car.width*.36
+      const station=(rival?rival.distance:sim.progress)+forward*cosine-across*sine
+      const side=(driver.side||0)+forward*sine+across*cosine
+      const cover=sim.path?.track&&Number.isFinite(station)?shelter(sim.path.track,station,side):0
+      const exposed=1-cover*(1-sprayAt(panels.moisture.spray?.value,across,forward))
+      const prior=retained.value.getComponent(index)
+      const decay=Number.isFinite(elapsed)&&elapsed>=0?Math.exp(-elapsed/(exposed<prior?4.4:.32)):0
+      retained.value.setComponent(index,exposed+(prior-exposed)*decay)
+    }
     exposedAt=sim.clock
   }
   function locate(body,panels,contact){
+    needsLocation=false
     const {lamps}=front?headLamps(body):tailLamps(body)
     rest.set(0,0,0,0)
     for(let index=0;index<2;index++){
@@ -169,14 +340,19 @@ function lampDamage(material,car,front=false){
       lampSlope(panels,material,lamp,front,index,rest)
       if(light.getComponent(index)>.93)continue
       if(!bindings[index]){
-        bindings[index]=lensAnchor(panels,material,lamp,contact,front)
+        bindings[index]=lensAnchor(panels,cover?.material??material,lamp,strikes[index]??contact,front)
         bindings[index]?.(anchor,across[index],rise[index])
         angles.setComponent(index,anchor.x*3.19+anchor.y*2.57+anchor.z*4.11)
       }else bindings[index](anchor,across[index],rise[index])
     }
     tilt.copy(rest)
   }
-  function shake(motion){
+  function bindFresh(body,panels,contact){
+    if(needsLocation)locate(body,panels,contact)
+  }
+  function shake(motion,sim,rival){
+    collectWater(sim,rival)
+    cover?.update(front,light,retained,angles)
     const end=front?motion.x:motion.y
     for(let side=0;side<2;side++){
       const loss=1-light.getComponent(side)
@@ -191,7 +367,7 @@ function lampDamage(material,car,front=false){
     delete material.userData.beamTilt
     resetMaterial(material,compile,cache)
   }
-  return {update,locate,shake,restore}
+  return {update,locate,bindFresh,shake,restore}
 }
 
 function fractureNoise(key){
@@ -360,7 +536,7 @@ const crackPattern=`
         return vec3(strength,edgeAxis*slope);
       }`
 
-function glazingDamage(material,car,damage,centers,secondary,extra){
+function glazingDamage(material,car,damage,centers,secondary,extra,moisture){
   const compile=material.onBeforeCompile,cache=material.customProgramCacheKey
   const key=cache.call(material)
   const anchors=Array.from({length:8},()=>new T.Vector4(0,0,0,0))
@@ -420,7 +596,8 @@ function glazingDamage(material,car,damage,centers,secondary,extra){
     shader.uniforms.crackAngles={value:crackAngles}
     shader.uniforms.glassAcross={value:across}
     shader.uniforms.glassRise={value:rise}
-    shader.uniforms.crackMoisture=shader.uniforms.fineMoisture??{value:0}
+    shader.uniforms.crackMoisture=shader.uniforms.fineMoisture??moisture.mist??{value:0}
+    shader.uniforms.damageSpray=shader.uniforms.finishSpray??{value:new T.Vector2()}
     shader.uniforms.windowDimensions={value:new T.Vector3(car.width,car.height,car.length)}
     shader.vertexShader='varying vec3 glassPosition;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
       glassPosition=position;`)
@@ -431,6 +608,7 @@ function glazingDamage(material,car,damage,centers,secondary,extra){
       uniform float crackAngles[8];
       uniform vec3 glassAcross[8],glassRise[8];
       uniform float crackMoisture;
+      ${damageSpray}
       ${crackPattern}
     `+shader.fragmentShader.replace('#include <lights_physical_fragment>',`
       vec3 glassEast=dFdx(glassPosition),glassUp=dFdy(glassPosition);
@@ -466,18 +644,16 @@ function glazingDamage(material,car,damage,centers,secondary,extra){
       roughnessFactor=mix(roughnessFactor,.67,fracture);
       metalnessFactor=mix(metalnessFactor,.09,fracture);
       float retained=0.;
-      if(crackMoisture>0.&&fracture>0.){
+      if(fracture>0.){
+        float water=localWater(crackMoisture,glassPosition);
         vec3 beadCell=glassPosition*vec3(123.,157.,119.);
         float beads=smoothstep(.39,.98,sin(beadCell.x+beadCell.z)*cos(beadCell.y-beadCell.z*.31));
-        retained=fracture*crackMoisture*(.38+.62*beads)*(1.-smoothstep(.0011,.006,glassSpan));
+        retained=fracture*water*(.38+.62*beads)*(1.-smoothstep(.0011,.006,glassSpan));
         roughnessFactor=mix(roughnessFactor,.073,retained);
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.19,.27,.34),retained*.68);
         diffuseColor.a=mix(diffuseColor.a,1.,retained*.54);
       }
-      vec3 edgeAlong=-dFdx(vViewPosition),edgeUp=-dFdy(vViewPosition);
-      vec3 glassRight=cross(edgeUp,nonPerturbedNormal),glassTop=cross(nonPerturbedNormal,edgeAlong);
-      float glassArea=dot(edgeAlong,glassRight);
-      vec3 facet=(dot(edgeDirection,glassEast)*glassRight+dot(edgeDirection,glassUp)*glassTop)*sign(glassArea)/max(abs(glassArea),1e-10);
+      ${fractureFacet}
       float bevel=fracture*(1.-smoothstep(.0017,.006,glassSpan))*(1.-.71*retained);
       vec3 deflection=facet*min(.43,.43/max(.001,length(facet)))*bevel;
       normal=normalize(normal+deflection);
@@ -491,22 +667,20 @@ function glazingDamage(material,car,damage,centers,secondary,extra){
   return {update,restore,anchors,windshieldHit}
 }
 
-function scuffs(material,damage,dimensions,composite,locations,motion,rubs,donor,moisture){
+function scuffs(material,panels,composite,rubs,donor,moisture){
+  const {locations}=panels
   const compile=material.onBeforeCompile,cache=material.customProgramCacheKey
   const key=cache.call(material),trim=material.userData.trimScuffs===true
-  material.customProgramCacheKey=()=>`${key}-${trim?'trim':'paint'}-scuffs`
+  const carbon=material.userData.panelCarbon===true
+  material.customProgramCacheKey=()=>`${key}-${trim?'trim':carbon?'carbon':'paint'}-scuffs`
   material.onBeforeCompile=function(shader,renderer){
     compile.call(this,shader,renderer)
-    shader.uniforms.panelDamage={value:damage}
-    shader.uniforms.panelSize={value:dimensions}
+    panelMotion(shader,panels)
     shader.uniforms.panelComposite={value:trim?1:composite}
     shader.uniforms.scuffMoisture=moisture
-    shader.uniforms.panelCenters={value:locations.centers}
-    shader.uniforms.secondaryCenters={value:locations.secondary}
-    shader.uniforms.secondaryDamage={value:locations.extra}
+    shader.uniforms.damageSpray=moisture.spray??{value:new T.Vector2()}
     shader.uniforms.panelRise={value:locations.rise}
     shader.uniforms.secondaryRise={value:locations.nextRise}
-    shader.uniforms.panelMotion={value:motion}
     shader.uniforms.wallScrapes={value:rubs.marks}
     shader.uniforms.wallPigments={value:rubs.pigments}
     shader.uniforms.wallPasses=rubs.passes
@@ -515,24 +689,14 @@ function scuffs(material,damage,dimensions,composite,locations,motion,rubs,donor
     shader.uniforms.transferStreaks={value:donor.streaks}
     shader.uniforms.transferPigments={value:donor.pigments}
     shader.uniforms.transferPasses=donor.passes
-    const localizedDamage=`
-      varying vec3 panelPoint;
-      uniform vec4 panelDamage,panelSize,panelCenters,secondaryCenters,secondaryDamage;
-      vec2 panelMask(vec3 point,vec4 amplitude){
-        vec4 weights=mix(vec4(1.,0.,1.,0.),vec4(0.,1.,0.,1.),step(0.,point.zzxx));
-        vec4 localized=(panelDamage-secondaryDamage)*(1.-smoothstep(.35,1.1,abs(point.xxzz-panelCenters)/panelSize.xxww));
-        localized+=secondaryDamage*(1.-smoothstep(.35,1.1,abs(point.xxzz-secondaryCenters)/panelSize.xxww));
-        weights*=amplitude*localized;
-        return vec2(weights.x+weights.y,weights.z+weights.w)*smoothstep(vec2(.70,.72),vec2(.95,.92),abs(point.zx)/panelSize.yx);
-      }
-    `
-    shader.vertexShader=localizedDamage+'uniform vec4 panelMotion;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+    shader.vertexShader=(carbon?'attribute float panelCarbon; varying float carbonWeight;\n':'')+'varying vec3 panelPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
       panelPoint=position;
-      vec2 flutter=panelMask(position,panelMotion)*(1.-smoothstep(.15,.48,abs(position.y/panelSize.z-.55)));
-      transformed.xz+=sign(position.xz)*flutter.yx;
-      transformed.y+=flutter.x*.43;`)
+      ${carbon?'carbonWeight=panelCarbon;':''}`)
     shader.fragmentShader=(trim?'#define SCUFF_TRIM\n':'')+localizedDamage+`
+      ${carbon?'varying float carbonWeight;':''}
+      varying vec3 panelPoint;
       uniform float panelComposite,scuffMoisture;
+      ${damageSpray}
       uniform vec4 panelRise,secondaryRise;
       uniform vec4 wallScrapes[8];
       uniform vec4 wallPigments[8];
@@ -568,25 +732,30 @@ function scuffs(material,damage,dimensions,composite,locations,motion,rubs,donor
       float share=secondaryDamage[panel];
       float primaryGap=panelRun-panelCenters[panel];
       float secondaryGap=panelRun-secondaryCenters[panel];
-      float offsetHeight=panelRise[panel];
-      if(share>0.){
-        float first=(panelDamage[panel]-share)*(.018+secondaryGap*secondaryGap);
-        float second=share*(.018+primaryGap*primaryGap);
-        offsetHeight=mix(offsetHeight,secondaryRise[panel],second/(first+second));
-      }
+      float panelRadius=sideMask>endMask?panelSize.w:panelSize.x;
       float crease=0.;
       #ifndef SCUFF_TRIM
+      float backing=${carbon?'mix(panelComposite,1.,smoothstep(.48,.52,carbonWeight))':'panelComposite'};
       float foldSpan=max(length(dFdx(panelPoint)),length(dFdy(panelPoint)));
       if(max(endMask,sideMask)>.16&&foldSpan<.05){
         float height=panelPoint.y-panelSize.z*.54;
-        float scale=sideMask>endMask?panelSize.w:panelSize.x;
-        crease=foldDepth(primaryGap,height-panelRise[panel],scale,panelDamage[panel]-share);
-        crease+=foldDepth(secondaryGap,height-secondaryRise[panel],scale,share);
-        crease*=smoothstep(.16,.58,max(endMask,sideMask))*(1.-smoothstep(.012,.05,foldSpan))*(1.-.79*panelComposite);
+        crease=foldDepth(primaryGap,height-panelRise[panel],panelRadius,panelDamage[panel]-share);
+        crease+=foldDepth(secondaryGap,height-secondaryRise[panel],panelRadius,share);
+        crease*=smoothstep(.16,.58,max(endMask,sideMask))*(1.-smoothstep(.012,.05,foldSpan))*(1.-.79*backing);
       }
       #endif
-      float stripeHeight=(panelPoint.y-offsetHeight)/panelSize.z-.54+.014*panelRun+.004*sin(13.*panelRun);
-      float abrasion=sqrt(max(endMask,sideMask))*(1.-smoothstep(.026,.264,abs(stripeHeight)));
+      float stripeBase=panelPoint.y/panelSize.z-.54+.014*panelRun+.004*sin(13.*panelRun);
+      float stripeHeight=stripeBase-panelRise[panel]/panelSize.z;
+      float stripeBand=1.-smoothstep(.026,.264,abs(stripeHeight));
+      if(share>0.){
+        float secondHeight=stripeBase-secondaryRise[panel]/panelSize.z;
+        vec2 bands=vec2(stripeBand,1.-smoothstep(.026,.264,abs(secondHeight)));
+        vec2 force=vec2(panelDamage[panel]-share,share)*(1.-smoothstep(.35,1.1,abs(vec2(primaryGap,secondaryGap))/panelRadius));
+        vec2 scores=force*bands*bands;
+        if(scores.y>scores.x)stripeHeight=secondHeight;
+        stripeBand=sqrt((scores.x+scores.y)/max(.000001,force.x+force.y));
+      }
+      float abrasion=sqrt(max(endMask,sideMask))*stripeBand;
       vec2 scratch=vec2(panelRun*5.6,stripeHeight*79.);
       scratch.y+=.17*sin(1.18*scratch.y+scratch.x*.43)+.092*sin(scratch.x*1.33+scratch.y*.59);
       float lineSeed=scuffHash(vec2(floor(scratch.y),7.));
@@ -682,28 +851,28 @@ function scuffs(material,damage,dimensions,composite,locations,motion,rubs,donor
       metalnessFactor=mix(metalnessFactor,.045,min(1.,chalk*1.7));
       #else
       float primer=smoothstep(.24,.61,paintLoss)*(1.-chips);
-      vec3 substrate=mix(vec3(.43,.45,.47),vec3(.024,.027,.031),panelComposite);
+      vec3 substrate=mix(vec3(.43,.45,.47),vec3(.024,.027,.031),backing);
       substrate*=1.+resolution*(pigment-.5)*.45;
       float weaveDetail=1.-smoothstep(.022,.105,flakeSpan);
       if(weaveDetail>0.&&chips+tornEdge>0.){
         vec2 weave=vec2(panelRun+panelPoint.y,panelRun-panelPoint.y)*185.;
         float strand=mod(floor(weave.x)+floor(weave.y),4.)<2.?weave.x:weave.y;
         float filament=sin(strand*6.2831853)*.5+.5;
-        float fiber=panelComposite*weaveDetail*filament;
+        float fiber=backing*weaveDetail*filament;
         substrate+=vec3(.051,.056,.064)*fiber;
         grooveCut+=fiber*chips*.13;
       }
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.055,.049,.04),min(.88,wear));
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.26,.23,.19),primer*.73);
       diffuseColor.rgb=mix(diffuseColor.rgb,substrate,chips);
-      vec3 edgeTint=mix(vec3(.61,.64,.67),vec3(.16,.18,.20),panelComposite);
+      vec3 edgeTint=mix(vec3(.61,.64,.67),vec3(.16,.18,.20),backing);
       diffuseColor.rgb=mix(diffuseColor.rgb,edgeTint,tornEdge*.81);
       roughnessFactor=mix(roughnessFactor,.74,min(1.,wear*1.48));
-      roughnessFactor=mix(roughnessFactor,mix(.41,.78,panelComposite),chips);
-      roughnessFactor=mix(roughnessFactor,mix(.26,.84,panelComposite),tornEdge);
+      roughnessFactor=mix(roughnessFactor,mix(.41,.78,backing),chips);
+      roughnessFactor=mix(roughnessFactor,mix(.26,.84,backing),tornEdge);
       metalnessFactor=mix(metalnessFactor,.06,primer);
-      metalnessFactor=mix(metalnessFactor,mix(.78,.09,panelComposite),chips);
-      metalnessFactor=mix(metalnessFactor,mix(.91,.048,panelComposite),tornEdge);
+      metalnessFactor=mix(metalnessFactor,mix(.78,.09,backing),chips);
+      metalnessFactor=mix(metalnessFactor,mix(.91,.048,backing),tornEdge);
       #endif
       diffuseColor.rgb=mix(diffuseColor.rgb,residue.rgb,residue.w);
       roughnessFactor=mix(roughnessFactor,solidWall?.94:.69,residue.w);
@@ -728,7 +897,8 @@ function scuffs(material,damage,dimensions,composite,locations,motion,rubs,donor
         roughnessFactor=mix(roughnessFactor,.67,coverageRatio);
         metalnessFactor=mix(metalnessFactor,.15,coverageRatio);
       }
-      float grooveFilm=scuffMoisture*min(1.,.71*wear+.59*grooveCut+.39*chipExposure);
+      float grooveWater=localWater(scuffMoisture,panelPoint);
+      float grooveFilm=grooveWater*clamp(.71*wear+.59*grooveCut+.39*chipExposure,0.,1.);
       roughnessFactor=mix(roughnessFactor,.128,grooveFilm);
       diffuseColor.rgb*=1.-grooveFilm*.23;`).replace('#include <lights_physical_fragment>',`
       vec3 scrapeAcross=-dFdx(vViewPosition),scrapeUp=-dFdy(vViewPosition);
@@ -752,6 +922,12 @@ function scuffs(material,damage,dimensions,composite,locations,motion,rubs,donor
   }
   material.needsUpdate=true
   return ()=>resetMaterial(material,compile,cache)
+}
+
+function preservePanel(panel){
+  if(panel.position!==panel.geometry.attributes.position.array)return
+  panel.position=panel.position.slice()
+  panel.normal=panel.normal.slice()
 }
 
 function bracePanels(originals,ceiling){
@@ -813,8 +989,8 @@ function bracePanels(originals,ceiling){
       strips.push(strip)
     }
   }
-  for(const {geometry,position,changed} of originals){
-    const coordinates=geometry.attributes.position.array
+  for(const panel of originals){
+    const {geometry,position}=panel,coordinates=geometry.attributes.position.array
     for(let index=0;index<position.length;index+=3){
       if(position[index+1]>highest)continue
       const key=hash(position,index)
@@ -822,7 +998,7 @@ function bracePanels(originals,ceiling){
       const matches=joints.get(key)
       if(!matches)continue
       first.fromArray(position,index)
-      for(const entry of matches)if(entry.point.equals(first))entry.copies.push({coordinates,index,changed})
+      for(const entry of matches)if(entry.point.equals(first))entry.copies.push({coordinates,index,panel})
     }
   }
   function read(vertex,target){
@@ -831,9 +1007,10 @@ function bracePanels(originals,ceiling){
   }
   function move(vertex,point,gradient,amount){
     point.addScaledVector(gradient,amount)
-    for(const {coordinates,index,changed} of vertex.copies){
+    for(const {coordinates,index,panel} of vertex.copies){
+      preservePanel(panel)
       point.toArray(coordinates,index)
-      changed[Math.floor(index/blockSize)]|=sliceMask(index)
+      panel.changed[Math.floor(index/blockSize)]|=sliceMask(index)
     }
     for(const neighbor of vertex.links)pending.add(neighbor)
   }
@@ -873,6 +1050,7 @@ function bracePanels(originals,ceiling){
 
 function smoothPanel(panel){
   const {geometry,aliases,changed,position,normal}=panel
+  if(!aliases)return
   const vertices=geometry.attributes.position.array,normals=geometry.attributes.normal.array
   if(normalCopies.length<aliases.length)normalCopies=new Uint32Array(aliases.length)
   let count=0
@@ -911,6 +1089,7 @@ function smoothPanel(panel){
 function reorient(panel){
   const {geometry,position:reference,normal}=panel
   const vertices=geometry.attributes.position.array,normals=geometry.attributes.normal.array
+  if(vertices===reference)return
   if(geometry.index){
     for(let index=0;index<vertices.length;index++){
       if(vertices[index]===reference[index])continue
@@ -947,7 +1126,7 @@ function reorient(panel){
       vertex.fromArray(normal,offset).applyQuaternion(rotation).toArray(normals,offset)
     }
   }
-  if(panel.material.isMeshPhysicalMaterial)smoothPanel(panel)
+  if(panel.material.isMeshStandardMaterial)smoothPanel(panel)
 }
 
 export function deformation(body,car){
@@ -985,14 +1164,18 @@ export function deformation(body,car){
     pigments:Array.from({length:8},()=>new T.Vector4(0,0,0,0)),sample:new T.Color()}
   let rubbedAt=-Infinity
   const rebound=new T.Vector4(0,0,0,0),shocks=new T.Vector4(0,0,0,0)
-  let shakenAt=-Infinity
+  let shakenAt=-Infinity,shakeSerial
   const axle=car.base*0.5,half=car.width*0.5,overhang=car.length*0.5-axle
   const radius=car.wheelRadius??(car.type==='U'?0.404:car.type==='B'?0.312:car.type==='F'?0.36:0.35)
   const frontRadius=car.wheels?.[0]?.[2]??radius,rearRadius=car.wheels?.[1]?.[2]??radius
   const belt=car.height*('PCGH'.includes(car.type)?0.509:0.574)
+  const impactHeight=belt*.54
   const dimensions=new T.Vector4(half,car.length/2,belt,axle)
   const composite=panelComposite(car)
-  const moisture=finishMoisture(body.children.find(mesh=>mesh.material?.isMeshPhysicalMaterial)?.material)??{value:0}
+  const paintSurface=material=>material?.isMeshPhysicalMaterial&&material!==body.userData.glazing&&!material.userData.lampCover
+  const finish=finishMoisture(body.children.find(mesh=>paintSurface(mesh.material))?.material)
+  const moisture=finish??{value:0,mist:{value:0},clock:null}
+  const panels={damage:intensity,dimensions,locations,motion,moisture}
   const endTravel=Math.min(0.235,overhang*0.277),sideTravel=Math.min(0.14,half*0.148)
   function updateBuffers(panel){
     const {geometry,changed,previous,position}=panel
@@ -1025,7 +1208,9 @@ export function deformation(body,car){
   function restore(){
     for(const panel of originals){
       const {geometry,position,normal,box,sphere}=panel
-      geometry.attributes.position.array.set(position);geometry.attributes.normal.array.set(normal)
+      if(geometry.attributes.position.array!==position){
+        geometry.attributes.position.array.set(position);geometry.attributes.normal.array.set(normal)
+      }
       geometry.boundingBox=box;geometry.boundingSphere=sphere
       updateBuffers(panel)
     }
@@ -1033,11 +1218,13 @@ export function deformation(body,car){
     glazing?.restore();glazing=null
     tail?.restore();tail=null
     head?.restore();head=null
+    panels.cover?.restore();panels.cover=null
     finishes.clear();originals.length=0;signature=-1
     delete body.userData.endCompression
     if(projectedDamage)delete projectedDamage.windshieldHits
     projectedDamage=null
-    shakenAt=-Infinity;rebound.set(0,0,0,0)
+    shakenAt=-Infinity;rebound.set(0,0,0,0);motion.set(0,0,0,0)
+    if(!finish){moisture.clock=null;moisture.value=moisture.mist.value=0}
     rubbedAt=-Infinity
     for(const rub of rubs.marks)rub.set(0,0,0,0)
     for(const pigment of rubs.pigments)pigment.set(0,0,0,0)
@@ -1055,12 +1242,16 @@ export function deformation(body,car){
     streak.y=movement.radius+distance*(movement.end-movement.radius)
     if(phase===1)slidingMarks.delete(streak)
   }
+  function advancePaint(clock){
+    for(const [streak,movement] of slidingMarks)extendMark(streak,movement,clock)
+  }
   function transfer(contact,wet,clock){
-    if(slidingMarks.size)for(const [streak,movement] of slidingMarks)extendMark(streak,movement,clock)
     if(!contact||contact===lastContact)return
     lastContact=contact
     const {wall,paintColor,right,forward,speed,slideRight,slideForward}=contact
     if(wall||!Number.isInteger(paintColor)||!Number.isFinite(slideRight+slideForward+right+forward+speed))return
+    if(contact.clock<clock)clock=contact.clock
+    if(slidingMarks.size)advancePaint(clock)
     const side=Math.abs(right)>=half-.002&&(Math.abs(forward)<car.length*.5-.002||Math.abs(slideForward)>Math.abs(slideRight))
     const face=side?(right<0?2:3):(forward>0?0:1)
     const slide=side?-slideForward:slideRight
@@ -1073,10 +1264,13 @@ export function deformation(body,car){
     let origin=T.MathUtils.clamp(at+Math.sign(slide)*radius*.65,-size+.75*radius,size-.75*radius)
     let end=T.MathUtils.clamp(at+Math.sign(slide)*extent*.65,-size+.75*extent,size-.75*extent)
     let opacity=amount
-    const height=belt*.58+T.MathUtils.clamp(contact.paintRise||0,-belt*.24,belt*.24)
+    const height=impactHeight+paintRise(contact)
     const continues=index=>{
       const mark=streaks[index]
-      return mark.w&&pigments[index].getHex()===paintColor&&Math.abs(origin-mark.x)<=mark.y+radius&&Math.abs(height-mark.z)<.061
+      if(!mark.w||pigments[index].getHex()!==paintColor||Math.abs(height-mark.z)>=.061)return false
+      if(Math.abs(origin-mark.x)<=mark.y+radius)return true
+      const motion=slidingMarks.get(mark)
+      return motion&&Math.abs(origin-motion.origin-motion.shift)<=motion.end+radius
     }
     const older=face+4
     if(streaks[face].w&&!continues(face)){
@@ -1093,6 +1287,10 @@ export function deformation(body,car){
       const prior=slidingMarks.get(streak)
       const previousEnd=prior?prior.origin+prior.shift:streak.x
       const previousExtent=prior?.end??streak.y
+      if(end-extent>=previousEnd-previousExtent-1e-8&&end+extent<=previousEnd+previousExtent+1e-8){
+        streak.w=Math.max(streak.w,amount)
+        return
+      }
       const low=Math.min(previousEnd-previousExtent,end-extent)
       const high=Math.max(previousEnd+previousExtent,end+extent)
       origin=streak.x;radius=streak.y
@@ -1106,13 +1304,21 @@ export function deformation(body,car){
     if(Number.isFinite(clock))slidingMarks.set(streak,movement)
     else extendMark(streak,movement,clock)
   }
+  function rubGap(slot,point,radius,angle,rise){
+    const rub=rubs.marks[slot]
+    const across=Math.max(0,rub.x-point-radius,point-radius-rub.y)/.19
+    const joint=T.MathUtils.clamp(point,rub.x,rub.y)
+    const vertical=(rise-rubs.rise[slot]+joint*(angle-rub.w))/(rubs.solid.value?.105:.061)
+    return across*across+vertical*vertical
+  }
   function addRub(face,center,velocity,exposure,angle,rise,adhesion){
     if(!(Math.abs(velocity)>1.2&&exposure>0))return
     const primary=rubs.marks[face],second=rubs.marks[face+4],size=face<2?car.width:car.length
     const blend=-Math.expm1(-Math.abs(velocity)*exposure*.28)
     const radius=.09+size*.23*blend,point=center+radius*.65*Math.sign(velocity)
-    const gap=Math.max(primary.x-point,point-primary.y)
-    const split=primary.z>0&&(second.z?Math.max(second.x-point,point-second.y)<gap:gap>radius+.19)
+    angle=T.MathUtils.clamp(angle,-.09,.09)
+    const gap=primary.z?rubGap(face,point,radius,angle,rise):0
+    const split=second.z?rubGap(face+4,point,radius,angle,rise)<gap:gap>1
     const slot=split?face+4:face
     rubs.passes.value=Math.max(rubs.passes.value,1+(slot>>1))
     const rub=rubs.marks[slot]
@@ -1129,7 +1335,7 @@ export function deformation(body,car){
     color.z+=(rubs.sample.b-color.z)*influence
     color.w+=(adhesion-color.w)*influence
     rub.z=accumulated
-    rub.w+=(T.MathUtils.clamp(angle,-.09,.09)-rub.w)*influence
+    rub.w+=(angle-rub.w)*influence
     rubs.rise[slot]+=(rise-rubs.rise[slot])*influence
   }
   function markWall(sim,vehicle,forward,right,normalForward,normalRight,slide,exposure){
@@ -1138,9 +1344,12 @@ export function deformation(body,car){
     rubs.solid.value=solidBarrier(id)
     let station
     if(id==='JP'&&vehicle.side>0){
-      const heading=vehicle===sim?sim.yaw-vehicle.road.yaw:vehicle.heading
-      const distance=vehicle===sim?sim.progress:vehicle.distance
-      const point=distance+forward*Math.cos(heading)-right*Math.sin(heading)
+      let point=vehicle.wallStation
+      if(!Number.isFinite(point)){
+        const heading=vehicle===sim?sim.yaw-vehicle.road.yaw:vehicle.heading
+        const distance=vehicle===sim?sim.progress:vehicle.distance
+        point=distance+forward*Math.cos(heading)-right*Math.sin(heading)
+      }
       station=(Math.floor(T.MathUtils.euclideanModulo(point,track.length)/sim.path.step)+.5)*sim.path.step
     }
     rubs.sample.setHex(rubs.solid.value?0xf2f3ef:guardrailPaint(id,vehicle.side,station))
@@ -1154,21 +1363,32 @@ export function deformation(body,car){
     const vehicle=rival||sim,track=sim.path?.track
     const station=rival?rival.distance:sim.progress
     const heading=(rival?rival.heading:sim.yaw-sim.road?.yaw)||0
-    const speed=T.MathUtils.clamp((vehicle.speed||0)/55,-1.5,1.5)
+    const cosine=Math.cos(heading),sine=Math.sin(heading)
+    const yaw=rival?rival.road?.yaw+heading:sim.yaw
+    const east=Number.isFinite(yaw)?Math.cos(yaw):0,south=Number.isFinite(yaw)?Math.sin(yaw):0
+    const breeze=rainfallWind.south*east-rainfallWind.east*south
+    const crosswind=rainfallWind.east*east+rainfallWind.south*south
+    const speed=vehicle.speed||0,lateral=rival?.sideSpeed||0,turn=vehicle.yawRate||0
+    const pace=rival?speed*cosine+lateral*sine:speed
+    const drift=rival?lateral*cosine-speed*sine:sim.lat||0
     const floor=rubs.solid.value?.047:.32
     for(let slot=0;slot<2*rubs.passes.value;slot++){
       const pigment=rubs.pigments[slot]
       if(pigment.w<=floor)continue
-      const face=slot%4
-      const forward=face===0?car.length*.46:face===1?-car.length*.46:0
-      const right=face===2?-half:face===3?half:0
-      const along=station+forward*Math.cos(heading)-right*Math.sin(heading)
-      const side=(vehicle.side||0)+forward*Math.sin(heading)+right*Math.cos(heading)
+      const face=slot%4,mark=rubs.marks[slot]
+      const span=face<2?half:car.length*.5
+      const center=T.MathUtils.clamp((mark.x+mark.y)*.5,-span,span)
+      const forward=face===0?car.length*.46:face===1?-car.length*.46:-center
+      const right=face===2?-half:face===3?half:center
+      const along=station+forward*cosine-right*sine
+      const side=(vehicle.side||0)+forward*sine+right*cosine
       const rain=track&&Number.isFinite(along)?1-shelter(track,along,side):1
       const spray=moisture.spray?.value
-      const mist=spray?(face===0?(spray[0]+spray[1])*.5:face===1?0:spray[face-2]*.4):0
-      const wind=face<2?(face===0?speed:-speed):Math.abs(speed)*.52
-      const rinse=rain*(.32+Math.max(0,wind))+mist*.85
+      const mist=sprayAt(spray,right,forward)*(face<2?1:.4)
+      const lengthwise=pace-turn*right+breeze*rain
+      const sideways=drift+turn*forward-crosswind*rain
+      const wind=face<2?(face===0?lengthwise:-lengthwise):Math.abs(lengthwise)*.52+(face===2?-sideways:sideways)
+      const rinse=rain*(.32+T.MathUtils.clamp(wind/55,0,1.5))+mist*.85
       if(rinse>0)pigment.w=floor+(pigment.w-floor)*Math.exp(-elapsed*rinse/(rubs.solid.value?12:43))
     }
   }
@@ -1181,7 +1401,7 @@ export function deformation(body,car){
       const {forward,right,normalForward,normalRight,slideForward,slideRight}=hit
       const slide=slideForward*normalRight-slideRight*normalForward
       const exposure=.072*edge(hit.speed,1.85,8)
-      markWall(sim,vehicle,forward,right,normalForward,normalRight,slide,exposure)
+      markWall(sim,hit.pose??vehicle,forward,right,normalForward,normalRight,slide,exposure)
       return
     }
     if(!(elapsed>0&&elapsed<=.18)||!vehicle.road||!sim.path)return
@@ -1201,12 +1421,12 @@ export function deformation(body,car){
     }
     const body=rival||sim,flow=damagedFlow(sim,rival)
     const elapsed=sim.clock-shakenAt
-    if(elapsed<0||elapsed>.4)rebound.set(0,0,0,0)
+    if(elapsed<0||elapsed>.4||shakeSerial!==body.resetSerial)rebound.set(0,0,0,0)
     else if(elapsed>0)rebound.multiplyScalar(Math.exp(-elapsed*(10.8+composite*3.1)))
-    shakenAt=sim.clock
-    if(body.wheels&&damage.total>.16&&Math.abs(body.speed)>7){
-      const frontLeft=suspensionStrike(body.wheels[0]),frontRight=suspensionStrike(body.wheels[1])
-      const rearLeft=suspensionStrike(body.wheels[2]),rearRight=suspensionStrike(body.wheels[3])
+    shakenAt=sim.clock;shakeSerial=body.resetSerial
+    if(elapsed>0&&body.wheels&&damage.total>.16&&Math.abs(body.speed)>7){
+      const frontLeft=panelStrike(body.wheels[0]),frontRight=panelStrike(body.wheels[1])
+      const rearLeft=panelStrike(body.wheels[2]),rearRight=panelStrike(body.wheels[3])
       shocks.set(Math.max(frontLeft,frontRight),Math.max(rearLeft,rearRight),Math.max(frontLeft,rearLeft),Math.max(frontRight,rearRight))
       for(let face=0;face<4;face++){
         const strike=edge(shocks.getComponent(face),.14,.9)
@@ -1226,8 +1446,10 @@ export function deformation(body,car){
       return
     }
     if(!added)return
-    const distance=Math.abs(location-centers[face])
-    if(extra[face]?distance>Math.abs(location-secondary[face]):distance>scale*0.55){
+    const horizontal=scale*.55,vertical=belt*.24
+    const distance=((location-centers[face])/horizontal)**2+((height-rise[face])/vertical)**2
+    const threshold=extra[face]?((location-secondary[face])/horizontal)**2+((height-nextRise[face])/vertical)**2:1
+    if(distance>threshold){
       extra[face]+=added
       secondary[face]+=(location-secondary[face])*added/extra[face]
       nextRise[face]+=(height-nextRise[face])*added/extra[face]
@@ -1237,77 +1459,141 @@ export function deformation(body,car){
       rise[face]+=(height-rise[face])*weight
     }
   }
-  function dentRise(sim,rival,contact){
-    const vehicle=rival||sim,limit=belt*.24
-    if(!contact.wall||!vehicle)return T.MathUtils.clamp(contact.paintRise||0,-limit,limit)
-    const level=solidBarrier(sim.path?.track?.id)?.469:.442
-    const lift=.008+(vehicle.heave||0)+contact.forward*(vehicle.pitch||0)+contact.right*(vehicle.roll||0)
-    return T.MathUtils.clamp(level-lift-belt*.54,-limit,limit)
+  function paintRise(contact){
+    return T.MathUtils.clamp(contact.paintRise||0,-belt*.24,belt*.24)
   }
-  function updateLights(damage,sim,rival){
+  function dentRise(sim,rival,contact){
+    const vehicle=contact.pose??rival??sim
+    if(!contact.wall||!vehicle)return paintRise(contact)
+    const level=solidBarrier(sim?.path?.track?.id)?.469:.442
+    const lift=.008+(vehicle.heave||0)+contact.forward*(vehicle.pitch||0)+contact.right*(vehicle.roll||0)
+    return T.MathUtils.clamp(level-lift,.018,belt)-impactHeight
+  }
+  function estimate(face,current,location){
+    const before=intensity[face]
+    if(current===before)return
+    if(before&&current>before){
+      extra[face]*=current/before
+      return
+    }
+    centers[face]=location;secondary[face]=0;extra[face]=0
+    rise[face]=0;nextRise[face]=0
+  }
+  function prepareLamp(material,front){
+    if(!panels.cover){
+      const cover=body.children.find(mesh=>mesh.material?.userData.lampCover)?.material
+      if(cover&&(front||cover.userData.lampCover==='both'))panels.cover=coverDamage(cover,panels)
+    }
+    return lampDamage(material,car,panels,front)
+  }
+  function updateLights(damage){
     if(!body.userData.stopLens||car.type==='F')return
     const port=lampPower(damage,-1),starboard=lampPower(damage,1)
-    if(!tail&&(port<1||starboard<1)){
-      tail=lampDamage(body.userData.stopLens,car)
-      tail.locate(body,originals)
-    }
-    tail?.update(port,starboard,sim,rival)
     const leftHead=lampPower(damage,-1,true),rightHead=lampPower(damage,1,true)
+    if(!tail&&(port<1||starboard<1))tail=prepareLamp(body.userData.stopLens,false)
+    tail?.update(port,starboard,damage)
     if(!head&&(leftHead<1||rightHead<1)){
       const {lens}=headLamps(body)
-      if(lens){head=lampDamage(lens.material,car,true);head.locate(body,originals)}
+      if(lens)head=prepareLamp(lens.material,true)
     }
-    head?.update(leftHead,rightHead,sim,rival)
+    head?.update(leftHead,rightHead,damage)
+  }
+  function rememberContact(sim,rival,contact,front,rear,left,right){
+    if(sim)wallMarks(sim,rival,contact)
+    transfer(contact,sim?.settings?.wet,sim?.clock)
+    if(front!==intensity.x||rear!==intensity.y||left!==intensity.z||right!==intensity.w){
+      if(contact&&Number.isFinite(contact.right)&&Number.isFinite(contact.forward)){
+        const lateral=T.MathUtils.clamp(contact.right,-0.76*half,0.76*half)
+        const longitudinal=T.MathUtils.clamp(-contact.forward,-0.77*axle,0.77*axle)
+        const height=dentRise(sim,rival,contact)
+        record('x',front,lateral,half,height);record('y',rear,lateral,half,height)
+        record('z',left,longitudinal,axle,height);record('w',right,longitudinal,axle,height)
+      }else{
+        const impactX=(right-left)*0.54*half,impactZ=(rear-front)*0.53*axle
+        estimate('x',front,impactX);estimate('y',rear,impactX)
+        estimate('z',left,impactZ);estimate('w',right,impactZ)
+      }
+      intensity.set(front,rear,left,right)
+    }
+  }
+  function updateGlazing(){
+    if(!body.userData.glazing||car.type==='F')return
+    if(!glazing&&Math.max(intensity.x,intensity.y,intensity.z,intensity.w)<=glassThreshold)return
+    const glass=originals.find(panel=>panel.material===body.userData.glazing)
+    if(!glass)return
+    glazing??=glazingDamage(glass.material,car,intensity,centers,secondary,extra,moisture)
+    glazing.update(glass.position,glass.normal)
+  }
+  function rivalWater(sim,rival){
+    if(!sim?.settings?.wet){moisture.clock=null;moisture.value=moisture.mist.value=0;return}
+    if(!Number.isFinite(sim.clock)||sim.clock===moisture.clock)return
+    if(moisture.clock===null||sim.clock<moisture.clock)moisture.value=moisture.mist.value=1
+    else{
+      const cover=sim.path?.track&&Number.isFinite(rival.distance)?shelter(sim.path.track,rival.distance,rival.side):0
+      if(cover||moisture.value<1||moisture.mist.value<1){
+        const heading=rival.heading||0,yaw=heading+(rival.road?.yaw||0)
+        const speed=(rival.speed||0)*Math.cos(heading)+(rival.sideSpeed||0)*Math.sin(heading)
+        const breeze=(rainfallWind.south*Math.cos(yaw)-rainfallWind.east*Math.sin(yaw))*(1-cover)
+        updateSurfaceWater(moisture,sim.clock-moisture.clock,cover,Math.tanh((speed+breeze)/41))
+      }
+    }
+    moisture.clock=sim.clock
   }
   function dent(damage,sim,rival){
+    if(!finish&&rival&&(sim?.settings?.wet||moisture.clock!==null))rivalWater(sim,rival)
     if(!damage?.total||sim?.settings?.damage===false){if(originals.length)restore();return}
     loosenedPanels(sim,rival,damage)
     const front=severity(damage.front),rear=severity(damage.rear),left=severity(damage.left),right=severity(damage.right)
-    const key=Math.round(front*100)|(Math.round(rear*100)<<7)|(Math.round(left*100)<<14)|(Math.round(right*100)<<21)
+    const key=damageBand(front)|(damageBand(rear)<<8)|(damageBand(left)<<16)|(damageBand(right)<<24)
     if(!key){if(originals.length)restore();return}
-    if(sim)wallMarks(sim,rival,damage.contact)
-    transfer(damage.contact,sim?.settings?.wet,sim?.clock)
-    updateLights(damage,sim,rival)
-    if(key===signature){head?.shake(motion);tail?.shake(motion);return}
-    signature=key
-    const impactX=(right-left)*0.54*half,impactZ=(rear-front)*0.53*axle
-    const contact=damage.contact
-    if(contact&&Number.isFinite(contact.right)&&Number.isFinite(contact.forward)){
-      const lateral=T.MathUtils.clamp(contact.right,-0.76*half,0.76*half)
-      const longitudinal=T.MathUtils.clamp(-contact.forward,-0.77*axle,0.77*axle)
-      const height=dentRise(sim,rival,contact)
-      record('x',front,lateral,half,height);record('y',rear,lateral,half,height)
-      record('z',left,longitudinal,axle,height);record('w',right,longitudinal,axle,height)
-    }else{
-      centers.set(impactX,impactX,impactZ,impactZ)
-      extra.set(0,0,0,0);rise.set(0,0,0,0);nextRise.set(0,0,0,0)
-    }
-    intensity.set(front,rear,left,right)
+    let shared
     if(!originals.length)for(const mesh of body.children){
       if(!mesh.isMesh)continue
       const {geometry,material}=mesh
-      if((material.isMeshPhysicalMaterial||material.userData.trimScuffs)&&!finishes.has(material))finishes.set(material,scuffs(material,intensity,dimensions,composite,locations,motion,rubs,donor,moisture))
+      if((paintSurface(material)||material.userData.trimScuffs)&&!finishes.has(material))finishes.set(material,scuffs(material,panels,composite,rubs,donor,moisture))
+      if(material.userData.panelFollower&&!finishes.has(material)){
+        if(!shared){
+          shared=new Set()
+          const root=body.parent?.isGroup?body.parent:body
+          root.traverse(node=>{if(node.isMesh&&node.parent!==body)shared.add(node.material)})
+        }
+        if(!shared.has(material))finishes.set(material,followPanel(material,panels))
+      }
       const box=geometry.boundingBox,sphere=geometry.boundingSphere
       const padding=Math.hypot(endTravel+0.035,sideTravel+0.035,0.065)
       if(box)geometry.boundingBox=box.clone().expandByScalar(padding)
       if(sphere){geometry.boundingSphere=sphere.clone();geometry.boundingSphere.radius+=padding}
       else geometry.boundingSphere=new T.Sphere(new T.Vector3(),Math.hypot(half,car.height,car.length/2)+padding+0.42)
-      const position=geometry.attributes.position.array.slice(),normal=geometry.attributes.normal.array.slice()
+      const position=geometry.attributes.position.array,normal=geometry.attributes.normal.array
       const blocks=Math.ceil(position.length/blockSize)
-      const aliases=new Uint16Array(position.length/3)
-      originals.push({geometry,material,position,normal,box,sphere,changed:new Uint8Array(blocks),previous:new Uint8Array(blocks),zones:new Uint8Array(blocks),aliases,mapped:false})
+      originals.push({geometry,material,position,normal,box,sphere,changed:new Uint8Array(blocks),previous:new Uint8Array(blocks),zones:new Uint8Array(blocks),aliases:null,mapped:false})
     }
-    if(body.userData.glazing&&car.type!=='F'&&(glazing||Math.max(front,rear,left,right)>glassThreshold)){
-      const glass=originals.find(panel=>panel.material===body.userData.glazing)
-      if(glass){
-        glazing??=glazingDamage(glass.material,car,intensity,centers,secondary,extra)
-        glazing.update(glass.position,glass.normal)
+    const {contact,priorContacts}=damage
+    if(priorContacts&&contact?.serial>(lastContact?.serial??0)+1){
+      for(const previous of priorContacts){
+        if(previous.contact.serial<=(lastContact?.serial??0)||previous.contact.serial>=contact.serial)continue
+        rememberContact(sim,rival,previous.contact,previous.front,previous.rear,previous.left,previous.right)
+        if(key!==signature)updateGlazing()
       }
     }
+    rememberContact(sim,rival,contact,front,rear,left,right)
+    if(slidingMarks.size)advancePaint(sim?.clock)
+    updateLights(damage)
+    if(key===signature){
+      if(!rival&&glazing&&projectedDamage!==damage)reportWindshield(damage)
+      head?.bindFresh(body,originals,contact);tail?.bindFresh(body,originals,contact)
+      head?.shake(motion,sim,rival);tail?.shake(motion,sim,rival)
+      return
+    }
+    signature=key
+    updateGlazing()
     if(!rival)reportWindshield(damage)
     const affected=(front?1:0)|(rear?2:0)|(left?4:0)|(right?8:0)
+    const frontSpread=.08+.30*edge(front,.12,.87),rearSpread=.08+.30*edge(rear,.12,.87)
+    const leftSpread=.035+.114*edge(left,.12,.87),rightSpread=.035+.114*edge(right,.12,.87)
     for(const panel of originals){
-      const {geometry,position,normal,previous,changed,zones,aliases,mapped}=panel
+      const {geometry,normal,previous,changed,zones,mapped,material}=panel
+      let {position,aliases}=panel
       const coordinates=geometry.attributes.position.array
       for(let block=0;block<previous.length;block++){
         if(!previous[block])continue
@@ -1315,20 +1601,26 @@ export function deformation(body,car){
         coordinates.set(position.subarray(begin,end),begin)
         geometry.attributes.normal.array.set(normal.subarray(begin,end),begin)
       }
+      if(mapped&&!aliases)continue
       if(!mapped)recent.fill(0)
       for(let index=0;index<position.length;index+=3){
         if(mapped&&index%blockSize===0&&!(zones[index/blockSize]&affected)){index+=blockSize-3;continue}
         const vertex=index/3
-        let alias=aliases[vertex]
+        let alias=mapped?aliases[vertex]:0
         if(alias===fixedVertex)continue
         const east=position[index],up=position[index+1],south=position[index+2]
         if(!mapped){
           const canEnd=up<car.height*.696&&Math.abs(south)-axle>-.108
           const canSide=up<belt&&Math.abs(east)/half>.417
           const faces=(canEnd?(south<0?1:2):0)|(canSide?(east<0?4:8):0)
-          if(!faces){aliases[vertex]=fixedVertex;continue}
+          if(!faces){if(aliases)aliases[vertex]=fixedVertex;continue}
+          if(!aliases){
+            aliases=panel.aliases=new Uint16Array(position.length/3)
+            aliases.fill(fixedVertex,0,vertex)
+          }
           zones[Math.floor(index/blockSize)]|=faces
-          const slot=((east*23987|0)^(up*15281|0)^(south*57301|0))&4095
+          const crease=material.isMeshStandardMaterial?(normal[index]*337|0)^(normal[index+1]*673|0)^(normal[index+2]*1361|0):0
+          const slot=((east*23987|0)^(up*15281|0)^(south*57301|0)^crease)&4095
           const match=recent[slot]-1
           if(match>=0&&index-match<fixedVertex*3&&position[match]===east&&position[match+1]===up&&position[match+2]===south){
             alias=aliases[vertex]=(index-match)/3
@@ -1355,7 +1647,7 @@ export function deformation(body,car){
         const keepArch=1-edge(width,0.296,0.708)*(1-edge(gap,(wheel+0.064)**2,(wheel+0.416)**2))
         if(keepArch===0){aliases[vertex]=fixedVertex;continue}
         const lateral=(east-(south<0?centers.x:centers.y))/half,along=(south-(east<0?centers.z:centers.w))/axle
-        const shoulder=up-belt*.54
+        const shoulder=up-impactHeight
         const sideShare=east<0?extra.z:extra.w,endShare=south<0?extra.x:extra.y
         const sideHeight=((shoulder-(east<0?rise.z:rise.w))/belt)**2*2.46
         const endHeight=((shoulder-(south<0?rise.x:rise.y))/belt)**2*1.35
@@ -1374,11 +1666,14 @@ export function deformation(body,car){
           endBowl+=(dent-endBowl)*endShare/direct
         }
         const sill=.48+.52*edge(up,.18,.36)
-        const sideHit=door*(0.149+0.851*sideBowl)*keepArch*lower*sill
+        const sideSpread=east<0?leftSpread:rightSpread,endSpread=south<0?frontSpread:rearSpread
+        const sideHit=door*(sideSpread+(1-sideSpread)*sideBowl)*keepArch*lower*sill
         const shell=edge(width,.29,.64)
         const archBlend=1-shell*(1-edge(Math.sqrt(gap),wheel+.064,wheel+.72))
         const corner=1-.35*shell*edge(axis,.19,.45)
-        const endHit=end*(0.38+0.62*endBowl)*archBlend*(0.69+0.31*lower)*corner
+        const endHit=end*(endSpread+(1-endSpread)*endBowl)*archBlend*(0.69+0.31*lower)*corner
+        if(!endHit&&!sideHit)continue
+        if(position===coordinates){preservePanel(panel);position=panel.position}
         const sideFold=sideHit?sideHit*flank*Math.cos(20*up+2.61*south)*Math.cos(6.4*south-3.1*up):0
         const endFold=endHit?endHit*direct*Math.sin(17*up+4.6*east)*Math.cos(7.5*east-5.1*south):0
         coordinates[index]=east-Math.sign(east)*(sideHit*sideTravel+0.014*sideFold)+0.009*endFold
@@ -1391,7 +1686,7 @@ export function deformation(body,car){
     bracePanels(originals,car.height*0.696)
     compression.set(0,0,0,0)
     for(const panel of originals){
-      if(panel.material.isMeshPhysicalMaterial&&car.type!=='F'){
+      if(paintSurface(panel.material)&&car.type!=='F'){
         const {geometry,position,changed}=panel,vertices=geometry.attributes.position.array
         for(let block=0;block<changed.length;block++){
           if(!changed[block])continue
@@ -1410,7 +1705,7 @@ export function deformation(body,car){
     }
     body.userData.endCompression=compression
     head?.locate(body,originals,contact);tail?.locate(body,originals,contact)
-    head?.shake(motion);tail?.shake(motion)
+    head?.shake(motion,sim,rival);tail?.shake(motion,sim,rival)
   }
   return {dent,restore}
 }

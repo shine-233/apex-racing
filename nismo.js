@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.326,0.867,0.686,0.694,0.064],[-2.25,0.895,0.716,0.736,0.066],[-2.013,0.922,0.782,0.817,0.068],
@@ -17,7 +17,7 @@ export function nismo(config){
   const {paint,glass,black,silver,red,white,low}=config
   const kit=coachkit(config,{body,front:0.151,back:0.104,floor:0.123,
     opening:depth=>low?0:0.868*ease((depth-cowl+0.075)/0.075)*ease((divider-depth+0.081)/0.081),
-    glazing:{windowUV,columns:63,rows:23,color:0x1d3444,opacity:0.373,metalness:0.356,roughness:0.091},
+    glazing:{windowUV,columns:63,rows:23,road:true,sensors:false,color:0x1d3444,opacity:0.373,metalness:0.356,roughness:0.091},
     crease:(depth,ratio)=>0.021*hump((ratio-0.499-0.082*depth)*34)*hump((depth+1.553)/0.732)+0.009*hump((ratio-0.81)*27),
     scallop:(depth,level)=>hump(depth/1.242)*(0.019*hump((level-0.766-0.058*depth)*33)-0.038*hump((level-0.356-0.039*depth)*5.56)),
     fascia:(end,level,across)=>end<0?0.022*hump((level-0.466)*10)-0.034*hump((level-0.287)*9)+0.026*ease((across-0.592)*9)*hump((level-0.526)*16):0.023*hump((level-0.514)*8)-0.044*hump((level-0.557)*12)*ease((0.493-across)*9)
@@ -26,9 +26,11 @@ export function nismo(config){
   const mesh=low?inlet:honeycomb(46)
   const crimson=steel(0xf1111d,0.382,0.232),ruby=steel(0x700013,0.45,0.147)
   const titanium=low?null:[0xb99371,0x724d6a,0x434987,0x366aa4,0x79a0ad].map(tint=>steel(tint,0.787,0.219))
-  const {roof,pillar}=cabin(canopy,[[-1.032,-0.94,black],[-0.94,-0.127,glass],[-0.127,-0.089,black],[-0.089,0.853,carbon],[0.853,0.907,black],[0.907,1.738,glass],[1.738,1.873,paint]],
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.032,-0.94,black],[-0.94,-0.127,glass],[-0.127,-0.089,black],[-0.089,0.853,carbon],[0.853,0.907,black],[0.907,1.738,glass],[1.738,1.873,paint]],
     depth=>0.191*hump((depth+0.976)*2.125)-0.128*hump((depth-1.59)*1.853),depth=>0.868-0.085*ease((depth-0.847)/0.885),0.051)
-  if(!low)coupeCabin(kit,{roof,pillar,black,white,silver,cowl,divider,seatDepth:0.18,center:0.361,height:1.199,dashLevel:0.839,frontHeader:-0.122,rearHeader:0.919,rearEnd:1.681,rearSeats:true,accent:crimson})
+  const frames=roadWindow(config,windowUV,63,23)
+  frames.frame(kit,pillar)
+  if(!low)coupeCabin(kit,{roof,pillar,black,white,silver,cowl,divider,seatDepth:0.18,center:0.361,height:1.199,dashLevel:0.839,frontHeader:-0.122,rearHeader:0.919,rearEnd:1.681,rearSeats:true,heatedGlass:true,accent:crimson})
   const grille=(along,ratio,push=0)=>{
     const width=0.577-0.023*ratio-0.145*Math.max(0,(ratio-0.719)/0.281)
     return face(-1,(2*along-1)*width,0.15+ratio*0.47,0.007+push)
@@ -64,19 +66,14 @@ export function nismo(config){
   for(const side of [-1,1]){
     const sideglass=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.008:0)
     grid(glass,63,23,sideglass);border(black,0.012,sideglass,55,21)
-    grid(black,6,19,(along,ratio)=>pillar(side,0.551+0.083*along+0.031*ratio,mix(0.051,0.936,ratio),0.014))
+    frames.post(kit,pillar,side,0.5925,0.6235,0.083)
     trim(black,0.013,along=>roof(side,mix(-0.989,0.784,along),0.984,0.004),47)
     trim(paint,0.014,along=>roof(side,mix(0.782,1.78,along),0.967,0.006),29)
     trim(black,0.006,along=>roof(side,mix(-0.962,-0.1,along),0.956,0.006),29)
     mirror(side,pillar(side,-0.579,0.929),[0.993*side,0.984,-0.542],0.982,carbon)
     trim(crimson,0.004,along=>[side*(0.891+0.198*along),0.984+0.02*along,-0.543-0.066*wave(along)**0.656],17)
-    for(const edge of [-0.802,0.598]){
-      trim(black,0.0026,ratio=>wall(side,edge+0.03*wave(ratio),mix(0.246,kit.deck(edge,1),ratio),0.003),25)
-      trim(black,0.0026,ratio=>cap(side,edge,0.865+0.135*ratio,0.004),13)
-    }
-    trim(black,0.003,along=>wall(side,mix(-0.805,0.601,along),0.244,0.004),35)
-    trim(carbon,0.019,along=>wall(side,0.36+0.167*along,0.798,0.003),12)
-    trim(silver,0.014,along=>wall(side,0.373+0.14*along,0.804,0.011),11)
+    doorJoints(side,0.244,[[-0.726,-0.802,-0.789,0.014],[0.601,0.598,0.6235,0.03]])
+    roadHandle(config,kit,wall,side,0.36,0.801,0.167,silver,'flush')
     trim(crimson,0.006,along=>wall(side,mix(startDoor,endDoor,along),0.143+0.027*along**4,0.057),46)
     const slash=(along,ratio,push=0)=>wall(side,-0.799-0.255*ratio+along*(0.038+0.092*ratio),0.345+0.423*ratio,0.009+push)
     grid(inlet,8,21,slash);border(carbon,0.007,slash,8,18)

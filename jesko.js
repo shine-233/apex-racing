@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {coachkit,steel,mix,hump,wave,ease,at,blend,honeycomb,marking} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,honeycomb,marking,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.361,0.859,0.472,0.538,0.074],[-2.239,0.914,0.531,0.598,0.069],[-1.969,0.968,0.596,0.734,0.072],
@@ -43,14 +43,16 @@ export function jesko(config){
   const {paint,glass,black,white,red,silver,low}=config
   const kit=coachkit(config,{body,floor:0.105,front:0.204,back:0.229,
     opening:depth=>low?0:mix(cabinWidth(depth),0.409,ease((depth-firewall+0.024)/0.131))*ease((depth-windscreen+0.08)/0.08)*(1-ease((depth-1.508)/0.095)),
-    glazing:{windowUV,columns:63,rows:24,color:0x283549,opacity:0.392,metalness:0.373,roughness:0.093},
+    glazing:{windowUV,columns:63,rows:24,road:true,sensors:false,engineCover:true,color:0x283549,opacity:0.392,metalness:0.373,roughness:0.093},
     crease:(depth,ratio)=>0.019*hump((ratio-0.437-0.182*(depth+2.081))*26)*hump((depth+1.608)/0.641)-0.024*hump((ratio-0.519)*11)*hump((depth-1.206)/0.716),
     scallop:(depth,level)=>hump(depth/1.023)*(-0.086*hump((level-0.419-0.152*depth)/0.174)+0.025*hump((level-0.254-0.121*depth)/0.058)),
     fascia:(end,level,ratio)=>end<0?0.021*hump(ratio*2.89)-0.039*hump((level-0.277)*6.78):-0.062*hump((level-0.461)*5.412)
   })
   const {carbon,grate,lens,inlet,grid,trim,oval,border,duct,cap,wall,face,cabin,mirror,nose,tail}=kit
   const stripe=steel(0xf47919,0.424,0.261),ruby=steel(0x6a0510,0.516,0.122)
-  const {roof,pillar}=cabin(canopy,[[-1.181,-1.069,black],[-1.069,-0.367,glass],[-0.367,0.55,carbon],[0.55,1.629,glass],[1.629,1.892,carbon]],depth=>0.283*hump((depth+1.059)*2.35)-0.089*hump((depth-1.403)*2.198),cabinWidth,0.062)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.181,-1.069,black],[-1.069,-0.367,glass],[-0.367,0.55,carbon],[0.55,1.629,glass],[1.629,1.892,carbon]],depth=>0.283*hump((depth+1.059)*2.35)-0.089*hump((depth-1.403)*2.198),cabinWidth,0.062)
+  const frames=roadWindow(config,windowUV,63,24)
+  frames.frame(kit,pillar)
   const snorkel=(along,ratio)=>{
     const across=2*along-1,depth=-0.058+ratio*1.355
     const width=0.238+0.085*ratio-0.212*ease((ratio-0.426)/0.529)
@@ -70,21 +72,32 @@ export function jesko(config){
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.009:0)
     grid(glass,63,24,window);border(black,0.011,window,57,24)
-    grid(carbon,9,21,(along,ratio)=>pillar(side,0.264+0.077*along+0.143*ratio,0.071+0.829*ratio,0.018))
+    frames.post(kit,pillar,side,0.235,0.4455,0.077,carbon)
     trim(black,0.014,along=>roof(side,mix(-1.049,0.49,along),0.993,0.003),49)
     trim(black,0.005,along=>roof(side,mix(-1.056,-0.353,along),0.941,0.004),37)
     mirror(side,pillar(side,-0.707,0.919),[1.037*side,0.907,-0.592],0.924,carbon)
-    trim(black,0.003,along=>wall(side,-0.542-0.237*along,0.206+0.468*along,0.004),35)
-    trim(black,0.003,along=>wall(side,0.39+0.06*along,0.627+0.08*along,0.005),11)
+    if(!low)trim(black,0.003,along=>roof(side,0.379-0.046*wave(along),0.264+0.736*along,0.002),27)
     trim(black,0.003,along=>cap(side,mix(nose,-1.121,along),0.357+0.224*along,0.004),42)
     const vent=(along,ratio,push=0)=>wall(side,mix(0.338+0.052*ratio,0.506+0.419*ratio,along),0.318+0.309*ratio+0.074*along,0.011+push)
     grid(inlet,38,20,vent)
-    const sweep=(along,ratio)=>wall(side,mix(-0.541-0.211*ratio,0.338+0.052*ratio,along),0.206+0.112*along**2+ratio*(0.398-0.089*along),0.002+0.011*along**4+0.017*wave(along)*wave(ratio))
+    const sweep=(along,ratio,push=0)=>wall(side,mix(-0.541-0.211*ratio,0.338+0.052*ratio,along),0.206+0.112*along**2+ratio*(0.398-0.089*along),0.002+0.011*along**4+0.017*wave(along)*wave(ratio)+push)
     grid(paint,57,32,sweep)
-    trim(black,0.003,along=>sweep(along,0),41)
-    trim(black,0.003,ratio=>vent(0,ratio,0.004),22)
-    grid(grate,38,12,(along,ratio)=>vent(along,0.648+0.051*ratio-0.091*along,0.019+0.043*wave(ratio)))
-    trim(stripe,0.003,along=>vent(along,0.668-0.091*along,0.063),37)
+    const sill=depth=>0.199+0.112*((depth+0.541)/0.879)**2
+    const trailing=along=>{
+      if(along<0.024)return blend(wall(side,0.338,sill(0.338)),vent(0,0,0.003),along/0.024)
+      if(along<0.786)return vent(0,(along-0.024)/0.762,0.003)
+      const ratio=(along-0.786)/0.214
+      return wall(side,0.39+0.06*ratio,mix(0.627,kit.deck(0.45,1),ratio),0.014*(1-ratio))
+    }
+    doorJoints(side,sill,[[-0.545,-0.779,-1.018,-0.011],[0.338,0.45,0.4455,0,trailing]])
+    const latch=(around,radius,push=0)=>sweep(0.922+0.026*radius*Math.cos(2*Math.PI*around),0.875+0.064*radius*Math.sin(2*Math.PI*around),0.003+push)
+    grid(inlet,25,6,latch).name='door-handle'
+    trim(grate,0.002,around=>latch(around,0.872,0.002),24)
+    grid(carbon,24,5,(around,radius)=>latch(around,0.681*radius,0.004-0.002*radius**2))
+    const blade=(along,ratio)=>vent(0.022+0.978*along,0.648+0.051*ratio-0.091*along,0.019+0.043*wave(ratio))
+    grid(grate,38,12,blade)
+    trim(stripe,0.003,along=>blade(along,0.392),37)
+    grid(carbon,4,12,(along,ratio)=>blend(vent(0.022,0.648+0.051*ratio),blade(0,ratio),along))
     trim(carbon,0.009,along=>wall(side,mix(-0.909,0.927,along),0.119+0.027*wave(along),0.036),48)
     const badge=(along,ratio)=>pillar(side,0.706+0.193*(side<0?along:1-along)+0.014*ratio,0.392+0.158*ratio,0.006)
     if(!low)marking(grid,black,'JESKO',badge)

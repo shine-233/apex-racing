@@ -1,8 +1,8 @@
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {TessellateModifier} from 'three/addons/modifiers/TessellateModifier.js'
-import {alloyFinish,contactPatch,frictionTrack,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
-import {brakeBell,formulaCaliper} from './wheelBrake.js'
+import {alloyFinish,contactPatch,frictionTrack,lockFinish,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
+import {brakeBell,formulaCaliper,formulaShield} from './wheelBrake.js'
 
 const turn=Math.PI*2
 const letterFaces=new Map()
@@ -24,9 +24,12 @@ const glyphs={
   A:[[0,0],[0.29,1],[0.71,1],[1,0],[0.71,0],[0.66,0.19],[0.34,0.19],[0.29,0]]
 }
 
-function stamp(letter,detailed){
-  const key=letter+(detailed?'large':'small')
-  if(letterFaces.has(key))return letterFaces.get(key).clone()
+const advance=letter=>letter==='I'?0.53:letter===' '?0.44:1.145
+const textStart=text=>-[...text].reduce((sum,letter)=>sum+advance(letter),0)/2
+const lettering=['PIRELLI','P ZERO','CINTURATO']
+const aspects=[1.04,1.06,0.93]
+
+function letterOutline(letter){
   const points=path=>path.map(([east,up])=>new T.Vector2(east,up))
   const outline=new T.Shape(points(glyphs[letter]))
   if(letter==='P'||letter==='R'||letter==='O'){
@@ -34,13 +37,84 @@ function stamp(letter,detailed){
     outline.holes.push(new T.Path(points([[0.29,base],[0.66,base],[0.71,base+0.05],[0.71,0.73],[0.66,0.78],[0.29,0.78]])))
   }
   if(letter==='A')outline.holes.push(new T.Path(points([[0.39,0.39],[0.61,0.39],[0.5,0.79]])))
+  return outline
+}
+
+function stamp(letter,detailed){
+  const key=letter+(detailed?'large':'small')
+  if(letterFaces.has(key))return letterFaces.get(key).clone()
+  const outline=letterOutline(letter)
   const stamp=new T.ExtrudeGeometry(outline,{depth:0.0013,bevelEnabled:false})
   const face=detailed?subdivide.modify(stamp):stamp
   letterFaces.set(key,face)
   return face.clone()
 }
 
-function weave(){
+function sharedTable(build){
+  const tables=new WeakMap()
+  return (root,material)=>{
+    if(!tables.has(root))tables.set(root,{texture:build(),users:0})
+    const shared=tables.get(root)
+    shared.users++
+    material.addEventListener('dispose',function drop(){
+      material.removeEventListener('dispose',drop)
+      if(material.map===shared.texture)material.map=material.bumpMap=null
+      if(--shared.users)return
+      shared.texture.dispose()
+      shared.texture.image.data=null
+      tables.delete(root)
+    })
+    return shared.texture
+  }
+}
+
+const labelTable=sharedTable(()=>{
+    const width=256,rows=24,height=lettering.length*(rows+2)
+    const data=new Uint16Array(width*height)
+    for(const [line,text] of lettering.entries()){
+      const segments=[]
+      let cursor=textStart(text)
+      for(const letter of text){
+        if(letter!==' '){
+          const outline=letterOutline(letter)
+          for(const loop of [outline,...outline.holes]){
+            const contour=loop.getPoints()
+            for(const [index,point] of contour.entries()){
+              const next=contour[(index+1)%contour.length]
+              if(point.y!==next.y)segments.push([cursor,point,next])
+            }
+          }
+        }
+        cursor+=advance(letter)
+      }
+      for(let row=0;row<rows;row++){
+        const level=(row+0.5)/rows,intervals=[]
+        for(const [start,first,last] of segments){
+          if((first.y>level)===(last.y>level))continue
+          const cross=first.x+(last.x-first.x)*(level-first.y)/(last.y-first.y)
+          intervals.push((start+cross+level*0.119)*aspects[line])
+        }
+        intervals.sort((first,last)=>first-last)
+        const offset=(line*(rows+2)+row+1)*width
+        let integral=0,index=0
+        for(let column=0;column<width;column++){
+          const reach=12*(column+0.5)/width-6
+          while(index<intervals.length&&intervals[index+1]<=reach){
+            integral+=intervals[index+1]-intervals[index]
+            index+=2
+          }
+          const partial=index<intervals.length?Math.max(0,reach-intervals[index]):0
+          data[offset+column]=T.DataUtils.toHalfFloat(integral+partial)
+        }
+      }
+    }
+    const table=new T.DataTexture(data,width,height,T.RedFormat,T.HalfFloatType)
+    table.magFilter=table.minFilter=T.LinearFilter
+    table.needsUpdate=true
+    return table
+})
+
+const weave=sharedTable(()=>{
   const width=128,data=new Uint8Array(width*width*4)
   for(let row=0;row<width;row++)for(let column=0;column<width;column++){
     const east=row+column,south=row-column+width
@@ -50,11 +124,11 @@ function weave(){
     data.set([light,light+2,light+5,255],(row*width+column)*4)
   }
   const map=new T.DataTexture(data,width,width)
-  map.colorSpace=T.SRGBColorSpace;map.userData.owned=true;map.needsUpdate=true
+  map.colorSpace=T.SRGBColorSpace;map.needsUpdate=true
   map.generateMipmaps=true;map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter
   map.wrapS=map.wrapT=T.RepeatWrapping;map.anisotropy=4
   return map
-}
+})
 
 export function driveNut(side,face){
   const points=[],triangles=[]
@@ -82,27 +156,60 @@ export function driveNut(side,face){
   return geometry
 }
 
+function coverFastener(side,angle){
+  const vertices=[],indices=[],segments=18
+  const profile=[[2.85,-5.2],[2.85,-4.2],[2.52,-3.8],[1.77,-3.8],[1.54,-4.05],[1.54,-5.1]]
+  for(const [ring,[radius,depth]] of profile.entries())for(let point=0;point<segments;point++){
+    const phase=angle+turn*point/segments
+    const size=ring<3?radius:radius*Math.cos(Math.PI/6)/Math.cos((point%3)*Math.PI/9-Math.PI/6)
+    vertices.push(side*depth/1000,size*Math.cos(phase)/1000,size*Math.sin(phase)/1000)
+    if(!ring)continue
+    const current=ring*segments+point,next=ring*segments+(point+1)%segments
+    if(side>0)indices.push(current-segments,next-segments,current,current,next-segments,next)
+    else indices.push(current-segments,current,next-segments,current,next,next-segments)
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
+export function spokeGeometry(vertices,side){
+  const indices=[]
+  const triangle=(first,second,third)=>side>0?indices.push(first,third,second):indices.push(first,second,third)
+  for(let start=8;start<vertices.length/3;start+=8){
+    for(let corner=0;corner<8;corner++){
+      const current=start+corner,next=start+(corner+1)%8
+      triangle(current-8,next-8,current)
+      triangle(current,next-8,next)
+    }
+  }
+  const first=vertices.length/3,last=first+8
+  vertices.push(...vertices.slice(0,24),...vertices.slice(-24))
+  for(let corner=1;corner<7;corner++){
+    triangle(first,first+corner+1,first+corner)
+    triangle(last,last+corner,last+corner+1)
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
 function splitSpoke(side,face,angle,branch){
-  const positions=[],indices=[]
+  const positions=[]
   const sections=[[0.045,0.0049,0.0052,0.022],[0.065,0.0055,0.0048,0.02],[0.093,0.0093,0.004,0.014],
     [0.132,0.0149,0.0042,0.012],[0.146,0.017,0.0058,0.013],[0.158,0.018,0.008,0.016]]
   const corners=[[-1,0.002],[-0.7,0],[0.7,0],[1,0.002],[1,0.018],[0.7,0.02],[-0.7,0.02],[-1,0.018]]
   for(const [reach,split,halfWidth,recess] of sections){
-    const start=positions.length/3
     for(const [edge,depth] of corners){
       const tangent=branch*split+halfWidth*edge
       positions.push(side*(face-recess-depth),reach*Math.cos(angle)-tangent*Math.sin(angle),reach*Math.sin(angle)+tangent*Math.cos(angle))
     }
-    if(!start)continue
-    for(let corner=0;corner<corners.length;corner++){
-      const current=start+corner,next=start+(corner+1)%corners.length
-      indices.push(current-8,next-8,current,current,next-8,next)
-    }
   }
-  const geometry=new T.BufferGeometry()
-  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
-  geometry.setIndex(indices);geometry.computeVertexNormals()
-  return geometry
+  return spokeGeometry(positions,side)
 }
 
 function trackRubber(side,front){
@@ -205,8 +312,7 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   function label(text,start,letterSize,radial,finish,offset,aspect=0.87,parent=axle){
     const pitch=letterSize*aspect
     const letters=[]
-    const advance=letter=>letter==='I'?0.53:letter===' '?0.44:1.145
-    let cursor=-[...text].reduce((sum,letter)=>sum+advance(letter),0)/2
+    let cursor=textStart(text)
     for(const letter of text){
       if(letter!==' '){
         const shape=stamp(letter,letterSize>0.02),vertices=shape.attributes.position
@@ -250,12 +356,12 @@ export function slick(pivot,axle,side,depth,radius,front,car){
       for(let index=drains.length-1;index>=0;index--){
         const center=face*drains[index]
         for(const sign of [1,-1]){
-          const samples=[trench+0.0045,trench+0.0025,trench]
+          const samples=[[trench+0.0045,0],[trench+0.0025,0],[trench+0.00185,0.00055],[trench+0.00062,0.00592],[trench,0.0065]]
           if(sign<0)samples.reverse()
-          for(const span of samples){
+          for(const [span,cut] of samples){
             const offset=center+sign*span
             const height=radius-0.002*(offset/shoulder)**2
-            profile.push([height-(span===trench?0.0065:0),offset])
+            profile.push([height-cut,offset])
           }
         }
       }
@@ -278,7 +384,7 @@ export function slick(pivot,axle,side,depth,radius,front,car){
     opening:legacy?0.00125:0.0015,spacing:legacy?0.0035:0.0045,center:side*(rotorPlane-thickness/2)}
   const disc=material(0x554f47,0.22,0.63),caliper=material(0x84796e,0.68,0.38)
   disc.name='wheel-brake';caliper.name='wheel-caliper'
-  pivot.userData.brakeFit={rotor,barrel:lip-0.011,drum:false,spokes:legacy?12:0,rim:lip,thickness,vents}
+  pivot.userData.brakeFit={rotor,plane:rotorPlane,barrel:lip-0.011,drum:false,spokes:legacy?12:0,rim:lip,thickness,vents}
   const startOfLabel=badge-letterHeight*0.76
   const roundover=level=>face-0.003*(level-topOfInk)/(edge-0.005-topOfInk)
   for(const end of [-1,1]){
@@ -307,9 +413,9 @@ export function slick(pivot,axle,side,depth,radius,front,car){
     }
     bar(tread,angle+side*0.039,face+0.0004,badge,0.0009,0.0018,0.016)
   }
-  label('PIRELLI',0,letterHeight,badge,ink,face+0.00022,1.04)
-  const dryBadge=label('P ZERO',Math.PI,letterHeight,badge,ink,face+0.00022,1.06,holder)
-  const wetBadge=label('CINTURATO',Math.PI,letterHeight,badge,ink,face+0.00022,0.93,holder)
+  label(lettering[0],0,letterHeight,badge,ink,face+0.00022,aspects[0])
+  const dryBadge=label(lettering[1],Math.PI,letterHeight,badge,ink,face+0.00022,aspects[1],holder)
+  const wetBadge=label(lettering[2],Math.PI,letterHeight,badge,ink,face+0.00022,aspects[2],holder)
   dryBadge.name='wheel-dry-compound';wetBadge.name='wheel-wet-compound'
   wetBadge.visible=false
   for(const angle of [Math.PI/2,-Math.PI/2]){
@@ -335,17 +441,26 @@ export function slick(pivot,axle,side,depth,radius,front,car){
       fitting.geometry.attributes.fitting.array.fill(finish)
     }
   }
-  disk(bore,lip-0.01,-face+0.019,0.011,72)
-  const shield=disk(bore,lip*0.8,-face+0.008,0.014,64,0,0,pivot)
-  shield.name='fixed-brake-shield'
   const root=rotor*0.56,back=rotorPlane-thickness
+  formulaShield(pivot,side,face)
+  lathe(bore,[[0.02,back-0.052],[0.036,back-0.052],[0.038,back-0.05],[0.038,back-0.011],
+    [0.047,back-0.005],[root-0.002,back-0.005],[root,back-0.003],[root,back]],48)
+  lathe(steel,[[0.038,back-0.021],[0.039,back-0.020],[0.039,back-0.015],[0.038,back-0.014]],40)
   frictionTrack(disc,rotor,root,car.id,front,vents)
   disc.userData.caliperShade.value.z=0.505
   const damage=alloyFinish(graphite,flange,side,false,front,shoulderSeat,compound,disc)
+  compound.userData.lettering={map:labelTable(pivot.parent??pivot,compound),color:ink.color,rubber:rubber.color,layout:new T.Vector4(badge,letterHeight,side,front?1:-1)}
   for(const finish of [rubber,tread,ink,foil])sidewallFlex(finish,damage,flange,edge,side,front,compound)
   wheelSurface(pivot,compound,disc,damage)
-  const update=pivot.userData.updateWheel,texture=compound.map,dry=texture.image.data
-  let rain
+  const update=pivot.userData.updateWheel,texture=compound.map
+  let dry=texture.image.data,rain
+  compound.addEventListener('dispose',function release(){
+    compound.removeEventListener('dispose',release)
+    delete pivot.userData.updateWheel
+    compound.map=compound.bumpMap=null
+    texture.image.data=null
+    dry=rain=null
+  })
   pivot.userData.updateWheel=state=>{
     update(state)
     const wet=!!state?.wetTyre
@@ -374,7 +489,7 @@ export function slick(pivot,axle,side,depth,radius,front,car){
       disk(bore,0.0034,face-0.019,0.003,12,Math.cos(relief)*0.05,Math.sin(relief)*0.05)
     }
   }else{
-    const carbon=material(0xffffff,0.23,0.38);carbon.map=weave();carbon.name='wheel-cover'
+    const carbon=material(0xffffff,0.23,0.38);carbon.map=weave(pivot.parent??pivot,carbon);carbon.name='wheel-cover'
     carbon.bumpMap=carbon.map;carbon.bumpScale=0.003
     alloyFinish(carbon,lip,side,false,front,shoulderSeat,compound,disc,damage)
     const plate=lathe(carbon,[[0.047,face-0.026],[0.058,face-0.014],[0.086,face-0.007],[0.144,face-0.005],[0.195,face-0.006],[0.208,face-0.009],[lip-0.009,face-0.016]],112,holder)
@@ -388,12 +503,15 @@ export function slick(pivot,axle,side,depth,radius,front,car){
     alloyFinish(socket,lip,side,false,front,shoulderSeat,compound,disc,damage)
     for(let index=0;index<12;index++){
       const angle=index*turn/12
-      disk(socket,0.0048,face-0.006,0.003,12,Math.cos(angle)*0.2,Math.sin(angle)*0.2)
-      disk(graphite,0.0029,face-0.004,0.002,6,Math.cos(angle)*0.2,Math.sin(angle)*0.2)
+      const level=Math.cos(angle)*0.2,south=Math.sin(angle)*0.2
+      disk(socket,0.0048,face-0.0068,0.0036,16,level,south)
+      const head=mesh(coverFastener(side,angle),graphite,face,level,south)
+      head.geometry.attributes.fitting.array.fill(3)
     }
   }
   disk(bore,0.056,face-0.032,0.024)
   lathe(steel,[[0.035,face-0.022],[0.038,face-0.014],[0.045,face-0.014],[0.05,face-0.022]],64)
+  lockFinish(lock,side,face,compound)
   mesh(driveNut(side,face),lock,0)
   lathe(steel,[[0.0225,face-0.02],[0.0225,face+0.003],[0.021,face+0.0045],[0.018,face+0.0045],
     [0.0165,face+0.003],[0.0165,face-0.018]],48)

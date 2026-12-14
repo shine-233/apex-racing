@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,blend,at,marking,liftingWing,honeycomb} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,marking,liftingWing,honeycomb,roadHandle,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.47,0.812,0.447,0.517,0.061],[-2.35,0.878,0.518,0.592,0.069],[-2.074,0.947,0.579,0.718,0.068],
@@ -18,14 +18,16 @@ export function revuelto(config){
   const {paint,black,glass,silver,red,white,low}=config
   const kit=coachkit(config,{body,floor:0.107,front:0.334,back:0.186,
     opening:depth=>low?0:reach(depth)*ease((depth-cowl+0.076)/0.076)*ease((divider-depth+0.102)/0.102),
-    glazing:{windowUV,columns:61,rows:23,color:0x1b3044,opacity:0.387,metalness:0.354,roughness:0.089},
+    glazing:{windowUV,columns:61,rows:23,road:true,color:0x1b3044,opacity:0.387,metalness:0.354,roughness:0.089},
     crease:(depth,ratio)=>0.031*hump((ratio-0.413-0.22*(depth+2.47))*42)*hump((depth+1.889)*1.74)-0.023*hump((ratio-0.661)*12)*hump((depth-0.899)*1.59),
     scallop:(depth,level)=>hump(depth*1.064)*(0.027*hump((level-0.316-depth*0.241)*20)-0.051*hump((level-0.412-depth*0.222)*9)),
     fascia:(end,level,ratio)=>end<0?0.056*hump(ratio*2.338)-0.053*hump((level-0.256)*8.143):-0.071*hump((level-0.455)*4.84)
   })
   const {carbon,inlet,lens,grate,grid,trim,line,oval,border,cap,wall,face,mirror,cabin,nose,tail}=kit
   const alloy=steel(0x8f7763,0.72,0.239),bronze=steel(0x9e541c,0.581,0.221)
-  const {roof,pillar}=cabin(canopy,[[-1.445,-1.347,black],[-1.347,-0.327,glass],[-0.327,-0.268,carbon],[-0.268,0.542,paint],[0.542,1.856,inlet]],depth=>0.246*hump((depth+1.328)*1.73)-0.039*hump((depth-1.068)*2.43),reach,0.059)
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-1.445,-1.347,black],[-1.347,-0.327,glass],[-0.327,-0.268,carbon],[-0.268,0.542,paint],[0.542,1.856,inlet]],depth=>0.246*hump((depth+1.328)*1.73)-0.039*hump((depth-1.068)*2.43),reach,0.059)
+  const frames=roadWindow(config,windowUV,61,23)
+  frames.frame(kit,pillar)
   const wire=low?inlet:honeycomb(66)
   const tailpanel=(along,ratio,push=0)=>face(1,(along*2-1)*(0.274+0.144*ratio),0.567+ratio*0.247,0.013+push)
   grid(carbon,47,14,tailpanel);border(grate,0.005,tailpanel,38,14)
@@ -53,13 +55,13 @@ export function revuelto(config){
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.01:0)
     grid(glass,61,23,window);border(black,0.009,window,54,23)
-    grid(carbon,7,24,(along,ratio)=>pillar(side,0.328+0.057*along+0.123*ratio,0.049+ratio*0.852,0.018))
+    frames.post(kit,pillar,side,0.3565,0.4795,0.057,carbon)
     trim(paint,0.017,along=>roof(side,mix(-1.343,0.54,along),0.999,0.003),57)
     trim(black,0.005,along=>roof(side,mix(-1.347,-0.323,along),0.957,0.004),37)
     trim(black,0.0029,along=>roof(side,mix(-0.238,0.525,along),0.79,0.004),28)
     mirror(side,pillar(side,-0.754,0.928),[side*1.036,0.905,-0.633],0.966,carbon)
-    trim(black,0.003,along=>wall(side,-0.814+0.141*along,0.196+0.473*along,0.004),22)
-    trim(black,0.003,along=>wall(side,mix(-0.812,0.184,along),0.196+0.107*along,0.004),37)
+    doorJoints(side,depth=>0.244+0.063*(depth+0.814),[[-0.814,-0.673,-1.171,0.002],[0.174,0.231,0.4795,-0.083]])
+    roadHandle(config,kit,wall,side,-0.049,0.667,0.163,carbon,'flush')
     const sidevent=(along,ratio,push=0)=>{
       const depth=mix(0.192+ratio*0.074-0.082*wave(ratio),0.577+0.127*ratio-0.259*wave(ratio),along)
       return wall(side,depth,0.302+ratio*0.467+0.086*along,0.009+push)

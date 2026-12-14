@@ -20,7 +20,8 @@ export function brakeSystem(car){
 
 export function brakeCapacity(system,wheel){
   const factor=clamp((wheel.brakeTemp-system.fade)/system.range)
-  return 1-system.loss*factor*factor*(3-2*factor)
+  const thermal=1-system.loss*factor*factor*(3-2*factor)
+  return thermal*(1-0.16*(wheel.rotorFilm??0))
 }
 
 export function brakingEfficiency(system,wheels){
@@ -42,6 +43,15 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   const rate=deposit+rinse
   const dust=wheel.brakeDust??0
   wheel.brakeDust=rate>0?clamp(dust+(deposit/rate-dust)*-Math.expm1(-rate*dt)):dust
+  const film=wheel.rotorFilm??0
+  if(film||spray){
+    const speed=wheel.rollingSpeed
+    const pickup=spray*clamp(speed/28)*clamp((145-wheel.brakeTemp)/90)*0.58
+    const wipe=clamp(wheel.brakeHeat/(wheel.staticLoad*12))*14
+    const drying=0.08+speed*0.019+clamp((wheel.brakeTemp-60)/100)*3.1+wipe
+    const exchange=pickup+drying
+    wheel.rotorFilm=clamp(film+(pickup/exchange-film)*-Math.expm1(-exchange*dt))
+  }
   const flow=1-0.3*wheel.suspensionDamage
   const cooling=(wheel.brakeTemp-roadTemperature)*(16+brakes.cooling*wheel.rollingSpeed*flow*(1+0.18*spray))
   const radiation=0.0000000068*((wheel.brakeTemp+273.15)**4-(roadTemperature+273.15)**4)

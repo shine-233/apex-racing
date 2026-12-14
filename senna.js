@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,aperture,hingedWing,honeycomb,marking} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,aperture,hingedWing,honeycomb,marking,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.31,0.861,0.469,0.505,0.081],[-2.198,0.898,0.497,0.596,0.085],[-2.012,0.947,0.533,0.697,0.086],
@@ -30,7 +30,7 @@ export function senna(config){
       }
       aperture(grid,paint,boundary,doorUV,(depth,level)=>wall(side,depth,Math.min(level,deck(depth,1))),48,21)
     },
-    glazing:{windowUV,columns:62,rows:24,color:0x1d3347,opacity:0.408,metalness:0.408,roughness:0.087,
+    glazing:{windowUV,columns:62,rows:24,road:true,sensors:false,color:0x1d3347,opacity:0.408,metalness:0.408,roughness:0.087,
       skylight:{start:-0.319,end:0.453,project:skylightUV,columns:26,rows:19}
     },
     crease:(depth,ratio)=>hump((depth+1.567)/0.604)*(-0.039*hump((ratio-0.516)*8.9)+0.021*hump((ratio-0.329+0.085*(depth+1.72))*32))-0.042*hump((depth-1.423)/0.529)*hump((ratio-0.571)*12),
@@ -41,7 +41,8 @@ export function senna(config){
   const kingfisher=steel(0x08a1c5,0.54,0.223),ruby=steel(0x710916,0.476,0.187),titanium=steel(0x897c69,0.69,0.26)
   const bands=[[-1.268,-1.162,black],[-1.162,-0.319,glass],[0.453,0.61,glass],[0.61,1.779,carbon]]
   if(low)bands.push([-0.319,0.453,carbon])
-  const {roof,pillar}=cabin(canopy,bands,depth=>0.221*hump((depth+1.157)*2.5)-0.115*hump((depth-1.396)*2.632),depth=>0.888-0.209*ease((depth-0.689)/0.81),0.052)
+  const {roof,pillar,doorJoints}=cabin(canopy,bands,depth=>0.221*hump((depth+1.157)*2.5)-0.115*hump((depth-1.396)*2.632),depth=>0.888-0.209*ease((depth-0.689)/0.81),0.052)
+  roadWindow(config,windowUV,62,24).frame(kit,pillar)
   const scoop=(along,ratio)=>{
     const across=2*along-1,arch=Math.sqrt(Math.max(0,1-across**6))
     return roof(across<0?-1:1,-0.128+1.574*ratio,Math.abs(across)*(0.315+0.161*wave(ratio)),0.004+arch*(0.03+0.021*wave(ratio)))
@@ -86,9 +87,12 @@ export function senna(config){
   for(const side of [-1,1]){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.01:0)+push)
     grid(glass,62,24,window);border(black,0.012,window,54,24)
-    trim(black,0.011,ratio=>window(0.816-0.151*ratio,ratio,0.006),25)
-    trim(black,0.007,along=>window(0.236+0.47*along,0.622-0.057*wave(along),0.008),23)
-    trim(black,0.008,ratio=>window(0.236+0.053*ratio,0.622+0.378*ratio,0.007),14)
+    const divider=ratio=>0.816-0.151*ratio
+    for(const offset of low?[0.006]:[0.006,-0.009]){
+      trim(black,0.011,ratio=>window(divider(ratio),ratio,offset),25)
+      trim(black,0.007,along=>window(mix(0.236,divider(0.622),along),0.622-0.057*wave(along),offset),23)
+      trim(black,0.008,ratio=>window(0.236+0.053*ratio,0.622+0.378*ratio,offset),14)
+    }
     trim(black,0.016,along=>roof(side,mix(-1.193,0.531,along),0.987,0.004),49)
     const skylight=(along,ratio)=>roof(side,...skylightUV(along,ratio),low?0.005:0)
     grid(glass,26,19,skylight);border(black,0.007,skylight)
@@ -96,8 +100,24 @@ export function senna(config){
     const door=(along,ratio,push=0)=>wall(side,...doorUV(along,ratio),(low?0.012:0)+push)
     grid(glass,48,21,door);border(carbon,0.021,door,41,16)
     trim(grate,0.005,along=>door(along,0.048,0.005),28)
-    trim(black,0.003,ratio=>wall(side,-0.552-0.279*ratio,0.326+ratio*0.312,0.005),31)
-    trim(black,0.003,ratio=>wall(side,0.442+0.074*ratio-0.047*wave(ratio),0.386+ratio*0.344,0.005),35)
+    if(!low){
+      border(carbon,0.009,(along,ratio)=>roof(side,...skylightUV(along,ratio),-0.009),26,19)
+      border(inlet,0.008,(along,ratio)=>door(along,ratio,-0.022),48,21)
+      for(const edge of [0,1]){
+        grid(carbon,48,4,(along,ratio)=>door(along,edge,-0.022*ratio))
+        grid(carbon,21,4,(along,ratio)=>door(edge,along,-0.022*ratio))
+        grid(carbon,26,4,(along,ratio)=>roof(side,...skylightUV(along,edge),-0.009*ratio))
+        grid(carbon,19,4,(along,ratio)=>roof(side,...skylightUV(edge,along),-0.009*ratio))
+      }
+      trim(black,0.0026,along=>roof(side,-0.306+0.677*along,0.391,0.002),25)
+      trim(black,0.0026,along=>roof(side,0.371+0.054*along,0.391+0.609*along,0.002),17)
+    }
+    const sill=depth=>0.336+0.067*Math.max(0,(depth+0.552)/1.049)**5
+    doorJoints(side,sill,[[-0.661,-0.831,-1.004,-0.009],[0.442,0.516,0.609,-0.055]])
+    const release=(along,ratio,lift=0)=>wall(side,0.247+0.109*along+0.013*ratio,0.429+0.113*along+0.044*ratio,0.005+lift)
+    grid(carbon,20,7,release).name='door-handle'
+    border(inlet,0.003,release,20,7)
+    grid(paint,16,6,(along,ratio)=>release(0.081+0.838*along,0.474+0.469*ratio,0.004+0.008*wave(along)))
     const intake=(along,ratio,push=0)=>wall(side,mix(0.483+0.071*ratio-0.072*wave(ratio),0.494+0.307*ratio+0.121*wave(ratio),along),0.359+0.375*ratio+0.028*along,0.013+push)
     grid(inlet,36,22,intake)
     trim(carbon,0.009,ratio=>intake(0,ratio,0.004),31)

@@ -1,28 +1,77 @@
-const {chromium}=require('playwright-core')
-const {buildSync}=require('esbuild')
-async function inspect(){
-  const race=process.argv.includes('--race')
-  const bundle=buildSync({stdin:{contents:`
-    import * as T from 'three'
-    import {cars,tracks,route} from './catalog.js'
-    import {Drive} from './drive.js'
-    import {aeroLoads} from './aero.js'
-    import {roadFrame} from './road-frame.js'
-    import {cockpit} from './cockpit.js'
-    import {deformation} from './crumple.js'
-    import {prototypeBody} from './prototypes.js'
-    import {steeringLock,steeringTravel} from './steering.js'
-    import {sampleSpray,sampledWash} from './weather-cover.js'
-    import {vehicle as buildVehicle,dispose} from './models.js'
-    const path=route(tracks[3]),scene=new T.Scene(),view=new T.PerspectiveCamera(65,16/9,0.01,4)
+async function resources(all){
+  const gradient=()=>({addColorStop(){}})
+  function drawingContext(){
+    const createImageData=(width,height)=>({data:new Uint8ClampedArray(width*height*4)})
+    return new Proxy({createImageData,createRadialGradient:gradient,createLinearGradient:gradient,measureText:()=>({width:370})},{get:(target,key)=>target[key]??(()=>{})})
+  }
+  globalThis.document={createElement(){const context=drawingContext();return {getContext:()=>context}}}
+  globalThis.window={}
+  globalThis.Path2D=class{constructor(){return drawingContext()}}
+  const T=await import('three'),{cars,tracks,route}=await import('./catalog.js'),{Drive}=await import('./drive.js')
+  const {cockpit}=await import('./cockpit.js'),{prototypeBody}=await import('./prototypes.js')
+  const {sampleSpray}=await import('./weather-cover.js'),{vehicle:buildVehicle,dispose}=await import('./models.js')
+  const renderer={
+    outputColorSpace:T.SRGBColorSpace,capabilities:{maxTextureSize:4096},extensions:{has:()=>true},shadowMap:{autoUpdate:true},target:null,
+    getRenderTarget(){return this.target},setRenderTarget(value){this.target=value},getDrawingBufferSize:size=>size.set(1536,864),copyFramebufferToTexture(){},
+    render(stage,camera){
+      stage.updateMatrixWorld();camera.updateMatrixWorld()
+      stage.traverseVisible(node=>{if(node.name==='windshield-spray'||node.name==='windshield-droplets')node.onBeforeRender(this,stage,camera)})
+    }
+  }
+  return cabinChecks({T,cars,tracks,route,Drive,cockpit,prototypeBody,sampleSpray,buildVehicle,dispose},1536,864,renderer,all)
+}
+
+function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight,probe,allCars){
+    const path=route(tracks[3]),scene=new T.Scene(),view=new T.PerspectiveCamera(65,innerWidth/innerHeight,0.01,4)
     scene.background=new T.Color(0x889aaf)
-    const renderer=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true})
-    renderer.setSize(1536,864);document.body.style.margin=0;document.body.appendChild(renderer.domElement)
+    const renderer=probe??new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true})
+    if(!probe){renderer.setSize(innerWidth,innerHeight);document.body.style.margin=0;document.body.appendChild(renderer.domElement)}
     const rearScene=new T.Scene(),vehicle=new T.Group()
     rearScene.background=new T.Color(0xb8cbe2);rearScene.add(vehicle);vehicle.rotation.z=0.046
     for(const side of [-1,1]){
       const marker=new T.Mesh(new T.BoxGeometry(1.4,0.95,0.8),new T.MeshBasicMaterial({color:side<0?0xef4939:0x1267ff}))
       marker.position.set(side*3.2,-0.28,6);rearScene.add(marker)
+    }
+    function checkVisor(car){
+      const cabin=cockpit(car),sim=new Drive(path,car,{assist:true,wet:true,quality:1})
+      sim.clock=1;cabin.update(sim)
+      const stage=new T.Scene(),camera=view.clone(),frame=new T.WebGLRenderTarget(128,128)
+      const cloud=cabin.root.getObjectByName('windshield-droplets'),sheet=cabin.root.getObjectByName('windshield-spray')
+      stage.add(cloud,sheet)
+      const cover=new T.Mesh(new T.PlaneGeometry(4,3),new T.MeshBasicMaterial({color:0x000000}))
+      cover.position.z=-0.5;stage.add(cover)
+      cloud.geometry.attributes.position.setXYZ(0,0,0,-0.971)
+      cloud.geometry.attributes.bead.setXYZ(0,18,1,0)
+      cloud.geometry.setDrawRange(0,1);sheet.geometry.attributes.layer.array.fill(1)
+      const pixel=new Uint8Array(4),target=renderer.getRenderTarget()
+      renderer.setRenderTarget(frame)
+      for(const surface of [cloud,sheet]){
+        cloud.visible=surface===cloud;sheet.visible=surface===sheet
+        for(const tilt of [0,0.135,-0.135]){
+          camera.position.set(0,tilt/2,-tilt/2);camera.rotation.x=tilt
+          renderer.render(stage,camera);renderer.readRenderTargetPixels(frame,64,64,1,1,pixel)
+          if(!pixel[2])throw Error('Occluded helmet water on '+surface.name)
+        }
+      }
+      const mirrors=cabin.root.getObjectsByProperty('name','mirror-droplets')
+      if(mirrors.length!==2||mirrors[0].material!==mirrors[1].material||mirrors[0].material===cloud.material||mirrors[0].material.uniforms.backgroundFrame!==cloud.material.uniforms.backgroundFrame)throw Error('Formula mirror water material')
+      const [water]=mirrors
+      cloud.visible=sheet.visible=cover.visible=false
+      stage.add(water);water.position.set(0,0,-0.75)
+      water.geometry.attributes.position.setXYZ(0,0,0,0.0005)
+      water.geometry.attributes.bead.setXYZ(0,16,1,0)
+      water.geometry.setDrawRange(0,1)
+      camera.rotation.x=0
+      for(const lateral of [-0.28,0.28]){
+        camera.position.set(lateral,0,0)
+        renderer.render(stage,camera)
+        const east=new T.Vector3(0,0,-0.7495).project(camera).x
+        renderer.readRenderTargetPixels(frame,Math.floor((1+east)*64),64,1,1,pixel)
+        if(!pixel[2])throw Error('Mirror water did not follow glass')
+        renderer.readRenderTargetPixels(frame,64,64,1,1,pixel)
+        if(pixel[2])throw Error('Mirror water pinned to helmet')
+      }
+      renderer.setRenderTarget(target);frame.dispose();dispose(stage);dispose(cabin.root);cabin.dispose()
     }
     function checkSpray(car){
       const samples=[]
@@ -54,7 +103,10 @@ async function inspect(){
       const road={x:0,z:-12,rx:1,rz:0,grade:0,bank:0,yaw:0}
       Object.assign(sim,{x:0,y:0,z:0,yaw:0,road,speed:54,clock:1,rivals:[{road,side:0,speed:0,distance:12}]})
       const film=cabin.root.getObjectByName('windshield-spray'),drops=cabin.root.getObjectByName('windshield-droplets')
-      const {position,layer}=film.geometry.attributes,empty=new T.Vector4()
+      sim.settings.wet=false;cabin.update(sim)
+      sim.settings.wet=true;cabin.updateWipers(sim,false)
+      if(film.geometry.index||film.geometry.attributes.position||drops.geometry.attributes.position)throw Error('Wet buffers allocated before entering a wet cockpit')
+      const empty=new T.Vector4()
       const point=values=>new T.Float32BufferAttribute(values,3)
       const origin=point([-0.31*car.width,0.46*car.height,-0.28*car.base])
       const cloud={instanceCount:1,attributes:{origin,speed:point([0,0,0]),timing:point([0,1,0.04])}}
@@ -63,6 +115,7 @@ async function inspect(){
         sampleSpray(sim,cloud,[2],0.16,empty,empty)
         cabin.update(sim)
         if(!film.visible)throw Error('Missing tyre spray film')
+        const {position,layer}=film.geometry.attributes
         const target=up=>{
           let nearest=Infinity,value=0
           for(let index=0;index<position.count;index++){
@@ -74,20 +127,28 @@ async function inspect(){
         return target(-0.14)-target(0.16)
       }
       if(sample()<=0.03)throw Error('Low spray film')
+      const {position,layer}=film.geometry.attributes
       origin.setY(0,0.9*car.height);sim.clock+=1
       if(sample()>=-0.03)throw Error('High spray film')
       scene.add(cabin.root);renderer.render(scene,view)
       const uniforms=drops.material.uniforms
       if(!uniforms.refraction.value||!uniforms.backgroundFrame.value||film.material.uniforms.backgroundFrame!==uniforms.backgroundFrame)throw Error('Missing shared wet frame')
-      if(Math.abs(uniforms.pixelScale.value-1)>0.001)throw Error('Droplet projection reference')
+      const frame=uniforms.backgroundFrame.value,reference=Math.max(0.55,Math.min(2.4,innerHeight/864))
+      if(Math.abs(uniforms.pixelScale.value-reference)>0.001)throw Error('Droplet projection reference')
       view.fov=45;view.updateProjectionMatrix();renderer.render(scene,view)
-      if(uniforms.pixelScale.value<1.5)throw Error('Droplet projection with measured FOV')
+      const measured=Math.max(0.55,Math.min(2.4,innerHeight/864*Math.tan(65*Math.PI/360)/Math.tan(45*Math.PI/360)))
+      if(Math.abs(uniforms.pixelScale.value-measured)>0.001||uniforms.backgroundFrame.value!==frame)throw Error('Droplet projection with measured FOV')
       view.fov=65;view.updateProjectionMatrix()
       const arm=cabin.root.getObjectByName('wiper-0'),base=arm.position
       const before=layer.array.slice()
-      let cleared=0
+      let cleared=0,merges=0
       for(let frame=0;frame<12;frame++){
         sim.clock+=1/30;sample()
+        merges+=drops.userData.merges
+        const {position:centers,bead}=drops.geometry.attributes
+        for(let index=0;index<drops.geometry.drawRange.count;index++){
+          if(!Number.isFinite(centers.getX(index)+centers.getY(index)+bead.getX(index))||bead.getX(index)>13.501)throw Error('Invalid merged drop')
+        }
         const angle=-arm.rotation.z
         for(let index=0;index<position.count;index++){
           const across=base.x-position.getX(index),up=position.getY(index)-base.y,radius=Math.hypot(across,up)
@@ -97,8 +158,73 @@ async function inspect(){
         }
       }
       if(!cleared)throw Error('No blade contact with film')
+      if(!merges)throw Error('Spray never coalesced')
+      const targets=new Set(),render=renderer.render
+      renderer.render=function(scene,camera){
+        targets.add(this.getRenderTarget())
+        return render.call(this,scene,camera)
+      }
+      try{
+        cabin.renderMirror(renderer,rearScene,view,vehicle,100)
+        const resources=[...targets,frame],released=new Map(resources.map(resource=>[resource,0]))
+        const record=event=>released.set(event.target,released.get(event.target)+1)
+        for(const resource of resources)resource.addEventListener('dispose',record)
+        if(!targets.size)throw Error('Missing warm mirror targets')
+        for(const [delta,inside] of [[0,false],[0.55,false],[0.02,true],[0.02,false],[0.55,false]]){
+          sim.clock+=delta;cabin.updateWipers(sim,inside)
+          if(uniforms.backgroundFrame.value!==frame||[...released.values()].some(Boolean))throw Error('Premature cockpit eviction')
+        }
+        sim.clock+=0.25;cabin.updateWipers(sim,false)
+        sim.clock+=0.1;cabin.updateWipers(sim,false)
+        if(uniforms.backgroundFrame.value||uniforms.refraction.value||[...released.values()].some(count=>count!==1))throw Error('Stale cockpit targets while outside')
+        targets.clear();cabin.updateWipers(sim,true);cabin.renderMirror(renderer,rearScene,view,vehicle,101)
+        if(targets.size!==resources.length-1||resources.slice(0,-1).some(target=>!targets.has(target)))throw Error('Mirror target reuse after returning')
+        sim.settings.quality=1;targets.clear();cabin.updateWipers(sim);cabin.renderMirror(renderer,rearScene,view,vehicle,102)
+        const [shared]=targets
+        if(targets.size!==1||released.get(shared)!==1||resources.some(resource=>resource!==frame&&resource!==shared&&released.get(resource)!==2))throw Error('Independent mirrors retained after quality switch')
+        sim.settings.quality=1.5;targets.clear();cabin.updateWipers(sim);cabin.renderMirror(renderer,rearScene,view,vehicle,103)
+        if(targets.size!==resources.length-1||resources.slice(0,-1).some(target=>!targets.has(target)))throw Error('Mirror targets recreated on quality switch')
+        const narrow=view.clone()
+        for(const target of targets)released.set(target,0)
+        narrow.aspect=1;targets.clear()
+        for(const time of [104,853])cabin.renderMirror(renderer,rearScene,narrow,vehicle,time)
+        if(targets.size||resources.slice(0,-1).some(resource=>released.get(resource)!==0))throw Error('Premature eviction in narrow view')
+        for(const time of [854,855])cabin.renderMirror(renderer,rearScene,narrow,vehicle,time)
+        if(targets.size||resources.slice(0,-1).some(resource=>released.get(resource)!==1))throw Error('Hidden mirror targets not reclaimed')
+        cabin.renderMirror(renderer,rearScene,view,vehicle,856)
+        if(targets.size!==resources.length-1||resources.slice(0,-1).some(target=>!targets.has(target)))throw Error('Missing mirrors after widening view')
+        for(const resource of resources)resource.removeEventListener('dispose',record)
+      }finally{renderer.render=render}
+      cabin.update(sim);renderer.render(scene,view)
+      if(!uniforms.refraction.value||!uniforms.backgroundFrame.value||uniforms.backgroundFrame.value===frame)throw Error('Stale refraction on return')
+      let copied=0
+      const sampleSize=new T.Vector2(),resize={
+        outputColorSpace:T.SRGBColorSpace,capabilities:{maxTextureSize:4096},getRenderTarget:()=>null,
+        getDrawingBufferSize:target=>target.copy(sampleSize),copyFramebufferToTexture:()=>copied++
+      }
+      for(const [width,height,expected] of [[640,360,false],[720,405,false],[800,450,false],[800,450,true],[800,450,true],[4097,512,false],[4096,2400,false]]){
+        sampleSize.set(width,height);film.onBeforeRender(resize,scene,view)
+        if(uniforms.refraction.value!==expected||!!uniforms.backgroundFrame.value!==expected)throw Error('Unexpected framebuffer at '+width+'x'+height)
+      }
+      if(copied!==2)throw Error('Refraction copies during resize')
+      renderer.render(scene,view)
+      if(uniforms.backgroundFrame.value?.image.width!==innerWidth)throw Error('Refraction did not return after resize')
       sim.settings.wet=false;cabin.update(sim)
       if(film.visible||uniforms.backgroundFrame.value)throw Error('Spray film reset')
+      sim.settings.wet=true;sim.rivals=[]
+      const sideGlass=cabin.root.getObjectByName('door-mirror-lens')
+      function streak(speed,accel,lateral,lat){
+        Object.assign(sim,{speed,accel,lateral,lat})
+        sim.clock+=0.016;cabin.update(sim)
+        const glass=sideGlass.getObjectByName('mirror-droplets').geometry
+        let tilt=0
+        for(let index=0;index<glass.drawRange.count;index++)tilt+=glass.attributes.bead.getZ(index)
+        return tilt
+      }
+      if(!(streak(40,0,0,0)>0&&streak(-12,0,0,0)<0))throw Error('Side mirror rain in reverse')
+      if(!(streak(0,12,0,0)>0&&streak(0,-12,0,0)<0))throw Error('Side mirror rain under braking')
+      if(!(streak(0,0,12,0)>0&&streak(0,0,-12,0)<0))throw Error('Side mirror rain while turning')
+      if(!(streak(0,0,0,12)>0&&streak(0,0,0,-12)<0))throw Error('Side mirror rain while sliding')
       cabin.root.removeFromParent();dispose(cabin.root);cabin.dispose()
     }
     function checkDisplayReflection(car){
@@ -320,6 +446,20 @@ async function inspect(){
       const originalSteer=sim.steer
       const lever=cabin.root.getObjectByName('gear-lever')
       if(!lever)throw Error('Missing gear lever on '+car.name)
+      const boot=cabin.root.getObjectByName('shift-boot')
+      if([38,39,42,43,46,55].includes(car.id)!==Boolean(boot))throw Error('Shift boot type on '+car.name)
+      function checkBoot(){
+        if(!boot)return
+        const {position}=boot.geometry.attributes
+        const axis=new T.Vector3(),count=boot.geometry.parameters.points.length
+        const rally=car.type==='R'
+        for(let index=0;index<position.count;index+=count){
+          axis.fromBufferAttribute(position,index)
+          if(Math.abs(axis.y-(rally?0.008:0))>1e-6||Math.abs(Math.hypot(axis.x,axis.z)-(rally?0.043:0.052))>1e-6)throw Error('Shift boot base moved on '+car.name)
+          axis.fromBufferAttribute(position,index+count-1).sub(lever.position).applyQuaternion(lever.quaternion.clone().invert())
+          if(Math.abs(axis.y-(rally?0.044:0.055))>1e-6||Math.abs(Math.hypot(axis.x,axis.z)-0.00485)>1e-6)throw Error('Shift boot collar detached on '+car.name)
+        }
+      }
       const hand=cabin.root.getObjectByName(car.id===38?'left-grip':'right-grip')
       sim.steer=0.102;sim.gear=2;sim.clock+=0.75;cabin.update(sim)
       sim.clock+=0.51;cabin.update(sim)
@@ -328,6 +468,7 @@ async function inspect(){
       sim.gear=3;sim.clock+=0.3;cabin.update(sim)
       for(const interval of [0.11,0.085,0.08]){
         sim.clock+=interval;cabin.update(sim)
+        checkBoot()
         if([40,41].includes(car.id)&&interval===0.085&&lever.rotation.x<0.23)throw Error('Sequential shift missed on '+car.name)
         const knob=lever.localToWorld(new T.Vector3(0,0.103,0))
         const grip=hand.getWorldPosition(new T.Vector3())
@@ -336,6 +477,22 @@ async function inspect(){
       sim.clock+=0.2;cabin.update(sim);hand.parent.updateMatrix()
       if([40,41].includes(car.id)&&Math.abs(lever.rotation.x)>0.001)throw Error('Sequential lever did not center on '+car.name)
       if(start.elements.some((value,index)=>Math.abs(value-hand.parent.matrix.elements[index])>1e-6))throw Error('Failed to regrip on '+car.name)
+      const reverseTime=sim.reverseTime
+      for(const delay of [0.45,0]){
+        sim.reverseTime=delay;sim.clock+=0.16;cabin.update(sim)
+        sim.clock+=0.195;cabin.update(sim)
+        const knob=lever.localToWorld(new T.Vector3(0,0.103,0))
+        if(hand.getWorldPosition(new T.Vector3()).distanceTo(knob)>1e-6)throw Error('Reverse shift grip on '+car.name)
+        if([40,41].includes(car.id)&&Math.sign(lever.rotation.x)!==(delay?-1:1))throw Error('Sequential reverse motion on '+car.name)
+        sim.clock+=0.32;cabin.update(sim)
+        checkBoot()
+        if(car.id===39){
+          const travel=lever.position.clone().applyQuaternion(lever.quaternion.clone().invert())
+          if(Math.abs(travel.y+(delay?0.008:0))>1e-6||Math.abs(lever.rotation.z-(delay?0.225:0))>1e-6)throw Error('MX-5 push-down reverse lockout')
+        }
+        if(![40,41].includes(car.id)&&Math.sign(lever.rotation.x||lever.position.z)!==(delay&&car.id!==39?1:-1))throw Error('Incorrect manual reverse gate on '+car.name)
+      }
+      sim.reverseTime=reverseTime
       sim.steer=originalSteer;sim.clock+=0.06;cabin.update(sim)
     }
     function checkSignals(cabin,sim){
@@ -572,11 +729,12 @@ async function inspect(){
       const impactX=768*(contacts[0].across-rayBounds.west)/rayBounds.width,impactY=768*(rayBounds.low+rayBounds.height-contacts[0].height)/rayBounds.height
       const frost=ctx.getImageData(Math.floor(impactX)-2,Math.floor(impactY)-2,5,5).data
       if(!frost.some((value,channel)=>channel%4===3&&value>175&&frost[channel-3]>175))throw Error('Missing impact glass frosting')
-      for(const [index,point] of [start,end,fork[1],ring[1]].entries()){
+      for(const point of [start,end,fork[1],ring[1]]){
         const along=(point.across-rayBounds.west)/rayBounds.width,down=(point.height-rayBounds.low)/rayBounds.height
         const alpha=ctx.getImageData(768*along-2,768*(1-down)-2,5,5).data
         if(!alpha.some((value,channel)=>channel%4===3&&value>125))throw Error('Missing shared crack vertex')
-        if(index>=2)continue
+      }
+      for(const [index,point] of [start,crossing[0],end,crossing[1]].entries()){
         const expected=-0.958-0.017*(1-point.across**2)+0.001
         if(Math.abs(pane.position.z+droplets.geometry.attributes.position.getZ(index)-expected)>1e-6)throw Error('Misplaced crack bead')
       }
@@ -594,11 +752,28 @@ async function inspect(){
       const wheel=cabin.root.getObjectByName('steering-wheel')
       const column=cabin.root.getObjectByName('steering-column')
       const up=column.getObjectByName('column-upshift'),down=column.getObjectByName('column-downshift')
+      if(sim.car.id===26){
+        const cluster=wheel.getObjectByName('instrument-cluster')
+        const display=cluster.children.find(child=>child.material.isMeshBasicMaterial&&child.material.map)
+        display.geometry.computeBoundingBox()
+        const size=display.geometry.boundingBox.getSize(new T.Vector3()).multiply(wheel.scale)
+        if(Math.abs(size.x-0.108)>1e-6||Math.abs(size.y-0.0648)>1e-6||!cabin.root.getObjectByName('lst-selector'))throw Error('Jesko controls and SmartCluster dimensions')
+      }
       sim.gear=2;sim.steer=0;sim.clock+=0.23;cabin.update(sim)
       sim.gear=3;sim.steer=0.21;sim.clock+=0.27;cabin.update(sim)
       sim.clock+=0.075;cabin.update(sim)
       if(column.parent!==cabin.root||Math.abs(wheel.rotation.z)<0.9||up.rotation.x<0.14||down.rotation.x!==0)throw Error('Lost fixed paddles')
-      if(cabin.root.getObjectByName('upshift-finger')?.rotation.y!==0)throw Error('Column paddle out of reach')
+      const indexFinger=cabin.root.getObjectByName('upshift-finger')
+      const curl=indexFinger.rotation.y
+      if(sim.car.id===28?!(curl>0&&curl<up.rotation.x):curl!==0)throw Error('Column paddle edge contact on '+sim.car.name)
+      sim.steer=0.22;cabin.update(sim)
+      if(indexFinger.rotation.y!==0)throw Error('Column paddle out of reach on '+sim.car.name)
+      for(const side of [-1,1]){
+        sim.gear+=side;sim.steer=-side*0.008;sim.clock+=0.24;cabin.update(sim)
+        sim.clock+=0.075;cabin.update(sim)
+        const finger=cabin.root.getObjectByName(side>0?'upshift-finger':'downshift-finger')
+        if(finger.rotation.y<0.14)throw Error('Missed column paddle in gentle turn on '+sim.car.name)
+      }
       sim.steer=steer;sim.gear=gear;sim.clock+=0.29;cabin.update(sim)
     }
     function checkDriver(cabin,car){
@@ -664,11 +839,11 @@ async function inspect(){
       }
       wheels.forEach((wheel,index)=>Object.assign(wheel,saved[index]));sim.heave=heave;sim.clock+=0.04;cabin.update(sim)
     }
-    function checkHalo(cabin,car,bonnet){
+    function checkHalo(cabin,car,bonnet,wet){
       if([3,5].includes(car.id))return
       const halo=cabin.root.getObjectByName('formula-halo'),spec=bonnet?.halo
       if(!halo||!spec?.frame?.[-1]?.length||!spec.frame[1]?.length||spec.stem?.length!==2)throw Error('Missing shared Halo geometry on '+car.name)
-      const transform=([east,up,south])=>new T.Vector3(east*1.72,up-0.574,south*1.06-0.4),vertices=[]
+      const transform=([east,up,south])=>new T.Vector3(east*1.72,up-0.574-0.193*T.MathUtils.smoothstep(south,-0.187,0.311),south*1.06-0.4),vertices=[]
       halo.traverse(mesh=>{
         const position=mesh.geometry?.attributes?.position
         if(!position)return
@@ -677,7 +852,9 @@ async function inspect(){
       for(const point of [...spec.frame[-1],...spec.frame[1],...spec.stem].map(transform)){
         if(Math.min(...vertices.map(vertex=>vertex.distanceTo(point)))>0.026)throw Error('Cockpit Halo differs from exterior structure on '+car.name)
       }
-      if(halo.children.length<7)throw Error('Missing Halo fasteners on '+car.name)
+      if(halo.children.length!==4||!halo.children.some(mesh=>mesh.material.color.getHex()===0xa3a6ac&&mesh.geometry.attributes.position.count===384))throw Error('Missing Halo fasteners on '+car.name)
+      const coat=halo.children.find(mesh=>mesh.material.name==='halo-carbon')?.material
+      if(!coat?.clearcoat||Boolean(finishMoisture(coat)?.views)!==wet)throw Error('Halo coating moisture on '+car.name)
     }
     function checkContact(thumb,button,depth){
       const point=new T.Vector3(),skin=thumb.children[0]
@@ -700,7 +877,32 @@ async function inspect(){
       const page=lcd.material.map,{x:width,y:height}=lcd.geometry.boundingBox.getSize(new T.Vector3())
       if(page.image.height!==480||Math.abs(width/height-800/480)>0.00001||Math.abs(Math.hypot(width,height)*wheel.scale.x-4.3*0.0254)>0.00001)throw Error('Formula display format on '+car.name)
       if(leds.count!==15)throw Error('Formula shift light count on '+car.name)
+      const spread=cabin.root.getObjectByName('shift-lights-glow'),originalRev=sim.rev
+      for(const rev of [0.35,0.82,1,0.27]){
+        sim.rev=rev;cabin.update(sim)
+        if(spread?.instanceMatrix!==leds.instanceMatrix||spread.instanceColor!==leds.instanceColor||spread.visible!==(rev>0.56))throw Error('Unsynchronized shift lights on '+car.name)
+      }
+      sim.rev=originalRev;cabin.update(sim)
       const {drsReady,trim,drsRequest,lastPaddle}=sim,context=page.image.getContext('2d')
+      const {reverseTime,speed,gear,steer}=sim
+      const readout=cabin.root.getObjectByName('steering-readout').material.map.image.getContext('2d')
+      const fill=context.fillText,draw=readout.fillText
+      let panelGear,overlayGear
+      context.fillText=function(text,east,down,...args){
+        if(east===112&&down===221)panelGear=String(text)
+        fill.call(this,text,east,down,...args)
+      }
+      readout.fillText=function(text,...args){overlayGear=text.split(' ')[0];draw.call(this,text,...args)}
+      try{
+        sim.gear=1;sim.steer=0.3
+        for(const [velocity,reverseDelay,expected] of [[-1.3,0,'1'],[0,0.43,'R'],[-1.3,0,'1']]){
+          sim.speed=velocity;sim.reverseTime=reverseDelay;sim.clock+=0.13;cabin.update(sim)
+          if(panelGear!==expected||overlayGear!==expected)throw Error('Driver display reverse mismatch on '+car.name+' read '+panelGear+' and '+overlayGear+' expected '+expected)
+        }
+      }finally{
+        delete context.fillText;delete readout.fillText
+        Object.assign(sim,{reverseTime,speed,gear,steer});sim.clock+=0.16;cabin.update(sim)
+      }
       const thumb=cabin.root.getObjectByName('drs-thumb'),button=wheel.getObjectByName('drs-switch')
       sim.drsRequest=undefined
       for(const [ready,ratio,tint] of [[true,0,0xffdf74],[true,1,0x62ffaa],[false,0,0x43454b]]){
@@ -810,9 +1012,191 @@ async function inspect(){
         sim.clock+=0.2;cabin.update(sim)
       }
     }
+    function checkWindscreen(cabin,sim,bonnet){
+      if(![33,34,44].includes(sim.car.id)||!bonnet?.screenSample)return
+      const pane=cabin.root.getObjectByName('windscreen-plane')
+      const lower=bonnet.screenSample(0.68,0.16),upper=bonnet.screenSample(0.68,0.84)
+      const angle=Math.atan2(upper[2]-lower[2],upper[1]-lower[1])
+      if(!pane||Math.abs(pane.rotation.x-angle)>1e-6||angle<=0||angle>=Math.PI/2)throw Error('Windscreen inclination on '+sim.car.name)
+      const band=pane.getObjectByName('windscreen-frit'),drops=pane.getObjectByName('windshield-droplets'),sheet=pane.getObjectByName('windshield-spray')
+      if(!drops||!sheet||band?.material.map.image.height!==224||!pane.getObjectByName('wiper-0')||!pane.getObjectByName('wiper-1'))throw Error('Separated glass layers on '+sim.car.name)
+      const edge=band.geometry.attributes.position,point=new T.Vector3()
+      for(let index=0;index<edge.count;index++){
+        point.fromBufferAttribute(edge,index).applyMatrix4(pane.matrix)
+        if(point.y> -0.12||point.z> -0.77)throw Error('Frit in driving view on '+sim.car.name)
+      }
+      if(!sim.settings.wet)return
+      const {position}=drops.geometry.attributes
+      if(position.count!==1379||drops.geometry.drawRange.count<80)throw Error('Inclined glass water budget on '+sim.car.name)
+      for(let index=0;index<drops.geometry.drawRange.count;index++){
+        point.fromBufferAttribute(position,index)
+        if(Math.abs(point.x+0.45*cabin.eyeOffset)>0.743-0.31*(point.y+0.235)+1e-5)throw Error('Water outside windscreen on '+sim.car.name)
+        point.applyMatrix4(pane.matrix)
+        if(!(point.z< -0.08))throw Error('Water behind eye on '+sim.car.name)
+      }
+    }
+    function checkCabinTrim(cabin,sim){
+      if(![33,34].includes(sim.car.id))return
+      const initial=sim.settings.quality
+      const detail=()=>cabin.root.getObjectByName('cabin-trim-detail')
+      sim.settings.quality=1;cabin.update(sim)
+      if(detail()?.visible)throw Error('Low quality trim on '+sim.car.name)
+      sim.settings.quality=1.5;cabin.update(sim)
+      const group=detail()
+      if(!group?.visible||group.children.length>4)throw Error('Cabin trim batches on '+sim.car.name)
+      const triangles=group.children.reduce((total,child)=>total+child.geometry.attributes.position.count/3,0)
+      if(!(triangles>0&&triangles<=1650))throw Error('Cabin trim budget on '+sim.car.name+' '+triangles)
+      cabin.root.updateMatrixWorld(true)
+      const blockers=[group,...cabin.root.children.filter(node=>node.isMesh&&!node.material.transparent)]
+      const ray=new T.Raycaster(),eye=cabin.root.getWorldPosition(new T.Vector3()),target=new T.Vector3()
+      function visible(mesh,east,up,south){
+        target.set(east,up,south).applyMatrix4(mesh.matrixWorld).sub(eye)
+        ray.far=target.length()-0.0005;ray.set(eye,target.normalize())
+        const hit=ray.intersectObjects(blockers)[0]
+        if(hit)throw Error('Trim obstructs '+mesh.name+' on '+sim.car.name+' at '+hit.point.toArray())
+      }
+      const cluster=cabin.root.getObjectByName('instrument-cluster')
+      for(const side of [-1,1])for(const up of [-0.04,0,0.04])for(const across of [0,0.095,0.177])visible(cluster,side*across,up,0.004)
+      const glass=cabin.root.getObjectByName('door-mirror-lens')
+      for(const part of [-0.68,0,0.68])visible(glass,(glass.userData.radii?.[0]??0.068)*part,0,0)
+      const rs=sim.car.id===33,axis=new T.Vector3(0,1,0),origin=new T.Vector3(-0.44,-0.219,-0.455)
+      const camera=new T.PerspectiveCamera(cabin.fov(16/9),16/9,0.01,4)
+      for(const along of [0.1,0.25,0.5,0.75,0.9]){
+        const bow=Math.sin(along*Math.PI)
+        target.set((along-0.5)*0.112,(rs?-0.007:0.003)*bow,0.013+bow*(rs?0.028:0.021)).applyAxisAngle(axis,0.57).add(origin)
+        const pixel=target.clone().project(camera)
+        if(Math.abs(pixel.x)>1||Math.abs(pixel.y)>1)throw Error('Door pull outside view on '+sim.car.name)
+        target.applyMatrix4(cabin.root.matrixWorld)
+        ray.far=Infinity;ray.set(eye,target.clone().sub(eye).normalize())
+        const hit=ray.intersectObjects(blockers)[0]
+        if(!hit||hit.point.distanceTo(target)>0.001||hit.object.material.color.getHex()!==(rs?0xd71d17:0xa3a6ac))throw Error('Door pull hidden on '+sim.car.name+' at '+along)
+        const finish=hit.object.material
+        if(rs?finish.metalness!==0||finish.roughness<0.9||!finish.bumpMap:finish.metalness<0.6)throw Error('Door pull finish on '+sim.car.name)
+      }
+      sim.settings.quality=1;cabin.update(sim)
+      if(group.visible)throw Error('Cabin trim still visible on '+sim.car.name)
+      sim.settings.quality=2;cabin.update(sim)
+      if(detail()!==group||!group.visible)throw Error('Repeated trim allocation on '+sim.car.name)
+      sim.settings.quality=initial;cabin.update(sim)
+    }
+    function checkDialVisibility(cabin,sim){
+      const {car,steer}=sim
+      if(![29,31,32,36,38,39,48,51,57,58,59].includes(car.id))return
+      sim.steer=0;cabin.update(sim);cabin.root.updateMatrixWorld(true)
+      const steering=cabin.root.getObjectByName('steering-wheel'),cluster=cabin.root.getObjectByName('instrument-cluster')
+      const blockers=[steering,...cabin.root.children.filter(node=>node.isMesh&&!node.material.transparent)]
+      for(const needle of cluster.children.filter(node=>node.name.endsWith('-needle'))){
+        if(needle.children.length!==1||!needle.children[0].isMesh)throw Error(car.name+' unbatched '+needle.name)
+      }
+      const ray=new T.Raycaster(),point=new T.Vector3(),eye=cabin.root.getWorldPosition(new T.Vector3())
+      function checkSightline(target){
+        target.sub(eye);ray.far=target.length()-0.0005;ray.set(eye,target.normalize())
+        const hit=ray.intersectObjects(blockers)[0]
+        if(hit)throw Error(car.name+' obstructed dial at '+hit.point.toArray()+' by '+(hit.object.parent===steering?'wheel':'dash'))
+      }
+      const nsx=car.id===38,spyder=car.id===29,fit=car.id===58,dual=nsx||car.id===59
+      if(nsx)for(const name of ['nsx-power-lamp','nsx-limit-lamp'])checkSightline(cabin.root.getObjectByName(name).getWorldPosition(point))
+      if([32,48,51].includes(car.id)){
+        const [width,height,scale,labels]={
+          32:[1280,400,0.285/1280,[[237,54,102],[1035,54,100],[133,128,90],[1125,308,85],[1035,151,120],[640,350,100]]],
+          48:[1600,442,0.0254*16.8/Math.hypot(1600,442),[[430,158,80],[1170,156,96],[430,227,98],[1170,231,108],[800,108,80],[800,354,100]]],
+          51:[1200,480,0.0254*12.3/Math.hypot(1200,480),[[211,130,98],[990,130,96],[211,229,100],[990,229,96],[211,330,90],[600,407,53]]]
+        }[car.id]
+        for(const [east,down,span] of labels)for(const part of [-1,-0.5,0,0.5,1]){
+          const across=(east+part*span-width/2)*scale,up=(height/2-down)*scale
+          if(car.id===48)point.set(0.788*Math.sin(across/0.79),up,0.79-0.788*Math.cos(across/0.79))
+          else point.set(across,up,car.id===32?0.0036:0)
+          checkSightline(point.applyMatrix4(cluster.matrixWorld))
+        }
+      }else if(car.id===57){
+        for(const radius of [0.04,0.08,0.116])for(let index=0;index<36;index++){
+          const angle=Math.PI*index/18
+          point.set(radius*Math.cos(angle),radius*Math.sin(angle),0.0025)
+          checkSightline(point.applyMatrix4(cluster.matrixWorld))
+        }
+      }else{
+        const spacing=dual?0.10633:car.id===39?0.114:(spyder?398:410)*0.000321
+        for(const side of dual?[-1,1]:[-1,0,1])for(let index=0;index<=36;index++){
+          const radius=dual?0.048:fit?side?0.032:0.046:side?0.04:0.054
+          const angle=Math.PI*(spyder?0.735+1.53*index/36:car.id===59?0.74+1.52*index/36:0.75+1.5*index/36)
+          const across=fit?(side<0?-381:side*380)*0.000269:side*spacing
+          point.set(across+radius*Math.cos(angle),-radius*Math.sin(angle),0.0065)
+          checkSightline(point.applyMatrix4(cluster.matrixWorld))
+        }
+      }
+      sim.steer=steer;cabin.update(sim)
+    }
+    function checkLiveDials(cabin,sim){
+      const {car,rev,speed,boost,energy}=sim
+      if(![29,31,36,58,59].includes(car.id))return
+      const spyder=car.id===29,nismo=car.id===36,corolla=car.id===59
+      const speedRange={29:350,31:400,36:360,58:220,59:200}[car.id]
+      const temperatures=sim.wheels.map(wheel=>wheel.brakeTemp)
+      const tach=cabin.root.getObjectByName('tach-needle'),speedometer=cabin.root.getObjectByName('speed-needle')
+      const auxiliary=cabin.root.getObjectByName('aux-needle')
+      function expectAngle(needle,fraction){
+        const position=Math.min(1,Math.max(0,fraction))
+        const target=-Math.PI*(spyder?0.735+1.53*position:corolla?0.74+1.52*position:0.75+1.5*position)
+        if(!(Math.abs(needle.rotation.z-target)<1e-6))throw Error(car.name+' wrong '+needle.name+' at '+fraction)
+      }
+      for(const [rpm,velocity,demand] of [[1200,-12,0],[4300,122,0.42],[7800,236,0.88],[9200,413,1.2]]){
+        sim.rev=rpm/car.rpm;sim.speed=velocity/3.6
+        if(nismo)sim.boost=demand
+        if(car.id===31)sim.wheels.forEach((wheel,index)=>wheel.brakeTemp=index===2?demand*1000:0)
+        const regen=velocity===236
+        if(spyder)sim.energy={...energy,driveKW:regen?0:demand*energy.peak/1000,regenKW:regen?demand*energy.recovery/1000:0}
+        sim.clock+=0.008;cabin.update(sim)
+        expectAngle(tach,rpm/(spyder?10000:8000))
+        expectAngle(speedometer,Math.abs(velocity)/speedRange)
+        if(car.id<58)expectAngle(auxiliary,demand)
+        if(spyder&&auxiliary.userData.enamel.getHex()!==(regen?0x49eeb2:0xb9f947))throw Error('918 net power direction')
+      }
+      sim.wheels.forEach((wheel,index)=>wheel.brakeTemp=temperatures[index])
+      Object.assign(sim,{speed,rev,boost,energy});sim.clock+=0.05;cabin.update(sim)
+    }
+    function checkNsxDials(cabin,sim){
+      const {speed,steer,rev,gear,shift,reverseTime,throttle}=sim
+      const tach=cabin.root.getObjectByName('tach-needle'),speedometer=cabin.root.getObjectByName('speed-needle')
+      const power=cabin.root.getObjectByName('nsx-power-lamp'),limit=cabin.root.getObjectByName('nsx-limit-lamp')
+      const steering=cabin.root.getObjectByName('steering-wheel')
+      const angle=fraction=>-Math.PI*(0.75+1.5*Math.min(1,fraction))
+      sim.steer=0
+      for(const [rpm,ratio,velocity,green,red,opening=17,changing=0,reverse=0] of [
+        [6800,1,30,0,0],[6900,1,35,1,0],[7100,1,40,2,0],[7300,1,45,2,1],
+        [7500,1,48,2,2],[7500,2,90,2,2],[7500,3,150,2,1],[7700,3,160,2,2],
+        [7700,4,200,0,0,16],[7700,5,230,0,0,90,0.15],[7900,1,-7,0,0,90,0,0.5],
+        [8100,0,0,0,0,90],[9100,6,330,2,2,90]
+      ]){
+        Object.assign(sim,{gear:ratio,rev:rpm/sim.car.rpm,speed:velocity/3.6,throttle:opening/90,shift:changing,reverseTime:reverse})
+        sim.clock=Math.ceil(sim.clock)+0.025
+        for(let phase=0;phase<2;phase++){
+          cabin.update(sim)
+          if(Math.abs(tach.rotation.z-angle(rpm/9000))>1e-6||Math.abs(speedometer.rotation.z-angle(Math.abs(velocity)/320))>1e-6)throw Error('NSX-R analogue dials')
+          if(power.material.color.getHex()!==(green>phase?0x4aff67:0x231e1d)||limit.material.color.getHex()!==(red>phase?0xff3122:0x231e1d))throw Error('NSX-R shift lamps at '+rpm+' rpm in gear '+ratio+', phase '+phase)
+          sim.clock+=0.125
+        }
+      }
+      const width=new T.Box3().setFromObject(steering,true).getSize(new T.Vector3()).x
+      if(Math.abs(width-0.36)>0.001)throw Error('NSX-R steering width '+width)
+      Object.assign(sim,{speed,steer,rev,gear,shift,reverseTime,throttle})
+      sim.clock+=1;cabin.update(sim);sim.clock+=0.5;cabin.update(sim)
+    }
     function checkRoadsterDials(cabin,sim){
       const tach=cabin.root.getObjectByName('tach-needle'),speed=cabin.root.getObjectByName('speed-needle')
       const initial={speed:sim.speed,rev:sim.rev,lap:sim.lap,progress:sim.progress}
+      const readout=cabin.root.getObjectByName('steering-readout'),seatView=view.clone(),steer=sim.steer
+      sim.steer=0
+      for(const [lift,reach,fov,visible] of [[0,0,65,false],[0.09,-0.06,65,true],[0.09,-0.06,48,false],[-0.04,0.12,65,true],[0,0,65,false]]){
+        seatView.position.set(0,lift,reach);seatView.fov=fov;seatView.updateProjectionMatrix()
+        cabin.renderMirror(renderer,rearScene,view,vehicle,525,seatView.position,seatView)
+        cabin.update(sim)
+        if(readout.visible!==visible)throw Error('MX-5 gauge visibility at seat '+lift+', '+reach+', '+fov)
+      }
+      sim.steer=steer
+      const steering=cabin.root.getObjectByName('steering-wheel')
+      const width=new T.Box3().setFromObject(steering,true).getSize(new T.Vector3()).x
+      if(Math.abs(width-0.366)>0.001)throw Error('MX-5 steering width '+width)
+      if(Math.abs(speed.position.x*speed.parent.scale.x-0.09878)>0.0001)throw Error('MX-5 speedometer offset')
       const angle=fraction=>-Math.PI*(0.75+1.5*Math.min(1,fraction))
       for(const [rpm,velocity] of [[0,0],[7000,144],[7500,-3],[8100,262]]){
         sim.speed=velocity/3.6;sim.rev=rpm/sim.car.rpm;sim.clock+=0.008;cabin.update(sim)
@@ -832,6 +1216,31 @@ async function inspect(){
       }finally{
         ctx.fillText=draw;Object.assign(sim,initial);sim.clock+=0.05;cabin.update(sim)
       }
+    }
+    function checkWheelView(cabin,sim,car){
+      const steering=cabin.root.getObjectByName('steering-wheel'),cluster=cabin.root.getObjectByName('instrument-cluster')
+      if(cluster.parent!==steering)return
+      const seatView=view.clone(),readout=cabin.root.getObjectByName('steering-readout'),steer=sim.steer
+      const panel=cluster.children.find(mesh=>mesh.material?.map?.image.width>=600)
+      const point=new T.Vector3()
+      let time=170
+      sim.steer=0
+      for(const [lift,reach,tilt,fov] of [[0,0,0],[9,-6,5],[9,-6,5,45],[-4,12,-5],[0,0,0]]){
+        seatView.aspect=16/9;seatView.fov=fov??cabin.fov(16/9,{lift,reach,tilt})
+        seatView.position.set(0,lift/100,reach/100);seatView.rotation.x=tilt*Math.PI/180;seatView.updateProjectionMatrix()
+        time+=40;cabin.renderMirror(renderer,rearScene,view,vehicle,time,seatView.position,seatView)
+        cabin.update(sim);panel.updateWorldMatrix(true,false)
+        const {position}=panel.geometry.attributes
+        let edge=0
+        for(let index=0;index<position.count;index++){
+          point.fromBufferAttribute(position,index).applyMatrix4(panel.matrixWorld).project(seatView)
+          edge=Math.max(edge,Math.abs(point.y),Math.abs(point.x))
+        }
+        if(seatView.fov<60||edge<0.93){
+          if(readout.visible)throw Error('Duplicate seat readout on '+car.name)
+        }else if(edge>=1&&(!readout.visible||readout.material.opacity<0.9))throw Error('Offscreen steering display on '+car.name)
+      }
+      sim.steer=steer;cabin.update(sim)
     }
     function checkPressureLamp(cabin,sim){
       const cluster=cabin.root.getObjectByName('instrument-cluster')
@@ -928,6 +1337,15 @@ async function inspect(){
           cabin.renderMirror(renderer,rearScene,view,vehicle,now+16)
           const expected=quality<1.5?1:threeMirrors?3:2
           if(calls.length!==expected||new Set(calls.map(call=>call.target)).size!==expected)throw Error('Mirror count on '+car.name)
+          if(quality>1&&[6,33,44].includes(car.id)){
+            const released=new Set(),record=event=>released.add(event.target)
+            for(const {target} of calls)target.addEventListener('dispose',record)
+            cabin.root.userData.releaseMirrorTargets()
+            for(const {target} of calls)target.removeEventListener('dispose',record)
+            if(released.size!==expected)throw Error('Unreleased mirror on '+car.name)
+            calls.length=0;cabin.renderMirror(renderer,rearScene,view,vehicle,now+17)
+            if(calls.length!==expected||calls.some(({target})=>!released.has(target)))throw Error('Stale mirror after recovery on '+car.name)
+          }
           const sides=calls.filter(call=>Math.abs(call.aim.x)>0.1)
           if(sides.some(({camera,aim})=>Math.sign(camera.position.x)!==Math.sign(aim.x)||aim.z<=0))throw Error('Reversed camera on '+car.name)
           if(quality>1&&mounts&&car.id!==31)for(const {camera,aim} of sides){
@@ -1148,6 +1566,72 @@ async function inspect(){
         }
       }finally{renderer.render=original}
     }
+    const mirrorCars=[0,2,6,7,8,9,10,11,12,13,14,15,23,28,31,32,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,51,55,56,57,58,59,60,61]
+    function checkFov(cabin,car){
+      const desktop=cabin.fov(16/9),portrait=cabin.fov(9/16)
+      if(!(desktop>=65&&desktop<=70&&cabin.fov(844/390)===65&&Math.abs(portrait-Math.atan(0.58*16/9)*360/Math.PI)<1e-6))throw Error('Cabin framing on '+car.name)
+      const point=new T.Vector3(),projection=new T.Matrix4(),camera=view.clone()
+      cabin.root.updateMatrixWorld()
+      const mirrors=['door-mirror-lens','formula-mirror-lens','fender-mirror-lens'].flatMap(name=>cabin.root.getObjectsByProperty('name',name)).filter(lens=>lens.parent.visible)
+      const seat={}
+      for(const lift of [-4,0,9])for(const reach of [-6,0,12])for(const tilt of [-5,0,5]){
+        Object.assign(seat,{lift,reach,tilt})
+        camera.position.set(0,lift/100,reach/100);camera.rotation.x=tilt*Math.PI/180;camera.updateMatrixWorld()
+        if(cabin.fov(9/16,seat)!==portrait)throw Error('Portrait changed on '+car.name)
+        for(const aspect of [16/9,844/390]){
+          camera.aspect=aspect;camera.fov=cabin.fov(aspect,seat);camera.updateProjectionMatrix()
+          if(!(camera.fov>=65&&camera.fov<=78))throw Error('Seat FOV on '+car.name)
+          for(const lens of mirrors){
+            const {position}=lens.geometry.attributes
+            projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(lens.matrixWorld)
+            for(let index=0;index<position.count;index++){
+              point.fromBufferAttribute(position,index).applyMatrix4(projection)
+              if(Math.abs(point.x)>1||Math.abs(point.y)>1)throw Error('Cropped driver mirror on '+car.name+' '+JSON.stringify(seat)+' at '+camera.fov+'°')
+            }
+          }
+        }
+      }
+      if(cabin.fov(16/9)!==desktop)throw Error('Seat reset on '+car.name)
+    }
+    if(probe){
+      checkSprayFilm(cars[44])
+      let total=0,mirrors=0
+      function checkResources(car){
+        const model=buildVehicle(car,car.color),bonnet=model.body.userData.bonnet,cabin=cockpit(car,bonnet)
+        if(cabin.root.getObjectByName('cabin-trim-detail'))throw Error('Eager trim allocation on '+car.name)
+        checkFov(cabin,car)
+        const drops=cabin.root.getObjectByName('windshield-droplets'),sheet=cabin.root.getObjectByName('windshield-spray')
+        for(const wet of [false,true]){
+          const sim=new Drive(path,car,{assist:true,stability:true,wet})
+          sim.clock=2;cabin.updateWipers(sim,false)
+          if(drops.geometry.attributes.position||sheet.geometry.index)throw Error('Exterior allocated wet geometry on '+car.name)
+          cabin.updateWipers(sim,true);cabin.update(sim)
+          const positions=drops.geometry.attributes.position,indices=sheet.geometry.index
+          if(!!positions!==wet||!!indices!==wet)throw Error('Wet geometry lifecycle on '+car.name)
+          checkWindscreen(cabin,sim,bonnet)
+          checkCabinTrim(cabin,sim)
+          checkDialVisibility(cabin,sim)
+          checkLiveDials(cabin,sim)
+          if(car.id===38){checkNsxDials(cabin,sim);checkGrip(cabin,sim,car)}
+          if(car.id===39)checkRoadsterDials(cabin,sim)
+          checkWheelView(cabin,sim,car)
+          if(mirrorCars.includes(car.id)){checkMirrors(cabin,sim,car,bonnet?.mirrors);mirrors++}
+          if(wet){
+            if(car.type==='F'){
+              const lenses=cabin.root.getObjectsByProperty('name','mirror-droplets')
+              if(lenses.length!==2||lenses[0].material!==lenses[1].material||lenses[0].material===drops.material||lenses[0].material.uniforms.backgroundFrame!==drops.material.uniforms.backgroundFrame)throw Error('Helmet and side glass projection on '+car.name)
+            }
+            sim.settings.wet=false;cabin.update(sim)
+            sim.settings.wet=true;sim.clock+=0.1;cabin.update(sim)
+            if(positions!==drops.geometry.attributes.position||indices!==sheet.geometry.index)throw Error('Repeated wet geometry allocation on '+car.name)
+          }
+          total++
+        }
+        dispose(cabin.root);cabin.dispose();dispose(model.root)
+      }
+      for(const car of allCars?cars:[2,6,29,31,32,33,34,36,38,39,44,48,51,57,58,59].map(index=>cars[index])){checkResources(car);globalThis.gc?.()}
+      return {mode:'Node geometry only',total,mirrors}
+    }
     if(INTERIOR_RACE)window.race=async({carId,trackId,wet,cracked,distance,drs})=>{
       const {racetrack}=await import('./world.js')
       const path=route(tracks.find(track=>track.id===trackId)),car=cars[carId]
@@ -1155,6 +1639,7 @@ async function inspect(){
       const sim=new Drive(path,car,settings),rig=buildVehicle(car,car.color)
       const world=racetrack(path,{...settings,speeds:sim.limits}),cabin=cockpit(car,rig.body.userData.bonnet)
       const camera=new T.PerspectiveCamera(65,view.aspect,0.06,2600)
+      view.fov=cabin.fov(view.aspect);view.updateProjectionMatrix()
       renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.09
       renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap
       scene.environment=world.environment;scene.background=null;scene.add(cabin.root)
@@ -1234,16 +1719,35 @@ async function inspect(){
       }else renderer.render(world,camera)
       cabin.update(sim);cabin.renderMirror(renderer,world,camera,rig.root,100,view.position,view);cabin.update(sim)
       renderer.autoClear=false;renderer.clearDepth();renderer.render(scene,view)
+      const sample=view.clone(),frame=new T.WebGLRenderTarget(128,54)
+      sample.setViewOffset(innerWidth,innerHeight,innerWidth*0.35,innerHeight*0.63,innerWidth*0.3,innerHeight*0.37)
+      function drawCockpit(){
+        const pixels=new Uint8Array(128*54*4)
+        renderer.clear();renderer.render(scene,sample)
+        renderer.readRenderTargetPixels(frame,0,0,128,54,pixels)
+        return pixels
+      }
+      const originalSteer=sim.steer
+      renderer.setRenderTarget(frame)
+      const straight=drawCockpit()
+      sim.steer=originalSteer+(originalSteer>0?-0.063:0.063);cabin.update(sim)
+      const turned=drawCockpit()
+      sim.steer=originalSteer;cabin.update(sim)
+      renderer.setRenderTarget(null);frame.dispose()
+      let movement=0
+      for(let index=0;index<straight.length;index+=4)if(Math.abs(straight[index]-turned[index])>15)movement++
+      if(movement<24)throw Error('Steering did not move cockpit pixels on '+car.name)
       const display=cabin.root.getObjectByName('rear-traffic')
       if(display&&!rolling&&!display.visible)throw Error('No rivals shown at the start')
-      return {car:car.name,track:path.track.title,station:sim.progress,side:sim.side,speed:sim.speed*3.6,markers:display?.geometry.drawRange.count/3||0,cracks:sim.damage.windshieldHits?.length??0,spray}
+      return {car:car.name,track:path.track.title,station:sim.progress,side:sim.side,speed:sim.speed*3.6,movement,markers:display?.geometry.drawRange.count/3||0,cracks:sim.damage.windshieldHits?.length??0,spray}
     }
     window.check=({all,exteriors,cracked,carId})=>{
-      if(all){checkSpray(cars[2]);checkSprayFilm(cars[44]);checkTunnel(cars[13]);checkTunnel(cars[44]);checkTunnelFinish(cars[6]);checkCameraExposure(cars[7]);checkAntiGlare(cars[44]);checkVentReflection(cars[33]);checkDisplayReflection(cars[2])}
+      if(all){checkVisor(cars[2]);checkSpray(cars[2]);checkSprayFilm(cars[44]);checkTunnel(cars[13]);checkTunnel(cars[44]);checkTunnelFinish(cars[6]);checkCameraExposure(cars[7]);checkAntiGlare(cars[44]);checkVentReflection(cars[33]);checkDisplayReflection(cars[2])}
       let total=0,drawCalls=0,triangles=0,shifts=0,displays=0,gauges=0,mirrors=0
       for(const car of all?cars:[cars[carId]]){
         const model=exteriors||car.type==='F'||[6,13,15,23,25,33,34,38,39,40,42,44,47,54,58].includes(car.id)||car.id===carId?buildVehicle(car,car.color):null
         const bonnet=model?.body.userData.bonnet,cabin=cockpit(car,bonnet)
+        checkFov(cabin,car)
         if([1,2,4].includes(car.id)){
           const braces=cabin.root.getObjectsByProperty('name','mirror-braces')
           if(braces.length!==2)throw Error('Missing formula mirror braces on '+car.name)
@@ -1320,14 +1824,20 @@ async function inspect(){
           }
           if([1,2,4].includes(car.id)){checkSteering(cabin,sim,car);displays++}
           if(!wet)checkRange(cabin,sim,car)
-          if(car.type==='F'){checkWishbones(cabin,sim,car,bonnet);checkHalo(cabin,car,bonnet)}
+          if(car.type==='F'){checkWishbones(cabin,sim,car,bonnet);checkHalo(cabin,car,bonnet,wet)}
           if(car.type==='F'&&sim.wiperPhase!==0)throw Error('Unexpected wiper on '+car.name)
           if(car.type==='G')checkGT(cabin,sim,car)
           if(car.type==='P'&&car.id!==11)checkEndurance(cabin,sim,car)
           if(car.type==='G'||car.type==='P'&&car.id!==11||car.id===40)checkShoulders(cabin,sim,car)
           if([6,15,40,45,52].includes(car.id))checkPressures(cabin,sim,car)
           if(car.id===44)checkPressureLamp(cabin,sim)
+          checkWindscreen(cabin,sim,bonnet)
+          checkCabinTrim(cabin,sim)
+          checkDialVisibility(cabin,sim)
+          checkLiveDials(cabin,sim)
+          if(car.id===38)checkNsxDials(cabin,sim)
           if(car.id===39)checkRoadsterDials(cabin,sim)
+          checkWheelView(cabin,sim,car)
           if([3,5,11,12,13,14,31,38,39,40,41,42,43,46,55].includes(car.id)){checkGrip(cabin,sim,car);shifts++}
           if(car.type==='R'){
             const book=cabin.root.getObjectByName('rally-roadbook')
@@ -1338,7 +1848,7 @@ async function inspect(){
             sim.clock+=0.11;sim.progress=progress;cabin.update(sim)
           }
           if(car.type==='C'||[3,5,11].includes(car.id))gauges+=checkDials(cabin,sim,car)
-          if(car.id===28)checkColumn(cabin,sim)
+          if(car.id===28||car.id===26)checkColumn(cabin,sim)
           if(car.id===44)checkFracture(cabin,sim,car,bonnet.screenSample)
           if([33,60,61].includes(car.id)){
             checkFlatSix(cabin,sim,car.id)
@@ -1353,12 +1863,12 @@ async function inspect(){
             const wheel=cabin.root.getObjectByName('steering-wheel'),inset=wheel.getObjectByName('wheel-display')
             if((car.id===50)!==Boolean(inset))throw Error('Wheel instrumentation on '+car.name)
           }
-          if([0,2,6,7,8,9,10,11,12,13,14,15,23,28,31,32,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,51,55,56,57,58,59,60,61].includes(car.id)){checkMirrors(cabin,sim,car,bonnet?.mirrors);mirrors++}
+          if(mirrorCars.includes(car.id)){checkMirrors(cabin,sim,car,bonnet?.mirrors);mirrors++}
           if([58,59].includes(car.id)&&cabin.root.getObjectByName('shift-lights'))throw Error('Unexpected shift lights on CVT')
           const dimensions={
             28:[['instrument-cluster',12.3]],33:[['center-console',10.9]],
             35:[['instrument-cluster',12.3],['center-console',8.4],['passenger-display',9.1]],
-            36:[['center-console',8]],37:[['center-console',8.8]],
+            36:[['center-console',8]],37:[['center-console',8.8]],39:[['center-console',8.8]],
             44:[['instrument-cluster',12.3],['center-console',14.9]],
             45:[['instrument-cluster',12.3],['center-console',10.1],['lower-console',8.6]],
             47:[['instrument-cluster',7.1],['center-console',16.1]],
@@ -1443,7 +1953,7 @@ async function inspect(){
             sim.settings.quality=1.5;cabin.update(sim)
             renderer.render(scene,view)
             const image=uniforms.backgroundFrame.value?.image
-            if(wet&&(!uniforms.refraction.value||image?.width!==1536||image.height!==864))throw Error('Missing droplet refraction on '+car.name)
+            if(wet&&(!uniforms.refraction.value||image?.width!==innerWidth||image.height!==innerHeight))throw Error('Missing droplet refraction on '+car.name)
             if(!wet&&image)throw Error('Unexpected dry windshield texture')
             drawCalls=renderer.info.render.calls;triangles=renderer.info.render.triangles
             sim.settings.quality=1;cabin.update(sim)
@@ -1483,10 +1993,35 @@ async function inspect(){
       }
       return {total,triangles,drawCalls,shifts,displays,gauges,mirrors}
     }
+}
+
+async function inspect(){
+  if(process.argv.includes('--resources')){
+    console.log(await resources(process.argv.includes('--all')))
+    return
+  }
+  const {chromium}=require('playwright-core'),{buildSync}=require('esbuild')
+  const race=process.argv.includes('--race')
+  const mobile=process.argv.includes('--mobile')
+  const bundle=buildSync({stdin:{contents:`
+    import * as T from 'three'
+    import {cars,tracks,route} from './catalog.js'
+    import {Drive} from './drive.js'
+    import {aeroLoads} from './aero.js'
+    import {roadFrame} from './road-frame.js'
+    import {cockpit} from './cockpit.js'
+    import {deformation} from './crumple.js'
+    import {finishMoisture} from './vehicle-finish.js'
+    import {prototypeBody} from './prototypes.js'
+    import {steeringLock,steeringTravel} from './steering.js'
+    import {sampleSpray,sampledWash} from './weather-cover.js'
+    import {vehicle as buildVehicle,dispose} from './models.js'
+    ${cabinChecks}
+    cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight)
   `,resolveDir:__dirname},define:{INTERIOR_RACE:String(race)},bundle:true,write:false,target:'es2022'}).outputFiles[0].text
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
-    const page=await browser.newPage({viewport:{width:1536,height:864}})
+    const page=await browser.newPage({viewport:mobile?{width:844,height:390}:{width:1536,height:864},hasTouch:mobile})
     page.on('console',entry=>{if(entry.type()==='error'){process.exitCode=1;console.error(entry.text())}})
     await page.addScriptTag({content:bundle})
     const carId=Number(process.argv.find(arg=>arg.startsWith('--car='))?.split('=')[1]??27)
@@ -1497,7 +2032,17 @@ async function inspect(){
     console.log(await page.evaluate(options=>options.race?window.race(options):window.check(options),options))
     const prefix=carId===27?'chiron':'cabin-'+carId
     const variant=race?'-race-'+trackId+(distance===undefined?'':'-'+distance)+(options.wet?'-rain':'')+(options.cracked?'-glass':'')+(options.drs?'-drs':''):options.cracked?'-glass':'-seat'
-    await page.screenshot({path:prefix+variant+'.jpg',quality:94})
+    const frame=await page.evaluate(()=>{
+      const canvas=document.querySelector('canvas'),sample=document.createElement('canvas')
+      sample.width=96;sample.height=54
+      const context=sample.getContext('2d');context.drawImage(canvas,0,0,96,54)
+      const colors=new Set(),pixels=context.getImageData(0,0,96,54).data
+      for(let offset=0;offset<pixels.length;offset+=4)colors.add((pixels[offset]>>4)*256+(pixels[offset+1]>>4)*16+(pixels[offset+2]>>4))
+      if(colors.size<10||canvas.clientWidth!==innerWidth||canvas.clientHeight!==innerHeight)throw Error('Empty or misframed cockpit')
+      return {width:canvas.width,height:canvas.height,colors:colors.size}
+    })
+    console.log(frame)
+    await page.screenshot({path:prefix+variant+(mobile?'-mobile':'')+'.jpg',quality:94})
   }finally{await browser.close()}
 }
 inspect().catch(error=>{console.error(error);process.exitCode=1})

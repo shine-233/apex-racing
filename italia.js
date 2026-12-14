@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {aperture,coachTools,marking,mirrorMount,steel,windscreenArms} from './coachkit.js'
+import {aperture,coachTools,marking,ovalMirror,sillTray,steel,windscreenArms,roadHandle,roadScreen,roadWindow} from './coachkit.js'
 
 const mix=(start,finish,amount)=>start+(finish-start)*amount
 const clamp=value=>Math.max(0,Math.min(1,value))
@@ -52,7 +52,8 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     glass.metalness=0.326;glass.roughness=0.086;glass.color.set(0x233947)
   }
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>4)
-  if(chassis){chassis.scale.z=0.89;chassis.scale.x=0.707;chassis.position.y=0.127}
+  const frontInside=0.535
+  if(chassis){chassis.scale.z=0.89;chassis.scale.x=2*frontInside/chassis.geometry.parameters.width;chassis.position.y=0.127}
   const axle=car.base/2,nose=-2.363,tail=nose+car.length-0.015,floor=0.108
   const dark=(color,metalness,roughness)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
   const carbon=dark(0x202329,0.54,0.32),cavity=dark(0x040506,0.05,0.92),lamp=dark(0x253137,0.66,0.145)
@@ -76,7 +77,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
   const wire=(material,points,radius,count=16)=>{
     const straight=points.length===2
     const path=straight?new T.LineCurve3(...points.map(vec)):new T.CatmullRomCurve3(points.map(vec))
-    add(material,new T.TubeGeometry(path,straight?1:low?Math.max(3,Math.round(count/3)):count,radius,low?4:radius<0.005?5:8,false))
+    return add(material,new T.TubeGeometry(path,straight?1:low?Math.max(3,Math.round(count/3)):count,radius,low?4:radius<0.005?5:8,false))
   }
   const strip=(material,sample,radius,count=21)=>wire(material,series(count,sample),radius,count)
   const ellipsoid=(material,position,size)=>{
@@ -117,14 +118,18 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     const warp=0.237*hump((depth+1.164)*1.706)-0.037*hump((depth-1.583)*1.961)
     return [side*width*across,level-roll+rise,depth+across**2*warp]
   }
+  const reach=depth=>0.828-0.057*ease((depth-0.637)/1.11)
   const pillar=(side,depth,ratio,push=0)=>{
-    const start=roof(side,depth,1),end=top(side,start[2],0.828-0.057*ease((depth-0.637)/1.11))
+    const start=roof(side,depth,1),end=top(side,start[2],reach(depth))
     const point=blend(start,end,ratio)
     const fin=0.074*hump((depth-1.201)/0.463)*hump((ratio-0.314)/0.203)
     point[0]+=side*(push+0.016*wave(ratio))
     point[1]+=wave(ratio)*(0.012+fin)
     return point
   }
+  const frames=roadWindow({black,low},windowUV,66,30)
+  frames.frame(tools,pillar)
+  const endPost=windowUV(0.789,1)[0]
   for(const side of [-1,1]){
     loft(paint,166,43,(along,ratio)=>{
       const depth=mix(nose,tail,along)
@@ -137,32 +142,38 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
         return flank(side,depth,mix(belt(depth),floor,ratio))
       })
     }
+    sillTray(tools,carbon,tools.grate,side,flank,floor,-axle+0.375,axle-0.393,low)
     for(const end of [-1,1]){
       const center=end*axle,arch=end<0?0.375:0.393,level=end<0?0.336:0.357
-      const wheelArc=(ratio,offset=0,push=0)=>flank(side,center-(arch+offset)*Math.cos(Math.PI*ratio),level+(arch+offset)*wave(ratio),push)
-      loft(paint,65,12,(along,ratio)=>{
+      const inside=end<0?frontInside:0.558
+      const height=(ratio,offset=0)=>level+(arch+offset)*wave(ratio)+(end<0?0.008*ease(wave(ratio)/0.65):0)
+      const wheelArc=(ratio,offset=0,push=0)=>flank(side,center-(arch+offset)*Math.cos(Math.PI*ratio),height(ratio,offset),push)
+      loft(paint,66,12,(along,ratio)=>{
         const depth=center-arch*Math.cos(Math.PI*along)
-        return flank(side,depth,mix(belt(depth),level+arch*wave(along),ratio))
-      })
-      loft(paint,65,5,(along,ratio)=>wheelArc(along,0.022*ratio,0.002+0.004*wave(ratio)))
+        return flank(side,depth,mix(belt(depth),height(along),ratio))
+      }).name='wheel-fender'
+      const lip=(along,ratio)=>wheelArc(along,0.022*ratio,0.002+0.004*wave(ratio))
+      loft(paint,66,5,lip).name='wheel-lip'
       const liner=(along,ratio)=>{
-        const point=wheelArc(along)
-        point[0]=mix(point[0],side*0.558,ratio)
+        const point=lip(along,0)
+        point[0]=mix(point[0],side*inside,ratio)
+        const ceiling=deckLevel(point[2],Math.abs(point[0])/halfWidth(point[2]))-0.009
+        point[1]+=Math.min(0.069*wave(along)**0.57,ceiling-point[1])*ease(ratio/0.061)
         return point
       }
-      loft(cavity,65,2,liner)
-      loft(cavity,65,3,(along,ratio)=>{
+      loft(cavity,66,15,(along,ratio)=>liner(along,ratio**2.35)).name='wheel-liner'
+      loft(cavity,66,3,(along,ratio)=>{
         const point=liner(along,1)
-        point[1]=mix(0.102,point[1]+0.006,ratio)
+        point[1]=mix(0.102,point[1],ratio)
         return point
-      })
+      }).name='wheel-back'
       for(const edge of [-1,1]){
         const depth=center+arch*edge
-        loft(cavity,2,6,(along,ratio)=>{
-          const point=flank(side,depth,mix(floor,level,ratio))
-          point[0]=mix(point[0],side*0.558,along)
+        loft(cavity,15,6,(along,ratio)=>{
+          const point=flank(side,depth,mix(floor,level,ratio),0.002*ratio)
+          point[0]=mix(point[0],side*inside,along**2.35)
           return point
-        })
+        }).name='wheel-throat'
         wire(paint,[flank(side,depth,floor),flank(side,depth,level)],0.008)
       }
     }
@@ -177,7 +188,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
       strip(black,along=>pane(along,boundary),0.010,44)
       strip(black,along=>pane(boundary,along),0.010,36)
     }
-    strip(black,ratio=>pane(mix(0.917,0.789,ratio),ratio),0.022,24)
+    frames.post(tools,pillar,side,windowUV(0.917,0)[0],endPost,0.044)
     strip(black,ratio=>roof(side,mix(-1.143,-0.207,ratio),1),0.012,28)
     strip(black,ratio=>roof(side,mix(0.63,1.884,ratio),1),0.018,40)
     const sill=(along,across)=>{
@@ -192,22 +203,28 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
     loft(carbon,34,8,shoulderVent)
     if(!low){
       for(let bar=1;bar<9;bar++)strip(black,ratio=>shoulderVent(bar/9,ratio),0.006,8)
-      const lineOfDoor=[[-0.773,0.696],[-0.816,0.617],[-0.839,0.396],[-0.786,0.254],[-0.585,0.227],[-0.116,0.223],[0.328,0.261],[0.524,0.341],[0.605,0.492],[0.612,0.665],[0.61,0.749]]
-      const outline=new T.CatmullRomCurve3(lineOfDoor.map(([depth,height])=>new T.Vector3(depth,height,0)))
-      strip(black,ratio=>{const point=outline.getPoint(ratio);return flank(side,point.x,point.y,0.001)},0.0024,84)
-      for(const [depth,amount] of [[-0.773,0.696],[0.61,0.749]]){
-        strip(black,ratio=>flank(side,depth,mix(amount,belt(depth),ratio),0.001),0.002,9)
-        strip(black,ratio=>top(side,depth,mix(1,0.819,ratio),0.0015),0.002,20)
+      const joint=(points,name)=>{
+        const outline=new T.CatmullRomCurve3(points.map(([depth,height])=>new T.Vector3(depth,height,0)))
+        strip(black,ratio=>{const point=outline.getPoint(ratio);return flank(side,point.x,point.y,0.002)},0.0024,38).name=name
       }
-      ellipsoid(black,flank(side,0.458,0.659,0.003),[0.01,0.017,0.068])
-      ellipsoid(paint,flank(side,0.469,0.665,0.013),[0.013,0.01,0.075])
+      const left=[-0.585,0.227],right=[0.328,0.261]
+      joint([left,[-0.786,0.254],[-0.839,0.396],[-0.816,0.617],[-0.773,belt(-0.773)]],'door-edge')
+      joint([right,[0.524,0.341],[0.605,0.492],[0.612,0.665],[0.61,belt(0.61)]],'door-edge')
+      joint([left,[-0.116,0.223],right],'door-sill')
+      for(const [depth,amount] of [[-0.773,0],[0.61,0.789]]){
+        const [station,opening]=windowUV(amount,1),landing=roof(side,station,1)[2]
+        strip(black,ratio=>{
+          const point=top(side,mix(depth,landing,ease(ratio)),mix(1,reach(station),ratio**1.72))
+          point[0]+=0.002*side
+          return point
+        },0.0024,20).name='door-shoulder'
+        strip(black,ratio=>pillar(side,station,mix(1,opening,ratio),0.002),0.0024,10).name='door-frame'
+      }
+      roadHandle({paint,black,low},tools,flank,side,0.389,0.662,0.148,paint,'recess')
     }
     const stalk=[pillar(side,-0.727,0.844),[side*0.832,0.774,-0.569],[side*0.925,0.862,-0.507]]
-    mirrorMount(parent,side,stalk[0],[side*0.958,0.891,-0.518],[side*0.956,0.89,-0.428],0.094,0.042,{elbow:stalk[1],support:stalk[2]})
+    ovalMirror(tools,{parent,silver,low},side,paint,stalk[0],[side*0.958,0.891,-0.518],[side*0.956,0.89,-0.428],[0.116,0.055,0.082],[0.094,0.042],{elbow:stalk[1],support:stalk[2],sweep:0.221})
     wire(carbon,stalk,0.022,18)
-    ellipsoid(paint,[side*0.958,0.891,-0.518],[0.116,0.055,0.082]).rotation.y=-side*0.221
-    ellipsoid(black,[side*0.956,0.889,-0.485],[0.113,0.051,0.057]).rotation.y=-side*0.221
-    ellipsoid(silver,[side*0.956,0.89,-0.447],[0.094,0.042,0.019]).rotation.y=-side*0.221
   }
   const cover=dark(0x3e535a,0.27,0.115)
   cover.transparent=true;cover.depthWrite=false;cover.opacity=0.32;cover.forceSinglePass=true
@@ -473,6 +490,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
   strip(red,along=>fascia(mix(-0.204,0.204,along),0.853,0.004),0.005,23)
   if(!low){
     windscreenArms(parent,car,roof,-1.144,-0.208)
+    roadScreen(tools,roof,-1.144,-0.208,false,false)
     italiaCabin(tools,{black,silver,yellow,enamel,white,roof,pillar})
   }
 }
@@ -502,7 +520,7 @@ function italiaLight({loft,strip,side,paint,black,enamel,ruby,red,pane,silver,fr
   for(let section=0;section<24;section++){
     const cell=(along,ratio,push=0)=>lens((section+0.074+0.852*along)/24,0.059+0.026*ratio,0.0157+0.003*wave(along)*wave(ratio)+push)
     loft(ruby,5,5,cell)
-    loft(red,6,6,(along,ratio)=>cell(0.109+0.782*along,0.115+0.77*ratio,0.0007))
+    loft(red,6,6,(along,ratio)=>cell(0.064+0.872*along,0.088+0.824*ratio,0.0007))
     loft(frost,4,2,(along,ratio)=>cell(0.252+0.5*along,0.742+0.046*ratio,0.0012))
     loft(frost,4,4,(along,ratio)=>lens((section+0.15+0.7*along)/24,0.032+0.009*ratio,0.018+0.002*wave(along)))
   }

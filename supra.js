@@ -1,4 +1,4 @@
-import {coachkit,mix,hump,wave,ease,steel,coupeCabin,marking,honeycomb} from './coachkit.js'
+import {coachkit,mix,hump,wave,ease,steel,coupeCabin,marking,honeycomb,roadHandle,roadWindow} from './coachkit.js'
 
 const body=[
   [-2.163,0.844,0.607,0.678,0.054],[-2.103,0.863,0.638,0.696,0.067],[-1.865,0.896,0.675,0.782,0.085],
@@ -17,7 +17,7 @@ export function supra(config){
   const {paint,black,glass,silver,red,white,low}=config
   const kit=coachkit(config,{body,front:0.209,back:0.149,floor:0.124,
     opening:depth=>low?0:0.877*ease((depth-cowl+0.08)/0.08)*ease((divider-depth+0.088)/0.088),
-    glazing:{windowUV,columns:68,rows:26,color:0x223649,opacity:0.384,metalness:0.368,roughness:0.095},
+    glazing:{windowUV,columns:68,rows:26,road:true,color:0x223649,opacity:0.384,metalness:0.368,roughness:0.095},
     roofShape:(depth,ratio)=>(0.02*hump((ratio-0.514)*4)-0.038*hump(ratio*3.9))*ease((depth+0.058)*5)*ease((1.086-depth)*4),
     crease:(depth,ratio)=>0.015*hump((ratio-0.172-(depth+2.183)*0.29)*26)*hump((depth+1.511)/0.691)-0.016*hump((ratio-0.517)*12)*hump((depth+1.258)/0.697)+0.027*hump((depth-2.131+0.117*ratio**2)*22)*ease((0.872-ratio)*4),
     scallop:(depth,level)=>hump(depth/0.866)*(0.027*hump((level-0.319-0.192*depth)*11)-0.051*hump((level-0.436-0.107*depth)*6)),
@@ -25,8 +25,10 @@ export function supra(config){
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,path,border,outlet,cap,wall,face,mirror,cabin,nose}=kit
   const mesh=low?inlet:honeycomb(48),smoke=steel(0x400418,0.376,0.147),ruby=steel(0x8b0818,0.442,0.183)
-  const {roof,pillar}=cabin(canopy,[[-0.842,-0.761,black],[-0.761,-0.048,glass],[-0.048,-0.009,black],[-0.009,0.823,paint],[0.823,0.849,black],[0.849,1.697,glass],[1.697,1.817,paint]],depth=>0.154*hump((depth+0.794)*2.406)-0.149*hump((depth-1.399)*1.946),depth=>0.877-0.117*ease((depth-0.766)/0.839),0.05)
-  if(!low)coupeCabin(kit,{roof,pillar,black,white,silver,cowl,divider,seatDepth:0.287,center:0.342,height:1.122,dashLevel:0.764,frontHeader:-0.032,rearHeader:0.862,rearEnd:1.631,digital:true,accent:steel(0x871c23,0.067,0.537)})
+  const {roof,pillar,doorJoints}=cabin(canopy,[[-0.842,-0.761,black],[-0.761,-0.048,glass],[-0.048,-0.009,black],[-0.009,0.823,paint],[0.823,0.849,black],[0.849,1.697,glass],[1.697,1.817,paint]],depth=>0.154*hump((depth+0.794)*2.406)-0.149*hump((depth-1.399)*1.946),depth=>0.877-0.117*ease((depth-0.766)/0.839),0.05)
+  const frames=roadWindow(config,windowUV,68,26)
+  frames.frame(kit,pillar)
+  if(!low)coupeCabin(kit,{roof,pillar,black,white,silver,cowl,divider,seatDepth:0.287,center:0.342,height:1.122,dashLevel:0.764,frontHeader:-0.032,rearHeader:0.862,rearEnd:1.631,digital:true,heatedGlass:true,accent:steel(0x871c23,0.067,0.537)})
   const grille=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.311-0.068*ratio+0.018*wave(ratio)),0.147+0.276*ratio-0.011*wave(along),0.012+push)
   grid(mesh,34,16,grille);border(carbon,0.012,grille,33,15)
   for(const end of [-1,1]){
@@ -60,15 +62,13 @@ export function supra(config){
     grid(glass,68,26,window);border(black,0.014,window,53,24)
     trim(black,0.021,along=>roof(side,mix(-0.823,0.787,along),0.986,0.003),47)
     trim(paint,0.017,along=>roof(side,mix(0.769,1.68,along),0.988,0.005),35)
-    trim(black,0.009,ratio=>pillar(side,0.649+0.151*ratio,0.102+0.726*ratio,0.016),21)
+    frames.post(kit,pillar,side,0.649,0.8,0.019)
     mirror(side,pillar(side,-0.359,0.951),[side*0.976,0.922,-0.337],0.964,carbon)
-    trim(black,0.003,along=>wall(side,-0.607+0.087*along,0.207+0.542*along,0.004),28)
-    trim(black,0.003,along=>wall(side,mix(-0.609,0.205,along),0.207,0.005),28)
+    doorJoints(side,0.207,[[-0.607,-0.52,-0.623,0.008],[0.161,0.701,0.8,-0.009]])
     const scoop=(along,ratio)=>wall(side,0.183+0.48*along+ratio*(0.089*wave(along)+0.018),0.207+0.56*along+0.024*ratio,0.008)
     grid(inlet,37,9,scoop);border(carbon,0.004,scoop,34,9)
     trim(paint,0.012,along=>scoop(along,0.06),39)
-    trim(black,0.014,along=>wall(side,0.412+0.15*along,0.74,0.009),13)
-    trim(paint,0.011,along=>wall(side,0.426+0.125*along,0.745,0.012),13)
+    roadHandle(config,kit,wall,side,0.382,0.733,0.148,paint)
     trim(black,0.003,along=>cap(side,mix(nose,-0.806,along),0.391+0.299*along,0.004),46)
     const hood=(along,ratio)=>cap(side,-1.209+0.422*along,0.817+0.094*along+ratio*(0.021+0.027*wave(along)),0.005)
     grid(inlet,27,7,hood);border(carbon,0.004,hood,26,8)

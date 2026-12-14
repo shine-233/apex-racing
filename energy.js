@@ -2,13 +2,15 @@ import {clamp} from './catalog.js'
 import {prototypeFrontDrive} from './transmission.js'
 
 const packs={
-  32:[120,452/1352,4,0.326,390,1.13,1.109],
+  32:[120,452/1352,4,0.326,300,1.13,1.109],
   47:[93.7,288/1138,3,0.297,300,1.04,1.31],
   48:[105,0.37,2,0.262,400,0.55,1.238],
-  49:[100,0.325,3,0.269,175,1.57,1.24],
-  50:[90,0.427,4,0.309,320,1.12,1.1],
+  49:[100,0.325,3,0.269,175,1.57,1.095],
+  50:[54,0.5,4,0.309,320,1.12,1.1],
   51:[84,175/478,2,0.322,315,1.31,0.941]
 }
+
+const highSpeedLoss={32:[40,24,0.228],47:[27,14,0.24],49:[28,16,0.046],50:[28,16,0.325]}
 
 const prototypes={
   6:[4.32e6,200000,200000,true],
@@ -38,10 +40,10 @@ export function powerStorage(car){
   }
   if(!packs[car.id])return null
   const [kwh,frontShare,motors,baseSpeed,recovery,lift,grip]=packs[car.id]
-  const power=car.id===47?1138000:car.id===32?1408000:car.id===51?478000:car.id===48?815000:car.hp*735.5
-  const dischargeLimit=car.id===47?1330000:power*1.089
+  const power=car.id===47?1138000:car.id===32?1408000:car.id===51?478000:car.id===48?815000:car.id===50?1000000:car.hp*735.5
+  const dischargeLimit=car.id===47?1330000:car.id===51?power/0.905:power*1.089
   return {type:'EV',capacity:kwh*3.6e6,soc:0.92,temperature:32,derate:1,frontShare,motors,grip,lift,
-    recovery:recovery*1000,peak:power,dischargeLimit,baseSpeed:baseSpeed*car.limit/3.6,attack:0,launch:0,cooldown:0,
+    recovery:recovery*1000,peak:power,dischargeLimit,baseSpeed:car.wheelTorque?power*0.956*car.wheels[0][2]/car.wheelTorque:baseSpeed*car.limit/3.6,attack:0,launch:0,cooldown:0,
     motorTorque:Array(motors).fill(0),traction:[0,0,0,0],driveKW:0,regenKW:0,coast:0}
 }
 
@@ -64,16 +66,15 @@ function frontCoupling(road,speed){
   return road.disconnect?clamp((road.disconnect-speed*3.6)/8):1
 }
 
-export function rivalPower(driver,requested,dt,maxSlip=0){
+export function rivalPower(driver,requested,dt,maxSlip=0,accelerating=true){
   const {energy,speed}=driver
   if(!energy)return requested
   const charge=energy.soc*energy.capacity
   const supply=charge/Math.max(dt,1e-6)
   if(energy.type==='EV'){
-    const thermal=1-0.77*clamp((energy.temperature-51)/16)
-    energy.derate=Math.min(thermal,clamp(0.23+0.77*energy.soc/0.14))
-    energy.motorBudget=Math.min(energy.peak*energy.derate,0.905*Math.min(supply,energy.dischargeLimit))
-    return Math.min(requested*energy.derate,energy.motorBudget/(1+maxSlip))
+    electricLimit(driver,dt,accelerating?1:0)
+    const torqueLimit=driver.car.wheelTorque?driver.car.wheelTorque*energy.derate*Math.max(speed,6)/driver.car.wheels[0][2]:Infinity
+    return Math.min(requested*energy.derate,energy.motorBudget/(1+maxSlip),torqueLimit)
   }
   const {road}=energy
   const peak=driver.car.hp*735.5
@@ -148,13 +149,20 @@ export function hybridDemand(sim,dt,throttle,force,frontFraction){
   return combustion+boost
 }
 
-function taycanPower(sim,dt,throttle){
-  const {energy,speed}=sim
-  energy.cooldown=Math.max(0,energy.cooldown-dt)
-  energy.attack=Math.max(0,energy.attack-dt)
-  energy.launch=Math.max(0,energy.launch-dt)
+function boostPower(sim,dt,throttle){
+  const {energy,speed,car}=sim
+  if(car.id!==48&&car.id!==51)return energy.peak
+  energy.cooldown=energy.cooldown>dt+1e-9?energy.cooldown-dt:0
+  energy.attack=energy.attack>dt+1e-9?energy.attack-dt:0
+  energy.launch=energy.launch>dt+1e-9?energy.launch-dt:0
+  const ready=!energy.cooldown&&throttle>0.94&&energy.soc>0.14&&energy.temperature<55
+  if(car.id===51){
+    if(ready){energy.attack=10;energy.cooldown=20}
+    energy.frontShare=energy.attack?175/478:166/448
+    return energy.attack?478000:448000
+  }
   if(throttle<0.5)energy.launch=0
-  if(!energy.cooldown&&throttle>0.94&&energy.soc>0.14&&energy.temperature<55){
+  if(ready){
     if(Math.abs(speed)<1){energy.launch=7;energy.cooldown=17}
     else if(speed>12){energy.attack=10;energy.cooldown=30}
   }
@@ -162,19 +170,26 @@ function taycanPower(sim,dt,throttle){
   return energy.attack?700000:580000
 }
 
-export function electricDemand(sim,dt,throttle,reverse,driveLoss){
+function electricLimit(sim,dt,throttle){
   const {energy,car}=sim
   const speed=Math.abs(sim.speed)
   const thermal=1-0.77*clamp((energy.temperature-51)/16)
-  const reserve=clamp(0.23+0.77*energy.soc/0.14)
+  const reserve=clamp(0.23+0.77*energy.soc/0.14)*clamp(Math.sqrt(energy.soc/0.02))
+  const profile=highSpeedLoss[car.id]
+  const weakening=profile?1-profile[2]*clamp((speed-profile[0])/profile[1]):1
   energy.derate=Math.min(thermal,reserve)
-  const power=car.id===48?taycanPower(sim,dt,reverse?0:throttle):energy.peak
-  const supply=Math.min(energy.dischargeLimit,energy.soc*energy.capacity/dt)
-  const maximum=Math.min(power*energy.derate,supply*0.94)
-  energy.motorBudget=Math.min(power*energy.derate,supply*0.905)
-  const weakening=car.id===47?1-0.289*clamp((speed-27)/14):car.id===32?1-0.258*clamp((speed-40)/24):1
+  const power=boostPower(sim,dt,throttle)*energy.derate*weakening
+  const supply=Math.min(energy.dischargeLimit,energy.soc*energy.capacity/Math.max(dt,1e-6))
+  energy.motorBudget=Math.min(power,supply*0.905)
+  return Math.min(power,supply*0.94)
+}
+
+export function electricDemand(sim,dt,throttle,reverse,driveLoss){
+  const {energy,car}=sim
+  const speed=Math.abs(sim.speed)
+  const maximum=electricLimit(sim,dt,reverse?0:throttle)
   const base=car.id===48&&sim.gear===2?energy.baseSpeed*1.39:energy.baseSpeed
-  const force=maximum*0.956*weakening/Math.max(speed,base)
+  const force=maximum*0.956/Math.max(speed,base)
   energy.coast=reverse?0:car.mass*energy.lift*clamp(speed/6)*(1-throttle)**2
   const traction=reverse?-Math.min(force,car.mass*4.2)*clamp((12-speed)/2):force*clamp((1-speed*3.6/car.limit)*91)
   return traction*throttle*(1-driveLoss)
@@ -248,9 +263,14 @@ export function accountPower(sim,dt){
   const room=energy.capacity*(1-energy.soc)
   const recoverSpace=hybrid?Math.min(room,Math.max(0,energy.lapRegenLimit-energy.lapRecovered)):room
   const efficiency=hybrid?0.88:0.81
-  const wheelSpeed=sim.car.id===51?wheels.reduce((sum,wheel)=>sum+Math.abs(wheel.signedSpeed)*0.25,0):speed
-  const regenLimit=sim.car.id===51?(wheels.some(wheel=>wheel.abs)?0.2:0.6)*sim.car.mass*9.81*wheelSpeed:Infinity
-  const recovered=Math.min(Math.min(braking,regenLimit)*efficiency,energy.recovery*derate,recoverSpace/dt)
+  let mechanical=sim.car.id===32?Math.min(braking,energy.recovery*derate):braking
+  if(sim.car.id===51&&braking>0){
+    let availableForce=0
+    for(const wheel of wheels)if(wheel.signedSpeed)availableForce+=wheel.recoverable/Math.abs(wheel.signedSpeed)
+    const limit=(wheels.some(wheel=>wheel.abs)?0.2:0.6)*sim.car.mass*9.81
+    if(availableForce>limit)mechanical*=limit/availableForce
+  }
+  const recovered=Math.min(mechanical*efficiency,energy.recovery*derate,recoverSpace/dt)
   const draw=drive/(hybrid?0.947*0.93:0.905)
   const supply=energy.capacity*energy.soc/dt
   const traction=hybrid?Math.min(draw,energy.peak/0.93,Math.max(0,energy.lapUseLimit-energy.lapUsed)/dt,supply):Math.min(draw,supply,energy.dischargeLimit)

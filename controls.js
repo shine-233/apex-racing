@@ -20,17 +20,17 @@ class DrivingKeys extends Set{
     }
     if((code==='KeyE'||code==='KeyQ')&&!this.has(code)&&!this.has('KeyR')&&!previous.resetActive&&!previous.pauseActive){
       const opposite=code==='KeyE'?'KeyQ':'KeyE'
+      const field=code==='KeyE'?'shiftUp':'shiftDown'
       const oppositeField=code==='KeyE'?'shiftDown':'shiftUp'
       const held=paddleHeld(oppositeField)
       if(this.has(opposite)||held){
         this.cancelPaddles()
         if(held)releaseRequired.add(oppositeField)
-      }
-      else{
+      }else if(!previous[field]||!paddleHeld(field)){
         this.taps.delete(opposite)
         if(previous.paddle?.direction===(code==='KeyE'?-1:1))previous.paddle=null
         const time=performance.now(),queued=this.taps.get(code)
-        const next=code==='KeyE'?previous.shiftUpNext:previous.shiftDownNext
+        const next=previous[field+'Next']
         if(time>=(next??0)&&(queued===undefined||time-queued>=config.debounce)){
           this.taps.set(code,time)
         }
@@ -104,11 +104,13 @@ class DrivingKeys extends Set{
   clearForPause(){
     if(previous.driving)previous.pauseReleased??=releasedBeforePause()
     this.clear()
+    previous.guardShortcuts=true
   }
   resumeDriving(car){
     if(!pad||recoveringInputs||suspended||!activeDeviceReady())return
     guardPausedInputs(car,false,rawInput(config.steer))
     previous.pauseReleased=null
+    previous.guardShortcuts=true
   }
 }
 export const keys=new DrivingKeys()
@@ -140,6 +142,7 @@ let manualDrsDevice=''
 let recoveringInputs=false
 const profiles=new Map(),ports=new Map(),releaseRequired=new Set(),beforeReplace=new Map()
 const primaryLayouts=new Map()
+const unsavedProfiles=new Map()
 const labels={steer:'转向',turnLeft:'按键左转',turnRight:'按键右转',throttle:'油门',brake:'刹车',hand:'手刹',cam:'切换视角',reset:'赛道复位',pause:'开始 / 暂停',heat:'胎温与磨耗',drs:'按住 DRS',shiftUp:'升挡拨片',shiftDown:'降挡拨片'}
 const turnButtons=['turnLeft','turnRight']
 const holdPress=0.5,holdRelease=0.4,buttonRestLimit=0.1,travelRestLimit=0.03
@@ -154,21 +157,31 @@ function loadProfile(key){
   profiles.set(key,profile)
   return profile
 }
+function alternateLayoutKey(device,controller){
+  return `pad.layout.${JSON.stringify([device,controller.axes.length,controller.buttons.length,controller.mapping||''])}`
+}
 function keyForLayout(device,controller){
   if(!primaryLayouts.has(device)){
     const recorded=read(device,{}).layout
     primaryLayouts.set(device,validLayout(recorded)?recorded:padLayout(controller))
   }
   if(matchesLayout(primaryLayouts.get(device),controller))return device
-  return `pad.layout.${JSON.stringify([device,controller.axes.length,controller.buttons.length,controller.mapping||''])}`
+  return alternateLayoutKey(device,controller)
 }
-function storeProfile(){
+export function storeProfile(){
+  if(!profileKey)return false
   profiles.set(profileKey,config)
-  if(device!==profileKey&&!validLayout(read(device,{}).layout)){
-    const original=profiles.get(device)||normalizeProfile(read(device,{}))
+  const slot=devices.find(entry=>entry.key===device)?.slot??unsavedProfiles.get(profileKey)?.slot
+  unsavedProfiles.set(profileKey,{deviceId:pad.id,slot,layout:activeLayout,profile:config})
+  if(suspended||document.hidden||!activeDeviceReady())return false
+  const primary=device!==profileKey?read(device,{}):null
+  if(device!==profileKey&&!validLayout(primary.layout)){
+    const original=normalizeProfile(primary)
     if(!save(device,{...original,layout:primaryLayouts.get(device)}))return false
   }
-  return save(profileKey,{...config,layout:activeLayout})
+  if(!save(profileKey,{...config,layout:activeLayout}))return false
+  unsavedProfiles.delete(profileKey)
+  return true
 }
 function mappingCode(field,code){
   if(code==='-')return code
@@ -179,7 +192,13 @@ function mappingCode(field,code){
 }
 function normalizeProfile(saved){
   const profile={...defaults}
-  for(const field of Object.keys(labels))profile[field]=mappingCode(field,saved[field])??defaults[field]
+  const assigned=new Set()
+  for(const field of Object.keys(labels)){
+    const code=mappingCode(field,saved[field])
+    profile[field]=code
+    if(code?.startsWith('b'))assigned.add(code)
+  }
+  for(const field of Object.keys(labels))profile[field]??=assigned.has(defaults[field])?'-':defaults[field]
   for(const [field,min,max] of [['dead',0,0.4],['expo',0.55,2.5],['strength',0,1],['steeringGain',0,1],['leftTriggerGain',0,1],['rightTriggerGain',0,1],['throttleExpo',1,2.5],['brakeExpo',1,2.5]]){
     if(valid(saved[field],min,max))profile[field]=saved[field]
   }
@@ -210,8 +229,12 @@ const backupFormat='apex6-pad-profile'
 function padLayout(controller){
   return {axes:controller.axes.length,buttons:controller.buttons.length,mapping:controller.mapping||''}
 }
+function readyLayout(controller){
+  const axes=controller.axes?.length,buttons=controller.buttons?.length
+  return Number.isSafeInteger(axes)&&axes>=0&&Number.isSafeInteger(buttons)&&buttons>=0&&(axes>0||buttons>0)
+}
 function matchesLayout(layout,controller){
-  return layout?.axes===controller.axes.length&&layout.buttons===controller.buttons.length&&layout.mapping===(controller.mapping||'')
+  return !!layout&&layout.axes===controller.axes?.length&&layout.buttons===controller.buttons?.length&&layout.mapping===(controller.mapping||'')
 }
 function missingInput(code,layout){
   return code!=='-'&&Number(code.slice(1))>=(code[0]==='b'?layout.buttons:layout.axes)
@@ -261,7 +284,32 @@ function downloadJSON(data,filename){
   link.href=url;link.download=filename
   try{link.click()}finally{setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }
+function downloadProfile(data){
+  const exportedAt=new Date().toISOString()
+  const backup={format:backupFormat,version:1,...data,exportedAt}
+  downloadJSON(backup,`apex6-pad-${data.slot??'backup'}-${exportedAt.replace(/[:.]/g,'-')}.json`)
+}
+function showPendingProfiles(){
+  const section=get('pendingProfiles'),select=get('pendingProfileList')
+  const entries=Array.from(unsavedProfiles).filter(([key])=>key!==profileKey)
+  section.hidden=!entries.length
+  if(!entries.length)return
+  for(const [,data] of entries){
+    const {deviceId,slot,layout}=data
+    select.add(new Option(`${deviceId||'未命名手柄'} · 配置 ${slot??'未知'} · ${layoutName(layout)}`,select.length))
+  }
+  get('exportPendingProfile').onclick=()=>{
+    const [key,data]=entries[select.selectedIndex]??[]
+    if(!section.isConnected||!get('dialog').open||!data||unsavedProfiles.get(key)!==data)return
+    const note=get('pendingProfileNote')
+    try{
+      downloadProfile(data)
+      note.textContent=`已请求下载 ${data.deviceId||'未命名手柄'} 的备份。请确认文件已保存再刷新页面。`
+    }catch{note.textContent='备份下载失败，请检查浏览器下载权限。暂存的配置仍可用。'}
+  }
+}
 function backupControls(){
+  showPendingProfiles()
   const fileInput=get('importProfile'),note=get('profileNote'),preview=get('profilePreview')
   const target=profileKey,slot=devices.find(item=>item.key===device)?.slot
   const name=pad&&`${pad.id} · 接口 ${activeIndex+1} · 配置 ${slot}`
@@ -279,10 +327,8 @@ function backupControls(){
   get('exportPad').disabled=get('importPad').disabled=get('defaultPad').disabled=!pad
   get('exportPad').onclick=()=>{
     if(!current())return
-    const exportedAt=new Date().toISOString()
-    const backup={format:backupFormat,version:1,deviceId:pad.id,slot,layout:padLayout(pad),profile:config,exportedAt}
     try{
-      downloadJSON(backup,`apex6-pad-${slot}-${exportedAt.replace(/[:.]/g,'-')}.json`)
+      downloadProfile({deviceId:pad.id,slot,layout:padLayout(pad),profile:config})
       note.textContent=`已请求下载 ${name} 的映射与校准。`
     }catch{note.textContent='浏览器无法保存配置，请检查文件下载权限。'}
   }
@@ -292,10 +338,10 @@ function backupControls(){
     else beforeReplace.set(target,config)
     releaseInput()
     config=profile
-    const stored=storeProfile()
+    storeProfile()
     padSettings()
     const result=get('profileNote')
-    result.textContent=`${name} ${message}。${stored?'':'浏览器未允许保存，刷新后改动会丢失。'}`
+    result.textContent=`${name} ${message}。`
     result.focus()
   }
   get('defaultPad').onclick=()=>replace({...defaults},'已恢复默认配置，可撤销')
@@ -365,6 +411,24 @@ function padProfileKey(id,slot){
 function samePort(entry,item){
   return entry.index===item.index&&entry.id===item.id&&entry.pad.connected!==false&&matchesLayout(entry.layout,item)
 }
+function restoreLayoutSlots(arrivals){
+  const counts=new Map()
+  for(const {id} of arrivals)if(!ports.has(id))counts.set(id,(counts.get(id)||0)+1)
+  for(const [id,count] of counts){
+    const known=[]
+    for(let slot=1;slot<=Math.max(2,count);slot++){
+      const {layout}=read(padProfileKey(id,slot),{})
+      known.push(validLayout(layout)?{index:null,layout}:null)
+    }
+    if(known.slice(1).some(Boolean)||count>1&&known[0])ports.set(id,known)
+  }
+}
+function knownLayout(port,item,slot){
+  if(matchesLayout(port.layout,item))return true
+  if(port.index!==null)return false
+  const alternate=alternateLayoutKey(padProfileKey(item.id,slot),item)
+  return matchesLayout(read(alternate,{}).layout,item)
+}
 function scanDevices(){
   let pads=[]
   scanNote=''
@@ -377,11 +441,11 @@ function scanDevices(){
       if(removed.connected===false||!reported.includes(removed))unpluggedPorts.delete(index)
     }
     const connected=reported.filter(item=>item&&item.connected!==false&&unpluggedPorts.get(item.index)!==item)
-    pads=connected.filter(item=>item.axes.length||item.buttons.length)
+    pads=connected.filter(readyLayout)
     if(pending&&unpluggedPorts.has(pending.index)&&!connected.some(item=>item.index===pending.index))pendingDevice=pending
     if(connected.length!==pads.length){
       const waiting=pending??devices.find(entry=>entry.key===device&&entry.index===activeIndex)
-      if(waiting&&connected.some(item=>item.id===waiting.id&&item.index===waiting.index&&!item.axes.length&&!item.buttons.length))pendingDevice=waiting
+      if(waiting&&connected.some(item=>item.id===waiting.id&&item.index===waiting.index&&!readyLayout(item)))pendingDevice=waiting
     }
     if(pendingDevice||!pads.length&&connected.length)scanNote='设备已连接，正在等待驱动提供按键或轴。'
   }catch(error){
@@ -397,12 +461,17 @@ function scanDevices(){
     if(!next.includes(entry)&&!pads.includes(entry.pad))polledDisconnects.add(entry.pad)
   }
   const arrivals=pads.filter((item,index)=>!next[index])
+  restoreLayoutSlots(arrivals)
   const reserved=new Map()
   const restored=pending&&arrivals.find(item=>item.id===pending.id&&item.index===pending.index&&(!pending.replacement&&item===pending.pad||matchesLayout(pending.layout,item)))
   if(restored)reserved.set(restored,pending.slot)
   const occupied=(item,slot)=>{
     if(pendingDevice&&pendingDevice.id===item.id&&pendingDevice.slot===slot)return true
     if(next.some(entry=>entry&&entry.id===item.id&&entry.slot===slot))return true
+    if(selected&&padProfileKey(item.id,slot)===selected){
+      const port=ports.get(item.id)?.[slot-1]
+      if(port?.index!=null&&port.index!==item.index&&!matchesLayout(port.layout,item))return true
+    }
     return arrivals.some(other=>other!==item&&other.id===item.id&&reserved.get(other)===slot)
   }
   for(const item of arrivals){
@@ -417,7 +486,8 @@ function scanDevices(){
     if(arrivals.some(other=>other!==item&&other.id===item.id&&matchesLayout(layout,other)))continue
     const matches=[]
     for(const [position,port] of known.entries()){
-      if(port&&matchesLayout(port.layout,item)&&!occupied(item,position+1))matches.push(position+1)
+      if(!port||occupied(item,position+1))continue
+      if(knownLayout(port,item,position+1))matches.push(position+1)
     }
     if(matches.length===1)reserved.set(item,matches[0])
   }
@@ -489,20 +559,24 @@ function pauseFeedback(){
   stopMotor(false)
   feedbackState={impact,resetSerial,retryAt,failures,wetBrakeSent,physicsClock}
 }
+let blurred=false,pageHidden=false
+function syncFocus(){
+  const inactive=blurred||pageHidden||!!document.hidden
+  if(suspended===inactive)return
+  suspended=inactive
+  if(inactive){recoveringInputs=!!pad;rememberSensors('失焦前');releaseInput()}
+  else keys.clear()
+}
 if(typeof window!=='undefined'){
-  let blurred=false,pageHidden=false
-  const syncFocus=()=>{
-    const inactive=blurred||pageHidden||document.hidden
-    if(suspended===inactive)return
-    suspended=inactive
-    if(inactive){recoveringInputs=!!pad;rememberSensors('失焦前');releaseInput()}
-    else keys.clear()
-  }
   window.addEventListener('blur',()=>{blurred=true;syncFocus()})
   window.addEventListener('pagehide',()=>{pageHidden=true;syncFocus()})
   window.addEventListener('focus',()=>{blurred=false;syncFocus()})
-  window.addEventListener('pageshow',()=>{pageHidden=false;syncFocus()})
-  document.addEventListener('visibilitychange',syncFocus)
+  const restoreFocus=()=>{
+    if(blurred&&!document.hidden&&document.hasFocus?.())blurred=false
+    syncFocus()
+  }
+  window.addEventListener('pageshow',()=>{pageHidden=false;restoreFocus()})
+  document.addEventListener('visibilitychange',restoreFocus)
   const portEntry=index=>devices.find(entry=>entry.index===index)??(pendingDevice?.index===index?pendingDevice:null)
   const detachDevice=(current,removed)=>{
     polledDisconnects.add(removed)
@@ -536,7 +610,7 @@ function buttonValue(button){
 function rawInput(code,controller=pad){
   if(!controller||code==='-')return undefined
   const index=Number(code.slice(1)),button=code[0]==='b'
-  const value=button?buttonValue(controller.buttons[index]):controller.axes[index]
+  const value=button?buttonValue(controller.buttons?.[index]):controller.axes?.[index]
   return valid(value,button?0:-1,1)?value:undefined
 }
 const monitored=['steer','throttle','brake']
@@ -1624,20 +1698,23 @@ function pairReleased(fields,profile,first,second){
   return false
 }
 const throttleHand=['throttle','hand'],brakeHand=['brake','hand']
-function sharedTravelGuard(analog){
+function inputChannel(code){
+  if(code==='-')return null
+  return code[0]==='b'?code:code.slice(1)
+}
+function sharedTravelGuard(){
   const profile=pedalSource?.profile??config
-  const {throttle,brake,hand}=profile
-  const throttleAxis=throttle!=='-'&&throttle[0]!=='b'?throttle.slice(1):null
-  const brakeAxis=brake!=='-'&&brake[0]!=='b'?brake.slice(1):null
-  const handAxis=analog&&!pedalSource?hand.slice(1):null
+  const throttle=inputChannel(profile.throttle),brake=inputChannel(profile.brake)
+  const hand=pedalSource?null:inputChannel(config.hand)
   let fields
-  if(throttleAxis&&throttleAxis===brakeAxis)fields=handAxis===throttleAxis?travelFields:pedalFields
-  else if(handAxis&&handAxis===throttleAxis)fields=throttleHand
-  else if(handAxis&&handAxis===brakeAxis)fields=brakeHand
+  if(throttle&&throttle===brake)fields=hand===throttle?travelFields:pedalFields
+  else if(hand&&hand===throttle)fields=throttleHand
+  else if(hand&&hand===brake)fields=brakeHand
   else return null
   const raw=rawInput(profile[fields[0]],pedalSource?pedalSource.pad:pad)
   if(Number.isFinite(raw)&&!fields.some(field=>releaseRequired.has(field)))return null
   const released=fields.every(field=>releasedInput(profile,field,raw))
+  if(fields.includes('hand'))previous.hand=false
   for(const field of fields){
     if(released)releaseRequired.delete(field)
     else releaseRequired.add(field)
@@ -1925,6 +2002,31 @@ function checkPedals(){
   releaseInput();showPedalSource()
   return true
 }
+function deviceSearchAxes(profile){
+  const calibration=new Map()
+  for(const field of travelFields){
+    const code=profile?.[field],range=profile?.[field+'Range']
+    if(!range||!code||!/[pnfr]/.test(code[0])||field==='hand'&&!profile.analogHand)continue
+    const index=Number(code.slice(1)),mode=code[0]
+    const raw=value=>mode==='p'?value:mode==='n'?-value:mode==='f'?2*value-1:1-2*value
+    const rest=raw(range.rest),travel=raw(range.full)-rest,span=Math.abs(travel)
+    if(!(span>=minimumTravel))continue
+    const previous=calibration.get(index)
+    if(previous===null||previous&&Math.abs(previous.rest-rest)>1e-6){
+      calibration.set(index,null)
+      continue
+    }
+    const axis=previous??{rest,tolerance:0.04}
+    axis[Math.sign(travel)]=Math.min(0.16,span*0.7)
+    axis.tolerance=Math.min(axis.tolerance,span*0.08)
+    calibration.set(index,axis)
+  }
+  return calibration
+}
+function searchAxisOrigin(axis,value){
+  if(!axis)return value
+  if(valid(value,-1,1)&&Math.abs(value-axis.rest)<=axis.tolerance)return axis.rest
+}
 export function searchByControl(entries,now,announce,profileFor){
   const deadline=now+12000
   const pads=entries.map(({key,index,pad})=>{
@@ -1937,13 +2039,17 @@ export function searchByControl(entries,now,announce,profileFor){
       const value=buttonValue(button)
       return valid(value,0,1)?pedalPosition(value,ranges[index]):undefined
     }
+    const heldTriggers=new Map()
     const rest=Array.from(pad.buttons,(button,index)=>{
       const value=readButton(button,index)
+      if(ranges[index]&&value>0.2)heldTriggers.set(index,{rest:0})
       return value<=0.2?value:undefined
     })
-    return {key,index,layout:padLayout(pad),rest,readButton,ranges,axes:Array.from(pad.axes)}
+    const calibration=deviceSearchAxes(profile)
+    const axes=Array.from(pad.axes,(value,index)=>searchAxisOrigin(calibration.get(index),value))
+    return {key,index,layout:padLayout(pad),rest,readButton,ranges,axes,calibration,heldTriggers,recoveringAxes:new Map()}
   })
-  let lastControl,lastTime,returning
+  let lastControl,lastTime,returning,releaseHint
   return (current,time)=>{
     if(!Number.isFinite(time)){lastControl=null;returning=null;lastTime=undefined;return}
     if(time>=deadline)return {message:'查找超时，未更改所选手柄。'}
@@ -1957,11 +2063,23 @@ export function searchByControl(entries,now,announce,profileFor){
       lastControl=null;returning=null
     }
     const conflict={message:'多只手柄同时响应，请松开按键并回正后重新查找。'}
-    let candidate,control
+    let candidate,control,waitingFor
     for(const [position,entry] of current.entries()){
-      const {rest,axes,readButton,ranges}=pads[position]
+      const {rest,axes,readButton,ranges,calibration,heldTriggers,recoveringAxes}=pads[position]
+      const waiting=heldTriggers.size>0
       for(let index=0;index<entry.pad.buttons.length;index++){
         const value=readButton(entry.pad.buttons[index],index)
+        const held=heldTriggers.get(index)
+        if(held){
+          if(!(time>=lastTime&&time-lastTime<=sampleGap))held.releasedAt=null
+          if(returnedToRest(held,value,time,travelRestLimit))heldTriggers.delete(index)
+          else{
+            if(value===undefined)waitingFor??=`接口 ${entry.index+1} 的 B${index} 扳机信号异常，请检查连接。`
+            else if(value>travelRestLimit)waitingFor??=`接口 ${entry.index+1} 的 B${index} 扳机尚未松开。请先完全松开，再操作目标设备。`
+            else waitingFor??=releaseHint
+            continue
+          }
+        }
         if(!valid(value,0,1)){
           rest[index]=undefined
           if(returning?.trigger&&returning.position===position&&returning.index===index)return {message:'扳机信号异常，请松开后重新查找。'}
@@ -1975,17 +2093,28 @@ export function searchByControl(entries,now,announce,profileFor){
         else if(!control)control={position,index,trigger:true,rest:rest[index],value}
       }
       for(const [index,start] of axes.entries()){
-        const value=entry.pad.axes[index]
-        if(!valid(value,-1,1)||!valid(start,-1,1)){
-          axes[index]=value
+        const value=entry.pad.axes[index],axis=calibration.get(index)
+        if(waiting&&!axis){axes[index]=value;continue}
+        if(!valid(value,-1,1)){
           if(!returning?.trigger&&returning?.position===position&&returning.index===index)return {message:'轴信号异常，请回正后重新查找。'}
+          if(valid(start,-1,1))recoveringAxes.set(index,{rest:start})
           continue
         }
-        const movement=value-start
-        if(Math.abs(movement)<0.16||candidate===entry&&typeof control==='string')continue
+        if(!valid(start,-1,1)){
+          axes[index]=searchAxisOrigin(axis,value)
+          continue
+        }
+        const recovery=recoveringAxes.get(index)
+        if(recovery){
+          if(!(time>=lastTime&&time-lastTime<=sampleGap))recovery.releasedAt=null
+          if(returnedToRest(recovery,value,time,axis?.tolerance??0.04))recoveringAxes.delete(index)
+          continue
+        }
+        const movement=value-start,direction=Math.sign(movement)
+        if(Math.abs(movement)<(axis?.[direction]??0.16)||candidate===entry&&(typeof control==='string'||control.trigger))continue
         if(candidate&&candidate!==entry)return conflict
         candidate=entry
-        control={position,index,direction:Math.sign(movement),rest:start}
+        control={position,index,direction,rest:start,tolerance:axis?.tolerance??0.04}
       }
     }
     lastTime=time
@@ -1996,10 +2125,17 @@ export function searchByControl(entries,now,announce,profileFor){
         if(returnedToRest(returning,pads[position].readButton(entry.pad.buttons[index],index),time))return {candidate:entry,message:`已选中接口 ${entry.index+1} · 配置 ${entry.slot}，B${index} 已松开。`}
         return
       }
-      if(returnedToRest(returning,entry.pad.axes[index],time,0.04))return {candidate:entry,message:`已选中接口 ${entry.index+1} · 配置 ${entry.slot}，A${index} 已回正。`}
+      if(returnedToRest(returning,entry.pad.axes[index],time,returning.tolerance))return {candidate:entry,message:`已选中接口 ${entry.index+1} · 配置 ${entry.slot}，A${index} 已回正。`}
       return
     }
-    if(!candidate){lastControl=null;return}
+    if(!candidate){
+      if(waitingFor!==releaseHint){
+        releaseHint=waitingFor
+        announce?.(waitingFor??'扳机已松开。请操作目标手柄。')
+      }
+      lastControl=null
+      return
+    }
     const button=typeof control==='string'
     const name=button?control:control.trigger?'T'+control.index:`A${control.index}:${control.direction}`
     const key=`${candidate.index}:${name}`
@@ -2220,8 +2356,9 @@ function showWheelTravel(car){
   if(note.textContent!==text)note.textContent=text
 }
 export function poll(action,car){
+  syncFocus()
   if(previewOwner&&(!previewOwner.isConnected||!get('dialog').open))stopMotor(false)
-  if(suspended||document.hidden){
+  if(suspended){
     const lostPedals=(pedalSource?.disconnected||pedalSource?.pad?.connected===false)&&checkPedals()
     if(pad?.connected===false)disconnected=true
     if(lostPedals||disconnected&&get('resume')&&!get('reconnectStatus')?.dataset.disconnect){
@@ -2292,6 +2429,7 @@ export function poll(action,car){
   const recovering=recoveringInputs
   const inDialog=get('dialog').open
   const photographing=get('photo')?.hidden===false
+  const guardShortcuts=previous.guardShortcuts||previous.inPauseTool&&!photographing&&!get('seatPanel')
   const paused=(inDialog||photographing)&&!!get('resume')
   const leavingPause=!paused&&!!previous.pauseReleased
   if(pad&&(paused||recovering||leavingPause))guardPausedInputs(car,recovering,steeringRaw)
@@ -2327,19 +2465,31 @@ export function poll(action,car){
     if(recovery.textContent!==message){recovery.textContent=message;recovery.hidden=!message}
   }else{learning=null;diagnostics=null}
   for(const field of shortcutPriority){
-    if(!Number.isFinite(rawInput(config[field]))){previous[field]=undefined;continue}
-    const value=binding(field)
-    if(shortcutHeldOnRecovery(field,value))continue
+    const raw=rawInput(config[field])
+    if(!Number.isFinite(raw)){
+      if(field==='pause')previous.pauseRecovering=config.pause!=='-'&&(previous.pause||previous.pauseRecovering)
+      previous[field]=undefined
+      continue
+    }
+    if(guardShortcuts||field!=='pause'&&(inDialog||photographing||leavingPause||recovering||get('dialog').open||previous.pause||previous.pauseRecovering)){
+      previous[field]=releasedInput(config,field,raw)?false:undefined
+      if(field==='pause')previous.pauseRecovering=previous[field]===undefined
+      continue
+    }
+    const value=calibratedInput(config,field,raw)
+    const waiting=shortcutHeldOnRecovery(field,value)
+    if(field==='pause')previous.pauseRecovering=waiting
+    if(waiting)continue
     const down=previous[field]===true?value>0.35||buttonPressed(config[field]):value>0.6
     if(!shortcutEdge(previous,field,down,now,configuring?0:config.debounce)||configuring)continue
-    if(field!=='pause'&&(inDialog||photographing||leavingPause||recovering||get('dialog').open))continue
     if(field==='reset'&&get('hud')?.hidden)continue
     if(field==='heat'&&(get('dialog').open||get('hud')?.hidden!==false))continue
-    if((field!=='pause'&&previous.pause)||shortcutPriority.find(other=>config[other]===config[field])!==field)continue
+    if(shortcutPriority.find(other=>config[other]===config[field])!==field)continue
     if(field==='pause'||field==='reset'){
       previous[field+'Active']=true
+      const channel=inputChannel(config[field])
       for(const control of gatedInputs){
-        if(config[control]===config[field])guardPrimaryInput(control)
+        if(inputChannel(config[control])===channel)guardPrimaryInput(control)
       }
     }
     action(field)
@@ -2352,12 +2502,14 @@ export function poll(action,car){
     if(!valid(value,0,1)){previous[field]=undefined;continue}
     const down=previous[field]===true?button.pressed===true||value>=buttonRestLimit:button.pressed??value>=0.5
     if(previous[field]===undefined&&(down||value>=buttonRestLimit))continue
-    if(configuring||previous.pause||down&&previous[field]===false&&Object.keys(labels).some(control=>config[control]==='b'+index)){
+    if(guardShortcuts||configuring||previous.pause||previous.pauseRecovering||down&&previous[field]===false&&Object.keys(labels).some(control=>config[control]==='b'+index)){
       previous[field]=down||value>=buttonRestLimit
       continue
     }
     if(shortcutEdge(previous,field,down,now,config.debounce))action(field)
   }
+  previous.guardShortcuts=false
+  previous.inPauseTool=get('photo')?.hidden===false||!!get('seatPanel')
   if(pad&&!paused&&!inDialog&&get('dialog').open&&get('resume'))guardPausedInputs(car,recovering,steeringRaw)
   const resumedByPad=paused&&inDialog&&!get('dialog').open&&!get('hud')?.hidden
   if(resumedByPad){
@@ -2370,7 +2522,7 @@ export function poll(action,car){
   const travel=driving?(previous.driving??={}):null
   if(travel)travel.throttle=travel.brake=0
   else if(!paused&&!get('resume'))previous.driving=null
-  const analog=usesHandAxis(config),blocked=sharedTravelGuard(analog)
+  const analog=usesHandAxis(config),blocked=sharedTravelGuard()
   const throttle=blocked?.includes('throttle')?0:drivingValue('throttle',travel)
   const brake=blocked?.includes('brake')?0:drivingValue('brake',travel)
   const hand=blocked?.includes('hand')?0:analog?drivingValue('hand'):heldControl('hand')
@@ -2425,6 +2577,9 @@ export function padSettings(){
   </style><p id="layoutHint" style="overflow-wrap:anywhere"></p>
     <div class="row"><label for="deviceList">输入设备</label><select id="deviceList" aria-label="输入设备"></select></div><div class="raw" id="live" style="white-space:pre-wrap" aria-live="off"></div><p id="inputRecovery" role="status" hidden></p>
     <p id="sameModelHint" hidden>有多台同名同布局设备，浏览器只能按接口区分。重新连接后，请点「操作选择手柄」并操作目标设备，确认配置对应。</p>
+    <div id="pendingProfiles" hidden><p>其他配置尚未保存，刷新后会丢失。备份包含设备标识。</p>
+    <div class="row"><label for="pendingProfileList">暂存配置</label><select id="pendingProfileList"></select></div>
+    <button id="exportPendingProfile">导出暂存配置</button><p id="pendingProfileNote" role="status"></p></div>
     <div class="buttons"><button id="findPad" aria-pressed="false" aria-controls="deviceList" aria-describedby="sameModelHint findNote">操作选择手柄</button><button id="readInputs" aria-controls="readingSummary">读取当前输入</button></div><p id="findNote" role="status"></p><p id="readingSummary" role="status" aria-atomic="true"></p>
     <div id="padOptions"><div id="pedalPairing" hidden><div class="row"><label for="pedalSource">分体踏板</label><select id="pedalSource" aria-describedby="pedalHelp"></select></div>
     <p id="pedalHelp">先在「输入设备」中选中踏板，分配并校准油门和刹车。再将方向盘设为主设备，在这里选用踏板。配对仅在本页有效，期间固定主设备。</p><p id="pedalReading" aria-live="off"></p></div>
@@ -2435,7 +2590,8 @@ export function padSettings(){
     <p id="reportHint">保存本轮轴行程、按键统计、近两秒原始与校准后曲线、浏览器采样间隔、映射与振动能力。若已配对分体踏板，还会保存其油刹曲线。文件仅下载到本机，默认省略设备标识。</p>
     <label class="row"><input type="checkbox" id="reportIdentity" autocomplete="off">本次附上设备标识（可能包含序列号）</label>
     <div class="buttons"><button id="exportSensors" aria-describedby="reportHint" disabled>保存诊断报告</button></div><p id="reportNote" role="status"></p>
-    <div class="raw" id="sensorSnapshot" style="white-space:pre-wrap" hidden></div><div class="buttons"><button id="exportSnapshot" hidden>保存快照报告（不含设备标识）</button></div></details><p id="saveNote" role="status" hidden></p>
+    <div class="raw" id="sensorSnapshot" style="white-space:pre-wrap" hidden></div><div class="buttons"><button id="exportSnapshot" hidden>保存快照报告（不含设备标识）</button></div></details>
+    <p id="saveNote" role="status" tabindex="-1" hidden></p><button id="retryPadSave" aria-describedby="saveNote" hidden>重新保存当前配置</button>
     <p>先回正并松开按键与踏板，点击「识别」后操作对应控件。手动选择或识别的按键优先于菜单快捷键。</p><p id="mappingWarnings" role="status" style="white-space:pre-wrap"></p>
     <p id="pedalScope" hidden>当前使用分体踏板。下方映射、校准、死区和曲线只影响主设备。要调整分体踏板，请先在「输入设备」中选中踏板。</p>
     <label class="row" id="reverseLearnRow">按下时读数变小的扳机（仅油刹识别）<input id="reverseLearn" type="checkbox"></label><div id="bindings"></div>
@@ -2587,13 +2743,26 @@ export function padSettings(){
     if(!target){pendingDevice=null;pedalSource=null}
     dirtyList=true
   }
+  const saveTarget=profileKey,saveNote=get('saveNote'),retrySave=get('retryPadSave')
+  function showSaveStatus(retried=false){
+    const pending=unsavedProfiles.has(saveTarget)
+    retrySave.hidden=!pending
+    saveNote.hidden=!pending&&!retried
+    saveNote.textContent=pending?`${retried?'重新保存失败。':''}当前布局的配置仅在本页生效，刷新后会丢失。请允许浏览器存储后重新保存，或导出配置备份。`:retried?'已保存当前布局的映射和校准。':''
+  }
+  showSaveStatus()
+  retrySave.onclick=()=>{
+    if(!retrySave.isConnected||!get('dialog').open||saveTarget!==profileKey||!unsavedProfiles.has(saveTarget))return
+    const saved=storeProfile()
+    showSaveStatus(true)
+    if(saved)saveNote.focus()
+  }
   const persist=()=>{
     if(!device)return
     showWarnings()
     discardPreview()
-    const note=get('saveNote')
-    note.hidden=storeProfile()
-    if(!note.hidden)note.textContent='浏览器未允许保存，本次设置仅在当前页面生效。'
+    storeProfile()
+    showSaveStatus()
   }
   const calibrationReady=()=>!suspended&&!document.hidden&&activeDeviceReady()
   const steeringAxis=()=>calibrationReady()?rawInput(config.steer):undefined

@@ -139,10 +139,10 @@ export function huayra(config){
       const reach=0.082*across*scale
       return [side*(1.076+reach),0.959+0.057*rise*scale*(1-0.27*across)-0.39*reach,-0.824+depth+0.173*reach]
     }
-    grid(paint,46,24,(angle,ratio)=>mirror(angle,Math.sin(ratio*1.81),-0.204+0.194*ratio**1.586))
-    grid(carbon,44,9,(angle,ratio)=>mirror(angle,0.973-0.131*ratio,-0.011+0.018*ratio))
-    grid(reflective,44,9,(angle,ratio)=>mirror(angle,0.843*ratio,0.007-0.004*ratio**2))
-    trim(black,0.002,angle=>mirror(angle,0.838,0.005),37)
+    grid(paint,44,24,(angle,ratio)=>mirror(angle,Math.sin(ratio*1.81),-0.204+0.194*ratio**1.586)).name='pod-shell'
+    grid(carbon,44,9,(angle,ratio)=>mirror(angle,mix(Math.sin(1.81),0.843,ratio),-0.01+0.007*ratio+0.005*wave(ratio))).name='pod-seal'
+    grid(reflective,44,9,(angle,ratio)=>mirror(angle,0.843*ratio,-0.003*ratio**2)).name='pod-pane'
+    trim(black,0.002,angle=>mirror(angle,0.845,-0.002),41)
     trim(blue,0.002,angle=>mirror(angle,0.982,-0.016),37)
     const threshold=depth=>0.198+0.166*ease(((depth+0.976)/1.931-0.226)/0.733)
     doorJoints(side,depth=>threshold(depth)+0.015,[[-0.7,-0.748,-1.056,-0.005],[0.212,0.399,0.461,0.039]])

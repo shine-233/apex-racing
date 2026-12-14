@@ -89,6 +89,13 @@ export function railInset(point,side){
   return (side<0?point.railInsetLeft:point.railInsetRight)??0
 }
 
+export function lagunaGravel(path,index,side){
+  const station=wrap(index,path.count)
+  if(pitShoulder(path.track,station*path.step,side))return false
+  const row=path.get(station)
+  return row.curve*side<-.004||railInset(row,side)<0||railInset(path.get(station+1),side)<0
+}
+
 export function kerbDivisions(track,quality){
   return quality>.8||track.id==='US5'||track.id==='US9'?4:1
 }

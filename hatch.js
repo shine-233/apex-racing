@@ -34,7 +34,7 @@ export function hatch(config){
   const kit=coachkit(config,{body:mini?miniBody:golfBody,floor:0.134,front:mini?0.196:0.139,back:mini?0.164:0.117,
     ...interior,
     crease:(depth,ratio)=>0.009*hump((ratio-0.571-0.209*(depth+1.766))*31)*hump((depth+1.375)/0.49),
-    scallop:(depth,level)=>0.012*hump((level-0.832-depth*0.043)*36)-0.027*hump((level-0.401)*6.662)*hump(depth/0.926),
+    scallop:(depth,level)=>(mini?0.005:0.012)*hump((level-0.832-depth*0.043)*36)-0.027*hump((level-0.401)*6.662)*hump(depth/0.926),
     fascia:(end,level)=>end<0?0.02*hump((level-0.396)*7)-0.033*hump((level-0.271)*7):0.043*hump((level-0.497)*6),
     bumperShape(point,depth,ratio){
       const rear=depth>0,extent=ease((Math.abs(depth)-(mini?1.683:1.858))/0.249)
@@ -193,7 +193,7 @@ export function hatch(config){
     }
     trim(black,0.003,along=>cap(side,mix(nose+0.168,mini?-0.721:-0.911,along),0.557+0.216*along,0.003),37)
     grid(carbon,32,8,(along,ratio)=>face(1,side*along,0.137+ratio*0.142,0.013))
-    trim(red,0.01,along=>face(1,side*(0.723+0.149*along),0.39,0.013),14)
+    kit.reflector(along=>face(1,side*(0.723+0.149*along),0.39,0.013),0.01)
   }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.56,0.553+ratio*0.119,0.013)
   grid(black,24,8,plate);border(grate,0.008,plate)

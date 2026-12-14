@@ -197,7 +197,7 @@ export function compact(config){
       for(let rib=1;rib<16;rib++)trim(grate,0.0011,ratio=>lamp(0.281+0.026*rib,0.354+0.304*ratio,0.009),6)
       trim(smoke,0.003,ratio=>lamp(0.538+0.041*ratio,ratio,0.017),12)
     }
-    trim(red,0.009,along=>face(1,side*(0.71+0.196*along),0.342+0.037*along,0.011),19)
+    kit.reflector(along=>face(1,side*(0.71+0.196*along),0.342+0.037*along,0.011),0.009)
     if(sport){
       const support=(along,ratio,push=0)=>{
         const depth=1.952+0.151*along

@@ -33,6 +33,8 @@ async function check(){
   const {steeringLock}=await import('./steering.js')
   const {chassis,bodyMotion,steerWheels,footprint}=await import('./tyres.js')
   const {sculpt}=await import('./sculpt.js')
+  const {formulaCar}=await import('./formula.js')
+  const {brakePackage}=await import('./rims.js')
   const material=()=>new MeshStandardMaterial({side:DoubleSide})
   const low=process.argv.includes('--low')
   const filters=process.argv.slice(2).filter(value=>value!=='--low').map(Number)
@@ -40,19 +42,30 @@ async function check(){
   const point=new Vector3(),first=new Vector3(),second=new Vector3(),third=new Vector3()
   const report={low,cars:0,poses:0,samples:0,flexSamples:0,joints:0,corners:0,trays:0,minFenderHeight:Infinity,maxRoll:0,maxSteer:0,maxRearSteer:0,overlap:0,parts:{}}
   for(const car of cars){
-    if(car.type==='F'||filters.length&&!filters.includes(car.id))continue
+    if(filters.length&&!filters.includes(car.id))continue
+    const formula=car.type==='F'
     const parent=new Group()
     const chassisBox=new Mesh(new BoxGeometry(car.width*0.77,0.085,car.length*0.94),material())
     chassisBox.position.y=0.11
-    parent.add(chassisBox)
-    sculpt({car,parent,paint:material(),glass:material(),black:material(),silver:material(),red:material(),white:material(),radius:car.wheelRadius??0.35,low})
+    if(!formula)parent.add(chassisBox)
+    if([1,2,4].includes(car.id))formulaCar(parent,car,material(),material(),material(),material(),material(),low)
+    else sculpt({car,parent,paint:material(),glass:material(),black:material(),silver:material(),red:material(),white:material(),radius:car.wheelRadius??0.35,low})
     parent.updateMatrixWorld(true)
     const setup=chassis(car,false),{wheels,travel}=setup,driver={car,wheels}
+    const rims=wheels.map(wheel=>{
+      const axle=wheel.front?0:1
+      const {spec}=brakePackage(car.id,wheel.front)
+      if(!spec.breadth)return null
+      const lip=spec.breadth[axle]*0.0127+0.01
+      if(lip<=wheel.tyreWidth/2)return null
+      report.wideRims=(report.wideRims??0)+1
+      return {lip,edge:spec.inch[axle]*0.0127+0.015}
+    })
     const panels=wheels.map(()=>[])
     const trays=parent.children.filter(mesh=>mesh.name==='sill-tray')
-    assert.equal(trays.length,car.type==='P'||car.id===23?0:2,`${car.name} undertray count`)
+    assert.equal(trays.length,formula||car.type==='P'||car.id===23?0:2,`${car.name} undertray count`)
     report.trays+=trays.length
-    for(const wheel of wheels){
+    if(!formula)for(const wheel of wheels){
       const samples=[]
       const params=chassisBox.geometry.parameters
       const edge=0.5*params.width*chassisBox.scale.x*wheel.side
@@ -66,17 +79,30 @@ async function check(){
     }
     for(const mesh of parent.children){
       const sidePipe=[16,17,20,22].includes(car.id)&&mesh.name.startsWith('outlet-')
-      if(!sidePipe&&!['wheel-liner','wheel-lip','wheel-throat','wheel-back','wheel-fender','wheel-rib','wheel-bolt','sill-tray','sill-flange','sill-bolt'].includes(mesh.name))continue
+      const aero=formula&&(mesh.name.startsWith('formula-')||['front-foil','front-endplate','front-foil-link'].includes(mesh.name))
+      if(!aero&&!sidePipe&&!['wheel-liner','wheel-lip','wheel-throat','wheel-back','wheel-fender','wheel-rib','wheel-bolt','sill-tray','sill-flange','sill-bolt'].includes(mesh.name))continue
       const {index,attributes:{position}}=mesh.geometry
-      const samples=new Float32Array(position.count*3+index.count)
+      const indices=index?.count??position.count
+      const samples=new Float32Array(position.count*3+indices)
       for(let vertex=0;vertex<position.count;vertex++){
         point.fromBufferAttribute(position,vertex).applyMatrix4(mesh.matrixWorld).toArray(samples,3*vertex)
       }
-      for(let offset=0;offset<index.count;offset+=3){
-        first.fromArray(samples,index.array[offset]*3)
-        second.fromArray(samples,index.array[offset+1]*3)
-        third.fromArray(samples,index.array[offset+2]*3)
+      for(let offset=0;offset<indices;offset+=3){
+        first.fromArray(samples,(index?index.array[offset]:offset)*3)
+        second.fromArray(samples,(index?index.array[offset+1]:offset+1)*3)
+        third.fromArray(samples,(index?index.array[offset+2]:offset+2)*3)
         first.add(second).add(third).divideScalar(3).toArray(samples,position.count*3+offset)
+      }
+      if(aero){
+        const outer=wheels.map(()=>[])
+        for(let offset=0;offset<samples.length;offset+=3){
+          const east=samples[offset],south=samples[offset+2]
+          if(Math.abs(east)<0.25||Math.abs(Math.abs(south)-car.base/2)>0.6)continue
+          const corner=(east>0?1:0)+(south>0?2:0)
+          outer[corner].push(east,samples[offset+1],south)
+        }
+        for(const [corner,points] of outer.entries())if(points.length)panels[corner].push({part:mesh.name,samples:new Float32Array(points)})
+        continue
       }
       const corner=(samples[0]>0?1:0)+(samples[2]>0?2:0)
       if(sidePipe||mesh.name.startsWith('sill-')){
@@ -86,6 +112,10 @@ async function check(){
       panels[corner].push({part:mesh.name.slice(6),samples,stride:index.array[2]-1,count:position.count})
     }
     for(const corner of panels){
+      if(formula){
+        assert.ok(corner.length,`${car.name} missing aerodynamic panels`)
+        continue
+      }
       for(const name of ['liner','lip','fender','throat'])assert.ok(corner.some(panel=>panel.part===name),`${car.name} missing ${name}`)
       const lip=corner.find(panel=>panel.part==='lip'),liner=corner.find(panel=>panel.part==='liner')
       const fender=corner.find(panel=>panel.part==='fender')
@@ -136,6 +166,7 @@ async function check(){
         assert.ok(Number.isFinite(steer)&&Number.isFinite(camber),`${car.name} ${label} wheel angle`)
         if(!front)report.maxRearSteer=Math.max(report.maxRearSteer,Math.abs(steer)*180/Math.PI)
         const {half,slopes}=profile(wheel,car.type==='C')
+        const rim=rims[corner]
         inverse.makeRotationFromEuler(rotation.set(0,-steer,-side*camber))
         inverse.setPosition(offset,rollingRadius+wheel.bump,(front?-1:1)*car.base/2).invert()
         local.multiplyMatrices(inverse,body)
@@ -154,6 +185,11 @@ async function check(){
             let overlap=Math.min(radius-radial,half-across)
             if(overlap>0)for(const [slope,intercept,normal] of slopes){
               overlap=Math.min(overlap,(radius-radial-slope*across-intercept)*normal)
+            }
+            if(rim){
+              const rimOverlap=Math.min(rim.edge-radial,rim.lip-Math.abs(point.x))
+              report.minRimMarginMm=Math.min(report.minRimMarginMm??Infinity,Math.round(-10000*rimOverlap)/10)
+              overlap=Math.max(overlap,rimOverlap)
             }
             report.samples++
             if(overlap<=0)continue

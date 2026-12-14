@@ -35,7 +35,7 @@ async function check(){
       assert.equal(await text('#mode b'),'计时挑战')
       await click('#conditions')
     }
-    async function practice(target,expectedTurn,expectedDistance){
+    async function practice(target,expectedTurn,expectedDistance,crossLine=false){
       await click('#practiceStart')
       await page.locator('#loading').waitFor({state:'hidden'})
       await page.locator('#hud').waitFor()
@@ -44,7 +44,8 @@ async function check(){
       assert.equal(await text('#velocity'),'0')
       assert.equal(await text('#timer'),'0:00.000')
       const hint=await text('#hint')
-      const launch=hint.match(/^目标 (\S+) · (\d+) m\s+·\s+按 W 或 RT 起步/)
+      assert.equal(hint.startsWith('跨线'),crossLine,hint)
+      const launch=hint.match(/^(?:跨线)?目标 (\S+) · (\d+) m\s+·\s+按 W 或 RT 起步/)
       assert.equal(launch?.[1],target,hint)
       assert.ok(Math.abs(Number(launch[2])-180)<=2,hint)
       const next=await text('#corner')
@@ -93,6 +94,8 @@ async function check(){
     await press(7,0)
     await page.locator('#pause').tap()
     assert.equal(await corner.inputValue(),'490')
+    await press(1,0)
+    await pollFrames()
     await press(1,1)
     await page.locator('#garage').waitFor()
     await press(1,0)
@@ -118,7 +121,7 @@ async function check(){
     await click('#back')
     await page.locator('#garage').waitFor()
     await pickTrack('Martinsville Speedway','马丁斯维尔短椭圆')
-    await practice('T1',/^T1\s+Turn 1/,180)
+    await practice('T1',/^T1\s+Turn 1/,180,true)
     const best=await text('#best')
     await page.keyboard.down('w')
     try{

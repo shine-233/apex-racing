@@ -6,7 +6,7 @@ import {terrain} from './terrain.js'
 import {foliage} from './foliage.js'
 import {landmarks} from './landmarks.js'
 import {trackside} from './trackside.js'
-import {runningSurface,pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roadHeight,concreteWall,guardrailPaint,glenPaint,kerbDivisions,kerbProfile,shoulderLevel} from './surface.js'
+import {runningSurface,pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roadHeight,concreteWall,guardrailPaint,glenPaint,kerbDivisions,kerbProfile,shoulderLevel,lagunaGravel} from './surface.js'
 import {raisedKerb,kerbScale} from './tyres.js'
 import {lagunaKerbColor,lagunaShoulder,lagunaStripe,yellowLip,lipProfile,lipBands} from './laguna.js'
 import {gridPosition} from './grid-position.js'
@@ -240,25 +240,88 @@ function glenApron(asphalt,wet){
   return material
 }
 
+function glenSteel(wet){
+  const random=generator(52819)
+  const map=texture(192,2048,context=>{
+    const wash=context.createLinearGradient(0,0,192,0)
+    for(const [across,tint] of [[0,'#c2c3c1'],[.15,'#e2e1df'],[.42,'#fbfbfb'],[.88,'#f5f5f3'],[1,'#d1d1ce']])wash.addColorStop(across,tint)
+    context.fillStyle=wash;context.fillRect(0,0,192,2048)
+    for(let fleck=0;fleck<4600;fleck++){
+      context.fillStyle=fleck%3?'#5b4c3e19':'#22232715'
+      context.fillRect(random()*192,random()*2048,.3+random()**4*2.8,.35+random()*1.4)
+    }
+    for(let run=0;run<124;run++){
+      const width=.31+random()**3*1.7
+      context.fillStyle=run%3?'#3e424809':'#2727270e'
+      context.fillRect(0,random()*2048,14+random()**2*169,width)
+    }
+    for(let scrape=0;scrape<16;scrape++){
+      const across=6+random()*160,along=random()*2048,span=21+random()**2*374
+      const drift=(random()-.5)*28
+      for(let streak=0;streak<13;streak++){
+        const left=across+(random()-.5)*13,length=span*(.28+.72*random())
+        context.strokeStyle=streak%3?'#1c222924':'#77726d15'
+        context.lineWidth=.5+random()*2.7
+        for(const start of [along,along-2048]){
+          context.beginPath();context.moveTo(left,start)
+          context.quadraticCurveTo(left+drift*.31,start+length*.58,left+drift,start+length)
+          context.stroke()
+        }
+      }
+    }
+    for(const along of [0,1024]){
+      context.fillStyle='#131a2364';context.fillRect(0,along,192,2.4)
+      context.fillStyle='#ffffff';context.fillRect(0,along+2.4,192,1.4)
+    }
+  })
+  map.wrapT=T.RepeatWrapping
+  const material=color=>new T.MeshStandardMaterial({color,map,metalness:.064,roughness:wet?.26:.51,side:T.DoubleSide})
+  const face=material(guardrailPaint('US5')),fold=material(0x316398)
+  face.addEventListener('dispose',()=>map.dispose())
+  return {face,fold}
+}
+
 function montereyGravel(wet){
   const random=generator(1957)
   const map=texture(512,512,context=>{
     const pixels=context.createImageData(512,512)
     for(let row=0;row<512;row++)for(let column=0;column<512;column++){
       const index=(row*512+column)*4
-      const comb=column*.27+Math.sin(row*.037)*.58
-      const value=156+Math.sin(comb)*12+Math.sin(column*.049)*8+(random()-random())*57
+      const along=row*Math.PI/256,across=column*Math.PI/256
+      const comb=22*across+Math.sin(along*3)*.58
+      const value=156+Math.sin(comb)*12+Math.sin(across*4)*8+(random()-random())*57
       pixels.data[index]=value+20;pixels.data[index+1]=value+3;pixels.data[index+2]=value-25;pixels.data[index+3]=255
     }
     context.putImageData(pixels,0,0)
     for(let pebble=0;pebble<13870;pebble++){
       const left=random()*512,top=random()*512,size=.6+random()**2*3.6
-      context.fillStyle='#51372683';context.fillRect(left,top+.9,size,size*.71)
-      context.fillStyle=pebble%3?'#e9d8b99d':'#817465aa';context.fillRect(left,top,size,size*.64)
+      for(let east=left;east+size>0;east-=512)for(let south=top;south+.9+size*.71>0;south-=512){
+        context.fillStyle='#51372683';context.fillRect(east,south+.9,size,size*.71)
+        context.fillStyle=pebble%3?'#e9d8b99d':'#817465aa';context.fillRect(east,south,size,size*.64)
+      }
     }
   })
+  map.userData.owned=true
   map.wrapS=map.wrapT=T.RepeatWrapping
-  return new T.MeshStandardMaterial({map,color:wet?0xbcb7b3:0xffffff,bumpMap:map,bumpScale:.019,roughness:wet?.73:.97,side:T.DoubleSide})
+  const material=new T.MeshStandardMaterial({map,color:wet?0xbcb7b3:0xffffff,bumpMap:map,bumpScale:.019,roughness:wet?.73:.97,side:T.DoubleSide})
+  material.customProgramCacheKey=()=> 'runoff-gravel'
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+      float rake=.036*sin(uv.y*.774)+.061*sin(uv.y*.317+uv.x*.258);
+      vMapUv.x+=rake;
+      vBumpMapUv.x+=rake;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      vec2 rakeUv=vMapUv*2.65;
+      float lane=rakeUv.x+.138*sin(.183*rakeUv.y)+.043*sin(.74*rakeUv.y);
+      float rolled=abs(fract(lane/2.78+.5)-.5)*2.78;
+      float feather=max(.024,.55*fwidth(lane));
+      float tread=1.-smoothstep(.068-feather,.068+feather,abs(rolled-.81));
+      tread*=min(1.,.073/feather)*smoothstep(.18,.84,sin(.071*rakeUv.y+.183*lane));
+      float dust=sin(.734*lane+.116*rakeUv.y)*sin(.241*rakeUv.y-.227*lane);
+      diffuseColor.rgb*=1.+.105*dust-.154*tread;`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor*=1.-.082*tread;`)
+  }
+  return material
 }
 
 function daytonaWall(length,monterey=false,wet=false,back=false){
@@ -849,8 +912,9 @@ export function racetrack(path,settings){
   const turf=track.desert?flat(0xe2ba90):flat(laguna?0xf1c184:0xd8dbd3,grass)
   const white=flat(0xe2e1dc),steel=flat(0x87949a,asphalt),grey=flat(0x686f73),shadow=flat(0x383c42)
   const daytona=track.id==='US7',glen=track.id==='US5',suzuka=track.id==='JP'
-  const coatedRail=color=>settings.quality>.8?new T.MeshStandardMaterial({color,metalness:.064,roughness:wet?.26:.51,side:T.DoubleSide}):flat(color)
-  const railFace=glen?coatedRail(guardrailPaint(track.id)):suzuka?flat(guardrailPaint(track.id)):steel,railFold=glen?coatedRail(0x316398):suzuka?flat(0xb6bdc3):grey
+  const glenRail=glen&&settings.quality>.8?glenSteel(wet):null
+  const railFace=glenRail?.face??(glen||suzuka?flat(guardrailPaint(track.id)):steel)
+  const railFold=glenRail?.fold??(glen?flat(0x316398):suzuka?flat(0xb6bdc3):grey)
   if(glen||suzuka){
     railFace.vertexColors=railFold.vertexColors=true
   }
@@ -887,7 +951,11 @@ export function racetrack(path,settings){
       if(filter&&!filter(point,index))continue
       const start=vertices.length/3,dist=index*step/repeat
       vertices.push(...project(point,inside,low),...project(point,outside,high),...project(next,inside,low),...project(next,outside,high))
-      if(glen&&mat===pebbles){
+      if(glenRail&&(mat===railFace||mat===railFold)){
+        const begin=mat===railFold?0:.45,finish=mat===railFold ? .45 : 1
+        const from=dist+(Math.floor(low/.294)%2)*.5,to=from+step/repeat
+        uv.push(begin,from,finish,from,begin,to,finish,to)
+      }else if(glen&&mat===pebbles){
         const side=Math.sign(outside)
         uv.push(point.gravelEdge/repeat,dist,(5.52-railInset(point,side))/repeat,dist,next.gravelEdge/repeat,dist+step/repeat,(5.52-railInset(next,side))/repeat,dist+step/repeat)
       }else if(glen&&mat===apron){
@@ -999,7 +1067,7 @@ export function racetrack(path,settings){
     if(track.id==='MC')ribbon(curb,edge(0),edge(1.05),.003,.003,1,(point,index)=>turn(point)&&!raised(point,index),paint)
     if(laguna||glen)ribbon(curb,edge(0),edge(1.05),.003,.003,step,point=>point.kerbMask&(side<0?4:8),glen&&side>0?()=>0xdbcfc2:paint)
     if(!glen)ribbon(white,edge(laguna?lagunaStripe.inner:1.49),edge(laguna?lagunaStripe.outer:1.57),0.003,0.003,1,laguna?raised:turn)
-    const gravel=(point,index)=>pavers||glen?point.gravelSide===side:!track.oval&&!track.city&&(Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004||suzuka&&side<0&&index*step>=2474&&index*step<2580||laguna&&(railInset(point,side)<0||railInset(get(index+1),side)<0))
+    const gravel=(point,index)=>pavers||glen?point.gravelSide===side:laguna?lagunaGravel(path,index,side):!track.oval&&!track.city&&(Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004||suzuka&&side<0&&index*step>=2474&&index*step<2580)
     const paved=(point,index)=>glen?point.apronMask&(side<0?1:2):montreal&&railInset(point,side)<0&&railInset(get(index+1),side)<0
     const barrier=concrete||glen?(point,across,height)=>offset(point,side*Math.max(width+.04,side*across-railInset(point,side)),height):offset
     const shoulder=laguna||glen?(point,across,height)=>Math.abs(across)===wall?barrier(point,across,height):offset(point,across,height):offset

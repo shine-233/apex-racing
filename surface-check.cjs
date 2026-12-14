@@ -21,6 +21,23 @@ async function kerbTransitions(path,expectedEnds,expectedPaint){
       const scale=point.lowKerb&&side>0?.5:1
       assert.ok(rise>.02*scale&&rise<.04*scale)
       assert.ok(Math.abs(wheel.curb-.355*scale)<1e-8)
+      const boundary=(index+Number(leaving))*path.step
+      for(const travel of [.12,.6,1.38]){
+        const here=wheelRoad(path,point,boundary,wheel)
+        const height=roadProfile(wheel,path,here,.75,boundary,30,side*(here.width+.75),travel)
+        assert.ok(Math.abs(wheel.curbShare-.5)<1e-8)
+        assert.ok(height>=0&&height<.01)
+        const feedback=wheel.curb
+        let integrated=0,vibration=0
+        for(let sample=0;sample<100;sample++){
+          const along=boundary+((sample+.5)/100-.5)*travel
+          const row=wheelRoad(path,point,along,wheel)
+          integrated+=roadProfile(wheel,path,row,.75,along,30,side*(row.width+.75))/100
+          vibration+=wheel.curb/100
+        }
+        assert.ok(Math.abs(height-integrated)<.000001)
+        assert.ok(feedback>0&&Math.abs(feedback-vibration)<.000001)
+      }
       transitions++
     }
   }
@@ -67,6 +84,13 @@ async function glenSurface(path){
     const transition=sample(station+path.step*.5,side,center)
     assert.ok(Math.abs(transition.gravelShare-.5)<1e-8)
     assert.equal(sample(station+path.step*.5,-side,center).gravelShare,0)
+    for(const length of [.32,1.71])for(const offset of [-.12,.03,.16]){
+      const edge=row.gravelEdge+offset
+      const crossing=sample(station,side,edge,length)
+      let integrated=0
+      for(let tick=0;tick<200;tick++)integrated+=sample(station+length*((tick+.5)/200-.5),side,edge).gravelShare/200
+      assert.ok(Math.abs(crossing.gravelShare-integrated)<.00002)
+    }
   }
   assert.equal(hasCatchFence('US5',4300,-1),true)
   assert.equal(hasCatchFence('US5',4300,1),false)
@@ -97,7 +121,36 @@ async function glenSurface(path){
 
 async function runoffContact(glen,laguna){
   const {roadContact}=await import('./effects.js')
-  const {pitSide,railInset}=await import('./surface.js')
+  const {pitSide,pitShoulder,railInset}=await import('./surface.js')
+  const {roadProfile,wheelRoad}=await import('./tyres.js')
+  for(const path of [glen,laguna]){
+    let gravel=0,pits=0
+    for(const [index,row] of path.points.entries())for(const side of [-1,1]){
+      const station=(index+.5)*path.step,pathSide=side*(row.width+2.21)
+      const pit=pitShoulder(path.track,index*path.step,side)
+      const gravelTrap=!pit&&path===laguna&&(row.curve*side<-.004||railInset(row,side)<0||railInset(path.get(index+1),side)<0)
+      for(const lap of [-1,0,1]){
+        const wheel={side,treadWidth:.31},progress=station+lap*path.track.length
+        const local=wheelRoad(path,row,progress,wheel)
+        roadProfile(wheel,path,local,2.21,progress,24,pathSide,.18)
+        if(pit)assert.equal(wheel.looseShare,0)
+        if(path===laguna)assert.equal(wheel.gravelShare,Number(gravelTrap))
+      }
+      if(pit)pits++
+      if(gravelTrap)gravel++
+      if(path===laguna&&gravelTrap){
+        const previous=path.get(index-1)
+        if(previous.curve*side<-.004||railInset(previous,side)<0||railInset(row,side)<0)continue
+        const wheel={side,treadWidth:.31},progress=index*path.step
+        const local=wheelRoad(path,row,progress,wheel)
+        roadProfile(wheel,path,local,2.21,progress,24,pathSide,.71)
+        assert.ok(Math.abs(wheel.gravelShare-.5)<1e-8)
+      }
+    }
+    assert.ok(pits>90)
+    if(path===laguna)assert.ok(gravel>250)
+    console.log(`${path.track.id} ${pits} paved pit segments${gravel?`, ${gravel} gravel segments`:''} across 3 laps`)
+  }
   for(const path of [glen,laguna])for(const quality of [.8,1.5]){
     const {roadHeight}=roadContact(path,quality)
     function check(index,side,margin,rise){
@@ -151,12 +204,24 @@ async function lagunaBrakes(path){
 }
 
 async function lagunaLips(path){
-  const {lipCoverage,yellowLip}=await import('./laguna.js')
+  const {lipCoverage,yellowLip,lipBands}=await import('./laguna.js')
   const {wheelRoad,roadProfile}=await import('./tyres.js')
   const {roadContact}=await import('./effects.js')
   const {roadHeight}=roadContact(path,.8)
   const center=(yellowLip.inner+yellowLip.outer)/2
-  let starts=0,ends=0
+  let starts=0,ends=0,probes=0,maximum=0
+  function triangleHeight(station,offset){
+    if(offset<yellowLip.inner||offset>yellowLip.outer)return 0
+    const sample=station/path.step,index=Math.floor(sample)
+    const section=(sample-index)*4,row=Math.floor(section),along=section-row
+    const begin=Math.abs(path.get(index).lip??0),end=Math.abs(path.get(index+1).lip??0)
+    const low=begin+(end-begin)*row/4,high=begin+(end-begin)*(row+1)/4
+    const band=offset<lipBands[1]?0:offset<lipBands[2]?1:2
+    const across=(offset-lipBands[band])/(lipBands[band+1]-lipBands[band])
+    const inner=Number(band>0),outer=Number(band<2)
+    if(along+across<=1)return low*(inner*(1-along-across)+outer*across)+high*inner*along
+    return high*(outer*(along+across-1)+inner*(1-across))+low*outer*(1-along)
+  }
   for(const [index,point] of path.points.entries()){
     const next=path.get(index+1)
     if(!point.lip&&!next.lip)continue
@@ -164,6 +229,32 @@ async function lagunaLips(path){
     assert.ok(point.kerbMask&(side<0?1:2))
     if(!point.lip)starts++
     if(!next.lip)ends++
+    if(!point.lip||!next.lip){
+      for(const edge of [1.18,1.32])for(const phase of [.12,.33,.81])for(const length of [0,.12,1.59]){
+        const station=(index+phase)*path.step
+        const wheel={side,treadWidth:.21}
+        const local=wheelRoad(path,point,station,wheel)
+        const lift=roadProfile(wheel,path,local,edge,station,40,side*(local.width+edge),length)
+        let expected=0
+        for(let row=0;row<64;row++)for(let column=0;column<64;column++){
+          const along=station+length*((row+.5)/64-.5)
+          const margin=edge+wheel.treadWidth*((column+.5)/64-.5)
+          expected+=triangleHeight(along,margin)/4096
+        }
+        maximum=Math.max(maximum,Math.abs(lift-expected))
+        probes++
+      }
+      const boundary=(index+Number(!next.lip))*path.step
+      for(const length of [.11,.71,1.58])for(const direction of [-1,1]){
+        const station=boundary+direction*path.track.length
+        const wheel={side,treadWidth:.13,contactLength:.11}
+        const local=wheelRoad(path,point,station,wheel)
+        const height=roadProfile(wheel,path,local,center,station,40,side*(local.width+center),direction*length)
+        const expected=yellowLip.height*length/(8*path.step)
+        assert.ok(Math.abs(height-expected)<1e-9)
+        assert.ok(Math.abs(wheel.paintShare+wheel.curbShare-.5)<1e-9)
+      }
+    }
     const station=(index+.5)*path.step
     const amplitude=Math.abs((point.lip??0)+(next.lip??0))*.5
     for(const width of [.125,.3,.405]){
@@ -193,6 +284,8 @@ async function lagunaLips(path){
   }
   assert.equal(starts,9)
   assert.equal(ends,9)
+  console.log(`Laguna Seca ${probes} bevel contacts, peak integration error ${(1000*maximum).toFixed(4)} mm`)
+  assert.ok(maximum<.00002)
 }
 
 async function kerbGeometry(path,quality){
@@ -271,11 +364,46 @@ async function kerbGeometry(path,quality){
   return {triangles,paired,lips,worstCenter,worst}
 }
 
-function glenSignals(scene,path,matrix){
+async function glenLampDetail(scene,path,quality){
+  const {Matrix4,Vector3}=await import('three')
+  const meshes=scene.children.filter(mesh=>mesh.geometry?.name.startsWith('glen-lamp-'))
+  const target=new Vector3(),pose=new Matrix4(),counts={}
+  const road=path.get(0),sim={path,road,side:0,speed:13,clock:0,progress:0,yaw:road.yaw,car:{width:1.9,length:4.48}}
+  let near=0,far=0
+  for(const mesh of meshes){
+    const name=mesh.geometry.name.slice(10)
+    counts[name]=(counts[name]??0)+mesh.count
+    mesh.getMatrixAt(0,pose)
+    target.setFromMatrixPosition(pose)
+    const move=offset=>{
+      Object.assign(sim,{x:target.x+offset,y:target.y,z:target.z})
+      scene.userData.update(sim)
+      assert.equal(mesh.visible,true)
+      return mesh.geometry
+    }
+    const full=move(0),low=move(1200)
+    assert.equal(move(0),full)
+    assert.ok(full.index.count>low.index.count)
+    assert.equal(full.name,low.name)
+    near+=full.index.count*mesh.count/3
+    far+=low.index.count*mesh.count/3
+  }
+  assert.deepEqual(counts,{head:15,base:4,mount:2,cantilever:9})
+  assert.ok(far<near*.6)
+  console.log(`Watkins Glen ${quality} lamp triangles, ${near} near / ${far} distant`)
+  return {near,far}
+}
+
+async function glenSignals(scene,path,matrix){
+  const {hasCatchFence,railInset}=await import('./surface.js')
+  const {Color,Vector3}=await import('three')
   const lamps=scene.getObjectByName('glen-caution-lenses')
+  const flags=scene.getObjectByName('marshal-signal-flags'),tint=new Color()
   assert.ok(lamps)
   const stations=[305,640,930,1212,1510,1871,2167,2514,2751,3151,3426,3901,4241,4630,4983]
   const sim={path,car:{width:1.92,length:4.48},side:0}
+  let clearance=Infinity,shielded=0,synced=0,angle=0,views=0,hoodGap=Infinity
+  const normal=new Vector3(),sight=new Vector3()
   const advance=(clock,speed,impact,count,signal)=>{
     Object.assign(sim,{clock,speed,impact})
     scene.userData.update(sim)
@@ -294,23 +422,482 @@ function glenSignals(scene,path,matrix){
     scene.userData.resetTrackSignal(sim)
     advance(0,21,0,0,'')
     advance(.125,21,.6,1,'yellow')
+    const nearby=station!==4983&&flags.visible&&flags.count===1&&![2167,2514,2751].includes(station)
+    if(nearby){
+      flags.getColorAt(0,tint)
+      assert.equal(tint.getHex(),0xffdd11)
+      synced++
+    }
     const lower=lens(0)
+    normal.set(0,0,1).transformDirection(matrix)
+    for(const lead of [25,40,65])for(const lateral of [-3,0,3]){
+      const eye=path.get(Math.round((station-lead)/path.step))
+      sight.set(eye.x+lateral*eye.rx-lower[0],eye.y-eye.bank*lateral+1.05-lower[1],eye.z+lateral*eye.rz-lower[2])
+      angle=Math.max(angle,sight.angleTo(normal)*180/Math.PI)
+      const along=sight.dot(normal)
+      const horizontal=Math.sqrt(Math.max(0,sight.lengthSq()-along*along))
+      hoodGap=Math.min(hoodGap,.167-.215*horizontal/along)
+      views++
+    }
     const target=path.get(Math.round(station/path.step))
     const across=(lower[0]-target.x)*target.rx+(lower[2]-target.z)*target.rz
     const along=(lower[0]-target.x)*target.rz-(lower[2]-target.z)*target.rx
     assert.ok(Math.abs(across)>target.width&&Math.abs(along)<2.5)
+    const side=Math.sign(across)
+    if(hasCatchFence('US5',station,side)){
+      const index=Math.floor(station/path.step)
+      const fence=serial=>{
+        const row=path.get(serial),edge=side*(row.width+5.52-railInset(row,side))
+        return [row.x+edge*row.rx,row.z+edge*row.rz]
+      }
+      const [east,south]=fence(index),[nextEast,nextSouth]=fence(index+1)
+      const forward=nextEast-east,along=nextSouth-south
+      const gap=side*((lower[0]-east)*along-(lower[2]-south)*forward)/Math.hypot(forward,along)
+      clearance=Math.min(clearance,gap-.145)
+      shielded++
+    }
     advance(.375,0,0,1,'yellow')
     const upper=lens(0)
     assert.equal(lower[0],upper[0])
     assert.equal(lower[2],upper[2])
     assert.ok(Math.abs(upper[1]-lower[1]-.359)<.0001)
     advance(1.5,0,0,2,'doubleYellow')
+    if(nearby){
+      assert.equal(flags.count,2)
+      flags.getColorAt(1,tint)
+      assert.equal(tint.getHex(),0xffdd11)
+    }
     assert.deepEqual(lens(0),upper)
     assert.deepEqual(lens(1),lower)
     advance(3.25,23,0,1,'yellow')
     advance(9,23,0,0,'')
   }
-  console.log(`Watkins Glen ${stations.length} lamp stations: alternating, blocked, wraparound and reset passed`)
+  assert.ok(shielded>5&&clearance>.15&&synced>=8)
+  console.log(`Watkins Glen ${views} lamp views, peak angle ${angle.toFixed(1)}°, hood clearance ${(1000*hoodGap).toFixed(1)} mm`)
+  assert.ok(angle<20&&hoodGap>.08)
+  console.log(`Watkins Glen ${synced} paired yellow and double-yellow flag stations`)
+  console.log(`Watkins Glen ${stations.length} lamp stations: alternating, blocked, wraparound and reset passed, ${shielded} fenced lenses clear by ${clearance.toFixed(3)} m`)
+  const progress=655,road=path.get(Math.round(progress/path.step))
+  for(const reverse of [false,true]){
+    const upstream={distance:398,speed:48,heading:0,side:0,damage:{total:0}}
+    const downstream={distance:760,speed:46,heading:0,side:0,damage:{total:0}}
+    Object.assign(sim,{progress,road,x:road.x,y:road.y,z:road.z,yaw:road.yaw,rivals:reverse?[downstream,upstream]:[upstream,downstream]})
+    scene.userData.resetTrackSignal(sim)
+    advance(0,31,0,0,'')
+    upstream.damage.total=.32
+    downstream.damage.total=.06
+    advance(.125,31,0,2,'yellow')
+    advance(5.5,31,0,1,'green')
+    advance(10.25,31,0,0,'')
+  }
+  delete sim.rivals
+  console.log('Watkins Glen adjacent incidents: yellow priority and green recovery passed in both orders')
+}
+
+async function glenCones(scene,path,roadHeight){
+  const {Matrix4,Vector3}=await import('three')
+  const feet=new Map(),origin=new Vector3(),corner=new Vector3(),base=new Matrix4(),after=new Matrix4()
+  const key=matrix=>matrix.elements.slice(0,8).join(',')
+  const models=name=>scene.children.filter(item=>item.geometry?.name===name)
+  for(const mesh of models('glen-cone-base'))for(let slot=0;slot<mesh.count;slot++){
+    mesh.getMatrixAt(slot,base)
+    feet.set(key(base),{matrix:base.clone(),mesh,slot})
+  }
+  assert.equal(feet.size,11)
+  let lowest=Infinity,highest=-Infinity,impacts=0
+  for(const mesh of models('glen-cone'))for(let slot=0;slot<mesh.count;slot++){
+    mesh.getMatrixAt(slot,base)
+    const pad=feet.get(key(base))
+    origin.setFromMatrixPosition(base)
+    let nearest=0,distance=Infinity
+    for(const [index,row] of path.points.entries()){
+      const radius=(origin.x-row.x)**2+(origin.z-row.z)**2
+      if(radius<distance){nearest=index;distance=radius}
+    }
+    for(const across of [-.2045,.2045])for(const along of [-.205,.205]){
+      corner.set(across,0,along).applyMatrix4(pad.matrix)
+      const gap=corner.y-roadHeight(nearest,corner.x,corner.z,NaN)+.009
+      lowest=Math.min(lowest,gap)
+      highest=Math.max(highest,gap)
+    }
+    const road=path.get(nearest),side=(origin.x-road.x)*road.rx+(origin.z-road.z)*road.rz
+    const flank=Math.sign(side)
+    for(const offset of [-.5,-1.8]){
+      const margin=flank*(road.width+offset)
+      const sim={path,road,progress:nearest*path.step,side:margin,x:road.x+margin*road.rx,y:road.y,z:road.z+margin*road.rz,yaw:road.yaw+flank*Math.PI*.5,speed:13,clock:0,car:{width:1.92,length:4.48}}
+      scene.userData.resetTrackSignal(sim)
+      scene.userData.update(sim)
+      sim.clock=.05
+      scene.userData.update(sim)
+      mesh.getMatrixAt(slot,after)
+      if(offset===-.5)assert.ok(Math.abs(after.elements[5])<.92)
+      else assert.deepEqual(after.elements,base.elements)
+    }
+    for(const direction of [-1,1]){
+      const sim={path,road,progress:nearest*path.step,side,x:origin.x,y:origin.y,z:origin.z,yaw:road.yaw+(direction<0?Math.PI:0),speed:24,clock:0,car:{width:1.92,length:4.48}}
+      scene.userData.resetTrackSignal(sim)
+      scene.userData.update(sim)
+      for(let tick=1;tick<=4;tick++){
+        sim.clock=tick/30
+        scene.userData.update(sim)
+      }
+      pad.mesh.getMatrixAt(pad.slot,after)
+      assert.deepEqual(after.elements,pad.matrix.elements)
+      mesh.getMatrixAt(slot,after)
+      assert.ok(Math.abs(after.elements[5])<.3)
+      for(const along of [-.15,.15]){
+        corner.set(0,0,along).applyMatrix4(after).applyMatrix4(pad.matrix.clone().invert())
+        assert.ok(corner.y>.081)
+      }
+      sim.x=road.x;sim.z=road.z;sim.side=0
+      for(let tick=5;tick<=96;tick++){
+        sim.clock=tick/30
+        scene.userData.update(sim)
+      }
+      mesh.getMatrixAt(slot,after)
+      assert.deepEqual(after.elements,base.elements)
+      impacts++
+    }
+  }
+  assert.ok(impacts===22&&lowest>-.016&&highest<.0001)
+  console.log(`Watkins Glen ${impacts} cone impacts and rebounds, 44 base contacts: ${(1000*lowest).toFixed(2)} to ${(1000*highest).toFixed(2)} mm`)
+}
+
+async function glenTires(scene,path,roadHeight){
+  const {Matrix4,Vector3}=await import('three')
+  const {railInset}=await import('./surface.js')
+  const base=new Matrix4(),contact=new Vector3(),origin=new Vector3()
+  let highest=-Infinity,lowest=Infinity,total=0,maximum=0
+  for(const mesh of scene.children.filter(item=>item.name==='glen-tire-wall'))for(let slot=0;slot<mesh.count;slot++){
+    mesh.getMatrixAt(slot,base)
+    origin.setFromMatrixPosition(base)
+    let nearest=0,distance=Infinity
+    for(const [index,row] of path.points.entries()){
+      const radius=(origin.x-row.x)**2+(origin.z-row.z)**2
+      if(radius<distance){nearest=index;distance=radius}
+    }
+    const row=path.get(nearest)
+    const side=Math.sign((origin.x-row.x)*row.rx+(origin.z-row.z)*row.rz)
+    const field=side<0?'wallInsetLeft':'wallInsetRight'
+    assert.ok(row[field]-railInset(row,side)>.4)
+    maximum=Math.max(maximum,Math.abs(origin.y-roadHeight(nearest,origin.x,origin.z,NaN)+.009))
+    for(let sample=0;sample<8;sample++){
+      const angle=sample*Math.PI/4
+      contact.set(.29*Math.cos(angle),-.017,.29*Math.sin(angle)).applyMatrix4(base)
+      const gap=contact.y-roadHeight(nearest,contact.x,contact.z,NaN)+.009
+      lowest=Math.min(lowest,gap)
+      highest=Math.max(highest,gap)
+    }
+    total++
+  }
+  console.log(`Watkins Glen ${total} tyre stacks: peak base mismatch ${(1000*maximum).toFixed(2)} mm, tread ${(1000*lowest).toFixed(2)} to ${(1000*highest).toFixed(2)} mm`)
+  assert.ok(total>700&&maximum<.001&&highest<.005&&lowest>-.05)
+}
+
+async function glenJoints(scene,path){
+  const {Matrix4,Vector3}=await import('three')
+  const {railInset,roadHeight,pitBounds,hasCatchFence}=await import('./surface.js')
+  const pose=new Matrix4(),origin=new Vector3(),axis=new Vector3()
+  const panels=[scene.getObjectByName('glen-fence-joints'),scene.getObjectByName('glen-open-joints')]
+  const ends=scene.getObjectByName('glen-fence-ends')
+  const far=scene.getObjectByName('glen-fence-posts')
+  const sim={path,side:0,speed:18,clock:0,car:{width:1.9,length:4.48}}
+  const rail=(index,side)=>{
+    const row=path.get(index),offset=side*(row.width+5.52-railInset(row,side))
+    return new Vector3(row.x+offset*row.rx,roadHeight(row,offset,path.track.width+5.52),row.z+offset*row.rz)
+  }
+  let total=0,worst=0,gap=0
+  for(let index=0;index<path.count;index+=2){
+    const progress=index*path.step
+    if(progress<pitBounds.US5[1]+29||progress>path.track.length-pitBounds.US5[0]-11)continue
+    const road=path.get(index)
+    Object.assign(sim,{progress,road,x:road.x,y:road.y,z:road.z,yaw:road.yaw})
+    scene.userData.update(sim)
+    for(const side of [-1,1]){
+      const mesh=panels[Number(!hasCatchFence('US5',progress,side)||!hasCatchFence('US5',progress-path.step*.5,side))]
+      const target=rail(index,side),tangent=rail(index+1,side).sub(rail(index-1,side))
+      tangent.y=0;tangent.normalize()
+      let found=false
+      for(let slot=0;slot<mesh.count;slot++){
+        mesh.getMatrixAt(slot,pose)
+        origin.setFromMatrixPosition(pose)
+        const offset=origin.distanceTo(target)
+        if(offset>.01)continue
+        axis.set(1,0,0).transformDirection(pose)
+        worst=Math.max(worst,Math.acos(Math.min(1,Math.abs(axis.dot(tangent))))*180/Math.PI)
+        gap=Math.max(gap,offset)
+        found=true
+        total++
+        break
+      }
+      assert.ok(found)
+    }
+  }
+  console.log(`Watkins Glen ${total} rail joints: maximum offset ${(1000*gap).toFixed(3)} mm, angle ${worst.toFixed(5)}°`)
+  assert.ok(total>1500&&worst<.001&&gap<.001)
+  let boundaries=0
+  let regular=0
+  for(let index=0;index<path.count;index++)for(const side of [-1,1]){
+    const before=hasCatchFence('US5',(index-.5)*path.step,side),after=hasCatchFence('US5',(index+.5)*path.step,side)
+    if(before&&after&&index%2===0){
+      far.getMatrixAt(regular++,pose)
+      origin.setFromMatrixPosition(pose)
+      assert.ok(origin.distanceTo(rail(index,side))<.001)
+    }
+    if(before===after)continue
+    const target=rail(index,side)
+    let distance=Infinity
+    for(let slot=0;slot<ends.count;slot++){
+      ends.getMatrixAt(slot,pose)
+      distance=Math.min(distance,origin.setFromMatrixPosition(pose).distanceTo(target))
+    }
+    assert.ok(distance<.001)
+    boundaries++
+  }
+  console.log(`Watkins Glen ${boundaries} terminal fence posts aligned`)
+  assert.ok(boundaries===16&&ends.count===boundaries)
+  assert.equal(far.count,regular)
+  return far.instanceMatrix.array
+}
+
+async function gravelCoverage(scene,path,contact){
+  const {Matrix4,Vector3}=await import('three')
+  const tiles=scene.children.filter(mesh=>mesh.name==='runoff-gravel')
+  const pose=new Matrix4(),position=new Vector3()
+  let maximum=0,stones=0,peak=0
+  const sim={path,side:0,speed:17,clock:0,car:{width:1.86,length:4.57}}
+  for(const tile of tiles){
+    const center=tile.boundingSphere.center
+    let index=0,distance=Infinity
+    for(const [serial,point] of path.points.entries()){
+      const gap=center.distanceToSquared(point)
+      if(gap<distance){index=serial;distance=gap}
+    }
+    const road=path.get(index)
+    Object.assign(sim,{progress:index*path.step,road,x:road.x,y:road.y,z:road.z,yaw:road.yaw})
+    scene.userData.update(sim)
+    assert.ok(tile.visible)
+    peak=Math.max(peak,tiles.reduce((sum,mesh)=>mesh.visible?sum+mesh.count:sum,0))
+    for(let slot=0;slot<tile.count;slot++){
+      tile.getMatrixAt(slot,pose)
+      position.setFromMatrixPosition(pose)
+      let nearest=index,distance=Infinity
+      for(let shift=-18;shift<=18;shift++){
+        const gap=position.distanceToSquared(path.get(index+shift))
+        if(gap<distance){nearest=index+shift;distance=gap}
+      }
+      const floor=contact.roadHeight(nearest,position.x,position.z,NaN)-.009
+      maximum=Math.max(maximum,Math.abs(position.y-floor-.001))
+      stones++
+    }
+  }
+  console.log(`${path.track.id}: ${stones} gravel stones, peak visible ${peak}, height offset ${(1000*maximum).toFixed(3)} mm`)
+  assert.ok(tiles.length>2&&stones>1000&&peak<3500&&maximum<.002)
+}
+
+async function boardAngles(path,frames){
+  const {Vector3,Matrix4}=await import('three')
+  const panels=[]
+  for(const {mesh,slot} of frames.values()){
+    const pose=new Matrix4()
+    mesh.getMatrixAt(slot,pose)
+    const center=new Vector3(0,.63,0).applyMatrix4(pose)
+    const normal=new Vector3(0,0,1).transformDirection(pose)
+    const inverse=pose.clone().invert()
+    let index=0,distance=Infinity
+    for(const [serial,row] of path.points.entries()){
+      const radius=row.distanceToSquared(center)
+      if(radius<distance){index=serial;distance=radius}
+    }
+    panels.push({center,normal,inverse,index})
+  }
+  let count=0,blocked=0,worst=0
+  const sight=new Vector3(),crossing=new Vector3()
+  for(const panel of panels){
+    for(const distance of [30,45,60])for(const across of [-3,0,3]){
+      const point=path.get(panel.index-Math.round(distance/path.step))
+      const eye=new Vector3(point.x+point.rx*across,point.y+1.05-across*point.bank,point.z+point.rz*across)
+      sight.subVectors(eye,panel.center)
+      const angle=sight.angleTo(panel.normal)*180/Math.PI
+      worst=Math.max(worst,angle)
+      count++
+      for(const other of panels){
+        if(other===panel)continue
+        const ratio=crossing.subVectors(other.center,panel.center).dot(other.normal)/sight.dot(other.normal)
+        if(ratio<=0||ratio>=1)continue
+        crossing.copy(panel.center).addScaledVector(sight,ratio).applyMatrix4(other.inverse)
+        if(Math.abs(crossing.x)<.951&&Math.abs(crossing.y-.63)<.602){blocked++;break}
+      }
+    }
+  }
+  console.log(`${path.track.id} ${count} driver-to-marker angles: maximum ${worst.toFixed(1)}°, ${blocked} blocked by other boards`)
+  assert.ok(worst<50&&blocked===0)
+}
+
+async function foldingCheck(scene){
+  const {Matrix4,Vector3}=await import('three')
+  const bases=scene.getObjectByName('braking-board-skids'),rods=scene.getObjectByName('braking-board-braces')
+  assert.equal(bases.count,32)
+  assert.equal(rods.count,128)
+  const base=new Matrix4(),rod=new Matrix4(),from=new Vector3(),to=new Vector3(),slots=new Map()
+  for(let slot=0;slot<bases.count;slot++){
+    bases.getMatrixAt(slot,base)
+    slots.set(base.elements.join(','),slot)
+  }
+  return (origin,pose)=>{
+    const slot=slots.get(origin.elements.join(','))
+    bases.getMatrixAt(slot,base)
+    for(const side of [-1,1]){
+      rods.getMatrixAt(slot*4+Number(side>0),rod)
+      from.set(side*.642,.084,-.72).applyMatrix4(base)
+      to.set(side*.642,1.003,-.172).applyMatrix4(pose)
+      assert.ok(from.distanceTo(new Vector3().applyMatrix4(rod))<.0002)
+      assert.ok(to.distanceTo(new Vector3(0,1,0).applyMatrix4(rod))<.0002)
+      rods.getMatrixAt(slot*4+2+Number(side>0),rod)
+      from.set(side*.642,.084,-.095).applyMatrix4(base)
+      to.set(side*.642,.133,-.122).applyMatrix4(pose)
+      assert.ok(from.distanceTo(new Vector3().applyMatrix4(rod))<.0002)
+      assert.ok(to.distanceTo(new Vector3(0,1,0).applyMatrix4(rod))<.0002)
+    }
+    return base
+  }
+}
+
+async function wetBrakingBoards(scene,path,boards,ground){
+  const {Matrix4,Vector3}=await import('three')
+  const {railInset}=await import('./surface.js')
+  const supports=await foldingCheck(scene)
+  const base=new Matrix4(),pose=new Matrix4(),frame=new Matrix4()
+  const origin=new Vector3(),foot=new Vector3(),frames=new Map()
+  for(const mesh of scene.children.filter(item=>item.name==='braking-board-frames')){
+    for(let slot=0;slot<mesh.count;slot++){
+      mesh.getMatrixAt(slot,base)
+      frames.set(base.elements.join(','),{mesh,slot})
+    }
+  }
+  let count=0,worst=0,margin=Infinity
+  for(const board of boards){
+    const faces=scene.children.find(item=>item.material?.map===board)
+    for(let instance=0;instance<faces.count;instance++){
+      faces.getMatrixAt(instance,base)
+      const {mesh,slot}=frames.get(base.elements.join(','))
+      origin.setFromMatrixPosition(base)
+      let nearest=0,distance=Infinity
+      for(const [index,row] of path.points.entries()){
+        const gap=row.distanceToSquared(origin)
+        if(gap<distance){nearest=index;distance=gap}
+      }
+      const road=path.get(nearest),side=(origin.x-road.x)*road.rx+(origin.z-road.z)*road.rz
+      const flank=Math.sign(side)
+      function rail(index){
+        const row=path.get(index),across=flank*(row.width+5.52-railInset(row,flank))
+        return new Vector3(row.x+across*row.rx,0,row.z+across*row.rz)
+      }
+      const walls=Array.from({length:6},(_,serial)=>{
+        const first=rail(nearest+serial-3),line=rail(nearest+serial-2).sub(first),length=line.length()
+        return {first,line:line.normalize(),length}
+      })
+      for(const direction of [-1,1])for(const offset of [-.87,.87,-1.76,1.76]){
+        const speed=Math.abs(offset)>1?74:37
+        const sim={path,road,progress:nearest*path.step,side:side+offset,x:origin.x+offset*road.rx,y:origin.y,z:origin.z+offset*road.rz,yaw:road.yaw+.22+(direction<0?Math.PI:0),speed,clock:0,car:{width:1.92,length:4.48}}
+        scene.userData.resetTrackSignal(sim)
+        for(let tick=0;tick<=26;tick++){
+          sim.clock=tick/20
+          scene.userData.update(sim)
+          faces.getMatrixAt(instance,pose)
+          for(const across of [-.949,.949])for(const height of [.028,1.239]){
+            foot.set(across,height,0).applyMatrix4(pose)
+            for(const {first,line,length} of walls){
+              const east=foot.x-first.x,south=foot.z-first.z,along=east*line.x+south*line.z
+              if(along<0||along>length)continue
+              margin=Math.min(margin,flank*(east*line.z-south*line.x))
+            }
+          }
+        }
+        faces.getMatrixAt(instance,pose)
+        mesh.getMatrixAt(slot,frame)
+        assert.ok(Math.abs(pose.elements[5])<.32)
+        const skids=supports(base,pose)
+        let minimum=Infinity
+        for(const across of [-.71,-.574,.574,.71])for(const along of [-.7925,.0705]){
+          foot.set(across,-.05,along).applyMatrix4(skids)
+          minimum=Math.min(minimum,foot.y-ground(nearest,foot.x,foot.z,NaN)+.009)
+        }
+        assert.ok(Math.abs(minimum+.001)<.0002)
+        minimum=Infinity
+        if(direction>0)for(const side of [-1,1]){
+          foot.set(side*.642,1.003,-.203).applyMatrix4(frame)
+          minimum=Math.min(minimum,foot.y-ground(nearest,foot.x,foot.z,NaN)+.009)
+        }
+        for(const flank of [-1,1])for(const height of [.03,1.23]){
+          foot.set(flank*.938,height,direction>0?-.0875:0).applyMatrix4(frame)
+          minimum=Math.min(minimum,foot.y-ground(nearest,foot.x,foot.z,NaN)+.009)
+        }
+        worst=Math.max(worst,Math.abs(minimum))
+        sim.clock=0
+        scene.userData.update(sim)
+        faces.getMatrixAt(instance,pose)
+        assert.deepEqual(pose.elements,base.elements)
+        count++
+      }
+    }
+  }
+  console.log(`Laguna Seca ${count} oblique wet hits and resets, peak settling mismatch ${(1000*worst).toFixed(3)} mm, minimum wall clearance ${margin.toFixed(3)} m`)
+  assert.ok(count===256&&worst<.002&&margin>.032)
+}
+
+async function sidewaysHits(scene,path,boards){
+  const {Matrix4,Vector3}=await import('three')
+  const origin=new Vector3(),base=new Matrix4(),pose=new Matrix4()
+  let hits=0,misses=0,rivals=0
+  for(const board of boards){
+    const faces=scene.children.find(item=>item.material?.map===board)
+    for(let instance=0;instance<faces.count;instance++){
+      faces.getMatrixAt(instance,base)
+      origin.setFromMatrixPosition(base)
+      let nearest=0,distance=Infinity
+      for(const [index,row] of path.points.entries()){
+        const gap=row.distanceToSquared(origin)
+        if(gap<distance){nearest=index;distance=gap}
+      }
+      const road=path.get(nearest),side=(origin.x-road.x)*road.rx+(origin.z-road.z)*road.rz
+      for(const direction of [-1,1])for(const hit of [false,true]){
+        const yaw=road.yaw+Math.PI/2
+        const gap=direction*(hit?1.45:3.25)
+        const sim={path,road,progress:nearest*path.step,side,x:origin.x+gap*Math.cos(yaw),y:origin.y,z:origin.z+gap*Math.sin(yaw),yaw,speed:0,lat:direction*24,clock:0,car:{width:1.92,length:4.48}}
+        scene.userData.resetTrackSignal(sim)
+        scene.userData.update(sim)
+        sim.clock=.05
+        scene.userData.update(sim)
+        faces.getMatrixAt(instance,pose)
+        if(hit){
+          assert.ok(Math.abs(pose.elements[5])<.93)
+          assert.ok(direction*pose.elements[9]<0)
+          hits++
+        }else{
+          assert.deepEqual(pose.elements,base.elements)
+          misses++
+        }
+        sim.clock=0
+        scene.userData.update(sim)
+        if(!hit)continue
+        const rival={distance:nearest*path.step,road:{...road,x:sim.x-road.rx*side,z:sim.z-road.rz*side},heading:Math.PI/2,side,speed:-direction*24,sideSpeed:0,car:sim.car}
+        Object.assign(sim,{side:0,x:road.x,z:road.z,lat:0,rivals:[rival]})
+        scene.userData.resetTrackSignal(sim)
+        scene.userData.update(sim)
+        sim.clock=.05
+        scene.userData.update(sim)
+        faces.getMatrixAt(instance,pose)
+        assert.ok(Math.abs(pose.elements[5])<.93)
+        assert.ok(direction*pose.elements[9]<0)
+        rivals++
+        sim.clock=0
+        scene.userData.update(sim)
+      }
+    }
+  }
+  console.log(`Laguna Seca ${hits} sideways sweeps, ${rivals} rival hits and ${misses} near misses passed`)
+  assert.ok(hits===64&&misses===64&&rivals===64)
 }
 
 async function brakeFrames(glen,laguna){
@@ -322,13 +909,20 @@ async function brakeFrames(glen,laguna){
   globalThis.document={createElement:()=>({getContext:()=>context})}
   const {trackside}=await import('./trackside.js')
   for(const path of [glen,laguna])assert.deepEqual(await kerbGeometry(path,.8),await kerbGeometry(path,2))
-  let highest=-Infinity,lowest=Infinity,feet=0,impacts=0,anchors=0,gap=0
+  let highest=-Infinity,lowest=Infinity,feet=0,impacts=0,anchors=0,gap=0,settled=0
   for(const path of [laguna,glen]){
     const scene=new Scene(),boards=Array.from({length:path===laguna?4:5},()=>new Texture())
     const {roadHeight}=roadContact(path,.8)
     trackside(scene,path,{quality:.8,wet:false},boards)
+    const supports=path===laguna?await foldingCheck(scene):null
     const matrix=new Matrix4(),origin=new Vector3(),foot=new Vector3()
-    if(path===glen)glenSignals(scene,path,matrix)
+    const posts=path===glen?scene.getObjectByName('glen-fence-posts').instanceMatrix.array:null
+    const lamps=path===glen?await glenLampDetail(scene,path,.8):null
+    if(path===glen){
+      await glenTires(scene,path,roadHeight)
+      await glenSignals(scene,path,matrix)
+      await glenCones(scene,path,roadHeight)
+    }
     const frames=new Map(),support=new Matrix4()
     for(const mesh of scene.children.filter(item=>item.name==='braking-board-frames')){
       for(let slot=0;slot<mesh.count;slot++){
@@ -337,6 +931,7 @@ async function brakeFrames(glen,laguna){
       }
     }
     assert.equal(frames.size,path===laguna?32:45)
+    await boardAngles(path,frames)
     for(const board of boards){
       const markers=scene.children.find(item=>item.material?.map===board)
       assert.equal(markers?.count,path===laguna?8:9)
@@ -360,11 +955,28 @@ async function brakeFrames(glen,laguna){
           scene.userData.update(sim)
           markers.getMatrixAt(instance,after)
           mesh.getMatrixAt(slot,support)
+          if(supports)supports(matrix,after)
           assert.deepEqual(support.elements.slice(0,8),after.elements.slice(0,8))
           assert.deepEqual(support.elements.slice(12),after.elements.slice(12))
         }
-        if(path===laguna)assert.ok(Math.abs(after.elements[5])<.35)
-        else assert.deepEqual(after.elements,matrix.elements)
+        if(path===laguna){
+          assert.ok(Math.abs(after.elements[5])<.35)
+          for(let tick=7;tick<=40;tick++){
+            sim.clock=tick/30
+            scene.userData.update(sim)
+          }
+          mesh.getMatrixAt(slot,support)
+          let minimum=Infinity
+          for(const flank of [-1,1]){
+            foot.set(flank*.642,1.003,-.203).applyMatrix4(support)
+            minimum=Math.min(minimum,foot.y-roadHeight(nearest,foot.x,foot.z,NaN)+.009)
+            for(const height of [.03,1.23]){
+              foot.set(flank*.938,height,-.0875).applyMatrix4(support)
+              minimum=Math.min(minimum,foot.y-roadHeight(nearest,foot.x,foot.z,NaN)+.009)
+            }
+          }
+          settled=Math.max(settled,Math.abs(minimum))
+        }else assert.deepEqual(after.elements,matrix.elements)
         sim.clock=0
         scene.userData.update(sim)
         markers.getMatrixAt(instance,after)
@@ -400,6 +1012,21 @@ async function brakeFrames(glen,laguna){
       }
     }
     scene.userData.dispose?.()
+    const detail=new Scene()
+    const wet=roadContact(path,2)
+    trackside(detail,path,{quality:2,wet:true,damage:false},boards)
+    await gravelCoverage(detail,path,wet)
+    if(path===laguna){
+      await wetBrakingBoards(detail,path,boards,wet.roadHeight)
+      await sidewaysHits(detail,path,boards)
+    }else{
+      const lampDetail=await glenLampDetail(detail,path,2)
+      assert.equal(lamps.far,lampDetail.far)
+      assert.ok(lamps.near<lampDetail.near)
+      assert.deepEqual(await glenJoints(detail,path),posts)
+      console.log(`Watkins Glen ${posts.length/16} distant posts aligned at both quality levels`)
+    }
+    detail.userData.dispose?.()
     boards.forEach(board=>board.dispose())
   }
   delete globalThis.document
@@ -408,6 +1035,8 @@ async function brakeFrames(glen,laguna){
   console.log(`Watkins Glen ${anchors} brake marker rail brackets, maximum offset ${(1000*gap).toFixed(3)} mm`)
   assert.ok(anchors===45&&gap<.001)
   assert.equal(feet,256)
+  console.log(`Laguna Seca 32 settled marker supports: peak mismatch ${(settled*1000).toFixed(3)} mm`)
+  assert.ok(settled<.002)
   console.log(`Laguna Seca ${feet} brake frame contacts: ${(lowest*1000).toFixed(2)} to ${(highest*1000).toFixed(2)} mm`)
   assert.ok(lowest>-.015&&highest<0)
 }

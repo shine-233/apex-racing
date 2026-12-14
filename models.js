@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {sculpt,hasSpecialBody} from './sculpt.js'
 import {steeringAngle} from './coachkit.js'
-import {forgedWheel,mergeWheel} from './rims.js'
+import {forgedWheel,lowWheel,mergeWheel} from './rims.js'
 import {jeskoCover} from './jesko.js'
 import {slick} from './slick.js'
 import {formulaCar} from './formula.js'
@@ -180,17 +180,21 @@ export function vehicle(car,color,low=false){
     }
     root.add(pivot);pivot.position.set(east,rest,end*base/2);pivot.add(axle)
     wheels.push({pivot,axle,rest,front:end<0,index:(end>0?2:0)+(side>0?1:0)})
-    if(modern&&!low){
+    if(low){
+      lowWheel(pivot,axle,side,depth,rest,end<0,car.id,{rubber})
+      continue
+    }
+    if(modern){
       slick(pivot,axle,side,depth,rest,end<0,car)
       mergeWheel(axle);continue
     }
-    if(custom&&!low){
+    if(custom){
       forgedWheel(pivot,axle,side,depth,rest,end<0,car.id,{silver,black,rubber})
       if(car.id===26&&end>0)jeskoCover(axle,side,depth,rest)
       mergeWheel(axle);continue
     }
     const disc=(mat,size,thick,offset)=>{
-      const item=add(axle,new T.CylinderGeometry(size,size,thick,low?20:58),mat,side*offset)
+      const item=add(axle,new T.CylinderGeometry(size,size,thick,58),mat,side*offset)
       item.rotation.z=Math.PI/2
     }
     disc(rubber,rest,depth,0);disc(black,rest*0.76,0.01,depth/2);disc(silver,rest*0.54,0.015,depth/2+0.003)

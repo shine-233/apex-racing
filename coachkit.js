@@ -1,5 +1,17 @@
 import * as T from 'three'
+import {carbonWeight} from './panel-layers.js'
 export {steeringAngle} from './steering.js'
+
+export function carbonPanels(mesh,point,id){
+  const {position}=mesh.geometry.attributes
+  const weight=new Uint8Array(position.count)
+  for(let index=0;index<position.count;index++){
+    point.fromBufferAttribute(position,index).applyMatrix4(mesh.matrix)
+    weight[index]=Math.round(255*carbonWeight(id,Math.abs(point.x),point.y,point.z))
+  }
+  mesh.geometry.setAttribute('panelCarbon',new T.BufferAttribute(weight,1,true))
+  mesh.material.userData.panelCarbon=true
+}
 
 export const shiftPattern=id=>['ramp','center','split','center','ramp','split','ramp','split'][id-15]
 export const shiftLightCount=id=>[1,2,4].includes(id)?15:17
@@ -195,9 +207,10 @@ export function ovalMirror(tools,config,side,material,anchor,center,lens,housing
   const {parent,silver,low}=config
   const [width,height,depth]=housing,[radiusX,radiusY]=pane
   mirrorMount(parent,side,anchor,center,lens,radiusX,radiusY,shape)
+  const contour=shape.exponent?value=>Math.sign(value)*Math.abs(value)**shape.exponent:value=>value
   const ring=(around,wide,high,offset,bias=1)=>{
-    const angle=Math.PI*2*around,run=wide*Math.cos(angle)
-    return [mix(center[0],lens[0],bias)+side*run,mix(center[1],lens[1],bias)+high*Math.sin(angle),lens[2]+offset+sweep*run*bias]
+    const angle=Math.PI*2*around,run=wide*contour(Math.cos(angle))
+    return [mix(center[0],lens[0],bias)+side*run,mix(center[1],lens[1],bias)+high*contour(Math.sin(angle)),lens[2]+offset+sweep*run*bias]
   }
   const shell=(around,along)=>{
     const scale=Math.sin(along*1.851),bias=ease(along)
@@ -779,7 +792,8 @@ export function coachkit(config,options){
   const tools=coachTools(config),{carbon,inlet,grid,trim,path,oval}=tools
   const wallWidth=(depth,level)=>{
     const ratio=clamp((deck(depth,1)-level)/(deck(depth,1)-floor)),arch=hump((Math.abs(depth)-axle)/0.44)
-    const taper=(0.067-0.054*arch)*ratio**2-scallop(depth,level)*ease(6*ratio)
+    const detail=scallop(depth,level)*ease(6*ratio)
+    const taper=(0.067-0.054*arch)*ratio**2-detail*(detail>0?1-0.59*arch:1)
     return widthAt(depth)-taper
   }
   const wall=(side,depth,level,push=0)=>{
@@ -804,22 +818,23 @@ export function coachkit(config,options){
   }
   const shoulderRise={
     0:[9,22],12:[9],24:[18],25:[18],26:[18],27:[29],30:[14],37:[22],39:[12],40:[33],41:[18],42:[28,5],
-    43:[9,6],46:[22],48:[15],50:[45,10],52:[43],53:[34],54:[19],55:[34,5],58:[11],59:[6]
+    43:[9,6],46:[22],48:[15],50:[45,10],51:[31],52:[43],53:[34],54:[19],55:[34,5],58:[11],59:[6]
   }[car.id]
   const arches=[-1,1].map((end,index)=>{
     const level=car.wheels?.[index]?.[2]??radius
     const lift=(shoulderRise?.[index]??0)/1000
     const relief=along=>lift*ease(wave(along)/0.64)*(1-0.39*ease((wave(along)-0.84)/0.16))
-    const spread=along=>Math.min(lift*0.54,0.019)*ease(wave(along)/0.49)*ease((1-wave(along))/0.19)
+    const taper=index===0&&[27,37,42,46,51,52,55].includes(car.id)
+    const spread=along=>Math.min(lift*0.54,0.019)*ease(wave(along)/0.49)*ease((1-wave(along))/0.19)*(taper?ease((along-0.186)/0.486):1)
     return {center:end*axle,level,size:level+0.037,relief,spread}
   })
-  const wellAllowance=car.type==='R'?0.135:car.type==='U'?0.111:['G','C'].includes(car.type)?0.029:0.069
+  const wellAllowance=car.type==='R'?0.135:car.type==='U'?0.111:['G','C'].includes(car.type)?0.029:car.id===50?0.074:0.069
   const startDoor=arches[0].center+arches[0].size,endDoor=arches[1].center-arches[1].size
   for(const side of [-1,1]){
     grid(paint,196,44,(along,ratio)=>{
       const depth=mix(nose,tail,along)
       return cap(side,depth,mix(opening(depth),1,1-(1-ratio)**1.625))
-    })
+    }).name='coach-deck'
     for(const [start,end] of [[nose,-axle-arches[0].size],[startDoor,endDoor],[axle+arches[1].size,tail]]){
       if(start===startDoor&&options.doorPanel){
         options.doorPanel({side,start,end,deck,wall,floor,grid})
@@ -902,11 +917,11 @@ export function coachkit(config,options){
     mirrorMount(parent,side,anchor,center,local(0,0,0.052),radiusX*size*0.852,radiusY*size*0.852,{size,exponent,lean,elbow,support})
     path(carbon,race?0.014:0.019,[anchor,elbow,support],16)
     const shell=(around,along)=>profile(around,Math.sin(1.828*along),-0.071+0.119*along**1.497)
-    grid(material,44,18,shell)
-    grid(black,44,5,(around,ratio)=>profile(around,0.967-0.087*ratio,0.048+0.012*ratio))
+    grid(material,44,18,shell).name='pod-shell'
+    grid(black,44,5,(around,ratio)=>profile(around,mix(Math.sin(1.828),0.881,ratio),0.048+0.012*ratio)).name='pod-seal'
     reflectiveGlass??=steel(0xabbfc8,0.941,0.072)
-    grid(reflectiveGlass,44,8,(around,ratio)=>profile(around,0.852*ratio,0.047+0.005*(1-ratio**2)))
-    grid(inlet,44,3,(around,ratio)=>profile(around,0.881-0.029*ratio,0.06-0.013*ratio))
+    grid(reflectiveGlass,44,8,(around,ratio)=>profile(around,0.852*ratio,0.047+0.005*(1-ratio**2))).name='pod-pane'
+    grid(inlet,44,3,(around,ratio)=>profile(around,mix(0.881,0.852,ratio),0.06-0.013*ratio)).name='pod-inset'
     if(config.low)return
     trim(carbon,0.003,around=>profile(around,0.881,0.06),43)
     trim(black,0.0014,around=>profile(around,0.845,0.047),43)
@@ -966,7 +981,21 @@ export function coachkit(config,options){
       tools.line(carbon,0.001,point(east-0.006,0.481,0.004),point(east+0.006,0.519,0.004))
     }
   }
-  return {...tools,cap,deck,widthAt,wall,face,mirror,cabin,showPlate,nose,tail,floor,startDoor,endDoor,arches}
+  let prismRed
+  function reflector(center,gauge){
+    prismRed??=steel(0xab1421,0.43,0.19)
+    const panel=(along,ratio)=>{
+      const point=center(along)
+      const rim=2*ratio-1,edge=1-0.29*Math.abs(2*along-1)**10
+      point[1]+=gauge*rim*edge
+      point[2]+=gauge*(0.38+0.29*wave(ratio))
+      if(!config.low)point[2]+=0.0017*wave(20*along)**2*wave(ratio)
+      return point
+    }
+    grid(prismRed,config.low?20:40,6,panel).name='bumper-reflector'
+    tools.border(carbon,0.0022,panel,22,4)
+  }
+  return {...tools,cap,deck,widthAt,wall,face,mirror,cabin,showPlate,reflector,nose,tail,floor,startDoor,endDoor,arches}
 }
 
 export function engineBank(kit,surface,{count=6,cover,alloy,wire,lettering,side}){

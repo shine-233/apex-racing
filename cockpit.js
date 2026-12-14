@@ -15,7 +15,7 @@ import {maranelloProfile} from './maranello.js'
 import {gt3Top,gt3Cap,gt3Outlets} from './gt3.js'
 import {vehicleFinish,wetFinish,updateWetFinish} from './vehicle-finish.js'
 import {deformation} from './crumple.js'
-import {lampPower} from './scrape.js'
+import {glazingResponse,lampPower} from './scrape.js'
 import {slick} from './slick.js'
 import {forgedWheel} from './rims.js'
 import {instrumentPanel,indicatedGear} from './dashboard.js'
@@ -460,6 +460,13 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
     gt3Outlets({side,touring,patch,line,black,voidMat,graphite})
   }
   batch(hood)
+  if(root.getObjectByName('windscreen-plane')){
+    hood.renderOrder=-1
+    const last=hood.children.find(mesh=>mesh.material===paint)
+    last.renderOrder=1
+    last.frustumCulled=false
+    last.onAfterRender=renderer=>renderer.clearDepth()
+  }
   if(bonnet?.fixed)fitOverhang(hood.children.map(mesh=>mesh.geometry),bonnet.fixed,bonnet.forward)
   if(touring)for(const mesh of hood.children)mesh.geometry.scale(car.width/1.90,car.height/1.2934,1)
   vehicleFinish(paint)
@@ -715,7 +722,7 @@ function windscreenBase(root,car,mirrorSide,rubber,pane){
     if(sloped)vertices.setXYZ(index,across+offset,rise*1.7-0.012+0.026*edge,-0.975)
     else vertices.setXYZ(index,across+offset,rise-0.105+0.026*edge,-0.975+rise*0.4+0.064*edge)
   }
-  if(sloped)surface.applyMatrix4(pane.matrix)
+  if(sloped)surface.applyMatrix4(pane.matrix).scale(1/pane.scale.x,1/pane.scale.x,1/pane.scale.x)
   surface.computeVertexNormals()
   tint.onBeforeCompile=shader=>{
     shader.uniforms.dashboardBounds={value:new T.Vector2(offset,half)}
@@ -952,7 +959,7 @@ function crackedGlass(root,mirrorSide,rain,car,sample){
         const flank=side<0?'left':'right'
         const stress=damage?damage.front*(side<0?0.84:0.59)+damage[flank]*0.69:0
         const contact=mapped?impacts[side<0?0:1]:null
-        const severity=mapped?T.MathUtils.clamp(contact?.strain??0,0,1):T.MathUtils.smoothstep(stress,0.32,0.89)
+        const severity=mapped?T.MathUtils.clamp(contact?.strain??0,0,1):T.MathUtils.smoothstep(stress,0.32,0.89)*glazingResponse(car)
         let pane=panels.get(side)
         if(!severity){if(pane)pane.visible=false;continue}
         pane??=fracture(side)
@@ -1035,7 +1042,7 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance){
       const across=blade.direction*(blade.arm.position.x-position.getX(index)),height=position.getY(index)-blade.arm.position.y
       const radius=Math.hypot(across,height)
       if(Math.abs(radius-0.356)<=blade.length/2+0.009){
-        angles[index]=Math.atan2(height,across)-0.011/radius
+        angles[index]=Math.atan2(height,across)-blade.contact/radius
         texture[index]=0.018+0.091*Math.pow(Math.sin(radius*62.6+Math.sin(radius*194.6)),6)
       }
     }
@@ -1088,14 +1095,31 @@ function windscreenShape(sample){
 }
 
 function cabinWindscreen(root,car,shape){
-  if(!shape||![33,34,44].includes(car.id))return root
+  if(!shape||!'HSDEUB'.includes(car.type)||wiperLayout(car).pivots.length!==2)return root
   const pane=new T.Group();pane.name='windscreen-plane';root.add(pane)
   const {lower,upper}=shape
   pane.rotation.x=Math.atan2(upper[2]-lower[2],upper[1]-lower[1])
   const pivot=new T.Vector3(0,-0.235,-0.973)
   pane.position.copy(pivot).applyQuaternion(pane.quaternion).negate().add(pivot)
-  pane.updateMatrix()
   return pane
+}
+
+function fitWindscreen(pane,mirrors){
+  const normal=new T.Vector3(0,0,1).applyQuaternion(pane.quaternion)
+  const planeDepth=0.971-pane.position.dot(normal)
+  const point=new T.Vector3()
+  let mirrorDepth=0
+  for(const mirror of mirrors){
+    const position=mirror.geometry.attributes.position
+    mirror.updateWorldMatrix(true,false)
+    for(let index=0;index<position.count;index++){
+      point.fromBufferAttribute(position,index).applyMatrix4(mirror.matrixWorld)
+      mirrorDepth=Math.max(mirrorDepth,-point.dot(normal))
+    }
+  }
+  const depthScale=Math.max(1,(mirrorDepth+0.062)/planeDepth)
+  pane.position.multiplyScalar(depthScale);pane.scale.setScalar(depthScale)
+  pane.updateMatrix()
 }
 
 function dropletMaterial(visor,shared){
@@ -1374,7 +1398,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape){
         const across=blade.direction*(blade.arm.position.x-cell.east),height=cell.up-blade.arm.position.y
         const radius=Math.sqrt(across*across+height*height)
         if(Math.abs(radius-0.356)>blade.length/2+0.009)continue
-        const angle=Math.atan2(height,across)-0.011/radius
+        const angle=Math.atan2(height,across)-blade.contact/radius
         const current=-blade.direction*blade.arm.rotation.z,last=fresh?current:blade.last
         if(angle>=Math.min(current,last)-0.016&&angle<=Math.max(current,last)+0.016){
           if(Math.abs(current-last)>0.001)spill(blade,cell,angle)
@@ -1394,7 +1418,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape){
     for(const cell of cells){
       if(cell.life<=0||cell.age<0)continue
       const edge=sloped?T.MathUtils.smoothstep(edgeDistance(cell.east,cell.up),0,0.046):1
-      const perspective=sloped?T.MathUtils.clamp(1-0.48*(cell.up+0.235),0.58,1):1
+      const perspective=sloped?T.MathUtils.clamp(1.25-0.68*(cell.up+0.235),0.58,1.25):1
       const size=cell.radius*Math.min(1,cell.age*6,cell.life*5)*edge*perspective
       if(size<0.7)continue
       const sideways=(cell.east+eyeOffset)*lateralFlow+sideFlow
@@ -1726,17 +1750,19 @@ function shapedMirror(housing,spec,side,car,mirrorSide,shell,black,display){
   }
   const frame=new T.Group();housing.add(frame)
   const {grid,path,trim,oval}=coachTools({parent:frame})
-  const racePod=[1,2,4].includes(car.id)
+  const racePod=[1,2,4].includes(car.id),mp44=car.id===3
   if(racePod){
     const finish=car.id===4?shell:metal(car.color,0.47,0.211)
     grid(finish,56,18,(around,ratio)=>{
       const angle=around*2*Math.PI,scale=Math.sin(ratio*1.718)
       return [0.112*scale*signed(Math.cos(angle)),0.034*scale*signed(Math.sin(angle)),-0.126+0.122*ratio**1.536]
     })
+  }else if(mp44){
+    grid(shell,56,14,(around,ratio)=>outline(around,1.168*Math.sin(Math.PI*0.5*ratio**0.734),-0.097+0.094*ratio**1.35))
   }else grid(shell,56,14,(around,ratio)=>outline(around,1.17*Math.sin(1.828*ratio),size*(-0.123+0.119*ratio**1.497)))
-  grid(black,56,5,(around,ratio)=>outline(around,1.134-ratio*0.134,size*(-0.004+0.01*Math.sin(Math.PI*ratio))))
+  grid(mp44?shell:black,56,5,(around,ratio)=>outline(around,(mp44?1.168:1.134)*(1-ratio)+ratio,size*(-0.004+0.01*Math.sin(Math.PI*ratio))))
   const gasket=metal(0x24272d,0.43,0.37)
-  trim(gasket,0.0026*size,around=>outline(around,1.045,0.005*size),56)
+  trim(gasket,(mp44?0.0013:0.0026)*size,around=>outline(around,mp44?1.018:1.045,0.005*size),56)
   const origin=new T.Vector3(...lens),inverse=housing.quaternion.clone().invert()
   const toLocal=point=>new T.Vector3(...point).sub(origin).applyQuaternion(inverse).toArray()
   const start=toLocal(anchor),end=spec.support?toLocal(spec.support):[-side*radiusX*0.46,-radiusY*0.61,-0.049*size]
@@ -1766,7 +1792,7 @@ function shapedMirror(housing,spec,side,car,mirrorSide,shell,black,display){
     batch(mounts)
   }else{
     const bend=spec.elbow?toLocal(spec.elbow):[(start[0]+end[0])*0.5,Math.min(start[1],end[1])-0.029,(start[2]+end[2])*0.5]
-    path(gasket,car.type==='F'?0.009:0.015,[start,bend,end],22)
+    path(gasket,mp44?0.0054:car.type==='F'?0.009:0.015,[start,bend,end],22)
     oval(gasket,end,[0.025,0.019,0.026]);oval(gasket,start,[0.027,0.024,0.041])
   }
   batch(frame)
@@ -1855,7 +1881,8 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       add(unit,new RoundedBoxGeometry(0.205,0.073,0.026,3,0.01),frame)
       add(unit,new T.BoxGeometry(0.022,0.11,0.016),black,0,0.073,-0.013)
       const glass=new T.PlaneGeometry(0.192,0.059,24,8)
-      registerSide(add(unit,glass,display,0,0,0.0135),side,0.192,0.059)
+      const lens=add(unit,glass,display,0,0,0.0135);lens.name='twin-mirror-lens'
+      registerSide(lens,side,0.192,0.059)
     }
   }else if(valkyrie){
     for(const side of [-1,0,1]){
@@ -1875,10 +1902,11 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       }
     }
   }else if(formula){
+    const shell=car.id===3?metal(0xe62716,0.27,0.22):frame
     for(const side of [-1,1]){
       const housing=new T.Group()
       mirror.add(housing)
-      if(mounted(housing,side,frame))continue
+      if(mounted(housing,side,shell))continue
       housing.position.set(side*0.625,-0.112,-0.823);housing.rotation.y=-side*0.445
       add(housing,new RoundedBoxGeometry(0.211,0.082,0.062,3,0.019),frame)
       const surface=new T.PlaneGeometry(0.192,0.063,24,8)
@@ -2271,6 +2299,40 @@ function gloves(root,wheel,round,car,rubber,thread,paddles){
     const curve=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
     add(group,new T.TubeGeometry(curve,22,thickness,8),material)
   }
+  function fingerShape(group,points,finger){
+    const path=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
+    const radius=[0.0118,0.0115,0.0109,0.0102][finger]
+    const rings=[],count=20,up=new T.Vector3(0,1,0)
+    for(let row=-3;row<=count+4;row++){
+      const along=T.MathUtils.clamp(row/count,0,1)
+      const tip=row<0?row*Math.PI/6:Math.max(0,row-count)*Math.PI/8
+      const tangent=path.getTangentAt(along),across=up.clone().cross(tangent).normalize()
+      const center=path.getPointAt(along).addScaledVector(tangent,radius*Math.sin(tip))
+      const joint=station=>Math.exp(-((along-station)**2)/0.0045)
+      const knuckle=joint(0.37)+joint(0.72)
+      const taper=1-0.084*T.MathUtils.smoothstep(along,0.58,0.94)
+      const roll=Math.cos(tip)*radius
+      const width=roll*(taper+0.096*knuckle),height=roll*(taper*0.891+0.054*knuckle)
+      rings.push({center,across,width,height,knuckle,along})
+    }
+    function strip(material,first,last,start,end,columns,lift){
+      const shape=new T.PlaneGeometry(1,1,columns,last-first),{position,uv}=shape.attributes
+      for(let index=0;index<position.count;index++){
+        const row=Math.round(T.MathUtils.lerp(first,last,uv.getY(index)))
+        const {center,across,width,height,knuckle,along}=rings[row]
+        const angle=T.MathUtils.lerp(start,end,uv.getX(index)),inside=Math.cos(angle)
+        const crease=knuckle*Math.max(0,inside)*0.0017
+        const reach=(width+lift-crease)*inside
+        position.setXYZ(index,center.x+across.x*reach,center.y+(height+lift)*Math.sin(angle),center.z+across.z*reach)
+        uv.setXY(index,angle/(2*Math.PI),0.12*row/count+along*0.47)
+      }
+      shape.computeVertexNormals();add(group,shape,material)
+    }
+    strip(fabric,0,count+7,0,Math.PI*2,12,0)
+    strip(rubber,4,count+5,-0.8,0.8,4,0.00063)
+    strip(stitch,4,count+4,1.68,1.78,1,0.00064)
+    if(finger===0)strip(stitch,6,count+3,1.98,2.08,1,0.00063)
+  }
   function thumbShape(group,points){
     const path=new T.CatmullRomCurve3(points.map(point=>new T.Vector3(...point)))
     const rings=[],count=24,reference=new T.Vector3(0,0,1)
@@ -2359,6 +2421,7 @@ function gloves(root,wheel,round,car,rubber,thread,paddles){
     const pivot=new T.Group(),hand=new T.Group(),sleeve=new T.Group()
     root.add(pivot,sleeve);pivot.add(hand);pivot.position.copy(wheel.position);pivot.scale.copy(wheel.scale)
     hand.name=side<0?'left-grip':'right-grip'
+    sleeve.name=side<0?'left-sleeve':'right-sleeve'
     hand.position.set(radius*side,0,0);hand.scale.x=side
     section(hand,fabric,grip)
     section(hand,palm,grip.slice(2,7),2.01,4.28,0.0006)
@@ -2401,13 +2464,8 @@ function gloves(root,wheel,round,car,rubber,thread,paddles){
         trigger.userData.tip={east:radius+offset-reach,up}
       }
       const points=curl.map(([east,height,south])=>pulls?[east+offset-0.03,height-0.039,south-0.021]:[east+offset,height,south])
-      stripe(group,fabric,points,finger===3?0.0102:0.0118)
-      stripe(group,rubber,points.map(([east,height,south])=>[east,height+0.01,south]),0.0016)
-      if(!finger)stripe(group,stitch,points.map(([east,height,south])=>[east,height+0.0116,south]),0.0009)
-      if(pulls){
-        add(group,new T.SphereGeometry(0.0118,14,10),fabric,...points.at(-1))
-        batch(group)
-      }
+      fingerShape(group,points,finger)
+      if(pulls)batch(group)
     }
     const thumb=[[0.018,0.003,0.058],[-0.003,0.02,0.044],[-0.021,0.037,0.031],[-0.028,0.047,0.016],[-0.03,0.047,0.003]]
     const pressDRS=button&&side*button.position.x>0?drsThumb(hand,button,thumb):null
@@ -2687,7 +2745,7 @@ export function cockpit(car,bonnet){
   const root=new T.Group(),wheel=new T.Group(),cluster=new T.Group()
   const eyeOffset=roadEye(car.id),centerline=-eyeOffset
   const glassShape=windscreenShape(bonnet?.screenSample),pane=cabinWindscreen(root,car,glassShape)
-  const formula=car.type==='F',vintage=car.id===3||car.id===5,gt3=car.id===33,sport='FGP'.includes(car.type)
+  const formula=car.type==='F',mp44=car.id===3,vintage=mp44||car.id===5,gt3=car.id===33,sport='FGP'.includes(car.type)
   const laFerrari=car.id===28,italia=car.id===34||laFerrari,gtTouring=car.id===60,gtStandard=car.id===61,flatSix=gt3||gtTouring||gtStandard
   const lighting=cabinLight(root,formula)
   const ultra=car.id===47,chiron=car.id===27,f1=car.id===31,mx5=car.id===39,nsx=car.id===38,spyder=car.id===29,electric=!car.cyl
@@ -2716,9 +2774,9 @@ export function cockpit(car,bonnet){
   rubber.map=leather.map.clone();rubber.map.repeat.set(2,1);rubber.color.set(0x34353b)
   rubber.bumpMap=rubber.map;rubber.bumpScale=0.002
   const panel=instrumentPanel(car),screen=new T.MeshBasicMaterial({map:panel.map,toneMapped:false})
-  const closeTrim=gt3||car.id===34
-  const lining=gt3?brushedFabric():leather
-  if(gt3)panel.suede=lining.map
+  const closeTrim=flatSix||car.id===34||suv||avant||ultra
+  const lining=gt3||gtStandard||mp44?brushedFabric():leather
+  if(gt3||gtStandard||mp44)panel.suede=lining.map
   const thread=basic(gt3||nsx||civic||gti?0xf23228:gtTouring?0x26282b:gtStandard?0xabaeb0:chiron?0x80bff8:car.color),red=metal(0xd71d17,0.1,0.42),yellow=basic(0xffc622)
   if(gtTouring){
     leather.color.set(0x27292c);leather.roughness=0.57
@@ -2756,7 +2814,7 @@ export function cockpit(car,bonnet){
       const span=Math.abs(across)
       const crown=T.MathUtils.smoothstep(span,0.022,0.161)
       const returnEdge=T.MathUtils.smoothstep(span,0.205,0.268)
-      return (gt3?-0.058:-0.072)-crown*(gt3?0.017:0.006)-returnEdge*0.108
+      return (flatSix?-0.058:avant||suv?-0.052:ultra?-0.078:-0.072)-crown*(flatSix?0.017:0.006)-returnEdge*0.108
     }
     const lip=across=>-0.554+0.018*(across/0.268)**2
     const profile=[[-0.681,0.003],[-0.582,0],[0,0.001],[0.004,0.007],[0,0.013],[-0.62,0.017],[-0.681,0.015]]
@@ -2773,10 +2831,11 @@ export function cockpit(car,bonnet){
       const across=(index/32-0.5)*0.536
       return [across,arch(across)+0.002,lip(across)]
     })
-    piping(root,gt3?rubber:carbon,edge,0.0032)
+    piping(root,gt3?rubber:range||avant||flatSix?anodized:carbon,edge,0.0032)
     const pull=new T.Group()
     pull.position.set(-0.44,-0.219,-0.455);pull.rotation.y=0.57;pull.updateMatrix()
-    pad(pull,gt3?carbon:leather,0,0,-0.008,0.17,0.076,0.028,0.012)
+    const inlay=gt3||urus||ultra||avant?carbon:gtStandard?lining:leather
+    pad(pull,inlay,0,0,-0.008,0.17,0.076,0.028,0.012)
     pad(pull,black,0,0,0.006,0.141,0.05,0.009,0.004)
     const strap=new T.PlaneGeometry(1,1,18,3),points=strap.attributes.position
     for(let index=0;index<points.count;index++){
@@ -2784,14 +2843,34 @@ export function cockpit(car,bonnet){
       const bow=Math.sin(along*Math.PI)
       points.setXYZ(index,(along-0.5)*0.112,width*(gt3?0.019:0.014)+(gt3?-0.007:0.003)*bow,0.011+bow*(gt3?0.028:0.021)+0.002*(1-4*width*width))
     }
-    const grip=gt3?metal(0xd71d17,0,0.93):alloy
+    const grip=gt3?metal(0xd71d17,0,0.93):gtTouring?anodized:range?metal(0xd7b78f,0.77,0.3):alloy
     if(gt3){
       grip.bumpMap=lining.map;grip.bumpScale=0.00048
       const cords=strap.attributes.uv
       for(let index=0;index<cords.count;index++)cords.setXY(index,cords.getX(index)*2,cords.getY(index)*0.35)
     }
     strap.computeVertexNormals();add(pull,strap,grip)
-    for(const side of [-1,1])pad(pull,gt3?anodized:alloy,side*0.058,0,0.014,0.013,0.027,0.011,0.004)
+    for(const side of [-1,1])pad(pull,gt3?anodized:grip,side*0.058,0,0.014,0.013,0.027,0.011,0.004)
+    const switches=suv||avant||ultra?4:gtStandard||gtTouring?2:0
+    const switchAt=index=>0.016+(index-1.5)*0.026
+    if(switches){
+      pad(pull,leather,0.016,-0.054,-0.009,0.17,0.043,0.043,0.012)
+      pad(pull,anodized,0.016,-0.048,0.012,0.12,0.03,0.006,0.003)
+      pad(pull,black,0.016,-0.048,0.016,0.115,0.027,0.004,0.002)
+      for(let index=0;index<switches;index++){
+        const across=switchAt(index)
+        const rocker=add(pull,new T.BoxGeometry(0.022,0.018,0.005),rubber,across,-0.048,0.021)
+        rocker.rotation.x=-0.25
+        add(pull,new T.BoxGeometry(0.019,0.002,0.002),grip,across,-0.055,0.025)
+      }
+      if(flatSix){
+        disc(pull,alloy,0.043,-0.048,0.019,0.013,0.004)
+        disc(pull,rubber,0.043,-0.048,0.023,0.0112,0.006)
+        pad(pull,anodized,0.043,-0.048,0.0265,0.007,0.018,0.003,0.0015)
+        pad(pull,alloy,0.043,-0.041,0.028,0.004,0.0015,0.001,0.00045)
+      }
+      pad(pull,ultra?yellow:range?grip:alloy,0,0.031,0.006,0.147,0.0016,0.002,0.0006)
+    }
     for(const part of [...pull.children]){part.applyMatrix4(pull.matrix);root.add(part)}
     let detail
     return quality=>{
@@ -2799,12 +2878,27 @@ export function cockpit(car,bonnet){
       if(detail){detail.visible=visible;return}
       if(!visible)return
       detail=new T.Group();detail.name='cabin-trim-detail';root.add(detail)
-      piping(detail,thread,edge.map(([east,up,south])=>[east,up+0.007,south+0.0035]),0.00085)
+      const stitch=range?alloy:ultra?yellow:thread
+      piping(detail,stitch,edge.map(([east,up,south])=>[east,up+0.007,south+0.0035]),0.00085)
+      for(let index=0;index<switches;index++){
+        const across=switchAt(index)
+        for(const side of [-1,1]){
+          const edge=add(detail,new T.BoxGeometry(0.0007,0.0055,0.0006),alloy,across+side*0.004,-0.047,0.024)
+          edge.rotation.x=-0.25;edge.applyMatrix4(pull.matrix)
+        }
+        const top=add(detail,new T.BoxGeometry(0.0086,0.0007,0.0006),alloy,across,-0.0444,0.0234)
+        top.applyMatrix4(pull.matrix)
+      }
+      if(flatSix&&switches)for(let index=-2;index<=2;index++){
+        const angle=index*Math.PI/4
+        const tick=add(detail,new T.BoxGeometry(0.0009,0.0026,0.0006),alloy,0.043+0.015*Math.sin(angle),-0.048+0.015*Math.cos(angle),0.0186)
+        tick.rotation.z=-angle;tick.applyMatrix4(pull.matrix)
+      }
       for(const side of [-1,1]){
         const shift=side===mirrorSide?-side*0.221:0,radius=shift?0.027:0.035
         const seal=pillarPath(side,shift)
         piping(detail,rubber,seal.map(([east,up,south])=>[east+side*radius*0.6,up,south+radius*0.74]),0.003)
-        piping(detail,thread,seal.map(([east,up,south])=>[east-side*radius*0.48,up,south+radius*0.875]),0.00075)
+        piping(detail,stitch,seal.map(([east,up,south])=>[east-side*radius*0.48,up,south+radius*0.875]),0.00075)
         const bolt=disc(detail,alloy,0,0,0,0.0028,0.0008)
         bolt.position.set(side*0.058,0,0.0196);bolt.applyMatrix4(pull.matrix)
         const seam=Array.from({length:13},(_,index)=>{
@@ -2831,6 +2925,7 @@ export function cockpit(car,bonnet){
   const dialAngle=fraction=>-Math.PI*(dialStart+(3-2*dialStart)*T.MathUtils.clamp(fraction,0,1))
   const endurance=prototype?prototypeBody(car):null
   const mirror=rearView(root,formula||hyper?carbon:rubber,black,formula,mirrorSide,car.color,valkyrie,f1,car,endurance,bonnet?.mirrors)
+  if(pane!==root)fitWindscreen(pane,root.getObjectsByProperty('name',f1?'twin-mirror-lens':'interior-mirror-lens'))
   const wipers=[],paddles=[],frontWheels=[]
   const paddleEdge=range?basic(0xdcbc92):null
   function paddleBlade(paddle,material,side,height,width,length,gauge,lean){
@@ -2860,8 +2955,9 @@ export function cockpit(car,bonnet){
   }
   function wiper(east,up,south,length,{direction,startAngle,angleSpan}){
     const arm=new T.Group(),angle=-startAngle
+    const sloped=pane!==root,contact=sloped?0.008:0.011
     arm.name='wiper-'+wipers.length
-    pane.add(arm);arm.position.set(direction*east,up,south);arm.rotation.z=direction*angle;arm.scale.x=direction
+    pane.add(arm);arm.position.set(direction*east,up,sloped?-0.978:south);arm.rotation.z=direction*angle;arm.scale.x=direction
     disc(arm,black,0,0,0,0.021,0.012);disc(arm,anodized,0,0,0.007,0.009,0.003)
     tube(arm,black,[[0,0,0.003],[-0.071,0.016,0.004],[-0.243,0.026,0.014],[-0.356,0.019,0.022]],0.006)
     tube(arm,anodized,[[-0.065,0.022,0.004],[-0.235,0.032,0.014],[-0.352,0.025,0.022]],0.0012)
@@ -2870,7 +2966,7 @@ export function cockpit(car,bonnet){
       return [-0.356+length*station*0.5,0.011,0.004+0.004*(1-station*station)]
     })
     tube(arm,black,blade,0.0033)
-    tube(arm,rubber,blade.map(([across,height,depth])=>[across,height-0.003,depth-0.003]),0.0014)
+    tube(arm,rubber,blade.map(([across,height,depth])=>[across,height-0.003,sloped?0.0036:depth-0.003]),0.0014)
     for(const direction of [-1,1]){
       const rail=blade.map(([across,height,depth],index)=>[across,height+direction*0.0038,depth+0.002+0.004*Math.sin(index*Math.PI/14)])
       tube(arm,anodized,rail,0.0011)
@@ -2886,12 +2982,12 @@ export function cockpit(car,bonnet){
     pad(arm,black,-0.355,0.015,0.022,0.063,0.016,0.016)
     pad(arm,rubber,-0.355,0.015,0.031,0.038,0.011,0.004,0.001)
     disc(arm,anodized,-0.355,0.015,0.034,0.0038,0.002)
-    batch(arm);wipers.push({arm,angle,angleSpan,length,direction,last:-angle})
+    batch(arm);wipers.push({arm,angle,angleSpan,length,direction,contact,last:-angle})
   }
   if(!formula){
     const layout=wiperLayout(car)
     wiper(0.154,-0.251,-0.966,0.594,layout)
-    if(layout.pivots.length>1)wiper(0.826,-0.243,-0.976,0.596,layout)
+    if(layout.pivots.length>1)wiper(pane===root?0.826:0.613+0.45*Math.abs(eyeOffset),-0.243,-0.976,0.596,layout)
     if(prototype||classic||flatSix||bonnet?.cap)panel.bonnet=visibleBonnet(root,car,centerline,black,endurance,bonnet)
     if(prototype){
       const surround=new T.Group();root.add(surround);surround.name='endurance-surround'
@@ -3412,8 +3508,6 @@ export function cockpit(car,bonnet){
         pad(root,alloy,across,-0.083,-0.535,width-0.004,0.003,0.003)
         for(const side of [-1,1])pad(root,alloy,across+side*width*0.277,-0.065,-0.532,0.022,0.006,0.006)
       }
-      const arch=[[-0.247,-0.2,-0.574],[-0.176,-0.09,-0.579],[-0.112,-0.066,-0.597],[0.107,-0.064,-0.598],[0.17,-0.085,-0.574],[0.197,-0.147,-0.54]]
-      tube(root,leather,arch,0.018);tube(root,alloy,arch.map(([east,up,south])=>[east,up-0.011,south+0.015]),0.0017)
     }else if(m3){
       const accent=basic(0x3885ec)
       pad(root,carbon,0.069,-0.24,-0.537,1.32,0.095,0.096,0.019)
@@ -3764,7 +3858,7 @@ export function cockpit(car,bonnet){
   }else{
     const [trackWidth,wheelWidth,frontRadius]=car.wheels?.[0]??[car.width-0.32,0.32,car.wheelRadius??0.36]
     const rest=frontRadius-car.height*0.801
-    const bodywork=metal(car.color,0.46,0.237)
+    const bodywork=metal(mp44?0xf6f3ea:car.color,mp44?0.18:0.46,0.237)
     if(bonnet)panel.bonnet=visibleBonnet(root,car,centerline,black,null,bonnet)
     for(const side of [-1,1]){
       const hub=new T.Group(),axle=new T.Group()
@@ -4011,11 +4105,86 @@ export function cockpit(car,bonnet){
     pad(cluster,black,0,0,-0.003,0.262,0.083,0.009,0.004)
     pad(cluster,black,0,-0.065,-0.024,0.194,0.076,0.044,0.013)
     add(cluster,new T.PlaneGeometry(0.25,0.0703),screen,0,0,0.002)
+  }else if(mp44){
+    cluster.position.set(0,-0.157,-0.596)
+    pad(cluster,carbon,0,-0.006,-0.041,0.351,0.216,0.065,0.022)
+    pad(cluster,black,0,-0.008,-0.014,0.221,0.108,0.023,0.01)
+    for(const upper of [false,true]){
+      const width=upper?0.237:0.124,height=upper?0.034:0.03,rise=upper?0.117:0.006
+      const body=new T.Group();body.name=upper?'mp44-tach':'mp44-lcd';cluster.add(body)
+      body.position.y=rise
+      pad(body,anodized,0,0,-0.028,width+0.021,height+0.018,0.055,0.008)
+      pad(body,black,0,0,0,width+0.009,height+0.006,0.006,0.002)
+      const display=new T.PlaneGeometry(width,height),uv=display.attributes.uv
+      for(let index=0;index<uv.count;index++)uv.setY(index,(Number(upper)+uv.getY(index))*0.5)
+      add(body,display,screen,0,0,0.00325)
+      batch(body)
+    }
+    pad(cluster,carbon,0,0.068,-0.027,0.255,0.063,0.041,0.007)
+    for(const side of [-1,1]){
+      for(const up of [0.032,-0.021]){
+        disc(cluster,alloy,side*0.097,up,-0.001,0.0035,0.004)
+        disc(cluster,black,side*0.097,up,0.001,0.0016,0.002)
+      }
+      const across=side*0.118
+      disc(cluster,anodized,across,0.001,-0.005,0.009,0.009)
+      add(cluster,new T.CylinderGeometry(0.002,0.0014,0.026,10),alloy,across,0.004,0.008).rotation.x=1.28
+    }
+    for(const [east,tint,word] of [[-0.059,0x294bbd],[-0.035,0x171917],[0.057,0x008d69,'FUEL'],[0.081,0xe54437,'OIL']]){
+      disc(cluster,anodized,east,-0.041,-0.001,0.0097,0.006)
+      const lamp=add(cluster,new T.SphereGeometry(0.0073,18,10),metal(tint,0.2,0.21),east,-0.041,0.002)
+      lamp.scale.z=0.63
+      if(word)inscription(cluster,word,east,-0.027,0.001,0.022,0.008)
+    }
+    disc(cluster,red,-0.118,-0.026,-0.005,0.014,0.011)
+    disc(cluster,black,-0.118,-0.026,0.001,0.011,0.004)
+    disc(cluster,red,-0.118,-0.026,0.004,0.008,0.005)
+    inscription(cluster,'FIRE',-0.118,-0.046,0.001,0.026,0.01)
+    batch(cluster)
+    for(const side of [-1,1]){
+      const cheek=new T.Group();cheek.name=side<0?'mp44-adjuster':'mp44-gate-card';root.add(cheek)
+      cheek.position.set(side*0.293,-0.227,-0.498);cheek.rotation.y=-side*0.715
+      pad(cheek,carbon,0,-0.041,-0.021,0.159,0.201,0.039,0.018)
+      const left=side<0
+      const diagram=texture(384,224,ctx=>{
+        ctx.fillStyle=left?'#0c0c0c':'#424852';ctx.fillRect(0,0,384,224)
+        ctx.strokeStyle='#d4d3c9';ctx.lineWidth=4;ctx.strokeRect(3,3,378,218)
+        ctx.fillStyle='#f1eee2';ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='bold 29px Arial'
+        if(left){
+          for(let index=0;index<8;index++){
+            const angle=0.28+index*0.172
+            ctx.fillText(index+1,258-221*Math.cos(angle),241-212*Math.sin(angle))
+          }
+          ctx.font='bold 23px Arial';ctx.fillText('SOFT',49,208);ctx.fillText('HARD',334,27)
+        }else{
+          ctx.beginPath();ctx.moveTo(76,112);ctx.lineTo(309,112);ctx.lineTo(309,155)
+          for(let index=0;index<3;index++){
+            const across=76+index*78
+            ctx.moveTo(across,68);ctx.lineTo(across,155)
+            ctx.fillText(index*2+1,across,38);ctx.fillText(index*2+2,across,187)
+          }
+          ctx.stroke();ctx.fillText('R',309,187)
+        }
+      })
+      const material=new T.MeshBasicMaterial({map:diagram,toneMapped:false})
+      letters.set(cheek.name,material)
+      add(cheek,new T.PlaneGeometry(left?0.138:0.065,left?0.081:0.041),material,left?0:0.017,0.009,0.001)
+      for(const across of [-0.069,0.069]){
+        disc(cheek,alloy,across,-0.046,0.001,0.004,0.004)
+        disc(cheek,black,across,-0.046,0.003,0.002,0.001)
+      }
+      if(left){
+        disc(cheek,anodized,0.021,-0.039,0.004,0.012,0.009)
+        tube(cheek,alloy,[[0.021,-0.039,0.012],[-0.004,-0.017,0.016],[-0.015,0,0.033]],0.004)
+        disc(cheek,rubber,-0.016,0,0.037,0.011,0.025)
+        disc(cheek,anodized,-0.016,0,0.049,0.007,0.003)
+      }
+      batch(cheek)
+    }
   }else if(classic||vintage||rotary){
     cluster.position.set(0,vintage?-0.153:-0.142,-0.596)
     const lotus=car.id===5
     const layout={
-      3:[[-0.022,0],[-0.118,0.004],[0.067,0.009]],
       5:[[0.004,0],[-0.097,0.005],[0.098,0.006],[0.17,0.006]],
       11:[[-0.024,0],[-0.128,-0.005],[0.081,0.008]],
       12:[[0,0],[-0.123,0.011],[0.117,0.011],[-0.214,-0.007],[0.201,-0.005]],
@@ -4029,7 +4198,7 @@ export function cockpit(car,bonnet){
     if(vintage||rotary){
       if(!lotus){
         const aux=new T.Group();aux.name='segment-display';cluster.add(aux)
-        aux.position.set(rotary?0.172:0.156,0.007,0)
+        aux.position.set(0.172,0.007,0)
         panel.console=instrumentPanel(car,'aux')
         pad(aux,anodized,0,0,-0.005,0.106,0.053,0.015,0.005)
         pad(aux,rubber,0,0,0.002,0.102,0.05,0.004,0.002)
@@ -4434,10 +4603,10 @@ export function cockpit(car,bonnet){
       tube(wheel,carbon,contour.slice(5),0.0213)
     }
     pad(wheel,yellow,0,0.149,0,0.014,0.043,0.043,0.013)
+  }else if(mp44){
+    sculptRim(wheel,roadRimRadius,lining,basic(0xe4dac7),null,{slim:true})
   }else if(flatSix){
-    const rim=gtTouring?leather:gt3?lining:brushedFabric()
-    if(!gtTouring)panel.suede=rim.map
-    sculptRim(wheel,roadRimRadius,rim,thread,gtTouring?null:yellow)
+    sculptRim(wheel,roadRimRadius,lining,thread,gtTouring?null:yellow)
   }else if(!sport||analogue){
     const marker=!italia&&!chiron&&!f1&&!mx5&&!nsx&&!spyder&&!range&&!huayra&&!classic&&!sedan
     const flatten=italia||revuelto||urus?0.019:avant||gti||nismo?0.013:0
@@ -4485,6 +4654,13 @@ export function cockpit(car,bonnet){
         disc(wheel,side>0?yellow:rubber,side*0.087,-0.052,0.016,0.023,0.012)
         inscription(wheel,side>0?'BOOST':'MODE',side*0.087,-0.052,0.023,0.036,0.013,side>0?'#1a1712':'#ffffff',side>0?'#ffc622':'#131518')
       }
+      continue
+    }
+    if(mp44){
+      pad(wheel,lining,side*0.135,0,0,0.091,0.052,0.027,0.012)
+      disc(wheel,alloy,side*0.074,0,0.007,0.009,0.006)
+      disc(wheel,side<0?basic(0x11baca):red,side*0.074,0,0.011,0.0077,0.006)
+      inscription(wheel,side<0?'RADIO':'BOOST',side*0.062,-0.014,0.006,0.035,0.011)
       continue
     }
     if(analogue||rally){
@@ -4675,14 +4851,28 @@ export function cockpit(car,bonnet){
     }
   }
   if(analogue||rally){
-    pad(wheel,anodized,0,-0.104,-0.005,0.036,0.159,0.013,0.004)
-    disc(wheel,black,0,0,0.006,0.049,0.022)
-    disc(wheel,anodized,0,0,0.017,0.031,0.009)
-    disc(wheel,black,0,0,0.023,0.02,0.008)
-    if(!formula)inscription(wheel,car.brand.toUpperCase(),0,0,0.028,0.037,0.012)
-    for(let fastener=0;fastener<6;fastener++){
-      const angle=fastener*Math.PI/3
-      disc(wheel,alloy,0.038*Math.cos(angle),0.038*Math.sin(angle),0.018,0.0034,0.004)
+    if(mp44){
+      const face=new T.Shape()
+      face.moveTo(-0.101,0.024);face.lineTo(0.101,0.024);face.lineTo(0.101,-0.022)
+      face.bezierCurveTo(0.045,-0.021,0.021,-0.065,0.019,-0.128)
+      face.lineTo(-0.019,-0.128);face.bezierCurveTo(-0.021,-0.065,-0.045,-0.021,-0.101,-0.022)
+      face.closePath()
+      add(wheel,new T.ExtrudeGeometry(face,{depth:0.006,bevelThickness:0.0008,bevelSize:0.0008,bevelSegments:2}),anodized,0,0,-0.003)
+      pad(wheel,lining,0,-0.152,0,0.047,0.069,0.023,0.007)
+      for(const [east,up] of [[-0.032,0.004],[0.032,0.004],[0,-0.051]]){
+        disc(wheel,alloy,east,up,0.005,0.006,0.004)
+        add(wheel,new T.CylinderGeometry(0.0033,0.0033,0.001,6),black,east,up,0.007).rotation.x=Math.PI/2
+      }
+    }else{
+      pad(wheel,anodized,0,-0.104,-0.005,0.036,0.159,0.013,0.004)
+      disc(wheel,black,0,0,0.006,0.049,0.022)
+      disc(wheel,anodized,0,0,0.017,0.031,0.009)
+      disc(wheel,black,0,0,0.023,0.02,0.008)
+      if(!formula)inscription(wheel,car.brand.toUpperCase(),0,0,0.028,0.037,0.012)
+      for(let fastener=0;fastener<6;fastener++){
+        const angle=fastener*Math.PI/3
+        disc(wheel,alloy,0.038*Math.cos(angle),0.038*Math.sin(angle),0.018,0.0034,0.004)
+      }
     }
     if(rotary||vintage){
       const gate=new T.Group(),lever=new T.Group()
@@ -4694,10 +4884,14 @@ export function cockpit(car,bonnet){
         bolt.rotation.x=0
       }
       tube(lever,alloy,[[0,0,0],[0,0.099,0]],0.0052)
-      add(lever,new T.SphereGeometry(0.017,24,16),rubber,0,0.103,0)
+      const knob=add(lever,new T.SphereGeometry(0.017,24,16),mp44?alloy:rubber,0,0.103,0)
+      if(mp44){
+        knob.scale.set(0.87,1.29,0.87)
+        add(lever,new T.CylinderGeometry(0.0135,0.0055,0.039,24),alloy,0,0.077,0)
+      }
       add(lever,new T.CylinderGeometry(0.015,0.013,0.008,24),anodized,0,0.091,0)
       batch(lever);batch(gate)
-      manualShift(panel,gate,lever,1,car.id===3?6:5,true)
+      manualShift(panel,gate,lever,1,mp44?6:5,true)
     }
   }else if(!yoke&&!plaid&&!racer&&!grandPrix){
     disc(wheel,anodized,0,0,0.002,0.05,0.024)
@@ -4736,6 +4930,7 @@ export function cockpit(car,bonnet){
     }else inscription(wheel,f1?'McLaren F1':gt3?'GT3 RS':flatSix?'GT3':car.brand.toUpperCase(),0,0.006,0.032,0.061,0.018)
   }
   if(sport)wheel.scale.setScalar(0.87)
+  if(mp44){wheel.scale.setScalar(0.729);wheel.position.y=-0.201}
   const sightline=mx5||nsx||f1||spyder||nismo?fitDialControls(wheel,cluster,car):null
   const displayEdge=cluster.parent===wheel?wheelDisplaySightline(cluster,screen):null
   if(grandPrix){wheel.position.y=-0.165;wheel.scale.setScalar(0.963)}

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
+import {mergeGeometries,mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
 import {TessellateModifier} from 'three/addons/modifiers/TessellateModifier.js'
 import {alloyFinish,contactPatch,frictionTrack,lockFinish,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
 import {brakeBell,formulaCaliper,formulaShield} from './wheelBrake.js'
@@ -45,7 +45,11 @@ function stamp(letter,detailed){
   if(letterFaces.has(key))return letterFaces.get(key).clone()
   const outline=letterOutline(letter)
   const stamp=new T.ExtrudeGeometry(outline,{depth:0.0013,bevelEnabled:false})
-  const face=detailed?subdivide.modify(stamp):stamp
+  const source=detailed?subdivide.modify(stamp):stamp
+  source.deleteAttribute('uv')
+  const face=mergeVertices(source,1e-7)
+  if(source!==stamp)source.dispose()
+  stamp.dispose()
   letterFaces.set(key,face)
   return face.clone()
 }

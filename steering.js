@@ -8,7 +8,8 @@ export function steeringTravel(car){
 export function rearSteerRatio(car,speed){
   if(!car.rearSteer)return 0
   const [low,high]=car.rearSteer
-  const fraction=Math.max(0,Math.min(1,(Math.abs(speed)*3.6-30)/50))
+  const transition=car.id===45?110:50
+  const fraction=Math.max(0,Math.min(1,(Math.abs(speed)*3.6-30)/transition))
   return low+(high-low)*fraction*fraction*(3-2*fraction)
 }
 

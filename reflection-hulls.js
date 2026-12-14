@@ -3,6 +3,9 @@ import * as T from 'three'
 const limit=6
 const localPoint=new T.Vector3(),identity=new T.Matrix4()
 const lightBounds=Array.from({length:3},()=>new T.Box3())
+const lampSpan=new Int32Array(322)
+const barCoverage=new Uint32Array(64)
+const ringBounds=[new T.Box3(),new T.Box3()]
 const tailPositions=new WeakMap()
 const headPositions=new WeakMap()
 const envelopes=new WeakMap()
@@ -66,26 +69,36 @@ function fitWheelOpenings(hull){
     const station=Math.round(Math.abs(center.z)*2000)
     if(station<1||station>4095)continue
     const threshold=Math.abs(center.x)+halfWidth*.28
-    const slices=new Float32Array(10).fill(Infinity)
+    const slices=new Float32Array(12).fill(Infinity)
     sectors[Number(center.x>0)+2*Number(center.z>0)]={wheel,center,station,threshold,slices,radius,halfWidth}
   }
   for(let index=0;index<vertices.count;index++){
     const east=vertices.getX(index),south=vertices.getZ(index)
     const section=sectors[Number(east>0)+2*Number(south>0)]
-    if(!section||Math.abs(east)<section.threshold)continue
+    if(!section)continue
     const height=vertices.getY(index)/section.radius
-    if(height<.44||height>=.94)continue
+    if(height<.44||height>1.025)continue
     const offset=south-section.center.z
-    const row=Math.min(4,Math.floor((height-.44)*10))+(offset<0?0:5)
+    const lip=height>=.975
+    if(lip?Math.abs(east)<section.threshold-section.halfWidth*.56:height>=.94||Math.abs(east)<section.threshold)continue
+    const row=lip?10+Number(offset>=0):Math.min(4,Math.floor((height-.44)*10))+(offset<0?0:5)
     section.slices[row]=Math.min(section.slices[row],Math.abs(offset))
   }
   for(const section of sectors){
     if(!section)continue
     const {wheel,center,station,slices,radius,halfWidth}=section
-    const forward=slices.subarray(0,5).sort()[2],rear=slices.subarray(5).sort()[2]
-    const margin=Math.round(((forward+rear)*.5-radius)*1000)
-    if(margin<10||margin>63||Math.abs(forward-rear)>.01)continue
-    const back=T.MathUtils.clamp(Math.round((Math.abs(center.x)-halfWidth-.078)*40),1,63)
+    const forward=slices.subarray(0,5).sort(),rear=slices.subarray(5).sort()
+    let left=forward[2],right=rear[2]
+    if(Math.max(left,right)>radius+.063){
+      left=forward[1];right=rear[1]
+      if(Math.max(left,right)>radius+.063||left-forward[0]>.01||right-rear[0]>.01){
+        left=slices[10];right=slices[11]
+        if(Math.abs(left-right)>.0015||Math.min(Math.abs(left-forward[0]),Math.abs(right-rear[0]))>.002)continue
+      }
+    }
+    const margin=Math.round(((left+right)*.5-radius)*1000)
+    if(!Number.isFinite(margin)||margin<10||margin>63||Math.abs(left-right)>.01)continue
+    const back=T.MathUtils.clamp(Math.round((Math.abs(center.x)-halfWidth-.078-.32)*200),0,63)
     wheel.opening=station+4096*(margin+64*back)
   }
 }
@@ -198,16 +211,38 @@ function vehicleBounds(hull){
   box.getBoundingSphere(sphere)
 }
 
-function undertray(rig,box){
+function undertray(rig,box,wheels){
   const floor=new T.Vector4((box.max.x-box.min.x)*.34,(box.max.z-box.min.z)*.4,
     (box.max.z+box.min.z)*.5,T.MathUtils.clamp(box.min.y,.052,.115))
   const tray={floor,indices:[],vertices:null,version:0}
+  const liners=[]
+  for(const wheel of wheels){
+    if(!wheel.opening)continue
+    const center=wheel.axle.parent.position
+    const slot=Number(center.x>0)+2*Number(center.z>0)
+    liners[slot]={wheel,center,planes:new Map(),limit:Math.abs(center.x)-wheel.halfWidth}
+  }
   let surface=0
   for(const mesh of rig.body.children){
     if(!mesh.isMesh||rig.finish.includes(mesh.material)||mesh.geometry.index)continue
     const vertices=mesh.geometry.attributes.position
     for(let index=0;index+2<vertices.count;index+=3){
       const height=vertices.getY(index)
+      if(liners.length&&height>.09&&height<.82){
+        const east=vertices.getX(index),distance=Math.abs(east)
+        if(distance>=.32&&distance<=.635&&east===vertices.getX(index+1)&&east===vertices.getX(index+2)){
+          const station=vertices.getZ(index),liner=liners[Number(east>0)+2*Number(station>0)]
+          if(liner&&distance<liner.limit){
+            const depth=(station-liner.center.z)/liner.wheel.radius
+            if(Math.abs(depth)<1){
+              let plane=liner.planes.get(distance)
+              if(!plane)liner.planes.set(distance,plane={front:0,back:0})
+              if(depth<-.3)plane.front++
+              if(depth>.3)plane.back++
+            }
+          }
+        }
+      }
       if(height<.02||height>.13||height!==vertices.getY(index+1)||height!==vertices.getY(index+2))continue
       const nose=Math.min(vertices.getZ(index),vertices.getZ(index+1),vertices.getZ(index+2))
       const tail=Math.max(vertices.getZ(index),vertices.getZ(index+1),vertices.getZ(index+2))
@@ -225,6 +260,16 @@ function undertray(rig,box){
       floor.set(Math.max(Math.abs(left),Math.abs(right)),(tail-nose)*.5,(tail+nose)*.5,height)
       tray.vertices=vertices;tray.version=vertices.version
       tray.indices.length=0;tray.indices.push(index)
+    }
+  }
+  for(const liner of liners){
+    if(!liner)continue
+    let support=8
+    for(const [distance,{front,back}] of liner.planes){
+      const score=Math.min(front,back)
+      if(score<=support)continue
+      support=score
+      liner.wheel.opening=liner.wheel.opening%262144+262144*Math.round((distance-.32)*200)
     }
   }
   return tray
@@ -253,20 +298,125 @@ function lampEdge(vertices,matrix,front){
   return edge
 }
 
+function lampSpanCuts(parts){
+  lampSpan.fill(0)
+  barCoverage.fill(0)
+  for(const mesh of parts){
+    const {index,attributes:{position}}=mesh.geometry
+    const edge=lampEdge(position,mesh.matrix,false)*.72
+    let left=Infinity,right=-Infinity,base=Infinity,top=-Infinity
+    for(let cursor=0;cursor<(index?.count??position.count);cursor++){
+      const point=localPoint.fromBufferAttribute(position,index?index.getX(cursor):cursor).applyMatrix4(mesh.matrix)
+      if(point.z>=edge&&point.y>=.12){
+        left=Math.min(left,point.x);right=Math.max(right,point.x)
+        base=Math.min(base,point.y);top=Math.max(top,point.y)
+      }
+      if(cursor%3!==2)continue
+      if(left<=right){
+        const low=Math.max(0,left,-right),high=Math.max(right,-left)
+        lampSpan[Math.min(320,Math.floor(low*250))]++
+        lampSpan[Math.min(320,Math.floor(high*250))+1]--
+        if(low<.45&&top-base<.09){
+          const start=Math.floor(low*50),end=Math.min(23,Math.floor(high*50)+1)
+          barCoverage[Math.floor((base+top)*16)]|=(1<<end)-(1<<start)
+        }
+      }
+      left=base=Infinity;right=top=-Infinity
+    }
+  }
+  let center=.105,split=0,depth=0,last=-1
+  for(let index=0;index<=320;index++){
+    depth+=lampSpan[index]
+    if(!depth)continue
+    if(last>=0&&index-last>6){
+      const cut=(index+last)*.002
+      if(last<76&&index>=68&&index-last>17)center=cut
+      else if(last>76&&index>center*250)split=cut
+    }
+    last=index
+  }
+  let bar=0
+  for(let row=1;row<barCoverage.length-1;row++){
+    if((barCoverage[row-1]|barCoverage[row]|barCoverage[row+1])===8388607){
+      bar=(row+.5)/32
+      break
+    }
+  }
+  return {center,split,bar}
+}
+
+function ringProfile(group,slot,split){
+  const lamp=group.lamps[slot],target=group.profiles[slot]
+  if(lamp.w<.045||lamp.w>.275||group.heights.getComponent(slot)<.041)return
+  const side=slot===0?-1:1
+  for(const box of ringBounds)box.makeEmpty()
+  for(const mesh of group.parts){
+    const vertices=mesh.geometry.attributes.position
+    for(let index=0;index<vertices.count;index++){
+      const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+      if(Math.abs(point.x-lamp.x)>lamp.w+.0001||Math.abs(point.y-lamp.y)>.16||Math.abs(point.z-lamp.z)>.29)continue
+      ringBounds[split&&point.x*side>split?1:0].expandByPoint(point)
+    }
+  }
+  const rings=[]
+  for(const box of ringBounds){
+    if(box.isEmpty())continue
+    const radius=(box.max.x-box.min.x)*.5,height=(box.max.y-box.min.y)*.5
+    if(radius<.042||radius>.126||height<radius*.81||height>radius*1.19)return
+    const center=box.getCenter(new T.Vector3())
+    let inner=1,sectors=0
+    for(const mesh of group.parts){
+      const vertices=mesh.geometry.attributes.position,indices=mesh.geometry.index
+      let firstAcross=0,firstRise=0,previousAcross=0,previousRise=0
+      for(let index=0;index<(indices?.count??vertices.count);index++){
+        const point=localPoint.fromBufferAttribute(vertices,indices?indices.getX(index):index).applyMatrix4(mesh.matrix)
+        if(!box.containsPoint(point))continue
+        const across=(point.x-center.x)/radius,rise=(point.y-center.y)/height
+        const radial=across*across+rise*rise
+        if(radial<.16||radial>1.28)return
+        if(index%3===0){firstAcross=across;firstRise=rise}
+        else if(across*previousAcross+rise*previousRise<=0||index%3===2&&across*firstAcross+rise*firstRise<=0)return
+        previousAcross=across;previousRise=rise
+        inner=Math.min(inner,radial)
+        if(radial>.75)sectors|=1<<(Math.floor(Math.atan2(rise,across)*8/Math.PI)&15)
+      }
+    }
+    if(sectors!==65535||inner>.8)return
+    rings.push({radius,center,inner:Math.sqrt(inner)})
+  }
+  if(!rings.length)return
+  const [inside,outside]=rings
+  const rise=outside?outside.center.y-inside.center.y:0
+  if(Math.abs(rise)>.061||lamp.y>2||lamp.z>4)return
+  const inner=outside?(inside.inner+outside.inner)*.5:inside.inner
+  target.w=-target.w
+  target.y=Math.round(inside.center.y*2000)+4096*(Math.round(rise*500)+32+64*Math.round(inner*63))
+  target.z=Math.round(lamp.z*1000)+4096*(Math.round(inside.radius*500)+64*Math.round((outside?.radius??0)*500))
+}
+
 function reflectedLenses(group,front){
   const {lamps,profiles}=group
   const offsets=group.offsets
+  const fit=front?(group.fit??=new Float64Array(8)):null
+  if(fit)fit.fill(0)
   offsets.fill(Infinity)
   for(const mesh of group.parts){
     const vertices=mesh.geometry.attributes.position
     for(let index=0;index<vertices.count;index++){
       const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
-      const slot=front?(point.x<0?0:1):Math.abs(point.x)<.105?1:point.x<0?0:2
+      const slot=front?(point.x<0?0:1):Math.abs(point.x)<group.center?1:point.x<0?0:2
       const lamp=lamps[slot]
       if(lamp.w<=.035||Math.abs(point.y-lamp.y)>group.heights.getComponent(slot)+.01)continue
       const across=(point.x-lamp.x)/lamp.w
       if(Math.abs(across)>1.001)continue
       const depth=(point.z-lamp.z)*(front?1:-1)
+      if(fit&&point.z<lamp.z*.65){
+        const rise=point.y-lamp.y
+        fit[slot*4]+=across*across
+        fit[slot*4+1]+=across*rise
+        fit[slot*4+2]+=rise*rise
+        fit[slot*4+3]++
+      }
       if(Math.abs(across)>.24&&Math.abs(across)<.62)continue
       const edge=slot*3+(Math.abs(across)<.25?1:across>0?2:0)
       if(depth>=0&&depth<offsets[edge])offsets[edge]=depth
@@ -274,6 +424,17 @@ function reflectedLenses(group,front){
   }
   for(let slot=0;slot<lamps.length;slot++){
     const target=profiles[slot].copy(lamps[slot])
+    if(fit){
+      const span=fit[slot*4],cross=fit[slot*4+1],up=fit[slot*4+2],count=fit[slot*4+3]
+      if(count>=24&&cross*cross>.61*span*up){
+        const rise=T.MathUtils.clamp(Math.round(cross/span*500),-63,63)
+        const width=Math.sqrt(Math.max(0,up-cross*cross/span)/count)
+        const band=T.MathUtils.clamp(Math.round(width*1000),7,31)
+        if(Math.abs(rise)>=11&&band*.002<group.heights.getComponent(slot)){
+          target.y=-(Math.round(target.y*2000)+4096*(64+rise+128*band))
+        }
+      }
+    }
     const left=offsets[slot*3],center=offsets[slot*3+1],right=offsets[slot*3+2]
     if(!Number.isFinite(left+right)||Math.max(left,right)<.005)continue
     const port=Math.min(63,Math.round(left*200)),starboard=Math.min(63,Math.round(right*200))
@@ -284,18 +445,36 @@ function reflectedLenses(group,front){
 
 function lensGroup(count){
   const lamps=Array.from({length:count},()=>new T.Vector4(0,0,0,0))
-  return {lamps,profiles:lamps.map(lamp=>lamp.clone()),heights:new T.Vector4(0,0,0,0),parts:[],offsets:new Float32Array(count*3)}
+  return {lamps,profiles:lamps.map(lamp=>lamp.clone()),heights:new T.Vector4(0,0,0,0),parts:[],sources:[],offsets:new Float32Array(count*3)}
+}
+
+function recordLight(group,mesh){
+  if(mesh.matrixAutoUpdate)mesh.updateMatrix()
+  const source=group.sources[group.parts.length]??={matrix:new T.Matrix4()}
+  source.matrix.copy(mesh.matrix)
+  source.vertices=mesh.geometry.attributes.position
+  source.version=source.vertices.version
+  group.parts.push(mesh)
+}
+
+function lightsChanged(group){
+  for(let index=0;index<group.parts.length;index++){
+    const mesh=group.parts[index],source=group.sources[index]
+    if(source.vertices!==mesh.geometry.attributes.position||source.vertices.version!==source.version)return true
+    if(mesh.matrixAutoUpdate)mesh.updateMatrix()
+    if(!source.matrix.equals(mesh.matrix))return true
+  }
+  return false
 }
 
 export function tailLamps(body){
   let group=tailPositions.get(body)
   if(group&&!lightsChanged(group))return group
   if(!group){
-    group={...lensGroup(3),sources:new Map()}
+    group=lensGroup(3)
     tailPositions.set(body,group)
   }
-  const {lamps,heights,sources}=group
-  sources.clear()
+  const {lamps,heights}=group
   group.parts.length=0
   const bounds=lightBounds,point=localPoint
   for(const region of bounds)region.makeEmpty()
@@ -304,18 +483,50 @@ export function tailLamps(body){
   for(const mesh of body.children){
     if(!mesh.isMesh||!mesh.material.isMeshBasicMaterial)continue
     if(stopLens?mesh.material!==stopLens:!brakeColors.has(mesh.material.color.getHex()))continue
-    mesh.updateMatrix()
+    recordLight(group,mesh)
+  }
+  const {center,split,bar}=lampSpanCuts(group.parts)
+  group.center=center
+  for(const mesh of group.parts){
     const vertices=mesh.geometry.attributes.position
-    sources.set(vertices,vertices.version)
-    group.parts.push(mesh)
     const edge=lampEdge(vertices,mesh.matrix,false)
     for(let index=0;index<vertices.count;index++){
       point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
       if(point.z<edge*.72||point.y<.12)continue
       lens=mesh
-      const slot=Math.abs(point.x)<.105?1:point.x<0?0:2
+      const slot=Math.abs(point.x)<center?1:point.x<0?0:2
       bounds[slot].expandByPoint(point)
     }
+  }
+  const middle=bounds[1]
+  if(bar&&!middle.isEmpty()&&!bounds[0].isEmpty()&&!bounds[2].isEmpty()){
+    const bands=group.bands??=bounds.map(()=>new T.Box3())
+    for(const band of bands)band.makeEmpty()
+    for(const mesh of group.parts){
+      const vertices=mesh.geometry.attributes.position
+      for(let index=0;index<vertices.count;index++){
+        point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+        const slot=Math.abs(point.x)<center?1:point.x<0?0:2
+        if(Math.abs(point.y-bar)<.145&&bounds[slot].containsPoint(point))bands[slot].expandByPoint(point)
+      }
+    }
+    if(!bands[1].isEmpty()&&bands[0].min.x<-.42&&bands[2].max.x>.42){
+      for(let slot=0;slot<3;slot++)bounds[slot].copy(bands[slot])
+      bounds[0].max.x=middle.min.x=-center
+      bounds[2].min.x=middle.max.x=center
+    }
+  }else if(middle.max.y-middle.min.y>.25&&middle.max.x-middle.min.x>.24){
+    const [bottom,top]=ringBounds
+    bottom.makeEmpty();top.makeEmpty()
+    const level=(middle.max.y+middle.min.y)*.5
+    for(const mesh of group.parts){
+      const vertices=mesh.geometry.attributes.position
+      for(let index=0;index<vertices.count;index++){
+        point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+        if(middle.containsPoint(point))(point.y>level?top:bottom).expandByPoint(point)
+      }
+    }
+    if(top.min.y-bottom.max.y>.16)middle.copy(top.max.x-top.min.x>bottom.max.x-bottom.min.x?top:bottom)
   }
   for(let index=0;index<bounds.length;index++){
     const region=bounds[index]
@@ -331,12 +542,8 @@ export function tailLamps(body){
   }
   group.lens=lens
   reflectedLenses(group,false)
+  for(const slot of [0,2])ringProfile(group,slot,split)
   return group
-}
-
-function lightsChanged(rear){
-  for(const [vertices,version] of rear.sources)if(vertices.version!==version)return true
-  return false
 }
 
 export function headLamps(body){
@@ -351,11 +558,10 @@ export function headLamps(body){
   const {lens:mesh,lamps,heights:height}=front
   if(!mesh)return front
   const vertices=mesh.geometry.attributes.position,point=localPoint
-  if(vertices.version===front.version)return front
-  mesh.updateMatrix()
-  front.parts[0]=mesh
+  if(front.parts.length&&!lightsChanged(front))return front
+  front.parts.length=0
+  recordLight(front,mesh)
   const edge=lampEdge(vertices,mesh.matrix,true)
-  front.version=vertices.version
   const tops=[.16,.16]
   lightBounds[0].makeEmpty();lightBounds[1].makeEmpty()
   for(let pass=0;pass<2;pass++){
@@ -477,7 +683,7 @@ function encloseVehicle(rig){
   hull.rearWheel=hull.wheels.find(wheel=>wheel.axle.parent.position.z>=0)
   hull.low.w=rimProfile(hull.frontWheel)
   hull.high.w=rimProfile(hull.rearWheel)
-  hull.tray=undertray(rig,hull.box)
+  hull.tray=undertray(rig,hull.box,hull.wheels)
   envelopes.set(rig,hull)
   return hull
 }
@@ -554,6 +760,12 @@ export function reflectionHulls(vehicles){
         axis.setFromMatrixColumn(local,0).normalize()
         current.hubs[wheel].set(hub.x,hub.y,hub.z,rollingProfile(state))
         current.axes[wheel].set(state.opening&&axis.x>.4?state.opening:axis.x,axis.y,axis.z,tyreProfile(state))
+        if(!axle.visible||!axle.parent.visible){
+          current.hubs[wheel].w=-radius
+          current.brakeGlow.setComponent(wheel,0)
+          state.clock=null
+          continue
+        }
         if(state.rotor){
           const {brake,rotor}=state,{emissive,visible}=brake.material
           const red=Math.round(T.MathUtils.clamp(emissive.r*110,0,255))
@@ -683,7 +895,24 @@ export const hullPlanes=`
     }
 `
 
-export const vehicleLayers=`
+const lensAndLayers=`
+    vec4 lampRings(inout vec4 lamp){
+      vec2 shape=floor(lamp.yz/4096.);
+      vec4 rings=vec4(mod(shape.y,64.),floor(shape.y/64.),mod(shape.x,64.)-32.,floor(shape.x/64.));
+      lamp.yz=mod(lamp.yz,4096.)*vec2(.0005,.001);
+      lamp.w=-lamp.w;
+      return rings*vec4(.002,.002,.002,1./63.);
+    }
+    float ringDistance(vec4 rings,vec4 lamp,vec2 hit){
+      vec2 local=vec2((hit.x-lamp.x)*sign(lamp.x),hit.y-lamp.y);
+      float radius=length(local+vec2(rings.y>0.?lamp.w-rings.x:0.,0.));
+      float gap=max(radius-rings.x,rings.x*rings.w-radius);
+      if(rings.y>0.){
+        radius=length(local-vec2(lamp.w-rings.y,rings.z));
+        gap=min(gap,max(radius-rings.y,rings.y*rings.w-radius));
+      }
+      return gap;
+    }
     void vehicleLayer(float travel,vec3 finish,float weight,inout vec4 front,inout vec4 behind,inout float first,inout float cutoff){
       if(weight<=0.||travel>=cutoff)return;
       if(travel<first){
@@ -700,6 +929,36 @@ export const vehicleLayers=`
       return mix(mix(background,behind.rgb,behind.a),front.rgb,front.a);
     }
 `
+
+export const archGeometry=`
+    vec4 axleSize(vec4 axis){
+      if(axis.x>1.)axis.x=sqrt(max(0.,1.-dot(axis.yz,axis.yz)));
+      if(axis.w<0.)axis.w=mod(-axis.w,2048.)/4096.;
+      return axis;
+    }
+    float fixedArch(vec3 start,vec3 dir,vec4 hub,float code,inout vec2 interval){
+      vec3 point=start+interval.x*dir;
+      float reach=point.x*sign(hub.x)-(.32+floor(code/262144.)*.005);
+      if(reach<=0.)return 0.;
+      float width=hub.w+mod(floor(code/4096.),64.)*.001;
+      vec2 local=point.yz-vec2(hub.w,sign(hub.z)*mod(code,4096.)*.0005);
+      vec2 lower=vec2(max(0.,local.x),local.y);
+      float inside=width*width-dot(lower,lower);
+      if(inside<=0.)return smoothstep(-2.*width*min(.026,.008+.005*interval.x),0.,inside);
+      float stepBack=reach/max(.00001,-dir.x*sign(hub.x));
+      float stepEnd=(width-local.y*sign(dir.z))/max(.00001,abs(dir.z));
+      float span=min(interval.y-interval.x,min(stepBack,stepEnd));
+      if(local.x+span*dir.y>0.){
+        float speed=dot(dir.yz,dir.yz),slope=dot(local,dir.yz);
+        float discriminant=slope*slope+speed*(width*width-dot(local,local));
+        if(speed>.000001)span=min(span,(-slope+sqrt(max(0.,discriminant)))/speed);
+      }
+      interval.x+=span;
+      return 1.;
+    }
+`
+
+export const vehicleLayers=lensAndLayers+archGeometry
 
 export const hullIntersection=`
   #ifdef VEHICLE_COUNT
@@ -726,31 +985,6 @@ export const hullIntersection=`
         if(all(greaterThan(local,vehicleHulls[index].low.xyz-.18))&&all(lessThan(local,vehicleHulls[index].high.xyz+.18)))return true;
       }
       return false;
-    }
-    vec4 axleSize(vec4 axis){
-      if(axis.x>1.)axis.x=sqrt(max(0.,1.-dot(axis.yz,axis.yz)));
-      if(axis.w<0.)axis.w=mod(-axis.w,2048.)/4096.;
-      return axis;
-    }
-    float fixedArch(vec3 start,vec3 dir,vec4 hub,float code,inout vec2 interval){
-      vec3 point=start+interval.x*dir;
-      float reach=point.x*sign(hub.x)-floor(code/262144.)*.025;
-      if(reach<=0.)return 0.;
-      float width=hub.w+mod(floor(code/4096.),64.)*.001;
-      vec2 local=point.yz-vec2(hub.w,sign(hub.z)*mod(code,4096.)*.0005);
-      vec2 lower=vec2(max(0.,local.x),local.y);
-      float inside=width*width-dot(lower,lower);
-      if(inside<=0.)return smoothstep(-2.*width*min(.026,.008+.005*interval.x),0.,inside);
-      float stepBack=reach/max(.00001,-dir.x*sign(hub.x));
-      float stepEnd=(width-local.y*sign(dir.z))/max(.00001,abs(dir.z));
-      float span=min(interval.y-interval.x,min(stepBack,stepEnd));
-      if(local.x+span*dir.y>0.){
-        float speed=dot(dir.yz,dir.yz),slope=dot(local,dir.yz);
-        float discriminant=slope*slope+speed*(width*width-dot(local,local));
-        if(speed>.000001)span=min(span,(-slope+sqrt(max(0.,discriminant)))/speed);
-      }
-      interval.x+=span;
-      return smoothstep(0.,.032,span);
     }
     vec3 carrierUp(float packedUp){
       float code=abs(packedUp);
@@ -903,7 +1137,10 @@ export const hullIntersection=`
       float light=0.,emission=0.;
       for(int index=0;index<3;index++){
         vec4 lamp=hull.lamps[index];
-        if(lamp.w<=0.)continue;
+        if(lamp.w==0.)continue;
+        bool circular=lamp.w<0.;
+        vec4 rings=vec4(0.);
+        if(circular)rings=lampRings(lamp);
         vec3 profile=lensProfile(hull.lampHeight[index]);
         vec3 axis=lensSurface(lamp,vec3(profile.xy,1.),start,dir);
         float angle=-dot(axis,dir);
@@ -916,7 +1153,13 @@ export const hullIntersection=`
         float diffusion=min(.09,travel*cone);
         float softness=.014+.004*travel+diffusion;
         float distanceToLamp=length(max(excess,vec2(0.)))+min(max(excess.x,excess.y),0.);
-        float intensity=profile.z/(profile.z+.6*diffusion)*smoothstep(.25,.68,angle);
+        float thickness=profile.z;
+        if(circular){
+          distanceToLamp=ringDistance(rings,lamp,hit);
+          thickness=max(rings.x,rings.y)*(1.-rings.w);
+          softness=.005+.002*travel+diffusion;
+        }
+        float intensity=thickness/(thickness+.6*diffusion)*smoothstep(.25,.68,angle);
         float coverage=depthFade*intensity*(1.-smoothstep(-.009-.38*diffusion,softness,distanceToLamp));
         float power=mix(hull.color.w,hull.lampHeight.w,smoothstep(-.12,.12,hit.x));
         light=max(light,coverage);
@@ -931,6 +1174,13 @@ export const hullIntersection=`
       if(lamp.w<=0.)return finish;
       float power=(side==0?mod(hull.headHeight.z,4096.):floor(hull.headHeight.z/4096.))/4095.;
       vec3 profile=lensProfile(hull.headHeight[side]);
+      float rise=0.;
+      if(lamp.y<0.){
+        float shape=floor(-lamp.y/4096.);
+        rise=(mod(shape,128.)-64.)*.002;
+        profile.z=floor(shape/128.)*.002;
+        lamp.y=mod(-lamp.y,4096.)*.0005;
+      }
       vec3 axis=lensSurface(lamp,vec3(profile.xy,-1.),start,dir);
       float angle=-dot(axis,dir);
       if(angle<=.09)return finish;
@@ -939,7 +1189,9 @@ export const hullIntersection=`
       if(travel<=0.||alignment<=0.)return finish;
       float diffusion=min(.1,travel*cone)+.003*travel;
       vec2 radii=vec2(lamp.w,profile.z);
-      vec2 offset=(start.xy+travel*dir.xy-lamp.xy)/(radii+.55*diffusion);
+      vec2 offset=start.xy+travel*dir.xy-lamp.xy;
+      offset.y-=rise*clamp(offset.x/lamp.w,-1.,1.);
+      offset/=radii+.55*diffusion;
       float glow=1.-smoothstep(.45,1.27,dot(offset,offset));
       glow*=alignment*smoothstep(.28,.8,angle)*radii.y/(radii.y+.7*diffusion);
       if(hull.headHeight[side]<0.){
@@ -1019,7 +1271,7 @@ export const hullIntersection=`
           }
           vehicleLayer(nearest,mix(base,tire,max(strength*.84,contact*.54)),weight,front,behind,first,cutoff);
         }
-        if(hull.hubs[3].w>0.&&cutoff>.0){
+        if(hull.hubs[3].w!=0.&&cutoff>.0){
           vec2 underside=vec2(0.,18.);
           vec2 center=vec2(0.,hull.floorBox.z);
           vec2 halfSize=hull.floorBox.xy;
@@ -1048,7 +1300,8 @@ export const hullIntersection=`
         float wheelWell=0.;
         for(int wheel=0;wheel<4;wheel++){
           vec4 hub=hull.hubs[wheel];
-          if(hub.w<=0.)continue;
+          if(hub.w==0.)continue;
+          hub.w=abs(hub.w);
           if(hub.w>1.)hub.w=mod(hub.w,4096.)/4096.;
           vec4 axis=hull.axes[wheel];
           if(axis.x>1.)wheelWell=max(wheelWell,fixedArch(start,dir,hub,axis.x,interval));

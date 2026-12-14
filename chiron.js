@@ -298,7 +298,7 @@ export function chiron(config){
     marking(grid,clear,'CHIRON',(along,ratio)=>face(1,(along-0.5)*0.248-0.018*ratio,0.545-0.031*ratio,0.044))
     marking(grid,clear,'EB',(along,ratio)=>face(1,(along-0.5)*0.093,0.741-0.052*ratio,0.061),1.133)
   }
-  if(!low)chironCabin(kit,{black,clear,red,white,roof,pillar})
+  if(!low)chironCabin(kit,{black,clear,white,roof,pillar})
 }
 
 function grilleCells(parent,material,surface,columns,rows){
@@ -344,7 +344,7 @@ function ovalBadge({line,trim},white,badge){
   trim(white,0.00081,around=>[0.049*Math.cos(2*Math.PI*around),badge[1]+0.022*Math.sin(2*Math.PI*around),badge[2]-0.015],44)
 }
 
-function chironCabin(kit,{black,clear,red,white,roof,pillar}){
+function chironCabin(kit,{black,clear,white,roof,pillar}){
   const {grid,trim,path,line,oval,block,border,carbon,grate,inlet,lens}=kit
   const leather=steel(0x986341,0.053,0.603),stitch=steel(0xddbb86,0.091,0.492),graphite=steel(0x27262b,0.08,0.686)
   const section=[
@@ -440,6 +440,6 @@ function chironCabin(kit,{black,clear,red,white,roof,pillar}){
   const gauge=(around,size)=>[-0.354+size*Math.sin(around*2*Math.PI),0.709+size*Math.cos(around*2*Math.PI),-0.348]
   trim(clear,0.004,along=>gauge(along,0.065),39)
   for(let mark=-12;mark<=12;mark++)line(white,0.001,gauge(mark/32,0.058),gauge(mark/32,mark%3===0?0.047:0.053))
-  kit.pointer(red,gauge(0,0),0.047,0.75,500)
+  kit.pointer(steel(0xe92526,0.182,0.336),gauge(0,0),0.047,0.75,500)
   line(black,0.007,roof(1,-0.311,0,-0.01),[0,1.056,-0.438]);oval(black,[0,1.056,-0.437],[0.123,0.037,0.014]);oval(clear,[0,1.056,-0.429],[0.116,0.031,0.009])
 }

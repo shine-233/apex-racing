@@ -156,7 +156,7 @@ export function sedan(config){
         grid(row===1&&col>1&&col<7?inlet:red,3,2,cell)
       }
       for(const edge of [0.339,0.66])trim(carbon,0.014,along=>port(along,edge,0.014),16)
-      trim(red,0.009,along=>face(1,side*(0.668+0.216*along),0.459,0.019),18)
+      kit.reflector(along=>face(1,side*(0.668+0.216*along),0.459,0.019),0.009)
       for(const across of [0.282,0.518])block(carbon,face(1,side*across,0.225,-0.061),[0.019,0.152,0.216]).rotation.x=-0.213
     }else{
       const eye=(along,ratio,push=0)=>face(-1,side*(0.536+0.412*along+0.035*ratio),0.609+0.027*along+0.049*along**7+ratio*(0.071+0.012*along),0.014+push)

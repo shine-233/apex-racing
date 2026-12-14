@@ -70,10 +70,14 @@ async function snapshots(cars){
   }
   for(const low of [false,true]){
     let original=0,savings=0,impacts=0,triangles=0,minimum=1,samples=0,maximum=0
-    let same=0,cross=0,paint=0,glass=0,followers=0
+    let same=0,cross=0,paint=0,glass=0,followers=0,restBytes=0,largest=0,model
     for(const car of cars){
       const {total,saved,angles,lamps,joints,materials}=probe(car,low)
-      if(materials){paint+=materials.paint;glass+=materials.glass;followers+=materials.followers}
+      if(materials){
+        paint+=materials.paint;glass+=materials.glass;followers+=materials.followers
+        restBytes+=materials.restBytes
+        if(materials.restBytes>largest){largest=materials.restBytes;model=car.name}
+      }
       original+=total;savings+=saved
       if(joints){same+=joints.same;cross+=joints.cross}
       if(lamps){samples+=lamps.samples;maximum=Math.max(maximum,lamps.error)}
@@ -84,6 +88,7 @@ async function snapshots(cars){
       global.gc?.()
     }
     if(paint)console.log(low?'Rivals':'Players',paint,'scuffed finishes,',glass,'glazing materials and',followers,'moving liners')
+    if(paint)console.log('Additional scuff vertex buffer bytes per model, mean',Math.round(restBytes/cars.length),'peak',largest,model)
     if(same||cross)console.log(low?'Rivals':'Players',same,'same-material joints and',cross,'cross-material joints stayed closed')
     if(samples)console.log(low?'Rivals':'Players',samples,'lamp anchors, maximum projection error (mm)',maximum*1000)
     if(impacts)console.log(cars.length,low?'rivals':'players',impacts,'offset impacts',triangles,'deformed triangles, minimum projection ratio',minimum.toFixed(5))
@@ -164,6 +169,19 @@ async function check(){
           }
         }
       }finally{graphics.bindBuffer(graphics.COPY_READ_BUFFER,previous)}
+    }
+    function scuffBuffers(car,body){
+      const uploads=[]
+      for(const {geometry} of body.children){
+        const rest=geometry?.attributes.panelRest
+        if(rest&&rest!==geometry.attributes.position)uploads.push({buffer:rest})
+      }
+      if(!uploads.length)throw Error(car.name+' did not allocate scuff coordinates')
+      readBack(car,uploads,'damage coordinate upload')
+      const handles=uploads.map(({buffer})=>allocated.get(buffer.array))
+      return ()=>{
+        if(handles.some(handle=>graphics.isBuffer(handle)))throw Error(car.name+' leaked a scuff coordinate buffer')
+      }
     }
     function render(root){
       const context=renderer.getContext(),data=new Uint8Array(384*240*4)
@@ -517,10 +535,13 @@ async function check(){
       run.traffic=[rival,run.player]
       Object.assign(rival,{distance:0,side:car.width-.04,speed:14,plan:2,target:car.width,paintColor:0x2244ff})
       Object.assign(run,{clock:1,speed:30,lat:6,roll:.035,pitch:.02,heave:.072})
+      for(const wheel of run.wheels)wheel.bumpVelocity=1.24
       run.updateOpponents(1/120)
       const impact=run.damage.contact,other=rival.damage.contact
       if(!(impact?.paintRise<-.02&&impact.paintRise===-other?.paintRise))throw Error('Vehicle contact did not record opposite height offsets')
+      if(!(impact.slideUp<-.7&&impact.slideUp===-other.slideUp))throw Error('Vehicle contact did not record relative suspension velocity')
       damage.dent(run.damage,run)
+      if(Math.abs(shader.uniforms.transferAxes.value[3].y+impact.slideUp/impact.slideForward)>1e-6)throw Error('Suspension velocity not reflected in paint slope')
       const raised=marks[3].clone()
       if(Math.abs(raised.z-restHeight-impact.paintRise)>1e-6)throw Error('Contact rise did not shift donor paint')
       run.heave=0;run.roll=0;run.pitch=0;run.clock+=.3
@@ -1007,17 +1028,22 @@ async function check(){
       scene.remove(rig.root);damage.restore();dispose(rig.root)
       return {counts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
-    window.captureSubstrate=(zones=false)=>{
-      const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
-      const material=rig.finish[1],paint=rig.body.children.find(mesh=>mesh.material===material)
-      const carbon=paint.geometry.attributes.panelCarbon,original=carbon.array.slice()
+    window.captureSubstrate=mode=>{
+      const zones=mode!=='substrate',aramid=mode==='aramid',nismo=mode==='nismo'
+      const car=cars[aramid?15:nismo?36:33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
+      const material=rig.finish[1],name=aramid?'panelAramid':'panelCarbon'
+      const masks=rig.body.children.map(mesh=>mesh.geometry?.attributes[name]).filter(Boolean).map(mask=>[mask,mask.array.slice()])
+      if(!masks.length)throw Error(car.name+' missing substrate attribute '+name)
       if(!zones)material.userData.panelCarbon=false
-      damage.dent(zones?{right:.99,total:.99,contact:{right:car.width*.5,forward:.08}}:{front:.99,total:.99,contact:{right:.37,forward:car.length*.5}})
+      const forward=aramid?car.base*.5-.37:nismo?.9:.08
+      damage.dent(zones?{right:.99,total:.99,contact:{right:car.width*.5,forward}}:{front:.99,total:.99,contact:{right:.37,forward:car.length*.5}})
       const image=document.createElement('canvas'),context=image.getContext('2d')
       const width=720,height=450
       image.width=width*2;image.height=height
       renderer.setSize(width,height,false)
-      if(zones){camera.position.set(1.32,.466,-.115);camera.lookAt(.8,.413,-.08)}
+      if(aramid){camera.position.set(1.54,.55,-forward);camera.lookAt(.98,.48,-forward)}
+      else if(nismo){camera.position.set(1.4,.53,-forward);camera.lookAt(.86,.446,-forward)}
+      else if(zones){camera.position.set(1.32,.466,-.115);camera.lookAt(.8,.413,-.08)}
       else{camera.position.set(.39,.459,-2.404);camera.lookAt(.33,.437,-2.06)}
       scene.add(rig.root)
       const compile=material.onBeforeCompile,composite={value:0}
@@ -1027,10 +1053,10 @@ async function check(){
       }
       for(let column=0;column<2;column++){
         composite.value=column
-        if(zones){
-          if(column)carbon.array.set(original)
-          else carbon.array.fill(0)
-          carbon.needsUpdate=true
+        if(zones)for(const [mask,original] of masks){
+          if(column)mask.array.set(original)
+          else mask.array.fill(0)
+          mask.needsUpdate=true
         }
         renderer.render(scene,camera)
         context.drawImage(renderer.domElement,column*width,0)
@@ -1042,7 +1068,7 @@ async function check(){
     }
     window.captureTransfer=(heavy=false,multiple=false)=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
-      const contact={wall:false,speed:9,right:car.width*.5,forward:-.38,paintColor:0x174dda,slideRight:-9,slideForward:22}
+      const contact={wall:false,speed:9,right:car.width*.5,forward:-.38,paintColor:0x174dda,slideRight:-9,slideForward:22,slideUp:multiple?-1.86:0}
       const state={front:0,rear:0,left:0,right:heavy?.99:.59,total:heavy?.99:.59,contact}
       const sim={clock:1,settings:{damage:true,wet:false},speed:0,damage:state}
       const image=document.createElement('canvas'),context=image.getContext('2d')
@@ -1130,8 +1156,12 @@ async function check(){
       const verifyGpu=car.id===41||car.id===42
       const versions=()=>meshes.map(({geometry})=>geometry.attributes.position.version+geometry.attributes.normal.version)
       const uploads=meshes.flatMap(({geometry})=>[geometry.attributes.position,geometry.attributes.normal]).map(buffer=>({buffer,previous:buffer.array.slice()}))
-      let fullBytes=0,dirtyBytes=0
+      let fullBytes=0,dirtyBytes=0,restBytes=0
       function syncBuffers(measure=false){
+        if(measure)for(const {geometry} of meshes){
+          const rest=geometry.attributes.panelRest
+          if(rest&&rest!==geometry.attributes.position)restBytes+=rest.array.byteLength
+        }
         for(const [index,{buffer,previous}] of uploads.entries()){
           const {array,updateRanges}=buffer
           if(measure)fullBytes+=array.byteLength
@@ -1209,6 +1239,7 @@ async function check(){
         meshes.forEach(({geometry,material},index)=>{
           const position=geometry.attributes.position.array,normal=geometry.attributes.normal.array
           const finish=finishes[index]
+          if(geometry.attributes.panelRest)issue(index,'stale surface coordinates')
           if(material.onBeforeCompile!==finish.compile||material.customProgramCacheKey!==finish.cache)issue(index,'material')
           if(geometry.boundingBox!==finish.box||geometry.boundingSphere!==finish.sphere)issue(index,'bounds')
           for(let item=0;item<position.length;item++)if(position[item]!==original[index].positions[item])issue(index,'position',item,position[item],original[index].positions[item])
@@ -1216,6 +1247,7 @@ async function check(){
         })
       }
       const damaged=render(rig.root),pixels=changedPixels(preview,damaged)
+      const released=scuffBuffers(car,rig.body)
       if(verifyGpu)readBack(car,uploads,'repeated impacts')
       if(pixels<100)throw Error(car.name+' no visible impact')
       let scuffPixels=0,crackPixels=0
@@ -1257,20 +1289,23 @@ async function check(){
           if(!trim||isolate(trim)<8)throw Error(car.name+' missing graphite damage')
         }
       }
-      let rivalAfter
+      let rivalAfter,rivalReleased
       if(rival){
         if(changedPixels(rivalPreview,render(rival.root)))throw Error(car.name+' impact leaked into rival')
         const rivalDamage=deformation(rival.body,car)
         rivalDamage.dent(steps[0])
         rivalAfter=render(rival.root)
+        rivalReleased=scuffBuffers(car,rival.body)
         if(changedPixels(rivalPreview,rivalAfter)<100)throw Error(car.name+' no visible rival damage')
       }
       damage.restore();verifyRepair();syncBuffers()
+      released()
       if(changedPixels(preview,render(rig.root)))throw Error(car.name+' visible damage persisted after restoration')
       if(verifyGpu)readBack(car,uploads,'repair')
       if(rival){
         if(changedPixels(rivalAfter,render(rival.root)))throw Error(car.name+' restoring player affected rival')
         dispose(rival.root)
+        rivalReleased()
       }
       damage.dent(cases[0]);damage.dent({total:0});verifyRepair()
       if(verifyGpu){
@@ -1284,7 +1319,7 @@ async function check(){
         }
       }
       dispose(rig.root)
-      return {id:car.id,name:car.name,faces,flips,degenerate,invalid,restoreErrors,minRatio,maxNormalError,examples,repairIssues,firstHit,slowestHit,pixels,scuffPixels,crackPixels,dirtyBytes,fullBytes}
+      return {id:car.id,name:car.name,faces,flips,degenerate,invalid,restoreErrors,minRatio,maxNormalError,examples,repairIssues,firstHit,slowestHit,pixels,scuffPixels,crackPixels,dirtyBytes,fullBytes,restBytes}
     })
   `},bundle:true,write:false,target:'es2022'})
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
@@ -1341,14 +1376,13 @@ async function check(){
         assert(upper[2]>80&&lower[2]>80)
         return
       }
-      if(process.argv.includes('--substrate')||process.argv.includes('--skin')){
-        const zones=process.argv.includes('--skin')
-        const {image,count}=await page.evaluate(zones=>window.captureSubstrate(zones),zones)
+      const substrates=['substrate','skin','aramid','nismo'].filter(mode=>process.argv.includes('--'+mode))
+      for(const mode of substrates){
+        const {image,count}=await page.evaluate(mode=>window.captureSubstrate(mode),mode)
         assert.deepEqual(errors,[])
-        require('node:fs').writeFileSync(zones?'damage-skin.jpg':'damage-substrate.jpg',Buffer.from(image,'base64'))
-        console.log(zones?'GT3 RS carbon door pixels':'Metal vs composite pixels',count)
+        require('node:fs').writeFileSync('damage-'+mode+'.jpg',Buffer.from(image,'base64'))
+        console.log(mode,'substrate pixels',count)
         assert(count>=100)
-        return
       }
       if(process.argv.includes('--transfer')||process.argv.includes('--chips')||process.argv.includes('--layers')){
         const heavy=process.argv.includes('--chips'),multiple=process.argv.includes('--layers')
@@ -1357,6 +1391,7 @@ async function check(){
         require('node:fs').writeFileSync(heavy?'damage-chips.jpg':multiple?'damage-layers.jpg':'damage-transfer.jpg',Buffer.from(image,'base64'))
         return
       }
+      if(substrates.length)return
       if(!total){
         total=await page.evaluate(()=>window.fleetCount)
         for(let index=0;index<total;index++)ids.push(index)
@@ -1390,7 +1425,8 @@ async function check(){
     console.log(`Visible pixel changes per model: ${Math.min(...rows.map(row=>row.pixels))} to ${Math.max(...rows.map(row=>row.pixels))}`)
     for(const row of rows)if(row.scuffPixels)console.log(`${row.name} paint-only pixel changes: ${row.scuffPixels}`)
     const ratio=rows.reduce((sum,row)=>sum+row.dirtyBytes,0)/rows.reduce((sum,row)=>sum+row.fullBytes,0)
-    console.log(`First hit upload vs all vertices and normals: ${(ratio*100).toFixed(1)}%`)
+    console.log(`First hit position and normal update ranges vs full buffers: ${(ratio*100).toFixed(1)}%`)
+    console.log('Additional first hit scuff buffer bytes, all tested players:',rows.reduce((total,row)=>total+row.restBytes,0))
     const output=rows.map(({id,name,faces,flips,degenerate,invalid,restoreErrors,minRatio,maxNormalError,firstHit,slowestHit})=>({id,name,faces,flips,degenerate,invalid,restoreErrors,minRatio:+minRatio.toFixed(4),normalError:+maxNormalError.toFixed(7),firstMs:Math.round(firstHit),repeatMs:Math.round(slowestHit)}))
     console.table(output.filter(row=>process.argv.length>2||[12,14,23,31,32].includes(row.id)||row.flips||row.degenerate||row.invalid||row.restoreErrors||row.normalError>0.00001))
     const failures=rows.filter(row=>row.flips||row.degenerate||row.invalid||row.restoreErrors||row.maxNormalError>0.00001)

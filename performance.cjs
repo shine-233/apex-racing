@@ -1,7 +1,7 @@
 const esbuild=require('esbuild')
 const assert=require('node:assert/strict')
 const bundle=esbuild.buildSync({
-  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain} from './tyres.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain,driveSplit} from './tyres.js';export {accountPower,rivalPower} from './energy.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -100,6 +100,73 @@ if(process.argv.includes('--terrain')){
   }
   process.exit()
 }
+function classicFormula(id,frequency){
+  const car=cars[id],sim=new Drive(path,car,{stability:false})
+  const {gears,torque}=sim.setup
+  const mp4=id===3
+  assert.equal(gears.length,mp4?6:5)
+  assert(Math.abs(Math.max(...torque.map(([rpm,value])=>rpm*value*Math.PI/30000))-(mp4?504:475*0.7355))<0.3)
+  const dt=1/frequency
+  const [left,right]=sim.wheels.slice(2)
+  const split=runtime.exports.driveSplit
+  assert.equal(split(sim.setup,left,right),0.5)
+  left.overspeed=9
+  const reduced=split(sim.setup,left,right)
+  assert(reduced<0.35&&reduced>0.25)
+  assert(Math.abs(reduced+split(sim.setup,right,left)-1)<1e-10)
+  left.overspeed=0
+  sim.speed=gears[0]*car.limit*0.93/3.6
+  sim.rev=0.93
+  const run=(seconds,throttle)=>{
+    let force=0
+    for(let frame=0;frame<Math.round(seconds*frequency);frame++)force=powertrain(sim,dt,throttle,false)
+    return force
+  }
+  const peak=run(3,1)
+  const cut=powertrain(sim,dt,1,false,1)
+  assert.equal(sim.gear,2)
+  assert(cut<peak*0.1)
+  run(0.1,1)
+  if(mp4)assert(sim.turbine>0.78&&sim.boost<0.26)
+  const shiftForce=run(0.2,1)
+  assert(shiftForce>0&&sim.shift===0)
+  const shiftRecovery=sim.boost
+  run(1,0)
+  assert(sim.boost<0.001)
+  const restart=run(0.15,1)
+  if(mp4){
+    assert(shiftRecovery>sim.boost+0.3&&shiftForce>restart*1.25)
+    assert(sim.turbine>sim.boost)
+  }else assert(Math.abs(shiftForce/restart-1)<0.001)
+  const liftRecovery=sim.boost
+  sim.speed=gears[1]*car.limit*0.32/3.6
+  sim.manualHold=2.5
+  run(1,1)
+  assert.equal(sim.gear,2)
+  assert(Math.abs(sim.rev-0.32)<1e-6)
+  assert(sim.boost<0.1)
+  sim.reset(true)
+  assert.equal(sim.turbine,0)
+  assert.equal(sim.boost,0)
+  const launch=new Drive(path,car,{wet:true,stability:false})
+  let wheelspin=0
+  for(let frame=0;frame<frequency*3;frame++){
+    launch.tick(dt,full)
+    wheelspin=Math.max(wheelspin,launch.wheels[2].overspeed)
+  }
+  assert(wheelspin>0&&launch.speed>10&&launch.wheels[0].overspeed===0)
+  return {shiftRecovery,liftRecovery,wheelspin}
+}
+for(const id of [3,5]){
+  const trials=[60,120,240].map(frequency=>classicFormula(id,frequency))
+  for(const trial of trials){
+    assert(Math.abs(trial.shiftRecovery-trials[2].shiftRecovery)<0.04)
+    assert(Math.abs(trial.liftRecovery-trials[2].liftRecovery)<0.005)
+  }
+  console.log(`${cars[id].name} | post-shift boost ${trials[1].shiftRecovery.toFixed(3)} | post-lift boost ${trials[1].liftRecovery.toFixed(3)} | wet rear overspeed ${trials[1].wheelspin.toFixed(2)} m/s`)
+}
+if(process.argv.includes('--classic-formula'))process.exit()
+
 function sprint(car){
   const sim=new Drive(path,car,{stability:true})
   let rollout=0,quarter=0,hundred=0,threeHundred=0
@@ -116,6 +183,85 @@ function sprint(car){
   console.log(`${car.name} rollout ${rollout.toFixed(3)} s | 0-100 static ${hundred.toFixed(3)} s, after one foot ${(hundred-rollout).toFixed(3)} s | 402 m static ${quarter.toFixed(3)} s${threeHundred?' | 0-300 after one foot '+(threeHundred-rollout).toFixed(3)+' s':''}`)
 }
 sprint(cars[32]);sprint(cars[51]);sprint(cars[47])
+for(const frequency of [60,120,240]){
+  const dt=1/frequency
+  const sim=new Drive(path,cars[51],{race:true})
+  const rival=sim.rivals[0]
+  assert(Math.abs(sim.setup.trackFront-65.6*0.0254)<1e-9)
+  assert(Math.abs(sim.setup.trackRear-65.8*0.0254)<1e-9)
+  assert(sim.wheels.every(wheel=>wheel.tyreWidth===0.275&&Math.abs(wheel.radius-0.36295)<1e-9))
+  assert(Math.abs((sim.car.turnRadius*2+sim.wheels[0].tyreWidth)/0.3048-40.7)<1e-9)
+  sim.speed=rival.speed=46
+  for(let frame=0;frame<=20*frequency;frame++){
+    powertrain(sim,dt,1,false)
+    runtime.exports.rivalPower(rival,500000,dt)
+    const boost=frame<10*frequency||frame===20*frequency
+    for(const driver of [sim,rival]){
+      assert(Math.abs(driver.energy.motorBudget-(boost?478000:448000))<1e-6)
+      assert.equal(driver.energy.frontShare,boost?175/478:166/448)
+      assert.equal(driver.energy.attack>0,boost)
+    }
+  }
+  const nevera=new Drive(path,cars[32],{stability:true})
+  nevera.speed=65
+  nevera.tick(dt,braking)
+  const mechanical=nevera.wheels.reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0)
+  assert(Math.abs(mechanical-300000)<1e-5)
+  assert(Math.abs(nevera.energy.regenKW-243)<1e-6)
+  for(const abs of [false,true])for(const direction of [-1,1])for(const charge of [0.5,1]){
+    const blend=new Drive(path,cars[51],{})
+    blend.speed=direction*18
+    blend.energy.soc=charge
+    for(const [index,wheel] of blend.wheels.entries()){
+      const speed=[22,26,7,9][index]
+      const power=speed*7200
+      Object.assign(wheel,{signedSpeed:direction*speed,brakeHeat:power,recoverable:power,abs:abs&&index===0,shaftPower:0,shaftForce:0})
+    }
+    runtime.exports.accountPower(blend,dt)
+    const recovered=blend.wheels.reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0)
+    const force=blend.wheels.reduce((sum,wheel)=>sum+Math.abs(wheel.recoveryForce),0)
+    const target=charge===1?0:(abs?0.2:0.6)*blend.car.mass*9.81
+    assert(Math.abs(force-target)<1e-6)
+    assert(Math.abs(recovered*0.81-blend.energy.regenKW*1000)<1e-6)
+    for(const wheel of blend.wheels)assert(Math.abs(wheel.brakeHeat+wheel.recoveryForce*wheel.signedSpeed-7200*Math.abs(wheel.signedSpeed))<1e-6)
+  }
+  for(const car of cars.filter(car=>!car.cyl)){
+    const test=new Drive(path,car,{race:true})
+    const opponent=test.rivals[0]
+    test.speed=opponent.speed=67
+    let last=Infinity
+    for(const charge of [0.8,0.1,0.02,0.01,0.001,0]){
+      test.energy.soc=opponent.energy.soc=charge
+      powertrain(test,dt,1,false)
+      runtime.exports.rivalPower(opponent,car.hp*639,dt)
+      const budget=test.energy.motorBudget
+      assert.equal(opponent.energy.motorBudget,budget)
+      assert(budget<last&&budget>=0)
+      if(!charge)assert.equal(budget,0)
+      if(charge===0.8&&[32,47,49,50].includes(car.id))assert(Math.abs(budget/test.energy.peak-({32:0.772,47:0.760,49:0.954,50:0.675})[car.id])<1e-10)
+      last=budget
+    }
+  }
+  const ep9=new Drive(path,cars[50],{race:true,stability:true})
+  assert.equal(ep9.energy.capacity,54*3.6e6)
+  assert.equal(ep9.energy.peak,1000000)
+  assert.equal(ep9.energy.motors,4)
+  assert(ep9.wheels.every(wheel=>wheel.tyreWidth===0.32&&wheel.radius===0.3525))
+  ep9.speed=24
+  for(let frame=0;frame<frequency;frame++){
+    const force=powertrain(ep9,dt,1,false)
+    assert(Math.abs(force*0.3525-6334)<1e-6)
+  }
+  assert(Math.abs(ep9.rev*ep9.car.rpm-24*4.283*30/(Math.PI*0.3525))<1e-5)
+  ep9.speed=313/3.6
+  contactPatch(ep9,dt,point(0),0,1)
+  assert(Math.abs(ep9.downforce-24019)<1e-6)
+  const sprintTest=new Drive(path,ep9.car,{stability:true})
+  while(sprintTest.speed<200/3.6&&sprintTest.clock<12)sprintTest.tick(dt,full)
+  assert(Math.abs(sprintTest.clock-7.1)<0.16)
+  console.log(`EP9 ${frequency} Hz | 0–200 km/h ${sprintTest.clock.toFixed(3)} s | maximum trim load ${ep9.downforce.toFixed(0)} N`)
+}
+console.log('IONIQ 5 N 10 s boost / 10 s rest, Nevera 300 kW wheel recovery and EV power limits passed at 60/120/240 Hz')
 for(const level of [0.42,1]){
   const sim=new Drive(path,cars[51],{stability:true})
   sim.speed=21
@@ -126,6 +272,7 @@ for(const level of [0.42,1]){
   assert(regen>0&&regen<=limit+1e-8)
   console.log(`IONIQ 5 N recovery ${regen.toFixed(3)} g, ABS ${sim.abs}`)
 }
+if(process.argv.includes('--ev-limits'))process.exit()
 if(process.argv.includes('--fleet')){
   for(const car of cars){
     const sim=new Drive(path,car,{stability:true})

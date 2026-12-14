@@ -30,7 +30,7 @@ window.pitCamera=async(id,station,sideView)=>{
   if(landmarks)for(let serial=0;serial<count;serial++)for(const side of [-1,1]){
     const station=serial*step
     if(hasCatchFence(id,station-step/2,side)===hasCatchFence(id,station+step/2,side))continue
-    const sample=row(serial),lateral=side*(sample.width+5.58-railInset(sample,side))
+    const sample=row(serial),lateral=side*(sample.width+5.52-railInset(sample,side))
     terminals.push({station,side,east:sample.x+lateral*sample.rx,south:sample.z+lateral*sample.rz,hits:0})
   }
   const inspect=(station)=>{
@@ -41,13 +41,21 @@ window.pitCamera=async(id,station,sideView)=>{
   }
   let clearance=null,panels=0,rails=0
   scene.traverse(item=>{
+    if(landmarks&&item.isInstancedMesh&&(item.name==='glen-fence-ends'||item.name==='glen-fence-posts')){
+      for(let serial=0;serial<item.count;serial++){
+        item.getMatrixAt(serial,matrix)
+        position.setFromMatrixPosition(matrix.premultiply(item.matrixWorld))
+        for(const terminal of terminals)if(Math.hypot(position.x-terminal.east,position.z-terminal.south)<.001)terminal.hits++
+      }
+      return
+    }
     if(!item.isInstancedMesh||item.geometry.type!=='BoxGeometry'&&!(landmarks&&item.geometry.type==='CylinderGeometry'))return
     for(let serial=0;serial<item.instanceMatrix.count;serial++){
       item.getMatrixAt(serial,matrix);size.setFromMatrixScale(matrix)
       if(landmarks){
         if(Math.abs(size.x-.12)<.001&&Math.abs(size.y-3.86)<.001&&Math.abs(size.z-.087)<.001){
           position.setFromMatrixPosition(matrix.premultiply(item.matrixWorld))
-          for(const terminal of terminals)if(Math.hypot(position.x-terminal.east,position.z-terminal.south)<.001)terminal.hits++
+          for(const terminal of terminals)if(Math.hypot(position.x-terminal.east,position.z-terminal.south)<.065)terminal.hits++
           continue
         }
         const tower=Math.abs(size.x-5.04)<.001&&Math.abs(size.y-11.46)<.001

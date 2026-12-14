@@ -16,7 +16,7 @@ const specs={
 const data=`Apex|VOLT R|X 620 1420 328 RWD 8 8500 ee351b
 Red Bull|RB19|F 1030 798 350 RWD 6 12500 173985
 Ferrari|SF-24|F 1010 801 347 RWD 6 12300 df1820
-McLaren|MP4/4|F 680 540 333 RWD 6 12400 ef5539
+McLaren|MP4/4|F 685 540 333 RWD 6 12300 ef5539
 Mercedes-AMG|W11|F 1020 746 351 RWD 6 12400 16bbab
 Lotus|Type 79|F 475 575 305 RWD 8 10600 202228
 Ferrari|499P|P 680 1030 340 AWD 6 8100 ed2314
@@ -103,12 +103,14 @@ export const cars=data.split('\n').map((row,id)=>{
     Object.assign(profile,{drag:dragArea,down:frontalArea*0.1,aeroFront:0.04/0.1,turnRadius:5.8,wheels:[[1.51,0.215,0.299],[1.54,0.255,0.318]]})
   }
   if(id===39)Object.assign(profile,{turnRadius:15.4*0.3048-0.205/2,wheels:[[1.496,0.205,0.308],[1.503,0.205,0.308]]})
-  if(id===44)profile.wheels=[[1.578,0.275,0.33755],[1.568,0.285,0.3395]]
-  if(id===45)profile.wheels=[[1.616,0.285,0.3649],[1.616,0.285,0.3649]]
-  if(id===46)profile.wheels=[[1.60782,0.275,0.33755],[1.58242,0.305,0.3328]]
+  if(id===44)Object.assign(profile,{turnRadius:(40*0.3048-0.275)/2,wheels:[[1.578,0.275,0.33755],[1.568,0.285,0.3395]]})
+  if(id===45)Object.assign(profile,{turnRadius:(40*0.3048-0.285)/2,rearSteer:[-0.125718,0.051891],wheels:[[1.616,0.285,0.3649],[1.616,0.285,0.3649]]})
+  if(id===46)Object.assign(profile,{turnRadius:(42.6*0.3048-0.275)/2,wheels:[[1.60782,0.275,0.33755],[1.58242,0.305,0.3328]]})
   if(id===47)profile.wheels=[[1.689,0.265,0.359],[1.682,0.305,0.359]]
   if(id===48)profile.wheels=[[1.683,0.265,0.35945],[1.643,0.305,0.3582]]
   if(id===49)profile.wheels=[[1.672,0.265,0.35945],[1.642,0.295,0.3552]]
+  if(id===50)Object.assign(profile,{drag:1.22,down:24019/(0.612*(313/3.6)**2),finalDrive:4.283,wheelTorque:6334,wheels:[[1.860,0.320,0.3525],[1.825,0.320,0.3525]]})
+  if(id===51)Object.assign(profile,{turnRadius:(40.7*0.3048-0.275)/2,wheels:[[1.66624,0.275,0.36295],[1.67132,0.275,0.36295]]})
   if(id===55)profile.wheels=[[1.625,0.265,0.3208],[1.615,0.265,0.3208]]
   if(id===56)profile.wheels=[[1.504,0.235,0.32355],[1.504,0.235,0.32355]]
   if(id===57)profile.wheels=[[1.479,0.215,0.3146],[1.479,0.215,0.3146]]

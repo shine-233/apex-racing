@@ -1,5 +1,6 @@
 import {clamp} from './catalog.js'
 import {wallClearance} from './drive.js'
+import {carbonWeight} from './panel-layers.js'
 
 export const glassThreshold=0.52
 
@@ -18,9 +19,13 @@ export function parallelTyre(car,body,reach,lateral,front){
   return extent>=Math.abs(lateral)-.035?wheel:null
 }
 
-export function glassStrain(damage){
+export function glazingResponse(car){
+  return car?.id===15?.42:1
+}
+
+export function glassStrain(damage,car){
   const load=clamp((damage-glassThreshold)/(0.98-glassThreshold))
-  return load*load*(3-2*load)
+  return load*load*(3-2*load)*glazingResponse(car)
 }
 
 export function lampPower(damage,side,front=false){
@@ -62,9 +67,15 @@ export function plankContact(sim,rival){
 
 export function panelComposite(car){
   if(car.id===5)return 0
-  if(car.type==='F'||car.type==='P')return 1
+  if(car.type==='F'||car.type==='P'||car.id===15)return 1
   if(car.type==='G'||car.type==='H')return 0.65
   return car.type==='C'?0.08:0.24
+}
+
+export function collisionComposite(car,forward,right,height){
+  const backing=panelComposite(car)
+  const weight=carbonWeight(car.id,Math.abs(right),height,-forward)
+  return backing+(1-backing)*weight
 }
 
 export function scrapeContact(sim,rival){

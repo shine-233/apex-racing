@@ -1,28 +1,13 @@
 import * as T from 'three'
-import {beginSteering,coachTools,mirrorMount,roadScreen,sillTray,windscreenArms} from './coachkit.js'
+import {beginSteering,carbonPanels,coachTools,mirrorMount,roadScreen,sillTray,windscreenArms} from './coachkit.js'
+import {bell,cabinDepth,clamp,ease,hood,mix,rearJoint,rearPost,section,stations,widthAt} from './gt3-profile.js'
 
-const clamp=value=>Math.max(0,Math.min(1,value))
-const mix=(start,end,ratio)=>start+(end-start)*ratio
-const ease=value=>clamp(value)**2*(3-2*clamp(value))
-const bell=value=>Math.exp(-value*value)
 const tau=2*Math.PI
 const vec=point=>new T.Vector3(...point)
 const offset=([east,up,south],right=0,rise=0,back=0)=>[east+right,up+rise,south+back]
 const interpolate=(start,end,ratio)=>start.map((value,index)=>mix(value,end[index],ratio))
 const steps=(count,fn)=>Array.from({length:count+1},(_,index)=>fn(index/count))
 
-const stations=[
-  [-2.222,0.831,0.485,0.523,0.074],[-2.111,0.877,0.527,0.585,0.078],
-  [-1.957,0.906,0.574,0.698,0.088],[-1.779,0.919,0.615,0.797,0.103],
-  [-1.520,0.929,0.655,0.854,0.096],[-1.229,0.932,0.698,0.878,0.084],
-  [-0.954,0.918,0.744,0.851,0.083],[-0.773,0.894,0.762,0.820,0.079],
-  [-0.443,0.877,0.783,0.809,0.072],[-0.055,0.873,0.788,0.814,0.086],
-  [0.347,0.884,0.797,0.819,0.087],[0.668,0.914,0.814,0.851,0.101],
-  [0.942,0.939,0.820,0.883,0.104],[1.229,0.946,0.836,0.907,0.103],
-  [1.506,0.936,0.842,0.897,0.111],[1.812,0.920,0.833,0.874,0.116],
-  [2.040,0.892,0.833,0.843,0.106],[2.213,0.853,0.828,0.816,0.101],
-  [2.268,0.818,0.823,0.803,0.097]
-]
 const cabinStations=[
   [-1.041,0.727,0.721],[-0.862,0.841,0.695],[-0.647,0.988,0.661],
   [-0.388,1.149,0.612],[-0.190,1.238,0.574],[0.062,1.281,0.554],
@@ -30,68 +15,12 @@ const cabinStations=[
   [1.182,1.124,0.573],[1.459,1.003,0.584],[1.732,0.894,0.572],
   [1.956,0.826,0.540]
 ]
-function section(rows,depth,field){
-  let index=0
-  while(index<rows.length-2&&depth>rows[index+1][0])index++
-  const prior=rows[Math.max(0,index-1)],start=rows[index],end=rows[index+1],after=rows[Math.min(index+2,rows.length-1)]
-  const span=end[0]-start[0],ratio=clamp((depth-start[0])/span)
-  const slopeStart=(end[field]-prior[field])/(end[0]-prior[0])*span
-  const slopeEnd=(after[field]-start[field])/(after[0]-start[0])*span
-  return mix(start[field],end[field],ease(ratio))+ratio*(1-ratio)*mix(slopeStart,-slopeEnd,ratio)
-}
-const profile=(depth,field)=>section(stations,depth,field)
-const widthAt=depth=>profile(depth,1)
-const lensRadius=(depth,position)=>{
-  const horizontal=position-0.687,vertical=depth+1.946
-  return Math.hypot((0.166*horizontal-0.021*vertical)/0.021474,(0.134*vertical-0.037*horizontal)/0.021474)
-}
-const hood=(depth,ratio)=>{
-  const center=profile(depth,2),shoulder=profile(depth,3)
-  const blend=ease((ratio-0.335)/0.468)
-  const roll=1-Math.sqrt(Math.max(0,1-clamp((ratio-0.765)/0.235)**2))
-  const distance=depth<-1.628?lensRadius(depth,widthAt(depth)*ratio):5
-  const socket=0.007*bell((distance-1.139)*7)-0.027*ease((1.036-distance)*4.8)
-  const noseBend=0.026*ease((-depth-2.114)/0.108)
-  return mix(center,shoulder,blend)-roll*profile(depth,4)-0.013*ratio**2+0.009*bell((ratio-0.465)*24)*bell((depth+1.59)*2.9)+socket-noseBend
-}
 const bumperSweep=(depth,ratio)=>{
   const nose=ease((-depth-1.68)/0.542),tail=ease((depth-1.715)/0.553)
   return (0.112*nose-0.103*tail)*ratio**2+(0.066*nose-0.046*tail)*ratio**8
 }
 const top=(side,depth,ratio,rise=0)=>[side*widthAt(depth)*ratio,hood(depth,ratio)+rise,depth+bumperSweep(depth,ratio)]
 
-const rearPost=ratio=>.596-.103*ratio
-const rearJoint=(depth,drop)=>depth+.031*Math.sin(drop*Math.PI)-.248*drop*drop
-
-function rearBoundary(edge,height){
-  let first=0,last=edge.length-1
-  while(last-first>1){
-    const middle=(first+last)>>1
-    if(height<edge[middle][1])first=middle
-    else last=middle
-  }
-  const high=edge[first],low=edge[last]
-  return mix(high[0],low[0],clamp((high[1]-height)/(high[1]-low[1])))
-}
-
-function carbonPanels(mesh,point,doorEdge){
-  const {position}=mesh.geometry.attributes
-  const weight=new Uint8Array(position.count)
-  for(let index=0;index<position.count;index++){
-    point.fromBufferAttribute(position,index).applyMatrix4(mesh.matrix)
-    const lateral=Math.abs(point.x),level=point.y,depth=point.z
-    const bonnet=depth>=-2.175&&depth<=-.87&&lateral<.40+.144*(depth+2.175)&&level>.49&&level<.865
-    if(bonnet)weight[index]=255
-    if(!doorEdge||bonnet)continue
-    if(level>=.177&&level<=.875&&depth>=-1.59&&depth<.648&&lateral>.72){
-      weight[index]=Math.round(255*clamp(.5+(rearBoundary(doorEdge,level)-depth)/.22))
-    }
-    const fender=depth>=-1.99&&depth<=-.71&&lateral>.57&&level>.45&&level<.93
-    const roof=depth>=-.21&&depth<=.75&&level>1.16&&lateral<.58
-    if(fender||roof)weight[index]=255
-  }
-  mesh.geometry.setAttribute('panelCarbon',new T.BufferAttribute(weight,1,true))
-}
 const cap=(side,depth,east,rise=0)=>top(side,depth,east/widthAt(depth),rise)
 export {top as gt3Top,cap as gt3Cap}
 
@@ -141,6 +70,8 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   graphite.userData.trimScuffs=true
   voidMat.userData.panelFollower=true
   const lipstick=steel(0xc8091d,0.22,0.265),aluminum=steel(0x69717a,0.74,0.24)
+  const doorFilm=touring?null:lipstick.clone()
+  if(doorFilm)doorFilm.userData.panelFilm=true
   const amber=new T.MeshBasicMaterial({color:0xf79f23,side:T.DoubleSide})
   const clearLens=steel(0xc0d3e0,0.46,0.094)
   clearLens.userData.lampCover=low?'front':'both'
@@ -233,7 +164,6 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     return [side*(edge+push),level,depth+bumperSweep(depth,1)]
   }
   const edgeHeight=depth=>hood(depth,1)
-  const cabinDepth=(depth,ratio)=>depth+ratio**2*(0.183*bell((depth+0.947)*2.2)-0.067*bell((depth-1.572)*2.63))
   const crown=(side,depth,ratio,rise=0)=>{
     const level=section(cabinStations,depth,1),reach=section(cabinStations,depth,2)
     const taper=ease((depth+1.042)*3.8)*ease((1.957-depth)*3.8)
@@ -388,7 +318,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     patch(black,48,6,(along,ratio)=>interpolate(skirt(along,1),flank(side,mix(doorStart,doorEnd,along),0.156+0.062*along**7),ratio))
     line(black,steps(33,along=>skirt(along,1)),0.011,36)
     if(!touring)for(const [start,end] of [[-0.814,-0.574],[0.156,0.781]]){
-      patch(lipstick,37,8,(along,ratio)=>flank(side,mix(start,end,along)+0.037*ratio,0.19+0.095*ratio,0.005))
+      patch(doorFilm,37,8,(along,ratio)=>flank(side,mix(start,end,along)+0.037*ratio,0.19+0.095*ratio,0.005))
     }
     const quarterIntake=(along,ratio,rise=0)=>{
       const depth=0.699+0.101*along+0.143*ratio-0.029*Math.sin(ratio*Math.PI)*(1-along)
@@ -435,7 +365,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       line(aluminum,steps(21,along=>handle(0.5+0.5*along,0.806,0.009)),0.0018,22)
       line(black,steps(24,ratio=>cap(side,mix(-2.175,-0.955,ratio),0.397+0.176*ratio,0.003)),0.003,31)
       line(black,steps(12,ratio=>cap(side,-2.175,0.397*ratio,0.002)),0.003,15)
-      if(!touring)letterwork(lipstick,flank(side,-0.19,0.238,0.009),0.0203,[0,0,-side],[0,1,0],[side,0,0],true)
+      if(!touring)letterwork(doorFilm,flank(side,-0.19,0.238,0.009),0.0203,[0,0,-side],[0,1,0],[side,0,0],true)
     }
     const stalk=(around,ratio)=>{
       const angle=around*tau
@@ -447,11 +377,16 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       const scale=Math.sqrt(1-(1-ratio)**2)*(1+0.073*Math.sin(ratio*Math.PI))
       return [side*(0.976+width*scale-0.019*ratio),0.895+(rise+width*0.11)*scale,-0.576+ratio*(0.157-0.239*width)]
     }
-    patch(paint,38,17,mirror)
+    patch(paint,44,17,mirror).name='pod-shell'
     patch(graphite,24,16,(around,ratio)=>offset(mirror(0.49+0.552*around,ratio),0,-0.002,0))
-    line(black,steps(43,around=>mirror(around,1)),0.008,43)
     const mirrorLens=[side*0.957,0.895,-0.416]
-    patch(silver,38,7,(around,ratio)=>interpolate(mirrorLens,mirror(around,1),ratio))
+    const pane=(around,ratio)=>{
+      const angle=around*tau,width=0.104*ratio*Math.cos(angle)
+      return [mirrorLens[0]+side*width,mirrorLens[1]+0.05*ratio*Math.sin(angle)+0.11*width,mirrorLens[2]-0.239*width-0.003*ratio**2]
+    }
+    patch(black,44,6,(around,ratio)=>offset(interpolate(mirror(around,1),pane(around,1),ratio),0,0,0.003*Math.sin(Math.PI*ratio))).name='pod-seal'
+    patch(silver,44,8,pane).name='pod-pane'
+    line(black,steps(43,around=>mirror(around,1)),0.002,43)
     if(!low){
       parent.userData.bonnet??={}
       mirrorMount(parent,side,[side*0.781,0.792,-0.471],[side*0.967,0.895,-0.501],mirrorLens,0.104,0.05,{lean:0.11,support:[side*0.934,0.869,-0.48]})
@@ -893,12 +828,6 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   }
   const fixedEnd=axle+arch+0.05,ends=[],bounds=new T.Box3()
   const carbonPoint=new T.Vector3()
-  const rearStart=windowPoint(1,rearPost(1),1)[2]+.042
-  const doorEdge=touring?null:steps(42,drop=>{
-    const depth=rearJoint(rearStart,drop)
-    return [depth,mix(edgeHeight(depth),.177,drop)]
-  })
-  paint.userData.panelCarbon=true
   for(const mesh of parent.children.slice(startIndex)){
     if(!mesh.isMesh)continue
     if(touring){
@@ -907,7 +836,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       mesh.scale.x*=widthScale;mesh.scale.y*=heightScale
     }
     mesh.updateMatrix()
-    if(mesh.material===paint)carbonPanels(mesh,carbonPoint,doorEdge)
+    if(mesh.material===paint||mesh.material===doorFilm)carbonPanels(mesh,carbonPoint,car.id)
     const geometry=mesh.geometry
     geometry.computeBoundingBox()
     const box=geometry.boundingBox.clone().applyMatrix4(mesh.matrix)

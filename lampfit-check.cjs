@@ -70,12 +70,21 @@ async function check(){
   const front=process.argv.includes('--front')
   const minimum=front?175:350
   const filters=process.argv.slice(2).filter(value=>!value.startsWith('--')).map(Number)
-  const report={low,front,cars:0,views:0,minVisible:Infinity,minShare:100,total:0,visible:0}
+  const report={low,front,cars:0,views:0,reflectors:0,minVisible:Infinity,minShare:100,total:0,visible:0}
   for(const car of cars){
     if(car.type==='F'||filters.length&&!filters.includes(car.id))continue
     const parent=new Group(),red=material(),white=material()
     sculpt({car,parent,red,paint:material(),glass:material(),black:material(),silver:material(),white,radius:car.wheelRadius??0.35,low})
     parent.updateMatrixWorld(true)
+    if([44,45,48,49,51,52,53,54,55,56,57,58,59].includes(car.id)){
+      const panels=parent.children.filter(mesh=>mesh.name==='bumper-reflector')
+      assert.equal(panels.length,2,`${car.name} reflector count`)
+      for(const panel of panels){
+        assert.notEqual(panel.material,red,`${car.name} brake and reflector material`)
+        assert.ok(panel.material.color.r>panel.material.color.g*2,`${car.name} reflector tint`)
+        report.reflectors++
+      }
+    }
     for(const degrees of [0,12]){
       const lamps=inspect(parent,car,front?white:red,degrees*Math.PI/180,front?-1:1)
       for(const lamp of lamps){

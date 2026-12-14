@@ -576,7 +576,7 @@ export function frictionTrack(material,radius,inner,id,front,vents){
   material.color.setHex(color)
   material.metalness=metalness
   material.roughness=roughness
-  material.customProgramCacheKey=()=>vents?'rotor-vented-v5':material.userData.cavity?'rotor-cavity-v5':'rotor-wear-v6'
+  material.customProgramCacheKey=()=>vents?'rotor-vented-v6':material.userData.cavity?'rotor-cavity-v6':'rotor-wear-v7'
   material.onBeforeCompile=shader=>{
     shader.uniforms.brakeBand={value:new T.Vector4(inner,radius,grooves,grain)}
     shader.uniforms.caliperShade=occlusion
@@ -617,7 +617,9 @@ export function frictionTrack(material,radius,inner,id,front,vents){
         if(coverage<0.0014)grain+=0.68*discNoise(rotorCoords*1630.)*(1.-smoothstep(0.00023,0.0014,coverage));
         grain*=brakeBand.w;
       }
-      float wearBand=sin(260.*ringDistance+0.08*sin(30.*rotorCoords.x));
+      float eccentricity=0.;
+      if(spokeSweep<0.52) eccentricity=0.08*sin(30.*rotorCoords.x)*(1.-smoothstep(0.08,0.52,spokeSweep));
+      float wearBand=sin(260.*ringDistance+eccentricity);
       diffuseColor.rgb*=mix(0.42,0.89+0.086*wearBand+polishing+0.62*grain,friction);
       vec2 normalizedDisc=rotorCoords/brakeBand.y;
       float projected=dot(normalizedDisc,caliperShade.xy);
@@ -648,9 +650,14 @@ export function frictionTrack(material,radius,inner,id,front,vents){
         if(totalEmissiveRadiance.r>0.){
           float contactWidth=(ringDistance-brakeBand.x)/(brakeBand.y-brakeBand.x);
           float hotspot=smoothstep(0.04,0.66,contactWidth)*(1.-smoothstep(0.76,1.,contactWidth));
-          float theta=atan(rotorCoords.y,rotorCoords.x);
-          float irregular=sin(theta*7.+contactWidth*1.6)+0.56*sin(theta*11.-contactWidth*2.1);
-          float sector=irregular*(1.-rotorHeating.y)*(0.094+0.156*rotorHeating.x);
+          float sector=0.;
+          if(rotorHeating.y<1.&&hotspot>0.){
+            float theta=atan(rotorCoords.y,rotorCoords.x);
+            float spread=1.-rotorHeating.y;
+            float fine=0.;
+            if(spokeSweep<0.36)fine=0.56*sin(theta*11.-contactWidth*2.1)*(1.-smoothstep(0.04,0.36,spokeSweep));
+            sector=(sin(theta*7.+contactWidth*1.6)+fine)*spread*(0.094+0.156*rotorHeating.x);
+          }
           float streak=sin(24.*contactWidth+0.34*wearBand);
           float focus=0.26+0.79*hotspot+0.086*wearBand+0.08*grain+0.071*streak;
           float local=clamp(focus+hotspot*(sector+rotorHeating.x*(0.19+0.26*caliperMask)),0.,1.62);
@@ -778,10 +785,48 @@ export function caliperFinish(material,disc,radius,center,thickness,layout=new T
   }
 }
 
-export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=0){
+export function brakeGlow(emission,temperature,fade){
+  const heat=T.MathUtils.smoothstep(temperature,510,1160)
+  emission.setRGB(heat*(1.85+0.38*fade),heat**3*0.36,heat**5*0.026)
+}
+
+export function distantTyre(material,radius,rim,half){
+  shadowProfile(material)
+  const ground=new T.Vector3(0,1,0)
+  const profile=new T.Vector3(radius,rim,half)
+  const patch=new T.Vector3()
+  material.customProgramCacheKey=()=> 'distant-tyre-v1'
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.patchGround={value:ground}
+    shader.uniforms.patchProfile={value:profile}
+    shader.uniforms.patchShape={value:patch}
+    shader.vertexShader=`uniform vec3 patchGround;
+      uniform vec3 patchProfile;
+      uniform vec3 patchShape;\n`+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      vec3 up=normalize(vec3(dot(patchGround,modelMatrix[0].xyz),dot(patchGround,modelMatrix[1].xyz),dot(patchGround,modelMatrix[2].xyz)));
+      float gap=dot(position,up)+patchProfile.x;
+      float blend=1.-smoothstep(patchShape.y,patchShape.y+0.064,gap);
+      float height=(length(position.yz)-patchProfile.y)/(patchProfile.x-patchProfile.y);
+      transformed.x+=sign(position.x)*patchShape.z*blend*smoothstep(0.,0.37,height)*(1.-smoothstep(0.59,1.,height));
+      float floorGap=dot(transformed,up)+patchProfile.x-patchShape.y;
+      transformed-=up*min(floorGap,blend*patchShape.x);`)
+  }
+  return (state,root)=>{
+    ground.set(0,1,0)
+    if(root)ground.applyQuaternion(root.quaternion)
+    const loaded=state?.contactArea!==0&&state?.contactLength!==0
+    const load=loaded?T.MathUtils.clamp((state?.load??0)/Math.max(1,state?.staticLoad??1),0,2):0
+    const loss=T.MathUtils.clamp(state?.pressureLoss??0,0,1)
+    const sag=state?.rollingRadius>0?Math.max(0,radius-state.rollingRadius):0
+    patch.set(Math.min(0.012,(radius-rim)*0.105)*load,sag,Math.min(0.018,half*0.12)*(0.3+0.7*loss)*Math.min(1,load))
+  }
+}
+
+export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=0,sidewallFlexibility=1){
   shadowProfile(compound)
   const load=compound.userData.deformation={value:1}
   const footprint=compound.userData.footprint={value:new T.Vector4(-1,1,0,0)}
+  const wallFlex=compound.userData.wallFlex={value:sidewallFlexibility}
   const deflection=compound.userData.deflection={value:new T.Vector2(),side,grooved:grooveDepth>0,grooveDepth,radius}
   const shear=compound.userData.shear={value:0}
   const roadNormal=compound.userData.roadNormal={value:new T.Vector3(0,1,0)}
@@ -794,15 +839,20 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
   const dirt=compound.userData.dirt={value:0}
   const drainage=compound.userData.drainage={value:new T.Vector3()}
   const singleChannel=compound.map?.format===T.RedFormat
-  compound.customProgramCacheKey=()=>singleChannel?'contact-patch-r8-v2':compound.userData.raceSlot?'contact-patch-tag-v9':compound.userData.wearPits?'contact-patch-slick-v4':'contact-patch-v25'
+  compound.customProgramCacheKey=()=>singleChannel?'contact-patch-r8-v3':compound.userData.raceSlot?'contact-patch-tag-v10':compound.userData.periodInk?'contact-patch-period-v1':compound.userData.wearPits?'contact-patch-slick-v5':'contact-patch-v26'
   compound.onBeforeCompile=shader=>{
-    const slot=compound.userData.raceSlot
+    const {raceSlot:slot,periodInk}=compound.userData
+    if(periodInk){
+      shader.uniforms.periodInk=periodInk
+      shader.uniforms.periodSweep=compound.userData.spokeSweep
+    }
     if(slot){
       shader.uniforms.raceSlot=slot
       shader.uniforms.valveWitness=compound.userData.witness
     }
     shader.uniforms.tyreLoad=load
     shader.uniforms.footprint=footprint
+    shader.uniforms.wallFlex=wallFlex
     shader.uniforms.roadNormal=roadNormal
     shader.uniforms.rubberCondition=condition
     shader.uniforms.tyreShoulders=shoulders
@@ -825,6 +875,7 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
       }\n`
     const patch=gradient+`uniform float tyreLoad;
       uniform vec4 footprint;
+      uniform float wallFlex;
       varying vec3 sidewallCoords;
       uniform vec3 lockWear;
       varying float skidWear;
@@ -846,14 +897,14 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
         point.xz+=vec2(-vertical.z,vertical.x)*treadShear*contactBlend*rubber;
         float shoulder=smoothstep(0.58,0.98,abs(point.y)/tyreProfile.z);
         float spread=min(0.014,(tyreProfile.x-tyreProfile.y)*0.136)*tyreLoad*footprint.y;
-        point.y+=contactBlend*rubber*(tyreShift.x+spread*0.56*shoulder*point.y/tyreProfile.z);
+        point.y+=contactBlend*rubber*(tyreShift.x+spread*0.56*shoulder*point.y/tyreProfile.z*mix(wallFlex,1.,rubber));
         if(footprint.z>0.&&tyreProfile.w==tyreProfile.y){
           float height=tyreProfile.x-tyreProfile.y;
           float rise=(radial-tyreProfile.y)/height;
           float belt=smoothstep(0.12,0.48,rise)*(1.-smoothstep(0.56,0.93,rise));
           float bulge=min(0.021,0.18*height)*footprint.z*(1.-smoothstep(0.003,0.071,gap));
           float fold=compressionFold(gap,footprint.z).x*min(0.004,0.036*height);
-          point.y+=sign(point.y)*(bulge+fold)*belt;
+          point.y+=sign(point.y)*(bulge+fold*wallFlex)*belt*wallFlex;
         }
         float tilt=dot(ground-vertical,point)*smoothstep(0.,0.45,tyreLoad);
         point-=ground*(flatten+tilt-footprint.w)*contactBlend*rubber;
@@ -907,6 +958,7 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
         transformed=treadPoint;
         tyreOcclusion=contactShade(tyreProfile.x-footprint.w+dot(ground,treadPoint),tyreLoad);`)
     shader.fragmentShader=groundShade+sidewallSoil+gradient+(slot?pitMarks:'')+`
+      ${periodInk?'uniform sampler2D periodInk; uniform float periodSweep;':''}
       uniform vec4 tyreProfile;
       uniform float treadExposure;
       uniform float grooveDepth;
@@ -937,12 +989,28 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
           vec2 dxUV=dFdx(vMapUv),dyUV=dFdy(vMapUv);
           float span=max(length(vec2(dxUV.x,dyUV.x)),1./2048.);
           float visibleSweep=smoothstep(span,2.*span,treadExposure);
+          ${periodInk?`float arcPixels=periodSweep*325.94932;
+          float stripRow=512.*(1.-vMapUv.y)-441.;
+          float blendStart=max(12.,span*2048.);
+          float stripBlend=smoothstep(blendStart,2.*blendStart,arcPixels)*(1.-smoothstep(1.,4.,length(vec2(dxUV.y,dyUV.y))*512.));
+          bool inkBand=stripRow>1.&&stripRow<47.&&stripBlend>0.;
+          if(inkBand&&stripBlend>=1.)visibleSweep=0.;`:''}
           if(visibleSweep>0.){
             vec2 stepUV=vec2(treadExposure*0.2,0.);
             vec4 blurred=textureGrad(map,vMapUv-stepUV*2.,dxUV,dyUV)+textureGrad(map,vMapUv-stepUV,dxUV,dyUV);
             blurred+=textureGrad(map,vMapUv+stepUV,dxUV,dyUV)+textureGrad(map,vMapUv+stepUV*2.,dxUV,dyUV);
             sampledDiffuseColor=mix(sampledDiffuseColor,0.2*(sampledDiffuseColor+blurred),visibleSweep);
           }
+          ${periodInk?`if(inkBand){
+            float along=fract(vMapUv.x*2.)*1024.;
+            float band=(stripRow+48.*step(0.5,vMapUv.x))/96.;
+            vec2 limits=(vec2(along)+vec2(-0.5,0.5)*arcPixels+1.)/1026.;
+            float first=textureLod(periodInk,vec2(limits.x,band),0.).r;
+            float last=textureLod(periodInk,vec2(limits.y,band),0.).r;
+            float ink=clamp((last-first)/arcPixels,0.,1.);
+            vec3 rolled=mix(vec3(0.01033,0.01033,0.01161),vec3(0.70838,0.68669,0.521),ink);
+            sampledDiffuseColor.rgb=mix(sampledDiffuseColor.rgb,rolled,stripBlend);
+          }`:''}
           ${singleChannel?'sampledDiffuseColor=vec4(sampledDiffuseColor.r*vec3(0.1,0.1,0.109),1.);':''}
           diffuseColor*=sampledDiffuseColor;
         #endif
@@ -1140,7 +1208,6 @@ export function wheelSurface(pivot,tread,rotor,damage){
     const finish=rotor.userData.discFinish
     const oxidation=finish==='carbon'||finish==='ceramic'?0:T.MathUtils.smoothstep(temperature,270,540)*(1-T.MathUtils.smoothstep(temperature,545,815))
     rotor.color.setRGB(cold.r*(1-0.2*oxidation),cold.g*(1-0.32*oxidation),cold.b*(1+0.16*oxidation))
-    const heat=T.MathUtils.smoothstep(temperature,510,1160)
-    rotor.emissive.setRGB(heat*(1.85+fade*0.38),heat**3*0.36,heat**5*0.026)
+    brakeGlow(rotor.emissive,temperature,fade)
   }
 }

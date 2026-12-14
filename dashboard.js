@@ -211,6 +211,28 @@ function mechanicalPanel(car){
   }}
 }
 
+function mp44Display(car){
+  return digitalSurface(768,256,0.032,(ctx,sim,speed)=>{
+    ctx.fillStyle='#07090d';ctx.fillRect(0,0,768,128)
+    const rpm=sim.rev*car.rpm
+    for(let index=0;index<=40;index++){
+      const east=44+index*17,major=index%5===0,threshold=6000+index*200
+      if(major)label(ctx,threshold/1000,east,24,30,'#d2d7d7')
+      line(ctx,[east,major?44:55],[east,67],'#c5c8c4',major?4:2)
+      ctx.fillStyle=rpm<threshold?'#252727':threshold>=car.rpm*0.96?'#ff4730':'#f6b564'
+      ctx.fillRect(east-6,72,13,43)
+    }
+    const fade=ctx.createLinearGradient(0,128,0,256)
+    fade.addColorStop(0,'#958765');fade.addColorStop(1,'#d0c098')
+    ctx.fillStyle=fade;ctx.fillRect(0,128,768,128)
+    label(ctx,indicatedGear(sim),79,197,109,'#28291e',800)
+    line(ctx,[150,140],[150,244],'#484632',5)
+    label(ctx,speed,313,197,104,'#28291e',800)
+    label(ctx,'km/h',477,204,40,'#28291e')
+    label(ctx,clock(sim.time),648,195,64,'#28291e')
+  })
+}
+
 function segmentedDisplay(car){
   const rotary=car.id===11,lit=rotary?'#ffb858':'#172925',unlit=rotary?'#402010':'#839684'
   const segments=[[8,4,38,7],[46,11,7,38],[46,58,7,38],[8,96,38,7],[1,58,7,38],[1,11,7,38],[8,50,38,7]]
@@ -1853,7 +1875,8 @@ export function instrumentPanel(car,mode){
   if(car.id===57)return mode==='projection'?electricHud(true):cooperPanel(car)
   if([37,56].includes(car.id))return mode==='console'?hyperConsole(car):sportDials(car)
   if(car.id===46||car.id===55)return mode==='projection'?electricHud():mode==='console'?hyperConsole(car):sportsManualPanel(car)
-  if(car.type==='C'||[3,5,11].includes(car.id))return mode==='aux'?segmentedDisplay(car):mechanicalPanel(car)
+  if(car.id===3)return mp44Display(car)
+  if(car.type==='C'||[5,11].includes(car.id))return mode==='aux'?segmentedDisplay(car):mechanicalPanel(car)
   if([1,2,4].includes(car.id)&&!mode)return grandPrixPanel(car)
   if(car.id===30)return mode==='console'?hyperConsole(car):huayraPanel(car)
   if(car.type==='U'){

@@ -4,8 +4,8 @@ import {transmission,boostFactor,frontDrive} from './transmission.js'
 import {brakeSystem,brakeCapacity,brakeCooling} from './brakes.js'
 import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
 import {shelter} from './weather-cover.js'
-import {glenPaint} from './surface.js'
-import {lagunaShoulder,lagunaStripe,lipCoverage,yellowLip} from './laguna.js'
+import {glenPaint,lagunaGravel,pitShoulder,kerbProfile} from './surface.js'
+import {lagunaShoulder,lagunaStripe,lipCoverage,lipBands,yellowLip} from './laguna.js'
 import {steeringTravel,steeringLock,rearSteerRatio} from './steering.js'
 
 const gravity=9.81
@@ -30,12 +30,14 @@ const axleLoads=[
   39.4
 ]
 const cgHeights={F:0.297,P:0.31,G:0.346,H:0.359,C:0.373,S:0.37,R:0.392,E:0.306,U:0.405,D:0.376,B:0.389}
-const brakingGrip={33:0.922,37:0.881,39:0.827,44:0.829,45:0.855,46:0.8,48:0.854,51:1.038,52:1.19,53:0.904,55:0.881,56:1.069,57:0.935,60:0.993}
-const lateralGrip={33:1.016,37:1.063,39:0.94,44:1.15,46:1.14,48:1.10,51:0.99,52:1.23,53:1.25,55:1.20,56:1.166,57:1.055,60:1.085}
+const brakingGrip={33:0.922,37:0.881,39:0.827,44:0.829,45:0.855,46:0.8,48:0.854,49:0.93,51:1.038,52:1.19,53:0.904,55:0.881,56:1.069,57:0.935,60:0.993}
+const lateralGrip={33:1.016,37:1.063,39:0.94,44:1.15,46:1.14,48:1.10,49:1.103,51:0.99,52:1.23,53:1.25,55:1.20,56:1.166,57:1.055,60:1.085}
 const gtTorque=[[0,180],[1500,304],[3200,367],[4600,414],[5700,451],[6300,465],[7100,459],[8000,447],[8500,433.7],[9000,392]]
 const italiaTorque=[[0,165],[1600,344],[3250,433],[4600,478],[5600,521],[6000,540],[6900,529],[7800,498],[8500,468],[9000,444.8]]
 const f1Torque=[[0,226],[1350,391],[2250,516],[3200,559],[4050,602],[4750,634],[5600,649.4],[6300,639],[6900,621],[7400,595],[7500,583]]
 const engines={
+  3:[0.917,1,[[0,96],[2600,204],[4800,303],[6700,368],[8300,414],[9600,437],[10800,428],[11500,418.5],[12000,398],[12300,376]]],
+  5:[0.92,1,[[0,92],[2500,190],[4500,241],[6200,295],[7600,333],[8800,349],[9600,343],[10200,327],[10600,308]]],
   11:[0.904,1.016,[[0,126],[1600,277],[2950,387],[4350,479],[5300,543],[6200,590],[6750,608],[7300,606],[7850,597],[8400,579],[9000,546]]],
   27:[0.836,1,[[0,460],[1050,842],[1700,1240],[2250,1600],[5500,1600],[6500,1595],[7000,1600],[7100,1582]]],
   31:[0.919,1,f1Torque],
@@ -46,8 +48,8 @@ const engines={
   38:[0.868,1.013,[[0,99],[1700,181],[2600,223],[3900,258],[5300,304],[6100,292],[6600,286],[7300,269.5],[8000,239],[8450,207]]],
   39:[0.799,0.971,[[0,81],[1200,133],[2400,171],[3400,193],[4000,205],[5100,199],[6200,191],[7000,184],[7500,166]]],
   44:[0.86,1.28,[[0,185],[1200,329],[1900,490],[2750,650],[5400,650],[6250,573],[6900,505],[7200,461]]],
-  45:[0.77,1.17,[[0,208],[1100,465],[1900,752],[2300,850],[4500,850],[5250,823],[6000,738],[6500,671],[6800,614]]],
-  46:[0.75,1.26,[[0,382],[1200,634],[2400,803],[3600,894],[4800,868],[5600,824],[6500,722],[6600,699]]],
+  45:[0.77,1.17,[[0,208],[1100,465],[1900,752],[2300,850],[4500,850],[5250,823],[6000,737],[6500,671],[6800,614]]],
+  46:[0.75,1.26,[[0,382],[1200,634],[2400,803],[3600,893.5],[4800,868],[5600,824],[6500,731.8],[6600,699]]],
   52:[0.84,0.95,[[0,214],[1100,481],[1800,705],[2250,850],[4500,850],[5300,824],[6000,761],[6500,685],[6800,627]]],
   53:[0.808,1.25,[[0,228],[1100,481],[1800,705],[2300,850],[4500,850],[5300,835],[6000,772],[6500,702],[6800,641]]],
   55:[0.747,1.327,[[0,105],[1200,196],[1800,275],[2600,420],[4000,420],[5400,395],[6500,357],[7000,324]]],
@@ -81,7 +83,9 @@ function tyreCharge(car,trackId,front,wet,optimum,ambient){
   const cup=car.id===33||car.id===60||car.id===61
   const startPsi=!wet&&[1,2,4].includes(car.id)?slickStartPsi[trackId]?.[front?0:1]:null
   const nominal=cup?250:(hotPressures[car.type]??hotPressures.S)[front?0:1]
-  const charge=startPsi?(startPsi*6.894757293+atmosphereKPa)/(gasTemp+273.15):(nominal+atmosphereKPa)/(hotTemp+273.15)
+  const coldPsi=car.id===39?29:null
+  const charge=coldPsi?(coldPsi*6.894757293+atmosphereKPa)/(ambient+273.15):
+    startPsi?(startPsi*6.894757293+atmosphereKPa)/(gasTemp+273.15):(nominal+atmosphereKPa)/(hotTemp+273.15)
   const startPressureKPa=charge*(gasTemp+273.15)-atmosphereKPa
   return {gasTemp,charge,startPressureKPa,hotPressureKPa:charge*(hotTemp+273.15)-atmosphereKPa,
     leakRate:0,lostCharge:0,pressureLoss:0}
@@ -133,7 +137,7 @@ export function chassis(car,wet,trackId){
     frontRollShare:car.id===38?0.43:null,
     steeringRatio:steeringTravel(car)*degrees/(2*steeringLock(car)),scrubRadius:formula?0.012:competition?0.018:0.016,
     torque,efficiency,longitudinalGrip,brakingGrip:brakingGrip[platform]??1,lateralGrip:lateralGrip[platform]??1,
-    drivenFront:car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:0.44,
+    drivenFront:car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45?0.40:0.44,
     ...(car.id===53?{shiftTime:0.12,shiftTorque:0.58}:{}),
     inertia:car.mass*(car.base**2*0.214+car.width**2*0.049),
     aeroFront:car.aeroFront??(gt3?0.36:car.id===61?0.368:touring?0.39:formula?0.427:car.type==='P'?0.415:0.439),
@@ -186,13 +190,18 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   const variable=setup.gearbox==='cvt'
   const ratio=variable?clamp(fraction/(0.27+0.671*throttle),0.227,1.028):gears[sim.gear-1]
   const topSpeed=ratio*car.limit/3.6
-  const floor=car.cyl?0.114+throttle*(torque?0.414:0.319):0
-  const desired=clamp(Math.max(floor,reverse?speed/14:speed/topSpeed))
+  const clutch=sim.gear===1||!['mp4','lotus'].includes(setup.gearbox)
+  const floor=car.cyl?0.114+(clutch?throttle*(torque?0.414:0.319):0):0
+  const motorFraction=car.finalDrive?speed*car.finalDrive*30/(Math.PI*car.wheels[0][2]*car.rpm):0
+  const desired=car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse?speed/14:speed/topSpeed))
   sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
   const shift=sim.shift>0?setup.shiftTorque:1
   if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)*shift
   if(sim.energy){sim.energy.share=0;sim.energy.frontSplit=0}
-  if(reverse)return -car.mass*4.2*throttle*clamp((12-speed)/2)*(1-driveLoss)
+  if(reverse){
+    if(setup.gearbox==='mp4')boostFactor(sim,dt,0)
+    return -car.mass*4.2*throttle*clamp((12-speed)/2)*(1-driveLoss)
+  }
   const coast=car.mass*(car.id===11?0.145+sim.rev*0.502:0.20+sim.rev*0.78)*clamp(speed/6)*(1-throttle)**2
   const limiter=torque?clamp((1-speed/topSpeed)*115)*clamp((1.005-fraction)*109):clamp((1-fraction)*91)
   const power=car.hp*735.5*(car.cyl?0.897:0.932)
@@ -302,8 +311,8 @@ export function wheelRoad(path,point,position,wheel){
   local.gravelSide=first.gravelSide
   if(path.track.id==='US5')local.gravelEdge=first.gravelEdge===undefined||next.gravelEdge===undefined?Infinity:first.gravelEdge+(next.gravelEdge-first.gravelEdge)*ratio
   if(path.track.id==='US9'){
-    local.leftGravel=first.wallInsetLeft<0||next.wallInsetLeft<0
-    local.rightGravel=first.wallInsetRight<0||next.wallInsetRight<0
+    local.leftGravel=lagunaGravel(path,index,-1)
+    local.rightGravel=lagunaGravel(path,index,1)
     local.lip=(first.lip??0)*(1-ratio)+(next.lip??0)*ratio
   }
   return local
@@ -354,8 +363,88 @@ function sweptOverlap(first,last,start,end,travel){
   return ramp(last-start)-ramp(first-start)-ramp(last-end)+ramp(first-end)
 }
 
-function glenPaintShare(station,side,edge,width,mask,travel){
-  if(mask&(side<0?4:8))return clamp(edge/width+.5)-clamp((edge-1.05)/width+.5)
+const kerbWave=[0,.008,0,-.008,0]
+
+function rampSquare(begin,end){
+  if(end<=0)return 0
+  if(begin>=0)return (begin*begin+begin*end+end*end)/3
+  return end**3/(3*(end-begin))
+}
+
+function bandArea(inner,outer,left,right,low,high,enter,exit,start,end){
+  const first=Math.max(left,inner)-left,last=Math.min(right,outer)-left
+  if(last<=first)return 0
+  const span=right-left,cutStart=span*(1-enter),cutEnd=span*(1-exit),slope=(high-low)/span
+  const tail=start===end?0:rampSquare(last-cutStart,last-cutEnd)-rampSquare(first-cutStart,first-cutEnd)
+  const scale=start+(end-start)*(enter+exit)*.5
+  return low*scale*(last-first)+.5*slope*(start*(last*last-first*first)+(end-start)*tail)
+}
+
+function sweptLip(path,station,travel,side,localHeight,wheel,edge,width){
+  const sample=station*4/path.step,span=travel*4/path.step
+  const single=span<1e-6||!Number.isFinite(span)
+  if(single&&!(localHeight*side>0))return 0
+  const first=single?sample:sample-span*.5,last=single?sample:sample+span*.5
+  const limit=single?Math.floor(sample)+1:Math.ceil(last)
+  const inner=edge-width*.5,outer=edge+width*.5
+  let area=0,coverage=0
+  for(let section=Math.floor(first);section<limit;section++){
+    const index=Math.floor(section/4),row=section-index*4
+    const begin=path.get(index).lip??0,finish=path.get(index+1).lip??0
+    if((begin+finish)*side<=0)continue
+    const enter=Math.max(first-section,0),exit=Math.min(last-section,1)
+    const share=single?1:(exit-enter)/span
+    coverage+=share
+    if(begin===finish){area+=share*Math.abs(begin)*lipCoverage(edge,width);continue}
+    const rise=(Math.abs(finish)-Math.abs(begin))*.25,start=Math.abs(begin)+rise*row
+    let strip=0
+    for(let band=0;band<3;band++){
+      strip+=bandArea(inner,outer,lipBands[band],lipBands[band+1],band===0?0:1,band===2?0:1,enter,exit,start,start+rise)
+    }
+    area+=share*strip/width
+  }
+  wheel.lipShare=Math.min(1,coverage)
+  return clamp(area,0,yellowLip.height*wheel.lipShare)
+}
+
+function kerbSection(edge,width,row,enter,exit,start,end,wheel,share){
+  const fraction=(enter+exit)*.5
+  const wave=kerbWave[row]*start*(1-fraction)+kerbWave[row+1]*end*fraction
+  const scale=start+(end-start)*fraction
+  wheel.curb+=share*((.47+.32*edge)*scale+.17*wave/.008)
+  const inner=Math.max(0,edge-width*.5),outer=Math.min(1.05,edge+width*.5)
+  let area=wave*(outer-inner)
+  for(let band=1;band<=2;band++){
+    const [left,low]=kerbProfile[band],[right,high]=kerbProfile[band+1]
+    area+=bandArea(inner,outer,left,right,low,high,enter,exit,start,end)
+  }
+  return area/width
+}
+
+function rampHeight(path,index,ratio,side,edge,width,travel,wheel){
+  const position=ratio*4,half=Math.min(2,travel*2/path.step)
+  const begin=position-half,finish=position+half
+  wheel.curb=0
+  if(half<1e-6){
+    const row=Math.min(3,Math.floor(position))
+    const point=path.get(index),start=kerbScale(path,index,row/4,side,point),end=kerbScale(path,index,(row+1)/4,side,point)
+    return kerbSection(edge,width,row,position-row,position-row,start,end,wheel,1)
+  }
+  let weighted=0
+  for(let sample=Math.floor(begin);sample<finish;sample++){
+    const enter=Math.max(0,begin-sample),exit=Math.min(1,finish-sample)
+    const shift=Math.floor(sample/4),row=sample-shift*4
+    const neighbor=path.get(index+shift)
+    if(!(neighbor.kerbMask&(side<0?1:2)))continue
+    const start=kerbScale(path,index+shift,row/4,side,neighbor)
+    const end=kerbScale(path,index+shift,(row+1)/4,side,neighbor)
+    const share=(exit-enter)/(finish-begin)
+    weighted+=share*kerbSection(edge,width,row,enter,exit,start,end,wheel,share)
+  }
+  return weighted
+}
+
+function glenPaintShare(station,side,edge,width,travel){
   if(side<0)return 0
   const inner=edge-width*.5,outer=edge+width*.5
   const {origin,slope,inner:start,outer:end,bands,branch}=glenPaint
@@ -374,11 +463,41 @@ function glenPaintShare(station,side,edge,width,mask,travel){
   return clamp(covered/(width*slope))
 }
 
+function runoffPatch(path,position,across,edge,width,travel,wheel){
+  const sample=position/path.step,half=Math.min(.5,travel*.5/path.step)
+  const side=Math.sign(across),glen=path.track.id==='US5'
+  const start=sample-half,end=sample+half
+  const outside=clamp((edge-(glen?1.56:lagunaShoulder))/width+.5)
+  let gravel=0,loose=0
+  for(let index=Math.floor(start);index<end;index++){
+    const row=path.get(index),next=path.get(index+1)
+    const first=Math.max(start-index,0),last=Math.min(end-index,1)
+    const share=(last-first)/(end-start)
+    if(pitShoulder(path.track,wrap(index,path.count)*path.step,side))continue
+    if(!glen){
+      loose+=outside*share
+      if(lagunaGravel(path,index,side))gravel+=outside*share
+      continue
+    }
+    if(!(row.apronMask&(side<0?1:2))){loose+=outside*share;continue}
+    if(row.gravelSide!==side||next.gravelSide!==side)continue
+    const slope=next.gravelEdge-row.gravelEdge
+    const center=row.gravelEdge+slope*(first+last)*.5
+    const sweep=Math.abs(slope)*(last-first)
+    const overlap=clamp(sweptOverlap(edge-width*.5,edge+width*.5,center,Infinity,sweep)/width)
+    loose+=overlap*share
+    gravel+=overlap*share
+  }
+  wheel.gravelShare=clamp(gravel)
+  return clamp(loose)
+}
+
 export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.side,distance=0){
   const width=wheel.treadWidth
   const outside=clamp(edge/width+0.5)
   wheel.paverShare=0
   wheel.gravelShare=0
+  wheel.lipShare=0
   const zones=kerbZones[path.track.id]
   if(zones&&edge>=1.05-width/2){
     const travel=Math.max(wheel.contactLength??0.15,0.01,Math.abs(distance))
@@ -418,32 +537,49 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
   }
   const abrasive=path.track.id==='FR2'
   const paver=point.paverSide*across>0?clamp((edge-1.56)/width+0.5):0
-  const hardstand=point.apronMask&(across<0?1:2)
   const glen=path.track.id==='US5'
   const laguna=path.track.id==='US9'
+  const pit=(glen||laguna)&&edge+width*.5>1.56&&pitShoulder(path.track,wrap(Math.floor(position/path.step),path.count)*path.step,Math.sign(across))
+  const hardstand=pit||point.apronMask&(across<0?1:2)
   const edgeLimit=glen?1.56:laguna?lagunaShoulder:1.63
-  const grass=hardstand?clamp((edge-(point.gravelEdge??Infinity))/width+0.5):abrasive||paver?0:clamp((edge-edgeLimit)/width+0.5)
+  const travel=glen||laguna?Math.max(Math.abs(distance),wheel.contactLength??0):0
+  const swept=travel>1e-6&&edge+width*.5>edgeLimit
+  const grass=swept?runoffPatch(path,position,across,edge,width,travel,wheel):hardstand?clamp((edge-(point.gravelEdge??Infinity))/width+0.5):abrasive||paver?0:clamp((edge-edgeLimit)/width+0.5)
   wheel.runoffShare=abrasive?clamp((edge-1.56)/width+0.5):0
   wheel.redZoneShare=abrasive?clamp((edge-3.94)/width+0.5):0
   const raised=raisedKerb(path.track,point,position,across)
-  const curb=raised?outside-clamp((edge-1.05)/width+0.5):0
+  const overlap=outside-clamp((edge-1.05)/width+0.5)
+  const mask=across<0?1:2
+  let raisedShare=Number(raised),flatShare=Number(!!(point.kerbMask&(mask<<2)))
+  if(outside>0&&edge-width*.5<lagunaStripe.outer&&travel>1e-6){
+    const sample=position/path.step,index=Math.floor(sample),ratio=sample-index
+    const half=Math.min(.5,travel*.5/path.step)
+    const shift=ratio<half?-1:ratio>1-half?1:0
+    if(shift){
+      const neighbor=path.get(index+shift).kerbMask
+      const share=(half-Math.min(ratio,1-ratio))/(2*half)
+      raisedShare+=share*(Number(!!(neighbor&mask))-raisedShare)
+      flatShare+=share*(Number(!!(neighbor&(mask<<2)))-flatShare)
+    }
+  }
+  const curb=raisedShare*overlap
   wheel.curbShare=curb
   wheel.looseShare=grass
   wheel.paverShare=paver
   let lift=0
-  if(point.lip*across>0&&edge+width*.5>yellowLip.inner&&edge-width*.5<yellowLip.outer){
-    lift=Math.abs(point.lip)*lipCoverage(edge,width)
+  if(laguna&&edge+width*.5>yellowLip.inner&&edge-width*.5<yellowLip.outer){
+    lift=sweptLip(path,position,travel,across,point.lip,wheel,edge,width)
     wheel.curbShare+=lift/yellowLip.height
   }
   if(glen){
-    const travel=Math.max(Math.abs(distance),wheel.contactLength??0)
-    wheel.paintShare=outside?glenPaintShare(wrap(position,path.track.length),across,edge,width,point.kerbMask,travel):0
+    wheel.paintShare=flatShare*overlap
+    if(outside)wheel.paintShare+=glenPaintShare(wrap(position,path.track.length),across,edge,width,travel)
   }else if(laguna){
-    let paint=point.kerbMask&(across<0?4:8)?outside-clamp((edge-1.05)/width+.5):0
-    if(raised&&outside)paint+=clamp((edge-lagunaStripe.inner)/width+.5)-clamp((edge-lagunaStripe.outer)/width+.5)
+    let paint=flatShare*overlap
+    if(raisedShare&&outside)paint+=raisedShare*(clamp((edge-lagunaStripe.inner)/width+.5)-clamp((edge-lagunaStripe.outer)/width+.5))
     if(lift){
       const yellow=clamp((edge-yellowLip.inner)/width+.5)-clamp((edge-yellowLip.outer)/width+.5)
-      paint+=yellow-lift/yellowLip.height
+      paint+=yellow*wheel.lipShare-lift/yellowLip.height
     }
     wheel.paintShare=clamp(paint)
   }else wheel.paintShare=outside-wheel.curbShare-grass-paver-wheel.runoffShare
@@ -461,23 +597,24 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
   if(!wheel.curbShare&&!grass){wheel.curb=0;return 0}
   const speedFactor=clamp(Math.abs(speed)/15)
   const ripple=Math.sin(position*Math.PI*2/path.step)
-  if(grass&&(point.gravelSide*across>0||(across<0?point.leftGravel:point.rightGravel))){
-    wheel.gravelShare=grass
-    if(grass>0.5)wheel.road='gravel'
+  if(!swept&&grass&&(point.gravelSide*across>0||(across<0?point.leftGravel:point.rightGravel)))wheel.gravelShare=grass
+  if(wheel.gravelShare){
+    if(wheel.gravelShare>0.5)wheel.road='gravel'
     wheel.curb=clamp(lift/.057)*speedFactor
     const sweep=Math.max(0.01,Math.abs(distance),wheel.contactLength??0.15)
     const wave=Math.PI*sweep/0.69
     const stones=Math.sin(position*2*Math.PI/0.69+across*3.5)*Math.sin(wave)/wave
-    return lift+grass*(-0.017+(0.009*ripple+0.007*stones)*speedFactor)
+    return lift+wheel.gravelShare*(-0.017+(0.009*ripple+0.007*stones)*speedFactor)+(grass-wheel.gravelShare)*.008*ripple*speedFactor
   }
   if(grass){wheel.curb=clamp(lift/.057)*speedFactor;return lift+grass*0.008*ripple*speedFactor}
   if(!curb){wheel.curb=clamp(lift/.057)*speedFactor;return lift}
-  let amplitude=1
-  if(curb&&(path.track.id==='US5'||path.track.id==='US9')){
+  if(glen||laguna){
     const sample=position/path.step,index=Math.floor(sample)
-    amplitude=kerbScale(path,index,sample-index,across,point)
+    const height=rampHeight(path,index,sample-index,across,edge,width,travel,wheel)
+    wheel.curb=clamp(wheel.curb*overlap+lift/.057)*speedFactor
+    return lift+height
   }
-  const baseCurb=amplitude*curb*(0.47+0.17*ripple+0.32*edge)
+  const baseCurb=curb*(0.47+0.17*ripple+0.32*edge)
   wheel.curb=(lift?clamp(baseCurb+lift/.057):baseCurb)*speedFactor
   if(curb&&across>0&&path.track.id==='CA'){
     const seam=Math.round(position/path.step),widthCut=path.get(seam).rightDrain
@@ -491,7 +628,7 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
       return Math.max(0,rise-curb*drop*covered)
     }
   }
-  return lift+amplitude*curbHeight(width,edge,curb,ripple)
+  return lift+curbHeight(width,edge,curb,ripple)
 }
 
 function curbHeight(width,edge,curb,ripple){
@@ -659,10 +796,23 @@ export function wetGrip(sim,wheel,point,along,across,progress=sim.progress,speed
   return (0.732+0.13*cover)*(1-wheel.hydro)
 }
 
-function slopeAt(path,position){
+function laneSlope(path,index,side){
+  const grade=path.get(index).grade
+  if(!side)return grade
+  const first=path.get(index-2),last=path.get(index+2)
+  const acrossX=last.rx-first.rx,acrossZ=last.rz-first.rz,bank=last.bank-first.bank
+  if(!acrossX&&!acrossZ&&!bank)return grade
+  const east=last.x-first.x,south=last.z-first.z
+  const horizontal=east*east+south*south
+  if(horizontal<1e-8)return grade
+  const rise=grade*Math.sqrt(horizontal/Math.max(1e-8,1-grade*grade))-side*bank
+  return rise/Math.sqrt(Math.max(1e-8,(east+side*acrossX)**2+(south+side*acrossZ)**2+rise*rise))
+}
+
+export function slopeAt(path,position,side=0){
   const base=Math.floor(position)
-  const start=path.get(base).grade
-  return start+(path.get(base+1).grade-start)*(position-base)
+  const start=laneSlope(path,base,side)
+  return start+(laneSlope(path,base+1,side)-start)*(position-base)
 }
 
 function curvatureAt(path,position){
@@ -679,17 +829,18 @@ export function loadCurve(path,point,position,speed){
   return (3*point.curve+2*inner+outer)/9
 }
 
-export function normalGravity(path,point,position,alongSpeed,scale=1,curve=loadCurve(path,point,position,alongSpeed)){
-  const sample=Math.max(1,(8+0.39*Math.abs(alongSpeed))/path.step)
-  const inner=slopeAt(path,position+sample)-slopeAt(path,position-sample)
-  const outer=slopeAt(path,position+sample*2)-slopeAt(path,position-sample*2)
-  const gradeChange=(inner+2*outer)/(10*sample*path.step)
+export function normalGravity(path,point,position,alongSpeed,scale=1,curve=loadCurve(path,point,position,alongSpeed),side=0,grade=side?slopeAt(path,position,side):point.grade){
+  const laneStep=path.step*scale
+  const sample=Math.max(1,(8+0.39*Math.abs(alongSpeed))/laneStep)
+  const inner=slopeAt(path,position+sample,side)-slopeAt(path,position-sample,side)
+  const outer=slopeAt(path,position+sample*2,side)-slopeAt(path,position-sample*2,side)
+  const gradeChange=(inner+2*outer)/(10*sample*laneStep)
   const vertical=clamp(gradeChange,-0.012,0.012)*alongSpeed**2
   if(path.track.oval){
-    const load=gravity*Math.sqrt(1-point.grade**2)+vertical+point.bank*curve*alongSpeed**2/scale
+    const load=gravity*Math.sqrt(Math.max(0,1-grade**2))+vertical+point.bank*curve*alongSpeed**2/scale
     return clamp(load/Math.sqrt(1+point.bank**2),0.18*gravity,3.5*gravity)
   }
-  const projection=Math.sqrt(Math.max(0,1-point.grade**2-point.bank**2))
+  const projection=Math.sqrt(Math.max(0,1-grade**2-point.bank**2))
   return clamp(gravity*projection+vertical,0.18*gravity,2.38*gravity)
 }
 
@@ -732,7 +883,7 @@ export function steerWheels(sim){
   return curvature
 }
 
-function wheelLoads(sim,dt,point,aero,frontAero){
+function wheelLoads(sim,dt,point,aero,frontAero,grade){
   const {car,setup,settings,path}=sim
   const {wheels,frontShare,cg,optimum}=setup
   const damage=condition(sim)
@@ -741,7 +892,7 @@ function wheelLoads(sim,dt,point,aero,frontAero){
   const alongSpeed=sim.speed*cosine-sim.lat*sine
   const position=sim.index+sim.progress/path.step-sim.totalIndex
   const scale=clamp(1-point.curve*sim.side,0.55,1.45)
-  sim.normalGravity=normalGravity(path,point,position,alongSpeed,scale)
+  sim.normalGravity=normalGravity(path,point,position,alongSpeed,scale,undefined,sim.side,grade)
   sim.crossSlope=path.track.oval?point.bank/Math.sqrt(1+point.bank**2):0
   const support=sim.crossSlope?clamp((22-Math.abs(sim.speed))/10):0
   const staticShare=support*support*(3-2*support)*clamp(1-Math.abs(sim.lat)*0.6)
@@ -1086,12 +1237,18 @@ function brakeImbalance(sim,left,right,pressure){
 }
 
 export function driveSplit(setup,leftWheel,rightWheel){
+  if(!leftWheel.front&&(setup.gearbox==='mp4'||setup.gearbox==='lotus')){
+    const difference=Math.abs(rightWheel.overspeed)-Math.abs(leftWheel.overspeed)
+    const locking=setup.gearbox==='mp4'?0.24:0.19
+    const load=(leftWheel.capacity-rightWheel.capacity)/(leftWheel.capacity+rightWheel.capacity||1)
+    return 0.5+clamp(0.15*load+locking*Math.tanh(difference/4),-locking,locking)
+  }
   const preload=setup.gt3?0.67:setup.competition?0.6:0.38
   const leftShare=leftWheel.capacity/(leftWheel.capacity+rightWheel.capacity||1)
   return 0.5+clamp((leftShare-0.5)*preload,-0.294,0.294)
 }
 
-export function contactPatch(sim,dt,point,force,brake,hand=0){
+export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slopeAt(sim.path,sim.progress/sim.path.step,sim.side):point.grade){
   const {car,setup}=sim,{wheels}=setup
   const drivenFront=sim.energy?.frontSplit??frontDrive(sim)
   const damage=condition(sim)
@@ -1099,7 +1256,7 @@ export function contactPatch(sim,dt,point,force,brake,hand=0){
   straightLineTrim(sim,dt,Math.max(hand,brake))
   const area=dragArea(setup,sim)
   aeroLoads(sim,sim,pressure)
-  const support=wheelLoads(sim,dt,point,sim.downforce,sim.frontAero)
+  const support=wheelLoads(sim,dt,point,sim.downforce,sim.frontAero,grade)
   bodyMotion(sim,car,setup)
   const normal=car.mass*sim.normalGravity+sim.downforce
   const frontShare=support?(wheels[0].load+wheels[1].load)/support:setup.frontShare
@@ -1145,8 +1302,8 @@ export function contactPatch(sim,dt,point,force,brake,hand=0){
   const cosine=Math.cos(incline),sine=Math.sin(incline)
   const across=(right*cosine+forward*sine)/car.mass
   const bank=sim.crossSlope?sim.normalGravity*sim.crossSlope+across*(1/Math.sqrt(1+point.bank**2)-1):gravity*point.bank
-  sim.accel=forward/(car.mass*1.034)-gravity*point.grade*cosine+bank*sine
-  sim.lateral=right/car.mass+bank*cosine+gravity*point.grade*sine
+  sim.accel=forward/(car.mass*1.034)-gravity*grade*cosine+bank*sine
+  sim.lateral=right/car.mass+bank*cosine+gravity*grade*sine
   sim.longTransfer+=(forward/car.mass-sim.longTransfer)*(1-Math.exp(-dt*setup.response))
   sim.sideTransfer+=(right/car.mass-sim.sideTransfer)*(1-Math.exp(-dt*setup.response))
   sim.yawRate+=moment*dt/setup.inertia

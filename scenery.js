@@ -1426,7 +1426,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     scene.backgroundRotation.y=azimuth
     scene.environmentRotation.y=azimuth
   }
-  const monza=track.id==='IT',shanghai=track.id==='CN'
+  const monza=track.id==='IT',shanghai=track.id==='CN',francorchamps=track.id==='BE'
   const gulf=['BH','QA','AE'].includes(track.id),indy=['US4','US6'].includes(track.id),miami=track.id==='US2',austin=track.id==='US',singapore=track.id==='SG'
   const pitPlan=garagePlans[track.id],infield=pitSide(track.id)
   const pitCenter=pitPlan?.center,pitHalf=pitPlan?.half
@@ -1509,7 +1509,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
       for(let column=0;column<12;column+=4)basis[column+1]+=point.grade*(point.rz*basis[column]-point.rx*basis[column+2])
     }
     const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher?128:mat===structure||mat===castStone?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
-    const grandstand=geo===box&&point.grandstand!==undefined?point.grandstand:null
+    const grandstand=point.signGroup??(geo===box?point.grandstand??null:null)
     const tile=grandstand!==null?'stand'+grandstand:stride?Math.floor(worldX/stride)*30000+Math.floor(worldZ/stride):0
     const id=mat.id+'_'+geo.id+'_'+tile+'_'+casts
     if(!batches.has(id))batches.set(id,{geo,mat,casts,grandstand,items:[],fine:[],fasteners:[]})
@@ -1866,6 +1866,45 @@ export function surroundings(scene,path,offset,wall,settings={}){
     exitSign=new T.MeshBasicMaterial({map})
     release.push(map)
   }
+  function spaCanopy(point,section){
+    const edge=distance=>-wall-distance
+    const charcoal=0x343e42,front=1.43,back=16.72
+    const height=distance=>12.17+(back-distance)*.105
+    const rake=Math.atan(.105)
+    const brace=(start,base,end,top,along,girth,paint)=>{
+      block(point,edge((start+end)*.5),(base+top)*.5,along,Math.hypot(end-start,top-base),girth,girth,paint,Math.atan2(base-top,end-start))
+    }
+    block(point,edge((front+back)/2),height((front+back)/2),0,(back-front)/Math.cos(rake),.283,bay+.034,0xd1d2cb,rake,0,true,roofMetal)
+    block(point,edge(front),height(front)-.131,0,.219,.664,bay,charcoal)
+    block(point,edge(front-.127),height(front)+.113,0,.059,.108,bay,white)
+    block(point,edge(back),12.034,0,.374,.275,bay,steel)
+    block(point,edge(back+.175),12.183,0,.046,.168,bay,grey)
+    block(point,edge(15.64),4.37,0,.472,9.84,bay+.042,concrete)
+    block(point,edge(2.64),1.22,0,.222,1.61,bay+.014,white)
+    details.deckLights(point,-1,5.67,height(5.67),-.105)
+    for(const along of [-bay*.5,0]){
+      block(point,edge(16.02),6.031,along,.422,18.71,.367,charcoal,0,0,true)
+      block(point,edge(16.02),15.396,along,.517,.144,.492,steel)
+      brace(1.64,height(1.64)-.243,16.02,10.47,along,.196,steel)
+      for(const anchor of [3.17,10.54]){
+        brace(anchor,height(anchor)+.204,16.02,15.299,along,.082,grey)
+        block(point,edge(anchor),height(anchor)+.173,along,.418,.194,.228,steel,rake)
+      }
+      if(settings.quality<=.8)continue
+      for(let index=0;index<9;index++){
+        const start=1.64+index*1.598,end=start+1.598
+        const lower=distance=>height(1.64)-.243+(distance-1.64)*(10.47-height(1.64)+.243)/14.38
+        brace(start,index%2?height(start)-.163:lower(start),end,index%2?lower(end):height(end)-.163,along,.078,steel)
+      }
+    }
+    const pipe=-bay/2+.32
+    block(point,edge(16.72),5.641,pipe,.174,12.63,.175,grey)
+    if(settings.quality>.8)for(const level of [1.23,4.42,7.61,10.8]){
+      block(point,edge(16.72),level,pipe,.237,.091,.224,steel)
+      block(point,edge(16.39),level,pipe,.68,.061,.072,charcoal)
+    }
+    if(section%4===0)decal(point,edge(front-.123),height(front)-.177,0,bay-.33,.393,startSign,-1)
+  }
   function stand(point,side,section,style='cantilever'){
     if(monza&&[-10,-5,4,11].includes(section))return details.stairs(point,section)
     const edge=dist=>side*(wall+dist)
@@ -1876,7 +1915,8 @@ export function surroundings(scene,path,offset,wall,settings={}){
     for(let tier=0;tier<13;tier++){
       const height=2.01+tier*0.47,dist=3.4+tier*0.93
       const shade=0.83-0.044*tier
-      block(point,edge(dist),height,0,0.94,0.53,bay,new T.Color(section%4===0?0x6c8293:0x828e97).multiplyScalar(shade))
+      const seat=francorchamps?(tier%4===0?0x547568:0x498471):(section%4===0?0x6c8293:0x828e97)
+      block(point,edge(dist),height,0,0.94,0.53,bay,new T.Color(seat).multiplyScalar(shade))
       if(tier===0)details.fans.place(point,edge(dist),height+0.265,bay-0.52-clearance,side,clearance/2,exposed)
       else decal(point,edge(dist),height+0.96,(random()-.5)*.19+clearance/2,bay-0.9-clearance,1.53,exposed&&(!madrid||tier<3)?rainy:crowd,side,new T.Color().setScalar(shade))
       if(stairs){
@@ -1905,6 +1945,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     }
     if(section%3===0&&(!suzuka||section%4!==0))decal(point,edge(2.88),1.35,0,bay-0.42,1.18,bridgeSign,side)
     if(monza)return details.tribune(point,section)
+    if(francorchamps)return spaCanopy(point,section)
     if(track.id==='SA')return details.cornicheStand(point,side,section)
     if(austin){
       const roof=65*.3048,slate=0x283b4f,ember=0xc33f26,aisle=section%3===0
@@ -2379,7 +2420,10 @@ export function surroundings(scene,path,offset,wall,settings={}){
       if(clear(point,infield*(wall+18),wall+9))indySuite(point,section)
       continue
     }
-    if((!zandvoort||Math.abs(section)<=5)&&clear(point,-wall-8,wall+6))stand(point,-1,section,shanghai?'shanghai':'cantilever')
+    if((!zandvoort||Math.abs(section)<=5)&&clear(point,-wall-8,wall+6)){
+      const row=francorchamps?{...pitStation(section*bay,bay),width:get(0).width}:point
+      stand(row,-1,section,shanghai?'shanghai':'cantilever')
+    }
     if(!historicSouth&&!lemans&&!kyalami&&!magny&&!ricard&&!estoril&&!lusail&&!montreal&&!pitPlan&&clear(point,wall+18,wall+9))garages(portimao?pitStation(section*bay,bay):point,section,bay)
   }
   function pitStation(station,span){
@@ -2437,6 +2481,31 @@ export function surroundings(scene,path,offset,wall,settings={}){
         block(point,front-1.12,6.94,end*(length/2-.072),2.56,4,.131,teal)
       }
       boundary+=length
+    }
+  }
+  function spaGallery(point,front,pitch,gap){
+    const fascia=front-5.43,aluminium=0xb9c3c5,ink=0x28383b
+    for(const level of [8.12,11.81]){
+      block(point,front-4.81,level+.128,0,1.287,.138,pitch+.036,aluminium,-.061,0,true,roofMetal)
+      block(point,fascia,level+.074,0,.114,.364,pitch,ink)
+      if(settings.quality>.8){
+        block(point,fascia-.067,level+.183,0,.041,.053,pitch,white)
+        for(const shift of [-.25,.25]){
+          block(point,front-4.98,level-.073,shift*pitch,.93,.087,.083,grey,-.061)
+          block(point,front-3.04,level-.205,shift*pitch,.219,.082,2.57,steel)
+          block(point,front-3.04,level-.256,shift*pitch,.163,.029,2.46,white)
+        }
+      }
+    }
+    for(const level of [12.53,13.092])block(point,front-4.39,level,0,.065,.055,pitch,steel)
+    for(let index=0;index<4;index++)block(point,front-4.39,12.53,pitch*(index/4-.5),.066,1.221,.063,steel)
+    if(gap){
+      for(const side of [-1,1]){
+        const shift=side*(pitch/2-.151)
+        block(point,front-2.74,9.984,shift,3.44,3.315,.124,ink)
+        block(point,front-4.51,9.984,shift,.129,3.315,.136,aluminium)
+      }
+      for(let rib=0;rib<7;rib++)block(point,front-4.29,8.71+rib*.413,0,.519,.068,pitch-.34,aluminium,.39)
     }
   }
   if(pitPlan){
@@ -2542,7 +2611,8 @@ export function surroundings(scene,path,offset,wall,settings={}){
         block(point,front-4.01,8.31,0,.37,7.41,.34,white,0,-.18)
       }
       if(crossing)details.walkway(point,front,pitch,depth)
-      else if(gap&&!suzuka&&!hungarian)decal(point,front-(singapore||track.id==='US3'?5.56:5.02),8.07,0,Math.min(6.3,pitch-.12),.77,startSign,1)
+      else if(gap&&!suzuka&&!hungarian)decal(point,front-(francorchamps?5.51:singapore||track.id==='US3'?5.56:5.02),8.07,0,Math.min(6.3,pitch-.12),.77,startSign,1)
+      if(francorchamps)spaGallery(point,front,pitch,gap)
       if(hungarian)budapestSuite(point,front,pitch,passage)
       if(singapore)details.marinaSuite(point,front,pitch,unit)
       if(shanghai)shanghaiSuite(point,front,pitch,station)
@@ -3063,8 +3133,8 @@ export function surroundings(scene,path,offset,wall,settings={}){
     ringStand(17,-1,9,'S','SÜDTRIBÜNE',18,true)
   }
   const landmarks=({
-    IT:[[894,-1,24],[1611,0,12],[2047,-1,24],[2632,1,24],[3027,0,21],[3287,1,24],[4389,0,12],[track.length-231,-1,18]],
-    BE:[[864,-1,42],[1063,0,76],[1387,0,12]],JP:[[4691,0,23],[2610,0,23]],
+    IT:[[894,-1,24],[1611,0,12],[2751,1,24],[3027,0,21],[3287,1,24],[4389,0,12],[track.length-231,-1,18]],
+    BE:[[864,-1,42],[1063,1,76],[1387,0,12]],JP:[[4691,0,23],[2610,0,23]],
     FR:[[759,0,16],[3090,-1,24],[6740,-1,24],[9490,-1,24],[11630,-1,24]],
     DE2:[[18210,0,14]],GB:[[1430,0,16],[2980,-1,26],[3440,1,26],[3865,1,26]],
     AT:[[1262,0,16],[2026,-1,26],[3480,-1,26]],MC:[[1695,0,132],[1873,1,26],[2690,-1,26]],
@@ -3074,6 +3144,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     MX:[[3540,0,320]],MY:[[4915,-1,214],[5337,-1,55],[0,-1,184],[track.length,-1,211]]
   })[track.id]??[]
   if(track.id==='IT2')landmarks.push([track.landmarks[1].entry-193,0,17])
+  if(monza)for(const turn of track.landmarks)if(turn.turn===6||turn.turn===7)landmarks.push([turn.entry+18,-1,13])
   if(track.id==='AZ')landmarks.push([track.landmarks[17].distance,-1,33])
   if(track.id==='US2')landmarks.push([track.landmarks[11].distance,0,40])
   if(track.id==='BE')landmarks.push([track.landmarks[1].distance+24,0,5])
@@ -3633,8 +3704,8 @@ export function surroundings(scene,path,offset,wall,settings={}){
       [432,1,13,6,'ALTA VELOCITÀ',15],[516,-1,9,8,'PRIMA VARIANTE',17],
       [turns[3].entry-124,-1,8,9,'SECONDA VARIANTE',13],
       [1920,1,7,10,'ROGGIA',14],[3420,1,11,12,'ASCARI TRE',15],
-      [3474,-1,7,16,'ASCARI',14],[3840,1,9,18,'USCITA ASCARI',13],
-      [4596,-1,16,21,'PARABOLICA',16],[5226,1,7,23,'PARABOLICA INTERNA',14],
+      [3474,-1,7,16,'ASCARI',14],[turns.find(turn=>turn.turn===10).exit+32,1,9,18,'USCITA ASCARI',13],
+      [4596,-1,16,21,'PARABOLICA',16],[turns.find(turn=>turn.turn===11).exit+78,1,7,23,'PARABOLICA INTERNA',14],
       [5400,-1,8,24,'VEDANO',13]
     ]
     if(track.id==='AT')return [
@@ -3644,7 +3715,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     if(track.id==='BE')return [
       [turns[0].exit+76,-1,17,1,'LA SOURCE',16],
       [turns[0].exit+293,-1,15,2,'EAU ROUGE',13],
-      [turns[3].exit+14,-1,12,3,'RAIDILLON',19]
+      [turns[3].exit+32,-1,12,3,'RAIDILLON',19]
     ]
     if(track.id==='JP')return [
       [turns[0].entry-156,-1,12,'A1','FIRST TURN',13],
@@ -3793,7 +3864,24 @@ export function surroundings(scene,path,offset,wall,settings={}){
       }
       if(reserved.some(([center,edge])=>edge===side&&Math.abs(distance-center)<bay*.87))continue
       if(landmarks.some(([center,edge,extent])=>(!edge||edge===side)&&Math.abs(distance-center)<extent+10))continue
-      details.terrace(point,side,index,modules,number,title,rows)
+      if(francorchamps&&number===3){
+        const middle=Math.round(start/step)+Math.floor((modules-1)*moduleStep/2),center=get(middle)
+        const last=get(Math.round(start/step)+(modules-1)*moduleStep)
+        const shift=(station-middle)*step
+        const podium={...center,x:center.x+shift*center.rz,z:center.z-shift*center.rx,
+          y:last.y+.24,bank:0,grade:0,grandstand:'raidillon'}
+        details.terrace(podium,side,index,modules,number,title,rows)
+      }else{
+        details.terrace(point,side,index,modules,number,title,rows)
+        if(monza&&!index&&[6,8,18,21,23,24].includes(number)){
+          const edge=2.97+rows*.83
+          for(let lead=8;lead<=96;lead+=8){
+            const sightline=get(station-Math.round(lead/step))
+            const setback=number===23?edge+8-lead*.114:edge+5-lead*.221
+            clearance.reserve(sightline,side,4.6,Math.max(1,setback))
+          }
+        }
+      }
       reserved.push([distance,side])
     }
   }
@@ -3841,6 +3929,48 @@ export function surroundings(scene,path,offset,wall,settings={}){
     lotusStands(hairpin.entry-6*bay-15,-1,6,'H','HAIRPIN ENTRY')
     lotusStands(hairpin.exit+6*bay+13,-1,6,'K','HAIRPIN EXIT')
   }
+  if(francorchamps){
+    const foundations=new T.BoxGeometry()
+    foundations.userData.platformSupport=true
+    for(const [turn,lead,side] of [[5,56,-1],[10,48,1],[16,51,1]]){
+      const distance=track.landmarks.find(mark=>mark.turn===turn).entry-lead
+      const row=get(Math.round(distance/step)),point={...row,bank:0,grade:0}
+      const edge=across=>side*(wall+across)
+      if(!clear(point,edge(7),wall+5))continue
+      reserved.push([distance,side])
+      if(turn===16){
+        for(const along of [-4,0,4]){
+          block(point,edge(4.13),-.721,along,.734,2.336,.738,concrete)
+          details.flag(point,edge(4.13),.447,along,along?5.79:7.65)
+        }
+        continue
+      }
+      const roof=turn===5,level=roof?2.82:3.71,half=roof?3.82:2.56
+      block(point,edge(6.37),level,0,4.771,.248,2*half+.33,steel,0,0,true)
+      for(const end of [-1,1]){
+        const along=end*half
+        for(const depth of [4.24,8.5]){
+          piece(foundations,structure,point,edge(depth),level,along,.156,1,.161,steel)
+          piece(foundations,structure,point,edge(depth),0,along,.679,1,.672,concrete)
+          piece(foundations,structure,point,edge(depth),0,along,.426,.064,.419,grey)
+          const height=roof?3.02:1.31
+          block(point,edge(depth),level+height/2,along,.094,height,.089,grey)
+        }
+        for(const up of [.68,1.25])block(point,edge(6.37),level+up,along,4.34,.071,.068,white)
+        block(point,edge(6.37),level-1.43,along,Math.hypot(4.26,2.74),.144,.122,grey,side*end*.572)
+      }
+      for(const depth of [4.24,8.5]){
+        for(const up of [.68,1.25])block(point,edge(depth),level+up,0,.066,.067,2*half,white)
+        for(const along of [-half/2,0,half/2])block(point,edge(depth),level+.69,along,.065,1.17,.068,steel)
+      }
+      if(roof){
+        block(point,edge(6.37),level+3.04,0,5.57,.198,2*half+.94,0x3f4e51,0,0,true,roofMetal)
+        block(point,edge(8.52),level+1.55,0,.134,2.81,2*half,0x637578)
+        for(const [index,tint] of [shadow,0xe8b427,red].entries())block(point,edge(3.57),level+2.96,(index-1)*2.86,.078,.33,2.86,tint)
+      }else details.camera(point,edge(4.91),level+.124,0,-side)
+      if(settings.quality>.8)details.person(point,edge(5.83),level+.124,.36,-side,roof?0xef7432:0x373b40,1)
+    }
+  }
   scene.userData.spectatorZones=reserved
   if(monza||track.id==='BE'){
     for(const [distance,side] of reserved)clearance.reserve(get(Math.round(distance/step)),side,bay*.5+2,25)
@@ -3876,6 +4006,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     block(tower,wall+8,27.86,0,0.31,0.39,0.31,red)
   }
   const postStep=Math.max(1,Math.round(6/step)),dune=new T.SphereGeometry(1,12,7)
+  const ardennes=track.id==='BE'?generator(27047):null
   const cityStyles=track.city?[true,false].map(residential=>{
     const map=cityFacade(residential)
     release.push(map)
@@ -3970,19 +4101,20 @@ export function surroundings(scene,path,offset,wall,settings={}){
     block(point,side*(rail+.06),1.88,0,.12,3.86,.087,shadow)
     block(point,side*(rail-.18),4.13,0,.092,.97,.081,shadow,side*.52)
   }
-  function monzaFence(index,point,side,edge){
+  const climbFence=distance=>francorchamps&&distance>=750&&distance<1260
+  function fenceCables(index,point,side,edge,climb){
     const nextIndex=index+postStep>=count?0:index+postStep,next=get(nextIndex)
     const [east,base,south]=offset(point,edge-side*.114,0)
     const [last,end,far]=offset(next,side*(wall-railInset(next,side)-.054),0)
     const forward=(last-east)*point.rz-(far-south)*point.rx
     const lateral=(last-east)*point.rx+(far-south)*point.rz
     const length=Math.hypot(forward,lateral),pitch=Math.atan2(end-base,length)
-    const frame={...point,x:east,y:base,z:south,bank:0,grade:0}
+    const frame={...point,x:east,y:base,z:south,bank:0,grade:0,width:track.width}
     for(const height of [1.23,2.51,3.63]){
-      piece(box,structure,frame,lateral/2,height+(end-base)/2,forward/2,.019,.022,Math.hypot(length,end-base),grey,-Math.atan2(lateral,forward),0,pitch)
-      if(nextIndex*step>=after+29&&nextIndex*step<=count*step-before-11){
+      piece(box,structure,frame,lateral/2,height+(end-base)/2,forward/2,climb?.021:.019,.022,Math.hypot(length,end-base),grey,-Math.atan2(lateral,forward),0,pitch)
+      if(!climbFence(nextIndex*step)&&nextIndex*step>=after+29&&nextIndex*step<=count*step-before-11){
         const endEdge=side*(wall-railInset(next,side))
-        block(next,endEdge-.032*side,height,0,.068,.112,.232,0x9ca7af)
+        block(next,endEdge-.032*side,height,0,climb?.076:.068,.112,.232,0x9ca7af)
         for(const shift of [-.076,.076])block(next,endEdge-.071*side,height,shift,.031,.048,.047,shadow)
       }
     }
@@ -3998,39 +4130,26 @@ export function surroundings(scene,path,offset,wall,settings={}){
     block(point,edge+side*.782,1.064,0,.231,.087,.217,grey)
     block(point,edge+side*.782,.238,0,.163,1.594,.166,steel)
   }
-  if(glen)for(let index=0;index<count;index++)for(const side of [-1,1]){
-    const station=index*step
-    const before=hasCatchFence(track.id,station-step/2,side),after=hasCatchFence(track.id,station+step/2,side)
-    if(before===after)continue
-    const point=get(index),rail=wall-railInset(point,side)
-    if(index%postStep!==0||!hasCatchFence(track.id,station,side))fencePost(point,side,rail)
-    block(point,side*(rail+.13),2.37,0,.104,2.91,.153,grey)
-    if(settings.quality<=.8)continue
-    for(const level of [1.14,2.41,3.72]){
-      block(point,side*(rail+.053),level,0,.226,.124,.245,steel)
-      for(const end of [-1,1])block(point,side*(rail-.069),level,end*.08,.036,.047,.048,grey)
-    }
-    block(point,side*(rail-.411),4.51,0,.146,.1,.167,steel,side*.52)
-  }
   for(let index=0;index<count;index+=postStep){
     const point=get(index),distance=index*step,serial=index/postStep
     const straight=distance<after+29||distance>count*step-before-(zandvoort?56:11)
     for(const side of [-1,1]){
       const fenced=hasCatchFence(track.id,distance,side),rail=wall-railInset(point,side)
-      if(fenced)fencePost(point,side,rail)
+      if(fenced&&!glen)fencePost(point,side,rail)
       if(martinsville||railInset(point,side)<0)continue
-      if(fenced&&!daytona&&straight&&settings.quality>.8){
+      const climb=climbFence(distance)
+      if(fenced&&!daytona&&(straight||climb)&&settings.quality>.8){
         const edge=side*(rail+.06),glen=track.id==='US5',tint=glen?0x6597ca:0x9ca7af
         const module=track.length/32
         const clearance=Math.abs((distance+module/2-14)%module-module/2)
         if(track.id!=='US6'||clearance>1.83){
-          if(monza)monzaFence(index,point,side,edge)
+          if(monza||francorchamps)fenceCables(index,point,side,edge,climb)
           for(const flange of [-1,1])block(point,edge+side*flange*.068,2.33,0,.022,2.72,.154,steel)
           block(point,edge,3.72,0,.186,.22,.204,grey)
           block(point,edge,1.11,0,.245,.173,.266,tint)
           block(point,edge-side*.476,4.51,0,.145,.091,.171,tint,side*.52)
           for(const height of [1.23,2.51,3.63]){
-            block(point,edge-side*.092,height,0,.068,.112,.232,tint)
+            block(point,edge-side*.092,height,0,climb?.076:.068,.112,.232,tint)
             for(const offset of [-.076,.076])block(point,edge-side*.131,height,offset,.031,.048,.047,shadow)
           }
           if(!concreteWall(track.id))for(const height of [.148,.442,.736]){
@@ -4040,6 +4159,19 @@ export function surroundings(scene,path,offset,wall,settings={}){
         }
       }
       if(reserved.some(([center,edge])=>edge===side&&Math.abs(distance-center)<21))continue
+      if(ardennes&&distance>757&&distance<1256){
+        const patch=.52+.26*Math.sin(distance*.041+side)+.2*Math.cos(distance*.079-side)
+        const edge=side>0?16:25
+        for(let tier=0;tier<3;tier++){
+          if(ardennes()>.47+.44*patch)continue
+          const setback=edge+tier*13+ardennes()*11
+          const height=8.6+3.84*tier+5.7*ardennes()+patch*2.76
+          const kind=ardennes()<.36+.21*tier?2:ardennes()<.53?1:0
+          const row=get(index+Math.round((ardennes()-.5)*6/step))
+          const [east,,south]=offset(row,side*(wall+setback),0)
+          if(!landmarkZone?.(east,south))trees.plant(row,side,wall+setback,{station:Math.round(distance*381+side*403+tier*1483),kind,height})
+        }
+      }
       if(landmarks.some(([center,edge,extent])=>(!edge||edge===side)&&Math.abs(distance-center)<extent+4))continue
       if(indy&&straight||nordschleife&&straight&&side===infield||daytona&&Math.min(distance,track.length-distance)<(side===1?623:310))continue
       if(glen&&Math.min(distance,track.length-distance)<(side===1?248:125))continue
@@ -4080,6 +4212,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
         if(serial%6===0&&clear(point,setback,widestWall+61))piece(dune,structure,point,setback,-3,0,28,6+random()*13,59,0xcea878)
       }else{
         if(daytona)continue
+        if(ardennes&&distance>757&&distance<1256)continue
         if(monza){
           const density=parkDensity(distance,side)
           const plant=(margin,jitter)=>trees.plant(get(index+Math.round((random()-.5)*jitter/step)),side,wall+margin,null,density)
@@ -4112,6 +4245,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     const reach=geo.userData.drawDistance??(geo.userData.crew?295:crowdMaterials.has(mat)?425:scene.fog.density>0.003?587:1050)
     mesh.computeBoundingSphere()
     if(geo.userData.terraceSupport)supports.push(mesh)
+    if(geo.userData.platformSupport)mesh.name='spa-platform-supports'
     if(grandstand!==null){
       if(!grandstands.has(grandstand))grandstands.set(grandstand,new T.Sphere())
       grandstands.get(grandstand).union(mesh.boundingSphere)
@@ -4125,9 +4259,34 @@ export function surroundings(scene,path,offset,wall,settings={}){
   if(laguna||glen||monza||track.id==='BE')scene.userData.fitWoodlandRoots=groundAt=>{
     for(const batch of distantBatches){
       const {geo,mesh}=batch
-      if(!geo.userData.woodland||!geo.userData.near)continue
+      const pillars=geo.userData.platformSupport
+      if(!pillars&&(!geo.userData.woodland||!geo.userData.near))continue
       let altered=false
       for(let index=0;index<mesh.count;index++){
+        if(pillars){
+          const plinth=index+1,plate=index+2
+          mesh.getMatrixAt(plinth,matrix)
+          let minimum=Infinity,maximum=-Infinity
+          for(const across of [-.5,.5])for(const depth of [-.5,.5]){
+            zero.set(across,0,depth).applyMatrix4(matrix)
+            const surface=groundAt(zero.x,zero.z)
+            maximum=Math.max(maximum,surface);minimum=Math.min(minimum,surface)
+          }
+          const top=maximum+.19,bottom=minimum-.31
+          matrix.elements[5]=top-bottom
+          matrix.elements[13]=(top+bottom)/2
+          mesh.setMatrixAt(plinth,matrix)
+          mesh.getMatrixAt(plate,matrix)
+          matrix.elements[13]=top+.032
+          mesh.setMatrixAt(plate,matrix)
+          mesh.getMatrixAt(index,matrix)
+          const level=matrix.elements[13]
+          matrix.elements[5]=level-top-.064
+          matrix.elements[13]=(level+top+.064)/2
+          mesh.setMatrixAt(index,matrix)
+          index=plate;altered=true
+          continue
+        }
         mesh.getMatrixAt(index,matrix)
         const transform=matrix.elements,ground=groundAt(transform[12],transform[14])
         if(!Number.isFinite(ground))continue

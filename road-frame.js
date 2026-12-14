@@ -29,3 +29,21 @@ export function roadFrame(point,yaw,frame){
   frame.roll=Math.atan2(frame.right,Math.sqrt(1+frame.forward**2))
   return frame
 }
+
+export function contactPlane(path,car,pose,scale,along,across){
+  const sine=Math.sin(pose.heading),cosine=Math.cos(pose.heading)
+  const front=car.wheels?.[0]?.[0]??car.width*.83,rear=car.wheels?.[1]?.[0]??car.width*.83
+  function ground(forward,right){
+    const distance=pose.station+(forward*cosine-right*sine)/scale
+    const side=pose.side+forward*sine+right*cosine
+    const station=distance/path.step,index=Math.floor(station),fraction=station-index
+    const first=path.get(index),next=path.get(index+1)
+    return (first.y-side*first.bank)*(1-fraction)+(next.y-side*next.bank)*fraction
+  }
+  const leftFront=ground(car.base/2,-front/2),rightFront=ground(car.base/2,front/2)
+  const leftRear=ground(-car.base/2,-rear/2),rightRear=ground(-car.base/2,rear/2)
+  const height=(leftFront+rightFront+leftRear+rightRear)*.25
+  const pitch=(leftFront+rightFront-leftRear-rightRear)/(2*car.base)
+  const roll=((rightFront-leftFront)/front+(rightRear-leftRear)/rear)*.5
+  return height+pitch*(along*cosine+across*sine)+roll*(across*cosine-along*sine)
+}

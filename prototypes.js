@@ -195,8 +195,8 @@ export function prototypes(config){
     grid(paint,156,18,(along,ratio)=>{
       const depth=mix(front,rear,along)
       return center(side,depth,mix(cutout(depth),1,ratio))
-    })
-    grid(paint,208,44,(along,ratio)=>crown(side,mix(front,rear,along),ratio))
+    }).name='coach-deck'
+    grid(paint,208,44,(along,ratio)=>crown(side,mix(front,rear,along),ratio)).name='coach-deck'
     grid(paint,27,12,(along,ratio)=>tip(side,along,ratio))
     for(const [start,end] of [[front,-axle-frontWheel.size],[-axle+frontWheel.size,axle-rearWheel.size],[axle+rearWheel.size,rear]]){
       grid(paint,Math.ceil(42*(end-start)),22,(along,ratio)=>flank(side,mix(start,end,along),ratio))
@@ -583,8 +583,8 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
     grid(lens,42,8,lamp);border(carbon,0.006,lamp,32,8)
     if(id===9){
       for(const nib of [.134,.422,.716]){
-        const claw=(along,ratio)=>lamp(nib+.114*ratio+(.098-.064*ratio)*along,.076+.847*ratio,.011)
-        grid(red,6,13,claw);border(ruby,.0022,claw,6,11)
+        const claw=(along,ratio,push=0)=>lamp(nib+.114*ratio+(.098-.064*ratio)*along,.076+.847*ratio,.011+push)
+        grid(red,6,13,claw);border(ruby,.0022,(along,ratio)=>claw(along,ratio,-.002),6,11)
       }
       const fin=(along,ratio)=>{
         const point=crown(side,mix(axle-0.276,rear,along),0.655-0.177*along)
@@ -617,7 +617,16 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
         const depth=mix(corner+0.041,rear-0.058,along),foot=center(side,depth,0)
         return [side*(0.009+0.033*(1-ratio)**3),mix(foot[1]-0.022,mix(cabinHeight+0.046,height-(id===9?0.371:0.085),along),ratio),depth]
       }
-      grid(id===7||id===10?carbon:paint,58,12,fin)
+      grid(id===7||id===10?carbon:paint,58,12,fin).name='prototype-fin'
+      if(side===1){
+        const close=(along,ratio,across)=>{
+          const point=fin(along,ratio)
+          point[0]*=2*across-1
+          return point
+        }
+        grid(carbon,58,3,(along,across)=>close(along,1,across))
+        for(const edge of [0,1])grid(carbon,3,12,(across,ratio)=>close(edge,ratio,across))
+      }
       trim(carbon,0.01,along=>fin(along,1),47)
       grid(stripe,43,4,(along,ratio)=>{
         const point=fin(along,.799+.052*ratio)
@@ -658,22 +667,31 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
   }
   if(!wing)return
   const wingLevel=height-(period?0.073:0.091),wingEnd=rear+(period?0.221:0.044)
+  const [chord,sweep,rise,camber,tip]=({
+    6:[.321,.036,.048,.031,.007],7:[.293,.019,.052,.027,.009],8:[.328,.042,.056,.034,.005],
+    10:[.278,.016,.049,.028,.004],11:[.337,.024,.043,.025,.002]
+  })[id]
   const aerofoil=(along,ratio,down=0)=>{
-    const across=2*along-1
-    return [across*wing,wingLevel+0.049*ratio-0.033*wave(ratio)-down*(0.009+0.022*wave(ratio)),wingEnd-0.311*(1-ratio)-0.034*across**2]
+    const across=2*along-1,curve=Math.max(0,wave(ratio))
+    const thickness=.004+.031*Math.sqrt(curve)*(1.21-.655*ratio)
+    return [across*wing,wingLevel+rise*ratio-camber*curve+tip*across**4-down*thickness,wingEnd-(chord-.013*across**4)*(1-ratio)-sweep*across**2]
   }
   for(const edge of [0,1]){
-    grid(period?paint:carbon,51,13,(along,ratio)=>aerofoil(along,ratio,edge))
-    trim(carbon,0.006,along=>aerofoil(along,edge),45)
+    grid(period?paint:carbon,51,17,(along,ratio)=>aerofoil(along,ratio,edge)).name=edge?'prototype-foil-lower':'prototype-foil-upper'
+    grid(carbon,51,3,(along,ratio)=>aerofoil(along,edge,ratio))
+    trim(carbon,edge?.0022:.004,along=>aerofoil(along,edge,.5),45)
   }
   if(!low)wingLettering(tools,pearl,['FERRARI','PORSCHE','TOYOTA',null,'AUDI','MAZDA'][id-6],aerofoil,wing)
   for(const side of [-1,1]){
     const plate=(along,ratio)=>{
-      const sweep=id===6?.091*ratio:id===7?.076*along**4:id===8?.063*(1-ratio):.013
-      const rise=id===10?.088*along**4:id===7?.052*(1-along)**5:.022*along
-      return [side*wing,wingLevel-(period?.089:.176)+(period?.132:.228)*ratio+rise*(1-ratio),wingEnd-.391+.361*along+sweep*(1-along)]
+      const bevel=id===6?.051*ratio:id===7?.049*along**4:id===8?.06*(1-ratio):.013
+      const lift=id===10?.088*along**4:id===7?.052*(1-along)**5:.022*along
+      const front=wingEnd-chord-sweep-.063+bevel
+      const back=wingEnd-sweep+.014+.012*(1-ratio)
+      const base=wingLevel-(period?.089:.176)+lift
+      return [side*wing,mix(base,wingLevel+rise+tip+.013,ratio),mix(front,back,along)]
     }
-    grid(period?paint:carbon,16,9,plate);border(carbon,0.007,plate,16,8)
+    grid(period?paint:carbon,16,12,plate).name='prototype-endplate';border(carbon,0.005,plate,16,12)
     if(!low){
       const bracket=(along,ratio)=>{
         const point=aerofoil(side>0?1:0,.122+.793*along,.432)
@@ -688,26 +706,39 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
         oval(inlet,[point[0]+side*.0035,point[1],point[2]],[.001,.0027,.0027])
       }
     }
-    const mount=(along,ratio)=>{
-      const point=rearFace(side,leg/half,0.948)
-      const target=aerofoil(0.5+side*leg/(2*wing),0.331+0.366*along,1)
-      point[0]=side*leg;point[2]-=0.416-0.214*along;point[1]-=0.041
+    const anchor=(along,offset,lift)=>{
+      const depth=rear-.416+.214*along,across=leg+offset
+      const inner=Math.abs(center(side,depth,1)[0])
+      if(across<=inner)return center(side,depth,across/inner,lift)
+      const outer=Math.abs(crown(side,depth,1)[0])
+      return crown(side,depth,(across-inner)/(outer-inner),lift)
+    }
+    const mount=(along,ratio,offset=0)=>{
+      const point=anchor(along,offset,-.009)
+      const target=aerofoil(0.5+side*(leg+offset)/(2*wing),0.331+0.366*along,.86)
       return blend(point,target,ratio)
     }
-    if(low)grid(carbon,11,17,mount)
+    if(low)grid(carbon,11,17,mount).name='prototype-wing-post'
     else{
-      const spine=(along,ratio,section)=>{
-        const point=mount(along,ratio)
-        point[0]+=section*(.005+.008*wave(along)+.004*(1-ratio))
-        return point
-      }
-      const shoe=(along,ratio)=>aerofoil(.5+(side*leg+.069*(ratio-.5))/(2*wing),.251+.536*along,1.126)
+      const spine=(along,ratio,section)=>mount(along,ratio,section*(.005+.008*wave(along)+.004*(1-ratio)))
+      const shoe=(along,ratio,under=1.126)=>aerofoil(.5+(side*leg+.069*(ratio-.5))/(2*wing),.251+.536*along,under)
+      const base=(along,ratio,lift=.006)=>anchor(-.067+1.134*along,.068*(ratio-.5),lift)
       grid(grate,16,5,shoe)
+      grid(carbon,16,5,base)
+      border(grate,.003,base,16,5)
       border(carbon,.0034,shoe,17,5)
       for(const edge of [0,1]){
-        grid(carbon,11,17,(along,ratio)=>spine(along,ratio,2*edge-1))
+        grid(carbon,11,17,(along,ratio)=>spine(along,ratio,2*edge-1)).name='prototype-wing-post'
         grid(carbon,3,17,(along,ratio)=>spine(edge,ratio,2*along-1))
-        for(const station of [.124,.876])oval(silver,shoe(station,.149+.702*edge),[.0045,.004,.005])
+        for(const along of [true,false]){
+          const count=along?16:5
+          grid(grate,count,3,(axis,ratio)=>shoe(along?axis:edge,along?edge:axis,mix(1.126,.94,ratio)))
+          grid(carbon,count,3,(axis,ratio)=>base(along?axis:edge,along?edge:axis,mix(.006,-.009,ratio)))
+        }
+        for(const station of [.124,.876]){
+          oval(silver,shoe(station,.149+.702*edge),[.0045,.004,.005])
+          oval(silver,base(station,.149+.702*edge),[.0045,.004,.005])
+        }
       }
     }
     for(const edge of [0,1])trim(carbon,0.009,ratio=>mount(edge,ratio),18)

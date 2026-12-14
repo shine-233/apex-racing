@@ -286,12 +286,48 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
   }
   if(surface){
     studio.background=new THREE.Color(0)
-    const layerTarget=new THREE.WebGLRenderTarget(2,1,{depthBuffer:false})
+    const layerTarget=new THREE.WebGLRenderTarget(2,4,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
       fragmentShader:`${window.modules.vehicleLayers}
+        float archSample(vec2 point,vec3 ray){
+          float side=gl_FragCoord.x<1.?-1.:1.;
+          vec4 hub=vec4(side*.78,.336,-1.325,.336);
+          vec3 start=vec3(side*.9,point.x,point.y-1.325);
+          vec3 dir=vec3(-side*ray.x,ray.yz);
+          vec2 interval=vec2(.4,2.);
+          float profile=2650.+4096.*(39.+64.*51.);
+          float shade=fixedArch(start-dir*.4,dir,hub,profile,interval);
+          return gl_FragCoord.y>2.?shade:interval.x-.4;
+        }
         void main(){
+          if(gl_FragCoord.y>3.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
+            vec4 lamp=vec4(side*.615,1664.+4096.*(45.+64.*39.),2310.+4096.*(40.+64.*49.),-.201);
+            vec4 rings=lampRings(lamp);
+            vec2 inner=vec2(side*.494,.832),outer=vec2(side*.718,.858);
+            gl_FragColor=1.-step(vec4(0.),vec4(ringDistance(rings,lamp,inner),
+              ringDistance(rings,lamp,inner+vec2(0.,.065)),
+              ringDistance(rings,lamp,vec2(side*.597,.845)),
+              ringDistance(rings,lamp,outer+vec2(0.,.082))));
+            return;
+          }
+          if(gl_FragCoord.y>2.){
+            vec3 grazing=vec3(0.,0.,1.);
+            gl_FragColor=vec4(archSample(vec2(.15,.374),grazing),
+                              archSample(vec2(.15,.375),grazing),
+                              archSample(vec2(.15,.376),grazing),
+                              archSample(vec2(.15,.39),grazing));
+            return;
+          }
+          if(gl_FragCoord.y>1.){
+            gl_FragColor=vec4(archSample(vec2(.15,.374),vec3(1.,0.,0.)),
+                              archSample(vec2(.2,0.),vec3(0.,0.,1.)),
+                              archSample(vec2(.2,.225),vec3(0.,1.,0.)),
+                              archSample(vec2(.336,0.),vec3(0.,.6,.8)));
+            return;
+          }
           vec4 front=vec4(0.),behind=vec4(0.);
           float first=3.,cutoff=3.;
           vehicleLayer(4.,vec3(1.),1.,front,behind,first,cutoff);
@@ -306,11 +342,14 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     layerSheet.frustumCulled=false
     layerScene.add(layerSheet)
     try{
-      const data=new Uint8Array(8)
+      const data=new Uint8Array(32)
       renderer.setRenderTarget(layerTarget)
       renderer.render(layerScene,camera)
-      renderer.readRenderTargetPixels(layerTarget,0,0,2,1,data)
-      result.layerOrder=Array.from(data)
+      renderer.readRenderTargetPixels(layerTarget,0,0,2,4,data)
+      result.layerOrder=Array.from(data.subarray(0,8))
+      result.archDepth=Array.from(data.subarray(8,16))
+      result.archEdge=Array.from(data.subarray(16,24))
+      result.lampRings=Array.from(data.subarray(24))
     }finally{
       renderer.setRenderTarget(null)
       layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
@@ -1832,7 +1871,8 @@ async function checkTiming(){
   body.userData.stopLens=tail.material
   body.add(tail)
   const headlamp=new THREE.BoxGeometry(.3,.08,.04,2).translate(.68,.64,-1.99)
-  body.add(new THREE.Mesh(headlamp,new THREE.MeshBasicMaterial({color:0xf3feff})))
+  const headMesh=new THREE.Mesh(headlamp,new THREE.MeshBasicMaterial({color:0xf3feff}))
+  body.add(headMesh)
   const underside=new THREE.BoxGeometry(1.6,.04,3.6).translate(0,.08,0).toNonIndexed()
   body.add(new THREE.Mesh(underside,new THREE.MeshStandardMaterial()))
   const pivot=new THREE.Group(),axle=new THREE.Group()
@@ -2508,6 +2548,16 @@ async function checkTiming(){
   const front=reflected.uniforms.vehicleHulls.value[0].headlamps
   assert.equal(front[0].w,0,'Absent headlamp should stay dark')
   const normal=front[1].z
+  tail.position.z=-.018
+  headMesh.matrixAutoUpdate=false
+  headMesh.matrix.makeTranslation(0,0,.025)
+  reflected.update(camera,2)
+  assert.ok(Math.abs(rightLamp.z-start+.018)<1e-6,'Tail lamp housing motion must update its reflection')
+  assert.ok(Math.abs(front[1].z-normal-.025)<1e-6,'Headlight housing motion must respect its local matrix')
+  tail.position.z=0
+  headMesh.matrixAutoUpdate=true
+  reflected.update(camera,2)
+  assert.ok(Math.abs(rightLamp.z-start)<1e-6&&Math.abs(front[1].z-normal)<1e-6,'Repaired lamp housings should return to their initial positions')
   headlamp.translate(0,0,.13)
   reflected.update(camera,2)
   assert.ok(Math.abs(front[1].z-normal-.13)<1e-6,'Front light deformation should move its reflection')
@@ -2637,6 +2687,7 @@ async function checkTiming(){
 
 function mockCanvas(){
   const context=new Proxy({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),
+    getImageData:(left,top,width,height)=>context.createImageData(width,height),
     createRadialGradient:()=>({addColorStop(){}})},{get:(target,name)=>target[name]??(()=>{})})
   globalThis.document={createElement:()=>({getContext:()=>context})}
 }
@@ -2653,13 +2704,25 @@ async function checkOpenings(){
   const {cars}=await import('./catalog.js')
   const {vehicle,dispose}=await import('./models.js')
   const {reflectionHulls}=await import('./reflection-hulls.js')
+  const {paintProbe}=await import('./reflections.js')
+  const {deformation}=await import('./crumple.js')
+  let faces=0
+  const renderer={domElement:new EventTarget(),shadowMap:{},xr:{enabled:false},coordinateSystem:THREE.WebGLCoordinateSystem,
+    getPixelRatio:()=>2,extensions:{has:()=>false},getRenderTarget:()=>null,getActiveCubeFace:()=>0,getActiveMipmapLevel:()=>0,
+    setRenderTarget(){},render(){faces++}}
+  const scene=new THREE.Scene(),road={x:0,y:0,z:0,rx:1,rz:0,bank:0}
   const camera=new THREE.PerspectiveCamera(45,16/9,.06,2600)
   camera.position.set(5,.65,0);camera.lookAt(0,.1,0);camera.updateMatrixWorld()
+  const low=process.argv.includes('--rival')
   const report=[]
-  for(const [id,front,rear] of [[34,.375,.393],[33,.387,.394],[6,.387,.387],[38,.329,.348]]){
-    const car=cars.find(item=>item.id===id),rig=vehicle(car,car.color,false)
+  for(const [id,front,rear,frontLiner,rearLiner] of [[34,.375,.393,.535,.558],[33,.387,.394,.465,.536],[6,.387,.387],[38,.329,.348,.456,.456]]){
+    const car=cars.find(item=>item.id===id),rig=vehicle(car,car.color,low)
+    const paint=new THREE.MeshStandardMaterial(),shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    const probe=paintProbe(renderer,{root:new THREE.Group(),finish:[paint]},2,[rig])
+    const rival={road,side:2.65},sim={car,road,rivals:[rival],clock:0}
     const profile=reflectionHulls([rig]),hull=profile.uniforms.vehicleHulls.value[0]
-    const mounts=rig.root.children.filter(child=>child.userData.getContactShadow)
+    const mounts=rig.root.children.filter(child=>child.isGroup&&child!==rig.body&&child.children[0]?.isGroup)
+    assert.equal(mounts.length,4,car.name+' must have four mounted wheel carriers')
     let peak=0,former=0,drift=0,turns=0,samples=0,edgeJump=0
     const initial=[]
     for(let frame=0;frame<=60;frame++){
@@ -2668,14 +2731,24 @@ async function checkOpenings(){
       rig.animate(0,0,false,Array.from({length:4},(_,index)=>({steer:index<2?steer:0,camber:-.04,bump:.02*Math.sin(frame*.34+index)})))
       rig.root.updateMatrixWorld(true)
       profile.update(camera,frame/60)
+      sim.clock=frame/60
+      probe.update(scene,true,sim)
+      if(!frame)paint.onBeforeCompile(shader)
+      const pose=shader.uniforms.trafficAfter.value[0]
+      assert.equal(pose.center.w,2,'Paint reflection must include a detailed vehicle profile')
       for(const [index,mount] of mounts.entries()){
         const hub=hull.hubs[index],axis=unpackAxle(THREE.Vector3,hull.axes[index])
+        const observed=pose.axes[index]
+        assert.equal(observed.x,hull.axes[index].x,'Paint and wet-road reflections must use identical arch shapes')
+        assert.ok(axis.distanceTo(unpackAxle(THREE.Vector3,observed))<1e-9,'Reflected steering must follow the same wheel carrier')
         const packed=Math.fround(hull.axes[index].x),radius=hub.w>1?hub.w%4096/4096:hub.w
         assert.ok(packed>1,car.name+' missing arch '+index)
         if(!frame)initial.push(packed)
         assert.equal(packed,initial[index],'Wheel arch must remain fixed to the bodyshell')
         const station=packed%4096*.0005*Math.sign(hub.z),width=radius+(Math.floor(packed/4096)%64)*.001
         const measured=mount.position.z<0?front:rear
+        const liner=mount.position.z<0?frontLiner:rearLiner
+        if(!low&&liner)assert.ok(Math.abs(.32+Math.floor(packed/262144)*.005-liner)<.002501,car.name+' wheel liner should follow the inner body plane')
         if(!frame)for(const travel of [1,2,4,6]){
           const feather=Math.min(.026,.008+.005*travel)
           let last=1
@@ -2706,7 +2779,82 @@ async function checkOpenings(){
     }
     assert.ok(peak<.0005&&former>.033&&drift>.012&&turns>0,car.name+' wheel-arch transition')
     assert.ok(edgeJump<.5,'Arch shading should not jump across the lip')
-    report.push({car:car.name,samples,formerShortfallMM:former*1000,hubMotionMM:drift*1000,steeringMisses:turns,peakMM:peak*1000,edgeJump})
+    let now=2000
+    Object.defineProperty(performance,'now',{value:()=>now,configurable:true})
+    try{
+      const pivot=mounts.find(mount=>mount.position.z<0),initialHeight=pivot.position.y
+      function advance(time,drop,visible=true,force=false){
+        const previous=faces
+        now=time;sim.clock=time/1000
+        pivot.visible=visible;pivot.position.y=initialHeight-drop
+        rig.root.updateMatrixWorld(true)
+        probe.update(scene,force,sim)
+        return faces-previous
+      }
+      assert.equal(advance(2000,0,true,true),6)
+      assert.equal(advance(2239,.025),0,'Wheel motion must obey the minimum capture interval')
+      assert.equal(advance(2240,.025),6,'A loaded flat tyre should refresh the reflection')
+      assert.equal(advance(2480,.015),0,'Small bumps should wait for the normal capture')
+      assert.equal(advance(2481,0),6,'Returning to normal height should refresh the reflection')
+      assert.equal(advance(2721,0,false),6,'A hidden wheel must vacate its reflection')
+      assert.equal(advance(2961,.025,false),0,'A hidden wheel must not trigger suspension updates')
+      assert.equal(advance(2962,0),6,'Visible wheels should return at the next capture')
+      rival.road={...road,z:-5}
+      assert.equal(advance(3202,0,true,true),6)
+      assert.equal(advance(3442,.025),0,'Front wheel motion on a leading car should wait for the normal capture')
+      pivot.position.y=initialHeight
+      rival.road=road
+      const brakeView=(time,left,right,force=false)=>{
+        rig.animate(0,0,false,[{brakeTemp:left},{brakeTemp:right}])
+        return advance(time,0,true,force)
+      }
+      assert.equal(brakeView(3700,80,80,true),6)
+      assert.equal(brakeView(3940,80,1100),0,'The opposite wheel must not trigger a capture through the car')
+      assert.equal(brakeView(3941,590,1100),0,'Faint disc heat should wait for a regular capture')
+      assert.equal(brakeView(3942,1100,1100),6,'A glowing disc on the visible side must refresh the reflection')
+      profile.update(camera,3.942)
+      const tray=hull.floorBox.clone()
+      for(const [index,mount] of mounts.entries()){
+        const radius=hull.hubs[index].w
+        const wheel=index%2?mount:mount.children[0]
+        wheel.visible=false
+        profile.update(camera,3.943)
+        assert.ok(hull.hubs[index].w<0&&hull.axes[index].x===initial[index],'The hidden wheel must leave its body opening intact')
+        assert.equal(hull.brakeGlow.getComponent(index),0,'Removing a wheel must also remove the reflected disc emission')
+        assert.deepEqual(hull.floorBox,tray,'Removing a wheel must leave the floor in place')
+        wheel.visible=true
+        profile.update(camera,3.944)
+        assert.equal(hull.hubs[index].w,radius,'Restoring the wheel must restore its original radius')
+      }
+      assert.equal(brakeView(4181,80,80),0,'Disc cooling must obey the minimum interval')
+      assert.equal(brakeView(4182,80,80),6,'The cooled disc should no longer illuminate the reflected wheel')
+    }finally{delete performance.now}
+    probe.dispose();paint.dispose()
+    const damage=deformation(rig.body,car)
+    const bodyPaint=rig.body.children.find(mesh=>mesh.isMesh&&mesh.material===rig.finish[1])
+    const original=bodyPaint.geometry.attributes.position.array.slice()
+    let strikeMM=0
+    for(const right of [0,1]){
+      damage.dent({total:1,front:.72,rear:.72,right,left:1-right})
+      profile.update(camera,2+right)
+      const shifted=bodyPaint.geometry.attributes.position.array
+      let probes=0
+      for(let index=0;index<original.length;index+=3){
+        const east=original[index],height=original[index+1],station=original[index+2]
+        const [track,,radius]=car.wheels[station<0?0:1]
+        if(east*(right?1:-1)<track*.5||height<.14||height>radius)continue
+        if(Math.abs(Math.abs(Math.abs(station)-car.base*.5)-radius-.035)>.012)continue
+        strikeMM=Math.max(strikeMM,1000*Math.hypot(shifted[index]-east,shifted[index+1]-height,shifted[index+2]-station))
+        probes++
+      }
+      assert.ok(probes>50,'Missing sill edge samples after impact')
+      assert.deepEqual(hull.axes.map(axis=>axis.x),initial,'A minor lip displacement must not move the entire wheel arch')
+      damage.restore()
+      profile.update(camera,2.5+right)
+      assert.deepEqual(hull.axes.map(axis=>axis.x),initial,'Repair must leave the arch in its fitted position')
+    }
+    assert.ok(strikeMM<.5,'A dent moved the lip beyond the fixed arch tolerance')
+    report.push({car:car.name,samples,formerShortfallMM:former*1000,hubMotionMM:drift*1000,steeringMisses:turns,peakMM:peak*1000,edgeJump,strikeMM})
     dispose(rig.root)
   }
   console.table(report)
@@ -2973,8 +3121,9 @@ async function checkLamps(){
   mockCanvas()
   const {vehicle,dispose}=await import('./models.js')
   const camera=new PerspectiveCamera()
-  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,openings=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0
+  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,openings=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0,rings=0,swept=0
   for(const low of [true,false])for(const car of cars){
+    if(process.argv.includes('--rings')&&![28,33,34,36].includes(car.id))continue
     const rig=vehicle(car,car.color,low)
     const damage=deformation(rig.body,car),key=car.name+(low?' rival':' player')
     const wipers=rig.body.userData.wipers
@@ -3030,13 +3179,44 @@ async function checkLamps(){
       profile.update(camera)
       assert.deepEqual(sample(),expected,key+' lamp positions depend on lookup order')
       for(const [slot,lamp] of [...headlamps,...lamps].entries()){
-        const source=expected[slot],profile=Math.fround(lamp.w)
+        const source=expected[slot],profile=Math.abs(Math.fround(lamp.w))
         const radius=profile<1?profile:profile%2048/2048
         assert.ok(Math.abs(radius-source.w)<.000245,key+' lens profile half width')
-        assert.ok(lamp.x===source.x&&lamp.y===source.y&&lamp.z===source.z,key+' lens profile center')
+        if(lamp.y<0){
+          const packed=-Math.fround(lamp.y),center=packed%4096*.0005
+          const rise=(Math.floor(packed/4096)%128-64)*.002
+          const band=Math.floor(packed/524288)*.002
+          assert.ok(slot<2&&lamp.x===source.x&&lamp.z===source.z&&Math.abs(center-source.y)<.000251,key+' swept headlamp center')
+          assert.ok(Math.abs(rise)>=.022&&band>=.014&&band<headLamps(rig.body).heights.getComponent(slot),key+' swept headlamp dimensions')
+          if(!impact&&[34,38,48,50].includes(car.id))assert.ok(Math.sign(lamp.x)*rise>.035,key+' upward headlamp sweep')
+        }else if(lamp.w<0){
+          const shape=Math.fround(lamp.y),extent=Math.fround(lamp.z)
+          const inside=Math.floor(extent/4096)%64*.002,outside=Math.floor(extent/262144)*.002
+          const offset=(Math.floor(shape/4096)%64-32)*.002,hole=Math.floor(shape/262144)/63
+          const height=shape%4096*.0005
+          assert.ok(slot===2||slot===4,key+' ring only on outer rear lamps')
+          assert.ok(lamp.x===source.x&&Math.abs(height-source.y)<.066&&Math.abs(extent%4096*.001-source.z)<.000501,key+' ring placement')
+          assert.ok(inside>=.04&&inside+outside<=radius+.002&&hole>=.39&&hole<.91,key+' annular lens dimensions')
+          if(!impact&&car.id===36){
+            assert.ok(Math.abs(inside-.081)<.003&&Math.abs(outside-.098)<.003,key+' two distinct GT-R ring sizes')
+            assert.ok(Math.abs(offset-.026)<.0025,key+' GT-R vertical lamp offset')
+          }
+          if(!impact&&car.id===34){
+            assert.ok(Math.abs(Math.abs(lamp.x)-.736)<.0005&&Math.abs(height-.769)<.0005,key+' Italia ring center')
+            assert.ok(Math.abs(inside-.083)<.0011&&outside===0&&Math.abs(inside*hole-.061)<.002,key+' Italia annulus')
+          }
+        }else assert.ok(lamp.x===source.x&&lamp.y===source.y&&lamp.z===source.z,key+' lens profile center')
       }
       assert.ok(headlamps.every(lamp=>front?lamp.w>0:lamp.w===0),key+' headlamp bounds')
-      assert.ok(lamps.some(lamp=>lamp.w>0),key+' tail lamp bounds')
+      assert.ok(lamps.some(lamp=>lamp.w!==0),key+' tail lamp bounds')
+      if([6,7,15,27,33,38,47,48,50,53,60,61].includes(car.id)){
+        const bar=expected[3]
+        for(const corner of [expected[2],expected[4]]){
+          assert.ok(Math.abs(Math.abs(corner.x-bar.x)-corner.w-bar.w)<.0005,key+' unbroken rear light bar')
+          assert.ok(Math.abs(corner.y-bar.y)<.09,key+' lamp bar alignment')
+        }
+      }
+      if([34,36].includes(car.id))assert.ok(expected[4].x-expected[4].w-expected[3].w>.14,key+' leave the separate light clusters apart')
       const packed=Math.fround(headHeight.z)
       assert.deepEqual([packed%4096,Math.floor(packed/4096)],[-1,1].map(side=>front?Math.round(lampPower(impact,side,true)*4095):0),key+' headlamp power')
       assert.deepEqual([color.w,lampHeight.w],[-1,1].map(side=>front?lampPower(impact,side):rig.body.userData.stopLens.color.r),key+' tail lamp power')
@@ -3054,6 +3234,12 @@ async function checkLamps(){
       }
     }
     verify(pristine)
+    if([34,38,48,50].includes(car.id))assert.ok(headlamps.every(lamp=>lamp.y<0),key+' swept headlight shape')
+    swept+=headlamps.filter(lamp=>lamp.y<0).length
+    if([28,34,36].includes(car.id))assert.ok(lamps[0].w<0&&lamps[2].w<0,key+' annular taillights')
+    if(car.id===33)assert.ok(lamps.every(lamp=>lamp.w>=0),key+' continuous light bar')
+    if(car.id===34||car.id===36)assert.ok(Math.abs(lamps[1].y-(car.id===34?.853:1.041))<.001&&lampHeight.y<.02,key+' upper brake strip position')
+    for(const lamp of lamps)if(lamp.w<0)rings+=Math.fround(lamp.z)>=262144?2:1
     if(!front){
       const resting=color.w
       assert.ok(resting<.1,key+' formula rain lamp should stay dark while braking on dry tyres')
@@ -3167,6 +3353,7 @@ async function checkLamps(){
       const forward=new Vector3(1,0,0).transformDirection(mount.matrixWorld)
       const reflected=unpackAxle(Vector3,axes[index]).transformDirection(rig.body.matrixWorld)
       if(axes[index].x>1){
+        assert.notEqual(car.type,'F',key+' open-wheel car should not use a closed wheel arch')
         const packed=Math.fround(axes[index].x)
         assert.ok(Math.abs(packed%4096*.0005-Math.abs(mount.position.z))<.000251,key+' fitted wheel station')
         openings++
@@ -3211,7 +3398,7 @@ async function checkLamps(){
     dispose(rig.root);models++
     if(front)headlights++
   }
-  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings})
+  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept})
 }
 
 async function checkOcclusion(){
@@ -3684,7 +3871,7 @@ async function run(){
   if(process.argv.includes('--resources'))return checkResourceLifecycle()
   if(process.argv.includes('--budget'))return checkBudget()
   if(process.argv.includes('--race-recovery'))return checkRaceRecovery()
-  if(process.argv.includes('--lamps'))return checkLamps()
+  if(process.argv.includes('--lamps')||process.argv.includes('--rings'))return checkLamps()
   if(process.argv.includes('--timing'))return checkTiming()
   const bundle=await build({stdin:{resolveDir:__dirname,contents:`
     import * as THREE from 'three'
@@ -3923,6 +4110,9 @@ async function run(){
       assert.ok(result.splitDepth.nearRed>100&&result.splitDepth.farBlue>100,'Both reflected depth planes should remain visible')
       assert.equal(result.splitDepth.mixed,0,'The reflection filter must not mix objects at different depths')
       assert.deepEqual(result.layerOrder.slice(0,4),result.layerOrder.slice(4),'Reflection layers must not depend on insertion order')
+      assert.ok(result.archDepth.every((channel,index)=>Math.abs(channel/255-[.325,.375,.436,.375][index%4])<=1/255),'The wheel opening must clip both sides at the inner liner, sill edge and curved crown')
+      assert.ok(result.archEdge.every((channel,index)=>Math.abs(channel-[255,255,248,0][index%4])<=1),'Grazing the sill must not open a bright seam inside the wheel arch')
+      assert.deepEqual(result.lampRings,[0,255,0,255,0,255,0,255],'Both sides must retain the unlit lamp cores and the gap between rings')
       assert.ok(result.layerOrder.every((channel,index)=>Math.abs(channel-[64,191,0,128][index%4])<=1),'A partially covered vehicle edge should reveal the next surface without background leakage')
       for(const ratio of [1,1.35,2]){
         const {red,blue}=result['contact'+ratio]

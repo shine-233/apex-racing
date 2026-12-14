@@ -117,7 +117,7 @@ export function nsxr(config){
     grid(reflector,15,8,signal);border(ruby,0.005,signal,15,8)
     if(!low)for(let rib=1;rib<9;rib++)trim(silver,0.0012,ratio=>signal(rib/9,ratio,0.003),9)
     const brake=(along,ratio,push=0)=>rear(0.5+side*(0.207+0.174*along),0.091+0.66*ratio,0.007+push)
-    grid(red,20,9,brake);border(ruby,0.0034,brake,16,9)
+    grid(red,20,9,brake);border(ruby,0.0034,(along,ratio)=>brake(along,ratio,-0.0025),16,9)
     if(!low)for(let rib=1;rib<14;rib++)trim(ruby,0.0009,ratio=>brake(rib/14,ratio,0.001),9)
     const marker=(around,ratio,push=0)=>rear(0.5+side*(0.438+0.032*ratio*Math.cos(2*Math.PI*around)),0.408+0.358*ratio*Math.sin(2*Math.PI*around),0.008+push)
     grid(ember,39,6,marker);trim(ruby,0.004,around=>marker(around,1,0.003),36)

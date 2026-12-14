@@ -55,7 +55,7 @@ const roadMarkings={
   31:['GOODYEAR','ZR'],
   32:[pilot4s,'R'],
   33:['MICHELIN   PILOT SPORT CUP 2 R','ZR','(102Y)','(109Y)'],
-  34:['RADIAL   TUBELESS','ZR'],
+  34:['PIRELLI   P ZERO','ZR','(88Y)','(105Y) XL F'],
   35:['BRIDGESTONE   POTENZA SPORT','ZR','(99Y)','(111Y)'],
   36:['DUNLOP   SP SPORT MAXX GT600 DSST CTT','ZRF','101Y','104Y'],
   37:['MICHELIN   PILOT SUPER SPORT','ZR','(96Y) ★','(100Y) ★'],
@@ -283,7 +283,18 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
     brush.fillStyle=slickLabels[kind]?'#dbd8bf':kind==='classic'?'#c9c3ac':'#38383b';brush.fillText(text,center,465,limit)
   }
   for(const interval of [0,width/2]){
-    const legend=rainSide?(kind==='prototype'?'WET   ENDURANCE':'WET   GT3'):supplier??slickLabels[kind]??(kind==='classic'?'COMPETITION':'RADIAL    TUBELESS')
+    if(kind==='historic'&&supplier){
+      const [maker,compound=maker]=supplier.split('   ')
+      brush.save()
+      brush.translate(interval+512,0)
+      brush.scale(1.75,1)
+      stamp(interval?compound:maker,0,48,306)
+      brush.restore()
+      brush.font='bold 13px Arial, sans-serif'
+      brush.fillStyle='#525153';brush.fillText(label,interval+97,465,143)
+      continue
+    }
+    const legend=rainSide?(kind==='prototype'?'WET   ENDURANCE':supplier==='EP9   SLICK'?'EP9   WET':'WET   GT3'):supplier??slickLabels[kind]??(kind==='classic'?'COMPETITION':'RADIAL    TUBELESS')
     stamp(label,interval+265,kind==='road'&&label.length>20?20:25)
     const [maker,model]=kind==='road'?legend.split('   '):[]
     if(model&&maker!=='RADIAL'){
@@ -324,6 +335,43 @@ function wetCrown(face,radius,wide){
   return [...inside,[radius,0,238],...half]
 }
 
+function historicSection(face,radius,rim,bead,tread){
+  const bulge=face-bead,rounding=tread?face-tread*0.0127:0.027+bulge*0.45
+  const wall=[
+    [rim-0.004,bead,512],[rim+0.009,bead+bulge*0.23,505],[rim+0.02,bead+bulge*0.58,497],
+    [rim+0.04,bead+bulge*0.86,487],[(radius+rim)/2,face,465],
+    [radius-0.048,face-rounding*0.055,447],[radius-0.034,face-rounding*0.16,438],[radius-0.019,face-rounding*0.35,430],
+    [radius-0.008,face-rounding*0.67,422],[radius-0.002,face-rounding,414],[radius-0.0006,(face-rounding)*0.63,345]
+  ]
+  const inner=wall.map(([size,offset,row])=>[size,-offset,row>=465?(512-row)*11/47:476-row])
+  return [...inner,[radius,0,238],...wall.reverse()]
+}
+
+function letteringIntegral(canvas){
+  const rows=48,columns=width/4+1
+  const pixels=canvas.getContext('2d').getImageData?.(0,441,width,rows)?.data
+  if(!pixels)return null
+  const data=new Uint16Array(columns*rows*2)
+  const rubber=new T.Color(0x1a1a1c).r,ink=new T.Color(0xdbd8bf).r
+  const coverage=Float32Array.from({length:256},(_,value)=>{
+    const linear=T.ColorManagement.toWorkingColorSpace(new T.Color(value/255,0,0),T.SRGBColorSpace)
+    return T.MathUtils.clamp((linear.r-rubber)/(ink-rubber),0,1)
+  })
+  for(let half=0;half<2;half++)for(let row=2;row<rows-2;row++){
+    const start=4*(row*width+half*width/2),offset=(half*rows+row)*columns
+    let integral=0
+    for(let column=1;column<columns;column++){
+      const pixel=start+(column-1)*8
+      integral+=coverage[pixels[pixel]]+coverage[pixels[pixel+4]]
+      data[offset+column]=T.DataUtils.toHalfFloat(integral)
+    }
+  }
+  const table=new T.DataTexture(data,columns,rows*2,T.RedFormat,T.HalfFloatType)
+  table.minFilter=table.magFilter=T.LinearFilter
+  table.needsUpdate=true
+  return table
+}
+
 export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bead=face-0.01,id,end,raceSupplier){
   const widthMM=Math.round(face*2000),aspect=Math.round((radius-rim)*1000/widthMM*20)*5
   const scale=kind==='prototype'?10:1
@@ -331,18 +379,29 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const rating=end?rear:primary
   const pattern=id===36?(end?nismoRear:nismoFront):patterns.get(supplier)??radial
   const service=rating?`  ${rating}`:''
-  const label=kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?`${widthMM/scale}/${Math.round(radius*2000/scale)}-${inches}`:`${widthMM}/${aspect}  ${speed}${inches}${service}`
+  const nominalTread=id===3?(end?16.3:11.75):0
+  const racingSize=`${widthMM/scale}/${Math.round(radius*2000/scale)}${id===50?' R':'-'}${inches}`
+  const label=nominalTread?`${nominalTread} - ${inches}`:kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?racingSize:`${widthMM}/${aspect}  ${speed}${inches}${service}`
   if(!markings.has(rubber))markings.set(rubber,{maps:new Map(),profiles:new Map(),count:0})
   const set=markings.get(rubber)
   const map=mould(set.maps,label,kind,supplier,pattern)
   const compound=new T.MeshStandardMaterial({roughness:0.76,bumpScale:0.008,side:T.DoubleSide})
   attachMap(compound,map)
+  if(kind==='historic'){
+    set.lettering??=letteringIntegral(map.image)
+    if(set.lettering)compound.userData.periodInk={value:set.lettering}
+  }
   set.count++
   compound.addEventListener('dispose',function release(){
     compound.removeEventListener('dispose',release)
     attachMap(compound,null)
     delete compound.userData.setRain
+    delete compound.userData.periodInk
     if(--set.count)return
+    if(set.lettering){
+      set.lettering.dispose()
+      set.lettering.image.data=null
+    }
     for(const texture of set.maps.values()){
       texture.image.width=0
       texture.image.height=0
@@ -351,7 +410,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
     set.profiles.clear()
     markings.delete(rubber)
   })
-  contactPatch(compound,radius,rim,face,side,rim,kind==='road'?pattern.depth:0)
+  contactPatch(compound,radius,rim,face,side,rim,kind==='road'?pattern.depth:0,speed==='ZRF'?0.58:1)
   compound.userData.wearPits=!!slickLabels[kind]
   const mount=new T.Group()
   axle.add(mount)
@@ -365,6 +424,12 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const profileKey=[kind,radius,rim,bead,face,supplier].join('|')
   if(!swappable&&set.profiles.has(profileKey)){
     install(set.profiles.get(profileKey))
+    return compound
+  }
+  if(kind==='historic'){
+    const geometry=shapeTyre(historicSection(face,radius,rim,bead,nominalTread),kind,radius,pattern)
+    set.profiles.set(profileKey,geometry)
+    install(geometry)
     return compound
   }
   const flare=Math.max(0,bead-face),middle=(radius+rim)/2

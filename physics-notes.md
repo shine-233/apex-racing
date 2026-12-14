@@ -102,15 +102,27 @@
 
 | 项目 | 公开数值 | 游戏结果 | 差值 |
 |---|---:|---:|---:|
-| Nevera 0–100 km/h，扣除一英尺 | 1.81 s | 1.811 s | +0.001 s |
-| Nevera 0–300 km/h，扣除一英尺 | 9.22 s | 9.201 s | −0.019 s |
-| Nevera 极速 | 412 km/h | 409.2 km/h | −2.8 km/h |
+| Nevera 0–100 km/h，扣除一英尺 | 1.81 s | 1.810 s | 0.000 s |
+| Nevera 0–300 km/h，扣除一英尺 | 9.22 s | 9.244 s | +0.024 s |
+| Nevera 极速 | 412 km/h | 409.3 km/h | −2.7 km/h |
 | IONIQ 5 N 0–100 km/h | 3.4 s | 3.386 s | −0.014 s |
 | IONIQ 5 N 极速 | 260 km/h | 259.0 km/h | −1.0 km/h |
 
 Nevera 的静止起步 0–100 km/h 游戏用时 2.018 秒，行驶第一英尺约用时 0.208 秒。模型采用 120 kWh 和系统峰值 1408 kW。官网另列出前电机各 226 kW、后电机各 450 kW，四者合计为 1352 kW，与系统峰值有差异。游戏按前后电机列出的功率比例分配系统峰值。单电机功率存在近似，未模拟详细的电机效率图。
 
-IONIQ 5 N 采用 84 kWh、前 175 kW、后 303 kW 设置。常规回收上限设为 0.6 g，ABS 介入时降至 0.2 g。模拟中以 21 m/s 开始，42% 制动请求得到 0.594 g 回收，完全制动触发 ABS 时得到 0.200 g 回收。摩擦制动补充剩余减速度。游戏持续提供峰值驱动工况并受电量和温度限制，未模拟短时增压按钮的冷却周期。各表加速数据用于参数调校，没有独立的道路测试验证。
+[Rimac 发布资料](https://www.rimac-newsroom.com/press-releases/rimac-automobili/rimac-nevera-takes-the-hypercar-market-by-storm)给出电机再生制动最大功率 300 kW。模型把它作为四轮回收机械功率之和的上限。按 81% 综合回收效率换算，温度、电量和附着条件允许时，电池最多收到 243 kW。剩余制动功由摩擦制动承担。
+
+IONIQ 5 N 的 84 kWh 电池驱动前后两台电机。[美规 2025 年规格](https://www.caranddriver.com/hyundai/ioniq-5-n/specs/2025/hyundai_ioniq-5-n_hyundai-ioniq-5-n_2025)列出常规功率前 166 kW、后 282 kW，轮距 65.6 / 65.8 英寸，路缘间回转直径 40.7 ft。轮胎为 275/35R21。按 Hyundai N 官方说明，增压时前后电机分别为 175 kW 和 303 kW，持续 10 秒，之后至少冷却 10 秒。游戏在油门超过 94%、电量高于 14%、温度低于 55 °C 时自动触发，触发条件和按 90.5% 效率估算的电池放电上限为模拟设定。
+
+IONIQ 5 N 常规回收上限设为 0.6 g，ABS 介入时降至 0.2 g。模拟中以 21 m/s 开始，42% 制动请求得到 0.594 g 回收，完全制动触发 ABS 时得到 0.200 g 回收。摩擦制动补充剩余减速度。各表加速数据用于参数调校，没有独立的道路测试验证。
+
+`node work/performance.cjs --ev-limits` 在 60、120、240 Hz 下核对增压周期、回收上限、玩家和对手的电机可用功率。六款纯电车低于 14% 电量时开始限功率，低于 2% 时再乘以剩余电量与 2% 之比的平方根，电量耗尽后停止驱动。高速区功率上限按 Nevera 在 40–64 m/s 降至峰值的 77.2%、SU7 Ultra 在 27–41 m/s 降至 76%、Model S Plaid 在 28–44 m/s 降至 95.4% 估算。这些曲线按直线成绩调校，尚未取得原厂转速和电压对应的测功数据。
+
+## 蔚来 EP9
+
+[蔚来中文性能页](https://www.nio.cn/ep9-experience)列出 54 kWh 双侧电池、1000 kW 四电机、6334 N·m 轮端总扭矩和 4.283 减速比。[英文规格](https://www.nio.com/en_US/ep9-experience)将 320/705 R19 列为比赛光头胎，295/35 R21 列为展示胎。游戏选用前者，按直径 705 mm 计算车轮转速和轮端牵引力。雨地模式开局改用雨胎，沿用相同尺寸。前后轮距、四台电机等分额定功率与雨胎性能均为游戏估算。
+
+厂方列出最高时速 313 km/h、最大下压力 24019 N，未在上述页面明确最大下压力对应的车速。模拟将该点暂设在 313 km/h 高下压力状态，在高速直线逐渐切换到低阻状态。风阻面积、下压力前后分配和尾翼响应为游戏设定。`node work/performance.cjs --ev-limits` 在 60、120 和 240 Hz 下记录的静止起步 0–200 km/h 均为 7.133 秒，厂方为 7.1 秒。模型在 28 到 44 m/s 之间将可用功率上限逐步降到额定值的 67.5%，再叠加轮端扭矩、温度和电量限制。此曲线按加速时间拟合，实际轮端输出会低于电机额定功率，未验证逐转速测功曲线。
 
 ## Porsche Taycan Turbo GT
 
@@ -119,7 +131,7 @@ IONIQ 5 N 采用 84 kWh、前 175 kW、后 303 kW 设置。常规回收上限设
 | 项目 | 公开数值 | 游戏结果 | 差值 |
 |---|---:|---:|---:|
 | 0–100 km/h | 2.2 s | 2.25 s | +0.05 s |
-| 0–200 km/h | 6.4 s | 6.29 s | −0.11 s |
+| 0–200 km/h | 6.4 s | 6.31 s | −0.09 s |
 | 极速 | 305 km/h | 303.8 km/h | −1.2 km/h |
 
 游戏按常规 580 kW、弹射阶段 760 kW、起步头两秒 815 kW 设置功率上限。超车增压阶段在常规功率基础上增加 120 kW，持续 10 秒。电池容量 105 kWh，回收上限 400 kW。车速接近零且油门超过 94% 时自动请求弹射，行驶中满足条件时自动请求超车增压。模型的弹射总时长 7 秒、弹射与增压冷却计时 17 和 30 秒为游戏估算。厂方还给出最大下压力 220 kgf，游戏假设该数值对应 305 km/h。
@@ -136,9 +148,9 @@ IONIQ 5 N 采用 84 kWh、前 175 kW、后 303 kW 设置。常规回收上限设
 | 458 Italia 干地 120 Hz | 3.48 s | 10.35 s | 32.11 m | 323.3 km/h |
 | 458 Italia 干地 240 Hz | 3.48 s | 10.34 s | 32.17 m | 323.3 km/h |
 | 458 Italia 湿地 120 Hz | 4.99 s | 11.96 s | 43.36 m | 322.0 km/h |
-| SU7 Ultra 干地 120 Hz | 2.10 s | 5.76 s | 30.54 m | 348.3 km/h |
-| SU7 Ultra 干地 240 Hz | 2.10 s | 5.76 s | 30.59 m | 348.3 km/h |
-| SU7 Ultra 湿地 120 Hz | 2.77 s | 6.58 s | 41.33 m | 348.3 km/h |
+| SU7 Ultra 干地 120 Hz | 2.10 s | 5.77 s | 30.53 m | 348.4 km/h |
+| SU7 Ultra 干地 240 Hz | 2.10 s | 5.77 s | 30.59 m | 348.4 km/h |
+| SU7 Ultra 湿地 120 Hz | 2.77 s | 6.62 s | 41.33 m | 348.4 km/h |
 
 `node work/performance.cjs --fleet` 对每台车独立模拟 100 秒全油门直线加速，将模拟峰速与车库输入的目标车速对照。目标车速也参与齿比和限速计算，因此该测试只能验证程序内部的一致性。
 
@@ -168,6 +180,7 @@ IONIQ 5 N 采用 84 kWh、前 175 kW、后 303 kW 设置。常规回收上限设
 | [2021 BMW M3 Competition](https://www.caranddriver.com/bmw/m3-2021) | 149.2 / 150 | 300.8 / 297 | 1.01 / 1.03 |
 | [2022 Cadillac CT5-V Blackwing 手动](https://www.caranddriver.com/cadillac/ct5-v-blackwing-2022) | 156.8 / 154 | 316.2 / 321 | 1.01 / 1.02 |
 | [2025 Porsche Taycan Turbo GT](https://www.caranddriver.com/porsche/taycan-2025) | 140.1 / 141 | 282.3 / 274 | 1.07 / 1.08 |
+| [2021 Tesla Model S Plaid](https://www.caranddriver.com/reviews/a38423992/2021-tesla-model-s-plaid-by-the-numbers/) | 145.5 / 150 | 293.7 / 284 | 1.08 / 1.08 |
 | [2025 Hyundai IONIQ 5 N](https://www.caranddriver.com/hyundai/ioniq-5-n-2025) | 151.8 / 153 | 306.4 / 304 | 0.96 / 0.96 |
 | [2019 Lamborghini Urus](https://www.caranddriver.com/lamborghini/urus-2021) | 150.4 / 149 | 302.9 / 未列出 | 1.03 / 1.02 |
 | [2022 Porsche Cayenne Turbo GT Coupe，旧年款对照](https://www.caranddriver.com/porsche/cayenne-coupe-2022) | 150.7 / 151 | 303.7 / 301 | 1.04 / 1.05 |
@@ -227,6 +240,17 @@ RB19、W11 和 SF-24 在 31 条赛道共使用 67 个减阻区，其中 25 个�
 
 ## 直线加速标定
 
+[本田日文档案](https://global.honda/jp/F1/machine/1988_McLarenHondaMP44/)列出 1988 McLaren MP4/4 车重 540 kg，搭载 1494 cc RA168E V6 双涡轮发动机和六挡变速箱，最高转速 12300 rpm。[本田工程师的 SAE 技术论文摘要](https://doi.org/10.4271/890877)给出增压限制 2.5 bar 和最大功率 504 kW（685 PS）。[迈凯伦历史回顾](https://www.mclaren.com/racing/heritage/formula-1/cars/1988-formula-1-mclaren-mp4-4/)写为 2.8 bar，游戏采用本田论文与[英文档案](https://global.honda/en/F1/machine/1988_McLarenHondaMP44/)一致的 2.5 bar，按绝对压力处理。以 1 bar 环境压力估算未增压功率份额 40%。模拟功率峰值设在 11500 rpm，扭矩曲线、换挡时间、涡轮惯性和进气压力响应均为估算。
+
+MP4/4 分开计算涡轮转速和进气压力，收油时进气压力下降比涡轮减速快。`node work/performance.cjs --classic-formula` 将一挡转速固定在红线的 93%，全油门 3 秒后升入二挡。120 Hz 下，从开始换挡约 0.31 秒后恢复到最大增压的 75.7%。随后松开油门 1 秒，再加速 0.15 秒后恢复到 28.4%。自然吸气的 Lotus Type 79 作为对照。两车后轮驱动力参考轮荷分配，出现额外空转时将部分扭矩转向空转较少的车轮，未模拟差速器内部摩擦片和锁止角。
+
+下列数值均为模拟设定或游戏结果。两车缺少分赛道实车齿比和测功曲线。干地起步开启辅助，计时从静止开始。
+
+| 车型 | 挡位齿比 | 主减速比 | 有效半径 m | 0–100 km/h 秒 | 0–200 km/h 秒 | 峰速 km/h |
+|---|---|---:|---:|---:|---:|---:|
+| MP4/4 | 4.00、2.94、2.29、1.85、1.55、1.33 | 3.30 | 0.321 | 3.19 | 6.62 | 332.0 |
+| Type 79 | 3.47、2.28、1.71、1.34、1.05 | 3.92 | 0.326 | 3.29 | 6.97 | 304.0 |
+
 `node work/handling-check.cjs` 会额外模拟直线加速。表中扣除起步前 0.3048 米的用时，并插值求解各速度及 402.336 米处的过线时刻。每格先列模拟秒数，再列上表同车型的公开参考秒数。扭矩峰值按实测车型规格换算，其他转速点、传动效率和驱动轮抓地系数属于估算。车型市场版本存在差异，例如 Civic Type R 的车库功率为 330 PS，而美国测试车为 315 hp。
 
 | 车型 | 60 mph | 100 mph | 1/4 英里 |
@@ -234,16 +258,21 @@ RB19、W11 和 SF-24 在 31 条赛道共使用 67 个减阻区，其中 25 个�
 | GR Supra 3.0 自动 | 3.84 / 3.8 | 8.85 / 8.8 | 12.09 / 12.1 |
 | MX-5 手动，对照 RF Club | 5.54 / 5.5 | 15.77 / 15.7 | 14.35 / 14.3 |
 | M3 Competition 后驱 | 3.53 / 3.5 | 7.62 / 7.6 | 11.57 / 11.6 |
-| [2024 Audi RS 6 Avant Performance，媒体估算](https://www.caranddriver.com/reviews/a44360443/2024-audi-rs6-avant-performance-drive/) | 2.93 / 2.9 | 7.49 / 7.6 | 11.26 / 11.3 |
-| CT5-V Blackwing 手动 | 3.61 / 3.6 | 7.68 / 7.7 | 11.60 / 11.6 |
+| [2024 Audi RS 6 Avant Performance，媒体估算](https://www.caranddriver.com/reviews/a44360443/2024-audi-rs6-avant-performance-drive/) | 2.95 / 2.9 | 7.38 / 7.6 | 11.21 / 11.3 |
+| CT5-V Blackwing 手动 | 3.61 / 3.6 | 7.67 / 7.7 | 11.59 / 11.6 |
+| Model S Plaid | 2.11 / 2.1 | 4.24 / 4.3 | 9.31 / 9.4 |
 | Urus | 3.20 / 3.2 | 7.59 / 7.6 | 11.44 / 11.4 |
 | Civic Type R | 4.93 / 4.9 | 12.04 / 12.1 | 13.51 / 13.5 |
 | Golf GTI 双离合 | 5.72 / 5.7 | 13.46 / 13.5 | 14.12 / 14.2 |
 | MINI Cooper S 双门版 | 5.83 / 5.8 | 14.69 / 14.7 | 14.34 / 14.4 |
 
+Model S Plaid 的 2021 年测试车使用 Michelin Pilot Sport 4S，前 265/35R21、后 295/30R21，实测车重 4828 lb，约 2190 kg。游戏采用相同轮胎规格，保留车库的 2162 kg 和 322 km/h 极速设定。测试车受限于 162 mph，约 261 km/h，超出该速度部分未通过这组数据验证。
+
 日产 GT-R NISMO 采用[日产日本存档页](https://www3.nissan.co.jp/vehicles/old/gt-r_r35_2403.html)所列 NISMO 专用规格表。VR38DETT 的日规输出为 6800 rpm 时 441 kW（600 PS），3600 至 5600 rpm 时 652 N·m。另见[2024 美规手册第 10 页](https://www.nissanusa.com/content/dam/Nissan/us/vehicle-brochures/2024/2024-nissan-gt-r-brochure-en.pdf#page=10)，美规标为 600 hp、3600 至 5800 rpm 时 481 lb·ft。模型选用日规的质量 1720 kg、轴距 2.780 m、前后轮距 1.600 m、最小转弯半径 5.7 m 和 GR6 齿比。与 NSX-R 一样，转弯半径取外前轮中心轨迹。7100 rpm 上限、四驱分配逻辑、传动效率以及 315 km/h 目标极速为游戏参数。
 
 马自达采用[美规 2024 MX-5 规格表第 10 页](https://news.mazdausa.com/download/2024+MX-5+Spec+Deck.pdf#page=10)的手动软顶数据。2368 lb 换算约 1074 kg，静态前后轴荷 52:48；RF 手动版为 2470 lb、51:49。发动机 7000 rpm 时 181 hp（约 184 PS），4000 rpm 时 151 lb·ft（约 205 N·m），红线 7500 rpm。30.8 ft 为路缘间转弯直径，按外侧前轮中心轨迹再加半个名义胎宽估算，未使用 32.9 ft 墙间直径。制动和加速表的 RF 实测仅作跨版本参考。
+
+同页给出前后轮均为 29 psi。模型将此值作为冷态表压，用游戏路面温度近似停车后的胎内气温。起跑时轮胎已经预热，气体压力按绝对温度比换算，实际起跑表压会略高于 29 psi。干地与湿地对手沿用相同方法。
 
 McLaren F1 的 [Supercars.net 车型资料](https://www.supercars.net/blog/mclaren-f1/)给出六挡比、主减速比、7500 rpm 红线、1140 kg 整备质量。其摘要与明细对功率单位和扭矩峰值转速的描述不一致，未取得原厂测功曲线。游戏沿用车库质量 1138 kg，动力采用摘要的 7400 rpm 时 618 bhp（约 627 PS）和明细的 5600 rpm 时 649.4 N·m，保留其他估算节点。[evo 对 1998 年纪录的回顾](https://www.evo.co.uk/mclaren/f1/18766/mclaren-f1-record-attempts-unseen-footage-of-242mph-run)提到 240.14 mph。车库 386 km/h 沿用该纪录量级作为限速参考，不代表普通公路车必然达到该车速。模型未复现当次试车的限转与变速箱配置。
 
@@ -258,8 +287,12 @@ McLaren F1 的 [Supercars.net 车型资料](https://www.supercars.net/blog/mclar
 | [2024 MX-5 软顶手动](https://news.mazdausa.com/vehicles-2024-mx-5) | 5.087、2.991、2.035、1.594、1.286、1.000 | 2.866 | 0.300 | 6.52 | 29.92 | 218.4 |
 | McLaren F1 | 3.23、2.19、1.71、1.39、1.16、0.93 | 2.37 | 0.350 | 3.15 | 7.65 | 374.6 |
 | [2021 M3 Competition](https://www.caranddriver.com/bmw/m3/specs/2021/bmw_m3_bmw-m3_2021/419076) | 5.00、3.20、2.14、1.72、1.31、1.00、0.82、0.64 | 3.15 | 0.331 | 3.98 | 11.87 | 289.5 |
+| [2024 RS 6 Avant Performance](https://www.caranddriver.com/audi/rs6-avant/specs/2024/audi_rs6-avant_audi-rs6-avant-performance_2024) | 4.71、3.14、2.11、1.67、1.28、1.00、0.84、0.67 | 3.20 | 0.354 | 3.38 | 11.90 | 304.4 |
+| [2022 CT5-V Blackwing 手动](https://www.caranddriver.com/cadillac/ct5-v-blackwing/specs/2022/cadillac_ct5-v_cadillac-ct5-v-backwing_2022) | 2.29、1.61、1.21、1.00、0.82、0.54 | 3.73 | 0.324 | 4.07 | 11.76 | 320.9 |
 
-[Car and Driver 的 2026 年 CT5-V Blackwing 规格表](https://www.caranddriver.com/cadillac/ct5-v-blackwing/specs)列出手动挡齿比 2.29、1.61、1.21、1.00、0.82、0.54，主减速比为 3.73。游戏使用这组传动比、估算的后轮滚动半径 0.324 m 和 0.224 秒换挡时间。模拟静止起步至 100 km/h 为 4.07 秒，至 200 km/h 为 11.78 秒，峰速为 320.9 km/h。上表对照成绩来自 2022 年车型。
+M3 和 RS 6 采用上表美规路缘间回转直径 40 ft。CT5-V Blackwing 的 2022 年资料未列出回转直径，暂用[美规 2024 手动版](https://www.caranddriver.com/cadillac/ct5-v-blackwing/specs/2024/cadillac_ct5-v_cadillac-ct5-v-blackwing_2024)的 42.6 ft。三款车沿用车库质量，未套用美规重量。CT5-V 按 6500 rpm 时 668 hp 估算扭矩 731.8 N·m，手动换挡用时估算 0.224 秒。
+
+[奥迪发动机资料](https://www.audi.com/en/the-audi-rs-6-avant-and-the-new-audi-rs-6-avant-performance-12345/engine-12348)列出 performance 版本在 2300 到 4500 rpm 输出 850 N·m，6000 rpm 输出 463 kW，0–100 km/h 用时 3.4 秒。游戏采用该版本数据。[中央差速器](https://www.audi.com/en/the-audi-rs-6-avant-and-the-new-audi-rs-6-avant-performance-12345/transmission-12349)前后扭矩比例为 40:60，游戏按前后轴平均滑移率之差调整前轴份额，限制在 15% 到 70%。[四轮转向](https://www.audi.com/en/the-audi-rs-6-avant-and-the-new-audi-rs-6-avant-performance-12345/suspension-12352)按满舵内后轮最大反向 5°、同向 2° 换算，在约 100 km/h 附近转为同向。限滑响应和车速插值曲线为游戏估算。`node work/handling-check.cjs --mx5-f1` 也覆盖这三款车的转弯直径、动力峰值、挡位及奥迪差速器和后轮转向端点。
 
 [本田日本 FL5 规格表](https://www.honda.co.jp/CIVICTYPE-R/common/pdf/civictype-r_spec_list.pdf)给出 243 kW / 6500 rpm、420 N·m / 2600–4000 rpm、前后轮距 1625 / 1615 mm、265/30ZR19 轮胎与 3.842 主减速比。车库按六挡齿比 3.625、2.115、1.529、1.125、0.911、0.734 计算车速与转速关系。有效滚动半径 0.313 m、换挡时间 0.238 秒、风阻面积 0.602 m² 为模拟估算。模拟静止起步至 100 km/h 为 5.47 秒，至 200 km/h 为 19.53 秒，峰速为 273.9 km/h。游戏未模拟日本市场的区域限速器。
 
@@ -317,9 +350,9 @@ RS 6 Avant 的参考来自媒体试驾时的成绩估算，缺少同配置的计
 
 GT3 RS 对手与玩家共用翼面作动速度、阻力与下压力变化。对手以最近一帧的制动力除以估算制动力上限作为踏板指令，以加速度超过 0.15 m/s² 作为加速意图。满足车速及直线条件时可在干地自动减阻。湿地只保留紧急制动时的空气制动功能。
 
-Valkyrie、AMG ONE、Senna、Chiron Super Sport、LaFerrari、918 Spyder、Nevera 和 SU7 Ultra 采用随速调节的主动气动参数。玩家和对手在 39 到 53 m/s 之间逐渐转为低阻配置，弯中根据转向角和横摆角速度降低减阻程度，制动或轮胎明显打滑时收回。具体作动条件是统一的游戏近似值。
+Valkyrie、AMG ONE、Senna、Chiron Super Sport、LaFerrari、918 Spyder、Nevera、SU7 Ultra 和 EP9 采用随速调节的主动气动参数。玩家和对手在 39 到 53 m/s 之间逐渐转为低阻配置，弯中根据转向角和横摆角速度降低减阻程度，制动或轮胎明显打滑时收回。具体作动条件是统一的游戏近似值。
 
-62 台车按各自估计前轴静载、尺寸、驱动形式和动力参数计算。30 组变速设置、18 条专用发动机扭矩曲线、6 类制动系统和 7 类增压响应提供车型差异。6 台纯电车分别使用 2、3 或 4 台电机，回收受到轮端可用功率、低速、电量和温度约束。3 台现代方程式使用后轴混动回收，单圈回收与释放上限分别设为 2 MJ 和 4 MJ。5 台耐力原型赛车按电机所在车轴分配回收。尾流、减阻、积水、轮胎温度、磨耗、制动热衰减和损伤均使用简化模型。
+62 台车按各自估计前轴静载、尺寸、驱动形式和动力参数计算。30 组变速设置、20 条专用发动机扭矩曲线、6 类制动系统和 8 类增压响应提供车型差异。6 台纯电车分别使用 2、3 或 4 台电机，回收受到轮端可用功率、低速、电量和温度约束。3 台现代方程式使用后轴混动回收，单圈回收与释放上限分别设为 2 MJ 和 4 MJ。5 台耐力原型赛车按电机所在车轴分配回收。尾流、减阻、积水、轮胎温度、磨耗、制动热衰减和损伤均使用简化模型。
 
 制动盘与轮胎之间按温差双向传热。两者传出和传入的热量相等，等效热导暂取 1.04 W/K。制动盘散热包含自然对流、随车速增加的强制对流与热辐射。以同一车角的悬架损伤近似进风受阻程度，最严重时强制对流减少 30%。停车时自然对流与辐射仍有效。热导、通风损失和各制动系统的等效热容量均为游戏估算。
 

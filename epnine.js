@@ -90,9 +90,13 @@ export function epnine(config){
     for(const offset of [0.31,0.623])trim(grate,0.012,along=>port(along,offset,0.022),19)
     const light=(along,ratio,lift=0)=>cap(side,-2.347+0.104*along+0.384*ratio,0.463+0.051*along+0.426*ratio,0.009+lift)
     grid(lens,17,37,light);border(carbon,0.008,light,16,34)
-    trim(white,0.011,ratio=>light(0.659+0.183*wave(ratio),ratio,0.015),39)
+    trim(white,0.011,ratio=>light(0.659+0.183*wave(ratio),0.025+0.95*ratio,0.019),39)
     for(let unit=0;unit<6;unit++){
-      const projector=(around,ratio,lift=0)=>light(0.331+0.169*ratio*Math.cos(2*Math.PI*around),0.128+unit*0.132+0.037*ratio*Math.sin(2*Math.PI*around),0.005+1.13*lift)
+      const projector=(around,ratio,lift=0)=>{
+        const point=light(0.331+0.169*ratio*Math.cos(2*Math.PI*around),0.128+unit*0.132+0.037*ratio*Math.sin(2*Math.PI*around),0.008+1.13*lift)
+        point[2]-=0.67*lift
+        return point
+      }
       kit.headlamp(projector,white)
     }
     const ductHood=(along,ratio)=>cap(side,-2.066+0.689*along,0.316+0.138*along+ratio*(0.059+0.111*wave(along)),0.009)

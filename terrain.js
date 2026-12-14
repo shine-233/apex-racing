@@ -5899,6 +5899,7 @@ export function terrain(scene,path,settings,fitBanks){
   }
   scene.userData.fitWoodlandRoots?.(surface)
   scene.userData.fitRaidillonFlags?.(surface)
+  scene.userData.fitMonzaStairs?.(surface)
   if(path.track.id==='US9')scene.userData.fitLagunaCrossings?.(land.groundAt,surface)
   scene.userData.fitTerraceSupports?.(land.groundAt)
   cuttings(path,land,settings)

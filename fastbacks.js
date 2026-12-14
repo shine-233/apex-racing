@@ -159,7 +159,7 @@ export function fastback(config){
       const channel=(along,ratio)=>wall(side,-1.049+0.089*along+0.053*ratio,0.256+0.439*ratio,0.009)
       grid(inlet,12,25,channel);border(carbon,0.007,channel,9,19)
       for(const offset of [0.213,0.404,0.592])block(carbon,face(1,side*offset,0.214,-0.063),[0.015,0.168,0.257]).rotation.x=-0.239
-      trim(red,0.009,along=>face(1,side*(0.677+0.249*along),0.397+0.038*along,0.018),18)
+      kit.reflector(along=>face(1,side*(0.677+0.249*along),0.397+0.038*along,0.018),0.009)
     }else{
       const eye=(along,ratio,lift=0)=>cap(side,-2.446+0.19*along+0.358*ratio,0.417+0.015*along+(0.51-0.03*along)*ratio,0.012+lift)
       grid(lens,24,38,eye);border(black,0.007,eye,21,33)
@@ -175,7 +175,7 @@ export function fastback(config){
       trim(red,0.011,along=>lamp(along,0.843,0.008),31);trim(red,0.011,along=>lamp(along,0.199,0.008),32)
       trim(red,0.011,ratio=>lamp(0.051,0.199+0.644*ratio,0.008),11)
       trim(white,0.008,along=>lamp(0.247+0.401*along,0.481,0.011),17)
-      trim(red,0.008,along=>face(1,side*(0.686+0.207*along),0.315+0.011*along,0.013),14)
+      kit.reflector(along=>face(1,side*(0.686+0.207*along),0.315+0.011*along,0.013),0.008)
       const camera=wall(side,-0.996,0.742,0.01)
       oval(carbon,camera,[0.012,0.023,0.064]);oval(lens,[camera[0]+side*0.009,camera[1],camera[2]+0.026],[0.008,0.015,0.019])
     }

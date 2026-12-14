@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict')
 const {buildSync}=require('esbuild')
 const bundle=buildSync({
-  stdin:{contents:`export {cars,tracks} from './catalog.js';export {Drive,pedalDemand} from './drive.js';export {brakeCapacity} from './brakes.js';export {accountPower} from './energy.js';export {drsActivations,drsAllowed,straightLineTrim} from './aero.js';export {bodyMotion,contactPatch,roadProfile,groundGrip,rollingResistance,tyreCondition,tyreWork,heat,kerbZones,flatDrop,wetGrip,recordWaterTrail,powertrain,suspension,antiRoll} from './tyres.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,tracks} from './catalog.js';export {Drive,pedalDemand} from './drive.js';export {brakeCapacity} from './brakes.js';export {accountPower} from './energy.js';export {frontDrive} from './transmission.js';export {drsActivations,drsAllowed,straightLineTrim} from './aero.js';export {steerWheels,bodyMotion,contactPatch,roadProfile,groundGrip,rollingResistance,tyreCondition,tyreWork,heat,kerbZones,flatDrop,wetGrip,recordWaterTrail,powertrain,suspension,antiRoll} from './tyres.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -19,13 +19,24 @@ assert.equal(mx5.name,'MX-5')
 assert.equal(mclaren.name,'F1')
 assert.equal(mx5.mass,Math.round(2368*0.45359237))
 assert.equal(mclaren.mass,1138)
+for(const wet of [false,true]){
+  const sim=new Drive(path,mx5,{race:true,wet})
+  for(const driver of [sim,...sim.rivals])for(const wheel of driver.wheels){
+    const cold=wheel.charge*(sim.setup.roadTemperature+273.15)-101.325
+    assert(Math.abs(cold/6.894757293-29)<1e-8)
+    assert(cold<wheel.startPressureKPa&&wheel.startPressureKPa<wheel.hotPressureKPa)
+  }
+}
 for(const [car,ratios,finalDrive,radius,torqueRpm,torque,powerRpm,power] of [
   [mx5,[5.087,2.991,2.035,1.594,1.286,1],2.866,0.300,4000,151*1.355818,7000,181*0.7457],
-  [mclaren,[3.23,2.19,1.71,1.39,1.16,0.93],2.37,0.350,5600,649.4,7400,618*0.7457]
+  [mclaren,[3.23,2.19,1.71,1.39,1.16,0.93],2.37,0.350,5600,649.4,7400,618*0.7457],
+  [cars[44],[5,3.20,2.14,1.72,1.31,1,0.82,0.64],3.15,0.331,2750,650,6250,503*0.7457],
+  [cars[45],[4.71,3.14,2.11,1.67,1.28,1,0.84,0.67],3.2,0.354,2300,850,6000,463],
+  [cars[46],[2.29,1.61,1.21,1,0.82,0.54],3.73,0.324,3600,659*1.355818,6500,668*0.7457]
 ]){
   const sim=new Drive(path,car,{})
   const {gears}=sim.setup
-  assert.equal(gears.length,6)
+  assert.equal(gears.length,ratios.length)
   for(const [index,ratio] of ratios.entries()){
     const rpm=gears[index]*car.limit/3.6*ratio*finalDrive*60/(2*Math.PI*radius)
     assert(Math.abs(rpm-car.rpm)<1e-6)
@@ -41,21 +52,34 @@ for(const [car,ratios,finalDrive,radius,torqueRpm,torque,powerRpm,power] of [
 const supra=cars[37]
 assert.equal(supra.name,'GR Supra')
 assert.equal(supra.mass,Math.round(3400*0.45359237))
-for(const [car,diameter] of [[mx5,30.8],[supra,34.1]])for(const direction of [-1,1]){
+for(const [car,diameter] of [[mx5,30.8],[supra,34.1],[cars[44],40],[cars[45],40],[cars[46],42.6]])for(const direction of [-1,1]){
   const sim=new Drive(path,car,{})
   for(let frame=0;frame<240;frame++)sim.tick(1/120,{steer:direction,wheelSteer:true})
   const outer=sim.wheels[Number(direction<0)]
-  const radius=car.base/Math.sin(direction*outer.steer)+outer.tyreWidth/2
+  const rear=sim.wheels[2+Number(direction<0)]
+  const effectiveBase=car.base/(1-Math.tan(rear.steer)/Math.tan(outer.steer))
+  const radius=effectiveBase/Math.sin(direction*outer.steer)+outer.tyreWidth/2
   assert(Math.abs(radius*2/0.3048-diameter)<1e-6)
   if(car===mx5)assert.equal(sim.setup.frontShare,0.52)
-  else{
+  else if(car===supra){
     assert(Math.abs(Math.abs(sim.steer)*sim.setup.steeringRatio/Math.PI-2.1)<1e-6)
     const {torque}=sim.setup
     assert.deepEqual(torque.filter(([,value])=>value===499),[[1800,499],[5000,499]])
     for(const [rpm,value] of torque)if(rpm>=5800&&rpm<=6500)assert(Math.abs(rpm*value*Math.PI/30000-382*0.7457)<0.15)
+  }else if(car===cars[45]){
+    const innerRear=sim.wheels[2+Number(direction>0)]
+    for(const [speed,angle] of [[0,-5],[-10,-5],[160,2]]){
+      sim.speed=speed/3.6
+      runtime.exports.steerWheels(sim)
+      assert(Math.abs(direction*innerRear.steer*180/Math.PI-angle)<0.001)
+    }
+    for(const [front,rearSlip,expected] of [[0,0,0.4],[0.5,0,0.15],[0,0.5,0.70],[0.1,0.1,0.4]]){
+      for(const wheel of sim.wheels)wheel.slipRatio=direction*(wheel.front?front:rearSlip)
+      assert.equal(runtime.exports.frontDrive(sim),expected)
+    }
   }
 }
-console.log('MX-5 soft top, GR Supra and McLaren F1 passed engine and mass checks. Mazda and Toyota matched 30.8 and 34.1 ft turning circles')
+console.log('Road car gear ratios, engine peaks, 5 turning circles, RS 6 torque split and four-wheel steering passed')
 if(process.argv.includes('--mx5-f1'))process.exit()
 
 const gt3rs=cars[33],italia=cars[34]
@@ -2021,6 +2045,7 @@ const roadTests=[
   [44,150,297,1.03],
   [46,154,321,1.02],
   [48,141,274,1.08],
+  [49,150,284,1.08],
   [51,153,304,0.96],
   [52,149,null,1.02],
   [53,151,301,1.05],
@@ -2079,6 +2104,7 @@ const launches=[
   [44,3.5,7.6,11.6],
   [45,2.9,7.6,11.3],
   [46,3.6,7.7,11.6],
+  [49,2.1,4.3,9.4],
   [52,3.2,7.6,11.4],
   [55,4.9,12.1,13.5],
   [56,5.7,13.5,14.2],
@@ -2551,7 +2577,7 @@ console.log(`${cars.length} cars passed transient deflated wheel impacts on rais
   }
 }
 for(const car of cars){
-  const base=car===gt3rs?2.457/1.052:car.base
+  const base=car.base/(1-(car.rearSteer?.[0]??0))
   const lock=car.turnRadius?Math.atan(base/(Math.sqrt(car.turnRadius**2-base**2)-car.wheels[0][0]/2)):car.type==='F'?0.513:car.type==='R'?0.621:0.57
   const direct=new Drive(path,car,{stability:true}),normal=new Drive(path,car,{stability:true})
   for(const sim of [normal,direct]){
@@ -2570,7 +2596,7 @@ for(const car of cars)for(const wet of [false,true]){
   const bend={curve:0.006}
   for(const wheel of sim.wheels.filter(wheel=>wheel.side>0)){
     let height=0,grip=1
-    for(let edge=-250;edge<=1900;edge++){
+    for(let edge=-Math.max(250,Math.ceil(wheel.treadWidth*500));edge<=1900;edge++){
       const next=roadProfile(wheel,path,bend,edge/1000,2,31)
       const traction=groundGrip(sim,wheel)
       if(!edge)assert.equal(wheel.curbShare,0.5)

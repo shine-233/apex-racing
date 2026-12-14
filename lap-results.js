@@ -108,7 +108,7 @@ function aheadAtLine(rival,line,remaining,dt){
 }
 
 function resetThisLap(sim,laps){
-  const serial=laps?.resetSerial??1
+  const serial=laps?.resetSerial??(sim.practiceTarget!=null?2:1)
   return Number.isSafeInteger(sim.resetSerial)&&sim.resetSerial>serial
 }
 
@@ -122,7 +122,10 @@ function recordTimedLap(sim,number,remaining,dt){
   const reset=resetThisLap(sim,laps)
   laps.completed=number
   laps.resetSerial=sim.resetSerial
-  if(sim.practiceTarget!=null&&number===1)return
+  if(sim.practiceTarget!=null&&number===1){
+    laps.practiceReset=reset
+    return
+  }
   const segments=completeSplits(sim,number,remaining,dt)
   if(!sim.lastValid){
     laps.invalid++
@@ -209,8 +212,11 @@ function invalidStreak(laps){
 }
 
 export function lapFeedback(sim,personalBest){
-  if(sim.practiceTarget!=null&&sim.lap===2&&!sim.settings.race)return '已过起点，开始完整圈计时'
   const laps=timedLaps.get(sim)
+  if(sim.practiceTarget!=null&&sim.lap===2&&!sim.settings.race){
+    const prefix=laps?.practiceReset?'起步段复位不影响本圈 · ':''
+    return prefix+'已过起点，开始完整圈计时（第 2 圈）'
+  }
   if(!sim.lastValid){
     if(sim.settings.race)return '单圈无效，仍计入总用时'
     const status=laps?.invalid?invalidStreak(laps):'上圈无效'
@@ -271,7 +277,12 @@ function splitReview(sim,laps){
 function timedReview(sim){
   const laps=timedLaps.get(sim)
   const splits=splitReview(sim,laps)
-  if(practiceStart(sim))return '<div style="margin-bottom:10px;font-size:13px">弯道练习起步段不计成绩，首次过线后开始完整圈计时。</div>'
+  if(practiceStart(sim)){
+    const remaining=sim.path?.track?.length-sim.progress
+    const distance=Number.isFinite(remaining)&&remaining>0?`距计时起点 ${Math.ceil(remaining)} m。`:''
+    const reset=resetThisLap(sim,laps)?'起步段已复位。':''
+    return `<div style="margin-bottom:10px;font-size:13px">${reset}${distance}弯道练习起步段不计成绩，首次过线后开始完整圈计时（第 2 圈）。</div>`
+  }
   const invalid=sim.valid===false
   if(!laps?.latest&&!laps?.invalid&&!splits&&!invalid)return ''
   const reset=invalid&&resetThisLap(sim,laps)?'本圈已复位，成绩无效':'本圈无效'
@@ -280,9 +291,11 @@ function timedReview(sim){
   const interval=skipped?`${laps.previous?'两次有效圈之间':'首次有效圈前'}跳过 ${skipped} 个无效圈`:''
   const status=laps?.invalid?invalidStreak(laps):interval
   const history=status?`<span style="flex-basis:100%">${status}</span>`:''
-  const summary=laps?.latest?`<span>最近有效圈 · 第 ${laps.latest.number} 圈 <b>${formatRaceTime(laps.latest.time)}</b></span>`:''
+  const latest=laps?.latest,best=laps?.best
+  const summary=latest?`<span>最近有效圈 · 第 ${latest.number} 圈 <b>${formatRaceTime(latest.time)}</b>${latest===best?' · 本场最佳':''}</span>`:''
+  const benchmark=best&&best!==latest?`<span>本场最佳 · 第 ${best.number} 圈 <b>${formatRaceTime(best.time)}</b></span>`:''
   const comparison=laps?.previous&&!laps.invalid?`<span>${timedComparison(laps)}</span>`:''
-  return `<div style="display:flex;flex-wrap:wrap;gap:2px 12px;margin-bottom:10px;font-size:13px;font-variant-numeric:tabular-nums">${notice}${history}${summary}${comparison}${splits}</div>`
+  return `<div style="display:flex;flex-wrap:wrap;gap:2px 12px;margin-bottom:10px;font-size:13px;font-variant-numeric:tabular-nums">${notice}${history}${summary}${comparison}${benchmark}${splits}</div>`
 }
 
 function finishGap(seconds){

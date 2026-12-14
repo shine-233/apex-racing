@@ -406,7 +406,24 @@ function tunnelGeometry(scene,path,groundAt,roadHeight,quality){
     burial=Math.min(burial,groundAt(points.getX(base+6),points.getZ(base+6))-points.getY(base+6))
   }
   assert(gap>0&&burial>1)
-  const {position:quay,uv:paving}=scene.getObjectByName('hercules-quay').geometry.attributes
+  const {position:quay,uv:paving,quaySite}=scene.getObjectByName('hercules-quay').geometry.attributes
+  let packed=0,prior=0
+  for(const mesh of [wall,scene.getObjectByName('hercules-quay'),scene.getObjectByName('hercules-yacht-club')]){
+    const shape=mesh.geometry,{position,normal,color}=shape.attributes
+    assert(normal.array instanceof Int16Array&&normal.normalized)
+    assert(color.array instanceof Uint8Array&&color.normalized)
+    const gain=mesh.name==='hercules-yacht-club'?1:1.25
+    assert(mesh.material.color.toArray().every(value=>value===gain))
+    for(let site=0;site<position.count;site++){
+      const length=Math.hypot(normal.getX(site),normal.getY(site),normal.getZ(site))
+      assert(Math.abs(length-1)<.00003,`${mesh.name} normal ${site} ${length}`)
+    }
+    packed+=Object.values(shape.attributes).reduce((total,attr)=>total+attr.array.byteLength,shape.index.array.byteLength)
+    prior+=position.count*(mesh.name==='hercules-yacht-club'?6:15)
+  }
+  prior+=packed
+  assert.equal(!!quaySite,quality>.8)
+  if(quaySite)assert.equal(quaySite.count,quay.count)
   const sections=Math.floor(2950/step)-last
   assert.equal(quay.count,sections*32+24)
   let quayBurial=Infinity
@@ -416,6 +433,18 @@ function tunnelGeometry(scene,path,groundAt,roadHeight,quality){
     quayBurial=Math.min(quayBurial,bed-quay.getY(toe))
     if(section===sections)continue
     const front=section*32+20
+    if(quaySite){
+      const start=section*32+8
+      const pathSpan=Math.hypot(quay.getX(start)-quay.getX(start+1),quay.getZ(start)-quay.getZ(start+1))
+      assert(Math.abs(quaySite.getX(start+1)-quaySite.getX(start)-pathSpan)<.0002)
+      if(section)assert.equal(quaySite.getX(start),quaySite.getX(start-31))
+      for(let side=0;side<4;side++){
+        assert(Math.abs(quaySite.getY(start+side)-(side<2?0:3.6))<.00001)
+        assert(Math.abs(quaySite.getZ(start+side)-1.8)<.00001)
+      }
+      assert.equal(quaySite.getY(front),-1)
+      assert(Math.abs(quaySite.getZ(front+6)-.26)<.00001)
+    }
     const run=Math.hypot(quay.getX(front+1)-quay.getX(front),quay.getZ(front+1)-quay.getZ(front))
     for(const strip of [0,2,4]){
       for(let corner=0;corner<4;corner++){
@@ -458,6 +487,14 @@ function tunnelGeometry(scene,path,groundAt,roadHeight,quality){
   }
   let shoulder=hillCount+14
   const wallUV=wall.geometry.attributes.uv
+  for(const [start,stop,stride] of [[0,hillCount,6],[tip-(last-first)*7,tip+7,7]]){
+    assert.equal(wallUV.getX(start),0)
+    for(let site=start+stride;site<stop;site+=stride){
+      const run=Math.hypot(points.getX(site)-points.getX(site-stride),points.getZ(site)-points.getZ(site-stride))
+      assert(Math.abs(10*(wallUV.getX(site)-wallUV.getX(site-stride))-run)<.0002)
+      for(let band=1;band<stride;band++)assert.equal(wallUV.getX(site),wallUV.getX(site+band))
+    }
+  }
   for(const [side,from,to] of [[-1,240,1540],[1,240,347],[1,917,2074],[-1,2950,3260]]){
     let peak=0
     const beginning=Math.floor(from/step),end=Math.floor(to/step)
@@ -496,7 +533,7 @@ function tunnelGeometry(scene,path,groundAt,roadHeight,quality){
     apronGaps.push(peak)
   }
   assert.equal(shoulder,points.count-(last-first+1)*7)
-  return {rows,clearance,change,sideLight,gap,burial,lampGap,levelGap,quayBurial,apronGaps}
+  return {rows,clearance,change,sideLight,gap,burial,lampGap,levelGap,quayBurial,apronGaps,packed,prior}
 }
 
 function gardenGeometry(scene,path,groundAt,quality,wet){
@@ -548,8 +585,18 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
   if(quality<=.8){assert.equal(ribbons.length,0);return null}
   assert(ribbons.length>0)
   const shore=scene.getObjectByName('hercules-quay').geometry.attributes.position
+  const foundation=scene.getObjectByName('hercules-yacht-club').geometry.attributes.position
   const level=boats.values().next().value[13]+.03,expected=[]
-  let triangles=0,boatsides=0,quay=0,piers=0,bytes=0,error=0
+  const footings=new Set()
+  let eastSum=0,southSum=0
+  for(let site=0;site<foundation.count;site++){
+    if(foundation.getY(site)!==foundation.getY(0))continue
+    const east=foundation.getX(site),south=foundation.getZ(site)
+    if(footings.has(`${east},${south}`))continue
+    footings.add(`${east},${south}`)
+    eastSum+=east;southSum+=south
+  }
+  let triangles=0,boatsides=0,quay=0,piers=0,bytes=0,error=0,club=0
   for(const hull of hulls){
     const points=hull.attributes.position
     for(let site=0;site<hull.index.count;site+=3){
@@ -590,10 +637,17 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
       const amount=uv.array[site*2+1]
       if(amount===143){boatsides++;hullSamples.push([east,south])}
       else if(amount===210){quay++;shoreSamples.delete(`${east},${south}`)}
+      else if(amount===229){
+        assert(footings.has(`${east},${south}`))
+        const towardSea=(position.getX(site+1)-east)*(east-eastSum/footings.size)+(position.getZ(site+1)-south)*(south-southSum/footings.size)
+        assert(towardSea>0)
+        club++
+      }
       else{assert(amount===184||amount===255);piers++}
     }
   }
   assert.equal(shoreSamples.size,0)
+  assert(club>footings.size*.5&&club<footings.size)
   assert.equal(hullSamples.length,expected.length)
   for(const points of [hullSamples,expected])points.sort((left,right)=>left[0]-right[0])
   for(let index=0;index<expected.length;index++){
@@ -610,6 +664,15 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
   assert(error<.0002&&piers>0)
   const {vertexShader,fragmentShader}=ShaderLib.basic,shader={vertexShader,fragmentShader,uniforms:{}}
   ribbons[0].material.onBeforeCompile(shader)
+  const stone={vertexShader:ShaderLib.standard.vertexShader,fragmentShader:ShaderLib.standard.fragmentShader,uniforms:{}}
+  scene.getObjectByName('hercules-quay').material.onBeforeCompile(stone)
+  assert.equal(stone.uniforms.washClock,shader.uniforms.waveTime)
+  assert(stone.vertexShader.includes('paving=quaySite;')&&stone.fragmentShader.includes('float damp='))
+  assert(stone.fragmentShader.includes('roughnessFactor,.29,damp)'))
+  const wall={vertexShader:ShaderLib.standard.vertexShader,fragmentShader:ShaderLib.standard.fragmentShader,uniforms:{}}
+  scene.getObjectByName('monaco-retaining-wall').material.onBeforeCompile(wall)
+  assert(Math.abs(wall.uniforms.wallTide.value-(level-.072))<.0001)
+  assert(wall.fragmentShader.includes('float wetBand=')&&wall.fragmentShader.includes('roughnessFactor,.32,wetBand)'))
   assert(shader.uniforms.coastMask.value.isDataTexture)
   if(reflectionShader){
     assert.equal(shader.uniforms.waveTime,reflectionShader.uniforms.waveTime)
@@ -617,7 +680,7 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
   }
   assert.equal(shader.uniforms.washReach.value,wet?137:205)
   assert(shader.fragmentShader.includes('fwidth(band)')&&shader.vertexShader.includes('washFade='))
-  return {triangles,bytes,boatsides,quay,piers,error}
+  return {triangles,bytes,boatsides,quay,piers,club,error}
 }
 
 function shadowCoverage({Scene,ShaderLib,dispose,waterShadows}){
@@ -653,6 +716,76 @@ function flatProjection(){
       assert(Math.abs(level-recovered)<1e-10)
     }
   }
+}
+
+function checkHullProjection(scene,reflection,shader){
+  const poses=reflection.instanceMatrix.array,profiles=reflection.geometry.attributes.cabinProfile
+  const hulls=[]
+  scene.traverse(mesh=>{
+    if(mesh.name!=='yacht-hulls')return
+    const {position}=mesh.geometry.attributes
+    for(let site=0;site<position.count;site++){
+      if(position.getY(site)>=poses[13])continue
+      hulls.push({position,site,coating:mesh.geometry.attributes.coating})
+      site+=63
+    }
+  })
+  assert.equal(hulls.length,reflection.count)
+  const matched=new Set()
+  let error=0
+  for(let index=0;index<hulls.length;index++){
+    const base=index*16
+    const bowEast=poses[base+12]-14.8*.79*poses[base+8],bowSouth=poses[base+14]-14.8*.79*poses[base+10]
+    const boat=hulls.find(({position,site})=>Math.hypot(position.getX(site)-bowEast,position.getZ(site)-bowSouth)<.001)
+    assert(boat&&!matched.has(boat))
+    matched.add(boat)
+    const {position,site,coating}=boat
+    const scale=Math.hypot(poses[base+8],poses[base+10]),width=Math.hypot(poses[base],poses[base+2])
+    if(coating){
+      const heading=(coating.getX(site+256)-3)*Math.PI/252
+      const lateral=Math.abs(Math.cos(heading)*poses[base+8]-Math.sin(heading)*poses[base+10])/scale
+      assert(lateral<.00624)
+    }
+    const sections=profiles.getW(index)?shader.uniforms.cruiserStations.value:shader.uniforms.yachtStations.value
+    assert.equal(sections.length,17)
+    const rim=[],deck=[],cabin=[]
+    let portlights=0
+    for(let station=0;station<32;station++){
+      const progress=slot=>profiles.getW(index)?Math.min(1,Math.min(slot,32-slot)/14):(1-Math.cos(Math.PI*slot/16))/2
+      const onSide=slot=>progress(slot)>.19&&progress(slot)<.84
+      if(onSide(station)&&onSide(station+1))portlights++
+    }
+    const cabinBase=site+4*64+33+4*portlights
+    for(let station=0;station<32;station++){
+      const bottom=site+station*2,top=bottom+1
+      const blend=(poses[base+13]-position.getY(bottom))/(position.getY(top)-position.getY(bottom))
+      const east=position.getX(bottom)*(1-blend)+position.getX(top)*blend-poses[base+12]
+      const south=position.getZ(bottom)*(1-blend)+position.getZ(top)*blend-poses[base+14]
+      rim.push([east,south])
+      for(const [shape,vertex] of [[deck,site+193+station*2],[cabin,cabinBase+1+station*2]]){
+        shape.push([position.getX(vertex)-poses[base+12],position.getZ(vertex)-poses[base+14]])
+      }
+    }
+    for(let step=0;step<36;step++){
+      const angle=step*Math.PI/18,cosine=Math.cos(angle),sine=Math.sin(angle)
+      const across=Math.abs(cosine*poses[base]+sine*poses[base+2]),along=cosine*poses[base+8]+sine*poses[base+10]
+      let rendered=0,rail=0,windows=0
+      for(const {x,y,z,w} of sections){
+        const end=x*across+y*along,depth=profiles.getX(index)+(y+.95)/13.85*profiles.getY(index)
+        rendered=Math.max(rendered,end*(z+w*.065/scale))
+        rail=Math.max(rail,end*1.02)
+        windows=Math.max(windows,x/3.7*profiles.getZ(index)*across*scale/width+depth*along)
+      }
+      for(const [outline,edge] of [[rim,rendered],[deck,rail],[cabin,windows]]){
+        let expected=0
+        for(const [east,south] of outline)expected=Math.max(expected,east*cosine+south*sine)
+        error=Math.max(error,Math.abs(edge-expected))
+      }
+      assert(windows>0&&rail>=windows&&rendered>0&&rendered<=rail)
+    }
+  }
+  assert(error<.0002,`vessel contour ${error}`)
+  return error
 }
 
 function checkArcades(scene,path,groundAt,quality,waterfront,Raycaster){
@@ -722,6 +855,148 @@ function checkArcades(scene,path,groundAt,quality,waterfront,Raycaster){
   return {nearby,distant,clearance,burial,hits}
 }
 
+function checkEnsign(scene,quality,flag,columns){
+  const cloth=flag.geometry.attributes.position
+  const stride=columns+1,half=cloth.count/2
+  const initial=cloth.array.slice()
+  for(const clock of [1.13,1.14,3.82,0]){
+    scene.userData.update({x:flag.position.x,z:flag.position.z,clock})
+    flag.onBeforeRender()
+    assert.deepEqual(cloth.array.subarray(3*(half-stride),3*half),cloth.array.subarray(3*half,3*(half+stride)))
+    for(let row=0;row<cloth.count;row+=stride){
+      assert.equal(cloth.getX(row),0);assert.equal(cloth.getZ(row),0)
+      let run=0
+      for(let site=row+1;site<row+stride;site++)run+=Math.hypot(cloth.getX(site)-cloth.getX(site-1),cloth.getY(site)-cloth.getY(site-1),cloth.getZ(site)-cloth.getZ(site-1))
+      assert(Math.abs(run-2.88)<.00001)
+    }
+    if(clock>0&&quality>.8)assert.notDeepEqual(cloth.array,initial)
+    else assert.deepEqual(cloth.array,initial)
+  }
+}
+
+function checkYachtClub(scene,path,quality,groundAt,Raycaster,ShaderLib){
+  const club=scene.getObjectByName('hercules-yacht-club'),shape=club.geometry
+  const {position,normal}=shape.attributes,{center}=shape.boundingSphere
+  assert(position.array.every(Number.isFinite)&&normal.array.every(Number.isFinite))
+  assert(shape.index.array.every(vertex=>vertex<position.count))
+  let panelArea=0,clearance=Infinity,burial=Infinity,distant=shape.index.count/3
+  const obstacles=[]
+  scene.traverse(mesh=>{
+    if(mesh.isMesh&&mesh!==club&&!mesh.material.transparent)obstacles.push(mesh)
+    if(!mesh.isInstancedMesh||mesh.geometry.type!=='BoxGeometry')return
+    const transforms=mesh.instanceMatrix.array
+    for(let base=0;base<transforms.length;base+=16){
+      if(Math.abs(transforms[base+5]-.25)>.0001)continue
+      const length=Math.hypot(transforms[base+8],transforms[base+10]),width=Math.hypot(transforms[base],transforms[base+2])
+      if(Math.abs(length-20)<.001&&Math.abs(width-4)<.001)panelArea+=length*width
+    }
+  })
+  assert(Math.abs(panelArea-160)<.001)
+  const anchor=path.get(Math.round(1958/path.step)),eye=path.get(Math.round(1870/path.step)).clone()
+  const target=anchor.clone(),axis=anchor.width+5.5+4.4+4.32+14.9
+  for(let vertex=0;vertex<position.count;vertex++){
+    const length=Math.hypot(normal.getX(vertex),normal.getY(vertex),normal.getZ(vertex))
+    assert(Math.abs(length-1)<.001)
+    if(position.getY(vertex)>position.getY(0)+.01)continue
+    const east=position.getX(vertex),south=position.getZ(vertex)
+    burial=Math.min(burial,groundAt(east,south)-position.getY(vertex))
+    for(const point of path.points)clearance=Math.min(clearance,Math.hypot(point.x-east,point.z-south)-point.width-5.52)
+  }
+  assert(clearance>5&&burial>.5,`club ground ${clearance} ${burial}`)
+  if(quality>.8){
+    const mask=shape.attributes.glazing
+    assert(mask.normalized&&mask.count===position.count)
+    assert(mask.array.includes(255)&&mask.array.includes(0))
+    const {vertexShader,fragmentShader}=ShaderLib.standard,shader={vertexShader,fragmentShader,uniforms:{}}
+    club.material.onBeforeCompile(shader)
+    assert(shader.vertexShader.includes('windowPanel=glazing;'))
+    assert(shader.fragmentShader.includes('roughnessFactor,windowPanel)')&&shader.fragmentShader.includes('.36,windowPanel)'))
+    const camera={matrixWorld:club.matrixWorld.clone().makeTranslation(center.x+345,center.y,center.z)}
+    club.onBeforeRender(null,scene,camera)
+    distant=shape.drawRange.count/3
+    assert(distant<shape.index.count/3)
+    camera.matrixWorld.makeTranslation(center.x,center.y,center.z)
+    club.onBeforeRender(null,scene,camera)
+    assert.equal(shape.drawRange.count,shape.index.count)
+    const level=scene.getObjectByName('terrain-water').geometry.attributes.position.getY(0)+1.824
+    for(const entry of [-31,14])for(const side of [-1,1]){
+      const along=entry+side,offset=axis-16
+      const start=anchor.clone().set(anchor.x-offset*anchor.rx+anchor.rz*along,level+1.48,anchor.z-offset*anchor.rz-anchor.rx*along)
+      const direction=anchor.clone().set(-anchor.rx,0,-anchor.rz)
+      const ray=new Raycaster(start,direction,0,6),door=ray.intersectObject(club,false)[0]
+      assert(door&&Math.abs(door.distance-5.08)<.001&&mask.getX(door.face.a)===1)
+    }
+  }
+  eye.y+=1
+  target.set(anchor.x-axis*anchor.rx,anchor.y+4,anchor.z-axis*anchor.rz)
+  const rays=new Raycaster(eye,target.sub(eye).normalize(),0,105),hit=rays.intersectObject(club,false)[0]
+  assert(hit)
+  rays.far=hit.distance-.05
+  const blocked=rays.intersectObjects(obstacles,false)[0]
+  assert(!blocked,`club view blocked by ${blocked?.object.name} at ${blocked?.distance}`)
+  return {panelArea,burial,clearance,nearby:shape.index.count/3,distant,hit:hit.distance}
+}
+
+function checkPromenade(scene,quay,entries,quality,wet,ShaderLib){
+  const lamps=scene.getObjectByName('hercules-promenade-lamps'),poses=lamps.instanceMatrix.array
+  const {position}=lamps.geometry.attributes
+  assert.equal(lamps.geometry.index.count,quality>.8?18*10*6:6*6*6)
+  if(quality>.8){
+    const {normal}=lamps.geometry.attributes
+    for(let site=17*20;site<position.count;site++)assert(position.getX(site)*normal.getX(site)+position.getZ(site)*normal.getZ(site)>.16)
+    const camera={matrixWorld:lamps.matrixWorld.clone()}
+    for(const offset of [110,0]){
+      camera.matrixWorld.makeTranslation(poses[12],poses[13]+offset,poses[14])
+      lamps.onBeforeRender(null,scene,camera)
+      assert.equal(lamps.geometry.drawRange.count,(offset?17:18)*10*6)
+    }
+    const {vertexShader,fragmentShader}=ShaderLib.standard,shader={vertexShader,fragmentShader,uniforms:{}}
+    lamps.material.onBeforeCompile(shader)
+    assert(shader.fragmentShader.includes('totalEmissiveRadiance+=bulbColor'))
+    assert.equal(shader.uniforms.bulbColor.value.r,wet?.46:.14)
+  }
+  assert(Math.abs(position.getY(0))<.00001)
+  let station=8,total=0,count=0,error=0
+  for(let site=8;site<quay.count-24;site+=32){
+    const span=Math.hypot(quay.getX(site)-quay.getX(site+1),quay.getZ(site)-quay.getZ(site+1))
+    for(;station<total+span;station+=32){
+      const ratio=(station-total)/span
+      const blend=(slot,axis)=>quay[axis](slot)*(1-ratio)+quay[axis](slot+1)*ratio
+      const east=blend(site,'getX'),south=blend(site,'getZ')
+      if(entries.some(([west,depth])=>Math.abs(west-east)<9&&Math.abs(depth-south)<5))continue
+      const lateral=blend(site+2,'getX')-east,depth=blend(site+2,'getZ')-south
+      const factor=.47/Math.hypot(lateral,depth),base=count*16
+      error=Math.max(error,Math.hypot(east+factor*lateral-poses[base+12],south+factor*depth-poses[base+14],quay.getY(site)-poses[base+13]))
+      count++
+    }
+    total+=span
+  }
+  assert.equal(lamps.count,count)
+  assert(count>20&&error<.001)
+  return {count,error}
+}
+
+function checkFenders(mesh,scene){
+  const rig=mesh.parent.children.find(child=>child.name==='yacht-rigging')
+  const {center,radius}=mesh.boundingSphere,camera={matrixWorld:mesh.matrixWorld.clone()}
+  const ties=rig.geometry.attributes.position,permanent=ties.count-mesh.count*2
+  const transforms=mesh.instanceMatrix.array,count=mesh.count
+  for(const distance of [radius+180,0]){
+    camera.matrixWorld.makeTranslation(center.x+distance,center.y,center.z)
+    mesh.onBeforeRender(null,scene,camera);rig.onBeforeRender(null,scene,camera)
+    assert.equal(mesh.count,distance?0:count)
+    assert.equal(rig.geometry.drawRange.count,distance?permanent:ties.count)
+  }
+  for(let index=0;index<count;index++){
+    const base=index*16,vertex=permanent+index*2+1
+    assert.equal(ties.getX(vertex),transforms[base+12])
+    assert.equal(ties.getZ(vertex),transforms[base+14])
+    assert(Math.abs(ties.getY(vertex)-transforms[base+13]-transforms[base+5]*1.234)<.00001)
+    assert(ties.getY(vertex-1)>ties.getY(vertex))
+  }
+  return count
+}
+
 function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Raycaster,herculesDocks,landmarks,roadHeight,waterfront},wet,quality,reflections=true){
   const scene=new Scene(),path=route(tracks.find(track=>track.id==='MC'))
   scene.fog=new FogExp2(wet?0x899ca9:0x9bb0c2,wet?.0041:.00217)
@@ -739,6 +1014,7 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   cast.far=50
   scene.updateMatrixWorld()
   const arcades=checkArcades(scene,path,groundAt,quality,waterfront,Raycaster)
+  tunnel.club=checkYachtClub(scene,path,quality,groundAt,Raycaster,ShaderLib)
   tunnel.masts=0;tunnel.clearTips=0
   const water=scene.getObjectByName('terrain-water'),coast=new Map(),edges=new Map()
   const {position,normal}=water.geometry.attributes
@@ -746,7 +1022,7 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   const connected=[],berthEntries=[],bollards=[]
   const reflection=scene.getObjectByName('yacht-reflections'),boats=new Map()
   const mastReflection=scene.getObjectByName('sailboat-mast-reflections'),poles=new Map()
-  const hulls={vertices:0,triangles:0,bytes:0}
+  const hulls={vertices:0,triangles:0,bytes:0,express:0,fenders:0,cleats:0}
   let unmasked=0
   const key=(points,index)=>`${points.getX(index)},${points.getZ(index)}`
   let pairs=0,segments=0,ridges=0,borders=0
@@ -776,9 +1052,29 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     assert(!shader.fragmentShader.includes('dockDistance'))
   }
   scene.traverse(mesh=>{
+    if(mesh.name==='yacht-fenders')hulls.fenders+=checkFenders(mesh,scene)
     if(mesh.name==='yacht-fittings'){
       const poses=mesh.instanceMatrix.array
       for(let base=0;base<poses.length;base+=16){
+        const cleatScale=poses[base+5]/.077
+        if(Math.abs(Math.hypot(poses[base],poses[base+2])-cleatScale*.39)<.0001&&Math.abs(Math.hypot(poses[base+8],poses[base+10])-cleatScale*.15)<.0001){
+          const rig=mesh.parent.children.find(child=>child.name==='yacht-rigging').geometry.attributes.position
+          let attached=false
+          for(let vertex=0;vertex<rig.count;vertex+=2){
+            if(rig.getX(vertex)===poses[base+12]&&rig.getZ(vertex)===poses[base+14]&&Math.abs(rig.getY(vertex)-poses[base+13])<poses[base+5]*.5){
+              attached=true
+              break
+            }
+          }
+          assert(attached)
+          hulls.cleats++
+        }
+        const scale=poses[base+5]/.25
+        if(Math.abs(Math.hypot(poses[base],poses[base+2])-scale*4.43)<.0001&&Math.abs(Math.hypot(poses[base+8],poses[base+10])-scale*.91)<.0001){
+          assert(scale<.86&&scale>.1)
+          assert(Math.abs(poses[base+13]-water.geometry.attributes.position.getY(0)-scale*1.46)<.0001)
+          hulls.express++
+        }
         if(poses[base+5]<20)continue
         poles.set(`${poses[base+12]},${poses[base+14]}`,[poses[base+13],poses[base+5],poses[base+8],poses[base+10]])
         tip.set(poses[base+12],poses[base+13]+poses[base+5]*.5,poses[base+14])
@@ -790,6 +1086,24 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     }
     if(mesh.name==='yacht-hulls'){
       const {attributes,index}=mesh.geometry,{position,color,normal}=attributes
+      const {coating}=attributes
+      assert.equal(!!coating,quality>=2)
+      if(coating){
+        assert.equal(coating.count,position.count)
+        assert(!coating.array.includes(0)&&coating.array.includes(1)&&coating.array.includes(2)&&coating.array.some(value=>value>=3))
+        for(let triangle=0;triangle<index.count;triangle+=3){
+          const first=coating.array[index.array[triangle]]
+          assert(coating.array[index.array[triangle+1]]===first&&coating.array[index.array[triangle+2]]===first)
+        }
+        const {vertexShader,fragmentShader}=ShaderLib.standard,shader={vertexShader,fragmentShader,uniforms:{}}
+        mesh.material.onBeforeCompile(shader)
+        assert(shader.vertexShader.includes('attribute float coating;'))
+        assert(shader.vertexShader.includes('float heading=(coating-3.)'))
+        assert(shader.fragmentShader.includes('boardWidth=fwidth(teakBoards)'))
+        assert(shader.fragmentShader.includes('roughnessFactor,.156,yachtSurface.x)'))
+        assert(shader.fragmentShader.includes('metalnessFactor,.41,yachtSurface.x)'))
+        hulls.bytes+=coating.array.byteLength
+      }
       assert(color.normalized&&normal.normalized)
       assert.equal(position.count,normal.count)
       assert.equal(position.count,color.count)
@@ -872,13 +1186,24 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   assert.equal(connected.length,5)
   const rings=scene.getObjectByName('hercules-quay-life-rings')
   const quayUV=scene.getObjectByName('hercules-quay').geometry.attributes.uv
-  let next=6,posts=0,ladders=0
+  const axis=path.get(Math.round(1958/path.step))
+  const gap=(east,south)=>{
+    const across=(axis.x-east)*axis.rx+(axis.z-south)*axis.rz-(axis.width+5.5+4.4+4.32+14.9)
+    const along=(axis.x-east)*axis.rz-(axis.z-south)*axis.rx
+    return Math.hypot(across,Math.max(0,Math.abs(along)-46.3))-15.2
+  }
+  let next=6,posts=0,ladders=0,entries=0
   for(let site=20;site<quay.count-24;site+=32){
     const start=quayUV.getX(site)*10,end=quayUV.getX(site+1)*10
+    if(gap(quay.getX(site),quay.getZ(site))<0){
+      assert.equal(quay.getY(site),quay.getY(site-12))
+      entries++
+    }
     for(;next<end;next+=12){
       const ratio=(next-start)/(end-start)
       const east=quay.getX(site)*(1-ratio)+quay.getX(site+1)*ratio
       const south=quay.getZ(site)*(1-ratio)+quay.getZ(site+1)*ratio
+      if(gap(east,south)<2.74)continue
       if(berthEntries.some(([west,depth])=>Math.abs(west-east)<8&&Math.abs(depth-south)<4))continue
       if(next%72===30){
         if(quality>.8){
@@ -893,9 +1218,13 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     }
   }
   assert.equal(bollards.length,posts)
+  assert(entries>24)
   assert.equal(rings?.count??0,quality>.8?ladders:0)
-  tunnel.fixtures={posts,ladders}
+  tunnel.fixtures={posts,ladders,lamps:checkPromenade(scene,quay,berthEntries,quality,wet,ShaderLib)}
+  assert(hulls.express>0&&hulls.express<boats.size)
   assert.equal(tunnel.masts,4)
+  assert.equal(hulls.fenders,quality>=2?(boats.size-tunnel.masts)*4:0)
+  assert.equal(hulls.cleats,quality>.8?(boats.size-tunnel.masts)*2:0)
   assert(tunnel.clearTips>=1)
   assert(boats.size>0)
   assert(unmasked>0&&unmasked<=boats.size)
@@ -907,11 +1236,20 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     assert.equal(reflection.count,boats.size)
     assert.equal(reflection.geometry.index.count,6)
     assert.equal(mastReflection.geometry.index.count,6)
-    const values=reflection.instanceMatrix.array,tints=new Set()
+    const values=reflection.instanceMatrix.array,tints=new Set(),profiles=reflection.geometry.attributes.cabinProfile
+    assert.equal(profiles.count,reflection.count)
+    let cruisers=0
     for(let index=0;index<reflection.count;index++){
       const base=index*16,coordinate=`${values[base+12]},${values[base+14]}`
       const shadow=boats.get(coordinate)
       assert(shadow)
+      const scale=Math.hypot(values[base+8],values[base+10]),beam=Math.hypot(values[base],values[base+2])/scale
+      const express=profiles.getW(index),start=profiles.getX(index)-profiles.getY(index),end=profiles.getX(index)+profiles.getY(index)
+      assert(express===0||express===1)
+      assert(Math.abs(profiles.getZ(index)-beam*(express?2.79:5.9*.53))<.00001)
+      assert(start<0&&end>0&&Math.abs(end/start+(express?.86:1.34))<.00001)
+      if(express)assert(Math.abs(values[base+5]/scale-4.415)<.00001)
+      cruisers+=express
       assert(Math.abs(values[base+13]-shadow[13]-.023)<.00001)
       for(const offset of [0,2]){
         assert(Math.abs(values[base+offset]*16-shadow[offset])<.00001)
@@ -919,9 +1257,13 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
       }
       tints.add(reflection.instanceColor.getX(index))
     }
+    assert.equal(cruisers,hulls.express)
     assert(tints.size>1)
     reflection.material.onBeforeCompile(shader)
     assert(shader.vertexShader.includes('hullDistance>=harborReach'))
+    assert(shader.vertexShader.includes('attribute vec4 cabinProfile;')&&shader.vertexShader.includes('hullContour=vec4(rail*axis'))
+    assert(shader.fragmentShader.includes('mix(hull,hullContour.zw,cabinLevel)'))
+    hulls.projection=checkHullProjection(scene,reflection,shader)
     assert(shader.fragmentShader.includes('#include <color_fragment>'))
     assert(shader.fragmentShader.includes('coastMask'))
     assert.equal(mastReflection.count,poles.size)
@@ -939,11 +1281,76 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     assert.equal(projected.uniforms.waveTime,shader.uniforms.waveTime)
     assert.equal(projected.uniforms.coastMask.value,shader.uniforms.coastMask.value)
     assert(projected.vertexShader.includes('mastPoint=')&&projected.fragmentShader.includes('mastFade*stroke'))
+    assert(projected.vertexShader.includes('ensignReach=dot(right,ensignWind)'))
+    assert(projected.fragmentShader.includes('shifted.x-.81*ensignReach'))
+    assert(Math.abs(projected.uniforms.ensignWind.value.length()-1)<.000001)
   }
   const contact=contactGeometry(scene,boats,quality,wet,ShaderLib,mirrored?shader:null)
+  const flag=scene.getObjectByName('hercules-club-ensign')
+  checkEnsign(scene,quality,flag,quality>.8?16:5)
+  let ensigns=0
+  scene.traverse(mesh=>{
+    if(mesh.name!=='hercules-sail-ensign')return
+    assert.equal(mesh.rotation.y,flag.rotation.y)
+    const pole=poles.get(`${Math.fround(mesh.position.x)},${Math.fround(mesh.position.z)}`)
+    assert(pole&&Math.abs(pole[0]+pole[1]*.5-mesh.position.y-.64*mesh.scale.x/.62)<.0001)
+    checkEnsign(scene,quality,mesh,9)
+    ensigns++
+  })
+  assert.equal(ensigns,quality>.8?4:0)
   assert.equal(ridges,wet?0:3)
   scene.userData.dispose?.();dispose(scene)
   return {id:'MC',wet,quality,reflections,water:position.count,segments,pairs,borders,ridges,connected,boats:boats.size,unmasked,hulls,tunnel,contact,arcades}
+}
+
+function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose},id,wet,quality){
+  const scene=new Scene(),path=route(tracks.find(track=>track.id===id))
+  scene.fog=new FogExp2(wet?0x899ca9:0x9bb0c2,wet?.0041:.00217)
+  terrain(scene,path,{quality,wet,reflections:true})
+  const posts=new Map(),lines=[]
+  let hulls=0,boats=0,fenders=0,knots=0
+  scene.traverse(mesh=>{
+    if(mesh.name==='boat-shadows')boats+=mesh.count
+    if(mesh.name==='yacht-fenders')fenders+=checkFenders(mesh,scene)
+    if(mesh.name==='yacht-rigging')lines.push(mesh)
+    if(mesh.name==='yacht-hulls'){
+      const shape=mesh.geometry,{position,normal,color}=shape.attributes
+      assert.equal(position.count,normal.count);assert.equal(color.count,normal.count)
+      assert(position.array.every(Number.isFinite)&&shape.index.array.every(value=>value<position.count))
+      hulls+=shape.index.count/3
+    }
+    if(id!=='AE'||!mesh.isInstancedMesh||mesh.geometry.type!=='BoxGeometry')return
+    const poses=mesh.instanceMatrix.array
+    for(let base=0;base<poses.length;base+=16){
+      if(Math.abs(poses[base]-.31)>.0001||Math.abs(poses[base+5]-.84)>.0001||Math.abs(poses[base+10]-.33)>.0001)continue
+      posts.set(`${poses[base+12]},${poses[base+14]}`,poses[base+13])
+    }
+  })
+  assert(boats>0&&hulls>boats*300)
+  const reflection=scene.getObjectByName('yacht-reflections')
+  assert.equal(!!reflection,quality>.8)
+  if(reflection){
+    const profile=reflection.geometry.attributes.cabinProfile
+    assert.equal(reflection.count,boats);assert.equal(profile.count,boats)
+    assert(profile.array.every(Number.isFinite))
+  }
+  if(id==='AE'&&quality>.8){
+    for(const rig of lines){
+      const points=rig.geometry.attributes.position
+      const floats=rig.parent.children.find(child=>child.name==='yacht-fenders')?.count??0
+      const limit=points.count-floats*2
+      assert.equal(limit%20,0)
+      for(let vertex=9;vertex<limit;vertex+=10){
+        const center=posts.get(`${points.getX(vertex)},${points.getZ(vertex)}`)
+        assert(Math.abs(points.getY(vertex)-center)<.42)
+        knots++
+      }
+    }
+    assert(knots>0&&knots<=posts.size*2)
+  }else assert.equal(lines.length,0)
+  assert.equal(fenders,quality>=2?knots*2:0)
+  scene.userData.dispose?.();dispose(scene)
+  return {id,wet,quality,boats,hulls,fenders,knots}
 }
 
 async function offlineGeometry(){
@@ -970,6 +1377,10 @@ async function offlineGeometry(){
       console.log(JSON.stringify(harborGeometry(environment,wet,quality,reflections)))
       completed++
     }
+  }
+  for(const id of ['AE','SG','SA'])for(const wet of [false,true])for(const quality of [2,1.35,.8]){
+    console.log(JSON.stringify(marinaGeometry(environment,id,wet,quality)))
+    completed++
   }
   for(const id of ['US5','US9','US8'])for(const wet of [false,true])for(const quality of [2,1.35,.8]){
     const sample=measure({id,wet,quality,offline:true},environment)

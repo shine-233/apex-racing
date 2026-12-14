@@ -1,4 +1,6 @@
-import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow} from './coachkit.js'
+import {Vector3} from 'three'
+import {carbonPanels,coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow} from './coachkit.js'
+import {nismoDoor,nismoSill} from './panel-layers.js'
 
 const body=[
   [-2.326,0.867,0.686,0.694,0.064],[-2.25,0.895,0.716,0.736,0.066],[-2.013,0.922,0.782,0.817,0.068],
@@ -72,7 +74,7 @@ export function nismo(config){
     trim(black,0.006,along=>roof(side,mix(-0.962,-0.1,along),0.956,0.006),29)
     mirror(side,pillar(side,-0.579,0.929),[0.993*side,0.984,-0.542],0.982,carbon)
     trim(crimson,0.004,along=>[side*(0.891+0.198*along),0.984+0.02*along,-0.543-0.066*wave(along)**0.656],17)
-    doorJoints(side,0.244,[[-0.726,-0.802,-0.789,0.014],[0.601,0.598,0.6235,0.03]])
+    doorJoints(side,nismoSill,[nismoDoor,[0.601,0.598,0.6235,0.03]])
     roadHandle(config,kit,wall,side,0.36,0.801,0.167,silver,'flush')
     trim(crimson,0.006,along=>wall(side,mix(startDoor,endDoor,along),0.143+0.027*along**4,0.057),46)
     const slash=(along,ratio,push=0)=>wall(side,-0.799-0.255*ratio+along*(0.038+0.092*ratio),0.345+0.423*ratio,0.009+push)
@@ -169,4 +171,10 @@ export function nismo(config){
   }
   trim(silver,0.005,around=>face(1,0.055*Math.cos(around*2*Math.PI),0.889+0.046*Math.sin(around*2*Math.PI),0.021),31)
   line(silver,0.01,face(1,-0.056,0.889,0.022),face(1,0.056,0.889,0.022))
+  const carbonPoint=new Vector3()
+  for(const part of config.parent.children){
+    if(part.material!==paint)continue
+    part.updateMatrix()
+    carbonPanels(part,carbonPoint,config.car.id)
+  }
 }

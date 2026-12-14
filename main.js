@@ -5,7 +5,7 @@ import {roadFrame,fitWheelbase} from './road-frame.js'
 import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio} from './chase-camera.js'
 import {recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
-import {drawMap} from './race-map.js'
+import {drawMap,practiceGoal} from './race-map.js'
 import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
 import {effects} from './effects.js'
@@ -221,10 +221,9 @@ function adjustSeat(){
   click('seatReset',()=>{for(const [axis] of seatAxes)seat[axis]=0;preview()})
   click('seatDone',endAdjustment);preview();get('lift').focus()
 }
-let pausedAt=0
 function pause(finish=false){
   if(!sim||paused)return
-  pausedAt=performance.now();paused=true;keys.clearForPause();sound(null,false)
+  paused=true;keys.clearForPause();sound(null,false)
   open(finish?'冲线 · 第 '+position()+' 名':disconnected?'手柄已断开':'比赛暂停',`<p>${track.title}　/　${car.brand} ${car.name}</p><p>${finish?'总用时 '+format(sim.clock):'本圈 '+format(sim.time)}　 最佳 ${format(best)}</p><div class="buttons">${finish?'':'<button id="resume" class="primary">继续驾驶</button>'}<button id="snapshot">绕车拍照</button><button id="restart">重新开始</button><button id="back">返回车库</button><button id="volume">${settings.sound?'关闭':'开启'}声音</button></div><p>W / S 加速与刹车，按住刹车可倒车。A / D 转向，空格手刹，E 升挡，Q 降挡，C 切换视角，R 复位，Esc 暂停。复位保留车损与胎耗，重新开赛后清零。</p>`,true)
   click('snapshot',()=>photoMode(true))
   get('restart').parentElement.insertAdjacentHTML('beforebegin',raceReview(sim))
@@ -265,7 +264,6 @@ function drawPhoto(){
 function resume(){
   if(!sim||!paused||sim.finished||graphicsLost||document.hidden)return
   last=performance.now()
-  if(last-pausedAt>200)resetCamera()
   keys.resumeDriving(sim.car??car)
   endAdjustment();paused=false;disconnected=false;dialog.close();lag=0
   if(settings.sound)soundOn()
@@ -491,8 +489,11 @@ function drawRace(elapsed){
   text('energy',energy?`${energy.type}　${Math.round(energy.soc*100)}%　${Math.round(energy.temperature)}°C　${energy.regenKW>0?'回收 '+Math.round(energy.regenKW):Math.round(energy.driveKW)} kW`:wing)
   const tach=get('tach').firstElementChild;tach.style.width=rev*100+'%';tach.style.background=rev>0.91?'#ff552b':'#4ee7ff'
   get('brake').style.width=(sim.brake||0)*49+'%';get('gas').style.width=(sim.throttle||0)*49+'%'
-  const launchHint=sim.practiceLabel?`目标 ${sim.practiceLabel} · ${Math.round(wrap(sim.practiceTarget-sim.progress,track.length))} m　·　按 W 或 RT 起步`:'按 W 或 RT 起步　·　A / D 转向　·　Esc 暂停'
-  text('hint',!sim.started?launchHint:Math.cos(yaw-point.yaw)<-0.38?'逆向行驶　·　R 复位':'')
+  if(!sim.started){
+    const goal=practiceGoal(sim,track.length)
+    const target=goal&&!goal.passed?`${sim.progress<track.length&&goal.distance>=track.length?'跨线目标':'目标'} ${sim.practiceLabel} · ${Math.ceil(goal.distance-sim.progress)} m`:''
+    text('hint',target?`${target}　·　按 W 或 RT 起步`:'按 W 或 RT 起步　·　A / D 转向　·　Esc 暂停')
+  }else text('hint',Math.cos(yaw-point.yaw)<-0.38?'逆向行驶　·　R 复位':'')
   if(performance.now()>alertUntil)text('toast','')
   telemetry();drawMap(get('map'),track,true,sim)
 }

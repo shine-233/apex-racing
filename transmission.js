@@ -7,8 +7,8 @@ function redlineSpeeds(ratios,finalDrive,radius,rpm,limit){
 
 const profiles={
   modern:[0.039,0.72,[0.317,0.405,0.498,0.591,0.694,0.807,0.922,1.027]],
-  mp4:[0.156,0.07,[0.325,0.462,0.595,0.734,0.868,1.025]],
-  lotus:[0.225,0.02,[0.313,0.477,0.637,0.814,1.036]],
+  mp4:[0.156,0.07,redlineSpeeds([4,2.94,2.29,1.85,1.55,1.33],3.30,0.321,12300,333)],
+  lotus:[0.225,0.02,redlineSpeeds([3.47,2.28,1.71,1.34,1.05],3.92,0.326,10600,305)],
   endurance:[0.062,0.35,[0.298,0.406,0.526,0.647,0.781,0.905,1.031]],
   rotary:[0.178,0.06,[0.289,0.449,0.621,0.806,1.024]],
   classic4:[0.257,0.025,[0.338,0.542,0.775,1.035]],
@@ -48,7 +48,8 @@ const specials={
 const types={F:'modern',P:'endurance',G:'gt',D:'auto8',U:'auto8',B:'street'}
 const eightSpeedGears={
   37:redlineSpeeds([5.25,3.36,2.172,1.72,1.316,1,0.822,0.64],3.154,0.328,7000,250),
-  44:redlineSpeeds([5,3.20,2.14,1.72,1.31,1,0.82,0.64],3.15,0.331,7200,290)
+  44:redlineSpeeds([5,3.20,2.14,1.72,1.31,1,0.82,0.64],3.15,0.331,7200,290),
+  45:redlineSpeeds([4.71,3.14,2.11,1.67,1.28,1,0.84,0.67],3.20,0.354,6800,305)
 }
 const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
 
@@ -59,6 +60,12 @@ export function prototypeFrontDrive(speed,id){
 }
 
 export function frontDrive(sim,setup=sim.setup){
+  if(sim.car.id===45){
+    const wheels=sim.wheels
+    const front=Math.abs(wheels[0].slipRatio+wheels[1].slipRatio)/2
+    const rear=Math.abs(wheels[2].slipRatio+wheels[3].slipRatio)/2
+    return clamp(setup.drivenFront+1.5*(rear-front),0.15,0.70)
+  }
   if(sim.car.id===36){
     const launch=clamp(1-Math.abs(sim.speed)/33)
     const load=clamp((sim.longTransfer??sim.acceleration??0)/9.81)
@@ -73,19 +80,34 @@ const chargers={
   diesel:[0.266,0.38,0.47,0.16],
   race:[0.165,0.414,0.44,0.24],
   classic:[0.53,0.588,0.62,0.066],
+  ra168e:[0.39,1-1/2.5,0.67,0.035],
   rally:[0.141,0.45,0.54,0.52],
   road:[0.223,0.376,0.32,0.084],
   hyper:[0.295,0.53,0.445,0.1]
 }
 
 const turboIds={
-  electric:[1,2,4,24],diesel:[10],race:[6,7,8,9,17,18,20],classic:[3,42,43],
+  electric:[1,2,4,24],diesel:[10],race:[6,7,8,9,17,18,20],classic:[42,43],ra168e:[3],
   rally:[40,41],road:[36,37,44,45,52,53,54,55,56,57],hyper:[25,26,27,30]
 }
 
 export function boostFactor(sim,dt,throttle){
   if(!sim.setup.turbo)return 1
   const [lag,share,knee,retention]=sim.setup.turbo
+  if(sim.setup.gearbox==='mp4'){
+    const rotation=clamp((sim.rev-0.28)/(knee-0.28))
+    const flow=rotation*rotation*(3-2*rotation)
+    const opening=sim.shift>0?throttle*0.08:throttle
+    const demand=flow*(retention+(1-retention)*Math.sqrt(opening))
+    const spoolTime=demand>sim.turbine?lag*(1.7-0.74*flow):0.45
+    const pressureTime=opening>sim.boost?0.072:0.045
+    const spoolDecay=Math.exp(-dt/spoolTime),pressureDecay=Math.exp(-dt/pressureTime)
+    const inlet=clamp(opening*2)
+    const residual=(sim.turbine-demand)*spoolTime*(spoolDecay-pressureDecay)/(spoolTime-pressureTime)
+    sim.boost=clamp(sim.boost*pressureDecay+inlet*(demand*(1-pressureDecay)+residual))
+    sim.turbine=demand+(sim.turbine-demand)*spoolDecay
+    return 1-share*(1-sim.boost)
+  }
   const rotation=clamp((sim.rev-0.09)/(knee-0.09))
   const vane=throttle*(sim.shift>0?0.45:1)
   const demand=rotation*(retention+(1-retention)*Math.sqrt(vane))

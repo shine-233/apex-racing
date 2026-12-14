@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import {axisSample,controllerReport,parsePadBackup,recordSensorFrame} from './controls.js'
 import {replayReport} from './pad-report-replay.mjs'
+import {cars} from './catalog.js'
+import {steeringTravel} from './steering.js'
 
 const environment=()=>['performance','document','navigator','localStorage'].map(name=>Object.getOwnPropertyDescriptor(globalThis,name))
 const original=environment()
@@ -50,6 +52,38 @@ assert.match(guarded.advice.join('\n'),/170.*松开刹车/)
 assert.deepEqual(environment(),original)
 console.log('Analog controls and guarded recovery passed')
 
+const leftTrace=[1,0,1,0.44,0.4,1,0,null,1,0,0]
+const rightTrace=[0,0,0,0,0,1,1,0,0,0,1]
+const digital=report(leftTrace.map((_,index)=>(index-10)*25),{turnLeft:'b14',turnRight:'b15'},{},{},{})
+digital.turnKeys={turnLeft:leftTrace,turnRight:rightTrace}
+const turnsOnly=await replayReport(digital,{detail:true,advice:true})
+assert.deepEqual(turnsOnly.turnKeys,{left:2,right:2,simultaneous:1,invalid:1,blocked:2})
+assert.deepEqual(turnsOnly.timeline.map(row=>row.turnKeys.actual),[0,0,-1,-1,0,0,1,0,0,0,1])
+assert.match(turnsOnly.advice.join('\n'),/同时松开/)
+assert.match(turnsOnly.advice.join('\n'),/串扰/)
+assert.deepEqual(turnsOnly.channels,{})
+const hybrid={...analog,bindings:{...analog.bindings,turnRight:'b0'},turnKeys:{turnRight:[0,0,1,1,1,0]}}
+const both=await replayReport(hybrid,{detail:true})
+assert.deepEqual(both.channels,result.channels)
+assert.deepEqual(both.timeline.map(row=>row.turnKeys.actual),[0,0,1,1,1,0])
+assert.equal((await replayReport(hybrid)).timeline,undefined)
+await assert.rejects(replayReport({...digital,turnKeys:{turnLeft:[1]}}),/转向按键曲线/)
+await assert.rejects(replayReport({...digital,bindings:{turnLeft:'p0'}}),/转向按键映射/)
+const oneSide={id:'Custom directional switch',mapping:'',axes:[],buttons:[{value:1}]}
+const assigned=parsePadBackup({steer:'-',turnLeft:'b0',throttle:'-',brake:'-',hand:'-'}).profile
+const missing=leftTrace.map(()=>NaN)
+const keyStats={now:350,times:leftTrace.map((_,index)=>100+25*index),values:[missing,missing,missing],raw:[NaN,NaN,NaN],axes:[],ranges:[],axisInvalid:[],buttons:[],turnKeys:{turnLeft:leftTrace,turnRight:missing}}
+const singleTurn=JSON.parse(JSON.stringify(controllerReport(keyStats,assigned,oneSide,true)))
+const singlePlayback=await replayReport(singleTurn,{detail:true,advice:true})
+assert.deepEqual(singlePlayback.timeline.map(row=>row.turnKeys.actual),[0,0,-1,-1,0,-1,0,0,0,0,0])
+assert.equal(singlePlayback.turnKeys.invalid,1)
+assert.equal(singlePlayback.turnKeys.blocked,2)
+assert.match(singlePlayback.advice.join('\n'),/松开左转按键/)
+assert.doesNotMatch(singlePlayback.advice.join('\n'),/同时松开/)
+assert(!JSON.stringify(singlePlayback).includes(oneSide.id))
+assert.deepEqual(environment(),original)
+console.log('Digital turn keys replay held inputs, recovery and conflicts independently of analog steering')
+
 const wheel={id:'Private wheel',axes:[0],buttons:[]}
 const primary=parsePadBackup({steer:'a0',throttle:'-',brake:'-',dead:0,expo:1}).profile
 const combined=parsePadBackup({steer:'-',throttle:'f0',brake:'r0',throttleRange:{rest:0.5,full:1},brakeRange:{rest:0.5,full:1}}).profile
@@ -73,6 +107,7 @@ assert.equal(split.channels.throttle.zeroed,2)
 assert.equal(split.channels.brake.zeroed,1)
 assert.equal(split.channels.throttle.invalid,1)
 assert.equal(split.channels.brake.invalid,1)
+assert.match(split.advice.join('\n'),/油门、刹车共用同一根轴.*同时松开/)
 exported.pedals.raw.brake[0]=-1
 await assert.rejects(replayReport(exported),/共用输入/)
 assert.deepEqual(environment(),original)
@@ -83,11 +118,13 @@ const short=report([-120,-100,-80,-60,-40,-20,0],
   {throttle:{...pedal,rest:0.6,full:0.4,dead:0.1,expo:2},brake:pedal},
   {throttle:[0.571,0.4,0.58,0.49,0.4,0.61,0.3],brake:[0,0.5,-1,1,0,0,1]},
   {throttle:[0.0025,1,0,0.25,1,0,1],brake:[0,0.5,0,1,0,0,1]})
-const nonlinear=await replayReport(short,{detail:true})
+const nonlinear=await replayReport(short,{detail:true,advice:true})
 checkFrames(nonlinear,'throttle',[0,0,0,0.25,1,0,1])
 checkFrames(nonlinear,'brake',short.trace.output.brake)
 assert.equal(nonlinear.channels.throttle.zeroed,2)
 assert.equal(nonlinear.channels.throttle.firstNonzeroMs,-60)
+assert.match(nonlinear.advice.join('\n'),/油门曲线输出低于 3%.*仍有 5%/)
+assert.doesNotMatch(nonlinear.advice.join('\n'),/共用同一根轴/)
 
 const samples=Array.from({length:2048},(_,index)=>(index-2047)*2000/2047)
 const raw=samples.map((_,index)=>index%2?0.08:0.92)
@@ -112,8 +149,12 @@ const wheelStats={...stats,pedals:null,car:{type:'F'},now:1000,
   raw:[positions.at(-1),NaN,NaN],values:[positions]}
 const wheelReport=controllerReport(wheelStats,fixed,wheel)
 assert.deepEqual(wheelReport.trace.targetDegrees,[0,0,180,0,0,90,-180,null,0,0,-90,180])
-const aligned=await replayReport(wheelReport,{detail:true})
+const aligned=await replayReport(wheelReport,{detail:true,advice:true})
 checkFrames(aligned,'steer',[0,0,0,0,0,0.5,-1,0,0,0,-0.5,1])
+assert.deepEqual(aligned.steering,{wheelTravel:900,vehicleTravel:360,clippedFrames:2})
+assert.deepEqual(aligned.timeline.map(row=>row.steer.targetDegrees),wheelReport.trace.targetDegrees)
+assert.deepEqual(aligned.timeline.map(row=>row.steer.appliedDegrees),[0,0,0,0,0,90,-180,0,0,0,-90,180])
+assert.match(aligned.advice.join('\n'),/900°.*360°.*2 帧.*180°/)
 assert.deepEqual(aligned.channels.steer,{invalid:1,zeroed:1,mismatches:0,peak:1,firstNonzeroMs:-350})
 const unscaled=controllerReport({...wheelStats,car:undefined},fixed,wheel)
 await assert.rejects(replayReport(unscaled),/车型总转角/)
@@ -121,6 +162,31 @@ unscaled.inputs.steer.vehicleTravel=999
 await assert.rejects(replayReport(unscaled),/车型总转角/)
 assert.deepEqual(environment(),original)
 console.log('Fixed wheel travel, clipping and 250/251 ms center guard passed')
+
+const uniqueTravel=new Set()
+for(const car of cars){
+  const travel=steeringTravel(car)
+  const captured=controllerReport({...wheelStats,car},fixed,wheel)
+  assert.equal(captured.inputs.steer.vehicleTravel,travel)
+  assert(Math.abs(captured.trace.targetDegrees[5]-90)<1e-10,car.name)
+  assert(Math.abs(captured.trace.targetDegrees[6]+Math.min(360,travel/2))<1e-10,car.name)
+  if(uniqueTravel.has(travel))continue
+  uniqueTravel.add(travel)
+  const playback=await replayReport(captured,{detail:true})
+  assert.deepEqual(playback.timeline.map(row=>row.steer.targetDegrees),captured.trace.targetDegrees)
+  assert.equal(playback.steering.clippedFrames,Number(travel<720)+Number(travel<450))
+  checkFrames(playback,'steer',[0,0,0,0,0,180/travel,-Math.min(1,720/travel),0,0,0,-180/travel,Math.min(1,450/travel)])
+}
+assert.deepEqual(environment(),original)
+console.log(`Steering report angles matched ${cars.length} cars and replay covered all ${uniqueTravel.size} travel ranges`)
+
+const compact=controllerReport({...wheelStats,car:{type:'D'}},{...fixed,wheelTravel:270},wheel)
+const expanded=await replayReport(compact,{detail:true,advice:true})
+assert.deepEqual(expanded.steering,{wheelTravel:270,vehicleTravel:900,clippedFrames:0})
+assert.equal(expanded.timeline[11].steer.appliedDegrees,225)
+assert.match(expanded.advice.join('\n'),/270°.*900°.*135°.*450°/)
+assert.deepEqual(environment(),original)
+console.log('A compact 270 degree wheel spans the full 900 degree travel without a false clipping warning')
 
 const stale=report([-120,-80,-80,-40],{brake:'b9'},{brake:inverted},
   {brake:[0.08,0.92,0.5,0.08]},{brake:[1,0,0.6,1]})

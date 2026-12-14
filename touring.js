@@ -210,7 +210,7 @@ export function touring(config){
     grid(carbon,48,19,skirt);trim(grate,0.006,along=>skirt(along,1,0.005),49)
     const reflector=(along,ratio,push=0)=>face(1,side*(0.653+0.267*along-0.012*ratio),0.448+0.013*along+0.033*ratio,0.012+push)
     grid(shadow,19,6,reflector);border(carbon,0.003,reflector)
-    trim(red,0.005,along=>reflector(0.049+along*0.903,0.49,0.004),18)
+    kit.reflector(along=>reflector(0.049+along*0.903,0.49,0.004),0.008)
     if(!config.low)for(const station of [0.312,0.841]){
       const sensor=angle=>face(1,side*(station+0.014*Math.cos(2*Math.PI*angle)),0.425+0.012*Math.sin(2*Math.PI*angle),0.004)
       trim(smoke,0.002,sensor,17)

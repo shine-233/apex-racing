@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {parsePadBackup,controllerReport,identifyBinding,pairPedals,poll,searchByControl,stablePedalPoint} from './controls.js'
+import {parsePadBackup,controllerReport,identifyBinding,pairPedals,poll,searchByControl,stablePedalPoint,storeProfile} from './controls.js'
 import {replayReport} from './pad-report-replay.mjs'
 
 const name='Custom analog'
@@ -7,6 +7,15 @@ const legacy={steer:'i00',center:0.2,steerLow:-0.6,steerHigh:0.8,dead:0,expo:1,
   throttle:'f01',throttleRange:{rest:0.8,full:0.2},brake:'b000',brakeRange:{rest:0.9,full:0.1}}
 const parsed=parsePadBackup(legacy,name)
 assert.equal(parsed.legacy,true)
+assert.equal(parsed.profile.hand,'-')
+assert.equal(parsePadBackup({...legacy,throttle:'b00',brake:'b6'},name).profile.hand,'-')
+assert.equal(parsePadBackup({...legacy,brake:'b6'},name).profile.hand,'b0')
+for(const hand of ['b0','b9','-'])assert.equal(parsePadBackup({...legacy,hand},name).profile.hand,hand)
+const buttonsOnly={steer:'-',turnLeft:'b00',turnRight:'b02',throttle:'b09',brake:'b03'}
+const imported=parsePadBackup(buttonsOnly,name).profile
+for(const field of ['hand','reset','pause','cam'])assert.equal(imported[field],'-')
+const explicit=parsePadBackup({...buttonsOnly,reset:'b2',pause:'b9',cam:'b3'},name).profile
+assert.deepEqual([explicit.reset,explicit.pause,explicit.cam],['b2','b9','b3'])
 assert.deepEqual(parsePadBackup({...legacy,deviceId:name},name).profile,parsed.profile)
 assert.throws(()=>parsePadBackup({...legacy,deviceId:'Other pad'},name),/型号/)
 const backup={format:'apex6-pad-profile',version:1,profile:parsed.profile,deviceId:name}
@@ -49,7 +58,103 @@ try{
   assert.equal(full.steer,1)
   assert.equal(full.throttle,1)
   assert.equal(full.brake,1)
+  assert.equal(full.hand,false)
   console.log('Invalid stored layout metadata does not hide a valid legacy calibration')
+
+  const keypad={...pad,id:'Buttons only',axes:[],buttons:Array(10).fill(0)}
+  storage.set('apex5.pad.'+keypad.id,buttonsOnly)
+  pads[0]=keypad
+  const keypadSession=await import('./controls.js?buttons-only')
+  const keypadActions=[]
+  const readButtons=()=>{now+=35;return keypadSession.poll(action=>keypadActions.push(action))}
+  readButtons();readButtons()
+  for(const [index,field,value] of [[0,'steer',-1],[2,'steer',1],[9,'throttle',1],[3,'brake',1]]){
+    keypad.buttons[index]=1
+    const input=readButtons()
+    assert.equal(input[field],value)
+    assert.equal(input.hand,false)
+    keypad.buttons[index]=0
+    readButtons()
+  }
+  assert.deepEqual(keypadActions,[])
+  pads[0]=pad
+  console.log('Legacy button-only steering and pedals do not inherit conflicting handbrake, reset, pause or camera defaults')
+
+  const rawKey='apex5.pad.'+name,standardKey='apex5.pad.layout.'+JSON.stringify(['pad.'+name,2,1,'standard'])
+  let blocked=rawKey
+  localStorage.setItem=(key,value)=>{
+    if(key===blocked)throw new DOMException('Disabled','QuotaExceededError')
+    storage.set(key,JSON.parse(value))
+  }
+  assert.equal(storeProfile(),false)
+  pad.mapping='standard'
+  assert.equal(storeProfile(),false)
+  frame(0);frame(0)
+  assert.equal(storeProfile(),false)
+  assert(!storage.has(standardKey))
+  blocked=standardKey
+  assert.equal(storeProfile(),false)
+  assert.deepEqual(storage.get(rawKey).layout,layout)
+  assert.deepEqual(storage.get(rawKey).brakeRange,legacy.brakeRange)
+  assert(!storage.has(standardKey))
+  pad.connected=false;frame(0);assert.equal(storeProfile(),false)
+  pad.connected=true;frame(0);frame(0)
+  blocked=null
+  assert(storeProfile())
+  assert.deepEqual(storage.get(standardKey).layout,{...layout,mapping:'standard'})
+  assert.equal(storage.get(standardKey).brakeRange,undefined)
+  pad.mapping='';frame(0);frame(0)
+  assert.deepEqual(frame(3),full)
+  assert(storeProfile())
+  assert.deepEqual(storage.get(rawKey).throttleRange,legacy.throttleRange)
+  assert.deepEqual(storage.get(rawKey).brakeRange,legacy.brakeRange)
+  console.log('Failed writes, changed mapping, disconnection and save retry preserve independent layout calibration')
+
+  const firmwareId='Offline calibration'
+  const firmwareKey='apex5.pad.'+firmwareId
+  const offline={...pad,id:firmwareId,axes:[0,0],buttons:[0]}
+  const session=await import('./controls.js?retry-isolation')
+  const readOffline=()=>{now+=40;return session.poll(()=>{})}
+  const retryLayout='apex5.pad.layout.'+JSON.stringify(['pad.'+firmwareId,2,1,'standard'])
+  pads[0]=offline
+  storage.set(firmwareKey,{steer:'i0',center:0.15,dead:0,expo:1})
+  readOffline()
+  blocked=firmwareKey
+  assert.equal(session.storeProfile(),false)
+  storage.set(firmwareKey,{steer:'i0',center:0.25,dead:0,expo:1})
+  blocked=null
+  offline.mapping='standard';readOffline()
+  assert.equal(session.storeProfile(),true)
+  assert.equal(storage.get(retryLayout).layout.mapping,'standard')
+  assert.equal(storage.get(firmwareKey).layout.mapping,'')
+  assert.equal(storage.get(firmwareKey).center,0.25)
+  offline.mapping='';readOffline()
+  assert(session.storeProfile())
+  assert.equal(storage.get(firmwareKey).center,0.15)
+  pads[0]=pad
+  console.log('Saving a new firmware mode does not write another mode’s unsaved calibration over newer storage')
+
+  const warming={index:55,id:'Starting HID',connected:true,mapping:''}
+  pads.push(warming)
+  for(const [axes,buttons] of [[null,[]],[[0],undefined],[{},[]],[{length:-1},[1]],[{length:1.5},[]]]){
+    Object.assign(warming,{axes,buttons})
+    assert.deepEqual(frame(3),full)
+  }
+  Object.assign(warming,{axes:[1],buttons:Array(8).fill(1)})
+  assert.deepEqual(frame(3),full)
+  const originalButtons=pad.buttons
+  pad.buttons=undefined
+  const events=[]
+  const sample=()=>{now+=35;return poll(action=>events.push(action))}
+  const neutral={steer:0,throttle:0,brake:0,hand:false}
+  assert.deepEqual(sample(),neutral);assert.deepEqual(sample(),neutral)
+  assert.deepEqual(events,['lost'])
+  assert.equal(storeProfile(),false)
+  pad.buttons=originalButtons
+  assert.deepEqual(sample(),neutral);assert.deepEqual(sample(),neutral)
+  frame(0);frame(0);assert.deepEqual(frame(3),full)
+  pads.pop();frame(0);frame(0)
+  console.log('Incomplete HID reports isolate the warming port and require neutral before resuming its calibrated inputs')
 
   const second={...pad,index:1,axes:[0,0],buttons:[{value:0,pressed:false}]}
   const named={...second,index:2,id:'slot2.'+name,axes:[0,0]}
@@ -168,6 +273,83 @@ try{
     assert.equal(search(devices,395)?.candidate,devices[1])
   }
   console.log('Device selection respects short forward and reverse trigger calibration')
+  for(const [rest,full] of [[0.45,0.58],[0.82,0.54]]){
+    const dual={key:'dual',slot:1,index:0,pad:{axes:[-1],buttons:[rest]}}
+    const notices=[]
+    const search=searchByControl([dual],0,message=>notices.push(message),()=>({brake:'b0',brakeRange:{rest,full}}))
+    const readDual=(time,axis,button)=>{
+      dual.pad.axes[0]=axis;dual.pad.buttons[0]=button
+      return search([dual],time)
+    }
+    for(const time of [10,70,130,190])assert.equal(readDual(time,1,full),undefined)
+    assert.deepEqual(notices,[])
+    for(const time of [270,330])assert.equal(readDual(time,1,full),undefined)
+    assert.match(notices[0],/B0/)
+    for(const time of [360,420])assert.equal(readDual(time,-1,full),undefined)
+    assert.equal(readDual(440,-1,rest),undefined)
+    assert.equal(readDual(474,-1,rest),undefined)
+    assert.equal(readDual(475,-1,rest)?.candidate,dual)
+    dual.pad.axes[0]=1;dual.pad.buttons[0]=full
+    const heldSearch=searchByControl([dual],0,message=>notices.push(message),()=>({brake:'b0',brakeRange:{rest,full}}))
+    assert.equal(heldSearch([dual],5),undefined)
+    assert.equal(heldSearch([dual],10),undefined)
+    assert.equal(notices.length,2)
+    assert.match(notices[1],/接口 1 的 B0 扳机尚未松开/)
+    dual.pad.buttons[0]=NaN
+    assert.equal(heldSearch([dual],15),undefined)
+    assert.match(notices[2],/扳机信号异常/)
+    dual.pad.axes[0]=-1;dual.pad.buttons[0]=rest
+    for(const time of [20,54])assert.equal(heldSearch([dual],time),undefined)
+    assert.equal(notices.length,3)
+    for(const time of [55,100,160,200])assert.equal(heldSearch([dual],time),undefined)
+    assert.equal(notices.length,4)
+    assert.match(notices[3],/扳机已松开/)
+    dual.pad.axes[0]=1;dual.pad.buttons[0]=full
+    for(const time of [240,290,400,560])assert.equal(heldSearch([dual],time),undefined)
+    assert.match(notices[4],/B0/)
+    dual.pad.axes[0]=-1;dual.pad.buttons[0]=rest
+    assert.equal(heldSearch([dual],580),undefined)
+    assert.equal(heldSearch([dual],615)?.candidate,dual)
+  }
+  console.log('A mirrored HID axis cannot bypass a calibrated trigger hold or release during device selection')
+  for(const [mode,rest,full] of [['p',0.42,0.52],['n',0.54,0.43],['f',0.68,0.58],['r',0.34,0.46]]){
+    const value=position=>mode==='p'?position:mode==='n'?-position:mode==='f'?2*position-1:1-2*position
+    const axis={key:'short',slot:1,index:1,pad:{axes:[value(full)],buttons:[]}}
+    const profile={throttle:mode+'0',throttleRange:{rest,full}}
+    const hints=[]
+    const find=searchByControl([axis],0,message=>hints.push(message),()=>profile)
+    const sample=(time,position)=>{axis.pad.axes[0]=value(position);return find([axis],time)}
+    for(const time of [10,80,140,220])assert.equal(sample(time,rest),undefined)
+    assert.equal(hints.length,0)
+    sample(240,NaN)
+    for(const time of [260,320,400,460])assert.equal(sample(time,full),undefined)
+    assert.equal(hints.length,0)
+    sample(470,rest);sample(505,rest)
+    for(const time of [510,580,650,710])assert.equal(sample(time,full),undefined)
+    assert.match(hints[0],/A0/)
+    const partial=rest+0.15*(full-rest)
+    assert.equal(sample(730,partial),undefined)
+    assert.equal(sample(790,partial),undefined)
+    assert.equal(sample(800,rest),undefined)
+    assert.equal(sample(834,rest),undefined)
+    assert.equal(sample(835,rest)?.candidate,axis)
+  }
+  console.log('Short calibrated pedal axes ignore initial release and held recovery until a fresh press and stable release')
+  const interruptedAxis={key:'candidate',slot:1,index:0,pad:{axes:[0.05],buttons:[]}}
+  const hints=[]
+  const findAxis=searchByControl([interruptedAxis],0,message=>hints.push(message))
+  const observeAxis=(time,value)=>{
+    interruptedAxis.pad.axes[0]=value
+    return findAxis([interruptedAxis],time)
+  }
+  observeAxis(12,NaN);observeAxis(18,0.85);observeAxis(48,0.85)
+  for(const time of [64,117,181,254])assert.equal(observeAxis(time,0.05),undefined)
+  assert.deepEqual(hints,[])
+  for(const time of [276,320,390,460])assert.equal(observeAxis(time,0.85),undefined)
+  assert.equal(hints.length,1)
+  assert.equal(observeAxis(480,0.05),undefined)
+  assert.equal(observeAxis(515,0.05).candidate,interruptedAxis)
+  console.log('Device search preserves the original wheel center through a signal dropout at full lock')
   for(const step of [8,20,50,100]){
     for(const reset of [false,true]){
       const center={}
@@ -200,6 +382,42 @@ try{
   split.axes[0]=-1;assert.equal(frame(0).brake,0);assert.equal(frame(0).throttle,0.72)
   split.axes[0]=1;frame(0);split.axes[0]=-1;assert.equal(frame(0).brake,1)
   console.log('Indexed split pedal device selection, trigger binding and isolated axis recovery passed')
+
+  for(const mode of ['different counts','different mappings','same layout'])for(const delayed of [false,true]){
+    const id='Prototype '+mode
+    const primary={index:2,id,connected:true,mapping:'',axes:[0],buttons:[0]}
+    const secondary={index:0,id,connected:true,mapping:mode==='different mappings'?'standard':'',axes:[0],buttons:mode==='different counts'?[0,0]:[0]}
+    for(const [key,controller] of [['apex5.pad.',primary],['apex5.pad.slot2.',secondary]]){
+      const layout={axes:controller.axes.length,buttons:controller.buttons.length,mapping:controller.mapping}
+      storage.set(key+id,{layout,steer:controller===primary?'a0':'i0',dead:0,expo:1})
+    }
+    const {poll:bootPoll}=await import('./controls.js?cold-boot-'+encodeURIComponent(mode)+'-'+delayed)
+    pads.splice(0,pads.length,secondary,null,delayed?null:primary)
+    const bootFrame=()=>{now+=40;return bootPoll(()=>{})}
+    bootFrame();bootFrame()
+    const firstDirection=mode==='same layout'?1:-1
+    secondary.axes[0]=1;assert.equal(bootFrame().steer,firstDirection)
+    pads[2]=primary;assert.equal(bootFrame().steer,firstDirection)
+    secondary.connected=false;bootFrame();bootFrame()
+    primary.axes[0]=1;assert.equal(bootFrame().steer,-firstDirection)
+  }
+  console.log('Cold start matches unique HID layouts in reversed and delayed port order, with ambiguous layouts retaining port order')
+  for(const shared of [false,true]){
+    const id='Multiple firmware modes '+shared
+    const controller={index:0,id,connected:true,mapping:'',axes:[0],buttons:[0]}
+    const active={axes:1,buttons:1,mapping:''}
+    const firmware={...active,mapping:'standard'}
+    storage.set('apex5.pad.'+id,{layout:firmware})
+    storage.set('apex5.pad.slot2.'+id,{layout:shared?active:{...firmware,axes:3},steer:'i0',dead:0,expo:1})
+    const selected=shared?'pad.'+id:'pad.slot2.'+id
+    storage.set('apex5.pad.layout.'+JSON.stringify([selected,1,1,'']),{layout:active,steer:shared?'a0':'i0',dead:0,expo:1})
+    const {poll:selectMode}=await import('./controls.js?firmware-'+shared)
+    pads.splice(0,pads.length,controller)
+    const readMode=()=>{now+=40;return selectMode(()=>{})}
+    readMode();readMode();controller.axes[0]=1
+    assert.equal(readMode().steer,shared?1:-1)
+  }
+  console.log('An alternate firmware layout restores the matching profile while ambiguous saved modes keep slot order')
 }finally{
   for(const [key,descriptor] of original){
     if(descriptor)Object.defineProperty(globalThis,key,descriptor)

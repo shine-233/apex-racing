@@ -22,7 +22,7 @@ function mapDisplay(canvas){
 }
 const playerRadius=15,startRadius=9,trafficRadius=18,rivalRadius=9,minRivalRadius=4
 const arcStep=8,nearbyRange=12**2,nearbyExit=13**2
-const goalRadius=12,goalExpansion=6,goalWeight=1.6,goalTip=7,goalStroke=3
+const goalRadius=12,goalWeight=1.6,goalTip=7,goalStroke=3,goalRing=5
 const closeVehicles=new WeakMap()
 const highlightedMarkers=new WeakMap()
 const blueFlag='#46adff',yellowFlag='#ffdc37'
@@ -31,12 +31,14 @@ const offsets=Array.from({length:12},(_,index)=>{
   return [Math.cos(angle),Math.sin(angle)]
 })
 let arrow
-function practiceGoal(game,length){
+export function practiceGoal(game,length){
   if(!game?.path||game.settings?.race||!Number.isFinite(game.practiceTarget)||!Number.isFinite(game.progress))return null
   let goal=practiceGoals.get(game)
   if(!goal||goal.target!==game.practiceTarget||goal.path!==game.path){
     const target=game.practiceTarget
-    goal={target,path:game.path,distance:target+Math.ceil((game.progress-target)/length)*length,passed:false}
+    const launchIndex=Math.round((target-180)/game.path.step)
+    const lapOffset=Number.isFinite(launchIndex)?Number(launchIndex<0):Math.ceil((game.progress-target)/length)
+    goal={target,path:game.path,distance:target+lapOffset*length,passed:false}
     practiceGoals.set(game,goal)
   }
   if(game.resetSerial!==goal.resetSerial)goal.passed=false
@@ -76,7 +78,7 @@ function layout(canvas,track,path,zones,target,timed,inset){
   }
   const spanX=right-left||1,spanY=bottom-top||1
   const fit=Math.min(width/spanX,(height-inset)/spanY)*0.84
-  const goalMargin=target==null?0:Math.ceil(goalRadius+goalExpansion+(goalTip+goalStroke/2)*goalWeight)
+  const goalMargin=target==null?0:Math.ceil(playerRadius+1+(goalRing/2+goalTip+goalStroke/2)*goalWeight)
   const margin=Math.max(goalMargin,trafficRadius+arcStep*(timed?0.5:1.5),playerRadius+2*(timed?minRivalRadius:rivalRadius))
   const safeWidth=(width-2*margin)/(spanX+2*shoulder)
   const safeHeight=(height-inset-2*margin)/(spanY+2*shoulder)
@@ -132,7 +134,7 @@ function layout(canvas,track,path,zones,target,timed,inset){
       const deltaX=-south*10/norm,deltaY=east*10/norm
       const line=new Path2D()
       line.moveTo(x-deltaX,y-deltaY);line.lineTo(x+deltaX,y+deltaY)
-      splits.push({x,y,line,distance,third})
+      splits.push({x,y,line,distance,third,stroke:0})
     }
   }
   let slow
@@ -165,7 +167,9 @@ function layout(canvas,track,path,zones,target,timed,inset){
         if(zone.start===start&&Number.isFinite(zone.advance?.position)){
           const advance=zone.advance.position
           if(advance!==start&&!active.some(item=>advance>=item.start&&advance<item.stop)){
-            approaches.push(sectionLine(advance,start))
+            const line=sectionLine(advance,start)
+            const lastLap=advance<start?line:start>0?sectionLine(0,start):null
+            approaches.push({line,start,lastLap})
             edges.push(marker(advance))
             reserve(advance,start)
           }
@@ -235,25 +239,30 @@ function passingDirection(game,east,south){
   return side?side+'后':'后方'
 }
 
-function drawRival(ctx,east,south,marker,radius){
-  if(marker.outline){
+function drawRival(ctx,east,south,marker,radius,displayScale){
+  const small=radius*displayScale<3
+  const color=small&&marker.outline||marker.color
+  if(small){
+    mark(ctx,east,south,'#101b2a',radius)
+    radius*=.8
+  }else if(marker.outline){
     mark(ctx,east,south,marker.outline,radius)
     mark(ctx,east,south,'#101b2a',radius*.74)
     radius*=.56
   }
-  if(marker.shape==='dot')return mark(ctx,east,south,marker.color,radius)
+  if(marker.shape==='dot')return mark(ctx,east,south,color,radius)
   ctx.beginPath()
   if(marker.shape==='ring'){
     ctx.arc(east,south,radius*.75,0,Math.PI*2)
     ctx.fillStyle='#101b2a';ctx.fill()
-    ctx.lineWidth=radius*.5;ctx.strokeStyle=marker.color;ctx.stroke()
+    ctx.lineWidth=radius*.5;ctx.strokeStyle=color;ctx.stroke()
     return
   }
   const offset=marker.shape==='up'?radius:-radius
   ctx.moveTo(east,south-offset)
   ctx.lineTo(east-radius*.8,south+offset*.6)
   ctx.lineTo(east+radius*.8,south+offset*.6)
-  ctx.closePath();ctx.fillStyle=marker.color;ctx.fill()
+  ctx.closePath();ctx.fillStyle=color;ctx.fill()
 }
 
 function blockingMarker(placed,east,south,radius){
@@ -325,7 +334,13 @@ function laneScale(vehicle){
   return Math.max(.55,Math.min(1.45,1-(vehicle.road?.curve??0)*(vehicle.side??0)))
 }
 
-function nearbyLane(game,rival,along,limit){
+function acrossBarrier(road,east,south){
+  const side=(east-road.x)*road.rx+(south-road.z)*road.rz
+  const inset=side<0?road.wallInsetLeft:road.wallInsetRight
+  return Math.abs(side)>road.width+5.48-(inset??0)
+}
+
+function nearbyLane(game,rival,along,limit,east,south){
   const scale=(laneScale(game)+laneScale(rival))*.5
   const across=rival.side-(game.side??0)
   const distance=(along*scale)**2+across**2
@@ -333,24 +348,46 @@ function nearbyLane(game,rival,along,limit){
   const contactReach=(game.car?.length??5)**2+(game.car?.width??2)**2+1
   if(distance<=contactReach)return true
   const turn=rival.road.yaw-game.road?.yaw
-  return !Number.isFinite(turn)||Math.cos(turn)>0
+  const path=game.path
+  if(!path?.get||!(path.step>0)||!Number.isFinite(turn))return !Number.isFinite(turn)||Math.cos(turn)>0
+  const first=game.progress/path.step,last=first+along/path.step
+  for(let index=Math.floor(Math.min(first,last))+1;index<Math.max(first,last);index++){
+    const fraction=(index-first)/(last-first)
+    const left=game.x+(east-game.x)*fraction,top=game.z+(south-game.z)*fraction
+    if(acrossBarrier(path.get(index),left,top))return false
+  }
+  return true
 }
 
-function overlappingRoad(game,rival,along,range){
-  if(!game.road||!(Math.abs(along)>=35*game.path?.step))return false
+function overlappingRoad(game,rival,along,range,east,south){
+  if(!game.road)return false
   const {road,side}=rival
+  if(range<nearbyExit&&along**2>nearbyExit&&acrossBarrier(game.road,east,south)&&acrossBarrier(road,game.x,game.z))return true
+  if(!(Math.abs(along)>=35*game.path?.step))return false
   const centerGap=(road.x-game.road.x)**2+(road.z-game.road.z)**2
   if(centerGap<(road.width+game.road.width)**2)return true
   const elevation=road.y-(road.bank??0)*side
   return range<nearbyExit&&Math.abs(elevation-game.y)>=game.car?.height
 }
 
-function finishBearing(game,rival,east,south,range){
-  if(range>=.01)return Math.atan2(south-game.z,east-game.x)
+function finishBearing(game,rival,east,south,range,line){
   const forward=(game.road?.yaw??game.yaw??0)-Math.PI/2
+  if(rival.finished&&rival.previousDistance<line&&rival.distance>=line){
+    const ahead=(game.clock-rival.finishTime)*rival.speed
+    const across=rival.side-game.side
+    if(ahead||across)return forward+Math.atan2(across,ahead)
+  }
+  if(range>=.01)return Math.atan2(south-game.z,east-game.x)
   if(!rival.finished||rival.finishTime>game.clock)return forward+Math.PI
   if(rival.finishTime<game.clock)return forward
+  if(rival.side===game.side)return null
   return forward+(rival.side<game.side?-Math.PI/2:Math.PI/2)
+}
+
+function gridOffset(actual,target,blend){
+  const sign=Math.sign(actual),size=Math.abs(actual)
+  const projected=sign*Math.max(size*.5,Math.min(size*5,sign*target))
+  return actual+(projected-actual)*blend
 }
 
 function gridMarker(layer,game,rival,marker,playerX,playerY,deltaX,deltaY,gap,blend){
@@ -362,9 +399,15 @@ function gridMarker(layer,game,rival,marker,playerX,playerY,deltaX,deltaY,gap,bl
   const pixels=Math.hypot(deltaX,deltaY)
   const radius=Math.max(minRivalRadius,Math.min(rivalRadius,pixels-playerRadius))
   const scale=Math.max(1,(playerRadius+radius)/(pixels||1))
-  const left=playerX+deltaX*scale*(1-blend)+east*blend
-  const top=playerY+deltaY*scale*(1-blend)+south*blend
-  queueRival(layer,left,top,marker,radius+(5-radius)*blend,gap)
+  const heading=game.yaw??game.road.yaw
+  const headX=Math.sin(heading),headY=-Math.cos(heading)
+  const ahead=gridOffset((deltaX*headX+deltaY*headY)*scale,east*headX+south*headY,blend)
+  const right=gridOffset((deltaY*headX-deltaX*headY)*scale,south*headX-east*headY,blend)
+  const size=radius+(5-radius)*blend
+  const clearance=Math.max(1,(playerRadius+size)/(Math.hypot(ahead,right)||1))
+  const left=playerX+(ahead*headX-right*headY)*clearance
+  const top=playerY+(ahead*headY+right*headX)*clearance
+  queueRival(layer,left,top,marker,size,gap)
 }
 
 function queueNearby(nearby,count,range,marker,direction){
@@ -386,20 +429,23 @@ function angleGap(first,second){
   return Math.min(offset,Math.PI*2-offset)
 }
 
-function reserveNearby(placed,playerX,playerY,nearby,count,room){
+function reserveNearby(map,playerX,playerY,count,room,displayScale){
+  const {placed,nearby,width,height,inset}=map
+  const spacing=Math.max(7,Math.min(15,3+2.5/displayScale))
+  const spread=Math.max(.32,Math.min(.5,2/(trafficRadius*displayScale)))
   let outer=0
   for(let index=count-1;index>=0;index--){
     const vehicle=nearby[index]
     let occupied=0
     for(let neighbor=index+1;neighbor<count;neighbor++){
       const other=nearby[neighbor]
-      if(angleGap(vehicle.direction,other.direction)*trafficRadius<7)occupied|=1<<other.ring
+      if(angleGap(vehicle.direction,other.direction)*trafficRadius<spacing)occupied|=1<<other.ring
     }
     let ring=0
     while(occupied&(1<<ring))ring++
     vehicle.ring=ring
     outer=Math.max(outer,ring)
-    vehicle.spread=vehicle.direction===null?Math.PI:.32
+    vehicle.spread=vehicle.direction===null?Math.PI:spread
     for(let neighbor=index+1;neighbor<count;neighbor++){
       const other=nearby[neighbor]
       if(other.ring!==ring)continue
@@ -409,7 +455,21 @@ function reserveNearby(placed,playerX,playerY,nearby,count,room){
       other.spread=Math.min(other.spread,limit)
     }
   }
-  const step=outer?Math.max(2,Math.min(arcStep,(room-trafficRadius)/(outer+.5))):arcStep
+  let step=arcStep
+  if(outer&&room<trafficRadius+(outer+.5)*arcStep){
+    for(let index=0;index<count;index++){
+      const {direction,spread,ring}=nearby[index]
+      if(!ring)continue
+      for(let edge=0;edge<4;edge++){
+        const angle=(edge-1)*Math.PI/2
+        const projection=Math.cos(Math.max(0,angleGap(direction,angle)-spread))
+        if(projection<=0)continue
+        const space=edge===0?playerY-inset:edge===1?width-playerX:edge===2?height-playerY:playerX
+        step=Math.min(step,(space-trafficRadius*projection)/(ring*projection+.5))
+      }
+    }
+    step=Math.max(2,step)
+  }
   for(let index=0;index<count;index++){
     const {direction,spread,ring}=nearby[index]
     const radius=trafficRadius+ring*step
@@ -422,18 +482,20 @@ function reserveNearby(placed,playerX,playerY,nearby,count,room){
   return step
 }
 
-function drawNearby(ctx,playerX,playerY,nearby,count,step){
+function drawNearby(ctx,playerX,playerY,nearby,count,step,displayScale){
   for(let index=0;index<count;index++){
     const {direction,spread,marker,ring}=nearby[index]
     const radius=trafficRadius+ring*step
     const angle=direction??0
     ctx.lineCap=count>1?'butt':'round'
     ctx.beginPath();ctx.arc(playerX,playerY,radius,angle-spread,angle+spread)
-    ctx.lineWidth=step;ctx.strokeStyle=marker.outline??'#101b2a';ctx.stroke()
-    if(marker.outline){
-      ctx.lineWidth=step*.62;ctx.strokeStyle='#101b2a';ctx.stroke()
+    ctx.lineWidth=step;ctx.strokeStyle='#101b2a';ctx.stroke()
+    const detailed=marker.outline&&step*displayScale>=3
+    if(detailed){
+      ctx.lineWidth=step*(count>1?0.8:1);ctx.strokeStyle=marker.outline;ctx.stroke()
+      ctx.lineWidth=step*.55;ctx.strokeStyle='#101b2a';ctx.stroke()
     }
-    ctx.lineWidth=step*(marker.outline?0.4:0.625);ctx.strokeStyle=marker.color;ctx.stroke()
+    ctx.lineWidth=step*(detailed?0.4:0.625);ctx.strokeStyle=detailed?marker.color:marker.outline||marker.color;ctx.stroke()
   }
   ctx.lineCap='round'
 }
@@ -460,7 +522,7 @@ function mapLabel(ctx,left,width,text,color,rowHeight,top=0){
   ctx.fillStyle=color;ctx.fillText(text,left+9,top+rowHeight/2,width-18)
 }
 
-function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,caution){
+function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,caution,occupied){
   const {progress,settings,player}=game
   const station=progress-Math.floor(progress/length)*length
   const firstLap=!manualWing&&settings.race&&progress<length
@@ -471,7 +533,7 @@ function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,cau
   const opening=ready&&!waitingForPress
   const open=game.trim>0.1
   const activeColor=opening&&open?'#80ff50':ready&&waitingForPress&&!open?'#ffdf74':'#54f5d7'
-  let nearest=Infinity,nextDenied=false,inside=manualWing,eligible=manualWing,pending=false
+  let nearest=Infinity,nextDenied=false,inside=manualWing,eligible=manualWing,pending=false,remaining=0
   ctx.lineWidth=10;ctx.lineCap='butt'
   for(const {zone,line,beforeFinish,afterFinish} of sections??[]){
     const {start,end,sensor}=zone
@@ -479,15 +541,15 @@ function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,cau
     const distance=start-station+(start<station?length:0)
     const upcoming=!settings.race||progress+distance<length*3
     let allowed=active&&!disabled&&!reverse
-    let denied=false
-    if(settings.race&&!disabled&&!reverse&&(active||upcoming)){
+    let denied=false,nextSensor=Infinity
+    if(settings.race&&!settings.wet&&!game.finished&&!reverse&&(active||upcoming)){
       const record=zone.drivers?.get(player)
       const crossing=Math.floor((progress-sensor)/length)
       const waiting=!record||record.crossing<crossing
       const qualified=record?.crossing===crossing&&record.eligible===true
       pending||=active&&waiting
-      allowed=active&&qualified
-      const nextSensor=sensor+(crossing+1)*length
+      allowed=active&&qualified&&!firstLap
+      nextSensor=sensor+(Math.max(crossing,record?.crossing??crossing)+1)*length
       denied=!waiting&&!qualified&&(active||nextSensor>progress+distance)
     }
     if(upcoming&&distance<nearest){
@@ -496,20 +558,28 @@ function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,cau
     }
     inside||=active
     eligible||=allowed
+    if(allowed){
+      const toExit=end-station+(station>=end?length:0)
+      remaining=Math.max(remaining,settings.race?Math.min(toExit,3*length-progress):toExit)
+    }
     const muted=caution||disabled||reverse||denied||(!active&&!upcoming)
     const color=muted?'#98a9bf':allowed?activeColor:'#00dcb5'
-    if(beforeFinish&&settings.race&&!caution&&!disabled&&!reverse){
+    if(beforeFinish&&settings.race&&!caution&&!settings.wet&&!game.finished&&!reverse){
       const carrying=station<end
-      ctx.strokeStyle=carrying?'#00dcb5':color
+      const crossingLine=(Math.floor(progress/length)+1)*length
+      const laterDenied=denied&&nextSensor>progress+distance
+      ctx.strokeStyle=carrying&&!firstLap&&upcoming&&!laterDenied?'#00dcb5':color
       ctx.stroke(beforeFinish)
-      ctx.strokeStyle=!carrying&&progress>=2*length?'#98a9bf':color
+      if(carrying)ctx.strokeStyle=color
+      else if(crossingLine<length||crossingLine>=3*length||denied&&nextSensor>crossingLine)ctx.strokeStyle='#98a9bf'
+      else ctx.strokeStyle=allowed?activeColor:'#00dcb5'
       ctx.stroke(afterFinish)
     }else{
       ctx.strokeStyle=color;ctx.stroke(line)
     }
   }
   ctx.lineCap='round'
-  if(game.finished||caution||game.trackSignal==='blue'||reverse&&!settings.wet)return
+  if(game.finished||caution||occupied||reverse&&!settings.wet)return
   const unavailable=disabled||(inside?!eligible&&!pending:nextDenied||!Number.isFinite(nearest))
   const color=unavailable?'#98a9bf':eligible?activeColor:'#54f5d7'
   const narrow=width<(rowHeight-14)*9+18
@@ -524,7 +594,7 @@ function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,cau
   else if(!ready)status=game.drsRequest===true?'已按·未开':manualWing?'待命':'区内待命'
   else if(waitingForPress)status='就绪·按住'
   else if(!open)status='开启中'
-  else status=Math.round(game.trim*100)+'%'
+  else status=Math.round(game.trim*100)+'%'+(!narrow&&remaining>0?' 余'+Math.ceil(remaining)+'m':'')
   mapLabel(ctx,0,width,'DRS '+status,color,rowHeight)
 }
 
@@ -540,9 +610,9 @@ export function drawMap(canvas,track,light=false,game=null){
   const fontSize=Math.max(24,Math.min(56,Math.round(11/displayScale)))
   const wingBar=game?.drsZones?.length||gt3
   const slowZones=!game?.finished&&game?.slowZoneDistance?.zones
-  const statusBar=timed||game?.path&&track.id==='FR'||slowZones?.length
+  const statusBar=timed||game?.path&&game.settings?.race||slowZones?.length
   const compactBar=canvas.width<fontSize*15.5+36
-  const stacked=wingBar&&timed&&compactBar
+  const stacked=timed&&compactBar&&(wingBar||practice)
   const rowHeight=fontSize+14
   const inset=stacked?rowHeight*2:wingBar||statusBar?rowHeight:0
   const map=layout(canvas,track,game?.path,game?.drsZones,practice?.target,timed,inset)
@@ -559,6 +629,7 @@ export function drawMap(canvas,track,light=false,game=null){
   }
   if(!game)return mark(ctx,startX,startY,'#ff6033',10)
   const showGoal=goal&&!practice.passed
+  const crossLineGoal=showGoal&&game.progress<track.length&&practice.distance>=track.length
   const heading=game.yaw-game.road?.yaw
   const alongSpeed=game.speed*Math.cos(heading)-(game.lat??0)*Math.sin(heading)
   const reverse=game.reversing||game.speed< -0.5||alongSpeed< -0.5||Math.cos(heading)<-0.38
@@ -567,76 +638,58 @@ export function drawMap(canvas,track,light=false,game=null){
   const exit=slow&&slowExit(game,slow.spans,track.length,reverse)
   const signal=game.finished?'':game.trackSignal
   const yellow=signal==='yellow'||signal==='doubleYellow'
-  const caution=yellow||signal==='nextSlow'||signal==='slow80'||!!exit
-  const showDistance=!caution&&(showGoal||toStart)&&!reverse
+  const finishDistance=3*track.length-game.progress
+  const preview=slow&&!exit&&typeof game.slowZoneDistance==='function'&&game.slowZoneDistance(game.progress,true)===0
+  const slowDistance=preview?game.slowZoneDistance(game.progress):Infinity
+  const approaching=slowDistance>0&&Number.isFinite(slowDistance)&&(!game.settings.race||slowDistance<finishDistance)
+  const fallbackSlow=game.slowZoneDistance===undefined&&(signal==='nextSlow'||signal==='slow80')
+  const caution=yellow||approaching||fallbackSlow||!!exit
+  const lastStraight=game.settings.race&&game.lap===3&&finishDistance>0&&finishDistance<=100
+  const chequered=signal==='chequered'&&lastStraight&&!reverse&&!caution
+  const passing=signal==='blue'&&game.settings.race&&!lastStraight&&!reverse&&!caution
+  const showDistance=(!caution||practice)&&(showGoal||toStart)&&!reverse
   const next=nextTimedSplit(game)
   const splitDistance=(game.lap-1)*track.length+track.length*next/3-game.progress
-  if(slow){
-    ctx.lineCap='butt'
-    if(slow.approaches.length){
-      ctx.lineWidth=10;ctx.strokeStyle='#ffe078';ctx.setLineDash([6,4])
-      for(const line of slow.approaches)ctx.stroke(line)
-      ctx.setLineDash([])
-    }
-    ctx.lineWidth=14;ctx.strokeStyle='#ffb21e'
-    for(const line of slow.lines)ctx.stroke(line)
-    ctx.lineCap='round'
-  }
   const playerX=mapX(game.x),playerY=mapY(game.z)
   const separation=(playerX-startX)**2+(playerY-startY)**2
   let covered=next===3&&separation<(playerRadius+startRadius)**2
   if(next){
     for(const split of splits){
+      split.stroke=0
       const upcoming=split.third===next
       if(split.third<next||compact&&!upcoming)continue
       if(slow&&slow.hidden.has(split))continue
-      const {x,y,line}=split
+      const {x,y}=split
       if((x-playerX)**2+(y-playerY)**2<30**2){
         if(upcoming)covered=true
         continue
       }
       if(showGoal&&(x-goal.x)**2+(y-goal.y)**2<36**2)continue
-      const stroke=compact?6:upcoming?5:3
-      ctx.lineWidth=stroke+4;ctx.strokeStyle='#101b2a';ctx.stroke(line)
-      ctx.lineWidth=stroke;ctx.strokeStyle=upcoming?'#92d8ff':'#98a9bf';ctx.stroke(line)
+      split.stroke=compact?6:upcoming?5:3
     }
   }
-  const showSplit=next&&!caution&&!showDistance&&!reverse&&
-    splitDistance>0&&splitDistance<=(covered?800:180)&&
-    (!slow||typeof game.slowZoneDistance!=='function'||game.slowZoneDistance(game.progress,true)!==0)
-  const statusWidth=wingBar&&!compactBar?width-fontSize*9-18:width
+  const showSplit=next&&!caution&&!showDistance&&!reverse&&splitDistance>0&&splitDistance<=(covered?800:180)
+  const wingWidth=fontSize*9+18
+  const statusWidth=(wingBar||caution)&&!compactBar?width-wingWidth:width
   const targetWidth=showDistance||showSplit?Math.min(statusWidth,Math.ceil(fontSize*7.5)+18):0
-  if(sections?.length||manualWing){
-    const drsWidth=Math.min(stacked?width:width-targetWidth,fontSize*9+18)
-    drawDrs(ctx,game,sections,track.length,reverse,drsWidth,rowHeight,manualWing,caution)
-  }
-  const constrained=slow?.finish||drsAtFinish
-  const cell=constrained?4:7
-  placed.length=0
-  if(game.settings.race){
-    placed.push(startX,startY,map.flag,cell)
-  }else if(separation>playerRadius**2&&(!showGoal||(goal.x-startX)**2+(goal.y-startY)**2>30**2)){
-    const radius=Math.min(constrained?6:startRadius,Math.sqrt(separation)-playerRadius)
-    if(constrained)mark(ctx,startX,startY,'#101b2a',radius)
-    mark(ctx,startX,startY,toStart?'#ffdc57':'#ff6033',constrained?radius*.7:radius)
-  }
-  if(showGoal){
-    const weight=Math.min(goalWeight,Math.max(1,.3/displayScale))
-    const radius=goalRadius+Math.max(0,goalExpansion-Math.hypot(goal.x-playerX,goal.y-playerY))
-    ctx.beginPath();ctx.arc(goal.x,goal.y,radius,0,Math.PI*2)
-    ctx.lineWidth=9*weight;ctx.strokeStyle='#101b2a';ctx.stroke()
-    ctx.lineWidth=5*weight;ctx.strokeStyle='#ffdc57';ctx.stroke()
-    goalDirection(ctx,goal,radius,playerX,playerY,weight)
-  }
+  const warningWidth=stacked?width:width-targetWidth
+  const shareFlag=wingBar&&game.settings.race&&width>=wingWidth+fontSize*8.5+18
+  const flagLeft=shareFlag?wingWidth:0
   if(exit){
-    const color=Math.abs(game.speed)*3.6>80?'#ff8661':'#ffcc56'
-    mapLabel(ctx,0,width,exit,color,rowHeight)
+    const speeding=Math.abs(game.speed)*3.6>80
+    const flag=signal==='doubleYellow'?'双黄旗':yellow?'黄旗':''
+    const notice=flag?`${flag} 限速 80`:speeding?'超速 限速 80 km/h':exit
+    mapLabel(ctx,0,warningWidth,notice,speeding?'#ff8661':'#ffcc56',rowHeight)
   }else if(caution&&inset){
-    const warning=signal==='doubleYellow'?'双黄旗 准备停车':signal==='yellow'?'黄旗 禁止超车':signal==='nextSlow'?'前方慢行区':'慢行 80 km/h'
-    mapLabel(ctx,0,width,warning,yellowFlag,rowHeight)
-  }else if(showDistance){
+    const advance=approaching&&!reverse?`慢行区 ${Math.ceil(slowDistance/10)*10} m`:reverse?'慢行区预告':'前方慢行区'
+    const warning=signal==='doubleYellow'?'双黄旗 准备停车':signal==='yellow'?'黄旗 禁止超车':fallbackSlow&&signal==='slow80'?'慢行 80 km/h':advance
+    mapLabel(ctx,0,warningWidth,warning,yellowFlag,rowHeight)
+  }else if(chequered&&inset){
+    mapLabel(ctx,flagLeft,width-flagLeft,`终点 ${Math.ceil(finishDistance)} m`,'#fff',rowHeight)
+  }
+  if(showDistance){
     const remaining=Math.ceil((toStart?game.lap*track.length:practice.distance)-game.progress)
-    const label=!toStart?'目标 ':!practice||game.lap>1||remaining>track.length?'距计时 ':'起点 '
+    const label=crossLineGoal?'跨线目标 ':!toStart?'目标 ':!practice||game.lap>1||remaining>track.length?'距计时 ':'起点 '
     mapLabel(ctx,stacked?0:width-targetWidth,targetWidth,label+remaining+' m','#ffdc57',rowHeight,stacked?rowHeight:0)
   }else if(showSplit){
     const label=next===3?'终点 ':`分段 ${next} `
@@ -646,7 +699,7 @@ export function drawMap(canvas,track,light=false,game=null){
   let nearCount=0,passingGap=Infinity,passingLabel='快车'
   const room=Math.min(playerX,width-playerX,playerY-inset,height-playerY)
   const gridBlend=game.settings.race&&game.lap===1&&game.resetSerial===1&&!reverse?
-    Math.max(0,1-game.clock/2)*Math.max(0,Math.min(1,(room-33)/17)):0
+    Math.max(0,1-game.clock/2)*Math.max(0,Math.min(1,(room-33)/17))*Math.max(0,Math.cos(heading)):0
   for(let index=0;index<game.rivals.length;index++){
     const rival=game.rivals[index]
     const {road,side}=rival
@@ -659,35 +712,37 @@ export function drawMap(canvas,track,light=false,game=null){
     const along=gap-Math.round(gap/track.length)*track.length
     const persistent=closeVehicles.get(rival)===(game.resetSerial??0)
     const limit=persistent?nearbyExit:nearbyRange
-    const close=game.settings.race&&!game.finished&&range<limit&&nearbyLane(game,rival,along,limit)
+    const close=game.settings.race&&!game.finished&&range<limit&&nearbyLane(game,rival,along,limit,east,south)
+    if(close&&!persistent)closeVehicles.set(rival,game.resetSerial??0)
+    else if(!close&&persistent)closeVehicles.delete(rival)
+    const onGrid=gridBlend>0&&gap>0&&gap<50&&separation<45**2
+    if(!close&&!onGrid&&separation<(playerRadius+minRivalRadius)**2&&overlappingRoad(game,rival,along,range,east,south))continue
     let marker=mapRivalMarker(game,index,track.length)
-    if(signal==='blue'&&!caution&&!rival.finished&&gap>0){
+    if(passing&&!rival.finished&&gap>0){
       const distance=blueFlagGap(gap,rival.speed,track.length)
-      if(Number.isFinite(distance)){
-        marker=highlighted(marker,blueFlag)
-        if(distance<passingGap){
-          passingGap=distance
-          passingLabel=close?passingDirection(game,east-game.x,south-game.z):'快车'
-        }
+      if(Number.isFinite(distance))marker=highlighted(marker,blueFlag)
+      if(distance<passingGap){
+        passingGap=distance
+        passingLabel=close?passingDirection(game,east-game.x,south-game.z):'快车'
       }
     }else if(caution&&!rival.finished&&Math.abs(side)<(road.width??6)+.72&&Math.hypot(rival.speed,rival.sideSpeed??0)<=1.6){
       marker=highlighted(marker,yellowFlag)
     }
     const layer=traffic[marker.layer]
     const priorityGap=rival.finished?Math.abs(game.clock-rival.finishTime):Math.abs(along)
-    if(close&&!persistent)closeVehicles.set(rival,game.resetSerial??0)
-    else if(!close&&persistent)closeVehicles.delete(rival)
     if(close){
       queueNearby(nearby,nearCount++,range,marker,range<0.01?null:Math.atan2(south-game.z,east-game.x))
-    }else if(gridBlend>0&&gap>0&&gap<50&&separation<45**2){
+    }else if(onGrid){
       const blend=gridBlend*Math.min(1,(50-gap)/8,(45-Math.sqrt(separation))/8)
       gridMarker(layer,game,rival,marker,playerX,playerY,deltaX,deltaY,gap,blend)
     }else if(separation>=(playerRadius+rivalRadius)**2){
       queueRival(layer,rivalX,rivalY,marker,rivalRadius,priorityGap)
-    }else if(separation<(playerRadius+minRivalRadius)**2&&overlappingRoad(game,rival,along,range)){
-      continue
     }else if(game.finished){
-      const angle=finishBearing(game,rival,east,south,range)
+      const angle=finishBearing(game,rival,east,south,range,3*track.length)
+      if(angle===null){
+        queueNearby(nearby,nearCount++,range,marker,null)
+        continue
+      }
       const reach=playerRadius+rivalRadius
       queueRival(layer,playerX+Math.cos(angle)*reach,playerY+Math.sin(angle)*reach,marker,rivalRadius,priorityGap)
     }else{
@@ -698,11 +753,55 @@ export function drawMap(canvas,track,light=false,game=null){
       queueRival(layer,playerX+deltaX*scale,playerY+deltaY*scale,marker,radius,priorityGap)
     }
   }
+  if(sections?.length||manualWing){
+    const drsWidth=Math.min(warningWidth,wingWidth)
+    drawDrs(ctx,game,sections,track.length,reverse,drsWidth,rowHeight,manualWing,caution,!shareFlag&&(chequered||Number.isFinite(passingGap)))
+  }
+  if(slow){
+    ctx.lineCap='butt'
+    if(slow.approaches.length){
+      ctx.lineWidth=10;ctx.strokeStyle='#ffe078';ctx.setLineDash([6,4])
+      for(const {line,start,lastLap} of slow.approaches){
+        if(!game.settings.race||game.progress<2*track.length)ctx.stroke(line)
+        else if(lastLap&&game.progress<2*track.length+start)ctx.stroke(lastLap)
+      }
+      ctx.setLineDash([])
+    }
+    ctx.lineWidth=14;ctx.strokeStyle='#ffb21e'
+    for(const line of slow.lines)ctx.stroke(line)
+    ctx.lineCap='round'
+  }
+  if(next){
+    for(const {line,stroke,third} of splits){
+      if(!stroke)continue
+      ctx.lineWidth=stroke+4;ctx.strokeStyle='#101b2a';ctx.stroke(line)
+      ctx.lineWidth=stroke;ctx.strokeStyle=third===next?'#92d8ff':'#98a9bf';ctx.stroke(line)
+    }
+  }
+  const constrained=slow?.finish||drsAtFinish
+  const cell=constrained?4:7
+  placed.length=0
+  if(game.settings.race){
+    placed.push(startX,startY,map.flag,cell)
+  }else if(separation>playerRadius**2&&(!showGoal||(goal.x-startX)**2+(goal.y-startY)**2>30**2)){
+    const radius=Math.min(constrained?6:startRadius,Math.sqrt(separation)-playerRadius)
+    if(constrained)mark(ctx,startX,startY,'#101b2a',radius)
+    mark(ctx,startX,startY,toStart||crossLineGoal?'#ffdc57':'#ff6033',constrained?radius*.7:radius)
+  }
+  if(showGoal){
+    const weight=Math.min(goalWeight,Math.max(1,.3/displayScale))
+    const gap=Math.hypot(goal.x-playerX,goal.y-playerY)
+    const radius=Math.max(goalRadius,playerRadius+1+goalRing*weight/2-gap*.5)
+    ctx.beginPath();ctx.arc(goal.x,goal.y,radius,0,Math.PI*2)
+    ctx.lineWidth=9*weight;ctx.strokeStyle='#101b2a';ctx.stroke()
+    ctx.lineWidth=goalRing*weight;ctx.strokeStyle='#ffdc57';ctx.stroke()
+    goalDirection(ctx,goal,radius,playerX,playerY,weight)
+  }
   if(inset&&Number.isFinite(passingGap)){
     const distance=passingGap<.1?'<0.1':passingGap<10?passingGap.toFixed(1):Math.ceil(passingGap)
-    mapLabel(ctx,0,width,`蓝旗 ${passingLabel} ${distance} m`,'#81caff',rowHeight)
+    mapLabel(ctx,flagLeft,width-flagLeft,`蓝旗 ${passingLabel} ${distance} m`,'#81caff',rowHeight)
   }
-  const step=nearCount&&reserveNearby(placed,playerX,playerY,nearby,nearCount,room)
+  const step=nearCount&&reserveNearby(map,playerX,playerY,nearCount,room,displayScale)
   const reserved=placed.length
   for(let priority=traffic.length-1;priority>=0;priority--){
     const layer=traffic[priority]
@@ -712,9 +811,9 @@ export function drawMap(canvas,track,light=false,game=null){
   }
   if(game.settings.race)finishLine(ctx,startX,startY,startAngle,cell)
   for(let index=placed.length-4;index>=reserved;index-=4){
-    drawRival(ctx,placed[index],placed[index+1],placed[index+2],placed[index+3])
+    drawRival(ctx,placed[index],placed[index+1],placed[index+2],placed[index+3],displayScale)
   }
-  if(nearCount)drawNearby(ctx,playerX,playerY,nearby,nearCount,step)
+  if(nearCount)drawNearby(ctx,playerX,playerY,nearby,nearCount,step,displayScale)
   const outline=caution?yellowFlag:'white'
   if(Number.isFinite(game.yaw)){
     if(!arrow){

@@ -24,7 +24,7 @@ export function revuelto(config){
     fascia:(end,level,ratio)=>end<0?0.056*hump(ratio*2.338)-0.053*hump((level-0.256)*8.143):-0.071*hump((level-0.455)*4.84)
   })
   const {carbon,inlet,lens,grate,grid,trim,line,oval,border,cap,wall,face,mirror,cabin,nose,tail}=kit
-  const alloy=steel(0x8f7763,0.72,0.239),bronze=steel(0x9e541c,0.581,0.221)
+  const alloy=steel(0x8f7763,0.72,0.239),bronze=steel(0x9e541c,0.581,0.221),ruby=steel(0xa71821,0.38,0.233)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.445,-1.347,black],[-1.347,-0.327,glass],[-0.327,-0.268,carbon],[-0.268,0.542,paint],[0.542,1.856,inlet]],depth=>0.246*hump((depth+1.328)*1.73)-0.039*hump((depth-1.068)*2.43),reach,0.059)
   const frames=roadWindow(config,windowUV,61,23)
   frames.frame(kit,pillar)
@@ -138,9 +138,9 @@ export function revuelto(config){
     grid(lens,39,14,rear);border(carbon,0.008,rear,37,14)
     for(const [finish,level] of [[0.031,0.626],[0.919,0.149],[0.963,0.869]]){
       const branch=(along,push)=>rear(mix(0.633,finish,along),mix(0.541,level,along),push)
-      trim(inlet,0.019,along=>branch(along,0.019),21)
-      trim(red,0.009,along=>branch(along,0.034),21)
-      if(!low)for(let step=0;step<14;step++)trim(red,0.005,ratio=>branch((step+0.146+0.725*ratio)/14,0.042),4)
+      trim(inlet,0.018,along=>branch(along,0.018),21)
+      trim(red,0.009,along=>branch(along,0.036),21)
+      if(!low)for(let step=0;step<14;step++)trim(red,0.005,ratio=>branch((step+0.146+0.725*ratio)/14,0.044),4)
     }
     const grille=(along,ratio)=>face(1,side*(0.422+0.096*ratio+along*(0.469-0.059*ratio)),0.528+0.026*along+0.051*ratio,0.011)
     grid(wire,24,6,grille);border(paint,0.006,grille,24,6)
@@ -169,7 +169,8 @@ export function revuelto(config){
       trim(carbon,0.006,along=>blade(along,1),14)
     }
     const reflector=(along,ratio)=>diffuser(0.5+side*(0.212+0.118*along),0.611+0.092*ratio,0.046)
-    grid(red,21,7,reflector);border(grate,0.006,reflector,19,6)
+    grid(ruby,21,7,reflector);border(grate,0.004,reflector,19,6)
+    if(!low)for(let rib=1;rib<17;rib++)trim(ruby,0.0017,ratio=>reflector(rib/17,ratio),4)
     const corner=(along,ratio)=>face(1,side*mix(0.785,0.992,along),0.112+0.347*ratio,0.017)
     grid(carbon,12,24,corner)
     grid(carbon,22,11,(along,ratio)=>wall(side,1.856+0.579*along,0.108+ratio*(0.158+0.187*along),0.007))

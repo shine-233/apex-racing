@@ -20,7 +20,7 @@ const lotus={
     [-.246,.334,.069,.662],[.085,.332,.072,.679],[.221,.318,.076,.696],[.573,.294,.081,.655],
     [.852,.268,.092,.58],[1.081,.211,.105,.511],[1.262,.165,.129,.401]
   ],
-  pod:[[-.958,.558,.235],[-.853,.706,.331],[-.704,.773,.409],[-.436,.786,.434],[.124,.788,.452],[.654,.785,.461],[.894,.742,.459],[1.04,.562,.448],[1.262,.503,.417],[1.561,.479,.403]],
+  pod:[[-.958,.558,.235],[-.853,.706,.331],[-.704,.773,.409],[-.436,.786,.434],[.124,.788,.452],[.654,.785,.461],[.894,.726,.459],[1.04,.531,.448],[1.262,.503,.417],[1.561,.479,.403]],
   cover:[[.067,.197,.657],[.154,.189,.761],[.246,.144,.801],[.407,.165,.786],[.69,.201,.711],[.898,.218,.619],[1.119,.178,.537],[1.287,.101,.37]],
   aperture:[-.733,.087,.224],head:.732,bar:.862
 }
@@ -121,7 +121,7 @@ export function historicFormula(config){
     grid(glass,39,9,visor);trim(black,.005,along=>visor(along,1),33)
     const glassCenter=[side*(groundEffect?.397:.345),groundEffect?.681:.632,wind+.147]
     const anchor=flank(side,wind+.175,.054)
-    ovalMirror(tools,config,side,groundEffect?paint:accent,anchor,glassCenter,[glassCenter[0],glassCenter[1],glassCenter[2]+.052],[.063,.032,.045],[.054,.027],{sweep:.144})
+    ovalMirror(tools,config,side,groundEffect?paint:accent,anchor,glassCenter,[glassCenter[0],glassCenter[1],glassCenter[2]+.052],[.063,.032,.045],[.054,.027],{sweep:.144,exponent:groundEffect?1:.38})
     line(silver,.009,anchor,glassCenter)
     path(groundEffect?silver:shell,.016,[[side*.084,.655,rest+.086],[side*.076,bar-.047,rest+.133],[side*.046,bar-.013,rest+.143],[0,bar,rest+.143]],16)
     line(groundEffect?silver:shell,.012,[side*.058,bar-.025,rest+.143],[side*.123,.622,.707])
@@ -134,9 +134,13 @@ export function historicFormula(config){
   cockpit(shared,seat)
   periodHelmet(shared)
   drivingSuit(parent,{shoulder:[head-.151,-.116],reach:.139,tilt:.031/.123,fabric:groundEffect?0x2c323f:0xb22d23,stitch:ivory,low})
+  const firstPod=parent.children.length
   sidePods(shared)
+  for(const mesh of parent.children.slice(firstPod))mesh.name||='formula-pod'
   runningGear(shared)
+  const firstWing=parent.children.length
   aerofoils(shared)
+  for(const mesh of parent.children.slice(firstWing))mesh.name||='formula-wing'
 }
 
 function periodHelmet({parent,tools,groundEffect,profile,silver,black,accent,low}){
@@ -281,7 +285,8 @@ function runningGear({parent,car,tools,groundEffect,silver,black,red,low}){
       }
       if(front){
         attach(black,[side*.165,.257,depth-.107],[rim,.275,depth-.085],.011)
-        attach(black,[side*.148,.371,depth+.107],[rim,.191,depth],.012)
+        if(groundEffect)attach(black,[side*.148,.371,depth+.107],[rim,.191,depth],.012)
+        else attach(black,[side*.167,.142,depth+.081],[rim-side*.019,radius+.093,depth],.011,.019)
         upright?.finish()
       }else{
         const differential=[side*.073,.292,depth]
@@ -301,16 +306,22 @@ function runningGear({parent,car,tools,groundEffect,silver,black,red,low}){
     }
     const [track,width,radius]=car.wheels[1]
     const lowerJoint=[side*((track-width)*.5+.01),radius-.106,axle]
-    const armStart=[side*.096,.181,axle+.23],seat=groundEffect?.824:.559
+    const armStart=[side*.096,.181,axle+.23],seat=groundEffect?.824:1
     const mountLower=blend(armStart,lowerJoint,seat)
     const mountUpper=[side*(groundEffect?.292:.207),groundEffect?.532:.494,axle+.079]
     const shock=ratio=>blend(mountLower,mountUpper,ratio)
     const damper=()=>{
+      if(!groundEffect){
+        line(black,.012,shock(0),shock(1))
+        for(const joint of [mountLower,mountUpper])oval(alloy,joint,[.021,.022,.019])
+        if(!low)for(const offset of [.073,.872])line(silver,.014,shock(offset),shock(offset+.052))
+        return
+      }
       line(silver,.017,shock(0),shock(1));line(grate,.029,shock(.037),shock(.523))
       for(const mount of [0,1])oval(alloy,shock(mount),[.047,.021,.046])
       if(low)return
       const tilt=Math.atan2(Math.abs(mountLower[0]-mountUpper[0]),mountUpper[1]-mountLower[1])
-      trim(groundEffect?black:silver,.006,ratio=>{
+      trim(black,.006,ratio=>{
         const point=shock(.077+.838*ratio),angle=ratio*18*Math.PI
         point[0]+=.041*Math.cos(tilt)*Math.sin(angle)*side;point[1]+=.041*Math.sin(tilt)*Math.sin(angle);point[2]+=.041*Math.cos(angle)
         return point
@@ -326,6 +337,21 @@ function runningGear({parent,car,tools,groundEffect,silver,black,red,low}){
       rearUpright.flex(mountUpper,lowerJoint,armStart,seat,damper)
       line(alloy,.013,mountUpper,[side*.096,.396,axle+.189])
       line(grate,.011,mountUpper,[side*.091,.419,axle-.141])
+      if(!groundEffect){
+        const rocker=[side*.154,.494,axle+.033],base=[side*.154,.494,axle-.196]
+        line(alloy,.017,rocker,mountUpper)
+        line(silver,.012,rocker,base)
+        line(grate,.023,base,blend(base,rocker,.56))
+        trim(silver,.0047,along=>{
+          const turn=along*Math.PI*17,point=blend(base,rocker,.089+.818*along)
+          return [point[0]+.031*Math.cos(turn),point[1]+.031*Math.sin(turn),point[2]]
+        },90)
+        for(const center of [base,rocker]){
+          oval(alloy,center,[.019,.019,.016])
+          line(silver,.007,[center[0],center[1]-.023,center[2]],[center[0],center[1]+.023,center[2]])
+        }
+        line(grate,.013,base,[side*.112,.366,axle-.174])
+      }
     }
     line(carbon,.018,shock(1),[side*.093,.351,axle-.072])
     const outletCenter=[side*(groundEffect?.193:.247),groundEffect?.402:.282,axle+.311]
@@ -349,7 +375,8 @@ function aerofoils({car,groundEffect,tools,shell,accent,silver,low}){
   const tip=car.length/2,axis=car.base/2
   const frontSpan=groundEffect?.782:.896,rearSpan=groundEffect?.552:.491
   const frontEdge=-tip+(groundEffect?.137:.068),rearEdge=tip-.008
-  const frontLimit=-axis-car.wheels[0][2]-.042
+  const [,frontWidth,frontRadius]=car.wheels[0]
+  const frontLimit=-axis-Math.hypot(frontWidth/2,frontRadius)-.016
   const height=groundEffect?car.height-.102:car.height-.113
   function airfoil(material,surface,size){
     const skin=(along,ratio,underside=0)=>{

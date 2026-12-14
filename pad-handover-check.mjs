@@ -145,6 +145,25 @@ try{
     assert.deepEqual(matches,['f0'])
   }
   console.log('Axis shortcut discovery keeps its original rest direction after invalid samples and gaps')
+
+  const pinned=controller(2,'pinned'),pedals=controller(3,'pairing')
+  pinned.id='Prototype HID';pedals.id='Split pedals'
+  pads.splice(0,pads.length,pinned,pedals)
+  const session=await import('./controls.js?pinned')
+  const readPinned=()=>{now+=40;return session.poll(()=>{})}
+  readPinned();readPinned()
+  assert(session.pairPedals(pedals.index));assert(session.pairPedals(-1))
+  assert.deepEqual(readPinned(),neutral)
+  pinned.buttons[7].value=1;assert.equal(readPinned().throttle,1)
+  pinned.connected=false;assert.deepEqual(readPinned(),neutral)
+  const different=controller(4,'different')
+  different.id=pinned.id;different.mapping='';different.axes.push(0);pads.push(different)
+  readPinned();readPinned();different.buttons[7].value=1;different.axes[0]=1
+  assert.deepEqual(readPinned(),neutral)
+  pinned.connected=true;pinned.index=5;assert.deepEqual(readPinned(),neutral)
+  pinned.buttons[7].value=0;readPinned();pinned.buttons[7].value=0.8
+  assert.equal(readPinned().throttle,0.8)
+  console.log('A pinned device rejects a different same-name layout on another port and reconnects after moving ports')
 }finally{
   for(const [name,descriptor] of originals){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

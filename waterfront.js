@@ -645,6 +645,23 @@ function terraces(scene,{plots,footing,site},block,settings){
   return footprints
 }
 
+function packHarborNormals(shape){
+  shape.computeVertexNormals()
+  const source=shape.attributes.normal.array,values=new Int16Array(source.length)
+  for(let index=0;index<source.length;index++)values[index]=Math.round(source[index]*32767)
+  shape.setAttribute('normal',new T.BufferAttribute(values,3,true))
+}
+
+function harborStone(positions,colors,uv,indices){
+  const shape=new T.BufferGeometry(),tones=new Uint8ClampedArray(colors.length)
+  for(let index=0;index<tones.length;index++)tones[index]=colors[index]*204
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shape.setAttribute('color',new T.BufferAttribute(new Uint8Array(tones.buffer),3,true))
+  shape.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  shape.setIndex(indices);packHarborNormals(shape)
+  return shape
+}
+
 function harborResidences(land,block,settings){
   const detail=settings.quality>.8,high=settings.quality>=2
   const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
@@ -683,20 +700,32 @@ function harborResidences(land,block,settings){
       slab(-7.55,edge,2.58,1.31,.69,.22,0xffefd8)
       if(index===bays)break
       const center=edge+.5*bay,spring=2.65
+      const end=(part,depth,rim=0)=>{
+        const phase=part*Math.PI/archSteps
+        return [depth,center-(bay/2-.256+rim)*Math.cos(phase),spring+(1.48+rim)*Math.sin(phase)]
+      }
       for(let slice=0;slice<archSteps;slice++){
-        const end=(part,depth)=>{
-          const phase=part*Math.PI/archSteps
-          return [depth,center-(bay/2-.256)*Math.cos(phase),spring+1.48*Math.sin(phase)]
-        }
         const left=end(slice,-8.11),right=end(slice+1,-8.11)
         panel(indices,tone,left,right,[-8.11,right[1],4.47],[-8.11,left[1],4.47])
         panel(indices,0xbba78b,left,end(slice,-6.4),end(slice+1,-6.4),right)
+        if(!detail)continue
+        panel(fine,slice%2?0xdbc7ac:0xf0ddc1,end(slice,-8.14),end(slice+1,-8.14),end(slice+1,-8.14,.18),end(slice,-8.14,.18))
+        if(!slice||slice%2===0)continue
+        const [depth,along,up]=end(slice,-6.49),normal=(along-center)*.014,offset=(up-spring)*.014
+        panel(fine,0xd9c8ab,[depth,center-offset,spring+normal],[depth,center+offset,spring-normal],
+          [depth,along+offset,up-normal],[depth,along-offset,up+normal])
       }
       if(!detail)continue
-      for(const shift of [-1.17,0,1.17])face(fine,0xd2baa0,-6.43,center+shift-.04,center+shift+.04,.12,4.04)
-      face(fine,0xd2baa0,-6.435,edge,edge+bay,2.59,2.68)
-      face(fine,0x26373c,-6.44,edge,edge+bay,.11,.47)
-      if(high)for(const side of [-1,1])face(fine,0xe4b256,-6.45,center+side*.17-.024,center+side*.17+.024,.99,1.61)
+      const glazing=[0x325363,0x496873,0x314349,0x414d54]
+      for(let pane=0;pane<4;pane++){
+        const left=center-1.98+pane*.99
+        face(fine,glazing[(pane+index+floors)%4],-6.432,left,left+.99,.45,2.62)
+        if(high)panel(fine,0x647b82,[-6.448,left,1.92],[-6.448,left+.99,2.27],[-6.448,left+.99,2.52],[-6.448,left,2.17])
+      }
+      for(const shift of [-.99,0,.99])face(fine,0xd2baa0,-6.47,center+shift-.04,center+shift+.04,.12,2.63)
+      face(fine,0xd2baa0,-6.51,edge,edge+bay,2.59,2.68)
+      face(fine,0x26373c,-6.48,edge,edge+bay,.11,.47)
+      if(high)for(const side of [-1,1])face(fine,0xe4b256,-6.5,center+side*.17-.024,center+side*.17+.024,.99,1.61)
     }
     const top=4.56+rise*floors
     slab(0,0,4.55,17.06,span+.88,.36,0xf9efdc)
@@ -705,6 +734,16 @@ function harborResidences(land,block,settings){
     slab(.42,0,top+1.53,10.15,span*.74,2.89,tone,'residence')
     slab(.42,0,top+3.02,10.97,span*.78,.27,0xd9b394)
     slab(.92,-half*.31,top+3.61,3.7,5.16,1.05,0xafa99d)
+    if(high){
+      const start=-half*.63,finish=half*.63
+      for(const shift of [start,0,finish])slab(-7.48,shift,top+1.52,.11,.11,2.56,0xf9edce)
+      slab(-7.48,0,top+2.79,.14,finish-start+.29,.21,0xe5d5b9)
+      for(let rib=0;rib<=bays*5;rib++){
+        const along=start+(finish-start)*rib/(bays*5)
+        panel(fine,0xede1cf,[-7.73,along,top+2.92],[-4.6,along,top+2.92],
+          [-4.6,along+.23,top+2.82],[-7.73,along+.23,top+2.82])
+      }
+    }
     for(let floor=0;floor<floors;floor++){
       const up=4.56+floor*rise,balcony=front-1.67+(floor%3===2?.28:0)
       if(floor)slab((front+balcony)/2,0,up,front-balcony+.19,span+.26,.21,tone)
@@ -733,7 +772,9 @@ function harborResidences(land,block,settings){
         face(fine,0xa0583e,balcony-.09,left+.63,right-.63,up+.67,up+.96)
         for(let bunch=0;bunch<8;bunch++){
           const start=left+.64+bunch*.39
-          face(fine,bunch%2?0x517241:0x687e49,balcony-.11,start,start+.38,up+.96,up+1.07+.09*Math.cos(bunch+unit))
+          const tip=up+1.12+.106*Math.cos(bunch+unit),drift=.11*Math.sin(bunch*4+floor)
+          panel(fine,bunch%2?0x517241:0x687e49,[balcony-.12,start,up+.94],[balcony-.12,start+.38,up+.94],
+            [balcony-.21,start+.28+drift,tip-.028],[balcony-.23,start+.092+drift,tip])
         }
       }
     }
@@ -742,9 +783,7 @@ function harborResidences(land,block,settings){
     const shape=new T.BufferGeometry(),regular=indices.length
     shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
     shape.setAttribute('color',new T.BufferAttribute(Uint8Array.from(colors,value=>Math.round(value*255)),3,true))
-    shape.setIndex(indices.concat(fine));shape.computeVertexNormals();shape.computeBoundingSphere()
-    const normals=Int16Array.from(shape.attributes.normal.array,value=>Math.round(value*32767))
-    shape.setAttribute('normal',new T.BufferAttribute(normals,3,true))
+    shape.setIndex(indices.concat(fine));packHarborNormals(shape);shape.computeBoundingSphere()
     const mesh=new T.Mesh(shape,material)
     mesh.name='monaco-port-arcades';mesh.receiveShadow=true
     const {center,radius}=shape.boundingSphere,range=(high?160:97)+radius
@@ -790,37 +829,57 @@ function masonry(){
   return limestone
 }
 
-function retainingWall(scene,path,block,{shoreline:level,groundAt}){
+function retainingWall(scene,path,block,{shoreline:level,groundAt},settings){
   const positions=[],colors=[],uv=[],indices=[]
+  const weathering=[]
   const start=Math.floor(347/path.step),end=Math.floor(917/path.step)
   const wall=path.track.width+5.52
   const ends=[]
+  let hillside=0,seaside=0
   for(let index=start;index<=end;index++){
     const point=path.get(index),edge=(point.width??path.track.width)+5.52
     const upper=point.y-Math.min(wall,edge)*point.bank-0.13
     const east=point.x+edge*point.rx,south=point.z+edge*point.rz
-    let clearance=Infinity
+    if(index>start)hillside+=Math.hypot(east-positions.at(-18),south-positions.at(-16))
+    let clearance=Infinity,roadBase=level
     for(let lower=Math.round(1370/path.step);lower<Math.round(2490/path.step);lower++){
       const sample=path.get(lower)
-      clearance=Math.min(clearance,Math.hypot(sample.x-east,sample.z-south)-(sample.width??path.track.width)-5.52)
+      const gap=Math.hypot(sample.x-east,sample.z-south)-(sample.width??path.track.width)-5.52
+      if(gap>=clearance)continue
+      clearance=gap;roadBase=sample.y
     }
     const stretch=smooth(3,22,clearance),span=0.64+stretch*3.61
     const base=level-1.23
     const bands=[[0,upper,0.32],[0.81,upper-0.68,0.86],[0.86,upper-1.06,0.43],[0.72,upper-1.22,0.51],[span,base+3.2,0.87],[span+0.45,base,0.32]]
     if(index===start||index===end)ends.push({point,east,south,bands:[...bands,[0,base,.28]]})
-    const variation=0.96+Math.sin(index*0.11)*0.078+Math.cos(index*1.3)*0.064
+    const toe=groundAt(east+point.rx*span,south+point.rz*span)
+    const exposure=Math.min(upper-2,Math.max(toe,T.MathUtils.lerp(roadBase,level,smooth(7,54,clearance))))
+    const variation=.95+Math.sin(hillside*.117)*.086+Math.cos(hillside*.351)*.037
+    const warm=.064*Math.sin(hillside*.19)+.032*Math.cos(hillside*.051)
     bands.forEach(([offset,up,light],band)=>{
       const site=positions.length/3
       positions.push(east+offset*point.rx,up,south+offset*point.rz)
-      colors.push(light*variation,light*variation,light*variation)
-      uv.push(index*path.step/10,up/9)
+      colors.push(light*(variation+warm),light*variation,light*(variation-warm))
+      weathering.push(upper-up,up-exposure,index/5)
+      uv.push(hillside/10,up/9)
       if(index>start&&band)indices.push(site,site-1,site-bands.length,site-1,site-bands.length-1,site-bands.length)
     })
     if(index%5===0){
       const support=(offset,up,width,height,depth,tone)=>block(east+point.rx*offset,up,south+point.rz*offset,width,height,depth,tone,-point.yaw)
       const rise=upper-base
-      support(span*0.5+0.55,base+rise/2-0.65,span+0.85,rise-1.32,0.98,0x928e84)
-      support(span*0.5+0.55,upper-1.4,span+1.21,0.5,1.32,0xbeb6ac)
+      const stone=[0x988f7d,0xa39989,0x96938b,0x958c7d,0xa49e90,0x928a80,0xa59f93][index/5%7]
+      support(span*0.5+0.55,base+rise/2-0.65,span+0.85,rise-1.32,0.98,stone)
+      support(span*0.5+0.55,upper-1.4,span+1.21,0.5,1.32,0xc8beab)
+      if(settings.quality>.8&&upper-exposure>5&&clearance>span+2){
+        const plinth=1.72+.42*Math.sin(index*.39)
+        support(span+.56,exposure+plinth*.5-.43,1.11,plinth+.86,1.45,0x716e63)
+        support(span+.59,exposure+plinth+.11,1.16,.23,1.55,0xaca28c)
+        support(span+.55,upper-1.81,1.02,.23,1.22,0x797467)
+        for(let height=upper-4.26;height>exposure+plinth+.42;height-=3.46){
+          support(span+.58,height,.84,.077,1.015,0x605d54)
+          support(span+.58,height+.088,.86,.105,1.04,0xb8ad9d)
+        }
+      }
       if(index%15===0){
         support(span+1.13,base+rise/2-1,0.14,rise-1.8,0.17,0x524e47)
         for(let up=base+3.6;up<upper-2.2;up+=3.6)support(span+1.13,up,0.22,0.1,0.25,0x807766)
@@ -874,6 +933,7 @@ function retainingWall(scene,path,block,{shoreline:level,groundAt}){
     const upper=roadHeight(point,edge,wall)-3.82
     const east=point.x+edge*point.rx,south=point.z+edge*point.rz
     const base=Math.min(level-1.23,groundAt(east-point.rx*.6,south-point.rz*.6)-1.04)
+    if(index>approach)seaside+=Math.hypot(east-positions.at(-21),south-positions.at(-19))
     const bands=[[0,upper,.87],[.23,upper-.12,.98],[.23,upper-.46,.61],[.12,upper-.55,.44],
       [.35,level+1.12,.83],[.48,level+.34,.56],[.6,base,.31]]
     const variation=.95+.045*Math.cos(index*.69)+.032*Math.sin(index*.18)
@@ -881,14 +941,68 @@ function retainingWall(scene,path,block,{shoreline:level,groundAt}){
       const site=positions.length/3,shade=light*variation
       positions.push(east-point.rx*offset,up,south-point.rz*offset)
       colors.push(shade,shade,shade*(band>4?1.09:1))
-      uv.push(index*path.step/10,up/9)
+      uv.push(seaside/10,up/9)
       if(index>approach&&band)indices.push(site,site-bands.length,site-1,site-1,site-bands.length,site-bands.length-1)
     }
   }
-  const shape=new T.BufferGeometry(),stone=masonry()
-  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3));shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-  shape.setAttribute('uv',new T.Float32BufferAttribute(uv,2));shape.setIndex(indices);shape.computeVertexNormals()
-  const surface=new T.Mesh(shape,new T.MeshStandardMaterial({map:stone,bumpMap:stone,bumpScale:0.077,roughness:0.86,vertexColors:true,side:T.DoubleSide}))
+  const shape=harborStone(positions,colors,uv,indices),stone=masonry()
+  const material=new T.MeshStandardMaterial({map:stone,bumpMap:stone,bumpScale:0.077,roughness:settings.wet?.59:.86,vertexColors:true,side:T.DoubleSide})
+  material.color.multiplyScalar(1.25)
+  if(settings.quality>.8){
+    const local=new Float32Array(positions.length)
+    local.set(weathering)
+    shape.setAttribute('wallSite',new T.BufferAttribute(local,3))
+    material.customProgramCacheKey=()=>'monaco-wall-stains'
+    material.onBeforeCompile=shader=>{
+      shader.uniforms.wallTide={value:level}
+      shader.uniforms.wallRain={value:settings.wet?1:0}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute vec3 wallSite;
+        varying vec3 weathering;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        weathering=wallSite;`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        uniform float wallTide;
+        uniform float wallRain;
+        varying vec3 weathering;`).replace('#include <map_fragment>',`
+        float ledgeHeight=vMapUv.y*9.-wallTide;
+        float run=vMapUv.x*10.;
+        vec2 stoneDx=dFdx(vMapUv),stoneDy=dFdy(vMapUv);
+        float bay=floor(weathering.z);
+        vec2 stagger=fract(vec2(bay*.61803399,bay*.377683));
+        vec2 pattern=vec2(weathering.z>0.?.86+.28*stagger.x:1.,1.);
+        vec2 stoneUv=vMapUv*pattern+vec2(stagger.x,floor(stagger.y*24.)/24.);
+        vec3 blockColor=textureGrad(map,stoneUv,stoneDx*pattern,stoneDy*pattern).rgb;
+        diffuseColor.rgb*=blockColor;
+        float grain=sin(run*.73)+.31*sin(run*3.73)+.18*sin(run*6.72);
+        float wetBand=1.-smoothstep(.29,1.36,ledgeHeight+.25*grain);
+        float deposits=1.-smoothstep(.08,.36,abs(ledgeHeight-.92+.17*grain));
+        diffuseColor.rgb*=mix(vec3(1.),vec3(.53,.64,.63),wetBand);
+        diffuseColor.rgb+=vec3(.037,.039,.029)*deposits;
+        if(weathering.z>0.){
+          float crest=weathering.x;
+          float ground=weathering.y;
+          float support=abs(fract(weathering.z+.5)-.5)*15.;
+          float joint=1.-smoothstep(.44,2.19,support);
+          float footing=1.-smoothstep(-.31,3.7,ground+.42*grain);
+          float lip=1.-smoothstep(1.05,2.86,crest);
+          float drift=.18*sin(crest*.57+run*.49)+.061*sin(crest*1.43);
+          float runnel=sin(run*2.46+drift)+.66*sin(run*4.53+drift)+.41*sin(run*8.29);
+          float stain=smoothstep(.36,1.79,runnel)*(.26+.74*smoothstep(-1.3,.9,grain));
+          float runoff=stain*(1.-smoothstep(3.,22.,crest))+.46*joint;
+          float soot=.31*joint+.31*lip+.36*footing;
+          diffuseColor.rgb*=1.-min(.71,soot+(.18+.18*wallRain)*runoff);
+          diffuseColor.rgb*=mix(vec3(1.),vec3(.73,.81,.67),footing*smoothstep(-1.3,.6,grain));
+          wetBand=max(wetBand,min(.82,footing*.62+wallRain*runoff));
+        }`).replace('#include <normal_fragment_maps>',`
+        float stoneX=textureGrad(map,stoneUv+stoneDx*pattern,stoneDx*pattern,stoneDy*pattern).r;
+        float stoneY=textureGrad(map,stoneUv+stoneDy*pattern,stoneDx*pattern,stoneDy*pattern).r;
+        vec2 gradient=bumpScale*(vec2(stoneX,stoneY)-blockColor.r);
+        normal=perturbNormalArb(-vViewPosition,normal,gradient,faceDirection);`)
+        .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+        roughnessFactor=mix(roughnessFactor,.32,wetBand);`)
+    }
+  }
+  const surface=new T.Mesh(shape,material)
   surface.name='monaco-retaining-wall'
   surface.receiveShadow=true;scene.add(surface)
 }
@@ -998,9 +1112,317 @@ function harborContact(scene,land,settings){
   return {strip,pier,vessel,draw,timer}
 }
 
-function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact){
+function harborEnsign(anchor,timer,wet,boatScale=0){
+  const width=2.88,height=width/1.25,columns=timer?boatScale?9:16:5,rows=timer?boatScale?4:6:2
+  const positions=[],colors=[],indices=[],shade=new T.Color()
+  for(let band=0;band<2;band++){
+    shade.setHex(band?0xf9f8ec:0xce2334)
+    for(let row=0;row<=rows/2;row++)for(let column=0;column<=columns;column++){
+      const site=positions.length/3
+      positions.push(width*column/columns,-height*(band/2+row/rows),0)
+      colors.push(shade.r,shade.g,shade.b)
+      if(row&&column)indices.push(site-columns-2,site-1,site,site-columns-2,site,site-columns-1)
+    }
+  }
+  const shape=new T.BufferGeometry(),cloth=new T.Float32BufferAttribute(positions,3)
+  shape.setAttribute('position',cloth)
+  shape.setAttribute('color',new T.BufferAttribute(Uint8Array.from(colors,value=>Math.round(value*255)),3,true))
+  shape.setIndex(indices);shape.boundingSphere=new T.Sphere(new T.Vector3(0,0,0),width+height)
+  const mesh=new T.Mesh(shape,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+  mesh.name=boatScale?'hercules-sail-ensign':'hercules-club-ensign'
+  if(boatScale)mesh.scale.setScalar(boatScale*.62)
+  mesh.position.fromArray(anchor);mesh.rotation.y=-Math.atan2(rainfallWind.south,rainfallWind.east)
+  const phaseShift=boatScale?anchor[0]*.031+anchor[2]*.009:0
+  let last=-1
+  function wind(time){
+    if(time>=last&&time-last<1/24)return
+    last=time
+    time+=phaseShift
+    const gust=.59+.22*Math.sin(time*1.75)+.19*Math.sin(time*.64)
+    const travel=time*(wet?5.56:6.7)-.58*Math.cos(time*1.75),sag=(wet?.71:.57)-.5*gust
+    for(let first=0;first<cloth.count;first+=columns+1){
+      let along=0,up=positions[3*first+1],across=0
+      for(let step=1;step<=columns;step++){
+        const ratio=(step-.5)/columns,phase=ratio*11.75-travel+positions[3*first+1]*.61
+        const ripple=(.25+.75*ratio)*(.48+.46*gust)*Math.cos(phase)
+        const slope=-sag*(.63+.74*ratio)+ratio*(.12*Math.sin(phase)+.16*Math.sin(time*2.84-ratio*5.5))
+        const advance=width/columns/Math.hypot(1,ripple,slope)
+        along+=advance;up+=advance*slope;across+=advance*ripple
+        cloth.setXYZ(first+step,along,up,across)
+      }
+    }
+    cloth.needsUpdate=true;shape.computeVertexNormals()
+  }
+  wind(0)
+  if(timer){
+    cloth.setUsage(T.DynamicDrawUsage);shape.attributes.normal.setUsage(T.DynamicDrawUsage)
+    mesh.onBeforeRender=()=>wind(timer.value)
+  }
+  return mesh
+}
+
+function yachtClub(land,path,block,settings,contact){
+  const axis=path.get(Math.round(1958/path.step)),detail=settings.quality>.8,high=settings.quality>=2
+  const {rx,rz}=axis,level=land.shoreline+1.824,heading=-axis.yaw
+  const origin=axis.width+5.5+quaySpan(1958)+4.32+14.9
+  const east=axis.x-origin*rx,south=axis.z-origin*rz
+  const positions=[],indices=[],colors=[],fine=[],glazing=[],shade=new T.Color()
+  const toWorld=(out,along,up)=>[east-rx*out+rz*along,level+up,south-rz*out-rx*along]
+  function beam(out,along,up,width,length,height,color){
+    block(...toWorld(out,along,up),width,height,length,color,heading)
+  }
+  function panel(target,tint,...points){
+    const first=positions.length/3
+    shade.setHex(tint)
+    for(const corner of points){
+      positions.push(...toWorld(...corner))
+      colors.push(shade.r,shade.g,shade.b)
+    }
+    target.push(first,first+1,first+2,first,first+2,first+3)
+  }
+  function shadeLintel(){
+    const dim=settings.wet?.74:.56
+    for(let index=colors.length-6;index<colors.length;index++)colors[index]*=dim
+  }
+  function shell(out,along,depth,span,rows){
+    const arc=high?18:detail?12:6,straight=Math.ceil((span-depth)/(detail?2.5:5))
+    const path=[],radius=depth*.5,run=span-depth
+    for(const sign of [1,-1]){
+      for(let step=0;step<straight;step++)path.push([sign*radius,sign*run*(step/straight-.5)])
+      for(let step=0;step<arc;step++){
+        const phase=Math.PI*step/arc
+        path.push([sign*radius*Math.cos(phase),sign*(run*.5+radius*Math.sin(phase))])
+      }
+    }
+    const point=([cross,depth],height,inset=0)=>[out+cross*(1-inset/radius),along+depth*(1-2*inset/span),height]
+    for(let index=0;index<path.length;index++){
+      const left=path[index],right=path[(index+1)%path.length]
+      for(let row=1;row<rows.length;row++){
+        const [bottom,start]=rows[row-1],[top,end,tint]=rows[row]
+        const glass=Array.isArray(tint),tone=glass?tint[(index*7+Math.floor(top))%tint.length]:tint
+        if(glass&&detail)glazing.push(positions.length/3)
+        panel(indices,tone,point(left,bottom,start),point(right,bottom,start),point(right,top,end),point(left,top,end))
+        if(!glass)continue
+        shadeLintel()
+        if(!detail)continue
+        const across=right[0]-left[0],depth=right[1]-left[1],width=.103/Math.hypot(across,depth)
+        const side=[left[0]+across*width,left[1]+depth*width]
+        panel(fine,0xdde6e4,point(left,bottom,start-.05),point(side,bottom,start-.05),point(side,top,end-.05),point(left,top,end-.05))
+        shadeLintel()
+      }
+    }
+    const [height,inset,finish]=rows.at(-1)
+    if(inset!==0||Array.isArray(finish))return
+    const cap=(up,offset,tone)=>{
+      const center=positions.length/3
+      shade.setHex(tone)
+      positions.push(...toWorld(out,along,up));colors.push(shade.r,shade.g,shade.b)
+      for(const corner of path){
+        positions.push(...toWorld(...point(corner,up,offset)));colors.push(shade.r,shade.g,shade.b)
+      }
+      for(let index=0;index<path.length;index++)indices.push(center,center+index+1,center+(index+1)%path.length+1)
+    }
+    cap(height,0,height>0?0xb69871:finish)
+    if(height<=0){
+      if(!contact)return
+      const lip=rows[0][1],points=path.map(corner=>toWorld(...point(corner,0,lip)))
+      const strip=[]
+      for(let index=2*straight+arc+1;index<path.length+straight+arc;index++){
+        const slot=index%path.length,[east,,south]=points[slot]
+        const [prevEast,,prevSouth]=points.at(slot-1),[nextEast,,nextSouth]=points[(slot+1)%path.length]
+        const across=nextSouth-prevSouth,along=prevEast-nextEast
+        const reach=T.MathUtils.clamp((point(path[slot],0,lip)[0]+14.9)*.8,.26,1.03)/Math.hypot(across,along)
+        strip.push([east,south,across*reach,along*reach])
+      }
+      contact.strip(strip,229)
+      return
+    }
+    cap(rows[0][0],rows[0][1],0xc4c8bf)
+    if(!detail)return
+    for(const base of [straight,2*straight+arc])for(let side=base;side<base+arc;side++){
+      const left=path[side],right=path[(side+1)%path.length]
+      for(const rise of [.58,1.07])panel(fine,0xe8e8da,point(left,height+rise-.034),point(right,height+rise-.034),
+        point(right,height+rise+.034),point(left,height+rise+.034))
+      if(side>base&&(side-base)%2===0)beam(out+left[0],along+left[1],height+.54,.071,.071,1.08,0xf7f8eb)
+    }
+  }
+  const glass=[0x365561,0x4e6c73,0x335064,0x364b58,0x637782],trim=0xeff1ec
+  const base=Math.min(-4.6,land.footing(east,south,30.4,123,heading)-level)
+  shell(0,0,30.4,123,[[base,.3],[-1.7,.3,0x46585c],[-.39,.3,0x93958e],[-.26,0,0xd8d5c7],[0,0,0xc8c1ae]])
+  for(let floor=0;floor<4;floor++){
+    const up=floor*4.1,span=114-floor*12,depth=24.8-floor*2.34,along=-floor*3,out=-floor*.94
+    shell(out,along,depth-3.9,span-9,[[up,0],[up+.39,0,0x566268],[up+3.32,-.36,glass],[up+3.62,-.36,0x243946]])
+    shell(out,along,depth,span,[[up+3.55,.78],[up+3.76,0,0xd2d9d9],[up+4.1,0,trim]])
+    if(!detail)continue
+    for(const sign of [-1,1]){
+      const edge=out+sign*depth*.5,run=span-depth
+      for(const height of [.58,1.07])beam(edge,along,up+4.1+height,.071,run,.068,0xe8e8da)
+      const posts=Math.ceil(run/3.8)
+      for(let post=0;post<=posts;post++)beam(edge,along+run*(post/posts-.5),up+4.64,.071,.071,1.08,0xf7f8eb)
+    }
+  }
+  for(const entry of [-31,14]){
+    beam(-12.79,entry,3.29,4.28,10.62,.24,trim)
+    beam(-12.79,entry,3.138,4.05,10.38,.081,0xad815c)
+    for(const side of [-1,1]){
+      beam(-14.37,entry+side*4.39,1.56,.23,.24,3.12,0x859092)
+      beam(-14.37,entry+side*4.39,.18,.42,.42,.36,0x52595b)
+      beam(-10.88,entry+side*2.17,1.51,.24,.23,3.02,trim)
+      if(!detail)continue
+      const left=entry+Math.min(0,side*2.09),right=entry+Math.max(0,side*2.09)
+      glazing.push(positions.length/3)
+      panel(fine,0x254352,[-10.92,left,.012],[-10.92,right,.012],[-10.92,right,2.94],[-10.92,left,2.94])
+      shadeLintel()
+      beam(-10.99,entry+side*.21,1.34,.073,.065,.98,0xe2d4ad)
+      beam(-13.14,entry+side*3.67,3.082,2.75,.13,.039,0xfbf4dc)
+    }
+    beam(-10.91,entry,3.045,.28,4.56,.21,0xc7c9bf)
+    if(detail){
+      beam(-10.94,entry,1.47,.091,.085,2.94,0x94a3a9)
+      beam(-11.69,entry,.022,1.42,4.27,.043,0x3c4a52)
+    }
+  }
+  for(const sign of [-1,1]){
+    beam(-2.84+sign*2.04,-11,16.64,4,20,.25,0x304152)
+    for(const along of [-20.61,-11,-1.39])beam(-2.84+sign*2.04,along,16.46,3.84,.12,.14,0x616e77)
+    if(high)for(let line=0;line<=10;line++)beam(-2.84+sign*2.04,-21+line*2,16.774,4,.063,.032,0x8d9ea6)
+  }
+  beam(-2.82,10,23.33,.38,.43,14.07,0xe9efeb)
+  beam(-2.82,10,26.8,8.82,.21,.13,0xc2cbd2)
+  const flag=harborEnsign(toWorld(-2.82,10,30.21),contact?.timer,settings.wet)
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shape.setAttribute('color',new T.BufferAttribute(Uint8Array.from(colors,value=>Math.round(value*255)),3,true))
+  shape.setIndex(indices.concat(fine));packHarborNormals(shape);shape.computeBoundingSphere()
+  const surface={vertexColors:true,side:T.DoubleSide}
+  const finish=detail?new T.MeshStandardMaterial({...surface,roughness:settings.wet?.57:.78,metalness:.04}):new T.MeshLambertMaterial(surface)
+  if(detail){
+    const mask=new Uint8Array(positions.length/3)
+    for(const start of glazing)mask.fill(255,start,start+4)
+    shape.setAttribute('glazing',new T.BufferAttribute(mask,1,true))
+    finish.customProgramCacheKey=()=>'hercules-yacht-club'
+    finish.onBeforeCompile=shader=>{
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute float glazing;
+        varying float windowPanel;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        windowPanel=glazing;`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying float windowPanel;`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+        roughnessFactor=mix(roughnessFactor,.29*roughnessFactor,windowPanel);`)
+        .replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
+        metalnessFactor=mix(metalnessFactor,.36,windowPanel);`)
+    }
+  }
+  const mesh=new T.Mesh(shape,finish)
+  mesh.name='hercules-yacht-club';mesh.receiveShadow=true;mesh.castShadow=high
+  const {center}=shape.boundingSphere,range=high?285:195,main=indices.length
+  if(detail)mesh.onBeforeRender=(_renderer,_scene,camera)=>{
+    const view=camera.matrixWorld.elements
+    const squared=(view[12]-center.x)**2+(view[13]-center.y)**2+(view[14]-center.z)**2
+    shape.setDrawRange(0,squared>range*range?main:shape.index.count)
+  }
+  land.group(east,south).add(mesh,flag)
+  return (across,depth)=>{
+    const lateral=(across-east)*rx+(depth-south)*rz
+    const along=(across-east)*rz-(depth-south)*rx
+    return Math.hypot(lateral,Math.max(0,Math.abs(along)-46.3))-15.2
+  }
+}
+
+function promenadeLamps(scene,lamps,settings){
+  const detail=settings.quality>.8
+  const dark=0x293938,bronze=0x937241,light=0xfcefc9
+  const profile=detail?[[.22,0],[.22,.14,dark],[.17,.19,bronze],[.136,.64,dark],[.143,.67,bronze],
+    [.093,.78,dark],[.066,4.54,dark],[.135,4.62,bronze],[.135,4.68,dark],[.207,4.83,dark],
+    [.214,4.89,bronze],[.301,5.39,light],[.35,5.4,dark],[.35,5.46,bronze],[.127,5.68,dark],
+    [.049,5.69,bronze],[.043,5.83,dark],[.006,5.91,bronze]]:
+    [[.18,0],[.15,.59,dark],[.094,.73,dark],[.069,4.63,dark],[.203,4.9,dark],[.31,5.42,light],[.01,5.74,dark]]
+  const positions=[],colors=[],indices=[],shade=new T.Color(),steps=detail?10:6
+  for(let row=1;row<profile.length;row++){
+    const first=positions.length/3
+    shade.setHex(profile[row][2])
+    for(let segment=0;segment<steps;segment++){
+      const phase=2*Math.PI*segment/steps,current=first+segment*2,next=first+(segment+1)%steps*2
+      if(detail&&profile[row][2]===light)shade.setHex([0xfff8db,0xf3ddab,0xe4ded0,0xc9d1d5,0xdce1df][segment%5])
+      for(const [radius,up] of [profile[row-1],profile[row]]){
+        positions.push(radius*Math.cos(phase),up,radius*Math.sin(phase))
+        colors.push(shade.r,shade.g,shade.b)
+      }
+      indices.push(current,current+1,next,current+1,next+1,next)
+    }
+  }
+  const plain=indices.length
+  if(detail){
+    shade.setHex(dark)
+    for(let segment=0;segment<steps;segment++){
+      const phase=2*Math.PI*segment/steps,start=positions.length/3
+      for(const [radius,up] of [[.215,4.88],[.303,5.397]])for(const edge of [-.014,.014]){
+        positions.push(radius*Math.cos(phase)-edge*Math.sin(phase),up,radius*Math.sin(phase)+edge*Math.cos(phase))
+        colors.push(shade.r,shade.g,shade.b)
+      }
+      indices.push(start,start+2,start+1,start+1,start+2,start+3)
+    }
+  }
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shape.setAttribute('color',new T.BufferAttribute(Uint8Array.from(colors,value=>Math.round(value*255)),3,true))
+  shape.setIndex(indices);shape.computeVertexNormals()
+  const finish=detail?new T.MeshStandardMaterial({vertexColors:true,metalness:.42,roughness:settings.wet?.28:.51}):new T.MeshLambertMaterial({vertexColors:true})
+  if(detail){
+    finish.customProgramCacheKey=()=>'hercules-promenade-lantern'
+    finish.onBeforeCompile=shader=>{
+      shader.uniforms.bulbColor={value:new T.Color(settings.wet?0xffc66a:0xffeba9).multiplyScalar(settings.wet?.46:.14)}
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        uniform vec3 bulbColor;`).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        totalEmissiveRadiance+=bulbColor*smoothstep(.26,.58,diffuseColor.g);`)
+    }
+  }
+  const fixtures=new T.InstancedMesh(shape,finish,lamps.length)
+  fixtures.name='hercules-promenade-lamps'
+  lamps.forEach((anchor,index)=>fixtures.setMatrixAt(index,new T.Matrix4().makeTranslation(...anchor)))
+  if(detail)fixtures.onBeforeRender=(_renderer,_scene,camera)=>{
+    const view=camera.matrixWorld.elements
+    const close=lamps.some(([east,up,south])=>(east-view[12])**2+(up+5-view[13])**2+(south-view[14])**2<86**2)
+    shape.setDrawRange(0,close?shape.index.count:plain)
+  }
+  scene.add(fixtures)
+}
+
+function quayFinish(settings,contact){
+  const surface={map:masonry(),vertexColors:true,side:T.DoubleSide}
+  if(!contact)return new T.MeshLambertMaterial(surface)
+  const finish=new T.MeshStandardMaterial({...surface,roughness:settings.wet?.51:.84})
+  finish.customProgramCacheKey=()=>'hercules-quay-stone'
+  finish.onBeforeCompile=shader=>{
+    shader.uniforms.washClock=contact.timer
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute vec3 quaySite;
+      varying vec3 paving;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      paving=quaySite;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec3 paving;
+      uniform float washClock;`).replace('#include <map_fragment>',`#include <map_fragment>
+      vec2 slab=paving.xy/vec2(1.2,.6);
+      vec2 pixel=max(fwidth(slab),vec2(.0001));
+      slab.x+=.5*mod(floor(slab.y),2.);
+      vec2 seam=abs(fract(slab+.5)-.5);
+      vec2 coverage=(1.-smoothstep(vec2(.002),vec2(.008)+pixel*.58,seam))*(1.-smoothstep(.018,.19,pixel));
+      float joint=max(coverage.x,coverage.y);
+      float faceTint=fract(dot(floor(slab),vec2(.3183,.6857)))-.5;
+      float pavingFade=step(-.001,paving.y)*(1.-smoothstep(.11,.61,max(pixel.x,pixel.y)));
+      diffuseColor.rgb*=1.+pavingFade*(.13*faceTint-.52*joint);
+      float wash=paving.z+.069*sin(1.11*paving.x+washClock*1.12)+.042*sin(2.73*paving.x-washClock*.76);
+      float damp=1.-smoothstep(.16,.72,wash);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.49,.64,.68),damp);`)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,.29,damp);`)
+  }
+  return finish
+}
+
+function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact,clubGap){
   const positions=[],colors=[],indices=[],uv=[]
-  const rings=[]
+  const rings=[],lamps=[],sites=[]
   const palette=[0xaaa998,0xe3e2d2,0xfbf8ed,0xf6f2dc,0xcdc9bc,0xb8b4ac,0x8b887a,0x565e53].map(color=>new T.Color(color))
   const start=Math.floor(1880/path.step),end=Math.floor(2950/path.step)
   function section(station){
@@ -1008,12 +1430,13 @@ function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact
     const edge=(sample.width??path.track.width)+5.5
     const upper=roadHeight(sample,-edge,path.track.width+5.52)-.35,walk=level+1.8
     const outer=edge+span+4.32
-    const bed=groundAt(sample.x-sample.rx*outer,sample.z-sample.rz*outer)
+    const east=sample.x-sample.rx*outer,south=sample.z-sample.rz*outer,bed=groundAt(east,south)
+    const curb=walk+.18*smooth(.15,2.71,clubGap(east,south))
     const base=Math.min(level-1.4,bed-.9)
     const nearestEnd=Math.min(station-start,end-station)*path.step
     const ledge=T.MathUtils.lerp(3.52,2,smooth(0,24,nearestEnd))
     const points=[[edge,upper],[edge+ledge,upper],[edge+span,walk],[edge+span+3.6,walk],
-      [outer-.32,walk+.18],[outer,walk+.18],[outer,walk-.51],[outer,level+.26],[outer,base]]
+      [outer-.32,curb],[outer,curb],[outer,walk-.51],[outer,level+.26],[outer,base]]
     return points.map(([offset,height])=>[sample.x-sample.rx*offset,height,sample.z-sample.rz*offset])
   }
   function cap(row){
@@ -1022,6 +1445,7 @@ function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact
       const [east,up,south]=row[index]
       const across=Math.hypot(east-row[0][0],south-row[0][2])
       positions.push(east,up,south,east,base,south)
+      if(contact)sites.push(across,-1,up-level,across,-1,base-level)
       colors.push(.78,.76,.71,.19,.23,.22)
       uv.push(across/10,up/9,across/10,base/9)
       const next=first+index*2
@@ -1030,12 +1454,13 @@ function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact
   }
   const initial=section(start),lengths=new Float64Array(8),shore=[]
   const separation=([east,up,south],[next,high,far])=>Math.hypot(east-next,up-high,south-far)
-  let from=initial,station=6
+  let from=initial,station=6,furniture=8
   for(let index=start;index<end;index++){
     const point=path.get(index),to=section(index+1)
+    const frontage=Math.hypot(to[5][0]-from[5][0],to[5][2]-from[5][2])
     if(contact){
       const [east,,south]=from[5]
-      const reach=Math.min(.84,.23+separation(from[5],to[5])*.34)
+      const reach=Math.min(.84,.23+frontage*.34)
       shore.push([east,south,-point.rx*reach,-point.rz*reach])
       if(index===end-1){
         const next=path.get(index+1)
@@ -1049,11 +1474,12 @@ function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact
     for(let strip=0;strip<palette.length;strip++){
       const startIndex=positions.length/3,tint=palette[strip].clone().multiplyScalar(1.12+0.064*Math.sin(index*1.621))
       positions.push(...from[strip],...to[strip],...from[strip+1],...to[strip+1])
-      const length=strip>=5?separation(from[5],to[5]):separation(from[strip],to[strip])
+      const length=strip>=5?frontage:separation(from[strip],to[strip])
       for(let corner=0;corner<4;corner++){
         colors.push(tint.r,tint.g,tint.b)
         const row=corner%2?to:from,[east,up,south]=row[strip+Math.floor(corner/2)]
         const along=lengths[strip]+length*(corner%2)
+        if(contact)sites.push(along,strip===2?(corner<2?0:3.6):-1,up-level)
         if(strip>=5)uv.push(along/10,up/9)
         else if(strip===1||strip===3)uv.push(along/10,corner<2?0:separation(row[strip],row[strip+1])/9)
         else uv.push(east/10,south/9)
@@ -1062,9 +1488,10 @@ function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact
       indices.push(startIndex,startIndex+1,startIndex+2,startIndex+1,startIndex+3,startIndex+2)
     }
     for(;station<lengths[5];station+=12){
-      const [next,up,far]=to[5],span=separation(from[5],to[5])
-      const across=(from[5][2]-far)/span,along=(next-from[5][0])/span,yaw=Math.atan2(along,across)
+      const [next,high,far]=to[5],up=T.MathUtils.lerp(high,from[5][1],(lengths[5]-station)/frontage)
+      const across=(from[5][2]-far)/frontage,along=(next-from[5][0])/frontage,yaw=Math.atan2(along,across)
       const east=next-along*(lengths[5]-station),south=far+across*(lengths[5]-station)
+      if(clubGap(east,south)<2.74)continue
       if(docks.some(dock=>dock.slips&&Math.abs(east-dock.east)<8&&Math.abs(south-dock.south)<4))continue
       const rung=(out,shift,high,width,tall,long,tone)=>block(east-across*out-along*shift,up+high,south-along*out+across*shift,width,tall,long,tone,-yaw)
       if(station%72!==30){
@@ -1088,25 +1515,35 @@ function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact
         ring.rotation.y=Math.PI/2-yaw;ring.updateMatrix();rings.push(ring.matrix)
       }
     }
-    if(index%11===0){
-      const [east,up,south]=from[2]
-      block(east,up+0.17,south,0.24,0.34,0.24,0x334448,-point.yaw)
-      block(east,up+2.6,south,0.1,5.2,0.1,0x44585b)
-      block(east,up+5.2,south,0.44,0.32,0.44,0xfaf2d9)
-      block(east,up+5.45,south,0.53,0.13,0.53,0x273736)
-    }
-    if(settings.quality>0.8&&Math.abs(point.curve)<0.012){
-      const [east,up,south]=from[2]
-      const fixture=(out,along,high,across,tall,long,tone)=>block(east-point.rx*out-point.rz*along,up+high,south-point.rz*out+point.rx*along,across,tall,long,tone,-point.yaw)
-      if(index%16===5&&index%11!==0){
+    for(;furniture<lengths[2];furniture+=8){
+      const span=separation(from[2],to[2]),fraction=1-(lengths[2]-furniture)/span
+      const sample=(row,axis)=>T.MathUtils.lerp(from[row][axis],to[row][axis],fraction)
+      const east=sample(2,0),up=from[2][1],south=sample(2,2)
+      const yaw=Math.atan2(south-sample(3,2),east-sample(3,0)),across=Math.cos(yaw),along=Math.sin(yaw)
+      if(docks.some(dock=>dock.slips&&Math.abs(east-dock.east)<9&&Math.abs(south-dock.south)<5))continue
+      if(furniture%32===8){
+        lamps.push([east-across*.47,up,south-along*.47])
+        continue
+      }
+      if(settings.quality<=.8||Math.abs(point.curve)>=.012)continue
+      const fixture=(out,shift,high,width,tall,long,tone)=>block(east-across*out-along*shift,up+high,south-along*out+across*shift,width,tall,long,tone,-yaw)
+      if(furniture%32===24){
         for(const side of [-0.74,0.74]){
           fixture(0.52,side,0.23,0.49,0.46,0.11,0x434c49)
           fixture(0.27,side,0.69,0.055,0.55,0.075,0x434c49)
+          if(settings.quality>=2){
+            fixture(.74,side,.62,.046,.21,.046,0x394748)
+            fixture(.52,side,.74,.49,.046,.075,0x555f61)
+          }
         }
         for(let slat=0;slat<4;slat++)fixture(0.31+slat*0.137,0,0.49,0.12,0.065,2.04,0x93613c)
         for(let slat=0;slat<3;slat++)fixture(0.32,0,0.65+slat*0.139,0.058,0.121,2.04,0xac764d)
+        fixture(.49,1.74,.383,.43,.766,.43,0x425253)
+        fixture(.49,1.74,.79,.474,.067,.474,0x81908c)
+        fixture(.49,1.74,.881,.38,.129,.38,0x242928)
+        fixture(.49,1.74,.983,.475,.083,.475,0x465556)
       }
-      if(index%9===3){
+      if(furniture%32===0){
         fixture(3.21,0,0.01,0.39,0.024,0.75,0x394044)
         for(let rib=-3;rib<=3;rib++)fixture(3.21,rib*0.092,0.026,0.37,0.017,0.036,0x828580)
       }
@@ -1114,10 +1551,11 @@ function quay(scene,path,block,{shoreline:level,groundAt,docks},settings,contact
     from=to
   }
   cap(initial);cap(from)
-  const shape=new T.BufferGeometry()
-  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3));shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-  shape.setAttribute('uv',new T.Float32BufferAttribute(uv,2));shape.setIndex(indices);shape.computeVertexNormals()
-  const paved=new T.Mesh(shape,new T.MeshLambertMaterial({map:masonry(),vertexColors:true,side:T.DoubleSide}))
+  promenadeLamps(scene,lamps,settings)
+  const shape=harborStone(positions,colors,uv,indices)
+  if(contact)shape.setAttribute('quaySite',new T.Float32BufferAttribute(sites,3))
+  const paved=new T.Mesh(shape,quayFinish(settings,contact))
+  paved.material.color.multiplyScalar(1.25)
   paved.name='hercules-quay'
   paved.receiveShadow=true;scene.add(paved)
   if(rings.length){
@@ -1274,6 +1712,8 @@ function yachtBasins(scene,land,berths,settings,contact){
   const basins=new Map(),shadows=[]
   const shape=new T.BoxGeometry(),paint=new T.MeshLambertMaterial()
   const matrix=new T.Object3D(),color=new T.Color()
+  const fender=settings.quality>=2&&berths.some(berth=>berth[5]!==undefined)?berthFender():null
+  const finish=yachtFinish(settings)
   for(const berth of berths){
     const region=land.group(berth[0],berth[2])
     if(!basins.has(region))basins.set(region,[])
@@ -1284,7 +1724,7 @@ function yachtBasins(scene,land,berths,settings,contact){
     function fitting(east,up,south,width,height,depth,tint,angle){
       transforms.push([east,up,south,width,height,depth,angle,tint])
     }
-    const batch=yachts(region,boats,fitting,settings,land.coastMask,contact)
+    const batch=yachts(region,boats,fitting,settings,land.coastMask,contact,fender,finish)
     shadows.push(...batch)
     const details=new T.InstancedMesh(shape,paint,transforms.length)
     details.name='yacht-fittings'
@@ -1310,41 +1750,129 @@ function offshoreBoats(land,berths){
   }
 }
 
-function yachts(scene,berths,block,settings,coastMask,contact){
-  const positions=[],indices=[],colors=[]
-  const shadows=[],ropes=[],rails=[],shade=new T.Color()
-  const bow=new T.Vector3(),postAnchor=new T.Vector3(),knot=new T.Vector3()
-  const sections=settings.quality>0.8?32:20
-  const outline=Array.from({length:sections},(_,station)=>{
+function berthFender(){
+  const bands=[[.012,0],[.074,.04],[.078,.117],[.192,.188],[.192,1.032],[.078,1.119],[.074,1.194],[.012,1.234]]
+  const shape=new T.LatheGeometry(bands.map(pair=>new T.Vector2(...pair)),8)
+  const stripe=new T.Color(0x263957),body=new T.Color(0xf9f3df),colors=[]
+  for(let vertex=0;vertex<shape.attributes.position.count;vertex++){
+    const band=vertex%bands.length
+    const color=band<3||band>=5?stripe:body
+    colors.push(color.r,color.g,color.b)
+  }
+  shape.setAttribute('color',new T.BufferAttribute(Uint8Array.from(colors,value=>Math.round(value*255)),3,true))
+  return {shape,paint:new T.MeshLambertMaterial({vertexColors:true})}
+}
+
+function yachtOutlines(sections){
+  const standard=Array.from({length:sections},(_,station)=>{
     const phase=station/sections*2*Math.PI,forward=Math.cos(phase)
-    const taper=0.99-0.26*forward+0.073*Math.cos(2*phase)
-    return [Math.sin(phase)*taper,(1-forward)*0.5]
+    const taper=.99-.26*forward+.073*Math.cos(2*phase)
+    return [Math.sin(phase)*taper,(1-forward)*.5]
   })
-  const sheer=along=>0.62*((12.9-along)/27.7)**5
+  const cruiser=standard.map((_,station)=>{
+    const side=station>sections/2?-1:1,step=Math.min(station,sections-station),corner=sections/2-2
+    if(step>=corner)return [side*.405*(sections/2-step),1]
+    const progress=step/corner
+    return [side*(.96*(1-(1-progress)**3.4)-.15*progress**4),progress]
+  })
+  return {sections,standard,cruiser}
+}
+const fineHull=yachtOutlines(32),coarseHull=yachtOutlines(20)
+const sheer=along=>.62*((12.9-along)/27.7)**5
+
+function yachtFinish(settings){
+  const surface={vertexColors:true,side:T.DoubleSide}
+  if(settings.quality<2)return new T.MeshLambertMaterial(surface)
+  const finish=new T.MeshStandardMaterial({...surface,roughness:settings.wet?.22:.34,metalness:.09})
+  finish.customProgramCacheKey=()=>'yacht-hull-coatings'
+  finish.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute float coating;
+      varying vec2 yachtSurface;
+      varying vec2 teakBoards;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      float deck=step(2.5,coating);
+      yachtSurface=vec2(step(1.5,coating)-deck,deck);
+      teakBoards=vec2(0.);
+      if(deck>.5){
+        float heading=(coating-3.)*(3.14159265/252.);
+        vec2 lateral=vec2(cos(heading),-sin(heading));
+        teakBoards=vec2(dot(position.xz,lateral),dot(position.xz,vec2(-lateral.y,lateral.x)))/vec2(.132,2.46);
+      }`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 yachtSurface;
+      varying vec2 teakBoards;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 boardWidth=fwidth(teakBoards);
+      if(yachtSurface.y>.5){
+        vec2 board=teakBoards+vec2(0.,.31*mod(floor(teakBoards.x),3.));
+        vec2 seam=abs(fract(board+.5)-.5);
+        vec2 caulk=1.-smoothstep(vec2(.004,.001),vec2(.045,.004)+boardWidth*.63,seam);
+        float variation=fract(dot(floor(board),vec2(.463,.338)))-.5;
+        float fade=1.-smoothstep(.18,.94,max(boardWidth.x,boardWidth.y));
+        diffuseColor.rgb*=1.+fade*(variation*.22-.64*max(caulk.x,caulk.y));
+      }`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,.156,yachtSurface.x);
+      roughnessFactor=mix(roughnessFactor,.47+roughnessFactor*.64,yachtSurface.y);`)
+      .replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
+      metalnessFactor=mix(metalnessFactor,.41,yachtSurface.x)*(1.-yachtSurface.y);`)
+  }
+  return finish
+}
+
+function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
+  const indices=[]
+  const shadows=[],ropes=[],rails=[],fenders=[],ties=[],shade=new T.Color()
+  const cleat=new T.Vector3(),postAnchor=new T.Vector3(),knot=new T.Vector3()
+  const {sections,standard,cruiser}=settings.quality>.8?fineHull:coarseHull
+  let coordinates=new Float32Array(berths.length*sections*96),colors=new Uint16Array(coordinates.length)
+  let coating=finish.isMeshStandardMaterial?new Uint8Array(coordinates.length/3):null,finishIndex=1
+  const positions={length:0,push(east,up,south){
+    const start=this.length
+    if(start===coordinates.length){
+      const larger=new Float32Array(start*2),tints=new Uint16Array(start*2)
+      larger.set(coordinates);tints.set(colors)
+      coordinates=larger;colors=tints
+      if(coating){
+        const expanded=new Uint8Array(start*2/3)
+        expanded.set(coating);coating=expanded
+      }
+    }
+    coordinates[start]=east;coordinates[start+1]=up;coordinates[start+2]=south
+    colors[start]=Math.round(shade.r*65535);colors[start+1]=Math.round(shade.g*65535);colors[start+2]=Math.round(shade.b*65535)
+    if(coating)coating[start/3]=finishIndex
+    this.length+=3
+  }}
   const paint=[0x2b4051,0x455567,0x65777b,0xd3d6d3,0xe8e6dc,0xe3e9e8]
-  for(const [east,level,south,direction,size,postEast,postSouth,sailing] of berths){
+  for(const [east,level,south,direction,size,postEast,postSouth,sailing,postHeight=2.43] of berths){
     const seed=siteSeed(east,south)
     const random=generator(1+seed%2147483646),styles=generator(1+(seed+924412)%2147483646)
     const angle=direction??(east>200?0.71:1.13)+(random()-0.5)*1.21,scale=size??0.53+random()*0.77
     const trim=paint[Math.floor(random()*paint.length)],deck=styles()<0.48?0xf4f3ee:0xe1e4e6,glass=styles()<0.6?0x20394c:0x34454b
     const sport=sailing||scale<0.86&&styles()<0.52,layers=sport?1:scale>0.87&&random()<0.76?3:2
+    const express=sport&&!sailing,outline=express?cruiser:standard
     const beamFactor=0.9+styles()*0.16,cos=Math.cos(angle),sin=Math.sin(angle)
+    const deckAxis=3+Math.round((angle/Math.PI-Math.floor(angle/Math.PI))*252)
     const design=generator(1+Math.abs(Math.round(east*7357+south*15233)))
     const coupe=sport||design()<0.31,windshield=coupe?0.83:0.91+design()*0.067
     const cabinLength=0.91+design()*0.12,setback=3.23+design()*1.17
     const overhang=coupe?0.98:1.035+design()*0.062
     const mullions=design()<0.64?deck:0x52616a
-    const reflection=[east,level+0.042,south,angle,scale,layers,trim,beamFactor]
+    const cabinSpan=(express?6.7:sport?13.2:16.2)*cabinLength
+    const cabinBeam=(express?2.79:5.9*.53)*beamFactor
+    const reflection=[east,level+0.042,south,angle,scale,layers,trim,beamFactor,null,
+      [cabinSpan*(express?-.07:.085),cabinSpan*(express?.93:.585),cabinBeam,express?1:0]]
     shadows.push(reflection)
     if(postEast!==undefined&&settings.quality>0.8){
-      postAnchor.set(postEast,level+2.43,postSouth)
+      postAnchor.set(postEast,level+postHeight,postSouth)
       for(const side of [-1,1]){
-        bow.set(east+scale*(side*1.63*cos+11.79*sin),level+1.83*scale,south+scale*(11.79*cos-side*1.63*sin))
-        knot.copy(bow)
+        const across=side*(express?1.91:1.56)*beamFactor,along=express?12.26:11.79
+        part(across,1.99,along,.129,.34,.14,0x455056)
+        part(across,2.15,along,.39,.077,.15,0xb9c3cc)
+        cleat.set(east+scale*(across*cos+along*sin),level+2.135*scale,south+scale*(along*cos-across*sin))
+        knot.copy(cleat)
         for(let segment=1;segment<=5;segment++){
           knot.toArray(ropes,ropes.length)
-          knot.lerpVectors(bow,postAnchor,segment/5)
-          knot.y-=Math.sin(Math.PI*segment/5)*0.31
+          knot.lerpVectors(cleat,postAnchor,segment/5)
+          knot.y-=Math.sin(Math.PI*segment/5)*.14
           knot.toArray(ropes,ropes.length)
         }
       }
@@ -1359,52 +1887,85 @@ function yachts(scene,berths,block,settings,coastMask,contact){
       for(let row=1;row<profile.length;row++){
         const [bottom,base]=profile[row-1],[top,radius,tone]=profile[row]
         const first=positions.length/3
-        shade.setHex(tone)
-        if(!radius){
-          point(positions,0,top,0)
-          colors.push(shade.r,shade.g,shade.b)
-        }
+        shade.setHex(tone);finishIndex=tone===glass?2:tone===0xb9a583?deckAxis:1
+        if(!radius)point(positions,0,top,0)
         for(let station=0;station<sections;station++){
           const [lateral,ratio]=outline[station],side=beam*lateral,along=start+(end-start)*ratio
           const current=positions.length/3
           const next=station+1===sections?first+(radius?0:1):current+(radius?2:1)
           point(positions,side*base,bottom,along*base)
-          colors.push(shade.r,shade.g,shade.b)
           if(!radius){indices.push(current,first,next);continue}
           point(positions,side*radius,top,along*radius)
-          colors.push(shade.r,shade.g,shade.b)
           indices.push(current,current+1,next,current+1,next+1,next)
         }
       }
     }
     const waterline=positions.length
     ring(-14.8,12.9,3.7*beamFactor,[[-1,0.79],[0.23,0.92,0x1c333d],[1.3,1,trim],[1.46,1.01,glass],[1.83,1.02,deck],[1.83,0,0xb9a583]])
-    contact?.vessel(positions,waterline,sections,scale)
+    contact?.vessel(coordinates,waterline,sections,scale)
     if(settings.quality>0.8)for(let station=0;station<sections;station++){
       const [lateral,ratio]=outline[station],[nextLateral,nextRatio]=outline[(station+1)%sections]
       const side=3.7*beamFactor*lateral,along=-14.8+27.7*ratio
       const forward=3.7*beamFactor*nextLateral,nextAlong=-14.8+27.7*nextRatio
       if(ratio>0.19&&ratio<0.84&&nextRatio>0.19&&nextRatio<0.84){
         const first=positions.length/3
-        shade.setHex(glass)
+        shade.setHex(glass);finishIndex=2
         for(const fraction of [0.11,0.89]){
           const across=side+(forward-side)*fraction,depth=along+(nextAlong-along)*fraction
           for(const up of [0.81,1.12]){
             const extent=0.929+0.08*(up-0.23)/1.07
             point(positions,across*extent,up,depth*extent)
-            colors.push(shade.r,shade.g,shade.b)
           }
         }
         indices.push(first,first+1,first+2,first+1,first+3,first+2)
       }
       if(ratio>0.94&&nextRatio>0.94)continue
-      point(rails,side,2.64,along);point(rails,forward,2.64,nextAlong)
-      if(station%2===0){point(rails,side,1.83,along);point(rails,side,2.64,along)}
+      const height=express?2.39:2.64
+      point(rails,side,height,along);point(rails,forward,height,nextAlong)
+      if(station%2===0){point(rails,side,1.83,along);point(rails,side,height,along)}
+      if(fender&&postEast!==undefined&&Math.abs(station%16-8)===2){
+        const offset=side*1.02+Math.sign(side)*.215
+        point(fenders,offset,.41,along);fenders.push(scale)
+        point(ties,side,height,along);point(ties,offset,1.644,along)
+      }
+    }
+    if(express){
+      const span=cabinSpan,beam=cabinBeam
+      ring(-span,span*.86,beam,[[1.76,1.04],[2.43,1,deck],[3.53,.71,glass],[3.68,.81,deck],[3.68,0,deck]])
+      for(const side of [-1,1]){
+        shade.setHex(mullions);finishIndex=1
+        for(const post of [0,Math.round(sections*.16),sections/2-2]){
+          if(!post&&side<0)continue
+          const [width,ratio]=outline[post],across=side*width*beam,along=span*(1.86*ratio-1)
+          const first=positions.length/3
+          for(const shift of [-.062,.062])for(const [up,factor] of [[2.43,1.015],[3.53,.725]]){
+            point(positions,across*factor+(post?0:shift),up,along*factor+(post?shift:0))
+          }
+          indices.push(first,first+1,first+2,first+1,first+3,first+2)
+        }
+        part(side*1.66,2.03,7.4,.74,.41,3.12,deck)
+        if(settings.quality>.8){
+          part(side*1.66,2.31,7.4,.72,.16,2.97,0xc5ae8c)
+          part(side*.86,2.47,9.16,1.61,.24,.65,0xe9dfc6)
+          part(side*.86,2.28,10.24,1.61,.31,1.38,0xd1c3ac)
+        }
+      }
+      part(0,1.98,9.92,3.54,.32,2.33,deck)
+      part(0,3.72,.25,2.17,.09,2.65,glass)
+      part(0,3.94,2.43,.34,.61,.39,deck)
+      part(0,4.32,2.43,1.75,.19,.37,glass)
+      part(0,1.46,13.27,4.43,.25,.91,deck)
+      if(settings.quality>.8){
+        part(0,1.61,13.45,4.16,.058,.48,0xab845e)
+        part(0,1.88,12.71,2.86,.11,.63,0xbd976e)
+        part(0,2.01,12.12,2.86,.36,.6,deck)
+      }
+      continue
     }
     for(let layer=0;layer<layers;layer++){
-      const height=layer*2.04,span=(sport?13.2:16.2)*cabinLength-layer*setback,width=(5.9-layer*0.6)*beamFactor
+      const height=layer*2.04,span=cabinSpan-layer*setback,width=(5.9-layer*0.6)*beamFactor
       ring(-span*0.5,span*0.67,width*0.53,[[1.76+height,1.02],[2.56+height,1,deck],[3.52+height,windshield,glass],[3.81+height,overhang,deck],[3.81+height,0,deck]])
-      shade.setHex(mullions)
+      shade.setHex(mullions);finishIndex=1
       for(let post=0;post<8;post++){
         const [lateral,ratio]=outline[Math.round(post*sections/8)]
         const side=lateral*width*0.53,along=(-0.5+1.17*ratio)*span
@@ -1413,7 +1974,6 @@ function yachts(scene,berths,block,settings,coastMask,contact){
           const across=direction*(0.5-ratio)*0.17,depth=direction*lateral*0.085
           point(positions,side*1.013+across,2.56+height,along*1.013+depth)
           point(positions,side*(windshield+0.013)+across,3.52+height,along*(windshield+0.013)+depth)
-          colors.push(shade.r,shade.g,shade.b,shade.r,shade.g,shade.b)
         }
         indices.push(first,first+1,first+2,first+1,first+3,first+2)
       }
@@ -1421,7 +1981,7 @@ function yachts(scene,berths,block,settings,coastMask,contact){
     const top=layers*2.04+1.77
     if(sailing){
       const height=30+design()*3.1,mast=-2.16,carbon=0x36404b
-      reflection.push([east+sin*mast*scale,level+.065,south+cos*mast*scale,scale*top,scale*height,scale,angle])
+      reflection[8]=[east+sin*mast*scale,level+.065,south+cos*mast*scale,scale*top,scale*height,scale,angle]
       part(0,(top+height)*.5,mast,.29,height-top,.45,carbon)
       part(0,top+.79,3.23,.28,.38,11.14,0x88939a)
       part(0,top+1.14,3.23,.49,.46,10.77,0x354967)
@@ -1443,15 +2003,9 @@ function yachts(scene,berths,block,settings,coastMask,contact){
         }
         part(0,height-.33,mast,1.03,.14,.18,0xd4d7d7)
         part(0,height+.15,mast,.104,.69,.12,0x63717b)
-        part(0,height-.98,mast+1.16,.082,.67,2.24,0xc23932)
-        part(0,height-1.61,mast+1.16,.082,.61,2.24,0xeee9dc)
+        const anchor=[east+sin*mast*scale,level+(height-.64)*scale,south+cos*mast*scale]
+        scene.add(harborEnsign(anchor,contact?.timer,settings.wet,scale))
       }
-      continue
-    }
-    if(sport){
-      part(0,top+0.52,2.3,0.38,1.65,0.41,deck)
-      part(0,top+1.39,2.3,2.27,0.18,0.45,glass)
-      part(0,2.03,8.7,3.5,0.4,2.66,deck)
       continue
     }
     const mast=0.62+design()*1.7,bridge=1.84+design()*0.65,dome=0.37+design()*0.18
@@ -1465,7 +2019,6 @@ function yachts(scene,berths,block,settings,coastMask,contact){
       for(const raised of [false,true])for(const across of [-1,1])for(const along of [-1,1]){
         const lateral=raised?1.06:reach,depth=raised?mast:mast-1.45
         point(positions,side*lateral+across*0.13,top+(raised?bridge:-0.06),depth+along*(raised?0.23:0.59))
-        colors.push(shade.r,shade.g,shade.b)
       }
       for(const [left,right] of [[0,1],[1,3],[3,2],[2,0]]){
         indices.push(first+left,first+right,first+left+4,first+right,first+right+4,first+left+4)
@@ -1476,14 +2029,12 @@ function yachts(scene,berths,block,settings,coastMask,contact){
         if(!radius){
           const pole=positions.length/3
           point(positions,side*1.29,top+bridge+0.1+height*dome,mast)
-          colors.push(shade.r,shade.g,shade.b)
           for(let section=0;section<steps;section++)indices.push(pole-steps+section,pole,pole-steps+(section+1)%steps)
           continue
         }
         for(let section=0;section<steps;section++){
           const phase=section*2*Math.PI/steps
           point(positions,side*1.29+Math.cos(phase)*radius*dome,top+bridge+0.1+height*dome,mast+Math.sin(phase)*radius*dome)
-          colors.push(shade.r,shade.g,shade.b)
           if(!band)continue
           const current=base+band*steps+section,next=base+band*steps+(section+1)%steps
           indices.push(current-steps,current,next-steps,current,next,next-steps)
@@ -1492,14 +2043,32 @@ function yachts(scene,berths,block,settings,coastMask,contact){
     }
   }
   const hull=new T.BufferGeometry()
-  hull.setAttribute('position',new T.Float32BufferAttribute(positions,3))
-  hull.setAttribute('color',new T.BufferAttribute(Uint16Array.from(colors,value=>Math.round(value*65535)),3,true))
-  hull.setIndex(indices);hull.computeVertexNormals()
-  const normals=Int16Array.from(hull.attributes.normal.array,value=>Math.round(value*32767))
-  hull.setAttribute('normal',new T.BufferAttribute(normals,3,true))
-  const vessels=new T.Mesh(hull,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+  hull.setAttribute('position',new T.BufferAttribute(coordinates.slice(0,positions.length),3))
+  hull.setAttribute('color',new T.BufferAttribute(colors.slice(0,positions.length),3,true))
+  if(coating)hull.setAttribute('coating',new T.BufferAttribute(coating.slice(0,positions.length/3),1))
+  hull.setIndex(indices);packHarborNormals(hull)
+  const vessels=new T.Mesh(hull,finish)
   vessels.name='yacht-hulls'
   scene.add(vessels)
+  let showFenders
+  if(fenders.length){
+    const amount=fenders.length/4,fixtures=new T.InstancedMesh(fender.shape,fender.paint,amount),matrix=new T.Matrix4()
+    for(let index=0;index<amount;index++){
+      const base=index*4,size=fenders[base+3]
+      matrix.makeScale(size,size,size).setPosition(fenders[base],fenders[base+1],fenders[base+2])
+      fixtures.setMatrixAt(index,matrix)
+    }
+    fixtures.name='yacht-fenders'
+    fixtures.computeBoundingSphere()
+    const {center,radius}=fixtures.boundingSphere,range=radius+114
+    showFenders=camera=>{
+      const view=camera.matrixWorld.elements
+      const squared=(view[12]-center.x)**2+(view[13]-center.y)**2+(view[14]-center.z)**2
+      return squared<=range*range
+    }
+    fixtures.onBeforeRender=(_renderer,_scene,camera)=>{fixtures.count=showFenders(camera)?amount:0}
+    scene.add(fixtures)
+  }
   if(rails.length){
     const railings=new T.BufferGeometry()
     railings.setAttribute('position',new T.Float32BufferAttribute(rails,3))
@@ -1507,8 +2076,13 @@ function yachts(scene,berths,block,settings,coastMask,contact){
   }
   if(ropes.length){
     const lines=new T.BufferGeometry()
-    lines.setAttribute('position',new T.Float32BufferAttribute(ropes,3))
-    scene.add(new T.LineSegments(lines,new T.LineBasicMaterial({color:0x5f5a4a,transparent:true,opacity:0.48,depthWrite:false})))
+    lines.setAttribute('position',new T.Float32BufferAttribute(ropes.concat(ties),3))
+    const rigging=new T.LineSegments(lines,new T.LineBasicMaterial({color:0x5f5a4a,transparent:true,opacity:0.48,depthWrite:false}))
+    if(showFenders){
+      const permanent=ropes.length/3,all=lines.attributes.position.count
+      rigging.onBeforeRender=(_renderer,_scene,camera)=>lines.setDrawRange(0,showFenders(camera)?all:permanent)
+    }
+    rigging.name='yacht-rigging';scene.add(rigging)
   }
   waterShadows(scene,shadows,coastMask)
   return shadows
@@ -1543,8 +2117,11 @@ function mastReflections(scene,masts,timer,wet,coastMask){
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
     shader.uniforms.mastReach={value:wet?218:329}
+    shader.uniforms.ensignWind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize()}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       uniform float mastReach;
+      uniform vec2 ensignWind;
+      varying float ensignReach;
       varying vec2 mastPoint;
       varying vec3 mastUv;
       varying vec3 mastView;
@@ -1558,6 +2135,7 @@ function mastReflections(scene,masts,timer,wet,coastMask){
       float mirror=mix(length(instanceMatrix[0].xz),instanceMatrix[1].y,uv.y);
       float ratio=max(.1,above)/(max(.1,above)+mirror);
       vec2 right=vec2(ray.y,-ray.x)/max(range,.01);
+      ensignReach=dot(right,ensignWind);
       float scale=length(instanceMatrix[2].xz);
       mastView=vec3(dot(normalize(instanceMatrix[0].xz),right),dot(instanceMatrix[2].xz,right)/scale,instanceMatrix[1].y/scale);
       mastPoint=cameraPosition.xz+(ray+right*position.x*scale*6.6)*ratio;
@@ -1566,6 +2144,7 @@ function mastReflections(scene,masts,timer,wet,coastMask){
       gl_Position=projectionMatrix*mvPosition;`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       uniform float waveTime;
+      varying float ensignReach;
       varying vec2 mastPoint;
       varying vec3 mastUv;
       varying vec3 mastView;
@@ -1584,9 +2163,9 @@ function mastReflections(scene,masts,timer,wet,coastMask){
       vec3 spans=1.-smoothstep(halfSpan-blur.x,halfSpan+blur.x,vec3(abs(shifted.x)));
       vec3 bars=1.-smoothstep(.058-blur.y,.058+blur.y,abs(shifted.y-mastView.z*braces));
       float brace=clamp(dot(spans,bars)*min(1.,.058/blur.y),0.,1.);
-      float flagHeight=shifted.y-mastView.z+1.295;
-      vec2 flagSize=vec2(1.12*abs(mastView.y)+.041*abs(mastView.x),.64);
-      vec2 flag=1.-smoothstep(flagSize-blur,flagSize+blur,abs(vec2(shifted.x-1.16*mastView.y,flagHeight)));
+      float flagHeight=shifted.y-mastView.z+1.49;
+      vec2 flagSize=vec2(.81*abs(ensignReach)+.047,.715);
+      vec2 flag=1.-smoothstep(flagSize-blur,flagSize+blur,abs(vec2(shifted.x-.81*ensignReach,flagHeight)));
       float pennant=flag.x*flag.y*min(1.,flagSize.x/blur.x)*min(1.,flagSize.y/blur.y);
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.51,.55,.56),brace);
       diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(.81,.83,.78),vec3(.54,.042,.028),smoothstep(-blur.y,blur.y,flagHeight)),pennant);
@@ -1604,13 +2183,28 @@ function mastReflections(scene,masts,timer,wet,coastMask){
   mesh.name='sailboat-mast-reflections';mesh.frustumCulled=false;mesh.renderOrder=-2;scene.add(mesh)
 }
 
+function reflectionSections(outline){
+  return outline.slice(0,fineHull.sections/2+1).map(([across,ratio])=>{
+    const along=-14.8+27.7*ratio
+    const bottom=-1+sheer(.79*along),top=.23+sheer(.92*along),slope=.13/(top-bottom)
+    return new T.Vector4(3.7*across,along,.79-bottom*slope,slope)
+  })
+}
+
 function waterReflection(scene,shadows,wet,coastMask,sharedTime){
   const timer=sharedTime??{value:0}
   const material=new T.MeshBasicMaterial({color:0xc4d9db,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true,polygonOffset:true,polygonOffsetFactor:-1})
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
     shader.uniforms.harborReach={value:wet?218:329}
+    shader.uniforms.yachtStations={value:reflectionSections(fineHull.standard)}
+    shader.uniforms.cruiserStations={value:reflectionSections(fineHull.cruiser)}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute vec4 cabinProfile;
+      uniform vec4 yachtStations[17];
+      uniform vec4 cruiserStations[17];
+      varying vec2 waterlineEnds;
+      varying vec4 hullContour;
       varying vec2 reflectionUv;
       varying vec3 harborPosition;
       varying float hullVisibility;
@@ -1625,14 +2219,29 @@ function waterReflection(scene,shadows,wet,coastMask,sharedTime){
       vec2 direction=offsetFromCamera/max(0.01,hullDistance);
       vec2 right=vec2(direction.y,-direction.x);
       vec2 longitudinal=instanceMatrix[2].xz;
-      float transverse=length(instanceMatrix[0].xz);
-      float beam=mix(transverse*4.1,length(longitudinal)*15.,abs(dot(longitudinal,right))/max(.01,length(longitudinal)));
+      float longitudinalReach=dot(longitudinal,right);
+      float transverseReach=abs(dot(instanceMatrix[0].xz,right));
+      float cabinReach=transverseReach/max(.01,length(instanceMatrix[0].xz))*length(longitudinal);
+      float waterHeight=.065/length(longitudinal);
+      vec2 rail=vec2(0.),line=vec2(0.),cabin=vec2(0.);
+      for(int station=0;station<17;station++){
+        vec4 section=mix(yachtStations[station],cruiserStations[station],cabinProfile.w);
+        vec2 width=section.x*transverseReach+vec2(-1.,1.)*section.y*longitudinalReach;
+        line=max(line,width*(section.z+waterHeight*section.w));
+        rail=max(rail,width*1.02);
+        float depth=cabinProfile.x+(section.y+.95)/13.85*cabinProfile.y;
+        cabin=max(cabin,section.x*cabinReach*cabinProfile.z/3.7+vec2(-1.,1.)*depth*longitudinalReach);
+      }
+      float beam=max(.01,max(rail.x,rail.y));
+      vec2 axis=vec2(-1.,1.)/(2.55*beam);
+      waterlineEnds=line*axis;
+      hullContour=vec4(rail*axis,cabin*axis);
       float above=max(0.1,cameraPosition.y-origin.y);
       boatHeight=instanceMatrix[1].y;
       vesselHeight=boatHeight/max(.01,length(longitudinal));
       float mirrored=uv.y*boatHeight*step(.001,hullVisibility);
       float ratio=above/(above+mirrored);
-      vec2 samplePoint=origin.xz+right*position.x*beam*2.35;
+      vec2 samplePoint=origin.xz+right*position.x*beam*2.55;
       vec2 projected=mix(cameraPosition.xz,samplePoint,ratio);
       harborPosition=vec3(projected.x,origin.y,projected.y);
       reflectionUv=vec2(uv.x,uv.y)*ratio;
@@ -1640,6 +2249,8 @@ function waterReflection(scene,shadows,wet,coastMask,sharedTime){
       gl_Position=projectionMatrix*mvPosition;`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       uniform float waveTime;
+      varying vec2 waterlineEnds;
+      varying vec4 hullContour;
       varying vec2 reflectionUv;
       varying vec3 harborPosition;
       varying float hullVisibility;
@@ -1656,10 +2267,13 @@ function waterReflection(scene,shadows,wet,coastMask,sharedTime){
       float swell=sin(shape.x*22.8+shape.y*44.3+waveTime*1.7+sin(shape.x*42.3+waveTime*.49));
       float variation=swell*(1.-smoothstep(.07,.22,fwidth(shape.y)));
       shape.y+=0.043*wave+0.049*glint+.036*variation;
-      float sides=abs(shape.x-.5)+glint*0.048+wave*0.021+variation*.051;
       float level=shape.y*vesselHeight;
-      float width=.4-.194*smoothstep(1.63,vesselHeight-.6,level);
-      float body=1.-smoothstep(width-.046,width,sides);
+      float cabinLevel=smoothstep(1.51,2.13,level);
+      vec2 hull=mix(waterlineEnds,hullContour.xy,smoothstep(0.,1.41,level));
+      vec2 contour=mix(hull,hullContour.zw,cabinLevel);
+      float side=shape.x-.5+glint*.043+wave*.021+variation*.044;
+      float inset=min(side-contour.x,contour.y-side)-.09*smoothstep(2.43,vesselHeight-.26,level);
+      float body=smoothstep(-.018,.028,inset);
       float phase=(level-1.83)*3.08;
       float contrast=1.-smoothstep(1.1,4.6,fwidth(phase));
       if(body<.001)discard;
@@ -1671,8 +2285,11 @@ function waterReflection(scene,shadows,wet,coastMask,sharedTime){
     shorelineClip(shader,coastMask,'harborPosition.xz')
   }
   const mesh=new T.InstancedMesh(new T.PlaneGeometry(),material,shadows.length),matrix=new T.Object3D()
-  shadows.forEach(([east,up,south,angle,scale,layers,trim,beamFactor],index)=>{
-    matrix.position.set(east,up+0.023,south);matrix.rotation.y=angle;matrix.scale.set(scale*beamFactor,scale*(2.04*layers+2.5),scale)
+  const profiles=new T.InstancedBufferAttribute(new Float32Array(shadows.length*4),4)
+  mesh.geometry.setAttribute('cabinProfile',profiles)
+  shadows.forEach(([east,up,south,angle,scale,layers,trim,beamFactor,,profile],index)=>{
+    profiles.setXYZW(index,...profile)
+    matrix.position.set(east,up+0.023,south);matrix.rotation.y=angle;matrix.scale.set(scale*beamFactor,scale*(profile[3]?4.415:2.04*layers+2.5),scale)
     matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,new T.Color(trim))
   })
   if(!sharedTime){
@@ -1834,7 +2451,7 @@ function yasSlips(land,block,settings){
           const horizontal=east+across*scale,depth=berth+along*scale
           if(land.waterAt(horizontal,depth)<0.61||land.groundAt(horizontal,depth)>level-0.6)afloat=false
         }
-        if(afloat)land.berths.push([east,level,berth,side>0?Math.PI:0,scale,east,postSouth])
+        if(afloat)land.berths.push([east,level,berth,side>0?Math.PI:0,scale,east,postSouth,false,2.064])
       }
     }
   }
@@ -3925,13 +4542,12 @@ export function cityscape(scene,land,path,settings){
   const {track}=path
   const random=generator(8916),batches=new Map(),palette=new Map(),matrix=new T.Object3D()
   function block(east,up,south,width,height,depth,tint,angle=0,finish='solid'){
-    matrix.position.set(east,up,south);matrix.rotation.y=angle;matrix.scale.set(width,height,depth);matrix.updateMatrix()
     const zone=track.id==='CA'||track.id==='AZ'||track.id==='GB'||track.id==='FR'||track.id==='FR2'||track.id==='US7'||track.id==='US5'||land.camps?land.group(east,south):scene
     if(!batches.has(finish))batches.set(finish,new Map())
     const groups=batches.get(finish)
     if(!groups.has(zone))groups.set(zone,[])
     if(!palette.has(tint))palette.set(tint,new T.Color(tint))
-    groups.get(zone).push([matrix.matrix.clone(),palette.get(tint)])
+    groups.get(zone).push(east,up,south,width,height,depth,angle,tint)
   }
   if((track.id==='FR'||track.id==='FR2'||track.id==='US7'||track.id==='US5'||land.camps)&&settings.quality>.8)land.shadows=siteShadows(land,scene.userData.sunOffset,settings)
   if(track.id==='US5'){
@@ -3952,8 +4568,9 @@ export function cityscape(scene,land,path,settings){
   if(track.id==='MC'){
     land.footprints=terraces(scene,land,block,settings)
     harborResidences(land,block,settings)
-    quay(scene,path,block,land,settings,contact)
-    retainingWall(scene,path,block,land)
+    const clubGap=yachtClub(land,path,block,settings,contact)
+    quay(scene,path,block,land,settings,contact,clubGap)
+    retainingWall(scene,path,block,land,settings)
   }
   if(track.id==='AE'){
     yasWalk(scene,land,path,block,settings)
@@ -4042,8 +4659,12 @@ export function cityscape(scene,land,path,settings){
     }
     const geometry=finish==='wheel'?new T.CylinderGeometry(.5,.5,1,settings.quality>.8?14:8).rotateZ(Math.PI/2):(land.blockShape??=new T.BoxGeometry())
     for(const [zone,batch] of groups){
-      const mesh=new T.InstancedMesh(geometry,material,batch.length)
-      batch.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
+      const mesh=new T.InstancedMesh(geometry,material,batch.length/8)
+      for(let start=0;start<batch.length;start+=8){
+        matrix.position.fromArray(batch,start);matrix.scale.fromArray(batch,start+3)
+        matrix.rotation.y=batch[start+6];matrix.updateMatrix()
+        mesh.setMatrixAt(start/8,matrix.matrix);mesh.setColorAt(start/8,palette.get(batch[start+7]))
+      }
       zone.add(mesh)
     }
   }

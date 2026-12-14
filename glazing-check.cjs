@@ -17,6 +17,7 @@ async function check(){
   summary.fenderMirrors=0
   summary.mirrorSightlines=0
   summary.ovalMirrors=0
+  summary.mirrorJoints=0
   summary.doorJoints=0
   summary.doorHandles=0
   summary.windowPosts=0
@@ -212,19 +213,36 @@ async function check(){
       assert.ok(radiusX>=radiusY&&radiusY>0.01&&radiusX<0.16,`${car.name} mirror size`)
       assert.ok(size>0&&exponent>0&&exponent<=1&&Number.isFinite(lean),`${car.name} mirror profile`)
       assert.equal(!!mount.electronic,car.id===23)
-      if([3,5,12,14,28,29,34,47].includes(car.id)){
+      if(car.id!==23&&car.type!=='P'){
+        const columns=[1,2,4].includes(car.id)?42:45
         const member=part=>parent.children.find(mesh=>mesh.name===`pod-${part}`&&Math.sign(mesh.geometry.attributes.position.getX(0))===side)?.geometry.attributes.position
-        const pane=member('pane'),seal=member('seal'),shell=member('shell')
+        const pane=member('pane'),seal=member('seal'),shell=member('shell'),inset=member('inset')
         assert.ok(pane&&seal&&shell,`${car.name} missing pod surface`)
         const start=new Vector3(),end=new Vector3()
         assert.ok(start.fromBufferAttribute(pane,0).distanceTo(end.fromArray(lens))<0.0001,`${car.name} pod center`)
-        for(let col=0;col<45;col++){
-          start.fromBufferAttribute(shell,shell.count-45+col)
+        if(car.id===3||car.id===5){
+          assert.equal(exponent,car.id===3?0.38:1)
+          for(let col=0;col<columns;col++){
+            const angle=col*2*Math.PI/(columns-1)
+            start.fromBufferAttribute(pane,pane.count-columns+col)
+            assert.ok(Math.abs(Math.abs(start.x-lens[0])-radiusX*Math.abs(Math.cos(angle))**exponent)<0.00001,`${car.name} mirror width`)
+            assert.ok(Math.abs(Math.abs(start.y-lens[1])-radiusY*Math.abs(Math.sin(angle))**exponent)<0.00001,`${car.name} mirror height`)
+          }
+        }
+        for(let col=0;col<columns;col++){
+          start.fromBufferAttribute(shell,shell.count-columns+col)
           end.fromBufferAttribute(seal,col)
           assert.ok(start.distanceTo(end)<1e-6,`${car.name} shell seal`)
-          start.fromBufferAttribute(seal,seal.count-45+col)
-          end.fromBufferAttribute(pane,pane.count-45+col)
+          start.fromBufferAttribute(seal,seal.count-columns+col)
+          if(inset){
+            end.fromBufferAttribute(inset,col)
+            assert.ok(start.distanceTo(end)<1e-6,`${car.name} inset seal`)
+            start.fromBufferAttribute(inset,inset.count-columns+col)
+            summary.mirrorJoints++
+          }
+          end.fromBufferAttribute(pane,pane.count-columns+col)
           assert.ok(start.distanceTo(end)<1e-6,`${car.name} pane seal`)
+          summary.mirrorJoints+=2
         }
         summary.ovalMirrors++
       }

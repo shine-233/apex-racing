@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {reflectionHulls,hullIntersection,hullPlanes,trafficEnvelope} from './reflection-hulls.js'
+import {reflectionHulls,hullIntersection,hullPlanes,archGeometry,trafficEnvelope} from './reflection-hulls.js'
 import {coveredSection,deckPlanes,rainfallWind,shelter,sprayWash} from './weather-cover.js'
 import {wetFinish,updateWetFinish} from './vehicle-finish.js'
 import {lampPower} from './scrape.js'
@@ -313,6 +313,7 @@ const probeLighting=`
     uniform vec3 previousEye,latestEye;
     uniform float probeMix,probeResolution,roadBend;
     ${hullPlanes}
+    ${archGeometry}
     struct ProbeTraffic{
       vec4 center;
       vec4 low,high,sumLow,sumHigh,diffLow,diffHigh;
@@ -346,12 +347,18 @@ const probeLighting=`
         }
         for(int wheel=0;wheel<4;wheel++){
           vec4 hub=pose.hubs[wheel];
-          if(hub.w<=0.)continue;
+          if(hub.w==0.)continue;
+          bool hidden=hub.w<0.;
+          hub.w=abs(hub.w);
           vec3 relative=start-hub.xyz;
           vec3 lateral=relative+velocity*clamp(-dot(relative,velocity),0.,min(travel,opaqueDistance+.03));
-          vec4 axis=pose.axes[wheel];
-          if(intersects&&interval.x<travel)openArch(relative,velocity,axis,hub.w,interval);
-          if(dot(lateral,lateral)>hub.w*hub.w+axis.w*axis.w)continue;
+          vec4 axis=axleSize(pose.axes[wheel]);
+          if(intersects&&interval.x<travel){
+            float code=pose.axes[wheel].x;
+            if(code>1.)fixedArch(start,velocity,hub,code,interval);
+            else openArch(relative,velocity,axis,hub.w,interval);
+          }
+          if(hidden||dot(lateral,lateral)>hub.w*hub.w+axis.w*axis.w)continue;
           vec2 tread=vec2(0.,8.);
           if(!clipTire(relative,velocity,axis,hub.w,tread)||tread.x>=travel)continue;
           travel=tread.x;
@@ -546,10 +553,10 @@ function trafficPose(){
   return {center:new T.Vector4(0,0,0,0),samplePosition:new T.Vector3(),localFrame:new T.Quaternion(),captured:new T.Quaternion(),
     low:new T.Vector4(),high:new T.Vector4(),sumLow:new T.Vector4(),sumHigh:new T.Vector4(),diffLow:new T.Vector4(),diffHigh:new T.Vector4(),
     hubs:Array.from({length:4},()=>new T.Vector4(0,0,0,0)),axes:Array.from({length:4},()=>new T.Vector4()),wing:new T.Vector4(0,0,0,0),
-    origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4()}
+    origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4(),rideHeight:new T.Vector4(),discPower:new T.Vector4()}
 }
 
-function componentMotion(pose,ahead,end,store=false){
+function componentMotion(pose,ahead,end,store=false,across=0){
   const hull=pose?.envelope
   if(!hull)return false
   const hinge=hull.wing?.hinge
@@ -562,9 +569,20 @@ function componentMotion(pose,ahead,end,store=false){
       Math.abs(hinge.rotation.x-pose.wingAngle)>.12||Math.abs(hinge.position.y-pose.wingHeight)>.045))return true
   }
   for(let index=0;index<hull.wheels.length;index++){
-    const pivot=hull.wheels[index].axle.parent
-    if(store)pose.steering.setComponent(index,pivot.rotation.y)
-    else if((pivot.position.z<0?ahead<end:ahead>-end)&&Math.abs(pivot.rotation.y-pose.steering.getComponent(index))>.15)return true
+    const {axle,brake,rotor}=hull.wheels[index],pivot=axle.parent
+    const power=rotor&&brake.visible&&brake.material.visible?brake.material.emissive.r:0
+    if(store){
+      pose.steering.setComponent(index,pivot.rotation.y)
+      pose.rideHeight.setComponent(index,pivot.position.y)
+      pose.discPower.setComponent(index,power)
+    }else if(pivot.position.z<0?ahead<end:ahead>-end){
+      const visible=pivot.visible&&axle.visible
+      if(visible!==(pose.hubs[index].w>0))return true
+      if(visible&&pivot.position.x*across<0&&Math.abs(across)>Math.abs(pivot.position.x)+.15&&
+        Math.abs(power-pose.discPower.getComponent(index))>.28)return true
+      if(visible&&(Math.abs(pivot.rotation.y-pose.steering.getComponent(index))>.15||
+        Math.abs(pivot.position.y-pose.rideHeight.getComponent(index))>.019))return true
+    }
   }
   return false
 }
@@ -725,12 +743,12 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
         basis.copy(hull.rig.body.matrixWorld).invert()
         for(let index=0;index<4;index++){
           const wheel=hull.wheels[index],hub=pose.hubs[index]
-          if(!wheel||!wheel.axle.parent.visible||!wheel.axle.visible){hub.w=0;continue}
+          if(!wheel){hub.w=0;continue}
           wheelFrame.multiplyMatrices(basis,wheel.axle.matrixWorld)
           wheelAxis.setFromMatrixColumn(wheelFrame,0).normalize()
-          pose.axes[index].set(wheelAxis.x,wheelAxis.y,wheelAxis.z,wheel.halfWidth)
+          pose.axes[index].set(wheel.opening&&wheelAxis.x>.4?wheel.opening:wheelAxis.x,wheelAxis.y,wheelAxis.z,wheel.halfWidth)
           const coordinates=wheelFrame.elements
-          hub.set(coordinates[12],coordinates[13],coordinates[14],wheel.radius)
+          hub.set(coordinates[12],coordinates[13],coordinates[14],wheel.axle.parent.visible&&wheel.axle.visible?wheel.radius:-wheel.radius)
         }
       }
       pose.origin.copy(relative)
@@ -810,9 +828,10 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
         const tracked=primary.rival===rivals[index]?primary:secondary.rival===rivals[index]?secondary:null
         if(lastSample.tailLit!==tailLit||damaged||tracked?.envelope){
           const ahead=relative.x*Math.sin(yaw)-relative.z*Math.cos(yaw)
-          if(nearby&&componentMotion(tracked,ahead,end))return true
+          const across=relative.x*Math.cos(yaw)+relative.z*Math.sin(yaw)
+          if(nearby&&componentMotion(tracked,ahead,end,false,across))return true
           if(tracked?.envelope&&damaged&&Math.abs(ahead)<=end){
-            const left=relative.x*Math.cos(yaw)+relative.z*Math.sin(yaw)>0
+            const left=across>0
             const dent=left?(damage?.left??0)-lastSample.leftDent:(damage?.right??0)-lastSample.rightDent
             if(Math.abs(dent)>.12)return true
           }

@@ -47,7 +47,7 @@ export function suv(config){
   const kit=coachkit(config,{body:shape.body,floor,front,back,
     ...interior,
     crease:(depth,ratio)=>hump((depth+1.793)/0.739)*(bull?0.024:0.014)*hump((ratio-0.289-0.167*(depth+2.443))*33)-0.012*hump((ratio-0.541)*14)*hump((depth+1.691)/0.781),
-    scallop:(depth,up)=>hump(depth/1.69)*((bull?0.028:0.013)*hump((up-level+0.256-depth*0.047)*35)-(rover?0.02:0.044)*hump((up-0.568-depth*0.067)*5.122)+0.02*hump((up-0.313-depth*0.04)*24)),
+    scallop:(depth,up)=>hump(depth/1.69)*((bull?0.014:0.013)*hump((up-level+0.256-depth*0.047)*35)-(rover?0.02:0.044)*hump((up-0.568-depth*0.067)*5.122)+0.02*hump((up-0.313-depth*0.04)*24)),
     fascia:(end,up)=>end<0?0.031*hump((up-0.549)*9)-0.033*hump((up-0.354)*9):0.047*hump((up-0.532)*7)-0.036*hump((up-0.806)*6),
     bumperShape(point,depth,ratio){
       const rear=depth>0
@@ -218,7 +218,7 @@ export function suv(config){
       trim(black,0.003,divider,9)
       for(const offset of [0.286,0.847])trim(grate,0.002,angle=>face(1,side*offset+0.014*Math.cos(angle*2*Math.PI),floor+0.361+0.012*Math.sin(2*Math.PI*angle),0.006),14)
     }
-    trim(red,0.009,along=>face(1,side*(0.685+0.209*along),floor+0.407+0.032*along,0.014),17)
+    kit.reflector(along=>face(1,side*(0.685+0.209*along),floor+0.407+0.032*along,0.014),0.009)
     for(const across of rover||bull?[0.609,0.781]:[0.126])outlet(face(1,side*across,floor+0.147,0.095),rover||bull?0.069:0.091,rover||bull?0.065:0.079)
     for(const across of [0.239,0.406])block(carbon,face(1,side*across,floor+0.13,-0.062),[0.018,0.192,0.268]).rotation.x=-0.208
   }

@@ -286,11 +286,15 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
   }
   if(surface){
     studio.background=new THREE.Color(0)
-    const layerTarget=new THREE.WebGLRenderTarget(2,9,{depthBuffer:false})
+    const {roadPatterns}=window.modules
+    const rows=10+roadPatterns.length
+    const layerTarget=new THREE.WebGLRenderTarget(2,rows,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
+      uniforms:{samples:{value:roadPatterns.map(({ribs})=>new THREE.Vector4(...Array.from({length:4},(_,index)=>ribs[index]??2)))}},
       fragmentShader:`${window.modules.vehicleLayers}
+        uniform vec4 samples[${roadPatterns.length}];
         float archSample(vec2 point,vec3 ray){
           float side=gl_FragCoord.x<1.?-1.:1.;
           vec4 hub=vec4(side*.78,.336,-1.325,.336);
@@ -302,6 +306,28 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           return gl_FragCoord.y>2.?shade:interval.x-.4;
         }
         void main(){
+          if(gl_FragCoord.y>10.){
+            int index=int(gl_FragCoord.y)-10;
+            float code=16775168.+float(index)*64.+21.;
+            float halfWidth=axleSize(vec4(1.,0.,0.,code)).w;
+            vec4 probe=samples[index]*.1275;
+            if(gl_FragCoord.x>1.){
+              gl_FragColor=vec4(roadTread(code,0.,halfWidth,.6,0.),halfWidth*4.,0.,1.);
+              return;
+            }
+            gl_FragColor=vec4(roadTread(code,probe.x,halfWidth,.012,0.),roadTread(code,probe.y,halfWidth,.012,0.),
+                              roadTread(code,probe.z,halfWidth,.012,0.),roadTread(code,probe.w,halfWidth,.012,0.));
+            return;
+          }
+          if(gl_FragCoord.y>9.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
+            float reach=.154/.254;
+            gl_FragColor=vec4(splitSpoke(side*.25,5.,.254,reach,7.,.001,1.,side),
+                              splitSpoke(side*.29,5.,.254,reach,9.,.001,1.,side),
+                              splitSpoke(side*.05,5.,.254,reach,10.,.001,1.,side),
+                              splitSpoke(side*.19,5.,.254,reach,8.,.001,1.,side));
+            return;
+          }
           if(gl_FragCoord.y>8.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             gl_FragColor=vec4(rainChannels(4.,false,.74*.16*side,.16,.001),
@@ -313,16 +339,16 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           if(gl_FragCoord.y>7.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             float reach=.154/.2667;
-            gl_FragColor=vec4(splitSpoke(0.,5.,.2667,reach,2.,.001,1.),
-                              splitSpoke(side*.338,5.,.2667,reach,2.,.001,1.),
-                              splitSpoke(side*.628,5.,.2667,reach,2.,.001,1.),
-                              splitSpoke(0.,5.,.2667,.083/.2667,2.,.001,1.));
+            gl_FragColor=vec4(splitSpoke(0.,5.,.2667,reach,2.,.001,1.,side),
+                              splitSpoke(side*.338,5.,.2667,reach,2.,.001,1.,side),
+                              splitSpoke(side*.628,5.,.2667,reach,2.,.001,1.,side),
+                              splitSpoke(0.,5.,.2667,.083/.2667,2.,.001,1.,side));
             return;
           }
           if(gl_FragCoord.y>6.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             vec4 centers=vec4(-.471,-.153,.158,.425)*.1275;
-            float code=${window.modules.roadChannels(37,true,.1275,'road').pattern}.*128.+51.;
+            float code=${window.modules.roadChannels(37,true,.1275,'road').pattern}.*64.+21.;
             vec3 hit=vec3(centers.x,centers.w,centers.y)*side;
             gl_FragColor=vec4(roadTread(code,hit.x*side,.1275,.010,0.),roadTread(code,hit.y*side,.1275,.010,0.),
                               roadTread(code,hit.z*side,.1275,.010,1.),roadTread(code,-hit.x*side,.1275,.001,0.));
@@ -388,10 +414,10 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     layerSheet.frustumCulled=false
     layerScene.add(layerSheet)
     try{
-      const data=new Uint8Array(72)
+      const data=new Uint8Array(rows*8)
       renderer.setRenderTarget(layerTarget)
       renderer.render(layerScene,camera)
-      renderer.readRenderTargetPixels(layerTarget,0,0,2,9,data)
+      renderer.readRenderTargetPixels(layerTarget,0,0,2,rows,data)
       result.layerOrder=Array.from(data.subarray(0,8))
       result.archDepth=Array.from(data.subarray(8,16))
       result.archEdge=Array.from(data.subarray(16,24))
@@ -400,7 +426,9 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       result.tyreRings=Array.from(data.subarray(40,48))
       result.roadTread=Array.from(data.subarray(48,56))
       result.splitRim=Array.from(data.subarray(56,64))
-      result.rainGrooves=Array.from(data.subarray(64))
+      result.rainGrooves=Array.from(data.subarray(64,72))
+      result.sweptRim=Array.from(data.subarray(72,80))
+      result.patterns=roadPatterns.map((layout,index)=>({layout,pixels:Array.from(data.subarray(80+index*8,88+index*8))}))
     }finally{
       renderer.setRenderTarget(null)
       layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
@@ -2583,6 +2611,20 @@ async function checkTiming(){
   reflected.update(camera,0)
   const wheel=reflected.uniforms.vehicleHulls.value[0]
   assert.ok(Math.abs(wheel.hubs[0].w-.31)<1e-6&&Math.abs(wheel.axes[0].w-.115)<1e-6,'Nested tyre geometry should enclose the rim')
+  for(const [reach,pattern,level,expected] of [[.08,0,0,2],[.2325,31,1,16777215]]){
+    const channels={reach,pattern}
+    const state={channels,condition:{value:{x:level,y:level}},dirt:{value:level},drainage:{value:{x:0}}}
+    const original=tyre.material
+    tyre.material=new THREE.MeshStandardMaterial()
+    tyre.material.userData=state
+    const boundary=reflectionHulls([{...rig}])
+    boundary.update(camera,0)
+    const code=Math.fround(boundary.uniforms.vehicleHulls.value[0].axes[0].w)
+    assert.equal(code,expected,'Packed road tyre profile must remain exact in a float32 uniform')
+    assert.equal(reflectedWidth(code),reach)
+    tyre.material.dispose()
+    tyre.material=original
+  }
   checkBounds()
   canopy.geometry.translate(-.1,.04,0)
   reflected.update(camera,.1)
@@ -2738,10 +2780,15 @@ async function checkTiming(){
     spinning.update(camera,2)
     assert.equal(Math.floor(Math.fround(tireMotion.x)/131072),0,'Starting a photo at speed must preserve wheel blur')
     glass.userData.spokeSweep.value=0
-    spinning.update(camera,2)
-    assert.equal(Math.floor(Math.fround(tireMotion.x)/131072),126,'Wheel lock must stop the reflected motion')
+    axle.rotation.x-=90/fps
+    root.updateMatrixWorld()
+    spinning.update(camera,2+1/fps)
+    assert.equal(Math.floor(Math.fround(tireMotion.x)/131072),126,'A stopped wheel must discard the preceding exposure at '+fps+' FPS')
+    assert.equal(Math.fround(tireMotion.x)%512,Math.round(axle.rotation.x*256/Math.PI)&511,'A locked wheel must retain the last phase')
+    spinning.update(camera,2+1/fps)
+    assert.equal(Math.floor(Math.fround(tireMotion.x)/131072),126,'Pausing at wheel lock must retain its sharp edges')
     glass.userData.spokeSweep.value=45/360
-    spinning.update(camera,2)
+    spinning.update(camera,2+1/fps)
     const dense=Math.floor(Math.fround(tireMotion.x)/131072)
     pivot.userData.brakeFit.spokes=5
     const sparse=reflectionHulls([rig])
@@ -2771,7 +2818,7 @@ function unpackAxle(Vector3,packed){
 }
 
 function reflectedWidth(code){
-  if(code>1)return Math.fround(code)%128*.0025
+  if(code>1)return (Math.fround(code)%64+30)*.0025
   return code<0?-Math.fround(code)%2048/4096:code
 }
 
@@ -3221,8 +3268,9 @@ async function checkLamps(){
   const {deformation}=await import('./crumple.js')
   const {lampPower}=await import('./scrape.js')
   const {headLamps,tailLamps,reflectionHulls}=await import('./reflection-hulls.js')
-  const {roadPatterns}=await import('./roadTyre.js')
-  assert.ok(roadPatterns.length<=16)
+  const {roadPatterns,roadChannels}=await import('./roadTyre.js')
+  const {brakePackage}=await import('./rims.js')
+  assert.ok(roadPatterns.length<=32)
   for(const {ribs,halfGaps,halfGap,depth} of roadPatterns){
     assert.ok(ribs.length<=4&&ribs.every(value=>Math.abs(value)<1))
     if(halfGaps)assert.equal(halfGaps.length,ribs.length)
@@ -3230,6 +3278,15 @@ async function checkLamps(){
     assert.ok(depth>.0016&&depth<.02)
   }
   const treads=new Set()
+  const treadExamples=new Map()
+  if(process.argv.includes('--treads'))for(const car of cars){
+    if(car.type==='F'||brakePackage(car.id,true).tyreKind!=='road')continue
+    for(const [end,wheel] of car.wheels.entries()){
+      const {pattern}=roadChannels(car.id,!end,wheel[1]*.5,'road')
+      if(!treadExamples.has(pattern))treadExamples.set(pattern,car.id)
+    }
+  }
+  const sampleCars=new Set(treadExamples.values())
   let treadsChecked=0,rainTyres=0,trenchEdges=0,largestOffset=0,splitRims=0
   const spokeSamples=[]
   function inspectSpokes(mount,fit,key){
@@ -3264,7 +3321,10 @@ async function checkLamps(){
       assert.ok(Math.abs(innerMM-(position*radius-width)*1000)<1.5,key+' inner spoke edge')
       assert.ok(Math.abs(outerMM-(position*radius+width)*1000)<1.5,key+' outer spoke edge')
     }
-    if(fit.shape==='ep9'&&mount.userData.getContactShadow)assert.equal(innerMM,0,key+' missing bridge')
+    if(['blade','swept'].includes(fit.shape)){
+      if(mount.userData.getContactShadow)assert.equal(innerMM,0,key+' missing main spoke')
+      if(fit.shape==='blade'&&mount.userData.getContactShadow)assert.ok(outerMM>39,key+' missing offset blade')
+    }else if(fit.shape==='ep9'&&mount.userData.getContactShadow)assert.equal(innerMM,0,key+' missing bridge')
     else assert.ok(innerMM>0,key+' missing fork')
     spokeSamples.push({key,shape:fit.shape,spokes:fit.spokes,rim:fit.rim,innerMM:+innerMM.toFixed(2),outerMM:+outerMM.toFixed(2)})
   }
@@ -3296,8 +3356,8 @@ async function checkLamps(){
   for(const low of [true,false])for(const car of cars){
     if(process.argv.includes('--rival')&&!low)continue
     if(process.argv.includes('--bands')&&![1,2,4].includes(car.id))continue
-    if(process.argv.includes('--treads')&&![33,34,35,36,37,38,47,51].includes(car.id))continue
-    if(process.argv.includes('--spokes')&&![7,33,34,37,45,47,48,50,60].includes(car.id))continue
+    if(process.argv.includes('--treads')&&!sampleCars.has(car.id))continue
+    if(process.argv.includes('--spokes')&&![7,17,30,32,33,34,37,43,45,47,48,49,50,60].includes(car.id))continue
     if(process.argv.includes('--rain-tyres')&&![1,2,4,6,7,8,9,10,11,15,16,17,18,19,20,21,22,50].includes(car.id))continue
     if(process.argv.includes('--sweeps')&&![34,38,48,50].includes(car.id))continue
     if(process.argv.includes('--rings')&&![28,33,34,36].includes(car.id))continue
@@ -3531,7 +3591,7 @@ async function checkLamps(){
         profile.update(camera)
         axes.forEach((axis,index)=>{
           const code=Math.fround(axis.w),channels=footprint[index].channels
-          const pattern=Math.floor(code/128)%16
+          const pattern=Math.floor(code/64)%32
           assert.equal(pattern,channels.pattern,key+' tyre pattern')
           assert.equal(Math.floor(code/2048)%32,31,key+' wet road tyres')
           assert.equal(Math.floor(code/65536)%32,16,key+' road tyre dirt')
@@ -3583,14 +3643,15 @@ async function checkLamps(){
       assert.equal(motion<0,fit?.machining?.pairedSlots===6,key+' staggered brake slots')
       assert.equal(pattern,fit?.machining?fit.machining.slotted?1:fit.machining.dimpled?3:2:0,key+' reflected disc machining')
       const raw=Math.fround(headHeight.w),appearance=Math.abs(raw)
-      const style=(raw<0?2:0)+Math.floor(appearance/8388608)
-      const split=style&&appearance%32>=16?style+3:style
-      const expected={fork:1,touring:1,endurance:1,ultra:2,milled:3,avant:3,twin:3,ep9:4}[fit?.shape]??0
-      assert.equal(split,low&&expected?expected===2?5:6:expected,key+' split spoke geometry')
+      const style=(raw<0?64:0)+32*Math.floor(appearance/8388608)+appearance%32
+      const split=style>=32?Math.floor(style/8)-3:0
+      const expected={fork:1,touring:1,endurance:1,ultra:2,milled:3,avant:3,twin:9,ep9:4,blade:7,swept:10}[fit?.shape]??0
+      const distant={ultra:5,blade:8,swept:11}[fit?.shape]??6
+      assert.equal(split,low&&expected?distant:expected,key+' split spoke geometry')
       if(car.id===47)assert.equal(split,low?5:2,key+' U-shaped arms')
       if(split)splitRims++
       if(split&&!index&&process.argv.includes('--spokes'))inspectSpokes(mounts[index],fit,key)
-      assert.equal(appearance%(split?16:32),fit?.spokes??0,key+' reflected spoke count')
+      assert.equal(split?style%8+4:style,fit?.spokes??0,key+' reflected spoke count')
       if(fit?.spokes){
         let color
         mounts[index].traverse(part=>{if(part.material?.name==='wheel-alloy')color=part.material.color})
@@ -3665,6 +3726,7 @@ async function checkLamps(){
     dispose(rig.root);models++
     if(front)headlights++
   }
+  if(process.argv.includes('--treads'))assert.deepEqual(treads,new Set(treadExamples.keys()),'Every fitted road tread should be sampled')
   if(beamReport.length)console.table(beamReport)
   console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,splitRims,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
   if(spokeSamples.length)console.table(spokeSamples)
@@ -4151,9 +4213,9 @@ async function run(){
     import {rainReflections,paintProbe,roadWater} from './reflections.js'
     import {releaseContextResources,configureShowroomMirror,configureEnvironment} from './graphics-recovery.js'
     import {reflectionHulls,vehicleLayers} from './reflection-hulls.js'
-    import {roadChannels} from './roadTyre.js'
+    import {roadChannels,roadPatterns} from './roadTyre.js'
     import {wetGrip} from './tyres.js'
-    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,roadChannels,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
+    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,roadChannels,roadPatterns,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
   `},bundle:true,write:false,target:'es2022'})
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
@@ -4168,7 +4230,7 @@ async function run(){
     const headlights=process.argv.includes('--headlights'),restore=process.argv.includes('--restore')
     const showroom=process.argv.includes('--showroom')
     const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
-    console.table(result)
+    console.table(surface?{...result,patterns:{count:result.patterns.length}}:result)
     assert.deepEqual(errors,[])
     if(showroom){
       assert.ok(result.mirror.changed>100,'Showroom mirror must be visible')
@@ -4390,7 +4452,18 @@ async function run(){
       assert.deepEqual(result.tyreRings,[255,0,255,85,255,0,255,85],'13 and 18 inch sidewall stripes should retain their spacing and subpixel coverage')
       assert.ok(result.roadTread.every((value,index)=>Math.abs(value-[168,47,54,0][index%4])<=1),'Asymmetric road grooves must retain individual widths and fade with tyre wear')
       assert.deepEqual(result.splitRim,[0,255,0,255,0,255,0,255],'U-shaped spokes should separate above their root and leave the rotor exposed')
+      assert.deepEqual(result.sweptRim,[0,0,255,255,255,255,255,255],'Asymmetric forged rims and mirrored distant blades should keep their direction')
       assert.ok(result.rainGrooves.every((value,index)=>Math.abs(value-[0,186,14,21][index%4])<=1),'Six-channel rain tyres should retain more coverage than four-channel rain tyres')
+      assert.ok(result.patterns.length>=16)
+      result.patterns.forEach(({layout:{ribs,halfGaps,halfGap,depth},pixels:rendered},index)=>{
+        const widths=ribs.map((_,slot)=>2*(halfGaps?.[slot]??halfGap??.003))
+        const fraction=Math.min(1,(depth-.001)/.005)
+        const intensity=255*(.19+.54*fraction**2*(3-2*fraction))
+        const expected=Array.from({length:4},(_,slot)=>intensity*Math.min(1,(widths[slot]??0)/.012))
+        expected.push(intensity*widths.reduce((sum,width)=>sum+width,0)/.6,255*.1275*4,0,255)
+        assert.equal(rendered.length,8)
+        assert.ok(rendered.every((value,slot)=>Math.abs(value-expected[slot])<=1),'Tread '+index+' near and far coverage '+rendered+' expected '+expected)
+      })
       assert.ok(result.layerOrder.every((channel,index)=>Math.abs(channel-[64,191,0,128][index%4])<=1),'A partially covered vehicle edge should reveal the next surface without background leakage')
       for(const ratio of [1,1.35,2]){
         const {red,blue}=result['contact'+ratio]

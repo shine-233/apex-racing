@@ -754,6 +754,29 @@ export function socketScrew(grid,metal,inner,base){
   }
 }
 
+export function diffuserBlade({grid,carbon,grate},profile,thickness,low,floor){
+  const probe=new T.Raycaster(new T.Vector3(),new T.Vector3(0,-1,0),0,.05)
+  const offset=(along,rise,face)=>{
+    const point=profile(along,rise)
+    const root=.0019*ease((rise-.72)/.28)
+    const width=.5*thickness*(1-.243*along**4)+root
+    point[0]+=width*face
+    if(rise===1&&along>0&&along<1){
+      probe.ray.origin.set(...point).y+=.025
+      const hit=probe.intersectObject(floor,false)[0]
+      if(hit)point[1]=hit.point.y
+    }
+    point[1]+=rise**5*.0026
+    return point
+  }
+  const columns=low?18:28,rows=low?6:9
+  for(const edge of [0,1]){
+    grid(carbon,columns,rows,(along,rise)=>offset(along,rise,edge*2-1)).name='diffuser-vane'
+    grid(edge?grate:carbon,3,rows,(across,rise)=>offset(edge,rise,across*2-1)).name='diffuser-tip'
+  }
+  grid(carbon,columns,3,(along,across)=>offset(along,0,across*2-1)).name='diffuser-sole'
+}
+
 function socketHead(grid,material,center,angle,gauge){
   const normal=Math.sin(angle),vertical=Math.cos(angle)
   return grid(material,6,5,(around,row)=>{

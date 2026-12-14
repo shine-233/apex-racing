@@ -2374,7 +2374,7 @@ async function diagnostics(){
     assert.deepEqual(responses.pulse,{complete:2,rejected:0,timeout:0,preempted:0,recovered:1})
     await page.click('#sensorPanel summary')
     await page.evaluate(()=>{window.testPad.vibrationActuator=null})
-    for(const [source,duration] of [['向左跑偏',20],['向右跑偏',50]]){
+    for(const [source,duration] of [['向左跑偏',20],['向右跑偏',50],['左侧碰撞',84],['右侧碰撞',136]]){
       await page.selectOption('#pulseType',source)
       await page.click('#pulsePreview')
       await page.waitForFunction(()=>!document.querySelector('#pulsePreview').disabled)
@@ -2474,7 +2474,7 @@ async function diagnostics(){
     assert.deepEqual(previews,[
       '路肩','草地','缓冲区','换挡','轮圈受损','悬架触底','ABS','牵引力控制','抱死','滑移','水膜','擦墙','碰撞',
       '胎面磨平','胎面泥沙','轮胎失压','轮圈冲击','制动盘水膜','制动热衰减','倒车牵引力控制',
-      '坡底增载','坡顶卸载','转向回正','向左跑偏','向右跑偏','DRS 就绪','方向盘打满','植草砖',
+      '坡底增载','坡顶卸载','转向回正','向左跑偏','向右跑偏','左侧碰撞','右侧碰撞','DRS 就绪','方向盘打满','植草砖',
       '砂石','稳定辅助减压','起步空转','恢复抓地','车轮落地','前轮侧滑','后轮侧滑'
     ])
     for(const source of previews){
@@ -2487,6 +2487,10 @@ async function diagnostics(){
     }
     console.log(`All ${previews.length} driving feedback previews reached the simulated actuator`)
     const leftCue=await previewEffect('向左跑偏'),rightCue=await previewEffect('向右跑偏')
+    const leftHit=await previewEffect('左侧碰撞'),rightHit=await previewEffect('右侧碰撞')
+    assert(leftHit.strongMagnitude>leftHit.weakMagnitude)
+    assert.equal(leftHit.strongMagnitude,rightHit.weakMagnitude)
+    assert.equal(leftHit.weakMagnitude,rightHit.strongMagnitude)
     const rimStrike=await previewEffect('轮圈冲击')
     assert.equal(rimStrike.duration,34);assert(rimStrike.strongMagnitude>rimStrike.weakMagnitude)
     assert.equal((await previewEffect('坡底增载')).duration,86)

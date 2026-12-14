@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {beginSteering,carbonPanels,coachTools,honeycomb,mirrorMount,roadScreen,sillTray,socketScrew,windscreenArms} from './coachkit.js'
+import {beginSteering,carbonPanels,coachTools,diffuserBlade,honeycomb,mirrorMount,roadScreen,sillTray,socketScrew,windscreenArms} from './coachkit.js'
 import {bell,cabinDepth,clamp,ease,hood,mix,rearJoint,rearPost,section,stations,widthAt} from './gt3-profile.js'
 
 const tau=2*Math.PI
@@ -685,26 +685,25 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       const distance=mix(0.176,0.682,ratio)
       return [side*distance,0.097+0.147*along**1.73-0.043*ratio**6,1.782+along*(0.519-0.089*ratio**2)]
     }
-    patch(black,22,23,floorPanel)
+    const tray=patch(black,28,23,floorPanel)
+    tray.name='diffuser-floor'
     line(black,steps(20,ratio=>floorPanel(1,ratio)),0.009,23)
     const diffuserEdge=(along,ratio)=>{
       const start=floorPanel(along,1),end=valance(0.5+side*0.496,0)
       return interpolate(start,[end[0],end[1],end[2]-0.424*(1-along)],ratio)
     }
-    patch(black,19,9,diffuserEdge)
+    patch(black,28,9,diffuserEdge).name='diffuser-side'
     patch(graphite,13,12,(along,ratio)=>interpolate(diffuserEdge(1,along),valance(0.5+side*mix(0.409,0.496,along),0.926),ratio))
     patch(black,19,7,(along,ratio)=>interpolate(floorPanel(1,along),valance(0.5+side*mix(0.107,0.409,along),0.424),ratio))
     patch(black,11,7,(along,ratio)=>interpolate(floorPanel(along,0),[side*0.156,0.118,1.782+0.505*along],ratio))
-    for(const station of [0,0.319,0.638]){
-      const fin=(along,ratio,push=0)=>{
+    for(const station of [.018,.319,.638]){
+      const fin=(along,ratio)=>{
         const point=floorPanel(along*(1-0.075*(1-ratio)),station)
-        point[0]+=side*(push+0.013*(1-ratio)*along)
+        point[0]+=side*.013*(1-ratio)*along
         point[1]=mix(0.085+0.012*station,point[1],ratio)
         return point
       }
-      for(const edge of [-1,1])patch(black,19,5,(along,ratio)=>fin(along,ratio,edge*0.004))
-      patch(graphite,6,11,(along,ratio)=>fin(1,ratio,0.008*along-0.004))
-      line(graphite,steps(20,along=>fin(along,0)),0.004,21)
+      diffuserBlade({grid:patch,carbon:black,grate:graphite},fin,.008,low,tray)
     }
     const lowerSide=(along,ratio)=>{
       const depth=mix(1.634,rear,along),height=0.093+ratio*(0.104+0.183*along**2)

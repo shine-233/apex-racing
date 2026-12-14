@@ -12,7 +12,7 @@ const headPositions=new WeakMap()
 const envelopes=new WeakMap()
 const brakeColors=new Set([0xd41020,0xff3611,0xb40916])
 const hoodSlope=.26,deckSlope=.17,windowSlope=.3
-const splitRims=new Map([['fork',1],['touring',1],['endurance',1],['ultra',2],['milled',3],['avant',3],['twin',3],['ep9',4]])
+const splitRims=new Map([['fork',[1,6]],['touring',[1,6]],['endurance',[1,6]],['ultra',[2,5]],['milled',[3,6]],['avant',[3,6]],['ep9',[4,6]],['blade',[7,8]],['twin',[9,6]],['swept',[10,11]]])
 
 function wheelGeometry(rig){
   const wheels=[]
@@ -45,8 +45,8 @@ function wheelGeometry(rig){
       const profile=fit?.machining
       const pattern=profile?profile.slotted?1:profile.dimpled?3:2:0
       const caliper=rotor?pivot.children.find(part=>part.material?.name==='wheel-caliper'):null
-      const style=fit?.spokes<16?splitRims.get(fit.shape)??0:0
-      const split=!style||alloy?.userData.fittings?style:style===2?5:6
+      const style=fit?.spokes>=4&&fit.spokes<12?splitRims.get(fit.shape):null
+      const split=style?.[alloy?.userData.fittings?0:1]??0
       wheels.push({axle,radius,halfWidth,spin:axle.rotation.x,clock:null,rim:fit?.rim??radius*.54,spokes:fit?.spokes??0,split,rotor,pattern,paired:profile?.pairedSlots===6,brake,caliper,alloy,tread,compound})
     }
     if(wheels.length===4)break
@@ -61,9 +61,9 @@ function wheelAppearance(wheel){
   const red=Math.round(Math.sqrt(T.MathUtils.clamp(tint.r,0,1))*63)
   const green=Math.round(Math.sqrt(T.MathUtils.clamp(tint.g,0,1))*63)
   const blue=Math.round(Math.sqrt(T.MathUtils.clamp(tint.b,0,1))*63)
-  const shape=wheel.split>3?wheel.split-3:wheel.split
-  const code=wheel.spokes+(wheel.split>3?16:0)+32*(red+64*green+4096*blue)+(shape%2)*8388608
-  return shape>=2?-code:code
+  const shape=wheel.split?32+8*(wheel.split-1)+wheel.spokes-4:wheel.spokes
+  const code=shape%32+32*(red+64*green+4096*blue)+(shape&32?8388608:0)
+  return shape>=64?-code:code
 }
 
 function fitWheelOpenings(hull){
@@ -128,9 +128,9 @@ function tyreProfile(wheel){
   const soil=Math.round(T.MathUtils.clamp(tread?.dirt?.value??0,0,1)*31)
   const pattern=tread?.channels?.pattern
   const width=Math.round(halfWidth*400)
-  if(Number.isInteger(pattern)&&pattern>=0&&pattern<16&&width<128&&Math.abs(width*.0025-halfWidth)<.000125){
+  if(Number.isInteger(pattern)&&pattern>=0&&pattern<32&&width>=32&&width<=93&&Math.abs(width*.0025-halfWidth)<.000125){
     const wear=Math.round(T.MathUtils.clamp(tread.condition?.value.y??0,0,1)*7)
-    return width+128*pattern+2048*(water+32*(soil+32*wear))
+    return width-30+64*pattern+2048*(water+32*(soil+32*wear))
   }
   let band=tread?.compound?.value??0
   if(compound){
@@ -785,12 +785,12 @@ export function reflectionHulls(vehicles){
           const green=Math.round(T.MathUtils.clamp(emissive.g*700,0,255))
           current.brakeGlow.setComponent(wheel,brake.visible&&visible?rotor+red*256+green*65536:0)
         }
-        const sweep=state.tread?.spokeSweep?.value??0
+        const sweep=state.tread?.spokeSweep?.value
         if(state.clock!==clock||state.spin!==axle.rotation.x||state.sweep!==sweep){
           const elapsed=continuous?clock-state.clock:0
           const rate=state.clock!==null&&elapsed>0&&elapsed<.5?Math.abs(axle.rotation.x-state.spin)/elapsed:0
           state.spin=axle.rotation.x;state.clock=clock;state.sweep=sweep
-          const exposure=sweep>0?sweep:rate/360*T.MathUtils.smoothstep(rate,8,42)
+          const exposure=sweep??rate/360*T.MathUtils.smoothstep(rate,8,42)
           const blur=state.spokes?T.MathUtils.smoothstep(exposure*state.spokes/(2*Math.PI),.012,.47):T.MathUtils.smoothstep(rate,8,42)
           state.detail=Math.round((1-blur)*126)
         }
@@ -910,22 +910,57 @@ export const hullPlanes=`
 
 const roadLayout=roadPatterns.map(({ribs,halfGap,halfGaps,depth},index)=>{
   const offsets=Array.from({length:4},(_,slot)=>(ribs[slot]??2).toFixed(5))
-  const widths=halfGaps?Array.from({length:4},(_,slot)=>(halfGaps[slot]??0).toFixed(6)):halfGap??.003
+  const widths=Array.from({length:4},(_,slot)=>(slot<ribs.length?halfGaps?.[slot]??halfGap??.003:0).toFixed(6))
   return `case ${index}: centers=vec4(${offsets}); widths=vec4(${widths}); depth=${depth}; break;`
 }).join('\n')
 
 const lensAndLayers=`
-    float splitSpoke(float angle,float spokes,float radius,float reach,float profile,float footprint,float detail){
+    float splitSpoke(float angle,float spokes,float radius,float reach,float profile,float footprint,float detail,float side){
       float distanceOut=radius*reach;
       float pitch=distanceOut*6.2831853/spokes;
-      float lateral=abs(fract(angle*spokes/6.2831853+.5)-.5)*pitch;
+      float lateral=(fract(angle*spokes/6.2831853+.5)-.5)*pitch;
       float gap,width;
       float root=.109;
-      if(profile>=5.){
+      if(profile==7.||profile==9.||profile==10.){
+        vec2 centers,widths;
+        if(profile==7.){
+          vec2 mid=radius*vec2(.72,.66);
+          vec2 inner=clamp((distanceOut-vec2(.097,.1))/(mid-vec2(.097,.1)),0.,1.);
+          vec2 outer=clamp((distanceOut-mid)/(radius-vec2(.011,.014)-mid),0.,1.);
+          centers=mix(vec2(.013,.026),vec2(.003,.041),inner);
+          centers=mix(centers,vec2(-.014,.054),outer);
+          widths=mix(vec2(.019,.012),vec2(.014,.01),inner);
+          widths=mix(widths,vec2(.022,.014),outer);
+        }else if(profile==9.){
+          float inner=clamp((distanceOut-.083)/.057,0.,1.);
+          float mid=clamp((distanceOut-.14)/.052,0.,1.);
+          float outer=clamp((distanceOut-.192)/max(.01,radius-.209),0.,1.);
+          float offset=.016+.009*inner+.014*mid+.008*outer;
+          centers=vec2(-offset,offset+.01*inner);
+          widths=vec2(.011-.002*inner-.001*mid+.005*outer);
+        }else{
+          float outer=clamp((distanceOut-.154)/.048,0.,1.);
+          float end=clamp((distanceOut-.202)/max(.01,radius-.218),0.,1.);
+          centers=vec2(mix(-.002,.007,smoothstep(.089,.154,distanceOut))+.014*outer+.02*end,
+                       -.019*smoothstep(.112,.213,distanceOut));
+          widths=vec2(.015-.004*smoothstep(.089,.154,distanceOut)+.009*end,
+                      smoothstep(.11,.115,distanceOut)*(.008+.003*outer+.009*end));
+        }
+        float blur=max(.001,footprint);
+        vec2 covered=clamp((widths+.5*blur-abs(lateral-centers))/blur,vec2(0.),min(vec2(1.),2.*widths/blur));
+        float overlap=clamp(widths.x+widths.y-abs(centers.x-centers.y),0.,2.*min(widths.x,widths.y));
+        float average=min(1.,(2.*(widths.x+widths.y)-overlap)/max(.001,pitch));
+        return mix(average,min(1.,covered.x+covered.y),detail*(1.-smoothstep(.23,.75,blur/max(.001,pitch))));
+      }else if(profile>=5.){
         float stepOut=clamp((distanceOut-.043)/(radius-.055),0.,1.);
+        if(profile==8.||profile==11.)lateral-=side*distanceOut*(profile==8.?.088:.163)*stepOut*stepOut;
         float spread=min(.225,1.15/spokes);
         gap=distanceOut*(profile==5.?.277+.06*stepOut:spread*(.32+.68*stepOut));
         width=min(.013,.084/spokes)*(.82+abs(stepOut-.48)*(stepOut<.48?1.15:.71));
+        if(profile==11.){
+          width*=min(.021,.142/spokes)/min(.013,.084/spokes);
+          gap=0.;
+        }
         root=.043;
       }else if(profile==2.){
         gap=distanceOut*mix(.26,.342,smoothstep(.087,.11,distanceOut));
@@ -942,17 +977,17 @@ const lensAndLayers=`
       float split=smoothstep(root-.006,root+.006,distanceOut);
       float base=mix(width+gap,0.,split);
       float blur=max(.001,footprint);
-      vec3 edge=vec3(base,width,width);
-      vec3 offset=abs(lateral-vec3(0.,gap,-gap));
+      vec3 edge=vec3(base,width,profile==11.?0.:width);
+      vec3 offset=abs(abs(lateral)-vec3(0.,gap,-gap));
       vec3 covered=clamp((edge+.5*blur-offset)/blur,vec3(0.),min(vec3(1.),2.*edge/blur));
       float face=min(1.,dot(covered,vec3(1.)));
-      float average=min(1.,mix(2.*(width+gap),4.*width,split)/max(.001,pitch));
+      float average=min(1.,mix(2.*(width+gap),2.*(edge.y+edge.z),split)/max(.001,pitch));
       return mix(average,face,detail*(1.-smoothstep(.23,.75,blur/max(.001,pitch))));
     }
     float roadTread(float code,float offset,float halfWidth,float footprint,float wear){
       vec4 centers,widths;
       float depth;
-      switch(int(mod(floor(code/128.),16.))){
+      switch(int(mod(floor(code/64.),32.))){
         ${roadLayout}
         default:return 0.;
       }
@@ -1028,7 +1063,7 @@ export const archGeometry=`
     vec4 axleSize(vec4 axis){
       if(axis.x>1.)axis.x=sqrt(max(0.,1.-dot(axis.yz,axis.yz)));
       if(axis.w<0.)axis.w=mod(-axis.w,2048.)/4096.;
-      else if(axis.w>1.)axis.w=mod(axis.w,128.)*.0025;
+      else if(axis.w>1.)axis.w=(mod(axis.w,64.)+30.)*.0025;
       return axis;
     }
     float fixedArch(vec3 start,vec3 dir,vec4 hub,float code,inout vec2 interval){
@@ -1107,7 +1142,7 @@ export const hullIntersection=`
         if((tread>1.||band>=4.)&&cap<1.&&distanceToEye<12.){
           float groove;
           if(tread>1.){
-            groove=roadTread(tread,depth*side,mod(tread,128.)*.0025,footprint,floor(code/1024.)/7.);
+            groove=roadTread(tread,depth*side,(mod(tread,64.)+30.)*.0025,footprint,floor(code/1024.)/7.);
           }else{
             groove=rainChannels(band,rear,depth,axis.w,footprint);
           }
@@ -1124,13 +1159,11 @@ export const hullIntersection=`
       if(cap<=0.||reach>1.05)return rubber;
       float rim=smoothstep(.87,.95,reach)*(1.-smoothstep(.98,1.05,reach));
       float hub=1.-smoothstep(.18,.28,reach);
-      float profile=(appearance<0.?2.:0.)+floor(abs(appearance)/8388608.);
+      float shape=(appearance<0.?64.:0.)+32.*floor(abs(appearance)/8388608.);
       appearance=abs(appearance);
-      float spokes=mod(appearance,32.);
-      if(profile>0.&&spokes>=16.){
-        spokes-=16.;
-        profile+=3.;
-      }
+      shape+=mod(appearance,32.);
+      float profile=shape<32.?0.:floor(shape/8.)-3.;
+      float spokes=shape<32.?shape:4.+mod(shape,8.);
       if(spokes<=0.)return rubber+cap*vec3(.052,.058,.065)*(.41+.59*rim+.28*hub);
       vec3 tint=mod(floor(appearance/vec3(32.,2048.,131072.)),64.)/63.;
       vec3 alloy=vec3(.047,.052,.058)+tint*tint*vec3(.34,.37,.4);
@@ -1164,7 +1197,7 @@ export const hullIntersection=`
         float scour=mix(.08+.4*damage,arc,detail)*face*smoothstep(0.,.25,damage);
         alloy=mix(alloy,vec3(.55,.52,.47),.79*scour);
       }
-      float spoke=profile>0.?splitSpoke(angle,spokes,rimRadius,reach,profile,footprint,detail)
+      float spoke=profile>0.?splitSpoke(angle,spokes,rimRadius,reach,profile,footprint,detail,side)
                             :mix(.235,1.-smoothstep(.055,.18,abs(fract(angle*spokes/6.2831853+.5)-.5)),detail);
       float spokeBand=smoothstep(.24,.34,reach)*(1.-smoothstep(.88,1.,reach));
       float vent=0.;

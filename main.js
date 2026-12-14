@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {cars,tracks,route,wrap,clamp} from './catalog.js'
 import {Drive} from './drive.js'
-import {roadFrame,fitWheelbase,wheelDeckOffsets,mountedCamera} from './road-frame.js'
+import {roadFrame,fitWheelbase,wheelDeckOffsets,mountedCamera,driverPitch} from './road-frame.js'
 import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio} from './chase-camera.js'
 import {recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
@@ -455,9 +455,10 @@ function drawRace(elapsed){
     chaseFraming(sim,view,slopeFrame,back,distance,high,ahead,east,south,elapsed,rig.body,opponents,particles)
   }
   if(cam===4){
+    const tilt=seat.tilt*Math.PI/180+(measured||reducedMotion?.matches?0:driverPitch(sim))
     view.translateX(cabin.eyeOffset)
-    view.translateY(seat.lift/100);view.translateZ(seat.reach/100);view.rotateX(seat.tilt*Math.PI/180)
-    cabinView.position.set(0,seat.lift/100,seat.reach/100);cabinView.rotation.x=seat.tilt*Math.PI/180
+    view.translateY(seat.lift/100);view.translateZ(seat.reach/100);view.rotateX(tilt)
+    cabinView.position.set(0,seat.lift/100,seat.reach/100);cabinView.rotation.x=tilt
     cabinView.aspect=view.aspect;cabinView.fov=measured||cabin.fov(view.aspect,seat);cabinView.updateProjectionMatrix()
   }
   scene.userData.update?.(sim)

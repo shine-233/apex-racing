@@ -2,6 +2,7 @@ import * as T from 'three'
 import {generator} from './materials.js'
 import {rahmah} from './waterfront.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
+import {kerbProfile,kerbDivisions} from './surface.js'
 
 const white=0xe7e8df,steel=0x65727a,rust=0x704834,slate=0x293137,stone=0xb7afa0,red=0xc02722
 const italian=[0x00885b,white,red],belgian=[0x141919,0xf6c427,0xce1b29]
@@ -3030,8 +3031,9 @@ function courseDetails(scene,path,settings){
       const point=get(index),next=get(index+1)
       const firstEdge=typeof lateral==='function'?lateral(point):lateral
       const lastEdge=typeof lateral==='function'?lateral(next):lateral
+      const lift=typeof level==='function'?level(progress,lateral===left):level
       vertices.push((point.x+point.rx*firstEdge)*(1-progress)+(next.x+next.rx*lastEdge)*progress,
-        (point.y-point.bank*firstEdge)*(1-progress)+(next.y-next.bank*lastEdge)*progress+level,
+        (point.y-point.bank*firstEdge)*(1-progress)+(next.y-next.bank*lastEdge)*progress+lift,
         (point.z+point.rz*firstEdge)*(1-progress)+(next.z+next.rz*lastEdge)*progress)
       colors.push(paint.r,paint.g,paint.b)
     }
@@ -3040,6 +3042,13 @@ function courseDetails(scene,path,settings){
   }
   if(track.id==='IT'){
     const turns=new Map(track.landmarks.map(mark=>[mark.turn,mark]))
+    const divisions=kerbDivisions(track,settings.quality),[edge,base]=kerbProfile[1],[crest,peak]=kerbProfile[2]
+    const low=T.MathUtils.lerp(base,peak,(.67-edge)/(crest-edge))
+    const rises=Array.from({length:divisions+1},(_,row)=>Math.sin(row*Math.PI*2/divisions)*.008)
+    function grooveHeight(progress,inside){
+      const portion=progress*divisions,slot=Math.floor(portion)
+      return (inside?low:peak)+T.MathUtils.lerp(rises[slot],rises[slot+1],portion-slot)+.003
+    }
     const zones=[[1,2,35,56],[4,5,37,62],[6,6,25,37],[7,7,32,49],[8,10,54,62],[11,11,53,39]].map(([start,end,lead,tail])=>[turns.get(start).entry-lead,turns.get(end).exit+tail])
     for(let index=0;index<count;index++){
       const distance=index*step
@@ -3051,8 +3060,8 @@ function courseDetails(scene,path,settings){
         panel(index,0,1,offset(1.1),offset(1.46),.003,0x167841)
         if(settings.quality>.8){
           for(let ridge=0;ridge<6;ridge++){
-            const from=ridge/6,to=from+.019
-            panel(index,from,to,offset(.67),offset(.81),.081,0x625f52)
+            const from=(ridge+.19)/6,to=from+.019
+            panel(index,from,to,offset(.67),offset(crest),grooveHeight,0x625f52)
           }
         }
       }
@@ -3079,6 +3088,7 @@ function courseDetails(scene,path,settings){
   geometry.setIndex(indices);geometry.computeVertexNormals()
   const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,opacity:settings.wet?.47:.81,depthWrite:false})
   const mesh=new T.Mesh(geometry,material)
+  if(track.id==='IT')mesh.name='monza-course-markings'
   mesh.receiveShadow=true
   scene.add(mesh)
 }

@@ -3744,6 +3744,8 @@ export function padSettings(){
   samples['转向回正']={steeringTorque:-12}
   samples['向左跑偏']={steeringPull:-0.42}
   samples['向右跑偏']={steeringPull:0.42}
+  samples['左侧碰撞']={impactSide:-1}
+  samples['右侧碰撞']={impactSide:1}
   samples['DRS 就绪']={}
   samples['方向盘打满']={}
   samples['植草砖']={paverShare:1}
@@ -3826,6 +3828,7 @@ export function padSettings(){
     if(types.value==='转向回正'&&!config.steeringGain){message.textContent='回正振动比例为 0%，调高后即可体验。';return}
     const wheel={load:3000,staticLoad:3000,...samples[types.value]}
     const demo={speed:30,curb:0.72,brake:types.value==='抱死'?1:0,impact:types.value==='碰撞'?0.85:0,wheels:[wheel]}
+    if(wheel.impactSide)Object.assign(demo,{clock:0,impact:0.85,car:{width:2},damage:{contact:{wall:true,clock:0,speed:8.5,right:wheel.impactSide}}})
     if(wheel.abs)demo.brake=0.92
     if(wheel.tc)demo.throttle=0.85
     if(wheel.stabilityRelease)Object.assign(demo,{brake:0.78,settings:{stability:true}})
@@ -3946,6 +3949,10 @@ async function sendPulse(pulse,sequence,status){
     const routes=motorRetries.get(motor),prior=routes?.get(type)
     if(status?.sim&&performance.now()<prior?.retryAt)continue
     if(retry&&!motorRequestCurrent(sequence,status))return false
+    if(retry&&status?.sim&&performance.now()>pulse.expiresAt){
+      status.expired=true
+      return false
+    }
     if(retry&&status?.sim&&triggerPulse&&type==='trigger-rumble')triggers=triggerLevels(pulse,pedalSource?{}:config,activeLayout)
     motorRequests.set(motor,sequence)
     activeMotor=motor;activeEffect=type
@@ -4156,6 +4163,23 @@ function pedalRoute(sim,state,reverse){
   const appliedBrake=brake>=brakeDemand?brake:0,appliedThrottle=throttle>=throttleDemand?throttle:0
   return {stopping,pressure:stopping?appliedThrottle:appliedBrake,drive:reverse?appliedBrake:appliedThrottle}
 }
+function impactBias(sim,impact){
+  if(!(sim.car?.width>0)||!Number.isFinite(sim.clock)||!sim.damage?.contact)return 0
+  const {contact,priorContacts}=sim.damage
+  const matches=hit=>hit?.clock===sim.clock&&Number.isFinite(hit.right)&&clamp(hit.speed/(hit.wall?10:15))===impact
+  const hit=matches(contact)?contact:priorContacts?.findLast(entry=>matches(entry.contact))?.contact
+  return hit?clamp(2*hit.right/sim.car.width,-1,1):0
+}
+function impactPulse(level,bias,expiresAt){
+  const pulse={source:'碰撞',strong:level,weak:level*0.53,duration:110,expiresAt}
+  if(!bias)return pulse
+  const blend=Math.abs(bias)
+  if(blend>0.5)pulse.source=bias<0?'左侧碰撞':'右侧碰撞'
+  pulse.strong=level*(1-blend)+(bias<0?level:level*0.28)*blend
+  pulse.weak=pulse.weak*(1-blend)+(bias<0?level*0.28:level)*blend
+  pulse.simpleDuration=Math.round(110+26*bias)
+  return pulse
+}
 function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   const moving=state&&speed>1&&!(now<state.retryAt)
   const reverse=sim.reversing??(sim.reverseTime>0.42)
@@ -4245,6 +4269,13 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
     traction=Math.max(traction,holdRoadPeak(peaks,'traction',driving,now,55))
   }
   if(!state)return
+  const impact=clamp(sim.impact||0)
+  if(impact>0.08&&impact-(state.impact||0)>0.06&&!(now<state.retryAt)&&impact>=(state.impactPeak||0)){
+    state.impactPeak=impact
+    state.impactAt=now
+    state.impactBias=impactBias(sim,impact)
+  }
+  state.impact=impact
   state.roadSample=now
   state.roadClock=clock
   state.airborne=!!(moving&&sim.wheels?.length&&!grounded)
@@ -4333,6 +4364,8 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
   if(!(sim.brake>=0.08))state.wetBrakeSent=false
   const speed=groundSpeed(sim)
   takeRoadPeaks(sim,state,now,speed)
+  const strike=state.impactPeak||0
+  state.impactPeak=0
   if(!valid(strength,0,1)||strength===0){
     state.curbLevel=0;state.strikeLevel=0;state.scrape=0;state.flatLevel=0;state.flatSpins=null
     state.absLevel=0;state.tractionLevel=0;state.roadPeaks=null
@@ -4367,24 +4400,24 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     const level=load*(1-clamp(sim.setup.shiftTorque))
     if(level>=(state.shiftLevel||0)){state.shiftLevel=level;state.shiftUntil=now+90}
   }
-  const impact=clamp(sim.impact||0)
-  const strike=impact>0.08&&impact-(state.impact||0)>0.06
-  state.impact=impact
   if(now<state.retryAt){state.shiftLevel=0;return null}
   if(now>state.impactUntil)state.queuedImpact=0
   if(state.pending){
-    if(strike){
-      state.queuedImpact=Math.max(state.queuedImpact||0,impact)
-      state.impactUntil=now+300
+    if(strike&&strike>=(state.queuedImpact||0)){
+      state.queuedImpact=strike
+      state.queuedBias=state.impactBias
+      state.impactUntil=state.impactAt+300
     }
     return null
   }
   if((strike||state.queuedImpact)&&now>=(state.nextImpact||0)){
-    const peak=Math.max(state.queuedImpact||0,strike?impact:0)
+    const peak=Math.max(state.queuedImpact||0,strike)
+    const bias=peak===strike?state.impactBias:state.queuedBias
+    const expiresAt=peak===strike?state.impactAt+300:state.impactUntil
     state.queuedImpact=0;state.shiftLevel=0;state.stopLevel=0;state.curbLevel=0;state.strikeLevel=0;state.drsUntil=0;state.limitUntil=0
     state.nextImpact=now+260;state.nextPulse=now+155;state.scrape=0;state.flatLevel=0
     state.absLevel=0;state.tractionLevel=0;state.roadPeaks=null
-    return {source:'碰撞',strong:peak*strength,weak:peak*0.53*strength,duration:110}
+    return impactPulse(peak*strength,bias,expiresAt)
   }
   if(now<(state.nextPulse||0))return null
   const launch=launchSpin(sim,speed)
@@ -4620,6 +4653,10 @@ export function feedback(sim){
     if(response){
       state.failures=0
       lastFeedback=`上次驾驶信号为${describePulse(pulse,response.duration)}${describeMotor(response)}`
+      return
+    }
+    if(status.expired){
+      lastFeedback='碰撞反馈已超过 300 毫秒，已取消备用马达请求。'
       return
     }
     state.queuedImpact=0

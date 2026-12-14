@@ -46,6 +46,9 @@ async function run(){
       try{
       if(!sim)return resolve(false)
       sim.index=Math.round(distance/sim.path.step);sim.totalIndex=sim.index;sim.progress=distance;sim.reset(true);sim.started=true;cameraYaw=sim.yaw;paused=true
+      if(pan===12){
+        sim.speed=44;sim.gear=4;settings.cam=1;settings.measured=false
+      }
       if(pan===11){
         const point=sim.path.get(sim.index),side=point.kerbMask&1?-1:1
         const lateral=side*(point.width-.21)
@@ -63,6 +66,11 @@ async function run(){
         chaseBack=Infinity
       }
       drawRace(.016)
+      if(pan===12){
+        const tilt=driverPitch(sim)
+        if(!Number.isFinite(tilt)||Math.abs(cabinView.rotation.x-seat.tilt*Math.PI/180-tilt)>1e-8)throw Error('Cabin pitch mismatch')
+        console.log('Driving gaze in degrees',tilt*180/Math.PI)
+      }
       if(pan===6||pan===7){
         if(chaseBack>car.length/2||chaseBack<1.1)throw Error('Chase camera outside barrier '+chaseBack)
         view.updateMatrixWorld()

@@ -52,6 +52,22 @@ assert.match(guarded.advice.join('\n'),/170.*松开刹车/)
 assert.deepEqual(environment(),original)
 console.log('Analog controls and guarded recovery passed')
 
+const motorReport={...analog,vibration:{enabled:true,strength:0.75,dualRumble:true,triggerRumble:true,pulse:false,
+  responses:{'trigger-rumble':{complete:0,rejected:3,timeout:1,preempted:2,recovered:0},
+    'dual-rumble':{complete:4,rejected:0,timeout:0,preempted:0,recovered:3}}}}
+const feedbackNotes=async vibration=>(await replayReport({...analog,vibration},{advice:true})).advice.join('\n')
+const motorNotes=await feedbackNotes(motorReport.vibration)
+assert.match(motorNotes,/扳机接口.*3 次拒绝.*1 次超时.*2 次被中断/)
+assert.match(motorNotes,/握把双马达.*3 次.*接替/)
+assert.match(motorNotes,/单侧试振/)
+const manualOff=await feedbackNotes({enabled:false,strength:0.75})
+assert.match(manualOff,/路感振动已关闭/)
+assert.match(await feedbackNotes({enabled:true,strength:0}),/驾驶振动强度为 0%/)
+assert.match(await feedbackNotes({enabled:true,strength:0.9,pulse:false,triggerRumble:false,dualRumble:false}),/未报告可用的振动接口/)
+const badStats=await feedbackNotes({responses:{'Private ID':{timeout:3},'dual-rumble':{complete:0,recovered:2,rejected:-1,timeout:'Private ID'}}})
+assert.doesNotMatch(badStats,/Private ID|接替|拒绝|超时/)
+console.log('Vibration advice distinguishes disabled output, driver failures and successful fallback without device data')
+
 const leftTrace=[1,0,1,0.44,0.4,1,0,null,1,0,0]
 const rightTrace=[0,0,0,0,0,1,1,0,0,0,1]
 const digital=report(leftTrace.map((_,index)=>(index-10)*25),{turnLeft:'b14',turnRight:'b15'},{},{},{})
@@ -108,6 +124,21 @@ assert.deepEqual(stepped.steps,{hz:120,count:3,withoutStep:3,clamped:0,left:0,ri
 assert.deepEqual(stepped.timeline.map(frame=>frame.steps.map(input=>input.steer)),[[],[],[],[1],[],[0],[0]])
 assert.match(stepped.advice.join('\n'),/1 次转向短按/)
 assert.deepEqual((await replayReport(veryShort,{steps:true})).steps,stepped.steps)
+const simultaneous={...veryShort,bindings:{...veryShort.bindings,turnLeft:'b8'},turnKeys:{...veryShort.turnKeys,turnLeft:veryShort.turnKeys.turnRight}}
+const neutralTap=await replayReport(simultaneous,{steps:true,detail:true})
+assert.equal(neutralTap.steps.turnTaps,1)
+assert.equal(neutralTap.timeline.flatMap(frame=>frame.steps).filter(input=>input.steerNeutral).length,1)
+for(const end of [0,null,0.8]){
+  const values=[0,0,0.8,end,end,0]
+  const flick=report([-60,-18,-15,-12,-9,0],{steer:'a0'},
+    {steer:{...steer,center:0,low:-1,high:1}},{steer:values},{steer:values})
+  const replay=await replayReport(flick,{steps:true,detail:true,advice:true})
+  assert.equal(replay.steps.turnTaps,0)
+  assert.equal(replay.steps.axisTaps,Number(end===0))
+  assert.equal(replay.steps.right,Number(end!==null))
+  if(end===0)assert.match(replay.advice.join('\n'),/转向轴有 1 次短暂偏转/)
+  assert.doesNotMatch(replay.advice.join('\n'),/转向短按/)
+}
 const activeAxis=report([-100,-60,-56,-52,-48,-44,0],{steer:'a0',turnRight:'b9'},
   {steer:{...steer,center:0,low:-1,high:1}},{steer:[0,0,0,-1,-1,-1,-1]},{steer:[0,0,0,-1,-1,-1,-1]})
 activeAxis.turnKeys={turnRight:[0,0,1,0,0,0,0]}

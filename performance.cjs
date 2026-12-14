@@ -43,6 +43,41 @@ function measure(car,wet=false,frequency=120){
 }
 
 const targets=[{id:33,reference:[3.2,10.6,29,296]},{id:34,reference:[3.4,10.4,32.5,325]}]
+if(process.argv.includes('--rally-hairpin')){
+  const pad={...path,track:{...runway,width:200}}
+  const turn=(car,wet,frequency,direction,hand)=>{
+    const sim=new Drive(pad,car,{wet,stability:false})
+    Object.assign(sim,{speed:15,gear:2,manualHold:4,started:true,progress:900,totalIndex:300,index:300,z:-900})
+    let slide=0,locked=0
+    for(let frame=0;frame<frequency*3;frame++){
+      const time=frame/frequency
+      const handTravel=hand*Math.max(0,Math.min(1,(time-0.35)*10,(1.05-time)*8))
+      const steer=direction*(time<1.4?0.8:time<1.75?-0.25:0)
+      sim.tick(1/frequency,{handTravel,throttle:time>1.1?0.68:0.1,steer,wheelSteer:true})
+      if(time<=1.1)slide=Math.max(slide,Math.abs(sim.lat))
+      if(sim.wheels[2].handLocked&&sim.wheels[3].handLocked)locked++
+    }
+    if(hand){
+      assert(locked>frequency*0.4&&sim.wheels.every(wheel=>!wheel.handLocked&&wheel.rimSpeed>0))
+      assert(Math.abs(sim.lat)<0.1&&sim.speed>2&&sim.valid)
+    }else assert.equal(locked,0)
+    return {angle:direction*sim.yaw*180/Math.PI,speed:sim.speed*3.6,slide}
+  }
+  for(const car of cars.filter(model=>model.type==='R'))for(const wet of [false,true]){
+    const control=turn(car,wet,120,1,0)
+    const trials=[60,120,240].map(frequency=>{
+      const left=turn(car,wet,frequency,-1,1),right=turn(car,wet,frequency,1,1)
+      assert(Math.abs(left.angle-right.angle)<1e-7&&Math.abs(left.speed-right.speed)<1e-7)
+      assert(left.angle>control.angle+30&&left.slide>control.slide+1)
+      return left
+    })
+    const angles=trials.map(trial=>trial.angle),speeds=trials.map(trial=>trial.speed)
+    const spread=Math.max(...angles)-Math.min(...angles)
+    assert(spread<2&&Math.max(...speeds)-Math.min(...speeds)<0.3)
+    console.log(`${car.name} ${wet?'wet':'dry'} | 3 s yaw ${angles[1].toFixed(2)} deg vs ${control.angle.toFixed(2)} deg without handbrake, spread ${spread.toFixed(2)} deg, exit speed ${speeds[1].toFixed(2)} km/h`)
+  }
+  process.exit()
+}
 if(process.argv.includes('--traffic')){
   for(const wet of [false,true]){
     const sim=new Drive(path,cars[33],{stability:true,race:true,wet})

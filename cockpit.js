@@ -219,7 +219,7 @@ function gatePlate(gate,car,alloy,black){
 }
 
 function manualShift(panel,gate,lever,side,pivoting,sequential=false,flexBoot=null,pushDown=false){
-  let engaged=null,oldGear=0,transition=0,prior=-1
+  let engaged=null,oldGear=0,transition=0,prior=-1,finish=0
   let east=0,south=0,pressure=0
   let startEast=0,startSouth=0,startPressure=0,startWeight=0,startPull=0
   lever.name='gear-lever'
@@ -231,19 +231,21 @@ function manualShift(panel,gate,lever,side,pivoting,sequential=false,flexBoot=nu
     const gear=sim.reversing?0:T.MathUtils.clamp(sim.gear,1,count)
     if(sim.clock<prior)engaged=null
     prior=sim.clock
+    const duration=sim.setup.shiftTime
     if(engaged!==gear){
-      const linking=engaged!==null&&sim.clock-transition<0.425
+      const linking=engaged!==null&&sim.clock<finish
       startEast=linking?east:gateSlot(engaged??gear,count,pushDown)
       startSouth=linking?south:row(engaged??gear)
       startWeight=linking?shift.weight:0
       startPull=linking?lever.rotation.x:0
       startPressure=linking?pressure:Number(engaged===0)
       oldGear=engaged??gear;engaged=gear;transition=sim.clock
+      finish=transition+0.105*(1-startWeight)+duration+0.14
     }
     const elapsed=sim.clock-transition
-    const moving=elapsed>=0&&elapsed<=0.425&&oldGear!==gear
-    const reach=0.105*(1-startWeight),release=reach+0.18
-    const phase=moving?(elapsed-reach)/0.18:1
+    const moving=elapsed>=0&&sim.clock<finish&&oldGear!==gear
+    const reach=0.105*(1-startWeight),release=reach+duration
+    const phase=moving?(elapsed-reach)/duration:1
     const grip=reach?T.MathUtils.lerp(startWeight,1,T.MathUtils.smoothstep(elapsed,0,reach)):1
     shift.weight=moving?grip*(1-T.MathUtils.smoothstep(elapsed,release,release+0.14)):0
     const across=T.MathUtils.smoothstep(phase,0.31,0.69)
@@ -575,6 +577,7 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
   const rig={finish:[paint]},panels=deformation(hood,car)
   let wet=false
   return {
+    paint,
     coat(material){
       vehicleFinish(material);rig.finish.push(material);illumination.push(tunnelFinish(material))
     },
@@ -592,7 +595,7 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
   }
 }
 
-function historicVisor(root,visor,rubber,alloy){
+function historicVisor(root,visor,rubber,alloy,bodywork,lotus){
   const fairing=new T.Group();fairing.name='historic-visor';root.add(fairing)
   const {grid,trim,oval}=coachTools({parent:fairing})
   const pane=new T.MeshBasicMaterial({color:0xa6cbd8,side:T.DoubleSide,transparent:true,opacity:0.078,depthWrite:false})
@@ -604,6 +607,21 @@ function historicVisor(root,visor,rubber,alloy){
     const rise=up-half(along,0)[1]
     return [east*1.29,rise-0.129-0.013*along**2,-0.993+(south-station)*0.421]
   }
+  const cowl=(across,depth)=>{
+    const [east,up,south]=sheet(across,0),outer=Math.abs(2*across-1)
+    const arch=T.MathUtils.lerp(lotus?-0.098:-0.119,-0.197,outer**2)
+    const rise=T.MathUtils.lerp(up,arch,depth)+0.007*Math.sin(Math.PI*depth)
+    return [east*(1-depth*0.12),rise,T.MathUtils.lerp(south,-0.634-0.062*outer**2,depth)]
+  }
+  grid(bodywork,78,20,(across,depth)=>cowl(1-across,depth))
+  const skirt=grid(rubber,78,3,(across,depth)=>{
+    const [east,up,south]=cowl(1-across,1)
+    return [east,up-depth*0.133,south+0.002*depth]
+  })
+  const uv=new T.BufferAttribute(new Float32Array(79*4*2),2)
+  for(let index=0;index<uv.count;index++)uv.setXY(index,index%79/78,Math.floor(index/79)/3)
+  skirt.geometry.setAttribute('uv',uv)
+  trim(rubber,0.004,across=>cowl(across,1),78)
   trim(rubber,0.00165,across=>sheet(across,1),78)
   trim(rubber,0.0034,across=>sheet(across,0),78)
   for(const side of [-1,1])for(const distance of [0.43,0.62,0.81]){
@@ -611,7 +629,69 @@ function historicVisor(root,visor,rubber,alloy){
     oval(alloy,anchor,[0.004,0.0045,0.0052])
   }
   batch(fairing)
-  grid(pane,78,9,sheet).name='historic-visor-glass'
+  const glass=grid(pane,78,9,sheet);glass.name='historic-visor-glass'
+  let water
+  return {
+    update(sim,rain){
+      if(sim.settings.wet&&!water)water=visorRain(glass,rain.mirrorMaterial)
+      water?.update(sim,rain)
+    },dispose(){water?.dispose()}
+  }
+}
+
+function visorRain(glass,material){
+  const shape=glass.geometry.attributes.position,geometry=new T.BufferGeometry(),total=128
+  const positions=new T.BufferAttribute(new Float32Array(total*3),3).setUsage(T.DynamicDrawUsage)
+  const beads=new T.BufferAttribute(new Float32Array(total*3),3).setUsage(T.DynamicDrawUsage)
+  geometry.setAttribute('position',positions);geometry.setAttribute('bead',beads)
+  const drops=new T.Points(geometry,material);glass.add(drops)
+  drops.name='historic-visor-droplets';drops.frustumCulled=false;drops.renderOrder=0.1
+  let seed=8147,previous=-1,water=0
+  const random=()=>{seed=seed*16807%2147483647;return seed/2147483647}
+  const cells=Array.from({length:total},()=>({age:-1}))
+  const point=new T.Vector3(),corner=new T.Vector3()
+  function surface(across,rise){
+    const column=across*78,row=rise*9,east=column%1,up=row%1
+    const base=Math.floor(row)*79+Math.floor(column)
+    point.fromBufferAttribute(shape,base).multiplyScalar(1-Math.max(east,up))
+    point.addScaledVector(corner.fromBufferAttribute(shape,base+80),Math.min(east,up))
+    point.addScaledVector(corner.fromBufferAttribute(shape,base+(east>up?1:79)),Math.abs(east-up))
+    return point
+  }
+  return {
+    update(sim,rain){
+      if(!sim.settings.wet){drops.visible=false;previous=-1;return}
+      if(sim.clock===previous)return
+      const fresh=previous<0||sim.clock<previous||sim.clock-previous>0.68
+      const delta=fresh?0:sim.clock-previous
+      previous=sim.clock
+      const speed=T.MathUtils.clamp(sim.speed/84,-0.25,1),target=Math.min(1,rain.moisture*1.1)
+      water=fresh?target:water+(target-water)*(1-Math.exp(-delta*(target>water?4:0.6+speed)))
+      const cross=(rainfallWind.east*Math.cos(sim.yaw)+rainfallWind.south*Math.sin(sim.yaw))*rain.exposure-sim.lat
+      const wind=T.MathUtils.clamp(cross*0.012-sim.lateral*0.006,-0.25,0.25)
+      const lift=speed*2.2-0.48+T.MathUtils.clamp(sim.accel*0.03,-0.31,0.31)
+      let count=0
+      for(const [index,cell] of cells.entries()){
+        const strength=Math.min(1,water*total-index)
+        if(strength<=0)break
+        if(fresh||cell.age<0){
+          cell.across=0.05+random()*0.9;cell.rise=0.15+random()*0.72
+          cell.radius=1.25+random()**3*3;cell.slide=random()**3;cell.age=fresh?random():0
+        }
+        const drift=wind+(cell.across-0.5)*speed*0.62
+        cell.across+=drift*cell.slide*delta;cell.rise+=lift*cell.slide*delta;cell.age+=delta
+        const margin=Math.min(cell.across-0.03,0.97-cell.across,cell.rise-0.12,0.92-cell.rise)
+        if(margin<=0){cell.age=-1;continue}
+        const size=cell.radius*Math.min(1,strength,cell.age*9,margin*17)
+        if(size<0.7)continue
+        surface(cell.across,cell.rise)
+        positions.setXYZ(count,point.x,point.y,point.z+0.0005)
+        beads.setXYZ(count,size,1.08+cell.slide*0.46,drift*cell.slide*Math.sign(lift));count++
+      }
+      geometry.setDrawRange(0,count);positions.needsUpdate=true;beads.needsUpdate=true
+      drops.visible=count>0
+    },dispose(){geometry.dispose()}
+  }
 }
 
 function formulaRim(root,car,coaming,carbon,black,rubber,alloy,bodywork){
@@ -703,6 +783,33 @@ function wheelDisplaySightline(cluster,screen){
   }
 }
 
+function dialSightline(wheel,cluster,gauge){
+  const dial=gauge.needle.position.clone().multiplyScalar(cluster.scale.x).add(cluster.position)
+  const radius=gauge.radius*0.89*cluster.scale.x
+  const limit=(roadRimRadius-0.0175)*wheel.scale.x
+  const cameraSpace=new T.Matrix4(),sample=new T.Vector3()
+  return camera=>{
+    if(!camera)return 0
+    const eye=camera.position
+    const ratio=(eye.z-wheel.position.z)/(eye.z-dial.z)
+    const across=T.MathUtils.lerp(eye.x,dial.x,ratio)-wheel.position.x
+    const up=T.MathUtils.lerp(eye.y,dial.y,ratio)-wheel.position.y
+    const travel=Math.hypot(across,up),extent=radius*ratio
+    const spoke=Math.abs(up*Math.cos(wheel.rotation.z)-across*Math.sin(wheel.rotation.z))
+    const clearance=Math.min(limit-travel-extent,travel-extent-0.049*wheel.scale.x,spoke-extent-0.023*wheel.scale.x)
+    const rim=1-T.MathUtils.smoothstep(clearance,-0.005,0)
+    if(rim===1)return 1
+    cluster.updateWorldMatrix(true,false)
+    cameraSpace.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(cluster.matrixWorld)
+    let edge=0
+    for(const sign of [-1,1]){
+      sample.copy(gauge.needle.position);sample.y+=sign*0.89*gauge.radius
+      edge=Math.max(edge,Math.abs(sample.applyMatrix4(cameraSpace).y))
+    }
+    return Math.max(rim,T.MathUtils.smoothstep(edge,0.93,1))
+  }
+}
+
 function drilledSpokes(wheel,finish){
   const profile=new T.Shape()
   profile.moveTo(0.019,0.023)
@@ -759,19 +866,34 @@ function sculptRim(wheel,radius,fabric,stitch,mark,{flatten=0,gripMaterial=null,
     const stripe=add(wheel,new T.TorusGeometry(radius,0.0186,28,8,0.055),mark)
     stripe.rotation.z=Math.PI/2-0.0275
   }
-  const count=176,step=Math.PI*2/count,axis=new T.Vector3(0,1,0)
+  const count=176,step=Math.PI*2/count,vertices=[],mapping=[],faces=[]
   for(let index=0;index<count;index++){
     const angle=index*step
     if(mark&&Math.abs(angle-Math.PI/2)<0.031)continue
     if(crown&&Math.sin(angle)>0.895)continue
     for(const side of [-1,1]){
-      const start=point(angle-step*0.44,2.37+side*0.108,0.0004)
-      const end=point(angle+step*0.44,2.37-side*0.108,0.0004)
-      const seam=add(wheel,new T.BoxGeometry(0.00073,start.distanceTo(end),0.00067),stitch)
-      seam.position.lerpVectors(start,end,0.5)
-      seam.quaternion.setFromUnitVectors(axis,end.sub(start).normalize())
+      const over=side===(index%2?1:-1)
+      for(let sample=0;sample<=4;sample++){
+        const span=sample*0.5-1,arch=1-span*span
+        const lift=-0.00038+0.00072*arch+(over?0.00058:0)*arch**3
+        const start=vertices.length/3
+        for(const edge of [-1,0,1]){
+          const lateral=edge*(0.013+0.005*arch)
+          const pitch=angle+step*span*0.454+side*lateral*0.058
+          const around=2.37-side*span*0.111+lateral
+          const surface=point(pitch,around,lift+(edge?0:0.00021))
+          vertices.push(surface.x,surface.y,surface.z)
+          mapping.push(sample*0.25,(edge+1)*0.5)
+        }
+        if(sample)for(const corner of [start,start+1])faces.push(corner-3,corner,corner+1,corner-3,corner+1,corner-2)
+      }
     }
   }
+  const seam=new T.BufferGeometry()
+  seam.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  seam.setAttribute('uv',new T.Float32BufferAttribute(mapping,2))
+  seam.setIndex(faces);seam.computeVertexNormals()
+  add(wheel,seam,stitch)
 }
 
 function perforations(){
@@ -4116,7 +4238,7 @@ export function cockpit(car,bonnet){
       batch(halo)
     }
     pad(root,carbon,0,-0.47,-0.789,2.63,0.371,0.139,0.068)
-    if(bonnet?.visor)historicVisor(root,bonnet.visor,rubber,alloy)
+    if(bonnet?.visor)panel.visor=historicVisor(root,bonnet.visor,rubber,alloy,panel.bonnet.paint,lotus)
     if(bonnet?.coaming)formulaRim(root,car,bonnet.coaming,carbon,black,rubber,alloy,bodywork)
     for(const side of [-1,1]){
       if(!bonnet?.coaming){
@@ -5163,7 +5285,7 @@ export function cockpit(car,bonnet){
   if(classic||rotary){wheel.scale.setScalar(1);wheel.position.y=-0.214}
   if(panel.rallyDials)wheel.position.y=-0.207
   const sightline=mx5||nsx||f1||spyder||nismo?fitDialControls(wheel,cluster,car):null
-  const displayEdge=cluster.parent===wheel?wheelDisplaySightline(cluster,screen):null
+  const displayEdge=cluster.parent===wheel?wheelDisplaySightline(cluster,screen):panel.gauges?dialSightline(wheel,cluster,panel.gauges[1]):null
   if(grandPrix){wheel.position.y=-0.165;wheel.scale.setScalar(0.963)}
   if(flatSix){wheel.scale.setScalar(0.918);wheel.position.y=-0.207;cluster.position.y=-0.15}
   if(yoke){wheel.scale.setScalar(0.92);wheel.position.y=valkyrie?-0.163:ep9?-0.219:-0.237}
@@ -5203,6 +5325,8 @@ export function cockpit(car,bonnet){
   if(hud){overlay.scale.set(1.34,1.14,1);overlay.position.set(-0.392,0.043,-0.931);overlay.material.depthTest=true}
   else{overlay.name='steering-readout';anchorReadout(overlay,0)}
   if(cooper){overlay.scale.set(0.82,0.85,1);overlay.position.set(0,-0.104,-0.58);overlay.rotation.x=-0.19}
+  const speedometer=panel.gauges?.[1]
+  const speedUnit=speedometer?.title==='MPH'?'mph':'km/h'
   let priorText='',externalSpeed=false,seatObstruction=0,driverView
   const rain=windshield(pane,wipers,formula,panel.bonnet,car,eyeOffset,glassShape),cracks=formula?null:crackedGlass(root,mirrorSide,rain,car,bonnet?.screenSample)
   lighting.displays(panel,hud)
@@ -5233,13 +5357,16 @@ export function cockpit(car,bonnet){
       wheel.rotation.z=steeringAngle(car,sim.steer)
       panel.level?.(wheel.rotation.z)
       panel.moveLever?.(sim)
-      const obstruction=Math.max(seatObstruction,displayEdge?.(driverView)??0,T.MathUtils.smoothstep(Math.min(Math.abs(wheel.rotation.z),Math.PI/2),0.56,0.92))
+      const turn=Math.abs(wheel.rotation.z)
+      const crossing=panel.gauges&&driverView?T.MathUtils.smoothstep(turn,1.08,1.34):T.MathUtils.smoothstep(turn,0.56,0.92)
+      const obstruction=Math.max(seatObstruction,displayEdge?.(driverView)??0,crossing)
       overlay.visible=!!hud||obstruction>0.01&&!externalSpeed
       if(hud)hud.update(sim)
       else if(overlay.visible){
         overlay.material.opacity=obstruction*0.93
-        const speed=Math.round(Math.abs(sim.speed)*3.6),gear=indicatedGear(sim,car.cyl&&!cvt?sim.gear:'D')
-        const line=gear+'  /  '+speed+' km/h'
+        const speed=Math.round(speedometer?speedometer.read(sim):Math.abs(sim.speed)*3.6)
+        const gear=indicatedGear(sim,car.cyl&&!cvt?sim.gear:'D')
+        const line=gear+'  /  '+speed+' '+speedUnit
         if(line!==priorText){
           priorText=line
           const context=projection.image.getContext('2d')
@@ -5279,6 +5406,7 @@ export function cockpit(car,bonnet){
       panel.sweep?.(sim)
       panel.bonnet?.damage(sim)
       rain.update(sim)
+      panel.visor?.update(sim,rain)
       mirror.weather(sim,rain)
       cracks?.update(sim)
       updateLights?.(sim.rev,sim.clock)
@@ -5305,6 +5433,7 @@ export function cockpit(car,bonnet){
       panel.suede?.dispose()
       anodized.map?.dispose()
       panel.alerts?.dispose()
+      panel.visor?.dispose()
       panel.bonnet?.dispose()
       for(const material of [carbon,leather,rubber,grille,...letters.values()])material.map.dispose()
       panel.map.dispose();panel.console?.map.dispose();panel.stopwatch?.map.dispose();panel.dials?.dispose();projection.dispose();mirror.dispose();lights?.dispose();rain.dispose();hands.dispose()

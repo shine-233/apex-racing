@@ -1439,7 +1439,7 @@ function marinaPromenade(scene,path,offset,wall,block,piece,structure,release,de
     }
   }
 }
-export function surroundings(scene,path,offset,wall,settings={}){
+export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const {get,count,track,points,step}=path,random=generator(1801+track.index*1259)
   const {sunOffset}=scene.userData
   if(sunOffset){
@@ -1536,7 +1536,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     if(!batches.has(id))batches.set(id,{geo,mat,casts,grandstand,items:[],fine:[],fasteners:[]})
     const batch=batches.get(id)
     const slender=mat===structure&&!casts&&Number(width<0.112)+Number(up<0.112)+Number(depth<0.112)>=2
-    const group=slender&&Math.max(width,up,depth)<.29?batch.fasteners:slender?batch.fine:batch.items
+    const group=point.closeTrim||slender&&Math.max(width,up,depth)<.29?batch.fasteners:slender?batch.fine:batch.items
     group.push([matrix.clone(),new T.Color(color)])
   }
   function block(point,east,up,forward,width,height,depth,color,rotZ=0,rotX=0,casts=false,mat=structure){
@@ -4131,6 +4131,37 @@ export function surroundings(scene,path,offset,wall,settings={}){
     block(point,side*(rail+.06),1.88,0,.12,3.86,.087,shadow)
     block(point,side*(rail-.18),4.13,0,.092,.97,.081,shadow,side*.52)
   }
+  if(wallRows){
+    const mast=new T.BoxGeometry()
+    mast.name='monterey-posts'
+    for(const side of [-1,1]){
+      const rows=wallRows[side]
+      let serial=1
+      for(let panel=.125;panel<rows.at(-1).panel;panel+=.25){
+        while(rows[serial].panel<panel)serial++
+        const first=rows[serial-1],last=rows[serial]
+        const fraction=(panel-first.panel)/(last.panel-first.panel)
+        const mix=(from,to)=>from+(to-from)*fraction
+        const lateral=mix(first.point.rx,last.point.rx),longitudinal=mix(first.point.rz,last.point.rz)
+        const span=Math.hypot(lateral,longitudinal)
+        const tip=mix(first.top,last.top),base=mix(first.up,last.up)
+        const frame={x:mix(first.east,last.east),z:mix(first.south,last.south),y:base,rx:lateral/span,rz:longitudinal/span,yaw:Math.atan2(longitudinal,lateral),bank:0,grade:0,width:track.width}
+        const run=.41*span,rise=tip-base-3.75,tilt=side*Math.atan2(run,rise)
+        piece(mast,structure,frame,side*.06,2.38,0,.12,2.79,.116,shadow)
+        piece(mast,structure,frame,side*(.06-run*.5),3.75+rise*.5,0,.116,Math.hypot(run,rise),.113,shadow,0,tilt)
+        if(settings.quality<=.8)continue
+        block(frame,side*.104,1.06,0,.211,.104,.253,grey)
+        block(frame,side*.055,3.745,0,.159,.128,.162,grey)
+        block(frame,side*(.054-run),tip-base,0,.164,.082,.146,steel,tilt)
+        if(Math.min(first.distance,rows.at(-1).distance-last.distance)>280)continue
+        for(const forward of [-.091,.091])block(frame,side*.153,1.12,forward,.038,.04,.038,steel)
+        for(const height of [1.29,2.5,3.54]){
+          block(frame,0,height,0,.071,.084,.17,steel)
+          for(const forward of [-.06,.06])block(frame,-side*.04,height,forward,.023,.038,.038,shadow)
+        }
+      }
+    }
+  }
   const climbFence=distance=>francorchamps&&distance>=750&&distance<1260
   function fenceCables(index,point,side,edge,climb){
     const nextIndex=index+postStep>=count?0:index+postStep,next=get(nextIndex)
@@ -4160,15 +4191,26 @@ export function surroundings(scene,path,offset,wall,settings={}){
     block(point,edge+side*.782,1.064,0,.231,.087,.217,grey)
     block(point,edge+side*.782,.238,0,.163,1.594,.166,steel)
   }
+  if(monza)for(let index=17*postStep;index<count;index+=47*postStep){
+    const point=get(index),distance=index*step
+    if(distance<after+29||distance>count*step-before-11)continue
+    for(const side of [-1,1]){
+      if(railInset(point,side)<0||!clear(point,side*(wall+3.31),wall+2))continue
+      if(reserved.some(([center,edge])=>edge===side&&Math.abs(distance-center)<21))continue
+      if(landmarks.some(([center,edge,extent])=>(!edge||edge===side)&&Math.abs(distance-center)<extent+4))continue
+      clearance.reserve(point,side,2.4,7.12)
+      details.marshals({...point,grade:0},side)
+    }
+  }
   for(let index=0;index<count;index+=postStep){
     const point=get(index),distance=index*step,serial=index/postStep
     const straight=distance<after+29||distance>count*step-before-(zandvoort?56:11)
     for(const side of [-1,1]){
       const fenced=hasCatchFence(track.id,distance,side),rail=wall-railInset(point,side)
-      if(fenced&&!glen)fencePost(point,side,rail)
+      if(fenced&&!glen&&!wallRows)fencePost(point,side,rail)
       if(martinsville||railInset(point,side)<0)continue
       const climb=climbFence(distance)
-      if(fenced&&!daytona&&(straight||climb)&&settings.quality>.8){
+      if(fenced&&!daytona&&!wallRows&&(straight||climb)&&settings.quality>.8){
         const edge=side*(rail+.06),glen=track.id==='US5',tint=glen?0x6597ca:0x9ca7af
         const module=track.length/32
         const clearance=Math.abs((distance+module/2-14)%module-module/2)
@@ -4218,20 +4260,20 @@ export function surroundings(scene,path,offset,wall,settings={}){
         }
       }else if(gulf&&!straight&&serial%15===(side===1?3:10)&&clear(point,side*(wall+1.49),wall)){
         details.floodlights(point,side,track.id==='QA'?16.9:14.3)
+      }else if(monza&&serial%15===3&&!straight){
+        const [,ground]=offset(point,side*(wall+.78),0)
+        details.parkLamp({...point,y:ground,bank:0,grade:0},side)
       }else if(!gulf&&!glenSightline&&serial%15===3&&!straight){
         block(point,side*(wall+0.78),4.97,0,0.177,10.22,0.177,steel)
         block(point,side*(wall+0.27),10.14,0,1.32,0.18,0.27,grey,-side*0.21)
         block(point,side*(wall-0.52),10.25,0,0.62,0.44,1.32,white,side*0.29)
       }
-      if(!glenSightline&&serial%47===17&&!straight&&clear(point,side*(wall+3.31),wall+2)){
-        if(monza)details.marshals({...point,grade:0},side)
-        else{
-          block(point,side*(wall+3.31),1.09,0,2.78,2.46,3.06,concrete)
-          for(const shift of [-1.38,1.38])block(point,side*(wall+2.19),3.15,shift,0.142,2.41,0.153,white)
-          block(point,side*(wall+3.31),4.31,0,3.29,0.25,3.55,red,0,0,true)
-          block(point,side*(wall+3.46),3.17,0,1.94,1.64,2.2,shadow)
-          details.marshals(point,side)
-        }
+      if(!monza&&!glenSightline&&serial%47===17&&!straight&&clear(point,side*(wall+3.31),wall+2)){
+        block(point,side*(wall+3.31),1.09,0,2.78,2.46,3.06,concrete)
+        for(const shift of [-1.38,1.38])block(point,side*(wall+2.19),3.15,shift,0.142,2.41,0.153,white)
+        block(point,side*(wall+3.31),4.31,0,3.29,0.25,3.55,red,0,0,true)
+        block(point,side*(wall+3.46),3.17,0,1.94,1.64,2.2,shadow)
+        details.marshals(point,side)
       }
       if(track.id==='MC'&&side<0&&distance>=1540&&distance<=3000)continue
       if(track.id==='AZ'&&side>0&&distance>3950)continue

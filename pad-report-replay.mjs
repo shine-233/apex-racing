@@ -12,7 +12,7 @@ zeroed 统计校准值非零但回放输出为零的帧，mismatches 统计其�
 --advice 给出各通道第一次归零的时间、共用输入能否同时松开和曲线前的残余输入。先回正方向并完全松开踏板，再操作目标输入并立即导出报告。
 --steps 按 120 Hz 固定步长重放驾驶输入，起始余量为零。配合 --detail 查看每帧各步的输入，不模拟车辆运动。
 每次从新连接开始，首段可能需要回中或松开。缺少录制窗口前的状态，无法还原原比赛。
-转向按键与转向轴分别重放。混合设备的 drivingSteer 还表示按键优先后的转向输入。不包含键盘、振动或比赛物理。输出省略设备标识与文件路径。`
+转向按键与转向轴分别重放。混合设备的 drivingSteer 还表示按键优先后的转向输入。--advice 可同时解释报告中的马达响应记录。回放不触发振动，不包含键盘或比赛物理。输出省略设备标识与文件路径。`
 
 const fields=['steer','throttle','brake','hand']
 const within=(value,low,high)=>Number.isFinite(value)&&value>=low&&value<=high
@@ -190,6 +190,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
   if(paddles)summary.paddles={up:0,down:0,invalid:0,debounceMs:pads[0].profile.debounce}
   if(handSwitch)summary.handSwitch={active:0,invalid:0}
   if(steps)summary.steps={hz:120,count:0,withoutStep:0,clamped:0,left:0,right:0,turnTaps:0,drs:0}
+  if(steps&&pads[0].profile.steer!=='-')summary.steps.axisTaps=0
   if(steps&&paddles)summary.steps.paddles={up:0,down:0}
   if(steps&&handSwitch)summary.steps.handSwitch={active:0,taps:0}
   if(pedalsDisconnected)summary.pedalsDisconnected=true
@@ -235,7 +236,8 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
           if(result.steer<0)totals.left++
           if(result.steer>0)totals.right++
           if(result.drs)totals.drs++
-          const {steer,hand}=result
+          const {steer,steerNeutral,hand}=result
+          const axisTap=controls.keys.axisTap?.input===result
           if(handSwitch&&hand)totals.handSwitch.active++
           const request=result.paddle&&result.paddle!==lastDelivered?result.paddle.direction:0
           if(request){
@@ -248,7 +250,8 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
             row.steps.push(snapshot)
           }
           controls.keys.consumeHandbrake(result)
-          if(result.steer!==steer)totals.turnTaps++
+          if(axisTap)totals.axisTaps++
+          else if(result.steer!==steer||result.steerNeutral!==steerNeutral)totals.turnTaps++
           if(handSwitch&&hand&&!result.hand)totals.handSwitch.taps++
           lag=Math.max(0,lag-1/120)
         }
@@ -304,7 +307,33 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
 }
 
 let generation=0
-function playerAdvice(summary,{pads,turnKeys}){
+function vibrationAdvice(vibration){
+  if(!vibration)return []
+  const tips=[]
+  if(vibration.enabled===false)tips.push('路感振动已关闭。如需体验赛道反馈，请在手柄设置中开启。')
+  else if(vibration.strength===0)tips.push('驾驶振动强度为 0%。请调高强度后再体验模拟路感。')
+  else if(vibration.dualRumble===false&&vibration.triggerRumble===false&&vibration.pulse===false){
+    tips.push('浏览器未报告可用的振动接口。请核对当前手柄、驱动和浏览器支持。')
+  }
+  const labels={'trigger-rumble':'扳机接口','dual-rumble':'握把双马达',pulse:'单马达'}
+  for(const [type,name] of Object.entries(labels)){
+    const counts=vibration.responses?.[type]
+    if(!counts)continue
+    const count=field=>Number.isSafeInteger(counts[field])&&counts[field]>0?counts[field]:0
+    const failures=[]
+    for(const [field,title] of [['rejected','拒绝'],['timeout','超时'],['preempted','被中断']]){
+      if(count(field))failures.push(`${count(field)} 次${title}`)
+    }
+    if(failures.length){
+      const action=type==='trigger-rumble'?'请分别检查左右扳机的单侧试振。':'请保持游戏在前台，再试振并检查连接。'
+      tips.push(`${name}在本次连接中记录了 ${failures.join('、')}。${action}`)
+    }
+    const recovered=count('recovered')
+    if(recovered&&recovered<=count('complete'))tips.push(`${name}有 ${recovered} 次成功接替其他接口。这只表示驱动已响应，实际振感需要在手柄上确认。`)
+  }
+  return tips
+}
+function playerAdvice(summary,{pads,turnKeys},vibration){
   const names={steer:'转向',throttle:'油门',brake:'刹车',hand:'手刹'}
   const tips=[]
   const signalWarnings=new Set()
@@ -324,6 +353,7 @@ function playerAdvice(summary,{pads,turnKeys}){
   tips.push(...signalWarnings)
   const {duplicates,longGaps,maximumMs,interruptions}=summary.timing
   if(summary.steps?.turnTaps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.turnTaps} 次转向短按在松开后补入一次更新。可用 --steps --detail 对照按键与每步转向。`)
+  if(summary.steps?.axisTaps)tips.push(`按 120 Hz 重放时，转向轴有 ${summary.steps.axisTaps} 次短暂偏转在回正后补入一次更新。可用 --steps --detail 对照轴读数与每步转向。`)
   if(duplicates)tips.push(`有 ${duplicates} 帧与上一帧的采样时间相同，回放会保留读数，这些帧不会增加转向回正的稳定时间。`)
   if(longGaps)tips.push(`采样窗口内有 ${longGaps} 次间隔超过 250 毫秒，最长 ${Number(maximumMs.toFixed(2))} 毫秒。等待转向回正时，稳定时间会重新计算。`)
   else if(interruptions)tips.push(`本轮诊断曾有 ${interruptions} 次采样中断。当前曲线只包含中断后的窗口，无法据此判断手柄是否掉线。`)
@@ -399,6 +429,7 @@ function playerAdvice(summary,{pads,turnKeys}){
     }
     if(counts.mismatches)tips.push(`${name}另有 ${counts.mismatches} 帧与目标值不符。请用 --detail 对照逐帧结果，并核对游戏版本和标定设置。`)
   }
+  tips.push(...vibrationAdvice(vibration))
   if(!tips.length)tips.push('本次回放未检测到输入异常。如仍有异常，请在出现问题后两秒内导出新报告。')
   return tips
 }
@@ -435,7 +466,7 @@ async function replay(report,{detail=false,advice=false,steps=false}={}){
     summary.steps=driving.steps
     if(detail)for(const [index,row] of summary.timeline.entries())row.steps=driving.timeline[index].steps
   }
-  if(advice)summary.advice=playerAdvice(summary,decoded)
+  if(advice)summary.advice=playerAdvice(summary,decoded,report.vibration)
   if(!detail)delete summary.timeline
   return summary
 }

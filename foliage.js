@@ -342,7 +342,7 @@ export function foliage(scene,path,settings){
           for(let tuft=0;tuft<clumps;tuft++){
             const margin=toe?2.06+space*(tuft+random())/clumps:tuft%3===0?4.77+random()*0.4:2.06+random()*2.9
             if(track.id==='US5'&&margin>5.15-Math.max(railInset(point,side),railInset(next,side)))continue
-            if(mown)bankPosition(point,next,side,random(),margin,-.003,true)
+            if(mown)bankPosition(point,next,side,random(),margin,toe?-.005:-.003,true)
             else locate(random(),margin,-.012)
             if(!free(position,0.315,false))continue
             const grassHeight=(mown?.043:margin>4.64?0.21:0.093)*(0.69+growth*0.76)*(0.76+random()*0.67)

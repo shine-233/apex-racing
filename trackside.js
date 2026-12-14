@@ -1933,8 +1933,10 @@ function wallScuffs(scene,tiles,tires,buffer){
     if(sim.path.track.id==='US5'||concrete&&!guarded){
       const segment=Math.floor(position),ratio=position-segment
       const start=sim.path.get(segment),end=sim.path.get(segment+1)
-      const face=guarded?5.52-wallInset:concrete?5.506:5.445
-      const from=side*(start.width+face-railInset(start,side)),to=side*(end.width+face-railInset(end,side))
+      const field=side<0?'wallInsetLeft':'wallInsetRight'
+      const face=guarded?5.52:concrete?5.506:5.445
+      const from=side*(start.width+face-(guarded?start[field]:railInset(start,side)))
+      const to=side*(end.width+face-(guarded?end[field]:railInset(end,side)))
       const east=start.x+start.rx*from,south=start.z+start.rz*from,up=start.y-start.bank*from
       const across=end.x+end.rx*to-east,along=end.z+end.rz*to-south,rise=end.y-end.bank*to-up
       projector.set(east+across*ratio,up+rise*ratio+Math.min(.61,car.height*.31),south+along*ratio)
@@ -3537,6 +3539,17 @@ export function trackside(scene,path,settings,boards){
   posts.forEach((post,index)=>atlas.number(post,index))
   const blocked=new Set()
   const tireGrade=new T.Vector2(),tireBank=new T.Matrix4()
+  function tireOffset(station,side){
+    if(!glen)return 1
+    const center=position(station*step,side,0)
+    let alignment=1
+    for(const shift of [-1,1]){
+      const adjacent=position((station+shift)*step,side,0)
+      const east=adjacent.east-center.east,south=adjacent.south-center.south
+      alignment=Math.min(alignment,Math.abs(east*center.row.rz-south*center.row.rx)/Math.hypot(east,south))
+    }
+    return 1/Math.max(.5,alignment)
+  }
   const eifelProtection=track.id==='DE2'?new Set(['Schwedenkreuz','Aremberg','Adenauer Forst','Wehrseifen','Breidscheid','Bergwerk','Brünnchen','Pflanzgarten I','Hohenrain']):null
   for(const point of points){point.wallInsetLeft=railInset(point,-1);point.wallInsetRight=railInset(point,1)}
   for(const [index,mark] of turns.entries()){
@@ -3554,10 +3567,11 @@ export function trackside(scene,path,settings,boards){
       const key=station*3+side
       if(blocked.has(key)||tunnel(station*step))continue
       blocked.add(key)
-      const from=position(station*step,side,-0.572),to=position((station+1)*step,side,-0.572)
+      const firstOffset=tireOffset(station,side),lastOffset=tireOffset(station+1,side)
+      const from=position(station*step,side,-.572*firstOffset),to=position((station+1)*step,side,-.572*lastOffset)
       if(!glen&&(railInset(from.row,side)||railInset(to.row,side)))continue
       const across=to.east-from.east,along=to.south-from.south,span=Math.hypot(across,along)
-      if(span<1.33||span>6.51||Math.abs(to.up-from.up)>0.63)continue
+      if(span<1.33||span>(glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>0.63)continue
       const rubber=glen||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
       const units=Math.round(span/(rubber?0.681:1.374)),width=span/units
       const angle=-Math.atan2(across,-along)+from.row.yaw-side*Math.PI/2
@@ -3581,13 +3595,13 @@ export function trackside(scene,path,settings,boards){
         placed=true
       }
       if(placed){
-        from.row[field]=wallInset+railInset(from.row,side)
-        to.row[field]=wallInset+railInset(to.row,side)
+        from.row[field]=wallInset*firstOffset+railInset(from.row,side)
+        to.row[field]=wallInset*lastOffset+railInset(to.row,side)
         for(let offset=1;offset*step<6;offset++){
           const amount=wallInset*(1-T.MathUtils.smoothstep(offset*step,0,6))
           const before=get(station-offset),after=get(station+1+offset)
-          if(glen||!railInset(before,side))before[field]=Math.max(before[field],amount+railInset(before,side))
-          if(glen||!railInset(after,side))after[field]=Math.max(after[field],amount+railInset(after,side))
+          if(glen||!railInset(before,side))before[field]=Math.max(before[field],amount*firstOffset+railInset(before,side))
+          if(glen||!railInset(after,side))after[field]=Math.max(after[field],amount*lastOffset+railInset(after,side))
         }
       }
     }

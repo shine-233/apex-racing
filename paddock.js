@@ -4142,6 +4142,51 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     flag(point,center-4.53,25.79,2.61,5.23)
     camera(point,center-3.65,25.83,-4.02,-1)
   }
+  function parkLamp(point,side){
+    const mast=side*(wall+.78),lamp=side*(wall-.52),pitch=side*.29
+    const trim={...point,closeTrim:true}
+    terraceSupport()
+    piece(support,structure,point,mast,4.31,0,.169,11.891,.171,nickel)
+    block(point,mast,.052,0,.391,1.978,.413,stone)
+    block(point,mast,10.077,0,.258,.381,.262,slate)
+    beam(point,[mast,10.045,0],[lamp,10.309,0],.147,nickel)
+    block(point,lamp,10.218,0,.71,.217,1.388,slate,pitch)
+    const inset=(across,level,along,width,height,span,paint)=>{
+      const edge=lamp+across*Math.cos(pitch)-level*Math.sin(pitch),up=10.218+across*Math.sin(pitch)+level*Math.cos(pitch)
+      block(height<.03?trim:point,edge,up,along,width,height,span,paint,pitch)
+    }
+    inset(0,-.124,0,.582,.036,1.238,wet?0x9cabb5:0xe6e5d9)
+    if(!detail)return
+    for(const end of [-1,1]){
+      inset(end*.317,-.135,0,.051,.082,1.328,nickel)
+      inset(0,-.137,end*.643,.676,.084,.048,nickel)
+      beam(trim,[mast,9.39,0],[lamp+side*.413,10.212,end*.06],.068,slate)
+    }
+    for(let row=-3;row<=3;row++)inset(0,-.15,row*.156,.579,.021,.013,slate)
+    block(trim,mast+side*.136,1.481,0,.142,.478,.291,slate)
+    block(trim,mast+side*.214,1.478,0,.023,.424,.247,nickel)
+    block(trim,mast+side*.238,1.531,0,.026,.149,.038,black)
+    for(const height of [1.214,1.768,5.213,8.562])block(trim,mast,height,0,.204,.044,.204,slate)
+    block(trim,mast+side*.098,5.804,0,.019,8.208,.022,black)
+  }
+  let marshalNumber=0
+  function stationNumber(point,side){
+    const trim={...point,closeTrim:true}
+    const edge=side*(wall+3.91),level=4.192,along=-1.628
+    block(trim,edge,level,along,.779,.593,.079,ivory)
+    block(trim,edge,level+.257,along-.045,.771,.061,.021,rosso)
+    const segments=[119,36,93,109,46,107,123,37,127,111]
+    const label=String(++marshalNumber).padStart(2,'0')
+    for(let digit=0;digit<2;digit++){
+      const pattern=segments[Number(label[digit])],center=edge+(digit-.5)*.286
+      for(let bit=0;bit<7;bit++){
+        if(!(pattern&(1<<bit)))continue
+        const vertical=bit%3!==0,across=vertical?bit%3===1?-.095:.095:0
+        const rise=vertical?bit<3?.092:-.092:(1-bit/3)*.184
+        block(trim,center+across,level-.023+rise,along-.048,vertical?.043:.197,vertical?.177:.037,.019,black)
+      }
+    }
+  }
   function marshals(point,side){
     if(monza){
       terraceSupport()
@@ -4149,6 +4194,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       const fixture=(distance,level,along,width,height,span,color,casts=false)=>block(point,edge(distance),level,along,width,height,span,color,0,0,casts)
       fixture(3.31,2.196,0,2.996,.228,3.324,stone,true)
       fixture(3.31,4.552,0,3.29,.164,3.659,rosso,true)
+      if(detail)stationNumber(point,side)
       for(const end of [-1,1])fixture(4.52,3.39,end*1.005,.091,2.16,1.11,slate)
       fixture(4.52,4.381,0,.091,.178,.908,slate)
       fixture(1.968,2.796,0,.069,.966,3.122,slate)
@@ -4170,15 +4216,17 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       }
       for(const [band,paint] of [0x097353,ivory,rosso].entries())fixture(1.923,2.984,(band-1)*.976,.028,.193,.976,paint)
       if(detail){
-        fixture(3.989,2.729,.819,.752,.838,.902,black)
-        for(const height of [2.35,3.12])fixture(3.989,height,.819,.788,.056,.921,nickel)
-        fixture(4.252,4.986,1.283,.057,.884,.058,slate)
-        fixture(4.252,4.654,1.283,.183,.116,.191,nickel)
-        for(let row=0;row<7;row++)fixture(4.973,2.196-row*.299,0,.113,.042,.619,nickel)
+        const trim={...point,closeTrim:true}
+        const fitting=(distance,level,along,width,height,span,color)=>block(trim,edge(distance),level,along,width,height,span,color)
+        fitting(3.989,2.729,.819,.752,.838,.902,black)
+        for(const height of [2.35,3.12])fitting(3.989,height,.819,.788,.056,.921,nickel)
+        fitting(4.252,4.986,1.283,.057,.884,.058,slate)
+        fitting(4.252,4.654,1.283,.183,.116,.191,nickel)
+        for(let row=0;row<10;row++)fitting(4.973,2.196-row*.289,0,.103,.042,.619,nickel)
         for(const end of [-1,1]){
-          fixture(4.973,1.751,.308*end,.061,3.172,.061,ivory)
-          fixture(4.881,2.196,.308*end,.264,.071,.071,slate)
-          fixture(4.741,3.291,.348*end,.533,.071,.224,slate)
+          fitting(4.973,1.223,.308*end,.061,4.228,.061,ivory)
+          fitting(4.881,2.196,.308*end,.264,.071,.071,slate)
+          fitting(4.741,3.291,.348*end,.533,.071,.224,slate)
         }
       }
       for(const shift of [-.65,.67])person(point,edge(2.576),2.314,shift,-side,0xe86126,shift<0?0:2)
@@ -4191,5 +4239,5 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     if(apron?.userData.rainClock)apron.userData.rainClock.value=fanClock.value
     feed.update(sim)
   }
-  return {tribune,terrace,stairs,pit,loadingBay,serviceBay,estorilTechnical,castelletAnnex,neversSuites,highveldDeck,walkway,control,marshals,canopy,sakhirSuites,trioval,paperclip,glenPits,lagunaPits,motodrom,classicPits,harbourPits,eifelStand,enduranceSeats,enduranceStand,cornicheStand,floodlights,marinaLights,marinaSuite,plazaSuite,monzaBox,montrealPaddock,podium,flag,contact,person,camera,deckLights,wind:cloth.wind,screen,screenFace:feed.material,fans,crew,aimCar}
+  return {tribune,terrace,stairs,pit,loadingBay,serviceBay,estorilTechnical,castelletAnnex,neversSuites,highveldDeck,walkway,control,marshals,parkLamp,canopy,sakhirSuites,trioval,paperclip,glenPits,lagunaPits,motodrom,classicPits,harbourPits,eifelStand,enduranceSeats,enduranceStand,cornicheStand,floodlights,marinaLights,marinaSuite,plazaSuite,monzaBox,montrealPaddock,podium,flag,contact,person,camera,deckLights,wind:cloth.wind,screen,screenFace:feed.material,fans,crew,aimCar}
 }

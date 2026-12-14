@@ -318,6 +318,190 @@ try{
   }
   for(const effect of ['abs','tc'])assert.deepEqual(await physicsBurst(effect,5,2,'release'),[])
   console.log('Single physics-step road pulses match at all 126 phases across 20–120 Hz without stale or duplicate effects')
+
+  const {Drive,wallClearance}=await import('./drive.js')
+  const {route,tracks,cars}=await import('./catalog.js')
+  const monza=route(tracks.find(track=>track.id==='IT'))
+  const roggia=monza.track.landmarks.find(corner=>corner.turn===5)
+  const gt3=cars.find(car=>car.id===33)
+  nodes.hud={hidden:false}
+  pad.buttons[6].value=pad.buttons[7].value=0
+  let reference
+  for(const rate of [120,20,24,30,40,50,60,72,75,90,100,144,165,200,240,360])for(let phase=1;phase<=12;phase++){
+    const sim=new Drive(monza,gt3,{assist:false,stability:true,wet:false})
+    sim.totalIndex=Math.floor((roggia.distance-15)/monza.step);sim.reset(true)
+    sim.started=true;sim.speed=42;sim.side=sim.road.width+2.26
+    sim.x+=sim.side*sim.road.rx;sim.z+=sim.side*sim.road.rz
+    roadPulses.length=0;now+=160;poll(()=>{},gt3)
+    let lag=0,steps=0,elapsed=phase/(12*rate)
+    while(steps<15){
+      now+=elapsed*1000;lag+=elapsed;elapsed=1/rate
+      const input=poll(()=>{},gt3)
+      while(lag+1e-10>=1/120){
+        sim.tick(1/120,input);steps++
+        if(lag+1e-10>=2/120){
+          const peaks=()=>sim.wheels.map(wheel=>[wheel.rimSoundPeak,wheel.rimStrikePeak,wheel.curbPeak])
+          const before=peaks()
+          sampleRoadFeedback(sim,lag-1/120)
+          assert.deepEqual(peaks(),before)
+        }
+        keys.consumeHandbrake(input);lag=Math.max(0,lag-1/120)
+      }
+      feedback(sim)
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    const label=`Monza Roggia GT3 RS ${rate} Hz phase ${phase}/12`
+    assert.equal(roadPulses.length,1,label)
+    const pulse=roadPulses[0]
+    reference??=pulse
+    assert.equal(pulse.duration,reference.duration,label)
+    assert(pulse.weakMagnitude>0.4&&Math.abs(pulse.weakMagnitude-reference.weakMagnitude)<0.01,label)
+  }
+  console.log('Monza Roggia GT3 RS kerb triggered one consistent motor pulse across 192 render phases at 20–360 Hz')
+
+  for(const side of [-1,1])for(const closing of [1.5,3.2,11])for(let count=1;count<=6;count++){
+    const sim=new Drive(monza,gt3,{assist:false,stability:true,wet:false,damage:true})
+    const {margin}=wallClearance(monza,gt3,sim.index,0,side,0)
+    const distance=side*(margin-0.003)-sim.side
+    sim.x+=distance*sim.road.rx;sim.z+=distance*sim.road.rz
+    sim.started=true;sim.speed=15;sim.lat=side*closing
+    roadPulses.length=0;now+=160;poll(()=>{},gt3);feedback(sim)
+    let peak=0
+    for(let frame=0;frame<3;frame++){
+      now+=count*1000/120
+      const input=poll(()=>{},gt3)
+      for(let step=1;step<=count;step++){
+        sim.tick(1/120,input);keys.consumeHandbrake(input)
+        peak=Math.max(peak,sim.impact)
+        if(step<count)sampleRoadFeedback(sim,(count-step)/120)
+      }
+      feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+    }
+    const label=`Monza wall ${side} ${closing} m/s at ${120/count} Hz`
+    assert(peak>0.08,label)
+    assert.equal(roadPulses.length,1,label)
+    assert.equal(roadPulses[0].duration,110,label)
+    const {strongMagnitude,weakMagnitude}=roadPulses[0]
+    assert.equal(Math.max(strongMagnitude,weakMagnitude),peak*0.75,label)
+    assert((weakMagnitude-strongMagnitude)*side>peak*0.25,label)
+  }
+  console.log('GT3 RS wall impact peaks and directions match across 36 combinations of sides, speeds and render rates')
+
+  const hit=(right,speed=9,wall=false,clock=2)=>({right,speed,wall,clock})
+  const sidePulse=(contact,priorContacts=[])=>drivingPulse({speed:20,clock:2,impact:0.6,car:{width:2},damage:{contact,priorContacts}}, {},0,1)
+  const left=sidePulse(hit(-1)),right=sidePulse(hit(1))
+  assert.equal(left.strong,right.weak);assert.equal(left.weak,right.strong)
+  assert(left.strong>left.weak&&left.simpleDuration<110&&right.simpleDuration>110)
+  assert.deepEqual(sidePulse(hit(1,6,true)),right)
+  assert.deepEqual(sidePulse(hit(-1,1,true),[{contact:hit(1)}]),right)
+  const center=sidePulse(hit(0))
+  assert.deepEqual(sidePulse(hit(1,9,false,1.8)),center)
+  assert.deepEqual(sidePulse(hit(1,1)),center)
+  assert.deepEqual(sidePulse(hit(NaN)),center)
+  for(const first of [-1,1])for(const stronger of [false,true]){
+    const state={pending:true}
+    const send=(side,clock,impact)=>drivingPulse({speed:20,clock,impact,car:{width:2},damage:{contact:hit(side,impact*10,true,clock)}},state,clock*1000,1)
+    assert.equal(send(first,1,0.6),null)
+    assert.equal(send(first,1.1,0.3),null)
+    assert.equal(send(-first,1.15,stronger?0.8:0.5),null)
+    state.pending=false
+    const queued=send(0,1.2,0)
+    const expected=stronger?-first:first
+    assert.equal(queued.source,expected<0?'左侧碰撞':'右侧碰撞')
+    assert.equal(Math.max(queued.strong,queued.weak),stronger?0.8:0.6)
+  }
+  console.log('Wall and vehicle impacts use the matching contact at the current physics step')
+
+  const singleMotor=[]
+  pad.vibrationActuator={async pulse(level,duration){singleMotor.push({level,duration});return true}}
+  for(const car of cars)for(const side of [-1,1])for(const damage of [false,true]){
+    const sim=new Drive(monza,car,{race:true,wet:false,damage})
+    sim.rivals.length=1
+    const rival=sim.rivals[0]
+    sim.traffic=[rival,sim.player]
+    Object.assign(rival,{distance:0,side:side*(car.width-0.04),speed:24,plan:2,target:side*car.width})
+    Object.assign(sim,{clock:1,speed:30,lat:side*8,started:true})
+    sim.updateOpponents(1/120)
+    const label=`${car.name} side ${side} damage ${damage}`
+    assert(sim.impact>0.08&&sim.damage.contact.right*side>0,label)
+    const pulse=drivingPulse(sim,{},now,0.75)
+    assert.equal(pulse.source,side<0?'左侧碰撞':'右侧碰撞',label)
+    assert((pulse.weak-pulse.strong)*side>0,label)
+    singleMotor.length=0;now+=160;poll(()=>{},car);feedback(sim)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(singleMotor.length,1,label)
+    assert.equal(singleMotor[0].duration,side<0?84:136,label)
+    assert(Math.abs(singleMotor[0].level-sim.impact*0.75)<1e-6,label)
+  }
+  console.log(`Directional grip and single motor pulses matched ${cars.length*4} vehicle contacts with damage on and off`)
+
+  async function queuedCollision(mode,wait){
+    const sim={started:true,speed:17,clock:0,impact:0,resetSerial:1,wheels:[]}
+    const pulses=[]
+    let complete
+    pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+      if(!settings.duration)return Promise.resolve('complete')
+      pulses.push(settings)
+      if(pulses.length===1)return new Promise(resolve=>{complete=resolve})
+      return Promise.resolve('complete')
+    }}
+    now+=160;poll(()=>{});feedback(sim)
+    const start=now
+    async function render(time){
+      now=start+time;sim.clock=time/1000
+      poll(()=>{});feedback(sim)
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    sim.impact=0.45;await render(10)
+    now=start+60;sim.clock=0.02;sim.impact=0.9
+    sim.car=gt3;sim.damage={contact:hit(1,9,true,sim.clock)}
+    sampleRoadFeedback(sim,0.04)
+    sim.impact=0.78;await render(60)
+    assert.equal(pulses.length,1)
+    if(mode==='reset')sim.resetSerial++
+    if(mode==='pause')nodes.dialog.open=true
+    if(mode==='disconnect')pad.connected=false
+    sim.impact=0;await render(150)
+    nodes.dialog.open=false;pad.connected=true
+    complete('complete');await new Promise(resolve=>setImmediate(resolve))
+    await render(269)
+    assert.equal(pulses.length,1)
+    await render(20+wait)
+    return pulses.slice(1)
+  }
+  const delayed=await queuedCollision('active',300)
+  assert.equal(delayed.length,1)
+  assert.equal(delayed[0].weakMagnitude,0.9*0.75)
+  assert(delayed[0].strongMagnitude<delayed[0].weakMagnitude)
+  assert.deepEqual(await queuedCollision('active',301),[])
+  for(const mode of ['reset','pause','disconnect'])assert.deepEqual(await queuedCollision(mode,260),[],mode)
+  console.log('Queued collisions expire from their physics step and clear on reset, pause or disconnect')
+
+  for(const delay of [300,301,600]){
+    const sent=[]
+    let refuse
+    pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+      sent.push(['dual',settings.duration])
+      if(sent.length===1)return new Promise(resolve=>{refuse=resolve})
+      return Promise.resolve('complete')
+    },async pulse(level,duration){sent.push(['pulse',duration]);return true}}
+    const sim={clock:0,speed:18,started:true,impact:0.7,wheels:[]}
+    now+=160;poll(()=>{});feedback(sim)
+    const start=now
+    for(let elapsed=100;elapsed<delay;elapsed+=100){
+      now=start+elapsed;sim.clock=elapsed/1000;sim.impact=Math.max(0,0.7-sim.clock*3)
+      poll(()=>{});feedback(sim)
+    }
+    now=start+delay;refuse('not-supported')
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(sent,delay===300?[['dual',110],['pulse',110]]:[['dual',110]])
+    now+=20;sim.clock=(delay+20)/1000;sim.impact=0.8
+    poll(()=>{});feedback(sim)
+    assert.deepEqual(sent.at(-1),['dual',110])
+    assert.equal(sent.length,delay===300?3:2)
+    await new Promise(resolve=>setImmediate(resolve))
+  }
+  console.log('A delayed driver rejection never repeats an expired collision or suppresses a fresh one')
 }finally{
   for(const [name,descriptor] of descriptors){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

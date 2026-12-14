@@ -1260,8 +1260,12 @@ const toeCenter={east:230,south:1296}
 export function toeMeadow(east,south){
   const across=east-toeCenter.east
   const depth=south-T.MathUtils.clamp(south,toeCenter.south-74,toeCenter.south)
-  if(Math.abs(across)>115||Math.abs(depth)>115)return Infinity
-  return Math.hypot(across,depth)-65
+  if(Math.abs(across)>115||Math.abs(depth)>150)return Infinity
+  const inside=Math.hypot(across,depth)-65
+  if(south<1290||east<194)return inside
+  const approach=Math.hypot(east-286,south-T.MathUtils.clamp(south,1311,1362))-24
+  const bend=Math.hypot(east-269,south-1379)-38
+  return Math.min(inside,approach,bend)
 }
 
 export function toeMowing(material){
@@ -1889,6 +1893,14 @@ function hairpinGarden(scene,path,land,settings){
   const palm=new T.InstancedMesh(trees,material,1)
   const matrix=new T.Matrix4().makeScale(.75,.81,.75).setPosition(east,level+.16,south)
   palm.setMatrixAt(0,matrix);palm.name='monaco-hairpin-palm'
+  if(detail){
+    const depth=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,map:material.map,alphaTest:material.alphaTest,side:T.DoubleSide})
+    depth.customProgramCacheKey=()=>'hairpin-frond-depth'
+    depth.onBeforeCompile=material.onBeforeCompile
+    material.addEventListener('dispose',()=>depth.dispose())
+    palm.customDepthMaterial=depth
+    palm.castShadow=true;palm.receiveShadow=true
+  }
   scene.add(planter,palm)
 }
 
@@ -6003,8 +6015,9 @@ function ridges(scene,path,settings,noise,land){
       const skyline=panorama&&layer===0?panorama(east,south):null
       const summit=skyline?.height??0
       const shift=skyline?(radius/skyline.distance-radius/range)*smooth(.009,.025,summit):0
-      const level=survey?(heights[column]-survey.origin[2]+(fold-.5)*13+(ridge(5)-.5)*8)/distance:
+      const crestLevel=survey?(heights[column]-survey.origin[2]+(fold-.5)*13+(ridge(5)-.5)*8)/distance:
         Math.max(altitude*shape*(1-layer*0.22)*exposure,summit*(.978+.042*fold))
+      const level=settings.wet?Math.max(crestLevel,.052+.156*smooth(-.52,.14,facing)):crestLevel
       const lateral=south*sun.x-east*sun.z,front=-east*sun.x-south*sun.z
       const grade=survey&&terrainDetail?(heights[(column+3)%steps]-heights[(column-3+steps)%steps])*steps/(6*tau*distance):0
       const slope=terrainDetail?(ridge(47)-.5)*1.34+(broad-.5)*.68-T.MathUtils.clamp(grade*1.5,-.95,.95):0
@@ -6036,17 +6049,19 @@ function ridges(scene,path,settings,noise,land){
           const brightness=1+.078*haze*Math.max(0,light)-shadow*.18
           color.r*=brightness-shadow*.052;color.g*=brightness;color.b*=brightness+shadow*.07
         }
-        if(settings.wet){
-          const mist=smooth(.04,.84,ratio)*(.48+.24*ravine)
-          color.copy(bottom).lerp(crest,mist*.14).multiplyScalar(1.-mist*(.19+.046*fold))
-        }
         const site=column*(rows+1)+row
+        const elevation=level*ratio-(survey?.14:.049)*(1-ratio)
+        if(settings.wet){
+          const mist=smooth(.041,.174,elevation)*(.48+.24*ravine)
+          color.copy(bottom).lerp(crest,mist*.14).multiplyScalar(1.-mist*(.19+.046*fold))
+          const fade=Math.min(.098,level*.48)
+          colors[site*channels+3]=1-smooth(fade,level,elevation)
+        }
         positions[site*3]=east*radius
-        positions[site*3+1]=(level*ratio-(survey?.14:.049)*(1-ratio))*radius
+        positions[site*3+1]=elevation*radius
         positions[site*3+2]=south*radius
         if(offsets)offsets[site]=shift
         color.toArray(colors,site*channels)
-        if(settings.wet)colors[site*channels+3]=1-smooth(.46,1,ratio)
         if(row){
           const next=(column+1)%steps*(rows+1)+row
           indices[cursor++]=next;indices[cursor++]=next-1;indices[cursor++]=site

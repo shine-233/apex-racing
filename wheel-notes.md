@@ -53,6 +53,8 @@ NSX-R 的前 298 × 35 毫米、后 303 × 29 毫米制动盘和前六后四活�
 
 拉力车按不同外形分开建模。GR Yaris Rally1 的细密轮辐参考 [OZ Superturismo TGR-WRT](https://www.ozracing.com/alloy-wheels/oz-racing/sport/Superturismo-TGR-WRT) 的多辐形式。Delta Integrale 的白色平盘和两组红色短条参考 [OZ Rally Racing](https://www.ozracing.com/alloy-wheels/oz-racing/sport/rally-racing) 的历史设计。Impreza WRC 采用带纵筋的金色轮辐，Quattro S1 使用成对倾斜的轮辐和外圈紧固件。这些设计没有核对具体赛事和底盘编号。OZ 页面列出的是现代产品，未用于推断拉力赛车的安装尺寸。
 
+[丰田 2024 款 GR Yaris Rally1 资料](https://toyotagazooracing.com/wrc/cars/2024/)介绍铺装路面使用 18 英寸轮胎和 370 毫米制动盘。游戏选用[倍耐力 P Zero RA](https://www.pirelli.com/tyres/en-ww/motorsport/car/rally/products/p-zero-ra)铺装胎，未核实特定分站的配方。该系列标称 235/40 R18，厂商给出的实际断面宽度为 225 毫米，外径 650 毫米，胎面宽度 210 毫米。模型将胎面边缘设在胎冠下降 1 毫米的位置，保留此前估算的 1,590 毫米轮距。[产品展示图](https://tyre24.pirelli.com/motorsport/assets/motorsport/products/pirelli-motorsport-car-rally-catalogo-PZeroRA.png)显示两道主沟和四排长短不等的横槽。沟深 5.3 毫米、沟底宽 5.5 毫米、每排 56 组切槽均为视觉估计，主沟位置按图片透视推算。
+
 ## 轮毂紧固件
 
 以下孔距（PCD，单位毫米）参考 Wheel Fitment 的车系数据。性能版、特殊年份和地区差异尚未逐项核实。螺栓头和螺母有不同的端面与倒角，六角对边、露出长度及垫圈均为估算。未列出的非中锁轮组保持 102 毫米估算孔距。
@@ -204,7 +206,7 @@ GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.
 
 [保时捷澳洲 659 马力版 Cayenne Turbo GT 的技术说明](https://newsroom.porsche.com/en_AU/2023/products/porsche-cayenne-product-highlights-34078.html)列明 22 英寸轮圈，前 10.5J、后 11.5J，碳陶盘前 441 × 40、后 410 × 32 毫米，黄色卡钳前十后四活塞，前胎 285/40 ZR22 XL、后胎 315/35 ZR22 XL。配胎品牌与轮圈配色参考[首发款](https://newsroom.porsche.com/en/2021/products/porsche-cayenne-turbo-gt-24947.html)的倍耐力 P Zero Corsa 和 Neodyme 色。
 
-[Range Rover Sport SV](https://www.caranddriver.com/land-rover/range-rover-sport-sv) 采用选装碳陶制动盘，前后直径按媒体的 17.3、15.3 英寸取近似值 440、390 毫米。轮胎规格仍为估计值。
+[Range Rover Sport SV](https://www.caranddriver.com/land-rover/range-rover-sport-sv) 采用选装碳陶制动盘，前后直径按媒体的 17.3、15.3 英寸取近似值 440、390 毫米。该篇试驾报道提及米其林四季胎。游戏选取[米其林 Pilot Sport All Season 4 规格页](https://www.michelinman.com/auto/tires/michelin-pilot-sport-a-s-4)的两款 Acoustic ROV 轮胎，前 285/40 R23 111Y XL，后 305/35 R23 114Y XL。网页展示图对应 245/40 ZR18，按图估算四条主沟间距、内侧三排横槽、中央斜槽和外侧带圆弧的刀槽。沟深 7 毫米、槽底宽度 10、9.5、8.5、7.5 毫米及每周 72 组均为造型估计。未核实 23 英寸版本胎模的具体差异。
 
 [小米 SU7 Ultra](https://www.xiaomiev.com/ultra) 采用赛道套装的 21 英寸 U 形锻造轮圈、倍耐力 P ZERO TROFEO RS 半热熔胎与前六后四活塞制动卡钳。官网说明半热熔胎需另行安装。五组轮辐、深灰色轮圈、黄线和黄色卡钳参考[原厂制动系统展示图](https://s1.xiaomiev.com/activity-outer-assets/0328/images/su7_ultra_20250227/pc/23-1.jpg)。轮辐截面、饰线宽度、前后轮尺寸及制动盘直径沿用程序估算。主沟和切槽与 Taycan 的 Trofeo RS 共享程序轮廓，未取得小米专用版本胎模。
 
@@ -220,13 +222,13 @@ GR Yaris Rally1、Impreza WRC、Quattro S1 和 Delta Integrale 采用 16 或 18 
 
 轮胎的可见表面和投影深度共用一套接地变形。轮载、失压程度和滚动半径控制胎冠压平和胎壁外鼓，离地时关闭附加接地阴影和形变。远景胎采用近似的湿润、磨耗、泥渍和雨胎排水沟。现代方程式另有外侧双环，和近景共用干胎配色，换雨胎时转为蓝色。轮位独立更新并向湿路倒影提供配方、湿度、泥渍和下沉量。
 
-远景胎与近景胎根据相同的接地长度和滚动前轮胎半径计算接地弦高。公路胎按近景胎纹配置显示三条或四条主沟，赛车雨胎按同款近景轮胎显示四条或六条主沟。远景排水沟仅在片元着色器中计算遮蔽，槽宽小于单个像素时按覆盖比例减弱，随磨耗逐渐降低对比度。
+远景胎与近景胎根据相同的接地长度和滚动前轮胎半径计算接地弦高。公路胎按近景胎纹配置显示两至四条主沟，赛车雨胎按同款近景轮胎显示四条或六条主沟。远景排水沟仅在片元着色器中计算遮蔽，槽宽小于单个像素时按覆盖比例减弱，随磨耗逐渐降低对比度。
 
 `node wheel-check.cjs --distant` 在 Node 中逐车检查共享几何、法线、轮位、轮胎着色器参数、离地、干湿换胎、热盘发光及冷却复位。按各轮位 24 条轴向射线抽样检查盘帽外圈的覆盖。四轮去重几何缓冲上限取 48 KiB，不包括材质、对象和渲染器开销。
 
 `node wheel-check.cjs --road-channels` 在 Node 中生成所有公路轮胎的近景几何，与远景着色器的逐槽位置、深度和宽度核对，并检查每条主沟的八个磨耗指示块、贴图坐标次序及左右轮几何和贴图复用。此项不绘制像素，胎肩切槽和胎壁字样由浏览器专项另行采样。
 
-近景轮胎采用 32 位浮点顶点位置。公路胎、比赛胎及现代方程式干湿胎胎冠的法线和纹理坐标分别采用归一化的 16 位有符号和无符号整数。现代方程式独立胎壁保留浮点属性。按每台车单独去重后合计，156 条公路胎的几何属性与索引由 19,392,000 字节降至 14,948,400 字节，周向坐标最大偏差低于 0.016 纹素。统计不含纹理、对象、临时数组和驱动开销。
+近景轮胎采用 32 位浮点顶点位置。公路胎、比赛胎及现代方程式干湿胎胎冠的法线和纹理坐标分别采用归一化的 16 位有符号和无符号整数。现代方程式独立胎壁保留浮点属性。按每台车单独去重后合计，156 条公路胎与铺装拉力胎的几何属性与索引由 19,307,136 字节降至 14,882,856 字节，周向坐标最大偏差低于 0.016 纹素。统计不含纹理、对象、临时数组和驱动开销。
 
 程序橡胶底纹按每行 16 档颜色查表，保留原来的随机数序列。专项检查将一张 2048 × 512 基础图的 4,194,304 字节与原逐像素计算结果进行比对。
 
@@ -259,6 +261,12 @@ AMG ONE 和 GT3 RS 的 Cup 2 R 另参考[米其林 325/30 ZR21 108Y XL N0 展示
 [《Car and Driver》测试的 2021 Model S Plaid](https://www.caranddriver.com/reviews/a38413754/2021-tesla-model-s-plaid-by-the-numbers/)选装 21 英寸轮圈，前 265/35 R21、后 295/30 R21。前后通风盘直径分别为 15 和 14.4 英寸，换算为 381 和 365.76 毫米。轮辐采用深灰色双支弯曲截面，制动盘保留完整摩擦面。卡钳外形和活塞凸台为近似表现。两款电动轿车均用车身宽度减去胎宽和两侧各 25 毫米余量估计轮距。
 
 MX-5 的 205/45 R17 84W 胎纹参照[普利司通 Potenza S001](https://tires.bridgestone.com/en-us/tires/automotive/potenza/s001)的[正视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-90-full-web-global-consumer?wid=750&fmt=jpg)与[斜视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-60-full-web-global-consumer?wid=750&fmt=jpg)。四道主沟由内向外的沟底宽度取 3、8、8 和 7 毫米。每圈两侧胎肩各 60 条切槽，两条胎肋各有 30 条弧形槽，内侧胎肋另有短细槽。照片未标明轮胎规格，沟宽、沟深、槽数和位置按比例估计。
+
+Golf GTI 的 235/35 R19 91Y + 胎纹参考[普利司通 Potenza S005](https://tires.bridgestone.com/en-us/tires/automotive/potenza/s005)的[正视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s005-90-full-web-global-consumer?wid=750&fmt=jpg)。四道主沟沟底宽度依次取 9、9、8、9 毫米。每圈两侧胎肩各排 60 条切槽，三条胎肋各有 60 条错开的细斜槽。
+
+MINI Cooper S 的 215/40 R18 89Y ★ 胎纹参考[倍耐力 Cinturato P7](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/cinturato-p7)的[正面](https://tyre24.pirelli.com/dynamic_engine/assets/global/cinturato-P7-front-1505470083073.jpg)和[局部特写](https://tyre24.pirelli.com/staticfolder/Tyre/resources/gfx/v2/product-details/cinturato_P7_base.png)。主沟沟底宽度取 5、8、9、4 毫米。两侧胎肩各有 68 组宽槽与折角细槽，外肩宽槽和外侧主沟之间留有连续胎肋。两款轮胎的沟底宽度、槽数和槽位均为外观估计。图片没有注明车辆配套规格。
+
+Corolla 的 225/40 R18 88V 参考 [SimpleTire 的 Dunlop SP Sport 5000 规格及产品照片](https://simpletire.com/brands/dunlop-tires/sp-sport-5000)。两侧胎肩各 64 组宽窄交错切槽，中央胎肋布置 128 条斜槽。主沟沟底宽度取 5、5.5、5.5、5 毫米，中间两道轻微弯折的主沟简化成直沟。这些尺寸与切槽数量按图片估计，产品照片未注明配套车型。
 
 ## 模型与物理的衔接
 

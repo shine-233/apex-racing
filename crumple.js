@@ -4,6 +4,7 @@ import {damagedFlow,rainfallWind,shelter} from './weather-cover.js'
 import {finishMoisture,updateSurfaceWater,windshieldProjector} from './vehicle-finish.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {concreteWall,speedwayWall,guardrailPaint} from './surface.js'
+import {wallTyre} from './wheel-contact.js'
 
 const edge=(value,start,end)=>T.MathUtils.smoothstep(value,start,end)
 const sprayAt=(spray,right,forward)=>spray?T.MathUtils.lerp(spray[0],spray[1],edge(right,-.54,.54))*(1-edge(-forward,-.22,.72)):0
@@ -1576,6 +1577,7 @@ export function deformation(body,car){
     washResidue(sim,rival,elapsed)
     if(fresh&&hit.wall&&hit.speed>1.85){
       const {forward,right,normalForward,normalRight,slideForward,slideRight}=hit
+      if(hit.tyreFirst??wallTyre(car,vehicle,forward,right))return
       const slide=slideForward*normalRight-slideRight*normalForward
       const exposure=.072*edge(hit.speed,1.85,8)
       markWall(sim,rival,hit.pose??vehicle,forward,right,normalForward,normalRight,slide,exposure)
@@ -1588,6 +1590,7 @@ export function deformation(body,car){
     const cosine=Math.cos(heading),sine=Math.sin(heading)
     const forward=contact.station*cosine+contact.projection*sine
     const right=contact.projection*cosine-contact.station*sine
+    if(wallTyre(car,vehicle,forward,right))return
     const normalForward=(sine+contact.slope*cosine)/contact.normal
     const normalRight=(cosine-contact.slope*sine)/contact.normal
     markWall(sim,rival,vehicle,forward,right,normalForward,normalRight,-contact.sliding,elapsed*contact.pressure)

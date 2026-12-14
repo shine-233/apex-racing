@@ -265,11 +265,10 @@ function glenWireMap(){
   return map
 }
 
-export function glenFence(scene,path,side,fence,shadow,quality){
+export function glenFence(scene,path,side,fence,shadow,quality,rows=barrierRows(path)[side]){
   const arc=quality>.8?glenCrown:glenCrown.filter((_,index)=>index%2===0)
   const profile=[{height:1.02,inset:0,length:-2.73},...arc]
   const positions=[],uv=[],indices=[],ropes=[],links=[]
-  const pitch=path.track.length/Math.round(path.track.length/glenWeave)
   for(let index=0;index<=path.count;index++){
     const post=glenPost(path,index,side)
     if(!post)continue
@@ -277,7 +276,7 @@ export function glenFence(scene,path,side,fence,shadow,quality){
     for(const [row,{height,inset,length}] of profile.entries()){
       const vertex=positions.length/3
       positions.push(post.east+across*inset,post.up+height,post.south+along*inset)
-      uv.push((length+3.75-glenTies[0])/glenWeave+1/6,index*path.step/pitch)
+      uv.push((length+3.75-glenTies[0])/glenWeave+1/6,rows[index].weave)
       if(!row||!index||!post.before)continue
       const prior=vertex-profile.length
       indices.push(prior-1,prior,vertex-1,prior,vertex,vertex-1)
@@ -288,6 +287,10 @@ export function glenFence(scene,path,side,fence,shadow,quality){
       if(index&&post.before)links.push(vertex-4,vertex-3,vertex,vertex-3,vertex+1,vertex)
     }
   }
+  return fenceMeshes(scene,fence,shadow,positions,uv,indices,ropes,links,`glen-fence-mesh-${side}`,`glen-fence-wire-${side}`)
+}
+
+function fenceMeshes(scene,fence,shadow,positions,uv,indices,ropes,links,netName,cableName){
   const surface=new T.BufferGeometry(),cables=new T.BufferGeometry()
   surface.setAttribute('position',new T.Float32BufferAttribute(positions,3))
   surface.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
@@ -295,9 +298,53 @@ export function glenFence(scene,path,side,fence,shadow,quality){
   cables.setAttribute('position',new T.Float32BufferAttribute(ropes,3))
   cables.setIndex(links);cables.computeVertexNormals()
   const mesh=add(scene,surface,fence),wire=add(scene,cables,shadow)
-  mesh.name=`glen-fence-mesh-${side}`
-  wire.name=`glen-fence-wire-${side}`
+  mesh.name=netName
+  wire.name=cableName
   return mesh
+}
+
+export function barrierRows(path){
+  const walls={}
+  const glen=path.track.id==='US5'
+  for(const side of [-1,1]){
+    const rows=path.points.map(point=>{
+      const offset=side*(point.width+5.52-railInset(point,side))
+      const top=glen?0:roadHeight(point,offset-.41*side,path.track.width+5.52)+4.52
+      return {east:point.x+point.rx*offset,up:roadHeight(point,offset,path.track.width+5.52),south:point.z+point.rz*offset,offset,point,top}
+    })
+    rows.push({...rows[0]})
+    let distance=0
+    for(const [serial,row] of rows.entries()){
+      if(serial){
+        const prior=rows[serial-1]
+        distance+=Math.hypot(row.east-prior.east,row.up-prior.up,row.south-prior.south)
+      }
+      row.distance=distance
+    }
+    const panels=Math.round(distance/(glen?12:25.6)),weaves=Math.round(distance/(glen?glenWeave:1.55))
+    for(const row of rows){
+      row.panel=row.distance/distance*panels
+      row.weave=row.distance/distance*weaves
+    }
+    walls[side]=rows
+  }
+  return walls
+}
+
+export function montereyFence(scene,side,rows,fence,shadow){
+  const positions=[],uv=[],indices=[],ropes=[],links=[]
+  for(const [index,{east,up,south,top,point,weave}] of rows.entries()){
+    const topEast=east-.41*side*point.rx,topSouth=south-.41*side*point.rz
+    const crown=Math.hypot(.41,top-up-3.75)
+    positions.push(east,up+1.02,south,east,up+3.75,south,topEast,top,topSouth)
+    uv.push(0,weave,2.73/1.55,weave,(2.73+crown)/1.55,weave)
+    ropes.push(east,up+3.71,south,east,up+3.76,south,topEast,top-.03,topSouth,topEast,top+.02,topSouth)
+    if(!index)continue
+    const base=(index-1)*3,lower=(index-1)*4
+    for(const start of [base,base+1])indices.push(start,start+1,start+3,start+1,start+4,start+3)
+    for(const start of [lower,lower+2])links.push(start,start+1,start+4,start+1,start+5,start+4)
+  }
+  return fenceMeshes(scene,fence,shadow,positions,uv,indices,ropes,links,`monterey-net-${side}`,`monterey-cable-${side}`)
 }
 
 function glenSteel(wet){
@@ -329,13 +376,24 @@ function glenSteel(wet){
         }
       }
     }
-    for(const along of [0,1024]){
-      context.fillStyle='#131a2364';context.fillRect(0,along,192,2.4)
-      context.fillStyle='#ffffff';context.fillRect(0,along+2.4,192,1.4)
-    }
   })
   map.wrapT=T.RepeatWrapping
-  const material=color=>new T.MeshStandardMaterial({color,map,metalness:.064,roughness:wet?.26:.51,side:T.DoubleSide})
+  function material(color){
+    const paint=new T.MeshStandardMaterial({color,map,metalness:.064,roughness:wet?.26:.51,side:T.DoubleSide})
+    paint.onBeforeCompile=shader=>{
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute float splice;
+        varying float spliceDistance;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        spliceDistance=splice;`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying float spliceDistance;`).replace('#include <color_fragment>',`#include <color_fragment>
+        float footprint=max(.0004,fwidth(spliceDistance));
+        float jointShade=1.-smoothstep(.005-footprint,.005+footprint,abs(spliceDistance));
+        float jointLip=1.-smoothstep(.002-footprint,.002+footprint,abs(spliceDistance-.008));
+        diffuseColor.rgb*=1.+(.26*jointLip-.41*jointShade)*(1.-smoothstep(.008,.045,footprint));`)
+    }
+    return paint
+  }
   const face=material(guardrailPaint('US5')),fold=material(0x316398)
   face.addEventListener('dispose',()=>map.dispose())
   return {face,fold}
@@ -458,7 +516,7 @@ function daytonaWall(length,monterey=false,wet=false,back=false,detail=false){
   return material
 }
 
-export function montereyCoping(scene,path,repeat,wet){
+export function montereyCoping(scene,path,walls,wet){
   const random=generator(11973)
   const map=texture(64,2048,context=>{
     const stain=context.createLinearGradient(0,0,64,0)
@@ -481,19 +539,18 @@ export function montereyCoping(scene,path,repeat,wet){
   map.wrapT=T.RepeatWrapping
   const material=new T.MeshStandardMaterial({map,bumpMap:map,bumpScale:.002,roughness:wet?.33:.78,side:T.DoubleSide})
   material.addEventListener('dispose',()=>map.dispose())
-  const {points,step,track,get}=path
+  const {points,track}=path
   const section=[[0,1],[.021,1.02],[.318,1.01],[.34,.99]]
   const vertices=[],uv=[],indices=[]
-  for(const side of [-1,1])for(const [index,point] of points.entries()){
+  for(const side of [-1,1])for(const index of points.keys()){
     for(let band=0;band<3;band++){
       const start=vertices.length/3
       for(const serial of [index,index+1]){
-        const row=serial===index?point:get(serial)
-        const edge=row.width+5.52-railInset(row,side)
+        const {point,offset,panel}=walls[side][serial]
         for(const [across,height] of [section[band],section[band+1]]){
-          const offset=side*(edge+across)
-          vertices.push(row.x+row.rx*offset,roadHeight(row,offset,track.width+5.52)+height,row.z+row.rz*offset)
-          uv.push(across/.34,serial*step/repeat)
+          const lateral=offset+side*across
+          vertices.push(point.x+point.rx*lateral,roadHeight(point,lateral,track.width+5.52)+height,point.z+point.rz*lateral)
+          uv.push(across/.34,panel)
         }
       }
       if(side>0)indices.push(start,start+1,start+2,start+1,start+3,start+2)
@@ -656,12 +713,14 @@ function bankLookup(toes){
 
 function fitHillsideBanks(path,banks,groundAt){
   const toes=new WeakMap()
-  const spa=path.track.id==='BE'
+  const spa=path.track.id==='BE',glen=path.track.id==='US5'
   for(const [side,mesh] of banks){
-    mesh.name=`${spa?'spa':'laguna'}-bank-${side}`
+    if(glen&&side>0)continue
+    mesh.name=`${spa?'spa':glen?'glen':'laguna'}-bank-${side}`
     const {position,uv}=mesh.geometry.attributes
     const {count,get,step}=path
     for(let index=0;index<count;index++){
+      if(glen&&(index*step<3204||index*step>3350))continue
       const point=get(index),outer=index*4+1,previous=((index+count-1)%count)*4+3
       const start=outer-1
       let radius=44
@@ -671,10 +730,10 @@ function fitHillsideBanks(path,banks,groundAt){
         if(closing>0)radius=Math.min(radius,.81/closing+Math.abs(offset)*step*.7)
       }
       const inner=Math.hypot(position.getX(start)-point.x,position.getZ(start)-point.z)
-      const span=Math.max(inner+3,radius+(point.width??path.track.width)-path.track.width)
+      const span=Math.max(inner+(glen?10:3),radius+(point.width??path.track.width)-path.track.width)
       const east=point.x+point.rx*side*span,south=point.z+point.rz*side*span
       const level=position.getY(outer),ground=groundAt(east,south)
-      if(!spa&&radius===44&&level-ground<.35)continue
+      if(!spa&&radius===44&&level-ground<.35&&(!glen||span-inner>10.01))continue
       const toe=spa?Math.min(position.getY(start)+.27*(span-inner),ground-.23):Math.min(level,ground-.38)
       if(!toes.has(point))toes.set(point,{})
       toes.get(point)[side]={east,south,height:toe,span}
@@ -1116,6 +1175,7 @@ export function racetrack(path,settings){
   const daytona=track.id==='US7',glen=track.id==='US5',suzuka=track.id==='JP'
   if(glen&&settings.quality>.8)toeMowing(turf)
   const glenRail=glen&&settings.quality>.8?glenSteel(wet):null
+  const walls=laguna||glen?barrierRows(path):null
   const railFace=glenRail?.face??(glen||suzuka?flat(guardrailPaint(track.id)):steel)
   const railFold=glenRail?.fold??(glen?flat(0x316398):suzuka?flat(0xb6bdc3):grey)
   if(glen||suzuka){
@@ -1142,8 +1202,10 @@ export function racetrack(path,settings){
   }
   const whiteBoundary=trackPaint(enamel,0xfffefa,wet,rubberMap)
   const yellowBoundary=daytona?trackPaint(enamel,0xffce23,wet,rubberMap):null
-  function ribbon(mat,inside,outside,low,high,repeat=12,filter=null,tint=null,across=1,project=offset){
+  function ribbon(mat,inside,outside,low,high,repeat=12,filter=null,tint=null,across=1,project=offset,wallRows=null){
     const vertices=[],uv=[],indices=[],colors=[]
+    const steelRows=glenRail&&(mat===railFace||mat===railFold)?walls[Math.sign(inside)]:null
+    const splices=steelRows?[]:null
     const stripe=mat===whiteBoundary||mat===yellowBoundary
     const sampleRoad=stripe?[]:null
     const span=stripe?1:Math.hypot(outside-inside,high-low)/repeat*across
@@ -1154,9 +1216,16 @@ export function racetrack(path,settings){
       if(filter&&!filter(point,index))continue
       const start=vertices.length/3,dist=index*step/repeat
       vertices.push(...project(point,inside,low),...project(point,outside,high),...project(next,inside,low),...project(next,outside,high))
-      if(glenRail&&(mat===railFace||mat===railFold)){
+      if(wallRows){
+        const from=wallRows[index].panel,to=wallRows[index+1].panel
+        uv.push(0,from,span,from,0,to,span,to)
+      }else if(steelRows){
         const begin=mat===railFold?0:.45,finish=mat===railFold ? .45 : 1
-        const from=dist+(Math.floor(low/.294)%2)*.5,to=from+step/repeat
+        const phase=(Math.floor(low/.294)%2)*.5
+        const from=steelRows[index].panel+phase,to=steelRows[index+1].panel+phase
+        const length=steelRows[index+1].distance-steelRows[index].distance
+        if(index%2)splices.push(-length,-length,0,0)
+        else splices.push(0,0,length,length)
         uv.push(begin,from,finish,from,begin,to,finish,to)
       }else if(glen&&mat===pebbles){
         const side=Math.sign(outside)
@@ -1181,6 +1250,7 @@ export function racetrack(path,settings){
     if(!indices.length)return
     const geo=new T.BufferGeometry();geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
     if(stripe)geo.setAttribute('sampleRoad',new T.Float32BufferAttribute(sampleRoad,2))
+    if(splices)geo.setAttribute('splice',new T.Float32BufferAttribute(splices,1))
     if(mat===falloff)geo.setAttribute('color',new T.Float32BufferAttribute(colors,4))
     else if(tint)geo.setAttribute('color',new T.Float32BufferAttribute(colors,3))
     geo.setIndex(indices);geo.computeVertexNormals()
@@ -1225,7 +1295,7 @@ export function racetrack(path,settings){
   const wallBacking=laguna?daytonaWall(panelLength,true,wet,true):null
   const sarthe=track.id==='FR'?sartheRoad(scene,path,asphalt,wet):null
   const wallTone=laguna?null:index=>[0xf2f3ef,0xf9fbfb,0xfffcf9,0xebece9,0xfafafa][Math.floor(index*step/5.8)%5]
-  if(detailedWall)montereyCoping(scene,path,panelLength,wet)
+  if(detailedWall)montereyCoping(scene,path,walls,wet)
   for(const side of [-1,1]){
     const edge=delta=>side*(width+delta)
     if(daytona||shortOval){
@@ -1300,9 +1370,9 @@ export function racetrack(path,settings){
     if(laguna||glen||track.id==='IT'||track.id==='BE')woodlandBanks.push([side,bank])
     if(concrete){
       const front=wall*side,back=(wall+.34)*side
-      ribbon(speedwayWall,front,front,-.09,detailedWall?1:1.02,panelLength,null,wallTone,1.338/1.11,barrier)
+      ribbon(speedwayWall,front,front,-.09,detailedWall?1:1.02,panelLength,null,wallTone,1.338/1.11,barrier,walls?.[side])
       if(!detailedWall)ribbon(white,front,back,1.02,1.01,12,null,null,1,barrier)
-      if(wallBacking)ribbon(wallBacking,back,back,-.15,detailedWall?.99:1.01,panelLength,null,wallTone,1.338/1.11,barrier)
+      if(wallBacking)ribbon(wallBacking,back,back,-.15,detailedWall?.99:1.01,panelLength,null,wallTone,1.338/1.11,barrier,walls[side])
       else ribbon(grey,back,back,-.15,1.01,12,null,null,1,barrier)
       if(montreal&&side>0){
         const exit=track.landmarks[13].exit
@@ -1326,19 +1396,17 @@ export function racetrack(path,settings){
       }
     }
     if(glen){
-      glenFence(scene,path,side,fence,shadow,settings.quality)
+      glenFence(scene,path,side,fence,shadow,settings.quality,walls[side])
       continue
     }
-    const lower=ribbon(fence,wall*side,wall*side,1.02,3.75,1.55,highFence,null,1,barrier)
-    const upper=ribbon(fence,wall*side,(wall-0.41)*side,3.75,4.52,1.55,highFence,null,1,barrier)
-    const cable=ribbon(shadow,wall*side,wall*side,3.71,3.76,12,highFence,null,1,barrier)
-    const crest=ribbon(shadow,(wall-0.41)*side,(wall-0.41)*side,4.49,4.54,12,highFence,null,1,barrier)
     if(laguna){
-      lower.name=`monterey-net-lower-${side}`
-      upper.name=`monterey-net-upper-${side}`
-      cable.name=`monterey-cable-lower-${side}`
-      crest.name=`monterey-cable-upper-${side}`
+      montereyFence(scene,side,walls[side],fence,shadow)
+      continue
     }
+    ribbon(fence,wall*side,wall*side,1.02,3.75,1.55,highFence,null,1,barrier)
+    ribbon(fence,wall*side,(wall-0.41)*side,3.75,4.52,1.55,highFence,null,1,barrier)
+    ribbon(shadow,wall*side,wall*side,3.71,3.76,12,highFence,null,1,barrier)
+    ribbon(shadow,(wall-0.41)*side,(wall-0.41)*side,4.49,4.54,12,highFence,null,1,barrier)
   }
   function paintGround(row,lateral,forward,length,depth,material){
     const strip=add(scene,new T.PlaneGeometry(length,depth),material,...offset(row,lateral,0.032))
@@ -1425,13 +1493,13 @@ export function racetrack(path,settings){
     for(let index=0;index<uv.count;index++)uv.setXY(index,uv.getX(index)*680,uv.getY(index)*842)
   }
   floor.rotation.x=-Math.PI/2
-  surroundings(scene,path,offset,wall,settings)
+  surroundings(scene,path,offset,wall,settings,laguna?walls:null)
   landmarks(scene,path,settings)
   const markers=laguna?(environment.montereyBoards??=[1,2,3,4].map(value=>environment.boardFace(value))):
     track.id==='IT'?(environment.monzaBoards??=[50,100,150].map(value=>environment.boardFace(value,false,true))):
     glen?(environment.glenBoards??=[100,200,300,400,500].map(value=>environment.boardFace(value,true))):boards
   trackside(scene,path,settings,markers)
-  const fitBanks=groundAt=>laguna||track.id==='BE'?fitHillsideBanks(path,woodlandBanks,groundAt):{forestFloor:woodlandFloor(woodlandBanks,groundAt)}
+  const fitBanks=groundAt=>laguna||glen||track.id==='BE'?fitHillsideBanks(path,woodlandBanks,groundAt):{forestFloor:woodlandFloor(woodlandBanks,groundAt)}
   terrain(scene,path,settings,woodlandBanks.length?fitBanks:null)
   foliage(scene,path,settings)
   if(kerbTiles.length){

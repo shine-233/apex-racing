@@ -1194,6 +1194,51 @@ function stackedContacts(car){
   geometry.dispose();material.dispose()
 }
 
+function openWheelBarrier(car){
+  if(car.type!=='F')return
+  const body=new Group(),paint=new MeshPhysicalMaterial(),half=car.width*.5
+  const geometry=surface(body,paint,[half,.32,0,half,.35,.02,half,.31,.05])
+  const rig=deformation(body,car),road={width:8,yaw:0}
+  const path={track:{id:'CA',length:5807,width:8},step:3,get:()=>road}
+  for(const side of [-1,1])for(const opponent of [false,true]){
+    const wheels=Array.from({length:4},(_,index)=>({front:index<2,offset:(index%2?1:-1)*(half-.16),tyreWidth:.32,steer:0,radius:.34}))
+    const sim={car,path,clock:0,settings:{damage:true},progress:0,yaw:0,lat:0}
+    const vehicle={wheels,road,speed:6,side:side*(8+5.48-half),sideSpeed:0,heading:0,distance:0}
+    const rival=opponent?vehicle:null
+    if(!opponent)Object.assign(sim,vehicle)
+    const state={total:.54,[side>0?'right':'left']:.54}
+    function strike(forward,tyreFirst){
+      const nose=forward===car.length*.5
+      state.contact={wall:true,tyreFirst,right:nose?0:side*half,forward,speed:10,slideForward:-18,slideRight:9,normalForward:nose?1:0,normalRight:nose?0:side}
+      rig.dent(state,sim,rival)
+      const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      paint.onBeforeCompile(shader)
+      return shader.uniforms.wallScrapes.value[nose?0:side>0?3:2]
+    }
+    for(const forward of [-car.base*.5,0,car.base*.5]){
+      const mark=strike(forward)
+      if(mark.z)throw Error('Exposed tyre deposited barrier paint on bodywork')
+      sim.clock+=.01;rig.dent(state,sim,rival)
+      if(mark.z)throw Error('Sustained tyre contact deposited barrier paint')
+    }
+    if(!strike(car.length*.5).z||!strike(car.base*.17).z)throw Error('Exposed tyres blocked a body scrape')
+    rig.restore()
+    const front=wheels[side>0?1:0],rear=wheels[side>0?3:2]
+    front.offset-=side*.09
+    if(strike(0).z)throw Error('Rear tyre contact ignored')
+    rear.offset-=side*.09
+    if(strike(0,true).z)throw Error('Rebounded wheel changed recorded scrape')
+    front.steer=side*.33
+    if(strike(0).z)throw Error('Turned front tyre contact ignored')
+    if(!strike(0,false).z)throw Error('Turned wheel erased recorded body contact')
+    rig.restore()
+    front.steer=0
+    if(!strike(0).z)throw Error('Inset tyres blocked a body scrape')
+    rig.restore()
+  }
+  geometry.dispose();paint.dispose()
+}
+
 function barrierHeight(car){
   const body=new Group(),material=new MeshPhysicalMaterial(),east=car.width*.5
   const geometry=surface(body,material,[east,.32,0,east,.35,.02,east,.31,.05])
@@ -1366,6 +1411,7 @@ export function checkPanels(car){
   paintCoordinates(car)
   meetingHeight(car)
   stackedContacts(car)
+  openWheelBarrier(car)
   barrierHeight(car)
   barrierLayers(car)
   barrierBoundary(car)

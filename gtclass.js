@@ -1,5 +1,5 @@
 import {BufferAttribute} from 'three'
-import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew,diffuserBlade} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -187,14 +187,15 @@ export function gtclass(config){
     const end=diffuser(ratio,0.965),offset=2*ratio-1
     return [mix(offset*0.53,end[0],along),mix(0.056,end[1],along**2),mix(axle+0.065,end[2],along)]
   }
-  grid(carbon,29,39,undertray)
+  const tray=grid(carbon,28,39,undertray)
+  tray.name='diffuser-floor'
   for(let index=-ribs;index<=ribs;index++){
     const rib=(along,ratio)=>{
-      const point=undertray(along,index/(2*ribs)+0.5)
+      const point=undertray(along,index*.489/ribs+0.5)
       point[1]=mix(0.054,point[1],ratio);point[2]+=0.037*(1-ratio)*along
       return point
     }
-    grid(carbon,9,7,rib);trim(grate,0.006,ratio=>rib(1,ratio),8)
+    diffuserBlade(kit,rib,Math.abs(index)===ribs?.009:.006,low,tray)
   }
   const grille=(along,ratio,push=0)=>{
     const across=2*along-1

@@ -1,3 +1,21 @@
+function gradeAhead(path,station){
+  const index=Math.floor(station),fraction=station-index
+  const grade=path.get(index).grade
+  return grade+(path.get(index+1).grade-grade)*fraction
+}
+
+export function driverPitch(sim){
+  const {speed,path,road,progress,yaw}=sim
+  if(speed<=5)return 0
+  const alignment=Math.cos(yaw-road.yaw)
+  if(alignment<=.8)return 0
+  const velocity=Math.min(1,(speed-5)/18),direction=Math.min(1,(alignment-.8)/.18)
+  const travel=Math.min(32,9+speed*.32)/path.step,origin=progress/path.step
+  const grade=(2*gradeAhead(path,origin+travel*.5)+gradeAhead(path,origin+travel))/3
+  const change=Math.asin(grade)-Math.asin(road.grade)
+  return .045*Math.tanh(change*9)*velocity**2*(3-2*velocity)*direction**2*(3-2*direction)
+}
+
 export function mountedCamera(view,root,body,high,back){
   view.position.set(0,high,back)
   view.quaternion.copy(root.quaternion)

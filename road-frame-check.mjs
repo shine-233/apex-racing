@@ -1,10 +1,31 @@
 import assert from 'node:assert/strict'
 import {cars,route,tracks} from './catalog.js'
 import {roadContact} from './effects.js'
-import {fitWheelbase,roadFrame,wheelDeckOffsets,mountedCamera} from './road-frame.js'
+import {fitWheelbase,roadFrame,wheelDeckOffsets,mountedCamera,driverPitch} from './road-frame.js'
 import {Group,Vector3,PerspectiveCamera} from 'three'
 
 const car=cars[34]
+for(const grade of [-.16,0,.16]){
+  const path={step:3,get:index=>({grade:index<=0?0:grade})}
+  const sim={path,progress:0,road:{grade:0,yaw:0},yaw:0,speed:60}
+  const tilt=driverPitch(sim)
+  assert.equal(Math.sign(tilt),Math.sign(grade))
+  assert.ok(Math.abs(tilt)<.045)
+  assert.equal(driverPitch({...sim,yaw:Math.PI/2}),0)
+  assert.equal(driverPitch({...sim,speed:-20}),0)
+  assert.equal(driverPitch({...sim,speed:5}),0)
+  assert.equal(driverPitch({...sim,progress:30,road:{grade,yaw:0}}),0)
+}
+for(const track of tracks){
+  const path=route(track)
+  for(let index=0;index<path.count;index++){
+    const road=path.get(index),progress=index*path.step
+    const sim={path,progress,road,yaw:road.yaw,speed:55}
+    const tilt=driverPitch(sim)
+    assert.ok(Math.abs(tilt)<=.045,track.id)
+    assert.ok(Math.abs(tilt-driverPitch({...sim,progress:progress-track.length}))<1e-9,track.id)
+  }
+}
 const chassis=new Group(),body=new Group(),camera=new PerspectiveCamera()
 chassis.add(body)
 chassis.position.set(117,41,-793)

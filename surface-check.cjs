@@ -189,6 +189,9 @@ async function runoffContact(glen,laguna){
     if(path===glen){
       check(630,1,.75,.003)
       check(660,1,9,-.006-.01*(9-1.56)/(13.5-1.56))
+      for(const [station,width] of [[3261,23.7],[3276,37.6],[3282,39.3],[3294,29.2],[3303,16]]){
+        for(const fraction of [.1,.5,.99])check(station/path.step,-1,1.56+(width-1.56)*fraction,-.008-.008*fraction)
+      }
       check(1540,-1,1.73,-.012)
       for(const [index,side] of [[1332,-1],[1588,1]]){
         const row=path.get(index),rail=5.52-railInset(row,side)
@@ -511,13 +514,46 @@ async function kerbPaintCheck(){
 }
 
 async function copingCheck(path){
-  const {Scene,Vector3}=await import('three')
-  const {montereyCoping}=await import('./world.js')
+  const {Scene,Vector3,MeshBasicMaterial}=await import('three')
+  const {montereyCoping,barrierRows,montereyFence}=await import('./world.js')
   const {railInset,roadHeight}=await import('./surface.js')
-  const repeat=path.track.length/Math.round(path.track.length/25.6)
+  const walls=barrierRows(path)
   const scene=new Scene(),spot=new Vector3(),expected=new Vector3()
+  for(const side of [-1,1]){
+    const rows=walls[side],material=new MeshBasicMaterial()
+    const net=montereyFence(scene,side,rows,material,material)
+    const cable=scene.getObjectByName(`monterey-cable-${side}`)
+    const {position,uv}=net.geometry.attributes,wire=cable.geometry.attributes.position
+    assert.equal(position.count,3*(path.count+1))
+    assert.equal(wire.count,4*(path.count+1))
+    assert.equal(net.geometry.index.count,path.count*12)
+    assert.equal(cable.geometry.index.count,path.count*12)
+    const length=rows.at(-1).distance,panels=rows.at(-1).panel,weaves=rows.at(-1).weave
+    assert.equal(panels,Math.round(length/25.6))
+    assert.equal(weaves,Math.round(length/1.55))
+    let peak=0
+    for(const [index,row] of rows.entries()){
+      const base=index*3,anchor=index*4
+      for(const band of [0,1,2]){
+        assert.equal(uv.getY(base+band),Math.fround(row.weave))
+        if(index===path.count)assert.ok(spot.fromBufferAttribute(position,band).equals(expected.fromBufferAttribute(position,base+band)))
+      }
+      for(const [station,height] of [[0,.04],[1,-.01],[2,.03],[3,-.02]]){
+        spot.fromBufferAttribute(wire,anchor+station);spot.y+=height
+        expected.fromBufferAttribute(position,base+(station<2?1:2))
+        assert.ok(spot.distanceTo(expected)<.000025)
+      }
+      if(!index)continue
+      const span=spot.fromBufferAttribute(position,base).distanceTo(expected.fromBufferAttribute(position,base-3))
+      peak=Math.max(peak,Math.abs(span-(uv.getY(base)-uv.getY(base-3))*length/weaves))
+      assert.ok(Math.abs(span-(row.panel-rows[index-1].panel)*length/panels)<.00015)
+    }
+    assert.ok(peak<.0005)
+    console.log(`Laguna side ${side}: ${length.toFixed(2)} m wall, ${panels*4} panels, ${weaves} net repeats, peak mesh pitch error ${(1000*peak).toFixed(3)} mm`)
+    net.geometry.dispose();cable.geometry.dispose();material.dispose();scene.remove(net,cable)
+  }
   for(const wet of [false,true]){
-    const mesh=montereyCoping(scene,path,repeat,wet)
+    const mesh=montereyCoping(scene,path,walls,wet)
     const {position,normal,uv}=mesh.geometry.attributes
     let maximum=0,minimum=1
     assert.equal(position.count,path.count*24)
@@ -530,7 +566,7 @@ async function copingCheck(path){
         spot.fromBufferAttribute(position,start+offset)
         maximum=Math.max(maximum,spot.distanceTo(expected))
         minimum=Math.min(minimum,normal.getY(start+offset))
-        assert.ok(Math.abs(uv.getY(start+offset)-index*path.step/repeat)<.00001)
+        assert.equal(uv.getY(start+offset),Math.fround(walls[side][index].panel))
         spot.fromBufferAttribute(position,start+offset+2)
         expected.fromBufferAttribute(position,start+offset+(index===path.count-1?12-position.count/2:12))
         assert.ok(spot.equals(expected))
@@ -806,10 +842,12 @@ async function glenCones(scene,path,roadHeight){
 }
 
 async function glenTires(scene,path,roadHeight){
-  const {Matrix4,Vector3}=await import('three')
+  const {Matrix4,Vector3,Line3}=await import('three')
   const {railInset}=await import('./surface.js')
   const base=new Matrix4(),contact=new Vector3(),origin=new Vector3()
   let highest=-Infinity,lowest=Infinity,total=0,maximum=0
+  const rail=new Line3(),target=new Vector3(),center=new Vector3(),foot=new Vector3()
+  let steelGap=Infinity,hitError=0
   for(const mesh of scene.children.filter(item=>item.name==='glen-tire-wall'))for(let slot=0;slot<mesh.count;slot++){
     mesh.getMatrixAt(slot,base)
     origin.setFromMatrixPosition(base)
@@ -822,6 +860,21 @@ async function glenTires(scene,path,roadHeight){
     const side=Math.sign((origin.x-row.x)*row.rx+(origin.z-row.z)*row.rz)
     const field=side<0?'wallInsetLeft':'wallInsetRight'
     assert.ok(row[field]-railInset(row,side)>.4)
+    const setPoint=(vertex,serial,guarded)=>{
+      const point=path.get(serial)
+      const edge=side*(point.width+5.52-(guarded?point[field]:railInset(point,side)))
+      vertex.set(point.x+edge*point.rx,0,point.z+edge*point.rz)
+    }
+    center.copy(origin).setY(0)
+    foot.set(0,.42,.278).applyMatrix4(base).setY(0)
+    let collision=Infinity
+    for(let serial=nearest-2;serial<=nearest+1;serial++){
+      setPoint(rail.start,serial,false);setPoint(rail.end,serial+1,false)
+      steelGap=Math.min(steelGap,center.distanceTo(rail.closestPointToPoint(center,true,target))-.337-.115)
+      setPoint(rail.start,serial,true);setPoint(rail.end,serial+1,true)
+      collision=Math.min(collision,foot.distanceTo(rail.closestPointToPoint(foot,true,target)))
+    }
+    hitError=Math.max(hitError,collision)
     maximum=Math.max(maximum,Math.abs(origin.y-roadHeight(nearest,origin.x,origin.z,NaN)+.009))
     for(let sample=0;sample<8;sample++){
       const angle=sample*Math.PI/4
@@ -833,19 +886,22 @@ async function glenTires(scene,path,roadHeight){
     total++
   }
   console.log(`Watkins Glen ${total} tyre stacks: peak base mismatch ${(1000*maximum).toFixed(2)} mm, tread ${(1000*lowest).toFixed(2)} to ${(1000*highest).toFixed(2)} mm`)
+  console.log(`Watkins Glen steel clearance ${(steelGap*1000).toFixed(1)} mm, peak collision mismatch ${(hitError*1000).toFixed(1)} mm`)
+  assert.ok(steelGap>.05&&hitError<.1)
   assert.ok(total>700&&maximum<.001&&highest<.005&&lowest>-.05)
 }
 
 async function glenNet(scene,path,quality){
   const {Matrix4,MeshBasicMaterial,Scene,Vector3}=await import('three')
-  const {glenFence}=await import('./world.js')
+  const {glenFence,barrierRows}=await import('./world.js')
   const {hasCatchFence,glenTies}=await import('./surface.js')
   const post=scene.getObjectByName('glen-fence-posts'),ends=scene.getObjectByName('glen-fence-ends')
   const test=new Scene(),material=new MeshBasicMaterial(),base=new Matrix4()
   const target=new Vector3(),point=new Vector3(),wire=new Vector3()
   const columns=quality>.8?6:4,segments=new Map()
+  const walls=barrierRows(path)
   for(const side of [-1,1]){
-    const mesh=glenFence(test,path,side,material,material,quality)
+    const mesh=glenFence(test,path,side,material,material,quality,walls[side])
     const ropes=test.getObjectByName(`glen-fence-wire-${side}`)
     const {position,uv}=mesh.geometry.attributes
     const count=path.points.filter((row,index)=>hasCatchFence('US5',(index+.5)*path.step,side)).length
@@ -865,6 +921,7 @@ async function glenNet(scene,path,quality){
     const after=hasCatchFence('US5',(index+.5)*path.step,side)
     if(!before&&!after)continue
     const strip=segments.get(side),row=strip.rows++,first=row*columns
+    assert.equal(strip.uv.getY(first),Math.fround(walls[side][index].weave))
     if(before&&after&&index%2)continue
     if(before&&after)post.getMatrixAt(regular++,base)
     else ends.getMatrixAt(anchor++,base)
@@ -1005,7 +1062,7 @@ async function glenToeLawn(path,quality){
       else outside++
       if(across< -row.width-8)deep++
       const floor=roadHeight(nearest,position.x,position.z,NaN)-.009
-      error=Math.max(error,Math.abs(position.y+.003-floor))
+      error=Math.max(error,Math.abs(position.y+.005-floor))
       for(let index=0;index<vertices.count;index++){
         if(vertices.getY(index)>0)continue
         root.fromBufferAttribute(vertices,index).applyMatrix4(pose)

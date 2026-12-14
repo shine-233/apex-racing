@@ -1018,6 +1018,7 @@ export function impactWheels(sim){
     const rolling=forward*Math.cos(wheel.steer)+right*Math.sin(wheel.steer)
     wheel.hubSpeed=rolling
     wheel.rollingSpeed=Math.abs(rolling)
+    wheel.releaseDirection=0
     if(!wheel.load)continue
     wheel.slipRatio=wheel.relaxedRatio??wheel.slipRatio
     wheel.landingSlip=wheel.rimSpeed-rolling-wheel.rollingSpeed*wheel.slipRatio-wheel.overspeed
@@ -1063,6 +1064,20 @@ function recoverSpin(wheel,dt,capacity,demand,brakeForce){
   return force
 }
 
+function parkingForce(sim,wheel,hand){
+  return hand*wheel.staticLoad*sim.car.grip*sim.setup.longitudinalGrip*1.16*wheel.brakeEfficiency
+}
+
+export function canHoldSlope(sim,slope,handOnly){
+  let support=0
+  for(const wheel of sim.wheels){
+    if(!wheel.load||handOnly&&wheel.front)continue
+    const capacity=wheel.capacity*sim.setup.longitudinalGrip
+    support+=handOnly?Math.min(capacity*0.976,parkingForce(sim,wheel,sim.handTravel)):capacity
+  }
+  return support>0&&support>=gravity*sim.car.mass*1.034*slope
+}
+
 function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare){
   const {setup,settings}=sim
   const {steer,arm,offset}=wheel
@@ -1094,7 +1109,7 @@ function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare)
   wheel.brakeEfficiency=brakeCapacity(setup.brakes,wheel)
   brake*=wheel.brakeEfficiency
   const coast=Math.max(0,-driveForce*Math.sign(rolling))
-  const parking=wheel.front?0:hand*wheel.staticLoad*sim.car.grip*setup.longitudinalGrip*1.16*wheel.brakeEfficiency
+  const parking=wheel.front?0:parkingForce(sim,wheel,hand)
   const locked=!wheel.front&&(hand>=1||(parking>0&&parking-driveForce*Math.sign(rolling)>=capacity*0.976))
   const hydraulicLimit=Math.max(0,brakeLimit-coast-parking)
   wheel.stabilityRelease=wheel.load&&brake&&hydraulicLimit?pressureRelease:0
@@ -1283,6 +1298,75 @@ export function driveSplit(setup,leftWheel,rightWheel,coasting=false){
   return 0.5+clamp((leftShare-0.5)*preload,-0.294,0.294)
 }
 
+function parkingRange(sim,wheel,hand){
+  const along=1/sim.setup.longitudinalGrip**2,across=1/sim.setup.lateralGrip**2
+  const sine=Math.sin(wheel.steer),cosine=Math.cos(wheel.steer)
+  const scale=cosine*cosine*along+sine*sine*across
+  const centre=wheel.forceLat*sine*cosine*(across-along)/scale
+  const capacity=wheel.capacity*(wheel.handLocked?0.976:1)
+  const reserve=capacity*capacity-wheel.forceLat**2*along*across/scale
+  const radius=Math.sqrt(Math.max(0,reserve/scale))
+  const lower=centre-radius,upper=centre+radius
+  if(wheel.handLocked)return [lower,upper]
+  const parking=parkingForce(sim,wheel,hand)/cosine
+  return [clamp(wheel.forceLong-parking,lower,upper),clamp(wheel.forceLong+parking,lower,upper)]
+}
+
+function parkingContact(setup,wheel,forward,side){
+  const sine=Math.sin(wheel.steer),cosine=Math.cos(wheel.steer)
+  const along=(forward*cosine+side*sine)/setup.longitudinalGrip
+  const across=(side*cosine-forward*sine)/setup.lateralGrip
+  return Math.hypot(along,across)<=wheel.capacity*(wheel.handLocked?0.976:1)+1e-8
+}
+
+function parkedCornerGrip(sim,point,grade,hand){
+  const {car,setup,wheels}=sim
+  const [frontLeft,frontRight,rearLeft,rearRight]=wheels
+  const incline=sim.yaw-point.yaw
+  const sine=Math.sin(incline),cosine=Math.cos(incline)
+  const projection=1/Math.sqrt(1+point.bank**2)-1
+  const bank=sim.crossSlope?(sim.normalGravity*sim.crossSlope+projection*0.034*gravity*grade*cosine*sine)/
+    (1+projection*(1+0.034*sine*sine)):gravity*point.bank
+  const forward=car.mass*1.034*(gravity*grade*cosine-bank*sine)
+  const side=-car.mass*(bank*cosine+gravity*grade*sine)
+  const frontSide=side*setup.frontShare*0.5,rearSide=side*(1-setup.frontShare)*0.5
+  const leftFront=frontLeft.forceLong+(frontLeft.forceLat-frontSide)*Math.tan(frontLeft.steer)
+  const rightFront=frontRight.forceLong+(frontRight.forceLat-frontSide)*Math.tan(frontRight.steer)
+  if(!parkingContact(setup,frontLeft,leftFront,frontSide)||!parkingContact(setup,frontRight,rightFront,frontSide))return false
+  const rear=forward-leftFront-rightFront
+  const frontMoment=leftFront*frontLeft.offset+rightFront*frontRight.offset
+  const leftRear=(frontMoment+rear*rearRight.offset)/(rearRight.offset-rearLeft.offset)
+  const rightRear=rear-leftRear
+  for(let index=2;index<4;index++){
+    const wheel=wheels[index],force=index===2?leftRear:rightRear
+    if(!parkingContact(setup,wheel,force,rearSide))return false
+    const reaction=(force-wheel.forceLong)*Math.cos(wheel.steer)+(rearSide-wheel.forceLat)*Math.sin(wheel.steer)
+    if(!wheel.handLocked&&Math.abs(reaction)>parkingForce(sim,wheel,hand))return false
+  }
+  frontLeft.forceLong=leftFront;frontRight.forceLong=rightFront
+  rearLeft.forceLong=leftRear;rearRight.forceLong=rightRear
+  frontLeft.forceLat=frontRight.forceLat=frontSide
+  rearLeft.forceLat=rearRight.forceLat=rearSide
+  return true
+}
+
+function parkedRearGrip(sim,point,grade,hand){
+  const {car,wheels}=sim
+  const [frontLeft,frontRight,rearLeft,rearRight]=wheels
+  if(!rearLeft.load&&!rearRight.load||Math.abs(rearLeft.rimSpeed)+Math.abs(rearRight.rimSpeed)>1e-5)return
+  if((point.bank||sim.steer||sim.yaw!==point.yaw)&&parkedCornerGrip(sim,point,grade,hand))return
+  const incline=sim.yaw-point.yaw
+  const slope=grade*Math.cos(incline)-point.bank*Math.sin(incline)
+  const reaction=gravity*car.mass*1.034*slope-frontLeft.forceLong-frontRight.forceLong
+  const [leftMin,leftMax]=parkingRange(sim,rearLeft,hand)
+  const [rightMin,rightMax]=parkingRange(sim,rearRight,hand)
+  const total=clamp(reaction,leftMin+rightMin,leftMax+rightMax)
+  const frontMoment=frontLeft.forceLong*frontLeft.offset+frontRight.forceLong*frontRight.offset
+  const left=(frontMoment+total*rearRight.offset)/(rearRight.offset-rearLeft.offset)
+  rearLeft.forceLong=clamp(left,Math.max(leftMin,total-rightMax),Math.min(leftMax,total-rightMin))
+  rearRight.forceLong=total-rearLeft.forceLong
+}
+
 export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slopeAt(sim.path,sim.progress/sim.path.step,sim.side):point.grade){
   const {car,setup}=sim,{wheels}=setup
   const damage=condition(sim)
@@ -1323,6 +1407,7 @@ export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slop
     wheelForces(sim,dt,leftWheel,sim.energy?.traction?.[2*axle]??requested*split,brakeLoad,hand,relief+(1-relief)*Math.max(0,-release),serviceShare)
     wheelForces(sim,dt,rightWheel,sim.energy?.traction?.[2*axle+1]??requested*(1-split),brakeLoad,hand,relief+(1-relief)*Math.max(0,release),serviceShare)
   }
+  if(hand&&Math.abs(sim.speed)+Math.abs(sim.lat)+Math.abs(sim.yawRate)<1e-5)parkedRearGrip(sim,point,grade,hand)
   const moving=clamp((Math.abs(sim.speed)-0.3)/2.5)
   sim.steeringTorque*=moving/setup.steeringRatio
   sim.steeringPull=clamp(moving*sim.steeringPull/(0.08*wheels[0].staticLoad),-1,1)

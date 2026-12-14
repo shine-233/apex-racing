@@ -572,7 +572,7 @@ function terraces(scene,{plots,footing,site},block,settings){
     const random=generator(1+seed%2147483646),detail=generator(1+(seed+13268)%2147483646)
     const angle=0.67+(random()-0.5)*0.6,width=14+random()*10,depth=12+random()*6
     const oldTown=south>218&&east>115
-    const floors=oldTown?3+Math.floor(random()*3):4+Math.floor(random()*random()*13),height=floors*3.06
+    const floors=oldTown?2+Math.floor(random()*4)+(seed%11===0?2:0):4+Math.floor(random()*random()*13),height=floors*3.06
     const tone=palette[Math.floor(random()*palette.length)]
     const slab=(up,across,tall,along,color,finish)=>block(east,level+up,south,across,tall,along,color,angle,finish)
     const span=width+1.4,length=depth+1.5
@@ -688,6 +688,7 @@ function palaceCypresses(scene,land,settings){
       }
     }
   }
+  rockPines(scene,land,trees,high)
   if(!trees.length)return
   const positions=[],indices=[],colors=[],sides=high?8:6,random=generator(4813)
   const profile=[[.115,-.085],[.082,.121],[.59,.126],[.83,.19],[.99,.37],[.92,.54],[.81,.74],[.48,.88],[.2,.97],[.01,1]]
@@ -700,29 +701,81 @@ function palaceCypresses(scene,land,settings){
     else colors.push(light*.46,light*.71,light*.4)
     if(row)indices.push(site-sides,site,peer-sides,peer-sides,site,peer)
   }
-  const full=indices.length
-  for(const [lower,upper] of [[0,1],[1,3],[3,5],[5,7],[7,9]])for(let sector=0;sector<sides;sector+=2){
-    const peer=(sector+2)%sides,bottom=lower*sides,top=upper*sides
-    indices.push(bottom+sector,top+sector,bottom+peer,bottom+peer,top+sector,top+peer)
+  rockGrove(scene,land,trees,{positions,colors,indices,sides,rows:[0,1,3,5,7,9],radiusScale:.92,
+    reach:high?227:163,name:'monaco-palace-cypresses'})
+}
+
+function rockPines(scene,land,cypresses,high){
+  const random=generator(493157),trees=[]
+  const {groundAt,waterAt,clearance,footprints,groves}=land
+  for(let attempt=0;attempt<840;attempt++){
+    const east=151+random()*451,south=226+random()*109
+    const level=groundAt(east,south)
+    if(level<6||waterAt(east,south)>.018||clearance(east,south)<46**2)continue
+    const slope=Math.hypot(groundAt(east+2,south)-groundAt(east-2,south),groundAt(east,south+2)-groundAt(east,south-2))*.25
+    if(slope>.96||slope<.14)continue
+    const radius=3.14+random()*2.34,height=radius*(1.84+.68*random())
+    if(cypresses.some(tree=>Math.hypot(tree.east-east,tree.south-south)<tree.radius+radius))continue
+    if(trees.some(tree=>Math.hypot(tree.east-east,tree.south-south)<.91*(tree.radius+radius)))continue
+    if(groves.some(([anchor,,depth])=>Math.hypot(anchor-east,depth-south)<radius+2.45))continue
+    if(footprints.some(([anchor,depth,cos,sin,wide,long])=>{
+      const across=east-anchor,along=south-depth
+      return Math.abs(across*cos-along*sin)<wide+radius+.42&&Math.abs(across*sin+along*cos)<long+radius+.42
+    }))continue
+    const rotation=random()*Math.PI*2,tone=new T.Color(0x466858).lerp(new T.Color(0x899862),random()).getHex()
+    trees.push({east,south,level,radius,height,rotation,tone})
   }
+  if(!trees.length)return
+  const positions=[],colors=[],indices=[],sides=high?10:8
+  const profile=[[.074,-.14],[.042,.427],[.218,.522],[.68,.596],[.88,.673],[.97,.814],[.82,.933],[.58,.98],[.06,1]]
+  for(const [row,[span,rise]] of profile.entries())for(let sector=0;sector<sides;sector++){
+    const angle=(sector+row%2*.32)*Math.PI*2/sides
+    const distance=span*(.89+.11*random()),height=rise+(row>1&&row<8?(random()-.5)*.079:0)
+    const offset=positions.length/3,next=sector===sides-1?offset-sides+1:offset+1
+    const light=.26+.57*rise+.16*random()
+    positions.push(distance*Math.cos(angle)+.039*Math.sin(4*height),height,distance*Math.sin(angle))
+    if(row<3)colors.push(.34,.19,.09)
+    else colors.push(light*.55,light*.84,light*.44)
+    if(row)indices.push(offset-sides,offset,next-sides,next-sides,offset,next)
+  }
+  rockGrove(scene,land,trees,{positions,colors,indices,sides,rows:[0,2,5,6,8],radiusScale:.81,
+    reach:high?214:146,name:'monaco-rock-pines'})
+}
+
+function rockGrove(scene,land,trees,{positions,colors,indices,sides,rows,radiusScale,reach,name}){
+  const full=indices.length
   const shape=new T.BufferGeometry()
   shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
   shape.setAttribute('color',new T.Uint8BufferAttribute(colors.map(value=>Math.round(value*255)),3,true))
-  shape.setIndex(indices.slice(0,full));packHarborNormals(shape)
+  shape.setIndex(indices);packHarborNormals(shape)
+  for(let row=1;row<rows.length;row++)for(let sector=0;sector<sides;sector+=2){
+    const next=(sector+2)%sides,base=sides*rows[row-1],top=sides*rows[row]
+    indices.push(base+sector,top+sector,base+next,base+next,top+sector,top+next)
+  }
   shape.setIndex(indices);shape.setDrawRange(0,full)
   const mesh=new T.InstancedMesh(shape,new T.MeshLambertMaterial({vertexColors:true}),trees.length)
-  const matrix=new T.Object3D(),shade=new T.Color()
+  const matrix=new T.Object3D(),shade=new T.Color(),limit=reach*reach
+  let west=Infinity,eastern=-Infinity,north=Infinity,southern=-Infinity
   trees.forEach(({east,south,level,radius,height,rotation,tone},index)=>{
-    matrix.position.set(east,level,south);matrix.scale.set(radius,height,radius*.92)
-    matrix.rotation.y=rotation;matrix.updateMatrix()
-    mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,shade.setHex(tone))
+    west=Math.min(west,east);eastern=Math.max(eastern,east)
+    north=Math.min(north,south);southern=Math.max(southern,south)
+    matrix.position.set(east,level,south);matrix.rotation.y=rotation;matrix.scale.set(radius,height,radius*radiusScale)
+    matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix)
+    mesh.setColorAt(index,shade.setHex(tone))
     land.shadeGrove(east,south,radius*2,height,shade)
   })
-  mesh.name='monaco-palace-cypresses';mesh.receiveShadow=true
+  mesh.name=name;mesh.receiveShadow=true
   mesh.onBeforeRender=(_renderer,_scene,camera)=>{
-    const view=camera.matrixWorld.elements,reach=high?227:163
-    const nearby=trees.some(({east,south})=>(east-view[12])**2+(south-view[14])**2<reach**2)
-    shape.setDrawRange(nearby?0:full,nearby?full:indices.length-full)
+    const view=camera.matrixWorld.elements,east=view[12],south=view[14]
+    const across=Math.max(west-east,east-eastern,0),along=Math.max(north-south,south-southern,0)
+    let near=false
+    if(across*across+along*along<limit){
+      const poses=mesh.instanceMatrix.array
+      for(let slot=12;slot<poses.length;slot+=16){
+        if((poses[slot]-east)**2+(poses[slot+2]-south)**2<limit){near=true;break}
+      }
+    }
+    shape.setDrawRange(near?0:full,near?full:shape.index.count-full)
   }
   scene.add(mesh)
 }
@@ -1986,7 +2039,12 @@ function yachtBasins(scene,land,berths,settings,contact){
   const shape=new T.BoxGeometry(),paint=new T.MeshLambertMaterial()
   const matrix=new T.Object3D(),color=new T.Color()
   const fender=settings.quality>=2&&berths.some(berth=>berth[5]!==undefined)?berthFender():null
-  const finish=yachtFinish(settings)
+  const timer=contact?.timer??{value:0}
+  if(!contact&&settings.quality>.8){
+    const update=scene.userData.update
+    scene.userData.update=sim=>{update?.(sim);timer.value=sim.clock??0}
+  }
+  const finish=yachtFinish(settings,land.shoreline,timer)
   for(const berth of berths){
     const region=land.group(berth[0],berth[2])
     if(!basins.has(region))basins.set(region,[])
@@ -2007,7 +2065,7 @@ function yachtBasins(scene,land,berths,settings,contact){
     })
     region.add(details)
   }
-  if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,contact?.timer)
+  if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,timer)
 }
 
 export function linerSite(docks,level,groundAt,waterAt,settings){
@@ -2165,28 +2223,52 @@ function yachtOutlines(sections){
 const fineHull=yachtOutlines(32),coarseHull=yachtOutlines(20)
 const sheer=along=>.62*((12.9-along)/27.7)**5
 
-function yachtFinish(settings){
+function yachtFinish(settings,level,timer){
   const surface={vertexColors:true,side:T.DoubleSide}
   if(settings.quality<2)return new T.MeshLambertMaterial(surface)
   const finish=new T.MeshStandardMaterial({...surface,roughness:settings.wet?.22:.34,metalness:.09})
   finish.customProgramCacheKey=()=>'yacht-hull-coatings'
   finish.onBeforeCompile=shader=>{
+    shader.uniforms.hullLevel={value:level}
+    shader.uniforms.waveTime=timer
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       attribute float coating;
-      varying vec2 yachtSurface;
+      uniform float hullLevel;
+      varying vec3 splashSite;
+      varying vec3 yachtSurface;
       varying vec2 teakBoards;`).replace('#include <begin_vertex>',`#include <begin_vertex>
-      float deck=step(2.5,coating);
-      yachtSurface=vec2(step(1.5,coating)-deck,deck);
+      splashSite=vec3(position.xz,position.y-hullLevel);
+      float portlight=step(251.5,coating);
+      float deck=step(2.5,coating)-portlight;
+      yachtSurface=vec3(step(1.5,coating)-deck,deck,portlight);
       teakBoards=vec2(0.);
       if(deck>.5){
-        float heading=(coating-3.)*(3.14159265/252.);
+        float heading=(coating-3.)*(3.14159265/248.);
         vec2 lateral=vec2(cos(heading),-sin(heading));
         teakBoards=vec2(dot(position.xz,lateral),dot(position.xz,vec2(-lateral.y,lateral.x)))/vec2(.132,2.46);
+      }else if(portlight>.5){
+        teakBoards=vec2(step(253.5,coating),mod(coating,2.));
       }`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
-      varying vec2 yachtSurface;
+      uniform float waveTime;
+      varying vec3 splashSite;
+      varying vec3 yachtSurface;
       varying vec2 teakBoards;`).replace('#include <color_fragment>',`#include <color_fragment>
       vec2 boardWidth=fwidth(teakBoards);
+      float waterPixel=fwidth(splashSite.z);
+      float splash=0.;
+      if(splashSite.z<.6&&waterPixel<.42){
+        float phase=dot(splashSite.xy,vec2(2.17,4.13))+waveTime*1.1;
+        float surge=sin(phase)*(1.-smoothstep(.11,.38,waterPixel));
+        float swell=sin(dot(splashSite.xy,vec2(.74,-.81))-waveTime*.92+surge*.62);
+        float contact=splashSite.z-.18-.034*surge-.066*swell;
+        float coverage=1.-smoothstep(.12,.42,waterPixel);
+        splash=coverage*(1.-smoothstep(-.056,.17+waterPixel*.31,contact));
+        float salt=coverage*(1.-smoothstep(.008,.033+.56*waterPixel,abs(contact-.092)));
+        diffuseColor.rgb*=mix(vec3(1.),vec3(.57,.72,.74),splash);
+        diffuseColor.rgb+=vec3(.057,.071,.068)*salt;
+      }
+      float portTrim=0.;
       if(yachtSurface.y>.5){
         vec2 board=teakBoards+vec2(0.,.31*mod(floor(teakBoards.x),3.));
         vec2 seam=abs(fract(board+.5)-.5);
@@ -2194,11 +2276,24 @@ function yachtFinish(settings){
         float variation=fract(dot(floor(board),vec2(.463,.338)))-.5;
         float fade=1.-smoothstep(.18,.94,max(boardWidth.x,boardWidth.y));
         diffuseColor.rgb*=1.+fade*(variation*.22-.64*max(caulk.x,caulk.y));
+      }else if(yachtSurface.z>.5){
+        vec2 corner=abs(teakBoards-.5)*vec2(5.6,1.)-vec2(2.57,.27);
+        float rimDistance=length(max(corner,vec2(0.)))+min(max(corner.x,corner.y),0.)-.23;
+        float blur=clamp(.36*length(boardWidth*vec2(5.6,1.)),.006,.27);
+        float clarity=1.-smoothstep(.08,.29,blur);
+        if(rimDistance>.01&&clarity>.68)discard;
+        portTrim=clarity*(1.-smoothstep(.019,.032+blur,abs(rimDistance+.042)));
+        float seal=1.-smoothstep(.018,.044+blur,abs(rimDistance+.114));
+        diffuseColor.rgb*=1.-clarity*(.38*seal+.29*smoothstep(.63,.91,teakBoards.y));
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.48,.54,.56),portTrim);
       }`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,.156,yachtSurface.x);
+      roughnessFactor=mix(roughnessFactor,.12,splash);
+      roughnessFactor=mix(roughnessFactor,.27,portTrim);
       roughnessFactor=mix(roughnessFactor,.47+roughnessFactor*.64,yachtSurface.y);`)
       .replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
-      metalnessFactor=mix(metalnessFactor,.41,yachtSurface.x)*(1.-yachtSurface.y);`)
+      metalnessFactor=mix(metalnessFactor,.41,yachtSurface.x)*(1.-yachtSurface.y);
+      metalnessFactor=mix(metalnessFactor,.79,portTrim);`)
   }
   return finish
 }
@@ -2235,7 +2330,7 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     const sport=sailing||scale<0.86&&styles()<0.52,layers=sport?1:scale>0.87&&random()<0.76?3:2
     const express=sport&&!sailing,outline=express?cruiser:standard
     const beamFactor=0.9+styles()*0.16,cos=Math.cos(angle),sin=Math.sin(angle)
-    const deckAxis=3+Math.round((angle/Math.PI-Math.floor(angle/Math.PI))*252)
+    const deckAxis=3+Math.round((angle/Math.PI-Math.floor(angle/Math.PI))*248)
     const design=generator(1+Math.abs(Math.round(east*7357+south*15233)))
     const coupe=sport||design()<0.31,windshield=coupe?0.83:0.91+design()*0.067
     const cabinLength=0.91+design()*0.12,setback=3.23+design()*1.17
@@ -2294,14 +2389,16 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
       const forward=3.7*beamFactor*nextLateral,nextAlong=-14.8+27.7*nextRatio
       if(ratio>0.19&&ratio<0.84&&nextRatio>0.19&&nextRatio<0.84){
         const first=positions.length/3
-        shade.setHex(glass);finishIndex=2
+        shade.setHex(glass);finishIndex=252
         for(const fraction of [0.11,0.89]){
           const across=side+(forward-side)*fraction,depth=along+(nextAlong-along)*fraction
           for(const up of [0.81,1.12]){
             const extent=0.929+0.08*(up-0.23)/1.07
             point(positions,across*extent,up,depth*extent)
+            finishIndex++
           }
         }
+        finishIndex=2
         indices.push(first,first+1,first+2,first+1,first+3,first+2)
       }
       if(ratio>0.94&&nextRatio>0.94)continue
@@ -2594,8 +2691,7 @@ function reflectionSections(outline){
   })
 }
 
-function waterReflection(scene,shadows,wet,coastMask,sharedTime){
-  const timer=sharedTime??{value:0}
+function waterReflection(scene,shadows,wet,coastMask,timer){
   const material=new T.MeshBasicMaterial({color:0xc4d9db,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true,polygonOffset:true,polygonOffsetFactor:-1})
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
@@ -2695,10 +2791,6 @@ function waterReflection(scene,shadows,wet,coastMask,sharedTime){
     matrix.position.set(east,up+0.023,south);matrix.rotation.y=angle;matrix.scale.set(scale*beamFactor,scale*(profile[3]?4.415:2.04*layers+2.5),scale)
     matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,new T.Color(trim))
   })
-  if(!sharedTime){
-    const update=scene.userData.update
-    scene.userData.update=sim=>{update?.(sim);timer.value=sim.clock??0}
-  }
   mesh.name='yacht-reflections'
   mesh.renderOrder=-2;mesh.frustumCulled=false;scene.add(mesh)
   const masts=shadows.map(shadow=>shadow[8]).filter(Boolean)

@@ -1,4 +1,4 @@
-import {at,blend,coachTools,ease,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye,socketScrew} from './coachkit.js'
+import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye,socketScrew} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -289,7 +289,7 @@ export function prototypes(config){
     fenderMirror(config,tools,mirrorAt(side),side,id===10?stripe:paint,mirrorGlass)
     optics({id,side,front,axle,period,tools,crown,podFace,center,white,silver,stripe,pearl,paint,low})
   }
-  tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing,leg,intake,period,roof,crown,center,paint,red,stripe,pearl,silver,low})
+  tailwork({id,tools,rear,half,axle,tyre:car.wheels[1],header,corner,height,cabinHeight,wing,leg,intake,period,roof,crown,center,paint,red,stripe,pearl,silver,low})
 }
 
 function prototypeCabin({parent,tools,center,roof,period,id,cabinHeight,cowl,firewall,header,windshield,corner,black,silver,stripe,pearl}){
@@ -533,13 +533,14 @@ export function prototypeTrim({id,side,front,axle,period,tools,crown,center,stri
   }
 }
 
-function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing,leg,intake,period,roof,crown,center,paint,red,stripe,pearl,silver,low}){
+function tailwork({id,tools,rear,half,axle,tyre,header,corner,height,cabinHeight,wing,leg,intake,period,roof,crown,center,paint,red,stripe,pearl,silver,low}){
   const {carbon,inlet,grate,lens,grid,line,trim,oval,border,outlet}=tools
   const [throat,vaneCount,exhaust,lampStart,lampHeight]=[
     [.491,4,.178,0,.107],[.434,3,.285,.011,.129],[.471,4,.316,.661,.209],
     [.556,3,.243,.474,.271],[.469,5,.218,.683,.218],[.388,2,.339,.566,.223]
   ][id-6]
   const ruby=steel(0x7b0715,.336,.157)
+  const [track,breadth,radius]=tyre,innerWheel=(track-breadth)/2
   const midline=center(1,rear,1)[0]/crown(1,rear,1)[0]
   const rearFace=(side,along,ratio,push=0)=>{
     const point=along<midline?center(side,rear,along/midline):crown(side,rear,(along-midline)/(1-midline))
@@ -547,31 +548,33 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
     return point
   }
   for(const side of [-1,1]){
-    grid(paint,51,16,(along,ratio)=>rearFace(side,along,mix(throat,1,ratio)))
+    grid(paint,51,16,(along,ratio)=>rearFace(side,along,mix(throat,1,ratio))).name='prototype-valance'
     const diffuser=(along,ratio)=>{
       const point=rearFace(side,along,throat,.008)
-      return [point[0],mix(0.064,point[1],ratio**2),mix(axle+0.147,point[2],ratio)]
+      const sweep=ease((Math.abs(point[0])-innerWheel+.185)/.154)
+      const start=axle+mix(.147,radius+.044,sweep)
+      return [point[0],mix(0.064,point[1],ratio**2),mix(start,point[2],ratio)]
     }
-    grid(carbon,37,20,diffuser)
+    const tray=grid(carbon,37,28,diffuser)
+    tray.name='diffuser-floor'
     trim(carbon,.009,along=>diffuser(along,1),37)
     const channel=(along,ratio)=>{
       const point=diffuser(along,.574)
       point[1]=mix(.056,point[1],ratio)
       return point
     }
-    grid(inlet,37,5,channel)
+    grid(inlet,37,5,channel).name='diffuser-channel'
     for(const edge of side===1?[0,1]:[1])grid(carbon,18,5,(along,ratio)=>{
       const point=diffuser(edge,along)
       point[1]=mix(.056,point[1],ratio)
       return point
-    })
+    }).name='diffuser-side'
     for(let vane=0;vane<vaneCount;vane++){
       const blade=(along,ratio)=>{
         const point=diffuser((vane+.344)/vaneCount,along)
         point[1]=mix(0.056,point[1],ratio);point[2]+=0.033*along*(1-ratio);return point
       }
-      grid(carbon,16,5,blade);trim(grate,0.005,ratio=>blade(1,ratio),9)
-      trim(carbon,.007,along=>blade(along,0),17)
+      diffuserBlade(tools,blade,period?.008:id===9?.009:.006,low,tray)
     }
     const lamp=(along,ratio,push=0)=>{
       const bend=id===6?.053*along**6:id===7?-.114*along**7:id===10?.043*along:0
@@ -645,25 +648,80 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
         marking(grid,inlet,raceNumbers[id-6],(along,ratio)=>field(.122+.701*along+.051*(1-ratio),.137+.721*ratio,.002),1.343)
       }
     }
-    const port=rearFace(side,exhaust,throat+.113,.059)
-    outlet(port,period?.041:.053,.04)
+    const port=rearFace(side,exhaust,throat+.134,.059)
+    const width=period?.041:id===10?.049:id===9?.057:.053
+    const rise=period?.04:id===8?.036:id===9?.033:.039
+    outlet(port,width,rise,silver,[grate,silver,grate])
+    const span=Math.abs(crown(side,rear,1)[0]),flange=period?.018:id===9?.031:.024
+    const shield=(around,ratio,lift=0)=>{
+      const phase=around*2*Math.PI,across=Math.cos(phase),up=Math.sin(phase)
+      const east=port[0]+side*(width*1.056+flange*ratio)*across
+      const level=port[1]+(rise*1.056+ratio*(up<0?.008:.018))*up
+      const station=Math.abs(east)/span
+      const altitude=(level-.074)/(rearFace(side,station,1)[1]-.074)
+      const depth=rearFace(side,station,altitude,.004)[2]
+      const bead=.0017*wave(3*ratio)**2
+      return [east,level,mix(port[2]-.021,depth,ratio**.73)+bead+lift]
+    }
+    grid(grate,48,15,shield).name='prototype-heat-shield'
+    grid(carbon,48,3,(around,ratio)=>shield(around,1,-.009*ratio)).name='prototype-heat-edge'
+    trim(carbon,.0036,around=>shield(around,1),48)
     if(!low){
-      const heatShield=(angle,ratio)=>{
-        const around=angle*2*Math.PI
-        return [port[0]+(.057+.024*ratio)*Math.cos(around),port[1]+(.044+.019*ratio)*Math.sin(around),port[2]-.011-.047*ratio]
+      trim(silver,.0014,around=>shield(around,0),48)
+      for(const along of [.241,.598])trim(silver,.0009,around=>shield(around,along),48)
+      for(const around of [.047,.171,.329,.453,.597,.903]){
+        const pin=shield(around,.854,.001)
+        oval(silver,pin,[.0028,.0028,.002])
       }
-      grid(grate,29,6,heatShield);trim(carbon,.006,angle=>heatShield(angle,1),28)
     }
   }
   if(!period){
-    const inletDepth=header+0.212
-    const snorkel=(around,along)=>{
+    const [offset,reach,power,taper,curve]=[
+      [.159,.722,.589,.132,.044],[.186,.778,.824,.276,.031],[.146,.701,.66,.219,.053],
+      [.219,.793,.592,.337,.035],[.125,.669,.784,.163,.039]
+    ][id-6]
+    const inletDepth=header+offset
+    const section=(around,scale,along=0)=>{
       const angle=around*2*Math.PI
-      return [Math.cos(angle)*intake*(1-0.519*along),height-0.061-0.089*along**2+Math.sin(angle)*(0.057-0.012*along),inletDepth+0.732*along]
+      const signed=value=>Math.sign(value)*Math.abs(value)**power
+      const across=signed(Math.cos(angle)),rise=signed(Math.sin(angle))
+      const width=intake*(1-.568*along**1.18)*scale
+      return [across*width*(1-rise*taper),height-.037-.09*along**2+rise*scale*(.037-.014*along),inletDepth+reach*along+curve*across**2*(1-along)]
     }
-    grid(paint,46,24,snorkel);trim(carbon,0.004,around=>snorkel(around,0),43)
-    grid(inlet,42,6,(around,ratio)=>blend([0,height-0.061,inletDepth+0.029],snorkel(around,0),ratio))
-    for(const side of [-1,1])grid(carbon,25,6,(along,ratio)=>blend(roof(side,inletDepth+0.732*along,0.183),snorkel(side===1?0.086:0.414,along),ratio))
+    const profile=(around,along)=>section(around,1,along)
+    const lip=(around,ratio)=>{
+      const point=section(around,1-.145*ratio)
+      point[2]-=.006*wave(ratio)
+      return point
+    }
+    const port=(around,ratio,scale=1)=>{
+      const point=section(around,(.855-.112*ratio)*scale)
+      point[2]=mix(point[2],inletDepth+.085,ratio)
+      return point
+    }
+    grid(paint,56,26,profile).name='prototype-duct-shell'
+    grid(carbon,56,8,lip).name='prototype-duct-lip'
+    grid(grate,56,11,port).name='prototype-duct-wall'
+    grid(low?inlet:honeycomb(136),56,8,(around,scale)=>port(around,1,scale)).name='prototype-duct-screen'
+    grid(carbon,56,6,(around,scale)=>section(around,scale,1)).name='prototype-duct-tail'
+    for(const side of [-1,1]){
+      const skirt=(around,along,ratio)=>{
+        const shoulder=profile(around,along)
+        const root=roof(side,shoulder[2],Math.abs(shoulder[0])/(.224+.069*along),-.004)
+        const point=blend(root,shoulder,ratio)
+        point[0]+=side*.009*wave(ratio)*Math.abs(shoulder[0])/intake
+        return point
+      }
+      const edge=side===1?1:.5
+      grid(carbon,low?27:26,6,(along,ratio)=>skirt(edge,along,ratio)).name='prototype-duct-side'
+      for(const end of [0,1])grid(carbon,14,6,(across,ratio)=>skirt(mix(.75,edge,across),end,ratio)).name='prototype-duct-apron'
+      if(!low){
+        trim(carbon,.0016,along=>profile(side===1?.071:.429,along),34)
+        const station=side===1?.183:.317
+        grid(carbon,11,3,(along,ratio)=>blend(port(station,along),port(1-station,along),ratio)).name='prototype-duct-fin'
+        line(grate,.002,port(station,0),port(1-station,0)).name='prototype-duct-fin'
+      }
+    }
   }
   if(!wing)return
   const fastener=socketScrew(grid,silver,grate,inlet)

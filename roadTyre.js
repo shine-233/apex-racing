@@ -24,6 +24,11 @@ const sportContact={ribs:[-0.56,-0.21,0.128,0.473],depth:0.007}
 const pZero={ribs:[-0.55,-0.143,0.265],depth:0.007,halfGap:0.0045}
 const re070={ribs:[-0.525,-0.165,0.184],depth:0.007,halfGap:0.0045}
 const s001={ribs:[-0.508,-0.211,0.093,0.394],halfGaps:[0.0015,0.004,0.004,0.0035],depth:0.007}
+const s005={ribs:[-0.443,-0.152,0.14,0.445],halfGaps:[0.0045,0.0045,0.004,0.0045],depth:0.007}
+const p7={ribs:[-0.515,-0.191,0.155,0.468],halfGaps:[0.0025,0.004,0.0045,0.002],depth:0.007}
+const sp5000={ribs:[-0.469,-0.121,0.121,0.469],halfGaps:[0.0025,0.00275,0.00275,0.0025],depth:0.007}
+const asphaltRA={ribs:[-0.476,0.041],halfGaps:[0.00275,0.00275],depth:0.0053,tread:0.21,label:'235/40  R18'}
+const allSeason4={ribs:[-0.439,-0.133,0.164,0.45],halfGaps:[0.005,0.00475,0.00425,0.00375],depth:0.007}
 const potenzaSport={ribs:[-0.528,-0.203,0.128,0.436],halfGaps:[0.004,0.0045,0.0045,0.00375],depth:0.007}
 const nismoFront={ribs:[-0.54,-0.183,0.158],depth:0.007}
 const nismoRear={ribs:[-0.556,-0.228,0.072,0.347],depth:0.007}
@@ -47,7 +52,9 @@ const patterns=new Map([
   ['MICHELIN   PILOT SPORT CUP 2 R',qualifying],['MICHELIN   PILOT SPORT CUP 2',trackDay],
   ['CONTINENTAL   SPORTCONTACT 7',sportContact],['PIRELLI   P ZERO',pZero],['PIRELLI   P ZERO CORSA',corsa],
   ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],['PIRELLI   P ZERO TROFEO RS',trofeo],['PIRELLI   P ZERO TROFEO R',trofeoR],[pilot4s,biCompound],
-  ['PIRELLI   P ZERO PZ4 ELECT',pz4Elect],['BRIDGESTONE   POTENZA SPORT',potenzaSport],['BRIDGESTONE   POTENZA S001',s001]
+  ['PIRELLI   P ZERO PZ4 ELECT',pz4Elect],['BRIDGESTONE   POTENZA SPORT',potenzaSport],['BRIDGESTONE   POTENZA S001',s001],
+  ['BRIDGESTONE   POTENZA S005',s005],['PIRELLI   CINTURATO P7',p7],['DUNLOP   SP SPORT 5000',sp5000],['PIRELLI   P ZERO RA',asphaltRA],
+  ['MICHELIN   PILOT SPORT ALL SEASON 4',allSeason4]
 ])
 export const roadPatterns=[radial,nismoFront,nismoRear,...new Set(patterns.values())]
 const roadMarkings={
@@ -68,6 +75,7 @@ const roadMarkings={
   37:['MICHELIN   PILOT SUPER SPORT','ZR','(96Y) ★','(100Y) ★'],
   38:['BRIDGESTONE   POTENZA RE070','R','83Y','94Y'],
   39:['BRIDGESTONE   POTENZA S001','R','84W'],
+  40:['PIRELLI   P ZERO RA','R'],
   44:[pilot4s,'R','(100Y) ★','(99Y) ★'],
   45:['CONTINENTAL   SPORTCONTACT 7','ZR','(101Y) XL AO'],
   46:[pilot4s,'ZR','(100Y) TPC','(102Y) TPC'],
@@ -77,6 +85,7 @@ const roadMarkings={
   51:['PIRELLI   P ZERO PZ4 ELECT','ZR','103Y XL HN PNCS'],
   52:['PIRELLI   P ZERO','ZR'],
   53:['PIRELLI   P ZERO CORSA','ZR','XL'],
+  54:['MICHELIN   PILOT SPORT ALL SEASON 4','R','111Y XL ACOUSTIC ROV','114Y XL ACOUSTIC ROV'],
   55:[pilot4s,'ZR','(93Y) DT1'],
   56:['BRIDGESTONE   POTENZA S005','R','91Y +'],
   57:['PIRELLI   CINTURATO P7','R','89Y ★'],
@@ -202,6 +211,102 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
       }
     }
     line([-2,outside+35],[width/2,outside+35],[width+2,outside+35],1.3)
+  }
+  if(kind==='road'&&pattern===s005){
+    const [inside,inner,outer,outside]=ribs.map(rowAt)
+    for(let index=-1;index<=60;index++){
+      const start=(index+Math.sin(index*Math.PI/3)*0.072)*width/60
+      line([start,47],[start+5,88],[start+9,inside],4.7)
+      line([start+8,inside],[start+3,inside-9],[start+4,inside-16],1.9)
+      line([start+17,inside],[start+12,inside+32],[start+7,inner],1.8)
+      line([start+24,inner],[start+17,inner+37],[start+12,outer],1.8)
+      line([start+16,outer],[start+11,outer+26],[start+5,outside],1.8)
+      line([start+21,outside],[start+19,outside+43],[start+24,423],5.3)
+      brush.fillStyle='#2b2b2d';brush.fillRect(start+19,outside+5,4,11)
+    }
+  }
+  if(kind==='road'&&pattern===p7){
+    const [inside,inner,outer,outside]=ribs.map(rowAt)
+    for(let index=-2;index<=68;index++){
+      const start=(index+Math.sin(index*Math.PI/2)*0.047)*width/68
+      line([start,47],[start-1,80],[start+4,inside],4.4)
+      line([start+4,inside-11],[start-11,inside-18],[start-11,inside-26],1.7)
+      line([start-11,inside-26],[start-12,81],[start-13,56],1.7)
+      line([start+5,inside],[start+8,inside+26],[start+10,inner],4.6)
+      line([start+6,inside+18],[start-6,inside+19],[start-6,inside+28],1.6)
+      line([start-6,inside+28],[start-4,inner-13],[start-4,inner],1.6)
+      line([start+10,inner],[start+12,inner+24],[start+8,inner+32],1.8)
+      line([start+8,inner+32],[start+6,inner+39],[start-9,outer],1.8)
+      line([start+15,outer],[start+7,outer+20],[start-2,outside-26],1.8)
+      line([start-2,outside-26],[start-6,outside-22],[start-5,outside],1.8)
+      line([start+5,outside+15],[start+8,387],[start+23,422],4.8)
+      line([start+5,outside+15],[start+18,outside+25],[start+19,outside+31],1.7)
+      line([start+19,outside+31],[start+23,396],[start+37,422],1.7)
+    }
+  }
+  if(kind==='road'&&pattern===sp5000){
+    for(let index=-2;index<=66;index++){
+      const start=(index+0.043*Math.sin(index*Math.PI/2))*width/64
+      for(const sign of [-1,1]){
+        const outer=rowAt(sign*ribs[3]),inner=rowAt(sign*ribs[2])
+        const origin=start+(sign<0?9:0),cut=index%2===0
+        line([origin,outer],[origin+sign*8,outer+sign*44],[origin+sign*18,outer+sign*83],3.9)
+        line([origin+sign*18,outer+sign*83],[origin+sign*24,outer+sign*42],[origin+sign*32,outer],1.6)
+        line([origin,outer],[origin-sign*9,outer-sign*28],[origin-sign*(cut?29:20),inner+sign*(cut?12:25)],cut?4.1:2.6)
+        for(const shift of [1,16]){
+          line([origin+shift,inner],[origin+shift-sign*12,inner+sign*41],[origin+shift-sign*20,outer],1.55)
+        }
+      }
+      for(const shift of [0,16])line([start+shift,rowAt(ribs[1])],[start+shift-6,238],[start+shift-13,rowAt(ribs[2])],1.65)
+    }
+  }
+  if(kind==='road'&&pattern===allSeason4){
+    const [inside,inner,outer,outside]=ribs.map(rowAt)
+    function lock(start,row,end){
+      const center=row+22
+      brush.beginPath();brush.moveTo(start,row);brush.lineTo(start+3,center-6)
+      brush.bezierCurveTo(start+10,center-6,start+10,center+5,start+6,center+6)
+      brush.lineTo(start+11,end)
+      brush.moveTo(start+3,center-6);brush.bezierCurveTo(start-1,center-4,start,center+5,start+6,center+6)
+      brush.lineWidth=1.15;brush.strokeStyle='#0a0a0b';brush.stroke()
+    }
+    for(let index=-2;index<=72;index++){
+      const start=(index+Math.sin(index*Math.PI/3)*0.063)*width/72
+      line([start,47],[start-1,85],[start+6,inside],4.7)
+      for(const offset of [10,18])line([start+offset,65],[start+offset,93],[start+offset+6,inside],2.5)
+      line([start+5,inside-28],[start+18,inside-28],[start+27,inside-28],1.55)
+      taper(start+5,inside,start+9,inside+14,start+15,inside+25,2.45)
+      taper(start+6,inner,start+9,inner-8,start+14,inner-21,2.4)
+      for(const offset of [14,22]){
+        line([start+offset,inside],[start+offset+4,inside+17],[start+offset+10,inside+35],1.4)
+        line([start+offset+10,inside+35],[start+offset+5,inner-13],[start+offset,inner],1.4)
+      }
+      line([start+3,inner],[start-2,inner+19],[start-11,outer-17],3.9)
+      for(const offset of [12,21])line([start+offset,inner],[start+offset-6,inner+31],[start+offset-18,outer],2.5)
+      taper(start+8,outside,start+4,outside-27,start-5,outer+17,2.6)
+      taper(start+17,outside,start+11,outside-23,start+5,outer+18,1.75)
+      lock(start+11,outer+3,outside)
+      line([start+3,outside],[start+10,377],[start+12,428],4.5)
+      taper(start+13,outside,start+17,371,start+21,411,2.25)
+      lock(start+20,outside,411)
+    }
+  }
+  if(kind==='road'&&pattern===asphaltRA){
+    for(let index=-1;index<=56;index++){
+      const start=(index+0.5)*width/56,phase=index%2?1:-1
+      for(const [row,half,shift] of [[86,15,0],[190,20,6],[301,phase>0?19:26,3],[377,16,9]]){
+        const center=start+shift,lean=phase*3
+        line([center-lean,row-half],[center,row],[center+lean,row+half],6.2)
+        if((phase>0)===(row===377)){
+          brush.strokeStyle='#333437';brush.lineWidth=2.3;brush.stroke()
+        }
+        brush.fillStyle='#121214'
+        for(const side of [-1,1]){
+          brush.fillRect(center+side*5,row-1,3,2)
+          brush.fillRect(center+side*lean,row+side*(half+9),2,3)
+        }
+      }
+    }
   }
   if(kind==='road'&&pattern===re070){
     const [inside,center,outside]=ribs.map(rowAt)
@@ -405,7 +510,7 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
       brush.lineWidth=1.1;brush.strokeStyle='#48484b'
       brush.strokeText(text,center-0.33,464.5,limit)
     }
-    brush.fillStyle=slickLabels[kind]?'#dbd8bf':kind==='classic'?'#c9c3ac':'#38383b';brush.fillText(text,center,465,limit)
+    brush.fillStyle=slickLabels[kind]?'#dbd8bf':kind==='classic'?'#c9c3ac':pattern===asphaltRA&&text!==label?'#f6ce53':'#38383b';brush.fillText(text,center,465,limit)
   }
   function checker(center,interval){
     brush.fillStyle='#0b0b0c'
@@ -431,7 +536,7 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
     }else{
       stamp(label,246+interval,20,263)
       checker(83,interval)
-      stamp(pattern===biCompound?'PILOT SPORT 4 S':'PILOT SUPER SPORT',930+interval,16,159)
+      stamp(pattern===biCompound?'PILOT SPORT 4 S':pattern===allSeason4?'PILOT SPORT ALL SEASON 4':'PILOT SUPER SPORT',930+interval,16,159)
     }
     brush.font='bold 9px Arial, sans-serif';brush.fillStyle='#343437'
     brush.fillText('RADIAL       TUBELESS',center,484,190)
@@ -540,7 +645,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const service=rating?`  ${rating}`:''
   const nominalTread=id===3?(end?16.3:11.75):0
   const racingSize=`${widthMM/scale}/${Math.round(radius*2000/scale)}${id===50?' R':'-'}${inches}`
-  const label=nominalTread?`${nominalTread} - ${inches}`:kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?racingSize:`${widthMM}/${aspect}  ${speed}${inches}${service}`
+  const label=nominalTread?`${nominalTread} - ${inches}`:kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?racingSize:pattern.label??`${widthMM}/${aspect}  ${speed}${inches}${service}`
   if(!markings.has(rubber))markings.set(rubber,{maps:new Map(),profiles:new Map(),count:0})
   const set=markings.get(rubber)
   const map=mould(set.maps,label,kind,supplier,pattern)
@@ -599,8 +704,10 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
     section[1]=[rim+0.009,-bead-bulge*0.51,8]
     section.push([rim+0.017,-bead-bulge*0.77,15],[rim+(middle-rim)*0.72,-face+bulge*0.066,20],[middle,-face,26])
   }else if(flare)section.push([rim+0.033,-face-flare*0.47,19],[middle,-face,26])
+  const shoulderInset=pattern.tread?face-pattern.tread/2:0.026
+  const bend=pattern.tread?shoulderInset*0.75:0.014
   section.push([radius-0.036,-face,33],
-    [radius-0.021,-face+0.004,44],[radius-0.006,-face+0.014,52],[radius-0.001,-face+0.026,62])
+    [radius-0.021,-face+0.004,44],[radius-0.006,-face+bend,52],[radius-0.001,-face+shoulderInset,62])
   if(kind==='road')for(const [index,band] of pattern.ribs.entries()){
     const center=face*band,row=rowAt(band),gap=pattern.halfGaps?.[index]??pattern.halfGap??0.003
     const floor=gap*1000,shoulder=floor+3,edge=shoulder+2
@@ -618,7 +725,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   if(kind==='classic')section.push([radius-0.013,face-0.017,421],[radius-0.033,face-0.005,434],[radius-0.045,face-0.002,445],
     [(radius+rim)/2,face,465],[rim+0.032,face-(face-bead)*0.25,486],[rim+0.018,(bead+face)/2,497],[rim-0.004,bead,512])
   else{
-    section.push([radius-0.001,face-0.026,414],[radius-0.006,face-0.014,422],[radius-0.02,face-0.003,433],
+    section.push([radius-0.001,face-shoulderInset,414],[radius-0.006,face-bend,422],[radius-0.02,face-0.003,433],
       [radius-0.03,face-0.0005,447],[middle,face,469])
     if(kind==='road'){
       const bulge=face-bead

@@ -981,6 +981,34 @@ for(const car of cars)for(const frequency of [60,120,240])for(const wet of [fals
 console.log(`${lockCases} grounded handbrake locks and releases balanced rotor heat and tyre slip in both directions`)
 if(process.argv.includes('--handbrake-cycles')){
   let cycles=0,maximumError=0
+  for(const car of cars)for(const direction of [-1,1])for(const frequency of [60,120,240]){
+    const sim=new Drive(path,car,{wet:true,damage:false,wear:false})
+    const dt=1/frequency
+    sim.totalIndex=180
+    sim.reset(true)
+    sim.speed=direction*9
+    for(const hand of [0,1,0])contactPatch(sim,dt,points[180],0,0,hand)
+    const rear=sim.wheels[2]
+    const prior=rear.rimSpeed
+    assert(rear.releaseDirection===direction&&prior*direction>0)
+    sim.yaw=direction*Math.PI/2
+    sim.x=track.width+5.49
+    sim.locate()
+    assert(sim.impact>0&&!rear.releaseDirection&&rear.hubSpeed*prior<0)
+    assert(rear.rimSpeed===prior)
+    const mismatch=prior-rear.hubSpeed
+    const mass=rear.staticLoad/9.81*0.046+6
+    sim.yaw=0
+    sim.x=0
+    sim.side=0
+    let slipHeat=0
+    for(let frame=0;frame<frequency/2&&rear.landingSlip;frame++){
+      contactPatch(sim,dt,points[180],0,0)
+      slipHeat+=rear.landingHeat*dt
+    }
+    assert(!rear.landingSlip&&rear.rimSpeed*direction<0)
+    assert(Math.abs(slipHeat-0.5*mass*mismatch**2)<1e-6)
+  }
   for(const car of cars)for(const wet of [false,true])for(const frequency of [60,120,240])for(const speed of [17,45]){
     const sim=new Drive(path,car,{wet,stability:false,wear:false})
     sim.speed=speed
@@ -1114,6 +1142,93 @@ for(const car of cars)for(const wet of [false,true])for(const frequency of [60,1
   assert(sim.speed<1e-4,`${car.name} kept rolling at ${frequency} Hz: ${sim.speed}`)
 }
 console.log(`${cars.length*6} wet and dry simultaneous pedal tests passed static balance and release`)
+for(const grade of [-0.12,0,0.12]){
+  const incline={...path,get:index=>({...point(index),grade})}
+  for(const car of cars)for(const wet of [false,true])for(const frequency of [60,120,240]){
+    const sim=new Drive(incline,car,{stability:true,wet})
+    const dt=1/frequency
+    for(let frame=0;frame<frequency/2;frame++)sim.tick(dt,{hand:true,throttle:0.1})
+    assert(Math.abs(sim.speed)<1e-8&&Math.abs(sim.progress)<1e-8,`${car.name} crept with handbrake`)
+    assert(sim.wheels.every(wheel=>Math.abs(wheel.rimSpeed)<1e-8&&wheel.brakeHeat<1e-7))
+    const reaction=sim.wheels.reduce((sum,wheel)=>sum+wheel.forceLong,0)
+    assert(Math.abs(reaction-car.mass*1.034*9.81*grade)<1e-7)
+    for(let frame=0;frame<frequency/4;frame++)sim.tick(dt,{throttle:grade?1:0.1})
+    assert(sim.speed>0&&sim.progress>0)
+  }
+}
+for(const car of [cars[40],cars[55]]){
+  const sim=new Drive(path,car,{stability:true})
+  for(let frame=0;frame<120;frame++)sim.tick(1/120,{hand:true,throttle:1})
+  assert(sim.speed>0&&sim.wheels.slice(2).every(wheel=>wheel.handLocked&&wheel.rimSpeed===0))
+}
+console.log(`${cars.length*18} handbrake hill holds resisted light throttle and released, AWD and FWD exceeded static grip`)
+for(const car of cars)for(const wet of [false,true])for(const frequency of [60,120,240]){
+  const sim=new Drive(path,car,{stability:true,wet})
+  const dt=1/frequency
+  for(const handTravel of [0.5,1,0]){
+    sim.tick(dt,{handTravel})
+    assert(sim.handTravel===handTravel&&!sim.started&&sim.clock===0&&sim.progress===0)
+  }
+  for(let frame=0;frame<frequency/3;frame++)sim.tick(dt,{handTravel:0.5,throttle:0.1})
+  assert(Math.abs(sim.speed)<1e-8&&Math.abs(sim.progress)<1e-8,`${car.name} crept at half travel`)
+  assert(sim.wheels.every(wheel=>Math.abs(wheel.rimSpeed)<1e-8&&wheel.brakeHeat<1e-7))
+  sim.tick(dt,{handTravel:0.005,throttle:0.1})
+  assert(sim.speed>0&&sim.progress>0,`${car.name} failed to release with residual handbrake travel`)
+}
+console.log(`${cars.length*6} handbrake grid inputs, half-travel static holds and partial releases passed`)
+for(const direction of [-1,1])for(const bank of [0,0.05,-0.25]){
+  const incline={...path,get:index=>({...point(index),bank:bank*direction}),track:{...track,oval:Math.abs(bank)>0.1}}
+  for(const car of cars)for(const wet of [false,true]){
+    const sim=new Drive(incline,car,{stability:true,wet})
+    sim.steer=direction*0.42
+    for(let frame=0;frame<30;frame++)sim.tick(1/120,{steer:direction,hand:true,throttle:0.1})
+    assert(sim.speed===0&&sim.lat===0&&sim.progress===0&&sim.side===0,`${car.name} wandered with handbrake on ${bank}`)
+    assert(sim.yaw===0&&sim.yawRate===0&&sim.wheels.every(wheel=>wheel.brakeHeat===0))
+    const torque=sim.wheels.reduce((sum,wheel)=>sum+wheel.forceLat*wheel.arm-wheel.forceLong*wheel.offset,0)
+    assert(Math.abs(torque)<1e-7)
+  }
+}
+console.log(`${cars.length*12} left and right steered handbrake trials passed on level ground, crossfall and oval banking`)
+let parkingPeak=0
+for(const car of cars)for(const handTravel of [0.21,0.5,1])for(const steer of [-0.5,0,0.5]){
+  for(const side of [-1,1])for(const ratio of [0.01,0.25,0.5,1]){
+    const incline={...path,get:index=>({...point(index),bank:0.25,grade:-0.12}),track:{...track,oval:true},
+      rubber:(index,across)=>across*side>0?ratio:1}
+    const sim=new Drive(incline,car,{stability:true,wet:true})
+    sim.steer=steer
+    sim.tick(1/120,{throttle:1,handTravel,steer})
+    for(const wheel of sim.wheels.slice(2)){
+      const sine=Math.sin(wheel.steer),cosine=Math.cos(wheel.steer)
+      const along=(wheel.forceLong*cosine+wheel.forceLat*sine)/sim.setup.longitudinalGrip
+      const across=(wheel.forceLat*cosine-wheel.forceLong*sine)/sim.setup.lateralGrip
+      const usage=Math.hypot(along,across)/wheel.capacity
+      assert(usage<=1+1e-8,`${car.name} exceeded contact limit with ${ratio} grip at ${handTravel} travel`)
+      parkingPeak=Math.max(parkingPeak,usage)
+    }
+  }
+}
+console.log(`${cars.length*72} split-grip banked hill starts, peak rear friction usage ${parkingPeak.toFixed(6)}`)
+for(const grade of [-0.12,0.12])for(const car of cars)for(const frequency of [60,120,240]){
+  const incline={...path,get:index=>({...point(index),grade})}
+  const sim=new Drive(incline,car,{stability:true,wet:true})
+  const dt=1/frequency
+  for(const mode of ['weak','rear','all']){
+    sim.totalIndex=180
+    sim.reset(true)
+    sim.started=true
+    sim.tick(dt,{hand:true})
+    assert(sim.speed===0&&sim.hillHold>0)
+    if(mode!=='weak')for(const wheel of sim.wheels)if(!wheel.front||mode==='all')wheel.bump=0.35
+    sim.tick(dt,{handTravel:mode==='weak'?0.05:1,brake:mode==='all'?0.28:0})
+    assert(sim.speed*grade<0&&sim.hillHold===0,`${car.name} held without grip in ${mode}`)
+    if(mode!=='weak')assert(sim.wheels.slice(2).every(wheel=>wheel.load===0&&wheel.forceLong===0))
+    if(mode==='all')assert(Math.abs(sim.accel+9.81*grade)<1e-8)
+    for(const wheel of sim.wheels)Object.assign(wheel,{bump:0,bumpVelocity:0})
+    sim.tick(dt,{hand:true})
+    assert(sim.speed===0&&sim.hillHold>0,`${car.name} failed to hold after ${mode}`)
+  }
+}
+console.log(`${cars.length*18} weak, rear lift and four-wheel lift hill holds released and recovered`)
 let coastSpread=0
 for(const car of cars)for(const direction of [-1,1]){
   const distances=[60,120,240].map(frequency=>{

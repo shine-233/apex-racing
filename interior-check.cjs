@@ -526,17 +526,19 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
         if(step===10)pose(1,0)
         checkContact(step===20)
       }
-      for(const interval of [0.005,0.085,0.08]){
-        sim.clock+=interval;cabin.update(sim)
+      const duration=sim.setup.shiftTime
+      if(!(duration>0))throw Error('Missing shift duration on '+car.name)
+      for(const step of [0.04,0.46,0.5]){
+        sim.clock+=duration*step;cabin.update(sim)
         pose(0,1)
         checkBoot()
-        if([40,41].includes(car.id)&&interval===0.085&&lever.rotation.x<0.23)throw Error('Sequential shift missed on '+car.name)
+        if([40,41].includes(car.id)&&step===0.46&&Math.abs(lever.rotation.x-0.235)>1e-6)throw Error('Sequential shift missed on '+car.name)
+        if(![40,41].includes(car.id)&&step===0.46&&Math.abs(lever.rotation.x||lever.position.z)>1e-6)throw Error('Missed shift crossover on '+car.name)
         const knob=lever.localToWorld(new T.Vector3(0,0.103,0))
         const grip=hand.getWorldPosition(new T.Vector3())
         if(grip.distanceTo(knob)>1e-6)throw Error('Missed knob on '+car.name)
         checkContact(true)
       }
-      sim.clock+=0.01
       for(let step=0;step<20;step++){
         sim.clock+=0.007;cabin.update(sim);checkContact(false)
       }
@@ -544,7 +546,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       pose(0,0)
       if([40,41].includes(car.id)&&Math.abs(lever.rotation.x)>0.001)throw Error('Sequential lever did not center on '+car.name)
       if(start.elements.some((value,index)=>Math.abs(value-hand.parent.matrix.elements[index])>1e-6))throw Error('Failed to regrip on '+car.name)
-      for(const [gear,delay] of [[2,0.072],[1,0.159],[2,0.199],[3,0.315],[4,0.381],[3,0.5]]){
+      for(const [gear,delay] of [[2,0.072],[1,0.159],[2,0.199],[3,0.315],[4,0.381],[3,0.52]]){
         const grip=hand.getWorldPosition(new T.Vector3()),knob=lever.localToWorld(new T.Vector3(0,0.103,0))
         sim.gear=gear;cabin.update(sim)
         if(grip.distanceTo(hand.getWorldPosition(new T.Vector3()))>1e-6||knob.distanceTo(lever.localToWorld(new T.Vector3(0,0.103,0)))>1e-6)throw Error('Discontinuous shift in '+gear+' on '+car.name)
@@ -555,7 +557,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       const reverseTime=sim.reverseTime
       for(const delay of [0.45,0]){
         sim.reverseTime=delay;sim.clock+=0.16;cabin.update(sim)
-        sim.clock+=0.195;cabin.update(sim)
+        sim.clock+=0.105+duration*0.5;cabin.update(sim)
         const knob=lever.localToWorld(new T.Vector3(0,0.103,0))
         if(hand.getWorldPosition(new T.Vector3()).distanceTo(knob)>1e-6)throw Error('Reverse shift grip on '+car.name)
         if([40,41].includes(car.id)&&Math.sign(lever.rotation.x)!==(delay?-1:1))throw Error('Sequential reverse motion on '+car.name)
@@ -573,7 +575,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
         const positions=new Set()
         for(let selected=1;selected<=sim.setup.gears.length;selected++){
           sim.gear=selected;sim.clock+=0.1;cabin.update(sim)
-          sim.clock+=0.5;cabin.update(sim);checkBoot()
+          sim.clock+=0.52;cabin.update(sim);checkBoot()
           const knob=lever.localToWorld(new T.Vector3(0,0.103,0))
           const slot=lever.parent.worldToLocal(knob)
           if(Math.sign(slot.z)!==(selected%2?-1:1))throw Error('Wrong H-pattern row in gear '+selected+' on '+car.name)
@@ -1580,7 +1582,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       if(Math.abs(red-green)>27)throw Error('Stale power history on '+car.name)
       sim.energy=baseline;sim.clock+=0.11;cabin.update(sim)
     }
-    function checkHistoricVisor(cabin,bonnet){
+    function checkHistoricVisor(cabin,bonnet,sim){
       const pane=cabin.root.getObjectByName('historic-visor-glass')
       if(!pane?.material.transparent||pane.material.depthWrite||pane.material.opacity>0.1)throw Error('Historic visor transparency')
       const position=pane.geometry.attributes.position
@@ -1595,7 +1597,50 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       if(lenses.length!==2)throw Error('Missing historic mirrors')
       const ray=new T.Raycaster(),point=new T.Vector3()
       cabin.root.updateWorldMatrix(true,true)
-      const obstacles=cabin.root.children.filter(node=>node.isMesh&&!node.material.transparent)
+      const surround=pane.parent.children.filter(node=>node.isMesh&&node!==pane)
+      const plate=surround.find(node=>node.material.clearcoat)
+      const nose=cabin.root.getObjectByName('formula-nose')
+      if(!plate||!nose.children.some(node=>node.material===plate.material))throw Error('Historic cowl paint')
+      for(let index=-10;index<=10;index++){
+        ray.set(cabin.root.getWorldPosition(point),new T.Vector3(index*0.023,-0.16,-1).transformDirection(cabin.root.matrixWorld))
+        ray.far=1.12
+        if(!ray.intersectObjects(surround).length)throw Error('Historic cowl gap at '+index)
+      }
+      const drops=pane.getObjectByName('historic-visor-droplets')
+      if(sim.settings.wet){
+        const front=cabin.root.getObjectByName('windshield-droplets')
+        if(!drops?.visible||drops.material===front.material||drops.material.uniforms.backgroundFrame!==front.material.uniforms.backgroundFrame)throw Error('Historic rain projection')
+        const {geometry}=drops,{count}=geometry.drawRange
+        if(count<=0||count>128)throw Error('Historic rain density')
+        for(let index=0;index<count;index++){
+          point.fromBufferAttribute(geometry.attributes.position,index).applyMatrix4(drops.matrixWorld)
+          ray.set(point,new T.Vector3(0,0,-1).transformDirection(drops.matrixWorld));ray.far=0.001
+          const hit=ray.intersectObject(pane,false)[0]
+          if(!hit||Math.abs(hit.distance-0.0005)>1e-6)throw Error('Historic droplet detached')
+        }
+        const {position}=geometry.attributes,version=position.version
+        cabin.update(sim)
+        if(position.version!==version)throw Error('Paused historic rain upload')
+        sim.settings.wet=false;cabin.update(sim)
+        if(drops.visible)throw Error('Historic rain after drying')
+        sim.settings.wet=true;sim.clock+=0.12;cabin.update(sim)
+        if(!drops.visible||position!==drops.geometry.attributes.position||position.version===version)throw Error('Historic rain restart')
+        const tunnel=new Drive(route(tracks.find(track=>track.id==='MC')),sim.car,{assist:true,wet:true})
+        Object.assign(tunnel,{clock:sim.clock+1,speed:50,side:0,progress:1540})
+        cabin.update(tunnel)
+        const exposed=geometry.drawRange.count
+        for(let step=0;step<44;step++){
+          tunnel.clock+=0.1;tunnel.progress=1580+step*5;cabin.update(tunnel)
+          if(!step&&!drops.visible)throw Error('Historic rain disappeared at tunnel entrance')
+        }
+        if(geometry.drawRange.count>=exposed*0.1)throw Error('Historic rain persisted in tunnel')
+        for(let step=0;step<10;step++){
+          tunnel.clock+=0.1;tunnel.progress=1840+step*5;cabin.update(tunnel)
+        }
+        if(geometry.drawRange.count<exposed*0.5)throw Error('Historic rain after tunnel exit')
+        cabin.update(sim)
+      }else if(drops?.visible)throw Error('Dry historic rain')
+      const obstacles=[...surround,...cabin.root.children.filter(node=>node.isMesh&&!node.material.transparent)]
       for(const lens of lenses){
         const [width,height]=lens.userData.radii
         for(const radius of [0,0.55,0.91])for(let index=0;index<(radius?20:1);index++){
@@ -1616,6 +1661,16 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       if(map!==display(lcd).material.map||map.image.width!==768||cluster.getObjectByName('gauge-0'))throw Error('MP4/4 displays')
       const mirrors=cabin.root.getObjectsByProperty('name','formula-mirror-lens')
       if(mirrors.length!==2)throw Error('MP4/4 wing mirrors')
+      const seams=cabin.root.getObjectByName('steering-wheel').children.find(mesh=>mesh.material?.color?.getHex()===0xe4dac7)
+      const thread=seams?.geometry.attributes.position
+      if(thread?.count!==176*2*16*3)throw Error('MP4/4 rim seam count')
+      const distance=new T.Vector3()
+      for(let index=0;index<176;index++){
+        const start=index*96,above=start+(index%2?48:0)
+        const high=distance.fromBufferAttribute(thread,above+14)
+        const low=new T.Vector3().fromBufferAttribute(thread,(index%2?start:start+48)+14)
+        if(Math.abs(high.distanceTo(low)-0.00058)>1e-6||high.z<=low.z)throw Error('MP4/4 crossed rim threads')
+      }
       for(const mirror of mirrors){
         const [width,height]=mirror.userData.radii,vertices=mirror.geometry.attributes.position
         let diagonal=0,red=false
@@ -1704,6 +1759,36 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           if(ray.intersectObject(wheel).length)throw Error('Blocked spoke port on '+car.name)
         }
       }
+      const camera=view.clone(),readout=cabin.root.getObjectByName('steering-readout')
+      const steer=sim.steer,steering=cabin.root.getObjectByName('steering-wheel')
+      const direction=Math.sign(cabin.root.getObjectByName('gauge-1').position.x)
+      sim.steer=0.01;cabin.update(sim)
+      const turning=direction*0.72*sim.steer/steering.rotation.z
+      const context=readout.material.map.image.getContext('2d'),draw=context.fillText
+      let text
+      context.fillText=function(label,...args){text=label;draw.call(this,label,...args)}
+      try{
+        sim.steer=turning;sim.speed=51.25;cabin.update(sim)
+        if(!text?.endsWith(mph?'115 mph':'185 km/h'))throw Error('Mechanical readout units on '+car.name+' '+text)
+      }finally{delete context.fillText}
+      for(const [input,lift,reach,fov,visible] of [[0,0,0,65,false],[turning,0,0,65,true],[-turning,0,0,65,false],[turning,0,0,50,false],[0,0.09,-0.06,65,true],[0,0,0,65,false]]){
+        camera.position.set(0,lift,reach);camera.rotation.x=lift?5*Math.PI/180:0;camera.fov=fov;camera.updateProjectionMatrix()
+        sim.steer=input;cabin.renderMirror(renderer,rearScene,view,vehicle,330,camera.position,camera);cabin.update(sim)
+        if(readout.visible!==visible)throw Error('Mechanical dial visibility on '+car.name+' at '+input+' '+lift+' '+fov)
+        if(input&&fov>=60){
+          const speed=cabin.root.getObjectByName('gauge-1'),ray=new T.Raycaster(),sample=new T.Vector3()
+          steering.updateWorldMatrix(true,true);speed.updateWorldMatrix(true,true)
+          let blocked=0
+          for(let index=0;index<=36;index++){
+            const angle=Math.PI*(0.77+1.46*index/36)
+            sample.set(Math.cos(angle),-Math.sin(angle),0).multiplyScalar(speed.userData.radius*0.89).applyMatrix4(speed.matrixWorld).sub(camera.position)
+            ray.far=sample.length()-0.00025;ray.set(camera.position,sample.normalize())
+            if(ray.intersectObject(steering).length)blocked++
+          }
+          if(visible?blocked<8:blocked>0)throw Error('Misjudged spoke obstruction on '+car.name)
+        }
+      }
+      sim.steer=steer
       Object.assign(sim,previous);sim.clock+=0.6;cabin.update(sim)
       return fractions.length
     }
@@ -2004,7 +2089,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           checkLiveDials(cabin,sim)
           if(car.type==='F')checkWishbones(cabin,sim,car,bonnet)
           if(manualCars.includes(car.id))checkGrip(cabin,sim,car)
-          if([3,5].includes(car.id))checkHistoricVisor(cabin,bonnet)
+          if([3,5].includes(car.id))checkHistoricVisor(cabin,bonnet,sim)
           if(car.id===3)checkMP44(cabin,sim)
           if(car.type==='C'||[5,11].includes(car.id))checkDials(cabin,sim,car)
           if(car.id===38)checkNsxDials(cabin,sim)
@@ -2243,7 +2328,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
             if(page.version===version)throw Error('Roadbook lap transition on '+car.name)
             sim.clock+=0.11;sim.progress=progress;cabin.update(sim)
           }
-          if([3,5].includes(car.id))checkHistoricVisor(cabin,bonnet)
+          if([3,5].includes(car.id))checkHistoricVisor(cabin,bonnet,sim)
           if(car.id===3)checkMP44(cabin,sim)
           if(car.type==='C'||[5,11].includes(car.id))gauges+=checkDials(cabin,sim,car)
           if(car.id===28||car.id===26)checkColumn(cabin,sim)

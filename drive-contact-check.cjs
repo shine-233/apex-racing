@@ -518,7 +518,7 @@ for(const car of castleVehicles)for(const wet of [false,true])for(const sign of 
 console.log(`${castleVehicles.length*4} Baku castle wet and dry recovery runs cleared turns 8 to 12`)
 
 const glen=route(tracks.find(track=>track.id==='US5'))
-const glenRails=[[1827,-1,2.5],[1990,-1,13.5],[2184,1,2.6],[2560,-1,1.9],[3277,-1,13.5],[4620,-1,1.9],[4956,1,2.8],[4968,-1,1.9]]
+const glenRails=[[1827,-1,2.5],[1990,-1,13.5],[2184,1,2.6],[2560,-1,1.9],[3282,-1,39.3],[4620,-1,1.9],[4956,1,2.8],[4968,-1,1.9]]
 for(const [distance,sign,clearance] of glenRails){
   const field=sign<0?'wallInsetLeft':'wallInsetRight',rail=sign<0?'railInsetLeft':'railInsetRight'
   const index=Math.round(distance/glen.step),point=glen.get(index)
@@ -528,7 +528,9 @@ for(const [distance,sign,clearance] of glenRails){
     const sim=new Drive(glen,car,{race:true})
     const rival=sim.rivals[0]
     sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
-    const margin=point.width+5.48-point[field]-car.width/2
+    const edge=sample=>glen.get(sample).width+5.48-glen.get(sample)[field]
+    const tightest=Math.min(edge(index-1),edge(index+1),edge(index))
+    const margin=edge(index)+(tightest-edge(index))*Math.min(1,car.length/(2*glen.step))-car.width/2
     Object.assign(rival,{distance:index*glen.step,speed:0,side:sign*(margin-0.15),sideSpeed:0})
     sim.updateOpponents(0)
     near(rival.side,sign*(margin-0.15))

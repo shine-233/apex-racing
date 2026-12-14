@@ -6,16 +6,17 @@ async function tyreContacts(cars){
   const {footprint}=await import('./tyres.js')
   const path=route(tracks.find(track=>track.id==='IT'))
   let tested=0,prints=0
-  function impact(car,side,gap,{spin=30,damage=true,rise=0,steer=0,dirty=false,yaw=0,deflate=false,pitch=0,roll=0,bump=0,lat=8}={}){
-    const sim=new Drive(path,car,{race:true,wet:false,damage})
+  function impact(car,side,gap,{spin=30,damage=true,rise=0,steer=0,dirty=false,yaw=0,deflate=false,pitch=0,roll=0,bump=0,lat=8,yawRate=0,axleOnly=false,circuit=path,lap=0}={}){
+    const sim=new Drive(circuit,car,{race:true,wet:false,damage})
     sim.rivals.length=1
     const rival=sim.rivals[0]
     sim.traffic=[rival,sim.player]
     Object.assign(rival,{distance:gap,side:side*(car.width-.04),speed:24,plan:2,target:side*car.width})
-    Object.assign(sim,{clock:1,speed:30,lat:side*lat,pitch,roll})
+    Object.assign(sim,{clock:1,speed:30,lat:side*lat,pitch,roll,yawRate:side*yawRate,progress:lap*circuit.track.length})
     sim.yaw+=side*yaw
     for(const wheel of sim.wheels){
-      wheel.rimSpeed=spin;wheel.bumpVelocity=rise;wheel.steer=steer
+      wheel.rimSpeed=axleOnly&&wheel.front!==(gap>0)?0:spin
+      wheel.bumpVelocity=rise;wheel.steer=steer
       if(wheel.side===side)wheel.bump=bump
       if(dirty&&wheel.side===side){wheel.dirt=.74;wheel.water=.5}
       if(deflate&&wheel.side===side){
@@ -28,6 +29,14 @@ async function tyreContacts(cars){
     const first=sim.damage.contact,second=rival.damage.contact
     assert(first&&second,car.name+' missing paired side impact')
     assert.equal(first.slideUp,-second.slideUp,car.name+' mismatched vertical slip')
+    if(axleOnly&&second.rubber){
+      const wheel=sim.wheels.find(candidate=>candidate.front===(gap>0)&&candidate.side===side)
+      const angle=first.pose.heading-second.pose.heading
+      const horizontal=(wheel.offset-first.right)*Math.cos(angle)+(Math.sign(gap)*car.base*.5-first.forward)*Math.sin(angle)
+      const arm=horizontal+side*.5*wheel.tyreWidth*Math.cos(wheel.camber)*Math.cos(steer+angle)
+      const expected=Math.max(-.085,Math.min(.085,(second.slideForward-side*yawRate*arm)*.012))
+      assert(Math.abs(second.rubber.sweep-expected)<1e-9,car.name+' tyre sweep ignored shoulder velocity')
+    }
     if(rise)assert(Math.abs(first.slideUp+rise)<.4,car.name+' wrong heave sign or magnitude')
     return [first,second]
   }
@@ -36,11 +45,12 @@ async function tyreContacts(cars){
     for(const side of [-1,1]){
       const offset=car.base*.45
       for(const gap of [0,offset,-offset]){
-        for(const hit of impact(car,side,gap)){
+        const contacts=impact(car,side,gap)
+        for(const hit of contacts){
           tested++
+          assert.equal(Boolean(hit.rubber),gap!==0,car.name+' wrong tyre contact at '+gap+' m')
           if(!hit.rubber)continue
           const {pressure,height,forward,radius,foreBias,upBias,sweep}=hit.rubber
-          assert(gap,car.name+' wheel-to-wheel contact marked a door')
           assert(Number.isFinite(pressure+height+forward+radius),car.name+' invalid tyre print')
           assert(pressure>0&&pressure<=1&&radius>0,car.name+' impossible tyre print')
           assert(Math.abs(foreBias)<=1&&Math.abs(upBias)<=1&&Math.abs(sweep)<=.085,car.name+' invalid tyre print slope')
@@ -48,16 +58,31 @@ async function tyreContacts(cars){
           assert(Math.abs(Math.abs(forward)-car.base*.5)>=radius*1.24,car.name+' tyre print in wheel well')
           prints++
         }
+        for(const yaw of [-.004,.004]){
+          const rotated=impact(car,side,gap,{yaw})
+          for(const [index,hit] of rotated.entries()){
+            const skew=hit.rubber,level=contacts[index].rubber
+            if(!gap)assert(!skew,car.name+' skewed wheel-to-wheel contact marked a door')
+            else assert(skew&&Math.abs(skew.forward-level.forward)<.025,car.name+' near-parallel contact moved the tyre print away from the axle')
+          }
+        }
       }
       const straight=impact(car,side,-offset)[1].rubber
       assert(straight,car.name+' rolling player wheel missed rival door')
       const gentle=impact(car,side,-offset,{lat:5.2})[1].rubber
       assert(gentle.depth<straight.depth&&gentle.depth>=-.12&&straight.depth<=.23,car.name+' tyre contact depth ignored impact speed')
+      for(const sign of [-1,1]){
+        const yawRate=sign*6.4/car.base
+        const approaching=impact(car,side,sign*offset,{lat:3.1,yawRate,axleOnly:true})[1]
+        const separating=impact(car,side,sign*offset,{lat:3.1,yawRate:-yawRate,axleOnly:true})[1]
+        assert(approaching.rubber&&!separating.rubber,car.name+' turning tyre marked a door as it moved away')
+      }
       const dirty=impact(car,side,-offset,{dirty:true})[1].rubber
       assert(dirty.dirt===.74&&dirty.water===.7&&!straight.water&&!straight.dirt,car.name+' tyre contamination transferred from wrong side')
       const flat=impact(car,side,-offset,{deflate:true})[1].rubber
-      assert(flat.radius<straight.radius&&flat.height<straight.height,car.name+' tyre print ignored reduced rolling radius')
-      assert(Math.abs((flat.height-straight.height)-(flat.radius-straight.radius))<1e-9,car.name+' tyre print drifted off the road plane')
+      assert(flat.radius===straight.radius&&flat.height<straight.height,car.name+' tyre print ignored sidewall height after pressure loss')
+      const sag=straight.radius*.075*.8**2
+      assert(Math.abs(flat.height-straight.height+sag)<1e-9,car.name+' tyre mark drifted off the deflated hub')
       const level=impact(car,side,offset)[0].rubber
       for(const pitch of [-.025,.025]){
         const pitched=impact(car,side,offset,{pitch})[0].rubber
@@ -80,6 +105,24 @@ async function tyreContacts(cars){
     assert(prints>before,car.name+' rotating wheel produced no tyre marks')
   }
   console.log('Checked',tested,'side contacts,',prints,'tyre marks, steering, contamination, pressure loss, wheel lock, disabled damage and heave for',cars.length,'cars')
+  const reference=cars.find(car=>car.id===33)
+  if(!reference)return
+  let crossed=0
+  for(const track of tracks){
+    const circuit=route(track)
+    for(const side of [-1,1])for(const gap of [-.45*reference.base,.45*reference.base]){
+      const baseline=impact(reference,side,gap,{circuit})
+      const lapped=impact(reference,side,gap,{circuit,lap:1})
+      for(const [index,hit] of lapped.entries()){
+        const expected=baseline[index]
+        assert(Math.abs(expected.paintRise-hit.paintRise)<1e-8,track.id+' paint height changed across the lap boundary')
+        assert(hit.rubber&&expected.rubber,track.id+' lost tyre print during lapping')
+        for(const [field,value] of Object.entries(hit.rubber))assert(Math.abs(expected.rubber[field]-value)<1e-8,track.id+' lapped tyre print changed '+field)
+        crossed++
+      }
+    }
+  }
+  console.log('Checked',crossed,'tyre prints and paint heights across the lap boundary for',tracks.length,'circuits')
 }
 
 async function snapshots(cars){

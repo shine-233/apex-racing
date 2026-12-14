@@ -57,12 +57,13 @@ async function run(){
         sim.side=lateral
         sim.yaw=cameraYaw=point.yaw
       }
-      if(pan===6||pan===7){
-        const point=sim.path.get(sim.index),side=pan===6?1:-1
+      if(pan===6||pan===7||pan===14){
+        const point=sim.path.get(sim.index),side=pan===7?-1:1
         const inset=side>0?point.railInsetRight:point.railInsetLeft
         const lateral=side*(point.width+5.52-(inset??0)-car.length/2-.18)
         sim.x=point.x+lateral*point.rx;sim.z=point.z+lateral*point.rz;sim.y=point.y-lateral*point.bank
-        sim.yaw=cameraYaw=point.yaw-side*Math.PI/2
+        sim.yaw=cameraYaw=pan===14?point.yaw:point.yaw-side*Math.PI/2
+        if(pan===14)sim.side=lateral
         settings.cam=pan===6?0:2
         chaseBack=Infinity
       }
@@ -81,8 +82,14 @@ async function run(){
           if(Math.abs(projected.x)>.98||Math.abs(projected.y)>.98||projected.z>=1)throw Error('Vehicle out of frame '+JSON.stringify(projected))
         }
       }
-      if([24,35,55].includes(pan)){
-        photoMode(true);get('photoLens').value=String(pan);angle=-2.33;drawPhoto()
+      if([14,24,35,55].includes(pan)){
+        photoMode(true);get('photoLens').value=String(pan===14?55:pan);angle=pan===14?Math.PI/2:-2.33;drawPhoto()
+        if(pan===14){
+          const point=sim.path.get(sim.index)
+          const side=(view.position.x-point.x)*point.rx+(view.position.z-point.z)*point.rz
+          if(side>point.width+5.52-(point.railInsetRight??0)-.5)throw Error('Photo camera inside rail')
+          if(location==='MC'&&distance===1695&&view.position.y>point.y+7.5)throw Error('Photo camera above tunnel')
+        }
         const local=rig.root.worldToLocal(view.position.clone())
         if(local.y<=car.height*.47)throw Error('Photo camera below road plane')
         get('photo').hidden=true

@@ -2,7 +2,7 @@ import * as T from 'three'
 import {cars,tracks,route,wrap,clamp} from './catalog.js'
 import {Drive} from './drive.js'
 import {roadFrame,fitWheelbase,wheelDeckOffsets,mountedCamera,driverPitch} from './road-frame.js'
-import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio} from './chase-camera.js'
+import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio,photoClearance} from './chase-camera.js'
 import {recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
 import {drawMap,practiceGoal} from './race-map.js'
@@ -256,8 +256,10 @@ function drawPhoto(){
   const halfSpan=Math.max(car.length*.35,car.length*.58/view.aspect)
   const arm=halfSpan*2*focal/filmHeight*zoom+car.length*.15
   const center=new T.Vector3(0,car.height*.47,0).applyQuaternion(rig.root.quaternion).add(rig.root.position)
-  view.fov=2*Math.atan(filmHeight/(2*focal))*180/Math.PI;view.updateProjectionMatrix()
+  view.fov=2*Math.atan(filmHeight/(2*focal))*180/Math.PI
   view.position.set(Math.sin(angle)*flat,Math.sin(elevation),-Math.cos(angle)*flat).applyQuaternion(rig.root.quaternion).multiplyScalar(arm).add(center)
+  photoClearance(sim,view,center,particles)
+  view.updateProjectionMatrix()
   view.lookAt(center)
   if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
   else renderer.render(scene,view)

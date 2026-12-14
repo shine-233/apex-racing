@@ -1861,6 +1861,28 @@ export function chaseLimit(path,index,position,east,south,back,view){
   return limit-weight*Math.min(.45,obstruction*.5)
 }
 
+export function photoClearance(sim,view,center,contact){
+  const eye=view.position
+  const east=eye.x-center.x,south=eye.z-center.z
+  const reach=Math.hypot(east,south),arm=eye.distanceTo(center)
+  const origin={x:center.x,z:center.z,settings:sim.settings}
+  const room=reach<1e-6?reach:chaseLimit(sim.path,sim.index,origin,-east/reach,-south/reach,reach,view)
+  if(room<reach){
+    eye.x=center.x+east*room/reach
+    eye.z=center.z+south*room/reach
+    eye.y=center.y+Math.sqrt(Math.max(0,arm*arm-room*room))
+  }
+  cameraSurface.corner=nearCorner(view)
+  cameraSurface.ground=-Infinity
+  cameraSurface.minimum=nearGround(sim,eye.x,eye.z,cameraSurface,contact)
+  eye.y=sim.y+cameraClearance(sim,eye.x,eye.z,eye.y-sim.y)
+  const distance=eye.distanceTo(center)
+  if(distance<arm-.001){
+    const tangent=Math.tan(view.fov*Math.PI/360)*arm/Math.max(.1,distance)
+    view.fov=Math.min(maximumFov,2*Math.atan(tangent)*180/Math.PI)
+  }
+}
+
 export function chaseDistance(previous,limit,elapsed,sim,view,back){
   if(sim&&view){
     const preview=pausedFraming.get(sim)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {tracks,route} from './catalog.js'
-import {chaseLimit,chaseDistance} from './chase-camera.js'
+import {chaseLimit,chaseDistance,photoClearance} from './chase-camera.js'
+import {PerspectiveCamera,Vector3} from 'three'
 import {railInset} from './surface.js'
 
 const straight={step:3,get:index=>({x:0,z:-3*index,rx:1,rz:0,width:6,railInsetLeft:2,railInsetRight:4})}
@@ -12,6 +13,27 @@ for(const side of [-1,1]){
   assert.equal(chaseLimit(straight,0,position,side,0,6.85),6.85)
 }
 assert.equal(chaseDistance(6.85,1.55,0),1.55)
+const photo=new PerspectiveCamera(32,16/9,.06,2600)
+for(const side of [-1,1]){
+  const center=new Vector3(side*(side<0?7.52:5.52),.7,.25)
+  const sim={index:0,path:straight,x:center.x,y:0,z:center.z}
+  photo.position.copy(center).add(new Vector3(side*8,1,0))
+  photoClearance(sim,photo,center)
+  assert.ok(Math.abs(photo.position.x-center.x)<1.45&&photo.position.y>8)
+  assert.ok(Math.abs(photo.position.distanceTo(center)-Math.sqrt(65))<1e-8)
+  const clear=center.clone().add(new Vector3(-side*4,1,0))
+  photo.position.copy(clear)
+  photoClearance(sim,photo,center)
+  assert.ok(photo.position.equals(clear))
+  assert.equal(photo.fov,32)
+}
+const tunnel=route(tracks.find(track=>track.id==='MC'))
+const station=Math.round(1695/tunnel.step),road=tunnel.get(station)
+const center=new Vector3(road.x,road.y+.7,road.z)
+photo.position.copy(center).add(new Vector3(0,14,0))
+photoClearance({index:station,progress:1695,path:tunnel,road,side:0,x:road.x,y:road.y,z:road.z},photo,center)
+assert.ok(photo.position.y>road.y+2&&photo.position.y<road.y+7.5)
+assert.ok(photo.fov>32&&photo.fov<=105)
 for(const frequency of [30,60,120]){
   let back=1.55
   for(let frame=0;frame<frequency;frame++){

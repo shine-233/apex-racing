@@ -1,0 +1,4741 @@
+import * as T from 'three'
+import {generator} from './materials.js'
+import {texture} from './models.js'
+import {waterfront,cityscape,waterShadows,rahmah,herculesDocks,jiadingPlots,caspianTower,crescentSite,siteSeed,helixRoute} from './waterfront.js'
+import {rainfallWind} from './weather-cover.js'
+
+const tau=2*Math.PI
+const smooth=(start,end,value)=>T.MathUtils.smoothstep(value,start,end)
+const tint=(low,high,ratio)=>new T.Color(low).lerp(new T.Color(high),ratio)
+function field(seed){
+  const random=generator(seed),values=Float32Array.from({length:65536},random)
+  return (east,south,period,maskEast=255,maskSouth=maskEast)=>{
+    const across=east/period,down=south/period,col=Math.floor(across),row=Math.floor(down)
+    const left=col&maskEast,right=(col+1)&maskEast,top=(row&maskSouth)*256,bottom=((row+1)&maskSouth)*256
+    const horizontal=smooth(0,1,across-col),vertical=smooth(0,1,down-row)
+    return (values[top+left]*(1-horizontal)+values[top+right]*horizontal)*(1-vertical)+(values[bottom+left]*(1-horizontal)+values[bottom+right]*horizontal)*vertical
+  }
+}
+
+function survey(path,spacing,reach){
+  const {points}=path,box=new T.Box3().setFromPoints(points)
+  const width=Math.ceil((box.max.x-box.min.x+reach*2)/spacing)+1,height=Math.ceil((box.max.z-box.min.z+reach*2)/spacing)+1
+  const left=box.min.x-reach,top=box.min.z-reach,total=width*height
+  const near=new Int32Array(total).fill(-1),ceiling=new Float32Array(total).fill(Infinity),distances=new Float32Array(total).fill(Infinity)
+  for(let index=0;index<points.length;index++){
+    const point=points[index],col=Math.round((point.x-left)/spacing),row=Math.round((point.z-top)/spacing)
+    const lowEdge=point.y-Math.abs(point.bank??0)*((point.width??path.track.width)+5.52)-3.5
+    const radius=Math.ceil(48/spacing)+1
+    for(let down=row-radius;down<=row+radius;down++)for(let across=col-radius;across<=col+radius;across++){
+      const site=down*width+across,delta=(across*spacing+left-point.x)**2+(down*spacing+top-point.z)**2
+      if(delta<distances[site]){distances[site]=delta;near[site]=index}
+      if(delta<48**2)ceiling[site]=Math.min(ceiling[site],lowEdge)
+    }
+  }
+  for(const direction of [1,-1]){
+    for(let row=direction>0?1:height-2;row>=0&&row<height;row+=direction){
+      for(let col=direction>0?0:width-1;col>=0&&col<width;col+=direction){
+        const site=row*width+col
+        if(distances[site]<1600)continue
+        for(let shift=0;shift<4;shift++){
+          const across=col+(shift===3?-direction:shift-1)
+          if(across<0||across>=width)continue
+          const source=near[(shift===3?row:row-direction)*width+across]
+          if(source<0)continue
+          const point=points[source],delta=(col*spacing+left-point.x)**2+(row*spacing+top-point.z)**2
+          if(delta<distances[site]){distances[site]=delta;near[site]=source}
+        }
+      }
+    }
+  }
+  return {near,ceiling,distances,box,width,height,left,top,total}
+}
+
+function geometry(positions,colors,indices,uv){
+  const result=new T.BufferGeometry()
+  result.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  result.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  if(uv)result.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  result.setIndex(indices)
+  return result
+}
+
+function zones(scene,settings){
+  const stride=settings.wet?320:480,reach=settings.wet?540:960
+  const cells=new Map(),key=(east,south)=>Math.floor(east/stride)*65536+Math.floor(south/stride)
+  const group=(east,south)=>{
+    const id=key(east,south)
+    if(!cells.has(id)){
+      const root=new T.Group()
+      cells.set(id,{root,east:(Math.floor(east/stride)+0.5)*stride,south:(Math.floor(south/stride)+0.5)*stride})
+      scene.add(root)
+    }
+    return cells.get(id).root
+  }
+  const update=scene.userData.update,cutoff=(reach+stride*0.71)**2
+  let lastEast=Infinity,lastSouth=Infinity
+  scene.userData.update=sim=>{
+    update?.(sim)
+    if((lastEast-sim.x)**2+(lastSouth-sim.z)**2<16*16)return
+    lastEast=sim.x;lastSouth=sim.z
+    for(const cell of cells.values())cell.root.visible=(sim.x-cell.east)**2+(sim.z-cell.south)**2<cutoff
+  }
+  return group
+}
+
+const soilMaps=new Map()
+function soilMap(desert){
+  if(soilMaps.has(desert))return soilMaps.get(desert)
+  const random=generator(81122),noise=field(15460)
+  const map=texture(512,512,ctx=>{
+    const image=ctx.createImageData(512,512)
+    for(let row=0;row<512;row++)for(let col=0;col<512;col++){
+      const index=(row*512+col)*4,clump=noise(col,row,0.5),mottle=noise(col,row,2)
+      const patch=noise(col,row,8,63),variety=noise(col,row,16,31)
+      const wave=Math.sin((col+Math.sin(row*Math.PI/64)*4+row*0.5+variety*5+patch*1.4)*Math.PI/4)
+      const value=desert?219+wave*(3+4*patch)+11*variety+8*mottle+random()*9:155+clump*18+patch*27+mottle*24+variety*14+random()*23
+      image.data[index]=value+patch*11;image.data[index+1]=value;image.data[index+2]=value+9-variety*18;image.data[index+3]=255
+    }
+    ctx.putImageData(image,0,0)
+  })
+  map.wrapS=map.wrapT=T.RepeatWrapping
+  soilMaps.set(desert,map);return map
+}
+let crags
+function escarpment(material,tide,settings){
+  crags??=texture(512,512,ctx=>{
+    const noise=field(25010),random=generator(6117),image=ctx.createImageData(512,512)
+    for(let row=0;row<512;row++)for(let col=0;col<512;col++){
+      const coarse=noise(col*4,row*8,8),fine=noise(col*2,row*2,4),warp=noise(col*16,row*8,32,255,127)
+      const height=row+col*0.125+coarse*3+warp*6
+      const band=Math.abs(Math.sin(height*Math.PI/16)),crack=1-smooth(0,0.44,band)
+      const seams=Math.abs(Math.sin((col+warp*8+coarse*4)*Math.PI/32))
+      const value=134+71*coarse+19*warp+28*fine+random()*21-crack*72-35*(1-smooth(0,0.24,seams))
+      const index=(row*512+col)*4
+      image.data[index]=value+7;image.data[index+1]=value;image.data[index+2]=value-3-8*warp;image.data[index+3]=255
+    }
+    ctx.putImageData(image,0,0)
+  })
+  crags.wrapS=crags.wrapT=T.RepeatWrapping;crags.anisotropy=4
+  const coastal=tide> -1000
+  material.customProgramCacheKey=()=>`escarpment-${coastal}-${settings.quality>.8}`
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.rockMap={value:crags}
+    shader.uniforms.tideHeight={value:tide}
+    shader.uniforms.cliffDampness={value:settings.wet?1:0}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec3 cliffPosition;
+      varying vec3 cliffNormal;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      cliffPosition=position;
+      cliffNormal=normal;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform sampler2D rockMap;
+      uniform float tideHeight;
+      uniform float cliffDampness;
+      varying vec3 cliffPosition;
+      varying vec3 cliffNormal;`).replace('#include <map_fragment>',`#include <map_fragment>
+      vec3 weights=abs(normalize(cliffNormal));
+      float cliff=smoothstep(${coastal?'.081,.42':'.12,.53'},1.-weights.y);
+      float bandAxis=dot(cliffPosition.xz,vec2(.043,-.064));
+      float folds=sin(bandAxis*.57)+.47*sin(.081*cliffPosition.z);
+      float stratum=cliffPosition.y*.72+folds*1.68+bandAxis;
+      float contrast=1.-smoothstep(.73,3.84,fwidth(stratum));
+      vec3 face=cliffPosition+vec3(folds*1.67,folds*1.13,folds*2.1);
+      vec3 faceDx=dFdx(face)/24.,faceDy=dFdy(face)/24.;
+      if(cliff>0.01){
+        float amount=weights.x/(weights.x+weights.z+0.001);
+        vec3 stone=mix(textureGrad(rockMap,face.xy/24.,faceDx.xy,faceDy.xy).rgb,
+          textureGrad(rockMap,face.zy/24.,faceDx.zy,faceDy.zy).rgb,amount);
+        float beds=sin(stratum+stone.r*.54)+.31*sin(stratum*2.39);
+        float ledge=smoothstep(.36,1.12,beds)*contrast;
+        stone*=vec3(1.07,.99,.91)*(.96+.12*folds+.12*beds*contrast-.31*ledge);
+        ${settings.quality>.8?`
+        float detail=1.-smoothstep(94.,276.,distance(cliffPosition,cameraPosition));
+        if(detail>.001){
+          vec3 flow=face*vec3(.173,.031,.181);
+          vec3 alongX=faceDx*vec3(4.152,.744,4.344),alongY=faceDy*vec3(4.152,.744,4.344);
+          float seep=mix(textureGrad(rockMap,flow.xy,alongX.xy,alongY.xy).r,
+            textureGrad(rockMap,flow.zy,alongX.zy,alongY.zy).r,amount);
+          float streak=(1.-smoothstep(.065,.225,seep))*detail;
+          vec3 iron=mix(vec3(.87,.68,.52),vec3(.52,.55,.58),cliffDampness);
+          stone*=mix(vec3(1.),iron,streak);
+          stone+=vec3(.07,.063,.054)*detail*smoothstep(.32,.54,seep)*contrast;
+        }`:''}
+        stone*=mix(vec3(1.),vec3(.71,.74,.79),cliffDampness);
+        float scrub=ledge*smoothstep(.23,.68,weights.y)*smoothstep(.08,.31,stone.g);
+        stone=mix(stone,vec3(.084,.127,.058),scrub*.7);
+        float tide=1.-smoothstep(.26,2.2,cliffPosition.y-tideHeight+stone.g*.85);
+        stone*=mix(vec3(1.),vec3(.43,.54,.53),tide);
+        diffuseColor.rgb=mix(diffuseColor.rgb,stone,cliff);
+      }`)
+  }
+}
+
+function fairways(material,{axis,across,along,greens}){
+  material.customProgramCacheKey=()=>'brickyard-crossing'
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.courseAxis={value:new T.Vector4(axis.x,axis.z,across,along)}
+    shader.uniforms.courseGreens={value:greens.map(([width,depth])=>new T.Vector2(width,depth))}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform vec4 courseAxis;
+      varying vec2 coursePoint;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      vec2 courseOffset=position.xz-courseAxis.xy;
+      coursePoint=vec2(dot(courseOffset,courseAxis.zw),dot(courseOffset,vec2(-courseAxis.w,courseAxis.z)));`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform vec2 courseGreens[4];
+      varying vec2 coursePoint;`).replace('#include <map_fragment>',`#include <map_fragment>
+      vec2 park=coursePoint;
+      float footprint=clamp(fwidth(park.x)+fwidth(park.y),.25,4.);
+      if(park.x>60.&&park.x<285.&&abs(park.y)<365.){
+        float blade=cos((park.x+park.y*.43)*.89)*.056*(1.-smoothstep(1.5,4.,footprint));
+        float lane=abs(park.x-236.-park.y*.083-10.*sin(park.y*.021));
+        float hollow=abs(park.x-175.-park.y*.13-6.*cos(park.y*.026));
+        float run=abs(park.x-97.+park.y*.045-5.*cos(park.y*.021));
+        float path=max(lane-23.,abs(park.y+23.)-166.);
+        path=min(path,max(hollow-18.,abs(park.y-143.)-133.));
+        path=min(path,max(run-18.,abs(park.y+91.)-101.));
+        vec3 turf=vec3(.135,.268,.073)*(1.+blade);
+        diffuseColor.rgb=mix(diffuseColor.rgb,turf,.68*(1.-smoothstep(-1.,3.+footprint,path)));
+        for(int index=0;index<4;index++){
+          vec2 delta=park-courseGreens[index];
+          float green=length(delta*vec2(.92,1.06));
+          float bunker=length(vec2(abs(delta.x)-16.,delta.y+5.)*vec2(1.53,.72));
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.54,.442,.247),.87*(1.-smoothstep(4.,5.6+footprint,bunker)));
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.199,.344,.091)*(1.+blade),.82*(1.-smoothstep(12.,14.+footprint,green)));
+        }
+      }`)
+  }
+}
+
+const speedwayLots=[
+  [124,-21,52,104,-1.7],[239,49,94,55,11.8],[245,305,119,62,12.5],
+  [-30,294,70,43,-4.7],[-95,393,80,98,-7.1],[-61,-292,94,40,2.5],[-89,-406,147,88,6.4]
+]
+const speedwayAccess=[
+  [[184,-477],[145,-321],[168,-131],[168,127],[157,263],[108,354],[11,378],[-36,402]],
+  [[-324,-47],[-369,36],[-364,77],[-318,141],[-275,177],[-234,187],[-178,192],[-123,201]],
+  [[-24,-479],[-9,-394],[4,-315],[-11,-274],[-117,-269],[-179,-234]],
+  [[108,354],[138,311],[188,267],[219,250],[278,228],[312,211],[362,163],[456,94],[506,59]],
+  [[-178,192],[-137,296],[-98,299],[-81,318],[-32,330],[45,337],[111,358]]
+]
+const speedwayRail=[[-447,-497],[-294,-311],[-264,-270],[-243,-232],[-224,-186],[-212,-147],[-204,-109],
+  [-200,-76],[-198,-39],[-202,74],[-206,190],[-210,285],[-216,334],[-227,384],[-255,497]]
+const railLevels=[18.8,13.1,11.9,11.1,10.3,9.8,9.2,8.9,8.4,7.1,5.4,4,2.9,1.9,.33]
+const speedwayCamps=[
+  {east:-181,south:-76,angle:.075,lanes:0,pitches:5},
+  {east:-181,south:81,angle:-.024,lanes:0,pitches:6},
+  {east:-183,south:266,angle:-.123,lanes:0,pitches:4},
+  {east:-236,south:253,angle:.12,lanes:0,pitches:3},
+  {east:-395,south:377,angle:-.064,lanes:3,pitches:6}
+]
+const lagunaCamps=[
+  {east:-763,south:-99,angle:.24,lanes:1,pitches:3},
+  {east:-356,south:493,angle:-.19,lanes:1,pitches:4},
+  {east:-220,south:353,angle:1.31,lanes:1,pitches:5},
+  {east:-220,south:552,angle:-1.24,lanes:2,pitches:6},
+  {east:-494,south:-604,angle:.69,lanes:2,pitches:6},
+  {east:-656,south:-518,angle:-.83,lanes:1,pitches:3},
+  {east:-902,south:-307,angle:-.56,lanes:2,pitches:4}
+]
+function lagunaTerraces(camps,groundAt,clearance,spacing,left,top,width,height,altitude,mask){
+  for(const {east,south,angle,lanes,pitches} of camps){
+    const cosine=Math.cos(angle),sine=Math.sin(angle)
+    const acrossRadius=lanes*15+9,alongRadius=pitches*12.9+9,radius=Math.hypot(acrossRadius,alongRadius)+23
+    const firstColumn=Math.max(0,Math.floor((east-radius-left)/spacing)),lastColumn=Math.min(width-1,Math.ceil((east+radius-left)/spacing))
+    const firstRow=Math.max(0,Math.floor((south-radius-top)/spacing)),lastRow=Math.min(height-1,Math.ceil((south+radius-top)/spacing))
+    const ground=groundAt(east,south)
+    const grade=(axis,depth)=>T.MathUtils.clamp((groundAt(east+axis*33,south+depth*33)-groundAt(east-axis*33,south-depth*33))/66,-.032,.032)
+    const crossfall=grade(cosine,-sine),rise=grade(sine,cosine)
+    for(let row=firstRow;row<=lastRow;row++)for(let column=firstColumn;column<=lastColumn;column++){
+      const site=row*width+column,distance=Math.sqrt(clearance[site])
+      const horizontal=column*spacing+left-east,vertical=row*spacing+top-south
+      const across=horizontal*cosine-vertical*sine,along=horizontal*sine+vertical*cosine
+      const edge=Math.max(Math.abs(across)-acrossRadius,Math.abs(along)-alongRadius)
+      const blend=(1-smooth(0,23,edge))*smooth(51,77,distance)
+      altitude[site]=T.MathUtils.lerp(altitude[site],ground+crossfall*across+rise*along,blend)
+      mask[site]*=1-blend
+    }
+  }
+}
+const campAccess=[
+  [[-179,-234],[-209,-172],[-193,-143],[-187,-77],[-186,67],[-188,190]],
+  [[-169,194],[-158,236],[-178,315]],
+  [[-244,186],[-240,269],[-235,303]],
+  [[-364,77],[-389,101],[-452,197],[-449,374],[-446,465]]
+]
+const speedwayEntries=[
+  [[148,-38],[168,-38]],[[198,32],[168,32]],[[188,298],[137,298]],
+  [[-38,302],[-38,333]],[[-69,390],[-15,395]],[[-22,-277],[-9,-277]],[[-22,-383],[-8,-383]]
+]
+const speedwayLinks=speedwayAccess.concat(speedwayEntries,campAccess,[speedwayRail])
+const wolfHill=[[280,48,109,177],[392,38,103,145]]
+const wolfEntries=[[[225,46],[186,46]],[[340,46],[334,46]]]
+const lagunaLinks=[
+  [[224,-324],[207,-346],[180,-362],[-212,-470],[-276,-472],[-347,-492],[-442,-497],[-504,-490],[-599,-494],[-625,-485],[-679,-456],[-708,-435],[-768,-407],[-845,-356],[-854,-335],[-853,-318],[-842,-294],[-824,-277],[-795,-256],[-740,-242],[-616,-250],[-594,-244],[-571,-231],[-543,-201],[-505,-108],[-420,6],[-403,22],[-385,31],[-333,38]],
+  [[95,254],[80,237],[75,213],[100,141],[98,92],[77,-4],[51,-40],[40,-64],[36,-88],[40,-106],[63,-142],[216,-308],[224,-324],[263,-324]],
+  [[-273,-886],[-275,-850],[-298,-770],[-288,-705],[-306,-559],[-296,-527],[-284,-513],[-273,-507],[-207,-499],[-189,-481],[-187,-464]],
+  [[-294,424],[-302,495],[-336,550],[-346,575],[-349,646],[-233,671],[-178,702],[-161,703],[-133,718],[-132,741],[-143,779],[-140,786],[-130,800],[-77,839],[-64,842],[-31,836],[8,799]],
+  [[-480,460],[-470,459],[-445,481],[-424,479],[-361,404],[-349,396],[-339,399],[-317,418],[-287,425],[-272,425],[-231,410],[-148,422],[-108,416],[-62,398],[-49,400],[-36,411],[1,379],[64,339],[75,322],[95,254],[151,217],[170,195],[185,161],[189,132],[183,-49],[199,-95],[238,-158],[245,-181],[251,-283],[263,-324]],
+  [[-571,-494],[-591,-544],[-596,-585],[-596,-683],[-625,-823],[-618,-855],[-595,-883]]
+]
+const lagunaTracks=[
+  [[-595,-618],[-582,-631],[-563,-688],[-575,-750],[-576,-783],[-560,-811],[-551,-817],[-527,-815],[-509,-790],[-506,-778],[-503,-727],[-507,-675],[-498,-627],[-491,-612],[-482,-605],[-423,-577],[-418,-561],[-426,-553],[-454,-545],[-496,-520],[-519,-519],[-550,-543],[-579,-605],[-595,-618]],
+  [[-631,-564],[-617,-563],[-610,-552],[-614,-521],[-623,-508],[-659,-496],[-695,-506],[-700,-516],[-691,-535],[-663,-552],[-631,-564]],
+  [[-1023,-331],[-994,-362],[-946,-389],[-920,-430],[-917,-452],[-900,-480],[-871,-497],[-854,-500],[-816,-487]],
+  [[549,-168],[509,-193],[468,-207],[436,-210],[350,-199],[293,-234],[249,-250]]
+]
+const watkinsLinks=[
+  [[290,258],[274,109],[267,48],[257,-75],[240,-264],[233,-323],[272,-333]],
+  [[20,294],[53,291],[122,284],[195,276],[299,264],[406,254],[526,241],[611,229],[659,225],[676,228]],
+  [[11,1473],[-33,1097],[-74,662],[-104,449],[-129,312],[-140,194],[-135,67],[-85,-106],[-67,-195],[-67,-226],[-83,-357],[-61,-419],[-84,-653]],
+  [[477,-444],[474,-368],[479,-328],[517,-229],[571,-66],[581,-27],[702,133],[743,192],[750,212],[753,318],[744,381],[799,882],[802,923],[790,981],[809,1166]],
+  [[350,31],[489,81],[512,173],[526,241],[622,720],[634,769],[627,846],[640,1095],[628,1099],[614,1097],[595,1079],[561,1018],[541,936],[513,791],[467,652],[474,597],[429,422],[442,410],[336,316],[299,264]],
+  [[180,617],[24,492],[-46,434],[-52,418],[-54,304],[-48,287],[-46,117],[-56,104],[-83,101],[-91,91],[-92,24],[-55,-197],[-56,-252],[-73,-356],[-40,-431],[-34,-486],[220,-466]],
+  [[274,109],[144,123],[35,134],[35,-156],[31,-217],[37,-284],[46,-305],[66,-325],[96,-331],[233,-323]],
+  [[99,1305],[74,1202],[72,1120],[62,1078],[18,958],[24,904],[1,716],[1,654],[18,631],[180,617],[253,641],[270,644],[321,639],[383,623],[419,613],[474,597]],
+  [[489,81],[503,74],[541,23],[553,7],[569,-15],[581,-27]],
+  [[141,324],[136,330],[129,368],[129,386],[130,427],[135,465],[126,547]]
+]
+const watkinsTracks=[
+  [[343,-459],[325,-396],[343,-358],[414,-270],[450,-237],[476,-198],[507,-128],[540,-76],[571,-66]],
+  [[611,229],[628,296],[665,507],[685,696],[655,713],[631,757]],
+  [[655,713],[647,704],[633,635],[554,260],[544,252],[527,249]],
+  [[582,233],[637,512],[670,704]],
+  [[305,640],[300,613],[335,594],[338,564],[305,474],[260,460],[184,455],[135,580]]
+]
+const roadSegments=links=>links.flatMap(route=>route.slice(1).map(([end,bottom],index)=>{
+  const [start,top]=route[index],across=end-start,along=bottom-top
+  return {start,top,across,along,inverse:1/(across*across+along*along)}
+}))
+const speedwaySegments=roadSegments(speedwayLinks),lagunaSegments=roadSegments(lagunaLinks.concat(lagunaTracks,wolfEntries))
+const watkinsSegments=roadSegments(watkinsLinks.concat(watkinsTracks))
+const speedwayMaps={}
+function speedwayGround(material,id){
+  const laguna=id==='US9',watkins=id==='US5'
+  const lots=watkins?[]:laguna?wolfHill:speedwayLots,entries=watkins?[]:laguna?wolfEntries:speedwayEntries
+  const speedwayMap=speedwayMaps[id]??=texture(2048,2048,context=>{
+    if(watkins){context.scale(.89,.89);context.translate(680,760)}
+    else if(laguna)context.translate(1280,1024)
+    else{context.scale(2,2);context.translate(512,512)}
+    context.lineJoin='round';context.lineCap='round'
+    for(const {east,south,angle,lanes,pitches} of watkins?[]:laguna?lagunaCamps:speedwayCamps){
+      context.save();context.translate(east,south);context.rotate(-angle)
+      const span=lanes*15+7,run=pitches*12.9+6
+      context.fillStyle='#888354b0';context.fillRect(-span,-run,span*2,run*2)
+      context.fillStyle='#a79878b9';context.fillRect(-span,-3,span*2,6)
+      for(let lane=-lanes;lane<=lanes;lane++)context.fillRect(lane*15-6.25,-run,3.15,run*2)
+      context.restore()
+    }
+    for(const route of watkins?watkinsLinks:laguna?lagunaLinks:speedwayAccess){
+      context.beginPath();context.moveTo(...route[0])
+      for(const point of route.slice(1))context.lineTo(...point)
+      context.strokeStyle='#938975';context.lineWidth=9.1;context.stroke()
+      context.strokeStyle='#555653';context.lineWidth=7.5;context.stroke()
+      context.setLineDash([3,5]);context.strokeStyle='#b5ad84';context.lineWidth=.43;context.stroke();context.setLineDash([])
+    }
+    for(const route of watkins?watkinsTracks:laguna?lagunaTracks:campAccess){
+      context.beginPath();context.moveTo(...route[0])
+      for(const point of route.slice(1))context.lineTo(...point)
+      context.strokeStyle='#a99c82';context.lineWidth=4.15;context.stroke()
+    }
+    for(const [index,[east,south,width,depth]] of lots.entries()){
+      const left=east-width/2,top=south-depth/2
+      context.fillStyle='#77776e';context.fillRect(left-1,top-1,width+2,depth+2)
+      context.fillStyle='#55575a';context.fillRect(left,top,width,depth)
+      context.strokeStyle='#afaf9c';context.lineWidth=.36;context.beginPath()
+      for(let along=top+5;along<=top+depth-4;along+=12){
+        for(let across=left+3;across<left+width-2;across+=3.05){
+          context.moveTo(across,along-2.52);context.lineTo(across,along+2.52)
+        }
+      }
+      context.stroke()
+      context.fillStyle='#5f6263';context.fillRect(east-3.4,top,6.8,depth)
+      const [entryEast,entrySouth]=entries[index][0]
+      context.fillRect(Math.min(entryEast,east)-3.4,entrySouth-3.4,Math.abs(entryEast-east)+6.8,6.8)
+      context.fillStyle='#bebaa5'
+      for(let along=top+9;along<top+depth-5;along+=24){
+        if(Math.abs(along-entrySouth)<6)continue
+        context.fillRect(east-.23,along,.46,4.6)
+        context.beginPath();context.moveTo(east-1.26,along+1.1)
+        context.lineTo(east,along-1.24);context.lineTo(east+1.26,along+1.1);context.fill()
+      }
+    }
+    for(const [[start,top],[end,bottom]] of entries){
+      context.save();context.translate(start,top);context.rotate(Math.atan2(bottom-top,end-start))
+      context.fillStyle='#555653';context.fillRect(-.5,-3.75,Math.hypot(end-start,bottom-top)-2.7,7.5)
+      context.fillStyle='#c8c7bb'
+      for(let mark=-3;mark<=3;mark++)context.fillRect(5.5,mark-.26,2.6,.52)
+      context.fillRect(8.65,.15,.48,3.22)
+      context.restore()
+    }
+    if(watkins){
+      for(const [east,south,angle,span] of [[547,15,-.927,20],[401,618,-.271,37],[129,406,1.546,41]]){
+        context.save();context.translate(east,south);context.rotate(angle)
+        const tunnel=context.createLinearGradient(-span/2-11,0,span/2+11,0)
+        tunnel.addColorStop(0,'#15181700');tunnel.addColorStop(.27,'#111411dd')
+        tunnel.addColorStop(.73,'#111411dd');tunnel.addColorStop(1,'#15181700')
+        context.fillStyle=tunnel;context.fillRect(-span/2-11,-4.7,span+22,9.4)
+        context.restore()
+      }
+    }
+    if(laguna||watkins)return
+    context.lineCap='butt';context.beginPath();context.moveTo(...speedwayRail[0])
+    for(const point of speedwayRail.slice(1))context.lineTo(...point)
+    context.strokeStyle='#77736d';context.lineWidth=5.21;context.stroke()
+    context.strokeStyle='#47403a';context.lineWidth=2.83;context.setLineDash([.35,.37]);context.stroke()
+  })
+  const previous=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-speedway-lots-${id}`
+  material.onBeforeCompile=shader=>{
+    previous.call(material,shader)
+    shader.uniforms.speedwayLots={value:speedwayMap}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 speedwayUv;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      speedwayUv=${watkins?'vec2(0.,1.)+(position.xz+vec2(680.,760.))*vec2(.89,-.89)/2048.':laguna?'vec2(.625,.5)+position.xz*vec2(1.,-1.)/2048.':'vec2(.5)+position.xz*vec2(1.,-1.)/1024.'};`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform sampler2D speedwayLots;
+      varying vec2 speedwayUv;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec4 accessPaving=texture2D(speedwayLots,speedwayUv);
+      diffuseColor.rgb=mix(diffuseColor.rgb,accessPaving.rgb,accessPaving.a);`)
+  }
+}
+
+function speedwayDistance(east,south,laguna=false){
+  let distance=Infinity
+  for(const [center,depth,width,length] of laguna?wolfHill:speedwayLots){
+    distance=Math.min(distance,Math.max(Math.abs(center-east)-width/2,Math.abs(depth-south)-length/2))
+  }
+  if(!laguna)for(const camp of speedwayCamps){
+    distance=Math.min(distance,Math.max(Math.abs(east-camp.east)-camp.lanes*15-15,Math.abs(south-camp.south)-camp.pitches*12.9-10))
+  }
+  if(distance<=0)return distance
+  return laneDistance(east,south,laguna?lagunaSegments:speedwaySegments,distance+5)-5
+}
+
+function laneDistance(east,south,segments,limit=Infinity){
+  let nearest=limit*limit
+  for(const {start,top,across,along,inverse} of segments){
+    const offset=east-start,shift=south-top
+    const ratio=T.MathUtils.clamp((offset*across+shift*along)*inverse,0,1)
+    nearest=Math.min(nearest,(offset-ratio*across)**2+(shift-ratio*along)**2)
+  }
+  return Math.sqrt(nearest)
+}
+
+function speedwayGrade(east,south,elevation,distance){
+  if(distance<49||distance>590)return elevation
+  let target=elevation
+  for(const [center,depth,width,length,level] of speedwayLots){
+    const edge=Math.max(Math.abs(east-center)-width/2,Math.abs(south-depth)-length/2)
+    if(edge<32)target=T.MathUtils.lerp(target,level+.009*(east-center)-.013*(south-depth),1-smooth(5,32,edge))
+  }
+  if(east< -130&&Math.abs(south)<548){
+    const terrace=Math.max(Math.abs(east+395)-57,Math.abs(south-377)-91)
+    if(terrace<36)target=T.MathUtils.lerp(target,2.68-.018*(south-377)-.012*(east+395),1-smooth(3,36,terrace))
+    let index=1
+    while(index<speedwayRail.length-1&&south>speedwayRail[index][1])index++
+    const [start,top]=speedwayRail[index-1],[end,bottom]=speedwayRail[index]
+    const fraction=(south-top)/(bottom-top),center=T.MathUtils.lerp(start,end,fraction)
+    const grade=T.MathUtils.lerp(railLevels[index-1],railLevels[index],fraction)
+    const shelf=13+16*smooth(-196,-156,south)*(1-smooth(325,361,south))
+    const edge=Math.abs(east-center)-shelf
+    if(edge<32)target=T.MathUtils.lerp(target,grade-.006*Math.abs(east-center),(1-smooth(0,32,edge))*(1-smooth(497,548,Math.abs(south))))
+  }
+  return T.MathUtils.lerp(elevation,target,smooth(49,65,distance))
+}
+
+function speedwayRails(scene,land){
+  const positions=[],indices=[]
+  for(let section=1;section<speedwayRail.length;section++){
+    const [east,south]=speedwayRail[section-1],[end,bottom]=speedwayRail[section]
+    const length=Math.hypot(end-east,bottom-south),samples=Math.ceil(length/1.5)
+    const cosine=(bottom-south)/length,sine=(end-east)/length
+    for(let sample=0;sample<=samples;sample++){
+      if(!sample&&section>1)continue
+      const across=T.MathUtils.lerp(east,end,sample/samples),along=T.MathUtils.lerp(south,bottom,sample/samples)
+      for(const sign of [-1,1]){
+        const start=positions.length/3
+        for(const [offset,rise] of [[-.061,.025],[-.04,.16],[.04,.16],[.061,.025]]){
+          const lateral=sign*(1.435*.5+.04)+offset
+          const horizontal=across+cosine*lateral,vertical=along-sine*lateral
+          positions.push(horizontal,land.groundAt(horizontal,vertical)+rise,vertical)
+        }
+        if(start<8)continue
+        for(let index=start;index<start+3;index++)indices.push(index-8,index,index-7,index-7,index,index+1)
+      }
+    }
+  }
+  const rails=new T.BufferGeometry()
+  rails.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  rails.setIndex(indices);rails.computeVertexNormals()
+  scene.add(new T.Mesh(rails,new T.MeshStandardMaterial({color:0xb6aba0,metalness:.48,roughness:.39})))
+}
+
+function parkingShell(){
+  const vertices=[],faces=[]
+  for(const [along,half,rise] of [[-.5,.435,.31],[-.414,.485,.395],[-.234,.5,.5],[.37,.5,.5],[.5,.449,.44]]){
+    const start=vertices.length/3
+    vertices.push(-half*.92,-.5,along,half*.92,-.5,along,half,.126,along,
+      half*.93,rise,along,-half*.93,rise,along,-half,.126,along)
+    if(!start)continue
+    for(let side=0;side<6;side++){
+      const first=start+side,next=start+(side+1)%6
+      faces.push(first-6,next-6,next,first-6,next,first)
+    }
+  }
+  const tail=vertices.length/3-6
+  for(let side=1;side<5;side++)faces.push(0,side+1,side,tail,tail+side,tail+side+1)
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  geometry.setIndex(faces)
+  const shell=geometry.toNonIndexed()
+  shell.computeVertexNormals()
+  return shell
+}
+
+function speedwayParking(scene,land,settings,laguna=false){
+  const detailed=settings.quality>.8
+  const lots=laguna?wolfHill:speedwayLots,entries=laguna?wolfEntries:speedwayEntries
+  const groups=Array.from({length:3},()=>({shells:[],trim:[],glass:[],shadows:[],wheels:[]}))
+  const palette=[0xeeeeec,0x363c48,0xb5bec2,0x263953,0x953626,0xe9e7e1,0x4a4c56,0xd9d5cd,0x2c3842,0x683338]
+  const frame=new T.Matrix4(),transform=new T.Matrix4(),rotate=new T.Matrix4(),size=new T.Matrix4()
+  const normal=new T.Vector3(),up=new T.Vector3(0,1,0),tilt=new T.Quaternion()
+  function block(batch,east,level,south,width,height,depth,paint){
+    transform.makeTranslation(east,level,south).multiply(size.makeScale(width,height,depth))
+    batch.push([transform.clone().premultiply(frame),paint])
+  }
+  for(const [index,[center,depth,width,length]] of lots.entries()){
+    const {shells,trim,glass,shadows,wheels}=groups[depth< -200?0:depth<200?1:2]
+    const [[entryEast,entrySouth],[streetEast,streetSouth]]=entries[index]
+    const heading=Math.atan2(streetEast-entryEast,streetSouth-entrySouth)
+    for(const sign of [-1,1]){
+      const east=entryEast+Math.sin(heading)*4+Math.cos(heading)*sign*4.75
+      const south=entrySouth+Math.cos(heading)*4-Math.sin(heading)*sign*4.75
+      frame.makeRotationY(heading).setPosition(east,land.groundAt(east,south),south)
+      block(trim,0,2.35,0,.125,4.85,.125,0x53565b)
+      block(trim,0,4.75,0,.74,.17,.5,0xd8d8cb)
+      block(trim,0,.48,0,.34,1,.34,0xdf9d30)
+      block(trim,0,2.68,0,1.12,1.12,.15,0x22558b)
+      block(trim,-.19,2.68,.081,.132,.77,.024,0xf2f3ea)
+      block(trim,.06,3,.081,.39,.13,.024,0xf2f3ea)
+      block(trim,.06,2.62,.081,.39,.13,.024,0xf2f3ea)
+      block(trim,.19,2.81,.081,.13,.25,.024,0xf2f3ea)
+    }
+    for(let row=5;row<=length-4;row+=12)for(let column=4.525;column<width-3.525;column+=3.05){
+      const east=center-width/2+column,south=depth-length/2+row
+      if(Math.abs(east-center)<4.45||south>Math.min(entrySouth,streetSouth)-6.1&&south<Math.max(entrySouth,streetSouth)+6.1&&
+        east>Math.min(center,entryEast,streetEast)-4.6&&east<Math.max(center,entryEast,streetEast)+4.6)continue
+      const random=generator(1+siteSeed(east,south,79101)%2147483646)
+      if(random()>(detailed?.73:.48))continue
+      const across=(land.groundAt(east+1,south)-land.groundAt(east-1,south))*.5
+      const along=(land.groundAt(east,south+2)-land.groundAt(east,south-2))*.25
+      const clearance=land.clearance(east,south)
+      if(across*across+along*along>.034||clearance<89**2)continue
+      const level=land.groundAt(east,south)
+      tilt.setFromUnitVectors(up,normal.set(-across,1,-along).normalize())
+      frame.makeRotationFromQuaternion(tilt).multiply(rotate.makeRotationY((random()<.48?0:Math.PI)+(random()-.5)*.11))
+      frame.setPosition(east,level,south)
+      const van=random()<.23,paint=palette[Math.floor(random()*palette.length)]
+      const span=1.74+random()*.21,run=van?4.78:4.15+random()*.47
+      const cabin=van?3.56:2.44,top=van?1.95:1.43+random()*.18
+      block(shells,0,.63,0,span,.77,run,paint)
+      block(glass,0,(.94+top)*.5,.25,span*.94,top-.94,cabin,0x2c3944)
+      block(trim,0,top,.25,span*.76,.12,cabin*.75,paint)
+      block(trim,0,.28,0,span*.9,.31,run*.86,0x1b1e23)
+      if(!detailed)continue
+      block(shadows,0,.064,0,span*1.22,1,run*1.09,0x15171a)
+      if(clearance>195**2)continue
+      for(const sign of [-1,1]){
+        block(wheels,0,.33,run*.32*sign,span*1.028,.66,.66,0x242526)
+        block(trim,sign*span*.33,.77,run*.5,.49,.16,.045,0x942520)
+        block(trim,sign*span*.33,.77,-run*.5,.49,.16,.045,0xd5d6cd)
+      }
+    }
+  }
+  const body=new T.BoxGeometry(),windows=new T.CylinderGeometry(.72,1,1,4,1,false,Math.PI/4)
+  windows.scale(Math.SQRT1_2,1,Math.SQRT1_2)
+  const tone=new T.Color(),painted=new T.MeshLambertMaterial()
+  const parts=[['shells',parkingShell(),painted],['trim',body,painted],
+    ['glass',windows,new T.MeshStandardMaterial({roughness:.29,metalness:.37})]]
+  if(detailed){
+    parts.push(['wheels',new T.CylinderGeometry(.5,.5,1,8).rotateZ(Math.PI/2),painted])
+    parts.push(['shadows',new T.PlaneGeometry().rotateX(-Math.PI/2),
+      new T.MeshBasicMaterial({transparent:true,opacity:.64,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})])
+  }
+  for(const group of groups){
+    for(const [part,geometry,material] of parts){
+      const batch=group[part]
+      if(!batch.length)continue
+      const mesh=new T.InstancedMesh(geometry,material,batch.length)
+      batch.forEach(([matrix,paint],index)=>{mesh.setMatrixAt(index,matrix);mesh.setColorAt(index,tone.setHex(paint))})
+      const parent=laguna?land.group(334,46):scene
+      parent.add(mesh)
+    }
+  }
+}
+
+function castelletDistance(east,south){
+  const lane=Math.max(Math.abs(east-271-.0068*south)-72,Math.abs(south-441)-890)
+  const hangars=Math.max(Math.abs(east-413)-91,Math.abs(south-480)-440)
+  return Math.min(lane,hangars)
+}
+
+function silverstoneDistance(east,south){
+  const helipad=Math.hypot(east-218.5,south-110.5)-11
+  const service=Math.max(Math.abs(south+223-.358*(east-139))-8,Math.abs(east-306)-171)
+  const across=east-978,along=south+83
+  const strip=Math.max(Math.abs(.901*across-.434*along)-23,Math.abs(.434*across+.901*along)-122)
+  return Math.min(helipad,service,strip)
+}
+
+function helicopterShadow(context,east,south,yaw){
+  context.save();context.translate(east,south);context.rotate(-yaw)
+  context.scale(1.71,3.45)
+  const contact=context.createRadialGradient(0,0,0,0,0,1)
+  contact.addColorStop(0,'rgba(28,26,29,.68)');contact.addColorStop(.59,'rgba(31,29,36,.42)')
+  contact.addColorStop(1,'rgba(37,33,35,0)')
+  context.fillStyle=contact;context.fillRect(-1,-1,2,2)
+  context.restore()
+}
+
+let jiadingMap
+function jiadingGround(material){
+  jiadingMap??=texture(2048,1024,context=>{
+    context.scale(2,2);context.translate(688,416)
+    context.lineCap='round';context.lineJoin='round'
+    const roads=[[[52,-221],[34,-185],[23,-164],[13,-140],[9,-127],[2,-102],[-1,-77]],
+      [[-595,-280],[-546,-195],[-537,-181],[-503,-123],[-480,-84],[-470,-67]],
+      [[-219,-310],[-214,-251],[-207,-178],[-226,-177],[-246,-178],[-237,-251],[-229,-310]],
+      [[110,-212],[48,-115],[12,-58],[-16,-58],[-38,-97],[-74,-159],[-103,-211]],
+      [[-56,-129],[-42,-135],[-25,-140],[-7,-141],[13,-140],[31,-136],[50,-129]],
+      [[288,-110],[243,-111],[177,-113],[112,-114],[48,-115]],
+      [[-226,-177],[-227,-99],[-227,-74]],[[-38,-97],[-227,-99],[-419,-101]],
+      [[-347,-216],[-419,-101],[-436,-74],[-442,-68],[-455,-66],[-464,-66],[-470,-67]],
+      [[-371,-178],[-395,-189],[-419,-196],[-443,-200],[-464,-200],[-485,-197],[-504,-193],[-537,-181]]]
+    for(const [width,color] of [[9.6,'#b2aea2'],[7.6,'#626461'],[6.8,'#757773']]){
+      context.lineWidth=width;context.strokeStyle=color
+      for(const road of roads){
+        context.beginPath();context.moveTo(...road[0]);for(const point of road.slice(1))context.lineTo(...point)
+        context.stroke()
+      }
+    }
+    for(const [east,south] of [[-255,-99],[-198,-99],[-362,-100],[-71,-98],[92,-114],[219,-112]]){
+      context.fillStyle='#d7d7c9'
+      for(let stripe=-3;stripe<=3;stripe++)context.fillRect(east-2.8,south+stripe-.25,5.6,.55)
+    }
+  })
+  airfieldLayer(material,jiadingMap,'jiading','(position.x+688.)/1024.,(96.-position.z)/512.')
+}
+
+let silverstoneMap
+function silverstoneGround(material){
+  silverstoneMap??=texture(2048,1024,context=>{
+    context.scale(2,2);context.translate(-90,300)
+    const lane=[[139,-223],[196,-203],[213,-197],[281,-172],[342,-150],[383,-136],[446,-113],[474,-103]]
+    context.beginPath();context.moveTo(...lane[0]);context.lineJoin='round'
+    for(const point of lane.slice(1))context.lineTo(...point)
+    for(const [width,tint] of [[9.8,'#999580'],[8.5,'#64625a'],[7.6,'#74726b']]){
+      context.lineWidth=width;context.strokeStyle=tint;context.stroke()
+    }
+    context.setLineDash([3.5,6.4]);context.lineWidth=.33;context.strokeStyle='#cfcbbd';context.stroke();context.setLineDash([])
+    context.save();context.translate(978,-83);context.rotate(-Math.atan2(102,212))
+    for(let index=0;index<10;index++){
+      context.fillStyle=index%2?'rgba(131,145,70,.59)':'rgba(149,158,81,.59)'
+      context.fillRect(index*3.5-17.5,-117.6,3.5,235.2)
+    }
+    context.fillStyle='#dedcc5'
+    for(const side of [-1,1]){
+      for(let mark=-109;mark<110;mark+=22)context.fillRect(17*side-.43,mark,.86,4.3)
+      for(let mark=-12;mark<=12;mark+=6)context.fillRect(mark-1,117*side-.5,2,1.1)
+    }
+    context.restore()
+    for(const [east,south,radius] of [[218.5,110.5,4.5],[970,-100,5.1]]){
+      context.save();context.translate(east,south);context.rotate(Math.atan2(102,212))
+      context.fillStyle='#777875'
+      if(radius>5)context.fillRect(-radius,-radius,2*radius,2*radius)
+      else{context.beginPath();context.arc(0,0,radius,0,tau);context.fill()}
+      context.strokeStyle='#f8e486';context.lineWidth=.39
+      context.beginPath();context.arc(0,0,radius-.61,0,tau);context.stroke()
+      context.fillStyle='#f5f5ec'
+      for(const side of [-1,1])context.fillRect(side*1.36-.36,-2.11,.72,4.22)
+      context.fillRect(-1.36,-.36,2.72,.72)
+      context.restore()
+    }
+    helicopterShadow(context,218.5,110.5,-.82)
+  })
+  airfieldLayer(material,silverstoneMap,'silverstone','(position.x-90.)/1024.,(212.-position.z)/512.')
+}
+
+let airportMap
+function castelletGround(material){
+  airportMap??=texture(512,2048,context=>{
+    context.translate(-90,512)
+    const line=(points,width,color)=>{
+      context.beginPath();context.moveTo(...points[0])
+      for(const point of points.slice(1))context.lineTo(...point)
+      context.lineWidth=width;context.strokeStyle=color;context.stroke()
+    }
+    context.lineJoin='round'
+    context.fillStyle='#8a897f';context.fillRect(344,75,64,365);context.fillRect(346,434,94,480)
+    const service=[[391,99],[393,135],[449,173],[452,334],[482,422],[490,705],[504,763],[505,913],[434,914]]
+    line(service,7.4,'#927f6c');line(service,6.3,'#5f605b')
+    for(const station of [195,259,319])line([[426,station],[450,station]],4.6,'#5f605b')
+    for(const station of [459,582,749])line([[437,station],[491,station]],5.1,'#5f605b')
+    context.fillStyle='#65665b';context.fillRect(440,356,26,44)
+    for(let slot=0;slot<13;slot++){
+      context.fillStyle='#c5c4b7';context.fillRect(440,358+3.1*slot,5.6,.33)
+      context.fillRect(460,358+3.1*slot,5.6,.33)
+    }
+    const routes=[[[257,-224],[291,-224],[298,-211],[305,788],[264,788]],
+      [[260,273],[390,273],[390,875]],[[261,362],[390,362]],[[264,751],[390,751]]]
+    for(const route of routes)line(route,13.5,'#61625c')
+    for(const route of routes)line(route,.8,'#cbb24d')
+    for(const [east,south] of [[350,123],[378,123],[387,164]]){
+      context.strokeStyle='#dddcc7';context.lineWidth=.69
+      context.beginPath();context.arc(east,south,6.3,0,tau);context.stroke()
+      context.fillStyle='#e0e2db';context.font='bold 9px sans-serif';context.textAlign='center';context.fillText('H',east,south+3)
+    }
+    for(let station=483;station<895;station+=41)line([[390,station],[424,station]],.64,'#d2b852')
+    helicopterShadow(context,378,123,1.44)
+    context.translate(262,441);context.rotate(-.0068)
+    context.fillStyle='#505259';context.fillRect(-15,-742.5,30,1485)
+    context.fillStyle='#deddd1'
+    for(const side of [-1,1])context.fillRect(14*side-.28,-742,.56,1484)
+    for(const heading of ['12','30']){
+      for(const side of [-1,1]){
+        for(const mark of [1.4,4.6,7.8,11])context.fillRect(side*mark-.83,-737,1.66,29)
+        context.fillRect(side*8-1.75,-513,3.5,29)
+      }
+      context.font='bold 13px sans-serif';context.textAlign='center'
+      context.fillText(heading,0,-687)
+      context.rotate(Math.PI)
+    }
+    for(let along=-668;along<656;along+=57)context.fillRect(-.42,along,.84,27)
+  })
+  airfieldLayer(material,airportMap,'castellet','(position.x-90.)/512.,.75-position.z/2048.')
+}
+
+function airfieldLayer(material,map,site,coordinates){
+  const prior=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-${site}`
+  material.onBeforeCompile=shader=>{
+    prior.call(material,shader)
+    shader.uniforms.airfieldMap={value:map}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 runwayUv;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      runwayUv=vec2(${coordinates});`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 runwayUv;
+      uniform sampler2D airfieldMap;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec4 asphalt=texture2D(airfieldMap,runwayUv);
+      diffuseColor.rgb=mix(diffuseColor.rgb,asphalt.rgb,asphalt.a);`)
+  }
+}
+
+function foothillHaze(material){
+  const prior=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-foothill-haze`
+  material.onBeforeCompile=shader=>{
+    prior.call(material,shader)
+    shader.vertexShader=shader.vertexShader.replace('#include <fog_vertex>',`#include <fog_vertex>
+      #ifdef USE_FOG
+        float distanceOverHill=max(0.,vFogDepth-168.);
+        vFogDepth=min(vFogDepth,168.)+distanceOverHill/(1.+distanceOverHill*.00265);
+      #endif`)
+  }
+}
+
+function tiledGround(land,group,track,shoreline,site,settings,castle){
+  const byRegion=new Map(),positions=land.attributes.position.array,triangles=land.index.array
+  for(let start=0;start<triangles.length;start+=6){
+    const corner=triangles[start]*3,region=group(positions[corner],positions[corner+2])
+    if(!byRegion.has(region))byRegion.set(region,[])
+    const section=byRegion.get(region)
+    for(let offset=0;offset<6;offset++)section.push(triangles[start+offset])
+  }
+  const material=new T.MeshLambertMaterial({vertexColors:true,map:soilMap(track.desert)})
+  if(site?.greens)fairways(material,site)
+  if(track.id==='MC'||track.region==='hill')escarpment(material,track.id==='MC'?shoreline:-10000,settings)
+  if(land.attributes.crop)cropRows(material)
+  if(!track.desert&&!track.city&&settings.quality>.8)roughGrass(material,settings.wet)
+  if(castle)villageLane(material,castle.point)
+  if(track.id==='US5'||track.id==='US8'||track.id==='US9')speedwayGround(material,track.id)
+  if((track.id==='US9'||track.id==='US5')&&!settings.wet)foothillHaze(material)
+  if(track.id==='FR2')castelletGround(material)
+  if(track.id==='GB')silverstoneGround(material)
+  if(track.id==='CN')jiadingGround(material)
+  if(land.attributes.valleyHaze)rainHaze(material)
+  const point=new T.Vector3()
+  for(const [region,indices] of byRegion){
+    const surface=new T.BufferGeometry(),box=new T.Box3()
+    for(const [name,attribute] of Object.entries(land.attributes))surface.setAttribute(name,attribute)
+    for(const index of indices)box.expandByPoint(point.fromArray(positions,index*3))
+    surface.setIndex(indices);surface.boundingBox=box;surface.boundingSphere=box.getBoundingSphere(new T.Sphere())
+    const mesh=new T.Mesh(surface,material)
+    mesh.renderOrder=1;region.add(mesh)
+  }
+}
+
+function rainHaze(material){
+  const prior=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-low-rain-mist`
+  material.onBeforeCompile=shader=>{
+    prior.call(material,shader)
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute float valleyHaze;
+      varying float mistFade;`).replace('#include <fog_vertex>',`#include <fog_vertex>
+      mistFade=valleyHaze*smoothstep(54.,234.,length(mvPosition.xyz));`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying float mistFade;`).replace('#include <fog_fragment>',`#include <fog_fragment>
+      #ifdef USE_FOG
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,mistFade);
+      #endif`)
+  }
+}
+
+function cropland(track,noise,borders){
+  const region={
+    GB:[.41,171,234,.31,0x879452,0xc1af67],
+    AT:[-.26,102,163,.56,0x839f4a,0xb3bc68],
+    IT3:[.54,95,139,.51,0x909d5c,0xc5aa68],
+    FR3:[-.59,214,312,.25,0x90a15a,0xcbad64]
+  }[track.id]
+  if(!region)return
+  const mappedCrops=landUse(track,'crops')
+  const [angle,width,depth,edge,meadow,wheat]=region
+  const cosine=Math.cos(angle),sine=Math.sin(angle),hedge=new T.Color(0x4d6438)
+  const green=new T.Color(meadow),gold=new T.Color(wheat),fieldColor=new T.Color()
+  return (east,south,distance,slope,color,coords,site,clearing)=>{
+    const across=east*cosine+south*sine+noise(east,south,244)*24
+    const along=south*cosine-east*sine+noise(south,east,197)*19
+    coords[site*3]=across
+    coords[site*3+1]=along
+    if(!clearing||distance<107||distance>640||slope>.25)return false
+    const cover=smooth(107,192,distance)*(1-smooth(.073,.25,slope))*(1-smooth(538,640,distance))
+    const row=Math.floor(along/depth),offset=across+row*width*.367
+    const column=Math.floor(offset/width),seed=noise(column,row,1)
+    const fraction=mappedCrops?.(east,south,.5)
+    const fieldEdge=mappedCrops?T.MathUtils.lerp(.95,.15,fraction):edge
+    if(seed<fieldEdge)return false
+    const side=offset-column*width,end=along-row*depth
+    const margin=Math.min(side,width-side,end,depth-end)
+    const blend=smooth(1.2,13,margin),golden=smooth(.52,.84,noise(row+73,column-25,1))
+    fieldColor.copy(hedge).lerp(green,blend).lerp(gold,blend*golden)
+    fieldColor.multiplyScalar(.77+noise(east,south,46)*.26)
+    color.lerp(fieldColor,cover*.92)
+    coords[site*3+2]=cover*blend*(seed<.75?1:-1)
+    if(borders&&fraction>.31&&cover>.55&&margin<7.5&&distance<440){
+      const sideways=Math.min(side,width-side)===margin
+      const lateral=sideways?(side<width*.5?-side:width-side):0
+      const forward=sideways?0:(end<depth*.5?-end:depth-end)
+      const center=east+cosine*lateral-sine*forward,station=south+sine*lateral+cosine*forward
+      if(noise(center,station,65)>.35)borders.push([center,station,sideways?-angle:Math.PI*.5-angle])
+    }
+    return cover>.45&&margin>13
+  }
+}
+
+function fieldHedges(borders,groundAt,group,noise){
+  const occupied=new Set(),zones=new Map(),shrub=new T.Object3D()
+  for(const [east,south,heading] of borders){
+    const sine=Math.sin(heading),cosine=Math.cos(heading)
+    for(const offset of [-5.4,-1.8,1.8,5.4]){
+      const center=east+offset*sine,station=south+offset*cosine
+      const parcel=Math.floor(center/3.2)*65536+Math.floor(station/3.2)
+      if(occupied.has(parcel))continue
+      occupied.add(parcel)
+      const random=generator(1+siteSeed(center,station,68414)%2147483646)
+      if(random()<.063)continue
+      const growth=noise(center,station,18),height=1.35+growth*1.36+random()*.66
+      const tone=tint(0x3a502b,0x73834a,growth*.64+random()*.31)
+      const left=groundAt(center-2*sine,station-2*cosine),right=groundAt(center+2*sine,station+2*cosine)
+      shrub.position.set(center,(left+right)*.5+.31*height,station)
+      shrub.rotation.set(-Math.atan2(right-left,4),heading+random()*.25-.125,0,'YXZ')
+      shrub.scale.set(1.1+random()*.47,.75*height,2.35+random()*.7);shrub.updateMatrix()
+      const region=group(center,station)
+      if(!zones.has(region))zones.set(region,[])
+      zones.get(region).push([shrub.matrix.clone(),tone])
+    }
+  }
+  const geometry=new T.DodecahedronGeometry(1),material=new T.MeshLambertMaterial()
+  for(const [region,patches] of zones){
+    const cluster=new T.InstancedMesh(geometry,material,patches.length)
+    patches.forEach(([matrix,tone],index)=>{cluster.setMatrixAt(index,matrix);cluster.setColorAt(index,tone)})
+    region.add(cluster)
+  }
+}
+
+function cropRows(material){
+  const prior=material.onBeforeCompile
+  const key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-crop-rows`
+  material.onBeforeCompile=shader=>{
+    prior.call(material,shader)
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute vec3 crop;
+      varying vec3 cropPosition;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      cropPosition=crop;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec3 cropPosition;`).replace('#include <map_fragment>',`#include <map_fragment>
+      float fieldPosition=cropPosition.z<0.?cropPosition.x:cropPosition.y;
+      float rowScale=fwidth(fieldPosition);
+      float furrow=sin(fieldPosition*1.94)*.042*(1.-smoothstep(.34,1.55,rowScale));
+      float cut=abs(abs(mod(fieldPosition,24.)-12.)-.86);
+      float wheels=1.-smoothstep(.17,.35+rowScale,cut);
+      float crops=abs(cropPosition.z)*(1.-smoothstep(1.6,4.6,rowScale));
+      diffuseColor.rgb*=1.+crops*(furrow-.19*wheels);`)
+  }
+}
+
+function basinSurface(positions,indices,waterline,level,{shoals,river,site},group){
+  const vertices=[],uv=[],colors=[],surf=[],triangles=[],shared=new Int32Array(waterline.length).fill(-1)
+  const cut=0.58,polygon=[],banks=new Map(),rim=[]
+  function vertex(east,south,weight=cut){
+    const margin=1-smooth(cut,1,weight)
+    const current=0.99+0.046*Math.sin(east*0.061+south*0.031)*Math.cos(south*0.047-east*0.018)
+    vertices.push(east,site?.levelAt?.(east,south)??level,south);uv.push((east-(river?.(south)??0))/89,south/89)
+    const reef=shoals?.(east,south)??0
+    if(shoals)surf.push(margin*margin)
+    colors.push(current+margin*0.18+reef*0.54,current+margin*0.36+reef*0.52,current-margin*0.09+reef*0.17)
+    return vertices.length/3-1
+  }
+  function corner(site){
+    if(shared[site]<0)shared[site]=vertex(positions[site*3],positions[site*3+2],waterline[site])
+    return shared[site]
+  }
+  function edge(start,end){
+    const inside=waterline[start]>=cut
+    if(inside)polygon.push(corner(start))
+    if(inside===(waterline[end]>=cut))return
+    const ratio=(cut-waterline[start])/(waterline[end]-waterline[start])
+    const east=T.MathUtils.lerp(positions[start*3],positions[end*3],ratio)
+    const south=T.MathUtils.lerp(positions[start*3+2],positions[end*3+2],ratio)
+    polygon.push(vertex(east,south))
+    rim.push([east,T.MathUtils.lerp(positions[start*3+1],positions[end*3+1],ratio),south])
+  }
+  function embankment(start,end){
+    const top=site?.levelAt?.(start[0],start[2])??level
+    if(Math.min(start[1],end[1])>top-.016)return
+    const section=group(start[0],start[2])
+    if(!banks.has(section))banks.set(section,{points:[],shades:[],faces:[],coords:[]})
+    const {points,shades,faces,coords}=banks.get(section),first=points.length/3
+    for(const [east,ground,south] of [start,end]){
+      const bottom=Math.min(top-.033,ground-.09),shade=.89+.11*Math.sin(east*.38+south*.17)
+      points.push(east,top+.014,south,east,bottom,south)
+      const across=(east*.68+south*.73)/11
+      coords.push(across,0,across,(bottom-top)/11)
+      shades.push(.17*shade,.16*shade,.106*shade,.067*shade,.066*shade,.053*shade)
+    }
+    faces.push(first,first+1,first+2,first+2,first+1,first+3)
+  }
+  for(let index=0;index<indices.length;index+=3){
+    const first=indices[index],second=indices[index+1],third=indices[index+2]
+    if(Math.max(waterline[first],waterline[second],waterline[third])<cut)continue
+    if(Math.min(waterline[first],waterline[second],waterline[third])>=cut){
+      triangles.push(corner(first),corner(second),corner(third));continue
+    }
+    polygon.length=0;rim.length=0
+    edge(first,second);edge(second,third);edge(third,first)
+    if(rim.length===2)embankment(rim[0],rim[1])
+    triangles.push(polygon[0],polygon[1],polygon[2])
+    if(polygon.length===4)triangles.push(polygon[0],polygon[2],polygon[3])
+  }
+  if(!triangles.length)return
+  if(banks.size){
+    const stone=new T.MeshLambertMaterial({map:soilMap(false),vertexColors:true,side:T.DoubleSide})
+    for(const [section,{points,shades,faces,coords}] of banks){
+      const wall=geometry(points,shades,faces,coords);wall.computeVertexNormals()
+      section.add(new T.Mesh(wall,stone))
+    }
+  }
+  const surface=new T.BufferGeometry()
+  surface.setAttribute('position',new T.Float32BufferAttribute(vertices,3));surface.setIndex(triangles)
+  surface.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  if(shoals)surface.setAttribute('surf',new T.Float32BufferAttribute(surf,1))
+  surface.setAttribute('uv',new T.Float32BufferAttribute(uv,2));surface.computeVertexNormals()
+  return surface
+}
+
+function sepangEstate(path){
+  const anchor=path.get(Math.round(path.track.landmarks[5].exit/path.step))
+  const blocks=[[-76,258,117,64],[112,294,47,89],[266,344,75,49]]
+  const inside=(east,south)=>{
+    const deltaEast=east-anchor.x,deltaSouth=south-anchor.z
+    const along=deltaEast*anchor.rz-deltaSouth*anchor.rx
+    const across=-deltaEast*anchor.rx-deltaSouth*anchor.rz
+    return blocks.some(([center,depth,halfWidth,halfDepth])=>Math.abs(along-center)<halfWidth+8&&Math.abs(across-depth)<halfDepth+8)
+  }
+  return {anchor,blocks,inside}
+}
+
+let palmLeaf
+function palmBreeze(scene,material,settings){
+  palmLeaf??=texture(256,512,context=>{
+    const random=generator(8836)
+    context.fillStyle='#f9f9f9';context.fillRect(0,0,256,8);context.fillRect(123,0,10,512)
+    for(const side of [-1,1])for(let index=0;index<53;index++){
+      const depth=510-index*9.54,tip=depth-17-random()*16
+      const span=100+random()*27
+      context.fillStyle=`hsl(70,8%,${76+random()*23}%)`
+      context.beginPath();context.moveTo(128,depth-11)
+      context.quadraticCurveTo(128+side*span*.54,depth-18,128+side*span,tip)
+      context.quadraticCurveTo(128+side*span*.7,depth-6,128,depth+2)
+      context.fill()
+    }
+  })
+  material.map=palmLeaf;material.alphaTest=.32
+  const clock={value:0},update=scene.userData.update
+  const wind=new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(settings.wet?.43:.22)
+  scene.userData.update=sim=>{update?.(sim);clock.value=sim.clock??0}
+  material.customProgramCacheKey=()=>`oil-palm-fronds`
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.palmClock=clock;shader.uniforms.palmWind={value:wind}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform float palmClock;
+      uniform vec2 palmWind;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      float reach=smoothstep(.65,4.4,length(position.xz));
+      float gust=1.15*palmClock-dot(instanceMatrix[3].xz,vec2(.064,.031));
+      float flex=reach*(.66+.29*sin(gust)+.23*sin(gust*2.4+position.z*1.5));
+      vec3 local=vec3(palmWind.x*flex,0.,palmWind.y*flex)*mat3(instanceMatrix);
+      transformed+=local;
+      transformed.y+=.19*reach*cos(gust*2.41+position.x);`)
+  }
+}
+
+function oilPalms({anchor,blocks},groundAt,clearance,shadeGrove,group,settings,bank,scene){
+  const detailed=settings.quality>.8,random=generator(57290)
+  const positions=[],colors=[],indices=[],uv=[],hue=new T.Color(),transform=new T.Object3D()
+  function vertex(east,up,south,shade,across=.5,depth=.996){
+    if(detailed)uv.push(across,depth)
+    positions.push(east,up,south);colors.push(shade.r,shade.g,shade.b)
+  }
+  const facets=detailed?7:5
+  for(const [height,radius,shade] of [[-.7,.44,0x4c4336],[6.2,.32,0x887050],[7.5,.62,0x735634]]){
+    const root=positions.length/3
+    for(let index=0;index<facets;index++){
+      const angle=index*tau/facets,side=root+index,next=root+(index+1)%facets
+      vertex(Math.cos(angle)*radius,height,Math.sin(angle)*radius,hue.set(shade))
+      if(root)indices.push(side,side-facets,next,next,side-facets,next-facets)
+    }
+  }
+  const count=detailed?17:12,segments=detailed?4:3
+  for(let index=0;index<count;index++){
+    const angle=index*2.39996,cosine=Math.cos(angle),sine=Math.sin(angle),age=index/(count-1)
+    const span=1.8+3.3*Math.sin(age*2.14),rise=5.4-3.1*age+random()*.9
+    const leaf=tint(0xa6b942,0x38532a,age**.67)
+    for(let slice=0;slice<=segments;slice++){
+      const ratio=slice/segments,reach=ratio*span
+      const lift=7.3+ratio*(rise-ratio*(1.2+4.28*age))
+      const width=.08+Math.sin(ratio*Math.PI)*(.43+age*.29)
+      for(const side of detailed?[-1,0,1]:[-1,1]){
+        const tip=positions.length/3,offset=side*width
+        hue.copy(leaf).multiplyScalar((side===0?1.17:.89)*(.66+ratio*.44))
+        vertex(reach*cosine-offset*sine,lift-Math.abs(offset)*.47,reach*sine+offset*cosine,hue,(side+1)*.5,ratio)
+        if(slice&&side!==-1){
+          const prior=tip-(detailed?3:2)
+          indices.push(tip,prior,tip-1,prior,prior-1,tip-1)
+        }
+      }
+    }
+  }
+  const trees=geometry(positions,colors,indices,detailed?uv:undefined);trees.computeVertexNormals()
+  const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
+  if(detailed)palmBreeze(scene,material,settings)
+  const rows=new Map(),step=detailed?9.3:12.7
+  for(const [center,depth,halfWidth,halfDepth] of blocks){
+    let row=0
+    for(let across=depth-halfDepth;across<=depth+halfDepth;across+=step*.866,row++){
+      for(let along=center-halfWidth+row%2*step*.5;along<=center+halfWidth;along+=step){
+        const east=anchor.x+along*anchor.rz-across*anchor.rx+(random()-.5)*.94
+        const south=anchor.z-along*anchor.rx-across*anchor.rz+(random()-.5)*.94
+        if(clearance(east,south)<108**2||bank(east,south)<12||random()<.034)continue
+        const region=group(east,south),size=.86+random()*.26
+        if(!rows.has(region))rows.set(region,[])
+        transform.position.set(east,groundAt(east,south),south)
+        transform.rotation.set((random()-.5)*.12,random()*tau,(random()-.5)*.12)
+        transform.scale.set(size,size*(.9+random()*.33),size)
+        transform.updateMatrix()
+        const shade=tint(0xbcdb9e,0xffedb1,random())
+        rows.get(region).push([transform.matrix.clone(),shade])
+        shadeGrove(east,south,9*size,11*size,shade)
+      }
+    }
+  }
+  for(const [region,batch] of rows){
+    const palms=new T.InstancedMesh(trees,material,batch.length)
+    batch.forEach(([matrix,tone],index)=>{palms.setMatrixAt(index,matrix);palms.setColorAt(index,tone)})
+    region.add(palms)
+  }
+}
+
+function monzaPark(east,south,variation){
+  const woods=Math.min(
+    Math.hypot((east-552)/534,(south+999)/345),
+    Math.hypot((east-893)/245,(south+189)/688),
+    Math.hypot((east-253)/313,(south-814)/277),
+    Math.hypot((east-529)/237,(south-955)/348)
+  )
+  const forest=1-smooth(.78,1.12,woods+.16*(variation-.5))
+  const paddock=1-smooth(1,1.41,Math.max(Math.abs(east-53)/114,Math.abs(south)/265))
+  const edge=smooth(14,48,Math.abs(east-688+.016*south))
+  const drive=T.MathUtils.lerp(1,edge,smooth(-436,-258,south)*(1-smooth(638,784,south)))
+  return (1-paddock)*drive*(.64+.87*forest)
+}
+
+const spielbergSlopes=[
+  [-4,-3,0,-4,30,60,56,77,111,185,275],
+  [-5,-4,-4,-3,39,85,69,74,146,197,262],
+  [-7,-6,-2,2,28,42,59,152,166,183,224],
+  [-8,-5,-1,11,21,46,78,165,268,267,310],
+  [-12,-9,-4,19,50,43,71,178,319,334,371],
+  [-14,-11,-5,8,13,36,68,201,260,316,389],
+  [-16,-15,-9,0,13,42,91,210,308,390,362],
+  [-16,-9,24,3,51,84,122,242,331,304,266],
+  [-13,9,40,32,48,61,130,239,203,161,182],
+  [4,31,39,43,51,59,75,104,99,86,55],
+  [28,35,51,37,51,28,32,33,36,49,101]
+]
+
+const ardennesSlopes=[
+  [-13,11,57,75,72,60,44,57,83,58],
+  [30,55,99,106,100,76,59,72,83,82],
+  [77,84,105,106,93,59,12,34,27,18],
+  [86,88,108,128,116,73,0,22,-16,30],
+  [92,97,102,88,84,60,-12,-32,-15,12],
+  [80,91,81,74,36,27,-32,-4,24,6],
+  [41,34,25,-2,-26,-16,-37,11,72,67],
+  [-33,-23,-58,-63,-51,-48,-17,50,79,84],
+  [-54,-67,-27,-10,5,5,28,55,88,67],
+  [-75,7,27,22,29,33,38,47,37,38],
+  [-98,-21,-2,-3,1,-6,4,5,6,6],
+  [-98,-39,-41,-40,-59,-33,-31,-23,-26,-26]
+]
+
+const monacoSlopes=[
+  [380,340,295,270,270,280,270,220,140,90,80,45,5],
+  [260,280,290,275,280,270,240,205,140,80,65,10,0],
+  [205,240,270,245,235,200,165,130,95,70,30,10,0],
+  [205,175,205,190,185,145,115,95,70,55,15,5,0],
+  [190,165,160,160,165,130,105,80,65,50,15,0,0],
+  [190,155,125,110,120,105,95,65,50,40,25,0,0],
+  [185,145,120,100,70,75,65,65,55,50,20,0,0],
+  [180,145,115,95,85,40,30,30,20,5,0,0,0],
+  [195,165,125,75,35,10,0,0,0,0,0,0,0],
+  [185,155,95,50,25,10,0,0,0,0,0,0,0],
+  [185,130,80,50,25,15,0,0,5,5,0,0,0],
+  [145,130,50,25,60,55,55,60,50,0,0,0,0]
+]
+
+const algarveSlopes=[
+  [33,15,26,13,28,12,22,33,21,1],
+  [2,19,23,25,7,38,43,47,36,-11],
+  [26,30,18,5,14,44,29,28,19,-3],
+  [27,20,5,-1,2,17,37,43,0,15],
+  [25,9,2,-1,14,25,-5,6,-5,-9],
+  [18,7,-8,0,10,23,0,-21,-15,-21],
+  [-1,-8,-10,0,3,22,37,17,-19,-27],
+  [6,-3,-14,-4,19,14,19,33,26,-28],
+  [7,6,-8,9,5,6,-3,25,3,-41],
+  [-4,12,-20,2,3,17,11,-15,-9,-44],
+  [7,-15,-21,-10,-9,11,0,-16,-11,-46]
+]
+
+const mugelloSlopes=[
+  [49,66,85,83,34,27,88,50,47,68,74],
+  [45,46,73,72,61,11,52,72,43,49,54],
+  [22,40,60,76,66,6,31,74,35,29,27],
+  [22,34,60,62,31,14,26,66,66,22,22],
+  [28,31,52,57,31,14,11,62,48,17,11],
+  [20,29,47,51,30,0,8,54,32,10,5],
+  [15,44,39,44,21,-6,2,33,21,4,4],
+  [7,37,28,39,16,-8,0,34,0,-4,1],
+  [3,37,11,11,7,-11,-6,16,-7,-11,-4],
+  [14,26,22,3,18,-14,-23,-6,-12,-17,-9],
+  [17,19,22,5,-10,1,-23,-12,-17,-15,-13],
+  [11,11,11,12,-6,-9,-17,-30,-24,-20,-25]
+]
+
+const corkscrewSlopes=[
+  [27,33,40,45,47,46,45,43,40,37,34,30,25,19,13,7,4,4,3,-1,-4,-4,-5,-5,-6,-6,-5,-5,-5,-6],
+  [25,33,40,45,47,46,43,41,38,37,34,29,23,18,13,8,5,4,4,3,-1,-4,-4,-5,-6,-6,-6,-5,-6,-6],
+  [24,33,40,45,46,44,40,37,34,32,29,25,20,15,11,8,6,4,3,3,2,-2,-4,-4,-5,-6,-6,-6,-5,-5],
+  [23,32,38,43,43,40,36,32,30,27,24,20,17,14,11,9,7,5,4,3,3,-1,-4,-4,-4,-5,-5,-5,-5,-4],
+  [26,29,37,40,39,37,33,30,27,25,22,20,17,14,12,10,8,6,5,3,3,1,-2,-4,-4,-4,-4,-4,-4,-4],
+  [28,29,35,38,37,35,32,30,28,26,24,21,18,15,13,11,9,8,7,4,3,2,0,-3,-4,-4,-4,-4,-4,-5],
+  [30,31,33,37,36,35,33,32,30,28,25,22,19,16,14,12,11,10,8,7,4,2,1,-2,-4,-4,-5,-5,-4,-5],
+  [27,34,35,37,38,36,34,33,31,29,26,23,20,18,16,14,13,12,10,9,7,3,2,-1,-3,-4,-5,-5,-5,-4],
+  [23,32,36,37,39,38,35,33,31,29,27,24,21,19,18,16,15,14,13,12,10,8,4,0,-2,-4,-4,-5,-5,-5],
+  [20,28,37,39,39,40,36,34,32,30,27,25,23,21,20,19,18,17,16,15,14,12,8,4,0,-3,-4,-4,-4,-5],
+  [18,25,34,40,41,40,37,35,33,31,28,26,25,24,23,23,23,21,20,18,17,15,11,6,2,0,-3,-4,-4,-4],
+  [18,25,32,38,42,43,41,36,34,33,32,31,30,29,29,28,27,25,23,22,20,17,14,9,4,4,1,-3,-3,-3],
+  [18,26,33,39,43,44,45,42,38,38,37,36,35,34,34,33,31,30,27,25,23,20,15,11,6,4,4,1,-1,-1],
+  [18,26,34,40,46,45,46,47,44,43,41,41,40,39,39,38,36,34,31,28,25,21,16,12,8,5,4,2,0,3],
+  [19,26,34,41,47,49,47,48,48,47,46,45,44,44,45,42,40,38,34,31,26,21,16,12,8,5,4,3,3,4],
+  [19,26,33,40,47,50,50,49,50,49,48,47,47,48,48,46,44,40,36,32,26,20,16,11,8,6,5,4,4,4],
+  [18,25,32,39,45,50,51,50,50,49,48,47,47,48,49,48,46,42,37,32,26,20,16,12,9,7,5,5,4,3],
+  [16,23,30,36,42,46,49,50,50,49,47,45,45,45,46,47,46,42,37,31,25,20,16,12,9,7,6,5,4,2],
+  [13,20,26,33,38,41,47,50,50,49,48,45,42,41,41,43,44,43,38,32,25,20,15,12,9,7,6,5,4,5],
+  [10,17,23,28,32,37,43,49,51,50,48,45,40,38,37,39,41,42,38,32,25,20,15,11,9,7,7,6,6,9],
+  [8,13,19,24,28,34,41,48,51,50,49,46,40,36,35,35,37,39,37,32,25,18,13,11,9,8,7,8,10,11],
+  [7,12,16,21,26,32,39,46,50,51,50,44,39,35,32,32,35,35,34,30,24,17,13,10,9,9,9,11,12,13],
+  [8,11,15,19,24,30,36,43,48,51,50,45,40,35,31,30,30,31,30,27,22,16,12,11,10,10,12,12,13,13],
+  [10,12,15,19,23,28,34,41,47,50,50,46,42,37,32,29,26,27,26,23,19,15,13,12,12,13,14,14,13,13],
+  [13,15,18,21,24,29,34,40,46,50,50,47,43,38,33,29,26,23,22,19,17,15,14,14,15,16,15,14,13,13],
+  [16,19,21,24,27,31,36,41,47,50,49,46,42,37,33,30,26,23,20,18,17,17,17,17,19,19,17,15,14,14],
+  [20,23,26,29,32,35,39,44,48,50,49,45,41,37,33,30,27,24,22,20,19,19,19,20,22,22,19,18,17,17],
+  [23,26,29,33,36,40,44,49,52,53,50,46,42,38,34,30,27,24,24,22,22,21,21,23,26,24,21,20,19,19],
+  [23,28,32,36,41,45,49,54,55,55,54,49,45,40,36,31,27,23,23,25,24,24,25,27,30,29,25,22,22,23],
+  [21,28,33,38,43,48,53,56,56,56,55,53,48,43,38,32,27,21,21,25,26,27,28,30,31,30,28,24,25,25]
+]
+const valleySurveys={
+  US9:{pitch:100,originX:17,originZ:13,rows:[
+    [-79,-83,-75,-97,-91,-99,-94,-74,-65,-78,-75,-85,-69,-54,-69,-91,-83,-78,-75,-62,-76,-76,-59,-37,-18,-4,-1],
+    [-81,-90,-94,-96,-86,-90,-89,-81,-69,-59,-59,-69,-60,-39,-59,-80,-88,-64,-61,-47,-63,-70,-64,-43,-17,-14,2],
+    [-84,-88,-87,-80,-68,-81,-76,-82,-67,-54,-38,-52,-48,-33,-54,-78,-79,-70,-54,-35,-48,-55,-65,-49,-35,-16,5],
+    [-71,-81,-66,-58,-63,-73,-66,-66,-67,-38,-24,-32,-28,-23,-49,-74,-77,-67,-55,-36,-33,-40,-56,-43,-30,-20,11],
+    [-82,-67,-43,-52,-60,-62,-50,-45,-59,-42,-18,-12,-9,-29,-59,-63,-66,-68,-52,-34,-21,-44,-50,-30,-5,-13,2],
+    [-77,-56,-39,-25,-37,-53,-46,-22,-37,-43,-21,-2,7,-22,-50,-51,-39,-63,-53,-31,-3,-39,-43,-25,6,-2,16],
+    [-70,-60,-37,-17,-38,-50,-35,-18,-8,-24,-24,-9,8,-17,-40,-40,-20,-42,-39,-22,1,-33,-35,-27,9,1,13],
+    [-84,-73,-49,-22,-29,-42,-16,-9,7,-2,-6,-4,13,8,-24,-31,-16,-19,-11,-11,12,-2,-22,-20,12,17,25],
+    [-81,-68,-50,-38,-22,-31,-14,7,30,21,10,2,4,5,-4,-8,-2,4,6,14,24,19,-5,3,24,24,21],
+    [-65,-64,-51,-32,-27,-17,-5,20,28,15,4,-2,-5,-6,-6,-5,6,26,22,19,21,23,23,20,21,12,10],
+    [-47,-43,-46,-40,-30,-16,13,25,24,12,7,1,-5,-7,-7,-7,-2,18,23,19,13,6,9,12,6,2,7],
+    [-31,-27,-32,-33,-25,-13,3,4,16,23,23,9,-5,-6,-8,-8,-6,9,18,24,13,4,-6,-10,-7,-1,4],
+    [-38,-32,-50,-40,-25,-21,-28,-9,14,31,36,17,2,-6,-7,-6,-6,4,18,24,16,15,3,-13,-15,-14,-13],
+    [-34,-58,-62,-53,-38,-50,-27,4,17,31,30,16,7,-4,-6,-7,-5,-2,10,23,23,14,9,-10,-23,-13,0],
+    [-46,-71,-77,-70,-65,-59,-32,1,6,27,33,26,20,7,-5,-6,-6,-3,6,17,15,14,11,-9,-26,-20,-8],
+    [-50,-70,-80,-75,-66,-61,-52,-32,-10,24,48,45,35,12,2,0,-3,-1,6,13,8,14,4,-20,-30,-24,-17],
+    [-63,-70,-82,-72,-56,-46,-38,-32,-8,16,38,39,34,11,7,7,0,-2,0,5,6,2,1,-26,-36,-26,-12],
+    [-65,-80,-81,-54,-38,-36,-37,-25,7,22,38,40,22,16,16,16,4,-11,-12,-6,-6,-8,-17,-29,-36,-24,-5],
+    [-62,-85,-75,-70,-46,-51,-55,-35,-12,26,54,43,20,28,24,11,-1,-4,-9,-8,-15,-20,-28,-33,-39,-23,0],
+    [-56,-86,-48,-64,-68,-64,-59,-46,-18,24,49,24,9,26,20,13,9,4,1,6,-2,-16,-18,-19,-36,-38,-18],
+    [-72,-91,-62,-49,-45,-49,-60,-40,-6,26,21,0,0,11,32,30,28,14,10,20,6,1,-3,-22,-31,-37,-39],
+    [-90,-74,-68,-64,-34,-31,-52,-47,-17,29,19,-13,-12,3,25,42,27,23,25,25,17,12,-1,-19,-15,-27,-38],
+    [-94,-64,-42,-59,-44,-19,-35,-45,-18,23,20,-21,-30,-15,12,44,39,31,28,32,23,14,-5,-6,0,-7,-28],
+    [-89,-67,-40,-45,-49,-33,-19,-36,-22,18,7,-18,-36,-24,12,30,32,18,7,18,18,10,5,11,14,-1,-18],
+    [-62,-53,-49,-33,-37,-32,-14,-5,-12,19,-1,-21,-43,-31,-15,7,27,12,-1,-1,14,20,22,32,11,-5,-12],
+    [-76,-52,-32,-22,-21,-12,-10,9,0,19,12,-18,-48,-42,-25,-1,20,16,-5,-8,10,24,37,35,12,3,2]
+  ]},
+  BR:{pitch:240,originX:6,originZ:4,rows:[
+    [-20,-6,-24,-23,4,4,2,-20,-22,-25],
+    [-29,-30,-30,-21,3,3,-10,-16,-30,-33],
+    [-44,-42,-29,-11,0,0,-5,-11,-20,-10],
+    [-46,-33,-36,-17,-15,-20,2,2,5,-5],
+    [-54,-49,-33,-21,-31,-21,0,3,7,-5],
+    [-50,-53,-50,-33,-38,-31,-10,-3,-2,-9],
+    [-16,-60,-52,-43,-34,-18,3,-5,-13,-15],
+    [-6,-60,-46,-44,-30,-6,5,3,-4,-22],
+    [-33,-42,-54,-42,-19,-2,0,6,-7,-14],
+    [-50,-49,-60,-48,-20,-3,-2,3,-13,-26],
+    [-52,-52,-60,-39,-18,-6,-8,-6,-25,-33]
+  ]},
+  MY:{pitch:240,originX:5,originZ:4,rows:[
+    [-21,-22,-17,-22,-10,-14,-21,-15,-5,-7,-12],
+    [-6,-11,-1,-16,-8,-4,-9,-11,-9,-23,-21],
+    [-7,-5,1,-14,-10,2,-2,-16,-14,-12,-4],
+    [-2,1,1,-12,-3,-1,-12,-14,-5,6,-10],
+    [10,4,-6,-8,-3,0,-6,-13,-4,-2,-10],
+    [7,1,6,7,-2,5,-5,-2,0,12,1],
+    [22,16,11,19,6,-2,1,0,2,-7,-7],
+    [12,18,12,2,2,0,2,-8,-13,-11,-12],
+    [34,30,33,-1,0,-10,-10,0,-16,-7,-18],
+    [2,-6,-6,-12,-6,-15,-15,-16,-18,-20,-18],
+    [-10,-19,-20,-15,-12,-18,-21,-22,-20,-26,-15]
+  ]},
+  FR2:{pitch:240,originX:5,originZ:8,rows:[
+    [46,45,34,24,5,-28,-30,-71,-58,-84],
+    [44,35,24,9,-13,-7,-29,-46,-73,-85],
+    [43,34,26,18,8,3,-17,-40,-87,-148],
+    [34,32,25,16,9,0,-13,-68,-113,-95],
+    [30,27,25,16,7,1,-3,-63,-57,-109],
+    [27,22,21,13,5,1,-6,-20,-59,-109],
+    [28,20,14,9,3,1,-5,-10,-72,-89],
+    [31,22,11,7,3,0,-5,-11,-38,-83],
+    [35,24,10,12,-1,0,-6,-9,-32,-60],
+    [37,21,15,12,-3,-2,-7,-9,-26,-31],
+    [36,24,18,8,-5,-5,-8,-9,-10,-24],
+    [37,22,12,4,-4,-9,-9,-9,-14,-18],
+    [30,20,8,3,-3,-11,-9,-9,-13,-17],
+    [25,15,6,3,-3,-15,-10,-10,-11,-13],
+    [18,7,3,3,-2,-12,-11,-8,-15,-17],
+    [17,5,2,-5,-8,-1,-5,-8,-13,-13],
+    [11,6,0,-2,-12,-5,-5,-9,-8,-17]
+  ]},
+  PT2:{pitch:240,originX:3,originZ:5,rows:[
+    [-9,-7,-5,5,-1,-28,-45,-25,-41],
+    [-17,-10,-3,-9,-20,-21,-33,-9,-4],
+    [-13,-5,-4,-9,-11,-23,-21,-3,0],
+    [-9,-2,-5,-8,-12,-34,-15,2,-2],
+    [-5,-5,-4,-4,-13,-31,-7,3,-3],
+    [1,2,-2,-2,-13,-28,-8,19,13],
+    [9,7,1,2,-7,-19,-3,31,40],
+    [12,6,6,1,2,0,-10,30,57],
+    [8,11,8,8,11,3,-5,52,31],
+    [13,13,14,16,24,23,24,14,14],
+    [16,20,22,24,34,48,30,16,19],
+    [18,26,26,36,44,53,27,31,44]
+  ]},
+  JP:{pitch:240,originX:3,originZ:5,rows:[
+    [-24,-13,-27,-28,-29,-27,-27,-26,-27,-28,-27],
+    [-25,-26,-28,-18,-28,-17,-23,-26,-26,-27,-30],
+    [-10,-25,-18,-23,-18,-8,-10,-24,-16,-22,-22],
+    [-7,-19,-19,-19,-10,-9,-13,-23,-12,-12,-15],
+    [-9,-19,-9,-9,-7,-7,-12,-22,-19,-15,-16],
+    [-3,-11,-1,1,4,-6,-14,-17,-14,-7,-6],
+    [5,10,3,7,6,-2,-7,-12,-12,-6,2],
+    [10,15,17,20,18,16,7,-6,-6,-7,2],
+    [15,16,21,27,30,29,7,8,-4,9,7],
+    [5,19,28,33,31,28,24,12,1,13,-11],
+    [18,19,24,25,23,23,33,12,18,-3,-2],
+    [1,8,8,10,18,29,31,24,29,18,-3],
+    [4,5,15,14,11,15,21,29,22,32,25],
+    [5,7,8,12,27,24,27,29,29,21,19],
+    [7,7,9,11,14,16,17,20,20,19,30]
+  ]},
+  IT2:{pitch:240,originX:7,originZ:8,rows:[
+    [45,14,7,6,6,7,14,15,15,13,10,12],
+    [62,33,1,6,5,5,7,10,14,12,11,13],
+    [92,54,34,3,4,5,5,7,11,12,12,14],
+    [66,88,59,27,-1,3,4,4,8,10,11,12],
+    [29,62,86,43,5,3,-2,2,5,8,10,9],
+    [47,28,33,40,10,5,9,-2,2,5,11,11],
+    [114,69,37,21,29,14,10,3,3,6,6,10],
+    [79,99,65,42,17,21,5,1,4,6,8,14],
+    [56,88,63,41,37,33,3,0,2,4,8,11],
+    [47,77,49,34,34,29,25,0,-1,3,7,7],
+    [64,49,52,30,27,25,24,3,-4,1,5,5],
+    [33,29,50,26,18,14,6,2,2,-1,4,4],
+    [32,23,26,29,26,12,21,17,0,-4,-2,2],
+    [66,50,33,29,21,25,21,17,-4,-5,-2,3],
+    [56,49,26,21,27,23,19,14,-2,-6,-5,-2]
+  ]},
+  GB:{pitch:240,originX:3,originZ:5,rows:[
+    [-14,-4,-6,-4,-8,-14,-19,-10,-5,-8,-12,-18,-26,-37,-40],
+    [-25,-16,-15,6,-3,-12,-11,-7,-3,-9,-19,-31,-32,-29,-34],
+    [-15,-19,-6,5,8,-6,-9,-3,-4,-11,-20,-29,-18,-18,-19],
+    [-7,-9,-6,-1,11,1,0,-1,-9,-14,-19,-25,-16,-7,5],
+    [-17,-10,-7,1,3,3,2,-1,-4,-8,-12,-19,-12,-6,-7],
+    [-21,-16,-5,0,2,2,1,0,-2,-5,-10,-11,-5,-6,-10],
+    [-16,-13,-5,-2,0,1,-1,-2,-5,-4,-2,-1,-2,-4,-11],
+    [-15,-11,-8,-5,-1,0,-1,-5,-6,-5,2,4,4,6,-3],
+    [-18,-16,-12,-6,-1,-5,-5,-7,-7,-3,2,3,0,-2,-3],
+    [-16,-11,-15,-11,-2,-5,-10,-9,-6,6,2,-1,-6,-6,-4],
+    [-17,-10,-13,-16,-4,-5,-10,5,2,7,3,1,-3,-11,-11],
+    [-26,-21,-20,-8,5,-8,0,3,1,7,2,2,-6,-14,-17]
+  ]},
+  FR3:{pitch:240,originX:4,originZ:5,rows:[
+    [-24,-21,-16,-8,3,11,18,21,21,16],
+    [-25,-23,-18,-9,0,7,13,17,20,21],
+    [-27,-25,-21,-10,-2,0,5,11,17,18],
+    [-28,-26,-22,-10,-5,1,5,9,18,19],
+    [-29,-27,-21,-14,-5,3,8,13,19,20],
+    [-29,-26,-19,-11,-1,6,13,18,22,25],
+    [-31,-27,-17,-6,-1,9,17,21,23,20],
+    [-28,-27,-14,-8,1,8,15,20,20,18],
+    [-31,-27,-17,-7,1,8,14,21,18,10],
+    [-32,-28,-20,-8,1,9,17,17,8,8],
+    [-32,-28,-18,-8,1,9,14,14,4,7]
+  ]},
+  US8:{pitch:145,originX:6,originZ:6,rows:[
+    [26,30,26,27,26,26,21,22,23,23,24,20],
+    [32,31,27,26,27,26,25,23,28,27,28,36],
+    [34,31,25,22,28,29,18,18,23,27,38,40],
+    [36,31,24,20,19,9,9,17,31,28,26,26],
+    [34,35,32,22,14,3,2,16,27,17,29,27],
+    [20,26,30,45,19,9,1,11,13,13,23,22],
+    [17,20,31,40,14,3,-2,2,11,7,19,21],
+    [15,28,23,7,13,4,0,0,3,10,22,21],
+    [26,24,10,2,0,2,-1,8,10,7,23,19],
+    [29,33,17,5,0,-9,4,18,19,17,18,23],
+    [39,31,17,8,0,-10,-4,4,9,15,12,16],
+    [16,9,20,2,-3,-9,1,12,11,8,16,15],
+    [24,17,13,8,5,-8,11,20,19,17,21,17]
+  ]},
+  HU:{pitch:240,originX:3,originZ:5,rows:[
+    [12,-7,-23,-33,-48,-59,-49,-48,-35,-26,-28],
+    [23,1,-20,-28,-33,-52,-56,-40,-33,-12,-24],
+    [7,7,1,-16,-27,-46,-51,-35,-22,-2,-9],
+    [9,12,10,-17,-28,-42,-41,-28,-8,8,8],
+    [8,15,19,-8,-23,-39,-28,-18,11,21,29],
+    [7,17,32,0,-26,-24,-21,-10,26,40,66],
+    [6,21,33,1,-14,-12,-12,4,40,65,57],
+    [7,23,34,0,-8,-9,2,13,42,48,41],
+    [10,23,33,20,13,9,21,36,36,30,26],
+    [12,22,30,25,23,23,30,26,22,18,16],
+    [13,21,26,21,18,19,26,12,9,11,11]
+  ]},
+  TR:{pitch:240,originX:7,originZ:8,rows:[
+    [51,54,34,33,24,32,42,29,21,26,32],
+    [22,30,18,14,28,34,41,39,33,34,43],
+    [8,13,4,12,17,24,40,45,49,46,39],
+    [-3,0,15,14,14,18,24,32,40,43,27],
+    [-18,-1,11,4,9,5,25,34,32,33,34],
+    [-16,-22,-7,-12,-10,1,15,17,13,15,12],
+    [-9,-19,-23,-20,-12,1,1,-1,0,-2,1],
+    [0,-1,-16,-22,-16,-15,-9,-4,-3,0,9],
+    [6,-3,-6,-14,-19,-7,-1,4,3,6,18],
+    [1,3,1,-3,-13,-16,-1,1,7,18,15],
+    [1,-12,-2,6,-2,-14,-5,-1,8,22,38],
+    [1,-15,-13,0,-6,0,-9,-9,5,22,24],
+    [-9,-3,-20,-10,-13,7,4,-6,-7,3,27],
+    [-18,-15,-27,-25,-2,7,-1,6,-1,-5,-2]
+  ]},
+  ZA:{pitch:240,originX:6,originZ:6,rows:[
+    [8,17,28,44,56,57,43,27,20,5,-8],
+    [18,22,33,46,51,42,34,20,4,-4,-22],
+    [31,35,41,48,41,27,20,18,4,-12,-30],
+    [35,42,47,43,29,9,1,4,6,-11,-30],
+    [28,38,46,45,29,10,-10,-15,-9,-15,-40],
+    [14,24,37,35,26,13,-6,-25,-26,-27,-49],
+    [2,16,33,27,5,6,-3,-22,-43,-44,-53],
+    [11,22,38,29,0,-9,-8,-28,-53,-60,-55],
+    [17,24,41,39,8,-20,-38,-46,-60,-51,-43],
+    [10,8,26,47,15,-11,-26,-46,-63,-53,-38],
+    [-2,-10,4,30,23,-1,-21,-45,-68,-51,-36],
+    [-16,-22,-17,11,19,-3,-22,-47,-69,-54,-38],
+    [-24,-34,-33,-13,-2,-18,-31,-49,-70,-59,-47]
+  ]},
+  US:{pitch:240,originX:10,originZ:6,rows:[
+    [18,23,22,23,19,23,20,18,16,15,19,21,22,17],
+    [23,27,25,24,25,26,23,23,22,20,24,26,26,24],
+    [16,27,26,24,27,16,26,26,25,23,27,32,30,29],
+    [12,12,15,17,14,10,25,22,28,27,31,33,33,29],
+    [4,3,9,7,3,11,13,16,21,22,31,27,28,29],
+    [-2,0,4,1,0,6,6,8,10,13,15,12,18,12],
+    [-7,-5,3,-3,-2,3,2,4,6,7,-1,8,6,4],
+    [-4,-9,-9,-7,-2,4,-3,1,7,0,-1,3,1,10],
+    [-5,-10,-10,-3,-4,-1,-4,-3,2,-2,-2,-1,-3,7],
+    [-9,-9,-11,-11,-11,-9,-8,-8,-9,-8,-8,-7,-6,0],
+    [-14,-14,-12,-12,-9,-10,-9,-10,-9,-8,-8,-7,-7,0],
+    [-14,-13,-12,-11,-8,-10,-9,-9,-7,-7,-7,-4,-7,-6]
+  ]},
+  ES:{pitch:240,originX:3,originZ:7,rows:[
+    [-41,-43,-40,-20,-27,-32,-37,-37,-39,-38],
+    [-40,-41,-37,-27,-9,-23,-34,-35,-36,-36],
+    [-37,-38,-34,-18,0,-16,-29,-35,-34,-37],
+    [-35,-38,-34,-18,1,-9,-25,-31,-32,-33],
+    [-31,-36,-30,-8,7,-2,-20,-28,-29,-29],
+    [-31,-32,-29,-6,12,4,-8,-23,-25,-29],
+    [-31,-28,-16,0,9,18,2,-12,-24,-27],
+    [-30,-25,-9,1,4,22,8,-7,-22,-26],
+    [-28,-23,-14,1,14,29,2,-13,-18,-20],
+    [-25,-21,-13,4,9,25,-3,3,-12,-20],
+    [-24,-20,-14,7,14,18,3,12,-5,-16],
+    [-21,-18,-12,8,24,18,14,29,8,-11],
+    [-16,-14,-11,0,13,30,24,36,14,-2]
+  ]},
+  DE:{pitch:240,originX:5,originZ:9,rows:[
+    [5,-54,-73,-97,-111,-114,-112,-119,-103,-138,-96],
+    [-2,-29,-64,-103,-88,-86,-84,-98,-96,-128,-84],
+    [-3,-37,-78,-88,-52,-62,-64,-71,-97,-113,-74],
+    [-13,-19,-75,-69,-53,-55,-48,-49,-61,-59,-75],
+    [-13,-11,-61,-50,-39,-28,-21,-48,-41,-48,-64],
+    [-26,-11,-38,-40,-25,-18,-22,-34,-40,-41,-51],
+    [-36,-14,-8,-27,-21,-13,-15,-35,-34,-44,-66],
+    [-61,-22,-26,-23,-13,-8,-12,-37,-33,-38,-45],
+    [-67,-53,-39,-19,-14,-1,-25,-38,-42,-41,-53],
+    [-63,-53,-29,2,-5,0,-19,-25,-6,-25,-74],
+    [-73,-62,-39,-14,-10,0,-1,-5,-38,-49,-84],
+    [-65,-68,-56,-25,-19,-8,-5,-44,-38,-62,-60],
+    [-57,-53,-61,-49,-20,-26,-19,-38,-57,-84,-113],
+    [-62,-73,-75,-23,-42,-36,-23,-9,-43,-66,-91],
+    [-82,-90,-54,-26,-8,-32,-16,20,-24,-55,-73]
+  ]},
+  US5:{pitch:100,originX:7,originZ:11,rows:[
+    [-67,-63,-60,-57,-53,-48,-43,-38,-38,-45,-58,-64,-70,-74,-78,-86,-97,-107,-92,-88,-86,-85,-90],
+    [-61,-57,-55,-48,-44,-40,-35,-27,-28,-37,-50,-56,-62,-68,-70,-79,-89,-97,-90,-86,-85,-83,-84],
+    [-52,-48,-44,-41,-35,-30,-25,-24,-27,-35,-45,-52,-58,-63,-66,-72,-83,-92,-87,-83,-85,-83,-80],
+    [-43,-42,-37,-33,-32,-26,-20,-19,-23,-31,-39,-48,-53,-57,-62,-67,-78,-81,-90,-79,-82,-81,-85],
+    [-43,-37,-30,-24,-22,-20,-15,-17,-21,-27,-34,-43,-48,-52,-59,-65,-70,-85,-81,-74,-74,-84,-84],
+    [-41,-34,-29,-22,-19,-17,-13,-16,-19,-26,-32,-39,-44,-49,-59,-59,-76,-71,-65,-60,-60,-63,-67],
+    [-37,-32,-28,-21,-18,-15,-12,-14,-19,-24,-29,-35,-42,-49,-50,-53,-74,-55,-41,-34,-34,-41,-53],
+    [-33,-29,-23,-18,-13,-12,-11,-10,-16,-21,-25,-36,-40,-40,-44,-52,-57,-36,-25,-22,-24,-31,-43],
+    [-29,-24,-19,-15,-7,-8,-7,-9,-13,-18,-22,-28,-35,-33,-41,-48,-56,-33,-25,-25,-26,-31,-39],
+    [-25,-21,-16,-10,-6,-5,-5,-5,-7,-10,-16,-20,-24,-28,-37,-42,-52,-33,-26,-25,-25,-29,-36],
+    [-21,-17,-14,-11,-6,-5,-2,-2,-4,-6,-9,-9,-10,-20,-30,-37,-44,-32,-24,-22,-21,-25,-32],
+    [-16,-14,-10,-8,-5,-4,1,0,-3,-4,-4,-3,-3,-9,-22,-26,-30,-27,-24,-19,-19,-22,-28],
+    [-8,-9,-10,-5,-1,-2,0,1,0,-1,-2,0,-1,-4,-12,-19,-20,-20,-19,-18,-18,-20,-26],
+    [-2,-5,-4,0,4,2,1,2,3,2,1,1,3,-1,-5,-9,-11,-15,-17,-17,-16,-19,-26],
+    [3,2,1,3,8,7,7,4,4,4,4,3,3,2,-1,-4,-5,-9,-12,-13,-13,-17,-24],
+    [14,9,6,7,10,8,8,6,5,5,5,5,6,4,2,1,0,-2,-7,-7,-13,-17,-22],
+    [23,16,14,14,14,12,6,2,2,4,3,3,6,6,5,4,4,2,-2,-6,-11,-16,-21],
+    [27,20,19,19,20,15,9,5,-2,-2,0,2,6,8,7,6,8,5,4,-2,-8,-16,-20],
+    [32,25,23,20,21,17,11,7,-1,-5,-4,2,5,8,10,10,8,6,5,1,-4,-13,-18],
+    [36,31,28,22,19,16,13,6,-2,-7,-4,2,7,10,13,12,11,8,6,4,-2,-9,-17],
+    [39,37,33,23,22,20,15,7,0,-9,-8,-1,5,12,15,16,14,12,9,5,-1,-7,-17],
+    [39,36,32,22,23,23,15,10,-2,-7,-21,-5,4,10,15,16,14,13,10,6,1,-6,-14],
+    [40,37,28,23,18,19,15,8,2,-11,-26,-10,1,8,14,17,15,15,11,6,1,-5,-14],
+    [43,39,30,22,9,12,11,7,-3,-13,-25,-18,-6,8,14,18,16,15,11,6,0,-8,-16],
+    [42,39,33,22,9,6,5,2,-3,-15,-28,-22,-6,7,15,20,17,15,11,6,-1,-7,-15],
+    [37,33,29,21,11,-5,0,-2,-9,-17,-27,-26,-9,4,13,17,16,13,9,6,-1,-8,-15],
+    [31,28,24,18,9,-5,-7,-6,-13,-20,-31,-31,-17,-1,7,12,11,9,6,3,-2,-8,-14],
+    [25,23,17,11,3,-3,-20,-11,-15,-23,-37,-38,-22,-7,2,7,5,3,2,0,-2,-6,-10],
+    [18,19,14,5,-4,-10,-27,-22,-21,-28,-37,-45,-28,-11,-3,-1,-1,-2,-4,-3,-2,-8,-10],
+    [10,13,10,2,-10,-18,-35,-29,-28,-32,-41,-55,-33,-17,-9,-10,-9,-10,-13,-9,-8,-13,-13],
+    [-2,5,3,-4,-13,-24,-40,-37,-36,-39,-44,-61,-39,-28,-19,-20,-18,-17,-22,-18,-17,-21,-17],
+    [-17,-8,-8,-13,-23,-30,-40,-42,-43,-48,-55,-58,-41,-32,-28,-29,-28,-28,-31,-29,-28,-29,-24],
+    [-31,-27,-21,-24,-36,-42,-49,-53,-54,-57,-65,-58,-46,-38,-39,-42,-40,-39,-39,-40,-36,-37,-36]
+  ]},
+  AT:{rows:spielbergSlopes,pitch:300,originX:3,originZ:6},
+  BE:{rows:ardennesSlopes,pitch:350,originX:6,originZ:3},
+  IT3:{rows:mugelloSlopes,pitch:250,originX:5,originZ:5},
+  PT:{rows:algarveSlopes,pitch:250,originX:3,originZ:5}
+}
+
+const forestSurveys={
+  US9:{pitch:70,originX:20,originZ:14,rows:[
+    '434807989982002950000000057046','566969496110059800000000282012','124982668560039920000000510026','489750588585168800000000371222',
+    '889144696386288100000000130012','338054053486046300000000003000','739476310410031300000000011100','103256202210000100000000005110',
+    '140000026400000000000000023020','680000100000000000000000000474','200005502000000000000101389879','100039500000000000000101354599',
+    '300596500000000000000001000029','007850330120000000000220000029','000120791000000000000150020016','001003993000000000000052310000',
+    '013004990100000000000020000035','000000440610000000000000000001','000000029843473000000071021140','000000012357331000001661000211',
+    '300000010037600000003888657985','510100034028920000001986999993','242000000399800000002977999889','000000000398200000040579997789',
+    '000000000681000000063049999999','000000000730000000001517999999','000000000000000000001169999995','000000000000000000105899999879'
+  ],shrubs:[
+    '000062000000100000000000000000','101010503500000000000000000001','675007330100000000000000110000','010007411100000000000000110000',
+    '000143203600000200000000041000','000343645510000000000000026001','000101674100000000000000038127','000013300000000000000000003877',
+    '000015000000000000000000000000','000000000000000000000000000000','000000000000000000000000000000','000000000000000000000000000000',
+    '000000000000000000000000000000','000006410000000000000000000000','000029200000000000000000000000','000036001000000000000000000000',
+    '000001008300000000000000000000','000000008200000000000000000000','000000000110000000000000000000','000000010630000000000000000000',
+    '000000000410000000000000000000','000000002700000000000000000000','000000008600000000000000000000','000000018600000000000000000000',
+    '000000001100000000000000000000','000000003000000000000000000000','000000000000000000000000000000','000000000000000100000000000000'
+  ]},
+  BR:{pitch:100,originX:11,originZ:8,rows:[
+    '00100040000000200','00000000000100100','00230000030010021','00011000100000000',
+    '10000031000000000','00005310000000000','00010000400000000','00010003100000001',
+    '00010068000121311','01001372000101101','00000510000000001','00000110000012022',
+    '00001000000246112','01000000001024005','00100000000111104','00000115310023169',
+    '00020100000003274','00010001000024335','10020000300042253','50050000000031011'
+  ]},
+  MY:{pitch:100,originX:9,originZ:8,rows:[
+    '9920152000010029999','9984200000311007999','9987700001242145999','9999711000200145799',
+    '9999512000013899699','9998510000000399379','9994500000000033059','9940500000000000189',
+    '9315210000000000289','5569810000000000189','1487100000000000199','4756000000000000099',
+    '7588200000002540299','9659841000004400199','9973785000001057599','9999540000001699699',
+    '9999478100047985699','3699779302836815699','3595976300487305799','8879888685891137999',
+    '8999999999930369997'
+  ]},
+  FR2:{pitch:100,originX:10,originZ:16,rows:[
+    '859999899998867921','758999989778979938','735863553299996889','989952440079996999','999962100049773999',
+    '996440000003013998','996260000000004884','562140000010004598','640240000000007687','200074000000049877',
+    '000084000000005899','333053200000004986','322028510000003999','410075700000002899','112492120000004899',
+    '140051304000001999','120000400000000498','143001260110001439','051001000621000355','022103100212000330',
+    '011001202001000016','102201403000000359','873001400040000488','884200341220000383','773000034000000390',
+    '500000154001000073','100000121000000355','102130140000000243','100373020200000077','023010040221000044',
+    '142096211398210174','033221101088540120','023100000499542110','400100031899515953','511200187997789999'
+  ],shrubs:[
+    '100000100000122047','000000010210020041','000005231300001010','000025310100002000','000034100000124000',
+    '000210000001124001','000000000000044115','321000000000073201','310010000000022212','000000000000010022',
+    '001001000000010000','001002000000000013','000230000000000000','000010000000000000','000000100000000100',
+    '100004000000000000','000013000000000001','000001000000000000','000002010001000000','000000110000000000',
+    '000000200000000000','512100300000000000','110201300000000000','100000001000000004','110000110000000001',
+    '100000001000000013','100000101000000101','101000001100000000','210010022400000012','310100020100000145',
+    '221200121100530215','142310112011412411','145321220000432343','241331331000432014','320322411002210000'
+  ]},
+  PT2:{pitch:100,originX:5,originZ:10,rows:[
+    '0000006113779999','1100304820599997','1300431053899996','0000212799999994','0005589899999930',
+    '0006312587899810','0004310145899912','0001720023899930','0003330029899961','0000000039799733',
+    '5540000146689803','9970000005679973','2961300021699996','8563800020469996','3661710010458999',
+    '2730510001768999','0151400005434999','0164530327526999','0366477107539999','6400436215213989',
+    '6230238123326533','9541126027983100','9542011039995340'
+  ]},
+  JP:{pitch:100,originX:5,originZ:10,rows:[
+    '222168910395451010000','003482434897894054000','002512056750131132010','256400147740000150088',
+    '200002369930000020047','124232018400120200001','503011104000280232030','100001003000010000030',
+    '504000215174100000277','620001215174300000198','714000006413000000164','843100003501100000011',
+    '864000001720000000000','211000045632000000020','501200021273140374040','000025100001456555055',
+    '468667963102261037300','977898210036731155000','586641010169958265594','598874220133265547899',
+    '878202300765366965897','362552255789635489794','770792433598303699884','310881573656310697658',
+    '104662264146430397999','100001884601183577799','005864277641068599899','003566122444364149899',
+    '000002102014312138599','000012443000003412868','000000241001689523419'
+  ]},
+  IT2:{pitch:100,originX:14,originZ:17,rows:[
+    '698601200000632244560','695776733001221233240','644577523411171442343','866597555711042253433',
+    '797888634210133278414','999826652343955293456','984973566698948786668','699954614798776872264',
+    '699605510069888997705','988913310499848860357','597799570499966831533','068988470599866720655',
+    '758954177847727934666','867987455818868763644','655988468528510575758','437403728466000442112',
+    '508503467257001775421','138101361154621655640','120200100215850544550','011002541308720270124',
+    '210100185033595253011','131100433054773117201','041400200046883003410','041022220103151126831',
+    '081002020041010299730','167102501757636338740','613501216972179527650','161140012664016747042',
+    '677251224579831622033','669215044024101400036'
+  ]},
+  GB:{pitch:100,originX:5,originZ:8,rows:[
+    '0007999961110000000000015200','3019999796100100000000001300','9669787899800210000010234200',
+    '9998769999200000245223640000','0000002662000000001000000000','0000000000000000001200000000',
+    '0000000000000000000000000000','0000000000000000000000100000','0011000000010000000002310000',
+    '1400000000031000000000010000','2761000000021000000000000000','0299300000010000000000000025',
+    '1035000000000000000000146399','0022000000000010000000566156','2000000000000000000011899999',
+    '2100000000000002100000036554','3202000000011233100100000000','5310020000000000015972001014',
+    '5510011100000023589995000000','0110010000000599999997010000','1000000000002999999999100010'
+  ],crops:[
+    '0000000000000599999999984699','0000000000000399999999997499','0000000000000048999989753499',
+    '0000000000000000341565259899','0000000000100000000799999999','0000000000000001000599999999',
+    '0000100000000000000089999998','0000000000000000000047665310','0000000000000000000000000000',
+    '0000000000000000000000000000','0000000000000000000000000000','0000000000000000000000000000',
+    '0000000000000000000000000000','0000000000000000000000000000','0001000000000000000000000000',
+    '0001000000000000000000000000','0000017310022000000000300000','0000005540048821001000000000',
+    '0000001300046510000000000000','0000000000035100000000000000','0000000100147000000000000000'
+  ]},
+  FR3:{pitch:100,originX:7,originZ:10,rows:[
+    '0000000000000000000','0000000000000000000','0000000000000000000','0000000000000100000',
+    '0020532000000410000','0030200000001000000','2030300000000000030','0020010000000000000',
+    '0002000000000000000','0310010000000000000','0000001000000000000','0000001000000000000',
+    '0000001000000000110','0000100000100000000','0020000000000000000','0032000000000000000',
+    '0021000000000000000','0000000000000000000','0000000000000010000','0000000000053230000'
+  ],crops:[
+    '5520000000029999998','4000000000005999998','0000000000000699998','0000000000003597972',
+    '0000000000241479600','0000000000142668700','0000000000012327205','1001000000000688823',
+    '4221001010112699925','3101100030000299811','0100000011100258400','0110000001200028411',
+    '0010000011011024103','0000000100013103484','0001000001032004898','0000000002443389995',
+    '0000002101699999995','0000013002999999773','0000010001999989936','8031100002946769999'
+  ]},
+  US8:{pitch:60,originX:9,originZ:10,rows:[
+    '950499950000000632','996999920000003960','999999500000106980','999999200001859992',
+    '189997200006999924','776974000059999600','989995000066289202','999984000020003002',
+    '999924000002410002','999703100004300000','999202140000000000','999302120000030000',
+    '982503020000042000','710301010000000000','300000161000000000','000001130000000000',
+    '000001700001000030','000005300034000080','000007001344100000','000005004999975610',
+    '201003004359850233'
+  ]},
+  HU:{pitch:100,originX:5,originZ:9,rows:[
+    '999999999975062002144','698999999997030002118','536599999997000016531','303785341993100038430',
+    '267595000880000026000','059972000950172102000','049930000950281025100','049960000870320030100',
+    '049960031482000012000','014630041795100014023','000330017999930024799','000320008899920049887',
+    '000000006998620218100','000000003422000075000','000000000000000024000','000000000000000001000',
+    '000003200022000000120','000022500112200000000','000021100000200000000','000004420112000101000',
+    '000001000341332445546'
+  ]},
+  TR:{pitch:100,originX:15,originZ:16,rows:[
+    '999999489999989999999','999888798999998998978','938153356899976899988','858100000135857999999',
+    '899401000000046999999','022000000000000898989','775000000000310359989','971000100010011659899',
+    '312000200020005679958','870000100000001487948','957400000000000194718','669400000000000012334',
+    '923761000000001014507','923997100000000006989','715899430000000101707','746999632000000000968',
+    '985468814000000000599','103238814301000000697','435586841351000000893','998538976322100000031',
+    '999366422024400000000','997186621575610002000','996119875921321013101','995165876840684007530',
+    '998228715922728505920','999913216822301831703','999941228420004754007'
+  ]},
+  ZA:{pitch:100,originX:11,originZ:11,rows:[
+    '638400000002221024','646122000001341000','000300000000102530','000101000000012631',
+    '204611342000001430','457610001000000210','377200000000100000','654100000000450000',
+    '779302100000255000','269110000000102000','343220000000000310','598340000000000000',
+    '898100000000000002','888310003200015314','588320003570079984','698500001121003972',
+    '999700001222352398','999610006500042793','796510021000000482','389970310000000275',
+    '058994320000000030','189995951015600061','599983988218920032','599998989972781010'
+  ]},
+  US:{pitch:100,originX:20,originZ:11,rows:[
+    '00220035974568301390003100','00000044698157038960002230','00000048569006001210000000','00000025776131000000000000',
+    '00000000000020000000000000','20000000000000000002000241','30000000000000000002100895','00000000000000000000000284',
+    '00000000000000000000000184','01100000000000000000000052','00003100000000000000000161','00022020000000000000000000',
+    '00010010000000000000000000','00000000001600000000000000','00000320002950000000000000','00000561001460000000000000',
+    '00000596303431000000000004','01265699700001200000000004','04579999833553620001431000','07959779964558562038953300',
+    '39933249889974309893000220','29940001148832007875011010'
+  ]},
+  ES:{pitch:100,originX:5,originZ:14,rows:[
+    '40000001010000000','81120000010000001','50002000000410000','30001000240100100',
+    '50024001001000100','60013040000000000','52053310000000000','50073000100002112',
+    '40075002411031001','10085002000330001','00485000010110000','00502020000000002',
+    '00703100000102001','00743000000003000','00662000000100001','00571000052000001',
+    '00352000000100000','00104000000000020','00004000000014000','00305311000003001',
+    '00458820002021020','00345300000030254','00482100010030013','02550000000101100',
+    '00130000012000001'
+  ]},
+  PT:{pitch:100,originX:5,originZ:10,rows:[
+    '11565500000000000473','16674000301000000213','30012000015100039124','36000000003203683210',
+    '71100000000128745404','30000000000216996764','00000000000159977785','00000000000399983752',
+    '00000000001698770332','00000000006833343245','00000000008821266600','00000000001213011100',
+    '00000000001030131000','00000000000017649620','00000000000063075476','00000000001480699976',
+    '51000000000742743456','85000000004825500014','72000000047304310032','37400003182002100000',
+    '58812000169984000000'
+  ],shrubs:[
+    '01223221010000049323','00224011222000065422','14253000223000650333','01100000001001316100',
+    '10230000000141254422','00011000000040003234','00000000000110022214','00000000000100016243',
+    '00000000000201229310','00000000001155645750','00000000001176533353','00000000000354212400',
+    '01000000000564310200','00000000000172340100','00000000000016924520','00000000000019300022',
+    '34200000000157145543','13200000002174101163','27400200012695511033','62300400107996342121',
+    '41000630630015530100'
+  ]},
+  IT3:{pitch:100,originX:10,originZ:11,rows:[
+    '7202996993479959972051','3731999894328987940012','0303899997305991766026','0110284477006990476017',
+    '0650351056009792499405','0261125006104598399462','2651202002000169198026','1732400003100088184202',
+    '1730613000000046178500','0250636100000266997300','6311617000000199992000','6104428001200079981005',
+    '1152401100100059970047','4170750000000039951016','3164333100000128750018','2389463100000439840105',
+    '6489693100000646800634','7773963200000442000454','0475672500000166113451','1003184000112252302300',
+    '3000054100126243002610','0011034140006556001660','0211510060002698811750','0120466200000312216320'
+  ],crops:[
+    '2067000000000000003301','6044000000000000049800','9510000000000000003930','9630000000000000000310',
+    '9200000000000000000000','9301100000000000000500','6004300000000000201971','8004300000000000405797',
+    '8007300000000000101499','9229300000000000001699','1014100000000000007999','2553000000000000017994',
+    '4820000000000000028850','2510000010000000008970','0200340000000000209980','0200010000000000159793',
+    '0000000000000000199364','0100000000000000499545','0100000000000000386547','0065300000000000294698',
+    '0007400000000001496279','0000003400020003998319','0000019935695201188219','0000023799799687283649'
+  ]},
+  AT:{pitch:100,originX:6,originZ:14,rows:[
+    '0000000026865548746999','0000000200200035028999','0000000100003330006999','0000000012131020018999',
+    '0001000111300410049999','1101010100237388789999','0000000027989895599999','0000000589799963199999',
+    '0000012179998400299999','0000010574210000599999','0000000000000000588997','0000000000010000499999',
+    '0000110100110001299999','0000000000000000699999','0000000000000020599999','0000300015410002699999',
+    '0048920177950039999999','0119970076986799999999','1108980051891122789999','4237994107600000699987',
+    '7559999999620000799999','0314799999950000799999','0000022346894000148999','1001000000021000000999'
+  ]},
+  BE:{pitch:125,originX:12,originZ:5,rows:[
+    '99999101067579867999789','99995000099379637999989','98410000029766859999898','72000013786417999999999',
+    '99843069879403993275899','99999898799500780696999','99998999999500120742999','98998989999601016757999',
+    '89999359999611248799986','99774269899476649999998','98994499999456678999999','87847899999358878999998',
+    '44899997997169988869999','98799987853899978988899','99998301774269779999958','98631248812539589999998',
+    '22783023279759698999989','69992068799879799899986','98952769999588688997320','99724102896292896513420',
+    '99663005961233210112420','98100112310403000030311','98210100226954000353001','95202100138132203442130',
+    '61021000231026026140140'
+  ]},
+  DE3:{pitch:100,originX:6,originZ:10,rows:[
+    '44358499999999999999999','53788599999999999999999','87668699999999999999999','16986799999999999999996',
+    '00485899999789989999999','00033899941049999999999','00043874000049999999999','11283710000049999999999',
+    '23993800000007999799999','68993600000001598989999','38994500000000004555689','79994300000000000000005',
+    '79993000000000000012458','78954000000024640049999','68974301026899986799999','42365799999999999999999',
+    '54163799999999999999999','24373599999999999999999','16582399999999999999999','17996299999999999999999',
+    '23879499999999999999999','29979614968999999999999'
+  ]},
+  IT:{pitch:100,originX:5,originZ:17,rows:[
+    '0123103650006410479346','1323602043317402469576','2512400044638248888883','0131410000236599587301',
+    '0564301002788999566403','0346646689999999456501','5299978999999996647500','2269969999999997967500',
+    '1218499999999752189500','0156669996389875496200','1247428999888977799100','1348928979988888699200',
+    '2326949989998665698302','1356429939998756677224','1789949949999798798691','5989749969998846781985',
+    '7999812369999644750772','4899602146676566550351','4699410010137567563773','5239500000138546338432',
+    '6129820355559858503333','1879926699997406953344','0769629921146435961557','7979445430037814877312',
+    '7768744321058533438646','2245988359997302754998','0058689999999585670797','1089799999996994353987',
+    '2155999999995685049874','2377623441399797159344','6766200000066156294054','6399500025270411750260'
+  ]},
+  DE:{pitch:100,originX:11,originZ:17,rows:[
+    '99997798769999959959999','99998984304969759999899','99999883404319689999999','99996555402029899999999',
+    '99999867504479999999998','99999897301469999999965','99999875110279796647899','99999927000066340122999',
+    '99999999730032532415999','99999849442000056158999','99999999213000045699997','99999996000000044699996',
+    '99999993100000146799999','46718998100000041499999','00018999820001032799966','03699999710000038996358',
+    '54753899930000288899999','65002899950003579999999','94002899730003899999999','82812579660004189999999',
+    '82643869200001399999999','93134895000127899999999','98646410313412999999999','99402026933251899999996',
+    '99510299932435699999996','99632699952810369999999','99916699998610139574899','99858998998211016870059',
+    '99689841960232026991059','96964200792301038887517'
+  ]},
+  US5:{pitch:60,originX:7,originZ:13,rows:[
+    '0021000000000000000000025441','0000000000000000000004997930','0420000010000000000677999911','0000000000000000008999999999',
+    '0000000000000000059999999999','9620020000000000599999999999','9936791210000010899999999999','9988980000000003998999999999',
+    '4947980300000227998999999644','0887840200000004697999998000','0018700000000000088999999000','2388800000000000077999999210',
+    '0000000000000021056999999320','1000000000000000017998986500','6220000000000000003271550400','6991000000000000000013230200',
+    '4993100000000000000000000200','2344000140000000000000000700','0001010020000100000001210800','0001021000000000000048600600',
+    '0002000000100000000049854636','0006220000000000000139998139','3123200000200000003029991039','1000000000110000003029980025',
+    '3000000000000000000009970032','6003420000000000001008410000','5046950000002100000008400210','2069981000002400000006700100',
+    '3039694000004550000006810600','3429392000003620000007989700','2819982000004980000009999601','2946870000014994000009999600',
+    '4960003000018999610007999600','4880000002104999996204999600','9992000001202999999204999600','8998000000003999999704999800',
+    '8399300000224999999904999920','9799700004999999998201542200','9999930004999998886831000000','9799993004999999999995100000',
+    '9999996006999999999994767882','9999997028999999999988999991','9999998066999999999949999980','9999998056899999999969999951'
+  ]}
+}
+
+function landUse(track,category){
+  const survey=forestSurveys[track.id]
+  if(!survey?.[category])return
+  const {pitch,originX,originZ}=survey,rows=survey[category].map(row=>Float32Array.from(row,value=>Number(value)/9))
+  return (east,south,natural)=>{
+    const across=east/pitch+originX,along=south/pitch+originZ
+    const inset=Math.min(across,along,rows[0].length-1-across,rows.length-1-along)
+    if(inset<-1.5)return natural
+    return T.MathUtils.lerp(natural,meadowHeight(rows,across,along),smooth(-1.5,.45,inset))
+  }
+}
+
+function meadowHeight(rows,across,along){
+  const lastColumn=rows[0].length-1,lastRow=rows.length-1
+  const column=T.MathUtils.clamp(Math.floor(across),0,lastColumn-1)
+  const row=T.MathUtils.clamp(Math.floor(along),0,lastRow-1)
+  const horizontal=T.MathUtils.clamp(across-column,0,1),vertical=T.MathUtils.clamp(along-row,0,1)
+  const near=T.MathUtils.lerp(rows[row][column],rows[row][column+1],horizontal)
+  const far=T.MathUtils.lerp(rows[row+1][column],rows[row+1][column+1],horizontal)
+  return T.MathUtils.lerp(near,far,vertical)
+}
+
+function nurburgSite(path){
+  const station=path.track.landmarks.find(mark=>mark.name==='Antoniusbuche').distance-380
+  const point=path.get(Math.round(station/path.step))
+  const east=point.x+point.rx*295,south=point.z+point.rz*295
+  const cosine=Math.cos(.48-point.yaw),sine=Math.sin(.48-point.yaw)
+  const radius=(across,along)=>{
+    const horizontal=across-east,vertical=along-south
+    return Math.hypot((horizontal*cosine-vertical*sine)/1.11,(horizontal*sine+vertical*cosine)/.88)
+  }
+  const laneDistance=(across,along)=>{
+    const horizontal=across-point.x,vertical=along-point.z
+    const side=horizontal*point.rx+vertical*point.rz,depth=vertical*point.rx-horizontal*point.rz
+    return Math.max(Math.abs(depth)-350,Math.abs(side-villageCurve(depth)))
+  }
+  return {point,east,south,radius,laneDistance}
+}
+
+function villageCurve(depth){
+  return 135+Math.sin(depth*.016)*12+Math.max(0,Math.abs(depth)-106)*.49
+}
+
+function villageLane(material,point){
+  const previous=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-village-lane`
+  material.onBeforeCompile=shader=>{
+    previous.call(material,shader)
+    shader.uniforms.villageAxis={value:new T.Vector4(point.x,point.z,point.rx,point.rz)}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform vec4 villageAxis;
+      varying vec2 villagePatch;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      vec2 laneRelative=position.xz-villageAxis.xy;
+      villagePatch=vec2(dot(laneRelative,villageAxis.zw),dot(laneRelative,vec2(-villageAxis.w,villageAxis.z)));`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 villagePatch;`).replace('#include <color_fragment>',`#include <color_fragment>
+      float laneDepth=abs(villagePatch.y);
+      float lanePixel=clamp(fwidth(villagePatch.x)+fwidth(villagePatch.y),.16,3.);
+      if(laneDepth<350.&&villagePatch.x>87.&&villagePatch.x<315.){
+        float laneDistance=abs(villagePatch.x-135.-sin(villagePatch.y*.016)*12.-max(0.,laneDepth-106.)*.49);
+        float laneStrength=1.-smoothstep(315.,350.,laneDepth);
+        float paving=1.-smoothstep(3.1-lanePixel,3.1+lanePixel,laneDistance);
+        float verge=1.-smoothstep(3.8-lanePixel,4.5+lanePixel,laneDistance);
+        vec3 laneColor=mix(diffuseColor.rgb,vec3(.19,.172,.139),.78*verge);
+        laneColor=mix(laneColor,vec3(.072,.078,.086),paving);
+        diffuseColor.rgb=mix(diffuseColor.rgb,laneColor,laneStrength);
+      }`)
+  }
+}
+
+function nurburgVillage(land,settings){
+  const {castle,clearance,footing,groundAt,shadeGrove}=land
+  const {point}=castle,random=generator(67318),detailed=settings.quality>.8
+  const vertices=[],colors=[],indices=[],paint=new T.Color(),houses=[]
+  const local=(side,depth)=>[point.x+point.rx*side-point.rz*depth,point.z+point.rz*side+point.rx*depth]
+  function face(tone,...corners){
+    const first=vertices.length/3
+    paint.setHex(tone)
+    for(const corner of corners){vertices.push(...corner);colors.push(paint.r,paint.g,paint.b)}
+    for(let index=2;index<corners.length;index++)indices.push(first,first+index-1,first+index)
+  }
+  for(let depth=-335;depth<=327;depth+=16+random()*10){
+    const bend=villageCurve(depth),yaw=point.yaw-Math.atan((villageCurve(depth+2)-villageCurve(depth-2))/4)
+    for(const side of [-1,1]){
+      if(random()<.16)continue
+      const [east,south]=local(bend+side*(13+random()*5),depth)
+      if(clearance(east,south)<94**2||castle.radius(east,south)<171)continue
+      if(houses.some(([otherEast,otherSouth])=>Math.hypot(otherEast-east,otherSouth-south)<18))continue
+      const angle=-yaw+(random()-.5)*.31,cosine=Math.cos(angle),sine=Math.sin(angle)
+      const width=4.2+random()*1.53,length=5+random()*2.33,level=groundAt(east,south)
+      const base=footing(east,south,width*2,length*2,angle)
+      if(level-base>4.7)continue
+      const floors=random()<.27?1:2,eaves=level+1+floors*2.93,peak=eaves+width*(.56+random()*.36)
+      const roof=random()<.27?0x7e4a3d:random()<.6?0x46505c:0x393e44
+      const lime=random()<.44?0xd6d0bf:random()<.38?0xccb68c:0xb7b1a7
+      const corner=(edge,up,along)=>[east+cosine*edge+sine*along,up,south-sine*edge+cosine*along]
+      function wall(edge,start,end,bottom,top,tone){
+        face(tone,corner(edge,bottom,start),corner(edge,bottom,end),corner(edge,top,end),corner(edge,top,start))
+      }
+      for(const sign of [-1,1]){
+        const edge=width*sign,end=length*sign
+        wall(edge,-length,length,base,level+.44,0x77736b)
+        wall(edge,-length,length,level+.44,eaves,lime)
+        face(lime,corner(-width,base,end),corner(width,base,end),corner(width,eaves,end),corner(-width,eaves,end))
+        face(lime,corner(-width,eaves,end),corner(width,eaves,end),corner(0,peak,end))
+        face(roof,corner(edge*1.09,eaves-.26,-length-.46),corner(0,peak,-length-.46),corner(0,peak,length+.46),corner(edge*1.09,eaves-.26,length+.46))
+        if(!detailed)continue
+        for(let floor=0;floor<floors;floor++){
+          const sill=level+1.2+floor*2.93
+          for(const bay of [-.63,0,.63]){
+            const door=bay===0&&floor===0&&sign===-side
+            wall(edge+sign*.045,length*bay-.68,length*bay+.68,door?level-.1:sill,sill+1.49,door?0x554332:0x3a4953)
+          }
+          const front=end+sign*.055
+          for(const offset of [-2,2])face(0x40515e,corner(offset-.65,sill,front),corner(offset+.65,sill,front),corner(offset+.65,sill+1.48,front),corner(offset-.65,sill+1.48,front))
+        }
+        wall(.84+sign*.42,1.65,2.48,peak-1.7,peak+1.4,0x8b7164)
+        const shaft=2.065+sign*.415
+        face(0x8b7164,corner(.42,peak-1.7,shaft),corner(1.26,peak-1.7,shaft),corner(1.26,peak+1.4,shaft),corner(.42,peak+1.4,shaft))
+      }
+      if(detailed)face(0x403835,corner(.42,peak+1.4,1.65),corner(1.26,peak+1.4,1.65),corner(1.26,peak+1.4,2.48),corner(.42,peak+1.4,2.48))
+      shadeGrove(east,south,length*2.2,eaves-level)
+      houses.push([east,south,cosine,sine,width+2,length+2])
+    }
+  }
+  if(!houses.length)return
+  land.footprints=houses
+  const village=geometry(vertices,colors,indices)
+  village.computeVertexNormals()
+  const material=new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true})
+  land.group(castle.east,castle.south).add(new T.Mesh(village,material))
+}
+
+function eifelForest(path){
+  const coverage={
+    Nordkehre:'00028999',Hatzenbach:'99999999',Hocheichen:'89995799','Quiddelbacher Höhe':'33356768',
+    Flugplatz:'73079997',Schwedenkreuz:'34509998',Aremberg:'72009999',Fuchsröhre:'69859999',
+    'Adenauer Forst':'99986897',Metzgesfeld:'99840699',Kallenhard:'89999999',Wehrseifen:'11479992',
+    Breidscheid:'72421356','Ex-Mühle':'99948688','Lauda-Links':'99969899',Bergwerk:'99879899',
+    Kesselchen:'99999999',Mutkurve:'99999999',Klostertal:'99999889',Karussell:'79999999',
+    'Hohe Acht':'88999999',Wippermann:'99999999',Brünnchen:'11158999',Eiskurve:'99989999',
+    'Pflanzgarten I':'31029999','Pflanzgarten II':'44799998',Schwalbenschwanz:'98119999','Kleines Karussell':'33128999',
+    Galgenkopf:'99999999','Döttinger Höhe':'00000359',Antoniusbuche:'04933021',Tiergarten:'99851137',Hohenrain:'82001379'
+  }
+  const anchors=path.track.landmarks.filter(mark=>coverage[mark.name])
+  const straight=anchors.findIndex(mark=>mark.name==='Antoniusbuche')
+  if(straight>0){
+    const distance=T.MathUtils.lerp(anchors[straight-1].distance,anchors[straight].distance,.52)
+    anchors.splice(straight,0,{distance,name:'Döttinger Höhe'})
+  }
+  anchors.unshift({...anchors.at(-1),distance:anchors.at(-1).distance-path.track.length})
+  anchors.push({...anchors[1],distance:anchors[1].distance+path.track.length})
+  const profiles=new Float32Array(path.points.length*8)
+  let upper=1
+  for(let index=0;index<path.points.length;index++){
+    const station=index*path.step
+    while(station>=anchors[upper].distance)upper++
+    const start=anchors[upper-1],end=anchors[upper],blend=smooth(start.distance,end.distance,station)
+    for(let zone=0;zone<8;zone++){
+      profiles[index*8+zone]=T.MathUtils.lerp(Number(coverage[start.name][zone]),Number(coverage[end.name][zone]),blend)/9
+    }
+  }
+  return (index,side,distance,rough,natural)=>{
+    if(distance>545)return natural
+    const lateral=T.MathUtils.clamp(Math.abs(side)/100-1,0,3)
+    const inner=Math.min(2,Math.floor(lateral)),direction=side<0?-1:1
+    const cell=index*8+(side<0?3:4)+direction*inner
+    const density=T.MathUtils.lerp(profiles[cell],profiles[cell+direction],lateral-inner)
+    const weight=.78*(1-smooth(365,545,distance))*smooth(.3,.77,Math.abs(side)/Math.max(1,distance))
+    return T.MathUtils.lerp(natural,.061+.69*density+(rough-.5)*.19,weight)
+  }
+}
+
+function eifelSlopes(path,box){
+  const sections={
+    Nordkehre:[-16,-6,-8,0,-30,-66,-40],
+    Hatzenbach:[-15,-5,-24,0,7,-23,-25],
+    Flugplatz:[-27,8,17,0,-30,-81,-106],
+    Schwedenkreuz:[-24,-12,1,0,7,-1,-52],
+    Fuchsröhre:[-43,-23,14,0,-5,-29,32],
+    'Adenauer Forst':[-78,-15,10,0,-10,-32,-78],
+    Kallenhard:[-21,-48,-6,0,13,-30,-85],
+    Breidscheid:[12,67,0,0,26,43,49],
+    Bergwerk:[62,17,-32,0,-30,-66,-64],
+    Klostertal:[13,30,27,0,-7,20,-44],
+    Karussell:[54,-4,-6,0,1,-11,-21],
+    'Hohe Acht':[-21,-7,-1,0,-18,-41,-38],
+    Brünnchen:[-12,5,1,0,-16,-21,38],
+    'Pflanzgarten I':[-28,-11,1,0,0,-28,-58],
+    Schwalbenschwanz:[16,24,-6,0,-36,-71,-108],
+    Galgenkopf:[-25,-15,-10,0,5,-26,-53],
+    Antoniusbuche:[-17,11,5,0,4,20,7],
+    Tiergarten:[1,-8,11,0,13,15,2]
+  }
+  const anchors=path.track.landmarks.filter(mark=>sections[mark.name])
+  const length=path.track.length
+  anchors.unshift({...anchors.at(-1),distance:anchors.at(-1).distance-length})
+  anchors.push({...anchors[1],distance:anchors[1].distance+length})
+  const left=Math.floor(box.min.x/400),top=Math.floor(box.min.z/400)
+  const right=Math.floor(box.max.x/400),bottom=Math.floor(box.max.z/400)
+  const width=right-left+1,bins=new Array(width*(bottom-top+1))
+  let upper=1
+  for(let index=0;index<path.points.length;index+=16){
+    const station=index*path.step
+    while(anchors[upper].distance<=station)upper++
+    const from=anchors[upper-1],to=anchors[upper]
+    const weight=smooth(from.distance,to.distance,station)
+    const profile=sections[from.name].map((rise,section)=>T.MathUtils.lerp(rise,sections[to.name][section],weight))
+    const point=path.points[index],column=Math.floor(point.x/400),row=Math.floor(point.z/400)
+    const cell=(row-top)*width+column-left
+    bins[cell]??=[]
+    bins[cell].push({point,profile})
+  }
+  return (east,south,distance,level)=>{
+    if(distance<=44)return level
+    const reach=distance+205,limit=reach*reach
+    const first=Math.max(left,Math.floor((east-reach)/400)),last=Math.min(right,Math.floor((east+reach)/400))
+    const north=Math.max(top,Math.floor((south-reach)/400)),end=Math.min(bottom,Math.floor((south+reach)/400))
+    let sum=0,coverage=0
+    for(let row=north;row<=end;row++)for(let column=first;column<=last;column++){
+      const samples=bins[(row-top)*width+column-left]
+      if(!samples)continue
+      const deltaEast=Math.max(0,Math.abs(east-(column+.5)*400)-200)
+      const deltaSouth=Math.max(0,Math.abs(south-(row+.5)*400)-200)
+      if(deltaEast*deltaEast+deltaSouth*deltaSouth>=limit)continue
+      for(const {point,profile} of samples){
+        const across=east-point.x,along=south-point.z,squared=across*across+along*along
+        if(squared>=limit)continue
+        const lateral=across*point.rx+along*point.rz
+        const sign=lateral<0?-1:1,radius=Math.abs(lateral)
+        const step=radius<160?0:radius<360?1:2
+        const amount=step===0?radius/160:step===1?(radius-160)/200:Math.min(1,(radius-360)/280)
+        const index=3+sign*step
+        const height=T.MathUtils.lerp(profile[index],profile[index+sign],amount)
+        const influence=((limit-squared)/(squared+7200))**2
+        sum+=influence*(point.y+height);coverage+=influence
+      }
+    }
+    return coverage?sum/coverage:level
+  }
+}
+
+function valleyShade(altitude,distances,width,spacing,exposure,reach,wet){
+  const limit=(reach-12)**2,light=[],sky=[]
+  const horizontal=Math.hypot(exposure.x,exposure.z)
+  if(!wet&&horizontal>.1){
+    const slope=exposure.y/horizontal
+    for(const radius of [2,4,7,12,19,29]){
+      const across=Math.round(radius*exposure.x/horizontal)
+      const along=Math.round(radius*exposure.z/horizontal)
+      const depth=spacing*Math.hypot(across,along)
+      light.push({offset:across+width*along,edge:Math.abs(across),height:slope*depth,inverse:1/depth})
+    }
+  }
+  for(const [across,along] of [[0,-1],[1,0],[0,1],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1]]){
+    const stride=across+along*width
+    sky.push({stride,inverse:1/(spacing*Math.hypot(across,along))})
+  }
+  return site=>{
+    const column=site%width,edge=Math.min(column,width-1-column)
+    const base=altitude[site]+.6
+    let occlusion=0,shadow=0
+    if(edge>=9){
+      for(const {stride,inverse} of sky){
+        const near=site+stride*2,far=site+stride*9
+        const local=distances[near]<limit?(altitude[near]-base)*.5:0
+        const distant=distances[far]<limit?(altitude[far]-base)/9:0
+        const grade=Math.max(0,local,distant)*inverse
+        occlusion+=grade/Math.sqrt(1+grade*grade)
+      }
+    }
+    for(const probe of light){
+      const index=site+probe.offset
+      if(edge<probe.edge||!(distances[index]<limit))break
+      const horizon=(altitude[index]-base-probe.height)*probe.inverse
+      shadow=Math.max(shadow,smooth(-.029,.058,horizon))
+      if(shadow>=1)break
+    }
+    return (1-occlusion*(wet?.037:.047))*(1-shadow*.34)
+  }
+}
+
+const paulistaBlocks=[
+  [0,60,76,8,74,87,88,38,32],
+  [66,53,48,32,70,87,88,38,32],
+  [66,20,54,36,78,49,44,61,27],
+  [59,54,0,0,0,0,87,11,8],
+  [30,66,0,0,0,0,63,34,80],
+  [30,4,0,0,0,0,62,80,79],
+  [0,0,0,0,0,0,17,65,65],
+  [0,0,0,0,0,62,3,48,48],
+  [0,0,58,47,61,84,5,79,79],
+  [0,0,58,59,51,52,4,40,40]
+]
+
+function paulistaStreet(east,south){
+  const row=Math.round(south/200)+4,col=Math.round(east/200)+5
+  return paulistaBlocks[row]?.[col]??0
+}
+
+function hills(scene,path,settings,noise,group){
+  const {points,track}=path,spacing=track.length>10000?16:(track.id==='MC'||track.id==='US9'||track.id==='US5')&&settings.quality>0.8?8:12
+  const reach=settings.wet?700-Math.floor(236/spacing)*spacing:700
+  const {near,ceiling,distances,box,width,height,left,top,total}=survey(path,spacing,reach)
+  const upland=track.region==='hill',coast=track.region==='coast',flat=track.city||track.id==='CN'
+  const harborSite=waterfront(track,path,settings.wet),monaco=track.id==='MC',baku=track.id==='AZ'
+  const forest=['BE','DE2','DE','AT','A02'].includes(track.id)
+  const park=track.id==='IT',mixed=track.id==='DE3'||track.id==='US5'||track.id==='US8'||track.id==='JP'||track.id==='IT2'||park
+  const estate=track.id==='MY'?sepangEstate(path):null
+  const valleySurvey=valleySurveys[track.id]
+  const mappedForest=landUse(track,'rows'),mappedShrubs=landUse(track,'shrubs')
+  const slopes=track.id==='DE2'?eifelSlopes(path,box):null
+  const eifel=slopes?eifelForest(path):null
+  const castle=eifel?nurburgSite(path):null
+  const daytona=track.id==='US7'
+  const dunes={
+    BH:{relief:24,wind:0.35,period:136,shade:0xae875f,crest:0xedce9c},
+    QA:{relief:11,wind:1.26,period:195,shade:0xba9f81,crest:0xf0dcb7},
+    AE:{relief:14,wind:0.65,period:164,shade:0xb99673,crest:0xf1d7ad},
+    A03:{relief:49,wind:0.18,period:117,shade:0x9f5736,crest:0xeead71},
+    NL:{relief:28,wind:-0.53,period:101,shade:0x897a58,crest:0xe4d197}
+  }[track.id]
+  const windEast=dunes?Math.cos(dunes.wind)*tau/dunes.period:0,windSouth=dunes?Math.sin(dunes.wind)*tau/dunes.period:0
+  const floodplain=track.id==='AR'||track.id==='BR2',algarve=track.id==='PT',monterey=track.id==='US9'
+  const relief=dunes?.relief??(forest?94:upland?63:track.desert?36:flat?4:track.id==='SA'?6:coast?19:track.id==='IT'?11:track.id==='AU'||track.id==='DE3'||floodplain?5:24)
+  const low=new T.Color(dunes?.shade??(track.desert?0xb08253:flat?0x6e7772:forest?0x263e32:0x435535))
+  const high=new T.Color(dunes?.crest??(track.desert?0xe8c691:flat?0x969c88:forest?0x618055:0x8c985b))
+  if(algarve){low.setHex(0x776038);high.setHex(0xc4af76)}
+  if(monterey){low.setHex(0x896739);high.setHex(0xd8b779)}
+  const meadow=new T.Color(track.id==='AT'?0x96a357:0x73864c),beachGrass=new T.Color(0x737640),gravelBank=new T.Color(0xaaa08c)
+  const litter=new T.Color(mixed?0x766749:0x5a5439),fern=new T.Color(mixed?0x588147:0x456336)
+  const exposure=scene.userData.sunOffset?.clone().normalize()??new T.Vector3(0,1,0)
+  const shoreline=harborSite?.waterHeight??box.min.y-2.9,positions=new Float32Array(total*3),colors=new Float32Array(total*3),indices=[]
+  const waterline=new Float32Array(total)
+  const borders=settings.quality>.8&&(track.id==='GB'||track.id==='FR3'||track.id==='IT3')?[]:null
+  const farmland=cropland(track,noise,borders),crop=farmland?new Float32Array(3*total):null
+  const altitude=new Float32Array(total),color=new T.Color(),mask=new Float32Array(total)
+  const mist=settings.wet&&settings.quality>.8&&(forest||upland||valleySurvey)?new Float32Array(total):null
+  const groves=[],plots=[],berths=[]
+  const forestSeed=47226+track.index*137
+  function scatter(east,south,channel){
+    let seed=forestSeed^Math.imul(Math.round(east*4),73856093)^Math.imul(Math.round(south*4),19349663)^Math.imul(channel,83492791)
+    seed=Math.imul(seed^(seed>>>16),0x7feb352d)
+    seed=Math.imul(seed^(seed>>>15),0x846ca68b)
+    return ((seed^(seed>>>16))>>>0)/4294967296
+  }
+  const reg=track.id==='BH'||track.id==='QA'||track.id==='A03'
+  const gravel=reg?new T.Color(track.id==='QA'?0xbcb39b:track.id==='BH'?0xae9070:0x9e6545):null
+  const stones=[]
+  function groundAt(east,south,samples=altitude){
+    const across=T.MathUtils.clamp((east-left)/spacing,0,width-1),down=T.MathUtils.clamp((south-top)/spacing,0,height-1)
+    const col=Math.min(width-2,Math.floor(across)),row=Math.min(height-2,Math.floor(down)),site=row*width+col
+    const horizontal=across-col,vertical=down-row
+    const northEast=samples[site+1],southWest=samples[site+width]
+    if(horizontal+vertical<=1)return samples[site]*(1-horizontal-vertical)+northEast*horizontal+southWest*vertical
+    return samples[site+width+1]*(horizontal+vertical-1)+northEast*(1-vertical)+southWest*(1-horizontal)
+  }
+  const berthHeading=({AE:0.36,SG:1.46})[track.id]
+  function mooring(east,south){
+    const axis=harborSite.heading?harborSite.heading(east,south):berthHeading
+    if(axis===null)return
+    const turn=scatter(east,south,6),size=scatter(east,south,7)
+    const direction=axis===undefined?0.52+turn*1.63:axis+(turn-0.5)*0.33
+    const scale=harborSite.marina?0.53+size*0.73:0.66+size*0.78
+    const cos=Math.cos(direction),sin=Math.sin(direction)
+    const beam=harborSite.marina?4.4:2.2,length=harborSite.marina?15.5:6.9
+    for(const side of [-1,1])for(const station of [-1,0,1]){
+      const across=east+(side*beam*cos+station*length*sin)*scale
+      const along=south+(station*length*cos-side*beam*sin)*scale
+      if(groundAt(across,along,waterline)<0.61||groundAt(across,along)>shoreline-0.6||harborSite.reserved?.(across,along))return
+    }
+    if(vacant(east,south,39))berths.push([east,shoreline,south,direction,scale])
+  }
+  function footing(east,south,span,length,angle){
+    const cosine=Math.cos(angle),sine=Math.sin(angle)
+    let low=groundAt(east,south)
+    for(let side=-2;side<=2;side++)for(let edge=-2;edge<=2;edge++){
+      if(Math.max(Math.abs(side),Math.abs(edge))<2)continue
+      const across=side*span*0.25,along=edge*length*0.25
+      low=Math.min(low,groundAt(east+across*cosine+along*sine,south+along*cosine-across*sine))
+    }
+    return low-1.3
+  }
+  const structureSpacing=new Map(),supportCity=flat||daytona||['BR','AU','MX','US2','SA','AE','CA','BR2'].includes(track.id)
+  const spacingKey=(col,row)=>col*65536+row
+  function vacant(east,south,size){
+    const col=Math.floor(east/size),row=Math.floor(south/size)
+    for(let horizontal=-1;horizontal<=1;horizontal++)for(let vertical=-1;vertical<=1;vertical++){
+      const occupants=structureSpacing.get(spacingKey(col+horizontal,row+vertical))
+      if(!occupants)continue
+      for(const [otherEast,otherSouth] of occupants){
+        if((east-otherEast)**2+(south-otherSouth)**2<size*size)return false
+      }
+    }
+    const key=spacingKey(col,row)
+    if(!structureSpacing.has(key))structureSpacing.set(key,[])
+    structureSpacing.get(key).push([east,south]);return true
+  }
+  for(let row=0;row<height;row++)for(let col=0;col<width;col++){
+    const site=row*width+col,east=col*spacing+left,south=row*spacing+top,point=points[near[site]]
+    positions[site*3]=east;positions[site*3+2]=south
+    if(!point||distances[site]>(reach+spacing*2)**2){altitude[site]=box.min.y-12;continue}
+    const distance=Math.sqrt(distances[site]),rough=noise(east,south,37)
+    const wide=noise(east,south,263),hill=noise(east,south,117),detail=noise(east,south,16)
+    const rise=smooth(27,154,distance),depth=smooth(110,500,distance)
+    const form=wide*0.48+hill*0.32+rough*0.15+detail*0.05
+    let ridge=form+0.13*(1-Math.abs(2*hill-1))
+    if(dunes){
+      const phase=east*windEast+south*windSouth+hill*3.7+rough*0.56
+      const drift=Math.sin(phase)+0.27*Math.sin(phase*2-0.64)
+      ridge=form+drift*(0.11+wide*0.12)
+    }else if(forest){
+      const valley=1-smooth(0.018,0.144,Math.abs(wide+rough*0.14-0.56))
+      ridge-=valley*0.18*depth
+    }
+    const side=(east-point.x)*point.rx+(south-point.z)*point.rz
+    const bay=harborSite?.basin(east,south,side,rough)??0
+    const marinaWalk=track.id==='SG'&&near[site]*path.step>=3498&&near[site]*path.step<=4495
+    const yasWalk=track.id==='AE'&&side>0&&near[site]*path.step>=3685&&near[site]*path.step<=4245
+    const rowing=harborSite?.rowing?.(east,south)
+    const water=bay*(marinaWalk||yasWalk||rowing?smooth(19,35,distance):smooth(monaco?6:34,monaco?18:harborSite?.shelf??92,distance))
+    const pondLevel=harborSite?.site?.levelAt?.(east,south)??shoreline
+    waterline[site]=water
+    const bluff=monaco?smooth(188,299,south+rough*19)*smooth(134,276,east)*smooth(-652,-450,-east)*(42+hill*25):0
+    const mountains=monaco?smooth(142,715,-east-south*0.93)*(142+ridge*185)+bluff:baku?smooth(1800,2770,south-east*0.6)*88:0
+    let elevation=point.y-3.2+rise*(relief*(ridge-0.25+depth*0.32)+3.1+mountains)
+    if(monaco&&distance>66&&water<.1){
+      const inland=smooth(-46,105,-east-south*.68)*(1-smooth(203,363,south))
+      const ground=meadowHeight(monacoSlopes,east/150+5,south/150+9)
+      const city=Math.max(0,ground-8+(form-.5)*33)
+      elevation=T.MathUtils.lerp(elevation,city,inland*smooth(66,224,distance)*.91)
+    }
+    if(valleySurvey||slopes){
+      const ground=slopes?slopes(east,south,distance,point.y):meadowHeight(valleySurvey.rows,east/valleySurvey.pitch+valleySurvey.originX,south/valleySurvey.pitch+valleySurvey.originZ)
+      const texture=(form-.5)*(slopes?18+depth*28:11+smooth(48,170,ground)*33)
+      const shoulder=point.y-Math.abs(point.bank)*(track.width+5.52)-3.53
+      const corkscrew=monterey?smooth(0,81,Math.min(east+840,-260-east,south+120,460-south)):0
+      let target=ground+texture
+      if(corkscrew){
+        const level=meadowHeight(corkscrewSlopes,east/20+42,south/20+6)
+        target=T.MathUtils.lerp(target,level+(detail-.5)*.78,corkscrew)
+      }
+      const blendWidth=T.MathUtils.clamp(Math.abs(target-shoulder)*2.6,77-42*corkscrew,210)
+      elevation=T.MathUtils.lerp(shoulder,target,smooth(44,44+blendWidth,distance))
+    }
+    const foothill=castle&&Math.abs(east-castle.east)<300&&Math.abs(south-castle.south)<300?castle.radius(east,south):Infinity
+    if(foothill<235){
+      const blend=(1-smooth(149,235,foothill))*smooth(54,116,distance)
+      const base=castle.point.y+25-smooth(70,178,foothill)*40+(rough-.5)*6
+      elevation=T.MathUtils.lerp(elevation,base,blend)
+    }
+    if(daytona){
+      const flatland=side<0?-2.15+hill*.43+rough*.13:-1.73+ridge*2.1
+      elevation=T.MathUtils.lerp(point.y-Math.abs(point.bank)*(track.width+5.52)-3.53,flatland,smooth(44,75,distance))
+      const {along,across,apron}=harborSite.site
+      if(Math.abs(along(east,south)-apron.station)<apron.span/2+35&&Math.abs(across(east,south)+apron.depth)<apron.width/2+35)elevation=T.MathUtils.clamp(elevation,-1.58,.12)
+    }
+    if(harborSite?.park){
+      const lawn=harborSite.park(east,south)*smooth(37,72,distance)
+      elevation=T.MathUtils.lerp(elevation,-1.31+hill*1.57+rough*.43,lawn)
+    }
+    if(harborSite?.camp){
+      const lawn=harborSite.camp(east,south)*smooth(41,64,distance)
+      elevation=T.MathUtils.lerp(elevation,shoreline+2.8+hill*2.8+wide*.47,lawn)
+    }
+    let heightLimit=ceiling[site]
+    if(track.id==='US8'){
+      const apron=side<0?1:1-smooth(76,130,distance)
+      elevation=T.MathUtils.lerp(elevation,-3.6,apron)
+    }
+    if(daytona&&distance<105&&Math.min(near[site]*path.step,track.length-near[site]*path.step)<641){
+      heightLimit=Math.min(heightLimit,side<0?-2.19:-.24)
+    }
+    if(harborSite?.valley&&distance>37){
+      const creek=harborSite.valley(east,south)
+      if(creek){
+        const margin=Math.max(0,creek.bank-10)
+        const bank=creek.height-1.37+margin*(.21+.15*hill)+rough*.27
+        const weight=(1-smooth(18,93,creek.bank))*smooth(37,52,distance)
+        heightLimit=Math.min(heightLimit,T.MathUtils.lerp(elevation,bank,weight))
+      }
+    }
+    if(harborSite?.bank&&distance>44){
+      const margin=harborSite.bank(east,south)
+      const bank=pondLevel+.37+Math.max(0,margin)*(floodplain?.067:.13)+.52*rough
+      const weight=(1-smooth(7,46,margin))*smooth(44,63,distance)
+      if(track.id==='US'||monterey||track.id==='US5'||track.id==='JP'||track.id==='IT2'||track.id==='BR'||track.id==='MY'||track.id==='CN')elevation=T.MathUtils.lerp(elevation,bank,weight)
+      heightLimit=Math.min(heightLimit,T.MathUtils.lerp(elevation,bank,weight))
+    }
+    if(rowing)heightLimit=Math.min(heightLimit,shoreline-1.9)
+    if((track.id==='BR'||track.id==='FR')&&water>0){
+      const bank=shoreline+3.9-7.5*water
+      heightLimit=Math.min(heightLimit,T.MathUtils.lerp(elevation,bank,smooth(0,.55,water)))
+    }
+    if(track.id==='NL'){
+      const inland=east-harborSite.edge(south)
+      const sand=shoreline+inland*.041+(rough-.5)*.56
+      heightLimit=Math.min(heightLimit,T.MathUtils.lerp(sand,elevation,smooth(74,154,inland)))
+    }
+    if(baku&&south>36&&south<2064){
+      const offset=east-harborSite.edge(south)
+      if(offset>-39&&offset<36)heightLimit=Math.min(heightLimit,-.03-(3.67*smooth(-13,2,offset)))
+    }
+    if(track.id==='US3'&&Math.hypot(east+1024,south+773)<107)heightLimit=Math.min(heightLimit,-3.5)
+    if(track.id==='US2'&&Math.abs(east-922)<65&&Math.abs(south+586)<72)heightLimit=Math.min(heightLimit,-1.86)
+    if(track.id==='US2'&&Math.abs(east+183)<137&&Math.abs(south-25)<161)heightLimit=Math.min(heightLimit,-.37)
+    if(track.id==='AE'&&Math.hypot(east+429,south-546)<97)heightLimit=Math.min(heightLimit,-3.5)
+    if(yasWalk&&distance>17&&distance<79)heightLimit=Math.min(heightLimit,shoreline-1.46)
+    if(track.id==='SA'&&Math.abs(east-rahmah.east-100)<31&&Math.abs(south-rahmah.south)<23){
+      heightLimit=Math.min(heightLimit,-0.43)
+    }
+    if(track.id==='SG'&&east>-810&&east<50&&south>525&&south<712){
+      heightLimit=Math.min(heightLimit,shoreline-1.95+smooth(570,589,south)*4.3)
+    }
+    if(track.id==='AU'&&Math.abs(east-808)<38&&south>-751&&south<-679){
+      heightLimit=Math.min(heightLimit,shoreline+2.6-4.6*smooth(-754,-730,south))
+    }
+    if(track.id==='RU'){
+      const plaza=harborSite.site,distanceToPlaza=Math.hypot(east-plaza.east,south-plaza.south)
+      if(distanceToPlaza<136)heightLimit=Math.min(heightLimit,plaza.base-0.33+smooth(118,136,distanceToPlaza)*3.6)
+      const arena=plaza.arena,distanceToArena=Math.hypot(east-arena.east,south-arena.south)
+      if(distanceToArena<104)heightLimit=Math.min(heightLimit,arena.base-0.28)
+      const stadium=plaza.stadium
+      if(Math.hypot(east-stadium.east,south-stadium.south)<156)heightLimit=Math.min(heightLimit,stadium.base-.2)
+    }
+    ceiling[site]=heightLimit
+    altitude[site]=Math.min(heightLimit,elevation*(1-water)+(pondLevel-4)*water)
+    if(forest||mixed){
+      const clearing=smooth(0.025,0.113,Math.abs(wide+rough*0.14-0.56))
+      mask[site]=(0.3+hill*0.46+rough*0.24)*(0.28+clearing*0.72)
+      if(track.id==='AT')mask[site]=T.MathUtils.lerp(mask[site]*.75,.62+rough*.26,smooth(59,140,elevation))
+      if(eifel)mask[site]=eifel(near[site],side,distance,rough,mask[site])
+      if(foothill<163)mask[site]*=smooth(100,163,foothill)
+      if(castle&&Math.abs(east-castle.east)<560&&Math.abs(south-castle.south)<560)mask[site]*=smooth(18,57,castle.laneDistance(east,south))
+    }else mask[site]=0.15+wide*0.35+rough*0.26
+    if(mappedForest){
+      const cover=mappedForest(east,south,mask[site])+(mappedShrubs?.(east,south,0)??0)*.79
+      const density=.04+cover*.72+(rough-.5)*.18
+      mask[site]=T.MathUtils.lerp(mask[site],density,.8)
+    }
+    if(park)mask[site]=Math.min(.96,(.13+.88*mask[site])*monzaPark(east,south,wide))
+    if(row&&col&&distance<reach){
+      const prior=site-width
+      indices.push(prior-1,site-1,prior,prior,site-1,site)
+    }
+  }
+  const scratch=altitude.slice(),rangeSquared=reach*reach
+  for(let pass=0;pass<4;pass++){
+    const source=pass%2?scratch:altitude,target=pass%2?altitude:scratch
+    for(let row=1;row<height-1;row++)for(let site=row*width+1;site<(row+1)*width-1;site++){
+      if(distances[site]<26**2||distances[site]>rangeSquared)continue
+      const neighbors=source[site+1]+source[site-1]+source[site+width]+source[site-width]
+      target[site]=Math.min(ceiling[site],source[site]*0.42+neighbors*0.145)
+    }
+  }
+  if(track.id==='US8')for(let site=0;site<total;site++){
+    altitude[site]=speedwayGrade(positions[site*3],positions[site*3+2],altitude[site],Math.sqrt(distances[site]))
+  }
+  const camps=track.id==='US8'?speedwayCamps:monterey?lagunaCamps.filter(camp=>groundAt(camp.east,camp.south,distances)<(reach-114)**2):null
+  if(monterey)lagunaTerraces(camps,groundAt,distances,spacing,left,top,width,height,altitude,mask)
+  if(track.id==='FR2'){
+    const firstColumn=Math.max(0,Math.floor((105-left)/spacing)),lastColumn=Math.min(width-1,Math.ceil((590-left)/spacing))
+    const firstRow=Math.max(0,Math.floor((-533-top)/spacing)),lastRow=Math.min(height-1,Math.ceil((1418-top)/spacing))
+    for(let row=firstRow;row<=lastRow;row++)for(let column=firstColumn;column<=lastColumn;column++){
+      const site=row*width+column
+      const east=positions[site*3],south=positions[site*3+2],margin=castelletDistance(east,south)
+      if(margin>79||distances[site]<55**2)continue
+      const blend=(1-smooth(0,79,margin))*smooth(55,94,Math.sqrt(distances[site]))
+      altitude[site]=T.MathUtils.lerp(altitude[site],-3.9-.0051*south,blend)
+      mask[site]*=1-blend
+    }
+  }
+  const shade=settings.quality>.8&&(valleySurvey||slopes||monaco)?valleyShade(altitude,distances,width,spacing,exposure,reach,settings.wet):null
+  if(track.id==='BR')for(const [east,south] of [[-278,888],[-318,931]]){
+    const distance=Math.sqrt(groundAt(east,south,distances))
+    if(distance>76&&distance<reach-38&&vacant(east,south,29))plots.push([east,groundAt(east,south),south,distance,1,18])
+  }
+  const uv=new Float32Array(total*2)
+  for(let site=0;site<total;site++){
+    const east=positions[site*3],south=positions[site*3+2],level=altitude[site],distance=Math.sqrt(distances[site])
+    positions[site*3+1]=level
+    if(distance>reach+spacing*2)continue
+    const shiftEast=(noise(east,south,79)-.5)*23,shiftSouth=(noise(south,-east,113)-.5)*32
+    uv[site*2]=(east+shiftEast)/89;uv[site*2+1]=(south+shiftSouth)/89
+    const variation=noise(east,south,86)*0.6+scatter(east,south,0)*0.21+0.11
+    if(mist&&distance>52){
+      const height=level-points[near[site]].y
+      const veil=smooth(.26,.72,noise(east,south,169))
+      mist[site]=smooth(52,115,distance)*(.036+.128*veil)*(1-smooth(1,46,height))
+    }
+    const beach=waterline[site]>0.12&&level<(harborSite.site?.levelAt?.(east,south)??shoreline)+2
+    color.copy(low).lerp(high,variation)
+    if(forest||mixed){
+      const canopy=smooth(.22,.54,mask[site])
+      color.lerp(meadow,.84*(1-canopy))
+      if(distance>56&&distance<reach-20){
+        const across=altitude[site-1]-altitude[site+1],along=altitude[site-width]-altitude[site+width]
+        const sunlit=(across*exposure.x+along*exposure.z+2*spacing*exposure.y)/Math.hypot(across,along,2*spacing)
+        const slope=Math.hypot(across,along)/(2*spacing)
+        const light=smooth(.19,.73,sunlit),patch=noise(east,south,21)
+        const understory=smooth(56,99,distance)*(1-smooth(.34,.89,slope))*canopy
+        color.lerp(litter,understory*smooth(.31,.79,patch)*.72)
+        color.lerp(fern,understory*(1-.63*light)*(1-smooth(.24,.59,patch))*.84)
+      }
+    }
+    if(track.id==='NL'){
+      const inland=east-harborSite.edge(south)
+      color.lerp(beachGrass,smooth(0.36,0.66,mask[site])*0.87*smooth(58,117,inland))
+      color.multiplyScalar(.69+.31*smooth(2,29,inland+variation*4))
+    }
+    if(algarve||monterey){
+      const scrub=smooth(.31,.68,mask[site])*(.36+.64*noise(east,south,52))
+      color.lerp(fern,scrub*smooth(46,98,distance))
+    }
+    if(beach)color.set(monaco?0xa6a7a2:track.id==='US'?0x8b8058:track.id==='MY'?0x82765a:track.id==='AU'||track.id==='BR'||track.id==='FR'||track.id==='JP'||floodplain||daytona?0x8b906b:track.id==='SG'?0x566e70:0xd5bd91)
+    if(track.id==='IT2'){
+      const gravel=1-smooth(4,24,harborSite.bank(east,south)+5*variation)
+      color.lerp(gravelBank,gravel*smooth(38,58,distance))
+    }
+    if(monaco&&level>24){
+      const crag=Math.max(Math.abs(altitude[site+1]-level),Math.abs(altitude[site+width]-level))/spacing
+      color.set(crag>0.66?0xc9bca8:0x577052).multiplyScalar(0.52+variation*0.86)
+      const vegetation=noise(east,south,33)
+      if(distance>52&&distance<395&&vegetation>0.34&&scatter(east,south,1)<0.39&&crag<1.75)groves.push([east,level,south,crag])
+    }
+    if(track.desert)color.multiplyScalar(0.75+variation*0.5)
+    else if(mask[site]>0.59)color.multiplyScalar(0.76)
+    const slope=Math.max(Math.abs(altitude[site+1]-level),Math.abs(altitude[site+width]-level))/spacing
+    if(reg&&distance>103&&distance<423){
+      const field=noise(east+level*7,south,76),scatter=noise(east,south,18)
+      const patch=smooth(.32,.76,field+.15*(scatter-.5))*(1-smooth(.12,.33,slope))
+      const weight=patch*smooth(103,147,distance)*(1-smooth(324,423,distance))
+      color.lerp(gravel,weight*.73)
+      if(settings.quality>.8&&weight>.68&&scatter>.61)stones.push([east,south,scatter])
+    }
+    const infield=track.id==='GB'&&silverstoneDistance(east,south)<17
+    const cultivated=!infield&&farmland?.(east,south,distance,slope,color,crop,site,!mappedForest||mask[site]<.39)
+    if(shade&&distance>44&&distance<reach-50){
+      const fade=smooth(44,74,distance)*(1-smooth(reach-181,reach-50,distance))
+      color.multiplyScalar(1-(1-shade(site))*fade)
+    }
+    color.toArray(colors,site*3)
+    if(distance<(monaco?54:80)||distance>reach-40||cultivated||infield)continue
+    if(track.id==='US8'&&(distance<108||speedwayDistance(east,south)<27))continue
+    if(track.id==='FR2'&&castelletDistance(east,south)<21)continue
+    if(beach){
+      const marina=harborSite.marina
+      if(!monaco&&!harborSite.reserved?.(east,south)&&level<shoreline-2.3&&distance>(marina?72:142)&&distance<(marina?280:410)&&scatter(east,south,5)<(marina?0.145:0.027)&&berths.length<90)mooring(east,south)
+      continue
+    }
+    if(waterline[site]>0.01||harborSite?.reserved?.(east,south))continue
+    if(daytona){
+      const reference=points[near[site]],side=(east-reference.x)*reference.rx+(south-reference.z)*reference.rz
+      if(side<0||distance<123)continue
+    }
+    if(estate?.inside(east,south))continue
+    if(track.id==='NL'&&east<harborSite.edge(south)+92)continue
+    const district=noise(east,south,220)
+    if(monaco){
+      if(distance<490&&slope<0.95&&scatter(east,south,4)<0.51&&vacant(east,south,27)){
+        plots.push([east,level,south,distance,district])
+      }
+    }else if(track.id==='BR'){
+      if(distance>146&&slope<.21&&mask[site]<.45&&paulistaStreet(east,south)&&scatter(east,south,4)<.29&&vacant(east,south,29)){
+        plots.push([east,level,south,distance,district])
+      }
+    }else if(supportCity&&distance>(flat?135:265)&&slope<(baku?0.35:0.14)&&district>(flat?0.38:0.56)&&scatter(east,south,4)<0.21){
+      const inPark=track.id==='AU'&&((east-points[near[site]].x)*points[near[site]].rx+(south-points[near[site]].z)*points[near[site]].rz>0)
+      if(!inPark&&vacant(east,south,39))plots.push([east,level,south,distance,district])
+    }
+    if(!track.desert&&!track.city&&distance<395&&mask[site]>0.36&&scatter(east,south,1)<mask[site]*(flat?0.16:forest?0.89:mixed?.78:0.47)){
+      if(slope<.58){
+        if(forest||mixed||mappedForest){
+          const across=east+(scatter(east,south,2)-.5)*spacing*1.43
+          const along=south+(scatter(east,south,3)-.5)*spacing*1.43
+          if(groundAt(across,along,distances)<72**2||groundAt(across,along,waterline)>.015||harborSite?.reserved?.(across,along))continue
+          const shrub=mappedShrubs&&mappedShrubs(across,along,.25)>.7*mappedForest(across,along,.25)
+          const density=groundAt(across,along,mask)
+          if(mappedForest&&density<.29)continue
+          groves.push([across,groundAt(across,along),along,slope,shrub,density])
+        }else groves.push([east,level,south,slope])
+      }
+    }
+  }
+  const land=geometry(positions,colors,indices,uv);land.computeVertexNormals()
+  if(borders?.length)fieldHedges(borders,groundAt,group,noise)
+  if(stones.length)stoneFields(stones,groundAt,group,gravel)
+  if(crop)land.setAttribute('crop',new T.BufferAttribute(crop,3))
+  if(mist)land.setAttribute('valleyHaze',new T.BufferAttribute(mist,1))
+  tiledGround(land,group,track,shoreline,harborSite?.site,settings,castle)
+  const groundPaint=land.attributes.color.array,sun=scene.userData.sunOffset
+  const daylight=settings.wet||!sun?0:0.24/Math.max(1,sun.y)
+  const reflect=settings.reflections!==false&&settings.quality>.8
+  const inland=reflect&&['AR','BR2','BR','FR','IT2','US','US4','US5','US6','US7','US9','AU','CA','CN','JP','MY'].includes(track.id)
+  const heights=inland?new Uint8Array(total*4):null
+  const encodeHeight=height=>T.MathUtils.clamp(Math.round((height-shoreline)*3+21),0,255)
+  function storeBasinColor(site,red,green,blue){
+    const light=.21*red+.72*green+.07*blue
+    heights[site*4+2]=T.MathUtils.clamp(Math.round(255*Math.sqrt(light)),0,255)
+    heights[site*4+3]=T.MathUtils.clamp(Math.round(128+127*(red-blue)/Math.max(.08,red+blue)),0,255)
+  }
+  if(heights)for(let index=0;index<total;index++){
+    heights[4*index]=heights[4*index+1]=encodeHeight(altitude[index])
+    storeBasinColor(index,groundPaint[index*3],groundPaint[index*3+1],groundPaint[index*3+2])
+  }
+  function shadeGrove(east,south,span,treeHeight,leaves){
+    const radius=Math.max(spacing*1.25,span*.54),reach=Math.ceil(radius/spacing)
+    const across=(east-(sun?.x??0)*treeHeight*daylight-left)/spacing
+    const along=(south-(sun?.z??0)*treeHeight*daylight-top)/spacing
+    if(heights){
+      const middle=(east-left)/spacing,depth=(south-top)/spacing
+      const crown=groundAt(east,south)+treeHeight*.79
+      for(let row=Math.max(0,Math.ceil(depth-reach));row<=Math.min(height-1,depth+reach);row++){
+        for(let column=Math.max(0,Math.ceil(middle-reach));column<=Math.min(width-1,middle+reach);column++){
+          const distance=Math.hypot(column-middle,row-depth)*spacing/radius
+          const site=row*width+column
+          if(distance>1||waterline[site]>.4)continue
+          const canopy=encodeHeight(crown-treeHeight*distance*distance*.48)
+          if(canopy<=heights[4*site+1])continue
+          heights[4*site+1]=canopy
+          if(leaves)storeBasinColor(site,leaves.r*.16,leaves.g*.23,leaves.b*.12)
+        }
+      }
+    }
+    for(let row=Math.max(0,Math.ceil(along-reach));row<=Math.min(height-1,along+reach);row++){
+      for(let column=Math.max(0,Math.ceil(across-reach));column<=Math.min(width-1,across+reach);column++){
+        const weight=1-smooth(0,1,Math.hypot(column-across,row-along)*spacing/radius)
+        if(!weight)continue
+        const site=row*width+column
+        const occlusion=1-weight*(settings.wet?0.19:0.36)
+        for(let channel=site*3;channel<site*3+3;channel++){
+          groundPaint[channel]=Math.max(colors[channel]*.38,groundPaint[channel]*occlusion)
+        }
+      }
+    }
+  }
+  const surface=harborSite?.tint&&basinSurface(positions,indices,waterline,shoreline,harborSite,group)
+  let coastMask
+  if(surface){
+    const sea=new T.Mesh(surface,new T.MeshStandardMaterial({color:harborSite.tint,vertexColors:true,metalness:0.18,roughness:settings.wet?0.42:0.33,bumpMap:ripples(),bumpScale:settings.wet?0.054:0.036}))
+    if(harborSite.marina||berths.length){
+      const mask=new T.DataTexture(Uint8Array.from(waterline,weight=>Math.round(weight*255)),width,height,T.RedFormat)
+      mask.needsUpdate=true
+      sea.material.addEventListener('dispose',()=>mask.dispose())
+      coastMask={mask,bounds:new T.Vector3(left,top,1/spacing)}
+    }
+    const district=reflect&&['SG','SA','MC','CN','AU','AE','AZ','CA','RU','US7'].includes(track.id)?track.id:inland?'inland':null
+    let landmark=null
+    if(district==='SG')landmark=helixRoute(path).getSpacedPoints(10)
+    if(district==='AU')landmark=Math.max(shoreline+1.15,groundAt(808,-761)+.36)
+    if(district==='AE')landmark=path.get(Math.round(4340/path.step))
+    if(district==='RU')landmark=blackSea(track,harborSite.site,sea.material,settings.wet)
+    if(district==='US7')landmark=lloydCamps(harborSite.site,sea.material,shoreline)
+    let terrainField
+    if(inland){
+      const field=new T.DataTexture(heights,width,height,T.RGBAFormat)
+      field.magFilter=field.minFilter=T.LinearFilter
+      field.needsUpdate=true
+      sea.material.addEventListener('dispose',()=>field.dispose())
+      terrainField={field,projection:new T.Vector4(left-spacing*.5,top-spacing*.5,1/(spacing*width),1/(spacing*height))}
+    }
+    const crossFlow=settings.quality>0.8?crossRipples(sea.material,district,!!harborSite.shoals,settings.wet,landmark,terrainField):null
+    scene.add(sea)
+    const wind=Math.max(.01,Math.hypot(rainfallWind.east,rainfallWind.south))
+    const windEast=rainfallWind.east/wind,windSouth=rainfallWind.south/wind
+    const transfer=(settings.wet?.38:.24)*(harborSite.marina||harborSite.shoals?1:.73)
+    const across=-windSouth*.43+windEast*.71,along=windEast*.43+windSouth*.71
+    const update=scene.userData.update
+    scene.userData.update=sim=>{
+      update?.(sim)
+      const time=sim.clock??0
+      if(harborSite.river){
+        sea.material.bumpMap.offset.set(0,(-time*.024)%1)
+        crossFlow?.set((time*.011)%1,(-time*.016)%1,time)
+      }else{
+        const phase=time+.19*Math.sin(.55*time)+.39*Math.sin(.17*time)
+        const travel=phase*wind*transfer/89
+        sea.material.bumpMap.offset.set((-2.7*travel*windEast)%1,(-2.7*travel*windSouth)%1)
+        crossFlow?.set((travel*(-1.63*across+1.28*along))%1,(travel*(-1.28*across-1.63*along))%1,time)
+      }
+    }
+  }
+  const waterAt=(east,south)=>groundAt(east,south,waterline)
+  const clearance=(east,south)=>groundAt(east,south,distances)
+  if(monterey)harborSite.site.onRoad=(east,south)=>speedwayDistance(east,south,true)<5.5
+  if(estate)oilPalms(estate,groundAt,clearance,shadeGrove,group,settings,harborSite.bank,scene)
+  return {groves,plots,forest,berths,marina:harborSite?.marina,lakeside:!!surface,shoreline,groundAt,waterAt,clearance,coastMask,footing,shadeGrove,site:harborSite?.site,group,castle,camps}
+}
+
+function stoneFields(stones,groundAt,group,gravel){
+  const random=generator(329088),matrix=new T.Object3D(),clusters=new Map()
+  const geometry=new T.DodecahedronGeometry(),material=new T.MeshLambertMaterial()
+  for(const [east,south,scatter] of stones){
+    const section=group(east,south)
+    if(!clusters.has(section))clusters.set(section,[])
+    const count=Math.floor(2+scatter*4)
+    for(let index=0;index<count;index++){
+      const across=east+random()*13-6.5,along=south+random()*9-4.5
+      const width=.27+random()**2*1.17
+      matrix.position.set(across,groundAt(across,along)-width*.047,along)
+      matrix.rotation.set(.13*random(),Math.PI*random(),random()*.24-.12)
+      matrix.scale.set(width,width*(.22+.37*random()),width*(.57+.31*random()))
+      matrix.updateMatrix()
+      clusters.get(section).push([matrix.matrix.clone(),gravel.clone().multiplyScalar(.37+random()*.54)])
+    }
+  }
+  for(const [section,batch] of clusters){
+    const mesh=new T.InstancedMesh(geometry,material,batch.length)
+    batch.forEach(([transform,shade],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,shade)})
+    section.add(mesh)
+  }
+}
+
+function creekPortal(land,sample,station,side,settings){
+  const {apex,level}=land.site,water=level(station)
+  const positions=[],indices=[],colors=[],tone=new T.Color()
+  const vertex=(offset,up,depth)=>{
+    const [east,south]=sample(station+depth*side,offset)
+    return [east,water+up,south]
+  }
+  function quad(paint,...corners){
+    const first=positions.length/3
+    tone.setHex(paint)
+    for(const point of corners){positions.push(...point);colors.push(tone.r,tone.g,tone.b)}
+    indices.push(first,first+1,first+2,first+2,first+3,first)
+  }
+  const steps=settings.quality>.8?23:11
+  function arch(index,depth,outer=0){
+    const angle=index*Math.PI/steps
+    return vertex((2.48+outer)*Math.cos(angle),.42+(1.83+outer)*Math.sin(angle),depth)
+  }
+  for(let index=0;index<steps;index++){
+    const left=2.88*Math.cos(index*Math.PI/steps),right=2.88*Math.cos((index+1)*Math.PI/steps)
+    quad(0x343634,arch(index,0),arch(index+1,0),arch(index+1,-4),arch(index,-4))
+    quad(0x141d1c,arch(index,-4),arch(index+1,-4),vertex(right,-.36,-4),vertex(left,-.36,-4))
+    quad(index%3?0x887e70:0x756e64,arch(index,.09),arch(index+1,.09),arch(index+1,.09,.4),arch(index,.09,.4))
+    quad(0x787872,arch(index,0,.4),arch(index+1,0,.4),vertex(right,2.97,0),vertex(left,2.97,0))
+  }
+  for(const direction of [-1,1]){
+    const corner=(span,up,depth)=>vertex(direction*span,up,depth)
+    quad(0x51554d,corner(2.48,-.74,0),corner(2.48,.42,0),corner(2.48,.42,-4),corner(2.48,-.74,-4))
+    quad(0x6a6a60,corner(2.48,-.74,0),corner(2.88,-.74,0),corner(2.88,.42,0),corner(2.48,.42,0))
+    quad(0x75746b,corner(2.88,-1.38,0),corner(8,-1.38,0),corner(8,2.97,0),corner(2.88,2.97,0))
+    quad(0x68675b,corner(3,-.77,0),corner(4.75,-.77,8),corner(4.75,.54,8),corner(3,2.89,0))
+    quad(0x929287,corner(3,2.89,0),corner(4.75,.54,8),corner(5.18,.54,8),corner(3.43,2.89,0))
+    quad(0x474b43,corner(3.43,-.77,0),corner(5.18,-.77,8),corner(5.18,.54,8),corner(3.43,2.89,0))
+    quad(0x43483e,corner(8,-1.38,0),corner(8,2.97,0),corner(8,2.97,-4),corner(8,-1.38,-4))
+  }
+  quad(0x616558,vertex(-8,-2,-4),vertex(-8,2.97,-4),vertex(8,2.97,-4),vertex(8,-2,-4))
+  quad(0x8d8d82,vertex(-8,2.97,0),vertex(8,2.97,0),vertex(8,2.97,-4),vertex(-8,2.97,-4))
+  const bridge=geometry(positions,colors,indices)
+  bridge.computeVertexNormals()
+  const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
+  land.group(apex.x,apex.z).add(new T.Mesh(bridge,material))
+}
+
+function streamBed(scene,land,settings){
+  const {apex,across,along,course,level,width,start,end}=land.site
+  const banks={points:[],uv:[],colors:[],indices:[]},water={points:[],uv:[],colors:[],indices:[]},shoals=[]
+  const gravel=new T.Color(0x95846a),weathered=new T.Color(0x655948),moss=new T.Color(0x5c6b39)
+  const shallow=new T.Color(0x7c856b),deep=new T.Color(0x3f625c),tone=new T.Color()
+  const random=generator(70496),stones=[],matrix=new T.Object3D()
+  const sample=(distance,offset)=>{
+    const side=course(distance)+offset
+    return [apex.x+across*distance+along*side,apex.z+along*distance-across*side]
+  }
+  function strip(batch,distance,values,connect,light){
+    const count=values.length
+    for(let index=0;index<count;index++){
+      const [offset,height,color]=values[index],current=batch.points.length/3
+      const [east,south]=sample(distance,offset)
+      batch.points.push(east,height,south);batch.uv.push(offset/11,distance/11)
+      tone.copy(color).multiplyScalar(light*(.95+.11*Math.cos(distance*.69+offset*.18)))
+      batch.colors.push(tone.r,tone.g,tone.b)
+      if(connect&&index)batch.indices.push(current-count-1,current-1,current,current-count-1,current,current-count)
+    }
+  }
+  const portals=[]
+  const stations=new Set()
+  for(let distance=start;distance<end;distance+=settings.quality>.8?2:4)stations.add(distance)
+  if(land.site.culvert){
+    for(const side of [-1,1]){
+      for(let distance=54;distance<121;distance+=2){
+        const station=distance*side,[east,south]=sample(station,0)
+        if(land.clearance(east,south)<64**2||land.groundAt(east,south)>level(station)-.14)continue
+        portals.push({side,station})
+        for(const offset of [-4,-2,0,1,2,4,6,8,12])stations.add(station+side*offset)
+        creekPortal(land,sample,station,side,settings)
+        break
+      }
+    }
+  }
+  let adjacent=false
+  for(const distance of [...stations].sort((first,second)=>first-second)){
+    const [east,south]=sample(distance,0)
+    const clearance=Math.sqrt(land.clearance(east,south)),surface=level(distance)
+    const portal=portals.find(mouth=>mouth.side*distance>0)
+    const exit=portal?(distance-portal.station)*portal.side:Infinity
+    if(exit< -4||clearance<53||land.groundAt(east,south)>surface+.7){adjacent=false;continue}
+    const inlet=Math.min(1,smooth(53,83,clearance),smooth(start,start+23,distance),1-smooth(end-24,end,distance))
+    const span=T.MathUtils.lerp(2.19,width(distance)*inlet+.1,smooth(1,15,exit))
+    const light=.11+.89*smooth(-3.8,4.7,exit)
+    const bankside=[]
+    const shallows=[]
+    for(const side of [-1,1]){
+      const lip=span+1.2+.55*Math.sin(distance*.32+side)
+      const [landEast,landSouth]=sample(distance,18*side)
+      const ground=land.groundAt(landEast,landSouth)
+      const shore=[[span*side,surface-.18,weathered],[(span+.36)*side,surface+.13,gravel],
+        [lip*side,surface+.4+.09*Math.cos(distance+side),gravel],[side*Math.max(9,lip+2.4),surface+.93,moss],[side*18,ground-.67,moss]]
+      bankside.push(...(side<0?shore.reverse():shore))
+      const outcrop=settings.quality>.8&&inlet>.61&&exit>5&&random()<.56
+      const churn=portal?.side===1?smooth(0,3,exit)*(1-smooth(4,14,exit)):0
+      shallows.push(Math.max(outcrop?.98:.11,.89*churn)*light)
+      if(outcrop){
+        const count=2+Math.floor(random()*4)
+        for(let index=0;index<count;index++){
+          const station=distance+random()*1.83,offset=random()*.91-.14
+          const [stoneEast,stoneSouth]=sample(station,(width(station)*inlet+.1+offset)*side)
+          const size=.14+random()**2*.73
+          matrix.position.set(stoneEast,level(station)+offset*.38-.055,stoneSouth)
+          matrix.scale.set(size*(1+random()*.47),size*(.41+random()*.39),size*.84)
+          matrix.rotation.set(.19*random(),Math.PI*random(),random()*.38-.19)
+          matrix.updateMatrix()
+          tone.copy(gravel).lerp(weathered,random()).multiplyScalar(.59+.52*smooth(0,.65,offset))
+          stones.push([matrix.matrix.clone(),tone.clone()])
+        }
+      }
+    }
+    strip(banks,distance,bankside,adjacent,light)
+    strip(water,distance,[[-span-.3,surface,shallow],[0,surface+.017,deep],[span+.3,surface,shallow]],adjacent,light)
+    shoals.push(shallows[0],0,shallows[1])
+    adjacent=true
+  }
+  if(!water.indices.length)return
+  if(stones.length){
+    const mesh=new T.InstancedMesh(new T.DodecahedronGeometry(),new T.MeshStandardMaterial({roughness:.67}),stones.length)
+    stones.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
+    land.group(apex.x,apex.z).add(mesh)
+  }
+  for(const batch of [banks,water]){
+    const mesh=geometry(batch.points,batch.colors,batch.indices,batch.uv);mesh.computeVertexNormals()
+    const material=batch===water?new T.MeshStandardMaterial({vertexColors:true,roughness:.31,metalness:.15,side:T.DoubleSide,bumpMap:ripples(),bumpScale:.041}):
+      new T.MeshLambertMaterial({vertexColors:true,map:soilMap(false),side:T.DoubleSide})
+    land.group(apex.x,apex.z).add(new T.Mesh(mesh,material))
+    if(batch===water){
+      mesh.setAttribute('surf',new T.Float32BufferAttribute(shoals,1))
+      const flow=settings.quality>.8?crossRipples(material,null,true,settings.wet):null
+      const previous=scene.userData.update
+      scene.userData.update=sim=>{
+        previous?.(sim)
+        const time=sim.clock??0
+        material.bumpMap.offset.set(0,(-time*.084)%1)
+        flow?.set((time*.071)%1,(-time*.091)%1,time)
+      }
+    }
+  }
+}
+
+let fieldGrass
+function roughGrass(material,wet){
+  fieldGrass??=texture(256,256,ctx=>{
+    const random=generator(47562),noise=field(46781)
+    ctx.fillStyle='#a7a7a7';ctx.fillRect(0,0,256,256)
+    for(let patch=0;patch<3200;patch++){
+      const east=random()*256,south=random()*256
+      const heading=(noise(east,south,32,7,7)-.5)*3.9
+      const stem=2.7+random()*5.7,shade=random()
+      for(let blade=0;blade<4;blade++){
+        const angle=heading+(random()-.5)*2.7
+        const start=east+random()*5-2.5,base=south+random()*5-2.5
+        const length=stem*(.51+random()*.55)
+        const side=Math.sin(angle)*length,run=Math.cos(angle)*length
+        ctx.strokeStyle=shade<.073?'#e6c67e9c':blade===0?'#565031a6':blade===3?'#dfedcf9c':'#adbca175'
+        ctx.lineWidth=.69+random()*.9
+        ctx.beginPath()
+        for(const offset of east<13?[0,256]:east>243?[0,-256]:[0]){
+          for(const shift of south<13?[0,256]:south>243?[0,-256]:[0]){
+            ctx.moveTo(start+offset,base+shift)
+            ctx.lineTo(start+side+offset,base+run+shift)
+          }
+        }
+        ctx.stroke()
+      }
+    }
+  })
+  fieldGrass.wrapS=fieldGrass.wrapT=T.RepeatWrapping
+  const prior=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-rough-grass`
+  material.onBeforeCompile=shader=>{
+    prior.call(material,shader)
+    shader.uniforms.roughGrassMap={value:fieldGrass}
+    shader.uniforms.grassMoisture={value:wet?1:0}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec3 grassPoint;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      grassPoint=position;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec3 grassPoint;
+      uniform sampler2D roughGrassMap;
+      uniform float grassMoisture;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 grassUv=grassPoint.xz*.337;
+      float distanceFade=1.-smoothstep(56.,148.,distance(grassPoint,cameraPosition));
+      float coverage=smoothstep(.005,.04,diffuseColor.g-diffuseColor.r)*distanceFade;
+      vec2 gradX=dFdx(grassUv),gradY=dFdy(grassUv);
+      if(coverage>.001){
+        vec3 litter=textureGrad(roughGrassMap,grassUv,gradX,gradY).rgb;
+        vec3 mottling=textureGrad(map,grassUv*.238,gradX*.238,gradY*.238).rgb;
+        vec3 growth=vec3(.736,.721,.756)+litter*.68+(mottling-.41)*.49;
+        growth*=mix(vec3(1.),vec3(.76,.83,.88),grassMoisture);
+        diffuseColor.rgb*=mix(vec3(1.),growth,coverage);
+      }`)
+  }
+}
+
+function cuttings(path,land,settings){
+  const {track,points,step}=path
+  if(track.city||track.oval)return
+  const wall=track.width+5.52,sections=new Map()
+  const tones=(track.id==='US9'?[0xc9a466,0xb29557,0x826344,0xb19a69,0xc4a568]:track.desert?[0xe8c794,0xc8ac8d,0xb59b7a,0xd0b087,0xd9b580]:[0x809362,0x617247,0x594f39,0x768056,0x788953]).map(value=>new T.Color(value))
+  const wetness=settings.wet?.74:1
+  function contour(point,side,station){
+    if(Math.abs(point.curve)>.016)return
+    const span=44+(point.width??track.width)-track.width
+    const high=point.y-side*wall*point.bank-3.82
+    const across=point.rx*side,along=point.rz*side
+    const east=point.x+span*across,south=point.z+span*along
+    const toeEast=east+9*across,toeSouth=south+9*along
+    if(land.clearance(east,south)<35**2||land.clearance(toeEast,toeSouth)<34**2||land.waterAt(toeEast,toeSouth)>.08)return
+    const low=land.groundAt(toeEast,toeSouth)
+    if(low>high+2.7||low<high-12)return
+    const width=1.45+.34*Math.sin(station*.061+side)
+    const lip=high-.14,ditch=Math.min(high-.39,T.MathUtils.lerp(high,low,.29))
+    const rise=T.MathUtils.lerp(high,low,.53)-.14
+    const shape=[[0,high],[.72,lip],[width,ditch],[3.94,rise],[9,low-.42]]
+    return {east,south,across,along,shape,station}
+  }
+  function connect(from,to,side){
+    const region=land.group(from.east,from.south)
+    if(!sections.has(region))sections.set(region,{positions:[],colors:[],indices:[],uv:[]})
+    const {positions,colors,indices,uv}=sections.get(region),start=positions.length/3
+    for(const sample of [from,to]){
+      const {east,south,across,along,shape,station}=sample
+      const variation=1+.084*Math.sin(station*.135+side)+.038*Math.sin(station*.719)
+      shape.forEach(([offset,height],strip)=>{
+        positions.push(east+across*offset,height,south+along*offset)
+        uv.push(offset/12,station/12)
+        const tone=tones[strip],light=variation*(strip===2?wetness:1)
+        colors.push(tone.r*light,tone.g*light,tone.b*light)
+      })
+    }
+    for(let strip=0;strip<4;strip++){
+      const base=start+strip
+      if(side>0)indices.push(base,base+1,base+5,base+5,base+1,base+6)
+      else indices.push(base,base+5,base+1,base+1,base+5,base+6)
+    }
+  }
+  for(const side of [-1,1]){
+    let from
+    for(let index=0;index<=points.length;index++){
+      const to=contour(path.get(index),side,index*step)
+      if(from&&to)connect(from,to,side)
+      from=to
+    }
+  }
+  const material=new T.MeshLambertMaterial({map:soilMap(track.desert),vertexColors:true,side:T.DoubleSide})
+  if(!track.desert&&settings.quality>.8)roughGrass(material,settings.wet)
+  for(const [region,{positions,colors,indices,uv}] of sections){
+    const surface=geometry(positions,colors,indices,uv)
+    const bank=new T.Mesh(surface,material)
+    bank.receiveShadow=settings.quality>.8
+    surface.computeVertexNormals();region.add(bank)
+  }
+}
+
+function cornicheReflection(){
+  return `
+    vec2 site=vec2(${rahmah.east.toFixed(3)},${rahmah.south.toFixed(3)})-bayWorld.xz;
+    if(dot(site,site)<72000.){
+      vec2 platformDist=abs(site)-vec2(27.,37.);
+      float waterGap=length(max(platformDist,vec2(0.)));
+      float crest=sin(dot(bayWorld.xz,vec2(-2.2,1.65))+crossHeight*134.);
+      outgoingLight*=.57+.43*smoothstep(.2,7.,waterGap+crest*.46);
+      outgoingLight+=vec3(.11,.15,.15)*(1.-smoothstep(.06,.44,abs(waterGap-.71+crest*.29)));
+      vec3 ray=normalize(bayRay);
+      vec2 inverseRay=sign(ray.xz)/max(abs(ray.xz),vec2(.0001));
+      vec2 wallA=(site-vec2(24.,34.))*inverseRay,wallB=(site+vec2(24.,34.))*inverseRay;
+      vec2 entry=min(wallA,wallB),exitPoint=max(wallA,wallB);
+      float travel=max(entry.x,entry.y),farSide=min(exitPoint.x,exitPoint.y);
+      float wallHeight=bayWorld.y+travel*ray.y;
+      float front=smoothstep(-.4,.6,farSide-travel)*smoothstep(-.1,.5,travel);
+      vec2 strike=ray.xz*travel-site;
+      float bay=entry.x>entry.y?strike.y:strike.x;
+      float columns=smoothstep(.21,.61,cos(bay*1.57));
+      float bands=smoothstep(6.,9.2,wallHeight+2.4*columns);
+      vec3 walls=mix(vec3(.12,.17,.18),vec3(.69,.69,.61),max(columns,bands));
+      walls=mix(vec3(.06,.12,.13),walls,smoothstep(-.64,.19,wallHeight));
+      float top=10.6+1.04*cos(bay*1.42);
+      float mask=front*(1.-smoothstep(top-.4,top+.54,wallHeight));
+      outgoingLight=mix(outgoingLight,walls,.41*mask);
+      vec3 center=vec3(site.x,14.8-bayWorld.y,site.y);
+      float projection=dot(center,ray);
+      vec3 residual=center-ray*projection;
+      float gap=169.-dot(residual,residual);
+      float up=bayWorld.y+ray.y*(projection-sqrt(max(0.,gap)));
+      float dome=smoothstep(0.,4.,projection)*smoothstep(-8.,12.,gap)*smoothstep(10.,14.,up)*(1.-mask);
+      outgoingLight=mix(outgoingLight,vec3(.021,.237,.31),dome*.48);
+      vec2 tower=site+vec2(19.,-27.);
+      float approach=dot(tower,ray.xz)/max(.001,dot(ray.xz,ray.xz));
+      float height=bayWorld.y+approach*ray.y;
+      float radius=2.24*(1.-.81*smoothstep(31.,45.,height));
+      float minaret=1.-smoothstep(radius-.32,radius+.34,length(tower-ray.xz*approach));
+      minaret*=smoothstep(.1,1.,approach)*smoothstep(1.,3.,height)*(1.-smoothstep(44.,46.,height));
+      outgoingLight=mix(outgoingLight,vec3(.65,.62,.51),minaret*.39);
+    }`
+}
+
+function monacoReflection(){
+  const pierShadows=herculesDocks.map(({east,south,angle,length,slips})=>{
+    const sine=Math.sin(angle).toFixed(6),cosine=Math.cos(angle).toFixed(6)
+    return `{
+      vec2 axis=vec2(${sine},${cosine});
+      vec2 origin=vec2(${east}.,${south}.)-bayWorld.xz;
+      float centerline=dot(origin,axis);
+      float station=clamp(-centerline,0.,${length}.);
+      vec2 nearest=origin+axis*station;
+      float gap=length(nearest)-${slips?'2.13':'4.54'};
+      dockGap=min(dockGap,gap);
+      ${slips?'':`
+      vec2 lamp=origin+axis*${(length-3.68).toFixed(2)};
+      float approach=dot(lamp,bayRay.xz)/max(.001,dot(bayRay.xz,bayRay.xz));
+      float height=approach*bayRay.y;
+      float lateral=length(lamp-bayRay.xz*approach);
+      float radius=mix(2.6,1.12,smoothstep(2.,8.2,height));
+      float silhouette=(1.-smoothstep(radius-.31,radius+.42,lateral))*smoothstep(.1,2.3,approach);
+      silhouette*=smoothstep(1.2,1.85,height)*(1.-smoothstep(10.4,11.2,height));
+      vec3 paint=${Math.cos(angle)<0?'vec3(.54,.042,.028)':'vec3(.045,.26,.14)'};
+      float stripe=smoothstep(5.2,5.6,height)*(1.-smoothstep(6.1,6.5,height))+smoothstep(8.01,8.44,height);
+      outgoingLight=mix(outgoingLight,mix(vec3(.67,.71,.67),paint,stripe),silhouette*.46);`}
+    }`
+  }).join('')
+  return `
+    if(bayWorld.x>110.&&bayWorld.x<580.&&bayWorld.z>-453.&&bayWorld.z<268.){
+      float dockGap=99.;
+      ${pierShadows}
+      float crest=sin(dot(bayWorld.xz,vec2(1.11,1.42))+crossHeight*192.);
+      float waterGap=dockGap+.23*crest;
+      outgoingLight*=.47+.53*smoothstep(.23,5.9,waterGap);
+      outgoingLight+=vec3(.12,.15,.14)*(1.-smoothstep(.03,.32,abs(waterGap-.5)));
+    }`
+}
+
+function jiadingReflection(){
+  const facades=jiadingPlots.map(({east,south,width})=>`vec3(${east}.,${south.toFixed(3)},${width/2}.)`).join(',')
+  return `if(bayWorld.z>0.){
+    const vec3 lodges[${jiadingPlots.length}]=vec3[${jiadingPlots.length}](${facades});
+    float gap=abs(bayWorld.z-140.)-2.68;
+    vec2 direction=sign(bayRay.xz)/max(abs(bayRay.xz),vec2(.0001));
+    float nearest=132.;
+    vec3 facade=outgoingLight;
+    int wing=int(clamp(floor((bayWorld.x+210.)/80.),1.,3.));
+    for(int index=0;index<6;index++){
+    vec3 site=lodges[2*wing-2+index];
+    vec2 offset=site.xy-bayWorld.xz;
+    vec2 apron=abs(offset)-vec2(site.z+2.5,12.65);
+    gap=min(gap,length(max(apron,vec2(0.))));
+    vec2 size=vec2(site.z,9.35);
+    vec2 first=(offset-size)*direction,last=(offset+size)*direction;
+    vec2 lower=min(first,last),upper=max(first,last);
+    float nearFace=max(lower.x,lower.y),farFace=min(upper.x,upper.y);
+    float altitude=bayWorld.y+nearFace*bayRay.y;
+    if(nearFace>0.&&nearFace<nearest&&nearFace<farFace&&altitude<12.8&&altitude>-.99){
+      nearest=nearFace;
+      vec2 hit=bayRay.xz*nearFace-offset;
+      float mullion=lower.x>lower.y?hit.y:hit.x;
+      float band=smoothstep(.83,.97,cos(altitude*1.34));
+      float frame=smoothstep(.79,.99,cos(mullion*1.71));
+      facade=mix(vec3(.046,.119,.145),vec3(.64,.61,.54),max(band,frame));
+      facade=mix(facade,vec3(.086,.103,.112),smoothstep(9.2,9.7,altitude));
+    }
+    }
+    outgoingLight=mix(outgoingLight,facade,.39*(1.-smoothstep(57.,91.,nearest)));
+    outgoingLight*=.45+.55*smoothstep(.15,5.5,gap+crossHeight*21.);
+  }`
+}
+
+function albertReflection(shader,boathouse){
+  shader.uniforms.lodgeFloor={value:boathouse}
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform float lodgeFloor;`)
+  return `{
+    if(bayWorld.z<-334.){
+      float tide=sin(dot(bayWorld.xz,vec2(.87,1.73))+crossHeight*311.);
+      for(int island=0;island<2;island++){
+        vec2 center=island==0?vec2(669.,-536.):vec2(389.,-634.);
+        vec2 ellipse=island==0?vec2(.74,1.):vec2(1.,.77);
+        float radius=island==0?53.:28.;
+        vec2 offset=(center-bayWorld.xz)*ellipse;
+        vec2 course=bayRay.xz*ellipse;
+        float scale=1./max(.001,dot(course,course));
+        float nearest=dot(offset,course)*scale;
+        vec2 delta=offset-nearest*course;
+        float gap=radius*radius-dot(delta,delta);
+        float travel=nearest-sqrt(max(0.,gap)*scale);
+        float altitude=travel*bayRay.y;
+        vec2 hit=bayWorld.xz+travel*bayRay.xz;
+        float canopy=10.5+sin(hit.x*.43+hit.y*.56)*1.72+cos(hit.x*.18-hit.y*.29)*2.15;
+        float coast=length(offset)-radius;
+        float screen=smoothstep(-49.,84.,gap)*smoothstep(0.,1.5,travel);
+        screen*=1.-smoothstep(canopy-2.,canopy+1.,altitude+tide);
+        screen*=1.-smoothstep(46.,145.,travel);
+        outgoingLight=mix(outgoingLight,vec3(.029,.071,.039),screen*.43);
+        outgoingLight*=.71+.29*smoothstep(-.94,7.,coast+.18*tide);
+      }
+      if(bayWorld.x>677.&&bayWorld.z<-571.){
+        float across=abs(bayWorld.x-808.);
+        float beam=min(across,abs(across-19.));
+        float finger=length(max(vec2(beam-1.52,abs(bayWorld.z+707.)-23.),vec2(0.)));
+        float berth=length(max(vec2(beam-6.2,abs(bayWorld.z+684.)-1.27),vec2(0.)));
+        outgoingLight*=.46+.54*smoothstep(.05,3.3,min(finger,berth)+.13*tide);
+        if(bayRay.z<-.04){
+          float reach=(-752.5-bayWorld.z)/bayRay.z;
+          vec2 hit=bayWorld.xy+reach*bayRay.xy-vec2(808.,lodgeFloor);
+          float top=4.93+3.57*(1.-smoothstep(17.2,19.1,abs(hit.x+9.)));
+          float mask=(1.-smoothstep(28.7,31.1,abs(hit.x)))*(1.-smoothstep(top-.4,top+.48,hit.y));
+          float shutters=smoothstep(-.83,-.35,cos((hit.x-3.5)*.8976))*(1.-smoothstep(3.45,3.69,hit.y));
+          vec3 paint=mix(vec3(.54,.55,.46),vec3(.082,.163,.168),max(shutters,smoothstep(5.,5.36,hit.y)));
+          outgoingLight=mix(outgoingLight,paint,mask*smoothstep(0.,4.,reach)*.45);
+        }
+      }
+    }
+  }`
+}
+
+function yasReflection(shader,anchor){
+  shader.uniforms.yasOrigin={value:new T.Vector3(anchor.x,anchor.y,anchor.z)}
+  shader.uniforms.yasRight={value:new T.Vector2(anchor.rx,anchor.rz)}
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform vec3 yasOrigin;
+    uniform vec2 yasRight;`)
+  return `{
+    vec2 offset=yasOrigin.xz-bayWorld.xz;
+    vec2 tangent=vec2(-yasRight.y,yasRight.x);
+    float depth=dot(offset,tangent);
+    float direction=dot(bayRay.xz,tangent);
+    if(direction*depth>0.&&abs(direction)>.1){
+      float travel=max(0.,abs(depth)-26.)/abs(direction);
+      float across=dot(travel*bayRay.xz-offset,yasRight);
+      float local=across/108.5,extent=abs(across);
+      float flare=1.-.31*pow(abs(local),7.);
+      float wing=smoothstep(1.,25.,extent)*(1.-smoothstep(65.,114.,extent));
+      float height=8.+flare*(12.5+26.5*wing+3.1*local);
+      float up=bayWorld.y+travel*bayRay.y-yasOrigin.y;
+      float mask=smoothstep(0.,5.,travel)*(1.-smoothstep(178.,310.,travel));
+      mask*=1.-smoothstep(height-1.4,height+1.4,up);
+      mask*=1.-smoothstep(106.,109.,extent);
+      float phase=(local+1.)*7.84+1.49*(up-8.)/max(1.,height-8.);
+      float band=.5+.5*cos(phase-harborDrift.z*.61);
+      vec3 glow=mix(vec3(.013,.33,.49),vec3(.42,.065,.48),band);
+      vec3 walls=mix(vec3(.054,.118,.182),vec3(.32,.41,.47),smoothstep(.57,.92,cos(up*2.014)));
+      vec3 canopy=vec3(.173,.201,.25)+glow*(.32+.41*band);
+      outgoingLight=mix(outgoingLight,mix(walls,canopy,smoothstep(7.,10.,up)),.46*mask);
+    }
+    if(bayWorld.x< -560.&&bayWorld.z>562.){
+      float edge=length(max(vec2(abs(bayWorld.x+795.)-2.15,abs(bayWorld.z-691.)-76.),vec2(0.)));
+      for(int row=0;row<3;row++){
+        float span=row==0?172.:row==1?213.:154.;
+        vec2 distanceToFinger=abs(bayWorld.xz-vec2(-795.+span*.5,617.+float(row)*74.));
+        edge=min(edge,length(max(distanceToFinger-vec2(span*.5,1.63),vec2(0.))));
+      }
+      outgoingLight*=.55+.45*smoothstep(.16,4.9,edge+.21*sin(bayWorld.x*1.3+crossHeight*212.));
+    }
+  }`
+}
+
+function caspianReflection(){
+  const {east,south,angle}=crescentSite
+  return `{
+    if(bayWorld.z<40.){
+      vec2 across=vec2(${Math.cos(angle).toFixed(6)},${(-Math.sin(angle)).toFixed(6)});
+      vec2 along=vec2(-across.y,across.x);
+      vec2 center=vec2(${east.toFixed(1)},${south.toFixed(1)})-bayWorld.xz;
+      vec2 site=vec2(dot(center,across),dot(center,along));
+      float island=length(site*vec2(1.,.47))-64.;
+      float waterline=sin(dot(site,vec2(.64,.9))+crossHeight*226.);
+      float bridge=length(max(abs(center-vec2(128.,0.))-vec2(69.5,6.7),vec2(0.)));
+      outgoingLight*=.49+.51*smoothstep(.08,6.2,min(bridge,island)+.17*waterline);
+      float slope=dot(bayRay.xz,across);
+      if(slope*site.x>0.&&abs(slope)>.14){
+        float travel=(abs(site.x)-24.)/abs(slope);
+        float span=abs(dot(bayRay.xz,along)*travel-site.y),up=travel*bayRay.y-3.3;
+        float shell=length(vec2(span/89.,up/166.));
+        float opening=length(vec2(span/45.,up/111.));
+        float arch=(1.-smoothstep(.992,1.01,shell))*smoothstep(.98,1.02,opening);
+        float support=(1.-smoothstep(13.8,15.2,abs(span-68.)))*(1.-smoothstep(101.,103.,up));
+        float base=(1.-smoothstep(31.,33.,abs(span-64.)))*(1.-smoothstep(16.,17.,up));
+        float facade=max(arch,max(base,support))*smoothstep(-.45,.44,up);
+        float glass=.5+.5*cos(up*1.36);
+        vec3 finish=mix(vec3(.052,.12,.176),vec3(.19,.26,.29),glass);
+        finish=mix(finish,vec3(.44,.49,.53),smoothstep(.93,1.,shell));
+        float fade=smoothstep(.1,2.,travel)*(1.-smoothstep(210.,382.,travel));
+        outgoingLight=mix(outgoingLight,finish,fade*facade*.49);
+      }
+    }
+    float shore=85.5+64.*smoothstep(432.,1460.,bayWorld.z);
+    float offshore=bayWorld.x-shore;
+    if(offshore<330.&&bayWorld.z>0.&&bayWorld.z<2100.){
+      float wave=sin(dot(bayWorld.xz,vec2(.92,2.14))+crossHeight*217.);
+      float extent=smoothstep(43.,56.,bayWorld.z)*(1.-smoothstep(2045.,2059.,bayWorld.z));
+      outgoingLight*=1.-extent*.39*(1.-smoothstep(5.2,14.,offshore+wave*.26));
+      if(bayRay.x<-.12){
+        float travel=(shore+5.48-bayWorld.x)/bayRay.x;
+        float depth=bayWorld.z+bayRay.z*travel;
+        float coast=85.5+64.*smoothstep(432.,1460.,depth);
+        travel=(coast+5.48-bayWorld.x)/bayRay.x;
+        vec2 hit=bayWorld.yz+bayRay.yz*travel;
+        float lamp=abs(mod(hit.y+10.,20.)-10.);
+        float pole=1.-smoothstep(.04,.31,lamp);
+        float rail=1.-smoothstep(.04,.17,abs(hit.x-1.51));
+        float light=(1.-smoothstep(.17,.52,lamp))*(1.-smoothstep(.14,.41,abs(hit.x-6.12)));
+        float parapet=1.-smoothstep(.49,.76,hit.x);
+        float ballast=max(rail,max(pole,parapet));
+        vec3 tone=mix(vec3(.065,.074,.065),vec3(.31,.282,.225),parapet);
+        tone=mix(tone,vec3(.74,.61,.32),light);
+        float fade=smoothstep(0.,3.,travel)*(1.-smoothstep(60.,157.,travel));
+        fade*=smoothstep(48.,52.,hit.y)*(1.-smoothstep(2049.,2052.,hit.y));
+        fade*=1.-smoothstep(6.28,6.65,hit.x);
+        outgoingLight=mix(outgoingLight,tone,.4*fade*max(light,ballast));
+      }
+      vec2 tower=vec2(${caspianTower.east.toFixed(2)},${caspianTower.south.toFixed(2)})-bayWorld.xz;
+      float approach=dot(tower,bayRay.xz)/max(.001,dot(bayRay.xz,bayRay.xz));
+      float altitude=bayWorld.y+approach*bayRay.y-${caspianTower.base.toFixed(2)};
+      float offset=length(tower-approach*bayRay.xz);
+      float radius=2.+4.7*exp(-.062*max(0.,altitude));
+      float screen=smoothstep(59.7,60.3,altitude)*(1.-smoothstep(64.7,65.3,altitude));
+      radius=mix(radius,3.9,screen)*(1.-smoothstep(65.,75.,altitude));
+      float mask=1.-smoothstep(radius-.29,radius+.36,offset);
+      mask*=smoothstep(0.,2.,approach)*(1.-smoothstep(145.,296.,approach));
+      mask*=smoothstep(.1,.86,altitude)*(1.-smoothstep(74.,75.,altitude));
+      float lattice=smoothstep(.63,.97,cos(altitude*1.047+offset*1.7));
+      vec3 paint=mix(vec3(.35,.38,.39),vec3(.031,.051,.064),screen);
+      outgoingLight=mix(outgoingLight,paint,mask*(.13+.31*max(lattice,screen)));
+    }
+  }`
+}
+
+function rowingReflection(){
+  return `{
+    vec2 lane=vec2(bayWorld.x+184.+bayWorld.z*.066,bayWorld.z);
+    if(abs(lane.x)<62.&&abs(lane.y-628.)<1104.){
+      float swash=.13*sin(dot(lane,vec2(1.61,2.34))+crossHeight*236.);
+      float bank=58.9-abs(lane.x);
+      float end=abs(abs(lane.y-628.-lane.x*.066)-1006.);
+      float bridge=length(max(vec2(abs(lane.x)-49.,end-1.22),vec2(0.)));
+      float pontoon=length(max(vec2(abs(mod(lane.x,14.)-7.)-.82,abs(end-3.)-3.22),vec2(0.)));
+      if(abs(lane.x)<41.&&abs(lane.y-628.-lane.x*.066)<1006.)bridge=min(bridge,pontoon);
+      float platform=length(max(vec2(abs(abs(lane.x)-54.)-1.35,abs(mod(lane.y+497.,250.)-125.)-2.05),vec2(0.)));
+      float shade=min(bank,min(bridge,platform));
+      outgoingLight*=.46+.54*smoothstep(.06,3.34,shade+swash);
+      float course=bayRay.x+.066*bayRay.z;
+      if(course<-.12&&lane.y>1320.){
+        float travel=(-66.-lane.x)/course;
+        float up=travel*bayRay.y;
+        float station=lane.y+travel*bayRay.z;
+        float crowd=smoothstep(1497.,1500.,station)*(1.-smoothstep(1632.,1634.,station));
+        float seats=1.-smoothstep(6.1,6.63,up);
+        float roof=1.-smoothstep(.16,.58,abs(up-12.37));
+        float slats=smoothstep(-.19,.73,cos(up*11.22));
+        vec3 paint=mix(vec3(.073,.12,.157),vec3(.34,.34,.291),slats);
+        paint=mix(paint,vec3(.62,.67,.64),roof);
+        float tower=(1.-smoothstep(4.46,5.49,abs(station-1645.)))*(1.-smoothstep(18.3,18.83,up));
+        vec3 glazing=mix(vec3(.42,.42,.38),vec3(.057,.127,.157),smoothstep(14.,14.39,up));
+        float fade=1.-smoothstep(81.,171.,travel);
+        outgoingLight=mix(outgoingLight,mix(paint,glazing,tower),.43*fade*max(tower,crowd*max(seats,roof)));
+      }
+    }
+  }`
+}
+
+function inlandReflection(shader,{field,projection}){
+  shader.uniforms.basinHeights={value:field}
+  shader.uniforms.basinProjection={value:projection}
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform sampler2D basinHeights;
+    uniform vec4 basinProjection;`)
+  return `{
+    float coverage=0.;
+    vec3 foliage=vec3(0.);
+    float swell=sin(dot(bayWorld.xz,vec2(1.74,1.31))+crossHeight*203.);
+    float lastTravel=0.;
+    float lastDepth=0.;
+    float ascent=max(.006,bayRay.y);
+    vec2 nearShore=texture2D(basinHeights,(bayWorld.xz-basinProjection.xy)*basinProjection.zw).rg*85.-7.;
+    float shallow=1.-smoothstep(.12,3.8,-nearShore.x);
+    float turbulence=.5+.5*cos(crossHeight*172.+swell*2.9);
+    vec3 silt=mix(vec3(.068,.105,.04),vec3(.164,.151,.081),turbulence);
+    outgoingLight=mix(outgoingLight,silt,shallow*.26*smoothstep(.07,.65,abs(sight.y)));
+    for(int sampleIndex=0;sampleIndex<12;sampleIndex++){
+      float stepIndex=float(sampleIndex);
+      float travel=3.+5.*stepIndex+1.08*stepIndex*stepIndex;
+      vec2 site=bayWorld.xz+bayRay.xz*travel;
+      vec2 coords=(site-basinProjection.xy)*basinProjection.zw;
+      if(any(lessThan(coords,vec2(0.)))||any(greaterThan(coords,vec2(1.))))break;
+      vec4 terrainHit=texture2D(basinHeights,coords);
+      vec2 horizon=terrainHit.rg*85.-7.;
+      float height=travel*ascent+swell*.28;
+      float depth=horizon.y-height;
+      if(depth>.55&&lastDepth<-.55&&coverage<.03){
+        float fraction=clamp((.48-lastDepth)/(depth-lastDepth),.12,1.);
+        float arrival=mix(lastTravel,travel,fraction);
+        vec2 location=bayWorld.xz+bayRay.xz*arrival;
+        vec4 shoreHit=texture2D(basinHeights,(location-basinProjection.xy)*basinProjection.zw);
+        vec2 soil=shoreHit.rg*85.-7.;
+        float rise=ascent*arrival+swell*.28;
+        if(soil.y>rise){
+          terrainHit=shoreHit;
+          horizon=soil;
+          site=location;
+          height=rise;
+        }
+      }
+      lastDepth=depth;
+      lastTravel=travel;
+      float treetop=horizon.y-horizon.x;
+      float leaves=smoothstep(.4,2.7,treetop);
+      float crown=sin(site.x*1.45)*cos(site.y*.89)*leaves;
+      float hit=smoothstep(-.55,.7,horizon.y-height+crown);
+      if(hit>.03){
+        float shade=.68+.26*smoothstep(-1.,9.,height)+.06*crown;
+        vec3 color=mix(vec3(.139,.152,.082),vec3(.052,.104,.053),leaves);
+        float liveLight=terrainHit.b*terrainHit.b;
+        float warmth=2.*terrainHit.a-1.;
+        vec3 reflectedTint=liveLight*vec3(1.+warmth*.78,1.03,.94-warmth*.75);
+        color=mix(color,reflectedTint,.36);
+        color=mix(color,vec3(.238,.284,.298),.18*smoothstep(55.,183.,travel));
+        float opacity=hit*(1.-coverage);
+        foliage+=opacity*shade*color;
+        coverage+=opacity;
+        if(coverage>.97)break;
+      }
+    }
+    float fresnel=.24+.48*pow(1.-clamp(abs(sight.y),0.,1.),3.);
+    outgoingLight=outgoingLight*(1.-coverage*fresnel)+foliage*fresnel;
+  }`
+}
+
+function lloydCamps(site,material,shoreline){
+  const pixels=new Uint8Array(1024*3*4),color=new T.Color()
+  const map=new T.DataTexture(pixels,1024,3,T.RGBAFormat)
+  map.magFilter=map.minFilter=T.LinearFilter;map.needsUpdate=true
+  material.addEventListener('dispose',()=>map.dispose())
+  site.camper=(east,south,base,shade)=>{
+    const row=Math.round((site.across(east,south)-287)/15)
+    const station=site.along(east,south)+512
+    color.setHex(shade)
+    for(let offset=Math.ceil(station-3.26);offset<=station+3.26;offset++){
+      const start=(row*1024+offset)*4
+      pixels[start]=color.r*255;pixels[start+1]=color.g*255;pixels[start+2]=color.b*255
+      pixels[start+3]=T.MathUtils.clamp(Math.round((base-shoreline+2.86)*28),1,255)
+    }
+  }
+  const {axis}=site
+  return {map,axis:new T.Vector4(axis.x,axis.z,axis.rx,axis.rz),shoreline}
+}
+
+function lloydReflection(shader,{map,axis,shoreline}){
+  shader.uniforms.lloydRows={value:map}
+  shader.uniforms.lloydAxis={value:axis}
+  shader.uniforms.lloydLevel={value:shoreline}
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform sampler2D lloydRows;
+    uniform vec4 lloydAxis;
+    uniform float lloydLevel;`)
+  return `{
+    vec2 inland=-lloydAxis.zw;
+    vec2 forward=vec2(-inland.y,inland.x);
+    vec2 origin=bayWorld.xz-lloydAxis.xy;
+    float approach=dot(bayRay.xz,inland);
+    if(approach>.07){
+      float start=dot(origin,inland);
+      float station=dot(origin,forward);
+      float lateral=dot(bayRay.xz,forward);
+      float fade=smoothstep(.07,.33,approach);
+      float rise=bayWorld.y-lloydLevel;
+      for(int lane=2;lane>=0;lane--){
+        float travel=(287.+15.*float(lane)-start)/approach;
+        float along=station+lateral*travel;
+        vec4 camper=texture2D(lloydRows,vec2((along+512.5)/1024.,(float(lane)+.5)/3.));
+        float below=camper.a*(255./28.)-(rise+travel*bayRay.y);
+        float activeRoof=smoothstep(-.09,.21,below)*(1.-smoothstep(2.29,2.67,below));
+        float sideGlass=smoothstep(.31,.58,below)*(1.-smoothstep(1.23,1.51,below));
+        vec3 coach=mix(vec3(.63,.65,.58),vec3(.053,.091,.12),sideGlass);
+        coach=mix(coach,camper.rgb,smoothstep(1.46,1.6,below)*(1.-smoothstep(1.77,1.93,below)));
+        outgoingLight=mix(outgoingLight,coach,.33*fade*activeRoof*smoothstep(.13,.38,camper.a));
+      }
+      float walk=(258.-start)/approach;
+      float top=rise+walk*bayRay.y;
+      float support=abs(fract((station+lateral*walk+466.)/3.+.5)-.5);
+      float rail=1.-smoothstep(.045,.19,abs(top-3.14));
+      float wall=1.-smoothstep(2.22,2.41,top);
+      float post=(1.-smoothstep(.011,.062,support))*(1.-smoothstep(3.13,3.29,top));
+      float span=1.-smoothstep(424.,429.,abs(station+lateral*walk+40.));
+      outgoingLight=mix(outgoingLight,vec3(.26,.27,.23),.31*fade*span*max(wall,max(rail,post)));
+    }
+  }`
+}
+
+function blackSea(track,site,material,wet){
+  const mountain=mountainSurvey(track),samples=new Uint8Array(512)
+  if(!wet)for(let index=0;index<samples.length;index++){
+    const angle=(index+.5)*tau/samples.length
+    const height=mountain(Math.sin(angle),-Math.cos(angle)).height
+    samples[index]=Math.min(255,Math.round(height*2550))
+  }
+  const profile=new T.DataTexture(samples,samples.length,1,T.RedFormat)
+  profile.magFilter=profile.minFilter=T.LinearFilter
+  profile.wrapS=T.RepeatWrapping;profile.needsUpdate=true
+  material.addEventListener('dispose',()=>profile.dispose())
+  return {profile,...site}
+}
+
+function olympicReflection(shader,{profile,stadium,arena}){
+  const footprint=site=>new T.Vector4(site.east,site.base,site.south,site.angle)
+  shader.uniforms.blackSeaMountains={value:profile}
+  shader.uniforms.fishtSite={value:footprint(stadium)}
+  shader.uniforms.iceSite={value:footprint(arena)}
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform sampler2D blackSeaMountains;
+    uniform vec4 fishtSite;
+    uniform vec4 iceSite;
+    vec3 shoreEllipse(vec3 origin,vec3 ray,vec4 site,vec2 radius){
+      float angle=site.w;
+      mat2 basis=mat2(cos(angle),sin(angle),-sin(angle),cos(angle));
+      vec2 start=(basis*(origin.xz-site.xz))/radius;
+      vec2 direct=(basis*ray.xz)/radius;
+      float travel=-dot(start,direct)/max(1e-8,dot(direct,direct));
+      float gap=length(start+travel*direct);
+      float front=travel-sqrt(max(0.,1.-gap*gap)/max(1e-8,dot(direct,direct)));
+      return vec3(gap,origin.y-site.y+front*ray.y,front);
+    }`)
+  return `{
+    float heading=atan(bayRay.x,-bayRay.z)*.159154943;
+    float skyline=texture2D(blackSeaMountains,vec2(heading,.5)).r*.1;
+    float incline=max(0.,bayRay.y)/max(.001,length(bayRay.xz));
+    float mountain=smoothstep(.009,.026,skyline)*(1.-smoothstep(skyline-.007,skyline+.004,incline));
+    outgoingLight=mix(outgoingLight,vec3(.23,.31,.38),mountain*.25);
+    vec3 roof=shoreEllipse(bayWorld,bayRay,iceSite,vec2(71.,86.));
+    float domeTop=13.1+26.3*sqrt(max(0.,1.-roof.x*roof.x));
+    float dome=smoothstep(0.,5.,roof.z)*(1.-smoothstep(.93,1.04,roof.x))*(1.-smoothstep(domeTop-1.,domeTop+2.,roof.y));
+    vec3 domeColor=mix(vec3(.083,.134,.17),vec3(.51,.56,.62),smoothstep(11.,15.,roof.y));
+    outgoingLight=mix(outgoingLight,domeColor,dome*.32);
+    vec3 bowl=shoreEllipse(bayWorld,bayRay,fishtSite,vec2(119.,137.));
+    float arch=sqrt(max(0.,1.-bowl.x*bowl.x));
+    float rim=17.6+42.7*arch;
+    float cover=smoothstep(0.,6.,bowl.z)*(1.-smoothstep(.96,1.03,bowl.x))*(1.-smoothstep(rim-2.,rim+2.,bowl.y));
+    float rib=.9+.1*cos(174.*bowl.x);
+    vec3 stadiumColor=mix(vec3(.078,.142,.208),vec3(.62,.69,.71)*rib,smoothstep(18.,25.,bowl.y));
+    outgoingLight=mix(outgoingLight,stadiumColor,.34*cover);
+  }`
+}
+
+function shoreReflection(shader,district,landmark,terrainField,wet){
+  if(district==='SG'){
+    shader.uniforms.helixNodes={value:landmark}
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform vec3 helixNodes[11];`)
+  }
+  const reflection=({SA:cornicheReflection,MC:monacoReflection,CN:jiadingReflection,AU:albertReflection,AE:yasReflection,AZ:caspianReflection,CA:rowingReflection,RU:olympicReflection,US7:lloydReflection})[district]
+  const shoreline=district==='inland'?'':reflection?.(shader,landmark)
+  const canopy=terrainField?inlandReflection(shader,terrainField):''
+  shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+    varying vec3 bayWorld;`).replace('#include <project_vertex>',`#include <project_vertex>
+    bayWorld=(modelMatrix*vec4(transformed,1.)).xyz;`)
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    varying vec3 bayWorld;`).replace('#include <opaque_fragment>',`
+    vec3 sight=normalize(bayWorld-cameraPosition);
+    vec3 flatMirrored=vec3(sight.x,-sight.y,sight.z);
+    vec3 waveNormal=inverseTransformDirection(normal,viewMatrix);
+    vec3 bayRay=mix(flatMirrored,reflect(sight,waveNormal),.42);
+    ${wet?'vec3 rainBase=outgoingLight;':''}
+    ${canopy}
+    ${shoreline??`
+    if(bayRay.z>.16&&bayWorld.z>434.&&bayWorld.z<568.){
+      vec3 hit=bayWorld+bayRay*((619.-bayWorld.z)/bayRay.z);
+      float bayOffset=hit.x+532.;
+      float span=min(abs(bayOffset),min(abs(bayOffset-94.),abs(bayOffset+94.)));
+      float tower=(1.-smoothstep(28.,34.,span))*(1.-smoothstep(184.,192.,hit.y));
+      float platform=(1.-smoothstep(164.,172.,abs(hit.x+510.)))*smoothstep(184.,190.,hit.y)*(1.-smoothstep(199.,203.,hit.y));
+      float footing=(1.-smoothstep(258.,271.,abs(hit.x+430.)))*(1.-smoothstep(11.,14.,hit.y));
+      float stripe=.5+.5*cos(hit.y*1.79);
+      vec3 facade=mix(vec3(.036,.098,.13),vec3(.15,.245,.266),stripe);
+      facade=mix(facade,vec3(.37,.39,.34),platform);
+      facade=mix(facade,vec3(.041,.079,.059),footing);
+      float visibility=max(tower,max(platform,footing))*smoothstep(.16,.35,bayRay.z)*smoothstep(435.,454.,bayWorld.z);
+      outgoingLight=mix(outgoingLight,facade,visibility*.38);
+    }
+    if(bayWorld.z>420.&&bayWorld.z<582.){
+      vec2 museumDelta=vec2(-422.,534.)-bayWorld.xz;
+      float museumRadius=length(museumDelta);
+      vec2 domeDelta=vec2(-678.,532.)-bayWorld.xz;
+      vec2 prismDelta=vec2(-531.,532.)-bayWorld.xz;
+      float quayGap=min(min(museumRadius-23.1,564.4-bayWorld.z),min(length(domeDelta)-15.6,length(prismDelta)-21.4));
+      float tide=sin(bayWorld.x*1.4+bayWorld.z*2.+crossHeight*163.);
+      float edgeFade=1.-smoothstep(.1,5.6,quayGap+.2*tide);
+      float seam=1.-smoothstep(.09,.39,abs(quayGap-.34+.16*tide));
+      outgoingLight*=1.-.48*edgeFade;
+      outgoingLight+=vec3(.086,.12,.11)*seam;
+      float travel=dot(museumDelta,bayRay.xz)/max(.001,dot(bayRay.xz,bayRay.xz));
+      vec2 residual=museumDelta-bayRay.xz*travel;
+      float lateral=length(residual);
+      float elevation=bayWorld.y+travel*bayRay.y;
+      float flare=sin(residual.x*.34+residual.y*.42)*2.6;
+      float wing=10.+26.*smoothstep(3.,22.,elevation)+flare;
+      float petal=(1.-smoothstep(wing-3.,wing+1.,lateral))*smoothstep(4.,8.,elevation)*(1.-smoothstep(22.+flare,35.+flare,elevation));
+      float plinth=(1.-smoothstep(20.,24.,lateral))*(1.-smoothstep(1.,3.,elevation));
+      float occlusion=smoothstep(0.,4.,travel)*smoothstep(-4.8,-2.,elevation);
+      outgoingLight=mix(outgoingLight,vec3(.04,.095,.112),plinth*occlusion*.38);
+      outgoingLight=mix(outgoingLight,vec3(.66,.75,.78),petal*occlusion*.24);
+      vec3 towardDome=vec3(domeDelta.x,3.57-bayWorld.y,domeDelta.y);
+      float approach=dot(towardDome,bayRay)/max(.001,dot(bayRay,bayRay));
+      vec3 separation=towardDome-bayRay*approach;
+      float radiusGap=225.-dot(separation,separation);
+      float domeHeight=bayWorld.y+bayRay.y*(approach-sqrt(max(0.,radiusGap)));
+      float domeMask=smoothstep(-12.,18.,radiusGap)*smoothstep(0.,2.,approach)*smoothstep(-1.,.2,domeHeight);
+      vec3 domeColor=mix(vec3(.035,.11,.157),vec3(.42,.61,.74),smoothstep(.1,17.,domeHeight));
+      outgoingLight=mix(outgoingLight,domeColor,.43*domeMask);
+      float toPrism=dot(prismDelta,bayRay.xz)/max(.001,dot(bayRay.xz,bayRay.xz));
+      float prismSide=length(prismDelta-bayRay.xz*toPrism);
+      float prismHeight=bayWorld.y+toPrism*bayRay.y;
+      float wall=(1.-smoothstep(13.8,16.7,prismSide))*smoothstep(0.,3.,toPrism);
+      float roof=1.-smoothstep(20.,24.,prismHeight+.52*prismSide);
+      vec3 glazing=mix(vec3(.062,.13,.18),vec3(.28,.43,.54),smoothstep(12.,16.,prismHeight));
+      outgoingLight=mix(outgoingLight,glazing,.38*wall*roof);
+      if(bayWorld.x> -528.&&bayWorld.x< -49.){
+        float closest=320.;
+        vec3 steel=vec3(0.);
+        float weight=0.;
+        for(int segment=0;segment<10;segment++){
+          vec3 origin=helixNodes[segment];
+          vec3 axis=helixNodes[segment+1]-origin;
+          vec2 faceNormal=normalize(vec2(axis.z,-axis.x));
+          float heading=dot(faceNormal,bayRay.xz);
+          if(abs(heading)<.025)continue;
+          vec3 delta=origin-bayWorld;
+          float reach=dot(delta.xz,faceNormal)/heading;
+          if(reach<=0.||reach>=closest)continue;
+          vec3 hit=bayRay*reach-delta;
+          float along=dot(hit.xz,axis.xz)/dot(axis.xz,axis.xz);
+          if(along<0.||along>1.)continue;
+          float rise=hit.y-axis.y*along;
+          float phase=(float(segment)+along)*3.14159265;
+          float footing=1.-smoothstep(1.1,2.1,abs(sin(phase*.5))*17.83);
+          float pillar=footing*step(rise,-.35);
+          float deck=1.-smoothstep(.51,1.17,abs(rise-.24));
+          float coil=1.-smoothstep(.21,.93,abs(abs(rise-2.12)-abs(4.13*sin(phase))));
+          float canopy=(1.-smoothstep(.36,.97,abs(rise-5.1)))*smoothstep(.09,.67,-cos(phase));
+          float coverage=max(max(deck,pillar),max(coil,canopy));
+          if(coverage<.015)continue;
+          steel=mix(vec3(.045,.076,.089),vec3(.42,.47,.49),max(coil,.62*canopy));
+          closest=reach;weight=coverage;
+        }
+        outgoingLight=mix(outgoingLight,steel,.49*weight*(1.-smoothstep(92.,320.,closest)));
+      }
+    }`}
+    ${wet?`float rainDistance=length(vViewPosition);
+    float wetClarity=(1.-smoothstep(112.,475.,rainDistance))*(.82-.17*smoothstep(.006,.026,crossHeight));
+    outgoingLight=mix(rainBase,outgoingLight,wetClarity);`:''}
+    #include <opaque_fragment>`)
+}
+
+function shoreBreak(shader){
+  shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+    attribute float surf;
+    varying float foamWidth;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+    foamWidth=surf;`)
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    varying float foamWidth;`).replace('#include <opaque_fragment>',`
+    float breakers=crossHeight*176.+foamWidth*15.3+dot(crossFlowUv,vec2(11.5,-27.7));
+    float wash=.04*sin(breakers)+.07*sin(breakers*.28+2.68);
+    float crest=foamWidth+wash;
+    float spray=smoothstep(.48,.94,crest)*(.43+.24*cos(breakers*1.61));
+    float lace=1.-smoothstep(.012,.052,abs(crest-.58));
+    float foam=(spray+lace*.25)*(1.-smoothstep(.9,3.35,fwidth(breakers)));
+    outgoingLight=mix(outgoingLight,vec3(.61,.78,.75),foam);
+    #include <opaque_fragment>`)
+}
+
+function waterDrops(){
+  return `
+    vec2 rainCoords=harborPosition*1.63;
+    vec2 rainFootprint=fwidth(rainCoords);
+    float detail=1.-smoothstep(.061,.36,max(rainFootprint.x,rainFootprint.y));
+    float ringHeight=0.;
+    if(detail>.002){
+      vec2 cell=floor(rainCoords);
+      vec3 seed=fract(cell.xyx*vec3(.1031,.11369,.13787));
+      seed+=dot(seed,seed.yzx+19.19);
+      vec3 phase=fract((seed.xxy+seed.yzz)*seed.zyx);
+      float cycle=harborDrift.z*(1.32+.68*phase.x)+phase.z;
+      float age=fract(cycle);
+      vec2 center=.34+.32*fract(phase.xy+floor(cycle)*vec2(.61803,.41421));
+      vec2 offset=fract(rainCoords)-center;
+      vec2 windDrift=vec2(${rainfallWind.east.toFixed(5)},${rainfallWind.south.toFixed(5)})*age*.029;
+      float radius=length(offset-windDrift);
+      float shift=radius-age*.285;
+      float strength=smoothstep(0.,.12,age)*(1.-smoothstep(.44,1.,age));
+      float envelope=1.-smoothstep(.013,.079,abs(shift));
+      float inner=1.-smoothstep(.014,.052,abs(shift+.078));
+      float ring=cos(shift*94.)*envelope+cos((shift+.078)*86.)*inner*.43*smoothstep(.27,.48,age);
+      ringHeight=ring*strength*.0031*detail;
+    }
+    crossHeight+=ringHeight;`
+}
+
+function crossRipples(material,district,surf,wet,landmark,terrainField){
+  const drift=new T.Vector3()
+  material.customProgramCacheKey=()=>`harbor-cross-flow-${district}-${surf}-${!!wet}`
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.harborDrift={value:drift}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 crossFlowUv;
+      uniform vec3 harborDrift;
+      ${wet?'varying vec2 harborPosition;':''}`).replace('#include <uv_vertex>',`#include <uv_vertex>
+      ${wet?'harborPosition=position.xz;':''}
+      crossFlowUv=mat2(1.63,1.28,-1.28,1.63)*uv+harborDrift.xy;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform vec3 harborDrift;
+      ${wet?'varying vec2 harborPosition;':''}
+      varying vec2 crossFlowUv;`).replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      float crossHeight=texture2D(bumpMap,crossFlowUv).r*bumpScale*.56;
+      ${wet?waterDrops():''}
+      vec2 crossSlope=vec2(dFdx(crossHeight),dFdy(crossHeight));
+      normal=perturbNormalArb(-vViewPosition,normal,crossSlope,faceDirection);`)
+    if(district)shoreReflection(shader,district,landmark,terrainField,wet)
+    if(surf)shoreBreak(shader)
+  }
+  return drift
+}
+
+let waves
+function ripples(){
+  if(waves)return waves
+  const random=generator(82572)
+  waves=texture(512,512,ctx=>{
+    ctx.fillStyle='#808080';ctx.fillRect(0,0,512,512)
+    for(let wave=0;wave<5500;wave++){
+      const east=random()*512,south=random()*512,span=5+random()*34
+      ctx.strokeStyle=random()<0.5?'#d0d0d07b':'#56565687';ctx.lineWidth=random()*2.9
+      const offsets=east<2?[0,512]:east+span>510?[0,-512]:[0]
+      const rows=south<3?[0,512]:south>508?[0,-512]:[0]
+      for(const offset of offsets)for(const row of rows){
+        const start=offset+east,depth=row+south
+        ctx.beginPath();ctx.moveTo(start,depth);ctx.quadraticCurveTo(start+span*.36,depth+1.7,start+span,depth-.9);ctx.stroke()
+      }
+    }
+  })
+  waves.wrapS=waves.wrapT=T.RepeatWrapping;waves.repeat.set(2.7,2.7);waves.colorSpace=T.NoColorSpace
+  return waves
+}
+
+function harbor(scene,{berths,coastMask},settings){
+  if(!berths.length)return
+  const positions=[],indices=[],colors=[],shadows=[],stays=[],gusts=[]
+  const detailed=settings.quality>0.8
+  const breeze=Math.atan2(rainfallWind.east,rainfallWind.south),windEast=Math.sin(breeze),windSouth=Math.cos(breeze)
+  const stations=[[-6.4,0,1.65],[-5.98,0.27,1.59],[-5.1,0.72,1.51],[-3.8,1.19,1.45],[-2.7,1.43,1.42],[-0.45,1.62,1.4],[1.9,1.59,1.4],[3.62,1.37,1.43],[4.6,1.18,1.49]]
+  const windows=new T.Color(0x273e4d),boot=new T.Color(0x32495a)
+  for(const [east,level,south,angle,scale] of berths){
+    const seed=siteSeed(east,south)
+    const random=generator(1+seed%2147483646),rig=generator(1+(seed+190293)%2147483646)
+    const cos=Math.cos(angle),sin=Math.sin(angle)
+    const sides=tint(0xd1d7d9,0xf7fafb,random()),canvas=tint(0xd9e1df,0xfffffb,random())
+    const accent=new T.Color([0xc85838,0x137697,0x344866,0xe3b755][Math.floor(random()*4)])
+    const pressure=windEast*cos-windSouth*sin,wind=pressure<0?-1:1
+    const bow=(0.61+rig()*0.47)*(0.44+0.56*Math.abs(pressure))
+    const phase=(east*windEast+south*windSouth)*0.031
+    shadows.push([east-0.42*sin*scale,level+0.042,south-0.42*cos*scale,angle,scale*0.43])
+    function vertex(target,across,up,back){
+      target.push(east+scale*(across*cos+back*sin),level+scale*up,south+scale*(back*cos-across*sin))
+    }
+    function panel(shade,...points){
+      const start=positions.length/3
+      for(const [across,up,back] of points){
+        vertex(positions,across,up,back)
+        if(detailed)gusts.push(0,0,0)
+        colors.push(shade.r,shade.g,shade.b)
+      }
+      for(let index=2;index<points.length;index++)indices.push(start,start+index-1,start+index)
+    }
+    function sail(fore){
+      const rows=detailed?10:5,columns=detailed?7:4
+      for(let row=0;row<rows;row++){
+        const shade=fore||row?canvas:accent
+        for(let col=0;col<=columns;col++){
+          const fraction=col/columns
+          for(let edge=row;edge<=row+1;edge++){
+            const height=edge/rows,span=(1-height)*(fore?4.71:4.77)+0.08
+            const camber=bow*span*(0.15+0.04*Math.sin(Math.PI*height))*Math.sin(Math.PI*fraction)
+            const twist=span*fraction*(0.081+height*0.17)
+            const along=fore?-0.91-fraction*span:-0.51+fraction*span
+            vertex(positions,wind*(twist+camber),3.1+height*(fore?10.78:12.76),along)
+            if(detailed){
+              const strength=camber*pressure*scale*(settings.wet?0.22:0.13)*Math.sin(Math.PI*height)
+              gusts.push(cos*strength,-sin*strength,phase+height*1.77-fraction*1.28)
+            }
+            colors.push(shade.r,shade.g,shade.b)
+          }
+          if(col){
+            const last=positions.length/3-1
+            indices.push(last-3,last-2,last-1,last-1,last-2,last)
+          }
+        }
+      }
+    }
+    for(const sign of [-1,1]){
+      let previous
+      for(const [along,breadth,top] of stations){
+        const width=breadth*sign
+        const profile=[[width*0.73,-0.45,along],[width*0.87,0.19,along],[width,top-0.2,along],[width,top,along],[0,top,along]]
+        if(previous)for(let row=1;row<profile.length;row++){
+          panel(row===1?boot:row===3?accent:sides,previous[row-1],profile[row-1],profile[row],previous[row])
+        }
+        previous=profile
+      }
+      panel(sides,[1.12*sign,1.38,2],[0.94*sign,2.3,2],[0.94*sign,2.3,-1.9],[1.12*sign,1.38,-1.9])
+      for(const start of [-1.74,-0.53,0.68]){
+        panel(windows,[1.055*sign,1.78,start],[0.985*sign,2.14,start],[0.985*sign,2.14,start+1.1],[1.055*sign,1.78,start+1.1])
+      }
+    }
+    for(const along of [-1.9,2])panel(sides,[-1.12,1.38,along],[1.12,1.38,along],[0.94,2.3,along],[-0.94,2.3,along])
+    panel(sides,[-0.94,2.3,-1.9],[0.94,2.3,-1.9],[0.94,2.3,2],[-0.94,2.3,2])
+    panel(sides,[-1.18,1.49,4.6],[1.18,1.49,4.6],[1.18,1.29,4.6],[1.0266,0.19,4.6],[0.8614,-0.45,4.6],[-0.8614,-0.45,4.6],[-1.0266,0.19,4.6],[-1.18,1.29,4.6])
+    panel(sides,[0,1.4,-0.7],[0,16.1,-0.7],[0,16.1,-0.55],[0,1.4,-0.55])
+    panel(sides,[-0.073,2.3,-0.61],[0.073,2.3,-0.61],[0.073,16.1,-0.61],[-0.073,16.1,-0.61])
+    panel(sides,[0,2.95,-0.5],[0,3.1,-0.5],[0.39*wind,3.1,4.34],[0.39*wind,2.95,4.34])
+    sail(false);sail(true)
+    if(detailed){
+      for(const stay of [[1.5,1.4,-0.12],[-1.5,1.4,-0.12],[0,1.65,-6.39],[0,1.4,4.55]]){
+        vertex(stays,...stay);vertex(stays,0,stay[2]<-5?13.88:16.1,-0.63)
+      }
+    }
+  }
+  const hull=geometry(positions,colors,indices);hull.computeVertexNormals()
+  const paint=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
+  if(detailed){
+    hull.setAttribute('sailGust',new T.Float32BufferAttribute(gusts,3))
+    const time={value:0},update=scene.userData.update
+    scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
+    paint.onBeforeCompile=shader=>{
+      shader.uniforms.gustTime=time
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute vec3 sailGust;
+        uniform float gustTime;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        float pulse=sin(sailGust.z+gustTime*1.73)+.29*sin(sailGust.z*3.7+gustTime*4.24);
+        transformed.xz+=sailGust.xy*pulse;`)
+    }
+  }
+  scene.add(new T.Mesh(hull,paint))
+  if(stays.length){
+    const lines=new T.BufferGeometry()
+    lines.setAttribute('position',new T.Float32BufferAttribute(stays,3))
+    scene.add(new T.LineSegments(lines,new T.LineBasicMaterial({color:0x3e4850,opacity:0.33,transparent:true,depthWrite:false})))
+  }
+  waterShadows(scene,shadows,coastMask)
+}
+
+const canopyMaps=new Map()
+function coniferCrown(ctx,random,center,tip,base,span,tilt,palette){
+  const height=base-tip,tiers=Math.max(4,Math.round(height/(10+random()*5)))
+  for(let tier=tiers;tier>=0;tier--){
+    const fraction=(tier+.17)/(tiers+.45)
+    const east=center+tilt*(1-fraction),level=tip+height*fraction
+    const radius=span*fraction**.74
+    for(const side of [-1,1]){
+      const length=radius*(.71+.41*random())
+      const drop=length*(.14+.36*random()),fork=level-random()*4
+      const light=Math.round((1-fraction)*15+side*3+random()*6)
+      ctx.fillStyle=palette[Math.round((1-fraction)*8)]
+      ctx.beginPath();ctx.moveTo(east,fork-height/tiers)
+      ctx.lineTo(east+length*side*.76,fork+drop);ctx.lineTo(east,fork+height/tiers*.79);ctx.fill()
+      ctx.strokeStyle=palette[light+4];ctx.lineWidth=2.1
+      ctx.beginPath();ctx.moveTo(east,fork)
+      ctx.quadraticCurveTo(east+length*side*.52,fork+drop,east+length*side,fork+drop*.77);ctx.stroke()
+      for(let sprig=0;sprig<6;sprig++){
+        const distance=(sprig+random()*.67)/6
+        const point=east+side*length*distance,down=fork+drop*distance*(1.89-1.1*distance)
+        const reach=2+random()*4+length*(1-distance)*.28
+        ctx.fillStyle=palette[light+Math.floor(random()*6)+4]
+        ctx.beginPath();ctx.moveTo(point-side*2,down-2)
+        ctx.lineTo(point+side*reach,down+reach*(.74*random()-.16))
+        ctx.lineTo(point+side*reach*.44,down+reach*.22)
+        ctx.lineTo(point+side*reach*.8,down+reach*.74)
+        ctx.lineTo(point,down+4);ctx.closePath();ctx.fill()
+      }
+    }
+  }
+}
+
+function understoryCrown(ctx,random,sparse){
+  const palette=['#202f25','#2b3e30','#345235','#436638','#5d723c','#78864d']
+  for(let group=0;group<(sparse?5:10);group++){
+    const center=85+random()*854,height=18+random()*51
+    const width=height*(.89+random()*.98)
+    for(let stem=0;stem<15;stem++){
+      const across=random()*2-1,top=256-height*(.62+random()*.46)*(1-.77*across*across)
+      const tip=center+width*across
+      ctx.lineWidth=1.8;ctx.strokeStyle=palette[0]
+      ctx.beginPath();ctx.moveTo(center+width*across*.45,256);ctx.lineTo(tip,top);ctx.stroke()
+      for(let layer=0;layer<6;layer++){
+        const ratio=layer/6,light=Math.floor(1+random()*2.6+1.7*ratio+.59*across)
+        const east=tip+(random()-.5)*9-(1-ratio)*across*12,level=top+(1-ratio)*19
+        ctx.fillStyle=palette[light]
+        ctx.beginPath();ctx.ellipse(east,level,4+random()*8,3+random()*5,-across*.38,0,tau);ctx.fill()
+      }
+    }
+  }
+}
+
+function canopyMap(pines){
+  if(canopyMaps.has(pines))return canopyMaps.get(pines)
+  const random=generator(551)
+  const mixed=typeof pines==='number',variants=mixed?4:2
+  const map=texture(1024,256*variants,ctx=>{
+    for(let row=0;row<variants;row++){
+      ctx.save();ctx.translate(0,row*256+8);ctx.scale(1,240/256)
+      ctx.beginPath();ctx.rect(0,0,1024,256);ctx.clip()
+      const sparse=row%2===1,count=sparse?(mixed?13:pines?16:10):(mixed?19:pines?24:15)
+      for(let layer=0;layer<3;layer++)for(let index=0;index<count;index++){
+        const needle=mixed?random()<pines+(sparse?.24:-.24):pines
+        const center=64+random()*896,edge=Math.abs(center/512-1)
+        const notch=row>=2?37*Math.sin(center*.013+row*2)+22*Math.cos(center*.024+.56):0
+        const tip=Math.max(5,8+random()*67+layer*31+148*edge**2.4+(mixed&&!needle?19:0)+notch)
+        if(tip>224)continue
+        const span=Math.max(10,(248-tip)*(needle?0.11+random()*0.11:0.29+random()*0.2))
+        const hue=(needle?121:96)+random()*16-8,brightness=random()*7
+        const crownBase=Math.max(tip+16,248-(sparse?random()*57:0)),tilt=(random()-.5)*span*.35
+        const palette=Array.from({length:36},(_,value)=>`hsl(${hue},${needle?21:29}%,${Math.round(8+value-layer*1.2+brightness)}%)`)
+        ctx.strokeStyle='#3c4037';ctx.lineWidth=2.7+span*.027
+        ctx.beginPath();ctx.moveTo(center,256);ctx.lineTo(center+tilt,tip);ctx.stroke()
+        if(needle){coniferCrown(ctx,random,center,tip,crownBase,span,tilt,palette);continue}
+        for(let limb=0;limb<11;limb++){
+          const step=(limb+random())/11,reach=span*Math.sin(Math.PI*step)**.64
+          const side=limb%2?1:-1,across=reach*side*(.14+.68*random())
+          const joint=tip+step*(crownBase-tip),branch=center+tilt*(1-step)+across
+          const junction=Math.min(250,joint+.31*(crownBase-tip))
+          ctx.lineWidth=1.2+2.8*step
+          ctx.beginPath();ctx.moveTo(center+tilt*(256-junction)/(256-tip),junction)
+          ctx.quadraticCurveTo(branch-across*.33,junction-12,branch,joint);ctx.stroke()
+          const breadth=span*(.14+random()*.27),depth=Math.min(joint*.56,(crownBase-tip)*(.08+random()*.13))
+          for(let leaf=0;leaf<18;leaf++){
+            const angle=random()*tau,radius=Math.sqrt(random()),raise=radius*Math.sin(angle)
+            const light=Math.round(5+(1-step)*13+random()*6+across/span*3-raise*5)
+            ctx.fillStyle=palette[Math.max(0,light)]
+            ctx.beginPath();ctx.ellipse(branch+breadth*radius*Math.cos(angle),joint+depth*raise,4+breadth*.38,Math.min(joint*.36,3+random()*7),across*.009,0,tau);ctx.fill()
+          }
+        }
+      }
+      if(mixed||pines)understoryCrown(ctx,random,sparse)
+      const shade=ctx.createLinearGradient(0,84,0,248);shade.addColorStop(0,'#141d2100');shade.addColorStop(0.77,'#15251faa');shade.addColorStop(1,'#0c1b1deb')
+      ctx.globalCompositeOperation='source-atop';ctx.fillStyle=shade;ctx.fillRect(0,0,1024,256)
+      ctx.restore()
+    }
+  })
+  canopyMaps.set(pines,map);return map
+}
+function crownBreeze(scene,material,settings,mixed){
+  const update=scene.userData.update,time={value:0}
+  const breeze={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(settings.wet?.036:.019)}
+  const moving=settings.quality>.8
+  const sun=(scene.userData.sunOffset?.clone()??new T.Vector3(75,51,-31)).normalize()
+  if(moving)scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
+  material.customProgramCacheKey=()=>`grove-wind-${moving}-${mixed}`
+  material.onBeforeCompile=shader=>{
+    if(mixed){
+      shader.uniforms.forestSlope={value:new T.Vector2(sun.x,sun.z)}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        uniform vec2 forestSlope;`)
+    }
+    shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+      float groveSeed=fract(dot(instanceMatrix[3].xz,vec2(.0731,.0577))+instanceMatrix[0].x*.297);
+      vMapUv.x=mix(vMapUv.x,1.-vMapUv.x,step(.5,groveSeed));
+      float groveRow=step(.5,fract(groveSeed*2.));
+      ${mixed?`
+      vec2 groveCenter=instanceMatrix[3].xz;
+      float patchSeed=.22*sin(dot(groveCenter,vec2(.016,.021)))+.21*cos(dot(groveCenter,vec2(.029,-.009)));
+      float elevation=.22*smoothstep(-15.,78.,instanceMatrix[3].y);
+      float aspect=normalize(instanceMatrix[0].xyz).y*dot(normalize(instanceMatrix[0].xz),forestSlope.xy);
+      float broadleaf=clamp(.41+patchSeed+.35*aspect-elevation,.09,.93);
+      groveRow=1.-step(broadleaf,fract(dot(groveCenter,vec2(.01374,.07635))));
+      groveRow+=2.*step(.5,fract(groveSeed*3.71));`:''}
+      vMapUv.y=(vMapUv.y*240.+8.+groveRow*256.)/${mixed?'1024.':'512.'};`)
+    if(!moving)return
+    shader.uniforms.crownTime=time
+    shader.uniforms.crownBreeze=breeze
+    shader.uniforms.crownSun={value:new T.Vector4(sun.x,sun.y,sun.z,settings.wet?.17:1)}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform float crownTime;
+      uniform vec4 crownSun;
+      varying vec2 canopyLight;
+      uniform vec2 crownBreeze;`).replace('#include <project_vertex>',`
+      vec4 grovePoint=instanceMatrix*vec4(transformed,1.);
+      float delay=dot(instanceMatrix[3].xz,normalize(crownBreeze))*.087;
+      float swell=.53+.39*sin(crownTime*.83-delay)+.17*sin(crownTime*1.43-delay*1.66);
+      float flutter=sin(dot(grovePoint.xz,vec2(.76,.32))-crownTime*3.25);
+      grovePoint.xz+=crownBreeze*instanceMatrix[1].y*uv.y*uv.y*(swell+.11*flutter);
+      vec3 viewToTree=normalize(instanceMatrix[3].xyz-cameraPosition);
+      vec3 groveSide=normalize(instanceMatrix[0].xyz);
+      vec3 groveFront=instanceMatrix[2].xyz;
+      float lateral=uv.x*2.-1.;
+      float crownArch=(1.-lateral*lateral)*(.64+.36*uv.y);
+      float tipOffset=sin(uv.x*7.89+groveSeed*24.)*.084+sin(uv.x*3.49-groveSeed*8.3)*.063;
+      grovePoint.y+=tipOffset*uv.y*instanceMatrix[1].y;
+      grovePoint.xyz+=groveFront*crownArch*instanceMatrix[1].y*(groveSeed-.5)*.41;
+      float towards=dot(groveFront,viewToTree)>0.?-1.:1.;
+      vec3 crownNormal=normalize(groveSide*lateral+groveFront*crownArch*towards+vec3(0.,uv.y-.36,0.));
+      float direct=max(0.,dot(crownNormal,crownSun.xyz));
+      float glow=pow(max(0.,dot(crownSun.xyz,viewToTree)),4.);
+      canopyLight=vec2((direct-.37)*crownSun.w,glow*crownSun.w*uv.y);
+      vec4 mvPosition=modelViewMatrix*grovePoint;
+      gl_Position=projectionMatrix*mvPosition;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 canopyLight;`).replace('#include <map_fragment>',`#include <map_fragment>
+      float scatter=.32+.68*(1.-diffuseColor.a);
+      diffuseColor.rgb*=vec3(.96,.98,1.02)+canopyLight.x*vec3(.62,.47,.29);
+      diffuseColor.rgb+=canopyLight.y*scatter*vec3(.097,.122,.036);`)
+  }
+}
+
+let wildOats
+function corkscrewGrass(scene,land,settings,noise){
+  const random=generator(419615),sections=new Map(),frame=new T.Object3D()
+  const scrub=landUse({id:'US9'},'shrubs')
+  const golden=new T.Color(0xe4c17b),sage=new T.Color(0x82915a),tone=new T.Color()
+  for(let south=90;south<386;south+=3.1)for(let east=-793;east< -472;east+=3.1){
+    const across=east+(random()-.5)*3.1,along=south+(random()-.5)*3.1
+    const offset=land.clearance(across,along)
+    if(offset<54**2||offset>148**2||speedwayDistance(across,along,true)<3)continue
+    const cluster=noise(across,along,16)*.65+noise(across,along,4)*.35
+    if(cluster<.32||random()>smooth(.29,.8,cluster)*.8)continue
+    const density=scrub(across,along,0)
+    const shade=smooth(.41,.89,cluster+density*.42)*(.35+.63*random())
+    const region=land.group(across,along)
+    if(!sections.has(region))sections.set(region,[])
+    const batch=sections.get(region),heading=random()*Math.PI
+    const height=.42+cluster*.77+shade*.51
+    tone.copy(golden).lerp(sage,shade).multiplyScalar((settings.wet?.63:.91)*(.81+.39*random()))
+    for(let panel=0;panel<2;panel++){
+      const angle=heading+panel*1.53,span=1.7+random()*1.9
+      const segment=Math.cos(angle)*span*.5,depth=-Math.sin(angle)*span*.5
+      const left=land.groundAt(across-segment,along-depth),right=land.groundAt(across+segment,along+depth)
+      frame.rotation.set(0,angle,0);frame.scale.set(span,height,1)
+      frame.position.set(across,(left+right)*.5+height*.32,along);frame.updateMatrix()
+      frame.matrix.elements[1]=right-left
+      batch.push([frame.matrix.clone(),tone.clone()])
+    }
+  }
+  if(!sections.size)return
+  wildOats??=texture(512,192,context=>{
+    const seed=generator(8731)
+    const straw=context.createLinearGradient(0,192,0,14)
+    straw.addColorStop(0,'#695942');straw.addColorStop(.36,'#a59977');straw.addColorStop(1,'#fff3d3')
+    context.strokeStyle=straw
+    for(let stem=0;stem<780;stem++){
+      const base=50+seed()*385,span=base/512,reach=Math.sin(Math.PI*span)**2
+      const top=189-(.19+reach*.81)*(.4+seed()*.6)*(141+34*Math.sin(span*37))
+      const bend=(seed()-.41)*76,lean=base+bend
+      context.lineWidth=1.3+seed()*3.1
+      context.beginPath();context.moveTo(base,192);context.quadraticCurveTo(base+bend*.2,top+29,lean,top);context.stroke()
+      if(top>114||seed()>.39)continue
+      context.fillStyle=seed()<.43?'#eee2c6':'#c6b68c'
+      context.beginPath();context.ellipse(lean,top,1.9,8,-Math.atan2(bend*.79,-29),0,tau);context.fill()
+    }
+  })
+  const blade=new T.PlaneGeometry(1,1,2,2)
+  const straw=new T.MeshBasicMaterial({map:wildOats,alphaTest:.39,side:T.DoubleSide})
+  const time={value:0},update=scene.userData.update
+  scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
+  straw.customProgramCacheKey=()=>'corkscrew-grass'
+  straw.onBeforeCompile=shader=>{
+    shader.uniforms.oatTime=time
+    shader.uniforms.oatWind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(settings.wet?.21:.115)}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform float oatTime;
+      uniform vec2 oatWind;`).replace('#include <project_vertex>',`
+      vec4 stalk=instanceMatrix*vec4(transformed,1.);
+      float phase=dot(stalk.xz,normalize(oatWind))*.64-oatTime*2.66;
+      stalk.xz+=oatWind*uv.y*uv.y*(.72+.42*sin(phase)+.24*cos(phase*2.71));
+      vec4 mvPosition=modelViewMatrix*stalk;
+      gl_Position=projectionMatrix*mvPosition;`)
+  }
+  for(const [region,batch] of sections){
+    const meadow=new T.InstancedMesh(blade,straw,batch.length)
+    batch.forEach(([matrix,shade],index)=>{meadow.setMatrixAt(index,matrix);meadow.setColorAt(index,shade)})
+    region.add(meadow)
+  }
+}
+
+let oakLeaves
+function coastOaks(scene,settings,group){
+  oakLeaves??=texture(512,512,context=>{
+    const random=generator(62571)
+    const tones=['#526145','#626e51','#859059','#91975c','#a6ac70','#b5b774']
+    for(let branch=0;branch<54;branch++){
+      const angle=branch*2.39996,radius=Math.sqrt(random())
+      const east=256+radius*Math.cos(angle)*185,up=238+radius*Math.sin(angle)*157
+      context.beginPath();context.moveTo(251,418)
+      context.quadraticCurveTo(226+random()*59,297,east,up)
+      context.strokeStyle='#655b44';context.lineWidth=2+random()*4;context.stroke()
+      for(let tuft=0;tuft<15;tuft++){
+        const center=east+random()*91-45,high=up+random()*82-41
+        for(let index=0;index<15;index++){
+          const stem=random()*tau,reach=random()*28,tilt=random()-.5
+          const leafEast=center+Math.cos(stem)*reach,leafUp=high+Math.sin(stem)*reach
+          const light=T.MathUtils.clamp(Math.floor((430-leafUp)/121+random()*3-1),0,5)
+          context.fillStyle=tones[light];context.beginPath()
+          context.ellipse(leafEast,leafUp,6+random()*6,2.7+random()*3,tilt*2,0,tau);context.fill()
+        }
+      }
+    }
+  })
+  const sectors=new Map(),up=new T.Vector3(0,1,0),frame=new T.Object3D(),vector=new T.Vector3()
+  function limb(branches,base,end,radius,shade){
+    vector.subVectors(end,base)
+    frame.position.lerpVectors(base,end,.5)
+    frame.scale.set(radius,vector.length()+radius*.15,radius)
+    frame.quaternion.setFromUnitVectors(up,vector.normalize());frame.updateMatrix()
+    branches.push([frame.matrix.clone(),shade])
+  }
+  function grow(east,level,south,height,span,angle,random){
+    const sector=group(east,south)
+    if(!sectors.has(sector))sectors.set(sector,{branches:[],crowns:[]})
+    const {branches,crowns}=sectors.get(sector)
+    const base=new T.Vector3(east,level-.68,south),radius=Math.min(height*.79,span*.45)
+    const bark=tint(0x62533d,0x948363,random())
+    const fork=new T.Vector3(east+Math.cos(angle)*.43,level+height*.24,south+Math.sin(angle)*.43)
+    limb(branches,base,fork,height*.045,bark)
+    for(let arm=0;arm<7;arm++){
+      const heading=angle+arm*2.39996,spread=arm?.41+random()*.39:.12
+      const center=new T.Vector3(east+Math.cos(heading)*spread*radius,level+height*(.81+.15*random()-.34*spread),south+Math.sin(heading)*spread*radius)
+      const joint=fork.clone().lerp(center,.55)
+      joint.y-=.94*spread;joint.x+=random()-.5;joint.z+=random()-.5
+      limb(branches,fork,joint,height*.026,bark);limb(branches,joint,center,height*.018,bark)
+      for(let plate=0;plate<3;plate++){
+        const size=radius*(.69+random()*.56)
+        frame.scale.set(size,height*(.36+random()*.21),1)
+        frame.position.copy(center);frame.position.y+=random()*.55
+        frame.rotation.set(plate===2?-1.25:random()*.97-.45,heading+plate*1.58,random()*.56-.28,'YXZ')
+        frame.updateMatrix();crowns.push([frame.matrix.clone(),tint(0x8a947c,0xd4d190,random())])
+      }
+    }
+  }
+  function draw(){
+    if(!sectors.size)return
+    const foliage=new T.MeshLambertMaterial({map:oakLeaves,alphaTest:.46,side:T.DoubleSide})
+    const wood=new T.MeshLambertMaterial()
+    const trunk=new T.CylinderGeometry(.61,1,1,6),leaves=new T.PlaneGeometry(1,1,2,2)
+    const update=scene.userData.update,time={value:0}
+    scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
+    foliage.customProgramCacheKey=()=>'monterey-oak-wind'
+    foliage.onBeforeCompile=shader=>{
+      shader.uniforms.oakTime=time
+      shader.uniforms.oakWind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(settings.wet?.145:.073)}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        uniform float oakTime;
+        uniform vec2 oakWind;`).replace('#include <project_vertex>',`
+        vec4 oakVertex=instanceMatrix*vec4(transformed,1.);
+        float phase=dot(oakVertex.xz,vec2(.11,.13))-oakTime*2.42;
+        float wave=.52+.32*sin(phase)+.16*sin(phase*3.+oakTime*1.3);
+        oakVertex.xz+=oakWind*wave*uv.y*uv.y;
+        vec4 mvPosition=modelViewMatrix*oakVertex;
+        gl_Position=projectionMatrix*mvPosition;`)
+    }
+    for(const [sector,{branches,crowns}] of sectors){
+      for(const [batch,shape,paint] of [[branches,trunk,wood],[crowns,leaves,foliage]]){
+        const mesh=new T.InstancedMesh(shape,paint,batch.length)
+        batch.forEach(([matrix,tone],index)=>{mesh.setMatrixAt(index,matrix);mesh.setColorAt(index,tone)})
+        mesh.receiveShadow=true;sector.add(mesh)
+      }
+    }
+  }
+  return {grow,draw}
+}
+
+function woodland(scene,group,{groves,forest,plots,groundAt,waterAt,lakeside,footprints,shadeGrove,castle,clearance},settings,track){
+  if(!groves.length)return
+  const riviera=track.id==='MC',dunes=track.id==='NL',tropical=['MY','BR','BR2'].includes(track.id)
+  const dry=['PT','PT2','ES','FR2','IT3','US','US9','TR'].includes(track.id)
+  const heightRange=riviera?[5,12]:dunes?[2,6]:dry?[5,13]:tropical?[13,27]:forest||track.id==='IT'?[14,28]:[10,24]
+  const tones=riviera?[0xabc3a3,0xffe9bf]:dunes||dry?[0xcbc390,0xffdb9b]:tropical?[0x88b69a,0xdbeeae]:[0xa9cbd8,0xf7efdb]
+  const built=new Map(),lot=(east,south)=>Math.floor(east/32)*65536+Math.floor(south/32)
+  const buildings=footprints??plots.map(([east,,south])=>[east,south,1,0,19,19])
+  for(const footprint of buildings){
+    const [east,south]=footprint
+    for(let across=-32;across<=32;across+=32)for(let along=-32;along<=32;along+=32){
+      const key=lot(east+across,south+along)
+      if(!built.has(key))built.set(key,[])
+      built.get(key).push(footprint)
+    }
+  }
+  function canopyWidth(east,south,width){
+    if(track.id==='US5')width=Math.min(width,1.72*(laneDistance(east,south,watkinsSegments)-4.9))
+    if(track.id==='US8'||track.id==='US9')width=Math.min(width,1.72*speedwayDistance(east,south,track.id==='US9'))
+    if(track.id==='GB')width=Math.min(width,1.72*silverstoneDistance(east,south))
+    if(castle&&Math.abs(east-castle.east)<560&&Math.abs(south-castle.south)<560)width=Math.min(width,1.74*(castle.laneDistance(east,south)-4.6))
+    const neighbors=built.get(lot(east,south))
+    if(!neighbors)return width
+    let available=width
+    for(const [center,depth,cosine,sine,halfWidth,halfDepth] of neighbors){
+      const across=Math.abs((east-center)*cosine-(south-depth)*sine)-halfWidth
+      const along=Math.abs((east-center)*sine+(south-depth)*cosine)-halfDepth
+      const gap=Math.hypot(Math.max(0,across),Math.max(0,along))
+      available=Math.min(available,2*(gap-0.55))
+    }
+    return available
+  }
+  const pines=({DE3:.61,DE2:.58,BE:.58,AT:.66,US5:.3,US8:.3,GB:.3,FR3:.3,JP:.58,IT2:.3})[track.id]??forest
+  const temperate=forest||typeof pines==='number'||track.id==='IT'
+  const segments=settings.quality>.8?2:1
+  const geometry=new T.PlaneGeometry(1,1,temperate?segments*2:segments,segments),material=new T.MeshBasicMaterial({map:canopyMap(pines),alphaTest:0.41,side:T.DoubleSide})
+  crownBreeze(scene,material,settings,typeof pines==='number')
+  if((track.id==='US9'||track.id==='US5')&&!settings.wet)foothillHaze(material)
+  const picker=generator(16482+track.index*61),slots=Math.min(groves.length,settings.quality>.8?4700:2100)
+  const oaks=track.id==='US9'&&settings.quality>.8?coastOaks(scene,settings,group):null
+  const sections=new Map(),transform=new T.Object3D()
+  for(let slot=0;slot<slots;slot++){
+    const start=Math.floor(slot*groves.length/slots),end=Math.floor((slot+1)*groves.length/slots)
+    const index=start+Math.floor(picker()*(end-start))
+    const [east,level,south,slope,shrub,density=.58]=groves[index]
+    const random=generator(1+siteSeed(east,south,track.index)%2147483646)
+    const scrub=(track.id==='PT'||track.id==='FR2'||track.id==='US9')&&(shrub||slope>.31)
+    const fringe=1-smooth(.29,.59,density)
+    const height=T.MathUtils.lerp(...(scrub?[1.45,3.89]:heightRange),random())*(1-fringe*.19)/(1+slope*0.42)
+    const spread=height*((scrub?3.52:forest?1.55:riviera?0.88:1.9)+random()*1.08)*(1-fringe*.18)/(1+slope*1.4)
+    const width=canopyWidth(east,south,spread)
+    const color=tint(...tones,random()),angle=random()*Math.PI
+    color.multiplyScalar(1+.081*fringe-.11*smooth(.66,.94,density))
+    if(width<spread*0.53)continue
+    const region=group(east,south)
+    shadeGrove(east,south,width,height,color)
+    if(oaks&&!scrub&&clearance(east,south)<174**2){
+      oaks.grow(east,level,south,height,width,angle,random)
+      continue
+    }
+    if(!sections.has(region))sections.set(region,[])
+    for(let panel=0;panel<2;panel++){
+      const rotation=angle+panel*(Math.PI/2+(random()-.5)*.83)
+      const panelHeight=height*(panel?.74+random()*.29:1)
+      let span=width*(panel?.71+random()*.29:1),across=Math.cos(rotation)*span*.42,along=-Math.sin(rotation)*span*.42
+      if(lakeside){
+        for(let sample=0;sample<4;sample++){
+          if(Math.max(waterAt(east-across,south-along),waterAt(east+across,south+along))<.39)break
+          span*=.78;across*=.78;along*=.78
+        }
+      }
+      const left=groundAt(east-across,south-along),right=groundAt(east+across,south+along)
+      const shrink=Math.min(1,panelHeight*0.65/Math.max(0.01,Math.abs(right-left)))
+      const center=Math.min(level,(left+right)*0.5)
+      const rise=(right-left)*shrink/0.84
+      transform.scale.set(span*shrink,panelHeight,1)
+      transform.position.set(east,Math.max(center,level-panelHeight*0.17)+panelHeight*0.37,south)
+      transform.rotation.y=rotation;transform.updateMatrix()
+      transform.matrix.elements[1]=rise
+      sections.get(region).push([transform.matrix.clone(),color])
+    }
+  }
+  oaks?.draw()
+  for(const [region,section] of sections){
+    const woods=new T.InstancedMesh(geometry,material,section.length)
+    section.forEach(([matrix,color],index)=>{woods.setMatrixAt(index,matrix);woods.setColorAt(index,color)})
+    woods.renderOrder=2;region.add(woods)
+  }
+}
+
+let citySkin
+function skyline(scene,{plots,footing},track){
+  if(!plots.length)return
+  citySkin??=texture(256,512,ctx=>{
+    const seed=generator(608),glass=ctx.createLinearGradient(0,0,0,512)
+    glass.addColorStop(0,'#ecf5ff');glass.addColorStop(0.35,'#aacbdb');glass.addColorStop(1,'#526776')
+    ctx.fillStyle=glass;ctx.fillRect(0,0,256,512)
+    for(let row=0;row<32;row++){
+      ctx.fillStyle='#d6dadb';ctx.fillRect(0,row*16,256,3)
+      ctx.fillStyle='#31394480';ctx.fillRect(0,row*16+3,256,2)
+      for(let col=0;col<16;col++){
+        ctx.fillStyle=seed()<0.74?'#182b4480':'#e0e9f326'
+        ctx.fillRect(col*16+1,row*16+4,14,11)
+        if(seed()<0.19){ctx.fillStyle='#ecede8a0';ctx.fillRect(col*16+1,row*16+4,14,5)}
+      }
+    }
+  })
+  citySkin.wrapS=citySkin.wrapT=T.RepeatWrapping
+  const budget=640,parts=[],roof=[],oval=[],crown=[]
+  const districts={
+    CN:[3,17,0.16,0xa8b0be,0xe5e6e6],SG:[9,45,0.31,0x7499a6,0xd4e3e8],
+    AZ:[4,21,0.12,0xbbab96,0xf6e4cc],US3:[5,27,0.13,0xb5a190,0xf5dcad],
+    US2:[4,18,0.08,0xbdd6df,0xfff4df],SA:[5,24,0.19,0xbeb7a9,0xffefd8],
+    AE:[3,15,0.15,0xbab8ad,0xffead2],AU:[3,23,0.13,0x97aaba,0xe5e3de],
+    CA:[4,26,0.11,0x939da8,0xded3c7],BR:[2,4,0,0xb7ad9e,0xf8f3e3],
+    MX:[3,16,0.07,0xb3a897,0xf7e2c9],BR2:[3,18,0.07,0xa7c0c1,0xf7f1e9],
+    RU:[2,9,0.05,0xbfc5c8,0xf1eade],US7:[2,4,0,0xdec2aa,0xf3f4e7]
+  }
+  const [baseFloors,scale,roundChance,shadeLow,shadeHigh]=districts[track.id]??[5,36,0.28,0x9da6b3,0xf5ece0]
+  const orientation=generator(13415+track.index*4527)()*Math.PI/2
+  const paulista=track.id==='BR'
+  const visible=plots.length>budget?plots.slice().sort((first,second)=>(second[5]??0)-(first[5]??0)||first[3]-second[3]).slice(0,budget):plots
+  for(const [east,level,south,distance,district,fixed] of visible){
+    const seed=siteSeed(east,south,track.index)
+    const random=generator(1+seed%2147483646),roofline=generator(1+(seed+923647)%2147483646)
+    const floors=fixed??(baseFloors+Math.round((0.4+random()**2)*scale*smooth(98,342,distance)*smooth(0.26,0.89,district)))
+    const thickness=fixed?14:paulista?9+random()*6:14+random()*12
+    const span=fixed?18:paulista?11+random()*8:14+random()*14,height=floors*3.2
+    const shade=tint(shadeLow,shadeHigh,random())
+    const angle=paulista?paulistaStreet(east,south)*Math.PI/180:orientation+(random()<0.27?0.38:0)
+    const rounded=floors>13&&random()<roundChance,radius=(thickness+span)*0.265
+    const base=level-(paulista?.85:4),foot=Math.min(base,footing(east,south,rounded?radius*2:thickness,rounded?radius*2.26:span,angle))
+    const shellHeight=height+base-foot
+    if(rounded){
+      const glass=tint(0x7597ac,0xb0bfc4,random())
+      oval.push([east,foot+shellHeight/2,south,radius,shellHeight,radius*1.13,angle,glass])
+      crown.push([east,base+height,south,radius*0.93,2.2,radius*1.04,angle,shade])
+      const tiers=1+Math.floor(roofline()*3),lift=0.021+roofline()*0.026
+      for(let section=0;section<tiers;section++){
+        const offset=section*height*lift
+        crown.push([east,base+height+offset,south,radius*(0.73-section*0.18),height*lift*1.17,radius*(0.78-section*0.18),angle,shade])
+      }
+      if(floors>24&&roofline()<0.48){
+        const antenna=height*(0.08+roofline()*0.17)
+        crown.push([east,base+height+(tiers-1)*height*lift+antenna/2,south,0.36,antenna,0.36,angle,shade])
+      }
+      continue
+    }
+    parts.push([east,foot+shellHeight/2,south,thickness,shellHeight,span,angle,shade])
+    if(paulista){
+      const tiles=fixed?shade:tint(0x8f5439,0xbfb3a7,roofline())
+      roof.push([east,base+height,south,thickness+.61,.57,span+.61,angle,tiles])
+      if(fixed){
+        for(let floor=1;floor<fixed;floor++)roof.push([east,base+floor*3.2,south,thickness+1.48,.32,span+.84,angle,shade])
+        roof.push([east,base+height+1.94,south,7.12,3.88,7.92,angle,shade])
+      }else if(roofline()<.47){
+        crown.push([east,base+height+.82,south,1.04,1.22,1.04,angle,tint(0x4b6980,0x879c9f,roofline())])
+      }
+      continue
+    }
+    roof.push([east,base+height,south,thickness+0.6,0.94,span+0.6,angle,shade])
+    if(random()<0.58){
+      const second=3.1+height*random()*0.28,scale=0.49+roofline()*0.36
+      const shift=(roofline()-0.5)*(1-scale)*thickness*0.86
+      const upperEast=east+Math.cos(angle)*shift,upperSouth=south-Math.sin(angle)*shift
+      parts.push([upperEast,base+height+second/2,upperSouth,thickness*scale,second,span*0.66,angle,shade])
+      roof.push([upperEast,base+height+second,upperSouth,thickness*scale+0.48,1.3,span*0.66+0.52,angle,shade])
+      if(floors>18&&roofline()<0.53)roof.push([upperEast,base+height+second+6,upperSouth,0.7,12,0.7,angle,shade])
+    }
+    if(floors>12&&random()<0.36){
+      const shift=thickness*0.47
+      roof.push([east+Math.cos(angle)*shift,base+height*0.55,south-Math.sin(angle)*shift,thickness*0.23,height*1.1,span*0.41,angle,shade])
+    }
+    if(floors>9&&random()<0.28){
+      for(const sign of [-1,1]){
+        const offset=thickness*0.49*sign
+        roof.push([east+Math.cos(angle)*offset,base+height*0.52,south-Math.sin(angle)*offset,0.88,height*1.04,span+0.86,angle,shade])
+      }
+      for(let floor=4;floor<floors;floor+=5)roof.push([east,base+floor*3.2,south,thickness+1.6,0.87,span+1.52,angle,shade])
+    }
+  }
+  const matrix=new T.Object3D()
+  for(const batch of [parts,roof,oval,crown]){
+    if(!batch.length)continue
+    const round=batch===oval||batch===crown,skin=batch===parts||batch===oval
+    const shell=round?new T.CylinderGeometry(0.91,1,1,14):new T.BoxGeometry()
+    const material=skin?new T.MeshStandardMaterial({map:citySkin,roughness:0.36,metalness:0.32}):new T.MeshLambertMaterial()
+    if(skin){
+      const facadeWidth=round?'3.14159*(length(instanceMatrix[0].xyz)+length(instanceMatrix[2].xyz))':'abs(normal.x)>.5?length(instanceMatrix[2].xyz):length(instanceMatrix[0].xyz)'
+      material.customProgramCacheKey=()=>`skyline-windows-${round}`
+      material.onBeforeCompile=shader=>{
+        shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+          float frontage=${facadeWidth};
+          float columnCount=max(1.,floor(frontage/2.6+.5));
+          float rowCount=max(1.,floor(length(instanceMatrix[1].xyz)/3.2+.5));
+          float firstColumn=floor(fract(dot(instanceMatrix[3].xz,vec2(.017,.023)))*16.);
+          vMapUv=(vMapUv*vec2(columnCount,rowCount)+vec2(firstColumn,0.))/vec2(16.,32.);`)
+      }
+    }
+    const mesh=new T.InstancedMesh(shell,material,batch.length)
+    batch.forEach(([east,up,south,across,height,depth,angle,shade],index)=>{
+      matrix.position.set(east,up,south);matrix.rotation.y=angle;matrix.scale.set(across,height,depth);matrix.updateMatrix()
+      mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,shade)
+    })
+    scene.add(mesh)
+  }
+}
+
+const iztaccihuatl=[[-.071,.79,.048],[-.026,.92,.041],[.002,1,.037],[.035,.85,.026],[.068,.74,.042]]
+function volcanoHeight(offset,cone){
+  if(cone){
+    const flank=Math.max(0,Math.abs(offset)-.004)
+    return 1/(1+flank*6.5+flank*flank*24)
+  }
+  let height=0
+  for(const [center,fraction,radius] of iztaccihuatl){
+    const distance=Math.abs(offset-center)/radius
+    height=Math.max(height,fraction/(1+.29*distance+.24*distance*distance))
+  }
+  return height
+}
+
+function mountainSurvey(track){
+  const origin={
+    AT:[47.2245,14.7644,705,75700,Math.atan2(-594,-164)],
+    MX:[19.40611,-99.09250,2238,105050,Math.atan2(411,-57),110680,4900],
+    IT:[45.62056,9.28944,175,78000,Math.atan2(88,917)],
+    JP:[34.8417,136.5389,45,91400,Math.atan2(390,-473)],
+    RU:[43.41028,39.9682722,6,80900,Math.atan2(-108,-168)]
+  }[track.id]
+  const [latitude0,longitude0,elevation,metres,azimuth,meridian=111100,snowLine=3000]=origin
+  const summits=track.id==='MX'?[
+    [19.02222,-98.62778,5393,0,0,'cone'],
+    [19.17889,-98.64167,5230,0,0,'ridge']
+  ]:track.id==='AT'?[
+    [47.06333,14.56722,2396,.26,36],
+    [47.37472,14.63583,2417,.18,58],
+    [47.36345,14.68189,2416,.15,56],
+    [47.33928,14.73610,2397,.19,48],
+    [47.22723,15.04911,1988,.30,43],
+    [47.16327,14.90502,1670,.32,29]
+  ]:track.id==='RU'?[
+    [43.55056,39.84333,663,.21,27],
+    [43.94111,39.90194,2850,.19,47],
+    [43.80139,40.2025,3238,.26,55],
+    [43.54833,40.48056,3357,.32,43]
+  ]:track.id==='IT'?[
+    [45.93694,7.86667,4634,.091,62],
+    [45.91667,9.20889,1682,.169,62],
+    [45.95333,9.38750,2410,.124,62],
+    [45.83250,9.37917,922,.074,62],
+    [45.85833,9.46889,1875,.143,158]
+  ]:[
+    [35.15861,136.45278,1144,.158,34],
+    [35.11944,136.44528,1099,.124,43],
+    [35.02056,136.41778,1212,.105,52],
+    [35.00139,136.42111,1161,.081,39],
+    [34.97389,136.43389,906,.193,37],
+    [34.7665,136.374444,819,.29,33]
+  ]
+  const peaks=summits.map(([latitude,longitude,altitude,width,frequency,volcano])=>{
+    const east=(longitude-longitude0)*metres,north=(latitude-latitude0)*meridian
+    const range=Math.hypot(east,north),base=elevation+range*range/12742000
+    return {bearing:Math.atan2(east,north)-azimuth,height:(altitude-base)/range,snow:(snowLine-base)/range,width,frequency,range,volcano}
+  })
+  return (east,south)=>{
+    const heading=Math.atan2(east,-south)
+    let height=0,snow=1,distanceSum=0,weightSum=0
+    for(const peak of peaks){
+      const offset=T.MathUtils.euclideanModulo(heading-peak.bearing+Math.PI,tau)-Math.PI
+      let rise
+      if(peak.volcano)rise=peak.height*volcanoHeight(offset,peak.volcano==='cone')
+      else{
+        const distance=Math.abs(offset)/peak.width
+        const teeth=Math.abs(Math.sin(offset*peak.frequency))*(peak.frequency>100?.079:.038)
+        rise=peak.height*(1-teeth)/(1+.24*distance+.51*distance*distance)
+      }
+      const weight=rise**4
+      distanceSum+=peak.range*weight;weightSum+=weight
+      if(rise>height){height=rise;snow=peak.snow}
+    }
+    return {height,snow,distance:distanceSum/weightSum}
+  }
+}
+
+const ridgeSurveys={
+  US9:{origin:[-355,-25,234.5],ranges:[12400,4600,1950],contours:[
+    [8,4,0,1,0,0,4,31,39,45,40,29,30,33,20,-9,-9,-9,-9,-9,-9,-9,31,114,
+      143,160,234,254,316,214,204,257,306,329,352,425,499,604,629,636,661,608,618,634,470,369,322,506,
+      590,677,702,569,587,753,880,998,1051,916,681,532,362,268,81,35,11,12,13,7,14,9,8,12],
+    [109,156,168,171,163,147,158,175,182,180,157,159,151,154,156,165,161,175,185,171,174,164,151,159,
+      157,156,170,165,171,153,231,269,271,292,355,371,379,359,353,398,416,411,410,406,368,337,292,241,
+      220,209,239,240,289,308,304,257,203,215,276,285,272,252,190,146,103,98,146,143,157,153,164,150],
+    [172,203,207,220,210,235,256,276,256,252,236,214,199,239,242,248,252,266,267,251,264,283,284,280,
+      275,256,254,242,232,214,194,167,143,163,149,142,146,164,191,197,215,208,199,162,197,201,201,196,
+      200,191,188,187,180,156,164,155,150,161,163,188,199,191,203,205,214,188,201,221,240,232,235,216]
+  ]},
+  BR:{origin:[-350,140,780],ranges:[11900,6100,3100],contours:[
+    [797,843,825,803,816,807,805,815,810,810,827,821,834,835,855,838,827,811,827,839,835,833,806,788,
+      781,806,842,832,843,819,802,853,855,821,850,794,805,797,793,805,799,735,773,792,792,802,819,823,
+      833,808,799,811,815,801,797,798,795,801,827,826,807,792,800,812,794,771,758,752,731,767,794,809],
+    [756,740,734,770,801,801,810,810,805,817,812,818,807,815,796,818,794,782,755,788,793,803,787,771,
+      794,777,792,789,788,783,794,797,816,824,813,803,790,795,807,787,785,792,779,754,781,790,791,803,
+      822,830,845,821,837,834,843,826,835,830,824,817,818,808,799,795,784,794,798,814,807,793,780,766],
+    [732,740,753,756,749,750,748,743,735,735,735,735,735,735,735,771,785,775,773,735,735,735,735,737,
+      742,751,760,775,790,795,798,804,804,779,799,801,807,808,809,791,789,783,791,790,789,767,757,769,
+      778,742,759,759,762,775,788,796,763,779,792,795,796,796,789,778,794,775,764,750,744,734,742,734]
+  ]},
+  MY:{origin:[0,250,38],ranges:[11900,6100,3100],contours:[
+    [289,574,612,551,477,360,162,106,110,101,104,72,91,102,88,191,266,183,114,153,75,64,36,45,
+      35,50,13,10,8,8,16,8,8,9,5,-2,0,15,14,17,19,19,5,2,3,5,4,12,
+      7,9,7,7,8,8,16,19,49,56,59,84,58,150,205,171,84,74,81,79,164,100,63,134],
+    [85,79,86,71,54,40,32,60,59,55,66,86,132,79,121,116,129,84,60,70,58,77,36,21,
+      18,18,10,16,12,12,14,24,48,41,28,14,15,12,12,12,15,11,18,22,20,13,21,12,
+      19,56,64,68,88,56,51,56,60,58,53,58,60,60,55,51,70,73,68,65,54,69,78,91],
+    [68,44,42,43,48,44,36,64,65,75,60,47,46,33,33,41,48,20,22,36,32,23,49,53,
+      50,28,26,18,18,15,27,30,25,18,38,35,31,24,22,17,23,36,22,19,28,28,25,32,
+      33,41,56,55,71,75,67,57,68,88,97,79,76,45,44,50,49,49,54,66,72,56,57,54]
+  ]},
+  FR2:{origin:[-150,95,426],ranges:[14100,6300,3400],contours:[
+    [897,755,699,485,412,328,465,355,536,513,329,314,220,171,116,72,27,-5,156,147,110,175,140,125,
+      41,121,166,109,204,270,321,443,503,539,583,718,771,539,677,763,667,687,766,765,614,409,458,645,
+      746,775,760,746,848,663,705,736,716,669,687,680,616,441,424,630,611,628,532,619,802,819,774,730],
+    [529,490,412,353,302,371,410,495,475,461,436,418,375,315,242,251,230,201,170,179,184,141,152,252,
+      278,291,283,320,192,207,224,258,307,405,563,587,518,488,520,589,619,604,666,698,792,748,757,726,
+      678,520,459,487,565,580,670,735,647,659,650,644,692,717,694,693,692,674,640,622,608,604,594,565],
+    [435,409,411,411,410,411,411,408,410,402,397,379,348,309,293,258,241,211,192,201,209,218,204,208,
+      205,204,211,223,241,270,297,320,315,357,376,400,438,461,459,485,504,532,548,576,622,650,671,682,
+      692,646,650,592,555,504,478,460,490,548,536,543,542,523,518,511,502,500,505,522,523,476,492,509]
+  ]},
+  PT2:{origin:[225,130,132],ranges:[10800,5100,2400],contours:[
+    [150,141,158,169,188,199,190,173,162,141,114,96,57,44,111,100,86,110,143,127,-6,-6,-6,-6,
+      -6,-6,-6,-6,-6,5,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,-6,5,
+      22,28,30,65,85,86,94,124,143,170,153,159,204,217,201,233,271,258,294,313,212,216,176,137],
+    [297,325,391,432,454,408,400,328,298,315,331,366,363,392,383,431,492,490,487,462,385,303,205,171,
+      140,126,109,108,102,109,113,95,94,95,87,81,79,65,83,84,72,69,68,72,67,71,74,73,
+      103,99,95,102,111,112,115,127,142,148,148,139,127,146,138,159,168,180,184,181,184,195,235,295],
+    [218,257,270,299,314,311,325,350,373,377,372,380,357,305,279,220,179,164,247,239,181,166,171,164,
+      144,140,130,126,124,132,128,110,125,125,128,127,126,148,147,138,127,127,116,118,125,120,120,103,
+      108,116,110,113,106,127,148,151,175,186,190,171,150,149,152,158,157,159,163,168,172,187,209,213]
+  ]},
+  IT2:{origin:[-365,-230,39],ranges:[12000,5500,3100],contours:[
+    [27,23,23,21,14,14,19,21,13,10,7,10,10,11,10,13,15,15,32,21,23,29,29,30,
+      34,36,43,48,55,68,93,148,204,315,217,268,281,318,318,298,372,399,309,209,342,443,434,461,
+      457,310,384,475,466,463,369,412,454,311,238,262,247,240,204,199,154,99,58,42,32,29,37,30],
+    [43,39,34,33,28,32,33,31,32,29,35,30,28,33,38,38,37,34,37,40,42,45,50,53,
+      61,61,67,74,87,93,112,129,151,185,194,220,223,261,257,229,181,160,97,67,63,130,217,202,
+      251,263,205,228,249,222,224,248,226,189,161,223,219,191,175,145,116,101,67,58,54,56,50,44],
+    [59,50,51,46,36,35,36,39,37,40,37,44,43,47,41,43,45,44,44,46,49,57,58,57,
+      58,65,76,72,77,88,92,97,109,114,115,95,111,78,70,71,69,62,61,72,101,144,204,187,
+      178,203,146,153,217,205,197,197,199,193,205,175,143,147,140,128,115,106,98,88,76,73,60,59]
+  ]},
+  GB:{origin:[850,180,152],ranges:[13400,6300,3000],contours:[
+    [143,155,148,142,136,131,125,143,143,131,121,133,116,103,105,97,100,99,101,97,86,97,98,107,
+      106,109,127,142,128,124,112,103,86,87,80,83,80,81,100,103,108,109,124,130,113,123,117,122,
+      114,125,133,131,134,134,147,144,169,156,158,170,155,162,167,168,158,153,169,160,160,170,158,147],
+    [161,143,134,127,142,149,149,146,136,129,130,124,120,142,115,119,110,116,123,125,117,126,132,127,
+      129,121,109,104,103,114,121,124,126,116,123,133,125,124,131,138,124,126,121,126,115,122,131,140,
+      123,123,121,100,108,118,126,139,120,125,137,144,135,115,134,143,142,143,150,154,155,153,158,167],
+    [152,160,158,158,157,157,148,158,151,158,156,137,142,139,138,139,142,146,160,163,146,151,145,150,
+      130,123,119,115,110,124,122,116,126,130,140,146,137,158,159,145,150,151,157,162,163,164,159,153,
+      147,141,124,128,131,138,132,125,116,119,141,144,143,148,150,146,160,165,167,165,164,145,142,151]
+  ]},
+  FR3:{origin:[160,-90,219],ranges:[11800,5200,2500],contours:[
+    [190,187,199,234,244,272,266,232,239,255,254,254,263,259,248,256,261,264,265,262,271,265,250,254,
+      246,234,214,202,228,249,267,276,271,270,256,258,249,243,235,238,234,218,212,195,208,179,184,184,
+      229,218,202,198,239,201,228,207,214,220,218,220,222,224,223,223,224,218,218,218,209,208,210,200],
+    [193,203,218,228,246,248,244,245,242,255,256,245,239,222,221,218,227,228,248,243,232,223,217,221,
+      236,244,232,230,219,217,218,227,220,199,210,237,246,252,250,246,223,229,235,253,247,284,284,264,
+      276,279,250,275,234,208,202,190,188,187,187,194,195,196,193,181,191,184,182,182,188,191,189,190],
+    [221,229,236,235,235,247,236,253,246,258,262,256,255,256,260,261,251,239,249,240,226,221,227,209,
+      208,207,210,215,236,224,232,237,238,239,231,221,226,236,238,239,234,228,220,213,206,200,201,207,
+      212,218,205,207,211,209,209,211,213,213,213,203,191,189,190,187,186,192,189,193,197,207,216,219]
+  ]},
+  US8:{origin:[-57,0,220],ranges:[10800,4700,2050],contours:[
+    [352,396,381,328,323,307,276,274,309,353,305,353,324,310,332,316,326,309,328,316,320,340,339,341,
+      357,369,340,322,346,328,330,324,355,313,317,315,319,313,305,288,255,253,263,263,267,263,257,270,
+      240,232,229,240,246,269,270,265,282,296,307,301,302,306,311,301,293,287,259,288,283,267,297,290],
+    [275,288,292,294,295,311,328,322,310,300,283,282,264,267,267,297,318,316,340,327,367,338,350,381,
+      359,353,374,333,324,321,281,271,260,258,259,254,255,261,279,301,281,294,295,300,305,305,298,300,
+      285,268,271,261,238,265,269,266,282,279,270,265,270,258,253,230,248,243,268,252,259,269,271,278],
+    [257,259,263,254,250,266,259,256,254,259,232,231,219,232,244,248,242,245,250,244,250,260,258,262,
+      258,268,270,259,252,257,251,241,250,242,247,238,247,247,243,243,250,241,240,239,250,262,259,259,
+      255,260,256,242,248,249,252,237,252,260,250,251,246,223,243,240,243,241,254,249,228,232,253,259]
+  ]},
+  ZA:{origin:[-290,50,1466],ranges:[12700,5400,2900],contours:[
+    [1528,1575,1591,1614,1575,1604,1638,1672,1631,1609,1628,1596,1560,1574,1615,1591,1570,1617,1652,1681,1665,1643,1626,1614,
+      1614,1599,1586,1551,1580,1594,1581,1553,1545,1565,1582,1578,1550,1529,1497,1473,1506,1515,1535,1530,1504,1490,1467,1455,
+      1472,1473,1431,1431,1423,1388,1405,1391,1386,1345,1357,1376,1406,1413,1457,1456,1429,1473,1514,1526,1555,1559,1528,1530],
+    [1508,1519,1526,1488,1463,1455,1472,1488,1470,1473,1505,1530,1554,1543,1521,1515,1508,1489,1466,1494,1514,1530,1552,1573,
+      1582,1600,1582,1566,1569,1592,1608,1604,1589,1584,1571,1564,1546,1537,1549,1551,1528,1515,1526,1516,1489,1499,1475,1474,
+      1474,1471,1439,1428,1430,1426,1446,1446,1434,1429,1416,1395,1386,1406,1422,1438,1448,1468,1482,1484,1486,1494,1512,1511],
+    [1476,1453,1440,1434,1428,1434,1442,1448,1457,1467,1476,1474,1485,1493,1491,1477,1462,1446,1441,1460,1467,1463,1462,1480,
+      1494,1503,1512,1519,1516,1505,1493,1505,1531,1546,1563,1562,1547,1535,1530,1528,1528,1545,1533,1515,1504,1496,1489,1481,
+      1475,1475,1471,1471,1458,1457,1450,1445,1432,1426,1436,1447,1457,1453,1445,1451,1447,1441,1436,1427,1416,1408,1418,1431]
+  ]},
+  US:{origin:[-680,-120,155],ranges:[13800,6900,2900],contours:[
+    [194,191,196,205,202,198,180,199,197,208,213,229,221,209,200,222,216,210,207,192,182,174,175,172,
+      169,176,173,178,172,169,170,168,171,164,164,157,152,144,136,148,149,148,152,164,167,167,158,143,
+      132,119,120,122,131,136,119,125,121,143,146,157,155,149,154,129,153,150,136,139,144,175,186,190],
+    [160,170,174,208,212,187,181,183,186,179,178,191,191,190,189,190,189,187,179,186,189,189,187,179,
+      173,176,182,183,186,184,184,182,181,181,187,187,180,184,186,185,183,177,166,163,170,175,181,161,
+      151,143,135,135,139,146,148,154,155,161,165,137,138,141,140,146,146,147,165,148,151,155,155,157],
+    [168,169,169,162,157,159,159,167,169,163,160,163,164,170,174,175,167,172,175,176,175,172,176,186,
+      181,178,178,176,172,169,171,176,178,177,176,179,179,173,172,171,178,173,164,166,167,173,178,181,
+      184,189,183,176,172,170,164,158,155,156,150,144,145,150,153,154,155,156,159,162,161,160,164,170]
+  ]},
+  ES:{origin:[340,-285,120],ranges:[15200,6500,3100],contours:[
+    [539,680,874,949,745,615,650,762,915,816,712,645,653,686,673,704,787,717,614,649,481,503,427,346,
+      314,276,238,279,287,272,219,152,115,173,239,380,276,282,157,80,68,54,23,-8,-13,-13,-13,-13,
+      -13,-13,-13,-13,-6,6,35,43,115,147,120,192,332,411,390,401,499,452,379,210,253,270,304,367],
+    [219,188,170,185,214,234,215,203,168,162,198,221,224,240,222,220,219,221,200,195,188,169,160,153,
+      157,153,137,128,130,123,113,107,98,94,68,57,58,143,157,167,197,278,357,446,471,466,437,387,
+      353,353,361,325,351,317,396,310,370,502,517,478,409,383,282,287,185,164,166,192,209,223,234,245],
+    [132,169,188,173,190,191,157,139,122,122,125,186,181,171,139,164,188,192,176,164,163,158,147,135,
+      128,118,113,116,113,103,101,92,89,77,77,76,82,77,74,96,149,224,216,211,140,140,117,115,
+      123,131,127,106,105,117,124,128,107,148,155,161,157,176,168,167,166,170,167,156,131,140,130,135]
+  ]},
+  HU:{origin:[490,30,237],ranges:[12100,5700,2700],contours:[
+    [275,306,210,205,234,247,262,293,309,288,274,279,240,256,267,303,286,260,261,266,279,254,251,219,
+      210,216,164,176,181,174,165,181,177,176,168,139,122,125,117,111,115,113,111,119,113,110,113,111,
+      111,124,115,116,116,129,133,136,141,146,142,146,140,147,150,155,175,194,227,216,203,268,253,246],
+    [277,290,286,298,315,296,302,262,249,245,267,279,284,277,265,252,244,233,211,194,190,183,187,183,
+      189,191,193,202,204,248,199,278,288,210,199,172,156,151,161,149,143,154,149,149,150,153,152,148,
+      154,152,158,159,158,165,164,172,183,195,224,224,222,216,223,217,207,198,190,207,227,268,275,254],
+    [255,263,273,286,297,305,318,332,323,304,306,314,310,299,288,283,278,268,260,260,262,264,267,266,
+      270,270,253,246,236,238,236,239,236,228,215,200,175,178,183,191,218,228,248,252,235,253,260,248,
+      234,240,251,250,245,245,243,240,238,236,231,237,244,236,235,242,240,234,241,238,229,231,233,254]
+  ]},
+  TR:{origin:[-570,-240,129],ranges:[11100,5900,2800],contours:[
+    [488,296,220,173,110,113,92,105,105,120,194,124,119,127,166,194,228,264,246,222,242,342,318,298,
+      301,262,225,280,254,307,320,296,315,328,342,309,342,395,338,318,307,249,217,217,226,242,219,149,
+      200,212,227,196,177,124,100,99,104,117,178,223,311,355,225,187,164,191,254,330,272,190,306,442],
+    [173,130,107,124,159,136,119,123,136,156,164,197,211,219,208,211,241,247,244,255,255,235,228,223,
+      199,205,207,251,219,189,185,190,164,263,296,275,246,232,267,237,209,189,169,176,176,170,160,147,
+      150,145,135,134,108,114,112,139,141,145,112,120,128,123,122,126,111,117,94,95,139,163,197,221],
+    [129,136,137,146,144,148,155,155,164,168,165,178,175,184,198,209,209,222,224,208,216,212,219,202,
+      195,186,200,225,208,191,190,156,167,177,178,168,196,224,256,294,292,307,289,279,231,183,176,185,
+      190,139,139,123,101,126,130,133,141,141,152,148,127,133,126,119,110,106,108,98,106,106,100,125]
+  ]},
+  PT:{origin:[300,0,100],ranges:[13100,5900,2800],contours:[
+    [29,36,44,50,43,38,47,32,66,81,82,77,78,110,148,184,216,231,187,160,196,273,462,663,
+      742,548,524,717,714,812,784,569,433,402,417,415,410,385,401,350,309,291,315,284,329,309,261,231,
+      258,252,248,230,238,228,190,179,156,126,104,99,71,62,46,85,78,39,52,58,50,-2,6,11],
+    [56,57,73,74,73,62,58,49,71,76,87,83,87,95,98,113,105,126,161,205,202,219,220,218,
+      246,294,324,350,384,364,413,521,544,482,451,398,391,349,308,271,261,269,239,278,255,255,233,221,
+      226,190,173,189,163,151,193,163,165,158,157,151,146,142,137,124,116,95,81,99,91,100,93,58],
+    [113,108,99,65,88,112,104,88,76,77,97,103,111,116,108,107,124,123,129,146,151,153,182,170,
+      183,163,177,157,174,195,183,201,186,188,207,215,177,213,182,191,166,147,198,185,189,191,190,180,
+      202,189,159,159,202,192,134,151,157,149,141,138,111,121,134,111,119,111,105,117,114,113,111,106]
+  ]},
+  IT3:{origin:[0,0,265],ranges:[13300,6100,3400],contours:[
+    [688,788,792,770,711,897,869,761,700,919,967,762,649,425,393,444,402,569,673,729,582,842,1005,1102,
+      1112,1047,990,826,1135,1148,1162,1171,1135,1091,1040,1033,817,856,798,813,644,591,639,689,730,935,1049,1095,
+      984,887,940,895,756,697,663,541,647,664,639,751,679,533,512,624,532,607,569,635,667,541,503,605],
+    [342,348,308,384,387,324,351,255,202,195,213,249,263,252,264,270,301,311,309,337,383,410,505,560,
+      748,780,816,690,801,901,965,930,844,1024,1019,967,965,927,914,1033,1028,1005,856,845,851,749,643,802,
+      805,785,721,561,497,426,354,322,325,312,323,300,289,280,285,288,294,283,244,325,275,332,323,311],
+    [247,228,222,242,233,226,231,248,250,251,268,253,258,270,273,280,288,292,297,307,318,327,346,364,
+      383,411,427,479,479,541,512,469,534,555,585,589,500,569,500,578,616,565,529,561,467,481,450,420,
+      397,377,367,339,329,334,324,324,320,306,300,286,279,273,267,257,252,242,243,239,248,257,255,239]
+  ]},
+  US5:{origin:[700,120,480],ranges:[11800,6200,3100],contours:[
+    [586,559,525,509,528,530,476,461,392,374,416,507,495,519,510,512,400,344,362,413,453,526,564,554,
+      570,559,537,483,413,428,389,423,378,238,175,255,315,366,393,449,500,509,501,537,547,549,566,561,
+      535,512,540,545,548,581,573,578,605,602,573,549,546,587,619,603,578,612,614,589,561,528,553,575],
+    [504,509,551,555,532,420,479,480,510,444,386,442,445,365,404,400,383,356,307,289,281,242,229,214,
+      232,234,214,228,247,285,280,293,297,317,327,354,370,405,418,454,464,498,489,473,467,498,511,533,
+      557,596,525,598,607,581,605,602,623,604,546,586,610,606,604,611,562,499,475,425,496,511,514,520],
+    [447,427,404,392,381,363,403,399,384,374,354,359,351,343,355,344,361,357,368,353,350,365,365,365,
+      371,374,380,386,404,401,389,391,390,368,356,360,373,386,394,398,406,409,398,399,403,415,426,422,
+      416,409,413,424,450,463,474,499,523,532,535,529,527,534,533,523,513,485,445,421,418,427,432,431]
+  ]},
+  DE3:{origin:[620,0,100],ranges:[17900,10200,4900],contours:[
+    [227,220,254,255,257,225,274,255,222,240,234,230,202,224,244,223,300,353,421,486,427,493,505,538,
+      471,418,442,190,88,89,90,89,86,85,84,87,85,95,95,102,100,82,95,95,88,95,104,106,
+      108,108,109,105,106,101,105,105,101,98,111,103,110,113,108,112,105,111,109,112,112,123,168,217],
+    [125,121,158,234,202,168,159,163,160,175,220,254,300,315,341,342,402,453,460,372,317,233,115,111,
+      111,108,110,102,101,104,111,119,117,111,104,99,100,117,113,113,104,109,103,103,96,96,104,105,
+      106,103,111,105,100,124,124,125,109,119,105,105,103,110,117,119,111,111,119,122,124,123,122,125],
+    [125,123,121,108,120,123,125,111,118,121,123,119,120,126,122,119,121,126,126,127,122,113,105,107,
+      102,106,105,103,107,107,106,109,114,122,122,118,117,105,109,104,108,110,105,101,96,96,103,96,
+      108,106,95,97,108,114,117,104,116,104,105,105,105,104,121,121,125,124,122,123,121,105,104,118]
+  ]},
+  BE:{origin:[0,880,422],ranges:[6900,4600,3100],contours:[
+    [373,436,439,459,510,552,542,499,498,544,521,513,550,585,542,517,523,535,560,587,619,623,634,645,
+      626,609,598,594,585,564,564,555,525,515,489,494,484,492,506,511,508,520,536,552,565,572,582,575,
+      570,539,493,413,323,396,457,495,513,506,494,496,399,348,456,496,507,528,538,534,559,559,468,499],
+    [420,432,461,466,478,498,508,479,456,394,455,476,492,496,490,503,521,530,538,542,545,581,599,598,
+      595,606,597,578,552,545,550,556,557,576,573,571,578,578,576,570,580,578,588,588,577,587,565,506,
+      441,430,470,472,542,551,537,527,516,509,479,460,415,384,331,328,375,391,454,462,455,449,442,432],
+    [421,397,379,380,389,421,433,456,479,486,502,500,507,519,511,503,493,478,515,533,527,554,572,587,
+      574,557,539,519,502,487,496,500,504,511,511,516,522,523,523,546,552,519,472,468,454,446,462,490,
+      506,513,526,532,538,537,530,513,496,490,472,444,429,404,389,388,369,350,353,365,372,395,433,435]
+  ]},
+  DE:{origin:[0,-300,619],ranges:[6600,4100,2600],contours:[
+    [648,728,674,636,620,583,538,521,551,501,495,448,390,415,462,483,490,476,491,428,492,512,494,468,
+      459,465,494,504,486,472,486,498,538,547,566,573,584,596,625,623,596,585,617,574,586,630,668,579,
+      554,578,564,555,541,535,558,534,512,509,498,499,546,561,560,497,469,506,540,537,622,660,625,636],
+    [580,543,542,566,532,514,531,452,432,461,472,472,495,514,532,545,523,516,494,494,534,559,528,531,
+      538,541,528,509,501,490,482,442,445,451,464,496,499,510,519,561,574,570,568,578,571,591,614,632,
+      613,601,585,577,583,578,587,590,539,528,526,529,495,510,527,520,487,512,539,548,535,553,565,596],
+    [578,578,590,599,571,573,547,532,524,493,505,535,564,568,575,585,604,609,603,603,600,597,569,553,
+      566,606,611,589,564,559,536,501,503,504,481,486,530,550,571,611,612,620,628,641,640,621,612,599,
+      560,542,543,526,514,513,506,500,514,522,526,535,531,510,532,532,529,526,534,549,557,569,556,565]
+  ]},
+  DE2:{origin:[2100,-1750,623],ranges:[12000,9000,6600],contours:[
+    [467,505,560,462,473,477,491,493,539,576,573,498,581,553,558,523,567,595,622,629,667,621,609,583,
+      559,477,507,492,474,477,442,425,420,419,429,413,453,482,466,456,490,601,541,499,483,419,491,458,
+      449,460,516,543,521,528,534,555,603,610,580,612,614,596,599,586,637,587,574,564,525,495,510,494],
+    [508,516,493,503,512,520,528,536,542,572,564,579,598,577,609,644,659,583,595,596,653,621,604,529,
+      582,551,575,581,515,517,514,464,420,405,426,482,528,528,515,564,536,511,513,490,449,404,477,433,
+      461,451,516,537,507,484,494,539,549,565,586,621,614,553,577,586,642,622,602,582,555,553,552,528],
+    [548,563,569,552,557,527,471,482,541,535,561,597,651,611,609,625,658,612,620,631,596,550,559,523,
+      605,608,629,628,603,529,530,492,452,425,480,504,531,547,531,564,501,474,481,475,458,437,496,496,
+      510,506,508,535,532,519,517,520,467,482,480,550,608,624,639,617,615,612,601,588,575,590,552,546]
+  ]}
+}
+
+function ridgeHeight(samples,fraction){
+  const phase=fraction*samples.length,index=Math.floor(phase),weight=phase-index
+  const sample=offset=>samples[(index+offset+samples.length)%samples.length]
+  const from=sample(0),to=sample(1),start=(to-sample(-1))*.5,end=(sample(2)-from)*.5
+  return T.MathUtils.lerp(from,to,smooth(0,1,weight))+weight*(1-weight)*((1-weight)*start-weight*end)
+}
+
+function valleyMist(material,scale,sun,horizon,grassland){
+  material.customProgramCacheKey=()=>'survey-valley-mist'
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.ridgeScale={value:scale}
+    shader.uniforms.ridgeLight={value:sun}
+    shader.uniforms.ridgeHorizon={value:horizon}
+    shader.uniforms.openSlope={value:grassland}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform float ridgeScale;
+      uniform vec3 ridgeLight;
+      varying vec3 ridgeSample;
+      varying float ridgeVisibility;
+      uniform vec3 ridgeHorizon;`).replace('#include <color_vertex>',`#include <color_vertex>
+      vec3 ridgeRay=((modelMatrix*vec4(position,1.)).xyz-cameraPosition)*ridgeScale;
+      float ridgeRange=max(1.,length(ridgeRay));
+      float floorMist=1.-smoothstep(-140.,130.,cameraPosition.y+.57*ridgeRay.y);
+      float forwardHaze=pow(max(0.,dot(ridgeRay/ridgeRange,ridgeLight)),6.);
+      float extinction=1.-exp(-ridgeRange*(.000039+floorMist*.000087+forwardHaze*.000064));
+      vec3 scatter=ridgeHorizon+forwardHaze*vec3(.27,.185,.08);
+      ridgeSample=position*ridgeScale;
+      ridgeVisibility=1.-extinction;
+      vColor.rgb=mix(vColor.rgb,scatter,extinction);`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform vec3 openSlope;
+      varying vec3 ridgeSample;
+      varying float ridgeVisibility;
+      float ridgeGrain(vec2 spot){
+        vec3 seed=fract(spot.xyx*vec3(.1031,.103,.0973));
+        seed+=dot(seed,seed.yzx+33.33);
+        return fract((seed.x+seed.y)*seed.z);
+      }`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 ridgeCoords=vec2(ridgeSample.x*.81-ridgeSample.z*.58,ridgeSample.y+ridgeSample.z*.18);
+      float pixelWidth=max(.5,length(fwidth(ridgeCoords)));
+      vec2 band=ridgeCoords/8.;
+      vec2 cell=floor(band),blend=smoothstep(vec2(0.),vec2(1.),fract(band));
+      float grain=mix(mix(ridgeGrain(cell),ridgeGrain(cell+vec2(1.,0.)),blend.x),
+        mix(ridgeGrain(cell+vec2(0.,1.)),ridgeGrain(cell+1.),blend.x),blend.y);
+      float scaleFade=(1.-smoothstep(3.,12.,pixelWidth))*ridgeVisibility;
+      float meadow=sin(ridgeCoords.x*.015+sin(ridgeCoords.y*.027))*cos(ridgeCoords.y*.019+sin(ridgeCoords.x*.057));
+      float clearing=smoothstep(.35,.79,meadow+scaleFade*(grain-.5)*.24)*(1.-smoothstep(24.,86.,pixelWidth));
+      diffuseColor.rgb=mix(diffuseColor.rgb,openSlope,clearing*.21*ridgeVisibility);
+      diffuseColor.rgb*=1.+(grain-.5)*.14*scaleFade;`)
+  }
+}
+
+const montereyFoothills=[
+  [2,32,53,39,28,23,21,20,20,7,-8,-23,-13,-1,7,7,8,6,4,-2,-9,4,13,25,25,30,19,12,-4,-31,-50,-65,-64,-52,-60,-61,-43,-18,-10,-8,-3,-14,-51,-24,2,-12,-11,-9,-20,-8,-12,-14,-13,-19,-38,-53,-65,-52,-42,-38,-38,-53,-46,-35,-7,15,35,36,15,-18,-20,-11],
+  [-8,23,33,34,24,20,35,27,18,8,-1,-17,-30,-26,-32,-29,-27,-26,-22,-16,-5,10,22,9,-15,-23,-34,-29,-16,-9,-39,-50,-64,-77,-77,-51,-24,-37,-41,-39,-20,-40,-62,-36,-27,-41,-43,-47,-35,-19,-27,-39,-29,-38,-42,-54,-73,-61,-47,-32,-41,-64,-60,-57,-47,-27,2,29,26,-2,-26,-33],
+  [-27,-12,17,29,5,3,22,18,16,5,-10,-23,-36,-32,-25,-22,-22,-11,-1,-14,2,6,19,26,8,-17,-33,-47,-46,-29,-41,-38,-47,-69,-87,-62,-36,-45,-70,-52,-44,-53,-76,-56,-57,-62,-27,-25,-16,-43,-43,-51,-31,-33,-46,-74,-79,-81,-78,-78,-70,-44,-24,-19,-29,-30,-30,1,31,-2,-26,-48],
+  [-46,-20,12,15,-9,-1,24,20,13,5,-4,-23,-41,-2,6,-5,-6,12,-5,2,13,12,20,24,0,4,6,-27,-60,-61,-61,-48,-70,-77,-76,-86,-67,-56,-89,-77,-79,-56,-86,-75,-77,-64,-48,-28,-37,-65,-67,-53,-30,-34,-28,-45,-45,-69,-68,-83,-47,-68,-57,-42,-34,-16,11,2,21,26,-8,-54],
+  [-65,-41,-15,-1,-27,-14,16,43,40,19,5,-29,-36,-1,9,5,10,12,-9,3,23,29,31,38,22,2,-20,-36,-29,-62,-75,-81,-88,-80,-77,-106,-82,-77,-97,-93,-91,-83,-90,-95,-80,-72,-56,-54,-61,-77,-88,-55,-51,-66,-54,-39,-63,-50,-52,-49,-97,-50,-35,-30,-28,-9,-14,-3,9,10,-9,-44],
+  [-77,-67,-29,-15,-40,-28,8,40,16,-2,-16,-30,-46,0,1,2,15,19,9,-1,23,42,43,41,39,19,10,-12,-18,-31,-60,-88,-92,-76,-89,-107,-88,-108,-107,-110,-108,-107,-104,-103,-94,-96,-82,-69,-82,-91,-97,-86,-75,-86,-75,-83,-91,-81,-73,-58,-38,-96,-65,-36,-19,-52,-48,-18,-4,-7,0,-35],
+  [-74,-75,-41,-37,-53,-18,23,13,12,10,-11,-30,-49,-7,8,8,11,23,25,9,21,41,48,43,33,13,22,6,-19,-46,-68,-87,-97,-91,-91,-113,-116,-114,-110,-81,-64,-75,-102,-81,-57,-86,-86,-71,-72,-73,-94,-103,-105,-100,-88,-104,-107,-107,-83,-81,-40,-80,-64,-60,-35,-74,-60,-22,4,-9,-32,-52],
+  [-87,-77,-55,-57,-45,-8,12,-18,-9,-1,-24,-40,-52,-7,1,-9,-6,18,25,10,19,24,33,31,23,8,10,-3,-17,-48,-60,-97,-101,-104,-113,-117,-110,-80,-95,-93,-56,-48,-96,-80,-37,-75,-75,-64,-54,-69,-68,-88,-79,-109,-112,-116,-121,-120,-115,-84,-62,-114,-91,-75,-53,-79,-60,-53,-14,-41,-66,-64]
+]
+
+const watkinsFoothills=[
+  [-37,-18,-3,6,14,18,20,17,16,15,11,9,7,5,3,0,-3,-6,-9,-10,-11,-13,-17,-17,-19,-24,-24,-31,-41,-54,-49,-44,-41,-39,-40,-37,-33,-25,-22,-17,-14,-9,-6,-5,-5,-5,-7,-8,-7,-7,-1,1,4,8,14,19,21,25,26,26,23,19,18,16,12,11,6,2,-4,-10,-19,-27],
+  [-47,-25,-12,0,9,12,13,12,10,9,5,0,0,-4,-8,-11,-16,-19,-20,-20,-21,-21,-20,-20,-21,-22,-25,-25,-24,-34,-58,-55,-51,-52,-46,-43,-36,-30,-25,-20,-14,-12,-13,-12,-11,-14,-14,-17,-14,-12,-6,-2,5,17,26,29,32,35,38,38,33,31,29,22,14,3,-9,-7,-8,-13,-21,-33],
+  [-54,-35,-16,-7,-3,0,2,2,3,-1,-6,-11,-14,-19,-25,-28,-28,-29,-30,-32,-33,-35,-34,-35,-34,-32,-28,-24,-31,-56,-74,-69,-67,-61,-56,-52,-46,-35,-27,-18,-15,-17,-18,-19,-24,-27,-27,-27,-19,-19,-11,2,17,32,35,38,42,44,42,42,43,43,38,30,21,12,-1,-11,-30,-25,-28,-37],
+  [-67,-40,-31,-24,-20,-14,-13,-4,-4,-8,-17,-24,-31,-33,-37,-36,-34,-32,-31,-35,-42,-49,-51,-46,-48,-49,-51,-56,-70,-75,-88,-91,-82,-71,-68,-62,-54,-42,-28,-26,-28,-32,-31,-30,-34,-37,-34,-35,-33,-27,-15,0,10,19,26,26,32,37,39,39,41,34,32,26,21,12,-1,-15,-33,-41,-43,-48],
+  [-63,-51,-50,-49,-39,-34,-26,-19,-15,-12,-27,-35,-42,-48,-54,-42,-36,-33,-37,-47,-50,-55,-64,-63,-64,-67,-73,-84,-84,-85,-86,-90,-101,-92,-87,-85,-73,-64,-48,-44,-47,-49,-52,-47,-42,-48,-42,-42,-42,-31,-22,-15,-4,1,8,14,21,25,30,28,25,20,10,6,8,6,-6,-21,-42,-59,-65,-67],
+  [-82,-72,-75,-71,-66,-59,-42,-31,-25,-29,-39,-53,-58,-67,-50,-46,-42,-45,-53,-63,-72,-78,-81,-75,-70,-75,-88,-92,-86,-85,-87,-91,-107,-108,-108,-103,-97,-95,-78,-65,-65,-65,-64,-65,-57,-45,-57,-47,-45,-42,-32,-24,-18,-8,-3,4,12,18,26,30,27,15,-6,-13,-22,-27,-31,-49,-60,-70,-75,-88],
+  [-98,-107,-106,-103,-93,-86,-72,-62,-56,-53,-63,-75,-81,-65,-46,-49,-55,-66,-79,-88,-95,-91,-89,-82,-77,-87,-99,-97,-93,-88,-88,-91,-99,-123,-121,-116,-112,-110,-99,-82,-79,-74,-71,-74,-66,-55,-56,-58,-54,-45,-42,-35,-26,-20,-16,3,13,22,30,34,28,19,10,-1,-19,-43,-62,-66,-75,-83,-84,-101],
+  [-116,-120,-124,-127,-124,-116,-108,-95,-83,-79,-85,-99,-90,-78,-72,-72,-85,-107,-113,-105,-104,-109,-103,-99,-102,-104,-111,-107,-100,-92,-87,-88,-96,-110,-123,-132,-129,-114,-106,-88,-79,-79,-78,-86,-74,-68,-68,-69,-66,-55,-45,-44,-29,-18,-1,21,30,36,39,40,39,33,29,16,0,-22,-58,-82,-89,-105,-111,-113]
+]
+
+function surveyedHills(scene,land,settings,noise,survey,sun,track){
+  const columns=settings.quality>.8?576:288,rows=settings.quality>.8?28:15
+  const watkins=track.id==='US5',source=watkins?watkinsFoothills:montereyFoothills
+  const [centerEast,centerSouth,datum]=watkins?[375,505,480.57]:survey.origin
+  const pitch=watkins?200:150,distance=900+(source.length-1)*pitch
+  const positions=[],colors=[],indices=[],ground=valleySurveys[track.id]
+  const grass=new T.Color(watkins?0x869954:0xb29460),scrub=new T.Color(watkins?0x354f36:0x535f39),color=new T.Color()
+  const trees=landUse(track,'rows')
+  for(let column=0;column<=columns;column++){
+    const phase=column/columns,east=Math.sin(phase*tau),south=Math.cos(phase*tau)
+    const radial=source.map(contour=>ridgeHeight(contour,phase))
+    const crest=ridgeHeight(survey.contours[2],phase)-datum
+    let inset=630
+    while(inset<distance-184&&land.clearance(centerEast+east*inset,centerSouth+south*inset)<606**2)inset+=14
+    const anchor=land.groundAt(centerEast+east*inset,centerSouth+south*inset)
+    for(let row=0;row<=rows;row++){
+      const ratio=row/rows,radius=T.MathUtils.lerp(inset,distance,ratio)
+      const worldEast=centerEast+east*radius,worldSouth=centerSouth+south*radius
+      const wide=noise(worldEast,worldSouth,171),detail=noise(worldEast,worldSouth,53)
+      const cover=trees(worldEast,worldSouth,smooth(.26,.68,wide))
+      const local=meadowHeight(ground.rows,worldEast/ground.pitch+ground.originX,worldSouth/ground.pitch+ground.originZ)
+      const departure=smooth(0,129,radius-inset),summit=smooth(.1,1,ratio)
+      const sample=Math.max(0,(radius-900)/pitch),start=Math.min(radial.length-2,Math.floor(sample))
+      const floor=T.MathUtils.lerp(radial[start],radial[start+1],smooth(0,1,sample-start))
+      const slope=T.MathUtils.lerp(local,floor,smooth(780,980,radius))
+      const horizon=watkins?slope:T.MathUtils.lerp(slope,Math.max(crest,slope),smooth(.79,1,ratio))
+      const fold=((wide-.5)*9+(detail-.5)*11)*departure*(1-summit*.58)
+      const seam=radius-inset<75?land.groundAt(worldEast,worldSouth)-.78:anchor
+      const base=T.MathUtils.lerp(seam,anchor,smooth(0,73,radius-inset))
+      const level=T.MathUtils.lerp(base,horizon,departure)+fold
+      positions.push(worldEast,level,worldSouth)
+      color.copy(grass).lerp(scrub,smooth(.17,.95,cover+(detail-.5)*.58))
+      color.multiplyScalar(.76+detail*.35).toArray(colors,colors.length)
+      if(row&&column){
+        const site=column*(rows+1)+row
+        indices.push(site,site-1,site-rows-1,site-1,site-rows-2,site-rows-1)
+      }
+    }
+  }
+  const meshGeometry=geometry(positions,colors,indices)
+  meshGeometry.computeVertexNormals()
+  const normal=new T.Vector3()
+  for(let index=0;index<meshGeometry.attributes.position.count;index++){
+    normal.fromBufferAttribute(meshGeometry.attributes.normal,index)
+    const ratio=(index%(rows+1))/rows
+    const light=normal.dot(sun)*Math.sign(normal.y)
+    color.fromBufferAttribute(meshGeometry.attributes.color,index)
+    color.multiplyScalar(.47+.62*Math.max(light,0)).lerp(scene.fog.color,.51+.17*ratio)
+    meshGeometry.attributes.color.setXYZ(index,color.r,color.g,color.b)
+  }
+  const mesh=new T.Mesh(meshGeometry,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false}))
+  mesh.renderOrder=-18
+  scene.add(mesh)
+}
+
+function ridges(scene,path,settings,noise,land){
+  const {track,points}=path
+  if((track.city&&track.id!=='MC'&&track.id!=='RU')||track.id==='CN'||settings.wet)return
+  const alpine=['AT','A02','IT'].includes(track.id),hilly=track.region==='hill'
+  const profiles={
+    A01:{height:0.048,direction:-0.62,exposure:0.22,snow:false},
+    A02:{height:0.255,direction:0.43,exposure:0.86,snow:true},
+    A03:{height:0.062,direction:1.04,exposure:0.48,snow:false},
+    MC:{height:0.278,direction:-2.38,exposure:0.88,snow:false},
+    BE:{height:0.142,direction:0.78,exposure:0.79,snow:false},
+    DE:{height:0.153,direction:-0.32,exposure:0.74,snow:false},
+    DE2:{height:0.195,direction:-0.32,exposure:0.75,snow:false},
+    AT:{height:0.068,direction:1.30,exposure:0.78,snow:false},
+    IT:{height:0.018,direction:-1.57,exposure:0.64,snow:false},
+    PT:{height:0.154,direction:-0.77,exposure:0.7,snow:false},
+    PT2:{height:0.094,direction:0.42,exposure:0.83,snow:false},
+    NL:{height:0.064,direction:0.3,exposure:0.49,snow:false},
+    BH:{height:0.043,direction:1.6,exposure:0.61,snow:false},
+    QA:{height:0.019,direction:0.74,exposure:0.46,snow:false},
+    AE:{height:0.028,direction:-1.32,exposure:0.33,snow:false},
+    JP:{height:0.023,direction:.18,exposure:0.68,snow:false},
+    RU:{height:.05,direction:.19,exposure:.85,snow:false},
+    GB:{height:0.044,direction:1.8,exposure:0.36,snow:false},
+    FR:{height:0.053,direction:0.72,exposure:0.45,snow:false},
+    SA:{height:0.045,direction:0.36,exposure:0.3,snow:false},
+    MX:{height:0.019,direction:-1.13,exposure:0.48,snow:false},
+    AR:{height:0.012,direction:.46,exposure:.25,snow:false},
+    BR2:{height:.17,direction:-.31,exposure:.83,snow:false},
+    US5:{height:.094,direction:-.34,exposure:.57,snow:false},
+    US7:{height:.004,direction:0,exposure:.11,snow:false},
+    DE3:{height:.052,direction:-1.49,exposure:.66,snow:false},
+    FR3:{height:.042,direction:.66,exposure:.36,snow:false}
+  }
+  const profile=profiles[track.id]??{
+    height:alpine?0.21:hilly?0.162:track.desert?0.073:track.region==='coast'?0.064:0.087,
+    direction:track.index*0.436,exposure:track.region==='coast'?0.48:0.71,snow:alpine
+  }
+  const altitude=profile.height,monaco=track.id==='MC',sandy=track.desert||track.id==='NL'
+  const woodland=['DE','DE2','DE3','BE','JP','MY','BR2','US5','US8','AT'].includes(track.id)
+  const range=({MX:59400,IT:33800,JP:20200,RU:43700,AT:16600})[track.id]
+  const panorama=range?mountainSurvey(track):null
+  const coastal=track.region==='coast'||track.id==='JP'||track.id==='RU'
+  const terrainColors={
+    US9:[0x6a7046,0xb79962,0xb6a58d],
+    MY:[0x496e54,0x8d9b5a,0x9d8169],BR:[0x637664,0x969a76,0x947e71],
+    FR2:[0x697557,0xaaa477,0xb5aba0],PT2:[0x657858,0xb0a770,0xa09280],
+    IT2:[0x657756,0xa7a369,0x9d896e],
+    GB:[0x607862,0x93a472,0x9b958b],FR3:[0x798265,0xafaa72,0x9e9886],
+    PT:[0x857e5d,0xb8a06d,0xaf9471],IT3:[0x667559,0xa1a06d,0x848284],
+    HU:[0x617b62,0x9c9a68,0x868479],TR:[0x687c63,0xb6a574,0x9e927e],
+    ZA:[0x79795d,0xaf9460,0xa58564],US:[0x738362,0xafaa75,0x998b79],ES:[0x727960,0xbcab78,0xab9380]
+  }[track.id]
+  const tone=terrainColors?.[0]??(sandy?0xb29a76:woodland?0x536f69:monaco?0x7c8984:0x798fa2)
+  const grassland=new T.Color(terrainColors?.[1]??0x829065)
+  const exposedRock=new T.Color(terrainColors?.[2]??0x848284)
+  const across=Math.cos(profile.direction),along=Math.sin(profile.direction)
+  const layers=[],columns=settings.quality<=0.8?384:768,rows=settings.quality<=0.8?4:6
+  const panoramaShift=panorama?new T.Vector3():null
+  const bounds=new T.Box3().setFromPoints(points),center=bounds.getCenter(new T.Vector3())
+  const survey=ridgeSurveys[track.id]
+  if(survey)center.set(survey.origin[0],0,survey.origin[1])
+  const stretch=Math.max(1,Math.hypot(bounds.max.x-center.x,bounds.max.z-center.z))
+  const sun=(scene.userData.sunOffset?.clone()??new T.Vector3(75,51,-31)).normalize()
+  const terrainDetail=settings.quality>.8&&(alpine||woodland||hilly||monaco||range||survey)
+  const color=new T.Color()
+  for(let layer=0;layer<3;layer++){
+    if((track.id==='US9'||track.id==='US5')&&layer===2){
+      surveyedHills(scene,land,settings,noise,survey,sun,track)
+      if(track.id==='US9')continue
+    }
+    const positions=[],colors=[],indices=[],radius=(survey?1770:1890)-410*layer
+    const distance=survey?.ranges[layer]
+    const offsets=panorama&&layer===0?[]:null
+    const steps=(panorama&&layer===0)||(survey&&terrainDetail&&layer===2)?columns*2:columns
+    const heights=survey?Float32Array.from({length:steps},(_,index)=>ridgeHeight(survey.contours[layer],index/steps)):null
+    const bottom=new T.Color(scene.fog.color),crest=tint(0xb1c1ca,tone,layer*0.47)
+    const snow=new T.Color(0xe0e4e4)
+    for(let column=0;column<=steps;column++){
+      const angle=column*tau/steps,east=Math.sin(angle),south=Math.cos(angle)
+      const ridge=scale=>noise(east*1240+layer*1671,south*1240-layer*493,scale)
+      const crag=survey?0:1-Math.abs(2*ridge(124)-1)
+      const azimuth=Math.atan2(east,south)-profile.direction
+      const broad=ridge(176),fold=ridge(62)
+      const massif=Math.cos(azimuth*2+broad*1.7),saddle=Math.sin(azimuth*5+fold*2.4)
+      const ridgeline=0.54+Math.max(0,massif)*0.3+saddle*0.055
+      const shape=survey?0:sandy?0.3+ridge(560)*0.27+broad*0.19+fold*0.063+Math.sin(azimuth*7+broad*1.8)*0.091:
+        0.14+ridge(560)*0.28+broad*0.16+fold*0.105+ridge(19)*0.052+ridge(5)*(woodland?0.043:0.022)+crag*(profile.snow?0.29:0.13)+ridgeline*(profile.exposure*0.39)
+      const facing=east*across+south*along
+      const exposure=monaco?0.022+profile.exposure*smooth(-0.4,0.71,facing):coastal?0.1+profile.exposure*smooth(-0.66,0.38,facing):alpine?.55+profile.exposure*.53*smooth(-.76,.76,facing):0.58+profile.exposure*0.42
+      const skyline=panorama&&layer===0?panorama(east,south):null
+      const summit=skyline?.height??0
+      const shift=skyline?(radius/skyline.distance-radius/range)*smooth(.009,.025,summit):0
+      const level=survey?(heights[column%steps]-survey.origin[2]+(fold-.5)*13+(ridge(5)-.5)*8)/distance:
+        Math.max(altitude*shape*(1-layer*0.22)*exposure,summit*(.978+.042*fold))
+      const lateral=south*sun.x-east*sun.z,front=-east*sun.x-south*sun.z
+      const grade=survey&&terrainDetail?(heights[(column+3)%steps]-heights[(column-3+steps)%steps])*steps/(6*tau*distance):0
+      const slope=terrainDetail?(ridge(47)-.5)*1.34+(broad-.5)*.68-T.MathUtils.clamp(grade*1.5,-.95,.95):0
+      for(let row=0;row<=rows;row++){
+        const ratio=row/rows,detail=noise(east*1312+ratio*84,south*1231+ratio*61,24)
+        const ravine=terrainDetail?noise(east*1710+ratio*slope*103,south*1710+ratio*slope*57,36):.5
+        const ridgeFace=slope+(ravine-.5)*.53
+        const light=(front*.54+lateral*ridgeFace+sun.y*.8)/Math.hypot(1,ridgeFace)
+        const relief=0.66+detail*0.31
+        const haze=smooth(0.02,0.77,ratio)*(1-layer*0.031)
+        color.copy(bottom).lerp(crest,haze*relief)
+        if(survey&&terrainDetail){
+          const exposed=smooth(.22,.84,Math.abs(grade)+(detail-.5)*.28)
+          color.lerp(exposedRock,exposed*haze*(.17+.095*layer))
+        }
+        if(profile.snow&&layer===0){
+          const height=ratio*shape*exposure+(detail-.5)*.14+(ravine-.5)*.13
+          const cover=smooth(track.id==='A02'?.48:.74,track.id==='A02'?.72:.97,height)
+          color.lerp(snow,cover*(track.id==='A02'?.84:.67)*(1-.37*Math.abs(slope)))
+        }
+        if(summit>.015){
+          const height=level*ratio,stone=smooth(.014,.048,height)
+          const cap=smooth(skyline.snow-.003,skyline.snow+.007,height+(detail-.5)*.005)
+          color.multiplyScalar(1-.14*stone)
+          color.lerp(snow,cap*.69)
+        }
+        if(terrainDetail){
+          const shadow=smooth(.04,.82,.48-light)*(1-ravine*.44)*haze
+          const brightness=1+.078*haze*Math.max(0,light)-shadow*.18
+          color.r*=brightness-shadow*.052;color.g*=brightness;color.b*=brightness+shadow*.07
+        }
+        positions.push(east*radius,(level*ratio-(survey?.14:.049)*(1-ratio))*radius,south*radius)
+        if(offsets)offsets.push(shift)
+        colors.push(color.r,color.g,color.b)
+        if(column&&row){
+          const site=column*(rows+1)+row
+          indices.push(site,site-1,site-rows-1,site-1,site-rows-2,site-rows-1)
+        }
+      }
+    }
+    const mesh=new T.Mesh(geometry(positions,colors,indices),new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false,depthWrite:!survey}))
+    if(survey&&terrainDetail)valleyMist(mesh.material,distance/radius,sun,scene.fog.color,grassland)
+    if(offsets){
+      mesh.geometry.setAttribute('mountainParallax',new T.Float32BufferAttribute(offsets,1))
+      mesh.material.customProgramCacheKey=()=>'mountain-parallax'
+      mesh.material.onBeforeCompile=shader=>{
+        shader.uniforms.panoramaShift={value:panoramaShift}
+        shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+          attribute float mountainParallax;
+          uniform vec3 panoramaShift;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+          transformed+=panoramaShift*mountainParallax;`)
+      }
+    }
+    const parallax=survey?radius/distance:range&&layer===0?radius/range:Math.min(0.043+0.069*layer,radius*(0.038+layer*0.044)/stretch)
+    mesh.renderOrder=-20+layer;scene.add(mesh);layers.push([mesh,parallax,survey||range&&layer===0?parallax:0.12+0.14*layer])
+  }
+  const update=scene.userData.update
+  scene.userData.update=sim=>{
+    update?.(sim)
+    panoramaShift?.set(center.x-sim.x,center.y-sim.y,center.z-sim.z)
+    for(const [layer,parallax,vertical] of layers){
+      const elevation=survey?(center.y-sim.y)*vertical:T.MathUtils.clamp((center.y-sim.y)*vertical,-29,29)
+      layer.position.set(sim.x+(center.x-sim.x)*parallax,sim.y+elevation,sim.z+(center.z-sim.z)*parallax)
+    }
+  }
+}
+
+export function terrain(scene,path,settings){
+  const noise=field(13349+path.track.index*713)
+  const group=zones(scene,settings),land=hills(scene,path,settings,noise,group)
+  if(path.track.id==='US9')scene.userData.fitLagunaCrossings?.(land.groundAt)
+  cuttings(path,land,settings)
+  if(path.track.id==='BE'||path.track.id==='IT')streamBed(scene,land,settings)
+  cityscape(scene,land,path,settings)
+  if(path.track.id==='US9')speedwayParking(scene,land,settings,true)
+  if(path.track.id==='US9'&&settings.quality>.8)corkscrewGrass(scene,land,settings,noise)
+  if(path.track.id==='US8'){
+    speedwayParking(scene,land,settings)
+    speedwayRails(scene,land)
+  }
+  if(land.castle)nurburgVillage(land,settings)
+  woodland(scene,group,land,settings,path.track)
+  if(path.track.id!=='MC')skyline(scene,land,path.track)
+  if(!land.marina)harbor(scene,land,settings)
+  ridges(scene,path,settings,noise,land)
+}

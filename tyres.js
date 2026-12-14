@@ -1,0 +1,898 @@
+import {clamp,wrap} from './catalog.js'
+import {electricDemand,hybridDemand,distributePower,accountPower,motorWheelPower} from './energy.js'
+import {transmission,boostFactor,frontDrive} from './transmission.js'
+import {brakeSystem,brakeCapacity,brakeCooling} from './brakes.js'
+import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
+import {shelter} from './weather-cover.js'
+import {steeringTravel,steeringLock} from './steering.js'
+
+const gravity=9.81
+const degrees=Math.PI/180
+const alignment={
+  F:[-3.1,-1.8,6.2,0.4,0.31],P:[-2.8,-2.1,6.5,0.36,0.31],G:[-3.2,-2.4,7,0.35,0.29],
+  C:[-1.8,-1.4,4.2,0.28,0.24],R:[-1.6,-1.1,5.7,0.18,0.16],H:[-1.5,-1.7,6.6,0.32,0.29],
+  S:[-1.2,-1.5,6.2,0.29,0.26],D:[-0.9,-1.3,5.6,0.23,0.25],E:[-1.1,-1.4,6.3,0.26,0.25],
+  U:[-0.7,-1.1,5.9,0.22,0.2],B:[-0.6,-1.1,4.5,0.17,0.16],
+  33:[-2.1,-1.9,6.8,0.35,0.29],60:[-1.5,-1.7,6.6,0.33,0.28]
+}
+const healthy={front:0,rear:0,left:0,right:0,total:0}
+const condition=sim=>sim.settings.damage===false?healthy:sim.damage
+export const dragPenalty=damage=>0.23*damage.front+0.12*damage.rear+0.08*damage.total
+const axleLoads=[
+  43.3,45.4,45.7,43.8,45.2,42.5,46.2,46.9,47.1,47.7,
+  46.8,43.6,42.1,41.7,42.2,39.8,48.3,49.2,43.1,42.5,
+  52.4,43.5,51.2,42.4,44.7,42.1,44.3,44.9,41.0,43.2,
+  43.7,42.1,48.4,39.8,42,44.2,53.8,51.2,41.7,51.6,
+  56.4,57.5,59.2,60.2,52.7,55.8,53.1,50.4,48.2,48.1,
+  46.3,49.2,56.1,54.8,53.2,61.2,60.7,62.1,61.7,60.6,
+  39.4
+]
+const cgHeights={F:0.297,P:0.31,G:0.346,H:0.359,C:0.373,S:0.37,R:0.392,E:0.306,U:0.405,D:0.376,B:0.389}
+const brakingGrip={33:0.922,37:0.881,39:0.827,44:0.829,45:0.855,46:0.8,48:0.854,51:1.038,52:1.19,53:0.904,55:0.881,56:1.069,57:0.935,60:0.993}
+const lateralGrip={33:1.016,37:1.063,39:0.94,44:1.15,46:1.14,48:1.10,51:0.99,52:1.23,53:1.25,55:1.20,56:1.166,57:1.055,60:1.085}
+const gtTorque=[[0,180],[1500,304],[3200,367],[4600,414],[5700,451],[6300,465],[7100,459],[8000,447],[8500,434],[9000,392]]
+const italiaTorque=[[0,165],[1600,344],[3250,432],[4600,478],[5600,516],[6000,532],[6900,540],[7800,498],[8500,468],[9000,445]]
+const f1Torque=[[0,226],[1350,391],[2250,516],[3200,559],[4050,602],[4750,634],[5600,651],[6300,639],[6900,621],[7400,595],[7500,583]]
+const engines={
+  11:[0.904,1.016,[[0,126],[1600,277],[2950,387],[4350,479],[5300,543],[6200,590],[6750,608],[7300,606],[7850,597],[8400,579],[9000,546]]],
+  27:[0.836,1,[[0,460],[1050,842],[1700,1240],[2250,1600],[5500,1600],[6500,1595],[7000,1600],[7100,1582]]],
+  31:[0.919,1,f1Torque],
+  33:[0.823,1,gtTorque],
+  34:[0.783,1.094,italiaTorque],
+  36:[0.891,1.173,[[0,198],[1300,303],[2150,451],[3000,580],[3600,652],[5250,652],[6100,642],[6800,620],[7100,574]]],
+  37:[0.865,1.114,[[0,186],[950,285],[1520,432],[1800,500],[5000,500],[5500,489],[6100,446],[6500,418],[7000,375]]],
+  38:[0.868,1.013,[[0,99],[1700,181],[2600,223],[3900,258],[5300,278],[6100,292],[6600,304],[7300,269],[8000,239],[8450,207]]],
+  39:[0.799,0.971,[[0,81],[1200,133],[2400,171],[3400,193],[4000,205],[5100,199],[6200,191],[7000,184],[7500,166]]],
+  44:[0.86,1.28,[[0,185],[1200,329],[1900,490],[2750,650],[5400,650],[6250,573],[6900,505],[7200,461]]],
+  45:[0.77,1.17,[[0,208],[1100,465],[1900,752],[2300,850],[4500,850],[5250,823],[6000,738],[6500,671],[6800,614]]],
+  46:[0.75,1.26,[[0,382],[1200,634],[2400,803],[3600,894],[4800,868],[5600,824],[6500,722],[6600,699]]],
+  52:[0.84,0.95,[[0,214],[1100,481],[1800,705],[2250,850],[4500,850],[5300,824],[6000,761],[6500,685],[6800,627]]],
+  53:[0.808,1.25,[[0,228],[1100,481],[1800,705],[2300,850],[4500,850],[5300,835],[6000,772],[6500,702],[6800,641]]],
+  55:[0.747,1.327,[[0,105],[1200,196],[1800,275],[2600,420],[4000,420],[5400,395],[6500,357],[7000,324]]],
+  56:[0.87,1.10,[[0,123],[1000,209],[1600,370],[4000,370],[5000,336],[5800,295],[6500,265],[6700,244]]],
+  57:[0.862,1.125,[[0,111],[1000,214],[1450,300],[4500,300],[5000,286],[5650,253],[6200,231],[6500,207]]],
+  60:[0.85,1,[[0,175],[1500,296],[3200,365],[4600,411],[5700,449],[6100,470],[7100,457],[7900,442],[8400,426.3],[9000,384]]]
+}
+
+function torqueAt(curve,rpm){
+  for(let index=1;index<curve.length;index++){
+    const [end,high]=curve[index]
+    if(rpm>end)continue
+    const [start,low]=curve[index-1]
+    return low+(high-low)*(rpm-start)/(end-start)
+  }
+  return 0
+}
+
+const atmosphereKPa=101.325
+const slickStartPsi={
+  AU:[25.5,22],CN:[26.5,23],JP:[24.5,23.5],BH:[23,21],SA:[25.5,21.5],US2:[24.5,21.5],
+  IT2:[24.5,22.5],MC:[20,19],ES:[26,22],CA:[23.5,20.5],AT:[22.5,20],GB:[26.5,23.5],
+  BE:[26.5,24.5],HU:[22,20],NL:[25,22.5],IT:[25.5,23.5],AZ:[27,26],SG:[22,20],
+  US:[24,22],MX:[23.5,21],BR:[25,23],US3:[28,26],QA:[28,23.5],AE:[23.5,21.5]
+}
+const hotPressures={F:[192,181],P:[196,190],G:[188,188],C:[183,183],R:[210,200],H:[258,264],S:[257,263],D:[266,264],E:[284,286],U:[271,279],B:[256,247]}
+
+function tyreCharge(car,trackId,front,wet,optimum,ambient){
+  const gasTemp=ambient+0.48*(optimum-15-ambient)
+  const hotTemp=ambient+0.56*(optimum-ambient)+1
+  const cup=car.id===33||car.id===60||car.id===61
+  const startPsi=!wet&&[1,2,4].includes(car.id)?slickStartPsi[trackId]?.[front?0:1]:null
+  const nominal=cup?250:(hotPressures[car.type]??hotPressures.S)[front?0:1]
+  const charge=startPsi?(startPsi*6.894757293+atmosphereKPa)/(gasTemp+273.15):(nominal+atmosphereKPa)/(hotTemp+273.15)
+  const startPressureKPa=charge*(gasTemp+273.15)-atmosphereKPa
+  return {gasTemp,charge,startPressureKPa,hotPressureKPa:charge*(hotTemp+273.15)-atmosphereKPa,
+    leakRate:0,lostCharge:0,pressureLoss:0}
+}
+
+export function footprint(wheel){
+  const kelvin=wheel.gasTemp+273.15
+  const nominal=wheel.charge*kelvin-atmosphereKPa
+  wheel.pressureLoss=wheel.leakRate?clamp(wheel.lostCharge*kelvin/nominal,0,0.84):0
+  wheel.pressureKPa=nominal*(1-wheel.pressureLoss)
+  const support=wheel.pressureKPa+wheel.hotPressureKPa*(0.09+0.074*wheel.load/wheel.staticLoad)
+  const width=wheel.treadWidth*0.84
+  wheel.contactArea=Math.min(wheel.load/(support*1000),width*wheel.radius*0.66)
+  wheel.contactLength=wheel.contactArea/width
+  wheel.rollingRadius=wheel.radius*(1-0.075*wheel.pressureLoss**2*clamp(wheel.load/wheel.staticLoad,0,1.2))
+}
+
+export function chassis(car,wet,trackId){
+  const gt3=car.id===33,competition='FPGRC'.includes(car.type),formula=car.type==='F'
+  const platform=car.id===61?60:car.id
+  const [efficiency,longitudinalGrip,torque]=engines[platform]??[0.897,1,null]
+  const frontShare=(axleLoads[platform]??50)*0.01
+  const touring=platform===60
+  const cg=gt3?0.468:touring?0.464:car.id===34?0.445:car.height*(cgHeights[car.type]??0.367)
+  const trackFront=car.wheels?.[0][0]??car.width-(formula?0.32:0.324)
+  const trackRear=car.wheels?.[1][0]??car.width-(formula?0.40:0.324)
+  const optimum=wet?57:competition?83:gt3?78:touring?73:64
+  const roadTemperature=wet?19:31
+  const [frontCamber,rearCamber,caster,frontGain,rearGain]=alignment[platform]??alignment[car.type]??alignment.S
+  const wheels=[]
+  for(const front of [true,false])for(const side of [-1,1]){
+    const load=car.mass*gravity*(front?frontShare:1-frontShare)/2
+    const offset=(front?trackFront:trackRear)*side/2
+    const arm=car.base*(front?1-frontShare:-frontShare)
+    const radius=car.wheels?.[front?0:1][2]??car.wheelRadius??(formula?0.36:car.type==='U'?0.404:car.type==='B'?0.312:0.35)
+    const tyreWidth=car.wheels?.[front?0:1][1]??(formula?(front?0.32:0.4):0.262)
+    const treadWidth=[1,2,4].includes(car.id)?(front?0.305:0.405):tyreWidth
+    const workLife=(formula?6.9:competition?9.1:gt3?13.8:18.4)*1e6*treadWidth/0.262
+    const staticCamber=(front?frontCamber:rearCamber)*degrees
+    wheels.push({front,side,offset,arm,radius,tyreWidth,treadWidth,staticLoad:load,load,temperature:optimum-15,brakeTemp:80,brakeDust:0,
+      ...tyreCharge(car,trackId,front,wet,optimum,roadTemperature),tcRelease:0,
+      staticCamber,camber:staticCamber,camberGain:front?frontGain:rearGain,casterSin:front?Math.sin(caster*degrees):0,
+      wetTyre:!!wet,innerTemp:optimum-15,outerTemp:optimum-15,innerWear:0,outerWear:0,shoulderBias:0,corner:wheels.length,suspensionDamage:0,toeDamage:0,
+      flatSpot:0,flatAngle:0,flatDepth:0,lockWork:0,crossLoad:0,barLoad:0,rimStrike:0,rimStrikePeak:0,
+      spin:0,rimSpeed:0,hubSpeed:0,overspeed:0,steer:0,compression:0,velocity:0,bump:0,slip:0,slipRatio:0,slipAngle:0,capacity:load*car.grip,road:'asphalt',curbPeak:0,curbShare:0,paintShare:0,looseShare:0,gravelShare:0,paverShare:0,runoffShare:0,redZoneShare:0,forceLong:0,forceLat:0,wear:0,dirt:0,rimDamage:0,workLife,bumpVelocity:0,stop:0,barForce:0,water:0,hydro:0})
+  }
+  for(const wheel of wheels)footprint(wheel)
+  return {gt3,frontShare,cg,trackFront,trackRear,competition,formula,optimum,roadTemperature,wheels,brakes:brakeSystem(car),...transmission(car),...aeroProfile(car),
+    steeringRatio:steeringTravel(car)*degrees/(2*steeringLock(car)),scrubRadius:formula?0.012:competition?0.018:0.016,
+    torque,efficiency,longitudinalGrip,brakingGrip:brakingGrip[platform]??1,lateralGrip:lateralGrip[platform]??1,
+    drivenFront:car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:0.44,
+    ...(car.id===53?{shiftTime:0.12,shiftTorque:0.58}:{}),
+    inertia:car.mass*(car.base**2*0.214+car.width**2*0.049),
+    aeroFront:gt3?0.36:car.id===61?0.368:touring?0.39:formula?0.427:car.type==='P'?0.415:0.439,
+    travel:car.type==='R'?0.148:competition?0.048:gt3?0.062:touring?0.074:car.type==='U'?0.125:0.088,
+    barRate:formula?0.275:car.type==='R'?0.075:competition||gt3?0.19:touring?0.17:0.136,
+    rate:car.mass*(formula?129:car.type==='R'?36:competition?76:gt3?59:touring?52:42),
+    response:competition?25:gt3?20:touring?18:14}
+}
+
+export function powertrain(sim,dt,throttle,reverse,paddle){
+  const {car,setup}=sim,{gears,torque}=setup
+  const damage=condition(sim)
+  const driveLoss=damage.total*0.12+damage.front*(setup.frontShare>0.47?0.22:0.08)+damage.rear*(setup.frontShare>0.47?0.08:0.22)
+  const speed=Math.abs(sim.speed),fraction=speed*3.6/car.limit
+  sim.shift=Math.max(0,sim.shift-dt)
+  sim.manualHold=reverse?0:Math.max(0,(sim.manualHold||0)-dt)
+  if(!sim.shift&&!reverse){
+    const previous=sim.gear
+    const automatic=setup.gearbox==='auto8'||setup.gearbox==='street'
+    const redline=torque?0.984:0.973
+    const threshold=automatic?0.36+(redline-0.36)*throttle*(0.26+0.74*throttle):redline
+    const downshift=automatic?threshold*0.814:0.858
+    const requested=previous+(paddle??0)
+    if((paddle===1||paddle===-1)&&sim.speed>0&&requested>0&&requested<=gears.length&&setup.gearbox!=='cvt'){
+      const rpm=fraction/gears[requested-1]
+      if(rpm<0.988&&(paddle<0||rpm>0.19)){
+        sim.gear=requested
+        sim.manualHold=2.5
+      }
+    }
+    if(sim.gear===previous){
+      if(sim.manualHold){
+        if(previous<gears.length&&fraction>=gears[previous-1]*0.995)sim.gear++
+        else if(previous>1&&fraction<gears[previous-1]*0.149)sim.gear--
+      }else if(sim.gear<gears.length&&fraction>gears[sim.gear-1]*threshold&&(throttle>0.04||sim.rev>0.985))sim.gear++
+      else if(sim.gear>1&&fraction<gears[sim.gear-2]*downshift){
+        sim.gear--
+        if(setup.gearbox==='auto8'&&throttle>0.88){
+          while(sim.gear>1&&fraction<gears[sim.gear-2]*downshift)sim.gear--
+        }
+      }
+    }
+    if(sim.gear!==previous)sim.shift=setup.shiftTime
+  }
+  const variable=setup.gearbox==='cvt'
+  const ratio=variable?clamp(fraction/(0.27+0.671*throttle),0.227,1.028):gears[sim.gear-1]
+  const topSpeed=ratio*car.limit/3.6
+  const floor=car.cyl?0.114+throttle*(torque?0.414:0.319):0
+  const desired=clamp(Math.max(floor,reverse?speed/14:speed/topSpeed))
+  sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
+  const shift=sim.shift>0?setup.shiftTorque:1
+  if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)*shift
+  if(sim.energy){sim.energy.share=0;sim.energy.frontSplit=0}
+  if(reverse)return -car.mass*4.2*throttle*clamp((12-speed)/2)*(1-driveLoss)
+  const coast=car.mass*(car.id===11?0.145+sim.rev*0.502:0.20+sim.rev*0.78)*clamp(speed/6)*(1-throttle)**2
+  const limiter=torque?clamp((1-speed/topSpeed)*115)*clamp((1.005-fraction)*109):clamp((1-fraction)*91)
+  const power=car.hp*735.5*(car.cyl?0.897:0.932)
+  const force=torque?torqueAt(torque,sim.rev*car.rpm)*(car.rpm*Math.PI/30)*setup.efficiency/topSpeed
+    :car.cyl?power*(0.745+0.306*Math.sin(Math.PI*sim.rev*0.837))/topSpeed
+    :power/Math.max(speed,topSpeed*0.244)
+  const requested=force*throttle*limiter*shift*(1-driveLoss)*boostFactor(sim,dt,throttle)
+  const traction=sim.energy?hybridDemand(sim,dt,throttle,requested,frontDrive(sim)):requested
+  return traction-coast*Math.sign(sim.speed)
+}
+
+export function suspension(wheel,setup,dt,rise,cornerLoad){
+  cornerLoad+=wheel.crossLoad
+  const steps=Math.max(1,Math.ceil(dt*120))
+  const loss=wheel.pressureLoss
+  const rate=(setup.formula?86:setup.competition?73:61)*Math.sqrt(1-0.56*loss)
+  const clearance=wheel.radius*(0.19-0.12*loss)-(wheel.radius-wheel.rollingRadius)
+  let impulse=0
+  for(let step=0;step<steps;step++){
+    const impact=loss?clamp((rise-wheel.bump-clearance)/(0.085*wheel.radius))*loss:0
+    springStep(wheel,setup,dt/steps,rise,cornerLoad,rate,impact)
+    impulse+=impact
+  }
+  wheel.rimStrike=impulse/steps
+}
+
+function springStep(wheel,setup,dt,rise,cornerLoad,unsprungRate,impact){
+  const {rate,travel}=setup
+  const springMass=wheel.staticLoad/gravity
+  const contactSpeed=wheel.bumpVelocity
+  wheel.bumpVelocity+=dt*(unsprungRate**2*((rise-wheel.bump)*(1+0.7*impact))-1.6*unsprungRate*contactSpeed)
+  wheel.bump+=dt*wheel.bumpVelocity
+  const stroke=wheel.compression/travel
+  wheel.stop=clamp((Math.abs(stroke)-0.77)/0.23)
+  const stopForce=0.28*rate*travel*wheel.stop**2*Math.sign(stroke)
+  const damping=2*Math.sqrt(springMass*rate)*(wheel.velocity>=0?0.57:0.79)
+  const demand=cornerLoad-wheel.staticLoad+rate*wheel.bump*0.51-wheel.barForce
+  const acceleration=(demand-wheel.compression*rate-stopForce-damping*wheel.velocity)/springMass
+  wheel.velocity+=acceleration*dt
+  wheel.compression=clamp(wheel.compression+wheel.velocity*dt,-travel,travel)
+  if(Math.abs(wheel.compression)>=travel&&wheel.compression*wheel.velocity>0)wheel.velocity=0
+  const strike=rate*(rise-wheel.bump)*(0.53-0.25*wheel.pressureLoss)+wheel.bumpVelocity*damping*0.14+impact*wheel.staticLoad*0.78
+  wheel.load=clamp(cornerLoad+strike+wheel.barLoad,0,cornerLoad+wheel.staticLoad*1.45)
+}
+
+export function antiRoll(wheels,setup,dt,frontLoad,rearLoad,frontDelta,rearDelta){
+  const [frontLeft,frontRight,rearLeft,rearRight]=wheels
+  const previous=frontLeft.crossLoad
+  const sinking=frontLeft.pressureLoss||frontRight.pressureLoss||rearLeft.pressureLoss||rearRight.pressureLoss
+  if(sinking||previous){
+    const ratio=setup.trackFront/setup.trackRear
+    const frontStep=frontLeft.rollingRadius-frontRight.rollingRadius
+    const rearStep=rearLeft.rollingRadius-rearRight.rollingRadius
+    const twist=(frontStep-ratio*rearStep)/(2*(1+ratio*ratio))
+    const limit=0.24*Math.min(frontLeft.staticLoad,rearLeft.staticLoad/ratio)
+    const target=clamp(twist*setup.rate,-limit,limit)
+    const shift=sinking?previous+(target-previous)*(1-Math.exp(-dt*setup.response)):0
+    const reduceLeft=Math.min(frontLoad/2+frontDelta,(rearLoad/2-rearDelta)/ratio)
+    const reduceRight=Math.min(frontLoad/2-frontDelta,(rearLoad/2+rearDelta)/ratio)
+    const transfer=clamp(shift,-0.85*reduceLeft,0.85*reduceRight)
+    frontLeft.crossLoad=transfer;frontRight.crossLoad=-transfer
+    rearLeft.crossLoad=-transfer*ratio;rearRight.crossLoad=transfer*ratio
+  }
+  for(let axle=0;axle<4;axle+=2){
+    const left=wheels[axle],right=wheels[axle+1]
+    const transfer=(left.compression-right.compression)*setup.rate*setup.barRate*(axle===0?1.08:0.92)
+    left.barForce=transfer;right.barForce=-transfer
+    const half=(axle===0?frontLoad:rearLoad)*0.5
+    const offset=(axle===0?frontDelta:rearDelta)+left.crossLoad
+    const barLoad=clamp(transfer*0.18,-half-offset,half-offset)
+    left.barLoad=barLoad;right.barLoad=-barLoad
+  }
+}
+
+export function wheelRoad(path,point,position,wheel){
+  if(point.width===undefined)return point
+  const sample=position/path.step,index=Math.floor(sample),ratio=sample-index
+  const first=path.get(index),next=path.get(index+1)
+  const width=first.width??path.track.width
+  const local=wheel.surface??={}
+  local.width=width+((next.width??path.track.width)-width)*ratio
+  local.bank=first.bank+(next.bank-first.bank)*ratio
+  local.grade=first.grade+(next.grade-first.grade)*ratio
+  local.curve=first.curve+(next.curve-first.curve)*ratio
+  local.paverSide=first.paverSide
+  local.kerbMask=first.kerbMask
+  local.gravelSide=first.gravelSide
+  if(path.track.id==='US9'){
+    local.leftGravel=first.wallInsetLeft<0||next.wallInsetLeft<0
+    local.rightGravel=first.wallInsetRight<0||next.wallInsetRight<0
+  }
+  return local
+}
+
+export const kerbZones={
+  CA:[{turn:1,side:1,start:-22,exit:52,green:1.56,bumps:[]},
+      {turn:9,side:-1,start:-15,exit:32,green:1.56,bumps:[]},
+      {turn:14,side:-1,start:-15,exit:69,green:1.56,bumps:[]}],
+  IT:[{turn:1,side:-1,start:-18,exit:0,green:1.48,bumps:[]},
+      {turn:2,side:-1,start:-23,exit:26,green:1.48,bumps:[]},
+      {turn:5,side:1,start:-22,exit:24,green:1.48,bumps:[[-11.18,-10.82,1.59,4.12,.062],[-7.18,-6.82,1.59,4.12,.062]]}],
+  ES:[{turn:1,side:-1,start:-15,exit:8,green:1.6,bumps:[[1.83,2.17,1.67,4.15,.057],[8.83,9.17,1.67,4.15,.057]]},
+      {turn:2,side:-1,start:-18,exit:31,green:1.6,bumps:[[-7,7,1.14,1.57,.072]]}],
+  RU:[{turn:2,side:-1,start:-30,end:28,green:2.6,bumps:[[-30,-5,2.55,2.95,.065],[-4,4,1.155,1.625,.075],[5,28,2.55,2.95,.065]]}],
+  TR:[{turn:1,side:1,start:8,exit:16,green:2.97,bumps:[[21.83,22.17,1.32,2.79,.053],[31.83,32.17,1.32,2.79,.053]]},
+      {turn:9,side:1,start:-19,exit:3,green:1.8,bumps:[[-8.17,-7.83,1.32,4.36,.053]]}]
+}
+
+export function flatKerb(track,position,side){
+  if(track.id==='AZ')return position>=track.landmarks[7].entry-30&&position<=track.landmarks[11].exit+30
+  const mark=track.id==='MC'&&track.landmarks?.[3]
+  return !!mark&&Math.sign(side)===(mark.direction==='R'?1:-1)&&Math.abs(position-mark.distance-Math.round((position-mark.distance)/track.length)*track.length)<=16
+}
+
+export function raisedKerb(track,point,position,side){
+  if(point.kerbMask!==undefined)return !!(point.kerbMask&(side<0?1:2))
+  return !track.oval&&Math.abs(point.curve)>.0016&&!flatKerb(track,position,side)
+}
+
+export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.side,distance=0){
+  const width=wheel.treadWidth
+  const outside=clamp(edge/width+0.5)
+  wheel.paverShare=0
+  wheel.gravelShare=0
+  const zones=kerbZones[path.track.id]
+  if(zones&&edge>=1.05-width/2){
+    const travel=Math.max(wheel.contactLength??0.15,0.01,Math.abs(distance))
+    let paved=0,paint=0,rise=0,share=0
+    for(const zone of zones){
+      if(zone.side*across<=0)continue
+      const bend=path.track.landmarks?.[zone.turn-1]
+      if(!bend)continue
+      const station=position-bend.distance-Math.round((position-bend.distance)/path.track.length)*path.track.length
+      const finish=zone.end??(bend.exit-bend.distance+zone.exit)
+      const distanceInZone=Math.min(station+travel/2,finish)-Math.max(station-travel/2,zone.start)
+      if(distanceInZone<=0)continue
+      const portion=clamp(distanceInZone/travel)
+      paved+=portion
+      paint+=portion*clamp((zone.green-edge)/width+0.5)
+      for(const [start,end,inner,outer,height] of zone.bumps){
+        const length=Math.max(0,Math.min(end,station+travel/2)-Math.max(start,station-travel/2))
+        const overlap=Math.max(0,Math.min(outer,edge+width/2)-Math.max(inner,edge-width/2))
+        const coverage=length/travel*overlap/width
+        share+=coverage;rise+=coverage*height
+      }
+    }
+    if(paved>0){
+      const baseCurb=Math.abs(point.curve)>0.0016?clamp((1.05-edge)/width+0.5):0
+      const ripple=Math.sin(position*Math.PI*2/path.step)
+      if(baseCurb)rise+=curbHeight(width,edge,baseCurb,ripple)
+      const grass=clamp((edge-1.63)/width+0.5)
+      wheel.curbShare=clamp(baseCurb+share)
+      const remaining=paved>1-1e-9?0:1-paved
+      wheel.looseShare=remaining*grass
+      wheel.paintShare=clamp(remaining*(1-grass)+paint-wheel.curbShare)
+      wheel.runoffShare=0;wheel.redZoneShare=0
+      wheel.road=wheel.curbShare>0.1?'curb':wheel.paintShare>0.5?'paint':wheel.looseShare>0.5?(path.track.city?'runoff':'grass'):'asphalt'
+      wheel.curb=clamp(rise/0.057)*clamp(Math.abs(speed)/15)
+      return rise+wheel.looseShare*0.008*ripple*clamp(Math.abs(speed)/15)
+    }
+  }
+  const abrasive=path.track.id==='FR2'
+  const paver=point.paverSide*across>0?clamp((edge-1.56)/width+0.5):0
+  const grass=abrasive||paver?0:clamp((edge-1.63)/width+0.5)
+  wheel.runoffShare=abrasive?clamp((edge-1.56)/width+0.5):0
+  wheel.redZoneShare=abrasive?clamp((edge-3.94)/width+0.5):0
+  const curb=raisedKerb(path.track,point,position,across)?outside-clamp((edge-1.05)/width+0.5):0
+  wheel.curbShare=curb
+  wheel.looseShare=grass
+  wheel.paverShare=paver
+  wheel.paintShare=outside-curb-grass-paver-wheel.runoffShare
+  if(paver){
+    const frequency=2*Math.PI*16/4.12
+    const halfSweep=Math.abs(distance)*frequency*0.5
+    const attenuation=halfSweep>0?Math.sin(halfSweep)/halfSweep:1
+    wheel.road=paver>0.5?'paver':'paint'
+    wheel.curb=0
+    return paver*(0.0036*Math.cos(frequency*position)*attenuation+0.0014*Math.sin(position*4.1))
+  }
+  wheel.road=wheel.runoffShare>0.5?'runoff':grass>0.5?(path.track.city?'runoff':'grass'):curb>0.5?'curb':edge>0?'paint':'asphalt'
+  if(!curb&&!grass){wheel.curb=0;return 0}
+  const speedFactor=clamp(Math.abs(speed)/15)
+  const ripple=Math.sin(position*Math.PI*2/path.step)
+  if(grass&&(point.gravelSide*across>0||(across<0?point.leftGravel:point.rightGravel))){
+    wheel.gravelShare=grass
+    if(grass>0.5)wheel.road='gravel'
+    wheel.curb=0
+    const sweep=Math.max(0.01,Math.abs(distance),wheel.contactLength??0.15)
+    const wave=Math.PI*sweep/0.69
+    const stones=Math.sin(position*2*Math.PI/0.69+across*3.5)*Math.sin(wave)/wave
+    return grass*(-0.017+(0.009*ripple+0.007*stones)*speedFactor)
+  }
+  if(grass){wheel.curb=0;return grass*0.008*ripple*speedFactor}
+  wheel.curb=curb*(0.47+0.17*ripple+0.32*edge)*speedFactor
+  if(curb&&across>0&&path.track.id==='CA'){
+    const seam=Math.round(position/path.step),widthCut=path.get(seam).rightDrain
+    if(widthCut){
+      const patch=Math.max(.01,wheel.contactLength??.15,Math.abs(distance))
+      const gap=Math.abs(position-seam*path.step)
+      const covered=clamp(((patch+widthCut)/2-gap)/patch,0,Math.min(1,widthCut/patch))
+      const radius=Math.max(.12,wheel.rollingRadius??.33)
+      const drop=radius-Math.sqrt(radius*radius-widthCut*widthCut/4)
+      const rise=curbHeight(width,edge,curb,ripple)
+      return Math.max(0,rise-curb*drop*covered)
+    }
+  }
+  return curbHeight(width,edge,curb,ripple)
+}
+
+function curbHeight(width,edge,curb,ripple){
+  const inner=Math.max(0,edge-width/2),outer=Math.min(1.05,edge+width/2)
+  const crest=clamp(0.81,inner,outer)
+  const up=(crest-inner)*(0.012+(inner+crest)*0.04075)
+  const down=(outer-crest)*(0.078-((outer+crest)*0.5-0.81)*0.267)
+  return (up+down)/width+curb*0.008*ripple
+}
+
+export function groundGrip(sim,wheel){
+  const loose=sim.path.track.city?0.74:sim.car.type==='R'?0.76:0.432
+  return 1-wheel.looseShare*(1-loose)-wheel.paverShare*(sim.settings.wet?0.42:0.254)-wheel.curbShare*(sim.settings.wet?0.31:0.115)-wheel.paintShare*0.11+wheel.runoffShare*0.025+wheel.redZoneShare*0.065
+}
+
+export const runoffDrag={city:0.0166,blue:0.029,redExtra:0.034}
+
+function displacedDrag(sim,wheel){
+  const soil=sim.path.track.city?0:wheel.looseShare*0.1296+(wheel.gravelShare??0)*(sim.settings.wet?0.094:0.081)
+  return soil+wheel.hydro*0.027
+}
+
+export function rollingResistance(sim,wheel){
+  const urban=sim.path.track.city?wheel.looseShare*runoffDrag.city:0
+  return 0.0134+urban+displacedDrag(sim,wheel)+wheel.paverShare*0.0386+wheel.runoffShare*runoffDrag.blue+wheel.redZoneShare*runoffDrag.redExtra+0.065*wheel.pressureLoss**2+0.084*wheel.rimStrike
+}
+
+export function cornerDamage(wheel,damage){
+  const {left,right,front,rear,corners}=damage??healthy
+  const flank=wheel.side<0?left:right,axle=wheel.front?front:rear
+  const baseline=clamp(flank*0.82+axle*0.18)
+  const local=corners?.[wheel.corner]??0
+  wheel.rimDamage=corners?baseline*0.36+local*0.64:baseline
+  const damageLevel=clamp((local-0.43)/0.57)
+  const rate=damageLevel*(0.009+0.036*damageLevel)
+  if(rate!==wheel.leakRate){
+    wheel.leakRate=rate
+    if(!rate){wheel.rimStrike=0;wheel.rimStrikePeak=0}
+    footprint(wheel)
+  }
+  wheel.suspensionDamage=clamp((local-0.08)/0.92)
+  const toe=wheel.side*(flank*0.009+axle*0.003+wheel.suspensionDamage*0.008)
+  wheel.toeDamage=wheel.front?toe:-toe*0.24
+}
+
+function cornerHeight(wheel){
+  return wheel.bump-wheel.compression+(wheel.rollingRadius-wheel.radius)
+}
+
+export function bodyMotion(driver,car,setup){
+  const {wheels}=driver
+  const frontLeft=cornerHeight(wheels[0]),frontRight=cornerHeight(wheels[1])
+  const rearLeft=cornerHeight(wheels[2]),rearRight=cornerHeight(wheels[3])
+  driver.heave=(frontLeft+frontRight+rearLeft+rearRight)/4
+  driver.roll=(frontRight-frontLeft+rearRight-rearLeft)/(setup.trackFront+setup.trackRear)
+  driver.pitch=(frontLeft+frontRight-rearLeft-rearRight)/(2*car.base)
+  for(const wheel of wheels){
+    const caster=wheel.front?Math.sin(wheel.steer)*wheel.casterSin:0
+    const inclination=wheel.staticCamber-wheel.compression*wheel.camberGain+wheel.side*(caster-driver.roll)-wheel.suspensionDamage*2.8*degrees
+    wheel.camber=clamp(inclination,-6*degrees,4*degrees)
+  }
+}
+
+const filmSamples=128
+
+export function recordWaterTrail(wheel,station,across,speed,clock){
+  if(!wheel.front)return
+  if(speed<1){wheel.waterTrail=null;return}
+  const trail=wheel.waterTrail??={index:0,count:0,data:new Float64Array(filmSamples*4)}
+  const data=trail.data
+  const last=trail.index*4
+  const gap=station-data[last]
+  const elapsed=clock-data[last+3]
+  if(gap<0||gap>3||elapsed<0||elapsed>0.4)trail.count=0
+  if(trail.count&&gap<0.25)return
+  trail.index=(trail.index+1)%filmSamples
+  trail.count=Math.min(trail.count+1,filmSamples)
+  const index=trail.index*4
+  data[index]=station;data[index+1]=across
+  data[index+2]=clamp(wheel.load/wheel.staticLoad)*clamp(speed/9)*(1-wheel.hydro)*Number(wheel.water>0)
+  data[index+3]=clock
+}
+
+function wheelOverlap(wheel,lead,offset){
+  const overlap=(wheel.treadWidth+lead.treadWidth)/2-Math.abs(offset)
+  return clamp(overlap,0,Math.min(wheel.treadWidth,lead.treadWidth))/wheel.treadWidth
+}
+
+function trailCoverage(sim,wheel,lead,station,across){
+  const trail=lead.waterTrail
+  if(!trail||trail.count<2)return 0
+  const {data,index,count}=trail
+  const length=sim.path.track.length,latest=data[index*4]
+  station+=Math.round((latest-station)/length)*length
+  const gap=latest-station
+  if(gap<0||gap>=31)return 0
+  let newer=filmSamples+index,older=newer-count+1
+  if(station<data[(older%filmSamples)*4])return 0
+  while(newer-older>1){
+    const middle=(newer+older)>>1
+    if(data[(middle%filmSamples)*4]<=station)older=middle
+    else newer=middle
+  }
+  const lower=(older%filmSamples)*4,upper=(newer%filmSamples)*4
+  const ratio=(station-data[lower])/(data[upper]-data[lower])
+  const center=data[lower+1]+ratio*(data[upper+1]-data[lower+1])
+  const overlap=wheelOverlap(wheel,lead,center-across)
+  if(!overlap)return 0
+  const age=sim.clock-data[lower+3]-ratio*(data[upper+3]-data[lower+3])
+  if(age<0)return 0
+  const pressure=data[lower+2]+ratio*(data[upper+2]-data[lower+2])
+  return overlap*pressure*Math.exp(-age/0.76)*clamp((31-gap)/8)
+}
+
+function frontClearing(sim,wheel,speed,yawRate,rival,station,across){
+  if(wheel.front)return 0
+  const lead=(rival??sim).wheels[wheel.corner-2]
+  if(lead.waterTrail)return trailCoverage(sim,wheel,lead,station,across)
+  if(!lead.load)return 0
+  const transit=sim.car.base/Math.max(speed,1)
+  const lateral=rival?rival.sideSpeed*Math.cos(rival.heading)-speed*Math.sin(rival.heading):sim.lat
+  const center=lead.offset-transit*(lateral+yawRate*(lead.arm-sim.car.base/2))
+  const contact=clamp(lead.load/lead.staticLoad)*clamp(speed/9)
+  return wheelOverlap(wheel,lead,center-wheel.offset)*contact*(1-lead.hydro)
+}
+
+function clearedTrack(sim,wheel,speed,yawRate,rival,station,across){
+  if(speed<=0)return 0
+  let coverage=frontClearing(sim,wheel,speed,yawRate,rival,station,across)
+  if(!sim.rivals?.length)return coverage
+  for(const driver of sim.traffic){
+    if(driver===(rival??sim.player))continue
+    const wheels=driver===sim.player?sim.wheels:driver.wheels
+    for(let corner=0;corner<2;corner++){
+      coverage=Math.max(coverage,trailCoverage(sim,wheel,wheels[corner],station,across))
+    }
+  }
+  return coverage
+}
+
+export function wetGrip(sim,wheel,point,along,across,progress=sim.progress,speed=sim.speed,yawRate=sim.yawRate,rival=null){
+  if(!sim.settings.wet||wheel.looseShare===1&&!sim.path.track.city){
+    wheel.water=0;wheel.hydro=0
+    return sim.settings.wet?0.732:1
+  }
+  const length=sim.path.track.length
+  const position=(progress+along)*Math.PI*2/length
+  const shoulder=across/(point.width??sim.path.track.width)
+  const drainage=clamp(1-Math.abs(point.grade)*6+point.bank*shoulder*5,0.37,1.29)
+  const broad=Math.sin(position*Math.round(length/153)+1.71)
+  const local=Math.cos(position*Math.round(length/42)+0.61)
+  const puddle=clamp((broad*0.54+local*0.46-0.49)/0.51)**2
+  const clearing=1-0.14*clearedTrack(sim,wheel,speed,yawRate,rival,progress+along,across)
+  const wear=sim.settings.wear===false?0:clamp((wheel.wear??0)+0.5*(wheel.shoulderBias??0)*((wheel.innerWear??0)-(wheel.outerWear??0)))
+  const width=clamp(wheel.treadWidth/0.27,0.75,1.44)
+  const cover=sim.path.track.id==='MC'?shelter(sim.path.track,progress+along):0
+  const paving=sim.path.track.city?1:1-(wheel.looseShare??0)-0.65*(wheel.paverShare??0)
+  wheel.water=(0.41+0.24*shoulder**2+1.9*puddle)*drainage*clearing*paving*(1-0.9*cover)
+  const pressureFactor=wheel.startPressureKPa?(wheel.pressureKPa??wheel.startPressureKPa)/wheel.startPressureKPa:1
+  const onset=clamp(41.6*Math.sqrt(pressureFactor/(wheel.water*width+0.11)),21,66)*(1-0.32*wear)
+  const lift=clamp((Math.abs(speed)-onset)/24)
+  wheel.hydro=lift*lift*(3-2*lift)*clamp(wheel.water/2.5)*(0.42+0.12*wear)
+  return (0.732+0.13*cover)*(1-wheel.hydro)
+}
+
+function slopeAt(path,position){
+  const base=Math.floor(position)
+  const start=path.get(base).grade
+  return start+(path.get(base+1).grade-start)*(position-base)
+}
+
+function curvatureAt(path,position){
+  const base=Math.floor(position)
+  const start=path.get(wrap(base,path.count)).curve
+  return start+(path.get(wrap(base+1,path.count)).curve-start)*(position-base)
+}
+
+export function loadCurve(path,point,position,speed){
+  if(!path.track.oval)return point.curve
+  const span=clamp(Math.abs(speed)*0.079,1.5,6)/path.step
+  const inner=curvatureAt(path,position-span)+curvatureAt(path,position+span)
+  const outer=curvatureAt(path,position-2*span)+curvatureAt(path,position+2*span)
+  return (3*point.curve+2*inner+outer)/9
+}
+
+export function normalGravity(path,point,position,alongSpeed,scale=1,curve=loadCurve(path,point,position,alongSpeed)){
+  const sample=Math.max(1,(8+0.39*Math.abs(alongSpeed))/path.step)
+  const inner=slopeAt(path,position+sample)-slopeAt(path,position-sample)
+  const outer=slopeAt(path,position+sample*2)-slopeAt(path,position-sample*2)
+  const gradeChange=(inner+2*outer)/(10*sample*path.step)
+  const vertical=clamp(gradeChange,-0.012,0.012)*alongSpeed**2
+  if(path.track.oval){
+    const load=gravity*Math.sqrt(1-point.grade**2)+vertical+point.bank*curve*alongSpeed**2/scale
+    return clamp(load/Math.sqrt(1+point.bank**2),0.18*gravity,3.5*gravity)
+  }
+  const projection=Math.sqrt(Math.max(0,1-point.grade**2-point.bank**2))
+  return clamp(gravity*projection+vertical,0.18*gravity,2.38*gravity)
+}
+
+function treadGrip(wear,wet){
+  return 1-0.058*wear-(wet?0.152:0.087)*wear**3
+}
+
+export function tyreCondition(wheel,optimum,settings){
+  const temperature=clamp(1-0.000081*(wheel.temperature-optimum)**2,0.69,1)
+  let tread=settings.wear===false?1:treadGrip(wheel.wear,settings.wet)
+  if(settings.wear!==false&&wheel.innerWear!==wheel.outerWear){
+    const inside=treadGrip(wheel.innerWear,settings.wet)
+    const outside=treadGrip(wheel.outerWear,settings.wet)
+    tread=(inside+outside+(inside-outside)*wheel.shoulderBias)*0.5
+  }
+  const contamination=wheel.dirt*(1-wheel.looseShare)*(settings.wet?0.16:0.097)
+  return temperature*tread*(1-contamination)*(1-0.74*wheel.pressureLoss**2)
+}
+
+function relaxationLength(wheel,setup){
+  const load=clamp(0.7+wheel.load/wheel.staticLoad*0.3,0.53,1.54)
+  const pressure=clamp(Math.sqrt(wheel.hotPressureKPa/wheel.pressureKPa),0.92,1.48)
+  const cold=clamp((setup.optimum-wheel.temperature)/48)
+  const hot=clamp((wheel.temperature-setup.optimum)/50)
+  const flex=1+0.16*cold*cold+0.26*hot*hot+0.24*wheel.hydro
+  return wheel.treadWidth*(setup.competition?1.21:1.64)*load*pressure*flex
+}
+
+function wheelLoads(sim,dt,point,aero,frontAero){
+  const {car,setup,settings,path}=sim
+  const {wheels,frontShare,cg,trackRear,trackFront,optimum}=setup
+  const damage=condition(sim)
+  const orientation=sim.yaw-point.yaw
+  const sine=Math.sin(orientation),cosine=Math.cos(orientation)
+  const alongSpeed=sim.speed*cosine-sim.lat*sine
+  const position=sim.index+sim.progress/path.step-sim.totalIndex
+  const scale=clamp(1-point.curve*sim.side,0.55,1.45)
+  sim.normalGravity=normalGravity(path,point,position,alongSpeed,scale)
+  sim.crossSlope=path.track.oval?point.bank/Math.sqrt(1+point.bank**2):0
+  const staticShare=sim.crossSlope?clamp((22-Math.abs(sim.speed))/10)*clamp(1-Math.abs(sim.lat)*0.6):0
+  sim.holdAcross=-gravity*sim.crossSlope*cosine*staticShare/(sim.normalGravity+aero/car.mass)
+  const weight=car.mass*sim.normalGravity,load=weight+aero
+  const front=clamp(weight*frontShare+frontAero-car.mass*sim.longTransfer*cg/car.base,load*0.13,load*0.856)
+  const frontRoll=frontShare+0.041
+  const lateral=car.mass*sim.sideTransfer*cg
+  const frontDelta=clamp(lateral*frontRoll/trackFront,-front*0.482,front*0.482)
+  const rearDelta=clamp(lateral*(1-frontRoll)/trackRear,-(load-front)*0.482,(load-front)*0.482)
+  const steeringCurvature=Math.tan(sim.steer)/car.base
+  sim.curb=0;sim.surfaceGrip=0
+  for(const wheel of wheels)cornerDamage(wheel,damage)
+  antiRoll(wheels,setup,dt,front,load-front,frontDelta,rearDelta)
+  for(const wheel of wheels){
+    const {offset,arm,side}=wheel
+    const along=arm*cosine-offset*sine
+    const across=sim.side+arm*sine+offset*cosine-0.5*point.curve*along*along
+    const local=wheelRoad(path,point,sim.progress+along,wheel)
+    const edge=Math.abs(across)-(local.width??path.track.width)
+    const rise=roadProfile(wheel,path,local,edge,sim.progress+along,sim.speed,across,alongSpeed*dt)
+    sim.curb=Math.max(sim.curb,wheel.curb)
+    const cornerLoad=wheel.front?front/2-side*frontDelta:(load-front)/2-side*rearDelta
+    wheel.flatDepth=wheel.flatSpot&&settings.wear!==false?flatDrop(wheel,dt):0
+    suspension(wheel,setup,dt,rise+wheel.flatDepth,cornerLoad)
+    wheel.curbPeak=Math.max(wheel.curbPeak,wheel.curb*clamp(wheel.load/wheel.staticLoad))
+    wheel.rimStrikePeak=Math.max(wheel.rimStrikePeak,wheel.rimStrike)
+    const surface=groundGrip(sim,wheel)
+    sim.surfaceGrip+=surface*0.25
+    const sensitivity=clamp(1-0.079*(wheel.load/wheel.staticLoad-1),0.79,1.095)
+    const flank=side<0?damage.left:damage.right
+    const axle=wheel.front?damage.front:damage.rear
+    const integrity=1-0.19*flank-0.068*axle
+    const rubber=sim.path.rubber?.(sim.index,across,sim.settings.wet)??1
+    wheel.capacity=car.grip*wheel.load*surface*tyreCondition(wheel,optimum,settings)*sensitivity*wetGrip(sim,wheel,local,along,across)*integrity*rubber
+    if(settings.wet&&wheel.front)recordWaterTrail(wheel,sim.progress+along,across,alongSpeed,sim.clock)
+    wheel.steer=(wheel.front?Math.atan(Math.tan(sim.steer)/(1-offset*steeringCurvature)):0)+wheel.toeDamage
+  }
+}
+
+function brakeGrip(sim,wheel,brake){
+  const {setup}=sim
+  const blend=clamp(brake/(wheel.staticLoad*0.56))
+  return sim.car.id===47?setup.longitudinalGrip-0.14*blend:setup.longitudinalGrip*(1+(setup.brakingGrip-1)*blend)
+}
+
+function integratedSpot(angle){
+  const cosine=Math.cos(angle)
+  const profile=169/480+cosine*(215/1024+cosine*(31/240+cosine*(95/1536+cosine*(3/160+cosine/384))))
+  return Math.sin(angle)*profile
+}
+
+export function flatDrop(wheel,dt){
+  const turn=wheel.rimSpeed*dt/(wheel.rollingRadius??wheel.radius)
+  const phase=wheel.spin-wheel.flatAngle
+  const pulse=Math.abs(turn)>1e-5?0.2255859375+(integratedSpot(phase)-integratedSpot(phase-turn))/turn:(0.5+0.5*Math.cos(phase))**6
+  return -0.0036*wheel.flatSpot*clamp(pulse)*clamp(Math.abs(wheel.rimSpeed)/4)
+}
+
+function lockDamage(wheel,dt,work){
+  if(!wheel.lockWork){
+    const overlap=(0.5+0.5*Math.cos(wheel.spin-wheel.flatAngle))**12
+    wheel.lockWork=wheel.flatSpot*overlap
+  }
+  const increment=work*dt*65/wheel.workLife
+  wheel.lockWork=1-(1-wheel.lockWork)*Math.exp(-increment)
+  if(wheel.lockWork>wheel.flatSpot){
+    wheel.flatAngle=wheel.spin
+    wheel.flatSpot=wheel.lockWork
+  }
+}
+
+function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease){
+  const {setup,settings}=sim
+  const {steer,arm,offset}=wheel
+  const longitudinalGrip=brakeGrip(sim,wheel,brake)
+  const capacity=wheel.capacity*longitudinalGrip
+  const angleCos=Math.cos(steer),angleSin=Math.sin(steer)
+  const forward=sim.speed-offset*sim.yawRate,right=sim.lat+arm*sim.yawRate
+  const rolling=forward*angleCos+right*angleSin,cross=right*angleCos-forward*angleSin
+  const speed=Math.abs(rolling)
+  const targetAngle=Math.atan2(cross,Math.max(3.86,speed))
+  const relaxLength=relaxationLength(wheel,setup)
+  const response=1-Math.exp(-dt*Math.max(9,speed)/relaxLength)
+  const slipAngle=wheel.slipAngle+(targetAngle-wheel.slipAngle)*response
+  const cornering=wheel.front?10.21:11.56
+  const support=sim.holdAcross*wheel.load/Math.max(1,wheel.capacity*setup.lateralGrip)
+  const lateral=clamp(support-Math.tanh(slipAngle*cornering),-1,1)
+  const driveLimit=settings.stability?Math.sqrt(Math.max(0.046,1-lateral*lateral*0.952)):0.994
+  const electric=sim.energy?.type==='EV'
+  const availablePower=sim.energy&&(drive>0||electric&&drive<0)?motorWheelPower(sim,wheel):Infinity
+  if(availablePower<Infinity){
+    const direction=Math.sign(drive)
+    const limit=availablePower/Math.max(1,direction*rolling,direction*wheel.rimSpeed)
+    drive=direction*Math.min(Math.abs(drive),limit)
+  }
+  const driveForce=clamp(drive,-capacity*driveLimit,capacity*driveLimit)
+  const brakeLimit=capacity*Math.sqrt(Math.max(0.1,0.987-lateral*lateral*0.78))
+  wheel.brakeEfficiency=brakeCapacity(setup.brakes,wheel)
+  brake*=wheel.brakeEfficiency
+  const coast=Math.max(0,-driveForce*Math.sign(rolling))
+  const parking=wheel.front?0:hand*wheel.staticLoad*sim.car.grip*setup.longitudinalGrip*1.16*wheel.brakeEfficiency
+  const locked=!wheel.front&&(hand>=1||(parking>0&&parking-driveForce*Math.sign(rolling)>=capacity*0.976))
+  const hydraulicLimit=Math.max(0,brakeLimit-coast-parking)
+  const service=Math.min(brake,hydraulicLimit)*(1-pressureRelease)
+  const brakeForce=(service+parking)*Math.tanh(rolling*3.6)
+  const longitudinal=locked?-capacity*0.976*Math.tanh(rolling*2):clamp(driveForce-brakeForce,-capacity,capacity)
+  const available=Math.sqrt(Math.max(0,capacity*capacity-longitudinal*longitudinal))/longitudinalGrip
+  const supporting=support*wheel.capacity
+  const sideDemand=support?clamp(supporting-available*Math.tanh(slipAngle*cornering),-available,available):lateral*available
+  const sideForce=sideDemand*setup.lateralGrip*(locked?0.42:1)
+  const drag=wheel.load*rollingResistance(sim,wheel)*Math.tanh(rolling*2.1)
+  wheel.forceLong=(longitudinal-drag)*angleCos-sideForce*angleSin
+  wheel.forceLat=(longitudinal-drag)*angleSin+sideForce*angleCos
+  const ratio=capacity>1?longitudinal/capacity:0
+  const spinExcess=clamp((Math.abs(drive)-Math.abs(driveForce))/Math.max(420,capacity))
+  const target=locked?-0.99*Math.sign(rolling):ratio*(0.043+0.048*ratio*ratio)+Math.sign(drive)*spinExcess*(settings.stability?0.036:0.384)
+  wheel.slipRatio+=(target-wheel.slipRatio)*(1-Math.exp(-dt*31))
+  wheel.slipAngle=slipAngle
+  if(wheel.front){
+    const mechanical=wheel.rollingRadius*wheel.casterSin
+    const pneumatic=wheel.contactLength*(1-wheel.pressureLoss)*(1-wheel.hydro)/(6*(1+1.8*slipAngle**2*cornering**2+86*wheel.slipRatio**2))
+    const trail=mechanical+pneumatic*Math.tanh(rolling)
+    const scrubForce=wheel.side*(drag-longitudinal)
+    sim.steeringTorque+=scrubForce*setup.scrubRadius-sideForce*trail
+    sim.steeringPull+=scrubForce
+  }
+  if(locked||settings.stability)wheel.overspeed=0
+  else if(spinExcess||wheel.overspeed){
+    const redline=setup.gears[sim.gear-1]*sim.car.limit/3.6
+    const margin=Math.max(0,Math.min(19-speed*0.76,redline-speed*1.46))
+    const excess=sim.throttle>0.03?drive-driveForce:0
+    const wheelMass=wheel.staticLoad/gravity*0.046+6
+    const freeSpeed=clamp(excess/(wheelMass*13),-margin,margin)
+    wheel.overspeed+=(freeSpeed-wheel.overspeed)*(1-Math.exp(-dt*(freeSpeed?13:25)))
+    if(Math.abs(wheel.overspeed)<0.001)wheel.overspeed=0
+  }
+  const sliding=clamp(Math.max((Math.abs(slipAngle)-0.083)*5.5,(Math.abs(wheel.slipRatio)-0.084)*6.5))*clamp(speed/6)
+  wheel.slip=Math.max(sliding,clamp(Math.abs(wheel.overspeed)/12))
+  const predicted=rolling+speed*wheel.slipRatio+wheel.overspeed
+  const rimSpeed=locked?0:driveForce*predicted>availablePower?availablePower/driveForce:predicted
+  wheel.hubSpeed=rolling;wheel.rimSpeed=rimSpeed
+  wheel.spin-=rimSpeed*dt/wheel.rollingRadius
+  wheel.abs=!locked&&brake>hydraulicLimit&&speed>2
+  wheel.absRelease=wheel.abs?clamp(1-hydraulicLimit/brake):0
+  wheel.tc=settings.stability&&spinExcess>0.02&&Math.abs(drive)>180
+  wheel.tcRelease=wheel.tc?clamp(1-Math.abs(driveForce/drive)):0
+  const slipWork=Math.abs(sideForce*cross)+Math.abs(longitudinal*(rimSpeed-rolling))
+  if(locked&&settings.wear!==false&&wheel.load>0&&speed>1)lockDamage(wheel,dt,slipWork)
+  else wheel.lockWork=0
+  tyreWork(sim,wheel,dt,speed,slipWork,Math.abs(drag*rolling),sideForce)
+  const brakeSpeed=Math.min(speed,Math.abs(rimSpeed))
+  wheel.brakeHeat=locked?0:Math.abs(brakeForce)*brakeSpeed
+  wheel.rollingSpeed=speed
+  if(sim.energy){
+    wheel.signedSpeed=Math.sign(rolling)*brakeSpeed
+    wheel.shaftForce=locked?0:driveForce
+    wheel.shaftPower=Math.max(0,wheel.shaftForce*rolling,wheel.shaftForce*rimSpeed)
+    wheel.recoverable=locked?0:Math.min(wheel.brakeHeat,service*brakeSpeed,Math.max(0,-longitudinal*wheel.signedSpeed))
+  }
+}
+
+export function tyreWork(sim,wheel,dt,speed,slipWork,dragWork,lateral=wheel.forceLat){
+  const {settings,setup}=sim
+  const displaced=displacedDrag(sim,wheel)
+  const flexWork=displaced>0?dragWork*(1-displaced/rollingResistance(sim,wheel)):dragWork
+  wheel.tyreHeat=slipWork*0.383+flexWork*0.407
+  const shear=wheel.side*lateral/Math.max(wheel.staticLoad*0.25,wheel.load)
+  wheel.shoulderBias=wheel.load>0?clamp(0.41*shear-5.2*wheel.camber,-0.75,0.75):0
+  if(wheel.load>0&&(wheel.looseShare>0||wheel.dirt>0)){
+    const loose=sim.path.track.city?0:wheel.looseShare
+    const pickup=Math.max(0,loose-0.54*(wheel.gravelShare??0))/(settings.wet?3.9:6.1)
+    const shedding=(1-loose)*(1+wheel.slip*1.65)/(settings.wet?48:33)
+    const rate=pickup+shedding
+    const travelSpeed=Math.max(speed,Math.abs(wheel.overspeed))
+    wheel.dirt+=(pickup/rate-wheel.dirt)*(1-Math.exp(-rate*travelSpeed*dt))
+    if(!loose&&wheel.dirt<0.0001)wheel.dirt=0
+  }
+  if(settings.wear!==false&&wheel.load>0){
+    const abrasion=1+wheel.curbShare*0.42+wheel.paverShare*0.28+wheel.looseShare*(sim.path.track.city?0.19:-0.39)+(wheel.gravelShare??0)*0.52+wheel.runoffShare*0.65+wheel.redZoneShare*1.35
+    const heat=1+clamp((wheel.temperature-setup.optimum-4)/45,0,1.7)**2
+    const scrub=slipWork*(1+wheel.slip*0.64)/wheel.workLife
+    const rollingWear=speed*wheel.load/wheel.staticLoad/(setup.competition?795000:1980000)
+    const previous=wheel.wear
+    wheel.wear=clamp(previous+(scrub+rollingWear)*heat*abrasion*dt)
+    const spread=(wheel.innerWear-wheel.outerWear)*0.5+(wheel.wear-previous)*wheel.shoulderBias
+    const limit=Math.min(wheel.wear,1-wheel.wear)
+    const bias=clamp(spread,-limit,limit)
+    wheel.innerWear=wheel.wear+bias;wheel.outerWear=wheel.wear-bias
+  }
+}
+
+export function heat(sim,dt,wheel){
+  const ambient=sim.setup.roadTemperature,speed=wheel.rollingSpeed
+  const {settings}=sim
+  const cooling=(wheel.temperature-ambient)*(15+speed*(settings.wet?1.04:0.53))
+  const conduction=brakeCooling(sim,dt,wheel)
+  wheel.temperature=clamp(wheel.temperature+dt*(wheel.tyreHeat+conduction-cooling)/10400,ambient,158)
+  const spread=(wheel.innerTemp-wheel.outerTemp)*0.5
+  const diffusion=0.034+speed*(settings.wet?0.00061:0.00029)
+  const limit=Math.min(wheel.temperature-ambient,158-wheel.temperature)
+  const bias=clamp(spread+dt*(wheel.tyreHeat*wheel.shoulderBias/10400-spread*diffusion),-limit,limit)
+  wheel.innerTemp=wheel.temperature+bias;wheel.outerTemp=wheel.temperature-bias
+  const rimHeat=Math.max(0,wheel.brakeTemp-wheel.temperature)*0.018
+  const equilibrium=ambient+(wheel.temperature-ambient)*0.56+rimHeat
+  wheel.gasTemp+=(equilibrium-wheel.gasTemp)*(1-Math.exp(-dt/(sim.setup.competition?27:39)))
+  if(wheel.leakRate){
+    const excess=wheel.charge-atmosphereKPa/(wheel.gasTemp+273.15)
+    const flex=1+0.4*clamp(speed/42)*clamp(wheel.load/wheel.staticLoad)
+    const escape=1-Math.exp(-wheel.leakRate*flex*dt)
+    wheel.lostCharge+=Math.max(0,0.84*excess-wheel.lostCharge)*escape
+  }
+  footprint(wheel)
+}
+
+export function contactPatch(sim,dt,point,force,brake,hand=0){
+  const {car,setup}=sim,{wheels}=setup
+  const drivenFront=sim.energy?.frontSplit??frontDrive(sim)
+  const damage=condition(sim)
+  const pressure=0.612*sim.speed*sim.speed
+  straightLineTrim(sim,dt,Math.max(hand,brake))
+  const area=dragArea(setup,sim)
+  aeroLoads(sim,sim,pressure)
+  wheelLoads(sim,dt,point,sim.downforce,sim.frontAero)
+  bodyMotion(sim,car,setup)
+  const normal=car.mass*sim.normalGravity+sim.downforce
+  const bias=clamp((wheels[0].load+wheels[1].load)/normal+0.015,0.362,0.782)
+  const braking=normal*car.grip*setup.longitudinalGrip*setup.brakingGrip*brake*1.09+(sim.energy?.coast??0)*(1-brake)
+  const preload=setup.gt3?0.67:setup.competition?0.6:0.38
+  const drag=pressure*area*(1-0.28*sim.draft)
+  sim.airDamageDrag=drag*dragPenalty(damage)
+  let forward=-(drag+sim.airDamageDrag)*Math.sign(sim.speed),right=0,moment=0
+  sim.slip=0;sim.abs=false;sim.tc=false
+  sim.steeringTorque=0;sim.steeringPull=0
+  if(sim.energy?.type==='EV')distributePower(sim,force)
+  const sideslip=Math.atan2(sim.lat,Math.max(5,Math.abs(sim.speed)))
+  const yawError=sim.yawRate-sim.speed*Math.tan(sim.steer)/car.base-1.6*sideslip
+  const correction=sim.settings.stability&&!hand?clamp(1-Math.abs(sim.steer)*30)*clamp(yawError*40,-1,1)*clamp((brake-0.2)*2)*clamp(sim.speed/3):0
+  for(let axle=0;axle<2;axle++){
+    const leftWheel=wheels[2*axle],rightWheel=wheels[2*axle+1]
+    const requested=force*(axle?1-drivenFront:drivenFront)
+    const leftShare=leftWheel.capacity/(leftWheel.capacity+rightWheel.capacity||1)
+    const split=0.5+clamp((leftShare-0.5)*preload,-0.294,0.294)
+    const brakeLoad=braking*(axle?1-bias:bias)*0.5
+    const release=correction*(axle?0.47:0.16)
+    wheelForces(sim,dt,leftWheel,sim.energy?.traction?.[2*axle]??requested*split,brakeLoad,hand,Math.max(0,-release))
+    wheelForces(sim,dt,rightWheel,sim.energy?.traction?.[2*axle+1]??requested*(1-split),brakeLoad,hand,Math.max(0,release))
+  }
+  const moving=clamp((Math.abs(sim.speed)-0.3)/2.5)
+  sim.steeringTorque*=moving/setup.steeringRatio
+  sim.steeringPull=clamp(moving*sim.steeringPull/(0.08*wheels[0].staticLoad),-1,1)
+  if(sim.energy)accountPower(sim,dt)
+  for(const wheel of wheels){
+    heat(sim,dt,wheel)
+    forward+=wheel.forceLong;right+=wheel.forceLat
+    moment+=wheel.forceLat*wheel.arm-wheel.forceLong*wheel.offset
+    sim.slip=Math.max(sim.slip,wheel.slip);sim.abs||=wheel.abs;sim.tc||=wheel.tc
+  }
+  const incline=sim.yaw-point.yaw
+  const cosine=Math.cos(incline),sine=Math.sin(incline)
+  const across=(right*cosine+forward*sine)/car.mass
+  const bank=sim.crossSlope?sim.normalGravity*sim.crossSlope+across*(1/Math.sqrt(1+point.bank**2)-1):gravity*point.bank
+  sim.accel=forward/(car.mass*1.034)-gravity*point.grade*cosine+bank*sine
+  sim.lateral=right/car.mass+bank*cosine+gravity*point.grade*sine
+  sim.longTransfer+=(forward/car.mass-sim.longTransfer)*(1-Math.exp(-dt*setup.response))
+  sim.sideTransfer+=(right/car.mass-sim.sideTransfer)*(1-Math.exp(-dt*setup.response))
+  sim.yawRate+=moment*dt/setup.inertia
+  const control=sim.settings.stability&&!hand?clamp((Math.abs(sideslip)-0.029)*8):0
+  sim.yawRate+=control*clamp(sideslip,-0.35,0.35)*dt*12*Math.sign(sim.speed)
+  sim.yawRate*=Math.exp(-dt*(0.214+control*3.54))
+}

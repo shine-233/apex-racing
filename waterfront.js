@@ -1,0 +1,3384 @@
+import * as T from 'three'
+import {texture} from './models.js'
+import {generator,spectators} from './materials.js'
+import {rainfallWind} from './weather-cover.js'
+
+const smooth=(start,end,value)=>T.MathUtils.smoothstep(value,start,end)
+export function siteSeed(east,south,zone=0){
+  return Math.abs(Math.imul(Math.round(east*8),73856093)^Math.imul(Math.round(south*8),19349663)^zone)
+}
+const lakeAxes=[
+  [[500,756,92],[468,552,125],[449,348,140],[422,114,135],[435,-122,151],[530,-326,143]],
+  [[530,-326,143],[542,-440,131],[701,-558,139],[822,-658,81]],
+  [[530,-326,143],[408,-510,91],[368,-682,83],[325,-770,35]]
+].flatMap(route=>route.slice(1).map(([east,south,radius],index)=>{
+  const [start,depth,width]=route[index],across=east-start,along=south-depth
+  return {start,depth,width,across,along,slope:radius-width,inverse:1/(across**2+along**2)}
+}))
+function albertLake(east,south,side,rough){
+  if(east<212||east>950||south<-825||south>875||side<0)return 0
+  let inside=-Infinity
+  for(const {start,depth,width,across,along,slope,inverse} of lakeAxes){
+    const offset=east-start,position=south-depth
+    const fraction=T.MathUtils.clamp((offset*across+position*along)*inverse,0,1)
+    inside=Math.max(inside,width+fraction*slope-Math.hypot(offset-fraction*across,position-fraction*along))
+  }
+  const gunn=Math.hypot((east-669)*0.74,south+536)-53
+  const mud=Math.hypot(east-389,(south+634)*0.77)-28
+  return smooth(-22,21,Math.min(inside,gunn,mud)+14*(rough-0.5))
+}
+const corniche=[[-2600,-1240],[-2240,-1186],[-1940,-1095],[-1740,-1037],[-1560,-1086],[-1370,-1089],[-1150,-999],[-945,-844],[-699,-693],[-569,-557],[-486,-348],[-302,-306],[-127,-240],[123,-178],[280,-221],[450,-315]]
+function cornicheEdge(south){
+  const segment=corniche.findIndex(([depth])=>depth>south)
+  const first=segment<0?corniche.length-1:Math.max(0,segment-1)
+  const [start,left]=corniche[first],[end,right]=corniche[segment>0?segment:first]
+  return start===end?left:T.MathUtils.lerp(left,right,(south-start)/(end-start))
+}
+export const rahmah={east:cornicheEdge(-1310)-91,south:-1310}
+function redSea(east,south,side,rough){
+  const coast=smooth(-22,24,cornicheEdge(south)-east+14*(rough-0.5))
+  const port=smooth(341,414,south)*smooth(-132,0,-east)
+  return Math.max(coast,port)
+}
+function jeddahBerth(east,south){
+  if(south>401&&east>-267)return Math.PI
+  const offshore=cornicheEdge(south)-east
+  if(offshore<28||offshore>103||south<-2070||south>-1690&&south<-764)return null
+  return Math.atan2(cornicheEdge(south+20)-cornicheEdge(south-20),40)+Math.PI/2
+}
+function corals(east,south){
+  const offshore=cornicheEdge(south)-east
+  const terrace=51+17*Math.sin(south*0.036)+23*Math.sin(south*0.011+0.86)
+  const scallop=0.66+0.18*Math.sin(east*0.071+south*0.042)+0.15*Math.sin(south*0.115)
+  return (1-smooth(8,terrace+36,offshore))*scallop*smooth(-2450,-2240,south)*(1-smooth(165,348,south))
+}
+const caspianEdge=south=>85.5+64*smooth(432,1460,south)
+export const caspianTower={east:caspianEdge(1748)-12,south:1748,base:.39}
+export const crescentSite={east:264,south:-365,angle:-.23}
+const northSeaEdge=south=>-454+.019*south+4*Math.sin(south*.011)
+function northSeaShallows(east,south){
+  const offshore=northSeaEdge(south)-east
+  return .59*(1-smooth(0,75,offshore))+.24*Math.exp(-(((offshore-86+9*Math.sin(south*.023))/18)**2))
+}
+export const herculesDocks=[
+  ...[[-261,141],[-168,102],[-79,164],[24,123],[113,165]].map(([south,length])=>({east:205,south,length,angle:Math.PI/2,slips:true})),
+  {east:432,south:181,length:178,angle:Math.PI,slips:false},
+  {east:410,south:-380,length:126,angle:.56,slips:false}
+]
+const rowingAxis=south=>-184-.066*south
+function notreDame(east,south,side,rough){
+  const axis=rowingAxis(south),extent=Math.abs(south-628)
+  const basin=smooth(-12,11,Math.min(61-Math.abs(east-axis),1102-extent))
+  const channel=smooth(112,177,axis-east+32*rough)
+  const river=smooth(32,99,-side+15*(rough-.5))*smooth(86,153,east-axis)
+  return Math.max(basin,channel,river)
+}
+const jiadingPools=[
+  [[-604,-160,-159],[-585,-168,-142],[-550,-183,-142],[-526,-144,-141]],
+  [[-382,-142,-139],[-348,-193,-138],[-311,-175,-138],[-286,-166,-137],[-252,-160,-137]],
+  [[-203,-160,-137],[-180,-163,-137],[-150,-171,-136],[-102,-186,-135],[-73,-139,-135]],
+  [[72,-139,-133],[108,-192,-133],[138,-183,-132],[173,-170,-132],[213,-149,-131],[234,-135,-133]]
+]
+function jiadingBank(east,south){
+  if(south> -79||south< -240||east< -658||east>289)return 1000
+  const zone=east< -493?0:east< -228?1:east<0?2:3
+  return sectionBank(jiadingPools[zone],south,east)
+}
+function jiadingLake(east,south,side,rough){
+  if(south<0)return smooth(-9,8,-jiadingBank(east,south)+3*(rough-.5))
+  const border=Math.hypot(Math.max(0,Math.abs(east+10)-190),Math.max(0,Math.abs(south-141)-19))
+  return 1-smooth(39,61,border+9*(rough-.5))
+}
+function sectionBank(sections,across,depth){
+  const reach=Math.max(sections[0][0]-depth,depth-sections.at(-1)[0])
+  if(reach>54)return reach
+  const upper=sections.findIndex(([edge])=>depth<=edge)
+  const index=upper===-1?sections.length-1:Math.max(1,upper)
+  const [from,left,right]=sections[index-1],[to,otherLeft,otherRight]=sections[index]
+  const blend=T.MathUtils.clamp((depth-from)/(to-from),0,1)
+  return Math.max(reach,T.MathUtils.lerp(left,otherLeft,blend)-across,across-T.MathUtils.lerp(right,otherRight,blend))
+}
+
+function interlagosLake(track,path){
+  const entry=track.landmarks[3].entry
+  const axis=path.get(Math.round((entry-13)/path.step))
+  const east=axis.x+axis.rz*250-axis.rx*134,south=axis.z-axis.rx*250-axis.rz*134
+  const sections=[[-150,-51,-19],[-143,-53,12],[-126,-54,16],[-111,-54,34],[-86,-60,33],
+    [-65,-60,37],[-43,-56,42],[-14,-52,52],[23,-42,59],[46,-42,63],[77,-39,69],
+    [115,-27,76],[124,-23,72],[140,-6,71],[149,9,56]]
+  function bank(across,depth){
+    const horizontal=across-east,vertical=depth-south
+    if(Math.abs(horizontal)>228||Math.abs(vertical)>228)return 1000
+    const along=horizontal*axis.rz-vertical*axis.rx
+    const side=horizontal*axis.rx+vertical*axis.rz
+    return sectionBank(sections,side,along)
+  }
+  return {
+    tint:0x407267,shelf:59,site:{east,south},bank,
+    basin:(across,depth,side,rough)=>smooth(-13,12,-bank(across,depth)+7*(rough-.5)),
+    reserved:(across,depth)=>bank(across,depth)<27
+  }
+}
+function regatasBank(east,south){
+  const along=-south-575
+  const axis=565-.245*along+29*Math.sin(along*.0061)
+  const radius=77+67*smooth(170,716,along)-13*Math.cos(along*.012)
+  return Math.hypot(east-axis,Math.max(0,11-along,along-1020))-radius
+}
+function jacarepaguaBank(east,south){
+  const shore=851+.39*south+90*smooth(-170,331,south)+49*Math.sin(.009*south)
+  const cove=129+173*smooth(-645,-284,south)+41*Math.cos(south*.007)
+  const bar=40+65*smooth(-249,310,south)
+  const edge=Math.max(shore-east,east-shore-cove,-928-south,south-609)
+  const island=Math.hypot((east-1180)*.66,south-50)-bar
+  return Math.max(edge,-island)
+}
+function suzukaBank(east,south){
+  const along=south+277,across=east-94
+  const infield=Math.hypot((across+.33*along)*1.49,along*.79)-40
+  const outer=Math.hypot((east-176)*.8,(south+814)*1.24)-59
+  const nishinomiya=Math.hypot(east+130-.58*(south+923),(south+923)*.73)-38
+  return Math.min(infield,outer,nishinomiya)
+}
+function brickyardCrossing(track,path){
+  const segment=track.oval?1:6,side=track.oval?1:-1
+  const station=(track.landmarks[segment].exit+track.landmarks[segment+1].entry)*.5
+  const axis=path.get(Math.round(station/path.step))
+  const across=-side*axis.rx,along=-side*axis.rz
+  const inset=(east,south)=>(east-axis.x)*across+(south-axis.z)*along
+  const offset=(east,south)=>(south-axis.z)*across-(east-axis.x)*along
+  const site={axis,across,along,greens:[[205,-228],[249,177],[149,-11],[106,-212]]}
+  function park(east,south){
+    const width=inset(east,south),depth=offset(east,south)
+    return smooth(28,83,width)*(1-smooth(307,358,width))*(1-smooth(366,430,Math.abs(depth)))
+  }
+  function basin(east,south,side,rough){
+    const width=inset(east,south),depth=offset(east,south)
+    if(width<75||width>330||Math.abs(depth)>365)return 0
+    const lake=30-Math.hypot(width-144,(depth+303)*.82)
+    const creek=21-Math.hypot(width-286-5*Math.sin(depth*.051),Math.max(0,Math.abs(depth-41)-152))
+    return smooth(-14,10,Math.max(lake,creek)+7*(rough-.5))
+  }
+  return {site,park,basin,tint:0x4a6a61,shelf:62,waterHeight:-2.35,reserved:(east,south)=>park(east,south)>.56}
+}
+const jiadingAxis=140
+export const jiadingPlots=Array.from({length:5},(_,wing)=>[-1,1].map(side=>({
+  east:-170+wing*80+side*6,south:jiadingAxis+side*(33+5*Math.cos(wing*2.43)),width:36+2*(wing%2),side,wing
+}))).flat()
+function santernoAxis(south){
+  const offset=south+608
+  return 12+offset*.16-.71*Math.max(0,-offset-185)+11*Math.sin(offset*.009)+23*Math.sin(offset*.004)
+}
+function santernoBank(east,south){
+  const width=23+5*Math.cos(south*.012)+7*smooth(800,1230,-south)
+  return Math.abs(east-santernoAxis(south))-width
+}
+function sepangPonds(){
+  const upper=[[-696,117,122],[-682,106,143],[-651,96,182],[-625,87,187],[-590,91,190],[-564,97,163],[-546,105,136],[-530,111,119]]
+  const east=[[-521,568,579],[-493,536,591],[-453,534,607],[-431,532,621],[-411,531,610],[-374,528,575],[-357,526,554],[-314,524,531]]
+  const west=[[-508,-384,-376],[-482,-415,-308],[-456,-431,-290],[-434,-449,-295],[-391,-465,-339],[-350,-477,-383],[-327,-490,-401],[-304,-467,-417],[-262,-463,-459]]
+  const bank=(across,depth)=>{
+    if(depth>840&&depth<1050)return Math.hypot((across-100)*.86,depth-955-(across-100)*.69)-22
+    if(depth< -765||depth> -197)return 1000
+    if(across< -216)return sectionBank(west,across,depth)
+    if(across>440)return sectionBank(east,across,depth)
+    return sectionBank(upper,across,depth)
+  }
+  const areas=[[-522,-548,-244,-216],[50,-735,227,-490],[487,-553,655,-272],[49,901,152,1016]]
+  return {site:{areas},tint:0x486d50,shelf:66,waterHeight:-12.9,bank,
+    basin:(across,depth,side,rough)=>smooth(-11,11,-bank(across,depth)+7*(rough-.5)),
+    reserved:(across,depth)=>bank(across,depth)<18}
+}
+
+function watkinsPonds(wet){
+  const upper=[[-336,426,429],[-329,414,439],[-323,412,442],[-318,414,443],[-315,425,444],[-311,436,446],[-305,440,443]]
+  const lower=[[-416,404,405],[-411,400,410],[-406,401,414],[-400,403,418],[-392,403,418],[-385,407,419],[-382,414,416]]
+  const bank=(east,south)=>{
+    if(east<335||east>510||south< -475||south> -246)return 1000
+    return Math.min(sectionBank(upper,east,south),sectionBank(lower,east,south))
+  }
+  const levelAt=(east,south)=>-35.8+smooth(-378,-348,south)*3.9+(wet?.62:0)
+  const setback=wet?0:3
+  return {site:{bounds:[380,-438,467,-286],levelAt},tint:wet?0x68734b:0x605d3a,shelf:63,waterHeight:-35.8,
+    bank:(east,south)=>bank(east,south)+setback,
+    basin:(east,south,side,rough)=>smooth(-5,5,-bank(east,south)-setback+2*(rough-.5)),
+    reserved:(east,south)=>bank(east,south)<10}
+}
+
+function lagunaPonds(wet){
+  const main=[[-204,-262,-254],[-191,-308,-175],[-170,-300,-188],[-141,-288,-202],[-120,-276,-216],[-116,-250,-240]]
+  const west=[[-285,-354,-299],[-257,-356,-304],[-241,-334,-304],[-223,-324,-287],[-201,-319,-274],[-186,-305,-260]]
+  const east=[[-242,-207,-192],[-233,-217,-186],[-212,-210,-172],[-202,-214,-168],[-188,-236,-177]]
+  const north=[[-302,-267,-247],[-294,-286,-237],[-286,-299,-229],[-273,-248,-215],[-260,-239,-208],[-248,-224,-215]]
+  const spur=[[-161,-374,-348],[-150,-386,-345],[-122,-372,-330],[-101,-361,-322],[-90,-350,-315],[-73,-337,-297],[-67,-324,-317]]
+  const south=[[-107,-278,-270],[-97,-284,-245],[-89,-304,-263],[-79,-317,-284],[-71,-330,-305]]
+  const bank=(across,depth)=>{
+    if(across< -451||across> -100||depth< -365||depth>47)return 1000
+    const pocket=Math.hypot((across+244)*.64,depth+32+(across+244)*.29)-13
+    return Math.min(pocket,sectionBank(main,across,depth),sectionBank(west,across,depth),sectionBank(east,across,depth),
+      sectionBank(north,across,depth),sectionBank(spur,across,depth),sectionBank(south,across,depth))
+  }
+  const setback=wet?0:11
+  return {site:{bounds:[-410,-330,-140,2]},tint:wet?0x657452:0x806e47,shelf:65,waterHeight:wet?-8.8:-9.6,
+    bank:(across,depth)=>bank(across,depth)+setback,
+    basin:(across,depth,side,rough)=>smooth(-8,8,-bank(across,depth)-setback+5*(rough-.5)),
+    reserved:(across,depth)=>bank(across,depth)<21}
+}
+
+function austinPonds(){
+  const west=[[325,-934,-920],[361,-958,-865],[411,-940,-829],[456,-913,-791],
+    [505,-931,-778],[552,-929,-774],[586,-947,-778],[596,-922,-861]]
+  const east=[[607,-378,-333],[620,-389,-216],[638,-482,-249],[660,-478,-304],
+    [687,-421,-332],[715,-392,-367]]
+  const bank=(across,depth)=>{
+    if(across< -1015||across> -135||depth<253||depth>795)return 1000
+    const pocket=Math.hypot((across+430)*1.31,depth-350)-23
+    return Math.min(pocket,sectionBank(west,across,depth),sectionBank(east,across,depth))
+  }
+  const areas=[[-992,286,-713,633],[-537,565,-178,751],[-489,292,-377,410]]
+  return {site:{areas},tint:0x556753,shelf:64,waterHeight:-10.1,bank,
+    basin:(across,depth,side,rough)=>smooth(-10,12,-bank(across,depth)+(rough-.5)*8),
+    reserved:(across,depth)=>bank(across,depth)<22}
+}
+
+function lakeLloyd(track,path){
+  const axis=path.get(Math.round(track.length*.5/path.step))
+  const across=(east,south)=>(axis.x-east)*axis.rx+(axis.z-south)*axis.rz
+  const along=(east,south)=>(east-axis.x)*axis.rz-(south-axis.z)*axis.rx
+  const bank=(east,south)=>{
+    const station=along(east,south),depth=across(east,south)
+    const edge=Math.abs(depth-170-.004*station)-45
+    const tip=Math.abs(station+36)-430
+    return Math.hypot(Math.max(0,edge),Math.max(0,tip))-36
+  }
+  const point=(station,depth)=>[axis.x+station*axis.rz-depth*axis.rx,axis.z-station*axis.rx-depth*axis.rz]
+  const [east,south]=point(-36,170)
+  const front=path.get(0),outside=across(front.x,front.z)+120
+  const apron={station:397,depth:392,span:552,width:361}
+  const site={axis,point,across,along,east,south,apron,bounds:[east-112,south-484,east+112,south+484]}
+  return {site,bank,shelf:66,waterHeight:axis.y-2.52,tint:0x376762,
+    basin:(east,south,side,rough)=>smooth(-10,9,-bank(east,south)+3*(rough-.5)),
+    reserved:(east,south)=>{
+      const depth=across(east,south),station=along(east,south)
+      return (depth>42&&depth<outside&&Math.abs(station)<666)||(depth<0&&station> -545&&station<716)
+    }}
+}
+
+function woodlandStream(site){
+  const {apex,across,along,course,level,start,end}=site
+  function valley(east,south){
+    const horizontal=east-apex.x,vertical=south-apex.z
+    const distance=horizontal*across+vertical*along
+    if(distance<start-57||distance>end+54)return
+    const margin=Math.abs(horizontal*along-vertical*across-course(distance))
+    if(margin>93)return
+    const offset=Math.max(start-distance,distance-end,0)
+    const bank=Math.hypot(margin,offset)
+    if(bank>93)return
+    return {bank,height:level(distance)}
+  }
+  return {basin:()=>0,site,valley,reserved:(east,south)=>valley(east,south)?.bank<site.clearance}
+}
+
+function lambroValley(track,path){
+  const turn=path.get(Math.round(track.landmarks[6].entry/path.step))
+  const across=Math.sin(.096),along=Math.cos(.096)
+  const apex={x:turn.x+199*along,z:turn.z-199*across,y:turn.y}
+  const course=distance=>27*Math.sin(distance*.021-2.1)+9*Math.sin(distance*.041)-76*smooth(232,526,distance)+57*(1-smooth(-326,-215,distance))
+  const level=distance=>apex.y-5.17-distance*.0045
+  const width=distance=>6.2+.68*Math.sin(distance*.037)+.46*Math.cos(distance*.093)
+  return woodlandStream({apex,across,along,course,level,width,start:-477,end:521,clearance:15})
+}
+
+function rougeValley(track,path){
+  const station=track.landmarks[1].distance,apex=path.get(Math.round(station/path.step))
+  const heading=Math.atan2(apex.rz,apex.rx)-.32
+  const across=Math.cos(heading),along=Math.sin(heading)
+  const course=distance=>.24*distance+.00071*distance*distance+13*Math.sin(distance*.022)+6*Math.sin(distance*.046)
+  const level=distance=>apex.y-1.67-distance*.0035
+  const width=distance=>3.1+.42*Math.cos(distance*.073)+.69*Math.sin(distance*.027)
+  return woodlandStream({apex,across,along,course,level,width,start:-348,end:318,clearance:11,culvert:true})
+}
+
+function maisonBlanche(track,path){
+  const corner=name=>path.get(Math.round(track.landmarks.find(mark=>mark.name===name).distance/path.step))
+  const bend=corner('Pont'),lake=corner('Karting')
+  const site={east:bend.x-111*bend.rx,south:bend.z-111*bend.rz,angle:-bend.yaw}
+  const east=lake.x-114*lake.rx-44*lake.rz,south=lake.z-114*lake.rz+44*lake.rx
+  function camp(across,along){
+    const width=(across-site.east)*bend.rx+(along-site.south)*bend.rz
+    const depth=(across-site.east)*bend.rz-(along-site.south)*bend.rx
+    return (1-smooth(58,92,Math.abs(width)))*(1-smooth(86,115,Math.abs(depth)))
+  }
+  function basin(across,along,side,rough){
+    const width=(across-east)*lake.rx+(along-south)*lake.rz
+    const depth=(across-east)*lake.rz-(along-south)*lake.rx
+    return 1-smooth(12,33,Math.hypot(width,depth*1.32)+7*(rough-.5))
+  }
+  const reserved=(across,along)=>camp(across,along)>.17||Math.hypot(across-east,along-south)<42
+  return {site,camp,basin,reserved,waterHeight:lake.y-3.67,tint:0x4a7264,shelf:61}
+}
+const districts={
+  JP:{tint:0x466c5b,shelf:63,bank:suzukaBank,site:{areas:[[-222,-999,-43,-833],[76,-897,271,-729],[23,-356,166,-187]]},waterHeight:-14.1,
+    basin:(east,south,side,rough)=>smooth(-14,12,-suzukaBank(east,south)+9*(rough-.5)),reserved:(east,south)=>suzukaBank(east,south)<10},
+  AR:{tint:0x46726a,shelf:79,bank:regatasBank,site:{bounds:[195,-1330,780,-459]},
+    basin:(east,south,side,rough)=>smooth(-18,15,-regatasBank(east,south)+15*(rough-.5)),reserved:(east,south)=>regatasBank(east,south)<16},
+  BR2:{tint:0x416c62,shelf:84,bank:jacarepaguaBank,site:{bounds:[370,-953,1520,627]},
+    basin:(east,south,side,rough)=>smooth(-21,17,-jacarepaguaBank(east,south)+21*(rough-.5)),reserved:(east,south)=>jacarepaguaBank(east,south)<24},
+  IT2:{tint:0x4b776f,shelf:62,bank:santernoBank,river:santernoAxis,site:{bounds:[-811,-1670,338,934],river:santernoAxis},
+    basin:(east,south,side,rough)=>smooth(-18,13,-santernoBank(east,south)+9*(rough-.5)),reserved:(east,south)=>santernoBank(east,south)<23},
+  NL:{tint:0x446b78,edge:northSeaEdge,shoals:northSeaShallows,basin:(east,south,side,rough)=>smooth(-25,21,northSeaEdge(south)-east+8*(rough-.5))},
+  MC:{marina:true,tint:0x14578b,basin:(east,south,side)=>smooth(59,97,east)*smooth(-350,-285,east*0.67+south)*smooth(-246,-170,-south)*smooth(0,10,-side),reserved:(east,south)=>east>102&&south<264&&east*0.67+south>-339},
+  AZ:{shelf:87,tint:0x357783,edge:caspianEdge,basin:(east,south)=>smooth(-25.5,25.5,east-caspianEdge(south)),
+    reserved:(east,south)=>Math.hypot(east+300,south-2580)<144||south>25&&south<2075&&east>caspianEdge(south)-55&&east<caspianEdge(south)+25||Math.hypot(east-crescentSite.east,south-crescentSite.south)<149||east>61&&east<230&&Math.abs(south-crescentSite.south)<32},
+  SG:{marina:true,shelf:70,tint:0x246e75,basin:(east,south)=>smooth(-1180,-985,east)*smooth(-79,-37,-east)*smooth(-39,53,south)*smooth(-598,-565,-south),
+    reserved:(east,south)=>east>-795&&east<44&&south>427&&south<745},
+  AU:{shelf:76,tint:0x486c6b,basin:albertLake,reserved:(east,south)=>Math.abs(east-791)<120&&Math.abs(south+722)<113},
+  AE:{marina:true,shelf:72,tint:0x258893,basin:(east,south)=>smooth(-890,-829,east)*smooth(248,431,south)*smooth(63,187,-east),reserved:(east,south)=>Math.hypot(east+429,south-546)<100||(east>-851&&east<-476&&south>487&&south<809)},
+  US2:{basin:()=>0,reserved:(east,south)=>east>775&&east<994&&south>-654&&south< -510||Math.abs(east+183)<135&&Math.abs(south-25)<159},
+  US3:{basin:()=>0,reserved:(east,south)=>Math.hypot(east+1024,south+773)<116},
+  CN:{basin:jiadingLake,shelf:64,tint:0x45756c,waterHeight:-1.92,bank:jiadingBank,
+    site:{bounds:[-640,-227,270,-105]},reserved:(east,south)=>jiadingBank(east,south)<24||Math.abs(east+890)<151&&Math.abs(south+476)<99||Math.abs(east+10)<271&&Math.abs(south-141)<109||east> -628&&east<315&&south> -238&&south< -53||Math.abs(east+224)<36&&south> -331&&south< -231},
+  CA:{tint:0x356c7c,shelf:92,basin:notreDame,heading:(east,south)=>east<rowingAxis(south)+96?null:0.21,
+    rowing:(east,south)=>Math.abs(east-rowingAxis(south))<63&&Math.abs(south-628)<1102},
+  SA:{tint:0x217a89,marina:true,shelf:63,basin:redSea,heading:jeddahBerth,shoals:corals,
+    reserved:(east,south)=>east<rahmah.east+146&&Math.abs(south-rahmah.south)<55}
+}
+
+export function waterfront(track,path,wet=false){
+  if(track.id==='US5')return watkinsPonds(wet)
+  if(track.id==='US9')return lagunaPonds(wet)
+  if(track.id==='MY')return sepangPonds()
+  if(track.id==='US')return austinPonds()
+  if(track.id==='US7'&&path)return lakeLloyd(track,path)
+  if(track.id==='IT'&&path)return lambroValley(track,path)
+  if(track.id==='BE'&&path)return rougeValley(track,path)
+  if(track.id==='FR'&&path)return maisonBlanche(track,path)
+  if((track.id==='US4'||track.id==='US6')&&path)return brickyardCrossing(track,path)
+  if(track.id==='BR'&&path)return interlagosLake(track,path)
+  if(track.id==='RU'&&path){
+    const arc=track.landmarks[2],sample=path.get(Math.round(arc.distance/path.step))
+    const east=sample.x-sample.rx*arc.radius,south=sample.z-sample.rz*arc.radius
+    const corner=path.get(Math.round(track.landmarks[5].distance/path.step))
+    const arena={east:corner.x+corner.rx*164,south:corner.z+corner.rz*164,angle:-corner.yaw,base:corner.y+0.84}
+    const stadium={east:east-351,south:south+188,angle:-1.08,base:sample.y+.37}
+    const bank=(across,depth)=>across-east+666+.19*(depth-south)+8*Math.sin(depth*.017)
+    const reserved=(across,depth)=>bank(across,depth)<48||Math.hypot(across-east,depth-south)<arc.radius+38||Math.hypot(across-arena.east,depth-arena.south)<173||Math.hypot(across-stadium.east,depth-stadium.south)<165
+    const basin=(across,depth,side,rough)=>smooth(-21,17,-bank(across,depth)+7*(rough-.5))
+    const shoals=(across,depth)=>.5*(1-smooth(0,73,-bank(across,depth)))
+    return {basin,tint:0x246487,bank,shoals,site:{east,south,angle:-sample.yaw,base:sample.y-0.24,arena,stadium},reserved}
+  }
+  if(track.id==='CA'&&path){
+    const station=track.landmarks[12].entry-205
+    const anchor=path.get(Math.round(station/path.step))
+    const east=anchor.x+anchor.rx*161,south=anchor.z+anchor.rz*161
+    return {...districts.CA,site:{east,south,angle:-anchor.yaw},reserved:(across,depth)=>Math.abs(across-east)<88&&Math.abs(depth-south)<124||Math.abs(across-rowingAxis(depth))<81&&Math.abs(depth-628)<1122}
+  }
+  if(districts[track.id]?.basin)return districts[track.id]
+  if(track.id==='A01')return {shelf:84,tint:0x477d8d,basin:(east,south,side,rough)=>smooth(34,102,side+27*(rough-0.5))}
+}
+
+const facades=new Map()
+function skin(warm){
+  if(facades.has(warm))return facades.get(warm)
+  const random=generator(34173),decor=generator(436824)
+  const map=texture(512,512,ctx=>{
+    const gradient=ctx.createLinearGradient(0,0,0,512)
+    gradient.addColorStop(0,warm?'#fff9e9':'#daeaf5');gradient.addColorStop(1,warm?'#9f988f':'#4e687d')
+    ctx.fillStyle=gradient;ctx.fillRect(0,0,512,512)
+    for(let row=0;row<16;row++){
+      const top=row*32
+      ctx.fillStyle='#11203468';ctx.fillRect(0,top,512,8)
+      for(let col=0;col<12;col++){
+        const left=Math.round(col*512/12)
+        ctx.fillStyle=random()<0.6?'#132c44ba':'#32455868'
+        if(warm){
+          ctx.fillRect(left+9,top+5,25,25)
+          ctx.fillStyle='#0c141f70';ctx.fillRect(left+9,top+5,25,3);ctx.fillRect(left+9,top+5,2,23)
+          ctx.fillStyle='#c3cdc7a6';ctx.fillRect(left+21,top+5,2,24)
+          if(random()<0.4){ctx.fillStyle='#f4dac7c4';ctx.fillRect(left+9,top+5,25,4+random()*17)}
+          if(decor()<.31){
+            const shade=decor()<.62?'#445849':'#47606b'
+            for(const side of [2,34]){
+              ctx.fillStyle=shade;ctx.fillRect(left+side,top+5,7,24)
+              ctx.fillStyle='#cadbbe55'
+              for(let step=7;step<29;step+=3)ctx.fillRect(left+side+1,top+step,5,1)
+            }
+          }
+          if(random()<0.18){
+            const width=7+random()*12
+            ctx.fillStyle='#674637';ctx.fillRect(left+4,top+25,width,4)
+            for(let plant=0;plant<11;plant++){
+              ctx.fillStyle=decor()<.51?'#445838':'#597344'
+              ctx.beginPath();ctx.arc(left+4+decor()*width,top+21+decor()*3,1.3+decor()*2.55,0,Math.PI*2);ctx.fill()
+            }
+          }
+        }else ctx.fillRect(left+1,top+1,40,29)
+      }
+      ctx.fillStyle=warm?'#dce1ed91':'#8cb5d341';ctx.fillRect(0,top+22,512,9)
+      ctx.fillStyle='#f3f3ee';ctx.fillRect(0,top+30,512,warm?2:1)
+    }
+  })
+  map.wrapS=map.wrapT=T.RepeatWrapping
+  facades.set(warm,map);return map
+}
+
+function curtainWall(detailed){
+  const glass=new T.MeshStandardMaterial({map:skin(false),vertexColors:true,metalness:.39,roughness:.19,side:T.DoubleSide})
+  if(!detailed)return glass
+  glass.customProgramCacheKey=()=>'tower-glazing'
+  glass.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      vec2 panelCoordinate=vMapUv*vec2(12.,16.);
+      vec2 cell=fract(panelCoordinate),pixel=fwidth(panelCoordinate);
+      vec2 mullion=1.-smoothstep(vec2(.018,.036),vec2(.042,.075)+pixel*.4,min(cell,1.-cell));
+      vec2 fade=1.-smoothstep(vec2(.21),vec2(.69),pixel);
+      float frame=max(mullion.x*fade.x,mullion.y*fade.y);
+      float shade=fract(sin(dot(floor(panelCoordinate),vec2(5.47,12.961)))*2512.13);
+      diffuseColor.rgb*=1.+(shade-.5)*.24*fade.x*fade.y;
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.37,.44,.48),.65*frame);`)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor+=.24*frame+shade*.07*fade.x*fade.y;`)
+  }
+  return glass
+}
+
+function towers(scene,flame,land,block,settings){
+  const coords=[],uv=[],indices=[],shades=[],seams=[],detailed=settings.quality>.8
+  function column(east,base,south,width,height,bend,tint,heading=0,floors=height/3.69){
+    const start=coords.length/3,steps=flame?64:40,faces=(flame?48:24)*(detailed?2:1)
+    const cosine=Math.cos(heading),sine=Math.sin(heading)
+    const color=new T.Color(tint)
+    for(let level=0;level<=steps;level++){
+      const ratio=level/steps
+      const scale=flame?0.039+Math.pow(1-ratio,0.51)*(0.94+ratio*0.8):1-ratio*0.43
+      const offset=flame?bend*(Math.sin(ratio*Math.PI)*0.45-ratio**3):0
+      const first=coords.length/3
+      seams.push([first,first+faces])
+      for(let side=0;side<=faces;side++){
+        const phase=side/faces*Math.PI*2,angle=phase+(flame?0:ratio*1.87)
+        const thickness=flame?1:0.91+0.096*Math.cos(3*phase)
+        const radius=width*scale*thickness
+        const across=offset+Math.cos(angle)*radius,depth=Math.sin(angle)*radius*(flame?0.59:1)
+        coords.push(east+across*cosine+depth*sine,base+ratio*height,south+depth*cosine-across*sine)
+        uv.push(side/faces*6,ratio*floors/16)
+        const value=flame&&side%(faces/2)===0?1.6:0.8+0.19*Math.cos(phase)+ratio*0.26
+        shades.push(color.r*value,color.g*value,color.b*value)
+        if(level&&side){
+          const index=start+level*(faces+1)+side
+          indices.push(index,index-1,index-faces-1,index-1,index-faces-2,index-faces-1)
+        }
+      }
+    }
+    const top=start+steps*(faces+1),cap=coords.length/3
+    for(let side=0;side<faces;side++){
+      const index=(top+side)*3
+      coords.push(coords[index],coords[index+1],coords[index+2]);uv.push(.5,.5)
+      shades.push(.45,.51,.55)
+      if(side>=2)indices.push(cap,cap+side,cap+side-1)
+    }
+  }
+  if(flame){
+    const sites=[[-386,2558,31,165,25,0x92b4c7,-0.57,34],[-294,2615,32,182,29,0x87aabe,0.21,33],[-220,2524,29,161,24,0xa4c1ca,1.27,32]]
+    for(const [east,south,width,height,bend,tone,angle,floors] of sites){
+      const base=land.groundAt(east,south)+2.2
+      const foot=land.footing(east,south,width*2.25,width*1.39,angle)
+      block(east,(base+foot)/2,south,width*2.25,base-foot,width*1.39,0xb5aa94,angle,'stone')
+      block(east,base-0.44,south,width*2.3,0.9,width*1.43,0xf0eada,angle)
+      column(east,base,south,width,height,bend,tone,angle,floors)
+    }
+  }else column(-889,-7,-479,29,138,0,0xb8d0e3)
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(coords,3));shape.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  shape.setAttribute('color',new T.Float32BufferAttribute(shades,3));shape.setIndex(indices);shape.computeVertexNormals()
+  const normals=shape.attributes.normal,first=new T.Vector3(),last=new T.Vector3()
+  for(const [start,end] of seams){
+    first.fromBufferAttribute(normals,start).add(last.fromBufferAttribute(normals,end)).normalize()
+    normals.setXYZ(start,first.x,first.y,first.z);normals.setXYZ(end,first.x,first.y,first.z)
+  }
+  scene.add(new T.Mesh(shape,curtainWall(detailed)))
+}
+
+function terraces(scene,{plots,footing},block,settings){
+  const palette=[0xf8ecd7,0xffd3a5,0xf6ece7,0xcdbda8,0xf6dbcb,0xfff5d7]
+  const roofs=[],roofColors=[],roofUv=[],footprints=[]
+  const shades=[0x698076,0xd4b681,0x9d543d,0x5a7580]
+  const fabric=new T.Color()
+  for(const [east,level,south,distance] of plots){
+    const seed=siteSeed(east,south)
+    const random=generator(1+seed%2147483646),detail=generator(1+(seed+13268)%2147483646)
+    const angle=0.67+(random()-0.5)*0.6,width=14+random()*10,depth=12+random()*6
+    const oldTown=south>218&&east>115
+    const floors=oldTown?3+Math.floor(random()*3):4+Math.floor(random()*random()*13),height=floors*3.06
+    const tone=palette[Math.floor(random()*palette.length)]
+    const slab=(up,across,tall,along,color,finish)=>block(east,level+up,south,across,tall,along,color,angle,finish)
+    const span=width+1.4,length=depth+1.5
+    footprints.push([east,south,Math.cos(angle),Math.sin(angle),(width+1.7)*0.5,(depth+2.65)*0.5])
+    const foundation=level+3.1-footing(east,south,span,length,angle)
+    slab(3.1-foundation/2,span,foundation,length,0xe6dac8,'stone')
+    if(foundation>9&&distance<260)slab(-2.6,span+0.53,0.38,length+0.53,0xb9ad94)
+    slab(height/2+2.8,width,height,depth,tone,'residence')
+    slab(height+3.1,width+1.3,0.58,depth+1.4,random()<0.37||oldTown?0xb46443:0xe5dcd1)
+    if(oldTown){
+      const layout=generator(Math.abs(Math.round(east*6137+south*1783))+1)
+      const halfWidth=width/2+0.67,halfDepth=depth/2+0.72,ridge=halfWidth-halfDepth*(.44+layout()*.42)
+      const peak=halfDepth*(.29+layout()*.25)
+      const shape=[[-halfWidth,-halfDepth,0],[halfWidth,-halfDepth,0],[halfWidth,halfDepth,0],[-halfWidth,halfDepth,0],[-ridge,0,peak],[ridge,0,peak]]
+      const tile=new T.Color([0xc4714b,0xbb664c,0xc48a65,0xac573c][Math.abs(Math.round(east+south))%4])
+      for(const index of [0,4,1,4,5,1,1,5,2,2,5,3,5,4,3,3,4,0]){
+        const [across,along,rise]=shape[index]
+        roofs.push(east+across*Math.cos(angle)+along*Math.sin(angle),level+height+3.38+rise,south+along*Math.cos(angle)-across*Math.sin(angle))
+        roofColors.push(tile.r,tile.g,tile.b)
+        roofUv.push(across,along)
+      }
+      slab(height+3.38+peak,2*ridge+.29,.24,.32,0xb76142)
+      if(layout()<.81){
+        const aside=(layout()-.5)*ridge*1.82,shift=(layout()-.5)*halfDepth
+        const anchor=east+aside*Math.cos(angle)+shift*Math.sin(angle),depth=south+shift*Math.cos(angle)-aside*Math.sin(angle)
+        const cap=level+height+4.92+peak*(1-Math.abs(shift)/halfDepth)
+        block(anchor,cap-1.29,depth,.87,2.58,.79,0xe6c6a8,angle)
+        block(anchor,cap,depth,1.03,.21,.96,0x795e4b,angle)
+      }
+      continue
+    }
+    slab(height+4.5,width*0.58,2.9,depth*0.64,tone)
+    if(distance>245)continue
+    const cosine=Math.cos(angle),sine=Math.sin(angle)
+    const awningColor=shades[Math.floor(detail()*shades.length)]
+    for(let floor=1;floor<floors;floor+=2){
+      const base=2.8+floor*3.06
+      slab(base,width+1.7,0.36,depth+2.65,tone)
+      if(distance>145||settings.quality<=0.8)continue
+      for(const side of [-1,1]){
+        const offset=side*(depth/2+1.22)
+        block(east+offset*sine,level+base+0.63,south+offset*cosine,width+1.6,0.92,0.16,0xdad4c6,angle)
+        block(east+offset*sine,level+base+1.15,south+offset*cosine,width+1.65,0.12,0.21,0x645f55,angle)
+        if(detail()>0.45)continue
+        const column=Math.floor(detail()*(Math.floor(width/2.45)-1))
+        const left=-width/2+column*2.45
+        for(let stripe=0;stripe<8;stripe++){
+          fabric.setHex(stripe%2?awningColor:0xe7dfc9)
+          for(const index of [0,2,1,1,2,3]){
+            const across=left+(stripe+index%2)*0.61
+            const projection=index>=2?1.27:0
+            const along=side*(depth*0.5+projection)
+            roofs.push(east+across*cosine+along*sine,level+base+2.93-projection*0.46,south+along*cosine-across*sine)
+            roofColors.push(fabric.r,fabric.g,fabric.b)
+            roofUv.push(0,0)
+          }
+        }
+      }
+    }
+    if(random()<0.36)slab(height+7.8,0.16,7.6,0.16,0x737b87)
+  }
+  if(roofs.length){
+    const shape=new T.BufferGeometry()
+    shape.setAttribute('position',new T.Float32BufferAttribute(roofs,3));shape.setAttribute('color',new T.Float32BufferAttribute(roofColors,3));shape.computeVertexNormals()
+    shape.setAttribute('roofTile',new T.Float32BufferAttribute(roofUv,2))
+    const clay=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
+    if(settings.quality>0.8)clay.onBeforeCompile=shader=>{
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute vec2 roofTile;
+        varying vec2 tileCoord;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        tileCoord=roofTile;`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying vec2 tileCoord;`).replace('#include <color_fragment>',`#include <color_fragment>
+        vec2 tilePoint=tileCoord*vec2(3.74,2.65);
+        float clarity=1.-smoothstep(.12,.61,length(fwidth(tilePoint)));
+        float groove=sin(tilePoint.x*6.28318)*.134;
+        float overlap=.11*(1.-smoothstep(.01,.16,abs(fract(tilePoint.y)-.5)));
+        diffuseColor.rgb*=1.+(groove-overlap)*clarity;`)
+    }
+    scene.add(new T.Mesh(shape,clay))
+  }
+  return footprints
+}
+
+let limestone
+function masonry(){
+  if(limestone)return limestone
+  limestone=texture(1024,1024,ctx=>{
+    const random=generator(51633)
+    ctx.fillStyle='#675f54';ctx.fillRect(0,0,1024,1024)
+    for(let row=0;row<24;row++){
+      const top=Math.floor(row*1024/24),height=Math.floor((row+1)*1024/24)-top
+      for(let left=-Math.floor(96*random());left<1024;){
+        const width=54+Math.floor(random()*79)
+        const light=58+random()*15
+        ctx.fillStyle=`hsl(${28+random()*15},${6+8*random()}%,${light}%)`
+        ctx.fillRect(left+1,top+2,width-2,height-2)
+        ctx.fillStyle='#28252447';ctx.fillRect(left+1,top+1,width-3,3)
+        ctx.fillStyle='#fff8da47';ctx.fillRect(left+3,top+height-3,width-5,2)
+        for(let mark=0;mark<29;mark++){
+          ctx.fillStyle=random()<0.64?'#27282723':'#eee2cd50'
+          ctx.fillRect(left+random()*width,top+random()*height,2+random()*14,1+random()*3)
+        }
+        left+=width
+      }
+    }
+    for(let streak=0;streak<93;streak++){
+      const across=random()*1024,top=random()*1024,length=24+random()*275
+      const trail=ctx.createLinearGradient(across,top,across,top+length)
+      trail.addColorStop(0,'#1c251d47');trail.addColorStop(1,'#26302300')
+      ctx.fillStyle=trail;ctx.fillRect(across,top,1+random()*12,length)
+    }
+  })
+  limestone.wrapS=limestone.wrapT=T.RepeatWrapping;limestone.anisotropy=4
+  return limestone
+}
+
+function retainingWall(scene,path,block,level){
+  const positions=[],colors=[],uv=[],indices=[]
+  const start=Math.floor(347/path.step),end=Math.floor(917/path.step)
+  const wall=path.track.width+5.52
+  for(let index=start;index<=end;index++){
+    const point=path.get(index),edge=(point.width??path.track.width)+5.52
+    const upper=point.y-Math.min(wall,edge)*point.bank-0.13
+    const east=point.x+edge*point.rx,south=point.z+edge*point.rz
+    let clearance=Infinity
+    for(let lower=Math.round(1370/path.step);lower<Math.round(2490/path.step);lower++){
+      const sample=path.get(lower)
+      clearance=Math.min(clearance,Math.hypot(sample.x-east,sample.z-south)-(sample.width??path.track.width)-5.52)
+    }
+    const stretch=smooth(3,22,clearance),span=0.64+stretch*3.61
+    const base=level-1.23
+    const bands=[[0,upper,0.32],[0.81,upper-0.68,0.86],[0.86,upper-1.06,0.43],[0.72,upper-1.22,0.51],[span,base+3.2,0.87],[span+0.45,base,0.32]]
+    const variation=0.96+Math.sin(index*0.11)*0.078+Math.cos(index*1.3)*0.064
+    bands.forEach(([offset,up,light],band)=>{
+      const site=positions.length/3
+      positions.push(east+offset*point.rx,up,south+offset*point.rz)
+      colors.push(light*variation,light*variation,light*variation)
+      uv.push(index*path.step/10,up/9)
+      if(index>start&&band)indices.push(site,site-1,site-bands.length,site-1,site-bands.length-1,site-bands.length)
+    })
+    if(index%5===0){
+      const support=(offset,up,width,height,depth,tone)=>block(east+point.rx*offset,up,south+point.rz*offset,width,height,depth,tone,-point.yaw)
+      const rise=upper-base
+      support(span*0.5+0.55,base+rise/2-0.65,span+0.85,rise-1.32,0.98,0x928e84)
+      support(span*0.5+0.55,upper-1.4,span+1.21,0.5,1.32,0xbeb6ac)
+      if(index%15===0){
+        support(span+1.13,base+rise/2-1,0.14,rise-1.8,0.17,0x524e47)
+        for(let up=base+3.6;up<upper-2.2;up+=3.6)support(span+1.13,up,0.22,0.1,0.25,0x807766)
+      }
+    }
+  }
+  const shape=new T.BufferGeometry(),stone=masonry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3));shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  shape.setAttribute('uv',new T.Float32BufferAttribute(uv,2));shape.setIndex(indices);shape.computeVertexNormals()
+  const surface=new T.Mesh(shape,new T.MeshStandardMaterial({map:stone,bumpMap:stone,bumpScale:0.077,roughness:0.86,vertexColors:true,side:T.DoubleSide}))
+  surface.receiveShadow=true;scene.add(surface)
+}
+
+function quay(scene,path,block,level,settings){
+  const positions=[],colors=[],indices=[],uv=[]
+  const rings=[]
+  const palette=[0xaaa998,0xe3e2d2,0xfbf8ed,0xf6f2dc,0xcdc9bc,0xb8b4ac,0x8b887a,0x565e53].map(color=>new T.Color(color))
+  const stripDistances=[0,2,6.4,10,10.46,10.78,11.47,12.5,14.16]
+  const start=Math.floor(1880/path.step),end=Math.floor(2950/path.step)
+  for(let index=start;index<end;index++){
+    const point=path.get(index),next=path.get(index+1)
+    function section(sample,station){
+      const span=4.4+2.1*smooth(2120,2350,station*path.step)
+      const edge=(sample.width??path.track.width)+5.5
+      const upper=sample.y+sample.bank*edge-0.35,walk=level+1.8
+      const points=[[edge,upper],[edge+2,upper],[edge+span,walk],[edge+span+3.6,walk],[edge+span+4,walk+0.18],[edge+span+4.32,walk+0.18],[edge+span+4.32,walk-0.51],[edge+span+4.32,level+0.26],[edge+span+4.32,level-1.4]]
+      return points.map(([offset,height])=>[sample.x-sample.rx*offset,height,sample.z-sample.rz*offset])
+    }
+    const from=section(point,index),to=section(next,index+1)
+    for(let strip=0;strip<palette.length;strip++){
+      const startIndex=positions.length/3,tint=palette[strip].clone().multiplyScalar(1.12+0.064*Math.sin(index*1.621))
+      positions.push(...from[strip],...to[strip],...from[strip+1],...to[strip+1])
+      for(let corner=0;corner<4;corner++){
+        colors.push(tint.r,tint.g,tint.b)
+        uv.push((index+corner%2)*path.step/13,stripDistances[strip+Math.floor(corner/2)]/11)
+      }
+      indices.push(startIndex,startIndex+1,startIndex+2,startIndex+1,startIndex+3,startIndex+2)
+    }
+    if(index%4===0&&index%23!==10){
+      const [east,up,south]=from[4]
+      block(east,up+0.041,south,0.33,0.082,0.47,0x313839,-point.yaw)
+      block(east,up+0.28,south,0.19,0.56,0.33,0x252e32,-point.yaw)
+      block(east,up+0.6,south,0.24,0.12,0.59,0xcd9d40,-point.yaw)
+    }
+    if(index%23===10){
+      const [east,up,south]=from[5]
+      const rung=(out,along,high,across,tall,long,tone)=>block(east-point.rx*out-point.rz*along,up+high,south-point.rz*out+point.rx*along,across,tall,long,tone,-point.yaw)
+      for(const side of [-0.29,0.29]){
+        rung(0.18,side,-0.76,0.065,3.13,0.065,0xe6a242)
+        rung(-0.06,side,0.79,0.54,0.071,0.074,0xf2b44d)
+        rung(-0.3,side,0.4,0.065,0.81,0.065,0xe6a242)
+      }
+      for(let step=0;step<7;step++)rung(0.18,0,-0.18-0.31*step,0.092,0.068,0.57,0x9ba7a8)
+      if(settings.quality>0.8){
+        rung(-0.2,1.12,0.035,0.26,0.07,0.27,0x444b4e)
+        rung(-0.2,1.12,0.73,0.09,1.46,0.09,0xb3b9b5)
+        rung(-0.29,1.12,1.31,0.25,0.061,0.078,0x51575a)
+        const ring=new T.Object3D()
+        ring.position.set(east+point.rx*0.34-point.rz*1.12,up+1.04,south+point.rz*0.34+point.rx*1.12)
+        ring.rotation.y=Math.PI/2-point.yaw;ring.updateMatrix();rings.push(ring.matrix)
+      }
+    }
+    if(index%11===0){
+      const [east,up,south]=from[2]
+      block(east,up+0.17,south,0.24,0.34,0.24,0x334448,-point.yaw)
+      block(east,up+2.6,south,0.1,5.2,0.1,0x44585b)
+      block(east,up+5.2,south,0.44,0.32,0.44,0xfaf2d9)
+      block(east,up+5.45,south,0.53,0.13,0.53,0x273736)
+    }
+    if(settings.quality>0.8&&Math.abs(point.curve)<0.012){
+      const [east,up,south]=from[2]
+      const fixture=(out,along,high,across,tall,long,tone)=>block(east-point.rx*out-point.rz*along,up+high,south-point.rz*out+point.rx*along,across,tall,long,tone,-point.yaw)
+      if(index%16===5&&index%11!==0){
+        for(const side of [-0.74,0.74]){
+          fixture(0.52,side,0.23,0.49,0.46,0.11,0x434c49)
+          fixture(0.27,side,0.69,0.055,0.55,0.075,0x434c49)
+        }
+        for(let slat=0;slat<4;slat++)fixture(0.31+slat*0.137,0,0.49,0.12,0.065,2.04,0x93613c)
+        for(let slat=0;slat<3;slat++)fixture(0.32,0,0.65+slat*0.139,0.058,0.121,2.04,0xac764d)
+      }
+      if(index%9===3){
+        fixture(3.21,0,0.01,0.39,0.024,0.75,0x394044)
+        for(let rib=-3;rib<=3;rib++)fixture(3.21,rib*0.092,0.026,0.37,0.017,0.036,0x828580)
+      }
+    }
+  }
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3));shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  shape.setAttribute('uv',new T.Float32BufferAttribute(uv,2));shape.setIndex(indices);shape.computeVertexNormals()
+  const paved=new T.Mesh(shape,new T.MeshLambertMaterial({map:masonry(),vertexColors:true,side:T.DoubleSide}))
+  paved.receiveShadow=true;scene.add(paved)
+  if(rings.length){
+    const torus=new T.TorusGeometry(0.27,0.071,8,32),stripes=[]
+    const orange=new T.Color(0xf65d21),white=new T.Color(0xfff9ec)
+    for(let vertex=0;vertex<torus.attributes.position.count;vertex++){
+      const stripe=vertex%33%8
+      const tone=stripe===0||stripe===1?white:orange
+      stripes.push(tone.r,tone.g,tone.b)
+    }
+    torus.setAttribute('color',new T.Float32BufferAttribute(stripes,3))
+    const buoys=new T.InstancedMesh(torus,new T.MeshLambertMaterial({vertexColors:true}),rings.length)
+    rings.forEach((matrix,index)=>buoys.setMatrixAt(index,matrix));scene.add(buoys)
+  }
+}
+
+function tidalStone(scene,level,swell=1){
+  const material=new T.MeshStandardMaterial({roughness:.83,flatShading:true})
+  const tide={value:level},clock={value:0},update=scene.userData.update
+  scene.userData.update=sim=>{update?.(sim);clock.value=sim.clock??0}
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.washClock=clock
+    shader.uniforms.stoneTide=tide
+    shader.uniforms.waveStrength={value:swell}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec3 revetmentPosition;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      revetmentPosition=(instanceMatrix*vec4(transformed,1.)).xyz;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec3 revetmentPosition;
+      uniform float washClock;
+      uniform float waveStrength;
+      uniform float stoneTide;`).replace('#include <color_fragment>',`#include <color_fragment>
+      float surge=dot(revetmentPosition.xz,vec2(.93,1.56));
+      float ripple=sin(surge+washClock*1.12)+.36*sin(surge*2.66-washClock*.76);
+      float above=revetmentPosition.y-stoneTide;
+      float stain=above-.123*ripple*waveStrength;
+      float damp=1.-smoothstep(.13,.78,stain);
+      float lace=1.-smoothstep(.02,.113,abs(stain-.09));
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.44,.57,.54),damp);
+      diffuseColor.rgb+=vec3(.2,.24,.22)*lace*smoothstep(.09,.69,ripple)*waveStrength;
+      `).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,.28,damp);`)
+  }
+  return material
+}
+
+function hercules(scene,block,level,random,settings){
+  const berths=[],revetment=[],stone=generator(63567),matrix=new T.Object3D()
+  const positions=[],colors=[],indices=[]
+  function beacon(east,south,angle,light){
+    const steps=12,shade=new T.Color()
+    const profile=[[1.66,2.87],[2.25,2.87,0x8c918a],[2.46,2.4,0xc9c5b7],[3.33,2.34,0xd6ceb9],
+      [3.51,2.08,0xf2eee0],[5.43,1.78,0xf9f6ec],[6.33,1.64,light],[7.68,1.43,0xf9f6ec],
+      [7.97,2.11,0x959997],[8.19,2.11,0xede9df],[8.2,1.19,0xd4cfc2],[8.86,1.19,light],
+      [10.16,1.19,0x668590],[10.23,1.47,light],[10.41,1.47,light],[11.03,0.27,light],[11.31,0,0x3d4e52]]
+    for(let step=0;step<steps;step++){
+      const phase=angle+Math.PI*2*step/steps,nextPhase=angle+Math.PI*2*(step+1)/steps
+      for(let band=1;band<profile.length;band++){
+        const start=positions.length/3
+        shade.setHex(profile[band][2])
+        for(const direction of [phase,nextPhase])for(const [up,radius] of [profile[band-1],profile[band]]){
+          positions.push(east+radius*Math.sin(direction),level+up,south+radius*Math.cos(direction))
+          colors.push(shade.r,shade.g,shade.b)
+        }
+        indices.push(start,start+2,start+1,start+1,start+2,start+3)
+      }
+      if(settings.quality<=0.8)continue
+      const post=(radius,height,width,span,depth,tint,direction=phase)=>block(east+Math.sin(direction)*radius,level+height,south+Math.cos(direction)*radius,width,span,depth,tint,direction)
+      post(1.19,9.51,0.078,1.35,0.091,0x333f45)
+      post(2.01,8.68,0.065,1.05,0.075,0x576168)
+      post(1.94,9.17,1.07,0.079,0.075,0xe6e8e3,(phase+nextPhase)/2)
+    }
+    block(east,level+11.75,south,0.08,1.42,0.08,0x475354)
+  }
+  function pier(east,south,length,angle,slips){
+    const cos=Math.cos(angle),sin=Math.sin(angle)
+    const edge=(along,side)=>[east+along*sin+side*cos,south+along*cos-side*sin]
+    const [center,offset]=edge(length/2,0)
+    block(center,level+0.4,offset,slips?4.2:9,2.28,length,0x71777f,angle)
+    block(center,level+1.62,offset,slips?4.5:9.36,0.28,length,0xc5c0b2,angle)
+    if(slips){
+      for(const side of [-1,1]){
+        const [across,depth]=edge(length/2,side*2.12)
+        block(across,level+0.64,depth,0.16,0.35,length,0x424f50,angle)
+        block(across,level+1.39,depth,0.19,0.22,length,0x343e43,angle)
+      }
+      const [endEast,endSouth]=edge(length,0)
+      block(endEast,level+1.35,endSouth,4.41,0.31,0.22,0x303b40,angle)
+      if(settings.quality>0.8)for(let station=13;station<length-1;station+=28){
+        const [across,depth]=edge(station,0)
+        block(across,level+2.32,depth,0.61,1.12,0.41,0xe0dfd4,angle)
+        block(across,level+2.81,depth,0.65,0.19,0.46,0x176480,angle)
+      }
+    }else{
+      const seaward=cos<0?-1:1
+      const [lightEast,lightSouth]=edge(length-3.68,0)
+      beacon(lightEast,lightSouth,angle,cos<0?0xb7332b:0x387c59)
+      for(let station=0;station<length;station+=8){
+        const segment=Math.min(8,length-station)
+        const [across,depth]=edge(station+segment/2,4.07*seaward)
+        block(across,level+2.04,depth,0.84,0.62,segment-0.052,station%24?0xb7b19f:0xa39d90,angle)
+      }
+      if(settings.quality>0.8)for(let row=0;row<3;row++){
+        for(let station=0;station<length;station+=1.24+stone()*0.66){
+          const [across,depth]=edge(station,(4.55+row*1.14+stone()*0.52)*seaward)
+          matrix.position.set(across,level+0.65-row*0.48+stone()*0.33,depth)
+          matrix.rotation.set(stone()*1.8,stone()*Math.PI,stone()*2.3)
+          matrix.scale.set(0.96+stone()*0.62,0.88+stone()*0.55,1.08+stone()*0.62)
+          matrix.updateMatrix()
+          const shade=new T.Color(0xa49c89).multiplyScalar((0.62+stone()*0.46)*(1-row*0.18))
+          revetment.push([matrix.matrix.clone(),shade])
+        }
+      }
+    }
+    for(let station=6;station<length;station+=14){
+      for(const side of [-1,1]){
+        const [postEast,postSouth]=edge(station,side*(slips?1.89:4.1))
+        block(postEast,level+2.27,postSouth,0.25,1.34,0.26,0x354048,angle)
+        if(!slips||random()<0.16)continue
+        const scale=0.61+random()*0.59
+        const [across,depth]=edge(station,side*(4.91+13.32*scale))
+        berths.push([across,level,depth,angle-side*Math.PI/2+0.06*(random()-0.5),scale,postEast,postSouth])
+      }
+    }
+  }
+  for(const dock of herculesDocks)pier(dock.east,dock.south,dock.length,dock.angle,dock.slips)
+  if(revetment.length){
+    const rocks=new T.InstancedMesh(new T.DodecahedronGeometry(1),tidalStone(scene,level),revetment.length)
+    revetment.forEach(([transform,shade],index)=>{rocks.setMatrixAt(index,transform);rocks.setColorAt(index,shade)})
+    scene.add(rocks)
+  }
+  const lights=new T.BufferGeometry()
+  lights.setAttribute('position',new T.Float32BufferAttribute(positions,3));lights.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  lights.setIndex(indices);lights.computeVertexNormals()
+  scene.add(new T.Mesh(lights,new T.MeshLambertMaterial({vertexColors:true})))
+  return berths
+}
+
+function yachtBasins(scene,land,berths,settings){
+  if(!berths.length)return
+  const basins=new Map(),shadows=[]
+  const shape=new T.BoxGeometry(),paint=new T.MeshLambertMaterial()
+  const matrix=new T.Object3D(),color=new T.Color()
+  for(const berth of berths){
+    const region=land.group(berth[0],berth[2])
+    if(!basins.has(region))basins.set(region,[])
+    basins.get(region).push(berth)
+  }
+  for(const [region,boats] of basins){
+    const transforms=[]
+    function fitting(east,up,south,width,height,depth,tint,angle){
+      transforms.push([east,up,south,width,height,depth,angle,tint])
+    }
+    const batch=yachts(region,boats,fitting,settings,land.coastMask)
+    shadows.push(...batch)
+    const details=new T.InstancedMesh(shape,paint,transforms.length)
+    transforms.forEach(([east,up,south,width,height,depth,angle,tint],index)=>{
+      matrix.position.set(east,up,south);matrix.rotation.y=angle;matrix.scale.set(width,height,depth);matrix.updateMatrix()
+      details.setMatrixAt(index,matrix.matrix);details.setColorAt(index,color.setHex(tint))
+    })
+    region.add(details)
+  }
+  if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask)
+}
+
+function yachts(scene,berths,block,settings,coastMask){
+  const positions=[],indices=[],colors=[]
+  const shadows=[],ropes=[],rails=[],shade=new T.Color()
+  const bow=new T.Vector3(),postAnchor=new T.Vector3(),knot=new T.Vector3()
+  const sections=settings.quality>0.8?32:20
+  const outline=Array.from({length:sections},(_,station)=>{
+    const phase=station/sections*2*Math.PI,forward=Math.cos(phase)
+    const taper=0.99-0.26*forward+0.073*Math.cos(2*phase)
+    return [Math.sin(phase)*taper,(1-forward)*0.5]
+  })
+  const sheer=along=>0.62*((12.9-along)/27.7)**5
+  const paint=[0x2b4051,0x455567,0x65777b,0xd3d6d3,0xe8e6dc,0xe3e9e8]
+  for(const [east,level,south,direction,size,postEast,postSouth] of berths){
+    const seed=siteSeed(east,south)
+    const random=generator(1+seed%2147483646),styles=generator(1+(seed+924412)%2147483646)
+    const angle=direction??(east>200?0.71:1.13)+(random()-0.5)*1.21,scale=size??0.53+random()*0.77
+    const trim=paint[Math.floor(random()*paint.length)],deck=styles()<0.48?0xf4f3ee:0xe1e4e6,glass=styles()<0.6?0x20394c:0x34454b
+    const sport=scale<0.86&&styles()<0.52,layers=sport?1:scale>0.87&&random()<0.76?3:2
+    const beamFactor=0.9+styles()*0.16,cos=Math.cos(angle),sin=Math.sin(angle)
+    const design=generator(1+Math.abs(Math.round(east*7357+south*15233)))
+    const coupe=sport||design()<0.31,windshield=coupe?0.83:0.91+design()*0.067
+    const cabinLength=0.91+design()*0.12,setback=3.23+design()*1.17
+    const overhang=coupe?0.98:1.035+design()*0.062
+    const mullions=design()<0.64?deck:0x52616a
+    shadows.push([east,level+0.042,south,angle,scale,layers,trim])
+    if(postEast!==undefined&&settings.quality>0.8){
+      postAnchor.set(postEast,level+2.43,postSouth)
+      for(const side of [-1,1]){
+        bow.set(east+scale*(side*1.63*cos+11.79*sin),level+1.83*scale,south+scale*(11.79*cos-side*1.63*sin))
+        knot.copy(bow)
+        for(let segment=1;segment<=5;segment++){
+          knot.toArray(ropes,ropes.length)
+          knot.lerpVectors(bow,postAnchor,segment/5)
+          knot.y-=Math.sin(Math.PI*segment/5)*0.31
+          knot.toArray(ropes,ropes.length)
+        }
+      }
+    }
+    function part(side,up,along,width,height,length,color,turn=0){
+      block(east+(side*cos+along*sin)*scale,level+scale*up,south+scale*(along*cos-side*sin),width*scale,height*scale,length*scale,color,angle+turn)
+    }
+    function point(target,side,up,along){
+      target.push(east+(side*cos+along*sin)*scale,level+scale*(up+sheer(along)),south+scale*(along*cos-side*sin))
+    }
+    function ring(start,end,beam,profile){
+      for(let row=1;row<profile.length;row++){
+        const [bottom,base]=profile[row-1],[top,radius,tone]=profile[row]
+        const first=positions.length/3
+        shade.setHex(tone)
+        if(!radius){
+          point(positions,0,top,0)
+          colors.push(shade.r,shade.g,shade.b)
+        }
+        for(let station=0;station<sections;station++){
+          const [lateral,ratio]=outline[station],side=beam*lateral,along=start+(end-start)*ratio
+          const current=positions.length/3
+          const next=station+1===sections?first+(radius?0:1):current+(radius?2:1)
+          point(positions,side*base,bottom,along*base)
+          colors.push(shade.r,shade.g,shade.b)
+          if(!radius){indices.push(current,first,next);continue}
+          point(positions,side*radius,top,along*radius)
+          colors.push(shade.r,shade.g,shade.b)
+          indices.push(current,current+1,next,current+1,next+1,next)
+        }
+      }
+    }
+    ring(-14.8,12.9,3.7*beamFactor,[[-1,0.79],[0.23,0.92,0x1c333d],[1.3,1,trim],[1.46,1.01,glass],[1.83,1.02,deck],[1.83,0,0xb9a583]])
+    if(settings.quality>0.8)for(let station=0;station<sections;station++){
+      const [lateral,ratio]=outline[station],[nextLateral,nextRatio]=outline[(station+1)%sections]
+      const side=3.7*beamFactor*lateral,along=-14.8+27.7*ratio
+      const forward=3.7*beamFactor*nextLateral,nextAlong=-14.8+27.7*nextRatio
+      if(ratio>0.19&&ratio<0.84&&nextRatio>0.19&&nextRatio<0.84){
+        const first=positions.length/3
+        shade.setHex(glass)
+        for(const fraction of [0.11,0.89]){
+          const across=side+(forward-side)*fraction,depth=along+(nextAlong-along)*fraction
+          for(const up of [0.81,1.12]){
+            const extent=0.929+0.08*(up-0.23)/1.07
+            point(positions,across*extent,up,depth*extent)
+            colors.push(shade.r,shade.g,shade.b)
+          }
+        }
+        indices.push(first,first+1,first+2,first+1,first+3,first+2)
+      }
+      if(ratio>0.94&&nextRatio>0.94)continue
+      point(rails,side,2.64,along);point(rails,forward,2.64,nextAlong)
+      if(station%2===0){point(rails,side,1.83,along);point(rails,side,2.64,along)}
+    }
+    for(let layer=0;layer<layers;layer++){
+      const height=layer*2.04,span=(sport?13.2:16.2)*cabinLength-layer*setback,width=(5.9-layer*0.6)*beamFactor
+      ring(-span*0.5,span*0.67,width*0.53,[[1.76+height,1.02],[2.56+height,1,deck],[3.52+height,windshield,glass],[3.81+height,overhang,deck],[3.81+height,0,deck]])
+      shade.setHex(mullions)
+      for(let post=0;post<8;post++){
+        const [lateral,ratio]=outline[Math.round(post*sections/8)]
+        const side=lateral*width*0.53,along=(-0.5+1.17*ratio)*span
+        const first=positions.length/3
+        for(const direction of [-1,1]){
+          const across=direction*(0.5-ratio)*0.17,depth=direction*lateral*0.085
+          point(positions,side*1.013+across,2.56+height,along*1.013+depth)
+          point(positions,side*(windshield+0.013)+across,3.52+height,along*(windshield+0.013)+depth)
+          colors.push(shade.r,shade.g,shade.b,shade.r,shade.g,shade.b)
+        }
+        indices.push(first,first+1,first+2,first+1,first+3,first+2)
+      }
+    }
+    const top=layers*2.04+1.77
+    if(sport){
+      part(0,top+0.52,2.3,0.38,1.65,0.41,deck)
+      part(0,top+1.39,2.3,2.27,0.18,0.45,glass)
+      part(0,2.03,8.7,3.5,0.4,2.66,deck)
+      continue
+    }
+    const mast=0.62+design()*1.7,bridge=1.84+design()*0.65,dome=0.37+design()*0.18
+    const reach=coupe?1.37:1.58,high=settings.quality>0.8
+    part(0,top+bridge,mast,3.67,0.23,0.72,deck)
+    part(0,top+bridge+0.69,mast,0.34,1.4,0.41,deck)
+    part(0,top+bridge+2.43,mast,0.088,2.96,0.094,glass)
+    for(const side of [-1,1]){
+      const first=positions.length/3
+      shade.setHex(deck)
+      for(const raised of [false,true])for(const across of [-1,1])for(const along of [-1,1]){
+        const lateral=raised?1.06:reach,depth=raised?mast:mast-1.45
+        point(positions,side*lateral+across*0.13,top+(raised?bridge:-0.06),depth+along*(raised?0.23:0.59))
+        colors.push(shade.r,shade.g,shade.b)
+      }
+      for(const [left,right] of [[0,1],[1,3],[3,2],[2,0]]){
+        indices.push(first+left,first+right,first+left+4,first+right,first+right+4,first+left+4)
+      }
+      if(!high){part(side*1.29,top+bridge+0.39,mast,0.69,0.62,0.71,deck);continue}
+      const base=positions.length/3,steps=10
+      for(const [band,[radius,height]] of [[0.68,0],[1,0.37],[1,1],[0.78,1.62],[0.43,1.9],[0,2]].entries()){
+        for(let section=0;section<steps;section++){
+          const phase=section*2*Math.PI/steps
+          point(positions,side*1.29+Math.cos(phase)*radius*dome,top+bridge+0.1+height*dome,mast+Math.sin(phase)*radius*dome)
+          colors.push(shade.r,shade.g,shade.b)
+          if(!band)continue
+          const current=base+band*steps+section,next=base+band*steps+(section+1)%steps
+          indices.push(current-steps,current,next-steps)
+          if(radius)indices.push(current,next,next-steps)
+        }
+      }
+    }
+  }
+  const hull=new T.BufferGeometry()
+  hull.setAttribute('position',new T.Float32BufferAttribute(positions,3));hull.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  hull.setIndex(indices);hull.computeVertexNormals()
+  scene.add(new T.Mesh(hull,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+  if(rails.length){
+    const railings=new T.BufferGeometry()
+    railings.setAttribute('position',new T.Float32BufferAttribute(rails,3))
+    scene.add(new T.LineSegments(railings,new T.LineBasicMaterial({color:0xc6cbca,transparent:true,opacity:0.55,depthWrite:false})))
+  }
+  if(ropes.length){
+    const lines=new T.BufferGeometry()
+    lines.setAttribute('position',new T.Float32BufferAttribute(ropes,3))
+    scene.add(new T.LineSegments(lines,new T.LineBasicMaterial({color:0x5f5a4a,transparent:true,opacity:0.48,depthWrite:false})))
+  }
+  waterShadows(scene,shadows,coastMask)
+  return shadows
+}
+
+function shorelineClip(shader,coastMask,position){
+  if(!coastMask)return
+  shader.uniforms.coastMask={value:coastMask.mask}
+  shader.uniforms.coastBounds={value:coastMask.bounds}
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform sampler2D coastMask;
+    uniform vec3 coastBounds;`).replace('#include <opaque_fragment>',`
+    vec2 cell=(${position}-coastBounds.xy)*coastBounds.z;
+    ivec2 corner=ivec2(floor(cell));
+    vec2 part=fract(cell);
+    bool lower=part.x+part.y>1.;
+    ivec2 origin=corner+(lower?ivec2(1):ivec2(0));
+    ivec2 extent=textureSize(coastMask,0)-ivec2(1);
+    if(any(lessThan(corner,ivec2(0)))||any(greaterThanEqual(corner,extent)))discard;
+    float base=texelFetch(coastMask,origin,0).r;
+    int stride=lower?-1:1;
+    vec2 delta=vec2(texelFetch(coastMask,origin+ivec2(stride,0),0).r,texelFetch(coastMask,origin+ivec2(0,stride),0).r)-base;
+    float coverage=base+dot(delta,lower?1.-part:part);
+    diffuseColor.a*=smoothstep(.581,.615,coverage);
+    #include <opaque_fragment>`)
+}
+
+function waterReflection(scene,shadows,wet,coastMask){
+  const timer={value:0}
+  const material=new T.MeshBasicMaterial({color:0xc4d9db,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true,polygonOffset:true,polygonOffsetFactor:-1})
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.waveTime=timer
+    shader.uniforms.harborReach={value:wet?218:329}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 reflectionUv;
+      varying vec3 harborPosition;
+      varying float hullVisibility;
+      uniform float harborReach;
+      varying float vesselHeight;
+      varying float boatHeight;`).replace('#include <project_vertex>',`
+      vec3 origin=instanceMatrix[3].xyz;
+      vec2 offsetFromCamera=origin.xz-cameraPosition.xz;
+      float hullDistance=length(offsetFromCamera);
+      hullVisibility=(1.-smoothstep(harborReach*.42,harborReach,hullDistance))*smoothstep(.12,1.,cameraPosition.y-origin.y);
+      vec2 direction=offsetFromCamera/max(0.01,hullDistance);
+      vec2 right=vec2(direction.y,-direction.x);
+      vec2 longitudinal=instanceMatrix[2].xz;
+      float beam=length(longitudinal)*4.5+10.6*abs(dot(longitudinal,right));
+      float above=max(0.1,cameraPosition.y-origin.y);
+      boatHeight=instanceMatrix[1].y;
+      vesselHeight=boatHeight/max(.01,length(longitudinal));
+      float mirrored=uv.y*boatHeight*step(.001,hullVisibility);
+      float ratio=above/(above+mirrored);
+      vec2 samplePoint=origin.xz+right*position.x*beam*2.35;
+      vec2 projected=mix(cameraPosition.xz,samplePoint,ratio);
+      harborPosition=vec3(projected.x,origin.y,projected.y);
+      reflectionUv=vec2(uv.x,uv.y)*ratio;
+      vec4 mvPosition=viewMatrix*vec4(harborPosition,1.);
+      gl_Position=projectionMatrix*mvPosition;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform float waveTime;
+      varying vec2 reflectionUv;
+      varying vec3 harborPosition;
+      varying float hullVisibility;
+      varying float vesselHeight;
+      varying float boatHeight;`).replace('#include <color_fragment>',`
+      vec2 samplePos=harborPosition.xz;
+      float wavePhase=samplePos.x*2.17+samplePos.y*4.13+waveTime*1.1;
+      float wave=sin(wavePhase)*(1.-smoothstep(1.4,4.7,fwidth(wavePhase)));
+      float glintPhase=samplePos.x*6.83-samplePos.y*16.5+waveTime*1.79+wave*1.05;
+      float glint=sin(glintPhase)*(1.-smoothstep(1.2,4.3,fwidth(glintPhase)));
+      float above=max(0.1,cameraPosition.y-harborPosition.y);
+      float ratio=max(0.001,1.-reflectionUv.y*boatHeight/above);
+      vec2 shape=reflectionUv/ratio;
+      float swell=sin(shape.x*22.8+shape.y*44.3+waveTime*1.7+sin(shape.x*42.3+waveTime*.49));
+      float variation=swell*(1.-smoothstep(.07,.22,fwidth(shape.y)));
+      shape.y+=0.043*wave+0.049*glint+.036*variation;
+      float sides=abs(shape.x-.5)+glint*0.048+wave*0.021+variation*.051;
+      float level=shape.y*vesselHeight;
+      float width=.4-.194*smoothstep(1.63,vesselHeight-.6,level);
+      float body=1.-smoothstep(width-.046,width,sides);
+      float phase=(level-1.83)*3.08;
+      float contrast=1.-smoothstep(1.1,4.6,fwidth(phase));
+      if(body<.001)discard;
+      float decks=smoothstep(-0.46,0.4,cos(phase-.54)*contrast);
+      vec3 cabin=mix(vec3(0.017,0.045,0.075),vec3(.71,.76,.82),decks);
+      diffuseColor.rgb=mix(diffuseColor.rgb,cabin,smoothstep(1.25,1.84,level));
+      diffuseColor.a=.31*body*(1.-smoothstep(.08,.92,shape.y))*(.68+.17*glint+.15*variation);
+      diffuseColor.a*=hullVisibility;`)
+    shorelineClip(shader,coastMask,'harborPosition.xz')
+  }
+  const mesh=new T.InstancedMesh(new T.PlaneGeometry(1,1,1,5),material,shadows.length),matrix=new T.Object3D()
+  shadows.forEach(([east,up,south,angle,scale,layers,trim],index)=>{
+    matrix.position.set(east,up+0.023,south);matrix.rotation.y=angle;matrix.scale.set(scale,scale*(2.04*layers+2.5),scale)
+    matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,new T.Color(trim))
+  })
+  const update=scene.userData.update
+  scene.userData.update=sim=>{update?.(sim);timer.value=sim.clock??0}
+  mesh.renderOrder=-2;mesh.frustumCulled=false;scene.add(mesh)
+}
+
+let hullShade
+export function waterShadows(scene,shadows,coastMask){
+  hullShade??=texture(128,256,ctx=>{
+    const random=generator(5748)
+    const image=ctx.createImageData(128,256)
+    for(let row=0;row<256;row++){
+      const wave=Math.sin(row*1.25)*0.28+Math.sin(row*0.67)*0.26+random()*0.48
+      for(let col=0;col<128;col++){
+        const across=(col-64+wave*5)/64,depth=(row-128)/128
+        const radius=Math.hypot(across*(1.32-depth*0.19),depth*1.19)
+        const halo=0.19*(1-smooth(0.81,1.07,radius+wave*0.081))
+        const shadow=0.66*(1-smooth(0.56,0.84,radius+random()*0.04))
+        const shine=smooth(0.55,0.79,radius)*(1-smooth(0.79,1.05,radius))*smooth(0.25,0.91,wave+random()*0.23)
+        const index=(row*128+col)*4
+        image.data[index]=12+230*shine;image.data[index+1]=32+212*shine;image.data[index+2]=45+202*shine
+        image.data[index+3]=(halo+shadow+shine*0.38)*232
+      }
+    }
+    ctx.putImageData(image,0,0)
+  })
+  const material=new T.MeshBasicMaterial({map:hullShade,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1})
+  if(coastMask)material.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 hullPoint;`).replace('#include <project_vertex>',`#include <project_vertex>
+      hullPoint=(instanceMatrix*vec4(transformed,1.)).xz;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 hullPoint;`)
+    shorelineClip(shader,coastMask,'hullPoint')
+  }
+  const mesh=new T.InstancedMesh(new T.PlaneGeometry(),material,shadows.length),matrix=new T.Object3D()
+  shadows.forEach(([east,up,south,angle,scale],index)=>{
+    matrix.position.set(east,up,south);matrix.rotation.set(-Math.PI/2,angle,0,'YXZ');matrix.scale.set(scale*16,scale*43,1)
+    matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix)
+  })
+  mesh.renderOrder=-3;scene.add(mesh)
+}
+
+function yasWalk(scene,land,path,block,settings){
+  const positions=[],indices=[],colors=[],paint=new T.Color()
+  const first=Math.round(3690/path.step),last=Math.round(4240/path.step),water=land.shoreline
+  const tiles=[0xada08c,0xbeb599,0xddd1b8,0xdac8ab,0xd5cabc,0xc4bbb4,0x859599,0x404f56]
+  let previous
+  for(let index=first;index<=last;index++){
+    const point=path.get(index),edge=(point.width??path.track.width)+5.52,up=point.y-point.bank*edge
+    const deck=Math.max(water+1.455,up-1.69)
+    const coordinates=(offset,height)=>[point.x+offset*point.rx,height,point.z+offset*point.rz]
+    const frame=[coordinates(edge,-0.048+up),coordinates(18,up-0.28),coordinates(22,up-0.32),coordinates(32,deck+.45),
+      coordinates(32.42,deck),coordinates(38,deck),coordinates(38,deck-.26),coordinates(38,water+.24),coordinates(38,water-1.6)]
+    if(previous)for(let strip=0;strip<tiles.length;strip++){
+      const start=positions.length/3
+      paint.setHex(tiles[strip])
+      if(strip===4&&index%3===0)paint.multiplyScalar(.93)
+      for(const position of [previous[strip],previous[strip+1],frame[strip],frame[strip+1]]){
+        positions.push(...position);colors.push(paint.r,paint.g,paint.b)
+      }
+      indices.push(start,start+1,start+2,start+1,start+3,start+2)
+    }
+    if(index===first||index===last){
+      const start=positions.length/3
+      paint.setHex(0x978e7e)
+      for(const position of [...frame,coordinates(edge,water-1.6)]){
+        positions.push(...position);colors.push(paint.r,paint.g,paint.b)
+      }
+      for(let edge=0;edge<8;edge++)indices.push(start+9,start+edge,start+edge+1)
+    }
+    previous=frame
+    const fixture=(offset,height,width,rise,span,tint)=>block(...coordinates(offset,height),width,rise,span,tint,-point.yaw)
+    if(index%4===0){
+      fixture(37.78,deck-.67,.81,1.34,.52,0x344455)
+      fixture(37.32,deck+.24,.39,.48,.45,0x35464e)
+      fixture(37.32,deck+.51,.56,.13,.57,0xbebcb1)
+    }
+    if(index%7===0){
+      fixture(19.3,up+2.04,.14,4.79,.15,0x838988)
+      fixture(19.3,up+4.52,1.33,.15,.47,0xd5d3c3)
+      fixture(19.3,up+4.41,1.29,.13,.43,0x445361)
+    }
+    if(settings.quality>0.8&&index%4===2){
+      fixture(32.76,deck+.61,.42,1.22,.59,0xded7c7)
+      fixture(32.76,deck+.88,.45,.23,.62,0x116374)
+    }
+    if(index<last){
+      const next=path.get(index+1),nextUp=next.y-next.bank*((next.width??path.track.width)+5.52)
+      const from=coordinates(22.28,up+.76),to=[next.x+next.rx*22.28,nextUp+.76,next.z+next.rz*22.28]
+      const deltaEast=to[0]-from[0],deltaSouth=to[2]-from[2]
+      fixture(22.28,up+.22,.088,1.14,.088,0x727c7c)
+      block((from[0]+to[0])/2,(from[1]+to[1])/2,(from[2]+to[2])/2,.106,.102,Math.hypot(deltaEast,deltaSouth)+.06,0xc6cecb,Math.atan2(deltaEast,deltaSouth))
+    }
+  }
+  const wall=new T.BufferGeometry()
+  wall.setAttribute('position',new T.Float32BufferAttribute(positions,3));wall.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  wall.setIndex(indices);wall.computeVertexNormals()
+  const surface=new T.Mesh(wall,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+  surface.receiveShadow=true;scene.add(surface)
+}
+
+function yasSlips(land,block,settings){
+  const level=land.shoreline,random=generator(6324)
+  const edge=-795,start=617,end=765
+  block(edge,level+0.54,(start+end)*0.5,4.3,1.36,end-start+4,0x838582)
+  block(edge,level+1.33,(start+end)*0.5,4.66,0.25,end-start+4,0xd5d1be)
+  block(edge-22,level+1.14,start,44,0.62,3.87,0xbab7a1)
+  for(let step=0;step<6;step++){
+    const height=0.16*(6-step)
+    block(edge-37.7+step*.39,level+1.46+height/2,start,0.4,height,3.52,0xd7d0bc)
+  }
+  for(const [south,length] of [[start,172],[691,213],[end,154]]){
+    const center=edge+length*0.5
+    block(center,level+0.69,south,length,1.14,3.24,0x7e8789)
+    block(center,level+1.36,south,length,0.19,3.45,0xded9c4)
+    for(const side of [-1,1]){
+      block(center,level+0.68,south+1.61*side,length,0.22,0.24,0x414852)
+      for(let offset=12;offset<length-3;offset+=14){
+        const east=edge+offset
+        const postSouth=south+side*1.36
+        block(east,level+1.71,postSouth,0.31,0.84,0.33,0x354653)
+        if(settings.quality>0.8)block(east,level+2.13,postSouth,0.46,0.12,0.45,0xbec5c3)
+        if(random()<0.17)continue
+        const scale=0.63+random()*0.48
+        const berth=south+side*(4.61+scale*13.24)
+        let afloat=true
+        for(const across of [-4.4,4.4])for(const along of [-15.5,0,15.5]){
+          const horizontal=east+across*scale,depth=berth+along*scale
+          if(land.waterAt(horizontal,depth)<0.61||land.groundAt(horizontal,depth)>level-0.6)afloat=false
+        }
+        if(afloat)land.berths.push([east,level,berth,side>0?Math.PI:0,scale,east,postSouth])
+      }
+    }
+  }
+}
+
+function cornicheStone(scene,land,settings,block){
+  const random=generator(132491),transform=new T.Object3D(),tone=new T.Color()
+  const sections=new Map(),high=settings.quality>0.8
+  const entrance=rahmah.east+107,depth=rahmah.south
+  const bottom=land.footing(entrance,depth,20,16,0)
+  block(entrance,(bottom-0.04)/2,depth,20,-0.04-bottom,16,0xb4aa96,0,'stone')
+  block(entrance,0.1,depth,20,0.28,16,0xdfd7c8)
+  for(const side of [-1,1]){
+    block(entrance,0.45,depth+side*7.38,20,0.42,1.24,0xc9b49c)
+    block(entrance,0.85,depth+side*7.38,19.6,0.42,1.02,0x677253)
+    for(const across of [entrance-8,entrance,entrance+8]){
+      block(across,1.79,depth+side*6.41,0.12,3.1,0.12,0x6f796d)
+      block(across,3.39,depth+side*6.41,0.39,0.22,0.36,0xdbd9c2)
+    }
+  }
+  for(let south=-2300;south<270;south+=(high?1.71:2.58)+random()*0.87){
+    if(Math.abs(south-depth)<9.74)continue
+    const estimate=cornicheEdge(south)
+    let wet=estimate-50,dry=estimate+26
+    if(land.waterAt(wet,south)<0.58||land.waterAt(dry,south)>0.58)continue
+    for(let step=0;step<7;step++){
+      const center=(wet+dry)*0.5
+      if(land.waterAt(center,south)<0.58)dry=center
+      else wet=center
+    }
+    const key=Math.floor(south/390)
+    if(!sections.has(key))sections.set(key,[])
+    for(let row=0;row<(high?2:1);row++){
+      const across=wet+1.44-row*2.36+random()*0.84
+      const floor=land.groundAt(across,south)
+      const lift=Math.max(land.shoreline+0.33-row*0.68,floor+0.25)
+      const radius=1.19+random()*0.77
+      transform.position.set(across,lift,south)
+      transform.rotation.set(random(),Math.PI*random(),random())
+      transform.scale.set(radius,1+random()*0.73,high?radius*1.13:radius*1.57)
+      transform.updateMatrix()
+      tone.setHex(row?0x817a67:0xb4a58e).multiplyScalar(0.73+random()*0.44)
+      sections.get(key).push([transform.matrix.clone(),tone.clone()])
+    }
+  }
+  const geometry=new T.DodecahedronGeometry(1),material=high?tidalStone(scene,land.shoreline):new T.MeshLambertMaterial()
+  for(const rocks of sections.values()){
+    const mesh=new T.InstancedMesh(geometry,material,rocks.length)
+    rocks.forEach(([matrix,shade],index)=>{mesh.setMatrixAt(index,matrix);mesh.setColorAt(index,shade)})
+    scene.add(mesh)
+  }
+}
+
+let rushes
+function lakeFringe(scene,land,settings,site){
+  const layout=new Map(),tone=new T.Color(),matrix=new T.Object3D(),stones=new Map()
+  const {waterAt,groundAt}=land
+  const detailed=settings.quality>.8
+  const areas=site?.areas??[site?.bounds??(site?[site.east-225,site.south-200,site.east+225,site.south+200]:[234,-786,934,865])]
+  for(const [west,north,limit,bottom] of areas)for(let south=north;south<bottom;south+=4.8){
+    const axis=site?.river?.(south)
+    const left=axis===undefined?west:Math.max(west,axis-45),right=axis===undefined?limit:Math.min(limit,axis+45)
+    for(let east=left;east<right;east+=5.4){
+      if(!site&&Math.abs(east-808)<42&&south< -668)continue
+      const depth=waterAt(east,south)
+      if(depth<.31||depth>.76)continue
+      const ground=groundAt(east,south),shoreline=site?.levelAt?.(east,south)??land.shoreline
+      if(ground>shoreline+.29||depth<.58&&ground<shoreline-.44)continue
+      const random=generator(1+siteSeed(east,south,532180)%2147483646)
+      const density=(axis===undefined?.56:.39)+.29*Math.cos(east*.105+south*.061)+.15*Math.sin(south*.17)
+      if(random()>density*(detailed?1:.58)){
+        if(!detailed||depth>.65||random()>(axis===undefined?.53:.88)||land.clearance(east,south)>240**2)continue
+        const region=land.group(east,south)
+        for(let pebble=0;pebble<5;pebble++){
+          const center=east+random()*3.9-1.95,station=south+random()*3.2-1.6
+          const level=groundAt(center,station),radius=.17+random()**2*.49
+          if(level<shoreline-radius*.82||level>shoreline+.42)continue
+          matrix.position.set(center,level+.09*radius,station)
+          matrix.scale.set(radius,.54*radius,radius*.81)
+          matrix.rotation.set(.51*random(),Math.PI*random(),.54*random());matrix.updateMatrix()
+          if(!stones.has(region))stones.set(region,[])
+          stones.get(region).push([matrix.matrix.clone(),tone.setHex(0x918e7b).multiplyScalar(.68+.6*random()).clone()])
+        }
+        continue
+      }
+      const group=land.group(east,south)
+      if(!layout.has(group))layout.set(group,[])
+      const across=waterAt(east+2,south)-waterAt(east-2,south)
+      const along=waterAt(east,south+2)-waterAt(east,south-2)
+      const direction=Math.atan2(across,along)
+      const height=.88+density*.86+random()*.5
+      for(let layer=0;layer<2;layer++){
+        const base=depth<.58?ground:shoreline
+        matrix.position.set(east+random()-.5,base+height*.24,south+random()-.5)
+        matrix.scale.set(4.8+random()*3.3,height*(1+random()*.15),1)
+        matrix.rotation.set(0,direction+(layer-.5)*.91+random()*.31,0)
+        matrix.updateMatrix()
+        layout.get(group).push([matrix.matrix.clone(),tone.setHex(layer?0xd1d99a:0xe2d9be).multiplyScalar(.7+random()*.39).clone()])
+      }
+    }
+  }
+  if(stones.size){
+    const geometry=new T.DodecahedronGeometry(1),material=tidalStone(scene,land.shoreline,settings.wet?.42:.19)
+    for(const [region,batch] of stones){
+      const outcrop=new T.InstancedMesh(geometry,material,batch.length)
+      batch.forEach(([transform,shade],index)=>{outcrop.setMatrixAt(index,transform);outcrop.setColorAt(index,shade)})
+      region.add(outcrop)
+    }
+  }
+  if(!layout.size)return
+  rushes??=texture(512,192,context=>{
+    const seed=generator(54230)
+    for(let stem=0;stem<484;stem++){
+      const east=46+seed()*416,tip=seed()*119+9+32*Math.sin(.041*east)**2,lean=seed()*58-23
+      const shade=25+seed()*28
+      context.strokeStyle=`hsl(${53+seed()*33},${21+seed()*19}%,${shade}%)`
+      context.lineWidth=1+seed()*2.72
+      context.beginPath();context.moveTo(east,192);context.quadraticCurveTo(east,tip+37,east+lean,tip);context.stroke()
+      if(tip<64&&seed()<.44){
+        context.fillStyle='#756043';context.beginPath()
+        context.ellipse(east+lean,tip,2.1,9,lean*.017,0,Math.PI*2);context.fill()
+      }
+    }
+    const shadow=context.createLinearGradient(0,41,0,170)
+    shadow.addColorStop(0,'#26342100');shadow.addColorStop(1,'#10190ecc')
+    context.globalCompositeOperation='source-atop';context.fillStyle=shadow;context.fillRect(0,0,512,192)
+  })
+  const material=new T.MeshBasicMaterial({map:rushes,alphaTest:.39,side:T.DoubleSide})
+  const shape=detailed?new T.PlaneGeometry(1,1,4,3):new T.PlaneGeometry()
+  if(detailed){
+    const time={value:0},update=scene.userData.update
+    scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
+    material.customProgramCacheKey=()=>'lake-reeds'
+    material.onBeforeCompile=shader=>{
+      shader.uniforms.reedTime=time
+      shader.uniforms.reedWind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).multiplyScalar(settings.wet?.076:.047)}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        uniform vec2 reedWind;
+        uniform float reedTime;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        vec2 positionXZ=(instanceMatrix*vec4(position,1.)).xz;
+        float phase=dot(positionXZ,vec2(.27,.13));
+        float gust=.68+.38*sin(phase-reedTime*2.27)+.2*sin(phase*3.6-reedTime*3.04);
+        vec2 bending=reedWind*gust*uv.y*uv.y;
+        transformed.x+=dot(bending,instanceMatrix[0].xz)/max(.01,dot(instanceMatrix[0].xz,instanceMatrix[0].xz));
+        transformed.z+=dot(bending,instanceMatrix[2].xz);
+        transformed.y-=dot(bending,bending)*.14;`)
+    }
+  }
+  for(const [group,batch] of layout){
+    const plants=new T.InstancedMesh(shape,material,batch.length)
+    batch.forEach(([transform,shade],index)=>{plants.setMatrixAt(index,transform);plants.setColorAt(index,shade)})
+    group.add(plants)
+  }
+}
+
+function albertBoathouse(scene,land,block,settings){
+  const {shoreline,groundAt,footing}=land
+  const east=808,south=-761,base=Math.max(shoreline+1.15,groundAt(east,south)+0.36)
+  const bottom=footing(east,south,61,19,0)
+  block(east,(base+bottom)*0.5,south,61,base-bottom,19,0xaaaa97,0,'stone')
+  block(east,base+2.27,south,58,4.54,17,0xd2d4c9)
+  block(east,base+4.76,south,61,0.46,21,0xdedfd4)
+  block(east-9,base+6.58,south,35,3.25,14,0x466875)
+  block(east-9,base+8.29,south,37.8,0.46,17,0xeae9dd)
+  for(let bay=0;bay<8;bay++){
+    const across=east-24.5+bay*7
+    block(across,base+1.74,south+8.54,5.8,3.6,0.16,0x5d786e)
+    if(settings.quality>0.8)for(let panel=1;panel<5;panel++)block(across,base+panel*0.71,south+8.69,5.8,0.09,0.07,0x95a19b)
+  }
+  for(const shift of [-19,0,19]){
+    const across=east+shift
+    block(across,shoreline+0.4,-707,3.06,0.56,46,0xb6ac91)
+    block(across,shoreline+0.4,-684,12.4,0.56,2.54,0xbeb49c)
+    const descent=base-shoreline-0.68
+    for(let step=0;step<14;step++){
+      block(across,base-0.21-descent*(step+0.5)/14,-750.75+step*1.54,3.2,0.45,1.59,0x969487)
+    }
+    for(let station=0;station<5;station++)for(const sign of [-1,1]){
+      block(across+sign*1.58,shoreline+0.31,-726+station*10.2,0.28,2.71,0.29,0x515f62)
+    }
+  }
+  const seed=generator(941732),foliage=[],matrix=new T.Object3D()
+  for(const [center,depth,width,length,count] of [[669,-536,58,43,35],[389,-634,19,25,13]]){
+    for(let index=0;index<count;index++){
+      const phase=seed()*Math.PI*2,radius=Math.sqrt(seed())
+      const across=center+Math.sin(phase)*radius*width,along=depth+Math.cos(phase)*radius*length
+      const floor=groundAt(across,along)
+      if(floor<=shoreline+0.15)continue
+      const height=2.1+seed()*5.7,span=3.9+seed()*3.5
+      block(across,floor+height*0.42,along,0.48,height*1.14,0.52,0x6a6455)
+      matrix.position.set(across,floor+height,along);matrix.scale.set(span,height*0.73,span*0.84)
+      matrix.rotation.y=phase;matrix.updateMatrix()
+      foliage.push([matrix.matrix.clone(),new T.Color(seed()<0.49?0x566a49:0x405b49)])
+    }
+  }
+  if(foliage.length){
+    const trees=new T.InstancedMesh(new T.IcosahedronGeometry(1,settings.quality>0.8?2:1),new T.MeshLambertMaterial(),foliage.length)
+    foliage.forEach(([transform,shade],index)=>{trees.setMatrixAt(index,transform);trees.setColorAt(index,shade)})
+    scene.add(trees)
+  }
+}
+
+function plazaFountain(scene,land,settings){
+  const {east,south,base,angle}=land.site,cosine=Math.cos(angle),sine=Math.sin(angle)
+  const random=generator(134350),high=settings.quality>.8,positions=[],flow=[],spread=[]
+  const nozzles=high?[6,58,82,106]:[6,26,34,46]
+  nozzles.forEach((count,ring)=>{
+    const radius=[6.3,12.6,21.2,30.3][ring],samples=ring?high?24:12:high?58:26
+    for(let jet=0;jet<count;jet++){
+      const bearing=(jet/(count-1)-.5)*(ring<2?Math.PI*1.9:Math.PI*1.45)
+      const speed=[18.8,11.7,9.6,7.3][ring]*(.97+.07*random())
+      const across=radius*Math.cos(bearing),depth=radius*Math.sin(bearing)
+      for(let drop=0;drop<samples;drop++){
+        const rise=(drop+random())/samples,radial=-.6-ring*.29
+        const scatter=.63+1.25*random()
+        positions.push(east+across*cosine+depth*sine,base+.24,south+depth*cosine-across*sine)
+        flow.push(speed,bearing*3+ring*1.53,rise)
+        spread.push(radial*Math.cos(bearing-angle)+(random()-.5)*scatter,radial*Math.sin(bearing-angle)+(random()-.5)*scatter)
+      }
+    }
+  })
+  const spray=new T.BufferGeometry()
+  spray.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  spray.setAttribute('fountainFlow',new T.Float32BufferAttribute(flow,3))
+  spray.setAttribute('fountainSpread',new T.Float32BufferAttribute(spread,2))
+  spray.boundingSphere=new T.Sphere(new T.Vector3(east,base+9,south),47)
+  const mist=new T.PointsMaterial({color:0xdbe9ee,size:high?.45:.65,opacity:high?.69:.78,transparent:true,depthWrite:false})
+  const clock={value:0},wind={value:new T.Vector2(rainfallWind.east,rainfallWind.south)}
+  mist.onBeforeCompile=shader=>{
+    shader.uniforms.jetTime=clock;shader.uniforms.jetWind=wind
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute vec3 fountainFlow;
+      attribute vec2 fountainSpread;
+      uniform float jetTime;
+      uniform vec2 jetWind;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      float fraction=fract(fountainFlow.z+jetTime*4.905/fountainFlow.x);
+      float age=fraction*fountainFlow.x/4.905;
+      float pulse=.72+.27*sin((jetTime-age)*1.31-fountainFlow.y);
+      transformed.y+=age*(fountainFlow.x-4.905*age)*pulse;
+      transformed.xz+=age*(fountainSpread+.11*age*jetWind);`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <alphatest_fragment>',`
+      vec2 radius=gl_PointCoord-.5;
+      diffuseColor.a*=1.-smoothstep(.045,.25,dot(radius,radius));
+      #include <alphatest_fragment>`)
+  }
+  const previous=scene.userData.update
+  scene.userData.update=sim=>{previous?.(sim);clock.value=sim.clock??0}
+  land.group(east,south).add(new T.Points(spray,mist))
+  if(!high)return
+  const water=new T.MeshStandardMaterial({color:0x498896,roughness:.29,metalness:.16})
+  water.customProgramCacheKey=()=>'plaza-fountain'
+  water.onBeforeCompile=shader=>{
+    shader.uniforms.jetTime=clock
+    shader.uniforms.poolWind={value:new T.Vector2(rainfallWind.east*cosine-rainfallWind.south*sine,rainfallWind.south*cosine+rainfallWind.east*sine)}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 poolSite;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      poolSite=vec2(position.x,-position.y);`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 poolSite;
+      uniform vec2 poolWind;
+      uniform float jetTime;`).replace('#include <map_fragment>',`#include <map_fragment>
+      float circle=length(poolSite);
+      float lateral=smoothstep(-.74,-.52,poolSite.x/max(.1,circle));
+      float crest=min(abs(length(poolSite-poolWind*1.61)-4.),abs(length(poolSite-poolWind*.62)-10.46));
+      float spray=min(abs(length(poolSite-poolWind*.42)-18.71),abs(length(poolSite-poolWind*.24)-28.09));
+      float ripple=min(crest,spray+7.*(1.-lateral));
+      float capillary=sin(dot(poolSite,vec2(5.7,3.9))+jetTime*3.1)*cos(dot(poolSite,vec2(-7.2,2.1))-jetTime*4.6);
+      float wave=sin(ripple*5.7-jetTime*4.36+capillary*.47);
+      float detail=1.-smoothstep(.18,1.4,fwidth(ripple));
+      float froth=(1.-smoothstep(.24,2.14,ripple+.21*capillary))*(.44+.13*wave*detail);
+      diffuseColor.rgb*=1.+detail*(wave*.13+capillary*.12);
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.67,.78,.79),froth);
+      diffuseColor.rgb*=.47+.53*(1.-smoothstep(34.,37.5,circle));`)
+  }
+  const basin=new T.Mesh(new T.CircleGeometry(37.46,112),water)
+  basin.position.set(east,base+.24,south);basin.rotation.set(-Math.PI/2,angle,0,'YXZ')
+  land.group(east,south).add(basin)
+}
+
+function medalsPlaza(scene,land,block,settings){
+  const {east,south,base,angle}=land.site,cosine=Math.cos(angle),sine=Math.sin(angle)
+  const positions=[],indices=[],colors=[],tint=new T.Color(),steps=settings.quality>0.8?112:64
+  function surface(rings,count=steps){
+    for(let row=1;row<rings.length;row++){
+      const origin=positions.length/3
+      for(let index=0;index<count;index++){
+        const phase=2*Math.PI*index/count
+        tint.setHex(rings[row][4])
+        if(row===1&&index%8===0)tint.multiplyScalar(0.94)
+        for(let edge=row-1;edge<=row;edge++){
+          const [up,radius,length,shift]=rings[edge]
+          const across=shift+Math.cos(phase)*radius,depth=Math.sin(phase)*length
+          positions.push(east+across*cosine+depth*sine,base+up,south+depth*cosine-across*sine)
+          colors.push(tint.r,tint.g,tint.b)
+        }
+        const current=origin+index*2,next=origin+(index+1)%count*2
+        indices.push(current,current+1,next,current+1,next+1,next)
+      }
+    }
+  }
+  surface([[-6,121,121,0],[0,118,118,0,0xb8ac96],[0,98,98,0,0xd4d1bf],[0.02,96,96,0,0xb6b3a9],
+    [0.02,72,72,0,0xe0d8c7],[0.05,71,71,0,0xb5b1a5],[0.05,45,45,0,0xc6c5b9],
+    [0.48,39,39,0,0xe5e6db],[0.48,37.5,37.5,0,0xf0f0e6],[0.22,37.5,37.5,0,0x70888b],[0.22,0,0,0,0x548ea2]])
+  plazaFountain(scene,land,settings)
+  const neck=[[-0.35,8.9,19.6,-26],[1.2,8.5,18.7,-26,0xc7cbc9]]
+  for(let step=1;step<=28;step++){
+    const fraction=step/28,flare=(1-fraction)**3
+    const shift=-26+8*Math.sin(fraction*Math.PI)-10*fraction**3
+    neck.push([1.2+44*fraction,2.74+5.76*flare,2.9+15.8*flare,shift,0xf1f2e9])
+  }
+  neck.push([46.5,3.45,3.9,-37.5,0xd1d5d5],[47.78,4.59,5.12,-39,0xe7ece8],
+    [48.13,4.57,5.09,-39,0xa4aeb0],[48.17,3.72,4.2,-39,0xe2e5e2],[47.15,0,0,-39,0x4c5d65])
+  surface(neck,32)
+  const plaza=new T.BufferGeometry()
+  plaza.setAttribute('position',new T.Float32BufferAttribute(positions,3));plaza.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  plaza.setIndex(indices);plaza.computeVertexNormals()
+  scene.add(new T.Mesh(plaza,new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:0.52,metalness:0.09})))
+  const wings=[],wingIndices=[]
+  for(const sign of [-1,1])for(let section=0;section<=42;section++){
+    const ratio=section/42,phase=ratio*2.28
+    const rise=1.18+17.2*(1-ratio)**4+2.6*Math.sin(phase*1.39)
+    const across=-35.5*Math.cos(phase),depth=sign*44*Math.sin(phase)
+    const first=wings.length/3
+    for(const [offset,up] of [[-2.75,0.21],[-1.2,rise*0.89],[0,rise],[2.36,rise*0.71],[3.37,0.18]]){
+      const lateral=across-offset*Math.cos(phase),forward=depth+sign*offset*Math.sin(phase)
+      wings.push(east+lateral*cosine+forward*sine,base+up,south+forward*cosine-lateral*sine)
+    }
+    if(section)for(let edge=first;edge<first+4;edge++)wingIndices.push(edge-5,edge-4,edge,edge-4,edge+1,edge)
+  }
+  const rim=new T.BufferGeometry()
+  rim.setAttribute('position',new T.Float32BufferAttribute(wings,3));rim.setIndex(wingIndices);rim.computeVertexNormals()
+  scene.add(new T.Mesh(rim,new T.MeshStandardMaterial({color:0xe3e8e8,side:T.DoubleSide,roughness:0.42,metalness:0.13})))
+  for(let index=0;index<32;index++){
+    const phase=2*Math.PI*index/32,across=east+104*Math.sin(phase),depth=south+104*Math.cos(phase)
+    block(across,base+4.55,depth,0.21,9.1,0.21,0x878d8e,phase)
+    block(across,base+9.06,depth,1.61,0.24,0.46,0xe9e7de,phase)
+  }
+}
+
+function iceDome(scene,land,block,settings){
+  const {east,south,angle,base}=land.site.arena,cosine=Math.cos(angle),sine=Math.sin(angle)
+  const positions=[],colors=[],indices=[],tint=new T.Color()
+  const segments=settings.quality>0.8?96:56,rows=settings.quality>0.8?19:12
+  const shell=[[-8,1.09,0,0x777572],[0,1.09,0,0xb5ada1],[0.2,0.91,0,0xd3cfc7],
+    [5.1,0.93,0,0x486074],[5.6,0.94,0,0xc7cccd],[12.8,0.94,0,0x5e788b],[13.1,1,0,0x929da5]]
+  for(let row=1;row<=rows;row++){
+    const phase=row*Math.PI/(rows*2)
+    shell.push([13.1+26.3*Math.sin(phase),Math.cos(phase),Math.sin(phase)*13,0xd1d7db])
+  }
+  for(let row=1;row<shell.length;row++){
+    const origin=positions.length/3
+    for(let station=0;station<segments;station++){
+      const phase=station*Math.PI*2/segments
+      tint.setHex(shell[row][3])
+      if(row>6)tint.multiplyScalar(0.93+0.035*Math.cos(phase*12+row*0.42)+(row%2)*0.06)
+      for(const [height,radius,shift] of [shell[row-1],shell[row]]){
+        const across=Math.cos(phase)*71*radius,depth=shift+Math.sin(phase)*86*radius
+        positions.push(east+across*cosine+depth*sine,base+height,south+depth*cosine-across*sine)
+        colors.push(tint.r,tint.g,tint.b)
+      }
+      const current=origin+station*2,next=origin+(station+1)%segments*2
+      indices.push(current,current+1,next,current+1,next+1,next)
+    }
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(indices);geometry.computeVertexNormals()
+  scene.add(new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,roughness:0.33,metalness:0.36,side:T.DoubleSide})))
+  for(let frame=0;frame<segments;frame++){
+    const phase=frame*Math.PI*2/segments,across=Math.cos(phase)*66.8,depth=Math.sin(phase)*80.93
+    block(east+across*cosine+depth*sine,base+6.53,south+depth*cosine-across*sine,0.31,13.08,0.35,0xb9bebb,angle+phase)
+  }
+}
+
+function fishtStadium(land,block,settings){
+  const {east,south,base,angle}=land.site.stadium,cosine=Math.cos(angle),sine=Math.sin(angle)
+  const positions=[],colors=[],indices=[],tint=new T.Color(),detailed=settings.quality>.8
+  const point=(across,up,along)=>[east+across*cosine+along*sine,base+up,south+along*cosine-across*sine]
+  function surface(rows,columns,profile){
+    for(let row=0;row<=rows;row++)for(let column=0;column<=columns;column++){
+      const [across,up,along,tone,shade]=profile(row,column)
+      const index=positions.length/3,prev=index-columns-1
+      positions.push(...point(across,up,along))
+      tint.setHex(tone).multiplyScalar(shade)
+      colors.push(tint.r,tint.g,tint.b)
+      if(row&&column)indices.push(prev-1,prev,index,index,index-1,prev-1)
+    }
+  }
+  const segments=detailed?128:72
+  const bowl=[[-5,1,0x7c8180],[.3,1.04,0xc4c8bd],[.6,.94,0xa3a49e],[6,.94,0x425564],
+    [6.6,.96,0xb4b9bc],[7,.94,0xeaeae3],[15,.93,0x577182],[15.3,.97,0xc4cace],
+    [18,.97,0xe4e4de],[19,.86,0x314656],[27,.83,0x436c8c],[28,.81,0x9cb5bd],
+    [14,.63,0x246397],[12,.6,0xe5e1c9],[1,.43,0x3a739e],[0,.43,0x8caf65],[0,0,0x739049]]
+  surface(bowl.length-1,segments,(row,column)=>{
+    const phase=column*Math.PI*2/segments,[up,size,tone]=bowl[row]
+    const across=Math.cos(phase),along=Math.sin(phase)
+    const rim=row>8&&row<12?Math.abs(across)**2*5.9:0
+    return [across*119*size,up+rim,along*137*size,tone,.89+.1*Math.cos(phase*32)]
+  })
+  for(const side of [-1,1]){
+    const ribs=detailed?112:56,bands=detailed?26:16
+    surface(bands,ribs,(row,column)=>{
+      const ratio=row/bands,along=(column/ribs*2-1),profile=Math.sqrt(1-.96*along*along)
+      const across=side*profile*(119-71*ratio)
+      const arch=Math.sin(ratio*1.91)**.58
+      const height=17.6+profile*(6.3+36.4*arch)+.46*(column%2)
+      const shade=(column%2?.97:.81)*(1-.26*(row===0||row===bands))
+      return [across,height,along*134,0xe9eff5,shade]
+    })
+    for(let station=-6;station<=6;station++){
+      const across=station*6.34,depth=side*(108-.007*across*across)
+      block(...point(across,21.4,depth),5.98,12.2,4.8,0x36526b,angle)
+      block(...point(across,27.7,depth),6.41,.72,5.18,0xe4e7e2,angle)
+    }
+  }
+  for(let column=0;column<segments;column++){
+    const phase=column*Math.PI*2/segments,across=Math.cos(phase),along=Math.sin(phase)
+    const up=18.5+5.3*across**2
+    block(...point(across*112,up*.5,along*129),.94,up,1.04,0xd5d7d7,angle-phase)
+    if(detailed&&column%4===1)block(...point(across*115,5.5,along*133),2.68,7.73,2.74,0xb0b5b0,angle-phase)
+  }
+  const shell=new T.BufferGeometry()
+  shell.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shell.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  shell.setIndex(indices);shell.computeVertexNormals()
+  const finish=new T.MeshStandardMaterial({vertexColors:true,roughness:.43,metalness:.12,side:T.DoubleSide})
+  land.group(east,south).add(new T.Mesh(shell,finish))
+}
+
+function rowingBasin(land,block,settings){
+  const start=-372,end=1628,angle=-Math.atan(.066)
+  const level=land.shoreline
+  for(const side of [-1,1])for(let depth=start-73;depth<end+94;depth+=36){
+    const edge=rowingAxis(depth)+side*60.9
+    const bottom=Math.min(land.footing(edge,depth,5,36,angle),level-.9)
+    block(edge,(level+.33+bottom)/2,depth,3.7,level+.33-bottom,36.13,0x697677,angle)
+    block(edge,level+.41,depth,4.05,.17,36.12,0xbfc2b6,angle)
+    if(depth+73===start||depth>end+55)continue
+    if(settings.quality>.8){
+      block(edge+side*1.75,level+.76,depth,.24,.58,36.12,0x88918a,angle)
+      block(edge-side*1.85,level+.2,depth,.16,.34,36.12,0x39474c,angle)
+    }
+  }
+  for(let depth=start;depth<=end;depth+=250){
+    const east=rowingAxis(depth)
+    for(const side of [-1,1]){
+      const edge=east+side*54
+      if(land.waterAt(edge,depth)<.58)continue
+      block(edge,level+.24,depth,2.7,.48,4.1,0xe9e9dc,angle)
+      block(edge,level+1.8,depth,.15,2.8,.15,0x465261,angle)
+      block(edge,level+3.08,depth,1.52,.89,.13,(depth-start)%500===0?0xc24a35:0xf0db84,angle)
+    }
+  }
+  for(let depth=start;depth<=end;depth+=settings.quality>.8?25:50){
+    for(let edge=-42;edge<=42;edge+=14){
+      const across=rowingAxis(depth)+edge
+      if(land.waterAt(across,depth)<.69||land.groundAt(across,depth)>level-.25)continue
+      const finish=depth-start<100||end-depth<100
+      block(across,level+.044,depth,.34,.24,.34,finish?0xd64e32:0xe6ce56,angle)
+    }
+  }
+  for(const depth of [start-6,end+6]){
+    const across=rowingAxis(depth)
+    block(across,level+.28,depth,98,.68,2.44,0xb6b9b0,angle)
+    for(let lane=-35;lane<=35;lane+=14){
+      const center=depth+lane*.066
+      block(across+lane,level+.52,center+(depth<start?3:-3),1.61,.23,6.45,0xe8e9dc,angle)
+    }
+  }
+  for(let section=0;section<6;section++){
+    const across=rowingAxis(end)-72,along=end-5-section*22.7
+    const middle=across+(end-along)*.066
+    const floor=Math.max(level+1,land.groundAt(middle,along)+.17)
+    const bottom=land.footing(middle,along,14,21.9,angle)
+    block(middle,(bottom+floor)*.5,along,14,floor-bottom,21.9,0xa5a59a,angle)
+    for(let tier=0;tier<9;tier++){
+      const offset=5.7-tier*1.36,rise=(tier+1)*.56,depth=along+offset*.066
+      block(middle+offset,floor+rise/2,depth,1.37,rise,21.9,0xb5b5a9,angle)
+      if(settings.quality>.8)for(const sign of [-1,1]){
+        block(middle+offset-sign*.36,floor+rise+.16,depth+sign*5.47,.69,.32,9.16,section%3===1?0x657d8b:0x496477,angle)
+      }
+    }
+    for(const side of [-1,1]){
+      block(middle-5.87-side*.63,floor+5.73,along+side*9.35,.39,11.46,.38,0x7c8581,angle)
+    }
+    block(middle-1.67,floor+11.37,along,12.8,.43,22.46,0xdde2db,angle)
+  }
+  const tower=rowingAxis(end)-73,top=level+18.4
+  const foot=land.footing(tower,end+17,10.7,10.7,angle)
+  block(tower,(foot+top)*.5,end+17,7.96,top-foot,8.51,0xb4b5a8,angle)
+  block(tower,top-2.17,end+17,10.3,4.37,10.3,0x355468,angle)
+  for(const offset of [0,-4.48])block(tower,top+offset,end+17,11.1,.4,11.1,0xe9e9de,angle)
+  for(let mullion=-2;mullion<=2;mullion++)block(tower+5.18-mullion*.136,top-2.21,end+17.34+mullion*2.05,.12,4.32,.13,0xd9dfd6,angle)
+}
+
+function expoPavilions(scene,land,block,settings){
+  const {east,south,angle}=land.site,cosine=Math.cos(angle),sine=Math.sin(angle)
+  const base=land.groundAt(east,south)+1.2
+  function slab(across,up,depth,width,height,length,color,finish='solid'){
+    block(east+across*cosine+depth*sine,base+up,south+depth*cosine-across*sine,width,height,length,color,angle,finish)
+  }
+  const foundation=base-land.footing(east,south,86,126,angle)
+  slab(0,-foundation/2,0,86,foundation,126,0xa7a195,'stone')
+  const positions=[],colors=[],indices=[],shade=new T.Color()
+  const slices=settings.quality>0.8?96:48
+  function band(bottom,top,lower,upper,tone){
+    const first=positions.length/3
+    shade.setHex(tone)
+    for(let segment=0;segment<slices;segment++){
+      const phase=2*Math.PI*segment/slices
+      const corner=Math.abs(Math.cos(phase))**3.4+Math.abs(Math.sin(phase))**3.4
+      const shape=corner**(-1/3.4)
+      for(const [height,radius] of [[bottom,lower],[top,upper]]){
+        const across=Math.sin(phase)*shape*radius,depth=0.89*Math.cos(phase)*shape*radius
+        positions.push(east+across*cosine+depth*sine,base+height,south+depth*cosine-across*sine)
+        colors.push(shade.r,shade.g,shade.b)
+      }
+      const current=first+segment*2,next=first+(segment+1)%slices*2
+      indices.push(current,next,current+1,current+1,next,next+1)
+    }
+  }
+  band(0,5.2,24,26,0x526572)
+  for(let floor=0;floor<6;floor++){
+    const up=5.2+floor*4.88,radius=26+floor*1.63
+    band(up,up+3.4,radius,radius+0.55,0x3b596d)
+    band(up+3.4,up+3.96,radius+0.55,radius+2.85,0xb4b9bd)
+    band(up+3.96,up+4.88,radius+2.85,radius+2.85,0xf5f4ed)
+    band(up+4.88,up+4.88,radius+2.85,radius+1.63,0xd1d7d8)
+    if(settings.quality>0.8)for(let post=0;post<32;post++){
+      const phase=post*Math.PI/16
+      const reach=(radius+0.56)*(Math.abs(Math.cos(phase))**3.4+Math.abs(Math.sin(phase))**3.4)**(-1/3.4)
+      slab(reach*Math.sin(phase),up+1.71,0.89*reach*Math.cos(phase),0.35,3.51,0.35,0xcdd3ce)
+    }
+  }
+  band(34.48,34.48,35.82,0,0xc6cacb)
+  slab(0,36.28,0,37,3.6,32,0xeae8df)
+  slab(0,38.15,0,37.6,0.5,32.6,0x909698)
+  for(const side of [-1,1]){
+    slab(side*17,16.72,-34.1,3.1,33.44,7.16,0xdbdbd3)
+    slab(side*17,34.11,-34.1,3.7,1.34,7.7,0xf9f5ea)
+    slab(side*17,13.69,-44.6,4.7,4.86,16.2,0x37536a)
+    slab(side*17,16.22,-44.6,5.1,0.47,16.6,0xe3e5df)
+  }
+  for(let floor=0;floor<4;floor++){
+    const span=45+floor*2.36
+    slab(0,2.2+floor*4.42,-69,span,4.49,34+floor*1.35,0x385565)
+    slab(0,4.39+floor*4.42,-69,span+0.64,0.44,34.66+floor*1.35,0xbbc2c1)
+  }
+  slab(0,-3.5,-69,46,7.06,35,0x969686)
+  slab(-17,5.5,49,43,11,28,0xb5c4ce,'glass')
+  slab(-17,11.2,49,44,0.5,29,0xf5f1e5)
+  slab(-17,7.4,33,8,4.3,16,0x496877)
+  const shell=new T.BufferGeometry()
+  shell.setAttribute('position',new T.Float32BufferAttribute(positions,3));shell.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  shell.setIndex(indices);shell.computeVertexNormals()
+  scene.add(new T.Mesh(shell,new T.MeshStandardMaterial({vertexColors:true,roughness:0.39,metalness:0.21,side:T.DoubleSide})))
+}
+
+let leaves
+function rainTree(){
+  if(leaves)return leaves
+  const random=generator(885123)
+  leaves=texture(512,320,ctx=>{
+    for(let crown=0;crown<22;crown++){
+      const angle=random()*Math.PI*2,radius=Math.sqrt(random())
+      const across=256+Math.sin(angle)*radius*173,depth=163+Math.cos(angle)*radius*89
+      ctx.lineWidth=3+random()*4;ctx.strokeStyle='#544f3f'
+      ctx.beginPath();ctx.moveTo(256,320);ctx.quadraticCurveTo(245+random()*21,depth+0.28*(320-depth),across,depth);ctx.stroke()
+      for(let tuft=0;tuft<340;tuft++){
+        const phase=random()*Math.PI*2,distance=Math.sqrt(random())
+        const horizontal=across+Math.sin(phase)*distance*72,vertical=depth+Math.cos(phase)*distance*49
+        const light=Math.round(18+(300-vertical)*0.062+random()*10)
+        ctx.fillStyle=`hsl(${96+random()*24},${20+random()*16}%,${light}%)`
+        ctx.beginPath();ctx.ellipse(horizontal,vertical,2.9+random()*7.1,2.4+random()*4.5,random()-0.5,0,Math.PI*2);ctx.fill()
+      }
+    }
+    const shadow=ctx.createLinearGradient(0,0,0,320)
+    shadow.addColorStop(0,'#28423700');shadow.addColorStop(0.65,'#12271f66');shadow.addColorStop(1,'#15251ece')
+    ctx.globalCompositeOperation='source-atop';ctx.fillStyle=shadow;ctx.fillRect(0,0,512,320)
+  })
+  return leaves
+}
+
+let visitors
+function deckCrowd(scene,rows){
+  if(!rows.length)return
+  visitors??=spectators(895196)
+  const paint=new T.MeshBasicMaterial({map:visitors,alphaTest:.42,side:T.DoubleSide})
+  const timer={value:0},update=scene.userData.update
+  scene.userData.update=sim=>{update?.(sim);timer.value=sim.clock??0}
+  paint.onBeforeCompile=shader=>{
+    shader.uniforms.clubTime=timer
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform float clubTime;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      float rowSeed=dot(instanceMatrix[3].xz,vec2(.5387,.7133));
+      float count=max(1.,floor(length(instanceMatrix[0].xyz)*1.51+.5));
+      vMapUv.x=(floor(fract(rowSeed)*20.)+uv.x*count)/20.;
+      float wave=sin(clubTime*3.8+rowSeed+uv.x*count*2.6);
+      transformed.y+=wave*uv.y*.028;`)
+  }
+  const people=new T.InstancedMesh(new T.PlaneGeometry(1,1,12,1),paint,rows.length)
+  const matrix=new T.Object3D(),tone=new T.Color()
+  rows.forEach(([east,up,south,length,yaw,brightness],index)=>{
+    matrix.position.set(east,up+.934,south);matrix.rotation.y=yaw
+    matrix.scale.set(length,1.88,1);matrix.updateMatrix()
+    people.setMatrixAt(index,matrix.matrix);people.setColorAt(index,tone.setScalar(brightness))
+  })
+  scene.add(people)
+}
+
+function miamiPool(scene,center,angle){
+  const water=new T.MeshStandardMaterial({color:0x41b9c9,roughness:.21,metalness:.18})
+  const timer={value:0},update=scene.userData.update
+  scene.userData.update=sim=>{update?.(sim);timer.value=sim.clock??0}
+  water.customProgramCacheKey=()=>'miami-pool'
+  water.onBeforeCompile=shader=>{
+    shader.uniforms.poolTime=timer
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 poolPoint;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      poolPoint=position.xy;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform float poolTime;
+      varying vec2 poolPoint;`).replace('#include <color_fragment>',`#include <color_fragment>
+      float ripple=sin(dot(poolPoint,vec2(2.78,4.67))+poolTime*1.36);
+      float crossWave=cos(dot(poolPoint,vec2(-3.75,5.12))-poolTime*1.13+ripple*.67);
+      float glow=1.-smoothstep(.02,.21,abs(ripple+crossWave*.76));
+      float edge=min(4.445-abs(poolPoint.x),2.395-abs(poolPoint.y));
+      diffuseColor.rgb*=.56+.44*smoothstep(0.,.46,edge);
+      diffuseColor.rgb+=vec3(.042,.15,.15)*glow;`)
+      .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      normal=normalize(normal+mat3(viewMatrix)*vec3(ripple,0.,crossWave)*.041);`)
+  }
+  const pool=new T.Mesh(new T.PlaneGeometry(8.89,4.79),water)
+  pool.position.set(...center);pool.rotation.set(-Math.PI/2,angle,0,'YXZ');scene.add(pool)
+}
+
+function miamiClub(scene,land,block,settings){
+  const east=922,south=-586,level=-.49,angle=.43
+  const cosine=Math.cos(angle),sine=Math.sin(angle),length=264*.3048,width=96*.3048,height=50*.3048
+  const stone=0xbfb8a5,white=0xf2eee7,navy=0x253648,wood=0xc39364,glass=0x33596a
+  const detailed=settings.quality>.8,steps=detailed?80:36,positions=[],colors=[],indices=[],tone=new T.Color()
+  const guests=[],random=generator(421457)
+  const point=(across,up,along)=>[east+across*cosine+along*sine,level+up,south+along*cosine-across*sine]
+  const part=(across,up,along,span,rise,depth,tint,yaw=0)=>block(...point(across,up,along),span,rise,depth,tint,angle+yaw)
+  const foot=land.footing(east,south,67,99,angle)
+  part(0,(foot-level-.079)*.5,0,67,level-foot-.079,99,stone)
+  part(0,-.045,0,66.5,.09,98.5,0x429a9f)
+  for(const side of [-1,1])part(side*29,.02,0,8.74,.13,98.5,0xc7a77f)
+  for(const along of [-45,45])part(0,.035,along,50,.18,8.6,0xcaa983)
+  function section(fraction,span,depth,offset){
+    const phase=fraction*2*Math.PI
+    const side=Math.sin(phase),forward=Math.cos(phase)
+    const shape=Math.sign(side)*Math.abs(side)**.52*(1-.26*Math.max(0,forward)**3)
+    return [span*.5*shape,offset+depth*.5*Math.sign(forward)*Math.abs(forward)**.69]
+  }
+  function course(lower,upper,tint,cap){
+    tone.setHex(tint)
+    for(let segment=0;segment<=steps;segment++){
+      const start=positions.length/3
+      for(const [up,span,depth,offset] of [lower,upper]){
+        const [across,along]=section(segment/steps,span,depth,offset)
+        positions.push(...point(across,up,along));colors.push(tone.r,tone.g,tone.b)
+      }
+      if(segment)indices.push(start-2,start,start-1,start-1,start,start+1)
+    }
+    if(!cap)return
+    tone.setHex(cap)
+    const center=positions.length/3
+    positions.push(...point(0,upper[0],upper[3]));colors.push(tone.r,tone.g,tone.b)
+    for(let segment=0;segment<steps;segment++){
+      const [across,along]=section(segment/steps,upper[1],upper[2],upper[3])
+      positions.push(...point(across,upper[0],along));colors.push(tone.r,tone.g,tone.b)
+      indices.push(center,center+segment+1,center+1+(segment+1)%steps)
+    }
+  }
+  const decks=[[.52,width,length,0],[3.94,26.8,65,-3],[7.39,24.6,55,-6],[10.76,22.7,47,-8],[13.97,15,27,-9]]
+  course([0,width-1,length-1,0],decks[0],navy,wood)
+  for(let index=1;index<decks.length;index++){
+    const [up,beam,depth,offset]=decks[index],bottom=decks[index-1][0]
+    const inset=beam-5.5,cabinDepth=depth-6
+    course([bottom,inset,cabinDepth,offset],[up-.45,inset-1,cabinDepth-1,offset],glass)
+    course([up-.64,beam-.22,depth-.52,offset],[up-.4,beam,depth,offset],navy)
+    course([up-.4,beam,depth,offset],decks[index],white,wood)
+    const supportCount=detailed?26:14
+    for(let post=0;post<supportCount;post++){
+      const [across,along]=section(post/supportCount,beam-1.6,depth-1.81,offset)
+      part(across,(up+bottom-.51)*.5,along,.18,up-bottom-.51,.18,white)
+    }
+    if(detailed)for(let post=0;post<36;post++){
+      const [across,along]=section(post/36,inset-.14,cabinDepth-.14,offset)
+      part(across,(up+bottom-.52)*.5,along,.14,up-bottom-.52,.14,navy)
+    }
+  }
+  for(const [up,beam,depth,offset] of decks){
+    for(let cluster=0;cluster<16;cluster++){
+      if(random()<(settings.wet?.46:.27)||up===decks[0][0]&&cluster%8===0)continue
+      const [across,along]=section(cluster/16,beam-2.25,depth-2.73,offset)
+      const [nextEast,nextSouth]=section((cluster+1)/16,beam-2.25,depth-2.73,offset)
+      if(up===decks[0][0]&&Math.min(along,nextSouth)<2.3&&Math.max(along,nextSouth)>-2.3)continue
+      const span=Math.hypot(nextEast-across,nextSouth-along)
+      const yaw=angle+Math.atan2(along-nextSouth,nextEast-across)
+      guests.push([...point((across+nextEast)*.5,up,(along+nextSouth)*.5),span*(.56+.33*random()),yaw,.68+.34*random()])
+    }
+    const count=detailed?64:32
+    for(let index=0;index<count;index++){
+      const [across,along]=section(index/count,beam-.58,depth-.68,offset)
+      const [nextEast,nextSouth]=section((index+1)/count,beam-.58,depth-.68,offset)
+      if(up===decks[0][0]&&Math.min(along,nextSouth)<2.1&&Math.max(along,nextSouth)>-2.1)continue
+      const run=nextSouth-along,shift=nextEast-across
+      part(across,up+.53,along,.079,1.05,.079,0x858e8e)
+      part((across+nextEast)/2,up+1.05,(along+nextSouth)/2,.107,.119,Math.hypot(shift,run)+.05,white,Math.atan2(shift,run))
+    }
+  }
+  part(0,.68,32.41,9.26,.32,5.17,white)
+  if(detailed)miamiPool(scene,point(0,.866,32.41),angle)
+  else part(0,.845,32.41,8.89,.055,4.79,0x33a8b5)
+  part(0,height-.17,-9,6.3,.34,4.33,white)
+  part(0,height-.74,-9,5.8,.87,3.98,navy)
+  for(const side of [-1,1]){
+    if(detailed){
+      for(const along of [30.99,32.44,33.89]){
+        part(side*6.16,.72,along,2.27,.37,.93,white)
+        part(side*6.89,.97,along,.74,.18,.92,0x2b6170)
+      }
+    }
+    part(side*23.76,.376,0,19.74,.284,3.64,wood)
+    for(const sign of [-1,1]){
+      part(side*23.76,1.53,sign*1.78,19.74,.112,.11,white)
+      for(let post=0;post<=8;post++)part(side*(14.12+post*2.41),1.05,sign*1.78,.09,1.06,.09,white)
+    }
+    for(let cabana=side===1?0:1;cabana<6;cabana++){
+      if(cabana===3)continue
+      const along=(cabana-3)*9.57
+      part(side*20,.28,along,9.82,.49,9.28,wood)
+      part(side*20,3.46,along,8.54,.28,8.93,cabana%2?white:0xe8d7ba)
+      guests.push([...point(side*23.49,.52,along),6.32,angle+side*Math.PI/2,.67])
+      for(const edge of [-1,1])for(const end of [-1,1])part(side*20+edge*3.84,1.89,along+end*4,.13,3.08,.13,white)
+      if(detailed)for(const offset of [-2.44,0,2.44]){
+        part(side*21,.91,along+offset,2.63,.75,.98,0xe7e2d7)
+        part(side*20.11,1.41,along+offset,.71,.39,1,0x3a7e94)
+      }
+    }
+  }
+  const hull=new T.BufferGeometry()
+  hull.setAttribute('position',new T.Float32BufferAttribute(positions,3));hull.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  hull.setIndex(indices);hull.computeVertexNormals()
+  const finish=new T.MeshStandardMaterial({roughness:.43,metalness:.15,vertexColors:true,side:T.DoubleSide})
+  if(detailed){
+    finish.customProgramCacheKey=()=>'miami-planking'
+    finish.onBeforeCompile=shader=>{
+      shader.uniforms.deckFrame={value:new T.Vector4(east,south,cosine,sine)}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        uniform vec4 deckFrame;
+        varying vec3 plank;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        vec2 deckOffset=position.xz-deckFrame.xy;
+        plank=vec3(dot(deckOffset,vec2(deckFrame.z,-deckFrame.w)),dot(deckOffset,deckFrame.wz),abs(normal.y));`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying vec3 plank;`).replace('#include <color_fragment>',`#include <color_fragment>
+        vec2 board=plank.xy/vec2(.19,3.1);
+        vec2 pixel=fwidth(board);
+        float grain=fract(floor(board.x)*.3783);
+        board.y+=grain;
+        vec2 seam=min(fract(board),1.-fract(board));
+        vec2 gap=(1.-smoothstep(vec2(.007,.001),vec2(.024,.005)+pixel*.37,seam))*(1.-smoothstep(vec2(.21),vec2(.62),pixel));
+        float joint=max(gap.x,gap.y);
+        float saw=(grain-.5)*.12*(1.-smoothstep(.12,.57,pixel.x));
+        diffuseColor.rgb*=1.+(saw-joint*.42)*smoothstep(.94,.995,plank.z);`)
+    }
+  }
+  const deck=new T.Mesh(hull,finish)
+  deck.receiveShadow=true;scene.add(deck)
+  deckCrowd(scene,guests)
+}
+
+function jiadingLodges(scene,land,block,settings){
+  const positions=[],colors=[],indices=[],tone=new T.Color(),floor=.13
+  const bottom=land.shoreline-1.15
+  const accents=[0xb04636,0x366177,0xc99037,0x3a6863,0x565765]
+  function walkway(east,south,width,depth){
+    block(east,floor-.29,south,width,.58,depth,0xcac7bb)
+    const horizontal=width>depth,span=horizontal?width:depth
+    for(const side of [-1,1]){
+      const across=horizontal?0:side*(width/2-.16),along=horizontal?side*(depth/2-.16):0
+      const openings=horizontal?jiadingPlots.filter(plot=>plot.side===side).map(plot=>plot.east):[]
+      if(horizontal&&side<0)openings.push(-215,195)
+      openings.sort((first,second)=>first-second)
+      if(horizontal){
+        let left=east-width/2
+        for(const center of [...openings,east+width/2+2.22]){
+          const right=center-2.22
+          if(right>left)block((right+left)/2,floor+.98,south+along,right-left,.13,.09,0x565c5b)
+          left=center+2.22
+        }
+      }else block(east+across,floor+.98,south,.09,.13,depth,0x565c5b)
+      for(let station=2;station<span;station+=5.5){
+        const coordinate=station-span/2
+        const anchor=east+across+(horizontal?coordinate:0),reach=south+along+(horizontal?0:coordinate)
+        if(openings.some(center=>Math.abs(center-anchor)<2.2))continue
+        block(anchor,floor+.53,reach,.094,1.06,.094,0x8e9189)
+        if(station%11===2)block(anchor,(floor+bottom)/2,reach,.49,floor-bottom,.49,0x99978a)
+      }
+    }
+  }
+  function eaves(east,south,up,extent){
+    const steps=settings.quality>.8?20:10,rows=6
+    for(let row=0;row<=rows;row++){
+      const slope=row/rows
+      const halfWidth=extent-9*slope,halfDepth=13.7-13.45*slope
+      for(let edge=0;edge<4;edge++)for(let step=0;step<=steps;step++){
+        const unit=step/steps*2-1,across=[unit,1,-unit,-1][edge],along=[-1,unit,1,-unit][edge]
+        const tip=(across*along)**4*(1-slope)**2
+        const rise=slope*(1.12+2.43*slope)+1.31*tip
+        const site=positions.length/3
+        positions.push(east+across*halfWidth,up+rise,south+along*halfDepth)
+        tone.setHex(row?0x526168:0x869397).multiplyScalar(.84+.14*Math.cos(step*Math.PI))
+        colors.push(tone.r,tone.g,tone.b)
+        if(row&&step){
+          const previous=site-4*(steps+1)
+          indices.push(previous-1,site-1,previous,previous,site-1,site)
+        }
+      }
+    }
+    block(east,up+3.59,south,2*extent-17.2,.39,.73,0x728891)
+  }
+  const axis=jiadingAxis
+  walkway(-10,axis,418,5.36)
+  for(const east of [-215,195]){
+    walkway(east,95.72,4.3,83.5)
+    const foot=land.footing(east,51,8,8,0)
+    block(east,(foot+floor)*.5,51,8,floor-foot,8,0xb5b3a7)
+  }
+  for(const {east,south,width,wing,side} of jiadingPlots){
+    const accent=accents[(wing+(side+1))%5]
+    const bridge=Math.abs(south-axis)-15.33
+    walkway(east,axis+side*(2.68+bridge*.5),4.13,bridge)
+    block(east,floor-.58,south,width+5,1.16,25.3,0xcfcbbf)
+    for(const along of [-9.82,9.82])for(let post=-2;post<=2;post++){
+      const across=east+post*(width/4-.32)
+      block(across,(bottom+floor)*.5,south+along,.94,floor-bottom,.94,0x8b8b7e)
+    }
+    for(let level=0;level<2;level++){
+      const base=floor+level*4.68,span=width-level*3,depth=18.7-level*1.85
+      block(east,base+2.32,south,span,4.65,depth,0x426475)
+      block(east,base+4.43,south,span+3.5,.49,depth+3.2,0xebebe3)
+      for(const frontage of [-1,1]){
+        const along=south+frontage*(depth*.5+.15)
+        block(east,base+3.74,along,span,.35,.37,accent)
+        for(let post=-5;post<=5;post++){
+          const across=east+post*span/10
+          block(across,base+2.22,along,.21,4.39,.34,0xe0ded1)
+          if(settings.quality>.8&&post<5)block(across+span/20,base+2.22,along,.083,4.36,.125,0x748285)
+        }
+      }
+    }
+    eaves(east,south,floor+9.34,width*.5+2.19)
+  }
+  const roof=new T.BufferGeometry()
+  roof.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  roof.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  roof.setIndex(indices);roof.computeVertexNormals()
+  scene.add(new T.Mesh(roof,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+}
+
+function crescentHotel(land,block,settings){
+  const {east,south,angle}=crescentSite,zone=land.group(east,south)
+  const cosine=Math.cos(angle),sine=Math.sin(angle),detail=settings.quality>.8
+  const point=(depth,up,span)=>[east+depth*cosine+span*sine,up,south+span*cosine-depth*sine]
+  const part=(depth,up,span,width,height,length,tint,finish)=>block(...point(depth,up,span),width,height,length,tint,angle,finish)
+  const base=land.shoreline+3.3
+  for(const [level,height,width,length,tone] of [[-3.65,6.8,128,272,0x848078],[-.2,.4,125,269,0xe2d9c1],[.19,.38,116,257,0xbbaf94]]){
+    const slab=new T.Mesh(new T.CylinderGeometry(.5,.5,height,detail?80:48),new T.MeshLambertMaterial({color:tone}))
+    slab.position.set(east,base+level,south);slab.rotation.y=angle;slab.scale.set(width,1,length);zone.add(slab)
+  }
+  const width=139,center=east-128
+  block(center,base-.87,south,width,1.65,13.4,0xb4ad9e)
+  for(const side of [-1,1])block(center,base+.46,south+side*6.49,width,1.1,.29,0xe3ddce)
+  for(let pier=-2;pier<=2;pier++)block(center+pier*23,base-3.65,south,2.1,5.47,10.77,0x978e7e)
+  for(const sign of [-1,1]){
+    part(0,base+8.45,sign*64,58,16.45,64,0x53788b,'glass')
+    for(let level=1;level<=4;level++)part(0,base+4.1*level,sign*64,59,.49,65,0xd7d3c6)
+    part(0,base+51,sign*68,43,102,29,0x698899,'glass')
+    for(const edge of [-1,1])part(edge*21.48,base+51,sign*68,.58,102,1.46,0xdde4df)
+  }
+  const positions=[],colors=[],uv=[],faces=[],tone=new T.Color(),steps=detail?112:56
+  const section=[[1,-.83],[.96,-1],[.09,-1],[0,-.87],[0,.87],[.09,1],[.96,1],[1,.83],[1,-.83]]
+  for(let step=0;step<=steps;step++){
+    const phase=step*Math.PI/steps,sweep=Math.cos(phase),rise=Math.sin(phase)
+    for(const [index,[outer,side]] of section.entries()){
+      const span=sweep*(45+44*outer),up=rise*(111+55*outer)
+      const depth=side*(21.8+4.75*rise)
+      const start=positions.length/3,first=start-section.length
+      positions.push(...point(depth,base+up,span))
+      uv.push((span+92)/26,up/74)
+      tone.setHex(index===0||index===4||index===7||index===8?0xc8dce1:0x739fb7)
+      colors.push(tone.r,tone.g,tone.b)
+      if(index&&step)faces.push(first-1,first,start,start,start-1,first-1)
+    }
+  }
+  const arch=new T.BufferGeometry()
+  arch.setAttribute('position',new T.Float32BufferAttribute(positions,3));arch.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  arch.setAttribute('uv',new T.Float32BufferAttribute(uv,2));arch.setIndex(faces);arch.computeVertexNormals()
+  zone.add(new T.Mesh(arch,curtainWall(detail)))
+}
+
+function clockTower(land,block,settings){
+  const {east,south,base}=caspianTower
+  const frame=0xd9d9d2,brace=0x9aa5a4,rim=0x535c60
+  const pillar=new T.Object3D(),vertical=new T.Vector3(0,1,0),direction=new T.Vector3(),paint=new T.Color()
+  const segments=[]
+  function bar(start,end,size,tint){
+    direction.subVectors(end,start)
+    pillar.position.lerpVectors(start,end,.5)
+    pillar.scale.set(size,direction.length()+size*.3,size)
+    pillar.quaternion.setFromUnitVectors(vertical,direction.normalize())
+    pillar.updateMatrix()
+    segments.push([pillar.matrix.clone(),tint])
+  }
+  const ring=(level,width)=>Array.from({length:4},(_,index)=>new T.Vector3(east+(index===0||index===3?-width:width),base+level,south+(index<2?-width:width)))
+  const tiers=[[0,6.7],[6,5.7],[12,4.8],[18,4.1],[24,3.5],[30,3.05],[36,2.72],[42,2.51],[48,2.35],[54,2.18],[60,2.03],[65,1.95],[69,.93],[73,.34]]
+  let lower=ring(...tiers[0])
+  for(const foot of lower)block(foot.x,base+.41,foot.z,2.55,.92,2.55,0xb3afa0)
+  for(const [height,radius] of tiers.slice(1)){
+    const upper=ring(height,radius)
+    for(let corner=0;corner<4;corner++){
+      const next=(corner+1)%4
+      bar(lower[corner],upper[corner],.29+radius*.039,frame)
+      bar(upper[corner],upper[next],.23,frame)
+      bar(lower[corner],upper[next],.13,brace)
+      if(settings.quality>.8)bar(lower[next],upper[corner],.13,brace)
+    }
+    lower=upper
+  }
+  for(const [height,width] of [[18,10.3],[36,7.62],[54,6.61],[60,8.25],[65,7.98]]){
+    block(east,base+height,south,width,.39,width,frame)
+    block(east,base+height-.26,south,width-.14,.17,width-.14,rim)
+    const rails=ring(height+1.03,width*.49)
+    for(let corner=0;corner<4;corner++){
+      const start=rails[corner],end=rails[(corner+1)%4]
+      bar(start,end,.106,rim)
+      for(let index=0;index<6;index++){
+        const top=start.clone().lerp(end,index/6)
+        bar(top,top.clone().addScaledVector(vertical,-.93),.061,rim)
+      }
+    }
+  }
+  block(east,base+62.5,south,7.55,4.8,7.55,0x1d282e)
+  block(east,base+74,south,.25,2,.25,0xc95345)
+  const zone=land.group(east,south)
+  const lattice=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshLambertMaterial(),segments.length)
+  segments.forEach(([matrix,tint],index)=>{lattice.setMatrixAt(index,matrix);lattice.setColorAt(index,paint.setHex(tint))})
+  zone.add(lattice)
+  const display=texture(256,128,context=>{
+    context.fillStyle='#141f22';context.fillRect(0,0,256,128)
+    context.fillStyle='#f4ae52';context.textAlign='center';context.textBaseline='middle'
+    context.font='bold 91px monospace';context.fillText(settings.wet?'18°C':'26°C',128,68)
+  })
+  const screens=new T.InstancedMesh(new T.PlaneGeometry(7.23,3.67),new T.MeshBasicMaterial({map:display}),4)
+  for(let index=0;index<4;index++){
+    const angle=index*Math.PI/2
+    pillar.rotation.set(0,angle,0);pillar.scale.setScalar(1)
+    pillar.position.set(east+Math.sin(angle)*3.79,base+62.63,south+Math.cos(angle)*3.79)
+    pillar.updateMatrix();screens.setMatrixAt(index,pillar.matrix)
+  }
+  zone.add(screens)
+}
+
+function bakuQuay(land,block,settings){
+  const random=generator(948321),foliage=new Map(),matrix=new T.Object3D(),tone=new T.Color()
+  for(let section=0;section<100;section++){
+    const south=60+20*section,east=caspianEdge(south)
+    const delta=caspianEdge(south+10)-caspianEdge(south-10),angle=Math.atan2(delta,20),span=Math.hypot(delta,20)+.14
+    const base=.37+(section%2)*.012
+    function part(offset,height,along,width,rise,length,tint,finish){
+      block(east+offset*Math.cos(angle)+along*Math.sin(angle),base+height,south+along*Math.cos(angle)-offset*Math.sin(angle),width,rise,length,tint,angle,finish)
+    }
+    part(-9,-4.32,0,29,8.21,span,0x969084,'stone')
+    part(-9,-.12,0,29.45,.24,span,section%5===0?0xcebfa7:0xd5cab4)
+    part(5.39,.16,0,.59,.32,span,0xb6ab97)
+    part(5.38,1.14,0,.105,.126,span,0x445252)
+    for(let post=0;post<5;post++)part(5.38,.69,span*(post/5-.5),.12,1.01,.135,0x505d60)
+    if(settings.quality>.8){
+      part(5.38,.76,0,.065,.064,span,0x687370)
+      part(5.38,.53,0,.065,.064,span,0x687370)
+      part(-5,.012,0,.43,.024,span,0xbca882)
+      part(-19,.012,0,.43,.024,span,0xbca882)
+    }
+    part(2.87,2.83,0,.144,5.66,.144,0x3d4846)
+    part(2.87,5.75,0,.44,.49,.44,0xf4e4bd)
+    part(2.87,6.04,0,.68,.12,.68,0x3d4846)
+    if(Math.abs(south-caspianTower.south)<27)continue
+    if(section%3===1){
+      part(-3.1,.42,-5,.62,.13,3.11,0x976740)
+      part(-3.39,.72,-5,.08,.53,3.11,0x94683d)
+      for(const sign of [-1,1])part(-3.1,.21,-5+sign*1.22,.52,.41,.11,0x484f4c)
+    }
+    for(const offset of [-20,-8]){
+      const depth=(offset===-20?-4:4)+random()*2
+      const across=east+offset*Math.cos(angle)+depth*Math.sin(angle),along=south+depth*Math.cos(angle)-offset*Math.sin(angle)
+      const up=5.44+random()*3.5,zone=land.group(across,along)
+      part(offset,.17,depth,3.95,.34,4.37,0xb7af99)
+      part(offset,.36,depth,3.56,.07,3.99,0x657343)
+      part(offset,up/2,depth,.49,up,.53,0x62513f)
+      if(!foliage.has(zone))foliage.set(zone,[])
+      const rotation=random()*Math.PI
+      for(let layer=0;layer<2;layer++){
+        matrix.position.set(across,base+up+.15*layer,along)
+        matrix.scale.set(9.1+random()*4.7,6.4+random()*4.4,1)
+        matrix.rotation.y=rotation+layer*Math.PI/2
+        matrix.updateMatrix()
+        foliage.get(zone).push([matrix.matrix.clone(),tone.setHex(layer?0xe5e3ce:0xdbe1c0).multiplyScalar(.82+random()*.26).clone()])
+      }
+    }
+  }
+  const material=new T.MeshBasicMaterial({map:rainTree(),alphaTest:.39,side:T.DoubleSide}),geometry=new T.PlaneGeometry()
+  for(const [zone,batch] of foliage){
+    const trees=new T.InstancedMesh(geometry,material,batch.length)
+    batch.forEach(([transform,tint],index)=>{trees.setMatrixAt(index,transform);trees.setColorAt(index,tint)})
+    zone.add(trees)
+  }
+  clockTower(land,block,settings)
+  crescentHotel(land,block,settings)
+}
+
+function bayWalk(scene,land,path,block,settings){
+  const positions=[],colors=[],indices=[],tone=new T.Color()
+  const anchor=path.get(Math.round(4475/path.step)),flyerEast=anchor.x+anchor.rx*92,flyerSouth=anchor.z+anchor.rz*92
+  const plazaLevel=anchor.y-0.4,foundation=plazaLevel-land.shoreline+2
+  const plaza=new T.Mesh(new T.CylinderGeometry(52,53,foundation,72),new T.MeshLambertMaterial({color:0x919791}))
+  plaza.position.set(flyerEast,plazaLevel-foundation/2-0.27,flyerSouth);scene.add(plaza)
+  const paving=new T.Mesh(new T.CylinderGeometry(51.85,52,0.28,72),new T.MeshLambertMaterial({color:0xd8d5c8}))
+  paving.position.set(flyerEast,plazaLevel-0.14,flyerSouth);scene.add(paving)
+  block(anchor.x+anchor.rx*38,plazaLevel-0.24,anchor.z+anchor.rz*38,13.4,0.45,8.14,0xcac6b8,-anchor.yaw)
+  for(let lamp=0;lamp<32;lamp++){
+    const phase=lamp*Math.PI/16
+    const across=flyerEast+Math.sin(phase)*50.6,depth=flyerSouth+Math.cos(phase)*50.6
+    block(across,plazaLevel+0.46,depth,0.77,0.91,0.76,0x647b69,phase)
+    if(lamp%2)continue
+    block(across,plazaLevel+2.68,depth,0.16,5.26,0.16,0x728080,phase)
+    block(across,plazaLevel+5.41,depth,0.66,0.39,0.67,0xdce1df,phase)
+  }
+  const section=[[26.94,-0.45],[31.54,-0.52,0xb9b9ae],[31.54,-0.42,0x959994],[32.24,-0.42,0xe8e4d6],
+    [32.24,-0.82,0xbac0bf],[32.05,-0.82,0x535e63],[32.05,null,0x7c8383],[32.05,null,0x485d61]]
+  const firstSample=Math.round(3500/path.step),lastSample=Math.round(4493/path.step)
+  for(const sign of [-1,1]){
+    let previous
+    for(let index=firstSample;index<=lastSample;index++){
+      const sample=path.get(index),station=index*path.step
+      const frame=section.map(([offset,rise],index)=>[
+        sample.x+sample.rx*offset*sign,rise===null?land.shoreline+(index===6?0.52:-1.5):sample.y+rise,sample.z+sample.rz*offset*sign
+      ])
+      if(previous)for(let band=1;band<section.length;band++){
+        const first=positions.length/3
+        tone.setHex(section[band][2])
+        if(band===1&&Math.floor(station/6)%2)tone.multiplyScalar(0.94)
+        for(const point of [previous[band-1],previous[band],frame[band-1],frame[band]]){
+          positions.push(...point);colors.push(tone.r,tone.g,tone.b)
+        }
+        indices.push(first,first+2,first+1,first+2,first+3,first+1)
+      }
+      if(index===firstSample||index===lastSample){
+        const first=positions.length/3
+        tone.setHex(0x737e81)
+        for(const edge of [frame[0],frame[3],frame[7],[frame[0][0],frame[7][1],frame[0][2]]]){
+          positions.push(...edge);colors.push(tone.r,tone.g,tone.b)
+        }
+        indices.push(first,first+1,first+2,first,first+2,first+3)
+      }
+      previous=frame
+      if(index%3===0){
+        const [across,up,depth]=frame[3]
+        block(across,up-0.91,depth,0.28,1.47,0.55,0x354549,-sample.yaw)
+        if(settings.quality>0.8)block(across,up+0.13,depth,0.23,0.43,0.23,0x586568,-sample.yaw)
+      }
+    }
+  }
+  const wall=new T.BufferGeometry()
+  wall.setAttribute('position',new T.Float32BufferAttribute(positions,3));wall.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  wall.setIndex(indices);wall.computeVertexNormals()
+  scene.add(new T.Mesh(wall,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+  block(-420,-4.32,615,670,7.78,99,0x969e9e,0,'stone')
+  block(-420,-0.29,575.54,670,0.43,20,0xddd8c7)
+  block(-420,-0.21,565.04,670,0.51,1.21,0xc1c7c6)
+  block(-420,0.02,589,670,0.93,8.37,0x536d4d)
+  const passages=[-579,-485]
+  for(const [left,right] of [[-696,-589],[-569,-495],[-475,-164]]){
+    const center=(left+right)/2,width=right-left
+    block(center,5.63,608,width,12.06,24.9,0x3b5964)
+    block(center,12,608,width+1,0.85,26.3,0xe5e3d9)
+    block(center,12.67,598,width,0.65,4.51,0x5b7657)
+    if(settings.quality>0.8){
+      const bays=Math.round(width/4.95),span=width/bays
+      for(let bay=0;bay<bays;bay++){
+        const across=left+(bay+0.5)*span
+        block(across,5.68,595.45,span-0.15,11.69,0.33,[0x557787,0x496771,0x335767,0x6a8288][bay%4])
+        block(across,3.25,594.72,span+0.02,0.14,1.62,0xbccece)
+      }
+      for(let step=0;step<3;step++)block(center,12.68+step*.62,607,width-3-step,0.83,13-step*4,step===2?0x91aeb0:0x6f8f97)
+    }
+  }
+  for(const passage of passages){
+    block(passage,9.78,607.6,20.4,0.26,21.6,0x89a5aa)
+    block(passage,9.85,596.78,20.8,0.51,0.36,0xd6d8ca)
+    for(const side of [-1,1]){
+      block(passage+side*8.53,4.7,597,0.44,10,0.44,0xc2c8be)
+      block(passage+side*8.53,4.7,617,0.44,10,0.44,0xc2c8be)
+    }
+  }
+  const trees=new T.InstancedMesh(new T.PlaneGeometry(),new T.MeshBasicMaterial({map:rainTree(),alphaTest:0.39,side:T.DoubleSide}),132)
+  const random=generator(7321),matrix=new T.Object3D()
+  for(let segment=0;segment<66;segment++){
+    const east=-745+segment*10,depth=589+random()*4-2,height=5.1+random()*4.2
+    block(east,height/2,depth,0.55,height,0.52,0x615947)
+    for(let layer=0;layer<2;layer++){
+      matrix.position.set(east,height+layer*0.41,depth)
+      matrix.scale.set(12+random()*8.7,6+random()*5.3,1)
+      matrix.rotation.y=layer*Math.PI/2+random()*0.52;matrix.updateMatrix()
+      trees.setMatrixAt(segment*2+layer,matrix.matrix)
+      trees.setColorAt(segment*2+layer,tone.setHex(layer?0xe3ede2:0xe0e3cc).multiplyScalar(0.87+random()*0.37))
+    }
+    block(east,3.89,570,0.14,7.99,0.14,0x808c8b)
+    block(east,7.94,570,1.05,0.31,0.72,0xdfe4d8)
+    if(east>=-695&&east<=-165&&!passages.some(center=>Math.abs(center-east)<13)){
+      block(east,5.75,595.3,0.72,11.8,1.22,0xcbcfc7)
+      block(east,5.89,595.5,10,0.57,1.74,0xa7b7ba)
+    }
+  }
+  scene.add(trees)
+}
+
+function bayPavilions(scene,block,settings){
+  const dome=-678,prism=-531,south=532,positions=[],colors=[],indices=[],shade=new T.Color()
+  function panel(points,tone){
+    const start=positions.length/3
+    shade.setHex(tone)
+    for(const point of points){positions.push(...point);colors.push(shade.r,shade.g,shade.b)}
+    for(let index=2;index<points.length;index++)indices.push(start,start+index-1,start+index)
+  }
+  for(const center of [dome,prism]){
+    const rounded=center===dome,radius=rounded?15.6:21.4
+    const border=[]
+    for(let step=0;step<60;step++){
+      const direction=step*Math.PI/30,next=direction+Math.PI/30
+      const point=(angle,level)=>[center+radius*Math.cos(angle),level,south+radius*Math.sin(angle)]
+      panel([point(direction,-6.4),point(next,-6.4),point(next,-0.44),point(direction,-0.44)],0x394b53)
+      panel([point(direction,-0.44),point(next,-0.44),point(next,0.06),point(direction,0.06)],0xc7d4d3)
+      border.push(point(direction,0.06))
+    }
+    panel(border,0xbbb6a4)
+    const start=south+radius-0.5,span=566-start
+    block(center,-0.26,start+span/2,5.71,0.51,span,0xc6bfab)
+    for(const sign of [-1,1]){
+      block(center+sign*2.75,1.04,start+span/2,0.15,0.16,span,0xe1e7df)
+      for(let depth=start;depth<566;depth+=1.8)block(center+sign*2.75,0.51,depth,0.089,1.16,0.089,0x687c83)
+    }
+  }
+  const globe=(phase,latitude,radius=15)=>[dome+Math.cos(phase)*Math.cos(latitude)*radius,3.57+Math.sin(latitude)*radius,south+Math.sin(phase)*Math.cos(latitude)*radius]
+  const parts=settings.quality>0.8?8:4
+  for(let section=0;section<10;section++){
+    const start=section*Math.PI/5
+    for(let row=0;row<11;row++){
+      const low=-.235+row*.151,high=low+.151
+      for(let part=0;part<parts;part++){
+        const first=start+part*Math.PI/(5*parts),last=first+Math.PI/(5*parts)
+        panel([globe(first,low),globe(first,high),globe(last,high),globe(last,low)],row<2?0x386074:row<6?0x528095:0x89b5c8)
+        panel([globe(first,low,15.026),globe(first,low+.015,15.026),globe(last,low+.015,15.026),globe(last,low,15.026)],0xc2ccca)
+      }
+      panel([globe(start,low,15.055),globe(start,high,15.055),globe(start+.012,high,15.055),globe(start+.012,low,15.055)],0xdbe0d9)
+    }
+  }
+  for(let quadrant=0;quadrant<4;quadrant++){
+    const cap=[globe(0,Math.PI/2)]
+    for(let step=0;step<=parts*2.5;step++)cap.push(globe(quadrant*Math.PI/2+step*Math.PI/(5*parts),1.426))
+    panel(cap,quadrant%2?0xc8e4e6:0xa9cfd5)
+  }
+  const frame=[[-16.7,-5.3,16.6],[-6.8,-16.4,18.8],[10.9,-11.7,21.4],[16.4,2.9,14.5],[8.1,14.7,11.1],[-11.4,12.8,13.6]]
+  const point=([across,along,up],ratio)=>[prism+across*(0.85+ratio*.15)-ratio*.8,.04+up*ratio,south+along*(0.85+ratio*.15)]
+  const ridge=[prism-1.4,23.72,south-1.95]
+  for(let edge=0;edge<frame.length;edge++){
+    const left=frame[edge],right=frame[(edge+1)%frame.length]
+    const interpolate=(ratio,fraction)=>point(left,ratio).map((value,index)=>value+(point(right,ratio)[index]-value)*fraction)
+    const count=settings.quality>0.8?8:4
+    for(let column=0;column<count;column++){
+      const at=column/count,to=(column+1)/count
+      panel([interpolate(0,at),interpolate(1,at),interpolate(1,to),interpolate(0,to)],column%2?0x386177:0x416a7f)
+      panel([interpolate(1,at),ridge,interpolate(1,to)],column%2?0x94aeb8:0x7a9dac)
+      const outside=position=>[prism+(position[0]-prism)*1.003,position[1],south+(position[2]-south)*1.003]
+      panel([outside(interpolate(0,at)),outside(interpolate(1,at)),outside(interpolate(1,at+.008)),outside(interpolate(0,at+.008))],0xadbec4)
+    }
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(indices);geometry.computeVertexNormals()
+  scene.add(new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,roughness:0.17,metalness:0.46,side:T.DoubleSide})))
+}
+
+export function helixRoute(path){
+  const anchor=path.get(Math.round(4440/path.step))
+  const east=anchor.x+anchor.rx*30.67,south=anchor.z+anchor.rz*30.67
+  const endEast=-376,endSouth=567,across=endEast-east,along=endSouth-south
+  const chord=Math.hypot(across,along),bend=Math.sqrt(Math.max(0,(280-chord)*4*chord))/Math.PI
+  return new T.CubicBezierCurve3(new T.Vector3(east,anchor.y-.43,south),
+    new T.Vector3(east+across/3+along/chord*bend*1.33,5.61,south+along/3-across/chord*bend*1.33),
+    new T.Vector3(east+2*across/3+along/chord*bend*1.33,5.61,south+2*along/3-across/chord*bend*1.33),
+    new T.Vector3(endEast,-.071,endSouth))
+}
+
+function helixBridge(scene,land,path,settings){
+  const detailed=settings.quality>.8,curve=helixRoute(path)
+  const members=[],matrix=new T.Object3D(),up=new T.Vector3(0,1,0),delta=new T.Vector3()
+  const positions=[],colors=[],indices=[],paint=new T.Color(),circle=Math.PI*2
+  function rod(start,end,radius,tint){
+    delta.subVectors(end,start)
+    matrix.position.lerpVectors(start,end,.5);matrix.scale.set(radius,delta.length+.036,radius)
+    matrix.quaternion.setFromUnitVectors(up,delta.normalize());matrix.updateMatrix()
+    members.push([matrix.matrix.clone(),tint])
+  }
+  function face(first,second,third,fourth,tint){
+    const base=positions.length/3;paint.setHex(tint)
+    for(const vertex of [first,second,third,fourth]){
+      vertex.toArray(positions,positions.length);paint.toArray(colors,colors.length)
+    }
+    indices.push(base,base+1,base+2,base+2,base+1,base+3)
+  }
+  function frame(station){
+    const ratio=station/280,point=curve.getPointAt(ratio),direction=curve.getTangentAt(ratio)
+    const offset=(span,level)=>new T.Vector3(point.x+direction.z*span,point.y+level,point.z-direction.x*span)
+    const rim=angle=>offset(4.82*Math.cos(angle),2.12+4.13*Math.sin(angle))
+    return {offset,rim,point}
+  }
+  const count=detailed?280:140,step=280/count
+  let previous=frame(0)
+  for(let index=1;index<=count;index++){
+    const station=index*step,current=frame(station),start=previous.offset,end=current.offset
+    face(start(-3.03,0),start(3.03,0),end(-3.03,0),end(3.03,0),station%12<6?0xbebdb2:0xc6c6bf)
+    const phase=station*circle/56,lastPhase=(station-step)*circle/56
+    for(const side of [-1,1]){
+      const base=side===1?0:Math.PI
+      rod(previous.rim(lastPhase+base),current.rim(phase+base),.235,0xd7dcdf)
+      rod(previous.rim(lastPhase+base+.29),current.rim(phase+base+.29),.126,0x92a1a5)
+      if(station%4===0)rod(current.rim(phase+base),current.rim(phase+base+.29),.091,0xa4aeb5)
+      face(start(3.03*side,0),start(3.03*side,-.61),end(3.03*side,0),end(3.03*side,-.61),0x6e7d82)
+      const opening=side===1&&Math.abs((station-step*.5)%56-28)<4.2&&station<240
+      if(!opening){
+        rod(start(2.91*side,1.21),end(2.91*side,1.21),.073,0xcdd7db)
+        if(station%2===0)rod(end(2.91*side,0),end(2.91*side,1.21),.05,0x758489)
+        if(detailed)face(start(2.91*side,.17),start(2.91*side,1.1),end(2.91*side,.17),end(2.91*side,1.1),0x547584)
+      }
+      if(station%56>=10&&station%56<=44){
+        face(start(0,5.5),start(2.7*side,4.62),end(0,5.5),end(2.7*side,4.62),station%4===0?0xb5c4c9:0x7797a3)
+      }
+    }
+    if(station%8===0){
+      const sides=detailed?22:14
+      for(let edge=0;edge<sides;edge++)rod(current.rim(edge*circle/sides),current.rim((edge+1)*circle/sides),.109,0xbac5ce)
+      rod(end(-4.12,-.48),end(4.12,-.48),.17,0x748286)
+    }
+    if(station%56===0&&station<280){
+      const foot=end(0,land.shoreline-current.point.y-1)
+      const junction=end(0,-2.6)
+      rod(foot,junction,1.29,0x929997)
+      for(const side of [-1,1])rod(junction,end(side*3,-.42),.52,0x9ea8aa)
+    }
+    previous=current
+  }
+  for(const station of [28,84,140,196]){
+    const {offset}=frame(station)
+    const rim=(angle,height)=>frame(station+4.3*Math.cos(angle)).offset(2.96+7.6*Math.sin(angle),height)
+    const toe=angle=>frame(station+4.3*Math.cos(angle)).offset(2.94,-.026)
+    for(let edge=0;edge<24;edge++){
+      const angle=edge*Math.PI/24,next=(edge+1)*Math.PI/24
+      face(toe(angle),rim(angle,0),toe(next),rim(next,0),0xb1af9f)
+      face(rim(angle,0),rim(next,0),rim(angle,-.52),rim(next,-.52),0x72838b)
+      rod(rim(angle,1.21),rim(next,1.21),.084,0xbbcace)
+      if(edge%2===0)rod(rim(angle,0),rim(angle,1.21),.083,0x8b9ea4)
+      if(edge%6===3)rod(offset(1.86,-1.42),rim(angle,-.48),.128,0xa4b5b8)
+    }
+  }
+  const deck=new T.BufferGeometry()
+  deck.setAttribute('position',new T.Float32BufferAttribute(positions,3));deck.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  deck.setIndex(indices);deck.computeVertexNormals()
+  scene.add(new T.Mesh(deck,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+  const tubes=new T.InstancedMesh(new T.CylinderGeometry(1,1,1,detailed?8:5),new T.MeshStandardMaterial({roughness:.38,metalness:.49}),members.length)
+  members.forEach(([transform,tint],index)=>{tubes.setMatrixAt(index,transform);tubes.setColorAt(index,paint.setHex(tint))})
+  scene.add(tubes)
+}
+
+function artScience(scene,block,settings){
+  const east=-422,south=534,positions=[],indices=[],colors=[],shade=new T.Color()
+  const segments=settings.quality>0.8?24:13
+  function girder(start,end,radius,tone){
+    const delta=new T.Vector3().subVectors(end,start).normalize()
+    const normal=new T.Vector3(0,1,0).cross(delta).normalize()
+    const tangent=new T.Vector3().crossVectors(normal,delta)
+    const current=new T.Vector3(),first=positions.length/3
+    shade.setHex(tone)
+    for(let edge=0;edge<6;edge++){
+      const phase=Math.PI*edge/3,here=first+edge*2,next=first+(edge+1)%6*2
+      for(const origin of [start,end]){
+        current.copy(origin).addScaledVector(normal,radius*Math.cos(phase)).addScaledVector(tangent,radius*Math.sin(phase))
+        current.toArray(positions,positions.length);colors.push(shade.r,shade.g,shade.b)
+      }
+      indices.push(here,here+1,next,here+1,next+1,next)
+    }
+  }
+  const polar=(direction,radius,up)=>new T.Vector3(east+Math.sin(direction)*radius,up,south+Math.cos(direction)*radius)
+  for(let petal=0;petal<10;petal++){
+    const direction=petal*Math.PI/5-0.13,sine=Math.sin(direction),cosine=Math.cos(direction)
+    const foot=polar(direction,8.12,1.04),head=polar(direction,13.56,8.33)
+    girder(foot,head,0.53,0xc5ccca)
+    for(const side of [-1,1]){
+      girder(foot,polar(direction+side*Math.PI/5,13.56,8.33),0.19,0xacb8b7)
+      if(settings.quality>0.8)girder(head,polar(direction+side*.13,16.44,8.9),0.22,0xdfe6dc)
+    }
+    const height=26+9*Math.sin(direction+1.2)+6*Math.cos(3*direction)
+    const length=36+4.78*Math.sin(direction*3-0.61)
+    const span=0.92+0.08*Math.cos(direction*2)
+    const stop=segments+3
+    for(let row=0;row<stop;row++){
+      const ratio=Math.min(1,row/segments)
+      const along=7+(length-7)*ratio
+      const up=7.5+(height-7.5)*ratio**1.67
+      const half=(2.2+8.9*Math.sin(Math.PI*ratio*0.79))*span
+      const depth=4.6+Math.sin(ratio*2.5)*5.18
+      const frame=[[-half*0.65,0.04,-0.31],[-half,0,0.22],[-half*0.95,0.42,0.33],[-half*0.58,0.55,0.47],
+        [0,0.62,0.5],[half*0.58,0.55,0.47],[half*0.95,0.42,0.33],[half,0,0.22],
+        [half*0.65,0.04,-0.31],[0,0.07,-0.5]]
+      const origin=positions.length/3
+      for(let edge=0;edge<frame.length;edge++){
+        const [side,lean,lift]=frame[edge]
+        const glazing=row>segments,scale=glazing?0.81:1
+        const across=side*scale
+        const radial=glazing?along-1.26-lift*2.75:along-lean*ratio*4.7
+        const top=up+lift*depth*scale
+        positions.push(east+sine*radial+cosine*across,top,south+cosine*radial-sine*across)
+        shade.setHex(row===segments+2?(lift>0.25?0x8aaebe:0x386177):glazing?0xb8c5c9:edge===9?0xa7b2bc:edge===0||edge===8?0xd4dadd:0xf7f6ec)
+        colors.push(shade.r,shade.g,shade.b)
+        if(row===segments+2){
+          if(edge>=2)indices.push(origin,origin+edge-1,origin+edge)
+        }else if(row){
+          const here=origin+edge,next=origin+(edge+1)%frame.length
+          indices.push(here-10,next-10,here,next-10,next,here)
+        }
+      }
+    }
+    if(settings.quality>0.8){
+      const frame=positions.length-30
+      const edge=index=>new T.Vector3().fromArray(positions,frame+index*3).addScaledVector(new T.Vector3(sine,0,cosine),0.051)
+      for(const [upper,lower] of [[2,0],[4,9],[6,8]])girder(edge(upper),edge(lower),0.114,0xd7dfde)
+      for(let index=0;index<10;index++)girder(edge(index),edge((index+1)%10),0.11,0xdce6de)
+    }
+  }
+  const structure=new T.BufferGeometry()
+  structure.setAttribute('position',new T.Float32BufferAttribute(positions,3));structure.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  structure.setIndex(indices);structure.computeVertexNormals()
+  scene.add(new T.Mesh(structure,new T.MeshStandardMaterial({vertexColors:true,roughness:0.31,metalness:0.11,side:T.DoubleSide})))
+  const levels=[[0,-6],[23.1,-6],[23.1,-3.72],[22.82,-3.55],[22.82,-2.9],[23.3,-2.81],
+    [23.3,-2.41],[22.7,-2.4],[22.7,-0.8],[23.61,-0.6],[23.61,-0.27],[22.9,-0.26],[22.9,0.59],[23.72,0.67],[23.72,1.08],[0,1.08]]
+  const platform=new T.LatheGeometry(levels.map(([radius,up])=>new T.Vector2(radius,up)),96)
+  const tints=[0x363f42,0x394740,0x525956,0x656d66,0x94a091,0x74857f,0x3b4b50,0x355058,
+    0x567278,0xc6cac5,0x677981,0x496067,0x616762,0xd2cebc,0xece4d4,0xbdb39f]
+  const platformColors=[]
+  for(let vertex=0;vertex<platform.attributes.position.count;vertex++){
+    shade.setHex(tints[vertex%levels.length]);platformColors.push(shade.r,shade.g,shade.b)
+  }
+  platform.setAttribute('color',new T.Float32BufferAttribute(platformColors,3))
+  const foundation=new T.Mesh(platform,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+  foundation.position.set(east,0,south);scene.add(foundation)
+  for(let step=0;step<48;step++){
+    const phase=Math.PI*step/24,sine=Math.sin(phase),cosine=Math.cos(phase)
+    const across=east+sine*22.86,depth=south+cosine*22.86
+    block(across,-1.57,depth,0.23,1.98,0.77,0xabb4ad,phase)
+    if(step<2||step>46)continue
+    block(across,1.63,depth,0.078,1.14,0.078,0x707d7d,phase)
+    if(step===46)continue
+    const middle=phase+Math.PI/48
+    block(east+Math.sin(middle)*22.82,2.17,south+Math.cos(middle)*22.82,3.04,0.094,0.1,0xa4aba6,middle)
+  }
+  const atrium=[[3.8,1.04],[7.7,1.04],[9.8,6.84],[10.01,7.15],[12.34,9.76],[13.61,12.55],[12.93,12.68],[8.31,10.93],[3.8,10.64],[3.8,1.04]]
+  const core=new T.LatheGeometry(atrium.map(([radius,up])=>new T.Vector2(radius,up)),60),tint=[]
+  for(let vertex=0;vertex<core.attributes.position.count;vertex++){
+    const row=vertex%atrium.length
+    shade.setHex(row<3?0x415e68:row===9?0x4e6466:0xe6eae5)
+    tint.push(shade.r,shade.g,shade.b)
+  }
+  core.setAttribute('color',new T.Float32BufferAttribute(tint,3))
+  const hub=new T.Mesh(core,new T.MeshStandardMaterial({vertexColors:true,metalness:0.23,roughness:0.31,side:T.DoubleSide}))
+  hub.position.set(east,0,south);scene.add(hub)
+  block(east,0.59,south+25,9,0.87,20,0xc4c6ba)
+  for(const sign of [-1,1])block(east+sign*4.3,1.29,south+25,0.19,0.75,20,0x798c92)
+}
+
+let bayGlass
+function hotelGlazing(){
+  if(bayGlass)return bayGlass
+  const random=generator(60319),width=768,height=1100
+  bayGlass=texture(width,height,ctx=>{
+    const sky=ctx.createLinearGradient(0,0,0,height)
+    sky.addColorStop(0,'#deedf5');sky.addColorStop(0.48,'#94b2c6');sky.addColorStop(1,'#537688')
+    ctx.fillStyle=sky;ctx.fillRect(0,0,width,height)
+    for(let floor=0;floor<55;floor++){
+      const top=floor*20
+      ctx.fillStyle='#1738445e';ctx.fillRect(0,top,width,4)
+      ctx.fillStyle='#dbe5ed94';ctx.fillRect(0,top+19,width,1)
+      for(let column=0;column<24;column++){
+        const start=column*32
+        ctx.fillStyle=`rgba(31,55,72,${0.08+random()*0.36})`;ctx.fillRect(start+1,top+1,30,18)
+        ctx.fillStyle='#c5d3d89c';ctx.fillRect(start,top,1,20)
+        ctx.fillStyle='#233b537a';ctx.fillRect(start+15,top+1,1,18)
+        if(random()<0.41){
+          ctx.fillStyle=random()<0.54?'#95abb55c':'#f1e9d353'
+          ctx.fillRect(start+1,top+4,1+Math.round(random()*21),14)
+        }
+      }
+    }
+  })
+  bayGlass.wrapS=T.RepeatWrapping;bayGlass.anisotropy=4
+  return bayGlass
+}
+
+function bayGardens(scene,block,settings){
+  const positions=[],colors=[],indices=[],uv=[]
+  const center=-510,south=638,deck=200
+  function strip(count,profile,columns,rows,tone,offset=0){
+    const first=positions.length/3
+    for(let section=0;section<=count;section++){
+      for(const [side,up,depth] of profile(section/count)){
+        positions.push(center+side,up,south+depth)
+        colors.push(tone.r,tone.g,tone.b)
+      }
+      uv.push(offset,section*rows/count,columns+offset,section*rows/count)
+      if(section){
+        const end=first+section*2
+        indices.push(end-2,end-1,end,end-1,end+1,end)
+      }
+    }
+  }
+  const silver=new T.Color(0xdbe2df)
+  for(const [tower,splay,glazing] of [[-116,32,0x9ec4c5],[-22,24,0xa8bcc8],[72,14,0x89b6bf]]){
+    const facade=new T.Color(glazing)
+    for(const orientation of [-1,1]){
+      function corner(ratio,side,face){
+        const spread=splay*Math.max(0,1-ratio*2.15)**1.57
+        const offset=orientation>0?spread:0
+        return [tower+side*31.5,-3+ratio*193,orientation*9.4+offset+face*9.57]
+      }
+      for(const face of [-1,1]){
+        const shift=(tower+116)/94/3
+        strip(55,ratio=>[corner(ratio,-1,face),corner(ratio,1,face)],1,1,facade,shift)
+        strip(55,ratio=>[corner(ratio,face,1),corner(ratio,face,-1)],7/24,1,silver,shift)
+      }
+      for(const side of [-1,1])for(const face of [-1,1]){
+        strip(32,ratio=>{
+          const [across,up,depth]=corner(ratio,side,face)
+          return [[across-side*2.33,up,depth+face*0.21],[across+side*0.11,up,depth+face*0.21]]
+        },0,0,silver)
+      }
+    }
+    for(let floor=5;floor<55;floor+=5){
+      const up=-3+floor*193/55
+      block(center+tower,up,south-19.26,63.3,0.29,0.76,0xd0dedb)
+    }
+    if(settings.quality>0.8){
+      for(let bay=-10;bay<=10;bay+=2)block(center+tower+bay*2.625,93.5,south-19.14,0.34,193,0.53,0xd3dada)
+    }
+  }
+  const towers=new T.BufferGeometry()
+  towers.setAttribute('position',new T.Float32BufferAttribute(positions,3));towers.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  towers.setAttribute('uv',new T.Float32BufferAttribute(uv,2));towers.setIndex(indices);towers.computeVertexNormals()
+  scene.add(new T.Mesh(towers,new T.MeshStandardMaterial({map:hotelGlazing(),vertexColors:true,side:T.DoubleSide,roughness:0.24,metalness:0.39})))
+  const shell=[],shades=[],triangles=[],paint=new T.Color()
+  const steps=80
+  for(let step=0;step<=steps;step++){
+    const side=340*step/steps-170
+    const tip=Math.max(0,side-110)/60,stern=Math.max(0,-side-147)/23
+    const width=21*Math.sqrt(Math.max(0,1-tip*tip-stern*stern))
+    const base=deck-12+8.7*tip*tip+3*stern*stern
+    const frame=[[-width*0.74,base],[width*0.74,base],[width,deck-3],[width,deck],[-width,deck],[-width,deck-3]]
+    const palette=[0x9d9991,0xddd4bd,0x738788,0x6e8766,0x6a8489,0xd5cdbd]
+    for(let band=0;band<frame.length;band++){
+      paint.setHex(palette[band])
+      const index=shell.length/3
+      for(const [depth,up] of [frame[band],frame[(band+1)%frame.length]]){
+        shell.push(center+side,up,south+depth)
+        shades.push(paint.r,paint.g,paint.b)
+      }
+      if(step)triangles.push(index-12,index-11,index,index-11,index+1,index)
+    }
+  }
+  const garden=new T.BufferGeometry()
+  garden.setAttribute('position',new T.Float32BufferAttribute(shell,3));garden.setAttribute('color',new T.Float32BufferAttribute(shades,3))
+  garden.setIndex(triangles);garden.computeVertexNormals()
+  scene.add(new T.Mesh(garden,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+  block(center-39,deck+0.12,south-13,151,0.28,11,0x61b5be)
+  block(center-39,deck+0.29,south-18.49,151,0.16,0.21,0xb7dce3)
+  block(center-39,deck+0.36,south-7.35,151,0.48,0.72,0xc8bdab)
+  block(center-21,deck+2.05,south+6,52,4.1,13,0x7f9c9f)
+  block(center-21,deck+4.25,south+6,54,0.43,14,0xe4dbbe)
+  if(settings.quality<=0.8)return
+  const grove=generator(38461),trees=new T.InstancedMesh(new T.IcosahedronGeometry(1,1),new T.MeshLambertMaterial(),62)
+  const tree=new T.Object3D()
+  for(let index=0;index<trees.count;index++){
+    const across=center-141+index*4.37,depth=south+15+grove()*2,height=2.4+grove()*2.2
+    block(across,deck+height/2,depth,0.35,height,0.34,0x715b48)
+    tree.position.set(across,deck+height,depth);tree.scale.set(1.82+grove()*1.51,1.7+grove()*1.9,1.6+grove())
+    tree.rotation.y=grove()*Math.PI;tree.updateMatrix()
+    trees.setMatrixAt(index,tree.matrix);trees.setColorAt(index,paint.setHex(0x55744e).multiplyScalar(0.59+grove()*0.78))
+  }
+  scene.add(trees)
+}
+
+function siteShadows(land,sun,settings){
+  const groups=new Map(),daylight=sun&&!settings.wet?1/Math.max(1,sun.y):0
+  const driftEast=daylight?sun.x*daylight:0,driftSouth=daylight?sun.z*daylight:0
+  function shade(east,south,rotation,width,length,height,level,alpha=.44){
+    const zone=land.group(east,south)
+    if(!groups.has(zone))groups.set(zone,{positions:[],colors:[],indices:[]})
+    const {positions,colors,indices}=groups.get(zone),start=positions.length/3
+    const cosine=Math.cos(rotation),sine=Math.sin(rotation)
+    const castEast=height*driftEast,castSouth=height*driftSouth
+    const spread=width+.46*Math.abs(castEast*cosine-castSouth*sine)
+    const extent=length+.46*Math.abs(castEast*sine+castSouth*cosine)
+    for(let row=0;row<=4;row++)for(let column=0;column<=4;column++){
+      const across=(column-2)*spread*.355,along=(row-2)*extent*.355
+      const horizontal=east+across*cosine+along*sine-castEast*.39
+      const vertical=south+along*cosine-across*sine-castSouth*.39
+      const site=start+row*5+column
+      const opacity=(1-smooth(.45,2,Math.max(Math.abs(column-2),Math.abs(row-2))))*alpha
+      positions.push(horizontal,(level??land.groundAt(horizontal,vertical))+.021,vertical)
+      colors.push(.017,.022,.028,opacity*(settings.wet?.66:1))
+      if(row&&column)indices.push(site-6,site-1,site-5,site-5,site-1,site)
+    }
+  }
+  function draw(){
+    const material=new T.MeshBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
+    for(const [zone,{positions,colors,indices}] of groups){
+      const buffer=new T.BufferGeometry()
+      buffer.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+      buffer.setAttribute('color',new T.Float32BufferAttribute(colors,4))
+      buffer.setIndex(indices)
+      zone.add(new T.Mesh(buffer,material))
+    }
+  }
+  return {shade,draw}
+}
+
+function parkedAirliners(land,concourse,stand,detailed,rotation,scale=1,base=0){
+  const positions=[],colors=[],indices=[],paint=new T.Color()
+  function vertex([along,up,offset],tint){
+    const [east,south]=stand(along,offset)
+    positions.push(east,base+up*scale,south)
+    paint.setHex(tint)
+    colors.push(paint.r,paint.g,paint.b)
+  }
+  function panel(first,second,third,fourth,tint){
+    const start=positions.length/3
+    for(const corner of [first,second,third,fourth])vertex(corner,tint)
+    indices.push(start,start+1,start+2,start,start+2,start+3)
+  }
+  function shell(along,start,frames,segments,tint){
+    for(const [index,[offset,up,radius,height=radius]] of frames.entries()){
+      const ring=positions.length/3
+      for(let sector=0;sector<segments;sector++){
+        const angle=sector*2*Math.PI/segments
+        vertex([along+radius*Math.cos(angle),up+height*Math.sin(angle),start+offset],tint)
+        if(index){
+          const current=ring+sector,next=ring+(sector+1)%segments
+          indices.push(current-segments,next-segments,current,current,next-segments,next)
+        }
+      }
+    }
+  }
+  function foil([root,up,front,back],[tip,rise,lead,trail],tint){
+    panel([root,up,front],[root,up,back],[tip,rise,trail],[tip,rise,lead],tint)
+  }
+  const white=0xe3e1d6,gray=0xb8bfbe,dark=0x28353c
+  for(const [gate,tail] of [[1,0x356588],[4,0xbe5942]]){
+    const center=(gate-2.5)*25.2+4.15,start=23.1
+    const floor=scale===1?.25:undefined
+    land.shadows?.shade(...stand(center,start+18.8),rotation,36*scale,4.5*scale,3.6*scale,floor)
+    land.shadows?.shade(...stand(center,start+17.2),rotation,6.4*scale,18*scale,3*scale,floor,.35)
+    shell(center,start,[[0,3.59,.04],[.68,3.7,1,.83],[1.86,3.93,1.57,1.45],[3.24,4.12,1.85,1.86],[5.22,4.15,1.98],[27.8,4.15,1.98],[31.9,4.55,1.67,1.45],[35.2,5.08,.91,.71],[37.6,5.34,.18]],detailed?20:12,white)
+    panel([center,5.6,start+26.7],[center,11.94,start+32.1],[center,11.94,start+34.42],[center,5.32,start+35.51],tail)
+    for(const side of [-1,1]){
+      const root=center+side*1.35,tip=center+side*17.05,engine=center+side*5.87
+      land.shadows?.shade(...stand(center+side*11.74,start+20.65),rotation+side*.38,3.7*scale,11.91*scale,3.5*scale,floor,.28)
+      foil([root,3.15,start+12.91,start+21.27],[tip,4.43,start+22.16,start+23.52],gray)
+      foil([tip,4.43,start+22.16,start+23.52],[tip+side*.71,6.14,start+23,start+23.79],tail)
+      foil([center,5.48,start+30.53,start+35.42],[center+side*6.15,6.36,start+34.18,start+35.84],gray)
+      shell(engine,start+12.1,[[0,1.96,1.04],[.35,1.96,1.14],[2.85,1.96,.97],[4.07,1.96,.63]],detailed?12:8,white)
+      shell(engine,start+12.1,[[0,1.96,1.03],[.26,1.96,.02]],detailed?12:8,dark)
+      concourse(engine,start+15.37,3.11,.36,3.1,1.34,gray)
+      concourse(center+side*3.27,start+18.61,1.73,.36,.42,2.3,gray)
+      concourse(center+side*3.27,start+18.61,.76,.93,1.04,1.02,dark)
+      panel([center,4.71,start+1.29],[center+side*1.67,4.71,start+2.74],[center+side*1.53,5.13,start+2.94],[center,5.13,start+1.69],dark)
+      if(detailed)for(let window=0;window<38;window++){
+        const distance=start+5.36+window*.603
+        concourse(center+side*1.965,distance,4.51,.073,.31,.32,dark)
+      }
+    }
+    concourse(center,start+5.12,1.57,.24,.33,1.91,gray)
+    concourse(center,start+5.12,.63,.58,.74,.76,dark)
+  }
+  const jets=new T.BufferGeometry()
+  jets.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  jets.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  jets.setIndex(indices);jets.computeVertexNormals()
+  land.group(...stand(0,43)).add(new T.Mesh(jets,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+}
+
+function airfieldWindsocks(scene,land,block,settings,locations){
+  const socks=[]
+  for(const [east,south] of locations){
+    const ground=land.groundAt(east,south)
+    for(let section=0;section<6;section++)block(east,ground+1.12*section+.54,south,.15,1.13,.15,section%2?0xe5e2d9:0xd4482c)
+    const sock=new T.Group()
+    sock.position.set(east,ground+6.84,south)
+    const curve=new T.CylinderGeometry(.16,.49,3.8,12,10,true).rotateZ(-Math.PI/2).translate(1.9,0,0)
+    const vertices=curve.attributes.position,colors=[],tone=new T.Color()
+    for(let index=0;index<vertices.count;index++){
+      const offset=vertices.getX(index)/3.8
+      vertices.setY(index,vertices.getY(index)-offset*offset*.47)
+      tone.setHex(Math.round(offset*10)%4<2?0xea5626:0xfffbe7)
+      colors.push(tone.r,tone.g,tone.b)
+    }
+    curve.setAttribute('color',new T.Float32BufferAttribute(colors,3));curve.computeVertexNormals()
+    sock.add(new T.Mesh(curve,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+    land.group(east,south).add(sock);socks.push(sock)
+  }
+  const angle=-Math.atan2(rainfallWind.south,rainfallWind.east),update=scene.userData.update
+  scene.userData.update=sim=>{
+    update?.(sim)
+    for(const sock of socks){
+      const delay=(sim.clock??0)-sock.position.z*.07
+      const sway=.16*Math.sin(delay*1.3)+.037*Math.sin(delay*4.61)
+      sock.rotation.set(0,angle+sway,(settings.wet?-.08:-.22)+.091*Math.cos(delay*2.14),'YXZ')
+    }
+  }
+}
+
+function parkedHelicopter(land,east,south,yaw,paint){
+  const graphite=0x282b31,aluminum=0xafb2b5,white=0xe8e9e4,glass=0x284158
+  const positions=[],colors=[],indices=[],tint=new T.Color()
+  function face(first,second,third,last,shade){
+    const offset=positions.length/3
+    tint.setHex(shade)
+    for(const point of [first,second,third,last]){
+      positions.push(...point);colors.push(tint.r,tint.g,tint.b)
+    }
+    indices.push(offset,offset+1,offset+2,offset,offset+2,offset+3)
+  }
+  function skin(stations,segments,shade){
+    const ring=([depth,center,width,height],index)=>{
+      const angle=2*Math.PI*index/segments
+      return [Math.sin(angle)*width,center+height*Math.cos(angle),depth]
+    }
+    for(let station=1;station<stations.length;station++)for(let index=0;index<segments;index++){
+      const head=stations[station-1],tail=stations[station]
+      face(ring(head,index),ring(head,index+1),ring(tail,index+1),ring(tail,index),shade(station,index))
+    }
+  }
+  const fuselage=[[-2.98,1.18,0,0],[-2.7,1.19,.62,.45],[-2.23,1.33,.87,.78],[-1.53,1.42,.99,1.02],
+    [-.85,1.44,1.03,1.04],[-.77,1.44,1.03,1.04],[.25,1.44,1.03,1.03],[.35,1.45,1.02,1.01],
+    [1.31,1.53,.91,.88],[1.98,1.69,.67,.65],[2.57,1.84,.34,.37],[7.02,2.08,.11,.13],[7.21,2.08,0,0]]
+  skin(fuselage,20,(station,index)=>{
+    const side=Math.min(index,19-index)
+    if(station>1&&station<=4&&side<6||[6,8].includes(station)&&side>1&&side<6)return glass
+    if(side===6||station===10)return white
+    return side>7&&station<10?graphite:paint
+  })
+  skin([[-.96,2.22,0,0],[-.56,2.34,.61,.33],[.22,2.38,.7,.46],[1.42,2.35,.53,.38],[2.27,2.08,.21,.18],[2.42,2.03,0,0]],12,
+    (station,index)=>station===3&&(index===2||index===9)?graphite:white)
+  function rod(start,end,radius,shade){
+    const along=new T.Vector3().fromArray(end).sub(new T.Vector3().fromArray(start)).normalize()
+    const axis=Math.abs(along.y)>.91?new T.Vector3(1,0,0):new T.Vector3(0,1,0)
+    const lateral=axis.cross(along).normalize().multiplyScalar(radius)
+    const point=(base,index)=>new T.Vector3().fromArray(base).add(lateral.clone().applyAxisAngle(along,index*Math.PI/3)).toArray()
+    for(let index=0;index<6;index++)face(point(start,index),point(start,index+1),point(end,index+1),point(end,index),shade)
+  }
+  for(const side of [-1,1]){
+    const edge=side*1.06
+    rod([edge,.09,-1.97],[edge,.09,1.56],.087,graphite)
+    rod([edge,.09,-1.97],[edge,.33,-2.36],.085,graphite)
+    for(const depth of [-1.18,.94])rod([edge,.09,depth],[edge*.54,.79,depth],.057,aluminum)
+    rod([side*.47,2.39,1.53],[side*.47,2.42,2.16],.151,graphite)
+    face([0,2,5.47],[side*1.42,2.13,5.65],[side*1.42,2.13,6.07],[0,2,6.2],paint)
+    face([side*.07,1.36,6.81],[side*.07,1.36,7.1],[side*.07,3.39,7.45],[side*.07,3.39,6.94],white)
+    face([side*.07,2.04,6.18],[side*.07,2.07,7.19],[side*.07,3.09,7.4],[side*.07,3.09,6.75],paint)
+  }
+  rod([0,2.63,0],[0,3.29,0],.12,graphite)
+  rod([0,3.19,0],[0,3.31,0],.35,aluminum)
+  for(let blade=0;blade<4;blade++){
+    const angle=.28+blade*Math.PI*.5
+    const tip=(length,width)=>[length*Math.cos(angle)-width*Math.sin(angle),3.24-.0051*length*length,length*Math.sin(angle)+width*Math.cos(angle)]
+    face(tip(.17,-.09),tip(5.28,-.16),tip(5.28,.12),tip(.17,.09),graphite)
+    face(tip(5.28,-.16),tip(5.59,-.16),tip(5.59,.11),tip(5.28,.12),0xedbf36)
+  }
+  rod([0,2.23,7.04],[.32,2.23,7.04],.08,aluminum)
+  for(let blade=0;blade<3;blade++){
+    const angle=blade*Math.PI*2/3+.34
+    const tip=(length,width)=>[.31,2.23+length*Math.cos(angle)-width*Math.sin(angle),7.04+length*Math.sin(angle)+width*Math.cos(angle)]
+    face(tip(0,-.08),tip(.93,-.08),tip(.93,.07),tip(0,.07),graphite)
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(indices);geometry.computeVertexNormals()
+  const mesh=new T.Mesh(geometry,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+  const height=(across,along)=>land.groundAt(east+across*Math.cos(yaw)+along*Math.sin(yaw),south-across*Math.sin(yaw)+along*Math.cos(yaw))
+  mesh.position.set(east,height(0,0),south)
+  mesh.rotation.set(Math.atan2(height(0,-1.8)-height(0,1.8),3.6),yaw,Math.atan2(height(1,0)-height(-1,0),2),'YXZ')
+  land.group(east,south).add(mesh)
+}
+
+function silverstoneAirfield(scene,land,block,settings){
+  airfieldWindsocks(scene,land,block,settings,[[234,105],[990,-135]])
+  parkedHelicopter(land,218.5,110.5,-.82,0xe9b32c)
+  const angle=Math.atan2(102,212),cosine=Math.cos(angle),sine=Math.sin(angle)
+  for(const side of [-1,1])for(let mark=-110;mark<=110;mark+=22){
+    const east=978+side*18.6*cosine+mark*sine,south=-83-side*18.6*sine+mark*cosine
+    if(land.clearance(east,south)<48**2)continue
+    const ground=land.groundAt(east,south)
+    block(east,ground+.13,south,.53,.34,1.22,0xedebd8,angle)
+    block(east,ground+.36,south,.48,.15,1.07,0xd4542b,angle)
+  }
+  if(settings.quality>.8)for(const [center,station,radius] of [[218.5,110.5,5.8],[970,-100,8.1]]){
+    for(let step=0;step<8;step++){
+      const east=center+radius*Math.sin(step*Math.PI/4),south=station+radius*Math.cos(step*Math.PI/4)
+      const ground=land.groundAt(east,south)
+      block(east,ground+.08,south,.28,.21,.28,0x62645c)
+      block(east,ground+.23,south,.18,.11,.18,0x8bd6a7)
+    }
+  }
+}
+
+function castelletAirport(scene,land,block,settings){
+  const white=0xe5e2d9,glass=0x405568,roof=0xa8afb2,trim=0x43525f
+  airfieldWindsocks(scene,land,block,settings,[[221,-113],[227,998]])
+  parkedHelicopter(land,378,123,1.44,0xcb3a32)
+  if(settings.quality>.8)for(let depth=-413;depth<1190;depth+=8){
+    const east=200+depth*.0068
+    if(land.clearance(east,depth)<78**2)continue
+    const level=land.groundAt(east,depth)
+    block(east,level+1.29,depth,.17,2.73,.17,trim)
+    for(const offset of [.84,2.36])block(east,level+offset,depth+4,.074,.069,8.2,trim)
+  }
+  for(const [station,scale] of [[508,.48],[637,.57],[814,.51]]){
+    const level=land.groundAt(405,station)
+    const stand=(along,offset)=>[428-offset*scale,station+along*scale]
+    const part=(along,offset,height,length,width,rise,color)=>{
+      const [east,south]=stand(along,offset)
+      block(east,level+height*scale,south,width*scale,rise*scale,length*scale,color)
+    }
+    parkedAirliners(land,part,stand,settings.quality>.8,0,scale,level)
+    const parking=station+4.15*scale
+    block(419,level+.65,parking,2.1,.66,4.54,0xf1bc49)
+    block(419,level+1.37,parking+.94,1.92,.82,1.82,glass)
+    block(419,level+1.85,parking+.94,2.03,.14,1.91,white)
+    for(const side of [-1,1])block(419,level+.3,parking+1.52*side,2.26,.63,.67,0x292d2f)
+    for(let cart=0;cart<2;cart++){
+      const depth=parking-4.25-cart*2.76
+      block(419,level+.39,depth,1.81,.47,2.29,trim)
+      block(419,level+1.12,depth,1.65,1.01,2.13,0xc2c3bd)
+      block(419,level+.48,depth+1.41,.11,.1,.8,0xe2af42)
+    }
+  }
+  for(const [east,south,width,length,rise] of [[421,232,20,43,8],[422,287,20,45,8],[457,521,30,90,11],[460,638,35,80,12],[469,819,49,110,14]]){
+    const level=land.groundAt(east,south),front=east-width*.5
+    land.shadows?.shade(east,south,0,width,length,rise)
+    block(east,level+rise*.5-.56,south,width,rise+1.05,length,white)
+    block(east,level+rise,south,width+1.1,.43,length+1.32,roof)
+    block(front-.35,level+rise-.76,south,1,1.2,length+.12,trim)
+    const doors=length>50?3:2,bay=length/doors
+    for(let index=0;index<doors;index++){
+      const center=south-length*.5+bay*(index+.5)
+      block(front-.13,level+rise*.39,center,.29,rise*.81,bay-1.72,0x8a9193)
+      block(front-.3,level+rise*.62,center,.08,.91,bay-2.1,glass)
+      if(!settings.quality||settings.quality<=.8)continue
+      for(let pane=-2;pane<=2;pane++)block(front-.37,level+rise*.4,center+pane*bay/6,.1,rise*.79,.13,white)
+      block(east,level+rise+.29,center,2.3,.33,bay*.73,0xc5d0d4)
+    }
+  }
+  const base=land.groundAt(426,392)
+  land.shadows?.shade(426,392,0,19,63,8)
+  block(426,base+2.99,386,18,7.6,62,white)
+  block(417,base+4.6,386,.58,2.15,60,glass)
+  block(426,base+6.84,386,21,.48,64,roof)
+  block(449,base+2.7,413,39,6.8,17,0xcfcfc7)
+  block(449,base+6.19,413,41,.52,18,trim)
+  block(422,base+10.5,388,9.2,8,8.8,0xa5a9a5)
+  block(422,base+14.46,388,13.3,.72,13.3,white)
+  block(422,base+16.28,388,11.8,3.12,11.8,glass)
+  block(422,base+17.97,388,13.5,.45,13.5,trim)
+  for(const offset of [-4.7,4.7])block(422+offset,base+20.3,388,.14,5.2,.14,white)
+  for(let station=446;station<913;station+=78){
+    const level=land.groundAt(433,station)
+    block(433,level+6.84,station,.27,13.75,.27,0x676f78)
+    block(432.56,level+13.69,station,1.31,.58,2.31,white)
+  }
+}
+
+function daytonaTerminal(land,block,settings){
+  const {axis,point,apron}=land.site
+  const heading=-axis.yaw,glass=0x3e6374,metal=0xa3abaa,concrete=0xd5d0ba,trim=0xf2efe1
+  const detailed=settings.quality>.8
+  function slab(station,depth,up,span,width,height,tint){
+    const [east,south]=point(station,-depth)
+    block(east,up,south,width,height,span,tint,heading)
+  }
+  function wing(station,depth,span,width,angle){
+    const cosine=Math.cos(angle),sine=Math.sin(angle)
+    const stand=(forward,offset)=>point(station+forward*cosine+offset*sine,-depth+forward*sine-offset*cosine)
+    const part=(forward,offset,up,length,breadth,height,shade)=>{
+      const [east,south]=stand(forward,offset)
+      block(east,up,south,breadth,height,length,shade,heading+angle)
+    }
+    land.shadows?.shade(...stand(0,0),heading+angle,width+2.1,span+3,8.7,.25,.53)
+    part(0,0,1.42,span,width,5.8,concrete)
+    part(0,0,4.13,span+.8,width+.81,.52,trim)
+    part(0,0,6.35,span-.63,width-.5,4.15,glass)
+    part(0,0,8.7,span+2.5,width+3.7,.82,trim)
+    part(0,0,9.28,span+1.4,width+.9,.43,metal)
+    for(let index=0;index<6;index++)part((index-2.5)*span/7,0,9.96,3.7,5.6,1.28,0xbfc2bb)
+    const spacing=detailed?5.5:11
+    for(let offset=spacing*.5-span/2;offset<span/2;offset+=spacing){
+      part(offset,-width*.5,6.44,.41,.36,4.7,trim)
+      part(offset,-width*.5-2.2,2.01,.67,.67,5.3,metal)
+    }
+    part(0,-width*.5-2.63,4.5,span+.8,6.42,.38,trim)
+    return {part,stand}
+  }
+  slab(apron.station,apron.depth,-.71,apron.span,apron.width,1.92,0x8e908b)
+  wing(362,294,151,42,.38)
+  const {part:concourse,stand}=wing(321,376,159,18,.38)
+  wing(351,335,22,63,.38)
+  parkedAirliners(land,concourse,stand,detailed,heading+.38)
+  for(let gate=0;gate<6;gate++){
+    const forward=(gate-2.5)*25.2
+    concourse(forward,18,5.83,3.8,20,3.46,0xbfc6c4)
+    concourse(forward,18,6.13,3.84,19,1.1,glass)
+    concourse(forward,27,5.46,4.6,4.33,4.63,0x777e80)
+    concourse(forward,25,2.14,1.15,1.15,4.31,metal)
+    if(detailed){
+      concourse(forward+4.15,43,.27,.17,39,.04,0xe0c467)
+      concourse(forward+4.15,28.22,.27,3.88,.17,.04,0xf3ebd5)
+    }
+  }
+  for(let station=179;station<=539;station+=60){
+    slab(station,236,8.42,.3,.3,16.52,metal)
+    slab(station,236,16.76,3.6,.75,.66,trim)
+    if(detailed)for(const side of [-1,1])slab(station+side*.89,235.6,16.71,1.31,.16,.51,glass)
+  }
+  for(let depth=0;depth<4;depth++){
+    const station=498+depth*46
+    slab(station,391,3.74,38,51,9.8,concrete)
+    slab(station,391,8.7,39.3,52,.65,trim)
+    slab(station,365.5,3.13,29,.26,6.3,0x5f7078)
+    if(detailed)for(let section=-2;section<=2;section++)slab(station+section*5.6,365.27,3.18,.19,.27,6.4,metal)
+  }
+}
+
+function lloydBoardwalk(land,block,settings){
+  const {axis,point}=land.site,angle=-axis.yaw
+  const level=land.shoreline+2.28
+  for(let station=-460;station<=380;station+=12){
+    const [east,south]=point(station,260)
+    const base=Math.min(land.groundAt(east,south),land.shoreline-.2)
+    block(east,(level+base)/2,south,4.8,level-base,12.04,0xb2aa96,angle)
+    const [edge,depth]=point(station,257.89)
+    block(edge,level+.86,depth,.08,.09,12.07,0xc7d2cf,angle)
+    block(edge,level+.39,depth,.06,.07,12.07,0x7e8d87,angle)
+    for(const step of settings.quality>.8?[-6,-3,0,3]:[-6,0]){
+      const [side,along]=point(station+step,257.89)
+      block(side,level+.43,along,.085,.94,.085,0xd5d9cd,angle)
+    }
+    if((station+460)%60===0){
+      block(east,level+2.48,south,.15,5,.15,0x697471,angle)
+      block(east,level+4.98,south,.72,.18,.72,0xf3eee4,angle)
+    }
+  }
+  for(let row=0;row<5;row++){
+    const [east,south]=point(-382+row*170,302)
+    campsite(land,block,settings,{east,south,angle},row+1)
+  }
+}
+
+function campsite(land,block,settings,site,waterfrontRow=0){
+  const {east,south,angle}=site,cosine=Math.cos(angle),sine=Math.sin(angle)
+  const random=generator(site.pitches?1+siteSeed(east,south,453799)%2147483646:453799+waterfrontRow*291),palette=[0x93886e,0x7b9174,0x497083,0xc68a42,0x5c6454,0xc35337]
+  const detailed=settings.quality>.8,positions=[],colors=[],faces=[],tone=new T.Color()
+  const lanes=site.lanes??(waterfrontRow?1:3),pitches=site.pitches??6
+  for(let lane=-lanes;lane<=lanes;lane++)for(let pitch=-pitches;pitch<=pitches;pitch++){
+    if(random()<.21||pitch===0)continue
+    const across=lane*15+random()*2.6,along=pitch*12.9+random()*2
+    const center=east+across*cosine+along*sine,depth=south+along*cosine-across*sine
+    if(land.clearance(center,depth)<65**2||land.waterAt(center,depth)>.015||land.site?.onRoad?.(center,depth))continue
+    const base=land.groundAt(center,depth),rotation=angle+random()*.33-.165
+    const cos=Math.cos(rotation),sin=Math.sin(rotation),shade=palette[Math.floor(random()*palette.length)]
+    const point=(offset,up,forward)=>[center+offset*cos+forward*sin,base+up,depth+forward*cos-offset*sin]
+    const part=(offset,up,forward,width,height,length,tint)=>block(...point(offset,up,forward),width,height,length,tint,rotation)
+    let high=-Infinity,low=Infinity
+    for(const edge of [-3,3])for(const end of [-4,4]){
+      const [horizontal,,vertical]=point(edge,0,end),level=land.groundAt(horizontal,vertical)
+      high=Math.max(high,level);low=Math.min(low,level)
+    }
+    if(high-low>.64)continue
+    if(random()<(waterfrontRow?.93:site.pitches?.81:.51)){
+      if(waterfrontRow)land.site.camper?.(center,depth,base,shade)
+      land.shadows?.shade(center,depth,rotation,2.81,6.79,1.1)
+      const [canopyEast,,canopySouth]=point(2.83,0,-.56)
+      land.shadows?.shade(canopyEast,canopySouth,rotation,3.1,4.98,2.54,null,.24)
+      part(0,1.62,0,2.46,2.48,6.52,0xe2e2d8)
+      part(0,.42,0,2.37,.42,6.33,0x393e3d)
+      part(0,2.91,-.52,1.24,.32,1.65,0xc7c5b7)
+      part(0,1.88,3.28,2.22,1.19,.07,0x344854)
+      part(0,1.95,-3.27,1.72,.77,.06,0x394749)
+      for(const side of [-1,1]){
+        part(side*1.23,1.17,0,.05,.31,6.36,shade)
+        for(const axle of [-2.11,2.11]){
+          const [wheelEast,,wheelSouth]=point(side*1.17,0,axle)
+          const hub=land.groundAt(wheelEast,wheelSouth)+.414
+          block(wheelEast,hub,wheelSouth,.33,.87,.87,0x252627,rotation,'wheel')
+          if(detailed)block(wheelEast+side*.17*cos,hub,wheelSouth-side*.17*sin,.037,.49,.49,0xb8b9af,rotation,'wheel')
+        }
+        for(const offset of [-1.77,.17,2.22])part(side*1.24,1.96,offset,.05,.87,1.42,0x36474d)
+        if(detailed){
+          part(side*.94,.81,3.28,.41,.19,.08,0xffeac7)
+          part(side*1.07,.82,-3.28,.19,.57,.08,0xa13d32)
+          part(side*1.39,1.84,2.89,.32,.23,.14,0x2c343a)
+        }
+      }
+      if(detailed){
+        part(2.77,2.54,-.56,3.1,.1,4.98,shade)
+        part(4.29,2.47,-.56,.065,.19,4.98,shade)
+        part(0,.88,3.28,1.29,.38,.08,0x303c41)
+        part(0,.72,-3.28,.48,.14,.06,0xd7d7ca)
+        for(const end of [-2.93,1.81])part(4.22,1.13,end,.074,2.85,.074,0xe1e2db)
+      }
+      continue
+    }
+    const segments=detailed?16:9,height=1.73+random()*.89,radius=1.81+random()*.74
+    land.shadows?.shade(center,depth,rotation,radius*1.96,radius*2.56,height*.46)
+    for(let row=0;row<=4;row++){
+      const latitude=row*Math.PI/8
+      for(let column=0;column<=segments;column++){
+        const azimuth=column*Math.PI*2/segments,reach=radius*Math.cos(latitude)
+        const index=positions.length/3,previous=index-segments-1
+        positions.push(...point(reach*Math.sin(azimuth),height*Math.sin(latitude)-.32,reach*1.31*Math.cos(azimuth)))
+        tone.setHex(row===4?0xe7dfbe:shade).multiplyScalar(.67+.1*row)
+        colors.push(tone.r,tone.g,tone.b)
+        if(row&&column)faces.push(previous-1,previous,index,index,index-1,previous-1)
+      }
+    }
+    const panels=detailed?6:4
+    for(let stripe=0;stripe<=5;stripe++){
+      const level=stripe*.213,opening=.77*Math.sqrt(1-Math.max(0,(level-.66)/.42)**2)
+      for(let sector=0;sector<=panels;sector++){
+        const across=(2*sector/panels-1)*opening
+        const depth=1.31*radius*Math.sqrt(1-level**2*.63-(across/radius)**2)+.031
+        const index=positions.length/3,previous=index-panels-1
+        positions.push(...point(across,height*level*.794-.32,depth))
+        tone.setHex(stripe===5||sector===0||sector===panels?0xc0b396:0x1d3337)
+        colors.push(tone.r,tone.g,tone.b)
+        if(stripe&&sector)faces.push(previous-1,previous,index,index,index-1,previous-1)
+      }
+    }
+  }
+  if(!faces.length)return
+  const tents=new T.BufferGeometry()
+  tents.setAttribute('position',new T.Float32BufferAttribute(positions,3));tents.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  tents.setIndex(faces);tents.computeVertexNormals()
+  land.group(east,south).add(new T.Mesh(tents,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+}
+
+export function cityscape(scene,land,path,settings){
+  const {track}=path
+  const random=generator(8916),batches=new Map(),palette=new Map(),matrix=new T.Object3D()
+  function block(east,up,south,width,height,depth,tint,angle=0,finish='solid'){
+    matrix.position.set(east,up,south);matrix.rotation.y=angle;matrix.scale.set(width,height,depth);matrix.updateMatrix()
+    const zone=track.id==='CA'||track.id==='AZ'||track.id==='GB'||track.id==='FR'||track.id==='FR2'||track.id==='US7'||land.camps?land.group(east,south):scene
+    if(!batches.has(finish))batches.set(finish,new Map())
+    const groups=batches.get(finish)
+    if(!groups.has(zone))groups.set(zone,[])
+    if(!palette.has(tint))palette.set(tint,new T.Color(tint))
+    groups.get(zone).push([matrix.matrix.clone(),palette.get(tint)])
+  }
+  if((track.id==='FR'||track.id==='FR2'||track.id==='US7'||land.camps)&&settings.quality>.8)land.shadows=siteShadows(land,scene.userData.sunOffset,settings)
+  if(track.id==='FR2')castelletAirport(scene,land,block,settings)
+  if(track.id==='GB')silverstoneAirfield(scene,land,block,settings)
+  if(land.camps)for(const camp of land.camps)campsite(land,block,settings,camp)
+  if(track.id==='FR')campsite(land,block,settings,land.site)
+  if(track.id==='US7'){
+    daytonaTerminal(land,block,settings)
+    lloydBoardwalk(land,block,settings)
+    lakeFringe(scene,land,settings,land.site)
+  }
+  land.shadows?.draw()
+  if(track.id==='MC'){
+    land.footprints=terraces(scene,land,block,settings)
+    quay(scene,path,block,land.shoreline,settings)
+    retainingWall(scene,path,block,land.shoreline)
+  }
+  if(track.id==='AE'){
+    yasWalk(scene,land,path,block,settings)
+    yasSlips(land,block,settings)
+  }
+  if(land.marina)yachtBasins(scene,land,track.id==='MC'?hercules(scene,block,land.shoreline,random,settings):land.berths,settings)
+  if(track.id==='AZ'||track.id==='CN')towers(scene,track.id==='AZ',land,block,settings)
+  if(track.id==='AZ')bakuQuay(land,block,settings)
+  if(track.id==='CN'){
+    jiadingLodges(scene,land,block,settings)
+    for(const [start,end,depth,slope] of [[-391,-60,-107,.011],[77,271,-121,.019]]){
+      for(let east=start;east<end;east+=31){
+        if(Math.abs(east+227)<12)continue
+        const south=depth+(east-start)*slope,level=land.groundAt(east,south)
+        block(east,level+.25,south,.52,.84,.52,0x747a7b)
+        block(east,level+3.65,south,.16,7.35,.16,0xa6adad)
+        block(east,level+7.32,south+.78,.18,.16,1.82,0xa6adad)
+        block(east,level+7.23,south+1.63,.53,.25,1.12,0xe2dfd8)
+      }
+    }
+    for(const [offset,steps] of [[-99,6],[-54,8],[66,10],[114,7]]){
+      const south=-465-40*random()
+      for(let step=0;step<steps;step++){
+        const span=31-step*1.52
+        block(offset-890,step*11.3,south,span,11.38,span*1.17,0x87a5bb,0.28,'glass')
+        block(offset-890,step*11.3+5.6,south,span+1,1.37,span*1.17+1,0xdad8cc,0.28)
+      }
+      const top=steps*11.3-5
+      block(offset-890,top+1.2,south,14,2.4,12,0xb5b8b9,0.28)
+      block(offset-890,top+8,south,0.87,16,0.87,0x919799)
+    }
+  }
+  if(track.id==='SG'){
+    bayWalk(scene,land,path,block,settings)
+    helixBridge(scene,land,path,settings)
+    bayGardens(scene,block,settings)
+    bayPavilions(scene,block,settings)
+    artScience(scene,block,settings)
+  }
+  if(track.id==='CA'){
+    expoPavilions(scene,land,block,settings)
+    rowingBasin(land,block,settings)
+  }
+  if(track.id==='AU'){
+    albertBoathouse(scene,land,block,settings)
+    lakeFringe(scene,land,settings)
+  }
+  if(['BR','AR','BR2','JP','US','US5','US9','IT2','MY','CN'].includes(track.id))lakeFringe(scene,land,settings,land.site)
+  if(track.id==='US4'||track.id==='US6'){
+    const {axis,across,along,greens}=land.site
+    for(const [width,depth] of greens){
+      const east=axis.x+width*across-depth*along,south=axis.z+width*along+depth*across
+      if(land.clearance(east,south)<49**2||land.waterAt(east,south)>.21)continue
+      const ground=land.groundAt(east,south)
+      block(east,ground+1.07,south,.053,2.36,.053,0xf9f9e5)
+      block(east+.26,ground+2.09,south,.51,.32,.052,0xe64427)
+      block(east,ground+.48,south,.063,.57,.063,0x353833)
+    }
+  }
+  if(track.id==='US2')miamiClub(scene,land,block,settings)
+  if(track.id==='SA')cornicheStone(scene,land,settings,block)
+  if(track.id==='RU'){
+    medalsPlaza(scene,land,block,settings)
+    iceDome(scene,land,block,settings)
+    fishtStadium(land,block,settings)
+  }
+  for(const [finish,groups] of batches){
+    const material=finish==='solid'||finish==='wheel'?new T.MeshLambertMaterial():new T.MeshStandardMaterial({map:finish==='stone'?masonry():skin(finish==='residence'),roughness:0.5,metalness:finish==='glass'?0.23:0.03})
+    if(finish==='residence'||finish==='stone'){
+      const mapping=finish==='stone'?'vMapUv*=vec2(stretch,length(instanceMatrix[1].xyz))/vec2(13.,11.);':`
+          float windows=max(1.,floor(stretch/2.45+.5));
+          float levels=max(1.,floor(length(instanceMatrix[1].xyz)/3.06+.5));
+          float start=floor(fract(dot(instanceMatrix[3].xz,vec2(.022,.097)))*12.);
+          vMapUv=(vMapUv*vec2(windows,levels)+vec2(start,0.))/vec2(12.,16.);`
+      material.customProgramCacheKey=()=>`terrace-${finish}`
+      material.onBeforeCompile=shader=>{
+        shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+          float stretch=abs(normal.x)>.5?length(instanceMatrix[2].xyz):length(instanceMatrix[0].xyz);
+          ${mapping}`)
+      }
+    }
+    const geometry=finish==='wheel'?new T.CylinderGeometry(.5,.5,1,settings.quality>.8?14:8).rotateZ(Math.PI/2):new T.BoxGeometry()
+    for(const [zone,batch] of groups){
+      const mesh=new T.InstancedMesh(geometry,material,batch.length)
+      batch.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
+      zone.add(mesh)
+    }
+  }
+}

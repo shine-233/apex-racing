@@ -1,0 +1,103 @@
+import {clamp} from './catalog.js'
+
+function redlineSpeeds(ratios,finalDrive,radius,rpm,limit){
+  const speed=2*Math.PI*radius*rpm*3.6/(60*finalDrive*limit)
+  return ratios.map(ratio=>speed/ratio)
+}
+
+const profiles={
+  modern:[0.039,0.72,[0.317,0.405,0.498,0.591,0.694,0.807,0.922,1.027]],
+  mp4:[0.156,0.07,[0.325,0.462,0.595,0.734,0.868,1.025]],
+  lotus:[0.225,0.02,[0.313,0.477,0.637,0.814,1.036]],
+  endurance:[0.062,0.35,[0.298,0.406,0.526,0.647,0.781,0.905,1.031]],
+  rotary:[0.178,0.06,[0.289,0.449,0.621,0.806,1.024]],
+  classic4:[0.257,0.025,[0.338,0.542,0.775,1.035]],
+  classic5:[0.221,0.025,[0.302,0.459,0.634,0.82,1.04]],
+  gt:[0.073,0.24,[0.307,0.431,0.564,0.706,0.859,1.029]],
+  super:[0.078,0.54,[0.265,0.381,0.513,0.652,0.790,0.914,1.033]],
+  jesko:[0.031,0.76,[0.224,0.307,0.392,0.477,0.568,0.669,0.785,0.904,1.042]],
+  hyper8:[0.064,0.51,[0.255,0.36,0.471,0.587,0.70,0.814,0.935,1.047]],
+  single:[0.124,0.04,[0.268,0.368,0.479,0.61,0.742,0.888,1.043]],
+  blackwing:[0.224,0.018,redlineSpeeds([2.29,1.61,1.21,1,0.82,0.54],3.73,0.324,6600,322)],
+  civicFL5:[0.238,0.018,redlineSpeeds([3.625,2.115,1.529,1.125,0.911,0.734],3.842,0.313,7000,275)],
+  f1road:[0.192,0.018,[0.248,0.374,0.521,0.681,0.847,1.017]],
+  double6:[0.105,0.586,redlineSpeeds([4.06,2.30,1.59,1.25,1,0.80],3.70,0.351,7100,315)],
+  chiron:[0.113,0.456,[0.238,0.352,0.478,0.644,0.772,0.917,1.074]],
+  nsxr:[0.187,0.016,[0.257,0.397,0.543,0.684,0.851,1.032]],
+  mx5:[0.247,0.014,redlineSpeeds([5.09,2.99,2.04,1.59,1.29,1],2.87,0.300,7500,219)],
+  auto8:[0.159,0.41,[0.211,0.32,0.471,0.596,0.766,0.912,1.07,1.236]],
+  rally5:[0.066,0.17,[0.333,0.466,0.617,0.794,1.035]],
+  rally6:[0.094,0.19,[0.281,0.402,0.537,0.68,0.84,1.04]],
+  rallyOld:[0.186,0.02,[0.298,0.45,0.618,0.82,1.047]],
+  street:[0.168,0.31,[0.246,0.362,0.501,0.635,0.779,0.94,1.147]],
+  pdk:[0.083,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.54,0.353,9000,296)],
+  touringPDK:[0.092,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.19,0.35,9000,318)],
+  italia:[0.117,0.41,redlineSpeeds([3.077,2.185,1.626,1.286,1.028,0.839,0.693],5.143,0.345,9000,325)],
+  electric:[0,1,[1]],
+  taycan:[0.104,0.54,[0.313,1]],
+  cvt:[0,1,[1.028]]
+}
+
+const specials={
+  3:'mp4',5:'lotus',11:'rotary',12:'classic4',13:'classic4',14:'classic5',
+  23:'single',24:'single',26:'jesko',27:'chiron',30:'single',31:'f1road',33:'pdk',34:'italia',35:'hyper8',
+  36:'double6',37:'auto8',38:'nsxr',39:'mx5',40:'rally5',41:'rally6',42:'rally6',43:'rallyOld',
+  46:'blackwing',48:'taycan',55:'civicFL5',57:'street',58:'cvt',59:'cvt',60:'touringPDK',61:'touringPDK'
+}
+
+const types={F:'modern',P:'endurance',G:'gt',D:'auto8',U:'auto8',B:'street'}
+const eightSpeedGears={
+  37:redlineSpeeds([5.25,3.36,2.17,1.72,1.32,1,0.82,0.64],3.15,0.328,7000,250),
+  44:redlineSpeeds([5,3.20,2.14,1.72,1.31,1,0.82,0.64],3.15,0.331,7200,290)
+}
+const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
+
+export function prototypeFrontDrive(speed,id){
+  const axle=prototypeAxles[id]
+  const engage=clamp((speed*3.6-axle[0])/12)
+  return axle[1]*engage*engage*(3-2*engage)
+}
+
+export function frontDrive(sim){
+  if(sim.car.id===36){
+    const launch=clamp(1-Math.abs(sim.speed)/33)
+    const load=clamp(sim.longTransfer/9.81)
+    const slip=clamp((sim.wheels[2].slipRatio+sim.wheels[3].slipRatio)*5)
+    return clamp(0.082+0.326*launch+0.184*slip-0.045*load,0.055,0.5)
+  }
+  return sim.setup.prototypeAxle?prototypeFrontDrive(sim.speed,sim.car.id):sim.setup.drivenFront
+}
+
+const chargers={
+  electric:[0.07,0.317,0.52,0.36],
+  diesel:[0.266,0.38,0.47,0.16],
+  race:[0.165,0.414,0.44,0.24],
+  classic:[0.53,0.588,0.62,0.066],
+  rally:[0.141,0.45,0.54,0.52],
+  road:[0.223,0.376,0.32,0.084],
+  hyper:[0.295,0.53,0.445,0.1]
+}
+
+const turboIds={
+  electric:[1,2,4,24],diesel:[10],race:[6,7,8,9,17,18,20],classic:[3,42,43],
+  rally:[40,41],road:[36,37,44,45,52,53,54,55,56,57],hyper:[25,26,27,30]
+}
+
+export function boostFactor(sim,dt,throttle){
+  if(!sim.setup.turbo)return 1
+  const [lag,share,knee,retention]=sim.setup.turbo
+  const rotation=clamp((sim.rev-0.09)/(knee-0.09))
+  const vane=throttle*(sim.shift>0?0.45:1)
+  const demand=rotation*(retention+(1-retention)*Math.sqrt(vane))
+  const response=lag*(demand>sim.boost?1.75-0.84*rotation:0.72)
+  sim.boost+=(demand-sim.boost)*(1-Math.exp(-dt/response))
+  return 1-share*(1-sim.boost)
+}
+
+export function transmission(car){
+  const gearbox=specials[car.id]??(!car.cyl?'electric':types[car.type]??'super')
+  const [shiftTime,shiftTorque,defaultGears]=profiles[gearbox]
+  const gears=eightSpeedGears[car.id]??defaultGears
+  const charger=Object.keys(turboIds).find(key=>turboIds[key].includes(car.id))
+  return {gearbox,shiftTime,shiftTorque,gears,turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id]}
+}

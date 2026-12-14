@@ -1,0 +1,6 @@
+export const montereyCrossings=[
+  [932.9,21,20,.01,3.16,'MONTEREY   •   CALIFORNIA'],
+  [1412.1,20.1,21.3,.007,3.42,'LAGUNA SECA'],
+  [1842.2,19.4,16.3,.145,8.74,'SOUTH PERIMETER'],
+  [2609.2,23.8,22.6,-.013,5.42,'THE CORKSCREW']
+]

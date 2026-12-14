@@ -1,0 +1,152 @@
+import {coachkit,steel,mix,hump,wave,ease,roadInterior} from './coachkit.js'
+
+const miniBody=[
+  [-1.929,0.721,0.788,0.807,0.112],[-1.851,0.793,0.843,0.879,0.098],[-1.672,0.839,0.892,0.907,0.077],
+  [-1.419,0.869,0.942,0.936,0.087],[-1.226,0.872,0.962,0.96,0.091],[-0.927,0.852,0.994,0.981,0.091],
+  [-0.649,0.837,1.012,0.995,0.078],[-0.227,0.835,1.01,0.997,0.078],[0.391,0.839,1.018,1.011,0.084],
+  [0.872,0.851,1.033,1.025,0.083],[1.25,0.872,1.042,1.042,0.078],[1.581,0.856,1.039,1.037,0.078],
+  [1.809,0.813,1.031,1.024,0.084],[1.932,0.757,1.012,1.006,0.099]
+]
+const golfBody=[
+  [-2.139,0.796,0.767,0.786,0.084],[-2.041,0.844,0.807,0.836,0.075],[-1.823,0.876,0.846,0.882,0.071],
+  [-1.564,0.89,0.881,0.904,0.073],[-1.315,0.894,0.909,0.931,0.077],[-0.969,0.882,0.94,0.956,0.084],
+  [-0.686,0.868,0.958,0.967,0.079],[-0.087,0.863,0.979,0.986,0.083],[0.528,0.865,0.993,1.009,0.082],
+  [0.931,0.882,1.007,1.027,0.078],[1.314,0.894,1.021,1.041,0.079],[1.724,0.881,1.027,1.034,0.078],
+  [1.983,0.855,1.023,1.026,0.074],[2.137,0.789,1.009,1.014,0.078]
+]
+const miniRoof=[
+  [-0.743,0.987,0.718],[-0.561,1.224,0.695],[-0.317,1.408,0.667],[-0.194,1.438,0.673],[0.122,1.45,0.683],
+  [0.605,1.452,0.688],[1.112,1.443,0.683],[1.482,1.428,0.676],[1.64,1.395,0.668],[1.776,1.193,0.674],[1.872,1.011,0.679]
+]
+const golfRoof=[
+  [-0.994,0.915,0.691],[-0.731,1.107,0.678],[-0.415,1.323,0.641],[-0.213,1.407,0.625],[0.137,1.464,0.622],
+  [0.54,1.478,0.619],[1.074,1.464,0.623],[1.544,1.423,0.631],[1.713,1.382,0.634],[1.882,1.182,0.654],[2.023,0.996,0.683]
+]
+export function hatch(config){
+  const {car,paint,black,glass,silver,red,white,low}=config,mini=car.id===57
+  const windowUV=(along,ratio)=>{
+    const front=mini?-0.215-0.417*ratio+0.036*ratio**8:-0.096-0.664*ratio+0.022*ratio**7
+    const back=mini?1.42+0.143*ratio-0.047*ratio**8:1.284+0.34*ratio-0.082*ratio**9
+    return [mix(front,back,along),mix(0.062,0.948-0.037*along**6,ratio)]
+  }
+  const interior=roadInterior(config,windowUV,77,24)
+  if(mini)interior.glazing.frame=black
+  const kit=coachkit(config,{body:mini?miniBody:golfBody,floor:0.134,front:mini?0.196:0.139,back:mini?0.164:0.117,
+    ...interior,
+    crease:(depth,ratio)=>0.009*hump((ratio-0.571-0.209*(depth+1.766))*31)*hump((depth+1.375)/0.49),
+    scallop:(depth,level)=>0.012*hump((level-0.832-depth*0.043)*36)-0.027*hump((level-0.401)*6.662)*hump(depth/0.926),
+    fascia:(end,level)=>end<0?0.02*hump((level-0.396)*7)-0.033*hump((level-0.271)*7):0.043*hump((level-0.497)*6)
+  })
+  const {carbon,inlet,lens,grate,grid,trim,line,oval,border,duct,outlet,cap,wall,face,mirror,cabin,nose}=kit
+  const ruby=steel(0x6b0716,0.432,0.128),stripe=steel(0xd0091b,0.313,0.186)
+  const bands=mini?[[-0.743,-0.687,black],[-0.687,-0.291,glass],[-0.291,1.614,carbon],[1.614,1.658,black],[1.658,1.841,glass],[1.841,1.872,black]]:[[-0.994,-0.901,black],[-0.901,-0.127,glass],[-0.127,-0.097,black],[-0.097,1.689,paint],[1.689,1.742,black],[1.742,1.982,glass],[1.982,2.023,paint]]
+  const {roof,pillar}=cabin(mini?miniRoof:golfRoof,bands,depth=>(mini?0.142:0.187)*hump((depth+(mini?0.711:0.974))*2.416)-0.078*hump((depth-1.906)*2.267),()=>mini?0.908:0.881,mini?0.029:0.048)
+  interior.fit(kit,roof,pillar)
+  const spoiler=(along,ratio)=>{
+    const across=2*along-1,point=roof(across<0?-1:1,mini?1.544:1.626,Math.abs(across),mini?0.013:0.015)
+    point[2]+=0.222*ratio;point[1]+=0.005*wave(ratio)-0.011*ratio;return point
+  }
+  grid(carbon,58,8,spoiler);border(carbon,0.012,spoiler,54,8)
+  trim(red,0.007,along=>{const point=spoiler(0.323+0.354*along,1);point[2]+=0.011;return point},23)
+  if(low)trim(black,0.012,along=>roof(1,mini?1.813:1.948,0.011+0.638*along,0.026),22)
+  if(mini){
+    const main=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.697-0.121*(2*ratio-1)**4),0.289+0.348*ratio+0.031*wave(along)*(2*ratio-1),0.013+push)
+    duct(main,29,11,silver,0.016)
+    trim(grate,0.021,along=>main(along,0.379,0.018),37)
+    const lower=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.661+0.031*ratio),0.163+0.079*ratio,0.011+push)
+    duct(lower,24,3,carbon,0.008)
+    const slit=(along,ratio)=>cap(along<0.5?-1:1,-1.789+0.077*ratio,Math.abs(along*2-1)*0.258,0.007)
+    grid(inlet,26,6,slit);border(carbon,0.008,slit,24,6)
+    for(const end of [-1,1]){
+      const point=face(end,0,end<0?0.739:0.861,0.029)
+      line(silver,0.009,[point[0]-0.121,point[1],point[2]],[point[0]+0.121,point[1],point[2]])
+      oval(silver,point,[0.042,0.042,0.011]);oval(black,[0,point[1],point[2]+end*0.008],[0.036,0.036,0.008])
+    }
+  }else{
+    const grille=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.881+0.029*ratio),0.162+0.052*(2*along-1)**6+0.309*ratio,0.013+push)
+    duct(grille,49,11,carbon,0.012)
+    const strip=(along,ratio,push=0)=>face(-1,(along*2-1)*0.536,0.562+ratio*0.143,0.016+push)
+    grid(inlet,44,11,strip);trim(stripe,0.008,along=>strip(along,0.832,0.012),38)
+    trim(white,0.005,along=>strip(along,0.471,0.009),38)
+    for(const end of [-1,1]){
+      const badge=face(end,0,end<0?0.64:0.808,0.044)
+      oval(black,badge,[0.072,0.072,0.012])
+      const mark=(east,up)=>[east,badge[1]+up,badge[2]+end*0.012]
+      trim(silver,0.004,around=>mark(0.066*Math.cos(Math.PI*2*around),0.066*Math.sin(Math.PI*2*around)),38)
+      for(const side of [-1,1]){
+        line(silver,0.005,mark(0,0.003),mark(side*0.024,0.057));line(silver,0.005,mark(0,-0.011),mark(side*0.021,-0.056))
+        line(silver,0.005,mark(side*0.021,-0.056),mark(side*0.054,0.035))
+      }
+    }
+  }
+  for(const side of [-1,1]){
+    if(mini){
+      if(low)grid(black,91,18,(along,ratio)=>pillar(side,mix(-0.689,1.816,along),ratio,0.005))
+      trim(carbon,0.025,along=>roof(side,mix(-0.283,1.647,along),1,0.004),53)
+      trim(silver,0.007,along=>pillar(side,mix(-0.661,1.772,along),0.993,0.011),57)
+    }
+    const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?(mini?0.013:0.009):0)
+    grid(glass,77,24,window);border(black,0.012,window,68,23)
+    for(const edge of mini?[0.437]:[0.227,0.988])grid(black,7,22,(along,ratio)=>pillar(side,edge+0.098*along+0.042*ratio,0.046+0.919*ratio,0.023))
+    trim(mini?black:paint,0.016,along=>roof(side,mix(mini?-0.682:-0.912,mini?1.794:1.943,along),0.991,0.003),63)
+    mirror(side,pillar(side,mini?-0.559:-0.627,0.921),[side*(mini?0.936:0.951),1.062,mini?-0.497:-0.551],0.94,mini?carbon:paint)
+    const edges=mini?[-0.669,0.541]:[-0.769,0.321,1.128]
+    for(const edge of edges){
+      trim(black,0.003,along=>{
+        const depth=edge>1?edge-0.219*ease((0.774-along)*2.779):edge+0.011*wave(along)
+        return wall(side,depth,mix(0.213,kit.deck(depth,1),along),0.003)
+      },32)
+      trim(black,0.003,ratio=>cap(side,edge,0.879+0.121*ratio,0.004),15)
+    }
+    trim(black,0.003,along=>wall(side,mix(edges[0],mini?0.541:0.909,along),0.213,0.004),32)
+    for(const edge of mini?[0.288]:[0.073,0.844]){
+      const level=kit.deck(edge,1)-0.062
+      trim(black,0.017,along=>wall(side,edge+0.152*along,level,0.008),13)
+      trim(mini?silver:paint,0.014,along=>wall(side,edge+0.152*along,level+0.009,0.015),13)
+    }
+    if(mini){
+      for(const end of [-1,1]){
+        const level=car.wheels?.[end<0?0:1]?.[2]??config.radius,center=end*car.base/2
+        const surround=(along,ratio)=>wall(side,center+(level+0.036+0.046*ratio)*Math.cos(along*Math.PI),level+(level+0.036+0.046*ratio)*wave(along),0.012+0.005*wave(ratio))
+        grid(carbon,52,7,surround);border(carbon,0.006,surround,49,6)
+        for(const edge of [0,1])grid(carbon,6,8,(along,ratio)=>wall(side,center+(edge*2-1)*(level+0.036+0.046*along),mix(0.142,level,ratio),0.011))
+      }
+      const head=(around,ratio,push=0)=>{
+        const turn=around*2*Math.PI,east=side*(0.574+0.137*Math.cos(turn)*ratio),height=0.745+0.139*Math.sin(turn)*ratio
+        return [east,height,-1.867+0.338*(height-0.745)+0.316*(Math.abs(east)-0.574)-push-0.037*(1-ratio**2)]
+      }
+      grid(lens,54,12,head)
+      grid(paint,54,7,(around,ratio)=>{const point=head(around,1);point[2]+=0.152*ratio;point[1]-=ratio*0.056;return point})
+      for(const [material,size,gauge] of [[silver,1,0.012],[black,0.894,0.013],[white,0.764,0.011],[silver,0.423,0.006]])trim(material,gauge,around=>head(around,size,0.011),51)
+      grid(white,32,5,(around,ratio)=>head(around,0.293*ratio,0.013))
+      const fog=(around,ratio,push=0)=>face(-1,side*(0.811+0.089*ratio*Math.cos(around*Math.PI*2)),0.335+0.067*ratio*Math.sin(around*Math.PI*2),0.013+push)
+      grid(inlet,31,5,fog);trim(silver,0.006,around=>fog(around,1),31);trim(white,0.006,around=>fog(around,0.619,0.008),28)
+      const tail=(around,ratio,push=0)=>{
+        const form=value=>Math.sign(value)*Math.abs(value)**0.59
+        return face(1,side*(0.804+0.151*ratio*form(Math.cos(around*Math.PI*2))),0.766+0.16*ratio*form(Math.sin(around*Math.PI*2)),0.014+push)
+      }
+      grid(ruby,47,9,tail);trim(black,0.011,around=>tail(around,1),46)
+      for(const index of [0,0.125,0.25,0.375])trim(red,0.009,along=>tail(index,along*1.631-0.816,0.015),21)
+      trim(red,0.007,around=>tail(around,0.881,0.009),44)
+      outlet(face(1,side*0.084,0.218,0.071),0.055,0.052)
+    }else{
+      const head=(along,ratio,push=0)=>face(-1,side*(0.431+0.544*along-0.018*ratio),0.559+0.066*along+0.111*ratio,0.019+push)
+      grid(lens,34,13,head);border(black,0.007,head,29,12)
+      trim(stripe,0.007,along=>head(along,0.814,0.011),33)
+      trim(white,0.008,along=>head(along,0.173+0.404*along**6,0.014),32)
+      for(const offset of [0.174,0.565])grid(white,12,6,(along,ratio)=>head(offset+0.216*along,0.345+ratio*0.286,0.011))
+      for(const [across,level] of [[0.751,0.293],[0.642,0.293],[0.697,0.349],[0.751,0.405],[0.642,0.405]])oval(white,face(-1,across*side,level,0.029),[0.017,0.016,0.009])
+      const tail=(along,ratio,push=0)=>face(1,side*(0.216+0.722*along),0.716+0.054*along+ratio*0.126,0.014+push)
+      grid(ruby,37,13,tail);border(black,0.007,tail,29,11)
+      trim(red,0.011,along=>tail(0.042+0.903*along,0.798,0.011),36)
+      if(!low)for(let bar=0;bar<12;bar++)trim(red,0.006,ratio=>tail(0.159+bar*0.064+0.023*ratio,0.218+0.409*ratio,0.011),7)
+      outlet(face(1,side*0.709,0.219,0.072),0.069,0.062)
+    }
+    trim(black,0.003,along=>cap(side,mix(nose+0.168,mini?-0.721:-0.911,along),0.557+0.216*along,0.003),37)
+    grid(carbon,32,8,(along,ratio)=>face(1,side*along,0.137+ratio*0.142,0.013))
+    trim(red,0.01,along=>face(1,side*(0.723+0.149*along),0.39,0.013),14)
+  }
+  const plate=(along,ratio)=>face(1,(along-0.5)*0.56,0.553+ratio*0.119,0.013)
+  grid(black,24,8,plate);border(grate,0.008,plate)
+  kit.showPlate(plate)
+}

@@ -1,0 +1,21 @@
+const assert=require('node:assert/strict')
+async function test(){
+  const {tracks,route}=await import('./catalog.js')
+  const {runningSurface,pitShoulder}=await import('./surface.js')
+  const path=route(tracks.find(track=>track.id==='IT'))
+  const surface=runningSurface(path)
+  const driver={index:0,speed:35,side:0,slip:0.5,brake:0.4,started:true,rivals:[],settings:{wet:false}}
+  const sample=()=>surface.rubber(0,0.8,false)
+  const before=sample()
+  surface.deposit(driver)
+  const after=sample()
+  assert.ok(after>before&&before>1)
+  assert.ok(surface.rubber(0,0.8,true)<1)
+  assert.equal(surface.rubber(0,12,false),1)
+  surface.deposit(driver);assert.equal(sample(),after)
+  assert.ok(surface.flush()&&!surface.flush())
+  assert.deepEqual(surface.data.slice(0,64),surface.data.slice(-64))
+  assert.ok(pitShoulder(path.track,5700,1)&&!pitShoulder(path.track,90,-1)&&!pitShoulder(path.track,250,1))
+  console.log('Groove transfer, seam, dry/wet grip and pit limits passed')
+}
+test().catch(error=>{console.error(error);process.exitCode=1})

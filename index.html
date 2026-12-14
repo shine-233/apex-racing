@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>APEX / 极点赛车</title>
+<style>STYLES</style>
+<body>
+<div id="watermark">APEX</div><canvas id="render"></canvas>
+<main id="garage">
+  <header>
+    <div class="logo"><svg width="53" height="32" viewBox="0 0 53 32"><path fill="currentColor" d="M0 31 24 1h11L11 31zm16 0L38 4l14 27H29l6-8h4l-3-5-10 13z"/></svg>APEX</div>
+    <span class="divider"></span><b>极点赛车</b>
+    <div class="push"></div>
+    <button id="control" data-icon="pad"><span id="device">手柄设置</span></button>
+    <button id="mute" title="声音" data-icon="sound"></button>
+    <button id="full" title="全屏" data-icon="full"></button>
+  </header>
+  <section id="stage">
+    <div class="info">
+      <div class="brand"><span id="maker"></span> <small id="kind"></small></div>
+      <h1 id="model"></h1><button id="pickCar">选择车辆 <span id="carCount"></span>　↗</button>
+      <div class="stats"><div><small>功率 / PS</small><strong id="hp"></strong></div><div><small>车重 / KG</small><strong id="mass"></strong></div><div><small>驱动方式</small><strong id="drive"></strong></div></div>
+      <div id="swatches"></div>
+    </div>
+    <div class="orbit"><button id="prev" title="上一辆">‹</button><button data-icon="orbit" id="inspect" title="拖动旋转，滚轮缩放">细看车身</button><button id="next" title="下一辆">›</button></div>
+  </section>
+  <section class="deck">
+    <button id="pickTrack"><div><small id="trackCount"></small><h2 id="circuit"></h2><span id="location"></span></div><canvas width="360" height="180" id="outline"></canvas><i>↗</i></button>
+    <div class="options"><button id="mode"><small>比赛模式</small><b></b><i>⇄</i></button><button id="conditions"><small>路况与辅助</small><b></b><i>↗</i></button></div>
+    <button class="primary" id="go"><span>开始驾驶</span><span class="arrow">⟶</span></button>
+  </section>
+  <footer><span id="detail"></span><div class="push"></div><button id="about">操作与数据说明</button></footer>
+</main>
+<section id="viewer" hidden>
+  <div><b id="inspectTitle"></b><div id="measure"></div></div><button id="leave">返回车库　×</button>
+  <div id="aeroModes" hidden><button data-trim="0">常规</button><button data-trim="1">DRS 减阻</button><button data-trim="-1">空气制动</button></div>
+  <nav><button data-angle="-0.94">透视</button><button data-angle="0">正面</button><button data-angle="-1.57079633">侧面</button><button data-angle="3.14159265">尾部</button><button data-angle="top">俯视</button><button id="wing" data-angle="wing">尾翼特写</button><button id="closer">＋</button><button id="further">−</button></nav>
+</section>
+<section id="hud" hidden>
+  <div class="top"><div><small id="raceName"></small><b id="lap"></b></div><div><small>本圈时间</small><strong id="timer"></strong></div><div><small>最佳单圈</small><strong id="best"></strong></div></div>
+  <div class="actions"><button title="重置 R" id="reset" data-icon="reset"></button><button title="视角 C" id="camera" data-icon="cam"></button><button title="暂停 Esc" id="pause" data-icon="pause"></button></div>
+  <canvas id="map" width="480" height="360"></canvas><div id="hint"></div><div id="toast"></div>
+  <div id="corner"></div><button id="heat" title="胎压、胎温、制动温度与磨耗 T"></button><span id="damage"></span><span id="signal" role="status"></span>
+  <div class="speed"><div id="tach"><div></div></div><div class="digits"><strong id="velocity"></strong><small>KM/H</small><b id="gear"></b></div><div class="meter"><div id="brake"></div><div id="gas"></div></div><small id="revs"></small><div id="energy"></div></div>
+  <div class="touch"><button data-key="KeyA">◀</button><button data-key="KeyD">▶</button><div class="push"></div><button data-key="KeyS">刹车</button><button data-key="KeyW">油门</button></div>
+</section>
+<section id="photo" hidden><button id="photoExit">返回暂停菜单　×</button><span id="photoInfo"></span><select id="photoLens" aria-label="拍照焦距"><option value="24">24 mm</option><option value="35" selected>35 mm</option><option value="55">55 mm</option></select><button id="photoSave">保存照片　↓</button></section>
+<dialog id="dialog"><div class="bar"><h2 id="title"></h2><button id="close" aria-label="关闭">×</button></div><div id="contents"></div></dialog>
+<template id="graphicsNotice"><dialog id="graphics" aria-labelledby="graphicsTitle"><div class="bar"><h2 id="graphicsTitle">画面中断</h2></div><div style="padding:24px"><p>正在等待浏览器恢复图形渲染。恢复后可继续操作。</p><p>长时间未恢复时可重新载入，当前比赛进度将丢失。</p><button id="reload" class="primary">重新载入游戏</button></div></dialog></template>
+<div id="loading"><div class="logo">APEX</div><span>正在装载车库…</span></div>
+<script>SCRIPT</script>
+</body></html>

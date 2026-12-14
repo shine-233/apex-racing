@@ -1,0 +1,183 @@
+import {coachkit,steel,mix,hump,wave,ease,roadInterior} from './coachkit.js'
+
+const civic={
+  body:[
+    [-2.247,0.817,0.792,0.789,0.092],[-2.174,0.873,0.827,0.837,0.086],[-1.982,0.919,0.853,0.878,0.083],
+    [-1.673,0.941,0.871,0.927,0.079],[-1.368,0.945,0.895,0.953,0.079],[-1.084,0.923,0.917,0.941,0.074],
+    [-0.749,0.893,0.931,0.938,0.066],[-0.046,0.887,0.947,0.952,0.069],[0.627,0.899,0.962,0.978,0.071],
+    [1.032,0.933,0.995,1.034,0.086],[1.373,0.945,1.017,1.063,0.083],[1.743,0.937,1.036,1.072,0.074],
+    [2.083,0.893,1.038,1.049,0.083],[2.224,0.843,1.027,1.018,0.085]
+  ],
+  roof:[[-0.966,0.897,0.736],[-0.738,1.032,0.702],[-0.405,1.255,0.653],[-0.167,1.346,0.634],[0.086,1.39,0.613],[0.368,1.405,0.609],[0.772,1.376,0.607],[1.088,1.314,0.609],[1.421,1.213,0.627],[1.766,1.101,0.648],[2.016,1.023,0.666]],
+  glass:[-0.896,-0.129,0.902,1.949],side:[-0.087,-0.881,0.868,1.662],posts:[0.263,0.989],seams:[-0.932,0.376,1.063],width:0.999,
+  floor:0.119,front:0.173,back:0.133
+}
+const fit={
+  body:[
+    [-2.008,0.706,0.688,0.716,0.077],[-1.912,0.769,0.751,0.788,0.096],[-1.697,0.814,0.809,0.86,0.098],
+    [-1.421,0.835,0.869,0.92,0.087],[-1.252,0.841,0.905,0.941,0.077],[-0.941,0.827,0.926,0.938,0.069],
+    [-0.521,0.817,0.931,0.943,0.074],[-0.067,0.821,0.953,0.957,0.076],[0.401,0.827,0.972,0.984,0.079],
+    [0.891,0.84,1.002,1.022,0.083],[1.264,0.847,1.037,1.048,0.082],[1.667,0.834,1.058,1.062,0.085],
+    [1.891,0.811,1.041,1.034,0.076],[1.999,0.754,1.016,1.004,0.072]
+  ],
+  roof:[[-1.359,0.851,0.673],[-1.147,1.012,0.657],[-0.866,1.199,0.632],[-0.552,1.381,0.602],[-0.312,1.471,0.583],[-0.064,1.514,0.574],[0.331,1.536,0.577],[0.891,1.525,0.593],[1.324,1.487,0.619],[1.617,1.442,0.633],[1.793,1.314,0.648],[1.952,1.024,0.673]],
+  glass:[-1.243,-0.282,1.572,1.932],side:[-0.241,-1.061,1.381,1.784],posts:[0.239,1.017],seams:[-0.806,0.292,0.973],width:0.91,
+  floor:0.144,front:0.181,back:0.123
+}
+const corolla={
+  body:[
+    [-2.272,0.757,0.719,0.743,0.081],[-2.178,0.818,0.764,0.793,0.079],[-1.932,0.866,0.812,0.859,0.082],
+    [-1.638,0.886,0.841,0.91,0.084],[-1.344,0.888,0.872,0.941,0.074],[-1.035,0.872,0.912,0.948,0.076],
+    [-0.732,0.858,0.932,0.952,0.083],[-0.152,0.854,0.951,0.969,0.071],[0.464,0.866,0.974,0.997,0.077],
+    [1.056,0.885,1.008,1.037,0.079],[1.352,0.89,1.042,1.066,0.076],[1.748,0.883,1.067,1.069,0.078],
+    [2.106,0.858,1.064,1.049,0.082],[2.257,0.809,1.059,1.028,0.091]
+  ],
+  roof:[[-1.083,0.896,0.688],[-0.821,1.054,0.668],[-0.519,1.242,0.638],[-0.281,1.346,0.623],[-0.04,1.407,0.606],[0.271,1.434,0.595],[0.568,1.422,0.607],[0.863,1.375,0.613],[1.173,1.286,0.623],[1.518,1.151,0.644],[1.829,1.037,0.657]],
+  glass:[-1.004,-0.163,0.858,1.732],side:[-0.108,-0.927,0.819,1.489],posts:[0.221,0.942],seams:[-0.944,0.314,1.025],width:0.956,
+  floor:0.143,front:0.183,back:0.125
+}
+
+export function compact(config){
+  const {car,paint,glass,black,silver,red,white}=config
+  const sport=car.id===55,city=car.id===58,spec=sport?civic:city?fit:corolla
+  const [front,header,rear,base]=spec.glass,[upper,lower,upperTail,lowerTail]=spec.side
+  const windowUV=(along,ratio)=>[mix(mix(upper,lower,ratio)+0.055*ratio**6,mix(upperTail,lowerTail,ratio)-0.061*ratio**7,along),mix(0.061,0.942-(city?0.07:0.174)*along**7,ratio)]
+  const interior=roadInterior(config,windowUV,81,25)
+  const kit=coachkit(config,{...spec,
+    ...interior,
+    crease:(depth,ratio)=>0.013*hump((ratio-0.281-0.178*(depth+2.093))*26)*hump((depth+1.584)/0.599),
+    scallop:(depth,level)=>hump(depth/1.618)*(0.017*hump((level-0.824-0.039*depth)*36)-0.032*hump((level-0.459-0.041*depth)*6.2)+0.01*hump((level-0.276-0.038*depth)*24)),
+    fascia:(end,level)=>end<0?0.018*hump((level-0.418)*9)-0.039*hump((level-0.27)*8):0.032*hump((level-0.446)*8.221)-0.028*hump((level-0.683)*7.218)
+  })
+  const {carbon,grate,inlet,lens,grid,trim,oval,block,border,duct,outlet,cap,wall,face,cabin,mirror,nose,tail}=kit
+  const ruby=steel(0x7a0b16,0.491,0.173),smoke=steel(0x293038,0.68,0.143),amber=steel(0xd56d11,0.274,0.193)
+  const {roof,pillar}=cabin(spec.roof,[[spec.roof[0][0],front,black],[front,header,glass],[header,header+0.034,black],[header+0.034,rear,paint],[rear,rear+0.032,black],[rear+0.032,base,glass],[base,spec.roof.at(-1)[0],paint]],depth=>0.211*hump((depth-front)*2.543)-(city?0.086:0.119)*hump((depth-base+0.211)*2.353),depth=>0.889-(city?0.016:0.105)*ease((depth-1.139)/0.68),0.052)
+  interior.fit(kit,roof,pillar)
+  const plate=(along,ratio)=>face(1,0.576*(along-0.5),(sport?0.446:0.584)+0.156*ratio,0.021)
+  grid(black,31,7,plate);border(smoke,0.009,plate)
+  kit.showPlate(plate)
+  if(sport){
+    const lowerGrille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.709-0.102*ratio),0.159+0.289*ratio,0.014+push)
+    duct(lowerGrille,43,11,carbon,0.016)
+    const upperGrille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.367+0.116*ratio),0.531+0.205*ratio,0.016+push)
+    duct(upperGrille,28,7,black,0.01)
+    const vent=(along,ratio)=>cap(along<0.5?-1:1,-1.729+0.253*ratio,Math.abs(2*along-1)*(0.326-0.062*ratio),0.009)
+    grid(inlet,48,19,vent);border(carbon,0.012,vent,43,13)
+    for(let index=1;index<=4;index++)trim(grate,0.008,along=>vent(along,index/5),35)
+    const wing=(along,ratio,under=false)=>{
+      const across=2*along-1
+      return [0.769*across,1.279+0.036*ratio+0.025*across**4-0.016*wave(ratio)-(under?0.012+0.018*wave(ratio):0),2.015+0.224*ratio-0.067*across**2]
+    }
+    for(const under of [true,false])grid(carbon,63,16,(along,ratio)=>wing(along,ratio,under))
+    border(carbon,0.009,wing,59,14)
+    const diffuser=(along,ratio)=>face(1,2*along-1,0.121+0.224*ratio+0.079*(2*along-1)**4,0.021)
+    grid(carbon,67,13,diffuser);border(carbon,0.012,diffuser,61,12)
+    for(const offset of [-0.161,0,0.161])outlet(face(1,offset,0.236,0.084),offset?0.058:0.07,offset?0.058:0.07)
+  }else if(city){
+    const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.572+0.044*wave(ratio)),0.219+0.144*ratio,0.01+push)
+    duct(grille,27,6,black,0.01)
+    for(const level of [0.271,0.623])trim(smoke,0.008,along=>grille(along,level,0.011),32)
+    const brow=(along,ratio)=>face(-1,0.569*(2*along-1),0.549+0.046*ratio+0.032*(2*along-1)**2,0.012)
+    grid(black,49,6,brow);trim(smoke,0.006,along=>brow(along,1),43)
+    const visor=(along,ratio)=>{
+      const across=along*2-1,point=roof(across<0?-1:1,1.534,Math.abs(across),0.011)
+      point[1]-=0.025*ratio;point[2]+=0.219*ratio;return point
+    }
+    grid(paint,51,13,visor);border(paint,0.012,visor,47,11)
+    trim(red,0.009,along=>visor(0.313+along*0.374,1),26)
+    if(config.low)trim(black,0.011,along=>roof(-1,1.891-0.032*along,0.017+0.621*along,0.018),22)
+    outlet(face(1,-0.687,0.22,0.043),0.034,0.033)
+  }else{
+    const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.811-0.285*ratio+0.038*wave(ratio)),0.173+0.373*ratio,0.014+push)
+    duct(grille,43,13,black,0.011)
+    for(let slat=1;slat<=7;slat++)trim(smoke,0.007,along=>grille(along,slat/8,0.008),37)
+    const brow=(along,ratio)=>face(-1,(2*along-1)*0.539,0.581+0.056*ratio+0.039*(2*along-1)**2,0.015)
+    grid(black,45,7,brow);trim(silver,0.007,along=>brow(along,0),41)
+    trim(silver,0.008,along=>face(1,0.696*(2*along-1),0.863-0.023*wave(along),0.013),41)
+    outlet(face(1,0.739,0.226,0.044),0.046,0.039)
+  }
+  for(const end of [-1,1]){
+    const center=end<0?(sport?0.646:city?0.586:0.618):(sport?0.871:city?0.832:0.895)
+    const badge=(across,level)=>face(end,across*0.073,center+level*0.056,0.039)
+    if(sport||city){
+      const badgeRing=(around,ratio)=>{
+        const angle=around*2*Math.PI,shape=value=>Math.sign(value)*Math.abs(value)**0.518
+        return badge(ratio*shape(Math.cos(angle)),ratio*shape(Math.sin(angle)))
+      }
+      grid(sport?ruby:smoke,39,8,badgeRing);trim(silver,0.005,around=>badgeRing(around,1),36)
+      for(const side of [-1,1])trim(silver,0.008,ratio=>badge(side*(0.397+0.121*ratio),-0.711+1.412*ratio),11)
+      trim(silver,0.006,along=>badge((2*along-1)*0.438,0.089*wave(along)),11)
+    }else for(const [wide,high,offset] of [[1,0.854,0],[0.275,0.742,0],[0.826,0.367,0.284]])trim(silver,0.006,around=>badge(wide*Math.cos(around*2*Math.PI),offset+high*Math.sin(around*2*Math.PI)),33)
+  }
+  for(const side of [-1,1]){
+    const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(config.low?0.009:0)+push)
+    grid(glass,81,25,window);border(black,0.013,window,61,21)
+    trim(sport?black:silver,0.005,along=>window(along,0.989,0.008),48)
+    trim(paint,0.015,along=>roof(side,mix(front,upperTail+0.291,along),0.991,0.003),55)
+    trim(black,0.006,along=>roof(side,mix(front,header,along),0.951,0.004),34)
+    for(const [index,depth] of spec.posts.entries()){
+      const post=(along,ratio)=>{
+        if(!index)return pillar(side,depth+0.117*along+0.042*ratio,0.061+ratio*0.879,0.016)
+        const start=Math.min(upperTail-0.106,depth),end=depth+0.211
+        const head=mix(upper,lower,ratio)+0.055*ratio**6,tailEdge=mix(upperTail,lowerTail,ratio)-0.061*ratio**7
+        return window((mix(start,end,ratio)+0.053*along-head)/(tailEdge-head),ratio,0.007)
+      }
+      grid(black,9,23,post);border(black,0.005,post,7,17)
+    }
+    if(city)trim(black,0.018,ratio=>pillar(side,-0.227-0.398*ratio,0.067+0.859*ratio,0.019),21)
+    mirror(side,pillar(side,city?-0.603:-0.704,0.884),[side*spec.width,city?1.079:1.049,city?-0.551:-0.636],city?0.888:0.97,sport?carbon:paint)
+    for(const [index,depth] of spec.seams.entries()){
+      const lowerDepth=depth-(index===2?0.341:index===1?0.071:0.017)
+      trim(black,0.003,ratio=>wall(side,mix(lowerDepth,depth,ratio)+0.023*wave(ratio),0.226+(city?0.643:0.626)*ratio+0.044*depth*ratio,0.004),32)
+      trim(black,0.003,ratio=>cap(side,depth,0.891+ratio*0.109,0.003),17)
+    }
+    trim(black,0.003,along=>wall(side,mix(spec.seams[0]-0.017,spec.seams[2]-0.341,along),0.226,0.003),37)
+    for(const seam of spec.seams.slice(1)){
+      const handle=(along,push)=>wall(side,seam-0.303+0.158*along,0.791+0.049*seam+0.014*wave(along),push)
+      trim(black,0.016,along=>handle(along,0.011),14);trim(paint,0.014,along=>handle(along,0.021),14)
+    }
+    if(city){
+      const head=(around,ratio,lift=0)=>{
+        const angle=around*2*Math.PI,span=ratio*Math.sin(angle)
+        return cap(side,-1.854+0.146*ratio*Math.cos(angle)+0.069*span,0.756+0.179*span,0.009+lift)
+      }
+      grid(lens,45,19,head);trim(black,0.009,around=>head(around,1),41)
+      trim(white,0.012,around=>head(0.035+0.789*around,0.813,0.011),35)
+      oval(silver,head(0.031,0.074,0.016),[0.073,0.017,0.066]);oval(white,head(0.483,0.063,0.028),[0.051,0.014,0.04])
+      oval(black,face(-1,side*0.779,0.294,0.016),[0.081,0.058,0.036]);oval(white,face(-1,side*0.779,0.294,0.048),[0.039,0.032,0.014])
+    }else{
+      const eye=(along,ratio,push=0)=>face(-1,side*(0.427+0.543*along+0.014*ratio),0.602+0.048*along+(sport?0.116:0.091)*ratio-(sport?0:0.054)*wave(along),0.017+push)
+      grid(lens,38,13,eye);border(black,0.008,eye,31,12)
+      trim(white,0.009,along=>eye(along,0.88,0.011),31)
+      trim(white,0.008,ratio=>eye(0.083+0.166*ratio,0.856-0.697*ratio,0.011),12)
+      for(let element=0;element<5;element++){
+        const center=eye(0.307+element*0.129,0.448,0.014)
+        oval(silver,center,[0.028,0.029,0.014]);oval(white,[center[0],center[1],center[2]-0.011],[0.019,0.019,0.009])
+      }
+      const corner=(along,ratio,push=0)=>face(-1,side*(0.723+0.208*along+(sport?-0.078:0.018)*ratio),0.194+0.036*along+(sport?0.279:0.224)*ratio,0.012+push)
+      duct(corner,7,8,carbon,0.009)
+      trim(sport?grate:white,0.012,along=>corner(along,0.311,0.014),18)
+    }
+    trim(black,0.003,along=>cap(side,mix(nose,front,along),0.497+0.217*along,0.003),36)
+    const lamp=(along,ratio,push=0)=>face(1,side*((sport?0.23:0.388)+(sport?0.744:0.586)*along),0.773+0.036*along+0.047*wave(along)+(sport?0.133:0.147)*ratio,0.015+push)
+    grid(ruby,41,16,lamp);border(black,0.007,lamp,34,14)
+    trim(red,0.011,along=>lamp(along,0.837,0.009),31)
+    trim(red,0.009,along=>lamp(0.199+0.746*along,0.173,0.011),26)
+    trim(red,0.009,ratio=>lamp(0.943,0.173+0.664*ratio,0.011),12)
+    trim(white,0.008,along=>lamp(0.283+0.403*along,0.517,0.01),17)
+    oval(amber,lamp(0.84,0.493,0.011),[0.041,0.022,0.014])
+    const sideLamp=(along,ratio)=>wall(side,mix(tail-(city?0.212:0.369),tail,along),0.899-0.083*along+0.126*ratio,0.009)
+    grid(ruby,26,13,sideLamp);trim(red,0.009,along=>sideLamp(along,0.759),23)
+    trim(red,0.009,along=>face(1,side*(0.71+0.196*along),0.342+0.037*along,0.011),19)
+    if(sport){
+      const support=(along,ratio,push=0)=>[side*(0.481+push),1.016+ratio*0.259,1.933+0.123*ratio+along*(0.149-0.071*ratio)]
+      for(const offset of [-0.011,0.011])grid(carbon,17,19,(along,ratio)=>support(along,ratio,offset))
+      for(const edge of [0,1])trim(carbon,0.011,ratio=>support(edge,ratio),18)
+      const tab=(along,ratio)=>[side*0.771,1.218+0.102*ratio+0.025*along,1.956+0.229*along-0.027*ratio]
+      grid(carbon,17,11,tab);border(carbon,0.008,tab,17,11)
+      const slat=(along,ratio)=>wall(side,-0.994+0.074*along+0.043*ratio,0.281+0.394*ratio,0.013)
+      grid(inlet,9,26,slat);border(carbon,0.007,slat,9,19)
+      for(const offset of [0.382,0.592,0.763])block(carbon,face(1,side*offset,0.211,-0.051),[0.014,0.183,0.206]).rotation.x=-0.241
+    }
+  }
+}

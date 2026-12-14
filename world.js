@@ -1,0 +1,821 @@
+import * as T from 'three'
+import {add,texture} from './models.js'
+import {skyDome,pavement,fenceMap,generator} from './materials.js'
+import {surroundings} from './scenery.js'
+import {terrain} from './terrain.js'
+import {foliage} from './foliage.js'
+import {landmarks} from './landmarks.js'
+import {trackside} from './trackside.js'
+import {runningSurface,pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roadHeight,concreteWall,guardrailPaint} from './surface.js'
+import {raisedKerb} from './tyres.js'
+import {gridPosition} from './grid-position.js'
+import {roadWater} from './reflections.js'
+import {Reflector} from 'three/addons/objects/Reflector.js'
+
+const studioMap=texture(2048,1024,ctx=>{
+  const gradient=ctx.createLinearGradient(0,0,0,1024)
+  for(const [position,color] of [[0,'#354253'],[0.34,'#8093a7'],[0.465,'#191e2c'],[0.51,'#111622'],[0.56,'#8a8f9c'],[1,'#222432']])gradient.addColorStop(position,color)
+  ctx.fillStyle=gradient;ctx.fillRect(0,0,2048,1024)
+  ctx.fillStyle='#fff'
+  for(let col=0;col<4;col++){
+    ctx.fillRect(col*512+17,133,440,120);ctx.fillRect(col*512+17,271,440,16)
+    ctx.fillRect(col*512+67,383,382,27);ctx.fillRect(col*512+469,318,24,170)
+  }
+})
+studioMap.mapping=T.EquirectangularReflectionMapping
+
+export function showroom(){
+  const scene=new T.Scene();scene.environment=studioMap;scene.environmentIntensity=1.36
+  const light=new T.DirectionalLight(0xfff6e9,1.63);light.position.set(3,8,-4);scene.add(light)
+  light.castShadow=true;light.shadow.mapSize.set(2048,2048)
+  Object.assign(light.shadow.camera,{left:-3.5,right:3.5,top:3.5,bottom:-3.5,near:3,far:16})
+  light.shadow.camera.updateProjectionMatrix();light.shadow.normalBias=0.003;light.shadow.bias=-0.00021
+  const rim=new T.DirectionalLight(0xb9d7ff,1.72);rim.position.set(-4,4,3);scene.add(rim)
+  scene.add(new T.HemisphereLight(0xfafcff,0x777f89,1.1))
+  const floor=texture(1024,1024,ctx=>{
+    const fade=ctx.createRadialGradient(512,512,20,512,512,510)
+    fade.addColorStop(0,'#33405385');fade.addColorStop(0.58,'#4c586833');fade.addColorStop(1,'#63739400')
+    ctx.fillStyle=fade;ctx.fillRect(0,0,1024,1024)
+  })
+  const ground=add(scene,new T.PlaneGeometry(14,13),new T.MeshBasicMaterial({map:floor,transparent:true,depthWrite:false}),0,0,0)
+  ground.rotation.x=-Math.PI/2;ground.renderOrder=-4
+  const shadow=add(scene,new T.PlaneGeometry(11,11),new T.ShadowMaterial({opacity:0.21,depthWrite:false}),0,0.001,0)
+  shadow.rotation.x=-Math.PI/2;shadow.receiveShadow=true;shadow.renderOrder=-2
+  const mirror=new Reflector(new T.PlaneGeometry(16,16),{textureWidth:768,textureHeight:512,multisample:0,shader:{
+    ...Reflector.ReflectorShader,fragmentShader:`
+      uniform sampler2D tDiffuse;
+      varying vec4 vUv;
+      void main(){
+        vec2 coord=vUv.xy/vUv.w;
+        vec4 sum=vec4(0.);
+        for(int index=0;index<24;index++){
+          float angle=float(index)*2.39996;
+          vec2 delta=vec2(cos(angle)*0.0027,sin(angle)*0.0055)*sqrt(float(index));
+          sum+=texture2D(tDiffuse,coord+delta);
+        }
+        sum/=24.;
+        gl_FragColor=vec4(sum.rgb/max(sum.a,0.001),sum.a*0.175);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  }})
+  mirror.rotation.x=-Math.PI/2;mirror.position.y=0.002;mirror.renderOrder=-3
+  mirror.material.transparent=true;mirror.material.depthWrite=false
+  scene.add(mirror);scene.userData.mirror=mirror
+  return scene
+}
+
+function generateEnvironment(){
+  const grid=texture(1024,128,ctx=>{
+    for(let row=0;row<4;row++)for(let col=0;col<32;col++){
+      ctx.fillStyle=(row+col)%2?'#dadad4':'#37383a';ctx.fillRect(col*32,row*32,32,32)
+    }
+    for(let line=0;line<5900;line++){
+      const across=(line*557.4527)%1024,depth=(line*31.72481)%128
+      ctx.fillStyle=line%2?'#433e3c2b':'#ffffff0f';ctx.fillRect(across,depth,1,1+line%4)
+    }
+    for(const start of [238,455,590,785]){
+      for(let line=0;line<44;line++){
+        ctx.fillStyle='#292b2d19';ctx.fillRect(start+Math.sin(12.7*line)*18,0,0.6+line%3,128)
+      }
+    }
+  })
+  const boardFace=value=>texture(768,480,ctx=>{
+    const random=generator(5162+value)
+    ctx.scale(2,2)
+    const backing=ctx.createLinearGradient(0,0,19,239)
+    for(const [stop,shade] of [[0,'#d7dad8'],[0.06,'#f7f8f5'],[0.73,'#edefec'],[1,'#c7c3b7']])backing.addColorStop(stop,shade)
+    ctx.fillStyle=backing;ctx.fillRect(0,0,384,240)
+    ctx.fillStyle='#14171d';ctx.strokeStyle=ctx.fillStyle;ctx.lineWidth=7;ctx.strokeRect(8,8,368,224)
+    ctx.textAlign='center';ctx.font='900 174px Arial';ctx.fillText(value,192,183,342)
+    for(let row=0;row<240;row+=3){
+      ctx.fillStyle=row%2?'#6a74790e':'#ffffff18'
+      ctx.fillRect(0,row,384,0.61)
+    }
+    for(const east of [21,363])for(const up of [21,219]){
+      const fastener=ctx.createRadialGradient(east-1,up-1,0,east,up,3.7)
+      fastener.addColorStop(0,'#f1f3f0');fastener.addColorStop(0.52,'#9fa6a7');fastener.addColorStop(1,'#373f45')
+      ctx.fillStyle=fastener;ctx.beginPath();ctx.arc(east,up,3.7,0,Math.PI*2);ctx.fill()
+      ctx.fillStyle='#202d34';ctx.fillRect(east-1.7,up-0.42,3.4,0.84)
+    }
+    for(let speck=0;speck<970;speck++){
+      const size=0.31+random()**3*1.64
+      ctx.fillStyle=speck%6?'#604a3241':'#19212655'
+      ctx.fillRect(random()*384,240-110*random()**3,size,size*0.72)
+    }
+  })
+  return {sky:skyDome(),asphalt:pavement(),grass:pavement(true),chain:fenceMap(),grid,boards:[50,100,150].map(boardFace),boardFace}
+}
+let environment
+const flat=(color,map=null)=>new T.MeshLambertMaterial({color,map,side:T.DoubleSide})
+
+function bakuAsphalt(path){
+  const turns=path.track.landmarks
+  const repairs=[
+    [turns[1].exit+83,-1,51,2.9],[turns[3].entry-35,-1,31,2.1],
+    [turns[6].exit+61,-1,41,2.7],[turns[11].distance,1,25,2.3],
+    [turns[13].distance,-1,37,2.8],[turns[13].exit+102,-1,59,3.1],
+    [turns[17].distance,-1,48,2.4]
+  ]
+  return repairs.map(([station,side,length,width])=>{
+    const span=path.get(Math.round(station/path.step)).width
+    const center=side*(span-.44-width/2)
+    return `if(abs(repairStation-${station.toFixed(3)})<${(length/2+.36).toFixed(3)}){
+      vec2 delta=vec2((trackUV.x*2.-1.)*${span.toFixed(3)}-(${center.toFixed(3)}),repairStation-${station.toFixed(3)});
+      vec2 border=abs(delta)-vec2(${(width/2).toFixed(3)},${(length/2).toFixed(3)});
+      float aggregate=texture2D(map,vMapUv*2.64).r;
+      float edge=max(border.x,border.y)+.013*sin(delta.y*19.)+.026*sin(delta.y*3.6)+.23*(aggregate-.092);
+      float blend=max(.009,fwidth(repairStation)*.16);
+      newTarmac=1.-smoothstep(-blend,blend,edge);
+      float joint=1.-smoothstep(0.,.042+blend,abs(edge+.008));
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.70,.72,.76)+.4*aggregate,newTarmac)*(1.-.38*joint);
+    }`
+  }).join('\n')
+}
+
+function montereyGravel(wet){
+  const random=generator(1957)
+  const map=texture(512,512,context=>{
+    const pixels=context.createImageData(512,512)
+    for(let row=0;row<512;row++)for(let column=0;column<512;column++){
+      const index=(row*512+column)*4
+      const comb=column*.27+Math.sin(row*.037)*.58
+      const value=156+Math.sin(comb)*12+Math.sin(column*.049)*8+(random()-random())*57
+      pixels.data[index]=value+20;pixels.data[index+1]=value+3;pixels.data[index+2]=value-25;pixels.data[index+3]=255
+    }
+    context.putImageData(pixels,0,0)
+    for(let pebble=0;pebble<13870;pebble++){
+      const left=random()*512,top=random()*512,size=.6+random()**2*3.6
+      context.fillStyle='#51372683';context.fillRect(left,top+.9,size,size*.71)
+      context.fillStyle=pebble%3?'#e9d8b99d':'#817465aa';context.fillRect(left,top,size,size*.64)
+    }
+  })
+  map.wrapS=map.wrapT=T.RepeatWrapping
+  return new T.MeshStandardMaterial({map,color:wet?0xbcb7b3:0xffffff,bumpMap:map,bumpScale:.019,roughness:wet?.73:.97,side:T.DoubleSide})
+}
+
+function daytonaWall(length){
+  const random=generator(1959)
+  const map=texture(128,2048,ctx=>{
+    ctx.fillStyle='#f3f3f1';ctx.fillRect(0,0,128,2048)
+    for(let start=0;start<2048;start+=512){
+      ctx.fillStyle='#8f9697';ctx.fillRect(0,start,128,2)
+      ctx.fillStyle='#c2c3bc';ctx.fillRect(0,start+2,128,2)
+      for(const height of [24,53,81,111])for(const shift of [9,502]){
+        ctx.fillStyle='#858985';ctx.fillRect(height,start+shift,3,3)
+        ctx.fillStyle='#d4d3c6';ctx.fillRect(height,start+shift,2,2)
+      }
+    }
+    for(let rub=0;rub<12;rub++){
+      const station=random()*2048,level=23+random()*55,travel=random()*243+61
+      const rise=random()*24-12
+      for(let streak=0;streak<27;streak++){
+        const start=level+random()*12
+        ctx.strokeStyle=streak%4?'#221f1f13':'#58535134';ctx.lineWidth=.53+random()*1.6
+        ctx.beginPath();ctx.moveTo(start,station+random()*travel*.43)
+        ctx.quadraticCurveTo(start+rise*.29,station+travel*.58,start+rise,station+travel*(.7+.3*random()));ctx.stroke()
+      }
+    }
+    for(let speck=0;speck<9300;speck++){
+      ctx.fillStyle=speck%2?'#59575034':'#ffffff85'
+      ctx.fillRect(random()*128,random()*2048,1,1+random()*3)
+    }
+  })
+  map.wrapT=T.RepeatWrapping;map.repeat.x=length/1.338
+  const material=flat(0xffffff,map)
+  material.vertexColors=true
+  material.addEventListener('dispose',()=>map.dispose())
+  return material
+}
+
+function eifelRunoff(wet){
+  const random=generator(1970)
+  const map=texture(512,512,ctx=>{
+    ctx.fillStyle='#5b623d';ctx.fillRect(0,0,512,512)
+    for(let row=-1;row<=16;row++)for(let column=-1;column<=16;column++){
+      const left=column*32,top=row*32
+      ctx.beginPath();ctx.moveTo(left+1,top+1)
+      for(const [across,along] of [[10,1],[17,6],[24,1],[31,1],[31,9],[38,16],[31,23],[31,31],[24,31],[17,36],[10,31],[1,31],[1,23],[8,16],[1,9]])ctx.lineTo(left+across,top+along)
+      ctx.closePath();ctx.fillStyle=`hsl(44 8% ${40+random()*16}%)`;ctx.fill()
+      ctx.strokeStyle='#27231991';ctx.lineWidth=1.5;ctx.stroke()
+      if(random()<.86){
+        ctx.fillStyle=random()<.5?'#474b2d':'#6d7841';ctx.fillRect(left+11,top+10,15,12)
+      }
+    }
+    for(let speck=0;speck<14600;speck++){
+      ctx.fillStyle=speck%2?'#1c212144':'#c5c78a62'
+      ctx.fillRect(random()*512,random()*512,1+random()*2,1+random()*4)
+    }
+  })
+  map.wrapS=map.wrapT=T.RepeatWrapping
+  const pavers=flat(wet?0x8b948c:0xf6f3e6,map)
+  pavers.addEventListener('dispose',()=>map.dispose())
+  return pavers
+}
+
+function sartheRoad(scene,path,asphalt,wet){
+  const {track,step,get}=path
+  const [,,,,,tertre,first,firstExit,second,secondExit,kink,mulsanne,indianapolis,,arnage,porsche]=track.landmarks
+  const sections=[
+    [tertre.exit+12,first.entry-18],[firstExit.exit+92,second.entry-18],[secondExit.exit+107,mulsanne.entry-20],
+    [mulsanne.exit+31,indianapolis.entry-10],[arnage.exit+56,porsche.entry-140]
+  ]
+  const vertices=[],indices=[],colors=[],color=new T.Color(),random=generator(338)
+  function corner(distance,lateral){
+    const sample=distance/step,index=Math.floor(sample),first=get(index),second=get(index+1),ratio=sample-index
+    const start=first.width*lateral,end=second.width*lateral
+    vertices.push(
+      T.MathUtils.lerp(first.x+first.rx*start,second.x+second.rx*end,ratio),
+      T.MathUtils.lerp(first.y-first.bank*start,second.y-second.bank*end,ratio)+.012,
+      T.MathUtils.lerp(first.z+first.rz*start,second.z+second.rz*end,ratio)
+    )
+    colors.push(color.r,color.g,color.b)
+  }
+  function stripe(from,to,offset,span,paint=3,gap=0,shade=0xd4d2ca){
+    for(let station=from;station<to;station+=paint+gap){
+      const end=Math.min(to,station+paint)
+      color.setHex(shade).multiplyScalar((.76+random()*.23)*(wet ? .77 : 1))
+      for(let index=Math.floor(station/step);index*step<end;index++){
+        const head=Math.max(station,index*step),stop=Math.min(end,(index+1)*step),base=vertices.length/3
+        if(head>=stop)continue
+        corner(head,offset-span/2);corner(head,offset+span/2)
+        corner(stop,offset-span/2);corner(stop,offset+span/2)
+        indices.push(base,base+1,base+2,base+1,base+3,base+2)
+      }
+    }
+  }
+  function mergeArrow(station,offset){
+    color.setHex(0xbbb9b1).multiplyScalar(wet ? .75 : 1)
+    const base=vertices.length/3
+    for(let section=0;section<=16;section++){
+      const progress=section/16,across=offset+.132*progress*progress
+      const reach=.009+.014*progress
+      corner(station+4.5*progress,across-reach);corner(station+4.5*progress,across+reach)
+      if(section===0)continue
+      const end=base+section*2
+      indices.push(end-2,end-1,end,end-1,end+1,end)
+    }
+    const tip=vertices.length/3
+    corner(station+4.57,offset+.065);corner(station+4.09,offset+.178);corner(station+5.74,offset+.235)
+    indices.push(tip,tip+1,tip+2)
+  }
+  for(const [index,[start,end]] of sections.entries()){
+    const split=index===0?start+293:index===2?kink.entry-109:null
+    for(const side of [-1,1]){
+      if(index===0)stripe(start,split,side*.939,.031,.72,.72)
+      const access=start+(end-start)*.73
+      stripe(index===0?split:start,access,side*.939,.028,3.02,3.49)
+      stripe(access,access+28,side*.939,.041,.64,.64)
+      stripe(access+28,end,side*.939,.028,3.02,3.49)
+      if(index===0)stripe(start,split,side*.965,.009,5,0,0x764b44)
+    }
+    if(index===0)stripe(start,split,0,.023)
+    if(index===2){
+      stripe(start,split,-.023,.021)
+      stripe(start,split,.023,.021,3,1.33)
+      for(const distance of [196,111,48])mergeArrow(split-distance,.042)
+      stripe(split,end,0,.023)
+    }else if(index<2){
+      const from=index===0?split:start
+      stripe(from,end,-.305,.022)
+      stripe(from,end,.305,.022,3.02,9.98)
+    }else{
+      stripe(start,end-146,0,.022,3.02,9.98)
+      stripe(end-146,end,0,.022)
+    }
+  }
+  const paint=new T.BufferGeometry()
+  paint.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  paint.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  paint.setIndex(indices);paint.computeVertexNormals()
+  const enamel=new T.MeshStandardMaterial({vertexColors:true,roughness:wet ? .33 : .82,side:T.DoubleSide})
+  const roadLines=add(scene,paint,enamel)
+  roadLines.receiveShadow=true
+  const shoulder=flat(0x939498,asphalt)
+  shoulder.color.multiplyScalar(4.15)
+  return {shoulder,contains:(_,index)=>sections.some(([start,end])=>(index+.5)*step>=start&&(index+.5)*step<end)}
+}
+
+function suzukaBanks(scene,path,offset,turf){
+  const {get,step,track}=path,wall=track.width+5.52
+  const middle=Math.round(4691/step),lower=get(Math.round(2610/step))
+  const ends=[Math.round((4691-53)/step),Math.round((4691+53)/step)]
+  const positions=[],uv=[],indices=[],strips=24
+  for(const side of [-1,1])for(const sign of [-1,1]){
+    const count=Math.abs(ends[sign>0?1:0]-middle)
+    for(let row=9;row<=count;row++){
+      const point=get(middle+sign*row)
+      for(let column=0;column<=strips;column++){
+        const across=column/strips,distance=across*(44-wall)
+        const [east,height,south]=offset(point,side*(wall+distance),-.069-across*3.751)
+        const separation=sign*((east-lower.x)*lower.rx+(south-lower.z)*lower.rz)
+        const bottom=lower.y-1.45
+        const fall=T.MathUtils.smoothstep(Math.min(row*step-27,separation-lower.width-5.3),0,15)
+        const taper=T.MathUtils.smoothstep(count-row,0,4)
+        const shape=1-Math.min(1-fall,taper)*Math.min(1,distance/(side===sign?8.4:13.4))
+        const index=positions.length/3
+        positions.push(east,T.MathUtils.lerp(bottom,height,shape),south)
+        uv.push(distance*.14,row*step*.14)
+        if(row>9&&column)indices.push(index-strips-2,index-strips-1,index-1,index-1,index-strips-1,index)
+      }
+    }
+  }
+  const slopes=new T.BufferGeometry()
+  slopes.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  slopes.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  slopes.setIndex(indices);slopes.computeVertexNormals()
+  add(scene,slopes,turf).receiveShadow=true
+  return (_,index)=>index<ends[0]||index>=ends[1]
+}
+
+function kerbSurface(){
+  const random=generator(64936)
+  const map=texture(256,768,context=>{
+    const image=context.createImageData(256,768)
+    for(let row=0;row<768;row++)for(let column=0;column<256;column++){
+      const crest=Math.exp(-((column-196)**2)/87)
+      const worn=Math.max(0,1-column/86)+.4*crest
+      const chip=random()<.019+.085*worn
+      const value=244+(random()+random()-1)*27-chip*(72+92*random())-worn*(9+random()*28)
+      const pixel=(row*256+column)*4
+      image.data[pixel]=value;image.data[pixel+1]=value;image.data[pixel+2]=value;image.data[pixel+3]=255
+    }
+    context.putImageData(image,0,0)
+    for(let count=0;count<58;count++){
+      const east=64+random()*71,along=random()*768
+      context.lineWidth=.6+random()*2.5;context.strokeStyle='#292b2e29'
+      context.beginPath();context.moveTo(east,along);context.lineTo(east-80,along+125+random()*109);context.stroke()
+    }
+    context.fillStyle='#20242765';context.fillRect(0,0,256,1.5)
+    context.fillStyle='#f4f5ec95';context.fillRect(0,1.5,256,1.5)
+  })
+  map.wrapT=T.RepeatWrapping
+  return map
+}
+
+function kerbMesh(scene,path,offset,side,material,quality,raised,paint,tiles){
+  const {count,get,track}=path,width=track.width
+  const vertices=[],colors=[],uv=[],indices=[],color=new T.Color()
+  const divisions=quality>.8?4:1
+  const profile=[[0,-.008],[0,.012],[.81,.078],[1.05,.014],[1.05,-.008]]
+  const stride=profile.length
+  const active=index=>raised(get(index),(index+count)%count)
+  function flush(){
+    if(!vertices.length)return
+    const geometry=new T.BufferGeometry()
+    geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+    geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+    geometry.setIndex(indices);geometry.computeVertexNormals()
+    geometry.computeBoundingSphere()
+    const {center,radius}=geometry.boundingSphere
+    const mesh=add(scene,geometry,material)
+    mesh.receiveShadow=true
+    const limit=(scene.fog.density>.003?590:1070)+radius
+    tiles.push({mesh,center,limit:limit**2})
+    vertices.length=colors.length=uv.length=indices.length=0
+  }
+  for(let index=0;index<count;index++){
+    if(index%128===0)flush()
+    if(!active(index))continue
+    const start=get(index),end=get(index+1)
+    const fromCut=side>0&&start.rightDrain?start.rightDrain/(2*path.step):0
+    const toCut=side>0&&end.rightDrain?end.rightDrain/(2*path.step):0
+    const first=vertices.length/3
+    color.setHex(paint(index))
+    for(let column=0;column<stride;column++){
+      const [distance,height]=profile[column],edge=side*(width+distance)
+      const from=offset(start,edge,height),to=offset(end,edge,height)
+      const shade=column===0||column===stride-1 ? .47 : 1
+      for(let row=0;row<=divisions;row++){
+        const fraction=T.MathUtils.clamp(row/divisions,fromCut,1-toCut),rise=height<0?0:Math.sin(fraction*Math.PI*2)*.008
+        const point=vertices.length/3
+        vertices.push(T.MathUtils.lerp(from[0],to[0],fraction),T.MathUtils.lerp(from[1],to[1],fraction)+rise,T.MathUtils.lerp(from[2],to[2],fraction))
+        uv.push(distance/1.05,fraction)
+        colors.push(color.r*shade,color.g*shade,color.b*shade)
+        if(!row||!column)continue
+        const prior=point-divisions-1
+        indices.push(prior-1,point-1,prior,point-1,point,prior)
+      }
+    }
+    for(const endFace of [0,divisions]){
+      const drain=endFace?toCut:fromCut
+      if(!drain&&active(index+(endFace?1:-1)))continue
+      const base=first+endFace,span=divisions+1
+      const cap=vertices.length/3
+      for(let corner=0;corner<stride;corner++){
+        const source=base+corner*span
+        vertices.push(vertices[3*source],vertices[3*source+1],vertices[3*source+2])
+        uv.push(uv[2*source],uv[2*source+1])
+        if(drain)colors.push(.19,.18,.17)
+        else colors.push(color.r*.54,color.g*.54,color.b*.54)
+      }
+      for(let corner=1;corner<stride-1;corner++){
+        if(endFace)indices.push(cap,cap+corner,cap+corner+1)
+        else indices.push(cap,cap+corner+1,cap+corner)
+      }
+    }
+  }
+  flush()
+}
+
+function stripeEnamel(){
+  const random=generator(127331),width=80,height=2048
+  const map=texture(width,height,context=>{
+    const image=context.createImageData(width,height)
+    for(let row=0;row<height;row++){
+      const roller=Math.sin(row*.071)*2.9+Math.sin(row*.48)*1.2+random()*3
+      const fade=Math.sin(row*.007)*3.2
+      for(let column=0;column<width;column++){
+        const margin=Math.min(column,width-1-column)
+        const wear=Math.max(0,1-margin/10)
+        const grain=224+roller+fade+(random()+random()-1)*31
+        const chip=random()<(wear*.097+.019)
+        const value=grain-chip*(random()*77+42)-wear*random()*63
+        const offset=(row*width+column)*4
+        image.data[offset]=value;image.data[offset+1]=value;image.data[offset+2]=value-1
+        image.data[offset+3]=margin<random()*2.5||chip&&random()<.22?0:255
+      }
+    }
+    context.putImageData(image,0,0)
+    for(let stroke=0;stroke<85;stroke++){
+      const east=random()*width,along=random()*height
+      context.strokeStyle='#23232626';context.lineWidth=.42+random()*1.17
+      context.beginPath();context.moveTo(east,along);context.lineTo(east+random()*3,along+random()*130);context.stroke()
+    }
+  })
+  map.wrapT=T.RepeatWrapping
+  return map
+}
+
+function trackPaint(map,tint,wet,rubber){
+  const enamel=new T.MeshStandardMaterial({map,color:tint,side:T.DoubleSide,alphaTest:.52,roughness:wet ? .31 : .76})
+  enamel.customProgramCacheKey=()=> 'boundary-deposit'
+  enamel.onBeforeCompile=shader=>{
+    shader.uniforms.grooves={value:rubber}
+    shader.vertexShader='attribute vec2 sampleRoad; varying vec2 paintRoad;\n'+shader.vertexShader.replace('#include <uv_vertex>','#include <uv_vertex>\npaintRoad=sampleRoad;')
+    shader.fragmentShader='uniform sampler2D grooves; varying vec2 paintRoad;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      float deposit=texture2D(grooves,paintRoad).r;
+      diffuseColor.rgb*=1.0-deposit*.67;`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor*=1.0-.23*deposit;`)
+  }
+  return enamel
+}
+
+function degnerExit(wet,race){
+  const random=generator(1682)
+  const map=texture(256,512,ctx=>{
+    ctx.fillStyle='#169566';ctx.fillRect(0,0,256,512)
+    if(race){
+      ctx.fillStyle='#fbf6eb';ctx.fillRect(0,0,79,512)
+      ctx.beginPath();ctx.moveTo(79,0);ctx.lineTo(243,0);ctx.lineTo(79,140);ctx.fill()
+      ctx.fillStyle='#2689cf';ctx.fillRect(79,0,18,512)
+      ctx.fillStyle='#d4202c';ctx.fillRect(97,0,41,256)
+      ctx.fillStyle='#fbf6eb';ctx.fillRect(97,256,41,256)
+    }else{
+      ctx.fillStyle='#f6f1e6';ctx.fillRect(0,0,161,512)
+      ctx.fillStyle='#da3433';ctx.fillRect(0,0,161,128);ctx.fillRect(0,256,161,128)
+    }
+    for(let count=0;count<24700;count++){
+      ctx.fillStyle=random()<.67?'#2223224d':'#e5e4e367'
+      ctx.fillRect(random()*256,random()*512,.5+random()*1.35,.64+random()*2.56)
+    }
+    for(let count=0;count<63;count++){
+      const east=random()*256,along=random()*512
+      ctx.strokeStyle='#151b1a22';ctx.lineWidth=.7+random()*2.4
+      ctx.beginPath();ctx.moveTo(east,along);ctx.lineTo(east+random()*3,along+random()*62);ctx.stroke()
+    }
+  })
+  map.wrapT=T.RepeatWrapping
+  const material=new T.MeshStandardMaterial({map,side:T.DoubleSide,roughness:wet ? .39 : .79})
+  material.addEventListener('dispose',()=>map.dispose())
+  return material
+}
+
+export function racetrack(path,settings){
+  environment??=generateEnvironment()
+  const {asphalt,grass,chain,grid,boards}=environment
+  const enamel=environment.enamel??=stripeEnamel()
+  const sky=path.track.id==='US7'?(environment.lowland??=skyDome(true)):environment.sky
+  const {get,points,count,step,track}=path,scene=new T.Scene(),width=track.width,wall=width+5.52
+  const {wet}=settings
+  scene.environment=sky;scene.background=sky;scene.backgroundIntensity=wet?0.43:0.86
+  scene.environmentIntensity=wet?0.44:0.69;scene.backgroundBlurriness=wet?0.11:0
+  scene.fog=new T.FogExp2(wet?0x899ca9:0x9bb0c2,wet?0.0041:0.00217)
+  const sun=new T.DirectionalLight(0xffedcf,wet?0.61:2.91)
+  const start=get(0),sunOffset=new T.Vector3(75*start.rx+31*start.rz,51,75*start.rz-31*start.rx)
+  sun.position.copy(sunOffset);sun.castShadow=true
+  sun.shadow.mapSize.set(2048,2048)
+  Object.assign(sun.shadow.camera,{left:-60,right:60,bottom:-60,top:60,near:0.5,far:220})
+  sun.shadow.camera.updateProjectionMatrix()
+  sun.shadow.normalBias=0.026;sun.shadow.bias=-0.00025
+  Object.assign(scene.userData,{sun,sunOffset})
+  scene.add(sun,sun.target,new T.HemisphereLight(wet?0xdbe6ef:0xcaddf5,0x919195,wet?1.39:1.04))
+  const road=new T.MeshStandardMaterial({map:asphalt,color:wet?0x8b91a0:0xd3d4d6,roughness:wet?0.26:0.78,bumpMap:asphalt,bumpScale:wet?0.016:0.004,side:T.DoubleSide})
+  const surface=runningSurface(path)
+  path.rubber=surface.rubber;path.deposit=surface.deposit
+  const rubberMap=new T.DataTexture(surface.data,surface.columns,surface.rows,T.RedFormat)
+  rubberMap.magFilter=rubberMap.minFilter=T.LinearFilter;rubberMap.needsUpdate=true
+  road.addEventListener('dispose',()=>rubberMap.dispose())
+  const waterLayer=wet?roadWater(path,!!settings.reflections):null
+  const shortOval=track.id==='US8'
+  const baku=track.id==='AZ',laguna=track.id==='US9'
+  road.customProgramCacheKey=()=>`grooves-${wet?'wet-'+!!settings.reflections:'dry'}-${width}-${step}-${surface.rows}-${shortOval}-${baku}`
+  road.onBeforeCompile=shader=>{
+    shader.uniforms.grooves={value:rubberMap}
+    shader.vertexShader='varying vec2 trackUV;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+      trackUV=vec2(uv.x,(uv.y*${(2*width/step).toFixed(8)}+0.5)/${surface.rows}.0);`)
+    shader.fragmentShader='uniform sampler2D grooves; varying vec2 trackUV;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      float deposit=texture2D(grooves,trackUV).r;
+      ${baku?`float repairStation=(trackUV.y*${surface.rows}.0-.5)*${step.toFixed(8)};
+      float newTarmac=0.;
+      ${bakuAsphalt(path)}`:''}
+      ${shortOval?`float station=(trackUV.y*${surface.rows}.0-.5)*${step.toFixed(8)};
+      float fromStraight=abs(mod(station+${track.length/4},${track.length/2})-${track.length/4})-${track.straight/2};
+      float inset=trackUV.x*${width*2};
+      float slab=smoothstep(-.06,.06,fromStraight)*(1.-smoothstep(10.35,10.43,inset));
+      vec2 cut=abs(fract(vec2(inset/3.46,fromStraight/4.7)+.5)-.5);
+      float joint=1.-smoothstep(.001,.005+fwidth(fromStraight)*.12,min(cut.x,cut.y));
+      vec3 cement=diffuseColor.rgb*vec3(1.41,1.38,1.33)+vec3(.066,.061,.055);
+      diffuseColor.rgb=mix(diffuseColor.rgb,cement*(1.-.24*joint),slab);`:''}
+      diffuseColor.rgb*=1.0-deposit*0.44;`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor*=1.0-0.25*deposit;
+      ${baku?'roughnessFactor*=1.-.12*newTarmac;':''}`)
+    waterLayer?.(shader)
+  }
+  const turf=track.desert?flat(0xe2ba90):flat(laguna?0xf1c184:0xd8dbd3,grass)
+  const white=flat(0xe2e1dc),steel=flat(0x87949a,asphalt),grey=flat(0x686f73),shadow=flat(0x383c42)
+  const daytona=track.id==='US7',glen=track.id==='US5',suzuka=track.id==='JP'
+  const railFace=glen||suzuka?flat(guardrailPaint(track.id)):steel,railFold=glen?flat(0x316398):suzuka?flat(0xb6bdc3):grey
+  if(glen||suzuka){
+    railFace.vertexColors=railFold.vertexColors=true
+  }
+  const railTint=glen||suzuka?index=>[0xfffdf7,0xedf1fb,0xe5edfb,0xf3f3e9,0xfffefa][Math.floor(index*step/3.8)%5]:null
+  steel.color.multiplyScalar(7.2)
+  const apron=flat(track.oval||baku?0x55545a:laguna?0x898070:track.desert?0x9a635d:0x306f5c,asphalt),ground=flat(track.desert?0xe3be8e:0x687e5c)
+  apron.color.multiplyScalar(7.7)
+  const falloff=new T.MeshBasicMaterial({color:0x141c22,side:T.DoubleSide,transparent:true,opacity:0.61,depthWrite:false,vertexColors:true})
+  const pebbles=laguna?montereyGravel(wet):flat(0xffdfae,asphalt)
+  if(!laguna)pebbles.color.multiplyScalar(2.92)
+  const pavers=track.id==='DE2'?eifelRunoff(wet):null
+  const kerbTiles=[]
+  const curb=track.oval?null:new T.MeshStandardMaterial({map:environment.kerb??=kerbSurface(),vertexColors:true,roughness:wet ? .37 : .82,side:T.DoubleSide})
+  const guide=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,opacity:0.73,depthWrite:false})
+  const fence=new T.MeshBasicMaterial({map:chain,side:T.DoubleSide,transparent:true,opacity:0.73,depthWrite:false})
+  const offset=(point,side,up)=>{
+    const span=point.width??width
+    const delta=Math.abs(side)<=width?side*span/width:side+Math.sign(side)*(span-width)
+    return [point.x+delta*point.rx,roadHeight(point,delta,wall)+up,point.z+delta*point.rz]
+  }
+  const whiteBoundary=trackPaint(enamel,0xfffefa,wet,rubberMap)
+  const yellowBoundary=daytona?trackPaint(enamel,0xffce23,wet,rubberMap):null
+  function ribbon(mat,inside,outside,low,high,repeat=12,filter=null,tint=null,across=1,project=offset){
+    const vertices=[],uv=[],indices=[],colors=[]
+    const stripe=mat===whiteBoundary||mat===yellowBoundary
+    const sampleRoad=stripe?[]:null
+    const span=stripe?1:Math.hypot(outside-inside,high-low)/repeat*across
+    const color=new T.Color()
+    for(let index=0;index<count;index++){
+      const point=get(index),next=get(index+1)
+      if(filter&&!filter(point,index))continue
+      const start=vertices.length/3,dist=index*step/repeat
+      vertices.push(...project(point,inside,low),...project(point,outside,high),...project(next,inside,low),...project(next,outside,high))
+      uv.push(0,dist,span,dist,0,dist+step/repeat,span,dist+step/repeat)
+      if(stripe){
+        const inner=(inside/width+1)*.5,outer=(outside/width+1)*.5
+        const first=(index+.5)/surface.rows,last=(index+1.5)/surface.rows
+        sampleRoad.push(inner,first,outer,first,inner,last,outer,last)
+      }
+      indices.push(start,start+1,start+2,start+1,start+3,start+2)
+      if(mat===falloff)colors.push(1,1,1,0,1,1,1,1,1,1,1,0,1,1,1,1)
+      else if(tint){color.set(tint(index));for(let vertex=0;vertex<4;vertex++)colors.push(color.r,color.g,color.b)}
+    }
+    if(!indices.length)return
+    const geo=new T.BufferGeometry();geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+    if(stripe)geo.setAttribute('sampleRoad',new T.Float32BufferAttribute(sampleRoad,2))
+    if(mat===falloff)geo.setAttribute('color',new T.Float32BufferAttribute(colors,4))
+    else if(tint)geo.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    geo.setIndex(indices);geo.computeVertexNormals()
+    const mesh=add(scene,geo,mat);mesh.receiveShadow=mat!==fence&&mat!==guide
+    return mesh
+  }
+  const pavementMesh=ribbon(road,-width,width,0,0,2*width)
+  const outsideDeck=suzuka?suzukaBanks(scene,path,offset,turf):null
+  if(suzuka){
+    const upper=get(Math.round(4691/step)),vertices=[],indices=[],colors=[]
+    const low=Math.round(2568/step),high=Math.round(2652/step)
+    for(let index=low;index<=high;index++){
+      const row=get(index)
+      for(const side of [-wall,-width,0,width,wall]){
+        const [east,up,south]=offset(row,side,.019)
+        const gap=Math.abs((east-upper.x)*upper.rx+(south-upper.z)*upper.rz)
+        const shade=1-T.MathUtils.smoothstep(gap,upper.width+3,upper.width+8.5)
+        vertices.push(east,up,south);colors.push(.039,.053,.071,shade*(settings.quality<=.8 ? .53 : .34))
+        if(index>low&&side!==-wall){
+          const point=vertices.length/3-1
+          indices.push(point-6,point-5,point-1,point-5,point,point-1)
+        }
+      }
+    }
+    const shadow=new T.BufferGeometry()
+    shadow.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+    shadow.setAttribute('color',new T.Float32BufferAttribute(colors,4));shadow.setIndex(indices)
+    add(scene,shadow,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,depthWrite:false}))
+  }
+  waterLayer?.bindRoad?.(pavementMesh.geometry)
+  pavementMesh.onBeforeRender=()=>{if(surface.flush())rubberMap.needsUpdate=true}
+  if(settings.line)ribbon(guide,-0.14,0.14,0.026,0.026,1,(_,index)=>Math.floor(index*step/2)%3!==0,index=>{
+    const speeds=settings.speeds,drop=speeds[index]-speeds[(index+Math.round(12/step))%count]
+    return drop>0.85?0xff361e:Math.abs(get(index).curve)>0.008?0xffc126:0x34e7c0
+  })
+  const panelLength=track.length/Math.round(track.length/25.6)
+  const montreal=track.id==='CA'
+  const concrete=concreteWall(track.id)
+  const speedwayWall=daytona||shortOval||concrete?daytonaWall(panelLength):null
+  const sarthe=track.id==='FR'?sartheRoad(scene,path,asphalt,wet):null
+  const wallTone=index=>[0xf2f3ef,0xf9fbfb,0xfffcf9,0xebece9,0xfafafa][Math.floor(index*step/5.8)%5]
+  for(const side of [-1,1]){
+    const edge=delta=>side*(width+delta)
+    if(daytona||shortOval){
+      if(shortOval){
+        ribbon(whiteBoundary,edge(-.185),edge(-.035),.014,.014,3.54)
+      }else if(side<0){
+        for(const start of [-.325,-.032])ribbon(yellowBoundary,edge(start),edge(start+.153),.014,.014,3.92)
+      }else{
+        ribbon(whiteBoundary,edge(-.15),edge(-.012),.014,.014,3.54)
+        for(const seam of [-1,1])ribbon(shadow,seam*width/3-.012,seam*width/3+.012,.007,.007)
+      }
+      ribbon(apron,edge(0),wall*side,-.007,-.014,2*width)
+      ribbon(falloff,(wall-.89)*side,wall*side,.014,.008)
+      ribbon(turf,wall*side,side*44,-.069,-3.82,10)
+      const top=side>0?1.244:.921,front=(wall-.075)*side,back=(wall+.42)*side
+      ribbon(speedwayWall,front,front,-.094,top,panelLength,null,wallTone)
+      ribbon(white,front,back,top,top-.025)
+      ribbon(grey,back,back,-.17,top-.025)
+      ribbon(shadow,(wall-.081)*side,(wall-.081)*side,-.06,.076)
+      if(side>0){
+        for(const level of [.31,.605,.902])ribbon(grey,wall-.082,wall-.082,level-.005,level+.005)
+        ribbon(fence,wall,wall,top,3.75,1.55)
+        ribbon(fence,wall,wall-.41,3.75,4.52,1.55)
+        for(const height of [1.65,2.34,3.02,3.72])ribbon(shadow,wall,wall,height,height+.026)
+        ribbon(shadow,wall-.41,wall-.41,4.49,4.54)
+      }
+      continue
+    }
+    ribbon(whiteBoundary,edge(-0.22),edge(-0.034),0.012,0.012,4.76,sarthe?(point,index)=>!sarthe.contains(point,index):null)
+    const pit=index=>pitShoulder(track,index*step,side)
+    ribbon(pavers?grey:apron,edge(0),edge(1.56),-0.006,-0.006,12,(point,index)=>!pit(index)&&!sarthe?.contains(point,index))
+    if(sarthe)ribbon(sarthe.shoulder,edge(0),edge(1.56),-.006,-.006,12,sarthe.contains)
+    if(suzuka&&side<0){
+      const exit=track.landmarks[8].exit,repeat=3.45
+      ribbon(degnerExit(wet,settings.race),edge(0),edge(1.56),.006,.006,repeat,(_,index)=>index*step>exit+8&&index*step<2580,null,repeat/1.56)
+    }
+    const turn=point=>!track.oval&&Math.abs(point.curve)>0.0016
+    const stripes=track.id==='FR'?[0x1765a7,0xf3c51d]:track.id==='BE'?[0xf3c51d,0xd2281e]:track.id==='GB'?[0xf2f2ef,0x252628]:[0xf2f2ef,0xe83125]
+    const paint=index=>track.id==='IT'?[0xe6322d,0xf6f6ef,0x138049][index%3]:stripes[index%2]
+    const raised=(point,index)=>raisedKerb(track,point,(index+.5)*step,side)
+    if(curb)kerbMesh(scene,path,offset,side,curb,settings.quality,raised,paint,kerbTiles)
+    if(track.id==='MC')ribbon(curb,edge(0),edge(1.05),.003,.003,1,(point,index)=>turn(point)&&!raised(point,index),paint)
+    if(laguna&&side<0)ribbon(curb,edge(0),edge(1.05),.003,.003,step,point=>point.kerbMask&4,paint)
+    ribbon(white,edge(1.49),edge(1.57),0.003,0.003,1,laguna?raised:turn)
+    const gravel=(point,index)=>pavers?point.gravelSide===side:!track.oval&&!track.city&&(Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004||suzuka&&side<0&&index*step>=2474&&index*step<2580||laguna&&(railInset(point,side)<0||railInset(get(index+1),side)<0))
+    const paved=(point,index)=>montreal&&railInset(point,side)<0&&railInset(get(index+1),side)<0
+    ribbon(track.city?grey:turf,edge(1.56),wall*side,-0.008,-0.016,5.6,(point,index)=>!gravel(point,index)&&!pit(index)&&point.paverSide!==side&&!paved(point,index))
+    if(pavers)ribbon(pavers,edge(1.56),wall*side,-.008,-.016,4.12,point=>point.paverSide===side)
+    if(pitBounds[track.id]&&side===pitSide(track.id))ribbon(flat(0xaeb2b5,asphalt),edge(0),wall*side,-0.006,-0.016,9,(_,index)=>pit(index))
+    const barrier=concrete?(point,across,height)=>offset(point,side*Math.max(width+.04,side*across-railInset(point,side)),height):offset
+    const shoulder=laguna?(point,across,height)=>Math.abs(across)===wall?barrier(point,across,height):offset(point,across,height):offset
+    ribbon(pebbles,edge(1.56),wall*side,-0.008,-0.016,2.65,(point,index)=>gravel(point,index)&&!paved(point,index),null,1,shoulder)
+    ribbon(falloff,(wall-1.03)*side,wall*side,0.014,0.008,12,null,null,1,barrier)
+    ribbon(falloff,(wall+0.13)*side,(wall+0.13)*side,1.28,0.67,12,null,null,1,barrier)
+    ribbon(track.city?grey:turf,wall*side,side*(track.city?wall+3.5:44),-0.069,-3.82,10,outsideDeck,null,1,shoulder)
+    if(concrete){
+      const front=wall*side,back=(wall+.34)*side
+      ribbon(speedwayWall,front,front,-.09,1.02,panelLength,null,wallTone,1.338/1.11,barrier)
+      ribbon(white,front,back,1.02,1.01,12,null,null,1,barrier)
+      ribbon(grey,back,back,-.15,1.01,12,null,null,1,barrier)
+      if(montreal&&side>0){
+        const exit=track.landmarks[13].exit
+        ribbon(flat(0x1272dd),edge(1.28),edge(1.47),.018,.018,12,(_,index)=>index*step>exit-8&&index*step<exit+87)
+      }
+    }else{
+      const railColor=suzuka&&side>0?index=>{
+        const paint=guardrailPaint(track.id,side,(index+.5)*step)
+        return paint===guardrailPaint(track.id)?railTint(index):paint
+      }:railTint
+      ribbon(shadow,wall*side,wall*side,-0.12,0.94)
+      for(const up of [0.135,0.429,0.723]){
+        ribbon(railFold,wall*side,(wall-0.115)*side,up-0.091,up+0.013,12,null,railColor)
+        ribbon(railFace,(wall-0.115)*side,wall*side,up+0.013,up+0.159,12,null,railColor)
+      }
+      ribbon(railFace,wall*side,wall*side,0.9,1.02,12,null,railColor)
+    }
+    const highFence=suzuka?(_,index)=>hasCatchFence(track.id,(index+.5)*step,side):null
+    ribbon(fence,wall*side,wall*side,1.02,3.75,1.55,highFence,null,1,barrier)
+    ribbon(fence,wall*side,(wall-0.41)*side,3.75,4.52,1.55,highFence,null,1,barrier)
+    ribbon(shadow,wall*side,wall*side,3.71,3.76,12,highFence,null,1,barrier)
+    ribbon(shadow,(wall-0.41)*side,(wall-0.41)*side,4.49,4.54,12,highFence,null,1,barrier)
+  }
+  function paintGround(row,lateral,forward,length,depth,material){
+    const strip=add(scene,new T.PlaneGeometry(length,depth),material,...offset(row,lateral,0.032))
+    strip.rotation.set(-Math.PI/2+row.grade,-row.yaw,-row.bank,'YZX')
+    strip.position.x+=forward*row.rz;strip.position.z-=forward*row.rx;strip.position.y+=forward*row.grade
+    strip.receiveShadow=true
+  }
+  if(daytona){
+    const point=get(0),slope=Math.hypot(1,point.bank),span=2*point.width*slope
+    const finish=add(scene,new T.PlaneGeometry(span,span/8),flat(0xffffff,grid),...offset(point,0,.031))
+    finish.rotation.set(-Math.PI/2+point.grade,-point.yaw,-Math.atan(point.bank),'YZX')
+    finish.receiveShadow=true
+  }else if(track.id==='US6'||track.id==='US4'){
+    const bricks=texture(2048,128,ctx=>{
+      const random=generator(1909)
+      ctx.fillStyle='#483934';ctx.fillRect(0,0,2048,128)
+      for(let row=0;row<8;row++)for(let column=-1;column<74;column++){
+        const left=column*28+(row%2)*14,top=row*16
+        ctx.fillStyle=`hsl(${9+random()*12} ${25+random()*16}% ${34+random()*19}%)`
+        ctx.fillRect(left+0.6,top+0.6,26.8,14.8)
+        ctx.fillStyle='#fedec34d';ctx.fillRect(left+1,top+1,26,1)
+      }
+      for(let fleck=0;fleck<24000;fleck++){
+        ctx.fillStyle=random()<0.55?'#21161752':'#fcdfbb43';ctx.fillRect(random()*2048,random()*128,1.6,1.3)
+      }
+    })
+    const span=2*(get(0).width??width)
+    paintGround(get(0),0,0,span,0.9144,flat(0xffffff,bricks))
+    for(const side of [-1,1])paintGround(get(0),0,side*0.52,span,0.105,white)
+  }else paintGround(get(0),0,0,2*(get(0).width??width),1.47,flat(0xffffff,grid))
+  if(settings.grid!==false){
+    const vertices=[],indices=[],wear=[],levels=[],triangles=[]
+    const random=generator(15243+track.index)
+    function gridEdge(station,lateral,height=0.022){
+      const sample=station/step,index=Math.floor(sample),fraction=sample-index
+      const anchor=row=>offset(row,lateral*width/(row.width??width),height)
+      const before=anchor(get(index)),after=anchor(get(index+1))
+      return before.map((value,axis)=>value+(after[axis]-value)*fraction)
+    }
+    function stripe(station,lateral,span,depth){
+      const base=vertices.length/3
+      for(const end of [-1,1])for(const side of [-1,1])vertices.push(...gridEdge(station+end*depth/2,lateral+side*span/2))
+      indices.push(base,base+1,base+2,base+1,base+3,base+2)
+    }
+    function launchMarks(station,lateral){
+      const length=3.4+random()*5.4,drift=(random()-0.5)*0.33
+      const halfTrack=0.75+random()*0.089,intensity=0.07+random()*0.23
+      for(const sign of [-1,1]){
+        const tire=lateral+sign*halfTrack
+        for(let segment=0;segment<=16;segment++){
+          const phase=segment/16,center=tire+drift*phase**2
+          const distance=station-1.41+length*phase
+          const opacity=intensity*Math.min(1,phase*9)*(1-phase)*(0.66+random()*0.34)
+          const base=wear.length/3
+          for(const across of [-0.19,-0.125,-0.035,0.071,0.13,0.19]){
+            wear.push(...gridEdge(distance,center+across,0.013))
+            levels.push(1,1,1,Math.abs(across)>0.15?0:opacity*(0.74+random()*0.26))
+          }
+          if(segment)for(let strip=base;strip<base+5;strip++)triangles.push(strip-6,strip-5,strip,strip-5,strip+1,strip)
+        }
+      }
+    }
+    for(let index=-19;index<5;index++){
+      const {distance,side}=gridPosition(path,index),front=distance+2.83
+      stripe(front,side,2.64,0.14)
+      for(const edge of [-1,1])stripe(front-0.58,side+edge*1.25,0.14,1.02)
+      launchMarks(distance,side)
+    }
+    const paint=new T.BufferGeometry()
+    paint.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+    paint.setIndex(indices);paint.computeVertexNormals()
+    add(scene,paint,white).receiveShadow=true
+    const traces=new T.BufferGeometry()
+    traces.setAttribute('position',new T.Float32BufferAttribute(wear,3))
+    traces.setAttribute('color',new T.Float32BufferAttribute(levels,4))
+    traces.setIndex(triangles)
+    add(scene,traces,falloff)
+  }
+  const floor=add(scene,new T.PlaneGeometry(12000,12000),ground,0,Math.min(...points.map(point=>point.y))-3.61)
+  if(daytona||shortOval){
+    ground.map=grass
+    ground.color.copy(turf.color)
+    const uv=floor.geometry.attributes.uv
+    for(let index=0;index<uv.count;index++)uv.setXY(index,uv.getX(index)*680,uv.getY(index)*842)
+  }
+  floor.rotation.x=-Math.PI/2
+  surroundings(scene,path,offset,wall,settings)
+  landmarks(scene,path,settings)
+  const markers=laguna?(environment.montereyBoards??=[1,2,3,4].map(environment.boardFace)):boards
+  trackside(scene,path,settings,markers)
+  terrain(scene,path,settings)
+  foliage(scene,path,settings)
+  if(kerbTiles.length){
+    const update=scene.userData.update
+    let east=Infinity,south=Infinity
+    scene.userData.update=sim=>{
+      update?.(sim)
+      if((east-sim.x)**2+(south-sim.z)**2<9**2)return
+      east=sim.x;south=sim.z
+      for(const {mesh,center,limit} of kerbTiles)mesh.visible=(east-center.x)**2+(south-center.z)**2<limit
+    }
+  }
+  return scene
+}

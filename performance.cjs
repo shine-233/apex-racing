@@ -1,0 +1,711 @@
+const esbuild=require('esbuild')
+const assert=require('node:assert/strict')
+const bundle=esbuild.buildSync({
+  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain} from './tyres.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
+  bundle:true,platform:'node',format:'cjs',write:false
+})
+const runtime={exports:{}}
+new Function('module','exports','require',bundle.outputFiles[0].text)(runtime,runtime.exports,require)
+const {Drive,cars,route,tracks,contactPatch,powertrain,runningSurface}=runtime.exports
+const step=3,count=6000,runway={length:count*step,width:12}
+const point=index=>({x:0,y:0,z:-step*index,rx:1,rz:0,yaw:0,grade:0,bank:0,curve:0})
+const points=Array.from({length:count},(_,index)=>point(index))
+const path={track:runway,count,step,points,get:index=>points[index]??point(index)}
+const full={throttle:1,brake:0,steer:0},braking={throttle:0,brake:1,steer:0}
+
+function measure(car,wet=false,frequency=120){
+  const dt=1/frequency,options={stability:true,assist:false,race:false,wet}
+  const sim=new Drive(path,car,options),stop=new Drive(path,car,options)
+  const times=[]
+  let peak=0
+  for(let frame=0;frame<frequency*125;frame++){
+    const before=sim.speed*3.6
+    sim.tick(dt,full)
+    const after=sim.speed*3.6
+    peak=Math.max(peak,after)
+    for(const threshold of [100,200])if(before<threshold&&after>=threshold&&!times[threshold]){
+      const delta=(threshold-before)/(after-before)
+      times[threshold]=(frame+delta)*dt
+    }
+  }
+  assert(Number.isFinite(peak)&&sim.progress<runway.length&&sim.valid&&times[200]>times[100],car.name+' invalid acceleration run')
+  for(let frame=0;frame<frequency*15&&stop.speed<100/3.6;frame++)stop.tick(dt,full)
+  assert(stop.speed>=100/3.6,car.name+' launch failed')
+  stop.speed=100/3.6
+  const start=stop.progress
+  for(let frame=0;frame<frequency*15&&stop.speed>0;frame++)stop.tick(dt,braking)
+  assert.equal(stop.speed,0,car.name+' failed to stop')
+  const distance=stop.progress-start
+  assert(distance>0&&Number.isFinite(distance)&&stop.valid,car.name+' invalid braking run')
+  const results=[times[100],times[200],distance,peak]
+  console.log(`${car.name} ${wet?'wet':'dry'} ${frequency} Hz | 0-100 ${times[100].toFixed(2)} s | 0-200 ${times[200].toFixed(2)} s | 100-0 ${distance.toFixed(2)} m | peak ${peak.toFixed(1)} km/h`)
+  return results
+}
+
+const targets=[{id:33,reference:[3.2,10.6,29,296]},{id:34,reference:[3.4,10.4,32.5,325]}]
+if(process.argv.includes('--traffic')){
+  for(const wet of [false,true]){
+    const sim=new Drive(path,cars[33],{stability:true,race:true,wet})
+    const [slow,fast]=sim.rivals
+    sim.clock=1
+    Object.assign(slow,{distance:120,speed:40,side:0,pace:0.61})
+    Object.assign(fast,{distance:64,speed:44,side:0,pace:0.96})
+    for(let index=2;index<5;index++)sim.rivals[index].distance=2000+index*100
+    let draft=0,clearance=Infinity
+    for(let frame=0;frame<120*15;frame++){
+      sim.clock+=1/120;sim.updateOpponents(1/120)
+      draft=Math.max(draft,fast.draft)
+      if(Math.abs(slow.distance-fast.distance)<sim.car.length)clearance=Math.min(clearance,Math.abs(slow.side-fast.side))
+    }
+    assert(fast.distance>slow.distance+10&&draft>0.2&&clearance>=sim.car.width&&clearance<Infinity,`gap ${slow.distance-fast.distance}, clearance ${clearance}, draft ${draft}, speed delta ${fast.speed-slow.speed}, sides ${fast.side} ${slow.side}`)
+    assert.equal(fast.damage.total+slow.damage.total,0)
+    console.log(`${wet?'Wet':'Dry'} overtake | ${Math.round(draft*100)}% peak draft, ${(clearance-sim.car.width).toFixed(2)} m minimum side clearance`)
+  }
+  for(const [id,model,wet] of [['BE',1,false],['CN',47,true],['JP',40,true],['MC',58,true],['DE2',33,false],['FR',11,false]]){
+    const circuit=route(tracks.find(track=>track.id===id))
+    const sim=new Drive(circuit,cars[model],{stability:true,race:true,wet})
+    const limit=circuit.track.length*3/12
+    const start=sim.rivals.map(rival=>rival.distance)
+    for(let frame=0;frame<120*limit;frame++){
+      sim.clock+=1/120;sim.updateOpponents(1/120)
+      if(sim.rivals.every(rival=>rival.finished))break
+      if(frame%1200===1199)for(let index=0;index<5;index++){
+        const rival=sim.rivals[index]
+        assert(rival.finished||rival.distance-start[index]>10,`${id} stalled ${rival.distance} m, rival ${index}`)
+        start[index]=rival.distance
+      }
+    }
+    const times=sim.rivals.map(rival=>rival.finishTime)
+    assert(times.every(value=>Number.isFinite(value)&&value>0),id+' incomplete field')
+    console.log(`${id} ${sim.car.name} ${wet?'wet':'dry'} five-car three-lap race completed ${Math.min(...times).toFixed(1)}–${Math.max(...times).toFixed(1)} s`)
+  }
+  process.exit()
+}
+if(process.argv.includes('--terrain')){
+  for(const track of tracks){
+    const circuit=route(track),sim=new Drive(circuit,cars[33],{stability:true})
+    let minimum=Infinity,maximum=0,change=0,limited=0
+    for(let index=0;index<circuit.count;index++){
+      const here=circuit.get(index)
+      sim.index=index;sim.totalIndex=index;sim.yaw=here.yaw;sim.speed=sim.limits[index];sim.progress=index*circuit.step
+      const prior=sim.normalGravity
+      contactPatch(sim,1/120,here,0,0,false)
+      const load=sim.normalGravity/9.81
+      if(index)change=Math.max(change,Math.abs(sim.normalGravity-prior)/9.81)
+      minimum=Math.min(minimum,load);maximum=Math.max(maximum,load)
+      if(load<=0.181||load>=2.379)limited++
+      assert(Number.isFinite(load)&&sim.wheels.every(wheel=>Number.isFinite(wheel.load)&&wheel.load>=0))
+    }
+    console.log(`${track.id} ${track.name} | vertical load ${minimum.toFixed(2)}–${maximum.toFixed(2)} g | peak step ${change.toFixed(3)} g | clipped ${limited} samples`)
+  }
+  process.exit()
+}
+function sprint(car){
+  const sim=new Drive(path,car,{stability:true})
+  let rollout=0,quarter=0,hundred=0,threeHundred=0
+  for(let frame=0;frame<120*40;frame++){
+    const speed=sim.speed*3.6,distance=sim.progress
+    sim.tick(1/120,full)
+    const crossing=(threshold,start,end)=>(frame+(threshold-start)/(end-start))/120
+    if(!rollout&&sim.progress>=0.3048)rollout=crossing(0.3048,distance,sim.progress)
+    if(!quarter&&sim.progress>=402)quarter=crossing(402,distance,sim.progress)
+    if(!hundred&&sim.speed*3.6>=100)hundred=crossing(100,speed,sim.speed*3.6)
+    if(!threeHundred&&sim.speed*3.6>=300)threeHundred=crossing(300,speed,sim.speed*3.6)
+    if(quarter&&(threeHundred||car.limit<=300))break
+  }
+  console.log(`${car.name} rollout ${rollout.toFixed(3)} s | 0-100 static ${hundred.toFixed(3)} s, after one foot ${(hundred-rollout).toFixed(3)} s | 402 m static ${quarter.toFixed(3)} s${threeHundred?' | 0-300 after one foot '+(threeHundred-rollout).toFixed(3)+' s':''}`)
+}
+sprint(cars[32]);sprint(cars[51]);sprint(cars[47])
+for(const level of [0.42,1]){
+  const sim=new Drive(path,cars[51],{stability:true})
+  sim.speed=21
+  sim.tick(1/120,{...braking,brake:level})
+  const limit=sim.abs?0.2:0.6
+  const regen=sim.wheels.reduce((sum,wheel)=>sum+wheel.recoveryForce,0)/(sim.car.mass*9.81)
+  assert.equal(sim.abs,level===1)
+  assert(regen>0&&regen<=limit+1e-8)
+  console.log(`IONIQ 5 N recovery ${regen.toFixed(3)} g, ABS ${sim.abs}`)
+}
+if(process.argv.includes('--fleet')){
+  for(const car of cars){
+    const sim=new Drive(path,car,{stability:true})
+    const dt=1/120
+    let launch=0,peak=0
+    for(let frame=0;frame<120*100;frame++){
+      sim.tick(dt,full)
+      const speed=sim.speed*3.6
+      if(speed>=100&&!launch)launch=dt*(frame+1)
+      peak=Math.max(peak,speed)
+    }
+    assert(launch&&Number.isFinite(peak)&&sim.valid,car.name+' invalid runway test')
+    assert(peak/car.limit>0.956&&peak/car.limit<1.005,`${car.name} outside estimated top speed envelope at ${peak.toFixed(1)} km/h`)
+    console.log(`${car.id} ${car.name} ${launch.toFixed(2)}s ${peak.toFixed(1)}/${car.limit} km/h ${Math.round(peak*100/car.limit)}%`)
+  }
+  process.exit()
+}
+const tolerance=[0.07,0.06,0.09,0.025]
+const transmissions=new Set()
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  const {gearbox,gears}=sim.setup
+  if(sim.setup.torque){
+    const curve=sim.setup.torque
+    assert(curve.every(([rpm,torque],index)=>torque>0&&(!index||rpm>curve[index-1][0])))
+    assert.equal(curve.at(-1)[0],car.rpm)
+    const peak=Math.max(...curve.map(([rpm,torque])=>rpm*torque*Math.PI/30/735.5))
+    assert(Math.abs(peak/car.hp-1)<0.025,`${car.name} peak torque curve outside nominal power ${peak}`)
+  }
+  transmissions.add(gearbox)
+  assert(gears.every((ratio,index)=>index===0?ratio>0:ratio>gears[index-1]))
+  const expected=gears.filter((ratio,index)=>!index||gears[index-1]*0.973<1).length
+  for(const direction of [1,-1]){
+    for(let frame=0;frame<=1200;frame++){
+      sim.speed=(direction===1?frame/1200:1-frame/1200)*car.limit/3.6
+      const gear=sim.gear,force=powertrain(sim,1/120,direction===1?1:0,false)
+      assert(Number.isFinite(force)&&sim.rev>=0&&sim.rev<=1&&sim.gear>=1&&sim.gear<=gears.length)
+      assert((sim.gear-gear)*direction>=0,car.name+' gear hunting')
+    }
+    if(direction===1)assert.equal(sim.gear,expected,car.name+' unexpected top gear')
+    else assert.equal(sim.gear,1,car.name+' did not return to first')
+  }
+}
+console.log(`${cars.length} cars, ${transmissions.size} gearbox profiles passed rising and falling speed ramps`)
+for(const id of [6,8,9,10]){
+  const sim=new Drive(path,cars[id],{stability:true})
+  const [threshold]=sim.setup.prototypeAxle
+  const force=[]
+  for(const offset of [-1,6,12]){
+    sim.speed=(threshold+offset)/3.6
+    contactPatch(sim,1/120,point(0),5500,0,false)
+    force.push(sim.wheels[0].forceLong+sim.wheels[1].forceLong)
+  }
+  assert(force[0]<0&&force[1]>0&&force[2]>force[1],sim.car.name+' invalid front axle engagement')
+}
+function turboTest(id,frequency){
+  const sim=new Drive(path,cars[id],{stability:true})
+  sim.speed=sim.setup.gears[0]*sim.car.limit*0.73/3.6
+  sim.rev=0.73
+  const dt=1/frequency
+  let early=0
+  for(let frame=0;frame<frequency*3;frame++){
+    powertrain(sim,dt,1,false)
+    if(frame+1===frequency/5)early=sim.boost
+  }
+  if(sim.setup.turbo)assert(sim.boost>0.99&&sim.boost>early&&early>0)
+  else assert.equal(sim.boost,0)
+  for(let frame=0;frame<frequency;frame++)powertrain(sim,dt,0,false)
+  const off=sim.boost
+  sim.reset();assert.equal(sim.boost,0)
+  return [early,off]
+}
+for(const car of cars){
+  const standard=turboTest(car.id,120),fine=turboTest(car.id,240)
+  assert(standard.every((value,index)=>Math.abs(value-fine[index])<0.001))
+}
+assert(turboTest(3,120)[0]<turboTest(1,120)[0])
+assert(turboTest(40,120)[1]>turboTest(42,120)[1])
+console.log(`${cars.length} cars passed throttle response and turbo retention at 120/240 Hz`)
+function laneChange(car,steer,frequency,wet){
+  const sim=new Drive(path,car,{stability:true,wet})
+  sim.speed=25;sim.started=true
+  let peak=0,roll=0
+  for(let frame=0;frame<frequency*3;frame++){
+    const input=frame<frequency?steer*Math.sin(Math.PI*2*frame/frequency):0
+    sim.tick(1/frequency,{throttle:0,steer:input,brake:0})
+    peak=Math.max(peak,Math.abs(sim.yawRate))
+    roll=Math.max(roll,Math.abs(sim.roll))
+  }
+  assert(sim.valid&&sim.slip<0.05&&Math.abs(sim.yawRate)<0.04&&Math.abs(sim.lat)<0.3,car.name+' unstable lane change')
+  const minRoll=0.026*car.mass/sim.setup.rate
+  const minYaw=0.06*car.grip*(wet?0.732:1)
+  assert(sim.x*steer>0&&roll>minRoll&&roll<0.16&&peak>minYaw,`${car.name} poor steering response ${[sim.x,roll,peak]}`)
+  return {peak,roll,side:sim.x}
+}
+for(const car of cars)for(const wet of [true,false]){
+  const right=laneChange(car,0.23,120,wet),left=laneChange(car,-0.23,120,wet),fine=laneChange(car,0.23,240,wet)
+  assert(Math.abs(right.side+left.side)<0.03,car.name+' asymmetric lane change')
+  assert(Math.abs(right.peak/fine.peak-1)<0.052&&Math.abs(right.side/fine.side-1)<0.12,car.name+' steering frequency response')
+}
+console.log(`${cars.length} cars passed left/right wet and dry lane changes at 120/240 Hz`)
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  let previous=1
+  for(const speed of [0,15,30,55,70]){
+    sim.reset();sim.speed=speed;sim.started=true
+    for(let frame=0;frame<36;frame++)sim.tick(1/120,{steer:0.12,brake:0,throttle:0})
+    const peak=sim.steer
+    assert(peak>0&&peak<previous,car.name+' steering lock progression')
+    for(let frame=0;frame<36;frame++)sim.tick(1/120,{steer:0,brake:0,throttle:0})
+    assert(sim.steer>=0&&sim.steer<peak*0.03,car.name+' steering return')
+    previous=peak
+  }
+}
+console.log(`${cars.length} cars passed 12% steering steps and speed-sensitive self-centring`)
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  sim.started=true
+  for(let frame=0;frame<120;frame++)sim.tick(1/120,{throttle:0,brake:0,steer:1})
+  assert.equal(sim.speed,0);assert.equal(sim.yawRate,0)
+  assert(sim.wheels[1].steer>sim.wheels[0].steer&&sim.wheels[0].steer>0)
+  for(let frame=0;frame<48;frame++)sim.tick(1/120,braking)
+  assert.equal(sim.speed,0,car.name+' reverse detent')
+  for(let frame=0;frame<150;frame++)sim.tick(1/120,{...braking,steer:0.37})
+  const rearAxle=sim.x+sim.wheels[2].arm*Math.sin(sim.yaw)
+  assert(sim.speed<-2&&sim.yaw<0&&sim.progress<0&&rearAxle>0,`${car.name} reverse turn ${[sim.speed,sim.yaw,sim.progress,rearAxle]}`)
+  for(let frame=0;frame<180;frame++)sim.tick(1/120,full)
+  assert(sim.speed>1&&sim.valid&&sim.impact===0,`${car.name} failed reverse to drive ${sim.speed}`)
+}
+console.log(`${cars.length} cars passed stationary steering, Ackermann, reverse detent and return to forward drive`)
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  const weight=car.mass*9.81
+  const [leftFront,rightFront,leftRear,rightRear]=sim.wheels
+  for(const wheel of sim.wheels){
+    const axle=car.wheels?.[wheel.front?0:1]
+    const expected=car.width-wheel.tyreWidth-(car.type==='F'?0:0.062)
+    assert(Math.abs(Math.abs(wheel.offset)*2-(axle?.[0]??expected))<1e-6)
+    if(axle)assert(wheel.tyreWidth===axle[1]&&wheel.radius===axle[2])
+    if(car.wheelRadius)assert.equal(wheel.radius,car.wheelRadius)
+  }
+  assert(Math.abs(sim.wheels.reduce((total,wheel)=>total+wheel.staticLoad,0)-weight)<1e-6)
+  for(const acceleration of [0,6,-7]){
+    sim.longTransfer=acceleration
+    contactPatch(sim,1/120,point(0),0,0,false)
+    const front=leftFront.load+rightFront.load,rear=leftRear.load+rightRear.load
+    assert(Math.abs(front+rear-weight)<1e-6)
+    assert(Math.abs(front-weight*sim.setup.frontShare+car.mass*acceleration*sim.setup.cg/car.base)<1e-5)
+  }
+}
+console.log(`${cars.length} cars passed static axle balance and longitudinal load transfer`)
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  for(let frame=0;frame<360;frame++)sim.tick(1/120,full)
+  for(let frame=0;frame<15;frame++)sim.tick(1/120,braking)
+  const clock=sim.clock,time=sim.time,soc=sim.energy?.soc
+  const stored=sim.wheels.map(wheel=>[wheel.temperature,wheel.brakeTemp,wheel.wear])
+  sim.reset()
+  assert.equal(sim.clock,clock);assert.equal(sim.time,time);assert.equal(sim.energy?.soc,soc)
+  assert(!sim.valid&&!sim.abs&&!sim.tc&&!sim.speed&&!sim.throttle&&!sim.brake&&!sim.impact)
+  for(const wheel of sim.wheels){
+    for(const field of ['shaftPower','shaftForce','recoveryForce','brakeHeat','tyreHeat','rollingSpeed','signedSpeed','recoverable'])assert.equal(wheel[field],0)
+  }
+  assert.deepEqual(sim.wheels.map(wheel=>[wheel.temperature,wheel.brakeTemp,wheel.wear]),stored)
+}
+console.log(`${cars.length} cars passed mid-braking reset, telemetry cleared and session state preserved`)
+for(const orientation of [-1,1]){
+  const grade=orientation*0.086
+  const terrain={...path,get:index=>({...point(index),grade})}
+  const sim=new Drive(terrain,cars[33],{stability:true})
+  const idle={throttle:0,brake:0,steer:0}
+  for(let frame=0;frame<36;frame++)sim.tick(1/120,braking)
+  for(let frame=0;frame<120;frame++)sim.tick(1/120,idle)
+  assert.equal(sim.speed,0)
+  for(let frame=0;frame<180;frame++)sim.tick(1/120,idle)
+  assert(sim.speed*orientation<-0.36)
+  const curve={...path,get:index=>({...point(index),grade:orientation*index*step*0.0012})}
+  const crest=new Drive(curve,cars[33],{stability:true})
+  crest.speed=40
+  contactPatch(crest,1/120,point(0),0,0,false)
+  const normal=crest.wheels.reduce((total,wheel)=>total+wheel.load,0)
+  assert(Math.abs(normal-crest.downforce-crest.car.mass*(9.81+orientation*1.92))<1e-5)
+}
+console.log('Uphill and downhill roll, brake hold, crest and dip loads passed')
+function standingWater(speed,wear,wet,lap=0){
+  const sim=new Drive(path,cars[33],{wet,stability:true})
+  sim.speed=speed
+  const wheel=sim.wheels[0]
+  wheel.wear=wear
+  let deepest=0,loss=0
+  for(let distance=0;distance<1100;distance++){
+    sim.progress=distance+runway.length*lap
+    contactPatch(sim,1/120,point(0),0,0,false)
+    deepest=Math.max(deepest,wheel.water)
+    loss=Math.max(loss,wheel.hydro)
+  }
+  return {deepest,loss}
+}
+const dryRun=standingWater(62,1,false),slow=standingWater(11,1,true),fast=standingWater(45,0,true),bald=standingWater(45,1,true),repeat=standingWater(45,0,true,1)
+assert(dryRun.deepest===0&&dryRun.loss===0&&slow.loss===0&&slow.deepest>2)
+assert(fast.loss>0&&fast.loss<bald.loss&&Math.abs(repeat.loss-fast.loss)<1e-8)
+console.log(`Wet grip | ${fast.deepest.toFixed(2)} mm peak simulated water film, ${Math.round(fast.loss*100)}% fresh vs ${Math.round(bald.loss*100)}% worn peak hydro loss at 162 km/h`)
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  sim.speed=62;sim.throttle=1
+  for(let frame=0;frame<120;frame++)contactPatch(sim,1/120,point(0),0,0,false)
+  assert.equal(sim.trim,sim.setup.active?1:0)
+  const downforce=sim.wheels[2].load
+  for(let frame=0;frame<15;frame++)contactPatch(sim,1/120,point(0),0,0.001,false)
+  assert.equal(sim.trim,0)
+  if(sim.setup.active)assert(sim.wheels[2].load>downforce)
+}
+for(const wet of [false,true]){
+  const pristine=new Drive(path,cars[33],{wet,stability:true})
+  const sample={...path,rubber:(index,across,rain)=>index===0&&across>0?(rain?0.93:1.03):1}
+  const rubbered=new Drive(sample,cars[33],{wet,stability:true})
+  for(const sim of [pristine,rubbered])contactPatch(sim,1/120,point(0),0,0,false)
+  for(let index=0;index<4;index++){
+    const expected=index%2===0?1:wet?0.93:1.03
+    assert(Math.abs(rubbered.wheels[index].capacity/pristine.wheels[index].capacity-expected)<1e-8)
+  }
+}
+const monza=route(tracks.find(track=>track.id==='IT'))
+const running=runningSurface(monza)
+monza.rubber=running.rubber
+function stopOnRubber(wet){
+  const sim=new Drive(monza,cars[33],{wet,stability:true})
+  sim.speed=100/3.6
+  for(let frame=0;frame<1200&&sim.speed>0;frame++)sim.tick(1/120,braking)
+  assert.equal(sim.speed,0)
+  return sim.progress
+}
+const cleanDry=stopOnRubber(false),cleanWet=stopOnRubber(true)
+const trailDriver=new Drive(monza,cars[33],{wet:false,stability:true})
+Object.assign(trailDriver,{started:true,speed:31,slip:0.62,brake:0.86})
+for(let lap=0;lap<15;lap++)for(let index=0;index<24;index++){
+  trailDriver.index=index;running.deposit(trailDriver)
+}
+const usedDry=stopOnRubber(false),usedWet=stopOnRubber(true)
+assert(usedDry<cleanDry&&usedWet>cleanWet)
+assert(running.flush()&&!running.flush())
+trailDriver.settings.wet=true;trailDriver.index=24;running.deposit(trailDriver)
+assert(!running.flush())
+console.log(`Monza 100-0 km/h with additional rubber, dry ${cleanDry.toFixed(2)} to ${usedDry.toFixed(2)} m, wet ${cleanWet.toFixed(2)} to ${usedWet.toFixed(2)} m`)
+for(const [speed,reference] of [[200,409],[285,860]]){
+  const sim=new Drive(path,cars[33],{stability:true})
+  sim.speed=speed/3.6;sim.throttle=1;sim.drsRequest=false
+  const hold=(brake,frames=120)=>{
+    for(let frame=0;frame<frames;frame++)contactPatch(sim,1/120,point(0),0,brake,false)
+  }
+  hold(0)
+  const standard=sim.downforce/9.81,drag=sim.accel
+  assert(sim.drsReady&&sim.trim===0&&Math.abs(standard-reference)<0.001)
+  sim.drsRequest=true;hold(0)
+  const flat=sim.downforce/9.81
+  assert(sim.trim===1&&flat<standard&&sim.accel>drag)
+  hold(1,15)
+  assert(sim.airbrake===1&&sim.trim===0&&!sim.drsReady&&Math.abs(sim.downforce/9.81-reference)<0.001)
+  hold(0.22,30);assert(!sim.airbrake&&!sim.trim)
+  sim.settings.wet=true;hold(0);assert(!sim.trim&&!sim.drsReady)
+  sim.settings.wet=false;sim.steer=0.06;hold(0);assert(!sim.trim&&!sim.drsReady)
+  sim.steer=0;sim.lateral=0;sim.yawRate=0;sim.speed=21;hold(0);assert(!sim.trim&&!sim.drsReady)
+  console.log(`GT3 RS ${speed} km/h | normal ${standard.toFixed(3)} kgf, DRS ${flat.toFixed(3)} kgf | airbrake and lockouts passed`)
+}
+function wakeTest(gap,side,position=0){
+  const sim=new Drive(path,cars[1],{stability:true,race:true})
+  sim.speed=62;sim.clock=1;sim.progress=position
+  const leader=sim.rivals[0]
+  for(let frame=0;frame<120;frame++){
+    Object.assign(leader,{distance:(position+gap)%runway.length,speed:62,side,heading:0})
+    for(let index=1;index<5;index++)Object.assign(sim.rivals[index],{distance:300+index*50,speed:45,side:0})
+    sim.updateOpponents(1/120)
+  }
+  contactPatch(sim,1/120,point(0),0,0,false)
+  const draft=sim.draft,front=sim.wheels[0].load,accel=sim.accel
+  sim.reset();assert.equal(sim.draft,0)
+  return {draft,front,accel}
+}
+const aligned=wakeTest(12,0),beside=wakeTest(12,3.7),far=wakeTest(75,0),behind=wakeTest(-12,0),wrapped=wakeTest(12,0,runway.length-6)
+assert(aligned.draft>far.draft&&far.draft>0&&beside.draft===0&&behind.draft===0)
+assert(aligned.front<beside.front&&aligned.accel>beside.accel)
+assert.equal(wrapped.draft,aligned.draft)
+console.log(`RB19 slipstream at 62 m/s and 12 m centre gap | drag relief ${(aligned.accel-beside.accel).toFixed(2)} m/s², front load loss ${(2*(beside.front-aligned.front)).toFixed(0)} N`)
+function brakeTest(id,temp){
+  const sim=new Drive(path,cars[id],{stability:true})
+  sim.speed=100/3.6
+  for(const wheel of sim.wheels)wheel.brakeTemp=temp
+  for(let frame=0;frame<1200&&sim.speed>0;frame++)sim.tick(1/120,braking)
+  assert.equal(sim.speed,0)
+  const distance=sim.progress
+  const hot=sim.wheels[0].brakeTemp
+  for(let frame=0;frame<120*65;frame++)contactPatch(sim,1/120,point(0),0,0,false)
+  assert(sim.wheels[0].brakeTemp<hot)
+  return distance
+}
+for(const id of [1,12,16,33,44,55]){
+  const fresh=brakeTest(id,80),warm=brakeTest(id,630),hot=brakeTest(id,1120)
+  assert(hot>fresh*1.1&&hot> warm,`${cars[id].name} brake fade missing`)
+  if(id===1||id===33)assert(Math.abs(warm/fresh-1)<0.01)
+  if(id===12||id===55)assert(warm>fresh*1.15)
+  console.log(`${cars[id].name} 100-0 braking at 80/630/1120 C: ${[fresh,warm,hot].map(value=>value.toFixed(2)).join('/')} m`)
+}
+for(const car of cars.filter(car=>!car.cyl)){
+  const create=()=>new Drive(path,car,{stability:true})
+  const sim=create(),fullCharge=create(),hot=create(),low=create()
+  const {energy}=sim
+  assert.equal(energy.type,'EV')
+  assert.equal(energy.motorTorque.length,energy.motors)
+  const start=energy.soc,dt=1/120
+  let consumed=0,regenerated=0
+  hot.energy.temperature=68;low.energy.soc=0.02
+  for(let frame=0;frame<720;frame++){
+    for(const run of [sim,hot,low])run.tick(dt,full)
+    consumed+=energy.driveKW*1000*dt
+    assert(energy.driveKW>=0&&energy.driveKW*1000<=energy.dischargeLimit+1e-6&&energy.regenKW===0,`${car.name} drive ${energy.driveKW*1000} W, cap ${energy.dischargeLimit} W, regen ${energy.regenKW} kW`)
+  }
+  assert(energy.temperature>32&&energy.soc<start&&hot.speed<sim.speed&&low.speed<sim.speed)
+  assert(energy.motorTorque.every(value=>value>0)&&Math.abs(consumed-(start-energy.soc)*energy.capacity)<0.001)
+  fullCharge.energy.soc=1;fullCharge.speed=sim.speed
+  for(const wheel of fullCharge.wheels)wheel.temperature=sim.wheels[0].temperature
+  for(let frame=0;frame<120&&sim.speed>0;frame++){
+    for(const run of [sim,fullCharge])run.tick(dt,braking)
+    regenerated+=energy.regenKW*1000*dt
+    assert(energy.regenKW*1000<=energy.recovery+1e-6&&fullCharge.energy.regenKW===0)
+    assert(energy.driveKW===0&&Math.abs(sim.speed-fullCharge.speed)<0.35)
+  }
+  assert(regenerated>0&&regenerated<consumed&&fullCharge.wheels[0].brakeTemp>sim.wheels[0].brakeTemp)
+  assert(Math.abs(consumed-regenerated-(start-energy.soc)*energy.capacity)<0.001)
+  const charge=energy.soc,temp=energy.temperature
+  sim.reset();assert.equal(energy.temperature,temp);assert.equal(energy.soc,charge)
+  assert(energy.motorTorque.every(value=>value===0)&&!energy.regenKW&&!energy.driveKW)
+  sim.speed=24;sim.tick(dt,{...full,throttle:0})
+  assert(energy.regenKW>0&&sim.accel<0&&energy.soc>charge)
+  if(energy.motors>=3){
+    sim.steer=0.12;sim.tick(dt,{...full,throttle:0.38,steer:0.65})
+    assert(energy.motorTorque.at(-2)>energy.motorTorque.at(-1))
+  }
+  sim.reset()
+  for(let frame=0;frame<160;frame++)sim.tick(dt,braking)
+  assert(sim.speed<0&&energy.driveKW>0&&energy.regenKW===0)
+  assert(sim.wheels.every(wheel=>wheel.spin>0&&wheel.shaftPower>Math.abs(wheel.shaftForce*wheel.rollingSpeed)))
+  for(const speed of [0.35,4,12,25,50,86]){
+    const brakeSim=create()
+    brakeSim.speed=speed;brakeSim.tick(dt,braking)
+    const pack=brakeSim.energy
+    let wheelPower=0
+    for(const wheel of brakeSim.wheels){
+      const share=wheel.front?pack.frontShare:1-pack.frontShare
+      const limit=pack.peak*share*0.5/pack.baseSpeed
+      assert(Math.abs(wheel.recoveryForce)<=limit+1e-5&&wheel.brakeHeat>=0)
+      wheelPower+=wheel.recoveryForce*wheel.signedSpeed
+    }
+    assert(Math.abs(wheelPower*0.81-pack.regenKW*1000)<1e-5)
+    if(speed<=1.1)assert.equal(pack.regenKW,0)
+  }
+  console.log(`${car.name} ${energy.motors} motors | 6 s launch ${(consumed/1e6).toFixed(3)} MJ | 1 s recovery ${(regenerated/1e6).toFixed(3)} MJ | charge, temperature, reverse and restart passed`)
+}
+const ultra=new Drive(path,cars[47],{stability:true})
+ultra.speed=350/3.6
+contactPatch(ultra,1/120,point(0),0,1,false)
+assert(Math.abs(ultra.downforce/9.81-285)<1e-6)
+assert.equal(ultra.energy.dischargeLimit,1330000)
+assert.equal(ultra.energy.motors,3)
+assert(Math.abs(ultra.energy.peak*(1-ultra.energy.frontShare)*0.5-425000)<1e-6)
+console.log(`SU7 Ultra | 350 km/h high downforce ${ultra.downforce/9.81} kgf, ${ultra.energy.dischargeLimit/1000} kW discharge cap`)
+measure(cars[47]);measure(cars[47],true);measure(cars[47],false,240)
+measure(cars[48]);measure(cars[48],false,240)
+const taycan=new Drive(path,cars[48],{stability:true})
+taycan.tick(1/120,full);assert.equal(taycan.energy.launch,7)
+for(let frame=0;frame<120*8;frame++)taycan.tick(1/120,full)
+assert(!taycan.energy.launch&&!taycan.energy.attack&&taycan.energy.cooldown>0)
+for(let frame=0;frame<120*10;frame++)taycan.tick(1/120,full)
+assert(taycan.energy.attack>8&&taycan.energy.attack<10)
+for(let frame=0;frame<120*10;frame++)taycan.tick(1/120,full)
+assert(!taycan.energy.attack&&taycan.energy.cooldown>0)
+for(const id of [1,2,4]){
+  const car=cars[id],sim=new Drive(path,car,{stability:true})
+  const {energy}=sim,dt=1/120,initial=energy.soc*energy.capacity
+  assert.equal(energy.type,'ERS')
+  let peak=0
+  for(let frame=0;frame<120*125;frame++){
+    const demand=frame%1200<780?full:braking
+    sim.tick(dt,demand)
+    peak=Math.max(peak,energy.driveKW)
+    assert(energy.driveKW>=0&&energy.driveKW<=120/0.93+1e-6&&energy.regenKW<=120+1e-6)
+    assert(energy.lapUsed<=4e6+1e-6&&energy.lapRecovered<=2e6+1e-6)
+    assert(Math.abs(initial+energy.lapRecovered-energy.lapUsed-energy.soc*energy.capacity)<0.001)
+    if(sim.speed<=0&&demand===braking)sim.reverseTime=0
+  }
+  assert(peak>80&&energy.lapUsed>3.99e6&&energy.lapRecovered>1.99e6)
+  sim.reset();assert(energy.lapUsed>3.99e6&&energy.lapRecovered>1.99e6)
+  const charge=energy.soc
+  sim.z=-runway.length+0.01;sim.index=count-1;sim.totalIndex=count-1;sim.speed=42
+  sim.tick(dt,full)
+  assert.equal(sim.lap,2);assert.equal(energy.soc,charge)
+  assert(energy.lapUsed===0&&energy.lapRecovered===0)
+  for(let frame=0;frame<120;frame++)sim.tick(dt,full)
+  assert(energy.driveKW>0&&energy.soc<charge)
+  console.log(`${car.name} ERS battery peak ${peak.toFixed(1)} kW | 4 MJ deployment, 2 MJ recovery, lap rollover and accounting passed`)
+}
+for(const id of [3,5])assert.equal(new Drive(path,cars[id],{}).energy,null)
+for(const {id,reference} of targets){
+  const car=cars[id],dry=measure(car),wet=measure(car,true),fine=measure(car,false,240)
+  assert(wet[0]>dry[0]&&wet[2]>dry[2],car.name+' invalid wet traction')
+  assert(fine.every((value,index)=>Math.abs(value/dry[index]-1)<0.012),car.name+' timestep sensitivity')
+  if(!dry.every((value,index)=>Math.abs(value/reference[index]-1)<tolerance[index])){
+    console.error(`${car.name} outside approximate dry calibration envelope`)
+    process.exitCode=1
+  }
+}
+
+function hitWall(sim,direction,speed){
+  const orientation={front:Math.PI/2,rear:-Math.PI/2,right:0,left:Math.PI,corner:Math.PI/4}[direction]
+  sim.x=runway.width+5.49;sim.yaw=orientation
+  sim.speed=Math.sin(orientation)*speed;sim.lat=Math.cos(orientation)*speed
+  sim.locate()
+  assert(sim.x<runway.width+5.48&&Math.abs(sim.side-sim.x)<1e-8)
+  assert(sim.speed*Math.sin(orientation)+sim.lat*Math.cos(orientation)<0)
+  for(const amount of Object.values(sim.damage))assert(amount>=0&&amount<=1)
+}
+
+function collisionCheck(car){
+  const create=options=>new Drive(path,car,{stability:true,...options})
+  const control=create(),damaged=create(),disabled=create({damage:false})
+  hitWall(disabled,'front',30);assert.equal(disabled.damage.total,0)
+  hitWall(damaged,'front',1.5);assert.equal(damaged.damage.total,0)
+  hitWall(damaged,'front',9)
+  const light=damaged.damage.total
+  hitWall(damaged,'front',24)
+  const heavy=damaged.damage.total
+  assert(heavy>light&&light>0)
+  damaged.reset();disabled.reset();assert.equal(damaged.damage.total,heavy)
+  for(let frame=0;frame<720;frame++)for(const sim of [control,damaged,disabled])sim.tick(1/120,full)
+  assert.equal(control.speed,disabled.speed)
+  assert(damaged.speed<control.speed&&damaged.speed>10)
+  assert.equal(create().damage.total,0)
+  for(const direction of ['front','left','right','rear','corner']){
+    const sim=create()
+    hitWall(sim,direction,19)
+    if(direction==='corner')assert(sim.damage.front>0&&sim.damage.right>0)
+    else assert(sim.damage[direction]>0.5&&Math.abs(sim.damage.total-sim.damage[direction])<1e-6)
+  }
+  for(const direction of ['front','left','right','rear']){
+    const sim=create({race:true}),rival=sim.rivals[0]
+    const longitudinal=direction==='front'||direction==='rear'
+    const sign=direction==='front'||direction==='right'?1:-1
+    rival.distance=longitudinal?sign*(car.length-0.08):0
+    rival.side=longitudinal?0:sign*(car.width-0.04);rival.speed=direction==='rear'?19:0
+    sim.clock=1;sim.speed=direction==='front'?19:0;sim.lat=longitudinal?0:sign*13
+    sim.updateOpponents(1/120)
+    assert(sim.damage[direction]>0&&rival.damage.total>0,direction+' contact failed')
+  }
+  const near=create({race:true})
+  near.yaw=Math.PI/4;near.speed=18
+  Object.assign(near.rivals[0],{distance:3.67,side:-2.43})
+  near.updateOpponents(1/120)
+  assert.equal(near.damage.total,0,'false positive on diagonal pass')
+  const pair=create({race:true}),[rear,front]=pair.rivals
+  pair.clock=1
+  Object.assign(rear,{distance:10,speed:26,side:0})
+  Object.assign(front,{distance:10+car.length,speed:3,side:0})
+  pair.updateOpponents(1/120)
+  assert(rear.damage.front>0&&front.damage.rear>0&&pair.damage.total===0)
+  const edge=create({race:true}),outside=edge.rivals[0]
+  edge.clock=1;edge.side=runway.width-car.width;edge.lat=11
+  Object.assign(outside,{distance:0,side:runway.width-1.4,speed:13})
+  edge.updateOpponents(1/120)
+  assert(outside.side-edge.side>car.width-0.01&&outside.side<=outside.wallRoom)
+  for(let frame=0;frame<480;frame++){
+    edge.clock+=1/120;edge.updateOpponents(1/120)
+  }
+  assert(Math.abs(outside.side)<outside.room,'car failed to rejoin')
+  for(const side of [-1,1]){
+    const spin=create({race:true})
+    spin.clock=1;spin.speed=24
+    Object.assign(spin.rivals[0],{distance:car.length-0.1,side:side*0.68,speed:7})
+    spin.updateOpponents(1/120)
+    assert(spin.yawRate*side>0.1&&Math.abs(spin.yawRate)<=2.16,'invalid off-centre collision yaw')
+  }
+  console.log(`${car.name} wall & vehicle collisions passed | after 6 s full throttle: intact ${(control.speed*3.6).toFixed(1)} km/h, damaged ${(damaged.speed*3.6).toFixed(1)} km/h`)
+}
+for(const {id} of targets)collisionCheck(cars[id])
+
+for(const car of cars){
+  const race=new Drive(path,car,{race:true,stability:true})
+  Object.assign(race.rivals[0],{distance:0,side:0,speed:7})
+  race.reset()
+  assert(race.progress<=0&&!race.valid)
+  for(const rival of race.rivals)assert(Math.abs(rival.distance-race.progress)>car.length||Math.abs(rival.side-race.side)>car.width,car.name+' unsafe reset')
+  for(const wet of [false,true]){
+    const sim=new Drive(path,car,{wet,stability:true})
+    hitWall(sim,'rear',21);hitWall(sim,'left',13);sim.reset()
+    assert(sim.damage.rear>0&&sim.damage.left>0&&sim.damage.right===0)
+    for(let frame=0;frame<360;frame++)sim.tick(1/120,full)
+    assert(sim.speed>3&&sim.progress>4&&sim.impact===0,`${car.name} failed launch ${JSON.stringify({wet,speed:sim.speed,distance:sim.progress,x:sim.x,yaw:sim.yaw,impact:sim.impact})}`)
+    for(let frame=0;frame<1200&&sim.speed>0;frame++)sim.tick(1/120,braking)
+    assert.equal(sim.speed,0,car.name+' crash recovery failed to stop')
+    assert(Number.isFinite(sim.x+sim.z+sim.progress+sim.roll+sim.pitch+sim.damage.total))
+  }
+}
+console.log(`${cars.length} cars passed occupied restart, damaged launch and stop in dry and wet conditions`)
+
+function rubberTest(car,wet,wear,enabled=true){
+  const sim=new Drive(path,car,{wet,wear:enabled,stability:true})
+  sim.speed=100/3.6
+  for(const wheel of sim.wheels)wheel.wear=wear
+  for(let frame=0;frame<1200&&sim.speed>0;frame++)sim.tick(1/120,braking)
+  assert.equal(sim.speed,0)
+  return sim.progress
+}
+for(const {id} of targets){
+  const car=cars[id]
+  for(const wet of [false,true]){
+    const fresh=rubberTest(car,wet,0),half=rubberTest(car,wet,0.5),worn=rubberTest(car,wet,1)
+    assert(fresh<half&&half<worn&&half<fresh*1.09&&worn<fresh*1.32)
+    assert.equal(rubberTest(car,wet,0,false),rubberTest(car,wet,1,false))
+    console.log(`${car.name} ${wet?'wet':'dry'} stopping distance from 100 km/h, new/half/worn: ${[fresh,half,worn].map(value=>value.toFixed(2)).join('/')} m`)
+  }
+}
+
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  const curb={...point(0),curve:0.01}
+  sim.speed=20;sim.side=runway.width-0.11
+  let peak=0
+  for(let frame=0;frame<90;frame++){
+    sim.progress+=sim.speed/120
+    contactPatch(sim,1/120,curb,0,0,false)
+    peak=Math.max(peak,sim.wheels[1].bump)
+    for(const wheel of sim.wheels){
+      assert(wheel.load>=0&&wheel.stop>=0&&wheel.stop<=1&&Math.abs(wheel.compression)<=sim.setup.travel)
+      assert(wheel.wear>=0&&wheel.wear<=1&&Math.abs(wheel.barForce)<wheel.staticLoad)
+    }
+  }
+  assert(peak>0.025&&sim.wheels[0].bump===0&&sim.roll>0,car.name+' curb response')
+  sim.speed=0;sim.side=0;sim.yawRate=0
+  for(let frame=0;frame<240;frame++)contactPatch(sim,1/120,point(0),0,0,false)
+  assert(sim.wheels.every(wheel=>Math.abs(wheel.compression)<0.0001&&Math.abs(wheel.bump)<0.0001))
+  sim.speed=30
+  for(let frame=0;frame<120;frame++)contactPatch(sim,1/120,point(0),0,0,true)
+  const wear=sim.wheels.map(wheel=>wheel.wear)
+  assert(wear[2]>wear[0]&&wear[3]>wear[1]&&wear.every(value=>value>0&&value<=1))
+  sim.reset();assert.deepEqual(sim.wheels.map(wheel=>wheel.wear),wear)
+  assert(new Drive(path,car,{}).wheels.every(wheel=>wheel.wear===0))
+  sim.settings.wear=false;sim.speed=28
+  for(let frame=0;frame<60;frame++)contactPatch(sim,1/120,point(0),0,0,true)
+  assert.deepEqual(sim.wheels.map(wheel=>wheel.wear),wear)
+}
+console.log(`${cars.length} cars passed one-sided curb, rebound, locked wheel wear, reset, restart and disabled wear`)
+for(const {id} of targets){
+  const car=cars[id],sim=new Drive(path,car,{stability:true})
+  for(let cycle=0;cycle<18;cycle++){
+    for(let frame=0;frame<1800&&sim.speed<47;frame++)sim.tick(1/120,full)
+    for(let frame=0;frame<1200&&sim.speed>0;frame++)sim.tick(1/120,braking)
+    assert.equal(sim.speed,0)
+  }
+  const wear=sim.wheels.map(wheel=>wheel.wear)
+  assert(wear.every(value=>value>0.001&&value<0.35))
+  assert(wear[2]>wear[0])
+  console.log(`${car.name} ${Math.round(sim.progress)} m, 18 full acceleration/braking cycles, wear % FL/FR/RL/RR: ${wear.map(value=>(value*100).toFixed(2)).join('/')}`)
+  const slide=new Drive(path,car,{stability:true})
+  slide.speed=40
+  slide.wheels[2].temperature=slide.setup.optimum+54
+  slide.wheels[3].temperature=slide.setup.optimum
+  for(let frame=0;frame<120;frame++)contactPatch(slide,1/120,point(0),0,0,true)
+  assert(slide.wheels[2].wear>slide.wheels[3].wear)
+  for(let frame=0;frame<120*80;frame++)contactPatch(slide,1/120,point(0),0,0,true)
+  assert(slide.wheels[2].wear===1&&slide.wheels[3].wear===1)
+}
+for(const [id,car,wet] of [['IT',33,false],['MC',34,true]]){
+  const circuit=route(tracks.find(track=>track.id===id))
+  const sim=new Drive(circuit,cars[car],{race:true,wet,stability:true})
+  sim.clock=1
+  Object.assign(sim.rivals[0],{distance:10,speed:27,side:0})
+  Object.assign(sim.rivals[1],{distance:10+sim.car.length,speed:2,side:0})
+  for(let frame=0;frame<120*730;frame++){
+    sim.clock+=1/120;sim.updateOpponents(1/120)
+    if(sim.rivals.every(rival=>rival.finished))break
+  }
+  assert(sim.rivals[0].damage.front>0&&sim.rivals[1].damage.rear>0)
+  assert(sim.rivals.every(rival=>rival.finished&&rival.finishTime>0&&Number.isFinite(rival.distance+rival.heading+rival.side)))
+  console.log(`${id} ${wet?'wet':'dry'} AI cars completed three laps with a stationary player after a collision in ${sim.clock.toFixed(1)} s`)
+}

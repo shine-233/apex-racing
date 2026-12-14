@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.log
+*.png
+*.jpg
+*.webp
+*.zip
+APEX-source.html
+.env*
+.firecrawl/

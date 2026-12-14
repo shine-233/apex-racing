@@ -1,0 +1,1138 @@
+import * as T from 'three'
+export {steeringAngle} from './steering.js'
+
+export const shiftPattern=id=>['ramp','center','split','center','ramp','split','ramp','split'][id-15]
+
+export function shiftLights(lights,id,pattern=shiftPattern(id)){
+  const paired=id===24||pattern==='center'||pattern==='split'
+  const onset=id===23?0.69:id===24?0.63:0.56
+  const color=new T.Color()
+  let previous=-1
+  return (rev=0,clock=0)=>{
+    const flashing=rev>0.957&&Math.floor(clock*13)%2===1
+    const active=flashing?18:Math.floor(T.MathUtils.clamp((rev-onset)/(0.955-onset),0,1)*(paired?9:17))
+    if(previous===active)return
+    previous=active
+    for(let index=0;index<17;index++){
+      const rank=paired?(pattern==='split'?Math.abs(index-8):8-Math.abs(index-8)):index
+      const tint=paired?rank<4?0x39f6d8:rank<7?0xffcb40:0xff303b:rank<9?id===23?0xb7f248:0x46f3a1:rank<14?0xffcc00:0xff3221
+      lights.setColorAt(index,color.set(flashing?0x93caff:rank>=active?0x222631:tint))
+    }
+    lights.instanceColor.needsUpdate=true
+  }
+}
+
+export function revStrip(parent,id,point,radius=0.003){
+  const lights=new T.InstancedMesh(new T.SphereGeometry(radius,10,6),new T.MeshBasicMaterial({color:0xffffff}),17)
+  const matrix=new T.Matrix4()
+  for(let index=0;index<17;index++)lights.setMatrixAt(index,matrix.makeTranslation(...point(index-8)))
+  const fixture=new T.Group()
+  fixture.add(lights)
+  parent.add(fixture)
+  parent.userData.revLights=lights
+  parent.userData.updateLights=shiftLights(lights,id)
+  parent.userData.updateLights()
+  return lights
+}
+
+export function beginSteering(parent,hub,tilt=0.25,group){
+  const first=parent.children.length
+  return ()=>{
+    const parts=parent.children.slice(first)
+    let pivot=group??parent.userData.steeringWheel
+    if(!pivot){
+      pivot=new T.Group()
+      pivot.position.set(...hub)
+      const axis=new T.Vector3(0,tilt,1).normalize()
+      parent.userData.setSteering=angle=>pivot.quaternion.setFromAxisAngle(axis,angle)
+      parent.userData.steeringWheel=pivot
+      pivot.userData.tilt=tilt
+      parent.add(pivot)
+    }
+    for(const part of parts){
+      part.position.sub(pivot.position)
+      pivot.add(part)
+    }
+  }
+}
+
+export function rearWing(parent,center,travel,deploy){
+  const parts=[]
+  parent.userData.mountWing=(fixed,rear)=>{
+    const hinge=new T.Group()
+    hinge.position.set(...center)
+    if(center[2]>fixed)hinge.position.z=fixed+(center[2]-fixed)*rear
+    for(const part of parts){
+      part.position.sub(hinge.position)
+      hinge.add(part)
+    }
+    parent.add(hinge)
+    const update=deploy?deploy(hinge,depth=>depth>fixed?fixed+(depth-fixed)*rear:depth):trim=>{hinge.rotation.x=travel*clamp(trim)}
+    parent.userData.activeWing={hinge,update}
+    delete parent.userData.mountWing
+  }
+  return draw=>{
+    const first=parent.children.length
+    draw()
+    parts.push(...parent.children.slice(first))
+  }
+}
+
+export function hingedWing(config,kit,pivot,travel,foot,eye){
+  const {parent,silver,low}=config
+  const {line,oval,grate,carbon}=kit
+  const axis=[0,pivot[1],pivot[2]]
+  if(low)return rearWing(parent,axis,travel)
+  const deploy=(hinge,correct)=>{
+    const carrier=new T.Group(),vertical=new T.Vector3(0,1,0),delta=new T.Vector3()
+    const rods=[]
+    parent.add(carrier)
+    for(const side of [-1,1]){
+      const base=new T.Vector3(side*foot[0],foot[1],correct(foot[2]))
+      const end=new T.Vector3(side*eye[0],eye[1],correct(eye[2]))
+      const sleeveLength=base.distanceTo(end)*0.541
+      const shaft=new T.Mesh(new T.CylinderGeometry(0.0048,0.0048,1,14),silver)
+      const sleeve=new T.Mesh(new T.CylinderGeometry(0.008,0.01,sleeveLength,17),carbon)
+      const seal=new T.Mesh(new T.CylinderGeometry(0.009,0.009,0.006,17),grate)
+      carrier.add(shaft,sleeve,seal)
+      rods.push({base,joint:end.sub(hinge.position),shaft,sleeve,seal,sleeveLength})
+    }
+    parent.userData.wingRods=rods
+    return trim=>{
+      hinge.rotation.x=travel*clamp(trim)
+      for(const {base,joint,shaft,sleeve,seal,sleeveLength} of rods){
+        delta.copy(joint).applyQuaternion(hinge.quaternion).add(hinge.position).sub(base)
+        shaft.scale.y=delta.length()
+        shaft.position.copy(base).addScaledVector(delta,0.5)
+        shaft.quaternion.setFromUnitVectors(vertical,delta.normalize())
+        sleeve.position.copy(base).addScaledVector(delta,sleeveLength*0.5)
+        sleeve.quaternion.copy(shaft.quaternion)
+        seal.position.copy(base).addScaledVector(delta,sleeveLength)
+        seal.quaternion.copy(shaft.quaternion)
+      }
+    }
+  }
+  const moving=rearWing(parent,axis,travel,deploy)
+  for(const side of [-1,1]){
+    const clevis=point=>{
+      const pin=offset=>[side*(point[0]+offset),point[1],point[2]]
+      line(grate,0.011,pin(-0.015),pin(0.015))
+      for(const edge of [-1,1])oval(silver,pin(edge*0.015),[0.002,0.007,0.007])
+    }
+    clevis(foot)
+    moving(()=>clevis(eye))
+  }
+  return moving
+}
+
+export function liftingWing(config,kit,surface,{rise,angle,start,spacing,edge,light}){
+  const {parent,paint,low}=config
+  const {grid,trim,border,grate,carbon}=kit
+  const deploy=(hinge,correct)=>{
+    const rest=hinge.position.clone(),vertical=new T.Vector3(0,1,0),axis=new T.Vector3()
+    const supports=new T.Group()
+    const rods=[]
+    parent.add(supports)
+    for(const side of [-1,1]){
+      const foot=new T.Vector3(...surface(0.5+spacing*side,0.521))
+      foot.z=correct(foot.z)
+      const joint=foot.clone().sub(rest)
+      joint.y-=0.009
+      foot.y-=0.078
+      const shaft=new T.Mesh(new T.CylinderGeometry(0.016,0.022,1,low?6:15),carbon)
+      const sleeve=new T.Mesh(new T.CylinderGeometry(0.027,0.029,0.081,low?6:15),grate)
+      supports.add(shaft,sleeve)
+      rods.push({shaft,sleeve,foot,joint})
+    }
+    return (trim,speed=0)=>{
+      const deployment=ease((speed*3.6-start)/41)
+      hinge.position.y=rest.y+rise*deployment
+      hinge.position.z=rest.z+rise*0.191*deployment
+      hinge.rotation.x=-angle*deployment*(1-0.887*clamp(trim))
+      for(const {shaft,sleeve,foot,joint} of rods){
+        axis.copy(joint).applyQuaternion(hinge.quaternion).add(hinge.position).sub(foot)
+        shaft.scale.y=axis.length()
+        shaft.position.copy(foot).addScaledVector(axis,0.5)
+        shaft.quaternion.setFromUnitVectors(vertical,axis.normalize())
+        sleeve.position.copy(foot).addScaledVector(axis,0.032)
+        sleeve.quaternion.copy(shaft.quaternion)
+      }
+    }
+  }
+  const moving=rearWing(parent,surface(0.5,0.521),0,deploy)
+  const underside=(along,ratio,amount=1)=>{
+    const point=surface(along,ratio)
+    point[1]-=amount*(0.007+0.014*wave(ratio))
+    return point
+  }
+  moving(()=>{
+    grid(paint,66,17,surface)
+    border(edge,0.008,surface,58,14)
+    grid(carbon,53,14,underside)
+    for(const limit of [0,1]){
+      grid(carbon,41,3,(along,ratio)=>underside(along,limit,ratio))
+      grid(carbon,16,3,(along,ratio)=>underside(limit,along,ratio))
+    }
+    if(light)trim(config.red,light[0],along=>surface(0.5+(along-0.5)*light[1],1),28)
+  })
+}
+
+export const mix=(start,end,ratio)=>start+(end-start)*ratio
+export function mirrorMount(parent,side,anchor,center,lens,radiusX,radiusY,shape={}){
+  const bonnet=parent.userData.bonnet
+  if(!bonnet)return
+  bonnet.mirrors??={}
+  bonnet.mirrors[side]={anchor,center,lens,radiusX,radiusY,exponent:1,lean:0,size:1,...shape}
+}
+
+export function hoodCatch(kit,silver,side,depth,level,vintage=false){
+  const {cap,grid,trim,oval,carbon,grate,line}=kit
+  const station=(east,along,lift)=>cap(side,depth+along,level+east,lift)
+  const edge=(around,ratio,rise=0)=>{
+    const angle=Math.PI*2*around
+    const east=0.027*ratio*Math.cos(angle)*(vintage?1:1+0.16*Math.sin(angle))
+    return station(east,(vintage?0.024:0.051)*ratio*Math.sin(angle),0.009+rise)
+  }
+  grid(vintage?silver:carbon,32,6,edge)
+  trim(grate,0.0021,around=>edge(around,1),33)
+  for(let fastener=0;fastener<4;fastener++){
+    const center=edge(0.125+0.25*fastener,0.811,0.001)
+    oval(vintage?grate:silver,center,[0.0023,0.0017,0.0023])
+  }
+  if(vintage){
+    line(grate,0.006,station(0,0,0.009),station(0,0,0.025))
+    trim(silver,0.0017,angle=>station(0.014*Math.cos(angle*Math.PI*2),0.018+0.018*Math.sin(angle*Math.PI*2),0.015),24)
+    trim(grate,0.0011,along=>station(0.088*along+0.012*wave(along),0.029-0.089*along,0.016-0.01*wave(along)),18)
+    oval(silver,station(0.088,-0.06,0.012),[0.004,0.003,0.004])
+  }else{
+    const lever=(along,ratio)=>station(0.012*(2*along-1)*(1+0.081*wave(ratio)),mix(-0.038,0.033,ratio),0.011+0.002*wave(ratio))
+    grid(grate,5,10,lever)
+    trim(silver,0.002,along=>lever(along,0.236),5)
+    trim(carbon,0.0024,along=>lever(along,0.744),5)
+    oval(silver,lever(0.5,0.843),[0.0045,0.0021,0.0051])
+  }
+}
+
+export function towEye(kit,silver,anchor,end){
+  const {block,line,trim,oval,grate}=kit
+  const enamel=steel(0xdd1c0e,0.33,0.207)
+  const point=(east,up,push)=>[anchor[0]+east,anchor[1]+up,anchor[2]+end*push]
+  block(grate,anchor,[0.083,0.036,0.041])
+  for(const side of [-1,1]){
+    oval(silver,point(side*0.032,0,0.02),[0.0044,0.0044,0.0026])
+    line(enamel,0.007,point(side*0.023,0,0.018),point(side*0.023,0,0.052))
+  }
+  line(silver,0.005,point(-0.032,0,0.05),point(0.032,0,0.05))
+  trim(enamel,0.0072,along=>{
+    const angle=along*Math.PI*2,drop=0.039*(1-Math.cos(angle))
+    return point(0.037*Math.sin(angle),-drop,0.05+0.223*drop)
+  },40)
+}
+
+export const clamp=value=>Math.min(1,Math.max(0,value))
+export const ease=value=>clamp(value)**2*(3-2*clamp(value))
+export const wave=ratio=>Math.sin(Math.PI*ratio)
+export const hump=value=>Math.exp(-value*value)
+export const blend=(start,end,ratio)=>start.map((value,index)=>mix(value,end[index],ratio))
+
+const stencil={
+  A:'060210304246 0343',B:'06003041423303 033344453606',C:'401001051646',D:'06003041453606',
+  E:'40000646 0333',F:'400006 0333',G:'401001051636454323',H:'0006 4046 0343',I:'0040 2026 0646',
+  J:'00404536160504',K:'0006 400346',L:'000646',M:'0600234046',N:'06004640',O:'103041453616050110',
+  P:'06003041423303',Q:'103041453616050110 2346',R:'06003041423303 2346',S:'40100102133344453606',T:'0040 2026',U:'000516364540',
+  V:'002640',W:'0006234640',X:'0046 4006',Y:'002340 2326',Z:'00400646',' ':'','-':'0343',
+  0:'103041453616050110 4006',1:'022026 0646',2:'0201103041420646',3:'003041423323 3344453606',
+  4:'300444 3036',5:'4000033344453606',6:'40100105163645443303',7:'004016',8:'103041423313020110 1304051636454433',9:'4333130201103041453606'
+}
+
+export function marking(grid,material,text,project,weight=0.942){
+  const width=6*text.length-2
+  for(const [index,character] of [...text].entries()){
+    for(const stroke of stencil[character].split(' '))for(let step=0;step<stroke.length-2;step+=2){
+      const [start,top,end,base]=Array.from(stroke.slice(step,step+4),Number)
+      const east=end-start,down=base-top,length=Math.hypot(east,down)
+      if(length===0)continue
+      grid(material,1,Math.ceil(length*1.5),(along,ratio)=>{
+        const extended=ratio+(ratio-0.5)*weight*0.621/length,offset=(along-0.5)*weight/length
+        return project((6*index+start+east*extended-down*offset)/width,(top+down*extended+east*offset)/6)
+      })
+    }
+  }
+}
+
+export function wingLettering(tools,material,text,foil,span){
+  const {grid,trim,grate,carbon}=tools
+  const width=Math.min(0.775,text.length*0.098/span)
+  for(const surface of [0,1]){
+    marking(grid,material,text,(along,ratio)=>{
+      const point=foil(0.5+(along-0.5)*width,0.511+(surface?-1:1)*(ratio-0.5)*0.654,surface)
+      point[1]+=surface?-0.0028:0.0028
+      return point
+    },0.889)
+  }
+  const trailing=(along,ratio)=>{
+    const point=foil(along,0.989)
+    point[1]+=0.015*ratio;point[2]+=0.004*ratio
+    return point
+  }
+  grid(carbon,67,3,trailing)
+  trim(grate,0.0027,along=>trailing(along,1),49)
+}
+
+export function noseRoundel({grid,cap,widthAt},enamel,ink,depth,radius,number){
+  const point=(east,south,lift=0)=>{
+    const station=depth-south*radius
+    return cap(east>0?-1:1,station,radius*Math.abs(east)/widthAt(station),0.008+lift)
+  }
+  grid(enamel,64,12,(around,reach)=>point(Math.cos(around*2*Math.PI)*reach,Math.sin(around*2*Math.PI)*reach))
+  marking(grid,ink,number,(along,ratio)=>point((along-0.5)*(number.length===1?0.837:1.151)+0.132*(0.5-ratio),1.181*(ratio-0.5),0.003),1.233)
+}
+
+const plateNames={
+  25:'SENNA',26:'JESKO',28:'LAFERRARI',29:'918 SPYDER',30:'HUAYRA BC',31:'F1',32:'NEVERA',35:'REVUELTO',
+  36:'GT-R',37:'GR SUPRA',38:'NSX-R',39:'MX-5',40:'GR YARIS',41:'IMPREZA',42:'QUATTRO',43:'DELTA',
+  44:'M3',45:'RS 6',46:'CT5-V',48:'TAYCAN',49:'PLAID',51:'IONIQ 5 N',52:'URUS',53:'CAYENNE',
+  54:'SPORT SV',55:'TYPE R',56:'GTI',57:'COOPER S',58:'FIT',59:'COROLLA'
+}
+
+export function wiperLayout(car,back=0){
+  const single=back||['P','C'].includes(car.type)||[0,23].includes(car.id)
+  const direction=roadEye(car.id)>0?-1:1
+  const pivots=back?[0]:single?[0.116*direction]:[-0.176*direction,0.711*direction]
+  const startAngle=back?0.126:single?0.113:0.081,angleSpan=back?2.663:single?2.377:1.347
+  const eastScale=back?[-back*0.873]:single?[0.907*direction]:[0.879*direction,1.001*direction]
+  return {pivots,startAngle,angleSpan,eastScale,direction}
+}
+
+export function windscreenArms(parent,car,roof,base,top,back=0){
+  if(!back)(parent.userData.bonnet??={}).screenSample=(east,progress)=>roof(Math.sign(east)||1,mix(base,top,progress),Math.abs(east))
+  const {pivots,startAngle,angleSpan,eastScale}=wiperLayout(car,back)
+  const pivotHeight=0.049,minRadius=0.134,maxRadius=back?0.779:0.868
+  const blades=new T.InstancedMesh(new T.BoxGeometry(),steel(0x191c23,0.29,0.389),pivots.length*46)
+  const fixture=new T.Group()
+  fixture.add(blades);parent.add(fixture)
+  blades.frustumCulled=false
+  blades.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  const armTint=new T.Color(0xdddddd),bladeTint=new T.Color(0x999999)
+  const metal=new T.Color(0xffffff),axis=new T.Vector3(0,1,0)
+  const direction=new T.Vector3(),center=new T.Vector3(),scale=new T.Vector3()
+  const rotation=new T.Quaternion(),matrix=new T.Matrix4()
+  const segments=Array.from({length:pivots.length},()=>Array.from({length:21},()=>new T.Vector3()))
+  const contact=(target,east,progress,lift)=>{
+    const point=roof(Math.sign(east)||1,mix(base,top,progress),Math.abs(east))
+    if(back){
+      const {fixed,rear}=parent.userData.bonnet??{}
+      if(point[2]>fixed)point[2]=fixed+(point[2]-fixed)*rear
+      return target.set(point[0],point[1]+0.512*lift,point[2]+0.859*lift)
+    }
+    return target.set(point[0],point[1]+0.729*lift,point[2]-0.699*lift)
+  }
+  const hinges=pivots.map(east=>contact(new T.Vector3(),east,0.041,0.017))
+  const arm=new T.Vector3(),stem=new T.Vector3(),eye=new T.Vector3(),offset=new T.Vector3()
+  let count=0,previous=-1
+  function segment(start,end,width,tint){
+    const length=direction.subVectors(end,start).length()
+    rotation.setFromUnitVectors(axis,direction.normalize())
+    center.lerpVectors(start,end,0.5)
+    scale.set(width,length+0.001,width)
+    blades.setMatrixAt(count,matrix.compose(center,rotation,scale))
+    if(previous<0)blades.setColorAt(count,tint)
+    count++
+  }
+  function update(sweep=0){
+    if(sweep===previous)return
+    count=0
+    for(let index=0;index<pivots.length;index++){
+      const samples=segments[index],pivot=hinges[index]
+      const angle=startAngle+angleSpan*sweep
+      const reach=eastScale[index]*Math.cos(angle),rise=Math.sin(angle)
+      for(let step=0;step<=20;step++){
+        const radius=mix(minRadius,maxRadius,step/20)
+        const east=pivots[index]-radius*reach
+        const height=pivotHeight+radius*rise
+        contact(samples[step],east,height,0.009)
+      }
+      for(const [width,tint] of [[0.009,bladeTint],[0.012,metal]]){
+        if(tint===metal)for(const point of samples){point.y+=0.008;point.z+=back?0.009:-0.009}
+        for(let step=0;step<20;step++)segment(samples[step],samples[step+1],width,tint)
+      }
+      eye.copy(samples[10]);eye.y+=0.026;eye.z+=back?0.019:-0.019
+      arm.lerpVectors(pivot,eye,0.41);arm.y+=0.026;arm.z+=back?0.021:-0.021
+      stem.copy(pivot);stem.y-=0.023;stem.z+=back?-0.016:0.016
+      segment(stem,pivot,0.029,armTint)
+      segment(pivot,arm,0.018,armTint)
+      segment(arm,eye,0.012,metal)
+      segment(eye,samples[4],0.007,armTint)
+      segment(eye,samples[16],0.007,armTint)
+      offset.copy(eye);offset.y+=0.011
+      segment(samples[10],offset,0.016,metal)
+    }
+    blades.instanceMatrix.needsUpdate=true
+    blades.boundingBox=null;blades.boundingSphere=null
+    previous=sweep
+  }
+  const sample=(target,east,height)=>contact(target,east,height,0)
+  const rig={blades,update,hinges,sample,pivots,startAngle,angleSpan,scale:eastScale,pivotHeight,minRadius,maxRadius,get sweep(){return previous}}
+  if(back){
+    parent.userData.rearWiper=rig
+    rig.fit=()=>{
+      contact(hinges[0],0,0.041,0.017)
+      previous=-1
+      update()
+    }
+  }else parent.userData.wipers=rig
+  update()
+}
+
+export function aperture(grid,material,outer,opening,surface,columns,rows,reverseHeader=false){
+  for(const edge of [0,1]){
+    grid(material,columns,12,(along,ratio)=>surface(...blend(opening(along,edge),outer(along,edge),ratio)),reverseHeader&&edge===0)
+    grid(material,rows,17,(along,ratio)=>surface(...blend(opening(edge,along),outer(edge,along),ratio)))
+  }
+}
+export const steel=(color,metalness=0.45,roughness=0.275)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
+export function honeycomb(scale=51,projection='xy'){
+  const netting=steel(0x3c4147,0.422,0.451)
+  netting.customProgramCacheKey=()=>`hexagonal-grille-${projection}-${scale}`
+  netting.onBeforeCompile=shader=>{
+    shader.vertexShader='varying vec2 gridCell;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      gridCell=position.${projection}*${scale.toFixed(3)};`)
+    shader.fragmentShader='varying vec2 gridCell;\n'+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 period=vec2(1.,1.7320508);
+      vec2 first=mod(gridCell,period)-.5*period;
+      vec2 second=mod(gridCell+.5*period,period)-.5*period;
+      vec2 cell=abs(dot(first,first)<dot(second,second)?first:second);
+      float radius=max(cell.x,dot(cell,vec2(.5,.8660254)));
+      float width=max(fwidth(gridCell.x),fwidth(gridCell.y));
+      float screen=mix(smoothstep(.443-.49*width,.443+.49*width,radius),.213,smoothstep(.3,.81,width));
+      diffuseColor.rgb*=.03+screen;`).replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
+      metalnessFactor*=screen;
+      roughnessFactor+=.481*(1.-screen);`)
+  }
+  return netting
+}
+const vector=point=>new T.Vector3(...point)
+export function at(stations,depth,key){
+  let index=0
+  while(index<stations.length-2&&depth>stations[index+1][0])index++
+  const start=stations[index],end=stations[index+1],before=stations[Math.max(0,index-1)],after=stations[Math.min(index+2,stations.length-1)]
+  const span=end[0]-start[0],ratio=clamp((depth-start[0])/span)
+  const entry=(end[key]-before[key])/(end[0]-before[0]),exit=(after[key]-start[key])/(after[0]-start[0])
+  return mix(start[key],end[key],ease(ratio))+span*ratio*(1-ratio)*mix(entry,-exit,ratio)
+}
+export function coachTools({parent,silver,low}){
+  const carbon=steel(0x1c2026,0.54,0.248),inlet=steel(0x040509,0.03,0.86),lens=steel(0x26333f,0.631,0.112),grate=steel(0x323740,0.41,0.378)
+  function add(material,geometry,center){
+    const mesh=new T.Mesh(geometry,material)
+    if(center)mesh.position.set(...center)
+    parent.add(mesh);return mesh
+  }
+  function oval(material,center,size){
+    const mesh=add(material,new T.SphereGeometry(1,low?10:26,low?6:14),center)
+    mesh.scale.set(...size);return mesh
+  }
+  const block=(material,center,size)=>add(material,new T.BoxGeometry(...size),center)
+  const line=(material,gauge,start,end)=>add(material,new T.TubeGeometry(new T.LineCurve3(vector(start),vector(end)),1,gauge,low?4:7))
+  function trim(material,gauge,project,detail=24){
+    const count=low?Math.max(3,Math.ceil(detail/3)):detail
+    const path=new T.CatmullRomCurve3(Array.from({length:count+1},(_,index)=>vector(project(index/count))))
+    return add(material,new T.TubeGeometry(path,count,gauge,low?4:gauge<0.006?5:8))
+  }
+  function path(material,gauge,points,detail=28){
+    const curve=new T.CatmullRomCurve3(points.map(vector))
+    return add(material,new T.TubeGeometry(curve,low?Math.ceil(detail/3):detail,gauge,low?4:8))
+  }
+  function grid(material,width,height,project,reverseDiagonal=false){
+    const cols=low?Math.max(1,Math.ceil(width*0.345)):width,rows=low?Math.max(1,Math.ceil(height*0.365)):height
+    const positions=new Float32Array(3*(cols+1)*(rows+1)),indices=[]
+    for(let row=0;row<=rows;row++)for(let col=0;col<=cols;col++){
+      const current=row*(cols+1)+col,prev=current-cols-1
+      positions.set(project(col/cols,row/rows),current*3)
+      if(!col||!row)continue
+      if(reverseDiagonal)indices.push(prev-1,prev,current-1,current-1,prev,current)
+      else indices.push(prev-1,prev,current,current,current-1,prev-1)
+    }
+    const geometry=new T.BufferGeometry()
+    geometry.setAttribute('position',new T.BufferAttribute(positions,3));geometry.setIndex(indices);geometry.computeVertexNormals()
+    return add(material,geometry)
+  }
+  function border(material,gauge,project,cols=26,rows=14){
+    for(const edge of [0,1]){
+      trim(material,gauge,along=>project(along,edge),cols)
+      trim(material,gauge,ratio=>project(edge,ratio),rows)
+    }
+  }
+  function duct(project,cols,rows,lip=carbon,gauge=0.011){
+    grid(inlet,34,14,project);border(lip,gauge,(along,ratio)=>project(along,ratio,gauge))
+    if(low)return
+    for(let col=1;col<cols;col++)trim(grate,0.0017,ratio=>project(col/cols,ratio,0.002),6)
+    for(let row=1;row<rows;row++)trim(grate,0.0018,along=>project(along,row/rows,0.002),12)
+  }
+  function headlamp(project,light,period=false){
+    const rim=period?0.007:0.004
+    grid(inlet,38,5,project)
+    trim(silver,rim,around=>project(around,1),39)
+    if(low){
+      grid(light,24,4,(around,ratio)=>project(around,ratio*0.718,rim))
+      return
+    }
+    const facets=period?24:16
+    const cup=(around,ratio,lift=0)=>project(around,0.21+0.653*ratio,0.002+rim*(1.3*ratio**2+0.326*wave(around*facets)**2)+lift)
+    grid(silver,facets*6,8,cup)
+    trim(grate,0.0022,around=>cup(around,1,0.0006),46)
+    if(period){
+      const pane=(east,up)=>{
+        const distance=Math.hypot(east,up)
+        return project(Math.atan2(up,east)/(Math.PI*2),distance*0.861,0.013+0.003*(1-distance**2))
+      }
+      for(let bar=-6;bar<=6;bar++){
+        const across=bar/6.7,height=Math.sqrt(1-across**2)
+        trim(silver,bar%3===0?0.0011:0.00064,ratio=>pane(across,height*(2*ratio-1)),12)
+      }
+      grid(light,36,5,(around,ratio)=>project(around,0.341*ratio,0.009+0.007*(1-ratio**2)))
+      trim(light,0.002,around=>cup(around,0.623,0.002),38)
+    }else{
+      grid(lens,43,9,(around,ratio)=>project(around,0.711*ratio,0.008+0.007*(1-ratio**2)))
+      grid(light,36,7,(around,ratio)=>project(around,0.443*ratio,0.015+0.003*(1-ratio**2)))
+      trim(silver,0.0016,around=>project(around,0.694,0.009),38)
+      trim(light,0.0018,along=>project(0.116+0.265*along,0.574,0.011),17)
+    }
+  }
+  function outlet(center,wide,high,outer=silver,finish){
+    const ring=(around,size,offset)=>[center[0]+wide*size*Math.cos(2*Math.PI*around),center[1]+high*size*Math.sin(2*Math.PI*around),center[2]+offset]
+    if(!low){
+      const gauge=Math.min(0.006,0.082*Math.min(wide,high))
+      const reach=0.069+gauge*1.9
+      const metal=finish?.at(-1)??outer
+      grid(carbon,64,7,(around,ratio)=>ring(around,1.054-0.054*ratio,-reach+ratio*(reach-0.026)))
+      const sleeve=finish??[outer]
+      for(const [index,material] of sleeve.entries())grid(material,64,4,(around,ratio)=>{
+        const position=(index+ratio)/sleeve.length
+        return ring(around,1+0.037*wave(position),-0.026*(1-position))
+      })
+      grid(metal,64,12,(around,ratio)=>ring(around,0.944+0.056*Math.cos(Math.PI*ratio),gauge*wave(ratio)))
+      grid(grate,64,6,(around,ratio)=>ring(around,0.888-0.091*ratio,-0.016*ratio))
+      grid(inlet,64,7,(around,ratio)=>ring(around,0.797-0.083*ratio,-0.016-0.019*ratio))
+      grid(inlet,64,4,(around,ratio)=>ring(around,0.714*ratio,-0.042+0.007*ratio))
+      trim(grate,0.0013,around=>ring(around,1.008,-0.026),51)
+      return
+    }
+    grid(carbon,38,4,(around,ratio)=>ring(around,1.06-ratio*0.07,-0.082+ratio*0.082))
+    grid(inlet,38,3,(around,ratio)=>ring(around,ratio,-0.026+ratio*0.017))
+    grid(grate,38,3,(around,ratio)=>ring(around,0.937,ratio*-0.013))
+    trim(outer,0.006,around=>ring(around,1,0),42)
+  }
+  const steering=(hub,tilt)=>low?()=>{}:beginSteering(parent,hub,tilt)
+  const lights=(id,point,radius)=>revStrip(parent,id,point,radius)
+  function pointer(material,axis,length,turns=0.75,maxKph=0){
+    const pivot=new T.Group()
+    const needle=new T.Mesh(new T.CylinderGeometry(0.0007,0.0021,1.19*length,8),material)
+    pivot.position.set(...axis)
+    needle.position.y=0.405*length
+    pivot.add(needle)
+    parent.add(pivot)
+    oval(grate,[axis[0],axis[1],axis[2]+0.001],[0.0053,0.0053,0.003])
+    const pointers=parent.userData.pointers??=[]
+    const update=(rev,speed)=>{
+      const level=maxKph?Math.abs(speed)*3.6/maxKph:rev
+      pivot.rotation.z=Math.PI*turns*(1-2*clamp(level))
+    }
+    pointers.push({pivot,update,maxKph})
+    update(0,0)
+  }
+  return {carbon,inlet,lens,grate,grid,trim,line,oval,block,path,border,duct,outlet,headlamp,steering,lights,pointer}
+}
+export function coachCap(car,options,radius=car.wheelRadius??0.35){
+  const {body,front=0.218,back=0.142,crease=()=>0}=options
+  const nose=body[0][0],tail=body.at(-1)[0],axle=car.base/2
+  const widthAt=depth=>at(body,depth,1)
+  const frontSweep=Math.min(0.67,-nose-axle-(car.wheels?.[0]?.[2]??radius)-0.061)
+  const rearSweep=Math.min(0.675,tail-axle-(car.wheels?.[1]?.[2]??radius)-0.061)
+  const frontBend=Math.min(front,frontSweep*0.591),rearBend=Math.min(back,rearSweep*0.591)
+  const sweep=(depth,ratio)=>depth+(frontBend*ease((nose+frontSweep-depth)/frontSweep)-rearBend*ease((depth-tail+rearSweep)/rearSweep))*(0.57*ratio**2+0.43*ratio**7)
+  const deck=(depth,ratio)=>{
+    const drop=1-Math.sqrt(1-clamp((ratio-0.791)/0.209)**2)
+    return mix(at(body,depth,2),at(body,depth,3),ease((ratio-0.345)/0.464))-drop*at(body,depth,4)+crease(depth,ratio)
+  }
+  const cap=(side,depth,ratio,lift=0)=>[side*widthAt(depth)*ratio,deck(depth,ratio)+lift,sweep(depth,ratio)]
+  return {nose,tail,axle,widthAt,sweep,deck,cap}
+}
+
+export function coachkit(config,options){
+  const {parent,car,paint,black,silver,radius}=config
+  const {floor=0.121,scallop=()=>0,opening=()=>0,fascia=()=>0,roofShape=()=>0}=options
+  const glazing=config.low?null:options.glazing
+  if(glazing){
+    const {color,opacity,metalness,roughness}=glazing
+    Object.assign(config.glass,{transparent:true,depthWrite:false,forceSinglePass:true,opacity,metalness,roughness})
+    config.glass.color.set(color)
+  }
+  const {nose,tail,axle,widthAt,sweep,deck,cap}=coachCap(car,options,radius)
+  if(!config.low)parent.userData.bonnet={nose,cap,opening}
+  const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>2.5)
+  if(chassis){chassis.scale.z=0.906;chassis.scale.x=0.702;chassis.position.y=floor+0.015}
+  const tools=coachTools(config),{carbon,inlet,grid,trim,path,oval}=tools
+  const wallWidth=(depth,level)=>{
+    const ratio=clamp((deck(depth,1)-level)/(deck(depth,1)-floor)),arch=hump((Math.abs(depth)-axle)/0.44)
+    const taper=(0.067-0.054*arch)*ratio**2-scallop(depth,level)*ease(6*ratio)
+    return widthAt(depth)-taper
+  }
+  const wall=(side,depth,level,push=0)=>{
+    const point=[side*(wallWidth(depth,level)+push),level,sweep(depth,1)]
+    return options.bumperShape?options.bumperShape(point,depth,1):point
+  }
+  const face=(end,across,level,push=0)=>{
+    const depth=end<0?nose:tail,ratio=Math.abs(across)
+    const edge=wallWidth(depth,level),crown=deck(depth,ratio)
+    const bow=fascia(end,level,ratio)*ease((crown-level)*12)*(1-ratio**5)
+    const point=[across*edge,level,sweep(depth,ratio)+end*(push+bow)]
+    return options.bumperShape?options.bumperShape(point,depth,ratio):point
+  }
+  for(const end of [-1,1]){
+    const depth=end<0?nose:tail
+    grid(paint,102,42,(along,ratio)=>face(end,along*2-1,mix(floor,deck(depth,Math.abs(2*along-1)),ratio)))
+    const lip=(along,ratio)=>{
+      const across=along*2-1,point=face(end,across,floor,0.042-0.152*ratio)
+      point[0]+=0.054*across;point[1]+=0.015*ratio-0.015;return point
+    }
+    grid(carbon,74,4,lip);trim(carbon,0.017,along=>lip(along,0),62)
+  }
+  const arches=[-1,1].map((end,index)=>{
+    const level=car.wheels?.[index]?.[2]??radius
+    return {center:end*axle,level,size:level+0.037}
+  })
+  const startDoor=arches[0].center+arches[0].size,endDoor=arches[1].center-arches[1].size
+  for(const side of [-1,1]){
+    grid(paint,196,44,(along,ratio)=>{
+      const depth=mix(nose,tail,along)
+      return cap(side,depth,mix(opening(depth),1,1-(1-ratio)**1.625))
+    })
+    for(const [start,end] of [[nose,-axle-arches[0].size],[startDoor,endDoor],[axle+arches[1].size,tail]]){
+      if(start===startDoor&&options.doorPanel){
+        options.doorPanel({side,start,end,deck,wall,floor,grid})
+        continue
+      }
+      grid(paint,Math.ceil((end-start)*48),30,(along,ratio)=>{
+        const depth=mix(start,end,along)
+        return wall(side,depth,mix(deck(depth,1),floor,ratio))
+      })
+    }
+    for(const {center,level,size} of arches){
+      const arc=(along,extra=0,push=0)=>wall(side,center-(size+extra)*Math.cos(along*Math.PI),level+(size+extra)*wave(along),push)
+      grid(paint,58,12,(along,ratio)=>{
+        const depth=center-size*Math.cos(along*Math.PI)
+        return wall(side,depth,mix(level+size*wave(along),deck(depth,1),ratio))
+      })
+      grid(paint,58,6,(along,ratio)=>arc(along,0.024*ratio,0.002+0.005*wave(ratio)))
+      const lining=(along,ratio)=>{
+        const point=arc(along),depth=center-size*Math.cos(along*Math.PI)
+        point[0]=mix(point[0],0.456*side,ratio)
+        point[1]=Math.min(point[1],deck(depth,Math.abs(point[0])/widthAt(depth))-0.012)
+        return point
+      }
+      grid(inlet,58,8,lining)
+      if(!config.low){
+        const fastener=(along,ratio,rise=0)=>{
+          const point=lining(along,ratio)
+          point[1]-=rise*wave(along)
+          point[2]+=rise*Math.cos(Math.PI*along)
+          return point
+        }
+        for(const band of [0.083,0.673])trim(black,0.0035,along=>fastener(along,band,0.001),46)
+        for(const index of [0.044,0.167,0.299,0.707,0.836,0.961]){
+          grid(black,5,12,(along,ratio)=>fastener(index+0.016*along,0.083+0.59*ratio,0.004*wave(along)))
+          const bolt=fastener(index+0.008,0.096,0.004)
+          oval(tools.grate,bolt,[0.006,0.006,0.006])
+        }
+      }
+      grid(inlet,58,2,(along,ratio)=>{
+        const point=lining(along,1);point[1]=mix(floor,point[1],ratio);return point
+      })
+      for(const edge of [-1,1]){
+        const depth=center+size*edge
+        grid(inlet,3,7,(along,ratio)=>{
+          const point=wall(side,depth,mix(floor,level,ratio));point[0]=mix(point[0],0.456*side,along);return point
+        })
+        trim(paint,0.007,ratio=>wall(side,depth,mix(floor,level,ratio)),9)
+      }
+    }
+    const sill=(along,ratio)=>{
+      const depth=mix(startDoor,endDoor,along),point=wall(side,depth,floor+0.077*(1-ratio)+0.027*along**4,0.004)
+      point[0]+=side*(0.043*ratio+0.019*wave(ratio));point[1]-=0.01*ratio;return point
+    }
+    grid(carbon,54,9,sill);trim(carbon,0.012,along=>sill(along,1),44)
+  }
+  let reflectiveGlass
+  function mirror(side,anchor,center,size=1,material=paint){
+    const [east,up,south]=center
+    const race=car.type==='G'||car.type==='R',tall=[44,45,46,51,52,53,54,55,56,57,58,59].includes(car.id)
+    const round=car.id===13||car.id===31||car.id===39||car.id===57||car.id===58
+    const exponent=round?0.981:tall?0.681:race?0.621:0.759
+    const radiusX=round?0.102:tall?0.122:0.113,radiusY=round?0.069:tall?0.074:race?0.046:0.053
+    const lean=tall?0.047:race?0.093:0.131
+    const signed=value=>Math.sign(value)*Math.abs(value)**exponent
+    const local=(out,rise,depth)=>[east+side*size*out,up+size*(rise+lean*out),south+size*(depth+0.211*out)]
+    const profile=(around,scale,depth)=>{
+      const angle=around*Math.PI*2,out=signed(Math.cos(angle)),rise=signed(Math.sin(angle))
+      return local(radiusX*out*scale,radiusY*rise*scale*(1-(round?0:0.102)*out),depth)
+    }
+    const support=local(-0.051,-radiusY*0.556,0.009)
+    const elbow=blend(anchor,local(-0.043,-radiusY-0.047,-0.028),0.594)
+    mirrorMount(parent,side,anchor,center,local(0,0,0.052),radiusX*size*0.852,radiusY*size*0.852,{size,exponent,lean,elbow,support})
+    path(carbon,race?0.014:0.019,[anchor,elbow,support],16)
+    const shell=(around,along)=>profile(around,Math.sin(1.828*along),-0.071+0.119*along**1.497)
+    grid(material,44,18,shell)
+    grid(black,44,5,(around,ratio)=>profile(around,0.967-0.087*ratio,0.048+0.012*ratio))
+    reflectiveGlass??=steel(0xabbfc8,0.941,0.072)
+    grid(reflectiveGlass,44,8,(around,ratio)=>profile(around,0.852*ratio,0.047+0.005*(1-ratio**2)))
+    grid(inlet,44,3,(around,ratio)=>profile(around,0.881-0.029*ratio,0.06-0.013*ratio))
+    if(config.low)return
+    trim(carbon,0.003,around=>profile(around,0.881,0.06),43)
+    trim(black,0.0014,around=>profile(around,0.845,0.047),43)
+    trim(tools.grate,0.002,around=>shell(around,0.831),43)
+    oval(carbon,anchor,[0.029,0.027,0.054])
+    oval(carbon,support,[0.032,0.022,0.027])
+    if(race){
+      path(carbon,0.007,[anchor,blend(elbow,local(-0.086,0,-0.044),0.374),local(-0.069,-0.008,-0.033)],13)
+      for(const sign of [-1,1])oval(silver,local(-0.052+0.013*sign,-radiusY*0.556-0.018,0.009),[0.003,0.003,0.003])
+    }else if(tall&&!round){
+      trim(tools.lens,0.007,along=>shell(0.538+0.433*along,0.451+0.413*along),26)
+      trim(silver,0.0025,along=>{
+        const point=shell(0.549+0.414*along,0.461+0.393*along)
+        point[1]-=0.006
+        return point
+      },25)
+    }
+  }
+  function cabin(stations,bands,warp,reach=()=>0.861,curve=0.054){
+    const roof=(side,depth,ratio,lift=0)=>[side*ratio*at(stations,depth,2),at(stations,depth,1)-curve*(0.65*ratio**2+0.35*ratio**8)+lift+roofShape(depth,ratio),depth+ratio**2*warp(depth)]
+    const pillar=(side,depth,ratio,push=0)=>{
+      const start=roof(side,depth,1),end=cap(side,start[2],reach(depth))
+      const point=blend(start,end,ratio);point[0]+=side*(push+0.023*wave(ratio));point[1]+=0.013*wave(ratio);return point
+    }
+    for(const side of [-1,1]){
+      for(const [start,end,material] of bands)grid(material,Math.max(4,Math.ceil((end-start)*46)),26,(along,ratio)=>roof(side,mix(start,end,along),ratio))
+      const boundary=(along,ratio)=>[mix(stations[0][0],stations.at(-1)[0],along),ratio]
+      if(glazing){
+        const {windowUV,columns,rows,skylight}=glazing
+        aperture(grid,glazing.frame??paint,boundary,windowUV,(depth,ratio)=>pillar(side,depth,ratio),columns,rows,glazing.reverseHeader)
+        if(skylight)aperture(grid,carbon,(along,ratio)=>[mix(skylight.start,skylight.end,along),ratio],skylight.project,(depth,ratio)=>roof(side,depth,ratio),skylight.columns,skylight.rows)
+      }else grid(paint,126,18,(along,ratio)=>pillar(side,...boundary(along,ratio)))
+    }
+    const [screen,rear]=bands.filter(band=>band[2]===config.glass)
+    if(!config.low&&screen)windscreenArms(parent,car,roof,screen[0],screen[1])
+    if(!config.low&&rear&&[45,51,54,56,57,58].includes(car.id))windscreenArms(parent,car,roof,rear[1],rear[0],[54,58].includes(car.id)?-1:1)
+    return {roof,pillar}
+  }
+  function showPlate(surface){
+    if(config.low)return
+    const text=plateNames[car.id]
+    const point=(east,height,lift=0)=>{
+      const result=surface(east,height)
+      result[2]+=0.002+lift
+      return result
+    }
+    const width=Math.min(0.743,text.length*0.124-0.036)
+    marking(grid,config.white,text,(along,ratio)=>point(0.5+width*(along-0.5)+0.025*(0.5-ratio),0.732-0.464*ratio,0.002),0.913)
+    tools.border(silver,0.0019,(along,ratio)=>point(0.029+0.942*along,0.126+0.748*ratio),23,7)
+    for(const east of [0.073,0.927]){
+      oval(silver,point(east,0.5),[0.007,0.007,0.004])
+      tools.line(carbon,0.001,point(east-0.006,0.481,0.004),point(east+0.006,0.519,0.004))
+    }
+  }
+  return {...tools,cap,deck,widthAt,wall,face,mirror,cabin,showPlate,nose,tail,floor,startDoor,endDoor}
+}
+
+export function engineBank(kit,surface,{count=6,cover,alloy,wire,lettering,side}){
+  const {grid,trim,carbon,grate,border}=kit
+  const shoulder=count===8?0.386:0.341
+  const lid=(along,ratio,lift=0)=>{
+    const span=0.424-0.084*(2*along-1)**8
+    return surface(0.061+0.878*along,shoulder+0.212+span*(ratio-0.5),0.031+0.011*wave(ratio)+0.005*wave(along)+lift)
+  }
+  grid(cover,39,14,lid)
+  border(grate,0.0046,lid,37,14)
+  for(const edge of [0,1]){
+    grid(carbon,38,4,(along,ratio)=>{
+      const point=lid(along,edge)
+      point[1]-=0.032*ratio
+      return point
+    })
+    grid(grate,14,4,(along,ratio)=>{
+      const point=lid(edge,along)
+      point[1]-=0.032*ratio
+      return point
+    })
+    for(const band of [0.162,0.225])trim(alloy,0.0018,along=>lid(0.033+0.934*along,edge?1-band:band,0.002),28)
+  }
+  const script=(along,ratio)=>lid(0.344+0.312*(side<0?along:1-along),0.331+0.338*(side<0?1-ratio:ratio),0.003)
+  marking(grid,alloy,lettering,script)
+  const rail=(along,rise=0)=>surface(0.036+0.928*along,0.862,0.019+rise)
+  trim(grate,0.012,rail,36)
+  trim(wire,0.0034,along=>surface(0.036+0.928*along,0.932,0.012),39)
+  for(let port=0;port<count;port++){
+    const offset=(port+0.5)/count,station=0.061+0.878*offset
+    const pipe=(ratio,rise=0)=>surface(station-0.029*wave(ratio),0.023+0.397*ratio,0.019+0.017*wave(ratio)+rise)
+    trim(alloy,count===8?0.019:0.022,pipe,16)
+    trim(cover,0.024,along=>pipe(0.176+0.202*along),6)
+    for(const strip of [0.183,0.358])trim(grate,0.0248,along=>pipe(strip+0.052*along),4)
+    trim(wire,0.0036,ratio=>surface(station+0.027*wave(ratio),0.73+0.202*ratio,0.016+0.016*wave(ratio)),12)
+    for(const lip of [0.091,0.908]){
+      const bolt=(around,ratio)=>lid(offset+0.009*Math.cos(around*2*Math.PI)*ratio,lip+0.041*Math.sin(around*2*Math.PI)*ratio,0.004+0.002*(1-ratio))
+      grid(alloy,12,3,bolt)
+      grid(carbon,6,2,(around,ratio)=>bolt(around,0.498*ratio).map((axis,index)=>index===1?axis+0.0004:axis))
+    }
+  }
+}
+
+export function historicInterior(config,windowUV,columns,rows){
+  const {car,low,black,white,silver}=config
+  const {id}=car
+  const [cowl,bulkhead,dash,seatDepth,center,upper,openingWidth]=[
+    [-0.914,0.307,0.521,-0.198,0.233,0.768,0.816],
+    [-0.68,0.457,0.641,-0.001,0.254,0.851,0.826],
+    [-0.717,0.376,0.567,-0.04,0.242,0.792,0.871]
+  ][id-12]
+  const bayEnd=id===13?1.28:1.356
+  const opening=depth=>{
+    if(low)return 0
+    const cabin=openingWidth*ease((depth-cowl+0.091)/0.091)*ease((bulkhead-depth+0.093)/0.093)
+    const bay=id===12?0:0.624*ease((depth-bulkhead+0.034)/0.068)*ease((bayEnd-depth)/0.087)
+    return Math.max(cabin,bay)
+  }
+  const glazing={windowUV,columns,rows,color:0x314552,opacity:0.272,metalness:0.191,roughness:0.116}
+  function fit(kit,roof,pillar){
+    if(low)return
+    const {grid,trim,line,block,oval,border,grate,inlet}=kit
+    const fabric=steel(id===14?0x8e1816:id===12?0x8d2423:0x1a1b1d,0.04,0.804),wood=steel(0x854828,0.103,0.32),belt=steel(id===13?0x2e4f91:0x24262a,0.077,0.639)
+    const skin=steel(0x303131,0.171,0.619),needle=steel(0xe4351d,0.089,0.287)
+    block(inlet,[0,0.174,(bulkhead+cowl)/2],[1.046,0.031,bulkhead-cowl+0.049])
+    const dashDepth=cowl+0.263
+    for(const side of [-1,1]){
+      if(id!==12){
+        const panel=(along,ratio)=>{
+          const depth=mix(bulkhead,bayEnd,along)
+          return blend([side*0.409,0.212,depth],kit.cap(side,depth,0.651,-0.009),ratio)
+        }
+        grid(inlet,29,8,panel);trim(grate,0.011,along=>panel(along,0.938),27)
+        grid(inlet,28,9,(along,ratio)=>[side*0.427*ratio,0.212,mix(bulkhead,bayEnd,along)])
+        grid(grate,12,11,(along,ratio)=>[side*0.443*along,mix(0.209,kit.deck(bayEnd,0),ratio),bayEnd-0.052])
+      }
+      grid(skin,29,12,(along,ratio)=>{
+        const depth=mix(cowl,bulkhead,along)
+        return blend([side*0.514,0.161,depth],pillar(side,depth,1,-0.024),ratio)
+      })
+      grid(inlet,19,9,(along,ratio)=>blend([side*0.517*along,0.157,bulkhead],roof(side,bulkhead,along,-0.013),ratio))
+      grid(black,19,11,(along,ratio)=>[0.53*side*along,mix(0.164,dash,ratio),cowl+0.033])
+      const shell=(along,ratio,push=0)=>{
+        const across=2*along-1
+        return [side*center+across*(0.198-0.087*ease((ratio-0.632)/0.284)),mix(0.207,upper,ratio),seatDepth+0.297*ratio-0.089*across**4*(1-0.76*ratio)-push]
+      }
+      grid(black,22,27,shell);border(skin,0.009,shell,18,19)
+      const pad=(along,ratio)=>shell(0.04+along*0.92,0.039+0.931*ratio,0.018+0.017*wave(along)*wave(ratio))
+      grid(fabric,23,26,pad);border(fabric,0.009,pad,16,22)
+      if(id===13)for(let row=0;row<7;row++)for(let col=0;col<4;col++){
+        const spot=pad(0.169+0.221*col,0.134+0.099*row)
+        spot[2]-=0.009
+        trim(silver,0.002,angle=>[spot[0]+0.013*Math.cos(2*Math.PI*angle),spot[1]+0.013*Math.sin(2*Math.PI*angle),spot[2]],10)
+        grid(inlet,11,2,(angle,ratio)=>[spot[0]+0.013*ratio*Math.cos(2*Math.PI*angle),spot[1]+0.013*ratio*Math.sin(2*Math.PI*angle),spot[2]])
+      }
+      else for(let seam=1;seam<7;seam++)trim(fabric,0.005,ratio=>pad(seam/7,ratio*0.727),14)
+      const cushion=(along,ratio)=>[side*center+0.389*(along-0.5),0.229+0.088*ratio+0.067*(2*along-1)**4,seatDepth-0.332*ratio]
+      grid(fabric,25,12,cushion);border(fabric,0.011,cushion,22,11)
+      for(const edge of [-1,1]){
+        const strap=(along,ratio)=>shell(0.5+edge*(0.112+0.143*along),0.768-0.668*ratio,0.053)
+        grid(belt,5,20,strap);block(silver,strap(0.5,0.382),[0.047,0.021,0.013])
+        grid(belt,4,2,(along,ratio)=>blend(strap(along,0),[side*center+edge*(0.05+0.045*along),dash-0.048,bulkhead],ratio))
+      }
+      line(grate,0.018,[side*0.492,0.209,cowl+0.062],[side*0.469,dash-0.039,bulkhead])
+      trim(grate,0.016,ratio=>roof(side,bulkhead-0.093,0.927*ratio,-0.047),23)
+    }
+    const board=(along,ratio)=>[0.529*(along*2-1),dash-0.14*ratio-0.028*(along*2-1)**4,dashDepth-0.042*ratio]
+    grid(skin,43,9,board);border(black,0.009,board,28,7)
+    grid(black,37,12,(along,ratio)=>{const point=board(along,0);point[2]-=0.273*ratio;point[1]+=0.018*wave(ratio);return point})
+    for(const offset of [-4,-3,-2,-1,0,1,2]){
+      const radius=offset===0?0.059:Math.abs(offset)===1?0.039:0.032
+      const east=center+0.079*offset+Math.sign(offset)*0.038
+      const gauge=(angle,ratio,depth)=>[east+radius*ratio*Math.sin(2*Math.PI*angle),dash-0.046+radius*ratio*Math.cos(2*Math.PI*angle),dashDepth+depth]
+      oval(inlet,gauge(0,0,0.004),[radius,radius,0.013]);trim(silver,0.003,angle=>gauge(angle,1,0.012),24)
+      for(let tick=-8;tick<=8;tick++)line(white,0.0009,gauge(tick/22,tick%2?0.786:0.672,0.018),gauge(tick/22,0.885,0.018))
+      if(offset)line(needle,0.0014,gauge(0,0,0.019),gauge(-0.239+offset*0.049,0.696,0.019))
+      else kit.pointer(needle,gauge(0,0,0.02),radius*0.781,16/22)
+    }
+    for(let toggle=0;toggle<6;toggle++){
+      const east=-0.411+0.039*toggle
+      line(silver,0.004,[east,dash-0.088,dashDepth-0.029],[east,dash-0.079,dashDepth+0.019]);oval(black,[east,dash-0.079,dashDepth+0.019],[0.007,0.008,0.009])
+    }
+    const hub=[center,dash-0.009,dashDepth+0.171]
+    const wheel=angle=>[center+0.146*Math.sin(2*Math.PI*angle),hub[1]+0.144*Math.cos(2*Math.PI*angle),hub[2]-0.037*Math.cos(2*Math.PI*angle)]
+    line(black,0.026,hub,[center,dash-0.073,dashDepth-0.052])
+    const finishWheel=kit.steering(hub,0.037/0.144)
+    trim(id===14?wood:black,0.013,wheel,57)
+    for(const spoke of [0.245,0.5,0.755]){
+      const end=wheel(spoke)
+      line(id===12?black:silver,0.015,hub,end)
+      for(let hole=1;hole<4;hole++){
+        const point=blend(hub,end,0.18+hole*0.182);point[2]+=0.013
+        oval(inlet,point,[0.007,0.007,0.003])
+      }
+    }
+    oval(black,hub,[0.036,0.036,0.024])
+    finishWheel()
+    block(skin,[0.514,0.284,seatDepth-0.137],[0.114,0.174,0.352])
+    block(silver,[0.514,0.374,seatDepth-0.137],[0.102,0.009,0.126])
+    for(const slot of [-1,0,1])block(black,[0.514+0.031*slot,0.379,seatDepth-0.137],[0.009,0.003,0.108])
+    block(black,[0.514,0.379,seatDepth-0.137],[0.071,0.003,0.009])
+    const knob=[0.493,0.511,seatDepth-0.172]
+    line(silver,0.009,[0.514,0.373,seatDepth-0.137],knob);oval(id===13?black:wood,knob,[0.023,0.028,0.023])
+  }
+  return {opening,glazing,fit}
+}
+
+export function roadInterior(config,windowUV,columns,rows){
+  const {car,black,silver,white,low}=config
+  const {id}=car
+  const [cowl,divider,seatDepth,dashLevel,center,frontHeader,rearHeader,rearEnd,highlight]=roadProfiles[id]
+  const opening=depth=>low?0:0.877*ease((depth-cowl+0.081)/0.081)*ease((divider-depth+0.081)/0.081)
+  const glazing={windowUV,columns,rows,color:id===50?0x162d40:0x203846,opacity:id===50?0.402:0.337,metalness:0.328,roughness:0.084}
+  function fit(kit,roof,pillar){
+    if(low)return
+    const height=Math.min(car.height-0.131,roof(1,seatDepth+0.327,0.697)[1]-0.078)
+    const accent=steel(highlight,0.173,0.488),digital=![57,58,59].includes(id)
+    const instrument=[47,49,50].includes(id)?'wide':id===57?'round':[44,51].includes(id)?'joined':[45,48,52].includes(id)?'stack':digital?'panel':'classic'
+    coupeCabin(kit,{roof,pillar,black,silver,white,cowl,divider,seatDepth,center,height,dashLevel,frontHeader,rearHeader,rearEnd,rearSeats:id!==50,digital,midEngine:false,accent,road:id,instrument})
+  }
+  return {opening,glazing,fit}
+}
+
+const roadProfiles={
+  44:[-0.681,1.317,-0.099,0.872,0.345,-0.157,1.029,1.859,0x3069aa],
+  45:[-0.707,1.432,-0.067,0.897,0.354,-0.147,2.118,2.369,0x8f2833],
+  46:[-0.701,1.343,-0.103,0.87,0.349,-0.129,0.973,1.864,0x8e4432],
+  47:[-0.866,1.376,-0.126,0.868,0.36,-0.268,1.026,2.022,0xc59725],
+  48:[-0.805,1.283,-0.147,0.823,0.359,-0.178,0.939,1.993,0x998670],
+  49:[-0.798,1.356,-0.109,0.834,0.348,-0.172,0.983,2.087,0xe2ded3],
+  50:[-0.87,0.582,-0.21,0.676,0.326,-0.343,0.519,1.453,0x2bbacd],
+  51:[-0.854,1.427,-0.051,0.944,0.342,-0.153,1.728,2.138,0x66b4d8],
+  52:[-0.837,1.451,-0.044,1.014,0.369,-0.11,1.566,2.196,0xc48124],
+  53:[-0.775,1.426,-0.052,1.032,0.354,-0.129,1.485,2.103,0x984535],
+  54:[-0.753,1.479,0.013,1.123,0.373,-0.072,1.963,2.268,0x96684a],
+  55:[-0.646,1.254,-0.082,0.863,0.331,-0.129,0.934,1.949,0xd32129],
+  56:[-0.644,1.302,-0.063,0.901,0.323,-0.127,1.742,1.982,0xa81427],
+  57:[-0.501,1.208,0.021,0.851,0.309,-0.291,1.658,1.841,0x9b6853],
+  58:[-0.887,1.262,-0.062,0.899,0.298,-0.282,1.604,1.932,0x4a738e],
+  59:[-0.719,1.252,-0.096,0.874,0.321,-0.163,0.89,1.732,0x66737f]
+}
+
+const driverOffsets=[
+  -0.342,0,0,0,0,0,
+  0.05,-0.049,0.063,-0.051,0.042,0.107,
+  0.233,0.254,0.242,
+  -0.309,-0.309,-0.309,-0.309,-0.309,-0.309,-0.309,-0.309,
+  -0.199,-0.315,-0.336,-0.352,-0.354,-0.326,-0.343,-0.337,0,-0.351,-0.362,-0.343,-0.353,-0.361,-0.342,0.331,-0.357,
+  -0.337,-0.337,-0.326,-0.326
+]
+
+export function roadEye(id){
+  if(roadProfiles[id])return -roadProfiles[id][4]
+  return driverOffsets[id===60||id===61?33:id]??-0.342
+}
+
+export function coupeCabin(kit,options){
+  const {roof,pillar,black,white,silver,cowl,divider,center,height,dashLevel,frontHeader,rearHeader,rearEnd,rearSeats,digital,midEngine,accent}=options
+  const seatDepth=Math.max(options.seatDepth,cowl+0.802)
+  const {road,instrument}=options,driver=options.rightHand?center:-center
+  const {grid,trim,border,block,line,oval,path,carbon,grate,lens,inlet}=kit
+  const suede=steel(0x23252a,0.056,0.761),leather=steel(0x37383b,0.093,0.623)
+  const seatProfile=[
+    [0,0.234,0.094,0.136],[0.231,0.228,0.113,0.142],[0.419,0.211,0.146,0.093],
+    [0.592,0.231,0.202,0.081],[0.683,0.212,0.236,0.063],[0.76,0.137,0.263,0.029],
+    [0.916,0.126,0.299,0.034],[0.973,0.104,0.317,0.019],[1,0.061,0.325,0.008]
+  ]
+  const seatMaterial=midEngine||road===55?accent:suede,dashDepth=cowl+0.351,baseLevel=dashLevel-0.396
+  block(inlet,[0,baseLevel-0.061,(cowl+divider)/2],[1.303,0.049,divider-cowl+0.019])
+  for(const side of [-1,1]){
+    const lining=(along,ratio)=>{
+      const depth=mix(cowl,divider,along),point=blend([side*0.647,baseLevel-0.052,depth],pillar(side,depth,1,-0.006),ratio)
+      point[0]-=side*(0.021*wave(ratio)+0.071*wave(along)*hump((ratio-0.642)*12));return point
+    }
+    grid(leather,39,18,lining)
+    for(const edge of [0,1])grid(inlet,13,7,(along,ratio)=>{
+      const point=lining(edge,ratio);point[0]*=along;return point
+    })
+    trim(suede,0.021,along=>lining(along,0.933),31)
+    trim(accent,0.0023,along=>lining(along,0.865),29)
+    trim(suede,0.019,along=>lining(0.216+0.489*along,0.644),24)
+    trim(silver,0.008,along=>lining(0.219+0.238*along,0.711+0.06*wave(along)),17)
+    const seat=(along,ratio,lift=0)=>{
+      const span=2*along-1,depth=at(seatProfile,ratio,2)+seatDepth
+      const bolster=at(seatProfile,ratio,3)*(midEngine?1.1:digital?0.773:0.941)
+      return [side*center+span*at(seatProfile,ratio,1),mix(baseLevel,height,ratio),depth-span**4*bolster-lift]
+    }
+    grid(carbon,26,39,seat);border(carbon,0.012,seat,21,33)
+    for(const [bottom,top,span] of [[0.063,0.331,0.312],[0.343,0.609,0.306],[0.771,0.968,0.41]]){
+      const insert=(along,ratio)=>seat(0.5+span*(2*along-1),mix(bottom,top,ratio),0.021+0.036*wave(along)*wave(ratio)+0.004*wave(ratio*4)**2)
+      grid(seatMaterial,14,17,insert);border(seatMaterial,0.008,insert,9,11)
+      if(top<0.76)for(let rib=1;rib<4;rib++)trim(seatMaterial,0.004,along=>insert(along,rib/4),11)
+      if(road===56&&top<0.76){
+        const plaid=(along,ratio)=>{const point=insert(along,ratio);point[2]-=0.005;return point}
+        for(const offset of [0.13,0.42,0.71]){
+          grid(accent,3,13,(along,ratio)=>plaid(offset+0.071*along,ratio))
+          grid(grate,14,3,(along,ratio)=>plaid(along,offset+0.103*ratio))
+          trim(silver,0.0017,along=>plaid(along,offset+0.127),13)
+          trim(silver,0.0017,ratio=>plaid(offset+0.107,ratio),13)
+        }
+      }
+      if(top>0.76&&[44,45,47,50,52,55].includes(road)){
+        const mark=(along,ratio)=>{const point=insert(0.379+0.242*along+0.041*ratio,0.433+0.126*ratio);point[2]-=0.004;return point}
+        grid(road===55?black:accent,7,3,mark);border(grate,0.002,mark,7,3)
+      }
+    }
+    for(const edge of [-1,1]){
+      const bolster=(along,ratio)=>seat(0.5+edge*(0.33+0.144*along),0.067+0.566*ratio,0.014+0.044*wave(along)*wave(ratio))
+      grid(rearSeats||midEngine?accent:leather,9,19,bolster);border(suede,0.008,bolster,7,14)
+      trim(midEngine?grate:accent,0.002,ratio=>bolster(0.748,ratio),18)
+      if(!digital||[44,50,55].includes(road)){
+        const port=(along,ratio)=>seat(0.5+edge*(0.086+0.242*along),0.648+0.062*ratio+0.014*wave(along),0.009)
+        grid(inlet,11,6,port);border(grate,0.005,port,8,4)
+      }
+    }
+    const base=(along,ratio)=>[side*center+0.224*(2*along-1),baseLevel+0.023+0.059*ratio+0.121*(2*along-1)**4,seatDepth+0.113-0.428*ratio]
+    grid(seatMaterial,24,14,base);border(carbon,0.012,base,19,12)
+    trim(accent,0.002,along=>base(along,0.918),21)
+    const belt=(along,ratio)=>[side*(0.579+0.047*along-0.461*ratio),mix(height-0.134,baseLevel+0.071,ratio),seatDepth+0.286-0.365*ratio-0.143*wave(ratio)]
+    grid([47,50,55].includes(road)?accent:inlet,4,22,belt);trim(grate,0.002,ratio=>belt(0.135,ratio),18)
+    block(silver,belt(0.5,1),[0.041,0.035,0.027])
+    if(rearSeats&&road){
+      const rearLevel=baseLevel+0.051,depth=divider-0.266
+      const top=Math.min(height-0.048,roof(side,depth+0.161,0.69)[1]-0.128)
+      const back=(along,ratio)=>[side*0.593*along,mix(rearLevel,top-0.098,ratio),depth+0.174*ratio-0.018*wave(along*3)**2-0.058*along**6]
+      grid(suede,28,21,back);border(leather,0.012,back,17,13)
+      const pad=(along,ratio)=>[side*0.593*along,rearLevel+0.021+0.052*ratio+0.038*wave(along*3)**2,depth+0.029-0.431*ratio]
+      grid(leather,27,15,pad);border(suede,0.012,pad,18,11)
+      for(const stop of [0.286,0.828])trim(accent,0.002,ratio=>back(stop,ratio),14)
+      for(const offset of [-1,1])line(silver,0.007,back(0.558+0.094*offset,0.947),[side*0.334+0.057*offset,top,depth+0.175])
+      oval(leather,[side*0.334,top,depth+0.175],[0.127,0.078,0.057])
+      if(side<0)oval(suede,[0,top-0.029,depth+0.189],[0.117,0.063,0.05])
+      if(road!==57)trim(silver,0.008,along=>lining(0.623+0.171*along,0.702+0.054*wave(along)),14)
+      grid(inlet,4,17,(along,ratio)=>[side*(0.552-0.462*ratio+0.042*along),mix(top-0.063,rearLevel+0.041,ratio),depth+0.111-0.216*ratio])
+    }else if(rearSeats){
+      const back=(along,ratio)=>[side*0.318+0.216*(2*along-1),0.537+0.516*ratio,0.847+0.211*ratio-0.069*(2*along-1)**4]
+      grid(suede,19,15,back);border(leather,0.017,back,14,13)
+      oval(leather,[side*0.318,1.084,1.033],[0.122,0.082,0.062])
+      oval(suede,[side*0.318,0.55,0.718],[0.221,0.052,0.192])
+      trim(accent,0.002,ratio=>back(0.852,ratio),16)
+    }
+    if(midEngine)grid(suede,21,9,(along,ratio)=>{
+      const point=pillar(side,divider,ratio);point[0]*=along;point[1]+=0.048*(1-ratio)*(1-0.65*along**2-0.35*along**8);return point
+    })
+    if(options.engineBay)continue
+    const shelf=(along,ratio)=>{
+      const depth=mix(divider,rearEnd,along),point=pillar(side,depth,1,-0.003)
+      point[0]*=ratio;point[1]+=0.006+0.014*wave(ratio)
+      if(road)point[1]=Math.min(point[1]-0.027*ratio**3,roof(side,depth,ratio,-0.049)[1])
+      return point
+    }
+    grid(suede,33,16,shelf);trim(carbon,0.015,ratio=>shelf(0,ratio),22)
+    if(midEngine){
+      const lid=(along,ratio)=>roof(side,mix(0.553,1.435,along),ratio,-0.025-0.123*(1-along)**2)
+      grid(carbon,32,16,lid);border(grate,0.011,lid,21,12)
+      for(let rib=0;rib<8;rib++)trim(grate,0.007,ratio=>lid(0.164+rib*0.072,0.063+0.761*ratio),14)
+    }else{
+      for(let wire=1;wire<10;wire++)trim(grate,0.0009,ratio=>roof(side,mix(rearHeader,rearEnd,wire/10),ratio,-0.002),17)
+    }
+  }
+  const dash=(along,ratio)=>{
+    const span=2*along-1
+    const width=road===undefined?0.701:0.637
+    const corner=options.engineBay?0.165*span**4:-0.071*span**4
+    return [width*span,dashLevel+0.051*wave(ratio)+0.036*hump((span-Math.sign(driver)*0.493)*4.601),cowl+0.351*ratio+corner]
+  }
+  grid(suede,49,16,dash)
+  grid(carbon,49,8,(along,ratio)=>{
+    const point=dash(along,1);point[1]-=0.163*ratio;point[2]-=0.061*ratio;return point
+  })
+  trim(grate,0.014,along=>dash(along,1),41);trim(accent,0.002,along=>dash(along,0.928),39)
+  const hub=[driver,dashLevel-0.052,dashDepth+0.172]
+  const wheel=around=>{
+    const angle=2*Math.PI*around,level=Math.max(midEngine?-1:-0.881,Math.cos(angle))
+    return [hub[0]+0.17*Math.sin(angle),hub[1]+0.165*level,hub[2]-0.047*level]
+  }
+  line(black,0.041,hub,[driver,dashLevel-0.12,dashDepth-0.075])
+  const finishWheel=kit.steering(hub,0.047/0.165)
+  oval(carbon,hub,[0.062,0.058,0.041])
+  if(road===49||road===50)trim(suede,0.018,along=>wheel(0.181+0.638*along),39)
+  else trim(suede,0.018,wheel,56)
+  for(const side of [-1,1]){
+    line(grate,0.021,hub,wheel(side*0.25))
+    if(!midEngine){
+      line(silver,0.012,hub,wheel(side*0.448))
+      path(grate,0.011,[[driver+0.123*side,hub[1]-0.062,hub[2]-0.029],[driver+0.143*side,hub[1],hub[2]-0.047],[driver+0.114*side,hub[1]+0.103,hub[2]-0.072]],14)
+    }
+  }
+  if(midEngine)line(grate,0.017,hub,wheel(0.5))
+  finishWheel()
+  for(const side of [-1,1]){
+    block(grate,[side*0.596,dashLevel-0.039,dashDepth-0.038],[0.122,0.06,0.023])
+    for(let rib=0;rib<4;rib++)block(inlet,[side*0.596,dashLevel-0.059+0.014*rib,dashDepth-0.024],[0.111,0.006,0.007])
+  }
+  if(instrument!=='joined')oval(suede,[driver,dashLevel+0.049,dashDepth-0.042],[0.187,0.091,0.092])
+  if(digital){
+    if(instrument==='joined'){
+      const display=(along,ratio,push=0)=>[driver-0.17+0.689*along,dashLevel+0.147*ratio-0.013,dashDepth+0.034-0.031*ratio+(road===44?0.069:0.014)*(along-0.449)**2+push]
+      grid(lens,43,9,display);border(road===51?silver:grate,0.011,display,37,9)
+      trim(grate,0.006,ratio=>display(0.479,ratio,0.004),8)
+      for(const offset of [0.148,0.343])trim(accent,0.0027,around=>display(offset+0.064*Math.cos(around*4.88-0.832),0.529+0.289*Math.sin(around*4.88-0.832),0.003),28)
+      for(let index=0;index<5;index++)grid(index===1?accent:grate,4,3,(along,ratio)=>display(0.521+index*0.093+along*0.067,0.299+ratio*0.383,0.003))
+    }else{
+      block(lens,[driver,dashLevel+0.038,dashDepth+0.038],[0.292,0.099,0.019])
+      trim(accent,0.003,around=>[driver+0.045*Math.cos(around*4.88-0.832),dashLevel+0.034+0.04*Math.sin(around*4.88-0.832),dashDepth+0.051],24)
+      const wide=instrument==='wide',stacked=instrument==='stack'
+      const span=wide?0.347:0.241,level=wide?dashLevel+0.026:stacked?dashLevel-0.066:dashLevel+0.08,size=wide?0.209:stacked?0.129:0.099
+      const depth=dashDepth+(stacked?0.028:-0.058)
+      block(grate,[0,level,depth],[span,size,0.039])
+      block(lens,[0,level,depth+0.021],[span-0.015,size-0.016,0.006])
+      if(stacked){
+        block(grate,[0,level-0.139,depth+0.049],[0.222,0.11,0.033]).rotation.x=-0.527
+        block(lens,[0,level-0.128,depth+0.064],[0.205,0.094,0.009]).rotation.x=-0.527
+        for(const side of [-1,1])trim(white,0.002,angle=>[side*0.066+0.021*Math.cos(2*Math.PI*angle),level-0.121+0.018*Math.sin(2*Math.PI*angle),depth+0.072-0.011*Math.sin(2*Math.PI*angle)],22)
+      }
+      if(wide)for(let icon=-3;icon<=3;icon++)block(icon===0?accent:grate,[0.042*icon,level-0.073,depth+0.026],[0.022,0.017,0.004])
+      if(road===48||road===50){
+        block(grate,[center,dashLevel-0.042,dashDepth+0.019],[0.265,0.122,0.022])
+        block(lens,[center,dashLevel-0.042,dashDepth+0.033],[0.249,0.102,0.008])
+      }
+    }
+  }else{
+    for(const offset of [-1,0,1]){
+      const size=offset?0.045:0.063
+      const gauge=(around,ratio)=>[driver+0.106*offset+size*ratio*Math.sin(2*Math.PI*around),dashLevel+0.034+size*ratio*Math.cos(2*Math.PI*around),dashDepth+0.054]
+      oval(inlet,gauge(0,0),[size,size,0.008]);trim(silver,0.004,around=>gauge(around,1),31)
+      for(let mark=-9;mark<=9;mark++){
+        const start=gauge(mark/24,0.881),end=gauge(mark/24,mark%3===0?0.71:0.819)
+        start[2]+=0.009;end[2]+=0.009;line(white,0.001,start,end)
+      }
+      const axis=gauge(0,0),needle=gauge(-0.371+offset*0.094,0.764)
+      axis[2]+=0.011;needle[2]+=0.011
+      if(offset<0)line(accent,0.0017,axis,needle)
+      else kit.pointer(accent,axis,0.764*size,0.75,offset?(midEngine?300:rearSeats&&road===undefined?340:240):0)
+    }
+    if(instrument==='round'){
+      oval(lens,[0,dashLevel-0.019,dashDepth+0.011],[0.108,0.108,0.017])
+      trim(silver,0.007,angle=>[0.11*Math.sin(2*Math.PI*angle),dashLevel-0.019+0.11*Math.cos(2*Math.PI*angle),dashDepth+0.019],38)
+    }else if(rearSeats)block(lens,[0,dashLevel-0.048,dashDepth+0.016],[0.197,0.108,0.027])
+  }
+  block(carbon,[0,baseLevel+0.047,dashDepth+0.352],[0.162,0.19,0.76])
+  block(leather,[0,baseLevel+0.153,dashDepth+0.553],[0.149,0.039,0.292])
+  if(instrument==='wide'||road===48||road===51){
+    for(const depth of [0.169,0.296]){
+      oval(inlet,[0,baseLevel+0.143,dashDepth+depth],[0.049,0.005,0.049])
+      trim(silver,0.003,angle=>[0.05*Math.sin(2*Math.PI*angle),baseLevel+0.145,dashDepth+depth+0.05*Math.cos(2*Math.PI*angle)],23)
+    }
+  }else{
+    line(grate,0.013,[0,baseLevel+0.131,dashDepth+0.239],[0,baseLevel+0.246,dashDepth+0.216])
+    oval(midEngine||road===55?silver:leather,[0,baseLevel+0.254,dashDepth+0.216],[0.031,0.036,0.031])
+  }
+  const anchor=roof(1,frontHeader,0,-0.011),mirror=[0,anchor[1]-0.079,anchor[2]-0.057]
+  line(black,0.008,anchor,mirror);oval(black,mirror,[0.121,0.035,0.014]);oval(silver,[0,mirror[1],mirror[2]+0.009],[0.113,0.029,0.009])
+}

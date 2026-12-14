@@ -1,0 +1,885 @@
+import {clamp,wrap,speeds} from './catalog.js'
+import {chassis,powertrain,contactPatch,normalGravity,loadCurve,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint} from './tyres.js'
+import {drsZones,drsAllowed,aeroLoads,gt3Wing,speedWing,dragArea} from './aero.js'
+import {steeringLock} from './steering.js'
+import {brakingEfficiency} from './brakes.js'
+import {powerStorage,resetPower,powerLap,accountPower,rivalPower} from './energy.js'
+import {gridPosition} from './grid-position.js'
+
+const gapOnTrack=(distance,length)=>distance-Math.round(distance/length)*length
+const laneScale=(curve,side)=>clamp(1-curve*side,0.55,1.45)
+const timeAfterLine=(start,end,line,dt)=>end>start?dt*clamp((end-line)/(end-start)):0
+const intact=()=>({front:0,rear:0,left:0,right:0,total:0})
+
+function sampleRoad(path,index,ratio,road){
+  const first=path.get(index),next=path.get(index+1)
+  const acrossX=first.rx+(next.rx-first.rx)*ratio,acrossZ=first.rz+(next.rz-first.rz)*ratio
+  const norm=Math.hypot(acrossX,acrossZ)
+  road.rx=norm>1e-6?acrossX/norm:first.rx
+  road.rz=norm>1e-6?acrossZ/norm:first.rz
+  road.yaw=Math.atan2(road.rz,road.rx)
+  road.x=first.x+(next.x-first.x)*ratio
+  road.y=first.y+(next.y-first.y)*ratio
+  road.z=first.z+(next.z-first.z)*ratio
+  road.grade=first.grade+(next.grade-first.grade)*ratio
+  road.bank=first.bank+(next.bank-first.bank)*ratio
+  road.curve=first.curve+(next.curve-first.curve)*ratio
+  road.width=(first.width??path.track.width)*(1-ratio)+(next.width??path.track.width)*ratio
+  road.wallInsetLeft=(first.wallInsetLeft??0)*(1-ratio)+(next.wallInsetLeft??0)*ratio
+  road.wallInsetRight=(first.wallInsetRight??0)*(1-ratio)+(next.wallInsetRight??0)*ratio
+  return road
+}
+
+function wallLimit(sim,driver,side){
+  const road=driver===sim.player?sim.road:driver.road
+  if(Math.abs(side)+sim.wallReach<=road.width)return side
+  const sign=Math.sign(side),station=driver.distance/sim.path.step
+  const index=Math.floor(station)
+  const hit=wallClearance(sim.path,sim.car,index,station-index,sign,driver.heading)
+  return sign*Math.min(Math.abs(side),hit.margin)
+}
+
+export function wallClearance(path,car,index,ratio,sign,yaw){
+  const field=sign<0?'wallInsetLeft':'wallInsetRight'
+  const cosine=Math.cos(yaw),sine=Math.sin(yaw)
+  const halfLength=car.length/2,halfWidth=car.width/2
+  const along=cosine*halfLength,across=sine*halfLength
+  const offset=sine*halfWidth,flank=cosine*halfWidth
+  let margin=Infinity,taper=0,contactStation=0,contactProjection=0,nearest=-Infinity,farthest=Infinity
+  function bound(station,projection,edgeTaper){
+    const position=ratio+station/path.step,segment=Math.floor(position)
+    const start=path.get(index+segment),end=path.get(index+segment+1)
+    const from=(start.width??path.track.width)-(start[field]??0)
+    const to=(end.width??path.track.width)-(end[field]??0)
+    const limit=from+(to-from)*(position-segment)+5.48-sign*projection
+    if(limit<margin-1e-8){
+      margin=limit
+      contactStation=station;contactProjection=projection
+      nearest=station;farthest=station
+      taper=edgeTaper??(from-to)/path.step
+    }else if(Math.abs(limit-margin)<1e-8&&Math.abs(projection-contactProjection)<1e-8){
+      nearest=Math.min(nearest,station);farthest=Math.max(farthest,station)
+      contactStation=(nearest+farthest)/2
+    }
+  }
+  function edge(start,first,end,last){
+    bound(start,first)
+    const lower=Math.min(start,end),upper=Math.max(start,end)
+    const knot=Math.floor(ratio+lower/path.step)+1
+    for(let station=(knot-ratio)*path.step;station<upper-1e-8;station+=path.step){
+      if(station>lower+1e-8){
+        const slope=(last-first)/(end-start)
+        bound(station,first+slope*(station-start),-sign*slope)
+      }
+    }
+  }
+  edge(along-offset,across+flank,-along-offset,-across+flank)
+  edge(-along-offset,-across+flank,-along+offset,-across-flank)
+  edge(-along+offset,-across-flank,along+offset,across-flank)
+  edge(along+offset,across-flank,along-offset,across+flank)
+  return {margin,taper,station:contactStation,projection:contactProjection}
+}
+
+function rivalWall(sim,rival,moved,dt){
+  const {path,car,settings}=sim
+  const sign=Math.sign(moved)
+  const station=(rival.distance+rival.nextSpeed*dt/rival.scale)/path.step
+  const index=Math.floor(station),heading=rival.nextHeading
+  const hit=wallClearance(path,car,index,station-index,sign,heading)
+  const {margin,taper}=hit
+  if(Math.abs(moved)<=margin+1e-8)return
+  rival.nextSide=sign*margin
+  const normalRight=sign/Math.sqrt(1+taper*taper),normalForward=taper*Math.abs(normalRight)
+  const closing=rival.nextSpeed*normalForward+rival.sideSpeed*normalRight
+  if(closing<=0)return
+  const sliding=rival.nextSpeed*normalRight-rival.sideSpeed*normalForward
+  const {push,scrape}=contactImpulse(1.16*closing,sliding,0,0,1,settings.wet?0.16:0.24)
+  const cosine=Math.cos(heading),sine=Math.sin(heading)
+  const localForward=normalForward*cosine+normalRight*sine,localRight=normalRight*cosine-normalForward*sine
+  recordWall(rival.damage,hit,heading,closing,rival.nextSpeed*cosine+rival.sideSpeed*sine,rival.sideSpeed*cosine-rival.nextSpeed*sine,rival.yawRate,localForward,localRight)
+  rival.nextSpeed=Math.max(0,rival.nextSpeed-push*normalForward-scrape*normalRight)
+  rival.sideSpeed-=push*normalRight-scrape*normalForward
+  rival.nextHeading=Math.atan2(rival.sideSpeed,Math.max(12,rival.nextSpeed))
+  if(settings.damage!==false)dent(car,rival.damage,closing,localForward,localRight)
+}
+
+function runoffSpeed(sim,rival,station,yieldLane,deceleration){
+  const {side,speed,scale}=rival
+  const {car,path}=sim
+  const field=side<0?'wallInsetLeft':'wallInsetRight'
+  const outside=Math.abs(side)+car.width/2+0.45
+  const look=Math.min(120,car.length+speed*1.4+speed*speed/(2*deceleration))
+  let limit=Infinity
+  for(let index=Math.floor(station)+1;(index-station)*path.step*scale<look;index++){
+    const ahead=path.get(index)
+    const wall=(ahead.width??path.track.width)+5.48-(ahead[field]??0)
+    const shift=outside-wall
+    if(shift<=0)continue
+    const space=Math.max(0,(index-station)*path.step*scale-car.length/2)
+    const time=shift/2.65+0.55
+    const approach=yieldLane?0:space/time
+    const stopping=Math.sqrt(2*deceleration*space)
+    limit=Math.min(limit,approach,stopping)
+  }
+  return limit
+}
+
+function laneRoom(path,index,width,car,speed){
+  let half=Math.min(width,path.get(index+5).width??width)
+  if(path.track.city){
+    const look=Math.min(110,car.length+1.8*speed)
+    for(let offset=1;offset*path.step<=look;offset++){
+      const point=path.get(index+offset)
+      const wall=(point.width??width)+5.48-Math.max(point.wallInsetLeft??0,point.wallInsetRight??0)
+      half=Math.min(half,wall-0.22)
+    }
+  }
+  return Math.max(0.25,half-car.width/2-0.38)
+}
+
+function referenceSpeed(sim,station){
+  const index=Math.floor(station),ratio=station-index
+  const start=sim.limits[wrap(index,sim.path.count)]
+  const end=sim.limits[wrap(index+1,sim.path.count)]
+  return start+(end-start)*ratio
+}
+
+function slowLimit(distance,deceleration){
+  if(!Number.isFinite(distance))return Infinity
+  return Math.sqrt((79/3.6)**2+2*deceleration*Math.max(0,distance-5))
+}
+
+function brakeAssist(sim,dt,off){
+  const {settings,car,wheels,path,road,speed}=sim
+  sim.assistThrottle=1
+  if(!settings.assist||off||speed<1||Math.cos(sim.yaw-road.yaw)<0.5)return 0
+  let wear=0
+  const efficiency=brakingEfficiency(sim.setup.brakes,wheels)
+  for(const wheel of wheels)wear+=wheel.wear*0.25
+  const tread=settings.wear===false?1:1-wear*(settings.wet?0.095:0.063)
+  const scale=0.905*tread*(settings.damage===false?1:1-sim.damage.total*0.119)
+  const station=sim.progress/path.step
+  const distance=sim.slowZoneDistance?.(sim.progress)??Infinity
+  const slowingRate=(settings.wet?3.4:4.8)*efficiency*tread
+  const target=Math.min(referenceSpeed(sim,station)*scale,slowLimit(distance,slowingRate))
+  const horizon=Math.max(3,speed*0.22)
+  const upcoming=Math.min(referenceSpeed(sim,station+horizon/path.step)*scale,slowLimit(distance-horizon,slowingRate))
+  const slowing=Math.max(0,(target**2-upcoming**2)/(2*horizon))
+  const approach=clamp(1+(speed-target)/1.5)
+  const demand=approach*(slowing-9.81*road.grade)+(speed-target-0.1)*3.6
+  sim.assistThrottle=clamp(-demand/5.4)
+  const normal=sim.normalGravity+sim.downforce/car.mass
+  const response=normal*car.grip*sim.setup.longitudinalGrip*sim.setup.brakingGrip*efficiency*1.09
+  const requested=clamp(demand/Math.max(1,response))
+  const rate=requested>sim.assistBrake?8:12
+  return sim.assistBrake+clamp(requested-sim.assistBrake,-dt*rate,dt*rate)
+}
+
+function launchSteer(sim,input,limit,dt){
+  if(!sim.launchTime)return 0
+  const {road,car,speed,side}=sim
+  if(!sim.settings.stability||input.wheelSteer||Math.abs(input.steer||0)>0.04||input.hand||input.handTravel>=0.045||speed<0||speed>32){
+    sim.launchTime=0
+    return 0
+  }
+  if(speed>0.25)sim.launchTime=Math.max(0,sim.launchTime-dt)
+  const gain=clamp(sim.launchTime)*clamp((32-speed)/9)
+  const angle=Math.sin(road.yaw-sim.yaw)
+  const look=Math.max(5,speed*0.69)
+  const curve=road.curve+2*(angle-(side-sim.launchSide)/look)/look
+  const correction=Math.atan(curve*car.base)-sim.lat*0.035
+  return gain*clamp(correction,-Math.min(0.065,limit),Math.min(0.065,limit))
+}
+
+function wake(traffic,driver,car,length,curve,dt){
+  let strongest=0
+  if(driver.speed>12)for(const leader of traffic){
+    if(leader===driver||leader.speed<=12)continue
+    const gap=gapOnTrack(leader.distance-driver.distance,length)
+    if(gap<car.length*0.78||gap>115)continue
+    const width=car.width*0.86+gap*0.012
+    const offset=leader.side-driver.side-curve*gap*gap*0.37
+    const coverage=clamp(1-(offset/width)**2)
+    const speed=clamp((Math.min(driver.speed,leader.speed)-12)/33)
+    const orientation=clamp(Math.cos(leader.heading-driver.heading))
+    const strength=coverage*speed*orientation*Math.exp(-Math.max(0,gap-car.length)/39)
+    strongest=Math.max(strongest,strength)
+  }
+  return (driver.draft||0)+(strongest-(driver.draft||0))*(1-Math.exp(-dt*9))
+}
+
+function recordContact(damage,forward,right,speed,wall){
+  if(!damage.contact)Object.defineProperty(damage,'contact',{writable:true})
+  damage.contact={serial:(damage.contact?.serial??0)+1,forward,right,speed,wall}
+}
+
+function recordWall(damage,hit,heading,closing,speed,lateral,yawRate,normalForward,normalRight){
+  const cosine=Math.cos(heading),sine=Math.sin(heading)
+  recordContact(damage,hit.station*cosine+hit.projection*sine,hit.projection*cosine-hit.station*sine,closing,true)
+  damage.contact.slideForward=yawRate*damage.contact.right-speed
+  damage.contact.slideRight=-yawRate*damage.contact.forward-lateral
+  damage.contact.normalForward=normalForward
+  damage.contact.normalRight=normalRight
+}
+
+function vehiclePoint(car,cosine,sine,along,across){
+  const length=car.length/2,width=car.width/2
+  const forward=along*cosine+across*sine,right=across*cosine-along*sine
+  return {forward:Math.abs(forward)>1e-7?Math.sign(forward)*length:0,right:Math.abs(right)>1e-7?Math.sign(right)*width:0}
+}
+
+function recordVehicle(car,damage,point,opposite,gap,side,cosine,sine,closing){
+  const {forward,right}=point
+  const share=opposite.forward&&opposite.right?1:0.5
+  const nose=forward||clamp((gap*cosine+side*sine)*share,-car.length/2,car.length/2)
+  const flank=right||clamp((side*cosine-gap*sine)*share,-car.width/2,car.width/2)
+  recordContact(damage,nose,flank,closing,false)
+}
+
+function contactSlide(contact,paintColor,along,across,cosine,sine){
+  contact.paintColor=paintColor
+  contact.slideForward=along*cosine+across*sine
+  contact.slideRight=across*cosine-along*sine
+}
+
+function relativeSlide(rival,other,nextRate,along,across,firstCos,firstSin,nextCos,nextSin){
+  const first=rival.damage.contact,next=other.damage.contact
+  const firstRate=rival.yawRate
+  const forward=along-firstRate*(first.forward*firstSin+first.right*firstCos)+nextRate*(next.forward*nextSin+next.right*nextCos)
+  const right=across+firstRate*(first.forward*firstCos-first.right*firstSin)-nextRate*(next.forward*nextCos-next.right*nextSin)
+  contactSlide(first,other.paintColor,-forward,-right,firstCos,firstSin)
+  contactSlide(next,rival.paintColor,forward,right,nextCos,nextSin)
+}
+
+function dent(car,damage,delta,forward,across){
+  if(delta<=1.85)return
+  const energy=((delta-1.85)/17.2)**1.65
+  const nose=forward>=0?'front':'rear',flank=across>=0?'right':'left'
+  damage[nose]=clamp(1-(1-damage[nose])*Math.exp(-energy*forward*forward))
+  damage[flank]=clamp(1-(1-damage[flank])*Math.exp(-energy*across*across))
+  damage.total=clamp(1-(1-damage.front)*(1-damage.rear)*(1-damage.left)*(1-damage.right))
+  if(!damage.corners)Object.defineProperty(damage,'corners',{value:[0,0,0,0]})
+  const front=clamp(0.5+damage.contact.forward/car.base)
+  const right=clamp(0.5+damage.contact.right/car.width)
+  const strike=energy*(0.43+0.77*across*across)
+  for(let index=0;index<4;index++){
+    const exposure=(index<2?front:1-front)*(index%2?right:1-right)
+    damage.corners[index]=1-(1-damage.corners[index])*Math.exp(-strike*exposure)
+  }
+}
+
+function contactImpulse(rebound,sliding,normalArm,tangentArm,movingBodies,friction){
+  const normalResponse=movingBodies+normalArm*normalArm,tangentResponse=movingBodies+tangentArm*tangentArm
+  const coupling=normalArm*tangentArm
+  const determinant=movingBodies*(normalResponse+tangentResponse-movingBodies)
+  let push=(rebound*tangentResponse-sliding*coupling)/determinant
+  let scrape=(sliding*normalResponse-rebound*coupling)/determinant
+  if(Math.abs(scrape)>friction*push){
+    const slidingRatio=Math.sign(scrape)*friction
+    push=rebound/(normalResponse+coupling*slidingRatio)
+    scrape=push*slidingRatio
+  }
+  return {push,scrape}
+}
+
+function wallContact(sim,sign,sine,cosine,extent,hit){
+  const {car,setup,settings}=sim
+  const normalForward=sign*sine,normalRight=sign*cosine
+  const inertiaRadius=Math.sqrt(setup.inertia/car.mass)
+  const corner=(car.length*Math.abs(cosine)-car.width*Math.abs(sine))*0.5
+  const leverage=corner*Math.tanh(24*sine*cosine)
+  const normalArm=0.3*Math.tanh(leverage/inertiaRadius)
+  const tangentArm=-extent/inertiaRadius
+  const rotation=sim.yawRate*inertiaRadius
+  const closing=sim.speed*normalForward+sim.lat*normalRight+rotation*normalArm
+  if(closing<=0)return
+  const sliding=sim.speed*normalRight-sim.lat*normalForward+rotation*tangentArm
+  const restitution=0.12+0.045*Math.exp(-closing/17)
+  const {push,scrape}=contactImpulse((1+restitution)*closing,sliding,normalArm,tangentArm,1,settings.wet?0.16:0.24)
+  recordWall(sim.damage,hit,sim.yaw-sim.road.yaw,closing,sim.speed,sim.lat,sim.yawRate,normalForward,normalRight)
+  sim.speed-=push*normalForward+scrape*normalRight
+  sim.lat-=push*normalRight-scrape*normalForward
+  sim.yawRate-=(normalArm*push+tangentArm*scrape)/inertiaRadius
+  sim.impact=Math.max(sim.impact,clamp(closing/10))
+  if(settings.damage!==false)dent(car,sim.damage,closing,normalForward,normalRight)
+}
+
+function vehicleContact(sim,rival,other){
+  const {car,path,player}=sim
+  const scale=(rival.scale+other.scale)*0.5
+  const gap=gapOnTrack(other.distance-rival.distance,path.track.length)*scale
+  const side=other.side-rival.side
+  if(gap*gap+side*side>car.length*car.length+car.width*car.width+1)return false
+  const firstSin=Math.sin(rival.heading),firstCos=Math.cos(rival.heading)
+  const nextSin=Math.sin(other.heading),nextCos=Math.cos(other.heading)
+  const sine=Math.abs(firstCos*nextSin-firstSin*nextCos),cosine=Math.abs(firstCos*nextCos+firstSin*nextSin)
+  const length=(car.length*(1+cosine)+car.width*sine)*0.5+0.025
+  const width=(car.width*(1+cosine)+car.length*sine)*0.5+0.025
+  let overlap=Infinity,along=0,across=0
+  function axis(forward,right,extent){
+    const center=gap*forward+side*right
+    const penetration=extent-Math.abs(center)
+    if(penetration<overlap){
+      const sign=center>=0?1:-1
+      overlap=penetration;along=forward*sign;across=right*sign
+    }
+  }
+  axis(firstCos,firstSin,length);axis(-firstSin,firstCos,width)
+  axis(nextCos,nextSin,length);axis(-nextSin,nextCos,width)
+  if(overlap<0.0001)return false
+  const share=other===player?1:0.5
+  const firstSide=rival.side-overlap*across*share
+  rival.distance-=overlap*along*share/scale
+  rival.side=wallLimit(sim,rival,firstSide)
+  const secondSide=other.side+overlap*across*(1-share)+(rival.side-firstSide)
+  if(other!==player){
+    other.distance+=overlap*along*(1-share)/scale
+    other.side=wallLimit(sim,other,secondSide)
+    rival.side=wallLimit(sim,rival,rival.side+(other.side-secondSide))
+  }else if(secondSide!==other.side){
+    const resolved=wallLimit(sim,player,secondSide)
+    const shift=resolved-player.side
+    sim.x+=shift*sim.road.rx;sim.z+=shift*sim.road.rz
+    sim.y-=shift*sim.road.bank
+    sim.side=player.side=resolved
+  }
+  const inverseRadius=other===player?Math.sqrt(car.mass/sim.setup.inertia):0
+  const normalArm=0.5*(side*along-gap*across)*inverseRadius
+  const tangentArm=-0.5*(gap*along+side*across)*inverseRadius
+  const nextRate=other===player?sim.yawRate:other.yawRate
+  const rotation=other===player?nextRate/inverseRadius:0
+  const relativeAlong=rival.speed-other.speed,relativeAcross=rival.sideSpeed-other.sideSpeed
+  const closing=relativeAlong*along+relativeAcross*across-rotation*normalArm
+  if(closing<=0)return true
+  const sliding=relativeAcross*along-relativeAlong*across-rotation*tangentArm
+  const {push,scrape}=contactImpulse(1.16*closing,sliding,normalArm,tangentArm,2,sim.settings.wet?0.13:0.2)
+  const longitudinal=push*along-scrape*across,lateral=push*across+scrape*along
+  rival.speed=Math.max(0,rival.speed-longitudinal)
+  rival.sideSpeed-=lateral
+  other.speed+=longitudinal;other.sideSpeed+=lateral
+  const localForward=along*nextCos+across*nextSin,localRight=across*nextCos-along*nextSin
+  if(other===player){
+    sim.impact=Math.max(sim.impact,clamp(closing/15))
+    sim.speed+=push*localForward-scrape*localRight;sim.lat+=push*localRight+scrape*localForward
+    const postImpact=sim.yawRate+(push*normalArm+scrape*tangentArm)*inverseRadius
+    sim.yawRate=clamp(postImpact,Math.min(0,sim.yawRate)-2.16,Math.max(0,sim.yawRate)+2.16)
+  }else other.speed=Math.max(0,other.speed)
+  const first=vehiclePoint(car,firstCos,firstSin,along,across)
+  const next=vehiclePoint(car,nextCos,nextSin,-along,-across)
+  recordVehicle(car,rival.damage,first,next,gap+next.forward*nextCos-next.right*nextSin,side+next.forward*nextSin+next.right*nextCos,firstCos,firstSin,closing)
+  recordVehicle(car,other.damage,next,first,-gap+first.forward*firstCos-first.right*firstSin,-side+first.forward*firstSin+first.right*firstCos,nextCos,nextSin,closing)
+  relativeSlide(rival,other,nextRate,relativeAlong,relativeAcross,firstCos,firstSin,nextCos,nextSin)
+  if(sim.settings.damage!==false){
+    dent(car,rival.damage,push,along*firstCos+across*firstSin,across*firstCos-along*firstSin)
+    dent(car,other.damage,push,-localForward,-localRight)
+  }
+  return true
+}
+
+function recoveryGap(rival,car,gap,side){
+  const sine=Math.abs(Math.sin(rival.heading)),cosine=Math.abs(Math.cos(rival.heading))
+  const length=(car.length*(1+cosine)+car.width*sine)/2+1
+  const span=(car.width*(1+cosine)+car.length*sine)/2+0.55
+  const lateral=rival.side-side
+  if(gap>length||gap<-length-rival.speed*0.8)return Infinity
+  const start=rival.speed?Math.max(0,(-length-gap)/rival.speed):0
+  const end=rival.speed?Math.min(0.8,(length-gap)/rival.speed):0.8
+  if(!rival.sideSpeed)return Math.abs(lateral)>=span?Infinity:start
+  const direction=Math.sign(rival.sideSpeed)
+  const enter=(-direction*span-lateral)/rival.sideSpeed
+  const leave=(direction*span-lateral)/rival.sideSpeed
+  const first=Math.max(start,enter)
+  return first<=Math.min(end,leave)?first:Infinity
+}
+
+function recoveryPose(sim){
+  const {car,path,rivals,totalIndex}=sim
+  const samples=Math.ceil(car.length/(2*path.step))
+  let fallback={index:totalIndex,side:0},best=-Infinity
+  for(let back=0;back<=Math.ceil(84/path.step);back++){
+    const index=totalIndex-back,point=path.get(index)
+    let width=point.width??path.track.width
+    for(let offset=1;offset<=samples;offset++)width=Math.min(width,path.get(index+offset).width??width,path.get(index-offset).width??width)
+    const room=Math.max(0,width-car.width/2-0.54)
+    for(const lane of [0,-0.54,0.54,-1,1]){
+      const side=room*lane
+      let safety=Infinity
+      for(const rival of rivals){
+        const gap=gapOnTrack(rival.distance-index*path.step,path.track.length)
+        safety=Math.min(safety,recoveryGap(rival,car,gap,side))
+      }
+      if(safety===Infinity)return {index,side}
+      if(safety>best){best=safety;fallback={index,side}}
+    }
+  }
+  return fallback
+}
+
+function opponent(index,car,path,setup){
+  const {lane,distance,side,width}=gridPosition(path,index)
+  const station=distance/path.step,base=Math.floor(station)
+  const road=sampleRoad(path,base,station-base,{})
+  const wheels=setup.wheels.map(wheel=>({...wheel,brakeEfficiency:1,rollingSpeed:0,brakeHeat:0,tyreHeat:0,curb:0,rise:0}))
+  return {car,energy:powerStorage(car),distance,speed:0,side,lane,sideSpeed:0,heading:0,damage:intact(),road,wheels,scale:laneScale(road.curve,side),
+    heave:0,roll:0,pitch:0,steer:0,yawRate:0,airDamageDrag:0,trim:0,frontAero:0,downforce:0,airbrake:0,drsReady:false,
+    pace:[0.827,0.874,0.799,0.902,0.854][index],reaction:[0.34,0.25,0.39,0.18,0.29][index],
+    plan:0,hold:0,target:0,room:width-car.width/2,braking:false,finished:false,finishTime:0}
+}
+
+function opponentGrip(sim,rival,index,dt){
+  const {settings,path,setup}=sim
+  const {speed,side,road,heading,scale}=rival
+  const sine=Math.sin(heading),cosine=Math.cos(heading)
+  const yawRate=road.curve*speed/scale
+  let surface=0,lift=0,rolling=0,loose=0
+  for(const wheel of rival.wheels){
+    const along=wheel.arm*cosine-wheel.offset*sine
+    const across=side+wheel.arm*sine+wheel.offset*cosine-0.5*road.curve*along*along
+    const local=wheelRoad(path,road,rival.distance+along,wheel)
+    const edge=Math.abs(across)-local.width
+    wheel.rise=roadProfile(wheel,path,local,edge,rival.distance+along,speed,across,speed*dt/scale)
+    cornerDamage(wheel,settings.damage===false?null:rival.damage)
+    const water=wetGrip(sim,wheel,local,along,across,rival.distance,speed,yawRate,rival)
+    if(settings.wet&&wheel.front)recordWaterTrail(wheel,rival.distance+along,across,speed,sim.clock)
+    const rubber=path.rubber?.(index,across,settings.wet)??1
+    const grip=water*rubber*groundGrip(sim,wheel)*tyreCondition(wheel,setup.optimum,settings)
+    surface+=grip
+    const toe=wheel.toeDamage
+    wheel.scrubDrag=toe?sim.car.grip*grip*Math.tanh(toe*(wheel.front?10.21:11.56))*Math.sin(toe)*clamp(speed/4):0
+    lift+=wheel.hydro
+    rolling+=rollingResistance(sim,wheel)+wheel.scrubDrag
+    loose+=wheel.looseShare+wheel.runoffShare+wheel.paverShare*0.55
+  }
+  rival.brakeEfficiency=brakingEfficiency(setup.brakes,rival.wheels)
+  rival.hydro=lift*0.25
+  rival.rolling=rolling*0.25
+  rival.loose=loose*0.25
+  return surface/(settings.wet?4*0.732:4)
+}
+
+function opponentWheels(sim,rival,dt){
+  const {car,setup}=sim
+  const {speed,sideSpeed,normal,lateral,acceleration}=rival
+  const velocity=Math.hypot(speed,sideSpeed)
+  const intended=rival.road.curve/rival.scale+rival.laneAccel/Math.max(64,speed*speed)
+  const lock=steeringLock(car)
+  const target=clamp(Math.atan(intended*car.base),-lock,lock)
+  const change=(target-rival.steer)*(1-Math.exp(-dt*14))
+  const limit=dt*Math.min(2.65,1.07+18/Math.max(6,speed))
+  rival.steer+=clamp(change,-limit,limit)
+  const curve=Math.tan(rival.steer)/car.base
+  const weight=car.mass*normal-rival.downforce
+  const loadedFront=setup.frontShare*weight+rival.frontAero-car.mass*acceleration*setup.cg/car.base
+  const front=clamp(loadedFront/(car.mass*normal),0.13,0.856)
+  const longitudinal=clamp((rival.tractionForce-rival.brakeForce)/(car.mass*rival.capacity),-1,1)
+  const transverse=clamp(lateral/rival.capacity,-0.975,0.975)
+  const slipRatio=longitudinal*(0.043+0.048*longitudinal**2)
+  const slipAngle=Math.atanh(transverse)
+  const energy=rival.energy
+  const travelSpeed=rival.travelSpeed
+  const frontLoad=car.mass*normal*front,rearLoad=car.mass*normal*(1-front)
+  const shift=lateral*setup.cg/normal
+  const frontDelta=clamp(shift/setup.trackFront,-0.482,0.482)*frontLoad
+  const rearDelta=clamp(shift/setup.trackRear,-0.482,0.482)*rearLoad
+  antiRoll(rival.wheels,setup,dt,frontLoad,rearLoad,frontDelta,rearDelta)
+  let brakeSupport=0
+  for(const wheel of rival.wheels){
+    const load=wheel.front?frontLoad/2-wheel.side*frontDelta:rearLoad/2-wheel.side*rearDelta
+    suspension(wheel,setup,dt,wheel.rise,load)
+    brakeSupport+=wheel.load*wheel.brakeEfficiency
+  }
+  const [frontLeft,frontRight,rearLeft,rearRight]=rival.wheels
+  const actualFront=frontLeft.load+frontRight.load,actualRear=rearLeft.load+rearRight.load
+  const totalLoad=actualFront+actualRear
+  for(const wheel of rival.wheels){
+    const radiusRatio=1-curve*wheel.offset
+    const turn=wheel.front?curve*car.base:0
+    wheel.steer=Math.atan2(turn,radiusRatio)+wheel.toeDamage
+    wheel.hubSpeed=velocity*Math.hypot(radiusRatio,turn)
+    wheel.rimSpeed=wheel.hubSpeed*(1+slipRatio)
+    wheel.spin-=wheel.rimSpeed*dt/wheel.rollingRadius
+    const share=wheel.load/(totalLoad||1)
+    const braking=rival.brakeForce*wheel.load*wheel.brakeEfficiency/(brakeSupport||1)
+    wheel.forceLat=car.mass*lateral*share
+    wheel.forceLong=rival.tractionForce*share-braking
+    wheel.rollingSpeed=speed
+    wheel.brakeHeat=braking*travelSpeed
+    if(energy){
+      wheel.signedSpeed=Math.min(wheel.hubSpeed,wheel.rimSpeed)
+      wheel.recoverable=Math.min(wheel.brakeHeat,braking*wheel.signedSpeed)
+      const frontSplit=energy.type==='EV'?energy.frontShare:energy.frontSplit
+      const axle=wheel.front?actualFront:actualRear
+      const motorShare=(wheel.front?frontSplit:1-frontSplit)*wheel.load/(axle||1)
+      wheel.shaftForce=rival.tractionForce*motorShare
+      wheel.shaftPower=wheel.shaftForce*travelSpeed
+    }
+    wheel.slipAngle=slipAngle/(wheel.front?10.21:11.56)
+    wheel.slipRatio=slipRatio
+    wheel.slip=clamp(Math.max((Math.abs(wheel.slipAngle)-0.083)*5.5,(Math.abs(slipRatio)-0.084)*6.5))*clamp(speed/6)
+  }
+  bodyMotion(rival,car,setup)
+  if(energy&&dt>0)accountPower(rival,dt)
+  for(const wheel of rival.wheels){
+    const work=speed*(Math.abs(wheel.forceLat*Math.tan(wheel.slipAngle))+Math.abs(wheel.forceLong*slipRatio)+wheel.load*wheel.scrubDrag)
+    const drag=speed*wheel.load*rollingResistance(sim,wheel)
+    tyreWork(sim,wheel,dt,speed,work,drag)
+    heat(sim,dt,wheel)
+  }
+}
+
+function racingLine(path,index,speed){
+  const ahead=Math.round((12+speed*0.67)/path.step)
+  const apex=path.get(index-2).curve+2*path.get(index).curve+path.get(index+2).curve
+  const approach=path.get(index+ahead-2).curve+path.get(index+ahead+2).curve
+  return Math.tanh(20*apex-22*approach)*0.74
+}
+
+function wheelTrackGrip(path,index,side,trackWidth,wet){
+  if(!path.rubber)return 1
+  const left=path.rubber(index,side-trackWidth/2,wet)
+  const right=path.rubber(index,side+trackWidth/2,wet)
+  return (left+right)*0.5
+}
+
+function chooseLane(driver,traffic,car,path,index,clock,wet,trackWidth){
+  const {distance,speed,side,room}=driver
+  const line=racingLine(path,index,speed)
+  const aim=line*room*(wet?0.78:1)+driver.lane*0.21
+  const margin=car.width+(wet?0.58:0.42),reach=car.length+6+speed*(wet?0.69:0.55)
+  const passing=clamp(1-Math.abs(line)*1.4)*clamp((speed-12)/24)
+  const preview=wrap(index+Math.round((speed*0.75+6)/path.step),path.count)
+  const gripWeight=wet?clamp(speed/20)*(19+22*Math.abs(line)):0
+  let best=Infinity,target=side
+  for(let band=-5;band<=5;band++){
+    const lane=room*band/5
+    let cost=Math.abs(lane-aim)*0.68+Math.abs(lane-side)*0.31
+    if(gripWeight)cost+=gripWeight*(1-wheelTrackGrip(path,preview,lane,trackWidth,true))
+    if(clock<driver.hold)cost+=Math.abs(lane-driver.target)*1.82
+    for(const other of traffic){
+      if(driver===other)continue
+      const gap=gapOnTrack(other.distance-distance,path.track.length)
+      const closing=speed-other.speed
+      const pull=gap>reach&&gap<reach+34&&closing>0.3&&closing<7
+      if(pull)cost+=passing*clamp(Math.abs(lane-other.side)/car.width)*0.93
+      if(gap>reach+Math.max(0,closing)*1.26||gap<-car.length-4+Math.min(0,closing)*0.76)continue
+      const personalSpace=margin+(other.extraWidth||0)
+      const projected=other.side+clamp(other.sideSpeed*0.46,-1.3,1.3)
+      const clearance=Math.min(Math.abs(lane-other.side),Math.abs(lane-projected))
+      const crossing=(lane-other.side)*(side-other.side)<0
+      const adjacent=Math.abs(gap)<car.length+1.5||Math.abs(gap-closing*0.55)<car.length+1
+      if(adjacent&&crossing)cost+=56
+      if(gap>car.length&&gap<reach&&closing>0.2&&clearance>=personalSpace){
+        const risk=clamp((gap-car.length)/(speed+1))
+        cost+=passing*clamp((clearance-personalSpace)/car.width)*risk
+      }
+      if(clearance>=personalSpace)continue
+      const urgency=adjacent?19:gap>0?clamp(1.1-(gap-1.2*Math.max(0,closing))/reach)*11:3
+      cost+=urgency*(1.12-clearance/personalSpace)
+    }
+    if(cost<best){best=cost;target=lane}
+  }
+  if(Math.abs(target-side)>car.width*0.7&&clock>=driver.hold)driver.hold=clock+0.64
+  driver.target=target
+  driver.plan=clock+0.123+driver.reaction*0.13
+}
+
+export class Drive {
+  constructor(path,car,settings){
+    Object.assign(this,{path,car,settings,index:0,totalIndex:0,progress:0,time:0,lap:1,valid:true,last:0,finished:false,started:false,clock:0})
+    this.setup=chassis(car,settings.wet,path.track.id)
+    this.wallReach=Math.hypot(car.length,car.width)/2
+    if(this.setup.formula&&this.setup.active)this.drsZones=drsZones(path.track)
+    this.energy=powerStorage(car)
+    if(this.energy?.type==='EV')this.setup.longitudinalGrip=this.energy.grip
+    this.damage=intact()
+    this.road={}
+    this.wheels=this.setup.wheels
+    this.limits=speeds(path,car,settings.wet)
+    this.rivals=Array.from({length:settings.race?5:0},(_,index)=>opponent(index,car,path,this.setup))
+    this.player={damage:this.damage};this.traffic=[...this.rivals,this.player]
+    this.reset(true)
+  }
+  get racePosition(){
+    let position=1
+    for(const rival of this.rivals){
+      const ahead=this.finished?rival.finished&&rival.finishTime<this.clock:rival.finished||rival.distance>this.progress
+      if(ahead)position++
+    }
+    return position
+  }
+  reset(first=false){
+    resetPower(this.energy)
+    this.manualHold=0
+    this.handTravel=0
+    this.steeringTorque=0;this.steeringPull=0
+    this.boost=0;this.draft=0;this.player.draft=0;this.trim=0
+    this.hillHold=0;this.normalGravity=9.81;this.assistBrake=0;this.assistThrottle=1;this.surfaceGrip=1
+    this.airbrake=0;this.downforce=0;this.frontAero=0;this.airDamageDrag=0;this.drsReady=false;this.drsRequest=null
+    const pose=first?{index:this.totalIndex,side:0}:recoveryPose(this)
+    this.totalIndex=pose.index;this.index=wrap(pose.index,this.path.count)
+    this.progress=this.totalIndex*this.path.step
+    if(this.drsZones)for(const zone of this.drsZones){
+      const record=zone.drivers.get(this.player)
+      if(!record)continue
+      record.crossing=Math.max(record.crossing,Math.floor((this.progress-zone.sensor)/this.path.track.length))
+      record.progress=this.progress
+      record.clock=this.clock
+      record.pass=-Infinity
+      record.eligible=false
+    }
+    const point=sampleRoad(this.path,this.index,0,this.road)
+    const {side}=pose
+    this.launchTime=this.path.track.oval&&this.settings.stability?4.5:0
+    this.launchSide=side
+    Object.assign(this,{x:point.x+side*point.rx,z:point.z+side*point.rz,y:point.y-point.bank*side,yaw:point.yaw,side,yawRate:0,speed:0,lat:0,gear:1,shift:0,rev:this.car.cyl?0.114:0,steer:0,accel:0,lateral:0,spin:0,impact:0,slip:0,reverseTime:0,throttle:0,brake:0,curb:0,roll:0,pitch:0,heave:0,sideTransfer:0,longTransfer:0,abs:false,tc:false})
+    for(const wheel of this.wheels)Object.assign(wheel,{
+      flatAngle:(wheel.flatAngle-wheel.spin)%(2*Math.PI),flatDepth:0,lockWork:0,crossLoad:0,rimStrike:0,rimStrikePeak:0,
+      compression:0,bump:0,bumpVelocity:0,velocity:0,stop:0,barForce:0,barLoad:0,spin:0,rimSpeed:0,hubSpeed:0,overspeed:0,slip:0,steer:0,camber:wheel.staticCamber,
+      load:wheel.staticLoad,slipRatio:0,slipAngle:0,abs:false,absRelease:0,tc:false,tcRelease:0,road:'asphalt',forceLong:0,forceLat:0,shoulderBias:0,
+      water:0,hydro:0,waterTrail:null,curb:0,curbPeak:0,curbShare:0,paintShare:0,looseShare:0,gravelShare:0,paverShare:0,runoffShare:0,redZoneShare:0,rollingSpeed:0,signedSpeed:0,brakeHeat:0,tyreHeat:0,shaftForce:0,shaftPower:0,recoverable:0,recoveryForce:0
+    })
+    for(const wheel of this.wheels)footprint(wheel)
+    if(!first)this.valid=false
+  }
+  locate(){
+    const {get,count,step}=this.path
+    let best=Infinity,move=0,ratio=0
+    for(let offset=-5;offset<=5;offset++){
+      const start=get(this.index+offset),end=get(this.index+offset+1)
+      const east=end.x-start.x,south=end.z-start.z
+      const fraction=clamp(((this.x-start.x)*east+(this.z-start.z)*south)/(east*east+south*south||1))
+      const dist=(this.x-start.x-east*fraction)**2+(this.z-start.z-south*fraction)**2
+      if(dist<best){best=dist;move=offset;ratio=fraction}
+    }
+    if(ratio>=1-1e-9){move++;ratio=0}
+    this.index=wrap(this.index+move,count)
+    const point=sampleRoad(this.path,this.index,ratio,this.road)
+    this.totalIndex+=move
+    this.progress=(this.totalIndex+ratio)*step
+    this.side=(this.x-point.x)*point.rx+(this.z-point.z)*point.rz
+    const width=point.width
+    if(Math.abs(this.side)>width+1.3)this.valid=false
+    if(Math.abs(this.side)+this.wallReach>width){
+      const sign=Math.sign(this.side)
+      const hit=wallClearance(this.path,this.car,this.index,ratio,sign,this.yaw-point.yaw)
+      const {margin,taper}=hit
+      const over=Math.abs(this.side)-margin
+      if(over>1e-8){
+        const angle=this.yaw-point.yaw+sign*Math.atan(taper),sine=Math.sin(angle),cosine=Math.cos(angle)
+        const extent=(Math.abs(sine)*this.car.length+Math.abs(cosine)*this.car.width)/2
+        this.x-=sign*point.rx*(over+0.04);this.z-=sign*point.rz*(over+0.04)
+        this.side=sign*(margin-0.04)
+        wallContact(this,sign,sine,cosine,extent,hit)
+      }
+    }
+    this.y=point.y-point.bank*this.side
+  }
+  tick(dt,input){
+    if(this.finished)return
+    const {path,car,settings,road:point,progress:start}=this
+    if(!this.started&&!input.throttle&&!input.brake)return
+    this.started=true;this.time+=dt;this.clock+=dt
+    const speed=Math.abs(this.speed)
+    const off=Math.abs(this.side)>(point.width??path.track.width)
+    const mu=car.grip*(settings.wet?0.73:1)*this.surfaceGrip
+    const normal=clamp(this.normalGravity,6.87,12.26)+this.downforce/car.mass
+    const response=clamp((speed-14)/44)
+    const speedBlend=response*response*(3-2*response)
+    const lock=steeringLock(car)
+    const steerMax=input.wheelSteer===true?lock:Math.min(lock,0.032+car.base*mu*normal/(speed*speed+12)*1.48)
+    const target=clamp((input.steer||0)*steerMax+launchSteer(this,input,steerMax,dt),-steerMax,steerMax)
+    const returning=Math.abs(target)<Math.abs(this.steer)||target*this.steer<0
+    const steeringRate=Math.min(2.65,1.07+18/Math.max(6,speed))
+    const gain=(returning?16:11)*(1-0.19*speedBlend)
+    this.steer+=clamp((target-this.steer)*(1-Math.exp(-dt*gain)),-dt*steeringRate,dt*steeringRate)
+    this.assistBrake=brakeAssist(this,dt,off)
+    const pedal=clamp(input.brake||0)
+    const brake=Math.max(pedal,this.assistBrake)
+    this.handTravel=input.hand?1:Number.isFinite(input.handTravel)?clamp(input.handTravel):0
+    const canReverse=this.reverseTime>0.42?this.speed<0.25:speed<0.25&&Math.abs(this.lat)<0.45
+    if(canReverse&&pedal>0.35&&!input.throttle&&this.handTravel<0.045)this.reverseTime+=dt
+    else this.reverseTime=0
+    const reverse=this.reverseTime>0.42&&pedal>0.35&&!input.throttle
+    const throttle=reverse?pedal:this.assistBrake>0?0:clamp(input.throttle||0,0,this.assistThrottle)
+    this.throttle=throttle;this.drsRequest=input.drs
+    const paddle=input.paddle&&input.paddle!==this.lastPaddle?input.paddle:null
+    if(paddle)this.lastPaddle=paddle
+    const force=powertrain(this,dt,throttle,reverse,paddle?.direction)
+    contactPatch(this,dt,point,force,reverse?0:brake,this.handTravel)
+    const turn=this.yawRate*dt
+    const forward=this.speed+this.accel*dt,right=this.lat+this.lateral*dt
+    this.speed=forward*Math.cos(turn)+right*Math.sin(turn)
+    this.lat=right*Math.cos(turn)-forward*Math.sin(turn)
+    if(speed<0.3&&(brake>0.045||this.handTravel>=0.045)&&!throttle)this.hillHold=1.25
+    else this.hillHold=Math.max(0,this.hillHold-dt)
+    const tilt=this.yaw-point.yaw
+    const slope=Math.abs(point.grade*Math.cos(tilt)-point.bank*Math.sin(tilt))
+    const holding=this.hillHold>0||slope<0.017
+    if(speed<0.3&&holding&&!throttle&&Math.abs(this.lat)<0.45){this.speed=0;this.lat=0;this.yawRate=0}
+    this.yaw+=turn
+    this.spin-=this.speed*dt/0.35
+    this.x+=(this.speed*Math.sin(this.yaw)+this.lat*Math.cos(this.yaw))*dt
+    this.z+=(-this.speed*Math.cos(this.yaw)+this.lat*Math.sin(this.yaw))*dt
+    this.impact=Math.max(0,this.impact-dt*3)
+    this.brake=reverse?0:brake
+    this.locate()
+    this.updateOpponents(dt)
+    const line=path.track.length*this.lap
+    if(this.progress>=line){
+      const remaining=timeAfterLine(start,this.progress,line,dt)
+      this.last=this.time-remaining;this.lastValid=this.valid;this.valid=true
+      this.finished=settings.race&&this.lap===3
+      this.time=this.finished?0:remaining
+      if(this.finished)this.clock-=remaining
+      else{this.lap++;powerLap(this.energy)}
+      this.onLap?.()
+    }
+  }
+  updateOpponents(dt){
+    if(!this.rivals.length)return
+    const {car,path,traffic,clock,player}=this
+    const length=path.track.length,finish=length*3
+    const angle=this.yaw-this.road.yaw,sine=Math.sin(angle),cosine=Math.cos(angle)
+    player.distance=this.progress;player.side=this.side;player.heading=angle
+    player.scale=laneScale(this.road.curve,this.side)
+    player.speed=this.speed*cosine-this.lat*sine;player.sideSpeed=this.lat*cosine+this.speed*sine
+    player.extraWidth=(Math.abs(sine)*car.length+(Math.abs(cosine)-1)*car.width)/2
+    this.draft=player.draft=wake(traffic,player,car,length,this.road.curve,dt)
+    const grip=car.grip*(this.settings.wet?0.73:1),decel=grip*7.4
+    for(const rival of this.rivals){
+      const {speed,side,distance}=rival
+      rival.previousDistance=distance
+      const station=distance/path.step,base=Math.floor(station),index=wrap(base,path.count)
+      const here=sampleRoad(path,index,station-base,rival.road)
+      rival.scale=laneScale(here.curve,side)
+      rival.draft=wake(traffic,rival,car,length,here.curve,dt)
+      const width=here.width??path.track.width
+      rival.room=laneRoom(path,index,width,car,speed)
+      const slowDistance=this.slowZoneDistance?.(distance)??Infinity
+      const neutralized=slowDistance===0||this.slowZoneDistance?.(distance,true)===0
+      const blocked=neutralized&&traffic.some(other=>{
+        if(other===rival||other.speed>2&&Math.abs(other.heading)<0.58)return false
+        const gap=gapOnTrack(other.distance-distance,length)
+        return gap>-car.length&&gap<car.length+12+speed*1.7&&Math.abs(side-other.side)<car.width+0.5+(other.extraWidth||0)
+      })
+      const keepLane=neutralized&&!blocked
+      if(!keepLane&&clock>=rival.plan)chooseLane(rival,traffic,car,path,index,clock,this.settings.wet,this.setup.trackFront)
+      const wear=this.settings.damage===false?0:rival.damage.total
+      const aeroLoss=clamp(car.down*0.013)*rival.draft*clamp(Math.abs(here.curve)*144)
+      const surface=opponentGrip(this,rival,index,dt)
+      const curve=loadCurve(path,here,station,speed)
+      const weight=normalGravity(path,here,station,speed,rival.scale,curve)
+      if(this.drsZones){
+        const allowed=drsAllowed(this,rival,distance)
+        const target=allowed&&!this.settings.wet&&speed>39&&!rival.braking&&!rival.finished?1:0
+        rival.trim+=clamp(target-rival.trim,-dt*10,dt*5)
+      }else if(this.setup.gt3){
+        const straight=Math.abs(rival.steer)<0.017&&Math.abs(curve*speed/rival.scale)<0.086&&Math.abs(rival.lateral)<3.9
+        const brake=rival.braking?clamp((rival.brakeForce??0)/(car.mass*decel)):0
+        const enabled=straight&&!this.settings.wet&&!rival.finished&&rival.acceleration>0.15
+        gt3Wing(rival,dt,brake,enabled,true)
+      }else if(this.setup.active){
+        const hold=rival.braking||rival.finished||rival.wheels.some(wheel=>wheel.slip>0.35)
+        speedWing(rival,dt,curve*speed/rival.scale,hold)
+      }
+      aeroLoads(this,rival,0.612*speed*speed)
+      const normal=weight+rival.downforce/car.mass
+      const across=curve*speed*speed/rival.scale-9.81*here.bank
+      const lateral=path.track.oval?across/Math.sqrt(1+here.bank**2):across
+      const capacity=grip*normal*surface
+      rival.capacity=capacity
+      const corner=clamp(Math.abs(lateral)/capacity)
+      const draftPace=1+0.046*rival.draft*(1-corner)
+      let desired=referenceSpeed(this,station)*(rival.finished?0.71:rival.pace)*(1-0.17*wear)*(1-aeroLoss)*draftPace*Math.sqrt(surface)
+      desired*=1-rival.loose*(path.track.city||path.track.id==='FR2'?0.16:0.41)
+      desired=Math.min(desired,slowLimit(slowDistance*rival.scale,Math.min(4.8,decel*surface*rival.brakeEfficiency*0.66)))
+      const outside=Math.abs(side)>width
+      const rejoin=outside?Math.sign(side)*rival.room:0
+      let yieldLane=false
+      let left=-rival.room,right=rival.room
+      for(const other of traffic){
+        if(rival===other)continue
+        const gap=gapOnTrack(other.distance-distance,length)*rival.scale,across=other.side-side
+        const margin=car.width+0.23+(other.extraWidth||0)
+        if(outside&&Math.abs(other.side)<=width&&gap<=car.length+1){
+          const closing=other.speed-speed
+          const arrival=gap>=-car.length-1?0:closing>0?(-gap-car.length-1)/closing:Infinity
+          if(arrival<1.25&&Math.abs(other.side+other.sideSpeed*arrival-rejoin)<margin+0.48)yieldLane=true
+        }
+        if(Math.abs(gap)<car.length+1.4+Math.abs(speed-other.speed)*0.24){
+          if(across>0)right=Math.min(right,other.side-margin)
+          else left=Math.max(left,other.side+margin)
+        }
+        if(gap<=0)continue
+        const queue=neutralized&&other.speed>2&&Math.abs(other.side)<width&&Math.abs(other.heading)<0.58
+        if(queue&&gap<car.length+1.2+speed*0.67)desired=Math.min(desired,other.speed)
+        if(!queue&&Math.abs(across)>=margin)continue
+        const reactionGap=rival.reaction*(this.settings.wet?1.18:0.79)
+        const space=Math.max(0,gap-car.length-0.67-speed*reactionGap)
+        const safe=Math.sqrt(Math.max(0,other.speed)**2+2*decel*space*surface*rival.brakeEfficiency)
+        desired=Math.min(desired,safe)
+      }
+      const lateralLimit=clock<rival.reaction?0:Math.min(3.67,0.12+speed*0.26)
+      const goal=yieldLane?side:left<=right?clamp(outside?rejoin:keepLane?side:rival.target,left,right):side
+      if(yieldLane)desired=Math.min(desired,8)
+      if(outside||path.track.city&&Math.abs(side)>rival.room+0.15){
+        const stopping=Math.max(1,0.67*decel*surface*rival.brakeEfficiency)
+        desired=Math.min(desired,runoffSpeed(this,rival,station,yieldLane,stopping))
+      }
+      const steer=clamp((goal-side)*2.19,-lateralLimit,lateralLimit)
+      const steeringRate=5.4*grip*surface*Math.sqrt(1-0.86*corner**2)
+      const reserve=capacity*0.88
+      const towardLeft=clamp(reserve+lateral,0,steeringRate)
+      const towardRight=clamp(reserve-lateral,0,steeringRate)
+      const laneAccel=clamp((steer-rival.sideSpeed)/Math.max(dt,1e-6),-towardLeft,towardRight)
+      const previousHeading=Math.atan2(rival.sideSpeed,Math.max(12,speed))
+      rival.sideSpeed+=laneAccel*dt
+      const combined=clamp(Math.abs(lateral+laneAccel)/capacity)
+      const traction=capacity*Math.sqrt(Math.max(0.09,1-combined**2))
+      const drag=0.612*dragArea(this.setup,rival)*speed*speed*(1-0.28*rival.draft)
+      rival.airDamageDrag=this.settings.damage===false?0:drag*dragPenalty(rival.damage)
+      const availablePower=rivalPower(rival,car.hp*639*rival.pace*(1-0.34*wear),dt)
+      const resistance=(drag+rival.airDamageDrag)/car.mass+here.grade*9.81+rival.rolling*normal*Math.tanh(speed*2.1)
+      const coastMidpoint=speed-resistance*dt/2
+      const midpoint=0.5*(coastMidpoint+Math.sqrt(coastMidpoint**2+2*dt*availablePower/car.mass))
+      const power=availablePower/Math.max(midpoint,6)/car.mass
+      const propulsion=Math.min(grip*6.1*rival.pace,power,traction)
+      const acceleration=propulsion-resistance
+      const braking=Math.min(decel*surface*rival.brakeEfficiency,traction)+resistance
+      rival.nextSpeed=clock<rival.reaction?0:Math.max(0,speed+clamp(desired-speed,-braking*dt,acceleration*dt))
+      rival.normal=normal;rival.lateral=lateral+laneAccel;rival.laneAccel=laneAccel
+      rival.acceleration=dt>0?(rival.nextSpeed-speed)/dt:0
+      rival.travelSpeed=(speed+rival.nextSpeed)*0.5
+      rival.brakeForce=car.mass*Math.max(0,-rival.acceleration-resistance)
+      rival.tractionForce=rival.nextSpeed>0?car.mass*clamp(rival.acceleration+resistance,0,propulsion):0
+      rival.braking=rival.brakeForce>car.mass*0.5
+      rival.nextHeading=Math.atan2(rival.sideSpeed,Math.max(12,rival.nextSpeed))
+      rival.yawRate=rival.road.curve*rival.travelSpeed/rival.scale+(dt>0?(rival.nextHeading-previousHeading)/dt:0)
+      const moved=side+rival.sideSpeed*dt
+      rival.nextSide=moved
+      if(Math.abs(moved)+this.wallReach>width)rivalWall(this,rival,moved,dt)
+    }
+    for(const rival of this.rivals){
+      rival.side=rival.nextSide;rival.speed=rival.nextSpeed;rival.heading=rival.nextHeading
+      rival.distance+=rival.speed*dt/rival.scale
+      opponentWheels(this,rival,dt)
+      if(rival.energy&&Math.floor(rival.previousDistance/length)<Math.floor(rival.distance/length))powerLap(rival.energy)
+    }
+    for(let pass=0;pass<this.rivals.length;pass++){
+      let corrected=false
+      for(let first=0;first<this.rivals.length;first++)for(let second=first+1;second<traffic.length;second++){
+        if(vehicleContact(this,traffic[first],traffic[second]))corrected=true
+      }
+      if(!corrected)break
+    }
+    for(const rival of this.rivals){
+      const station=rival.distance/path.step,base=Math.floor(station)
+      sampleRoad(path,wrap(base,path.count),station-base,rival.road)
+      const inset=rival.side<0?rival.road.wallInsetLeft:rival.road.wallInsetRight
+      rival.wallRoom=rival.road.width+5.48-inset-(Math.abs(Math.cos(rival.heading))*car.width+Math.abs(Math.sin(rival.heading))*car.length)/2
+      if(!rival.finished&&rival.distance>=finish){
+        rival.finished=true;rival.finishTime=clock-timeAfterLine(rival.previousDistance,rival.distance,finish,dt)
+      }
+    }
+  }
+}

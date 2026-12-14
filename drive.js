@@ -7,7 +7,7 @@ import {brakingEfficiency} from './brakes.js'
 import {powerStorage,resetPower,powerLap,accountPower,rivalPower} from './energy.js'
 import {gridPosition} from './grid-position.js'
 import {contactPlane} from './road-frame.js'
-import {wallTyre} from './wheel-contact.js'
+import {exposedTyre,wallTyre} from './wheel-contact.js'
 
 const gapOnTrack=(distance,length)=>distance-Math.round(distance/length)*length
 const laneScale=(curve,side)=>clamp(1-curve*side,0.55,1.45)
@@ -256,7 +256,8 @@ function recordWall(car,body,hit,heading,closing,speed,lateral,normalForward,nor
   const cosine=Math.cos(heading),sine=Math.sin(heading)
   recordContact(damage,hit.station*cosine+hit.projection*sine,hit.projection*cosine-hit.station*sine,closing,true)
   damage.contact.clock=clock
-  damage.contact.pose={heave,pitch,roll,wallStation:distance+hit.station,side,station:distance,centerSide:body.side}
+  damage.contact.pose={heave,pitch,roll,wallStation:distance+hit.station,side,station:distance,centerSide:body.side,
+    heading,yaw:body.road.yaw+heading,yawRate,pace:speed,drift:lateral}
   damage.contact.slideForward=yawRate*damage.contact.right-speed
   damage.contact.slideRight=-yawRate*damage.contact.forward-lateral
   damage.contact.normalForward=normalForward
@@ -315,7 +316,7 @@ function tyreContact(car,hit,opposite,wheels,alignment,gap,across){
   for(const index of [side,side+2]){
     const wheel=wheels[index],radius=wheel.radius
     const spin=Math.abs(wheel.rimSpeed)
-    if(spin<2||!radius||!wheel.rollingRadius)continue
+    if(!radius||!wheel.rollingRadius||spin<2&&car.type!=='F')continue
     const offset=wheel.front?axle:-axle
     const steer=heading+wheel.steer
     const foreBias=wheel.side*Math.sin(steer),camber=Math.sin(wheel.camber)
@@ -324,19 +325,22 @@ function tyreContact(car,hit,opposite,wheels,alignment,gap,across){
     const center=along+offset*alignment-wheel.offset*skew-shoulder*foreBias
     const clearance=car.length*.5-Math.abs(center)
     if(clearance<radius*.5)continue
-    if(Math.abs(Math.abs(center)-axle)<radius*1.24)continue
-    const lateral=lateralGap+wheel.offset*alignment+offset*skew
+    const deck=clamp(pose.deckTwist*wheel.offset*(wheel.front?1:-1),-.085,.085)
+    const shoulderHeight=wheel.rollingRadius+wheel.bump+deck-wheel.tyreWidth*.5*camber
+    const lateral=lateralGap+wheel.offset*alignment+offset*skew-shoulderHeight*tilt
     const reach=shoulder*Math.cos(steer)+.88*radius*Math.hypot(foreBias,upBias)
     const inset=-wheel.side*lateral-reach
     const travel=center-hit.forward
     const arm=(offset-opposite.forward)*alignment-(wheel.offset-opposite.right)*skew-shoulder*foreBias
     const closing=wheel.side*(hit.slideRight+pose.yawRate*arm-hit.pose.yawRate*travel)
+    if(car.type==='F'&&inset<.09&&closing>0)hit.tyreFirst=opposite.tyreFirst=true
+    if(spin<2||Math.abs(Math.abs(center)-axle)<radius*1.24)continue
     const pressure=clamp((closing-1.85)/6)*clamp((.09-inset)/.065)*clamp((spin-2)/17)
     const coverage=pressure*clamp(clearance/radius)
     if(coverage<=strongest)continue
     const depth=clamp(.045+clamp((closing-1.85)*.019,0,.138)+wheel.side*lateral+shoulder*Math.cos(steer),-.12,.23)
     const lift=pose.heave+pose.pitch*opposite.forward+pose.roll*opposite.right
-    const height=wheel.rollingRadius+wheel.bump-lift+2*hit.paintRise-wheel.tyreWidth*.5*camber+travel*slope
+    const height=shoulderHeight-lift+2*hit.paintRise+travel*slope
     const lateralArm=(offset-opposite.forward)*skew+(wheel.offset-opposite.right)*alignment+wheel.side*shoulder*Math.cos(steer)
     const sweep=clamp((hit.slideForward-pose.yawRate*lateralArm)*.012,-.085,.085)
     const dirt=clamp(wheel.dirt),water=clamp(wheel.water*1.4)
@@ -408,8 +412,8 @@ function wallContact(sim,sign,sine,cosine,extent,hit){
   if(settings.damage!==false)dent(car,sim.damage,closing,normalForward,normalRight)
 }
 
-function impactPose(station,side,heading,{heave,pitch,roll},yawRate){
-  return {station,side,heading,heave,pitch,roll,yawRate}
+function impactPose(station,side,heading,{heave,pitch,roll,road},yawRate,pace,drift){
+  return {station,side,heading,heave,pitch,roll,yawRate,yaw:road.yaw+heading,pace,drift}
 }
 
 function vehicleContact(sim,rival,other){
@@ -464,6 +468,10 @@ function vehicleContact(sim,rival,other){
   const sliding=relativeAcross*along-relativeAlong*across-rotation*tangentArm
   const {push,scrape}=contactImpulse(1.16*closing,sliding,normalArm,tangentArm,2,sim.settings.wet?0.13:0.2)
   const longitudinal=push*along-scrape*across,lateral=push*across+scrape*along
+  const firstPose=impactPose(firstStation,firstOffset,rival.heading,rival,rival.yawRate,
+    rival.speed*firstCos+rival.sideSpeed*firstSin,rival.sideSpeed*firstCos-rival.speed*firstSin)
+  const nextPose=impactPose(nextStation,nextOffset,other.heading,other===player?sim:other,nextRate,
+    other.speed*nextCos+other.sideSpeed*nextSin,other.sideSpeed*nextCos-other.speed*nextSin)
   rival.speed=Math.max(0,rival.speed-longitudinal)
   rival.sideSpeed-=lateral
   other.speed+=longitudinal;other.sideSpeed+=lateral
@@ -485,8 +493,8 @@ function vehicleContact(sim,rival,other){
   firstHit.pairId=nextHit.pairId=++sim.contactSerial
   firstHit.otherId=sim.traffic.indexOf(other)
   nextHit.otherId=sim.traffic.indexOf(rival)
-  firstHit.pose=impactPose(firstStation,firstOffset,rival.heading,rival,rival.yawRate)
-  nextHit.pose=impactPose(nextStation,nextOffset,other.heading,other===player?sim:other,nextRate)
+  firstHit.pose=firstPose
+  nextHit.pose=nextPose
   const hitAlong=(firstHit.forward*firstCos-firstHit.right*firstSin+gap+nextHit.forward*nextCos-nextHit.right*nextSin)*.5
   const hitAcross=(firstHit.right*firstCos+firstHit.forward*firstSin+side+nextHit.right*nextCos+nextHit.forward*nextSin)*.5
   const firstHeight=panelRise(path,car,firstHit,scale,hitAlong,hitAcross)
@@ -496,6 +504,9 @@ function vehicleContact(sim,rival,other){
   firstHit.slideUp=panelSpeed(sim,other===player?sim:other,nextHit)-panelSpeed(sim,rival,firstHit)
   nextHit.slideUp=-firstHit.slideUp
   if(sim.settings.damage!==false){
+    if(car.type==='F'&&(exposedTyre(car,rival,firstHit.forward,firstHit.right)||exposedTyre(car,other===player?sim:other,nextHit.forward,nextHit.right))){
+      firstHit.tyreFirst=nextHit.tyreFirst=true
+    }
     const alignment=firstCos*nextCos+firstSin*nextSin
     const separation=overlap-.025
     const touchAlong=gap+separation*along,touchAcross=side+separation*across

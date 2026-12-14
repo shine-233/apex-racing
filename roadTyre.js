@@ -29,6 +29,7 @@ const p7={ribs:[-0.515,-0.191,0.155,0.468],halfGaps:[0.0025,0.004,0.0045,0.002],
 const sp5000={ribs:[-0.469,-0.121,0.121,0.469],halfGaps:[0.0025,0.00275,0.00275,0.0025],depth:0.007}
 const asphaltRA={ribs:[-0.476,0.041],halfGaps:[0.00275,0.00275],depth:0.0053,tread:0.21,label:'235/40  R18'}
 const allSeason4={ribs:[-0.439,-0.133,0.164,0.45],halfGaps:[0.005,0.00475,0.00425,0.00375],depth:0.007}
+const fr740={ribs:[-0.473,-0.149,0.149,0.473],halfGaps:[0.00275,0.00225,0.00225,0.00275],depth:0.007144}
 const potenzaSport={ribs:[-0.528,-0.203,0.128,0.436],halfGaps:[0.004,0.0045,0.0045,0.00375],depth:0.007}
 const nismoFront={ribs:[-0.54,-0.183,0.158],depth:0.007}
 const nismoRear={ribs:[-0.556,-0.228,0.072,0.347],depth:0.007}
@@ -54,7 +55,7 @@ const patterns=new Map([
   ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],['PIRELLI   P ZERO TROFEO RS',trofeo],['PIRELLI   P ZERO TROFEO R',trofeoR],[pilot4s,biCompound],
   ['PIRELLI   P ZERO PZ4 ELECT',pz4Elect],['BRIDGESTONE   POTENZA SPORT',potenzaSport],['BRIDGESTONE   POTENZA S001',s001],
   ['BRIDGESTONE   POTENZA S005',s005],['PIRELLI   CINTURATO P7',p7],['DUNLOP   SP SPORT 5000',sp5000],['PIRELLI   P ZERO RA',asphaltRA],
-  ['MICHELIN   PILOT SPORT ALL SEASON 4',allSeason4]
+  ['MICHELIN   PILOT SPORT ALL SEASON 4',allSeason4],['FIRESTONE   FR740',fr740]
 ])
 export const roadPatterns=[radial,nismoFront,nismoRear,...new Set(patterns.values())]
 const roadMarkings={
@@ -89,6 +90,7 @@ const roadMarkings={
   55:[pilot4s,'ZR','(93Y) DT1'],
   56:['BRIDGESTONE   POTENZA S005','R','91Y +'],
   57:['PIRELLI   CINTURATO P7','R','89Y ★'],
+  58:['FIRESTONE   FR740','R','83H'],
   59:['DUNLOP   SP SPORT 5000','R','88V M+S'],
   60:['MICHELIN   PILOT SPORT CUP 2','ZR'],
   61:['MICHELIN   PILOT SPORT CUP 2','ZR']
@@ -259,6 +261,31 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
       }
       for(const shift of [0,16])line([start+shift,rowAt(ribs[1])],[start+shift-6,238],[start+shift-13,rowAt(ribs[2])],1.65)
     }
+  }
+  if(kind==='road'&&pattern===fr740){
+    const [inside,inner,outer,outside]=ribs.map(rowAt)
+    for(let index=-2;index<=72;index++){
+      const start=(index+Math.sin(index*Math.PI/3)*0.082)*width/72
+      for(const sign of [-1,1]){
+        const edge=sign<0?inside:outside,shoulder=edge+sign*23
+        const offset=start+(sign<0?0:14)
+        line([offset,edge],[offset+2,shoulder],[offset+3,shoulder],2.55)
+        line([offset+3,shoulder],[offset-1,shoulder+sign*28],[offset+2,shoulder+sign*68],3.55)
+        line([offset+14,edge],[offset+16,shoulder],[offset+17,shoulder],1.85)
+        line([offset+17,shoulder],[offset+13,shoulder+sign*28],[offset+15,shoulder+sign*68],2.25)
+        line([offset+8,shoulder+sign*32],[offset+16,shoulder+sign*32],[offset+22,shoulder+sign*32],1.25)
+        const innerEdge=sign<0?inner:outer
+        for(const shift of [0,14]){
+          line([offset+shift+9,edge],[offset+shift+4,edge-sign*33],[offset+shift-3,innerEdge],shift?1.95:3.25)
+        }
+        line([offset+1,edge-sign*11],[offset+4,edge-sign*21],[offset+9,edge-sign*33],1.45)
+        line([offset+3,edge-sign*34],[offset+17,edge-sign*34],[offset+31,edge-sign*34],1.35)
+      }
+      line([start,inner],[start+6,238],[start+15,outer],3.05)
+      line([start+14,inner],[start+20,238],[start+29,outer],1.9)
+      line([start+13,238],[start+21,238],[start+30,238],1.3)
+    }
+    for(const row of [inside-23,outside+23])line([-2,row],[width/2,row],[width+2,row],1.8)
   }
   if(kind==='road'&&pattern===allSeason4){
     const [inside,inner,outer,outside]=ribs.map(rowAt)

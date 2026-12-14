@@ -561,9 +561,60 @@ function towers(scene,flame,land,block,settings){
   scene.add(new T.Mesh(shape,curtainWall(detailed)))
 }
 
+function terraceRails(scene,rows,settings){
+  if(!rows.length)return
+  const positions=[],colors=[],normals=[],indices=[],detail=[]
+  const color=new T.Color()
+  function strip(first,last,normal,shade,inside,target){
+    color.setHex(shade)
+    for(let side=0;side<4;side++){
+      const start=positions.length/3,angle=side*Math.PI*.5
+      const outward=inside?-1:1
+      const east=normal?0:Math.round(Math.sin(angle))*outward,south=normal?0:Math.round(Math.cos(angle))*outward
+      for(const end of [-1,1])for(const [rise,width,depth] of [first,last]){
+        const across=side%2?1:end,along=side%2?end:1
+        const sign=side<2?1:-1
+        positions.push(sign*across*(.5-width/40),rise,sign*along*(.5-depth/34))
+        normals.push(east,normal,south);colors.push(color.r,color.g,color.b)
+      }
+      const emit=side%2===0?outward:-outward
+      if(emit>0)target.push(start,start+2,start+1,start+2,start+3,start+1)
+      else target.push(start,start+1,start+2,start+2,start+1,start+3)
+    }
+  }
+  strip([.17,0,0],[1.09,0,0],0,0xdad4c6,false,indices)
+  strip([1.09,-.05,-.05],[1.21,-.05,-.05],0,0x645f55,false,indices)
+  strip([1.21,-.05,-.05],[1.21,.37,.37],1,0x645f55,false,indices)
+  strip([1.09,-.05,-.05],[1.09,0,0],-1,0x645f55,true,detail)
+  strip([1.09,.32,.32],[1.09,.37,.37],-1,0x645f55,true,detail)
+  strip([.17,.32,.32],[1.09,.32,.32],0,0xdad4c6,true,detail)
+  strip([1.09,.37,.37],[1.21,.37,.37],0,0x645f55,true,detail)
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  geometry.setAttribute('normal',new T.Int8BufferAttribute(normals,3))
+  geometry.setAttribute('color',new T.Uint8BufferAttribute(colors.map(value=>Math.round(value*255)),3,true))
+  geometry.setIndex(indices.concat(detail))
+  const mesh=new T.InstancedMesh(geometry,new T.MeshLambertMaterial({vertexColors:true}),rows.length)
+  const matrix=new T.Object3D()
+  rows.forEach(([east,up,south,width,depth,angle],index)=>{
+    matrix.rotation.y=angle;matrix.position.set(east,up,south);matrix.scale.set(width,1,depth);matrix.updateMatrix()
+    mesh.setMatrixAt(index,matrix.matrix)
+  })
+  mesh.name='monaco-balconies';mesh.receiveShadow=true
+  const reach=settings.quality>=2?135:81
+  mesh.onBeforeRender=(_renderer,_scene,camera)=>{
+    const view=camera.matrixWorld.elements,poses=mesh.instanceMatrix.array
+    for(let slot=12;slot<poses.length;slot+=16){
+      if((view[12]-poses[slot])**2+(view[14]-poses[slot+2])**2<reach**2){geometry.setDrawRange(0,geometry.index.count);return}
+    }
+    geometry.setDrawRange(0,indices.length)
+  }
+  scene.add(mesh)
+}
+
 function terraces(scene,{plots,footing,site},block,settings){
   const palette=[0xf8ecd7,0xffd3a5,0xf6ece7,0xcdbda8,0xf6dbcb,0xfff5d7]
-  const roofs=[],roofColors=[],roofUv=[],footprints=[]
+  const roofs=[],roofColors=[],roofUv=[],footprints=[],balconies=[]
   const shades=[0x698076,0xd4b681,0x9d543d,0x5a7580]
   const fabric=new T.Color()
   for(const [east,level,south,distance] of plots){
@@ -612,10 +663,8 @@ function terraces(scene,{plots,footing,site},block,settings){
       const base=2.8+floor*3.06
       slab(base,width+1.7,0.36,depth+2.65,tone)
       if(distance>145||settings.quality<=0.8)continue
+      balconies.push([east,level+base,south,width+1.6,depth+2.6,angle])
       for(const side of [-1,1]){
-        const offset=side*(depth/2+1.22)
-        block(east+offset*sine,level+base+0.63,south+offset*cosine,width+1.6,0.92,0.16,0xdad4c6,angle)
-        block(east+offset*sine,level+base+1.15,south+offset*cosine,width+1.65,0.12,0.21,0x645f55,angle)
         if(detail()>0.45)continue
         const column=Math.floor(detail()*(Math.floor(width/2.45)-1))
         const left=-width/2+column*2.45
@@ -634,6 +683,7 @@ function terraces(scene,{plots,footing,site},block,settings){
     }
     if(random()<0.36)slab(height+7.8,0.16,7.6,0.16,0x737b87)
   }
+  terraceRails(scene,balconies,settings)
   if(roofs.length){
     const shape=new T.BufferGeometry()
     shape.setAttribute('position',new T.Float32BufferAttribute(roofs,3));shape.setAttribute('color',new T.Float32BufferAttribute(roofColors,3));shape.computeVertexNormals()
@@ -1087,6 +1137,90 @@ function buttressFinish(settings){
       diffuseColor.rgb*=1.+.47*grain+.72*age+.61*leak;`)
   }
   return finish
+}
+
+function terraceFooting(shape,batch,land){
+  const heights=new T.InstancedBufferAttribute(new Float32Array(batch.length/2),4)
+  for(let start=0;start<batch.length;start+=8){
+    const cosine=Math.cos(batch[start+6]),sine=Math.sin(batch[start+6])
+    for(let corner=0;corner<4;corner++){
+      const across=(corner%2-.5)*batch[start+3],along=(corner<2?-.5:.5)*batch[start+5]
+      const east=batch[start]+across*cosine+along*sine,south=batch[start+2]+along*cosine-across*sine
+      heights.array[start/2+corner]=land.groundAt(east,south)
+    }
+  }
+  shape.setAttribute('groundCorners',heights)
+}
+
+function terraceFinish(settings){
+  const stone=masonry(),material=new T.MeshStandardMaterial({map:stone,bumpMap:stone,bumpScale:.068,roughness:.84})
+  material.customProgramCacheKey=()=>'monaco-terrace-foundation'
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.foundationRain={value:Number(settings.wet)}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute vec4 groundCorners;
+      varying vec3 weatherSite;`).replace('#include <uv_vertex>',`#include <uv_vertex>
+      vec3 dimensions=vec3(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz),length(instanceMatrix[2].xyz));
+      vec2 span=abs(normal.x)>.5?dimensions.zy:abs(normal.y)>.5?dimensions.xz:dimensions.xy;
+      vec2 origin=instanceMatrix[3].xz;
+      vec2 phase=fract(origin*vec2(.077,.147));
+      vMapUv=vMapUv*span/vec2(13.,11.)+vec2(phase.x,floor(phase.y*24.)/24.);
+      vBumpMapUv=vMapUv;
+      vec2 line=mix(groundCorners.xy,groundCorners.zw,position.z+.5);
+      float height=instanceMatrix[3].y+position.y*dimensions.y;
+      float floorLevel=mix(line.x,line.y,position.x+.5);
+      weatherSite=vec3(height-floorLevel,(.5-position.y)*dimensions.y,1.-abs(normal.y));`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform float foundationRain;
+      varying vec3 weatherSite;`).replace('#include <map_fragment>',`#include <map_fragment>
+      float stain=texture2D(map,vMapUv*vec2(2.4,.17)).r;
+      float dampFoot=1.-smoothstep(.03,1.14+foundationRain*.85,weatherSite.x+.72*stain);
+      float overhang=weatherSite.z*(1.-smoothstep(.02,.71,weatherSite.y));
+      float trickle=(1.-smoothstep(.09,.32,stain))*(1.-smoothstep(.5,5.2,weatherSite.y));
+      float soaked=clamp(dampFoot+trickle*(.24+.54*foundationRain),0.,1.);
+      diffuseColor.rgb*=mix(vec3(.92,.93,.91),vec3(.47,.52,.43),soaked)*(1.-.37*overhang);`)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor-.18*foundationRain,.43-.18*foundationRain,soaked);`)
+  }
+  return material
+}
+
+function terraceGlazing(shader,settings){
+  shader.uniforms.plasterRain={value:Number(settings.wet)}
+  shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+    varying vec3 recessRay;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+    vec3 faceNormal=normalize(mat3(instanceMatrix)*normal);
+    vec3 outward=(instanceMatrix*vec4(position,1.)).xyz-cameraPosition;
+    vec3 alongFace=vec3(faceNormal.z,0.,-faceNormal.x);
+    recessRay=vec3(dot(outward,alongFace),outward.y,-dot(outward,faceNormal)*(1.-abs(normal.y)));`)
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform float plasterRain;
+    varying vec3 recessRay;`).replace('#include <map_fragment>',`#include <map_fragment>
+    vec2 facadeSite=vMapUv*vec2(12.,16.);
+    vec2 panelPixel=fwidth(facadeSite);
+    float clarity=(1.-smoothstep(.14,.48,max(panelPixel.x,panelPixel.y)))*step(.001,recessRay.z);
+    float glazing=0.;
+    if(clarity>.001){
+      vec2 panel=fract(facadeSite)-vec2(.504,.453);
+      vec2 panelSize=vec2(.293,.39);
+      vec2 margin=panelSize-abs(panel);
+      vec2 through=panel+recessRay.xy*vec2(.053,.042)/max(.05,recessRay.z);
+      vec2 behind=panelSize-abs(through);
+      vec2 opening=smoothstep(-.47*panelPixel,.47*panelPixel+vec2(.002),margin);
+      vec2 inset=smoothstep(-.47*panelPixel,.47*panelPixel+vec2(.002),behind);
+      float jamb=opening.x*opening.y*(1.-inset.x*inset.y);
+      float mullion=smoothstep(.015,.032+panelPixel.x*.38,abs(panel.x));
+      float pane=opening.x*opening.y*inset.x*inset.y*mullion;
+      float shade=smoothstep(.19,.52,diffuseColor.r);
+      float box=smoothstep(.025,.064,diffuseColor.r-diffuseColor.b)*(1.-smoothstep(-.23,-.12,panel.y));
+      float grazing=1.-clamp(recessRay.z/max(.05,length(recessRay)),0.,1.);
+      glazing=pane*clarity*(1.-.71*shade)*(1.-box);
+      diffuseColor.rgb*=1.-.47*jamb*clarity;
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.107,.161,.21),glazing*(.24+.54*grazing*grazing));
+    }`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+    roughnessFactor=mix(.81-.22*plasterRain,.19-.061*plasterRain,glazing);`)
+    .replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
+    metalnessFactor=mix(.013,.29,glazing);`)
 }
 
 function retainingWall(scene,path,block,{shoreline:level,groundAt},settings){
@@ -2240,7 +2374,7 @@ function yachtFinish(settings,level,timer){
       splashSite=vec3(position.xz,position.y-hullLevel);
       float portlight=step(251.5,coating);
       float deck=step(2.5,coating)-portlight;
-      yachtSurface=vec3(step(1.5,coating)-deck,deck,portlight);
+      yachtSurface=vec3(1.-step(.5,coating)+step(1.5,coating)-deck,deck,portlight);
       teakBoards=vec2(0.);
       if(deck>.5){
         float heading=(coating-3.)*(3.14159265/248.);
@@ -2248,6 +2382,9 @@ function yachtFinish(settings,level,timer){
         teakBoards=vec2(dot(position.xz,lateral),dot(position.xz,vec2(-lateral.y,lateral.x)))/vec2(.132,2.46);
       }else if(portlight>.5){
         teakBoards=vec2(step(253.5,coating),mod(coating,2.));
+      }else if(yachtSurface.x>.5){
+        vec3 ray=reflect(normalize(position-cameraPosition),normal);
+        teakBoards=vec2(ray.y,coating*.5);
       }`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       uniform float waveTime;
@@ -2286,6 +2423,20 @@ function yachtFinish(settings,level,timer){
         float seal=1.-smoothstep(.018,.044+blur,abs(rimDistance+.114));
         diffuseColor.rgb*=1.-clarity*(.38*seal+.29*smoothstep(.63,.91,teakBoards.y));
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.48,.54,.56),portTrim);
+      }else if(yachtSurface.x>.5){
+        float border=min(teakBoards.y,1.-teakBoards.y);
+        float pixel=max(.003,boardWidth.y);
+        float clarity=1.-smoothstep(.08,.37,pixel);
+        float rim=1.-smoothstep(.011,.026+pixel*.41,abs(border-.028));
+        float seal=1.-smoothstep(.052,.091+pixel*.49,border);
+        float skyline=smoothstep(.11-boardWidth.x,.22+boardWidth.x,teakBoards.x);
+        float cloud=smoothstep(.32,.83,teakBoards.x);
+        vec3 exterior=mix(vec3(.011,.029,.041),vec3(.115,.198,.267),skyline);
+        exterior+=cloud*vec3(.068,.104,.146);
+        diffuseColor.rgb=mix(diffuseColor.rgb,exterior,.52*clarity);
+        diffuseColor.rgb*=1.-clarity*(.34*seal+.27*smoothstep(.71,.98,teakBoards.y));
+        portTrim=clarity*rim;
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.231,.287,.321),portTrim);
       }`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,.156,yachtSurface.x);
       roughnessFactor=mix(roughnessFactor,.12,splash);
@@ -2338,8 +2489,10 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     const mullions=design()<0.64?deck:0x52616a
     const cabinSpan=(express?6.7:sport?13.2:16.2)*cabinLength
     const cabinBeam=(express?2.79:5.9*.53)*beamFactor
+    const stepBack=(layers-1)*setback
     const reflection=[east,level+0.042,south,angle,scale,layers,trim,beamFactor,null,
-      [cabinSpan*(express?-.07:.085),cabinSpan*(express?.93:.585),cabinBeam,express?1:0]]
+      [cabinSpan*(express?-.07:.085),cabinSpan*(express?.93:.585),cabinBeam,express?1:0],
+      [.085*stepBack,.585*stepBack,.6*.53*beamFactor*(layers-1),express?.71:windshield]]
     shadows.push(reflection)
     if(postEast!==undefined&&settings.quality>0.8){
       postAnchor.set(postEast,level+postHeight,postSouth)
@@ -2373,7 +2526,9 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
           const [lateral,ratio]=outline[station],side=beam*lateral,along=start+(end-start)*ratio
           const current=positions.length/3
           const next=station+1===sections?first+(radius?0:1):current+(radius?2:1)
+          if(tone===glass&&bottom>=2.4)finishIndex=0
           point(positions,side*base,bottom,along*base)
+          if(finishIndex===0)finishIndex=2
           if(!radius){indices.push(current,first,next);continue}
           point(positions,side*radius,top,along*radius)
           indices.push(current,current+1,next,current+1,next+1,next)
@@ -2700,10 +2855,13 @@ function waterReflection(scene,shadows,wet,coastMask,timer){
     shader.uniforms.cruiserStations={value:reflectionSections(fineHull.cruiser)}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       attribute vec4 cabinProfile;
+      attribute vec4 cabinReduction;
       uniform vec4 yachtStations[17];
       uniform vec4 cruiserStations[17];
       varying vec2 waterlineEnds;
       varying vec4 hullContour;
+      varying vec4 upperContour;
+      varying vec2 windshieldRake;
       varying vec2 reflectionUv;
       varying vec3 harborPosition;
       varying float hullVisibility;
@@ -2723,18 +2881,29 @@ function waterReflection(scene,shadows,wet,coastMask,timer){
       float cabinReach=transverseReach/max(.01,length(instanceMatrix[0].xz))*length(longitudinal);
       float waterHeight=.065/length(longitudinal);
       vec2 rail=vec2(0.),line=vec2(0.),cabin=vec2(0.);
+      vec2 middle=vec2(0.),upper=vec2(0.);
+      float tiers=clamp((instanceMatrix[1].y/length(longitudinal)-4.54)/2.04,0.,2.);
+      float secondStep=1./max(1.,tiers);
+      windshieldRake=vec2(cabinReduction.w,cabinProfile.w);
       for(int station=0;station<17;station++){
         vec4 section=mix(yachtStations[station],cruiserStations[station],cabinProfile.w);
         vec2 width=section.x*transverseReach+vec2(-1.,1.)*section.y*longitudinalReach;
         line=max(line,width*(section.z+waterHeight*section.w));
         rail=max(rail,width*1.02);
-        float depth=cabinProfile.x+(section.y+.95)/13.85*cabinProfile.y;
-        cabin=max(cabin,section.x*cabinReach*cabinProfile.z/3.7+vec2(-1.,1.)*depth*longitudinalReach);
+        vec2 directionAlong=vec2(-1.,1.)*longitudinalReach;
+        float lateral=section.x*cabinReach/3.7;
+        vec2 stationDepth=vec2(1.,(section.y+.95)/13.85);
+        vec2 sill=lateral*cabinProfile.z+directionAlong*dot(stationDepth,cabinProfile.xy);
+        vec2 setback=lateral*cabinReduction.z+directionAlong*dot(stationDepth,cabinReduction.xy);
+        cabin=max(cabin,sill);
+        middle=max(middle,sill-secondStep*setback);
+        upper=max(upper,sill-setback);
       }
       float beam=max(.01,max(rail.x,rail.y));
       vec2 axis=vec2(-1.,1.)/(2.55*beam);
       waterlineEnds=line*axis;
       hullContour=vec4(rail*axis,cabin*axis);
+      upperContour=vec4(middle*axis,upper*axis);
       float above=max(0.1,cameraPosition.y-origin.y);
       boatHeight=instanceMatrix[1].y;
       vesselHeight=boatHeight/max(.01,length(longitudinal));
@@ -2750,6 +2919,8 @@ function waterReflection(scene,shadows,wet,coastMask,timer){
       uniform float waveTime;
       varying vec2 waterlineEnds;
       varying vec4 hullContour;
+      varying vec4 upperContour;
+      varying vec2 windshieldRake;
       varying vec2 reflectionUv;
       varying vec3 harborPosition;
       varying float hullVisibility;
@@ -2760,18 +2931,25 @@ function waterReflection(scene,shadows,wet,coastMask,timer){
       float wave=sin(wavePhase)*(1.-smoothstep(1.4,4.7,fwidth(wavePhase)));
       float glintPhase=samplePos.x*6.83-samplePos.y*16.5+waveTime*1.79+wave*1.05;
       float glint=sin(glintPhase)*(1.-smoothstep(1.2,4.3,fwidth(glintPhase)));
+      float crossPhase=dot(samplePos,vec2(11.19,7.45))-waveTime*2.35+glint*1.23;
+      float crossWave=sin(crossPhase)*(1.-smoothstep(1.1,4.3,fwidth(crossPhase)));
       float above=max(0.1,cameraPosition.y-harborPosition.y);
       float ratio=max(0.001,1.-reflectionUv.y*boatHeight/above);
       vec2 shape=reflectionUv/ratio;
       float swell=sin(shape.x*22.8+shape.y*44.3+waveTime*1.7+sin(shape.x*42.3+waveTime*.49));
       float variation=swell*(1.-smoothstep(.07,.22,fwidth(shape.y)));
-      shape.y+=0.043*wave+0.049*glint+.036*variation;
+      shape.y+=.026*wave+.026*glint+.024*crossWave+.016*variation;
       float level=shape.y*vesselHeight;
       float cabinLevel=smoothstep(1.51,2.13,level);
       vec2 hull=mix(waterlineEnds,hullContour.xy,smoothstep(0.,1.41,level));
       vec2 contour=mix(hull,hullContour.zw,cabinLevel);
-      float side=shape.x-.5+glint*.043+wave*.021+variation*.044;
-      float inset=min(side-contour.x,contour.y-side)-.09*smoothstep(2.43,vesselHeight-.26,level);
+      contour=mix(contour,upperContour.xy,smoothstep(3.52,4.16,level));
+      contour=mix(contour,upperContour.zw,smoothstep(5.56,6.2,level));
+      float floorHeight=mod(max(0.,level-1.76),2.04)+1.76;
+      float rake=smoothstep(mix(2.56,2.43,windshieldRake.y),3.52,floorHeight);
+      contour*=mix(1.,windshieldRake.x,rake*(1.-smoothstep(3.52,3.8,floorHeight)));
+      float side=shape.x-.5+glint*.012+wave*.011+crossWave*.011+variation*.009;
+      float inset=min(side-contour.x,contour.y-side);
       float body=smoothstep(-.018,.028,inset);
       float phase=(level-1.83)*3.08;
       float contrast=1.-smoothstep(1.1,4.6,fwidth(phase));
@@ -2779,15 +2957,18 @@ function waterReflection(scene,shadows,wet,coastMask,timer){
       float decks=smoothstep(-0.46,0.4,cos(phase-.54)*contrast);
       vec3 cabin=mix(vec3(0.017,0.045,0.075),vec3(.71,.76,.82),decks);
       diffuseColor.rgb=mix(diffuseColor.rgb,cabin,smoothstep(1.25,1.84,level));
-      diffuseColor.a=.31*body*(1.-smoothstep(.08,.92,shape.y))*(.68+.17*glint+.15*variation);
+      diffuseColor.a=.31*body*(1.-smoothstep(.08,.92,shape.y))*(.74+.11*crossWave+.081*glint+.069*variation);
       diffuseColor.a*=hullVisibility;`)
     shorelineClip(shader,coastMask,'harborPosition.xz')
   }
   const mesh=new T.InstancedMesh(new T.PlaneGeometry(),material,shadows.length),matrix=new T.Object3D()
   const profiles=new T.InstancedBufferAttribute(new Float32Array(shadows.length*4),4)
+  const reductions=new T.InstancedBufferAttribute(new Float32Array(shadows.length*4),4)
   mesh.geometry.setAttribute('cabinProfile',profiles)
-  shadows.forEach(([east,up,south,angle,scale,layers,trim,beamFactor,,profile],index)=>{
+  mesh.geometry.setAttribute('cabinReduction',reductions)
+  shadows.forEach(([east,up,south,angle,scale,layers,trim,beamFactor,,profile,reduction],index)=>{
     profiles.setXYZW(index,...profile)
+    reductions.setXYZW(index,...reduction)
     matrix.position.set(east,up+0.023,south);matrix.rotation.y=angle;matrix.scale.set(scale*beamFactor,scale*(profile[3]?4.415:2.04*layers+2.5),scale)
     matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix);mesh.setColorAt(index,new T.Color(trim))
   })
@@ -2811,27 +2992,28 @@ function unmaskedShadow(matrix,{mask,bounds}){
   return true
 }
 
+function keelShade(){
+  const width=64,height=128,alpha=new Uint8Array(width*height)
+  for(let row=0;row<height;row++){
+    const depth=1-(row+.5)*2/height
+    for(let col=0;col<width;col++){
+      const across=(col+.5)*2/width
+      const radius=Math.hypot((across-1)*(1.59-depth*.38),depth*1.33)
+      const contact=.44*(1-smooth(.45,.81,radius))
+      const penumbra=.21*(1-smooth(.57,1.18,radius))
+      alpha[row*width+col]=Math.round((contact+penumbra)*255)
+    }
+  }
+  const map=new T.DataTexture(alpha,width,height,T.RedFormat)
+  map.generateMipmaps=true;map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter
+  map.needsUpdate=true
+  return map
+}
+
 let hullShade
 export function waterShadows(scene,shadows,coastMask){
-  hullShade??=texture(128,256,ctx=>{
-    const random=generator(5748)
-    const image=ctx.createImageData(128,256)
-    for(let row=0;row<256;row++){
-      const wave=Math.sin(row*1.25)*0.28+Math.sin(row*0.67)*0.26+random()*0.48
-      for(let col=0;col<128;col++){
-        const across=(col-64+wave*5)/64,depth=(row-128)/128
-        const radius=Math.hypot(across*(1.32-depth*0.19),depth*1.19)
-        const halo=0.19*(1-smooth(0.81,1.07,radius+wave*0.081))
-        const shadow=0.66*(1-smooth(0.56,0.84,radius+random()*0.04))
-        const shine=smooth(0.55,0.79,radius)*(1-smooth(0.79,1.05,radius))*smooth(0.25,0.91,wave+random()*0.23)
-        const index=(row*128+col)*4
-        image.data[index]=12+230*shine;image.data[index+1]=32+212*shine;image.data[index+2]=45+202*shine
-        image.data[index+3]=(halo+shadow+shine*0.38)*232
-      }
-    }
-    ctx.putImageData(image,0,0)
-  })
-  const material=new T.MeshBasicMaterial({map:hullShade,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1})
+  hullShade??=keelShade()
+  const material=new T.MeshBasicMaterial({map:hullShade,color:0x0c202d,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1})
   const open=coastMask?.monaco?new Uint8Array(shadows.length):null
   const mesh=new T.InstancedMesh(new T.PlaneGeometry(),material,shadows.length),matrix=new T.Object3D()
   shadows.forEach(([east,up,south,angle,scale,,,beamFactor=1],index)=>{
@@ -2839,10 +3021,12 @@ export function waterShadows(scene,shadows,coastMask){
     matrix.updateMatrix();mesh.setMatrixAt(index,matrix.matrix)
     if(open)open[index]=Number(unmaskedShadow(matrix.matrix,coastMask))
   })
-  if(coastMask&&!open?.every(Boolean)){
-    if(open)mesh.geometry.setAttribute('waterOnly',new T.InstancedBufferAttribute(open,1))
-    material.customProgramCacheKey=()=>`hull-shadow-${!!open}`
-    material.onBeforeCompile=shader=>{
+  const masked=!!coastMask&&!open?.every(Boolean)
+  if(masked&&open)mesh.geometry.setAttribute('waterOnly',new T.InstancedBufferAttribute(open,1))
+  material.customProgramCacheKey=()=>`hull-shadow-${masked}-${!!open}`
+  material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`diffuseColor.a*=texture2D(map,vMapUv).r;`)
+    if(masked){
       shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
         ${open?'attribute float waterOnly; varying float openWater;':''}
         varying vec2 hullPoint;`).replace('#include <project_vertex>',`#include <project_vertex>
@@ -5143,29 +5327,39 @@ export function cityscape(scene,land,path,settings){
   }
   for(const [finish,groups] of batches){
     let material
+    const terrace=track.id==='MC'&&finish==='stone'&&settings.quality>.8
     if(finish==='solid'||finish==='wheel')material=land.solidPaint??=new T.MeshLambertMaterial()
     else if(finish==='buttress')material=buttressFinish(settings)
     else if(finish==='downpipe')material=new T.MeshStandardMaterial({metalness:.44,roughness:settings.wet?.24:.48})
+    else if(terrace)material=terraceFinish(settings)
     else material=new T.MeshStandardMaterial({map:finish==='stone'?masonry():skin(finish==='residence'),roughness:0.5,metalness:finish==='glass'?0.23:0.03})
-    if(finish==='residence'||finish==='stone'){
+    if(!terrace&&(finish==='residence'||finish==='stone')){
       const mapping=finish==='stone'?'vMapUv*=vec2(stretch,length(instanceMatrix[1].xyz))/vec2(13.,11.);':`
           float windows=max(1.,floor(stretch/2.45+.5));
           float levels=max(1.,floor(length(instanceMatrix[1].xyz)/3.06+.5));
           float start=floor(fract(dot(instanceMatrix[3].xz,vec2(.022,.097)))*12.);
           vMapUv=(vMapUv*vec2(windows,levels)+vec2(start,0.))/vec2(12.,16.);`
-      material.customProgramCacheKey=()=>`terrace-${finish}`
+      const glazed=finish==='residence'&&settings.quality>.8
+      material.customProgramCacheKey=()=>glazed?'terrace-recess':`terrace-${finish}`
       material.onBeforeCompile=shader=>{
         shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
           float stretch=abs(normal.x)>.5?length(instanceMatrix[2].xyz):length(instanceMatrix[0].xyz);
           ${mapping}`)
+        if(glazed)terraceGlazing(shader,settings)
       }
     }
     let geometry
     if(finish==='wheel')geometry=new T.CylinderGeometry(.5,.5,1,settings.quality>.8?14:8).rotateZ(Math.PI/2)
     else if(finish==='downpipe')geometry=new T.CylinderGeometry(.5,.5,1,settings.quality>=2?12:8)
-    else geometry=land.blockShape??=new T.BoxGeometry()
+    else if(!terrace)geometry=land.blockShape??=new T.BoxGeometry()
     for(const [zone,batch] of groups){
+      if(terrace){
+        geometry=new T.BoxGeometry()
+        terraceFooting(geometry,batch,land)
+      }
       const mesh=new T.InstancedMesh(geometry,material,batch.length/8)
+      if(terrace){mesh.name='monaco-terrace-foundation';mesh.receiveShadow=true}
+      if(finish==='residence'){mesh.name='monaco-residence';mesh.receiveShadow=settings.quality>.8}
       if(finish==='buttress'||finish==='downpipe'){
         mesh.name=`monaco-${finish}`
         mesh.receiveShadow=true

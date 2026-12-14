@@ -1,5 +1,5 @@
 import {BufferAttribute} from 'three'
-import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew,diffuserBlade} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew,diffuserBlade,roofDuct} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -110,18 +110,7 @@ export function gtclass(config){
   const ductStart=ratio=>id===21?0.064+0.394*ratio:id===19?0.185+0.276*ratio:id===18?0.469+0.207*ratio**2:0.362+0.183*ratio
   const ventEnd=ratio=>-axle+(id===16?0.838:id===20?0.702:id===15?0.513:0.622)+(id===15?0.021:0.091)*ratio
   if(!low)gtCabin(kit,{parent,roof,pillar,black,silver,amber,ruby,skyBlue,mid,cowl,firewall,header,corner,hatch,lowRoof,waist,id})
-  if(id===19){
-    const scoop=(along,ratio)=>{
-      const across=2*along-1,point=roof(across<0?-1:1,header+0.263+0.738*ratio,Math.abs(across)*(0.251+0.073*ratio))
-      point[1]+=(0.045*Math.sqrt(1-across**2)+0.003)*(1-ratio**3)
-      return point
-    }
-    grid(carbon,32,26,scoop)
-    grid(inlet,32,5,(along,ratio)=>{
-      const point=scoop(along,0);point[1]-=ratio*(0.045*Math.sqrt(1-(2*along-1)**2)+0.003);return point
-    })
-    trim(ruby,0.005,along=>scoop(along,0),34)
-  }
+  if(id===19)roofDuct(kit,roof,low,{start:header+.263,length:.738,width:.251,height:.05,power:2,taper:-.286,paint:carbon,accent:ruby,ribs:[.5]})
   const splitter=(along,ratio)=>{
     const across=2*along-1,point=face(-1,across,0.068+0.013*ratio+0.013*across**8,0.137-0.36*ratio)
     point[0]+=across*fasciaProfile.splitter
@@ -138,6 +127,53 @@ export function gtclass(config){
   const meshSize=[58,54,51,67,62,49,61,57][id-15]
   const netting=low?inlet:honeycomb(meshSize)
   netting.userData.panelFollower=true
+  const sideNet=low?inlet:honeycomb(meshSize*1.19,'zy')
+  sideNet.userData.panelFollower=true
+  function sideVent(side,profile,rear,blades,tilt){
+    const cols=rear?34:18,rows=rear?26:21
+    const mouth=(along,ratio,reach)=>{
+      const inset=.023*(1-reach),across=mix(inset,1-inset,along),up=mix(inset,1-inset,ratio)
+      const [depth,height,flare]=profile(across,up)
+      return wall(side,depth,height,mix(.017+flare*.076,.024+flare,reach)+.002*wave(reach))
+    }
+    const patch=(name,...args)=>{
+      const mesh=grid(...args)
+      mesh.name='gt-vent-'+name
+    }
+    patch('screen',sideNet,cols,rows,(along,ratio)=>mouth(along,ratio,0))
+    for(const edge of [0,1])for(const vertical of [false,true]){
+      const lining=(along,ratio)=>vertical?mouth(edge,along,ratio):mouth(along,edge,ratio)
+      const shoulder=(along,ratio)=>{
+        const lip=lining(along,1),reach=rear&&vertical&&edge?.015+.053*wave(along):.015
+        const taper=.015*(along**12-(1-along)**12)
+        const base=wall(side,lip[2]+(vertical?reach*(2*edge-1):taper),lip[1]+(vertical?taper:reach*(2*edge-1)),-.004)
+        const point=blend(lip,base,ease(ratio))
+        point[0]+=side*.003*wave(ratio)
+        return point
+      }
+      const piece=(name,material,shape)=>{
+        if(vertical)patch(name,material,5,rows,(ratio,along)=>shape(along,ratio))
+        else patch(name,material,cols,5,shape)
+      }
+      piece('lining',carbon,lining)
+      piece('flare',rear&&id!==19&&edge?paint:carbon,shoulder)
+      trim(carbon,.005,along=>lining(along,1),vertical?rows:cols).name='gt-vent-bead'
+    }
+    for(const [index,level] of blades.entries()){
+      const foil=(along,ratio,face=0)=>{
+        const center=level+tilt*along
+        const thickness=(rear?.018:.014)*(1-.731*ratio**3)
+        const rise=center+thickness*(face+.83*wave(ratio)-.49*ratio)
+        return mouth(along,rise,ratio)
+      }
+      const finish=rear&&id===21&&index===0?paint:carbon
+      for(const face of low?[1]:[-1,1])patch('fin',finish,cols,5,(along,ratio)=>foil(along,ratio,face))
+      if(!low){
+        patch('edge',grate,cols,3,(along,ratio)=>foil(along,1,2*ratio-1))
+        trim(grate,.0017,along=>foil(along,1),cols).name='gt-vent-bead'
+      }
+    }
+  }
   function radiator(opening,cols,rows,depth,finish=carbon){
     const span=depth*0.49
     const channel=(across,up,reach)=>{
@@ -272,26 +308,25 @@ export function gtclass(config){
     const opening=(along,ratio)=>{
       const start=-axle+0.427+(mid?0.063:0.017)*(1-ratio)**3
       const stop=ventEnd(ratio)
-      if(id===15)return wall(side,mix(start,stop,along)+0.078*(1-ratio),0.497+0.203*ratio,0.009)
-      return wall(side,mix(start,stop,along),mix(0.228+0.071*along,waist-0.133-0.034*along,ratio),0.012)
+      if(id===15)return [mix(start,stop,along)+0.078*(1-ratio),0.497+0.203*ratio,.012+.015*(1-along)*wave(ratio)]
+      const level=mix(0.228+0.071*along,waist-0.133-0.034*along,ratio)
+      return [mix(start,stop,along),level,.008+(.021+flare*.121)*(1-along)*wave(ratio)]
     }
-    grid(inlet,23,19,opening);border(carbon,0.012,opening)
-    for(let slat=0;slat<3;slat++)trim(grate,0.009,along=>opening(along,0.225+0.235*slat),12)
-    const sideInlet=(along,ratio,push=0)=>{
-      const start=ductStart(ratio)
-      const end=axle-0.508+0.062*ratio+0.028*wave(ratio)
-      const height=mix(id===15?0.359+0.083*along:0.227+0.057*along,waist-0.091+(id===15?0.004:0.124)*along,ratio)
-      return wall(side,mix(start,end,along),height,0.014+0.042*along*wave(ratio)+push)
-    }
+    const bladeCount=[2,3,4,2,3,3,2,4][id-15]
+    sideVent(side,opening,false,Array.from({length:bladeCount},(_,index)=>(index+1)/(bladeCount+1)),mid?.052:-.041)
     if(mid||id===15){
-      grid(inlet,23,18,sideInlet);border(carbon,0.014,sideInlet)
-      const cowl=(along,ratio)=>{
-        const lip=sideInlet(1,ratio),reach=0.044+0.037*wave(ratio)
-        return wall(side,lip[2]+reach*along,lip[1],(1-along)*(0.025+0.068*wave(ratio)))
+      const [rise,lift,bow,reach,blades,tilt]={
+        15:[.083,.004,.035,.052,[.334,.603],.014],
+        18:[.095,.117,.061,.069,[],0],
+        19:[.057,.095,.015,.076,[.284],.132],
+        21:[.073,.123,.052,.082,[.191],.253]
+      }[id]
+      const sideInlet=(along,ratio)=>{
+        const end=axle-.522+.049*ratio+bow*wave(ratio)
+        const level=mix((id===15?.359:.227)+rise*along,waist-.091+lift*along,ratio)
+        return [mix(ductStart(ratio),end,along),level,.008+reach*along*(.31+.69*wave(ratio))]
       }
-      grid(paint,9,21,cowl);trim(carbon,0.011,ratio=>cowl(0,ratio),21)
-      if(id===19||id===21)trim(carbon,0.019,along=>sideInlet(along,0.257+0.151*along,0.014),26)
-      if(id===15)for(const shelf of [0.334,0.603])trim(grate,0.009,along=>sideInlet(along,shelf,0.014),21)
+      sideVent(side,sideInlet,true,blades,tilt)
     }
     const frontDuct=(along,ratio,push=0)=>face(-1,side*mix(0.643+0.137*ratio,fasciaProfile.outer-0.035*ratio,along),0.123+Math.min(0.224,front-0.163)*ratio,0.031+push)
     radiator(frontDuct,16,9,0.012)
@@ -435,12 +470,19 @@ export function gtclass(config){
         }
       }
     }
-    const tailLamp=(along,ratio,lift=0)=>face(1,side*mix(id===15?0:0.344,0.906,along),back-0.173+(id===15?0.045:0.084)*ratio-0.031*along**2,0.034+lift)
+    const tailLamp=(along,ratio,lift=0)=>{
+      const start=id===15?0:id===16?.267:id===18?.497:id===21?.385:.344
+      const inner=id===16?.048:id===18?.031:id===17?.033:0
+      const end=id===17?.948:id===18?.927:.906
+      const drop=id===16?.021:id===17?-.031:id===18?-.009:.031
+      const across=mix(start+inner*(1-ratio),end-.017*(1-ratio)**3,along)
+      return face(1,side*across,back-.173+(id===15?.045:.084)*ratio-drop*along**2,.034+lift)
+    }
     if(id===20){
       for(const [center,size] of [[0.421,0.081],[0.742,0.102]]){
         const ring=(around,reach,push=0)=>face(1,side*(center+size*reach*Math.cos(around*2*Math.PI)),back-0.157+size*reach*Math.sin(around*2*Math.PI),0.042+push)
         grid(ruby,38,9,ring);trim(carbon,0.008,around=>ring(around,1),36)
-        trim(red,0.014,around=>ring(around,0.738,0.008),48)
+        trim(red,0.014,around=>ring(around,0.738,0.008),48).name='gt-lamp-guide'
         if(!low){
           grid(inlet,40,6,(around,reach)=>ring(around,reach*0.461,0.003))
           trim(grate,0.003,around=>ring(around,0.484,0.006),42)
@@ -449,15 +491,61 @@ export function gtclass(config){
       }
     }else{
       grid(lens,36,9,tailLamp);border(carbon,0.008,tailLamp,29,8)
-      if(id===22)for(let segment=0;segment<3;segment++){
-        const bar=ratio=>tailLamp(0.219+0.298*segment-0.061*ratio,ratio,0.008)
-        trim(ruby,0.033,bar,11);trim(red,0.022,ratio=>{const point=bar(ratio);point[2]+=0.031;return point},11)
+      const guide=(project,gauge=.009,count=22)=>{
+        trim(ruby,gauge*1.37,along=>{
+          const point=project(along)
+          point[2]-=gauge*.93
+          return point
+        },count)
+        trim(red,gauge,project,count).name='gt-lamp-guide'
       }
-      else if(id===19||id===21){
-        for(const split of [0,0.48])for(const branch of [-1,1])trim(red,0.009,along=>tailLamp(0.056+split+0.387*along,0.5+branch*0.304*along,0.009),12)
+      if(id===22){
+        for(let segment=0;segment<3;segment++){
+          const bar=ratio=>tailLamp(.219+.298*segment-.061*ratio,ratio,.039)
+          guide(bar,.022,11)
+          if(!low)for(const edge of [-1,1])trim(ruby,.002,ratio=>{
+            const point=bar(ratio)
+            point[0]+=edge*.022
+            return point
+          },11)
+        }
+      }else if(id===19){
+        for(const split of [0,.48]){
+          const joint=.184+split
+          for(const branch of [-1,1])guide(along=>tailLamp(joint+.261*along,.5+branch*.303*along,.018),.008,13)
+          guide(along=>tailLamp(joint-.141*along,.5,.018),.008,9)
+        }
+      }else if(id===21){
+        for(const shift of [.041,.517]){
+          const shape=[[.008,.714],[.062,.809],[.392,.752],[.412,.618],[.326,.232],[.094,.296],[.008,.714]]
+          for(let index=1;index<shape.length;index++){
+            const [left,base]=shape[index-1],[right,top]=shape[index]
+            guide(along=>tailLamp(shift+mix(left,right,along),mix(base,top,along),.017),.007,7)
+          }
+        }
+      }else if(id===16){
+        for(const level of [.323,.697])guide(along=>tailLamp(.054+.887*along,level+.092*along**3-.036*wave(along),.017),.0075,36)
+        guide(along=>tailLamp(.941+.018*wave(along),.415+.374*along,.017),.0075,8)
+        if(!low)for(let cell=0;cell<21;cell++)trim(ruby,.0025,ratio=>tailLamp(.079+.041*cell+.018*ratio,.443+.115*ratio,.013),4)
+      }else if(id===17){
+        guide(along=>tailLamp(.052+.732*along,.733-.102*wave(along),.021),.01,28)
+        guide(along=>tailLamp(.784+.148*along,.733-.522*along,.021),.01,13)
+        guide(along=>tailLamp(.453+.479*along,.21+.033*wave(along),.021),.01,18)
+      }else if(id===18){
+        const loop=(around,scale,lift=0)=>{
+          const shape=value=>Math.sign(value)*Math.abs(value)**.54
+          const angle=2*Math.PI*around
+          return tailLamp(.516+.409*scale*shape(Math.cos(angle)),.518+.269*scale*shape(Math.sin(angle)),.019+lift)
+        }
+        grid(ruby,46,6,loop)
+        guide(along=>loop(along,1,.009),.008,54)
+        if(!low){
+          grid(inlet,36,6,(along,ratio)=>loop(along,.615*ratio,.003))
+          trim(grate,.0025,along=>loop(along,.619,.005),38)
+        }
       }else{
-        trim(ruby,0.018,along=>tailLamp(along,0.597,0.009),26)
-        trim(red,0.009,along=>tailLamp(along,0.597,0.023),32)
+        guide(along=>tailLamp(along,.597,.023),.009,41)
+        if(!low)for(let cell=0;cell<18;cell++)trim(ruby,.002,ratio=>tailLamp(.511+.026*cell,.24+.207*ratio,.012),4)
       }
     }
     if(id===16||id===17||id===20||id===22){
@@ -544,20 +632,58 @@ export function gtclass(config){
   }
 }
 
+const ducts={
+  15:[.364,.084,.037,.214,.071,.309,.014,3,.032,5],
+  16:[.531,.179,.036,.213,.093,.341,-.024,4,.023,4],
+  17:[.648,.261,.053,.219,.136,.338,.041,5,.021,4],
+  18:[.418,.015,.044,.259,.025,.323,-.032,2,.042,4],
+  19:[.324,-.056,.118,.255,.042,.406,-.017,3,.035,5],
+  20:[.613,.191,.049,.224,.148,.339,.024,4,.027,3],
+  21:[.436,.073,.038,.226,.039,.358,-.034,3,.041,5],
+  22:[.567,.297,.076,.231,.094,.349,.032,5,.034,4]
+}
+
 export function gtBonnet(kit,{id,side,axle,black,steelBlue,silver,low}){
   const {nose,cap,grid,border,trim,carbon,inlet,grate}=kit
   const screen=profiles[id].glass[0]
+  const [entry,exit,frontIn,frontOut,rearIn,rearOut,sweep,ribs,lift,slots]=ducts[id]
+  const panel=(name,...args)=>{
+    const mesh=grid(...args)
+    if(mesh)mesh.name='gt-louver-'+name
+  }
+  const louvers=(surface,count,height)=>{
+    panel('bed',inlet,27,16,surface)
+    border(carbon,.008,surface)
+    for(let index=0;index<count;index++){
+      const fin=(along,ratio,thickness=1)=>{
+        const station=(.135+index+.681*along)/count
+        const point=surface(station,.028+.944*ratio)
+        const arch=.83+.17*wave(ratio)
+        point[1]+=arch*height*(1-along**1.55)*thickness-.0007
+        return point
+      }
+      panel('top',carbon,7,15,(along,ratio)=>fin(along,ratio))
+      for(const edge of [0,1])panel('wall',grate,7,3,(along,rise)=>fin(along,edge,rise))
+      if(!low){
+        panel('bottom',grate,7,15,(along,ratio)=>fin(along,ratio,.877))
+        panel('lip',carbon,3,15,(rise,ratio)=>fin(0,ratio,.877+.123*rise))
+        trim(grate,.0017,ratio=>fin(0,ratio),17)
+      }
+    }
+  }
   if([16,17,22].includes(id)){
     const blade=(along,ratio)=>cap(side,mix(nose+0.551,-0.882,along),0.298+0.022*ratio+along*0.093,0.005)
     grid(id===22?black:steelBlue,42,6,blade)
   }
-  const slot=(along,ratio)=>cap(side,-axle-0.169+0.436*along,0.676+0.238*ratio,0.008)
-  grid(inlet,25,16,slot);border(carbon,0.008,slot)
-  for(let slat=0;slat<4;slat++)grid(carbon,7,15,(along,ratio)=>{const point=slot(0.034+0.238*slat+0.194*along,ratio);point[1]+=0.033*(1-along);return point})
-  const bonnet=(along,ratio)=>id===19
-    ?cap(side,mix(nose+0.324,screen-0.056,along),0.118-0.076*along+ratio*(0.137+0.227*along),0.008)
-    :cap(side,mix(nose+0.462,-axle+0.179,along),0.016+0.227*ratio+0.043*along,0.007)
-  grid(inlet,25,16,bonnet);border(carbon,0.009,bonnet);for(let vane=0;vane<3;vane++)trim(grate,0.011,ratio=>bonnet(0.176+0.277*vane,ratio),14)
+  const slot=(along,ratio)=>cap(side,-axle-.169+.436*along+sweep*ratio,.676+.238*ratio+.018*wave(along),.008)
+  louvers(slot,slots,lift*.85)
+  const outlet=(id===19?screen:-axle)+exit
+  const bonnet=(along,ratio)=>{
+    const depth=mix(nose+entry,outlet,along)+sweep*(ratio-.5)
+    const across=mix(mix(frontIn,rearIn,along),mix(frontOut,rearOut,along),ratio)
+    return cap(side,depth,across+.012*wave(along)*(2*ratio-1),.007)
+  }
+  louvers(bonnet,ribs,lift)
   if(!low)for(const [depth,level] of [[nose+0.36,0.372],[-axle-0.21,0.582]]){
     hoodCatch(kit,silver,side,depth,level)
   }

@@ -316,6 +316,10 @@ function vibrationAdvice(vibration){
     tips.push('浏览器未报告可用的振动接口。请核对当前手柄、驱动和浏览器支持。')
   }
   const labels={'trigger-rumble':'扳机接口','dual-rumble':'握把双马达',pulse:'单马达'}
+  const {totalMs,routeMs,fallbackWaitMs}=vibration.lastTiming??{}
+  if(vibration.lastCommand?.recovered===true&&[totalMs,routeMs,fallbackWaitMs].every(value=>Number.isSafeInteger(value)&&value>=0)&&totalMs===routeMs+fallbackWaitMs&&fallbackWaitMs>=50){
+    tips.push(`最近一次振动请求在回退前等待了 ${fallbackWaitMs} 毫秒。请分别试振各个接口，检查哪一路返回较慢。浏览器接口耗时无法测量实体马达启动延迟。`)
+  }
   for(const [type,name] of Object.entries(labels)){
     const counts=vibration.responses?.[type]
     if(!counts)continue

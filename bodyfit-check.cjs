@@ -133,10 +133,13 @@ function porscheDeck(parent,car,report,Vector3,Raycaster){
   }
 }
 
-function gtIntakes(parent,car,report,Vector3,Raycaster){
-  const screens=parent.children.filter(mesh=>mesh.name==='gt-radiator')
-  const walls=parent.children.filter(mesh=>mesh.name==='gt-duct-wall')
-  assert.equal(screens.length,car.type!=='G'?2:car.id===17?5:car.id===20?4:3,`${car.name} intake count`)
+function gtIntakes(parent,car,report,Vector3,Raycaster,side=false){
+  const screens=parent.children.filter(mesh=>mesh.name===(side?'gt-vent-screen':'gt-radiator'))
+  const walls=parent.children.filter(mesh=>mesh.name===(side?'gt-vent-lining':'gt-duct-wall'))
+  const flares=parent.children.filter(mesh=>mesh.name==='gt-vent-flare')
+  const count=side?([15,18,19,21].includes(car.id)?4:2):car.type!=='G'?2:car.id===17?5:car.id===20?4:3
+  if(side)assert.equal(flares.length,walls.length)
+  assert.equal(screens.length,count,`${car.name} intake count`)
   assert.equal(walls.length,screens.length*4,`${car.name} intake walls`)
   const width=mesh=>mesh.geometry.index.array[2]-1
   const point=new Vector3(),joint=new Vector3()
@@ -166,8 +169,52 @@ function gtIntakes(parent,car,report,Vector3,Raycaster){
         assert.ok(point.distanceTo(joint)<1e-6,`${car.name} grille seam`)
         joint.fromBufferAttribute(lip,outer).applyMatrix4(wall.matrixWorld)
         assert.ok(point.distanceTo(joint)>0.003,`${car.name} duct depth`)
+        if(side){
+          const flare=flares[4*index+2*edge+Number(vertical)]
+          point.fromBufferAttribute(flare.geometry.attributes.position,inner).applyMatrix4(flare.matrixWorld)
+          assert.ok(point.distanceTo(joint)<1e-6,`${car.name} shoulder seam`)
+          if(vertical&&(step===0||step===length-1)){
+            const corner=flares[4*index+(step?2:0)],span=width(corner)
+            for(let row=0;row<depth;row++){
+              point.fromBufferAttribute(flare.geometry.attributes.position,inner+row)
+              joint.fromBufferAttribute(corner.geometry.attributes.position,span*row+(span-1)*edge)
+              assert.ok(point.distanceTo(joint)<1e-6,`${car.name} shoulder corner`)
+              report.ventCorners=(report.ventCorners??0)+1
+            }
+          }
+        }
         report.ductJoints=(report.ductJoints??0)+1
       }
+    }
+  }
+}
+
+function gtLouvers(parent,car,report,Vector3){
+  const [beds,blades,walls,undersides,lips]=['bed','top','wall','bottom','lip'].map(key=>parent.children.filter(mesh=>mesh.name==='gt-louver-'+key))
+  assert.equal(beds.length,4)
+  assert.equal(blades.length,2*[8,8,9,6,8,7,8,9][car.id-15])
+  assert.equal(walls.length,blades.length*2)
+  assert.equal(undersides.length,report.low?0:blades.length)
+  assert.equal(lips.length,undersides.length)
+  const first=new Vector3(),second=new Vector3()
+  const seam=(left,start,right,end)=>{
+    first.fromBufferAttribute(left.geometry.attributes.position,start)
+    second.fromBufferAttribute(right.geometry.attributes.position,end)
+    assert.ok(first.distanceTo(second)<1e-6,`${car.name} ${left.name} to ${right.name} seam`)
+    report.louverJoints=(report.louverJoints??0)+1
+  }
+  for(const [index,blade] of blades.entries()){
+    const stride=blade.geometry.index.array[2]-1,total=blade.geometry.attributes.position.count
+    for(const side of [0,1]){
+      const wall=walls[index*2+side]
+      for(let column=0;column<stride;column++)seam(blade,(total-stride)*side+column,wall,wall.geometry.attributes.position.count-stride+column)
+    }
+    if(report.low)continue
+    const lip=lips[index],under=undersides[index],lipStride=lip.geometry.index.array[2]-1
+    for(let row=0;row<total/stride;row++){
+      seam(blade,row*stride,lip,(row+1)*lipStride-1)
+      seam(under,row*stride,lip,row*lipStride)
+      seam(blade,(row+1)*stride-1,under,(row+1)*stride-1)
     }
   }
 }
@@ -209,6 +256,35 @@ function diffuserAssembly(parent,car,report,Vector3,Raycaster){
   }
 }
 
+function prototypeLights(parent,car,report,Vector3,Raycaster){
+  const [cups,rings,lenses]=['cup','ring','lens'].map(name=>parent.children.filter(mesh=>mesh.name==='prototype-'+name))
+  const count=[18,8,8,0,8,4][car.id-6]
+  for(const group of [cups,rings,lenses])assert.equal(group.length,count)
+  const first=new Vector3(),second=new Vector3()
+  const ray=new Raycaster(new Vector3(),new Vector3(0,0,1),0,.15)
+  const solids=parent.children.filter(mesh=>mesh.isMesh&&!mesh.material.transparent)
+  for(const [index,cup] of cups.entries()){
+    const ring=rings[index],lens=lenses[index],columns=cup.geometry.index.array[2]-1
+    for(const [outer,inner,edge] of [[cup,ring,0],[ring,lens,1]]){
+      const start=outer.geometry.attributes.position,end=inner.geometry.attributes.position
+      for(let col=0;col<columns;col++){
+        first.fromBufferAttribute(start,start.count-columns+col)
+        second.fromBufferAttribute(end,(end.count-columns)*edge+col)
+        assert.ok(first.distanceTo(second)<1e-6,`${car.name} lamp seam ${index} ${col}`)
+        report.prototypeLensSeams=(report.prototypeLensSeams??0)+1
+      }
+    }
+    const position=lens.geometry.attributes.position
+    ray.ray.origin.fromBufferAttribute(position,0).applyMatrix4(lens.matrixWorld)
+    ray.ray.origin.z-=.12
+    ray.ray.origin.x+=.0015
+    ray.ray.origin.y+=.0007
+    const hit=ray.intersectObjects(solids,false)[0]
+    assert.ok(hit?.object===lens,`${car.name} light ${index} behind ${hit?.object.name}`)
+    report.prototypeLights=(report.prototypeLights??0)+1
+  }
+}
+
 function prototypeExhaust(parent,car,report,Vector3,Raycaster){
   const parts=name=>parent.children.filter(mesh=>mesh.name===name)
   const shields=parts('prototype-heat-shield'),edges=parts('prototype-heat-edge'),valance=parts('prototype-valance')
@@ -231,7 +307,63 @@ function prototypeExhaust(parent,car,report,Vector3,Raycaster){
   }
 }
 
+function roofVent(parent,car,report,Vector3,Raycaster){
+  const pieces=parent.children.filter(mesh=>mesh.name==='roof-scoop')
+  const [covers,cheeks,lips,walls,screens,ribs]=['cover','cheek','lip','wall','screen','rib'].map(label=>pieces.filter(mesh=>mesh.userData.part===label))
+  assert.deepEqual([covers.length,cheeks.length,lips.length,walls.length,screens.length,ribs.length],[1,2,4,4,1,report.low?0:car.id===19?1:car.id===40?2:3])
+  const point=new Vector3(),joint=new Vector3()
+  const border=(part,vertical,edge)=>{
+    const position=part.geometry.attributes.position,stride=part.geometry.index.array[2]-1
+    return Array.from({length:vertical?position.count/stride:stride},(_,index)=>vertical?index*stride+edge*(stride-1):index+edge*(position.count-stride))
+  }
+  const seam=(first,firstAxis,firstEdge,second,secondAxis,secondEdge)=>{
+    const from=border(first,firstAxis,firstEdge),to=border(second,secondAxis,secondEdge)
+    assert.equal(from.length,to.length)
+    for(const [index,start] of from.entries()){
+      point.fromBufferAttribute(first.geometry.attributes.position,start)
+      joint.fromBufferAttribute(second.geometry.attributes.position,to[index])
+      assert.ok(point.distanceTo(joint)<1e-6,`${car.name} roof duct ${first.userData.part} to ${second.userData.part}`)
+      report.ventJoints=(report.ventJoints??0)+1
+    }
+  }
+  const cover=covers[0],screen=screens[0]
+  seam(cover,false,0,lips[2],false,0)
+  for(const edge of [0,1]){
+    seam(cover,true,edge,cheeks[edge],false,1)
+    seam(cheeks[edge],true,0,lips[2*edge+1],true,0)
+    for(const vertical of [false,true]){
+      const index=2*edge+Number(vertical)
+      seam(lips[index],vertical,1,walls[index],vertical,0)
+      seam(walls[index],vertical,1,screen,vertical,edge)
+    }
+    for(const stop of [0,1])for(const parts of [walls,lips])seam(parts[2*edge],true,stop,parts[2*stop+1],false,edge)
+  }
+  const other=parent.children.filter(mesh=>mesh.isMesh&&!mesh.material.transparent&&mesh!==screen&&!ribs.includes(mesh)&&!(mesh.name==='roof-scoop'&&!mesh.userData.part))
+  const ray=new Raycaster(new Vector3(),new Vector3(0,0,1),0,.1599)
+  const position=screen.geometry.attributes.position,stride=screen.geometry.index.array[2]-1
+  for(let row=1;row<position.count/stride-1;row++)for(let col=1;col<stride-1;col++){
+    ray.ray.origin.fromBufferAttribute(position,row*stride+col).z-=.16
+    const hit=ray.intersectObjects(other,false)[0]
+    assert.ok(!hit,`${car.name} vent ${row}/${col} covered by ${hit?.object.userData.part??hit?.object.name}`)
+    report.ventSamples=(report.ventSamples??0)+1
+  }
+}
+
 function prototypeIntake(parent,car,report,Vector3,Raycaster){
+  const decks=parent.children.filter(mesh=>mesh.name==='coach-deck')
+  assert.equal(decks.length,4)
+  for(const side of [0,1]){
+    const center=decks[2*side],crown=decks[2*side+1],stride=center.geometry.index.array[2]-1
+    assert.equal(stride,crown.geometry.index.array[2]-1)
+    const edge=center.geometry.attributes.position
+    const inner=new Vector3(),outer=new Vector3()
+    for(let column=0;column<stride;column++){
+      inner.fromBufferAttribute(edge,edge.count-stride+column)
+      outer.fromBufferAttribute(crown.geometry.attributes.position,column)
+      assert.ok(inner.distanceTo(outer)<1e-6,`${car.name} fender seam at ${column}`)
+      report.prototypeSeams=(report.prototypeSeams??0)+1
+    }
+  }
   const [shell,lip,wall,screen]=['shell','lip','wall','screen'].map(key=>parent.getObjectByName('prototype-duct-'+key))
   if(car.id===11){assert.ok(!shell&&!lip&&!wall&&!screen);return}
   const other=parent.children.filter(mesh=>mesh.isMesh&&!mesh.material.transparent&&mesh.name!=='prototype-duct-fin'&&mesh!==screen)
@@ -1000,11 +1132,17 @@ async function check(){
       diffuserAssembly(parent,car,report,Vector3,Raycaster)
     }
     if(car.type==='G'||[33,60,61].includes(car.id))gtIntakes(parent,car,report,Vector3,Raycaster)
+    if(car.type==='G'){
+      gtLouvers(parent,car,report,Vector3)
+      gtIntakes(parent,car,report,Vector3,Raycaster,true)
+    }
     if(car.id===33||car.id===61)porscheWing(parent,car,report,Vector3,Raycaster)
     if(car.id===60)touringSpoiler(parent,report,Vector3,Raycaster)
+    if([19,40,41].includes(car.id))roofVent(parent,car,report,Vector3,Raycaster)
     if(car.type==='P'){
       prototypeIntake(parent,car,report,Vector3,Raycaster)
       prototypeExhaust(parent,car,report,Vector3,Raycaster)
+      prototypeLights(parent,car,report,Vector3,Raycaster)
     }
     if(car.type==='G'||car.type==='P'){
       fixedWing(parent,car,report,Vector3,Raycaster)
@@ -1021,7 +1159,7 @@ async function check(){
     const envelope=new Box3().setFromObject(parent,true),size=envelope.getSize(new Vector3())
     const fenders=new Box3(),wheelCenters=[],main=new Box3()
     for(const mesh of parent.children){
-      if(mesh.name==='roof-aerial'||mesh.name==='roof-scoop')continue
+      if(mesh.name==='roof-aerial'||mesh.name==='roof-scoop'&&car.type==='R')continue
       main.union(new Box3().setFromObject(mesh,true))
     }
     for(const mesh of parent.children.filter(mesh=>mesh.name==='wheel-fender')){

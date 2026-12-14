@@ -22,7 +22,7 @@ function mapDisplay(canvas){
 }
 const playerRadius=15,startRadius=9,trafficRadius=18,rivalRadius=9,minRivalRadius=4
 const arcStep=8,nearbyRange=12**2,nearbyExit=13**2
-const goalRadius=12,goalWeight=1.6,goalTip=7,goalStroke=3,goalRing=5
+const goalRadius=12,goalWeight=1.6,goalTip=7,goalStroke=3,goalRing=5,goalOutline=9
 const highlightedMarkers=new WeakMap()
 const blueFlag='#46adff',yellowFlag='#ffdc37'
 const offsets=Array.from({length:12},(_,index)=>{
@@ -89,13 +89,23 @@ function layout(canvas,track,path,zones,target,timed,inset){
   for(const point of points)course.lineTo(mapX(point.x),mapY(point.z))
   course.closePath()
   const deck=track.id==='JP'?suzukaDeck(points,path?.step,mapX,mapY,scale):null
-  function sectionLine(start,end){
+  const splits=[]
+  function sectionLine(start,end,hidden){
     const line=new Path2D()
     const first=start/path.step,last=(end>start?end:end+track.length)/path.step
     const append=station=>{
       const index=Math.floor(station),fraction=station-index
       const from=path.get(index),to=path.get(index+1)
-      line.lineTo(mapX(from.x+(to.x-from.x)*fraction),mapY(from.z+(to.z-from.z)*fraction))
+      const east=mapX(from.x+(to.x-from.x)*fraction),south=mapY(from.z+(to.z-from.z)*fraction)
+      line.lineTo(east,south)
+      if(hidden&&hidden.size<splits.length){
+        for(const split of splits){
+          const dx=east-split.x,dy=south-split.y
+          const along=dx*split.forwardX+dy*split.forwardY
+          const across=Math.max(0,Math.abs(dx*split.forwardY-dy*split.forwardX)-10)
+          if(along**2+across**2<12**2)hidden.add(split)
+        }
+      }
     }
     append(first)
     for(let index=Math.floor(first)+1;index<last;index++)append(index)
@@ -115,13 +125,17 @@ function layout(canvas,track,path,zones,target,timed,inset){
     return {x:mapX(from.x+east*fraction),y:mapY(from.z+south*fraction),east,south}
   }
   const goal=target!=null?marker(target):null
+  if(goal){
+    const norm=Math.hypot(goal.east,goal.south)||1
+    goal.forwardX=goal.east/norm
+    goal.forwardY=goal.south/norm
+  }
   const startX=mapX(points[0].x),startY=mapY(points[0].z)
   const startAngle=points.length>1?Math.atan2(points[1].z-points[0].z,points[1].x-points[0].x):0
   const flag={shape:'flag',sine:Math.sin(startAngle),cosine:Math.cos(startAngle)}
   const drsEdges=zones?.flatMap(zone=>[marker(zone.start),marker(zone.end)])
   const nearEdge=(edges,x,y)=>edges?.some(edge=>(edge.x-x)**2+(edge.y-y)**2<19**2)
   const drsAtFinish=nearEdge(drsEdges,startX,startY)
-  const splits=[]
   if(timed&&width>=240&&height>=160&&path?.get&&path.step>0){
     for(const third of [1,2]){
       const distance=track.length*third/3
@@ -133,7 +147,7 @@ function layout(canvas,track,path,zones,target,timed,inset){
       const deltaX=-south*10/norm,deltaY=east*10/norm
       const line=new Path2D()
       line.moveTo(x-deltaX,y-deltaY);line.lineTo(x+deltaX,y+deltaY)
-      splits.push({x,y,line,distance,third,stroke:0})
+      splits.push({x,y,line,distance,third,forwardX:east/norm,forwardY:south/norm,stroke:0})
     }
   }
   let slow
@@ -166,7 +180,7 @@ function layout(canvas,track,path,zones,target,timed,inset){
         if(zone.start===start&&Number.isFinite(zone.advance?.position)){
           const advance=zone.advance.position
           if(advance!==start&&!active.some(item=>advance>=item.start&&advance<item.stop)){
-            const line=sectionLine(advance,start)
+            const line=sectionLine(advance,start,hidden)
             const lastLap=advance<start?line:start>0?sectionLine(0,start):null
             approaches.push({line,start,lastLap})
             edges.push(marker(advance))
@@ -174,7 +188,7 @@ function layout(canvas,track,path,zones,target,timed,inset){
           }
         }
         if(stop===next||stop===track.length&&next===0)continue
-        lines.push(sectionLine(start,stop))
+        lines.push(sectionLine(start,stop,hidden))
         spans.push({start,stop})
         edges.push(marker(start),marker(stop))
         reserve(start,stop)
@@ -202,16 +216,37 @@ function finishLine(ctx,east,south,angle,cell){
   ctx.restore()
 }
 
-function goalDirection(ctx,goal,radius,playerX,playerY,weight){
-  const norm=Math.hypot(goal.east,goal.south)
-  if(!norm)return
-  const forwardX=goal.east/norm,forwardY=goal.south/norm
-  const base=radius+1,reach=radius+goalTip*weight,halfWidth=6*weight
-  const deltaX=playerX-goal.x,deltaY=playerY-goal.y
+function blocksGoalArrow(goal,east,south,size){
+  const {forwardX,forwardY,base,reach,halfWidth,weight}=goal
+  const deltaX=east-goal.x,deltaY=south-goal.y
   const along=deltaX*forwardX+deltaY*forwardY
   const across=Math.abs(deltaY*forwardX-deltaX*forwardY)
-  const clearance=playerRadius+goalStroke*weight/2
-  if(Math.max(0,base-along,along-reach)**2+Math.max(0,across-halfWidth)**2<clearance**2)return
+  const clearance=size+goalStroke*weight/2
+  return Math.max(0,base-along,along-reach)**2+Math.max(0,across-halfWidth)**2<clearance**2
+}
+
+function prepareGoal(goal,playerX,playerY,displayScale){
+  const weight=Math.min(goalWeight,Math.max(1,.3/displayScale))
+  const gap=Math.hypot(goal.x-playerX,goal.y-playerY)
+  goal.weight=weight
+  goal.radius=Math.max(goalRadius,playerRadius+1+goalRing*weight/2-gap*.5)
+  goal.base=goal.radius+1
+  goal.reach=goal.radius+goalTip*weight
+  goal.halfWidth=6*weight
+  goal.arrow=!!(goal.forwardX||goal.forwardY)&&!blocksGoalArrow(goal,playerX,playerY,playerRadius)
+}
+
+function overlapsGoal(goal,east,south,size){
+  return (east-goal.x)**2+(south-goal.y)**2<(goal.radius+goalOutline*goal.weight/2+size+1)**2||
+    goal.arrow&&blocksGoalArrow(goal,east,south,size+1)
+}
+
+function drawGoal(ctx,goal){
+  const {forwardX,forwardY,base,reach,halfWidth,weight}=goal
+  ctx.beginPath();ctx.arc(goal.x,goal.y,goal.radius,0,Math.PI*2)
+  ctx.lineWidth=goalOutline*weight;ctx.strokeStyle='#101b2a';ctx.stroke()
+  ctx.lineWidth=goalRing*weight;ctx.strokeStyle='#ffdc57';ctx.stroke()
+  if(!goal.arrow)return
   const tipX=goal.x+forwardX*reach,tipY=goal.y+forwardY*reach
   const baseX=goal.x+forwardX*base,baseY=goal.y+forwardY*base
   ctx.beginPath();ctx.moveTo(tipX,tipY)
@@ -730,12 +765,14 @@ export function drawMap(canvas,track,light=false,game=null){
   const lastStraight=game.settings.race&&!game.finished&&game.lap===3&&finishDistance>0&&finishDistance<=100
   const chequered=lastStraight&&!reverse&&!caution
   const passing=signal==='blue'&&game.settings.race&&!lastStraight&&!reverse&&!caution
-  const showDistance=(!caution||practice)&&(showGoal||toStart)&&!reverse
+  const timingRoom=!reverse&&(!caution||stacked||!compactBar)
+  const showDistance=timingRoom&&(showGoal||toStart)
   const next=nextTimedSplit(game)
   const splitDistance=(game.lap-1)*track.length+track.length*next/3-game.progress
   const playerX=mapX(game.x),playerY=mapY(game.z)
   const separation=(playerX-startX)**2+(playerY-startY)**2
-  let covered=next===3&&separation<(playerRadius+startRadius)**2
+  if(showGoal)prepareGoal(goal,playerX,playerY,displayScale)
+  let covered=next===3?separation<(playerRadius+startRadius)**2:!!next
   if(next){
     for(const split of splits){
       split.stroke=0
@@ -743,15 +780,13 @@ export function drawMap(canvas,track,light=false,game=null){
       if(split.third<next||compact&&!upcoming)continue
       if(slow&&slow.hidden.has(split))continue
       const {x,y}=split
-      if((x-playerX)**2+(y-playerY)**2<30**2){
-        if(upcoming)covered=true
-        continue
-      }
-      if(showGoal&&(x-goal.x)**2+(y-goal.y)**2<36**2)continue
+      if((x-playerX)**2+(y-playerY)**2<30**2)continue
+      if(showGoal&&overlapsGoal(goal,x,y,15))continue
       split.stroke=compact?6:upcoming?5:3
+      if(upcoming)covered=false
     }
   }
-  const showSplit=next&&!caution&&!showDistance&&!reverse&&splitDistance>0&&splitDistance<=(covered?800:180)
+  const showSplit=next&&timingRoom&&!showDistance&&splitDistance>0&&splitDistance<=(covered?800:180)
   const wingWidth=fontSize*9+18
   const statusWidth=(wingBar||caution)&&!compactBar?width-wingWidth:width
   const targetWidth=showDistance&&showGoal?statusWidth:showDistance||showSplit?Math.min(statusWidth,Math.ceil(fontSize*7.5)+18):0
@@ -884,20 +919,14 @@ export function drawMap(canvas,track,light=false,game=null){
   placed.length=0
   if(showFinish){
     placed.push(startX,startY,map.flag,cell)
-  }else if(timed&&separation>playerRadius**2&&(!showGoal||(goal.x-startX)**2+(goal.y-startY)**2>30**2)){
+  }else if(timed&&separation>playerRadius**2){
     const radius=Math.min(constrained?6:startRadius,Math.sqrt(separation)-playerRadius)
-    if(constrained)mark(ctx,startX,startY,'#101b2a',radius)
-    mark(ctx,startX,startY,toStart||crossLineGoal?'#ffdc57':'#ff6033',constrained?radius*.7:radius)
+    if(!showGoal||!overlapsGoal(goal,startX,startY,radius)){
+      if(constrained)mark(ctx,startX,startY,'#101b2a',radius)
+      mark(ctx,startX,startY,toStart||crossLineGoal?'#ffdc57':'#ff6033',constrained?radius*.7:radius)
+    }
   }
-  if(showGoal){
-    const weight=Math.min(goalWeight,Math.max(1,.3/displayScale))
-    const gap=Math.hypot(goal.x-playerX,goal.y-playerY)
-    const radius=Math.max(goalRadius,playerRadius+1+goalRing*weight/2-gap*.5)
-    ctx.beginPath();ctx.arc(goal.x,goal.y,radius,0,Math.PI*2)
-    ctx.lineWidth=9*weight;ctx.strokeStyle='#101b2a';ctx.stroke()
-    ctx.lineWidth=goalRing*weight;ctx.strokeStyle='#ffdc57';ctx.stroke()
-    goalDirection(ctx,goal,radius,playerX,playerY,weight)
-  }
+  if(showGoal)drawGoal(ctx,goal)
   if(inset&&Number.isFinite(passingGap)){
     const distance=passingGap<.1?'<0.1':passingGap<10?passingGap.toFixed(1):Math.ceil(passingGap)
     mapLabel(ctx,flagLeft,width-flagLeft,`蓝旗 ${passingLabel} ${distance} m`,'#81caff',rowHeight)

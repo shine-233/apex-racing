@@ -496,6 +496,13 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
       }
       surface.computeVertexNormals();add(hood,surface,material)
     }
+    const closeDeck=(deck,count)=>{
+      patch(black,4,count,(along,column)=>{
+        const [east,rise,south]=deck(1,column)
+        return [east,T.MathUtils.lerp(rise,car.height*0.801-0.316,along),south+0.026*along]
+      })
+      line(black,Array.from({length:count+1},(_,column)=>deck(1,column/count)),0.006,count+11)
+    }
     if(road){
       const {nose,cap,opening}=bonnet
       const depth=along=>nose+along*(-1.117-nose)
@@ -532,15 +539,22 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
     if(historic){
       const {nose,cap}=historic
       const track=(depth,ratio,lift=0)=>cap(side,depth,ratio,lift)
-      patch(paint,90,51,(along,ratio)=>track(nose+along*(-0.693-nose),1-(1-ratio)**1.625))
+      const glassStart=car.id===12?-1.419:car.id===13?-1.02:-1.113
+      const edge=ratio=>T.MathUtils.lerp(glassStart,-0.947,T.MathUtils.smoothstep(ratio,0.21,0.77))
+      const deck=(along,column)=>{
+        const ratio=1-(1-column)**1.625
+        return track(T.MathUtils.lerp(nose,edge(ratio),along),ratio)
+      }
+      patch(paint,90,51,deck)
+      closeDeck(deck,51)
       if(car.id===12){
-        const band=(along,ratio)=>track(nose+along*(-1.382-nose),ratio*0.171,0.003)
+        const band=(along,ratio)=>track(T.MathUtils.lerp(nose,glassStart,along),ratio*0.171,0.003)
         patch(stripe,45,9,band)
         line(black,Array.from({length:31},(_,index)=>band(index/30,1)),0.0035,39)
         for(let slot=0;slot<5;slot++)line(black,Array.from({length:15},(_,index)=>track(-1.558+slot*0.054,0.729+0.183*index/14,0.009)),0.012,16)
       }else{
         const ford=car.id===13
-        if(ford)patch(stripe,63,9,(along,ratio)=>track(nose+along*(-0.964-nose),0.024+0.153*ratio,0.003))
+        if(ford)patch(stripe,63,9,(along,ratio)=>track(T.MathUtils.lerp(nose,glassStart,along),0.024+0.153*ratio,0.003))
         const inlet=(along,ratio)=>ford?track(-1.83+along*0.439,ratio*(0.442-0.069*along),0.007):track(-1.848+along*0.291,ratio*(0.378-0.027*along),0.007)
         patch(voidMat,31,22,inlet)
         const slats=ford?7:6
@@ -551,11 +565,15 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
       continue
     }
     if(prototype){
-      const {front,crown,center}=prototype
-      const depth=along=>front+(-0.697-front)*along
-      patch(paint,57,18,(along,ratio)=>center(side,depth(along),ratio))
-      patch(paint,77,44,(along,ratio)=>crown(side,depth(along),ratio))
-      prototypeTrim({...prototype,id:car.id,side,tools:{...tools,grid:patch},stripe,pearl,paint,frontOnly:true})
+      const {front,crown,center,windshield}=prototype
+      const spine=(along,ratio)=>center(side,T.MathUtils.lerp(front,windshield,along),ratio)
+      const edge=ratio=>T.MathUtils.lerp(windshield,-0.947,T.MathUtils.smoothstep(ratio,0,0.67))
+      const wing=(along,ratio)=>crown(side,T.MathUtils.lerp(front,edge(ratio),along),ratio)
+      patch(paint,77,18,spine);closeDeck(spine,18)
+      patch(paint,77,44,wing);closeDeck(wing,44)
+      const trimCenter=(side,depth,ratio,lift)=>center(side,Math.min(depth,windshield),ratio,lift)
+      const trimCrown=(side,depth,ratio,lift)=>crown(side,Math.min(depth,edge(ratio)),ratio,lift)
+      prototypeTrim({...prototype,center:trimCenter,crown:trimCrown,id:car.id,side,tools:{...tools,grid:patch},stripe,pearl,paint,frontOnly:true})
       continue
     }
     patch(paint,78,58,(along,across)=>gt3Top(side,-2.222+1.485*along,1-(1-across)**1.82))
@@ -2873,12 +2891,47 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
   return {update,dispose(){weave.dispose()}}
 }
 
+function mechanicalLight(gauges,face,needle){
+  const axes=Array.from({length:5},()=>new T.Vector4()),shadow=new T.Vector4(0,0,0,gauges.length)
+  const paint=needle.color.clone(),light=new T.Color(),warm=new T.Color(0xffddaa)
+  needle.toneMapped=false
+  face.onBeforeCompile=shader=>{
+    shader.uniforms.dialAxes={value:axes}
+    shader.uniforms.dialShadow={value:shadow}
+    shader.fragmentShader='uniform vec4 dialAxes[5];\nuniform vec4 dialShadow;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      float dialTile=vMapUv.x*dialShadow.w;
+      float dialIndex=min(floor(dialTile),dialShadow.w-1.);
+      vec4 pointerAxis=dialAxes[int(dialIndex)];
+      vec2 onDial=vec2(dialTile-dialIndex,vMapUv.y)*2.-1.;
+      vec2 castPoint=onDial-dialShadow.xy/pointerAxis.z;
+      vec2 bladePoint=vec2(dot(castPoint,pointerAxis.xy),dot(castPoint,vec2(-pointerAxis.y,pointerAxis.x)));
+      float edge=mix(1.55,1.,clamp((bladePoint.x+.21)/.32,0.,1.))-.71*clamp((bladePoint.x-.11)/.80,0.,1.);
+      float bladeDist=max(abs(bladePoint.y)-edge*pointerAxis.w,max(-.21-bladePoint.x,bladePoint.x-.91));
+      float blur=.008+.52*max(fwidth(bladePoint.y),fwidth(bladePoint.x));
+      float cover=1.-smoothstep(-blur,blur,min(bladeDist,length(castPoint)-.141));
+      float lip=smoothstep(.94,1.01,length(onDial));
+      float castLip=smoothstep(.94,1.02,length(onDial-2.*dialShadow.xy/pointerAxis.z));
+      diffuseColor.rgb*=(1.-.39*lip)*(1.-dialShadow.z*max(cover,castLip));`)
+  }
+  return (ray,wet,shade,adaptation)=>{
+    const offset=-0.0023/Math.max(0.42,ray.z)
+    const direct=T.MathUtils.smoothstep(ray.z,0,0.58)*(wet?0.16:1)*(1-shade)
+    shadow.set(ray.x*offset,ray.y*offset,0.49*direct,gauges.length)
+    light.setScalar(1).lerp(warm,0.56*adaptation).multiplyScalar((0.91+0.09*direct)*(1-0.39*shade+0.14*adaptation))
+    face.color.copy(light);needle.color.copy(paint).multiply(light)
+    for(let index=0;index<gauges.length;index++){
+      const gauge=gauges[index],angle=gauge.needle.rotation.z
+      axes[index].set(Math.cos(angle),Math.sin(angle),gauge.radius,gauge.bladeWidth/gauge.radius)
+    }
+  }
+}
+
 function cabinLight(root,open){
   const sky=new T.HemisphereLight(0xf0f6ff,0x615746,0.63),sun=new T.DirectionalLight(0xfff3d9,1.22)
   const daylight=new T.Color(0xffedcf),overcast=new T.Color(0xdbe6ef),strip=new T.Color(0xffeddb)
   const inverse=new T.Quaternion(),ray=new T.Vector3(-1.4,3,0.56).normalize(),ceiling=new T.Vector3(0,1,0.34).normalize()
   root.add(sky,sun,sun.target)
-  let prior=-1,adaptation=0
+  let prior=-1,adaptation=0,dials
   const instrumentMaterials=new Set(),reflected=new T.Color(0xffffff),warm=new T.Color(0xd3b590),spills=[]
   const source={value:new T.Vector4()},skyLight={value:new T.Color()}
   function diffuseLED(lamps){
@@ -2930,8 +2983,12 @@ function cabinLight(root,open){
       root.traverse(node=>{
         if(node.material?.name==='dial-crystal')node.material.onBeforeCompile=displayCover
         if(!node.material?.isMeshBasicMaterial||!maps.has(node.material.map))return
+        if(panel.gauges&&node.material.map===panel.map){
+          dials=mechanicalLight(panel.gauges,node.material,panel.needlePaint)
+          return
+        }
         instrumentMaterials.add(node.material)
-        if(node.material.map!==hud?.map&&(!panel.gauges||node.material.map!==panel.map))node.material.onBeforeCompile=displayCover
+        if(node.material.map!==hud?.map)node.material.onBeforeCompile=displayCover
       })
     },
     glow(){
@@ -2967,6 +3024,7 @@ function cabinLight(root,open){
         base.tint.opacity=(0.021+0.054*front)*(wet?0.57:1)*(1-0.92*shade)
       }
       for(const surface of instrumentMaterials)surface.color.setScalar(1-0.28*adaptation)
+      dials?.(ray,wet,shade,adaptation)
       source.value.set(ray.x,ray.y,ray.z,(open?5.8:2.6)*(wet?0.07:1)*(1-shade))
       skyLight.value.setRGB(.58,.77,1).lerp(warm,tunnel).multiplyScalar((open?1.15:.84)*(wet?0.72:1)*(1-0.88*shade))
       rainMaterial.uniforms.reflectionTint.value.copy(reflected).lerp(warm,tunnel).multiplyScalar(1-0.26*shade)
@@ -4521,7 +4579,7 @@ export function cockpit(car,bonnet){
     const width=classic?0.54:rotary?0.485:0.44
     pad(cluster,gt40?rubber:rotary?carbon:anodized,0,-0.029,-0.044,width+0.009,lotus?0.177:0.207,0.069,0.024)
     pad(cluster,black,0,-0.006,-0.013,width,lotus?0.135:0.158,0.019,0.014)
-    const tint=basic(gt40||lotus?0xf8f2ce:berlinetta?0xf4cf8f:0xef6624)
+    const tint=panel.needlePaint=basic(gt40||lotus?0xf8f2ce:berlinetta?0xf4cf8f:0xef6624)
     if(lotus||rotary){
       if(rotary){
         const aux=new T.Group();aux.name='segment-display';cluster.add(aux)
@@ -4569,6 +4627,7 @@ export function cockpit(car,bonnet){
       needle.name='gauge-'+index;needle.position.set(east,up,0.005)
       needle.userData.radius=radius
       const blade=new T.Shape(),width=Math.min(0.002,radius*0.047)
+      gauge.bladeWidth=width
       blade.moveTo(-0.21*radius,-width*1.55);blade.lineTo(-0.21*radius,width*1.55)
       blade.lineTo(0.11*radius,width);blade.lineTo(0.91*radius,width*0.29)
       blade.lineTo(0.91*radius,-width*0.29);blade.lineTo(0.11*radius,-width);blade.closePath()
@@ -5352,7 +5411,6 @@ export function cockpit(car,bonnet){
       moveDriver(sim)
       updateTrim?.(sim.settings.quality)
       marshals.update(sim)
-      lighting.update(sim,rain.material,base)
       mirror.quality(sim.settings.quality)
       wheel.rotation.z=steeringAngle(car,sim.steer)
       panel.level?.(wheel.rotation.z)
@@ -5393,6 +5451,7 @@ export function cockpit(car,bonnet){
       hands.update(panel.shift,sim)
       if(panel.flip)panel.flip(sim)
       else panel.update(sim)
+      lighting.update(sim,rain.material,base)
       panel.console?.update(sim)
       panel.passenger?.update(sim)
       panel.lower?.update(sim)

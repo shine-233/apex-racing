@@ -5,8 +5,10 @@ const assert=require('node:assert/strict')
 async function capture(page,spec,mobile){
   const [track,distance,pan='0',weather]=spec.split('-')
   const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet'])
+  await page.screenshot({path:'wood-'+spec+(mobile?'-mobile':'')+'.jpg',quality:94})
   assert.ok(info)
   if(pan==='8')assert.ok(info.contrast>60&&info.changed>.12,JSON.stringify(info))
+  if(pan==='13')assert.ok(info.reflectedPixels>40,JSON.stringify(info))
   if(track==='US9'){
     assert.equal(info.landmarkOaks,3)
     assert.ok(info.seam<.001,JSON.stringify(info))
@@ -16,7 +18,6 @@ async function capture(page,spec,mobile){
     assert.ok(info.trees>50,JSON.stringify(info))
     assert.ok(info.minGap>=-.001,JSON.stringify(info))
   }
-  await page.screenshot({path:'wood-'+spec+(mobile?'-mobile':'')+'.jpg',quality:94})
   console.log(spec,info)
 }
 async function withDeadline(page,spec,operation){
@@ -100,6 +101,38 @@ async function run(){
         renderer.render(scene,view)
       }
       const stats={...renderer.info.render}
+      if(pan===13){
+        const boats=scene.getObjectByName('yacht-reflections')
+        if(!boats?.count||boats.geometry.attributes.cabinReduction?.count!==boats.count)throw Error('Missing cabin sections')
+        const matrix=new T.Matrix4(),target=new T.Vector3(),position=new T.Vector3(),beam=new T.Vector3()
+        let nearest=Infinity
+        for(let index=0;index<boats.count;index++){
+          boats.getMatrixAt(index,matrix)
+          position.setFromMatrixPosition(matrix)
+          const distance=position.distanceTo(rig.root.position)
+          if(distance<nearest){nearest=distance;target.copy(position);beam.setFromMatrixColumn(matrix,0).normalize()}
+        }
+        const offset=target.clone().sub(rig.root.position)
+        offset.y=0;offset.normalize()
+        if(beam.dot(offset)<0)beam.negate()
+        if(beam.dot(offset)<.8)offset.addScaledVector(beam,1.5).normalize()
+        offset.multiplyScalar(24)
+        view.position.copy(target).add(offset);view.position.y+=6
+        view.lookAt(target);get('hud').hidden=true
+        const probe=document.createElement('canvas')
+        probe.width=384;probe.height=216
+        const context=probe.getContext('2d',{willReadFrequently:true})
+        function harbor(show){
+          boats.visible=show;renderer.render(scene,view)
+          context.drawImage(renderer.domElement,0,0,probe.width,probe.height)
+          return context.getImageData(0,0,probe.width,probe.height).data
+        }
+        const baseline=harbor(false),reflected=harbor(true)
+        stats.reflectedPixels=0;stats.vessels=boats.count
+        for(let offset=0;offset<baseline.length;offset+=4){
+          if(Math.abs(baseline[offset+1]-reflected[offset+1])>4)stats.reflectedPixels++
+        }
+      }
       if(pan===8||pan===10||pan===11){
         const probe=document.createElement('canvas')
         probe.width=96;probe.height=54

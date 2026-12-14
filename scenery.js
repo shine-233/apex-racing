@@ -86,6 +86,7 @@ function canopyMetal(wet,release){
 function spectatorRows(track,quality){
   const crowdTime={value:0},raceCar={value:new T.Vector4()}
   const relief=track.id==='IT'&&quality>.8
+  const rivals={}
   function rowGeometry(segments,tiers=1){
     const geometry=new T.PlaneGeometry(1,1,segments,tiers)
     geometry.setAttribute('rowSpan',new T.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count).fill(1),1))
@@ -97,8 +98,13 @@ function spectatorRows(track,quality){
     const surface=lit(map,.39)
     if(relief)surface.defines={...surface.defines,MONZA_ROWS:1}
     surface.onBeforeCompile=shader=>{
-      Object.assign(shader.uniforms,{crowdTime,raceCar,supporters})
-      shader.vertexShader='attribute float rowSpan; uniform float crowdTime; uniform vec4 raceCar; uniform vec3 supporters; varying vec3 rowColor;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      Object.assign(shader.uniforms,{crowdTime,raceCar,supporters},rivals)
+      shader.vertexShader=`attribute float rowSpan; uniform float crowdTime; uniform vec4 raceCar; uniform vec3 supporters; varying vec3 rowColor;
+        #ifdef MONZA_ROWS
+          uniform vec4 raceField[5];
+          uniform int raceEntries;
+        #endif
+        `+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         rowColor=vec3(1.0);
         #ifdef USE_INSTANCING
           vec3 origin=instanceMatrix[3].xyz;
@@ -111,14 +117,26 @@ function spectatorRows(track,quality){
           vec2 pos=origin.xz+instanceMatrix[0].xz*position.x;
           vec2 delta=pos-raceCar.xy;
           float distanceToCar=length(delta);
-          float speed=length(raceCar.zw);
+          vec2 velocity=raceCar.zw;
           float reaction=0.095+0.29*pulse+0.18*rowHash;
-          float approach=1.0-smoothstep(16.0,98.0,length(delta+raceCar.zw*reaction));
-          float along=dot(delta,raceCar.zw)/max(5.0,speed);
-          float rise=1.0-smoothstep(2.0,24.0,abs(along+reaction*speed));
+          vec2 lagged=delta+velocity*reaction;
+          float speed=length(velocity);
+          float approach=1.0-smoothstep(16.0,98.0,length(lagged));
+          float rise=1.0-smoothstep(2.0,24.0,abs(dot(lagged,velocity)/max(5.0,speed)));
           rise*=smoothstep(4.0,31.0,speed)*approach;
           float detailWeight=1.0-smoothstep(70.0,94.0,distanceToCar);
           #ifdef MONZA_ROWS
+            if(raceEntries>0 && rowHash>0.3 && distanceToCar<128.0){
+              int rivalIndex=min(raceEntries-1,int(fract(rowHash*17.31)*float(raceEntries)));
+              vec4 rival=raceField[rivalIndex];
+              vec2 gap=pos-rival.xy+rival.zw*reaction;
+              float pace=length(rival.zw);
+              float interest=(1.0-smoothstep(85.0,128.0,distanceToCar))*smoothstep(4.0,31.0,pace);
+              interest*=1.0-smoothstep(16.0,79.0,length(gap));
+              float response=1.0-smoothstep(2.0,24.0,abs(dot(gap,rival.zw)/max(5.0,pace)));
+              rise=max(rise,response*interest);
+              approach=max(approach,interest);
+            }
             float closeWeight=1.0-smoothstep(42.0,60.0,distanceToCar);
             float column=uv.x*seats;
             float stagger=sin(1.83*column+rowHash*53.7);
@@ -146,7 +164,10 @@ function spectatorRows(track,quality){
     const east=Math.sin(sim.yaw??0),south=Math.cos(sim.yaw??0),speed=sim.speed??0,lateral=sim.lat??0
     raceCar.value.set(sim.x,sim.z,speed*east+lateral*south,lateral*east-speed*south)
   }
-  return {terrace,distant,prepare,update,range:relief?72:106}
+  function bind(fans){
+    if(relief)Object.assign(rivals,{raceField:fans.field,raceEntries:fans.entries})
+  }
+  return {terrace,distant,prepare,update,bind,range:relief?72:106}
 }
 function rainyStand(map,seed){
   const rain=texture(2048,256,ctx=>{
@@ -317,7 +338,7 @@ function gantryFace(track,release,fallback){
   release.push(image)
   return lit(image)
 }
-function lapChronograph(scene,point,wall,block,release){
+function lapChronograph(scene,point,wall,block,release,monza=false,detail=false){
   const face=texture(512,512,ctx=>{
     ctx.translate(256,256)
     const steel=ctx.createLinearGradient(-192,-192,192,192)
@@ -351,6 +372,30 @@ function lapChronograph(scene,point,wall,block,release){
   shell.rotation.x=Math.PI*.5;shell.position.z=-.201
   clock.add(shell)
   for(const sign of [-1,1])block(point,edge+sign*.337,6.64,-.12,.106,.54,.153,grey)
+  if(monza)clock.name='monza-lap-clock'
+  if(monza&&detail){
+    const bezel=new T.Mesh(new T.TorusGeometry(.742,.041,8,72),shell.material)
+    bezel.position.z=.006
+    clock.add(bezel)
+    const rim=new T.Mesh(new T.TorusGeometry(.717,.014,6,72),new T.MeshStandardMaterial({color:0x242927,roughness:.61}))
+    rim.position.z=.039
+    clock.add(rim)
+    for(const side of [-1,1]){
+      const pillar=edge+side*.337
+      block(point,pillar,6.751,-.123,.227,.131,.302,steel)
+      block(point,pillar,6.661,-.123,.156,.068,.207,0x292f33)
+      block(point,pillar,6.754,-.284,.112,.068,.038,white)
+    }
+    block(point,edge,6.785,-.123,1.031,.059,.324,0x363d46)
+    const bolts=new T.InstancedMesh(new T.CylinderGeometry(.019,.023,.039,6),shell.material,12)
+    const mounting=new T.Matrix4().makeRotationX(Math.PI/2)
+    for(let slot=0;slot<bolts.count;slot++){
+      const angle=(slot+.5)*Math.PI/6
+      mounting.setPosition(.748*Math.cos(angle),.748*Math.sin(angle),.051)
+      bolts.setMatrixAt(slot,mounting)
+    }
+    clock.add(bolts)
+  }
   const hand=(width,length,back,depth,paint)=>{
     const geometry=new T.BoxGeometry(width,length+back,.022)
     geometry.translate(0,(length-back)*.5,0)
@@ -1565,7 +1610,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const updateTiming=hasGantry||laguna?timingPanels(gantry,block,piece,release):null
   const boardPoint=get(Math.round(57/step))
   const updateBoard=hasGantry&&Math.abs(boardPoint.curve)<.002?pitBoard(boardPoint,infield,wall-railInset(boardPoint,infield),block,piece,box,structure,quad,release):null
-  const updateHands=['IT','BE','GB','IT2','FR3','DE','DE3'].includes(track.id)?lapChronograph(scene,gantry,wall,block,release):null
+  const updateHands=['IT','BE','GB','IT2','FR3','DE','DE3'].includes(track.id)?lapChronograph(scene,gantry,wall,block,release,monza,settings.quality>.8):null
   const updateClock=track.id==='FR'?enduranceClock(get(0),wall+13.56,block,decal,release):null
   const startSign=gantryFace(track,release,bridgeSign)
   let light,halo
@@ -1697,6 +1742,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   halo=new T.MeshBasicMaterial({map:lensBloom,transparent:true,depthWrite:false,blending:T.AdditiveBlending,toneMapped:false})
   const disc=new T.CircleGeometry(0.225,24),rim=new T.RingGeometry(0.228,0.255,24)
   const visor=new T.CylinderGeometry(0.26,0.26,0.27,18,1,true,Math.PI/2,Math.PI)
+  if(monza){disc.name='monza-start-lights';visor.name='monza-start-visors'}
   const housing=new T.MeshLambertMaterial({side:T.DoubleSide})
   const closeLamps=settings.quality>.8
   const optic=closeLamps?new T.SphereGeometry(1,24,7,0,2*Math.PI,0,Math.PI/2):null
@@ -1753,6 +1799,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const moduleStep=Math.max(1,Math.round(12/step)),bay=moduleStep*step
   const galleries=shanghai?[-9.5*bay,10.5*bay]:[]
   const details=paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet:settings.wet,detail:settings.quality>.8,singleBay:miami||laguna||track.id==='CA'||track.id==='ZA'||!!pitPlan})
+  terraces.bind(details.fans)
   let exitSign
   const suzuka=track.id==='JP',zandvoort=track.id==='NL'
   const madrid=track.id==='ES2'
@@ -3013,9 +3060,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     const front=wall+12.02
     for(let section=-8;section<12;section++){
       const pitch=section<8?196.3/16:50/4
-      const sample=(start+pitch/2)/step,index=Math.floor(sample)
-      const first=get(index),next=get(index+1),point=first.clone().lerp(next,sample-index)
-      for(const key of ['rx','rz','yaw','grade','bank','width'])point[key]=T.MathUtils.lerp(first[key],next[key],sample-index)
+      const point=pitStation(start+pitch/2,pitch)
       garageSites.push({point,section,front,pitch,doors:3})
       details.monzaBox(point,section,front,pitch)
       start+=pitch

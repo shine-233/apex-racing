@@ -1,5 +1,7 @@
 import {clamp} from './catalog.js'
 
+export const rallyDiscs={40:[370,330],41:[368,310],42:[310,290],43:[332,282]}
+
 const rotor={
   carbon:{material:'carbon',capacity:3260,fade:856,range:246,loss:0.294,cooling:2.43},
   ceramic:{material:'ceramic',capacity:5380,fade:728,range:255,loss:0.315,cooling:1.93},
@@ -10,6 +12,8 @@ const rotor={
 }
 
 export function brakeSystem(car){
+  const discs=rallyDiscs[car.id]
+  if(discs)return {...rotor.ironRace,discs,frontScale:(discs[0]/370)**2,rearScale:(discs[1]/330)**2}
   if(car.type==='C'||car.id===5)return rotor.vintage
   if('FP'.includes(car.type))return rotor.carbon
   if('GR'.includes(car.type)||car.id===60||car.id===61)return rotor.ironRace
@@ -36,7 +40,8 @@ export function brakingEfficiency(system,wheels){
 
 export function brakeCooling(sim,dt,wheel,spray=0){
   const {brakes,roadTemperature}=sim.setup
-  const rotorSize=wheel.front?1.09:0.88
+  const area=brakes.discs?(wheel.front?brakes.frontScale:brakes.rearScale):1
+  const rotorSize=area*(wheel.front?1.09:0.88)
   const heat=wheel.brakeHeat*0.75
   const deposit=wheel.brakeHeat/(brakes.material==='ceramic'?8.8e6:brakes.material==='carbon'?5.7e6:4.2e6)
   const rinse=sim.settings.wet?clamp(wheel.load/wheel.staticLoad)*clamp(wheel.water/1.2)*wheel.rollingSpeed/580:0
@@ -56,6 +61,6 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   const cooling=(wheel.brakeTemp-roadTemperature)*(16+brakes.cooling*wheel.rollingSpeed*flow*(1+0.18*spray))
   const radiation=0.0000000068*((wheel.brakeTemp+273.15)**4-(roadTemperature+273.15)**4)
   const conduction=(wheel.brakeTemp-wheel.temperature)*1.04
-  wheel.brakeTemp=clamp(wheel.brakeTemp+dt*(heat-cooling-radiation-conduction)/(brakes.capacity*rotorSize),roadTemperature,1190)
+  wheel.brakeTemp=clamp(wheel.brakeTemp+dt*(heat-area*(cooling+radiation)-conduction)/(brakes.capacity*rotorSize),roadTemperature,1190)
   return conduction
 }

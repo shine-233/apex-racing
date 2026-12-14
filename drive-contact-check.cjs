@@ -518,7 +518,7 @@ for(const car of castleVehicles)for(const wet of [false,true])for(const sign of 
 console.log(`${castleVehicles.length*4} Baku castle wet and dry recovery runs cleared turns 8 to 12`)
 
 const glen=route(tracks.find(track=>track.id==='US5'))
-const glenRails=[[1827,-1,2.5],[1990,-1,13.5],[2184,1,2.6],[2560,-1,1.9],[3282,-1,39.3],[4620,-1,1.9],[4956,1,2.8],[4968,-1,1.9]]
+const glenRails=[[1827,-1,2.5],[1990,-1,13.5],[2184,1,2.6],[2560,-1,1.9],[3282,-1,39.3],[3324,1,2.8],[4620,-1,1.9],[4956,1,2.8],[4968,-1,1.9]]
 for(const [distance,sign,clearance] of glenRails){
   const field=sign<0?'wallInsetLeft':'wallInsetRight',rail=sign<0?'railInsetLeft':'railInsetRight'
   const index=Math.round(distance/glen.step),point=glen.get(index)

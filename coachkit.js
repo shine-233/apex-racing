@@ -573,6 +573,59 @@ export function roadHandle(config,{grid,trim,grate,inlet},wall,side,start,level,
   for(let ridge=0;ridge<3;ridge++)trim(grate,0.00068,along=>grip(0.697+0.017*ridge,0.924+0.155*along),7)
 }
 export const steel=(color,metalness=0.45,roughness=0.275)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
+export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,paint,accent,ribs}){
+  const {grid,trim,inlet,carbon,grate}=kit
+  const surface=(across,along,lift)=>roof(across<0?-1:1,start+length*along,Math.abs(across)*width*(1-taper*along),lift)
+  const cover=(across,along)=>{
+    const dome=Math.sqrt(Math.max(0,1-.971*Math.abs(across)**power))
+    return surface(across,along,(.004+height*dome)*(1-along**1.45)**1.31-.002*along)
+  }
+  const mouth=(across,rise)=>blend(surface(across,0,-.003),cover(across,0),rise)
+  const port=(along,up,reach)=>{
+    const across=(2*along-1)*(.923-.092*reach)
+    const row=.205+.098*reach+(.673-.198*reach)*up
+    const point=mouth(across,row)
+    point[2]+=.047*reach-.003
+    return point
+  }
+  const piece=(label,material,columns,rows,sample)=>{
+    const mesh=grid(material,columns,rows,sample)
+    mesh.name='roof-scoop'
+    mesh.userData.part=label
+  }
+  const cols=48,rows=12,depth=27
+  piece('cover',paint,cols,depth,(along,ratio)=>cover(2*along-1,ratio))
+  piece('screen',low?inlet:honeycomb(116),cols,rows,(along,ratio)=>port(along,ratio,1))
+  for(const edge of [0,1]){
+    const side=2*edge-1
+    piece('cheek',paint,depth,rows,(along,ratio)=>{
+      const point=blend(surface(side,along,-.003),cover(side,along),ratio)
+      point[0]+=side*.012*wave(ratio)*wave(along)
+      return point
+    })
+    for(const vertical of [false,true]){
+      const outer=along=>vertical?mouth(side,along):mouth(2*along-1,edge)
+      const inner=(along,reach)=>vertical?port(edge,along,reach):port(along,edge,reach)
+      const lip=(along,reach)=>{
+        const point=blend(outer(along),inner(along,0),reach)
+        point[2]-=.002*wave(reach)
+        return point
+      }
+      const panel=(label,material,sample)=>{
+        if(vertical)piece(label,material,6,rows,(ratio,along)=>sample(along,ratio))
+        else piece(label,material,cols,6,sample)
+      }
+      panel('lip',accent,lip)
+      panel('wall',carbon,inner)
+      if(!low)trim(grate,.0013,along=>inner(along,.025),vertical?rows:cols).name='roof-scoop'
+    }
+  }
+  if(!low)for(const rib of ribs){
+    piece('rib',grate,6,rows,(along,ratio)=>port(rib,ratio,along))
+    trim(carbon,.0018,ratio=>port(rib,ratio,0),rows).name='roof-scoop'
+  }
+}
+
 export function honeycomb(scale=51,projection='xy'){
   const netting=steel(0x3c4147,0.422,0.451)
   netting.customProgramCacheKey=()=>`hexagonal-grille-${projection}-${scale}`

@@ -1140,6 +1140,34 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       }
     }
     function checkWindscreen(cabin,sim,bonnet){
+      if(sim.car.type==='C'||sim.car.type==='P'){
+        const prototype=sim.car.type==='P'
+        const hood=cabin.root.getObjectByName(prototype?'endurance-bonnet':'classic-bonnet')
+        const cluster=cabin.root.getObjectByName('instrument-cluster')
+        for(const corner of hood.children){
+          corner.geometry.computeBoundingBox()
+          if(!(corner.geometry.boundingBox.max.z+hood.position.z<cluster.position.z-0.066))throw Error('Bonnet enters gauge housing on '+sim.car.name)
+        }
+        if(prototype){
+          const shape=prototypeBody(sim.car),position=hood.children.find(mesh=>mesh.material.isMeshPhysicalMaterial).geometry.attributes.position
+          const seam=new T.Vector3(),point=new T.Vector3(),joins=new Map()
+          const key=point=>Math.fround(point.x)+','+Math.fround(point.y)+','+Math.fround(point.z)
+          for(const side of [-1,1]){
+            for(let step=0;step<=77;step++){
+              const depth=T.MathUtils.lerp(shape.front,shape.windshield,step/77)
+              seam.fromArray(shape.center(side,depth,1));point.fromArray(shape.crown(side,depth,0))
+              if(point.distanceToSquared(seam)>1e-10)throw Error('Open wing seam on '+sim.car.name+' at '+depth)
+              if(bonnet?.fixed&&seam.z<-bonnet.fixed)seam.z=-bonnet.fixed+(Math.fround(seam.z)+bonnet.fixed)*bonnet.forward
+              joins.set(key(seam),step===0||step===77?3:6)
+            }
+          }
+          for(let index=0;index<position.count;index++){
+            const id=key(point.fromBufferAttribute(position,index))
+            if(joins.has(id))joins.set(id,joins.get(id)-1)
+          }
+          for(const [id,missing] of joins)if(missing>0)throw Error('Missing wing seam vertices on '+sim.car.name+' at '+id)
+        }
+      }
       if(!'HSDEUB'.includes(sim.car.type)||sim.car.id===23||!bonnet?.screenSample)return
       const pane=cabin.root.getObjectByName('windscreen-plane')
       const lower=bonnet.screenSample(0.68,0.16),upper=bonnet.screenSample(0.68,0.84)
@@ -1313,6 +1341,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
             }
           }
         }
+        if(car.type==='C')blockers.push(cabin.root.getObjectByName('classic-bonnet'))
+        if(car.type==='P')blockers.push(cabin.root.getObjectByName('endurance-bonnet'))
         for(let index=0;index<count;index++){
           const gauge=cluster.getObjectByName('gauge-'+index),center=gauge.position,radius=gauge.userData.radius
           if(!(radius>0.02&&radius<0.07))throw Error('Invalid analogue dial size on '+car.name)
@@ -1718,6 +1748,49 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
         sim.clock+=0.5;cabin.update(sim)
       }
     }
+    function checkDialLighting(cabin,sim,car,count){
+      const cluster=cabin.root.getObjectByName('instrument-cluster')
+      const dial=cluster.children.find(node=>node.material?.map?.image.width===384*count)
+      const pointer=cluster.getObjectByName('gauge-0').children[0].material
+      const shader={...T.ShaderLib.basic,uniforms:{}}
+      dial.material.onBeforeCompile(shader)
+      const {dialShadow,dialAxes}=shader.uniforms
+      const street=new Drive(route(tracks.find(track=>track.id==='MC')),car,{assist:true,wet:sim.settings.wet})
+      const initial=rearScene.userData.sunOffset
+      const aim=(across,up,depth)=>{
+        rearScene.userData.sunOffset=new T.Vector3(across,up,depth).applyQuaternion(vehicle.quaternion)
+        cabin.renderMirror(renderer,rearScene,view,vehicle,380)
+      }
+      function advance(progress,delta){
+        street.progress=progress;street.clock+=delta;cabin.update(street)
+        for(let index=0;index<count;index++){
+          const axis=dialAxes.value[index],needle=cluster.getObjectByName('gauge-'+index)
+          if(Math.abs(axis.x-Math.cos(needle.rotation.z))>1e-7||Math.abs(axis.y-Math.sin(needle.rotation.z))>1e-7||axis.z!==needle.userData.radius||axis.w<=0)throw Error('Lagging dial shadow '+index+' on '+car.name)
+        }
+        return dial.material.color.clone()
+      }
+      try{
+        Object.assign(street,{clock:sim.clock+1,rev:0.28,speed:35,rivals:[]})
+        aim(3,4,5)
+        const day=advance(1300,0),needle=pointer.color.clone(),shadow=dialShadow.value
+        if(shadow.w!==count||Math.abs(shadow.x+0.00138)>1e-7||Math.abs(shadow.y+0.00184)>1e-7||Math.abs(shadow.z-(sim.settings.wet?0.0784:0.49))>1e-6)throw Error('Dial shadow offset on '+car.name)
+        aim(-3,4,5);street.rev=0.96;street.speed=50;advance(1450,1/30)
+        if(shadow.x<=0)throw Error('Reversed dial shadow on '+car.name)
+        const entry=advance(1695,1/30)
+        if(shadow.z!==0||entry.r>=day.r*0.75||!entry.equals(advance(1695,0)))throw Error('Tunnel dial entry on '+car.name)
+        let inside
+        for(let step=0;step<12;step++)inside=advance(1695,0.2)
+        if(inside.r<entry.r+0.09||inside.b>inside.r*0.8||Math.abs(pointer.color.r/needle.r-inside.r/day.r)>1e-7)throw Error('Tunnel dial adaptation on '+car.name)
+        for(let step=0;step<8;step++)advance(1840,0.2)
+        if(Math.abs(dial.material.color.b-day.b)>0.001||Math.abs(pointer.color.r-needle.r)>0.001||shadow.z<=0)throw Error('Tunnel dial exit on '+car.name)
+        aim(3,4,-5);advance(1910,1/30)
+        if(shadow.z!==0)throw Error('Backlit dial shadow on '+car.name)
+      }finally{
+        rearScene.userData.sunOffset=initial??new T.Vector3(-1.4,3,0.56).applyQuaternion(vehicle.quaternion)
+        cabin.renderMirror(renderer,rearScene,view,vehicle,420);cabin.update(sim)
+        if(!initial)delete rearScene.userData.sunOffset
+      }
+    }
     function checkDials(cabin,sim,car){
       const previous={time:sim.time,speed:sim.speed,rev:sim.rev}
       sim.clock+=0.6;sim.time=65.5;sim.speed=50;sim.rev=0.8;cabin.update(sim)
@@ -1790,6 +1863,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       }
       sim.steer=steer
       Object.assign(sim,previous);sim.clock+=0.6;cabin.update(sim)
+      checkDialLighting(cabin,sim,car,fractions.length)
       return fractions.length
     }
     function checkMirrors(cabin,sim,car,mounts){

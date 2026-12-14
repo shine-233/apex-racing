@@ -2978,6 +2978,53 @@ async function checkOpenings(){
       assert.equal(wheelFinish(5627,{}),6,'Cleaning should remove the mud from the paint reflection')
       assert.equal(wheelFinish(5867,{rimDamage:.8}),low?0:6,'Only models showing scraped rims should refresh the reflection')
       if(!low)assert.equal(wheelFinish(6107,{}),6,'A repaired rim must return to the paint reflection')
+      assert.equal(advance(6350,0,true,true),6)
+      assert.equal(wheelFinish(6590,{water:.3},{water:1,wetTyre:true}),0,'Spray and hidden wet tyres should wait for a regular capture')
+      assert.equal(wheelFinish(6591,{water:.9}),6,'A soaked wheel should replace the dry reflection')
+      assert.equal(wheelFinish(6830,{}),0,'Drying must obey the minimum capture interval')
+      assert.equal(wheelFinish(6831,{}),6,'Dry wheels should lose the wet finish')
+      assert.equal(wheelFinish(7071,{wetTyre:true}),id===6?6:0,'Only a visible change to rain grooves should trigger a capture')
+      assert.equal(wheelFinish(7311,{}),id===6?6:0,'Returning to slicks should remove reflected grooves')
+      const wheelDetail=()=>hull.wheelMotion.toArray().map(value=>Math.floor(Math.abs(Math.fround(value))/131072))
+      const turning=rig.wheels.map(({rest},index)=>({spin:index*.51,rimSpeed:rest*360,rollingRadius:rest}))
+      rig.animate(0,0,false,turning)
+      rig.root.updateMatrixWorld(true)
+      profile.update(camera,7.4)
+      assert.deepEqual(wheelDetail(),[0,0,0,0],car.name+' wheel blur should use current speed after a camera cut')
+      turning.forEach((state,index)=>{
+        state.spin-=1.45
+        if(index===0||index===3)state.rimSpeed=0
+      })
+      rig.animate(0,0,true,turning)
+      rig.root.updateMatrixWorld(true)
+      profile.update(camera,7.41)
+      assert.deepEqual(wheelDetail(),mounts.map(pivot=>pivot.position.x*pivot.position.z>0?126:0),car.name+' wheel lock should affect only the stopped wheels')
+      rig.animate(0,0,false)
+      scene.add(rig.root)
+      rig.root.position.set(rival.side,.043,0)
+      rig.root.rotation.set(.027,0,-.062,'YXZ')
+      rig.body.rotation.set(.064,0,-.018)
+      rig.body.position.y=-.017
+      assert.equal(advance(7500,0,true,true),6)
+      const captured=shader.uniforms.trafficAfter.value[0]
+      const center=()=>new THREE.Vector3(0,.51*car.height,0).applyMatrix4(rig.body.matrixWorld)
+      const frame=()=>rig.root.quaternion.clone().multiply(rig.body.quaternion)
+      assert.ok(captured.origin.distanceTo(center())<1e-9,'Paint should follow the rendered chassis on a raised kerb')
+      assert.ok(captured.captured.angleTo(frame())<1e-7,'Paint should follow the wheelbase slope and suspension roll')
+      const saved=captured.samplePosition.clone()
+      rig.root.position.y=.021
+      rig.root.rotation.x=-.014
+      rig.body.rotation.z=.032
+      assert.equal(advance(7520,0),0)
+      assert.ok(new THREE.Vector3().copy(captured.center).distanceTo(center())<1e-9,'A changing deck should move the live chassis between captures')
+      assert.ok(captured.localFrame.angleTo(frame().conjugate())<1e-7,'Live parallax should follow the changing wheelbase attitude')
+      assert.ok(saved.equals(captured.samplePosition),'The previous capture must stay anchored')
+      scene.remove(rig.root)
+      rig.root.position.setScalar(0)
+      rig.root.quaternion.identity()
+      rig.body.position.y=0
+      rig.body.quaternion.identity()
+      rig.root.updateMatrixWorld(true)
     }finally{delete performance.now}
     probe.dispose();paint.dispose()
     const damage=deformation(rig.body,car)
@@ -3361,6 +3408,7 @@ async function checkLamps(){
     if(process.argv.includes('--rain-tyres')&&![1,2,4,6,7,8,9,10,11,15,16,17,18,19,20,21,22,50].includes(car.id))continue
     if(process.argv.includes('--sweeps')&&![34,38,48,50].includes(car.id))continue
     if(process.argv.includes('--rings')&&![28,33,34,36].includes(car.id))continue
+    if(process.argv.includes('--roof-lamps')&&![39,45,52,53].includes(car.id))continue
     const rig=vehicle(car,car.color,low)
     const damage=deformation(rig.body,car),key=car.name+(low?' rival':' player')
     const wipers=rig.body.userData.wipers
@@ -3454,6 +3502,19 @@ async function checkLamps(){
         }
       }
       if([34,36].includes(car.id))assert.ok(expected[4].x-expected[4].w-expected[3].w>.14,key+' leave the separate light clusters apart')
+      if(car.id===45){
+        const upper=expected[3]
+        assert.ok(upper.y>1.34&&upper.y<1.47&&upper.w>.24&&upper.w<.3,key+' full roof brake strip')
+        for(const corner of [expected[2],expected[4]]){
+          assert.ok(corner.y>.73&&corner.y<.92&&Math.abs(corner.x)>.55,key+' tail lights must exclude the roof strip')
+        }
+      }
+      if(car.id===39||car.id===52){
+        const strip=expected[3]
+        assert.ok(Math.abs(strip.y-(car.id===39?.853:1.496))<.04,key+' recessed brake strip height')
+        assert.ok(Math.abs(strip.w-(car.id===39?.205:.287))<.025,key+' recessed brake strip width')
+        assert.ok(strip.z<Math.max(expected[2].z,expected[4].z)-.55,key+' recessed brake strip depth')
+      }
       const packed=Math.fround(headHeight.z)
       assert.deepEqual([packed%4096,Math.floor(packed/4096)],[-1,1].map(side=>front?Math.round(lampPower(impact,side,true)*4095):0),key+' headlamp power')
       assert.deepEqual([color.w,lampHeight.w],[-1,1].map(side=>front?lampPower(impact,side):rig.body.userData.stopLens.color.r),key+' tail lamp power')
@@ -4202,7 +4263,7 @@ async function run(){
   if(process.argv.includes('--resources'))return checkResourceLifecycle()
   if(process.argv.includes('--budget'))return checkBudget()
   if(process.argv.includes('--race-recovery'))return checkRaceRecovery()
-  if(['--lamps','--rings','--sweeps','--bands','--treads','--rain-tyres','--spokes'].some(mode=>process.argv.includes(mode)))return checkLamps()
+  if(['--lamps','--rings','--roof-lamps','--sweeps','--bands','--treads','--rain-tyres','--spokes'].some(mode=>process.argv.includes(mode)))return checkLamps()
   if(process.argv.includes('--timing'))return checkTiming()
   const bundle=await build({stdin:{resolveDir:__dirname,contents:`
     import * as THREE from 'three'

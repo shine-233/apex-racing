@@ -73,7 +73,7 @@ if(process.argv.includes('--lesmo')){
   const hutSigns=[],digits=[]
   const masts=[],housings=[],diffusers=[],louvres=[],arms=[]
   const fans=new Set(),pennants=[]
-  let cameraVertices
+  let cameraVertices,cameraAxle
   const stats={...settings,boards:0,offset:0,footGap:0,views:0,platforms:0,exitDecks:0,shades:0}
   scene.updateMatrixWorld(true)
   scene.traverse(mesh=>{
@@ -92,7 +92,15 @@ if(process.argv.includes('--lesmo')){
       mesh.getMatrixAt(serial,matrix);headsets.push(matrix.clone())
     }
     if(mesh.geometry.userData.broadcastCamera||mesh.geometry.type==='CylinderGeometry'){
-      if(mesh.geometry.userData.broadcastCamera)cameraVertices=mesh.geometry.attributes.position
+      if(mesh.geometry.userData.broadcastCamera){
+        cameraVertices=mesh.geometry.attributes.position
+        cameraAxle=mesh.geometry.userData.axle
+        const source={...ShaderLib.lambert,uniforms:{}}
+        mesh.material.onBeforeCompile(source)
+        assert.equal(source.uniforms.cameraAxle.value,cameraAxle)
+        assert.ok(Math.abs(cameraAxle-.183)<.00001)
+        assert.ok(source.vertexShader.includes('transformed.y+=cameraAxle')&&source.vertexShader.includes('transformed.y-=cameraAxle'))
+      }
       for(let serial=0;serial<mesh.count;serial++){
         mesh.getMatrixAt(serial,matrix);size.setFromMatrixScale(matrix)
         const isLeg=Math.abs(size.x-.064)<.0001&&Math.abs(size.y-Math.hypot(.46,1.14))<.0001
@@ -183,10 +191,31 @@ if(process.argv.includes('--lesmo')){
   })
   const cast=new Raycaster(),hits=[]
   const curbs=scene.children.filter(mesh=>mesh.isMesh&&!mesh.isInstancedMesh&&mesh.material.isMeshStandardMaterial&&mesh.material.vertexColors&&mesh.material.map&&mesh.material.side===DoubleSide)
+  const runoff=scene.children.filter(mesh=>mesh.isMesh&&!mesh.isInstancedMesh&&mesh.material.isMeshStandardMaterial&&mesh.material.vertexColors&&mesh.material.polygonOffset&&mesh.material.roughness===(settings.wet?.51:.93))
   const marksGeometry=scene.getObjectByName('monza-course-markings').geometry.attributes
-  stats.grooves=0;stats.grooveError=0
+  stats.grooves=0;stats.grooveError=0;stats.wearBands=0;stats.wearWidth=Infinity;stats.runoffMarks=0
   for(let index=0;index<marksGeometry.position.count;index+=4){
     const tint=marksGeometry.color
+    if(tint.getY(index)>tint.getZ(index)&&tint.getX(index)>.23*tint.getY(index)){
+      const left=new Vector3().fromBufferAttribute(marksGeometry.position,index)
+      const inside=new Vector3().fromBufferAttribute(marksGeometry.position,index+1)
+      const span=left.distanceTo(inside)
+      if(span<.1){
+        stats.wearBands++
+        stats.wearWidth=Math.min(stats.wearWidth,span)
+        assert.ok(span>.025&&span<.068)
+        for(let corner=0;corner<4;corner++){
+          root.fromBufferAttribute(marksGeometry.position,index+corner)
+          cast.ray.origin.copy(root);cast.ray.origin.y+=.05;cast.ray.direction.set(0,-1,0);cast.far=.09
+          hits.length=0;cast.intersectObjects(runoff,false,hits)
+          if(!hits.length)continue
+          const gap=hits[0].distance-.05
+          stats.runoffMin=Math.min(stats.runoffMin??Infinity,gap)
+          stats.runoffMax=Math.max(stats.runoffMax??-Infinity,gap)
+          stats.runoffMarks++
+        }
+      }
+    }
     if(tint.getX(index)<=tint.getY(index)||tint.getY(index)<=tint.getZ(index))continue
     if(stats.grooves++%29!==0)continue
     for(const corner of [0,1,2,3]){
@@ -200,6 +229,8 @@ if(process.argv.includes('--lesmo')){
   }
   cast.far=Infinity
   assert.ok((settings.quality>.8?stats.grooves>1000:stats.grooves===0)&&stats.grooveError<.001,`Grooves ${stats.grooves}, error ${stats.grooveError}`)
+  if(settings.quality>.8)assert.ok(stats.wearBands>100&&stats.runoffMarks>200&&stats.runoffMin>.00395&&stats.runoffMax<.00405,`Runoff clearance ${stats.runoffMin} to ${stats.runoffMax}`)
+  else{assert.equal(stats.wearBands,0);delete stats.wearWidth}
   const bridgeWings=scene.getObjectByName('serraglio-wings'),wings=bridgeWings.geometry
   const concrete=bridgeWings.material,uv=wings.attributes.uv
   let disposed=false
@@ -509,6 +540,8 @@ if(process.argv.includes('--lesmo')){
   stats.groupSamples=0
   stats.cameraDecks=0;stats.cameraViews=0
   stats.cameraClearance=Infinity
+  stats.opticalError=0
+  stats.fenceLift=0
   stats.trackingSamples=0;stats.clearOfFence=0;stats.maxPan=0;stats.maxDownTilt=0
   stats.observers=0;stats.desks=desks.length;stats.groundingGap=0
   stats.banners=0;stats.clampOffset=0;stats.billowing=0;stats.bannerBatches=0
@@ -943,14 +976,30 @@ if(process.argv.includes('--lesmo')){
       for(const offset of [-27,0,27])for(const lane of [-3,0,3]){
         const point=course.get(closest+Math.round(offset/course.step))
         const target=new Vector3(point.x+lane*point.rx,roadHeight(point,lane,course.track.width+5.52)+.68,point.z+lane*point.rz)
-        const delta=target.sub(pivot),ahead=delta.dot(front),reach=Math.hypot(delta.x,delta.z)
+        const axle=pivot.clone();axle.y-=cameraAxle
+        const delta=target.clone().sub(axle),ahead=delta.dot(front),reach=Math.hypot(delta.x,delta.z)
         assert.ok(ahead>=4&&reach<=56)
         stats.maxPan=Math.max(stats.maxPan,Math.abs(Math.atan2(delta.dot(side),ahead)))
-        stats.maxDownTilt=Math.max(stats.maxDownTilt,Math.atan2(-delta.y,reach))
-        cast.far=delta.length();cast.set(pivot,delta.normalize())
+        const angle=Math.atan2(delta.y,reach)-Math.asin(cameraAxle/delta.length())
+        stats.maxDownTilt=Math.max(stats.maxDownTilt,-angle)
+        const aim=delta.clone().setY(0).normalize().multiplyScalar(Math.cos(angle)).setY(Math.sin(angle))
+        const lens=axle.clone().addScaledVector(aim,-cameraAxle*Math.tan(angle))
+        lens.y=axle.y+cameraAxle*Math.cos(angle)
+        stats.opticalError=Math.max(stats.opticalError,new Ray(lens,aim).distanceToPoint(target))
+        delta.copy(target).sub(lens)
+        cast.far=delta.length();cast.set(lens,delta.normalize())
         hits.length=0;cast.intersectObjects(meshFences,false,hits)
         if(!hits.length)stats.clearOfFence++
-        else assert.ok(lane*point.rx*front.x+lane*point.rz*front.z<0,`Unexpected fence hit at ${closest}, offset ${offset}, lane ${lane}`)
+        else{
+          assert.ok(lane*point.rx*front.x+lane*point.rz*front.z<0,`Unexpected fence hit at ${closest}, offset ${offset}, lane ${lane}`)
+          for(let steps=1;steps<=30;steps++){
+            const elevated=lens.clone();elevated.y+=steps*.1
+            const aim=target.clone().sub(elevated)
+            cast.far=aim.length();cast.set(elevated,aim.normalize())
+            hits.length=0;cast.intersectObjects(meshFences,false,hits)
+            if(!hits.length){stats.fenceLift=Math.max(stats.fenceLift,steps*.1);break}
+          }
+        }
         stats.trackingSamples++
       }
       const fence=rails.filter(rail=>distance(rail)<3)
@@ -959,7 +1008,7 @@ if(process.argv.includes('--lesmo')){
       for(let sample=0;sample<=16;sample++){
         const tilt=-.48+.67*sample/16
         for(let index=0;index<cameraVertices.count;index++){
-          const height=rigs[0].elements[13]+cameraVertices.getX(index)*Math.sin(tilt)+cameraVertices.getY(index)*Math.cos(tilt)
+          const height=rigs[0].elements[13]-cameraAxle+cameraVertices.getX(index)*Math.sin(tilt)+(cameraVertices.getY(index)+cameraAxle)*Math.cos(tilt)
           stats.cameraClearance=Math.min(stats.cameraClearance,height-top)
         }
       }
@@ -1019,14 +1068,34 @@ if(process.argv.includes('--lesmo')){
   assert.ok(stats.mastMotion>.25&&stats.mastGround>4.1&&stats.antennaGap>.29,`Tower ${stats.mastMotion}, ${stats.mastGround}, ${stats.antennaGap}`)
   stats.crowdRows=0;stats.crowdPeak=0
   const nearTier=settings.quality>.8?160:10
+  const firstRows={...ShaderLib.lambert,uniforms:{}}
+  visitors[0].material.onBeforeCompile(firstRows)
+  const {raceField,raceEntries}=firstRows.uniforms
   for(const {mesh,near} of spectatorTiers){
     assert.equal(near.index.count/3,nearTier)
     assert.equal(mesh.material.defines?.MONZA_ROWS===1,settings.quality>.8)
     const source={...ShaderLib.lambert,uniforms:{}}
     mesh.material.onBeforeCompile(source)
     assert.ok(source.vertexShader.includes('float chest=')&&source.fragmentShader.includes('diffuseColor.rgb*=rowColor'))
+    if(settings.quality>.8){
+      assert.equal(source.uniforms.raceField,raceField)
+      assert.equal(source.uniforms.raceEntries,raceEntries)
+    }else assert.ok(!source.uniforms.raceEntries&&!source.uniforms.raceField)
     stats.crowdRows+=mesh.instanceMatrix.count
   }
+  const previousRivals=sim.rivals
+  const targets=Array.from({length:7},(_,entry)=>({road:course.get(120+entry*52),distance:(120+entry*52)*course.step,heading:0,speed:51+entry,side:-2+.4*entry,sideSpeed:entry*.11}))
+  sim.rivals=[{...targets[0],road:null},...targets]
+  scene.userData.update(sim)
+  assert.equal(raceEntries.value,5)
+  for(const [entry,vector] of raceField.value.entries()){
+    const {road,speed,side,sideSpeed}=targets[entry]
+    assert.ok(Math.abs((vector.x-road.x)*road.rx+(vector.y-road.z)*road.rz-side)<.0001)
+    assert.ok(Math.abs(vector.z*road.rz-vector.w*road.rx-speed)<.0001)
+    assert.ok(Math.abs(vector.z*road.rx+vector.w*road.rz-sideSpeed)<.0001)
+  }
+  sim.rivals=[];scene.userData.update(sim);assert.equal(raceEntries.value,0)
+  sim.rivals=previousRivals
   assert.ok(stats.crowdRows>1200)
   const detailedRows=new Set(),distantRows=new Set(),visibleClips=new Set(),hiddenClips=new Set()
   const closeParts=[...brackets,...louvres,...hutLadders,...hutRungs,...hutSigns]
@@ -1063,6 +1132,7 @@ if(process.argv.includes('--lesmo')){
   assert.ok(stats.groundingGap<.001)
   assert.ok(stats.clearOfFence>=stats.trackingSamples*2/3)
   assert.ok(stats.maxPan<1.26&&stats.maxDownTilt<.48)
+  assert.ok(stats.opticalError<.0001)
   assert.ok(stats.approachAngle<40&&stats.approachViews===99&&stats.faceGap<.03)
   assert.ok(stats.panelSamples===45&&stats.panelDepth>.52&&stats.panelExposure>.17)
   assert.ok(stats.bankBases===24&&stats.bankExposure>.28&&stats.bankDepth>.41)
@@ -1097,6 +1167,13 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
   const wires=[],clamps=[],ladders=[[],[]],pads=[],size=new Vector3(),gantry=course.get(Math.round(36/course.step))
   const stats={...settings,gutters:0,lights:0,maxGap:0,near:0,far:0}
   const seams=[[],[],[],[]],start=course.get(0),hillWires=[],hillClamps=[]
+  const apronPanels=[],channelEdges=[],channelBars=[]
+  const rooftop=[],awning=[],airUnits=[],feet=[],plinths=[],bases=[],poles=[],tripodPads=[]
+  const cabins=[],collars=[],cabinRoofs=[]
+  const endWalls=[],portals=[],endWindows=[],endVents=[],shades=[],mainWalls=[],ceiling=[]
+  const windows=[],shutters=[],handles=[],rubberSeals=[],thresholds=[]
+  const pitGroups=[[],[]]
+  const lenses=[],visors=[],signals=[]
   if(spa){stats.posts=0;stats.platforms=0;stats.hillGap=0}
   const station=point=>(point.x-start.x)*start.rz-(point.z-start.z)*start.rx
   const sample=layer=>{
@@ -1104,7 +1181,31 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     seams[layer].push({rear,front,station:station(rear)})
   }
   scene.traverse(mesh=>{
+    if(mesh.geometry?.name==='monza-start-lights'){
+      signals.push(mesh)
+      for(let serial=0;serial<mesh.count;serial++){
+        mesh.getMatrixAt(serial,matrix)
+        lenses.push(new Vector3().setFromMatrixPosition(matrix))
+      }
+    }
+    if(mesh.geometry?.name==='monza-start-visors')visors.push(mesh)
+    if(mesh.isInstancedMesh&&mesh.material.userData.apron&&!spa){
+      for(let serial=0;serial<mesh.count;serial++){
+        mesh.getMatrixAt(serial,matrix)
+        apronPanels.push(matrix.clone())
+      }
+    }
+    if(!spa&&mesh.isInstancedMesh&&mesh.geometry.type==='CylinderGeometry'){
+      for(let serial=0;serial<mesh.count;serial++){
+        mesh.getMatrixAt(serial,matrix)
+        size.setFromMatrixScale(matrix)
+        if(Math.abs(size.x-.117)<.0001&&Math.abs(size.y-.062)<.0001)tripodPads.push(new Vector3(0,-.5,0).applyMatrix4(matrix))
+        if(Math.abs(size.x-.095)<.0001&&Math.abs(size.y-5.71)<.0001)poles.push(new Vector3(0,-.5,0).applyMatrix4(matrix))
+      }
+    }
     if(!mesh.isInstancedMesh||mesh.geometry.type!=='BoxGeometry')return
+    if(mesh.name==='monza-pit-entry')pitGroups[0].push(mesh)
+    if(mesh.name==='monza-pit-exit')pitGroups[1].push(mesh)
     for(let serial=0;serial<mesh.count;serial++){
       mesh.getMatrixAt(serial,matrix)
       size.setFromMatrixScale(matrix)
@@ -1135,6 +1236,32 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
         if(Math.abs(size.x-.163)<.0001&&Math.abs(size.y-.029)<.0001&&Math.abs(size.z-2.46)<.002)stats.lights++
         continue
       }
+      if(Math.abs(size.x-.146)<.0001&&Math.abs(size.y-.25)<.0001&&size.z>12){
+        sample(root.y<6?0:root.y<10?1:root.y<12?2:3)
+      }
+      if(Math.abs(size.x-.021)<.0001&&Math.abs(size.y-.009)<.0001&&size.z>12)channelEdges.push(matrix.clone())
+      if(Math.abs(size.x-.275)<.0001&&Math.abs(size.y-.009)<.0001&&Math.abs(size.z-.022)<.0001)channelBars.push(root.clone())
+      if(Math.abs(size.x-17.27)<.0001&&Math.abs(size.y-.32)<.0001&&root.y>11)rooftop.push(matrix.clone())
+      if(Math.abs(size.x-3.46)<.0001&&Math.abs(size.y-.162)<.0001&&size.z>12)awning.push(matrix.clone())
+      if(Math.abs(size.x-2.31)<.0001&&Math.abs(size.y-1.74)<.0001)airUnits.push(matrix.clone())
+      if(Math.abs(size.x-2.475)<.0001&&Math.abs(size.y-.044)<.0001)feet.push(matrix.clone())
+      if(Math.abs(size.x-.482)<.0001&&Math.abs(size.y-.16)<.0001)bases.push(matrix.clone())
+      if(Math.abs(size.x-1.657)<.0001&&Math.abs(size.y-.276)<.0001)plinths.push(matrix.clone())
+      if(Math.abs(size.x-6.22)<.0001&&Math.abs(size.y-3.44)<.0001)cabins.push(matrix.clone())
+      if(Math.abs(size.x-6.29)<.0001&&Math.abs(size.y-.66)<.0001)collars.push(matrix.clone())
+      if(Math.abs(size.x-8.66)<.0001&&Math.abs(size.y-.31)<.0001)cabinRoofs.push(matrix.clone())
+      if(Math.abs(size.x-12.926)<.0001&&Math.abs(size.z-.154)<.0001)endWalls.push(matrix.clone())
+      if(Math.abs(size.x-3.826)<.0001&&Math.abs(size.y-3.074)<.0001)portals.push(matrix.clone())
+      if(Math.abs(size.x-11.676)<.0001&&Math.abs(size.y-2.687)<.0001)endWindows.push(matrix.clone())
+      if(Math.abs(size.x-1.517)<.0001&&Math.abs(size.y-1.483)<.0001)endVents.push(matrix.clone())
+      if(Math.abs(size.x-5.134)<.0001&&Math.abs(size.y-.236)<.0001)shades.push(matrix.clone())
+      if(Math.abs(size.x-12.9)<.0001&&size.y>8&&size.z>12)mainWalls.push(matrix.clone())
+      if(Math.abs(size.x-4.1)<.0001&&Math.abs(size.y-.583)<.0001)ceiling.push(matrix.clone())
+      if(Math.abs(size.x-.109)<.0001&&Math.abs(size.y-3.184)<.0001)shutters.push(matrix.clone())
+      if(Math.abs(size.x-.039)<.0001&&Math.abs(size.y-.314)<.0001&&Math.abs(size.z-.494)<.0001)windows.push(matrix.clone())
+      if(Math.abs(size.x-.048)<.0001&&Math.abs(size.y-.057)<.0001&&Math.abs(size.z-.433)<.0001)handles.push(matrix.clone())
+      if(Math.abs(size.x-.134)<.0001&&Math.abs(size.y-.068)<.0001&&size.z>3.9)rubberSeals.push(matrix.clone())
+      if(Math.abs(size.x-.26)<.0001&&Math.abs(size.y-.035)<.0001&&size.z>3.9)thresholds.push(matrix.clone())
       if(root.distanceTo(gantry)>20)continue
       const side=Number((root.x-gantry.x)*gantry.rx+(root.z-gantry.z)*gantry.rz>0)
       if(Math.abs(size.x-.56)<.0001&&Math.abs(size.y-.041)<.0001&&Math.abs(size.z-.08)<.0001)ladders[side].push(root.y)
@@ -1151,6 +1278,115 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     for(const layer of seams){
       layer.sort((first,last)=>first.station-last.station)
       for(let index=1;index<layer.length;index++)stats.maxSeam=Math.max(stats.maxSeam,layer[index].rear.distanceTo(layer[index-1].front))
+    }
+  }
+  if(!spa){
+    assert.equal(lenses.length,10)
+    assert.equal(visors.reduce((count,mesh)=>count+mesh.count,0),10)
+    const cast=new Raycaster()
+    stats.startViews=0
+    for(const point of [-100,-60,-30,0,12])for(const line of [-4,0,4])for(const center of lenses){
+      const sample=course.get(Math.round(point/course.step))
+      const eye=new Vector3(...offset(sample,line,.94))
+      const direction=center.clone().add(new Vector3(.007,.004,0)).sub(eye)
+      cast.far=direction.length()+.0001
+      cast.set(eye,direction.normalize())
+      assert.ok(cast.intersectObjects(signals,false).length>0,`Start disc ${center.toArray()} from ${eye.toArray()}`)
+      assert.equal(cast.intersectObjects(visors,false).length,0)
+      stats.startViews++
+    }
+    assert.deepEqual(seams.map(layer=>layer.length),[20,20,16,4])
+    assert.equal(apronPanels.length,20)
+    assert.equal(channelBars.length,settings.quality>.8?320:0)
+    assert.equal(channelEdges.length,settings.quality>.8?40:0)
+    stats.maxFasciaGap=0;stats.maxApronGap=0;stats.maxDrainError=0
+    for(const layer of seams){
+      layer.sort((first,last)=>first.station-last.station)
+      for(let index=1;index<layer.length;index++)stats.maxFasciaGap=Math.max(stats.maxFasciaGap,layer[index].rear.distanceTo(layer[index-1].front))
+    }
+    const order=panel=>station(new Vector3().setFromMatrixPosition(panel))
+    apronPanels.sort((first,last)=>order(first)-order(last))
+    for(const [index,panel] of apronPanels.entries()){
+      if(index)for(const edge of [-.5,.5]){
+        const previous=new Vector3(-.5,edge,0).applyMatrix4(apronPanels[index-1])
+        const current=new Vector3(.5,edge,0).applyMatrix4(panel)
+        stats.maxApronGap=Math.max(stats.maxApronGap,current.distanceTo(previous))
+      }
+      if(settings.quality<=.8)continue
+      for(let strip=-8;strip<8;strip++){
+        const center=new Vector3(strip/16,.5-74.5/512,.003).applyMatrix4(panel)
+        stats.maxDrainError=Math.max(stats.maxDrainError,Math.min(...channelBars.map(position=>position.distanceTo(center))))
+      }
+      for(const side of [-1,1]){
+        const center=new Vector3(0,.5-74.5/512+side*.133/5.86,.002).applyMatrix4(panel)
+        stats.maxDrainError=Math.max(stats.maxDrainError,Math.min(...channelEdges.map(edge=>root.setFromMatrixPosition(edge).distanceTo(center))))
+      }
+    }
+    assert.ok(stats.maxFasciaGap<.001&&stats.maxApronGap<.001&&stats.maxDrainError<.001,JSON.stringify(stats))
+    const frame=part=>new Vector3().setFromMatrixPosition(part)
+    const onTop=(point,part)=>{
+      const local=point.clone().applyMatrix4(part.clone().invert())
+      return Math.abs(local.x)<.5&&Math.abs(local.z)<.5&&Math.abs(local.y-.5)<.001
+    }
+    stats.units=airUnits.length;stats.plinths=plinths.length;stats.bases=bases.length
+    assert.deepEqual([rooftop.length,awning.length,bases.length,plinths.length],[20,17,6,3])
+    assert.deepEqual([cabins.length,collars.length,cabinRoofs.length],[3,3,3])
+    assert.ok(airUnits.length>3&&feet.length===airUnits.length*2)
+    for(const part of feet)assert.ok(rooftop.some(deck=>onTop(new Vector3(0,-.5,0).applyMatrix4(part),deck)))
+    for(const base of bases){
+      assert.ok(poles.some(pole=>onTop(pole,base)))
+      for(const edge of [-.49,.49])for(const end of [-.49,.49]){
+        assert.ok(awning.some(deck=>onTop(new Vector3(edge,-.5,end).applyMatrix4(base),deck)))
+      }
+    }
+    const bounds=part=>new Box3(new Vector3(-.5,-.5,-.5),new Vector3(.5,.5,.5)).applyMatrix4(part)
+    const inside=(point,part)=>{
+      const local=point.clone().applyMatrix4(part.clone().invert())
+      return Math.max(Math.abs(local.x),Math.abs(local.y),Math.abs(local.z))<.5
+    }
+    assert.deepEqual([endWalls.length,portals.length,endWindows.length,endVents.length,shades.length],[2,2,4,settings.quality>.8?8:0,2])
+    assert.equal(mainWalls.length,20);assert.equal(ceiling.length,4)
+    assert.deepEqual([shutters.length,windows.length,handles.length,rubberSeals.length,thresholds.length],[6,settings.quality>.8?30:0,settings.quality>.8?12:0,59,60])
+    stats.shutterGap=0
+    for(const shutter of shutters){
+      const match=part=>Math.abs(station(frame(part))-station(frame(shutter)))<.001
+      const seal=rubberSeals.find(match),threshold=thresholds.find(match)
+      assert.ok(seal&&threshold&&bounds(shutter).intersectsBox(bounds(seal)))
+      for(const edge of [-.48,0,.48]){
+        const contact=new Vector3(0,-.5,edge).applyMatrix4(seal)
+        const gap=(contact.applyMatrix4(threshold.clone().invert()).y-.5)*.035
+        stats.shutterGap=Math.max(stats.shutterGap,gap)
+        assert.ok(gap>=0&&gap<.001)
+      }
+      const nearby=part=>Math.abs(station(frame(part))-station(frame(shutter)))<1.53
+      assert.equal(windows.filter(nearby).length,settings.quality>.8?5:0)
+      assert.equal(handles.filter(nearby).length,settings.quality>.8?2:0)
+    }
+    for(const wall of [...mainWalls,...ceiling]){
+      const cap=new Vector3(0,.5,0).applyMatrix4(wall)
+      assert.ok(rooftop.some(deck=>inside(cap,deck)))
+    }
+    for(const end of endWalls){
+      const touches=part=>bounds(part).intersectsBox(bounds(end))
+      assert.equal(portals.filter(touches).length,1)
+      assert.equal(endWindows.filter(touches).length,2)
+      assert.equal(endVents.filter(touches).length,settings.quality>.8?4:0)
+      assert.equal(shades.filter(touches).length,1)
+    }
+    for(const edge of [-.49,.49])for(const end of [-.49,.49]){
+      for(const cabin of cabins){
+        assert.ok(rooftop.some(deck=>onTop(new Vector3(edge,-.5,end).applyMatrix4(cabin),deck)))
+        assert.ok(collars.some(rim=>inside(new Vector3(edge,.5,end).applyMatrix4(cabin),rim)))
+      }
+      for(const collar of collars)assert.ok(cabinRoofs.some(roof=>inside(new Vector3(edge,.5,end).applyMatrix4(collar),roof)))
+      for(const plinth of plinths)assert.ok(cabinRoofs.some(roof=>inside(new Vector3(edge,-.5,end).applyMatrix4(plinth),roof)))
+    }
+    for(const unit of airUnits){
+      assert.equal(feet.filter(part=>bounds(unit).intersectsBox(bounds(part))).length,2)
+      assert.ok(!awning.some(part=>bounds(unit).intersectsBox(bounds(part))))
+    }
+    if(settings.quality>.8)for(const plinth of plinths){
+      assert.equal(tripodPads.filter(pad=>onTop(pad,plinth)).length,3,`Tripod at ${frame(plinth).toArray()}`)
     }
   }
   if(!spa)for(const [side,ladder] of ladders.entries()){
@@ -1173,6 +1409,44 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     return wires.filter(({mesh,serial})=>mesh.visible&&serial<mesh.count).length
   }
   stats.near=visit(0);stats.far=visit(course.track.length*.5)
+  if(!spa){
+    const clock=scene.getObjectByName('monza-lap-clock')
+    assert.equal(clock.visible,false)
+    const bolts=clock.children.find(part=>part.isInstancedMesh)
+    assert.equal(bolts?.count??0,settings.quality>.8?12:0)
+    for(let serial=0;serial<(bolts?.count??0);serial++){
+      bolts.getMatrixAt(serial,matrix)
+      root.setFromMatrixPosition(matrix)
+      assert.ok(Math.abs(Math.hypot(root.x,root.y)-.748)<.0001)
+    }
+    const hands=clock.children.filter(part=>part.geometry.type==='BoxGeometry')
+    assert.equal(hands.length,2)
+    visit(0)
+    assert.ok(clock.visible)
+    for(const time of [0,14.25,59.99,60,91.13,120.27]){
+      sim.started=time>0;sim.time=time
+      scene.userData.update(sim)
+      assert.ok(Math.abs(hands[0].rotation.z+time*Math.PI/30)<.0001)
+      assert.ok(Math.abs(hands[1].rotation.z+time*Math.PI/1800)<.0001)
+      assert.ok(signals.every(mesh=>mesh.material.color.getHex()===(time?0x49191a:0xff7f61)))
+    }
+    assert.deepEqual(pitGroups.map(group=>group.length),settings.quality>.8?[2,2]:[0,0])
+    if(settings.quality>.8){
+      stats.pitTrim=0
+      const visited=[0,0]
+      for(let distance=-298;distance<350;distance+=18){
+        visit((course.track.length+distance)%course.track.length)
+        for(const [index,group] of pitGroups.entries()){
+          const visible=group.filter(mesh=>mesh.visible&&mesh.count>0)
+          assert.ok(visible.length===0||visible.length===group.length)
+          if(visible.length)visited[index]++
+          if(Math.abs(distance)<9)stats.pitTrim+=visible.reduce((sum,mesh)=>sum+mesh.count,0)
+        }
+      }
+      assert.equal(stats.pitTrim,480)
+      assert.ok(visited.every(count=>count>15&&count<22))
+    }
+  }
   console.log({...stats,wires:wires.length,clamps:clamps.length})
   if(spa){
     assert.equal(stats.seams[3],12)

@@ -113,7 +113,7 @@ function roadDemand(sim,dt,force){
   return output
 }
 
-export function motorWheelPower(sim,wheel){
+export function motorWheelPower(sim,wheel,axleShare=0.5){
   const {energy}=sim,{road}=energy
   if(energy.type==='EV')return wheel.motorBudget
   if(!road){
@@ -123,7 +123,7 @@ export function motorWheelPower(sim,wheel){
   const share=wheel.front&&!road.shared?1:energy.share
   if(!share)return Infinity
   const peak=wheel.front?road.front*frontCoupling(road,Math.abs(sim.speed)):road.rear
-  const budget=peak*energy.motorAvailability*0.947*0.5
+  const budget=peak*energy.motorAvailability*0.947*(road.shared?axleShare:0.5)
   return budget/share
 }
 
@@ -239,7 +239,7 @@ function axleRecovery(left,right,independent){
   return left.recoverable+right.recoverable
 }
 
-export function accountPower(sim,dt){
+export function accountPower(sim,dt,rearEngagement=1){
   const {energy,wheels}=sim
   const speed=Math.abs(sim.speed)
   const hybrid=energy.type==='ERS'
@@ -251,15 +251,18 @@ export function accountPower(sim,dt){
   let drive=0
   for(const wheel of wheels){
     if(hybrid&&!road&&wheel.front!==energy.frontMotor){wheel.recoverable=0;wheel.recoveryForce=0;continue}
-    drive+=wheel.shaftPower*(road&&!road.shared&&wheel.front?1:share)
+    const assistance=wheel.shaftPower*(road&&!road.shared&&wheel.front?1:share)
+    drive+=assistance
+    if(assistance>0){wheel.recoverable=0;continue}
     const axleShare=hybrid?1:wheel.front?energy.frontShare:1-energy.frontShare
-    const peak=road?(wheel.front?frontPower:road.rear)*0.5:(hybrid?energy.recovery:energy.peak)*axleShare*0.5
+    const peak=road?(wheel.front?frontPower:road.rear*rearEngagement)*0.5:(hybrid?energy.recovery:energy.peak)*axleShare*0.5
     const torqueLimit=peak/(hybrid?19:energy.baseSpeed)
     const wheelLimit=Math.min(peak,torqueLimit*Math.abs(wheel.signedSpeed))
     wheel.recoverable=Math.min(wheel.recoverable,wheelLimit)
   }
   const frontIndependent=road?road.motors===3:energy.motors===4
   const rearIndependent=!hybrid&&energy.motors>=3
+  if(road?.shared&&drive>0)for(const wheel of wheels)wheel.recoverable=0
   const braking=axleRecovery(wheels[0],wheels[1],frontIndependent)+axleRecovery(wheels[2],wheels[3],rearIndependent)
   const room=energy.capacity*(1-energy.soc)
   const recoverSpace=hybrid?Math.min(room,Math.max(0,energy.lapRegenLimit-energy.lapRecovered)):room

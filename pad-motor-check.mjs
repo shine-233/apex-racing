@@ -387,6 +387,27 @@ try{
   }
   console.log('GT3 RS wall impact peaks and directions match across 36 combinations of sides, speeds and render rates')
 
+  const paddedMonza=route(monza.track)
+  for(let index=-5;index<=5;index++){
+    const point=paddedMonza.get(index)
+    point.wallInsetLeft=(point.railInsetLeft??0)+0.57
+  }
+  for(const side of [-1,1])for(const damage of [false,true])for(const lap of [0,1]){
+    const sim=new Drive(paddedMonza,gt3,{assist:false,stability:true,wet:false,damage})
+    sim.totalIndex=lap*paddedMonza.count;sim.reset(true)
+    const {margin}=wallClearance(paddedMonza,gt3,sim.index,0,side,0)
+    const distance=side*(margin-0.003)-sim.side
+    sim.x+=distance*sim.road.rx;sim.z+=distance*sim.road.rz
+    sim.started=true;sim.speed=15;sim.lat=side*6
+    sim.tick(1/120,poll(()=>{},gt3))
+    const pulse=drivingPulse(sim,{},now,1)
+    const label=`GT3 RS barrier ${side} lap ${lap} damage ${damage}`
+    assert.equal(pulse.source,side<0?'左侧缓冲墙碰撞':'右侧碰撞',label)
+    assert.equal(pulse.duration,side<0?146:110,label)
+    assert(Math.abs(Math.max(pulse.strong,pulse.weak)-sim.impact*(side<0?0.68:1))<1e-6,label)
+  }
+  console.log('Monza test barrier distinguishes left padding and right hard wall at the lap boundary')
+
   const hit=(right,speed=9,wall=false,clock=2)=>({right,speed,wall,clock})
   const sidePulse=(contact,priorContacts=[])=>drivingPulse({speed:20,clock:2,impact:0.6,car:{width:2},damage:{contact,priorContacts}}, {},0,1)
   const left=sidePulse(hit(-1)),right=sidePulse(hit(1))
@@ -398,6 +419,17 @@ try{
   assert.deepEqual(sidePulse(hit(1,9,false,1.8)),center)
   assert.deepEqual(sidePulse(hit(1,1)),center)
   assert.deepEqual(sidePulse(hit(NaN)),center)
+  for(const side of [-1,1]){
+    const state={pending:true}
+    const contact={...hit(side,6,true),pose:{wallStation:-0.1,side:-1}}
+    const sim={path:paddedMonza,speed:20,clock:2,impact:0.6,car:{width:2},damage:{contact:hit(1,1),priorContacts:[{contact}]}}
+    assert.equal(drivingPulse(sim,state,0,1),null)
+    state.pending=false;sim.impact=0;sim.clock+=0.1;contact.pose.side=1
+    const pulse=drivingPulse(sim,state,100,1)
+    assert.equal(pulse.source,side<0?'左侧缓冲墙碰撞':'右侧缓冲墙碰撞')
+    assert.equal(pulse.simpleDuration,side<0?120:172)
+    assert.equal(Math.max(pulse.strong,pulse.weak),0.6*0.68)
+  }
   for(const first of [-1,1])for(const stronger of [false,true]){
     const state={pending:true}
     const send=(side,clock,impact)=>drivingPulse({speed:20,clock,impact,car:{width:2},damage:{contact:hit(side,impact*10,true,clock)}},state,clock*1000,1)
@@ -434,6 +466,27 @@ try{
     assert(Math.abs(singleMotor[0].level-sim.impact*0.75)<1e-6,label)
   }
   console.log(`Directional grip and single motor pulses matched ${cars.length*4} vehicle contacts with damage on and off`)
+
+  for(const car of cars)for(const first of [-1,1])for(const damage of [false,true])for(const strongerFirst of [true,false]){
+    const sim=new Drive(monza,car,{race:true,wet:false,damage})
+    sim.rivals.length=2
+    sim.traffic=[...sim.rivals,sim.player]
+    for(const [index,rival] of sim.rivals.entries()){
+      const side=index?-first:first
+      const approach=index?(strongerFirst?8:15):18
+      Object.assign(rival,{distance:0,side:side*(car.width-0.04),speed:60,plan:2,target:side*car.width,sideSpeed:-side*approach})
+    }
+    Object.assign(sim,{clock:1,speed:60,lat:2*first,started:true})
+    sim.updateOpponents(1/120)
+    const early=sim.damage.priorContacts.at(-1).contact,late=sim.damage.contact
+    const label=`${car.name} simultaneous impacts first ${first} damage ${damage} strongerFirst ${strongerFirst}`
+    assert(Math.min(early.speed,late.speed)>=15&&early.right*late.right<0,label)
+    assert.equal(early.speed>late.speed,strongerFirst,label)
+    const pulse=drivingPulse(sim,{},now,1)
+    assert((pulse.weak-pulse.strong)*(strongerFirst?early:late).right>0,label)
+    assert.equal(Math.max(pulse.strong,pulse.weak),1,label)
+  }
+  console.log(`Stronger side selected before clipping grip levels in ${cars.length*8} double impacts`)
 
   async function queuedCollision(mode,wait){
     const sim={started:true,speed:17,clock:0,impact:0,resetSerial:1,wheels:[]}
@@ -502,6 +555,101 @@ try{
     await new Promise(resolve=>setImmediate(resolve))
   }
   console.log('A delayed driver rejection never repeats an expired collision or suppresses a fresh one')
+
+  for(const delay of [120,121,600])for(const pedal of [6,7]){
+    let refuse
+    const sent=[]
+    pad.buttons[pedal].value=0.8
+    pad.vibrationActuator={effects:['trigger-rumble','dual-rumble'],playEffect(type,settings){
+      sent.push([type,settings.duration])
+      if(sent.length===1)return new Promise(resolve=>{refuse=resolve})
+      return Promise.resolve('complete')
+    }}
+    const wheel={load:3000,staticLoad:3000,abs:pedal===6,tc:pedal===7}
+    const sim={speed:20,brake:pedal===6?0.8:0,throttle:pedal===7?0.8:0,started:true,clock:0,wheels:[wheel]}
+    now+=160;poll(()=>{});feedback(sim)
+    const start=now
+    assert.equal(sent[0][0],'trigger-rumble')
+    wheel.abs=wheel.tc=false
+    pad.buttons[pedal].value=0
+    for(let elapsed=60;elapsed<delay;elapsed+=60){
+      now=start+elapsed;sim.clock=elapsed/1000;poll(()=>{});feedback(sim)
+    }
+    now=start+delay;refuse('not-supported')
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(sent.length,delay===120?2:1)
+    if(delay===120)assert.deepEqual(sent[1],['dual-rumble',sent[0][1]])
+    now+=20;sim.clock=(delay+20)/1000;sim.impact=0.9
+    poll(()=>{});feedback(sim)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(sent.at(-1),['dual-rumble',110])
+  }
+  console.log('ABS and TC fallback stop after 120 ms while fresh collision requests continue')
+
+  if(process.argv.includes('--barriers')){
+    const {Scene,Texture}=await import('three')
+    const {paddedBarrier}=await import('./surface.js')
+    const {scrapeContact}=await import('./scrape.js')
+    const noop=()=>{},gradient=()=>({addColorStop:noop})
+    const createImageData=(width,height)=>({data:new Uint8ClampedArray(width*height*4)})
+    const context=new Proxy({createImageData,createLinearGradient:gradient,createRadialGradient:gradient,measureText:()=>({width:21})},{get:(object,key)=>object[key]??noop})
+    document.createElement=()=>({getContext:()=>context})
+    const {trackside}=await import('./trackside.js')
+    for(const id of ['US5','US9']){
+      const path=route(tracks.find(track=>track.id===id))
+      const boards=Array.from({length:id==='US9'?4:5},()=>new Texture())
+      trackside(new Scene(),path,{quality:0.8,wet:false},boards)
+      let soft=0,hard=0,light=0,clear=0
+      for(const side of [-1,1])for(let index=0;index<path.count;index+=3){
+        const sim=new Drive(path,gt3,{assist:false,stability:true,wet:false,damage:true})
+        sim.totalIndex=index;sim.reset(true)
+        const {margin}=wallClearance(path,gt3,sim.index,0,side,0)
+        const distance=side*(margin-0.003)-sim.side
+        sim.x+=distance*sim.road.rx;sim.z+=distance*sim.road.rz
+        sim.started=true;sim.speed=15;sim.lat=side*6
+        sim.tick(1/120,{throttle:0,brake:0,steer:0,hand:false})
+        const hit=sim.damage.contact,pulse=drivingPulse(sim,{},0,1)
+        const label=`${id} segment ${index} side ${side}`
+        if(!hit?.wall||sim.impact<=0.08){
+          assert(!pulse?.source.includes('碰撞'),label)
+          if(hit?.wall)light++
+          else clear++
+          continue
+        }
+        const padded=paddedBarrier(path,hit.pose.wallStation,hit.pose.side)
+        assert.equal(pulse?.duration,padded?146:110,label)
+        assert.equal(pulse.source.includes('缓冲墙'),padded,label)
+        assert((pulse.weak-pulse.strong)*hit.right>0,label)
+        if(padded)soft++
+        else hard++
+      }
+      assert(soft>0&&hard>0,id)
+      console.log(`${id} physical contact checks: ${soft} padded, ${hard} rigid, ${light} below threshold, ${clear} clear`)
+      let scrapes=0,reverse=0,softScrapes=0
+      for(const sign of [-1,1])for(let index=0;index<path.count;index+=11)for(const heading of [-0.25,0,0.25,Math.PI])for(const speed of [28,-9]){
+        const road=path.get(index),progress=index*path.step
+        const {margin}=wallClearance(path,gt3,index,0,sign,heading)
+        const sim={speed,reversing:speed<0,side:sign*(margin-0.003),road,yaw:road.yaw+heading,yawRate:0,lat:0,progress,path,car:gt3}
+        const hit=scrapeContact(sim)
+        const label=`${id} scrape ${index} heading ${heading} flank ${sign} speed ${speed}`
+        assert(hit,label)
+        const dry=drivingPulse(sim,{},0,1),wet=drivingPulse({...sim,settings:{wet:true}},{},0,1)
+        assert.equal(dry?.source,'擦墙',label)
+        assert.equal(wet?.source,'擦墙',label)
+        assert((dry.weak-dry.strong)*hit.pan>0,label)
+        assert((dry.simpleDuration-61)*hit.pan>0,label)
+        assert(Math.abs(wet.weak-dry.weak*0.64)<1e-6,label)
+        const padded=paddedBarrier(path,progress+hit.station,sign)
+        const expected=1.13*Math.sqrt(Math.min(1,Math.abs(hit.sliding)/47))*(padded?0.68:1)
+        assert(Math.abs(dry.weak+dry.strong-expected)<1e-6,label)
+        if(padded)softScrapes++
+        if(sign*hit.pan<0)reverse++
+        scrapes++
+      }
+      assert(softScrapes>0&&reverse>0,id)
+      console.log(`${id} ${scrapes} dry/wet scrape pairs, ${softScrapes} padded and ${reverse} facing backwards`)
+    }
+  }
 }finally{
   for(const [name,descriptor] of descriptors){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

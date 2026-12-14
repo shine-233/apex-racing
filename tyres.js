@@ -1,6 +1,6 @@
 import {clamp,wrap} from './catalog.js'
 import {electricDemand,hybridDemand,distributePower,accountPower,motorWheelPower} from './energy.js'
-import {transmission,boostFactor,frontDrive,drivenSlip,rearCoupling} from './transmission.js'
+import {transmission,boostFactor,frontDrive,drivenSlip,rearCoupling,rallySpin} from './transmission.js'
 import {brakeSystem,brakeCapacity,brakeCooling} from './brakes.js'
 import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
 import {shelter} from './weather-cover.js'
@@ -200,13 +200,14 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   const clutch=sim.gear===1||!(setup.rallyDiff&&torque||setup.gearbox==='mp4'||setup.gearbox==='lotus')
   const floor=car.cyl?0.114+(clutch?throttle*(torque?0.414:0.319):0):0
   const motorFraction=car.finalDrive?speed*car.finalDrive*30/(Math.PI*car.wheels[0][2]*car.rpm):0
-  const desired=car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse?speed/14:speed/topSpeed))
+  const shaftSpeed=setup.rallyDiff&&!reverse&&sim.speed>=0?speed+rallySpin(sim):speed
+  const desired=car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse?speed/14:shaftSpeed/topSpeed))
   sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
   const shift=sim.shift>0?setup.shiftTorque:1
   if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)*shift
   if(sim.energy){sim.energy.share=0;sim.energy.frontSplit=sim.energy.road?.shared?setup.drivenFront:0}
   if(reverse){
-    if(setup.gearbox==='mp4')boostFactor(sim,dt,0)
+    if(setup.turbo)boostFactor(sim,dt,0)
     return -car.mass*4.2*throttle*clamp((12-speed)/2)*(1-driveLoss)
   }
   const coast=car.mass*(car.id===11?0.145+sim.rev*0.502:0.20+sim.rev*0.78)*clamp(speed/6)*(1-throttle)**2
@@ -1078,7 +1079,7 @@ export function canHoldSlope(sim,slope,handOnly){
   return support>0&&support>=gravity*sim.car.mass*1.034*slope
 }
 
-function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare){
+function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare,axleShare){
   const {setup,settings}=sim
   const {steer,arm,offset}=wheel
   const longitudinalGrip=brakeGrip(sim,wheel,brake)
@@ -1098,7 +1099,7 @@ function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare)
   const lateral=clamp(support-lateralSlip,-1,1)
   const driveLimit=settings.stability?Math.sqrt(Math.max(0.046,1-lateral*lateral*0.952)):0.994
   const electric=sim.energy?.type==='EV'
-  const availablePower=sim.energy&&(drive>0||electric&&drive<0)?motorWheelPower(sim,wheel):Infinity
+  const availablePower=sim.energy&&(drive>0||electric&&drive<0)?motorWheelPower(sim,wheel,axleShare):Infinity
   if(availablePower<Infinity){
     const direction=Math.sign(drive)
     const limit=availablePower/Math.max(1,direction*rolling,direction*wheel.rimSpeed)
@@ -1396,22 +1397,23 @@ export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slop
   const coast=clamp(1-sim.throttle/0.12)
   const anticipation=authority*0.68*coast*coast*(3-2*coast)
   const rearRelief=rearBrakeRelief(sim,brake,hand)
+  const rearEngagement=rearCoupling(setup,hand)
   for(let axle=0;axle<2;axle++){
     const leftWheel=wheels[2*axle],rightWheel=wheels[2*axle+1]
-    const requested=force*(axle?(1-drivenFront)*rearCoupling(setup,hand):drivenFront)
+    const requested=force*(axle?(1-drivenFront)*rearEngagement:drivenFront)
     const split=driveSplit(setup,leftWheel,rightWheel,requested*sim.speed<0)
     const brakeLoad=braking*(axle?1-bias:bias)*0.5
     const imbalance=anticipation?brakeImbalance(sim,leftWheel,rightWheel,brakeLoad):0
     const release=clamp(correction*(axle?0.47:0.16)+anticipation*imbalance,-0.72,0.72)
     const relief=axle?rearRelief:0
-    wheelForces(sim,dt,leftWheel,sim.energy?.traction?.[2*axle]??requested*split,brakeLoad,hand,relief+(1-relief)*Math.max(0,-release),serviceShare)
-    wheelForces(sim,dt,rightWheel,sim.energy?.traction?.[2*axle+1]??requested*(1-split),brakeLoad,hand,relief+(1-relief)*Math.max(0,release),serviceShare)
+    wheelForces(sim,dt,leftWheel,sim.energy?.traction?.[2*axle]??requested*split,brakeLoad,hand,relief+(1-relief)*Math.max(0,-release),serviceShare,split)
+    wheelForces(sim,dt,rightWheel,sim.energy?.traction?.[2*axle+1]??requested*(1-split),brakeLoad,hand,relief+(1-relief)*Math.max(0,release),serviceShare,1-split)
   }
   if(hand&&Math.abs(sim.speed)+Math.abs(sim.lat)+Math.abs(sim.yawRate)<1e-5)parkedRearGrip(sim,point,grade,hand)
   const moving=clamp((Math.abs(sim.speed)-0.3)/2.5)
   sim.steeringTorque*=moving/setup.steeringRatio
   sim.steeringPull=clamp(moving*sim.steeringPull/(0.08*wheels[0].staticLoad),-1,1)
-  if(sim.energy)accountPower(sim,dt)
+  if(sim.energy)accountPower(sim,dt,rearEngagement)
   for(const wheel of wheels){
     heat(sim,dt,wheel)
     forward+=wheel.forceLong;right+=wheel.forceLat

@@ -269,7 +269,11 @@ function resume(){
   endAdjustment();paused=false;disconnected=false;dialog.close();lag=0
   if(settings.sound)soundOn()
 }
-function toast(message,duration=2200){text('toast',message);alertUntil=performance.now()+duration}
+let splitAlertLap=0
+function toast(message,duration=2200,splitLap=0){
+  splitAlertLap=splitLap
+  text('toast',message);alertUntil=performance.now()+duration
+}
 function start(practiceTarget){
   if(loading||sim||graphicsLost)return
   if(inspecting)inspect(false)
@@ -499,14 +503,15 @@ function drawRace(elapsed){
     const target=goal&&!goal.passed?`${sim.progress<track.length&&goal.distance>=track.length?'跨线目标':'目标'} ${sim.practiceLabel} · ${Math.ceil(goal.distance-sim.progress)} m`:''
     text('hint',target?`${target}　·　按 W 或 RT 起步`:'按 W 或 RT 起步　·　A / D 转向　·　Esc 暂停')
   }else text('hint',Math.cos(yaw-point.yaw)<-0.38?'逆向行驶　·　R 复位':'')
-  if(performance.now()>alertUntil)text('toast','')
+  if(performance.now()>alertUntil||splitAlertLap&&(!sim.valid||sim.lap!==splitAlertLap))text('toast','')
   telemetry();drawMap(get('map'),track,true,sim)
 }
 let last=performance.now()
 function frame(now){
   const elapsed=paused?0:clamp((now-last)/1000,0,0.15);last=now
   if(graphicsLost||renderer.getContext().isContextLost()){requestAnimationFrame(frame);return}
-  const input=poll(action,sim?.car??car)
+  const availableSteps=sim&&!paused&&!loading&&!photographing?Math.floor((lag+elapsed+1e-10)*120):0
+  const input=poll(action,sim?.car??car,availableSteps)
   if(!loading){
     if(photographing){if(dirty)drawPhoto()}
     else if(!sim){
@@ -526,7 +531,7 @@ function frame(now){
         keys.consumeHandbrake(input)
         if(!settings.race&&sim.started){
           const split=recordTimeSplit(sim)
-          if(split)toast(split)
+          if(split)toast(split,2200,sim.lap)
         }
         sim.path.deposit?.(sim);lag=Math.max(0,lag-1/120)
       }
@@ -587,7 +592,7 @@ function events(){
     <p>多挡车型按 E 升挡、Q 降挡，也可在手柄设置中绑定拨片。换挡成功后保持手动控制 2.5 秒，期间仍有转速保护。</p>
     <b>成绩规则</b><p>起步开始计时。复位或超出路面 1.3 米会使本圈失效，下一圈恢复。三圈竞速按冲线名次结算，参考线红色段提示制动。最佳成绩保存在本浏览器。</p>
     <b>计时挑战</b><p>游戏按里程将赛道等分成三段，分段用时与本场最佳有效圈的对应段比较。暂停后可查看分段成绩。弯道练习从目标前约 180 米起步，首次通过起点后才记录完整圈速。</p>
-    <b>竞速小地图</b><p>蓝色箭头代表你，周围的短弧指示近车方位。蓝旗时，蓝边标出从后方接近的快车。黄旗或慢行警示期间，黄边标出赛道上停住或缓慢移动的车辆。</p><p>橙色实点表示对手与你相差不到一圈，紫色上三角表示对手领先你至少一圈，浅蓝下三角表示对手落后你至少一圈，灰色空心环表示对手已冲线。排名表沿用这些标记。</p>
+    <b>竞速小地图</b><p>蓝色箭头代表你，周围的短弧指示近车方位。蓝旗时，蓝边标出从后方接近的快车。黄旗或慢行警示期间，黄边标出赛道上停住或缓慢移动的车辆。</p><p>橙色实点表示同圈争位的对手。接近套圈或已套圈时，紫色上三角表示对手领先，浅蓝下三角表示对手落后。灰色空心环表示对手已冲线。暂停排名表会标明具体圈差。</p>
     <b>建模依据</b><p>${cars.filter(item=>hasSpecialBody(item.id)).length} 台车采用专属曲面，其余按类别共用车身。尺寸为建模输入，三角面数只表示网格密度。蒙扎按 5,793 米圈长和若干公开弯道半径设计。车身与赛道均未经实测点云校准。</p>
     <p>拉古纳塞卡与沃特金斯格伦地面高程来自 USGS 3DEP。地图数据 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" style="color:inherit">© OpenStreetMap contributors</a>，衍生数据按 ODbL 随源码开放。</p>
     <b>驾驶模型</b><p>每秒计算 120 次四轮接地力。路面积胶在干地提高抓地力，湿地会变滑。GT3 RS 尾翼自动减阻或辅助重刹。碰撞可能导致变形、动力与抓地力下降。动力、摩擦和声音未经实车标定。</p><p>使用 Three.js 渲染，许可随单文件内嵌。湿地反射采用屏幕空间光线追踪，精细档通过简化几何求交补充部分画面外的车辆倒影。未使用全场景硬件光追。</p>`))

@@ -846,7 +846,10 @@ async function unitDiagnostics(){
   assert(Math.abs(report.inputs.steer.meanOffset+0.02)<1e-6)
   assert(report.vibration.dualRumble&&report.vibration.pulse&&report.vibration.reset)
   const motorHistory={'dual-rumble':{complete:2,rejected:0,timeout:0,preempted:0,recovered:0}}
-  const snapshot=controllerReport({...stats,motorHistory},migrated.profile,sensor)
+  const lastMotorTiming={totalMs:45,routeMs:45,fallbackWaitMs:0}
+  const snapshot=controllerReport({...stats,motorHistory,lastMotorTiming},migrated.profile,sensor)
+  lastMotorTiming.totalMs++
+  assert.deepEqual(snapshot.vibration.lastTiming,{totalMs:45,routeMs:45,fallbackWaitMs:0})
   motorHistory['dual-rumble'].complete++
   assert.equal(snapshot.vibration.responses['dual-rumble'].complete,2)
   assert.equal(report.vibration.triggerRumble,false)
@@ -1256,7 +1259,15 @@ async function unitDiagnostics(){
   assert.equal(scrape.source,'擦墙');assert(scrape.weak>scrape.strong)
   assert.equal(slide({side:9.1}),null)
   assert.equal(slide({speed:0}),null)
-  assert.equal(slide({side:-9.48}).weak,scrape.weak)
+  const oppositeScrape=slide({side:-9.48})
+  assert.equal(oppositeScrape.strong,scrape.weak)
+  assert.equal(oppositeScrape.weak,scrape.strong)
+  assert.equal(oppositeScrape.simpleDuration,43)
+  assert.equal(scrape.simpleDuration,79)
+  const paddedRail={...road,wallInsetRight:0.57}
+  const paddedScrape=slide({side:9.48-0.57,path:{step:2,get:()=>paddedRail}})
+  assert.equal(paddedScrape.duration,scrape.duration)
+  assert(Math.abs(paddedScrape.weak-0.68*scrape.weak)<1e-6)
   assert(slide({speed:15}).weak<scrape.weak)
   assert(slide({settings:{wet:true}}).weak<scrape.weak)
   assert.equal(slide({impact:0.85}).source,'碰撞')
@@ -2367,7 +2378,10 @@ async function diagnostics(){
     assert.equal(await page.evaluate(()=>window.pulses.length),4)
     await page.click('#sensorPanel summary')
     await page.waitForFunction(()=>!document.querySelector('#captureSensors').disabled)
-    const {responses,lastCommand}=(await saveReport()).vibration
+    const {responses,lastCommand,lastTiming}=(await saveReport()).vibration
+    assert(lastTiming.routeMs>=0&&lastTiming.fallbackWaitMs>=0)
+    assert.equal(lastTiming.totalMs,lastTiming.routeMs+lastTiming.fallbackWaitMs)
+    assert.match(await text('#diagnostics'),/回退前等待 \d+ 毫秒/)
     assert.deepEqual(lastCommand,{type:'pulse',source:'试振',duration:250,strength:0.6,recovered:true})
     assert.match(await text('#diagnostics'),/试振，250 毫秒，回退至单马达 60%/)
     assert.deepEqual(responses['dual-rumble'],{complete:2,rejected:1,timeout:1,preempted:1,recovered:0})
@@ -2458,7 +2472,9 @@ async function diagnostics(){
     await page.waitForFunction(()=>document.querySelector('#padNote').textContent.includes('已改用握把双马达'))
     await page.click('#sensorPanel summary')
     await page.waitForFunction(()=>!document.querySelector('#captureSensors').disabled)
-    const {responses:triggerResponses,lastCommand:recoveredTrigger}=(await saveReport()).vibration
+    const {responses:triggerResponses,lastCommand:recoveredTrigger,lastTiming:triggerTiming}=(await saveReport()).vibration
+    assert(triggerTiming.routeMs>=0&&triggerTiming.fallbackWaitMs>=0)
+    assert.equal(triggerTiming.totalMs,triggerTiming.routeMs+triggerTiming.fallbackWaitMs)
     assert.deepEqual(recoveredTrigger,{...await page.evaluate(()=>window.triggerCommands.at(-1)),source:'ABS',recovered:true})
     assert(!('leftTrigger' in recoveredTrigger))
     assert.deepEqual(triggerResponses['trigger-rumble'],{complete:2,rejected:2,timeout:0,preempted:0,recovered:0})
@@ -2474,14 +2490,15 @@ async function diagnostics(){
     assert.deepEqual(previews,[
       '路肩','草地','缓冲区','换挡','轮圈受损','悬架触底','ABS','牵引力控制','抱死','滑移','水膜','擦墙','碰撞',
       '胎面磨平','胎面泥沙','轮胎失压','轮圈冲击','制动盘水膜','制动热衰减','倒车牵引力控制',
-      '坡底增载','坡顶卸载','转向回正','向左跑偏','向右跑偏','左侧碰撞','右侧碰撞','DRS 就绪','方向盘打满','植草砖',
+      '坡底增载','坡顶卸载','转向回正','向左跑偏','向右跑偏','左侧碰撞','右侧碰撞','缓冲墙碰撞','DRS 就绪','方向盘打满','植草砖',
       '砂石','稳定辅助减压','起步空转','恢复抓地','车轮落地','前轮侧滑','后轮侧滑'
     ])
     for(const source of previews){
       const count=await page.evaluate(()=>window.triggerCommands.length)
       const effect=await previewEffect(source)
       assert.equal(await page.evaluate(()=>window.triggerCommands.length),count+1,source)
-      assert(effect.duration>0&&effect.duration<=110,source)
+      if(source==='缓冲墙碰撞')assert.equal(effect.duration,146)
+      else assert(effect.duration>0&&effect.duration<=110,source)
       assert(Math.max(effect.strongMagnitude,effect.weakMagnitude)>0,source)
       assert((await text('#padNote')).includes(`模拟${source}`),source)
     }
@@ -2491,6 +2508,8 @@ async function diagnostics(){
     assert(leftHit.strongMagnitude>leftHit.weakMagnitude)
     assert.equal(leftHit.strongMagnitude,rightHit.weakMagnitude)
     assert.equal(leftHit.weakMagnitude,rightHit.strongMagnitude)
+    const paddedHit=await previewEffect('缓冲墙碰撞')
+    assert(paddedHit.strongMagnitude<leftHit.strongMagnitude&&paddedHit.weakMagnitude<rightHit.weakMagnitude)
     const rimStrike=await previewEffect('轮圈冲击')
     assert.equal(rimStrike.duration,34);assert(rimStrike.strongMagnitude>rimStrike.weakMagnitude)
     assert.equal((await previewEffect('坡底增载')).duration,86)
@@ -2583,6 +2602,7 @@ async function diagnostics(){
     assert.doesNotMatch(await text('#diagnostics'),/最近完成的振动请求/)
     const reconnectedMotor=(await saveReport()).vibration
     assert.equal(reconnectedMotor.lastCommand,undefined)
+    assert.equal(reconnectedMotor.lastTiming,undefined)
     assert.deepEqual(reconnectedMotor.responses,{})
     assert.equal((await saveReport(true)).vibration.lastCommand.source,'ABS')
     await page.evaluate(async()=>{

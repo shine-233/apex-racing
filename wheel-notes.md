@@ -187,6 +187,7 @@ M3 和 CT5-V 按媒体试车的打孔碳陶瓷制动盘绘制。IONIQ 5 N 使用
 |Golf GTI|Bridgestone Potenza S005|91Y +|
 |Cooper S|Pirelli Cinturato P7|89Y ★|
 |Corolla|Dunlop SP Sport 5000|88V M+S|
+|Fit Sport|Firestone FR740|83H|
 
 RS 6 Avant 对应[奥迪公布的 630 马力 performance 版](https://www.audi.com/en/the-audi-rs-6-avant-and-the-new-audi-rs-6-avant-performance-12345/dynamic-power-meets-expressive-design-the-audi-rs-6-avant-performance-12346)。按 305 公里时速对应的 RS Dynamic Plus 套件选择前 440 和后 370 毫米碳陶盘及红色卡钳。依据[悬架和轮组资料](https://www.audi.com/en/the-audi-rs-6-avant-and-the-new-audi-rs-6-avant-performance-12345/suspension-12352)，采用前十活塞和哑黑 22 英寸五组 Y 形轻量化轮圈，配 Continental SportContact 7 285/30 ZR22。[媒体试车](https://www.caranddriver.com/audi/rs6-avant)标注 101Y。前后盘厚、后卡钳活塞数和轮辐的切削截面为估算。
 
@@ -210,7 +211,9 @@ GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.
 
 [小米 SU7 Ultra](https://www.xiaomiev.com/ultra) 采用赛道套装的 21 英寸 U 形锻造轮圈、倍耐力 P ZERO TROFEO RS 半热熔胎与前六后四活塞制动卡钳。官网说明半热熔胎需另行安装。五组轮辐、深灰色轮圈、黄线和黄色卡钳参考[原厂制动系统展示图](https://s1.xiaomiev.com/activity-outer-assets/0328/images/su7_ultra_20250227/pc/23-1.jpg)。轮辐截面、饰线宽度、前后轮尺寸及制动盘直径沿用程序估算。主沟和切槽与 Taycan 的 Trofeo RS 共享程序轮廓，未取得小米专用版本胎模。
 
-GR Yaris Rally1、Impreza WRC、Quattro S1 和 Delta Integrale 采用 16 或 18 英寸密辐轮圈及铺装路面胎。CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车型资料](https://www.hyundai-n.com/en/models/n/ioniq-5-n.do)列明 IONIQ 5 N 使用 Pirelli P-Zero 275/35R21，[2025 年规格表](https://www.caranddriver.com/hyundai/ioniq-5-n/specs/2025/hyundai_ioniq-5-n_hyundai-ioniq-5-n_2025)给出的前后轮距为 65.6 和 65.8 英寸。
+四辆拉力车模型和制动热模型共用 `brakes.js` 的盘径。[2001 Impreza WRC 铺装版](https://rallycars.com/cars/subaru-impreza-wrx-turbo-competition-version-2001-tarmac-spec-wrc-car/myspecs/)使用 8 × 18 英寸轮圈、前 368 后 310 毫米通风盘，卡钳前六后四活塞。[1990 Delta Integrale 16V 铺装版](https://rallycars.com/cars/lancia-delta-integrale-car/lancia-delta-integrale-16v-competition-version-tarmac-spec-1990/myspecs/)使用 9 × 17 英寸轮圈、常用前 332 后 282 毫米通风盘，卡钳前四后两活塞。两车胎规分别按 225/40 R18 和 235/40 R17 估算。[1985 Quattro S1 资料](https://www.supercars.net/blog/1985-audi-sport-quattro-s1/)列出 9 × 16 英寸轮圈及前后四活塞卡钳，游戏沿用估算的 235/45 R16 铺装胎和前 310 后 290 毫米通风盘。盘厚按前 35 后 29 毫米估算。
+
+CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车型资料](https://www.hyundai-n.com/en/models/n/ioniq-5-n.do)列明 IONIQ 5 N 使用 Pirelli P-Zero 275/35R21，[2025 年规格表](https://www.caranddriver.com/hyundai/ioniq-5-n/specs/2025/hyundai_ioniq-5-n_hyundai-ioniq-5-n_2025)给出的前后轮距为 65.6 和 65.8 英寸。
 
 [蔚来 EP9 技术资料](https://www.nio.com/en_US/ep9-experience)列明 320/705 R19 赛道光头胎、13 × 19 英寸碳纤维镶件轮圈和 295/35 R21 展示胎。游戏采用赛道轮组，按开局天气安装干胎或雨胎。前后制动器按 Alcon 六活塞卡钳和 408 × 40、408 × 36 毫米碳陶瓷盘建模。轮距取前 1,860、后 1,825 毫米。轮辐分叉、五件碳纤维嵌片、轮距、雨胎尺寸及排水纹均为估算。
 
@@ -267,6 +270,8 @@ Golf GTI 的 235/35 R19 91Y + 胎纹参考[普利司通 Potenza S005](https://ti
 MINI Cooper S 的 215/40 R18 89Y ★ 胎纹参考[倍耐力 Cinturato P7](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/cinturato-p7)的[正面](https://tyre24.pirelli.com/dynamic_engine/assets/global/cinturato-P7-front-1505470083073.jpg)和[局部特写](https://tyre24.pirelli.com/staticfolder/Tyre/resources/gfx/v2/product-details/cinturato_P7_base.png)。主沟沟底宽度取 5、8、9、4 毫米。两侧胎肩各有 68 组宽槽与折角细槽，外肩宽槽和外侧主沟之间留有连续胎肋。两款轮胎的沟底宽度、槽数和槽位均为外观估计。图片没有注明车辆配套规格。
 
 Corolla 的 225/40 R18 88V 参考 [SimpleTire 的 Dunlop SP Sport 5000 规格及产品照片](https://simpletire.com/brands/dunlop-tires/sp-sport-5000)。两侧胎肩各 64 组宽窄交错切槽，中央胎肋布置 128 条斜槽。主沟沟底宽度取 5、5.5、5.5、5 毫米，中间两道轻微弯折的主沟简化成直沟。这些尺寸与切槽数量按图片估计，产品照片未注明配套车型。
+
+2020 Fit Sport 的 185/55 R16 83H 四季胎按车型规格选择 [Firestone FR740](https://simpletire.com/brands/firestone-tires/fr740)，尚未确认该批次的原配品牌。页面给出新胎沟深 9，按美制 9/32 英寸换算为 7.144 毫米。根据胎面图估算四道直沟沟底宽 5.5、4.5、4.5、5.5 毫米，每周 72 组宽窄间隔的横槽，两肩花纹相差半组，另有细长纵槽和交错刀槽。弯折的主沟简化为直沟。
 
 ## 模型与物理的衔接
 

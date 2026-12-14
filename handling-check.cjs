@@ -1319,10 +1319,12 @@ for(const id of [36,44,45,46,52,53,54])assert.equal(new Drive(path,cars[id],{}).
 for(const car of cars)for(const wet of [false,true]){
   const sim=new Drive(path,car,{wet})
   for(const wheel of sim.wheels){
-    const capacity=sim.setup.brakes.capacity*(wheel.front?1.09:0.88)
+    const disc=sim.setup.brakes.discs?.[wheel.front?0:1]
+    const area=disc?(disc/(wheel.front?370:330))**2:1
+    const capacity=sim.setup.brakes.capacity*(wheel.front?1.09:0.88)*area
     const ambient=sim.setup.roadTemperature
     const initial=540
-    const expected=(initial-ambient)*16+6.8e-9*((initial+273.15)**4-(ambient+273.15)**4)
+    const expected=area*((initial-ambient)*16+6.8e-9*((initial+273.15)**4-(ambient+273.15)**4))
     Object.assign(wheel,{brakeTemp:initial,temperature:ambient})
     heat(sim,1/120,wheel)
     const removed=(initial-wheel.brakeTemp)*capacity
@@ -1410,7 +1412,7 @@ function repeatedBraking(car,frequency,wet){
   return [peak,wheel.brakeTemp,wheel.temperature,wheel.gasTemp,wheel.pressureKPa]
 }
 let thermalDifference=0
-for(const id of [1,12,16,33,39,56])for(const wet of [false,true]){
+for(const id of [1,12,16,33,39,40,41,42,43,56])for(const wet of [false,true]){
   const fine=repeatedBraking(cars[id],240,wet)
   for(const frequency of [60,120]){
     const values=repeatedBraking(cars[id],frequency,wet)

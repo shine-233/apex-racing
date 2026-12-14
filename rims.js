@@ -1,5 +1,6 @@
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
+import {rallyDiscs} from './brakes.js'
 import {roadChannels,roadTyre} from './roadTyre.js'
 import {wheelBrake} from './wheelBrake.js'
 import {driveNut,formulaChannels,spokeGeometry} from './slick.js'
@@ -165,10 +166,10 @@ const profiles={
   37:{inch:[19,19],breadth:[9,10],disc:[348,345],spokes:5,shape:'twin',bolts:5,finish:0x656975,caliper:0xb01118,drilled:false},
   38:{inch:[17,17],breadth:[7,9],disc:[298,303],spokes:7,shape:'forged',bolts:5,finish:0xe1e3df,caliper:0x55565c,drilled:false,pairedSlots:6},
   39:{inch:[17,17],breadth:[7,7],disc:[279,279],pistons:[2,2],spokes:8,shape:'solid',bolts:4,finish:0x676e77,caliper:0x7b8084,drilled:false,solidRear:true},
-  40:{inch:[18,18],disc:[370,330],pistons:[4,4],spokes:15,shape:'rally',bolts:5,finish:0xa9abae,caliper:0x535253,drilled:false},
-  41:{inch:[18,18],disc:[366,310],pistons:[6,4],spokes:10,shape:'rally',bolts:5,finish:0xb4934a,caliper:0x7f7770,drilled:false},
-  42:{inch:[16,16],disc:[310,290],pistons:[4,4],spokes:12,shape:'rally',bolts:5,finish:0xf3f1e7,caliper:0x756454,drilled:false},
-  43:{inch:[16,16],disc:[305,280],pistons:[4,2],spokes:16,shape:'disc',bolts:4,finish:0xe8e7dd,caliper:0x54504a,drilled:false},
+  40:{inch:[18,18],disc:rallyDiscs[40],pistons:[4,4],spokes:15,shape:'rally',bolts:5,finish:0xa9abae,caliper:0x535253,drilled:false},
+  41:{inch:[18,18],breadth:[8,8],disc:rallyDiscs[41],pistons:[6,4],spokes:10,shape:'rally',bolts:5,finish:0xb4934a,caliper:0x7f7770,drilled:false},
+  42:{inch:[16,16],breadth:[9,9],disc:rallyDiscs[42],pistons:[4,4],spokes:12,shape:'rally',bolts:5,finish:0xf3f1e7,caliper:0x756454,drilled:false},
+  43:{inch:[17,17],breadth:[9,9],disc:rallyDiscs[43],pistons:[4,2],spokes:16,shape:'disc',bolts:4,finish:0xe8e7dd,caliper:0x54504a,drilled:false},
   44:{inch:[19,20],breadth:[9.5,10.5],disc:[399,381],spokes:5,shape:'milled',bolts:5,finish:0x34373b,caliper:0xb69351},
   45:{inch:[22,22],disc:[440,370],thick:[40,30],pistons:[10,4],spokes:5,shape:'avant',bolts:5,finish:0x343539,caliper:0xac222a},
   46:{inch:[19,19],breadth:[10,11],disc:[399,371],spokes:10,shape:'solid',bolts:5,finish:0x444549,caliper:0xb89154},

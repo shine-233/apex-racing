@@ -36,6 +36,14 @@ async function checkVanes(){
     for(const {id} of cars)for(const front of [true,false]){
       if([1,2,4].includes(id))continue
       const {spec,rotor,thickness,drum,vented,carbonVents,...options}=brakePackage(id,front)
+      if(id>=40&&id<=43){
+        const [diameter,breadth,frontDisc,rearDisc,frontCount,rearCount]=[[18,null,370,330,4,4],[18,8,368,310,6,4],[16,9,310,290,4,4],[17,9,332,282,4,2]][id-40]
+        assert.equal(spec.inch[front?0:1],diameter)
+        if(breadth)assert.equal(spec.breadth[front?0:1],breadth)
+        assert.equal(rotor,(front?frontDisc:rearDisc)/2000)
+        assert.equal(options.pistonCount,front?frontCount:rearCount)
+        assert.equal(vented,true)
+      }
       if(drum)continue
       const count=!vented||carbonVents?0:options.competition||options.pairedSlots?48:options.dimpled?50:options.drilled?56:rotor>=0.16?44:36
       samples.push([id,rotor,thickness,count,{...options,front,vented,carbonVents,barrel:spec.inch[front?0:1]*0.0127-0.017}])
@@ -504,7 +512,14 @@ async function checkDistant(){
       assert.ok(Math.abs(shoulder-width/2)<0.000016,car.name+' compressed shoulder width')
       assert.ok(Math.abs(tyre.boundingBox.max.z-radius)<0.000016)
       if(car.id===33)assert.ok(Math.abs(tyre.boundingBox.max.z-(front?0.35025:0.3672))<0.000016)
-      const {condition,drainage,dirt,footprint,compound,deformation,shoulders}=casing.userData
+      const {condition,drainage,dirt,footprint,compound,deformation,shoulders,spokeSweep}=casing.userData
+      assert.equal(spokeSweep.value,0)
+      pivot.userData.updateWheel({rimSpeed:-radius*180})
+      assert.ok(Math.abs(spokeSweep.value-0.5)<1e-7)
+      pivot.userData.updateWheel({rimSpeed:(radius-0.02)*25,rollingRadius:radius-0.02})
+      assert.ok(Math.abs(spokeSweep.value-25/720)<1e-7)
+      pivot.userData.updateWheel({rimSpeed:0,rollingRadius:radius-0.02})
+      assert.equal(spokeSweep.value,0)
       tyres.add(condition.value)
       const surface={...ShaderLib.standard,uniforms:{}},depth={...ShaderLib.depth,uniforms:{}}
       casing.onBeforeCompile(surface)
@@ -558,6 +573,7 @@ async function checkDistant(){
         else if(car.id===54)assert.deepEqual(widths,[10000,9500,8500,7500])
         else if(car.id===56)assert.deepEqual(widths,[9000,9000,8000,9000])
         else if(car.id===57)assert.deepEqual(widths,[5000,8000,9000,4000])
+        else if(car.id===58)assert.deepEqual(widths,[5500,4500,4500,5500])
         else if(car.id===59)assert.deepEqual(widths,[5000,5500,5500,5000])
         else assert.deepEqual(widths,offsets.map(()=>[34,38,52].includes(car.id)?9000:6000))
         assert.equal(layout.y,0)
@@ -755,6 +771,7 @@ async function check(){
      dust:[15,38,60],brakes:[4,15,36],pressure:[4,15,48],conditions:[1,36,61],details:[23,34,37,38,40,41,42,43,60]
    }[preview]??[1,4,8,12,14,17,33,34,47]
    const seatSpecs={
+     41:[8,8,18],42:[9,9,16],43:[9,9,17],
      3:[11,16,13],5:[9,18,13],50:[13,13,19],
      6:[12.5,14,18],7:[12.5,14,18],8:[12.5,14,18],9:[13,13,18],12:[9.5,14,15],13:[8,12,15],14:[10.15,12.15,15],15:[12.5,13.5,18],17:[12.5,13,18],20:[13,13,18],
      23:[9.5,11.5,20,21],26:[9.5,12.5,20,21],31:[9,11.5,17],33:[10,13,20,21],34:[8.5,10.5,20],35:[9.5,12,20,21],36:[10,10.5,20],37:[9,10,19],38:[7,9,17],39:[7,7,17],
@@ -2017,12 +2034,14 @@ async function check(){
          const trackDay=[23,24,25,26,27,28,29,30,33,47,48,53,60,61].includes(id)
          const broadChannels=[34,38,52].includes(id)
          if(tyreMeshes[0].material.userData.wallFlex.value!==(id===36?0.58:1))throw Error(car.name+' incorrect run-flat casing')
-         if(grooveEdges.length!==(id===40?4:trackDay||broadChannels||id===36&&front?6:8)||grooveDepth!==([24,25,33,47,48].includes(id)?0.0045:trackDay||id===40?0.0053:0.007))throw Error(car.name+' incorrect tread pattern')
+         const expectedDepth=[24,25,33,47,48].includes(id)?0.0045:trackDay||id===40?0.0053:id===58?0.007144:0.007
+         if(grooveEdges.length!==(id===40?4:trackDay||broadChannels||id===36&&front?6:8)||grooveDepth!==expectedDepth)throw Error(car.name+' incorrect tread pattern')
          if(broadChannels){
            const edges=grooveEdges.sort((first,second)=>first-second)
            for(let index=0;index<edges.length;index+=2)if(Math.abs(edges[index+1]-edges[index]-0.009)>0.00005)throw Error(car.name+' incorrect drainage width')
          }
          const sizes={
+           41:['225/40 R18'],42:['235/45 R16'],43:['235/40 R17'],
            24:['285/35 ZR19','335/30 ZR20'],25:['245/35 ZR20 (93Y)','315/30 ZR20 (104Y)'],
            27:['285/30 ZR20 (99Y) BG2','355/25 ZR21 (107Y) BG2'],
            28:['265/30 R19','345/30 R20'],29:['265/35 R20','325/30 R21'],
@@ -2034,7 +2053,7 @@ async function check(){
            46:['275/35 ZR19 (100Y) TPC','305/30 ZR19 (102Y) TPC'],47:['265/35 ZR21','305/30 ZR21'],48:['265/35 ZR21 (101Y) XL NF0','305/30 ZR21 (104Y) XL NF0'],
            49:['265/35 R21 (101Y) T1','295/30 R21 (102Y) T1'],51:['275/35 ZR21 103Y XL HN PNCS'],
            54:['285/40 R23 111Y XL ACOUSTIC ROV','305/35 R23 114Y XL ACOUSTIC ROV'],
-           55:['265/30 ZR19 (93Y) DT1'],56:['235/35 R19 91Y +'],57:['215/40 R18 89Y ★'],59:['225/40 R18 88V M+S']
+           55:['265/30 ZR19 (93Y) DT1'],56:['235/35 R19 91Y +'],57:['215/40 R18 89Y ★'],58:['185/55 R16 83H'],59:['225/40 R18 88V M+S']
          }[id]
          const cup2=[23,26,27,29,60,61].includes(id),cup2r=id===24||id===33
          const pilot4s=[32,44,46,49,55].includes(id)
@@ -2042,7 +2061,7 @@ async function check(){
            25:'PIRELLI   P ZERO TROFEO R',28:'PIRELLI   P ZERO CORSA',34:'PIRELLI   P ZERO',35:'BRIDGESTONE   POTENZA SPORT',
            36:'DUNLOP   SP SPORT MAXX GT600 DSST CTT',37:'MICHELIN   PILOT SUPER SPORT',38:'BRIDGESTONE   POTENZA RE070',
            39:'BRIDGESTONE   POTENZA S001',40:'PIRELLI   P ZERO RA',47:'PIRELLI   P ZERO TROFEO RS',48:'PIRELLI   P ZERO TROFEO RS ELECT',51:'PIRELLI   P ZERO PZ4 ELECT',
-           54:'MICHELIN   PILOT SPORT ALL SEASON 4',56:'BRIDGESTONE   POTENZA S005',57:'PIRELLI   CINTURATO P7',59:'DUNLOP   SP SPORT 5000'
+           54:'MICHELIN   PILOT SPORT ALL SEASON 4',56:'BRIDGESTONE   POTENZA S005',57:'PIRELLI   CINTURATO P7',58:'FIRESTONE   FR740',59:'DUNLOP   SP SPORT 5000'
          }[id]
          if(racePattern&&tyreMeshes[0].material.map.userData.treadCompound!==racePattern)throw Error(car.name+' incorrect factory tyre compound '+tyreMeshes[0].material.map.userData.treadCompound)
          if(racePattern&&(wheelIndex===1||wheelIndex===3)){
@@ -2056,12 +2075,13 @@ async function check(){
              }
              if(stamp<300||backing<600)throw Error(car.name+' missing sidewall stamp '+[stamp,backing])
            }
-           const outer=pilot4s?64:cup2?44:cup2r?36:{25:24,28:40,34:54,35:120,36:front?32:52,37:56,38:24,39:60,47:24,48:24,51:64,56:60,57:136,59:128}[id]
+           const outer=pilot4s?64:cup2?44:cup2r?36:{25:24,28:40,34:54,35:120,36:front?32:52,37:56,38:24,39:60,47:24,48:24,51:64,56:60,57:136,58:144,59:128}[id]
            const rows=id===40?[[82,56],[184,56],[295,56],[372,56]]:id===54?[[82,216],[233,216],[418,72]]:[[409,outer]]
            if(id===35)rows.push([82,60],[382,60])
            if(id===39)rows.push([82,60],[153,30],[301,30])
            if(id===56)rows.push([82,60],[170,60],[238,60],[301,60])
            if(id===57)rows.push([82,136],[163,136],[220,68],[322,68])
+           if(id===58)rows.push([71,144],[191,144],[227,144],[284,144])
            if(id===59)rows.push([82,128],[238,128],[382,128])
            if(pilot4s)rows.push([82,64])
            if(cup2||cup2r)rows.push([82,72])
@@ -2092,11 +2112,11 @@ async function check(){
            25:[-0.55,-0.195,0.204],28:[-0.546,-0.164,0.277],34:[-0.55,-0.143,0.265],35:[-0.528,-0.203,0.128,0.436],
            36:front?[-0.54,-0.183,0.158]:[-0.556,-0.228,0.072,0.347],37:[-0.471,-0.153,0.158,0.425],38:[-0.525,-0.165,0.184],
            39:[-0.508,-0.211,0.093,0.394],40:[-0.476,0.041],45:[-0.56,-0.21,0.128,0.473],47:trofeoRS,48:trofeoRS,51:[-0.493,-0.182,0.15,0.449],
-           54:[-0.439,-0.133,0.164,0.45],56:[-0.443,-0.152,0.14,0.445],57:[-0.515,-0.191,0.155,0.468],59:[-0.469,-0.121,0.121,0.469]
+           54:[-0.439,-0.133,0.164,0.45],56:[-0.443,-0.152,0.14,0.445],57:[-0.515,-0.191,0.155,0.468],58:[-0.473,-0.149,0.149,0.473],59:[-0.469,-0.121,0.121,0.469]
          }[id]
          const widths=pilot4s?[0.0075,0.008,0.0055,0.0025]:cup2?[0.0055,0.006,0.005]:cup2r?[0.007,0.007,0.0025]:{
            35:[0.008,0.009,0.009,0.0075],37:[0.009,0.01,0.008,0.0025],39:[0.003,0.008,0.008,0.007],40:[0.0055,0.0055],51:[0.0096,0.01,0.009,0.004],
-           54:[0.01,0.0095,0.0085,0.0075],56:[0.009,0.009,0.008,0.009],57:[0.005,0.008,0.009,0.004],59:[0.005,0.0055,0.0055,0.005]
+           54:[0.01,0.0095,0.0085,0.0075],56:[0.009,0.009,0.008,0.009],57:[0.005,0.008,0.009,0.004],58:[0.0055,0.0045,0.0045,0.0055],59:[0.005,0.0055,0.0055,0.005]
          }[id]
          if(centers){
            const edges=grooveEdges.map(value=>side*value).sort((first,second)=>first-second)

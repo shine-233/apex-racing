@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,wave,hump,ease,at,blend,marking,wingLettering,hoodCatch,towEye,honeycomb,roadWindow,roadHandle} from './coachkit.js'
+import {coachkit,steel,mix,wave,hump,ease,at,blend,marking,wingLettering,hoodCatch,towEye,honeycomb,roadWindow,roadHandle,roofDuct} from './coachkit.js'
 import {articulatedSuspension} from './formula.js'
 import {touringDriver,touringHelmet,shoulderHarness} from './roadster.js'
 import {Group,Vector3} from 'three'
@@ -515,24 +515,8 @@ export function rally(config){
      }
    }
  }
- const intake=(surface,depth,length,width,height)=>{
-   const cover=(along,ratio)=>surface(along<.5?-1:1,depth+length*ratio,Math.abs(along*2-1)*width,.005+height*(1-ratio)**1.21*(1-(2*along-1)**8))
-   grid(paint,36,16,cover).name='roof-scoop';trim(blackSteel,.005,along=>cover(along,0),32).name='roof-scoop'
-   grid(inlet,36,8,(along,ratio)=>{const point=cover(along,0);point[1]-=ratio*height*(1-(2*along-1)**8);return point}).name='roof-scoop'
-   for(const edge of [0,1])grid(blackSteel,16,4,(along,ratio)=>{
-     const point=cover(edge,along)
-     point[1]-=.007*ratio
-     return point
-   }).name='roof-scoop'
-   if(!low)for(const across of [.244,.5,.756])grid(blackSteel,7,4,(along,ratio)=>{
-     const point=cover(across+.004*(2*along-1),0)
-     point[1]-=ratio*height*(1-(2*across-1)**8)
-     point[2]-=.003*wave(along)
-     return point
-   }).name='roof-scoop'
- }
- if(id===41)intake(roof,-.216,.335,.319,.065)
- if(id===40)intake(roof,-.168,.36,.317,.051)
+ if(id===41)roofDuct(kit,roof,low,{start:-.216,length:.335,width:.319,height:.065,power:6,taper:.153,paint,accent:blackSteel,ribs:[.244,.5,.756]})
+ if(id===40)roofDuct(kit,roof,low,{start:-.168,length:.36,width:.317,height:.051,power:9,taper:.234,paint,accent:blackSteel,ribs:[.328,.672]})
  if(id===43){
    const lip=(along,ratio)=>roof(along<.5?-1:1,1.377+.196*ratio,Math.abs(2*along-1)*.991,.008+.101*ratio**2)
    grid(paint,48,12,lip);border(blackSteel,.006,lip,44,11)

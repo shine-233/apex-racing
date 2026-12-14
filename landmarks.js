@@ -3,6 +3,7 @@ import {generator} from './materials.js'
 import {rahmah} from './waterfront.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
 import {kerbProfile,kerbDivisions} from './surface.js'
+import {kerbZones} from './tyres.js'
 
 const white=0xe7e8df,steel=0x65727a,rust=0x704834,slate=0x293137,stone=0xb7afa0,red=0xc02722
 const italian=[0x00885b,white,red],belgian=[0x141919,0xf6c427,0xce1b29]
@@ -3024,17 +3025,18 @@ function eifelSlabs(scene,path,settings){
 function courseDetails(scene,path,settings){
   const {track,get,step,count}=path
   const vertices=[],colors=[],indices=[],paint=new T.Color()
-  function panel(index,from,to,left,right,level,tint){
+  function panel(index,from,to,left,right,level,tint,shade=1){
     const first=vertices.length/3
-    paint.set(tint)
+    paint.set(tint).multiplyScalar(shade)
     const edge=(progress,lateral)=>{
       const point=get(index),next=get(index+1)
       const firstEdge=typeof lateral==='function'?lateral(point):lateral
       const lastEdge=typeof lateral==='function'?lateral(next):lateral
-      const lift=typeof level==='function'?level(progress,lateral===left):level
-      vertices.push((point.x+point.rx*firstEdge)*(1-progress)+(next.x+next.rx*lastEdge)*progress,
-        (point.y-point.bank*firstEdge)*(1-progress)+(next.y-next.bank*lastEdge)*progress+lift,
-        (point.z+point.rz*firstEdge)*(1-progress)+(next.z+next.rz*lastEdge)*progress)
+      const east=T.MathUtils.lerp(point.x+point.rx*firstEdge,next.x+next.rx*lastEdge,progress)
+      const up=T.MathUtils.lerp(point.y-point.bank*firstEdge,next.y-next.bank*lastEdge,progress)
+      const south=T.MathUtils.lerp(point.z+point.rz*firstEdge,next.z+next.rz*lastEdge,progress)
+      const lift=typeof level==='function'?level(progress,lateral===left,east,up,south):level
+      vertices.push(east,up+lift,south)
       colors.push(paint.r,paint.g,paint.b)
     }
     edge(from,left);edge(from,right);edge(to,left);edge(to,right)
@@ -3042,8 +3044,28 @@ function courseDetails(scene,path,settings){
   }
   if(track.id==='IT'){
     const turns=new Map(track.landmarks.map(mark=>[mark.turn,mark]))
+    const runoff=kerbZones.IT.map(zone=>{
+      const bend=turns.get(zone.turn)
+      return {side:zone.side,start:bend.distance+zone.start,end:bend.exit+zone.exit,green:zone.green}
+    })
+    function wearHeight(index,zone){
+      const from=Math.max(0,zone.start/step-index),to=Math.min(1,zone.end/step-index)
+      const edge=(point,delta)=>{
+        const shift=zone.side*(point.width+delta)
+        return new T.Vector3(point.x+point.rx*shift,point.y-point.bank*shift,point.z+point.rz*shift)
+      }
+      const corner=(progress,delta)=>edge(get(index),delta).lerp(edge(get(index+1),delta),progress)
+      const first=corner(from,1.05),second=corner(from,zone.green),third=corner(to,1.05),last=corner(to,zone.green)
+      const cast=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0)),hit=new T.Vector3()
+      return (progress,inside,east,up,south)=>{
+        if(progress<from||progress>to)return .006
+        cast.origin.set(east,up+1,south)
+        if(cast.intersectTriangle(first,second,third,false,hit)||cast.intersectTriangle(second,last,third,false,hit))return hit.y-up+.009
+        return .009
+      }
+    }
     const divisions=kerbDivisions(track,settings.quality),[edge,base]=kerbProfile[1],[crest,peak]=kerbProfile[2]
-    const low=T.MathUtils.lerp(base,peak,(.67-edge)/(crest-edge))
+    const low=T.MathUtils.lerp(base,peak,(.67-edge)/(crest-edge)),wear=generator(73651)
     const rises=Array.from({length:divisions+1},(_,row)=>Math.sin(row*Math.PI*2/divisions)*.008)
     function grooveHeight(progress,inside){
       const portion=progress*divisions,slot=Math.floor(portion)
@@ -3053,15 +3075,32 @@ function courseDetails(scene,path,settings){
     for(let index=0;index<count;index++){
       const distance=index*step
       if(!zones.some(([from,to])=>distance>=from&&distance<=to))continue
+      const curve=get(index).curve,load=T.MathUtils.smoothstep(Math.abs(curve),.0016,.013)
       for(const side of sides){
         const offset=delta=>point=>side*(point.width+delta)
-        panel(index,0,1,offset(-.114),offset(-.032),.021,0x1265bc)
-        if(Math.abs(get(index).curve)<.0016)continue
-        panel(index,0,1,offset(1.1),offset(1.46),.003,0x167841)
+        const contact=load*(curve*side>0?1:.24)
+        const stress=contact*(.78+.22*Math.sin(distance*.22+side))
+        panel(index,0,1,offset(-.114),offset(-.032),.021,0x1265bc,1-.34*stress)
+        if(Math.abs(curve)<.0016)continue
+        const raised=runoff.find(zone=>zone.side===side&&distance+step>zone.start&&distance<zone.end)
+        const strip=(from,to)=>panel(index,from,to,offset(1.1),offset(1.46),.003,0x167841,1-.27*stress)
+        if(!raised)strip(0,1)
+        else{
+          if(raised.start>distance)strip(0,(raised.start-distance)/step)
+          if(raised.end<distance+step)strip((raised.end-distance)/step,1)
+        }
         if(settings.quality>.8){
           for(let ridge=0;ridge<6;ridge++){
             const from=(ridge+.19)/6,to=from+.019
-            panel(index,from,to,offset(.67),offset(crest),grooveHeight,0x625f52)
+            panel(index,from,to,offset(.67),offset(crest),grooveHeight,0x625f52,(.94+.13*wear())*(1-.39*stress))
+          }
+          if(stress>.238){
+            const level=raised?wearHeight(index,raised):.006
+            for(const end of sides){
+              const center=end<0?.07:.32,span=.026+wear()*.041
+              const dark=1-(.5+.37*wear())*stress
+              panel(index,.07+wear()*.211,.59+wear()*.333,offset(1.1+center-span),offset(1.1+center),level,0x214837,dark)
+            }
           }
         }
       }

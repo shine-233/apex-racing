@@ -61,7 +61,7 @@ const rallyDiffs={
 }
 
 export function drivenSlip(wheel){
-  const direction=wheel.hubSpeed<0?-1:1
+  const direction=(wheel.hubSpeed||wheel.overspeed)<0?-1:1
   const excess=Math.max(0,direction*(wheel.slipRatio??0)-0.06)
   return Math.max(0,direction*(wheel.overspeed??0))+excess*6
 }
@@ -71,6 +71,18 @@ export function rearCoupling(setup,hand){
   const {release}=setup.rallyDiff
   const travel=clamp((hand-release)/(0.8-release))
   return 1-travel*travel*(3-2*travel)
+}
+
+export function rallySpin(sim){
+  const front=frontDrive(sim),rear=(1-front)*rearCoupling(sim.setup,sim.handTravel)
+  let excess=0,share=0
+  for(const wheel of sim.wheels){
+    if(!wheel.load||wheel.handLocked)continue
+    const weight=wheel.front?front:rear
+    excess+=weight*Math.max(0,Math.min(wheel.overspeed,wheel.rimSpeed-wheel.hubSpeed))
+    share+=weight
+  }
+  return share?excess/share:0
 }
 
 export function prototypeFrontDrive(speed,id){

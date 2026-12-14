@@ -823,6 +823,17 @@ function tyreState(condition,shoulders,state,moisture,wear){
     T.MathUtils.smoothstep(state?.outerTemp??temperature,85,139))
 }
 
+function wheelRate(state,radius){
+  return Math.abs(state?.rimSpeed??0)/(state?.rollingRadius>0?state.rollingRadius:radius)
+}
+
+function updateSweep(spinRate,spokeSweep,exposure){
+  const blur=T.MathUtils.smoothstep(spinRate,8,42)
+  if(exposure)exposure.value=Math.min(0.026,spinRate/(360*2*Math.PI))*blur
+  spokeSweep.value=Math.min(1,spinRate/360)*blur
+  return blur
+}
+
 export function distantTyre(material,radius,rim,half,channels,id){
   shadowProfile(material)
   const ground=new T.Vector3(0,1,0)
@@ -836,6 +847,7 @@ export function distantTyre(material,radius,rim,half,channels,id){
   const drainage=userData.drainage={value:new T.Vector3()}
   const footprint=userData.footprint={value:new T.Vector4()}
   const deformation=userData.deformation={value:0}
+  const spokeSweep=userData.spokeSweep={value:0}
   const dry=formulaCompound(id),compound=userData.compound={value:dry}
   const ink=new T.Color(compoundColors[dry])
   const grooves=new T.Vector4(2,2,2,2)
@@ -909,6 +921,7 @@ export function distantTyre(material,radius,rim,half,channels,id){
   return (state,root)=>{
     ground.set(0,1,0)
     if(root)ground.applyQuaternion(root.quaternion)
+    updateSweep(wheelRate(state,radius),spokeSweep)
     const loaded=state?.contactArea!==0&&state?.contactLength!==0
     const load=loaded?T.MathUtils.clamp((state?.load??0)/Math.max(1,state?.staticLoad??1),0,2):0
     const loss=T.MathUtils.clamp(state?.pressureLoss??0,0,1)
@@ -1267,10 +1280,8 @@ export function wheelSurface(pivot,tread,rotor,damage){
     damage.value=T.MathUtils.clamp(state?.rimDamage??0,0,1)
     tread.userData.brakeDust.value=rotor?.userData.discFinish?T.MathUtils.clamp(state?.brakeDust??0,0,1):0
     const moisture=T.MathUtils.clamp((state?.water??0)*1.4,0,1),wear=state?.wear??0
-    const spinRate=Math.abs(state?.rimSpeed??0)/(state?.rollingRadius>0?state.rollingRadius:deflection.radius)
-    const blur=T.MathUtils.smoothstep(spinRate,8,42)
-    exposure.value=Math.min(0.026,spinRate/(360*2*Math.PI))*blur
-    spokeSweep.value=Math.min(1,spinRate/360)*blur
+    const spinRate=wheelRate(state,deflection.radius)
+    const blur=updateSweep(spinRate,spokeSweep,exposure)
     const flat=state?.flatSpot??0,angle=state?.flatAngle??0
     if(flat>0)lockWear.value.set(deflection.side*Math.cos(angle),Math.sin(angle),flat)
     else lockWear.value.setScalar(0)

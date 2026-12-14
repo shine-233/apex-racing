@@ -56,29 +56,40 @@ export function prototypeBody(car,radius=car.wheelRadius??0.35){
   const frontSpan=Math.min(0.633,-front-axle-(car.wheels?.[0]?.[2]??radius)-0.057)
   const frontBend=Math.min(nose,frontSpan*0.592)
   const noseSweep=depth=>frontBend*ease((front+frontSpan-depth)/frontSpan)
+  const lock=40*Math.PI/180,secant=1/Math.cos(lock),tangent=Math.tan(lock)
   const wheelClearance=(depth,across,height)=>{
     const wheel=car.wheels?.[depth<0?0:1]
     if(!wheel)return height
     const [track,breadth,level]=wheel,span=level+0.073,delta=Math.abs(depth)-axle
     if(Math.abs(delta)>=span)return height
-    const overlap=ease((across-(track-breadth)/2+0.115)/0.111)
+    const overlap=ease((across-(track-breadth)/2+(depth<0?.115:.139))/.111)
     const roof=level+Math.sqrt(span**2-delta**2)
-    return height+overlap*Math.max(0,roof-height)
+    const raised=height+overlap*Math.max(0,roof-height)
+    if(depth>=0)return raised
+    const offset=track/2-across,halfTyre=breadth/2+.016
+    const radius=level+.039
+    const projected=Math.max(0,offset**2+delta**2-halfTyre**2)
+    if(projected>=radius**2)return raised
+    const inner=halfTyre*secant+tangent*Math.abs(delta)
+    const turn=ease((inner+.065-offset)/.074)
+    return raised+turn*Math.max(0,level+Math.sqrt(radius**2-projected)-raised)
+  }
+  const spineHeight=(depth,ratio)=>{
+    const ridge=0.023*hump((ratio-0.713)/0.113)*hump((depth+axle)/0.744)
+    return at(deck,depth,2)-(0.029+0.053*archShape(depth))*ratio**3+ridge
   }
   const center=(side,depth,ratio,lift=0)=>{
-    const span=at(deck,depth,1),level=at(deck,depth,2)
-    const ridge=0.023*hump((ratio-0.713)/0.113)*hump((depth+axle)/0.744)
-    const height=level-(0.029+0.053*archShape(depth))*ratio**3+ridge
+    const span=at(deck,depth,1),height=spineHeight(depth,ratio)
     return [side*ratio*span,wheelClearance(depth,ratio*span,height)+lift,depth+0.284*ratio**2*noseSweep(depth)]
   }
   const crown=(side,depth,ratio,lift=0)=>{
-    const inner=center(side,depth,1),span=at(sideSections,depth,1),arching=archShape(depth)
+    const span=at(sideSections,depth,1),arching=archShape(depth)
     const cut=tunnel*hump((depth+axle+0.179)/0.817)*hump((ratio-0.221)/0.158)
     const drop=0.044*(1-Math.sqrt(Math.max(0,1-ease((ratio-0.695)/0.305)**2)))
     const roll=ease(ratio/(0.512+0.218*arching))
-    const level=mix(inner[1],at(sideSections,depth,2),roll)-drop-cut*ease(ratio*8)
+    const level=mix(spineHeight(depth,1),at(sideSections,depth,2),roll)-drop-cut*ease(ratio*8)
     const setback=noseSweep(depth)*(0.284+0.716*ratio**3)-0.064*ratio**2*ease((depth-rear+0.394)/0.394)
-    const across=mix(Math.abs(inner[0]),span,ratio)
+    const across=mix(at(deck,depth,1),span,ratio)
     return [side*across,wheelClearance(depth,across,level)+lift,depth+setback]
   }
   const mirrorAt=side=>{
@@ -87,7 +98,7 @@ export function prototypeBody(car,radius=car.wheelRadius??0.35){
     const stem=[crown(side,-axle+0.224,0.653),[center[0]-side*0.012,center[1]-0.032,center[2]],center]
     return {center,lens,stem}
   }
-  return {front,rear,deck,half,axle,period,center,crown,archShape,accent,mirrorAt}
+  return {front,rear,deck,half,axle,period,center,crown,archShape,accent,mirrorAt,windshield:profiles[car.id].screen[0]}
 }
 
 const raceNumbers=['51','06','08','93','02','55']
@@ -192,7 +203,7 @@ export function prototypes(config){
     marking(grid,inlet,number,(along,ratio)=>plate(0.11+0.721*along+0.054*(1-ratio),(period?0.149:0.307)+(period?0.693:0.577)*ratio,0.004),1.393)
   }
   for(const side of [-1,1]){
-    grid(paint,156,18,(along,ratio)=>{
+    grid(paint,208,18,(along,ratio)=>{
       const depth=mix(front,rear,along)
       return center(side,depth,mix(cutout(depth),1,ratio))
     }).name='coach-deck'
@@ -469,7 +480,29 @@ function sidework({id,side,axle,tools,frontWheel,rearWheel,flank,crown,skirt,win
 }
 
 function optics({id,side,front,axle,period,tools,crown,podFace,center,white,silver,stripe,pearl,paint,low}){
-  const {trim,grid,border,oval,carbon,inlet,lens}=tools
+  const {trim,grid,border,carbon,inlet,lens}=tools
+  const projector=(center,width,height,depth,tilt,power=1)=>{
+    const signed=value=>Math.sign(value)*Math.abs(value)**power
+    const ring=(around,radius,lift)=>{
+      const angle=2*Math.PI*around
+      const east=radius*width*signed(Math.cos(angle)),rise=radius*height*signed(Math.sin(angle))
+      return [center[0]+east,center[1]+rise*Math.cos(tilt)+lift*Math.sin(tilt),center[2]+rise*Math.sin(tilt)-lift*Math.cos(tilt)]
+    }
+    const columns=period?48:32
+    grid(carbon,columns,6,(around,ratio)=>ring(around,1+.076*wave(ratio),mix(-depth,.69*depth,ratio))).name='prototype-cup'
+    grid(silver,columns,7,(around,ratio)=>ring(around,1-.181*ratio,depth*(.69+.112*wave(ratio)))).name='prototype-ring'
+    grid(white,columns,8,(around,ratio)=>ring(around,.819*ratio,depth*(1.29-.6*ratio**2))).name='prototype-lens'
+    if(!low){
+      for(let fin=0;fin<12;fin++)grid(lens,2,3,(along,ratio)=>ring((fin+.24*along)/12,.846+.096*ratio,.81*depth))
+      if(period)for(let index=-3;index<=3;index++){
+        const along=index*.222,span=Math.sqrt(.819**2-along**2)
+        trim(silver,.00032,ratio=>{
+          const rise=span*(2*ratio-1),distance=Math.hypot(along,rise)
+          return ring(Math.atan2(rise,along)/(2*Math.PI),distance,depth*(1.29-.6*(distance/.819)**2))
+        },16)
+      }
+    }
+  }
   const light=(along,ratio,lift=0)=>{
     if(id===7)return podFace(0.265+0.692*along,0.531+0.418*ratio-0.055*along,0.016+lift)
     if(id===6)return crown(side,front+0.024+0.102*ratio+0.042*along**2,0.352+0.581*along,0.011+lift)
@@ -486,20 +519,28 @@ function optics({id,side,front,axle,period,tools,crown,podFace,center,white,silv
   }
   grid(lens,34,17,light);border(carbon,0.009,light,28,12)
   if(id===9){
-    for(const claw of [0.173,0.483,0.789])trim(white,0.012,ratio=>light(claw+0.093*ratio,0.053+0.907*ratio,0.009),24)
+    for(const claw of [0.173,0.483,0.789]){
+      const path=(ratio,lift)=>light(claw+.093*ratio,.053+.907*ratio,lift)
+      trim(white,.012,ratio=>path(ratio,.009),24)
+      if(!low)for(const edge of [-1,1])trim(silver,.0017,ratio=>{
+        const point=path(ratio,.007)
+        point[0]+=edge*.0145
+        return point
+      },32)
+    }
   }else if(id===7){
-    for(const row of [0.104,0.554])for(const col of [0.093,0.538])grid(white,9,4,(along,ratio)=>light(col+0.343*along,row+0.272*ratio,0.009))
+    for(const row of [.24,.69])for(const col of [.264,.709])projector(light(col,row,.008),.052,.021,.018,.214,.346)
   }else if(id===6){
     for(const row of [0.213,0.748])trim(white,0.008,along=>light(0.084+0.824*along,row,0.012),22)
     trim(white,0.008,ratio=>light(0.084,mix(0.213,0.748,ratio),0.012),9)
     const fog=(along,ratio,push=0)=>podFace(0.582+0.321*along,0.179+0.657*ratio,0.018+push)
     grid(inlet,18,9,fog);border(carbon,0.007,fog,15,9)
-    for(const col of [0.231,0.512,0.789])for(const row of [0.213,0.524,0.823])oval(white,fog(col,row,0.011),[0.012,0.013,0.009])
+    for(const col of [.231,.512,.789])for(const row of [.213,.524,.823])projector(fog(col,row,.006),.014,.014,.011,.163,.875)
   }else{
     for(const col of [0.276,0.727])for(const row of period?[0.621]:[0.286,0.682]){
-      const point=light(col,row,0.012),scale=period?0.061:id===8?0.042:0.032
-      oval(silver,point,[scale,scale*0.834,scale*0.697])
-      oval(white,[point[0],point[1]+0.014,point[2]-(period?0.023:0.013)],[scale*0.789,scale*0.728,scale*0.623])
+      const point=light(col,row,period?.032:.012),scale=period?0.061:id===8?0.042:0.032
+      const tilt=id===8&&row<.5?.171:period?.514:.73
+      projector(point,scale,scale*.88,.68*scale,tilt)
     }
     if(!period)trim(white,0.007,ratio=>light(0.893,ratio,0.009),22)
     if(id===10)border(stripe,0.006,(along,ratio)=>light(along,ratio,0.007),26,17)

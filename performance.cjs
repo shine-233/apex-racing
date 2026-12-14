@@ -235,7 +235,122 @@ for(const frequency of [60,120,240])for(const wet of [false,true]){
   assert(cycle(0.5,true).regen>0&&cycle(1,true).regen===0)
   console.log(`GR Yaris Rally1 ${frequency} Hz ${wet?'wet':'dry'} | 1 s electric draw ${(powered.drive/1000).toFixed(1)} kJ | acceleration advantage ${((powered.speed-empty.speed)*3.6).toFixed(2)} km/h`)
 }
+let rallyPowerPeak=0
+for(const frequency of [60,120,240])for(const wet of [false,true])for(const stability of [false,true]){
+  const mirror=side=>{
+    const splitPath={...path,rubber:(index,across)=>across*side>0?0.3:1}
+    const sim=new Drive(splitPath,cars[40],{stability,wet})
+    Object.assign(sim,{speed:32,throttle:1,gear:3,rev:0.93,boost:1})
+    const {energy,wheels}=sim
+    const dt=1/frequency
+    let power=0
+    for(let frame=0;frame<frequency;frame++){
+      if(frame===frequency/2)energy.temperature=74
+      if(frame===frequency*3/4)energy.soc=0.025
+      const before=energy.soc*energy.capacity
+      contactPatch(sim,dt,point(0),powertrain(sim,dt,1,false),0)
+      const motor=wheels.map(wheel=>wheel.shaftPower*energy.share)
+      const limit=energy.peak*0.947*energy.motorAvailability
+      assert(motor[0]+motor[1]<=limit/2+1e-6&&motor[2]+motor[3]<=limit/2+1e-6)
+      const mechanical=motor.reduce((sum,value)=>sum+value,0)
+      assert(Math.abs(mechanical-energy.driveKW*1000*0.947*0.93)<1e-6)
+      assert(Math.abs(before-energy.soc*energy.capacity-energy.driveKW*1000*dt)<1e-6)
+      rallyPowerPeak=Math.max(rallyPowerPeak,...motor)
+      power+=mechanical*dt
+    }
+    return power
+  }
+  assert(Math.abs(mirror(1)-mirror(-1))<1e-6)
+}
+assert(rallyPowerPeak>100000*0.947/4)
+console.log(`GR Yaris Rally1 24 split-grip hybrid trials, peak single wheel ${(rallyPowerPeak/1000).toFixed(2)} kW within shared axle limits`)
+for(const frequency of [60,120,240])for(const wet of [false,true]){
+  const sim=new Drive(path,cars[40],{wet,stability:true})
+  const dt=1/frequency
+  let previous=Infinity
+  for(const travel of [0,0.12,0.25,0.5,0.65,0.75,0.8,0.85,1]){
+    sim.reset(true)
+    Object.assign(sim,{speed:17,gear:2})
+    const {energy,wheels}=sim
+    energy.soc=0.5
+    contactPatch(sim,dt,point(0),powertrain(sim,dt,0,false),0.5,travel)
+    const rear=wheels.slice(2).reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0)
+    const front=wheels.slice(0,2).reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0)
+    assert(front>0&&rear<=previous+1e-6)
+    if(travel===0)assert(rear>0)
+    if(travel>=0.8)assert.equal(rear,0)
+    assert(Math.abs(energy.regenKW*1000-(rear+front)*0.88)<1e-6)
+    assert(Math.abs((energy.soc-0.5)*energy.capacity-energy.regenKW*1000*dt)<1e-6)
+    previous=rear
+  }
+}
+console.log('GR Yaris Rally1 54 blended handbrake and service brake trials kept front regeneration as the rear decoupled')
+let combinedFrames=0
+for(const frequency of [60,120,240])for(const wet of [false,true])for(const hand of [0,0.4,0.8,1]){
+  const sim=new Drive(path,cars[40],{wet,stability:true})
+  const {energy,wheels}=sim
+  const dt=1/frequency
+  Object.assign(sim,{speed:19,gear:2,rev:0.73,boost:1})
+  for(const charge of [0.7,0.025]){
+    energy.soc=charge
+    for(const throttle of [1,0.4,0.1,0]){
+      sim.throttle=throttle
+      for(let frame=0;frame<frequency/4;frame++){
+        const chargeBefore=energy.soc
+        contactPatch(sim,dt,point(0),powertrain(sim,dt,throttle,false),1,hand)
+        const drive=wheels.reduce((sum,wheel)=>sum+wheel.shaftPower*energy.share,0)
+        const recovery=wheels.reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0)
+        assert(Math.abs(drive-1000*energy.driveKW*0.947*0.93)<1e-6)
+        assert(Math.abs(recovery*0.88-1000*energy.regenKW)<1e-6)
+        assert(Math.abs((energy.soc-chargeBefore)*energy.capacity-(energy.regenKW-energy.driveKW)*1000*dt)<1e-6)
+        if(throttle){
+          assert(drive>0&&recovery===0&&energy.motorTorque[0]>0)
+          assert(wheels.every(wheel=>wheel.recoveryForce===0))
+          assert(wheels[0].brakeHeat>0&&wheels[1].brakeHeat>0)
+        }else assert(drive===0&&recovery>0&&energy.motorTorque[0]<0)
+        combinedFrames++
+      }
+    }
+  }
+}
+console.log(`GR Yaris Rally1 ${combinedFrames} simultaneous pedal frames kept single-motor boost and regeneration exclusive`)
 if(process.argv.includes('--rally-hybrid'))process.exit()
+
+let motorTrials=0
+for(const car of cars){
+  const sim=new Drive(path,car,{stability:true})
+  if(!sim.energy)continue
+  const {energy,wheels}=sim
+  const electric=energy.type==='EV'
+  const motorMap=electric?
+    (energy.motors===4?[0,1,2,3]:energy.motors===3?[0,0,1,2]:[0,0,1,1]):
+    energy.road?.shared?[0,0,0,0]:energy.road?.front?(energy.motors===3?[0,1,2,2]:[0,0,1,1]):energy.frontMotor?[0,0,null,null]:[null,null,0,0]
+  sim.speed=26
+  for(const frequency of [60,120,240])for(const [index,motor] of motorMap.entries()){
+    if(motor===null)continue
+    Object.assign(energy,{soc:0.5,share:1})
+    for(const [corner,wheel] of wheels.entries()){
+      const force=corner===index?100:0
+      Object.assign(wheel,{signedSpeed:26,shaftForce:force,shaftPower:force*26,recoverable:1300,brakeHeat:1300})
+    }
+    runtime.exports.accountPower(sim,1/frequency)
+    assert(energy.motorTorque[motor]>0)
+    for(const [corner,wheel] of wheels.entries()){
+      const available=motorMap[corner]!==null&&motorMap[corner]!==motor
+      assert.equal(wheel.recoveryForce>0,available)
+      assert(Math.abs(wheel.recoveryForce*26+wheel.brakeHeat-1300)<1e-8)
+    }
+    assert.equal(energy.regenKW>0,energy.motors>1)
+    const discharge=energy.driveKW*1000*(electric?0.905:0.947*0.93)
+    const recovered=wheels.reduce((sum,wheel)=>sum+26*wheel.recoveryForce,0)
+    assert(Math.abs(discharge-2600)<1e-6)
+    assert(Math.abs(recovered*(electric?0.81:0.88)-energy.regenKW*1000)<1e-6)
+    assert(Math.abs((energy.soc-0.5)*energy.capacity-(energy.regenKW-energy.driveKW)*1000/frequency)<1e-6)
+    motorTrials++
+  }
+}
+console.log(`${motorTrials} motor isolation trials kept independent regeneration and friction heat at unloaded motors`)
+if(process.argv.includes('--motor-isolation'))process.exit()
 
 function rallyDrive(id){
   const {frontDrive,driveSplit,groundGrip,footprint}=runtime.exports
@@ -256,6 +371,10 @@ function rallyDrive(id){
     assert.equal(driveSplit(setup,left,right,true),0.5)
     assert(launch<driveSplit(setup,{...left,hubSpeed:39},{...right,hubSpeed:41}))
     assert.equal(launch,driveSplit(setup,{...left,hubSpeed:-3,overspeed:-5},{...right,hubSpeed:-5}))
+    const stopped={...right,hubSpeed:0}
+    const firstForward=driveSplit(setup,{...left,hubSpeed:0,slipRatio:0.25},stopped)
+    const firstReverse=driveSplit(setup,{...left,hubSpeed:0,slipRatio:-0.25,overspeed:-5},stopped)
+    assert(firstForward<launch&&firstReverse===firstForward)
     left.overspeed=0
     left.slipRatio=-0.91
     assert.equal(driveSplit(setup,left,right),0.5)
@@ -267,6 +386,10 @@ function rallyDrive(id){
   }
   rearLeft.overspeed=rearRight.overspeed=5
   const launch=frontDrive(sim)
+  const stopped={...sim,speed:0,wheels:wheels.map(wheel=>({...wheel,hubSpeed:0}))}
+  const firstForward=frontDrive(stopped)
+  for(const wheel of stopped.wheels)wheel.overspeed*=-1
+  assert.equal(frontDrive(stopped),firstForward)
   sim.speed=40
   if(id===40)assert.equal(launch,nominal)
   else assert(launch>frontDrive(sim)&&frontDrive(sim)>nominal)
@@ -294,6 +417,32 @@ function rallyDrive(id){
   sim.settings.wet=true
   assert(groundGrip(sim,gravel)<slow)
   return {launch,slow,fast}
+}
+
+function rallyWheelSpeed(id,frequency){
+  const sim=new Drive(path,cars[id],{stability:false})
+  const redline=sim.setup.gears[1]*sim.car.limit/3.6
+  const run=(front,rear,hand=0,lift=false)=>{
+    Object.assign(sim,{speed:redline*0.54,gear:2,manualHold:2,handTravel:hand,rev:0.54})
+    for(const wheel of sim.wheels){
+      wheel.hubSpeed=sim.speed+wheel.side*1.35
+      wheel.overspeed=wheel.front?front:rear
+      wheel.rimSpeed=wheel.hubSpeed+wheel.overspeed
+      wheel.load=lift&&!wheel.front?0:wheel.staticLoad
+    }
+    for(let frame=0;frame<frequency/2;frame++)powertrain(sim,1/frequency,0.65,false)
+    return sim.rev
+  }
+  assert.equal(run(0,0),0.54)
+  assert.equal(run(0,3,1),0.54)
+  assert.equal(run(0,3,0,true),0.54)
+  assert.equal(run(-2,-2),0.54)
+  const both=run(3,3)
+  assert(Math.abs(both-0.54-3/redline)<1e-8)
+  assert(Math.abs(run(3,0,1)-both)<1e-8)
+  const rear=run(0,3),partial=run(0,3,0.55)
+  assert(both>rear&&rear>partial&&partial>0.54)
+  assert(run(24,24)>0.99999&&sim.rev<=1)
 }
 
 function rallyPower(frequency){
@@ -349,14 +498,22 @@ function rallyLaunch(id,frequency,wet,gravel){
   const dt=1/frequency
   sim.side=gravel?runway.width+3:0
   sim.throttle=1
+  let peakSpin=0
   for(let frame=0;frame<frequency*2;frame++){
     contactPatch(sim,dt,surface,powertrain(sim,dt,1,false),0,0,0)
+    if(sim.gear===1){
+      const clutch=sim.setup.torque?0.528:0.433
+      const roadRev=sim.speed*3.6/(sim.setup.gears[0]*sim.car.limit)
+      peakSpin=Math.max(peakSpin,(sim.rev-Math.max(clutch,roadRev))*sim.car.rpm)
+      assert(sim.rev<=1)
+    }
     sim.speed+=sim.accel*dt
     sim.progress+=sim.speed*dt
     assert(sim.wheels.every(wheel=>wheel.gravelShare===Number(gravel)&&Number.isFinite(wheel.forceLong)))
     if(id===40)assert.equal(sim.energy.frontSplit,0.5)
   }
-  return sim.speed*3.6
+  if(gravel)assert(peakSpin>1000)
+  return {speed:sim.speed*3.6,peakSpin}
 }
 
 function rallyHandbrake(id,frequency,wet){
@@ -389,15 +546,21 @@ function rallyHandbrake(id,frequency,wet){
 for(const id of [40,41,42,43]){
   const {launch,slow,fast}=rallyDrive(id)
   const trials=[60,120,240].map(frequency=>{
+    rallyWheelSpeed(id,frequency)
     for(const wet of [false,true])rallyHandbrake(id,frequency,wet)
     const tarmac=rallyLaunch(id,frequency,false,false)
     const dry=rallyLaunch(id,frequency,false,true)
     const wet=rallyLaunch(id,frequency,true,true)
-    assert(wet>0&&dry>wet&&tarmac>dry,`${id} ${frequency} Hz ${tarmac}, ${dry}, ${wet}`)
-    return dry
+    assert(wet.speed>0&&dry.speed>wet.speed&&tarmac.speed>dry.speed,`${id} ${frequency} Hz ${tarmac.speed}, ${dry.speed}, ${wet.speed}`)
+    return {dry,wet}
   })
-  assert(Math.max(...trials)-Math.min(...trials)<1)
-  console.log(`${cars[id].name} | rear spin front share ${(launch*100).toFixed(1)}% | gravel grip scale ${slow.toFixed(3)} to ${fast.toFixed(3)} | 2 s gravel launch ${trials.map(speed=>speed.toFixed(2)).join('/')} km/h`)
+  const speeds=trials.map(trial=>trial.dry.speed)
+  assert(Math.max(...speeds)-Math.min(...speeds)<0.25)
+  for(const condition of ['dry','wet']){
+    const spins=trials.map(trial=>trial[condition].peakSpin)
+    assert(Math.max(...spins)-Math.min(...spins)<40)
+  }
+  console.log(`${cars[id].name} | rear spin front share ${(launch*100).toFixed(1)}% | gravel grip scale ${slow.toFixed(3)} to ${fast.toFixed(3)} | 2 s gravel launch ${speeds.map(speed=>speed.toFixed(2)).join('/')} km/h | dry/wet spin ${Math.round(trials[1].dry.peakSpin)}/${Math.round(trials[1].wet.peakSpin)} rpm`)
 }
 for(const trackId of ['US9','DE2']){
   const circuit=route(tracks.find(track=>track.id===trackId))
@@ -433,6 +596,23 @@ for(const trackId of ['US9','DE2']){
   }
 }
 console.log('32 wet and dry rally gravel loads matched at Laguna Seca T8, T8A, T11 and Nordschleife Aremberg')
+for(const [id,front,rear] of [[40,370,330],[41,368,310],[42,310,290],[43,332,282]]){
+  const temperatures=[]
+  for(const frequency of [60,120,240]){
+    const sim=new Drive(path,cars[id],{wet:false,stability:true})
+    assert.deepEqual(sim.setup.brakes.discs,[front,rear])
+    const dt=1/frequency
+    sim.speed=33
+    if(sim.energy)sim.energy.soc=1
+    for(let frame=0;frame<frequency*3;frame++)contactPatch(sim,dt,point(0),0,0.8)
+    const [frontLeft,frontRight,rearLeft,rearRight]=sim.wheels
+    assert(frontLeft.brakeTemp>80&&rearLeft.brakeTemp>80)
+    assert(frontLeft.brakeTemp===frontRight.brakeTemp&&rearLeft.brakeTemp===rearRight.brakeTemp)
+    temperatures.push([frontLeft.brakeTemp,rearLeft.brakeTemp])
+  }
+  for(const axle of [0,1])assert(Math.abs(temperatures[0][axle]-temperatures[2][axle])<0.4)
+  console.log(`${cars[id].name} ${front}/${rear} mm brake discs at 33 m/s, 3 s front and rear temperatures ${temperatures[1].map(value=>value.toFixed(1)).join('/')} C`)
+}
 if(process.argv.includes('--rally-diff'))process.exit()
 
 function sprint(car){
@@ -610,6 +790,18 @@ function turboTest(id,frequency){
   else assert.equal(sim.boost,0)
   for(let frame=0;frame<frequency;frame++)powertrain(sim,dt,0,false)
   const off=sim.boost
+  if(sim.setup.turbo){
+    sim.speed=-2
+    for(let frame=0;frame<frequency*2;frame++){
+      const reverse=powertrain(sim,dt,0.15,true)
+      assert(Math.abs(reverse+sim.car.mass*4.2*0.15)<1e-8)
+    }
+    assert(sim.boost<off&&sim.boost<0.13)
+    sim.speed=0
+    const low=sim.boost
+    for(let frame=0;frame<frequency;frame++)powertrain(sim,dt,1,false)
+    assert(sim.boost>low)
+  }
   sim.reset();assert.equal(sim.boost,0)
   return [early,off]
 }
@@ -619,7 +811,7 @@ for(const car of cars){
 }
 assert(turboTest(3,120)[0]<turboTest(1,120)[0])
 assert(turboTest(40,120)[1]>turboTest(42,120)[1])
-console.log(`${cars.length} cars passed throttle response and turbo retention at 120/240 Hz`)
+console.log(`${cars.length} cars passed throttle response, turbo retention and reverse pressure decay at 120/240 Hz`)
 function laneChange(car,steer,frequency,wet){
   const sim=new Drive(path,car,{stability:true,wet})
   sim.speed=25;sim.started=true

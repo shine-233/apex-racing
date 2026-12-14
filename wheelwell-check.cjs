@@ -79,7 +79,9 @@ async function check(){
     }
     for(const mesh of parent.children){
       const sidePipe=[16,17,20,22].includes(car.id)&&mesh.name.startsWith('outlet-')
-      const aero=mesh.name.startsWith('diffuser-')||formula&&(mesh.name.startsWith('formula-')||['front-foil','front-endplate','front-foil-link'].includes(mesh.name))
+      const prototype=car.type==='P'&&mesh.name==='coach-deck'
+      const gt=mesh.name.startsWith('gt-louver-')||mesh.name.startsWith('gt-vent-')
+      const aero=prototype||gt||mesh.name.startsWith('diffuser-')||formula&&(mesh.name.startsWith('formula-')||['front-foil','front-endplate','front-foil-link'].includes(mesh.name))
       if(!aero&&!sidePipe&&!['wheel-liner','wheel-lip','wheel-throat','wheel-back','wheel-fender','wheel-rib','wheel-bolt','sill-tray','sill-flange','sill-bolt'].includes(mesh.name))continue
       const {index,attributes:{position}}=mesh.geometry
       const indices=index?.count??position.count

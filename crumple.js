@@ -37,14 +37,14 @@ function resetMaterial(material,compile,cache){
 
 function lampSlope(panels,material,lamp,front,side,tilt,center=lamp.y){
   let count=0,east=0,up=0,depth=0,eastSq=0,upSq=0,cross=0,width=0,height=0
-  let upper=-Infinity
+  let closest=Infinity
   for(const panel of panels){
     if(panel.material!==material)continue
     const {position,geometry}=panel,vertices=geometry.attributes.position.array
     for(let index=0;index<vertices.length;index+=3){
       const lateral=vertices[index]-lamp.x,vertical=vertices[index+1]-center
       if(Math.abs(lateral)>lamp.w+.002||Math.abs(vertices[index+2]-lamp.z)>.22)continue
-      upper=Math.max(upper,vertices[index+1])
+      if(Math.abs(vertical)<Math.abs(closest))closest=vertical
       if(Math.abs(vertical)>.105)continue
       const shift=(vertices[index+2]-position[index+2])*(front?1:-1)
       count++;east+=lateral;up+=vertical;depth+=shift
@@ -53,7 +53,7 @@ function lampSlope(panels,material,lamp,front,side,tilt,center=lamp.y){
     }
   }
   if(count<3){
-    if(center===lamp.y&&Number.isFinite(upper)&&upper-.05!==center)lampSlope(panels,material,lamp,front,side,tilt,upper-.05)
+    if(center===lamp.y&&Number.isFinite(closest)&&Math.abs(closest)>.105)lampSlope(panels,material,lamp,front,side,tilt,center+closest+Math.sign(closest)*.05)
     return
   }
   eastSq+=count*.00016-east*east/count;upSq+=count*.00016-up*up/count
@@ -551,14 +551,15 @@ const crackPattern=`
         return vec3(strength,edgeAxis*slope);
       }`
 
-function glazingDamage(material,car,damage,centers,secondary,extra,moisture){
+function glazingDamage(material,car,damage,centers,secondary,extra,moisture,wipers){
   const compile=material.onBeforeCompile,cache=material.customProgramCacheKey
   const key=cache.call(material)
   const anchors=Array.from({length:8},()=>new T.Vector4(0,0,0,0))
   const projections=[]
   const crackAngles=new Float32Array(8)
   const across=anchors.map(()=>new T.Vector3()),rise=anchors.map(()=>new T.Vector3())
-  const axis=new T.Vector3()
+  const axis=new T.Vector3(),projection={}
+  let screenProject
   function locate(vertices,normals,face,location,amount,slot,prior){
     const anchor=anchors[slot]
     if(!amount){anchor.w=0;projections[slot]=null;return}
@@ -566,15 +567,28 @@ function glazingDamage(material,car,damage,centers,secondary,extra,moisture){
     const side=face>=2,sign=face%2?1:-1
     const east=side?car.width*0.42*sign:location*0.78
     const south=side?location*0.62:car.length*0.18*sign
-    let best=Infinity,nearest=-1
-    for(let index=0;index<vertices.length;index+=3){
-      const lateral=vertices[index],height=vertices[index+1],along=vertices[index+2]
-      if(height<car.height*0.61||height>car.height*0.9||Math.abs(along)>car.length*0.34||Math.abs(lateral)>car.width*.48)continue
-      if(side?lateral*sign<car.width*0.24:along*sign<car.length*0.04)continue
-      const distance=(lateral-east)**2+(along-south)**2+(height-car.height*0.72)**2
-      if(distance<best){best=distance;nearest=index;anchor.set(lateral,height,along,amount)}
+    function closest(project){
+      let best=Infinity,nearest=-1
+      for(let index=0;index<vertices.length;index+=3){
+        const lateral=vertices[index],height=vertices[index+1],along=vertices[index+2]
+        if(height<car.height*0.61||height>car.height*0.9||Math.abs(along)>car.length*0.34||Math.abs(lateral)>car.width*.48)continue
+        if(side?lateral*sign<car.width*0.24:along*sign<car.length*0.04)continue
+        const distance=(lateral-east)**2+(along-south)**2+(height-car.height*0.72)**2
+        if(distance>=best||project&&!project(axis.set(lateral,height,along),projection))continue
+        best=distance;nearest=index
+      }
+      return nearest
     }
+    let nearest=closest()
     if(nearest<0)return
+    if(face===0&&wipers?.sample){
+      screenProject??=windshieldProjector(wipers)
+      if(!screenProject(axis.fromArray(vertices,nearest),projection)){
+        const windshield=closest(screenProject)
+        if(windshield>=0)nearest=windshield
+      }
+    }
+    anchor.set(vertices[nearest],vertices[nearest+1],vertices[nearest+2],amount)
     const phase=anchor.x*3.19+anchor.y*2.57+anchor.z*4.11+slot*.73
     crackAngles[slot]=T.MathUtils.euclideanModulo(phase,2*Math.PI)
     axis.fromArray(normals,nearest).normalize()
@@ -595,12 +609,12 @@ function glazingDamage(material,car,damage,centers,secondary,extra,moisture){
       locate(vertices,normals,face,secondary.getComponent(face),repeat,face+4,anchors[face])
     }
   }
-  function windshieldHit(slot,project,sample){
+  function windshieldHit(slot){
     const point=anchors[slot]
     if(projections[slot]?.strain===point.w)return projections[slot]
     const hit={strain:point.w}
-    if(!project(point,hit))return
-    hit.rays=windshieldRays(sample,hit,point,across[slot],rise[slot],crackAngles[slot])
+    if(!screenProject?.(point,hit))return
+    hit.rays=windshieldRays(wipers.sample,hit,point,across[slot],rise[slot],crackAngles[slot])
     projections[slot]=hit
     return hit
   }
@@ -1246,18 +1260,17 @@ export function deformation(body,car){
   const slopes=Array.from({length:4},()=>new T.Vector4(0,0,0,0))
   const donor={streaks,pigments,axes,rubber,slopes,depth:new T.Vector4(0,0,0,0),passes:{value:0},layers:{value:0}}
   const slidingMarks=new Map()
-  let projectedDamage,screenProject
+  let projectedDamage
   function reportWindshield(damage){
     if(!body.userData.wipers?.sample||!Object.isExtensible(damage))return
     if(projectedDamage)delete projectedDamage.windshieldHits
     projectedDamage=damage
     const hits=[]
     if(glazing){
-      screenProject??=windshieldProjector(body.userData.wipers)
       for(const slot of [0,4]){
         const point=glazing.anchors[slot]
         if(!point.w)continue
-        const hit=glazing.windshieldHit(slot,screenProject,body.userData.wipers.sample)
+        const hit=glazing.windshieldHit(slot)
         if(!hit)return
         hits.push(hit)
       }
@@ -1404,7 +1417,7 @@ export function deformation(body,car){
       const film=surfaceFilm(sim,rival,clock,right,tyre.forward,contact.pose)
       imprintTyre(tyre,index,film)
     }
-    if(!Number.isInteger(paintColor))return
+    if(contact.tyreFirst||!Number.isInteger(paintColor))return
     if(slidingMarks.size)advancePaint(clock)
     const side=Math.abs(right)>=half-.002&&(Math.abs(forward)<car.length*.5-.002||Math.abs(slideForward)>Math.abs(slideRight))
     const face=side?(right<0?2:3):(forward>0?0:1)
@@ -1519,24 +1532,25 @@ export function deformation(body,car){
     if(Math.abs(right)>half*.5)addRub(right<0?2:3,-forward,-slide*normalRight,exposure*normalRight**2,-pitch,heave+right*roll,adhesion)
     if(Math.abs(forward)>car.length*.25)addRub(forward>0?0:1,right,-slide*normalForward,exposure*normalForward**2,roll,heave+forward*pitch,adhesion)
   }
-  function washResidue(sim,rival,elapsed){
+  function washResidue(sim,rival,elapsed,pose){
     if(!sim.settings?.wet||!(elapsed>0&&Number.isFinite(elapsed)))return
     const mud=slopes[0].w>0||slopes[1].w>0||slopes[2].w>0||slopes[3].w>0
     if(!rubs.passes.value&&!mud)return
     const vehicle=rival||sim,track=sim.path?.track
-    const station=rival?rival.distance:sim.progress
-    const heading=(rival?rival.heading:sim.yaw-sim.road?.yaw)||0
+    const station=pose?.station??(rival?rival.distance:sim.progress)
+    const centerSide=pose?.centerSide??pose?.side??vehicle.side??0
+    const heading=pose?.heading??((rival?rival.heading:sim.yaw-sim.road?.yaw)||0)
     const cosine=Math.cos(heading),sine=Math.sin(heading)
-    const yaw=rival?rival.road?.yaw+heading:sim.yaw
+    const yaw=pose?.yaw??(rival?rival.road?.yaw+heading:sim.yaw)
     const east=Number.isFinite(yaw)?Math.cos(yaw):0,south=Number.isFinite(yaw)?Math.sin(yaw):0
     const breeze=rainfallWind.south*east-rainfallWind.east*south
     const crosswind=rainfallWind.east*east+rainfallWind.south*south
-    const speed=vehicle.speed||0,lateral=rival?.sideSpeed||0,turn=vehicle.yawRate||0
-    const pace=rival?speed*cosine+lateral*sine:speed
-    const drift=rival?lateral*cosine-speed*sine:sim.lat||0
+    const speed=vehicle.speed||0,lateral=rival?.sideSpeed||0,turn=pose?.yawRate??vehicle.yawRate??0
+    const pace=pose?.pace??(rival?speed*cosine+lateral*sine:speed)
+    const drift=pose?.drift??(rival?lateral*cosine-speed*sine:sim.lat||0)
     function exposure(face,right,forward){
       const along=station+forward*cosine-right*sine
-      const side=(vehicle.side||0)+forward*sine+right*cosine
+      const side=centerSide+forward*sine+right*cosine
       const rain=track&&Number.isFinite(along)?1-shelter(track,along,side):1
       const spray=moisture.spray?.value
       const mist=sprayAt(spray,right,forward)*(face<2?1:.4)
@@ -1574,7 +1588,7 @@ export function deformation(body,car){
     const clock=fresh&&Number.isFinite(hit.clock)?Math.min(sim.clock,Math.max(rubbedAt,hit.clock)):sim.clock
     const elapsed=clock-rubbedAt
     rubbedAt=clock
-    washResidue(sim,rival,elapsed)
+    washResidue(sim,rival,elapsed,fresh?hit.pose:null)
     if(fresh&&hit.wall&&hit.speed>1.85){
       const {forward,right,normalForward,normalRight,slideForward,slideRight}=hit
       if(hit.tyreFirst??wallTyre(car,vehicle,forward,right))return
@@ -1701,7 +1715,7 @@ export function deformation(body,car){
     if(!glazing&&Math.max(intensity.x,intensity.y,intensity.z,intensity.w)<=glassThreshold)return
     const glass=originals.find(panel=>panel.material===body.userData.glazing)
     if(!glass)return
-    glazing??=glazingDamage(glass.material,car,intensity,centers,secondary,extra,moisture)
+    glazing??=glazingDamage(glass.material,car,intensity,centers,secondary,extra,moisture,body.userData.wipers)
     glazing.update(glass.position,glass.normal)
   }
   function rivalWater(sim,rival){

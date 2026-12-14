@@ -3,7 +3,7 @@ import {DecalGeometry} from 'three/addons/geometries/DecalGeometry.js'
 import {texture} from './models.js'
 import {generator} from './materials.js'
 import {flags} from './flags.js'
-import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,glenTurnIn,glenPost,glenCrown,glenTies,railInset,roadHeight,concreteWall,speedwayWall,lagunaGravel} from './surface.js'
+import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,glenTurnIn,glenPost,glenCrown,glenTies,railInset,paddedBarrier,roadHeight,concreteWall,speedwayWall,lagunaGravel} from './surface.js'
 import {kerbZones} from './tyres.js'
 import {drsLines} from './aero.js'
 import {lagunaMarkers,markerInterval,lagunaShoulder} from './laguna.js'
@@ -12,6 +12,7 @@ import {blueFlagGap} from './lap-results.js'
 
 const ink=0x232933,steel=0x8997a0,white=0xf1f1e8,orange=0xf5601d,carbon=0x191d20,red=0xcb2725,navy=0x21394c
 const wallInset=.85
+const compressionPivot=.307
 const glenTireWalls={1:[339,432],5:[2256,2376],6:[2754,2862],7:[3255,3333],8:[3978,4053],9:[4284,4359],10:[4716,4800],11:[5016,5046]}
 const concreteRail=track=>concreteWall(track.id)
 const circuitLamps={
@@ -1872,13 +1873,24 @@ function wallScuffs(scene,tiles,tires,buffer){
     const {mark}=history.shift()
     mark.removeFromParent();mark.geometry.dispose()
   }
+  function displaced(hit,phase){
+    if(phase<0||phase>=7)return 0
+    return Math.exp(-phase)*(hit.offset*Math.cos(phase*1.77)+hit.impulse*Math.sin(phase*1.77))
+  }
+  function strike(key,previous,tile,index,rubber,depth,time){
+    const phase=previous?(time-previous.time)*(rubber?10:15):7
+    const offset=previous?displaced(previous,phase):0
+    const momentum=phase>=0&&phase<7?Math.exp(-phase)*(previous.impulse*Math.cos(phase*1.77)-previous.offset*Math.sin(phase*1.77)):0
+    const impulse=Math.min(rubber?.96:.56,momentum+depth*2.07)
+    active.set(key,{tile,index,rubber,time,offset,impulse,base:previous?.base??instance.clone(),inverse:previous?.inverse??instance.clone().invert()})
+  }
   function rebound(time){
     for(const [key,hit] of active){
       const elapsed=time-hit.time,phase=elapsed*(hit.rubber?10:15)
       const finished=elapsed<0||phase>=7
-      const amount=finished?0:hit.depth*Math.exp(-phase)*Math.sin(phase*1.77)*2.07
+      const amount=T.MathUtils.clamp(displaced(hit,phase),-.14,hit.rubber?.57:.33)
       const rise=amount*(hit.rubber ? .092 : .029)
-      compression.makeScale(1,1+rise,1-amount).setPosition(0,0,-amount*.307)
+      compression.makeScale(1,1+rise,1-amount).setPosition(0,0,-amount*compressionPivot)
       instance.multiplyMatrices(hit.base,compression)
       hit.tile.mesh.setMatrixAt(hit.index,instance)
       hit.tile.mesh.instanceMatrix.needsUpdate=true
@@ -1899,38 +1911,34 @@ function wallScuffs(scene,tiles,tires,buffer){
   }
   const release=scene.userData.dispose
   scene.userData.dispose=()=>{map.dispose();material.dispose();release?.()}
-  function stamp(sim,vehicle){
-    const hit=vehicle.damage?.contact,prior=contacts.get(vehicle)
-    if(!hit?.wall||prior?.hit===hit)return
+  function stamp(sim,vehicle,hit,record){
+    const time=hit.clock??sim.clock
     const progress=vehicle===sim?sim.progress:vehicle.distance
-    const road=vehicle.road??sim.path.get(sim.index),side=Math.sign(vehicle.side)
+    const road=vehicle.road??sim.path.get(sim.index),side=Math.sign(hit.pose?.side??vehicle.side)
     const yaw=vehicle===sim?sim.yaw-road.yaw:vehicle.heading
     const sine=Math.sin(yaw),cosine=Math.cos(yaw),{car}=sim
     const force=Math.min(1,Math.max(hit.speed/10,vehicle.impact??0))
     const travel=Math.abs(vehicle.speed*cosine-(vehicle.lat??vehicle.sideSpeed??0)*sine)
     const streak=.48+Math.min(2.4,travel*.053)
-    const continuing=prior&&side===prior.side&&sim.clock-prior.time<.18&&travel>4
-    const record=prior??{time:-Infinity}
-    record.hit=hit
-    if(!prior)contacts.set(vehicle,record)
-    if(continuing&&Math.abs(progress-prior.progress)<streak*.72)return
+    const continuing=side===record.side&&time-record.time<.18&&travel>4
+    const location=hit.pose?.wallStation??progress+hit.forward*cosine-hit.right*sine
+    if(continuing&&Math.abs(location-record.location)<streak*.72)return
     if(force<.2&&!continuing)return
     const span=(Math.abs(sine)*car.length+Math.abs(cosine)*car.width)*.5
-    const corner=hit.forward*cosine-hit.right*sine
-    const position=(progress+corner)/sim.path.step,station=Math.round(position),contact=sim.path.get(station)
+    const position=location/sim.path.step,station=Math.round(position),contact=sim.path.get(station)
     const concrete=concreteRail(sim.path.track)
     const inset=(side<0?road.wallInsetLeft:road.wallInsetRight)??0
-    if(!concrete&&Math.abs(vehicle.side)+span<road.width+5.14-inset)return
-    record.time=sim.clock;record.side=side;record.progress=progress
+    if(hit.pose?.wallStation==null&&!concrete&&Math.abs(vehicle.side)+span<road.width+5.14-inset)return
+    record.time=time;record.side=side;record.location=location
     const rail=railInset(contact,side)
-    const guarded=(side<0?contact.wallInsetLeft:contact.wallInsetRight)-rail>.33
+    const guarded=paddedBarrier(sim.path,location,side)
     const lateral=side*(contact.width+5.52-rail-(guarded?wallInset:concrete?0:.075))
     projector.set(contact.x+contact.rx*lateral,contact.y-contact.bank*lateral+Math.min(.61,car.height*.31),contact.z+contact.rz*lateral)
-    const gap=progress+corner-station*sim.path.step
+    const gap=location-station*sim.path.step
     projector.x+=gap*contact.rz;projector.z-=gap*contact.rx;projector.y+=gap*contact.grade
     size.set(streak,.18+.26*force,.48)
     angles.set(0,-contact.yaw-side*Math.PI/2,side*contact.grade,'YXZ')
-    if(sim.path.track.id==='US5'||concrete&&!guarded){
+    if(sim.path.track.id==='US5'||sim.path.track.id==='US9'||concrete&&!guarded){
       const segment=Math.floor(position),ratio=position-segment
       const start=sim.path.get(segment),end=sim.path.get(segment+1)
       const field=side<0?'wallInsetLeft':'wallInsetRight'
@@ -1964,23 +1972,67 @@ function wallScuffs(scene,tiles,tires,buffer){
         if(!decal.attributes.position.count){decal.dispose();continue}
         const mark=new T.Mesh(decal,material)
         mark.receiveShadow=true;mark.matrixAutoUpdate=false
+        mark.visible=tile.mesh.visible&&tile.mesh.geometry===tile.geometry
         scene.add(mark);history.push({tile,mark,key})
         if(history.length>24)discard()
         const rubber=tile.geometry===tires
         const depth=(rubber ? .39 : .225)*Math.min(1,force)*Math.exp(-delta*.44)
-        active.set(key,{tile,index,rubber,depth,time:sim.clock,base:instance.clone(),inverse:instance.clone().invert()})
+        strike(key,previous,tile,index,rubber,depth,time)
       }
     }
   }
   function update(){
     for(const {tile,mark} of history)if(tile)mark.visible=tile.mesh.visible&&tile.mesh.geometry===tile.geometry
   }
+  const impacts=[]
+  function collect(vehicle){
+    const hit=vehicle.damage?.contact
+    if(!hit)return
+    let record=contacts.get(vehicle)
+    if(record?.hit===hit)return
+    if(!record){record={time:-Infinity};contacts.set(vehicle,record)}
+    const previous=record.hit?.serial??0
+    record.hit=hit
+    if(hit.serial>previous+1)for(const {contact} of vehicle.damage.priorContacts??[]){
+      if(contact.wall&&contact.serial>previous&&contact.pose?.wallStation!=null)impacts.push({vehicle,hit:contact,record})
+    }
+    if(hit.wall)impacts.push({vehicle,hit,record})
+  }
   function animate(sim){
-    stamp(sim,sim)
-    for(const rival of sim.rivals??[])stamp(sim,rival)
+    collect(sim)
+    for(const rival of sim.rivals??[])collect(rival)
+    if(impacts.length>1)impacts.sort((first,second)=>(first.hit.clock??sim.clock)-(second.hit.clock??sim.clock))
+    for(const {vehicle,hit,record} of impacts)stamp(sim,vehicle,hit,record)
+    impacts.length=0
     rebound(sim.clock??0)
   }
   return {update,animate,reset}
+}
+
+function tireWallRelief(){
+  const width=512,height=128,data=new Uint8Array(width*height*2)
+  const random=generator(18423)
+  for(let row=0;row<height;row++){
+    const band=Math.abs(row+.5-height/2)
+    const ring=Math.min(Math.abs(band-39),Math.abs(band-43),Math.abs(band-55))
+    const channel=Math.min(Math.abs(band-6),Math.abs(band-18))
+    for(let column=0;column<width;column++){
+      const shoulder=Math.abs((column+.5+band*.68)%16-8)
+      const depth=band<33?Math.max(1-T.MathUtils.smoothstep(channel,1,2.5),
+        T.MathUtils.smoothstep(band,9,22)*(1-T.MathUtils.smoothstep(shoulder,.5,1.6))):0
+      const bead=band>35?1-T.MathUtils.smoothstep(ring,.5,1.4):0
+      const fluting=band>46&&band<52&&column%4===0?1:0
+      const grain=random()*18
+      const offset=(row*width+column)*2
+      data[offset]=156+grain-126*depth+43*bead+21*fluting
+      data[offset+1]=206+grain-52*depth+13*bead
+    }
+  }
+  const map=new T.DataTexture(data,width,height,T.RGFormat)
+  map.wrapS=T.RepeatWrapping
+  map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter
+  map.generateMipmaps=true;map.needsUpdate=true
+  return map
 }
 
 function wallFinish(wet){
@@ -2011,11 +2063,11 @@ function wallFinish(wet){
   })
   map.wrapS=T.RepeatWrapping
   const material=new T.MeshStandardMaterial({map,vertexColors:true,roughness:wet?0.52:0.87,metalness:.017,side:T.DoubleSide})
-  material.addEventListener('dispose',()=>map.dispose())
   material.customProgramCacheKey=()=> 'barrier-scuffs'
   material.onBeforeCompile=shader=>{
     shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
-      float phase=dot(instanceMatrix[3].xz,vec2(.14142,.22173));
+      vec2 wallAnchor=instanceMatrix[3].xz-instanceMatrix[2].xz*${compressionPivot};
+      float phase=dot(wallAnchor,vec2(.14142,.22173));
       vMapUv=vec2(fract(phase)+position.x*.226+position.z*.058,clamp(position.y*.86+.04,0.,1.));`)
   }
   return material
@@ -2083,7 +2135,7 @@ function tireStack(quality){
   const contour=simple?[[.29,-.103],[.337,-.051],[.337,.038],[.281,.101],[.17,.099]]:
     [[.17,.099],[.17,-.099],[.29,-.103],[.318,-.084],[.337,-.051],[.337,.038],[.323,.077],[.281,.101],[.17,.099]]
   const casing=new T.LatheGeometry(contour.map(pair=>new T.Vector2(...pair)),simple?8:quality>=2?16:12)
-  return model(({piece,box})=>{
+  const stack=model(({piece,box})=>{
     for(let level=0;level<5;level++)piece(casing,level%2?0xd2d2d2:0xeeeeee,.007*Math.sin(level*5),0.086+level*0.208,0,1,1,1,0,level*.372)
     box(0x787878,0.014,0.506,0.337,0.045,1.025,0.018)
     if(simple)return
@@ -2092,6 +2144,13 @@ function tireStack(quality){
     box(0x575757,.014,.613,.35,.071,.102,.013)
     for(const up of [.574,.653])box(0xeeeeee,.014,up,.36,.074,.016,.012)
   })
+  const rows=simple?[31,47,79,97,126]:[0,0,31,37,47,79,91,97,126]
+  const source=casing.attributes.uv,uv=new T.BufferAttribute(new Float32Array(stack.attributes.position.count*2),2)
+  for(let level=0;level<5;level++)for(let vertex=0;vertex<source.count;vertex++){
+    uv.setXY(level*source.count+vertex,source.getX(vertex)+level*.271,rows[vertex%rows.length]/128)
+  }
+  stack.setAttribute('uv',uv)
+  return stack
 }
 
 function barrier(){
@@ -3082,6 +3141,7 @@ export function trackside(scene,path,settings,boards){
   })[track.id]||[]
   for(const [distance,side] of scene.userData.spectatorZones??[])reserved.push([distance,side,shanghai?13:7])
   if(monza)reserved.push([turns[5].distance,-1,13],[turns[6].distance,-1,13])
+  if(track.id==='MC')reserved.push([turns[5].distance,-1,27])
   if(track.id==='IT2')reserved.push([turns[1].entry-193,0,17])
   if(track.id==='NL')reserved.push([turns[3].distance,1,26])
   if(track.id==='CA')reserved.push([turns[13].exit+49,1,36])
@@ -3585,12 +3645,12 @@ export function trackside(scene,path,settings,boards){
         const group=Math.floor(serial++/(rubber?6:3))
         const shade=rubber?(group%3===0?0x515558:0x2c3036):eifelProtection?0xb04335:monza?palette[group%3]:degner?[0x008453,white,red][group%3]:group%2?white:red
         const color=new T.Color(shade).multiplyScalar(0.81+random()*0.174)
-        if(glen){
+        if(glen||laguna){
           tireGrade.set(0,0)
           place.up=contact.roadHeight(station,place.east,place.south,place.up,tireGrade)-.009
           const rise=tireGrade.x*cosine-tireGrade.y*sine,bank=tireGrade.x*sine+tireGrade.y*cosine
           const pitch=-Math.atan(bank),roll=Math.atan2(rise,Math.hypot(1,bank))
-          add(tires,place,angle,color,1,pitch).multiply(tireBank.makeRotationZ(roll)).scale(scale.set(width/.67,1,1))
+          add(rubber?tires:buffer,place,angle,color,1,pitch).multiply(tireBank.makeRotationZ(roll)).scale(scale.set(width/(rubber?.67:1.37),1,1))
         }else add(rubber?tires:buffer,place,angle,color,width/(rubber?0.67:1.37))
         placed=true
       }
@@ -3650,14 +3710,24 @@ export function trackside(scene,path,settings,boards){
   const tiles=[],postsToAnimate=[]
   const middleTires=glen&&settings.quality>.8?tireStack(.8):null
   distant.set(frame,distanceFrame(false,glen,false,laguna&&!!boards))
-  let worn
+  let worn,rubberFinish
   if(tower)distant.set(tower,mediaTower(false))
   if(housing)distant.set(housing,signalHousing(square,true))
   for(const {geometry,instances} of batches.values()){
     const protection=geometry===tires||geometry===buffer
     if(protection&&settings.quality>.8)worn??=wallFinish(settings.wet)
-    const mesh=new T.InstancedMesh(geometry,protection&&worn?worn:finish,instances.length)
+    const tread=geometry===tires&&worn&&(glen||laguna)
+    if(tread&&!rubberFinish){
+      const relief=tireWallRelief()
+      rubberFinish=worn.clone()
+      rubberFinish.onBeforeCompile=worn.onBeforeCompile
+      rubberFinish.customProgramCacheKey=()=> 'barrier-scuffs-tread'
+      rubberFinish.bumpMap=rubberFinish.roughnessMap=relief
+      rubberFinish.bumpScale=settings.wet?.008:.013
+    }
+    const mesh=new T.InstancedMesh(geometry,tread?rubberFinish:protection&&worn?worn:finish,instances.length)
     if(glen&&geometry===tires)mesh.name='glen-tire-wall'
+    if(laguna&&protection)mesh.name=geometry===tires?'laguna-tire-wall':'laguna-pad-wall'
     instances.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
     if(springSigns.has(geometry))postsToAnimate.push(flexiblePosts(mesh,instances,springSigns.get(geometry)))
     if((geometry===frame||geometry===drsBoard)&&boards){
@@ -3676,6 +3746,7 @@ export function trackside(scene,path,settings,boards){
       const reach=middle?(settings.quality===2?82:58):settings.quality===0.8?82:settings.quality===2?185:127
       const near=reach+radius,far=geometry.name.startsWith('glen-lamp-')?Infinity:radius+(settings.wet?490:860)
       const tile={mesh,center,radius,geometry,low:distant.get(geometry),near:near**2,leave:(near+14)**2,far:far**2,hide:(far+24)**2}
+      if(tread)tile.tread=true
       if(middle){
         const range=radius+(settings.quality===2?185:127)
         tile.middle=middle;tile.approach=range**2;tile.depart=(range+14)**2
@@ -3714,6 +3785,7 @@ export function trackside(scene,path,settings,boards){
         const reach=tile.mesh.geometry===tile.geometry?tile.leave:tile.near
         const medium=tile.middle&&distance<(tile.mesh.geometry===tile.low?tile.approach:tile.depart)
         tile.mesh.geometry=distance<reach?tile.geometry:medium?tile.middle:tile.low
+        if(tile.tread)tile.mesh.material=tile.mesh.geometry===tile.low?worn:rubberFinish
       }
       scuffs?.update()
     }
@@ -3728,6 +3800,10 @@ export function trackside(scene,path,settings,boards){
     if(driver&&slowZones)driver.slowZoneDistance=null
     driver=null
     middleTires?.dispose()
+    rubberFinish?.bumpMap.dispose()
+    rubberFinish?.dispose()
+    worn?.map.dispose()
+    worn?.dispose()
     for(const [full,low] of distant){full.dispose();low.dispose()}
     dispose?.()
   }

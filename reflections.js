@@ -554,7 +554,8 @@ function trafficPose(){
     low:new T.Vector4(),high:new T.Vector4(),sumLow:new T.Vector4(),sumHigh:new T.Vector4(),diffLow:new T.Vector4(),diffHigh:new T.Vector4(),
     hubs:Array.from({length:4},()=>new T.Vector4(0,0,0,0)),axes:Array.from({length:4},()=>new T.Vector4()),wing:new T.Vector4(0,0,0,0),
     origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4(),rideHeight:new T.Vector4(),discPower:new T.Vector4(),
-    camber:new T.Vector4(),collapse:new T.Vector4(),rimDamage:new T.Vector4(),wheelDirt:new T.Vector4()}
+    camber:new T.Vector4(),collapse:new T.Vector4(),rimDamage:new T.Vector4(),wheelDirt:new T.Vector4(),
+    wheelWater:new T.Vector4(),rainGrooves:new T.Vector4()}
 }
 
 function componentMotion(pose,ahead,end,store=false,across=0){
@@ -574,6 +575,7 @@ function componentMotion(pose,ahead,end,store=false,across=0){
     const power=rotor&&brake.visible&&brake.material.visible?brake.material.emissive.r:0
     const collapse=tread?.footprint?.value.z??0
     const damage=tread?.beadDamage?.value??0,dirt=tread?.dirt?.value??0
+    const water=tread?.condition?.value.x??0,rainGrooves=Number(tread?.drainage?.value.x>0)
     if(store){
       pose.steering.setComponent(index,pivot.rotation.y)
       pose.rideHeight.setComponent(index,pivot.position.y)
@@ -582,6 +584,8 @@ function componentMotion(pose,ahead,end,store=false,across=0){
       pose.collapse.setComponent(index,collapse)
       pose.rimDamage.setComponent(index,damage)
       pose.wheelDirt.setComponent(index,dirt)
+      pose.wheelWater.setComponent(index,water)
+      pose.rainGrooves.setComponent(index,rainGrooves)
     }else if(pivot.position.z<0?ahead<end:ahead>-end){
       const visible=pivot.visible&&axle.visible
       if(visible!==(pose.hubs[index].w>0))return true
@@ -590,6 +594,8 @@ function componentMotion(pose,ahead,end,store=false,across=0){
           Math.abs(pivot.rotation.z-pose.camber.getComponent(index))>.046||
           Math.abs(damage-pose.rimDamage.getComponent(index))>.38||
           Math.abs(dirt-pose.wheelDirt.getComponent(index))>.62||
+          Math.abs(water-pose.wheelWater.getComponent(index))>.7||
+          rainGrooves!==pose.rainGrooves.getComponent(index)||
           Math.abs(collapse-pose.collapse.getComponent(index))>.55)return true
       }
       if(visible&&(Math.abs(pivot.rotation.y-pose.steering.getComponent(index))>.15||
@@ -727,7 +733,8 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     const rival=pose.rival
     if(!rival)return
     const {road,heading=0,side}=rival
-    if(!road||!Number.isFinite(side)||!rivals?.includes(rival)){
+    const slot=rivals?.indexOf(rival)??-1
+    if(!road||!Number.isFinite(side)||slot<0){
       pose.center.w=0
       pose.rival=pose.envelope=null
       return
@@ -737,17 +744,25 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       return
     }
     const height=uniforms.trafficSize.value.y
-    const yaw=(road.yaw??Math.atan2(road.rz,road.rx))+heading
-    if(Number.isFinite(road.grade)&&Number.isFinite(road.yaw))roadFrame(road,yaw,alignment)
-    else {alignment.pitch=0;alignment.roll=-Math.atan(road.bank)}
-    orientation.setFromEuler(angles.set(alignment.pitch,-yaw,alignment.roll,'YXZ'))
-    lean.setFromEuler(angles.set(rival.pitch??0,0,rival.roll??0,'XYZ'))
-    lift.set(0,height,0).applyQuaternion(lean)
-    lift.y+=rival.heave??0
-    relative.add(lift.applyQuaternion(orientation))
-    orientation.multiply(lean)
+    const model=opponents[slot]
+    if(model?.root?.parent?.isScene&&model.body?.parent===model.root){
+      const {root,body}=model
+      orientation.multiplyQuaternions(root.quaternion,body.quaternion)
+      lift.set(0,height,0).applyQuaternion(body.quaternion).add(body.position)
+      relative.subVectors(root.position,position).add(lift.applyQuaternion(root.quaternion))
+    }else{
+      const yaw=(road.yaw??Math.atan2(road.rz,road.rx))+heading
+      if(Number.isFinite(road.grade)&&Number.isFinite(road.yaw))roadFrame(road,yaw,alignment)
+      else {alignment.pitch=0;alignment.roll=-Math.atan(road.bank)}
+      orientation.setFromEuler(angles.set(alignment.pitch,-yaw,alignment.roll,'YXZ'))
+      lean.setFromEuler(angles.set(rival.pitch??0,0,rival.roll??0,'XYZ'))
+      lift.set(0,height,0).applyQuaternion(lean)
+      lift.y+=rival.heave??0
+      relative.add(lift.applyQuaternion(orientation))
+      orientation.multiply(lean)
+    }
     if(store){
-      const hull=trafficEnvelope(opponents[rivals.indexOf(rival)],pose.wing)
+      const hull=trafficEnvelope(model,pose.wing)
       pose.envelope=hull
       if(hull){
         componentMotion(pose,0,0,true)

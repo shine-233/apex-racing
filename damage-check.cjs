@@ -1,10 +1,42 @@
 const assert=require('node:assert/strict')
 
+function wheelBarriers(Drive,cars){
+  const count=120,step=3,track={length:count*step,width:7},inset=1.5
+  const points=Array.from({length:count},(_,index)=>({x:0,y:0,z:-index*step,rx:1,rz:0,yaw:0,grade:0,bank:0,curve:0,
+    wallInsetLeft:index===10?inset:0,wallInsetRight:index===10?inset:0}))
+  const path={track,points,count,step,get:index=>points[(index%count+count)%count]}
+  let tested=0
+  for(const car of cars)for(const side of [-1,1])for(const axle of [-1,1]){
+    const sim=new Drive(path,car,{race:true,damage:true})
+    const rival=sim.rivals[0]
+    sim.rivals.length=1
+    sim.traffic=[rival,sim.player]
+    const reach=axle*car.base*.5,half=car.width*.5,station=10*step
+    const wall=track.width+5.48-inset+.02
+    Object.assign(sim,{x:side*(wall-half),z:-(station-reach),index:10,totalIndex:10,clock:1,lat:side*6,speed:17})
+    sim.locate()
+    const angle=Math.atan2(3,12),cosine=Math.cos(angle),sine=Math.sin(angle)
+    Object.assign(rival,{distance:station-reach*cosine+half*sine,side:side*(wall-half*cosine-reach*sine),sideSpeed:side*3,speed:3})
+    sim.progress=90
+    sim.updateOpponents(0)
+    for(const vehicle of [sim,rival]){
+      const hit=vehicle.damage.contact
+      assert(hit?.wall&&hit.speed>1.85&&Math.abs(hit.forward-reach)<1e-8,car.name+' wall failed to reach axle')
+      const wheel=vehicle.wheels.find(candidate=>candidate.side===side&&candidate.front===(axle>0))
+      const exposed=car.type==='F'&&Math.abs(wheel.offset)+wheel.tyreWidth*.5+.025>=half
+      assert.equal(!!hit.tyreFirst,exposed,car.name+' wrong wall material at axle')
+      tested++
+    }
+  }
+  console.log('Checked',tested,'individual axle contacts against a protruding barrier')
+}
+
 async function tyreContacts(cars){
   const {route,tracks}=await import('./catalog.js')
   const {Drive}=await import('./drive.js')
   const {footprint}=await import('./tyres.js')
   const path=route(tracks.find(track=>track.id==='IT'))
+  wheelBarriers(Drive,cars)
   let tested=0,prints=0
   function impact(car,side,gap,{spin=30,damage=true,rise=0,steer=0,dirty=false,yaw=0,deflate=false,pitch=0,roll=0,bump=0,lat=8,yawRate=0,axleOnly=false,circuit=path,lap=0}={}){
     const sim=new Drive(circuit,car,{race:true,wet:false,damage})
@@ -28,6 +60,7 @@ async function tyreContacts(cars){
     sim.updateOpponents(1/120)
     const first=sim.damage.contact,second=rival.damage.contact
     assert(first&&second,car.name+' missing paired side impact')
+    assert(Math.abs(first.pose.pace-30)<1e-8&&Math.abs(first.pose.drift-side*lat)<1e-8,car.name+' collision overwrote pre-impact velocity')
     assert.equal(first.slideUp,-second.slideUp,car.name+' mismatched vertical slip')
     if(axleOnly&&second.rubber){
       const wheel=sim.wheels.find(candidate=>candidate.front===(gap>0)&&candidate.side===side)
@@ -49,6 +82,7 @@ async function tyreContacts(cars){
         for(const hit of contacts){
           tested++
           assert.equal(Boolean(hit.rubber),gap!==0,car.name+' wrong tyre contact at '+gap+' m')
+          assert.equal(!!hit.tyreFirst,car.type==='F',car.name+' incorrect paint transfer from exposed tyre at '+gap+' m')
           if(!hit.rubber)continue
           const {pressure,height,forward,radius,foreBias,upBias,sweep}=hit.rubber
           assert(Number.isFinite(pressure+height+forward+radius),car.name+' invalid tyre print')
@@ -90,10 +124,16 @@ async function tyreContacts(cars){
         const tilted=impact(car,side,offset,{roll:pitch})[0].rubber
         assert(Math.abs(tilted.height-level.height+pitch*side*car.width*.5)<1e-9,car.name+' tyre print did not follow door roll')
         assert((tilted.upBias-level.upBias)*side*pitch<0,car.name+' tyre contact arc tilted towards the wrong side')
+        if(level.depth>-.1&&level.depth<.21){
+          const shoulderHeight=(tilted.depth-level.depth)/(-side*pitch)
+          assert(shoulderHeight>level.radius*.75&&shoulderHeight<level.radius*1.25,car.name+' tyre depth did not follow the rolling door')
+        }
         const raised=impact(car,side,-offset,{bump:pitch})[1].rubber
         assert(Math.abs(raised.height-straight.height-pitch)<1e-9,car.name+' tyre print did not track wheel motion')
       }
-      assert(!impact(car,side,-offset,{spin:0})[1].rubber,car.name+' locked player wheel marked a rival')
+      const locked=impact(car,side,-offset,{spin:0})
+      assert(!locked[1].rubber,car.name+' locked player wheel marked a rival')
+      for(const hit of locked)assert.equal(!!hit.tyreFirst,car.type==='F',car.name+' locked tyre changed paint transfer')
       assert(!impact(car,side,-offset,{damage:false}).some(hit=>hit.rubber),car.name+' tyre mark with damage off')
       assert(!impact(car,side,-offset,{yaw:.53}).some(hit=>hit.rubber),car.name+' tyre mark on an oblique collision')
       impact(car,side,0,{rise:1.24*side})
@@ -125,16 +165,26 @@ async function tyreContacts(cars){
   console.log('Checked',crossed,'tyre prints and paint heights across the lap boundary for',tracks.length,'circuits')
 }
 
-async function snapshots(cars){
+async function snapshots(cars,meshChecks){
   const {createHash}=require('node:crypto')
   const {deformation}=await import('./crumple.js')
-  const {checkPanelLayout,checkImpactAngles,checkLampSurface,checkJoints,checkDamageMaterials}=await import('./damage-panels.js')
+  const {checkPanelLayout,checkImpactAngles,checkLampSurface,checkScreenMesh,checkJoints,checkDamageMaterials}=await import('./damage-panels.js')
   const context=new Proxy({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),createRadialGradient:()=>({addColorStop(){}})},{get:(target,name)=>target[name]??(()=>{})})
   globalThis.document={createElement:()=>({getContext:()=>context})}
   const {vehicle,dispose}=await import('./models.js')
+  const screenMesh=process.argv.includes('--screen-mesh'),screens=[]
   function probe(car,low){
     const rig=vehicle(car,car.color,low),damage=deformation(rig.body,car)
     checkPanelLayout(rig.body,car,low)
+    if(screenMesh&&!low){
+      const offset=car.width*.5
+      for(const offsets of [[],[offset,-offset]]){
+        const screen=checkScreenMesh(rig.body,car,damage,undefined,...offsets)
+        if(!screen.available)break
+        assert(screen.correct,car.name+' windshield projection '+JSON.stringify(screen.detail))
+        screens.push(screen)
+      }
+    }
     const materials=process.argv.includes('--materials')?checkDamageMaterials(rig,car,low,damage):null
     const lamps=process.argv.includes('--lamp-mesh')&&car.type!=='F'?checkLampSurface(rig.body,car,low,damage):null
     if(lamps)assert.deepEqual(lamps.misses,[],car.name+' lamp mesh '+JSON.stringify(lamps.misses))
@@ -193,7 +243,8 @@ async function snapshots(cars){
     dispose(rig.root)
     return {total,saved,angles,lamps,joints,materials}
   }
-  for(const low of [false,true]){
+  const screensOnly=screenMesh&&meshChecks.length===1
+  for(const low of screensOnly?[false]:[false,true]){
     let original=0,savings=0,impacts=0,triangles=0,minimum=1,samples=0,maximum=0
     let same=0,cross=0,paint=0,glass=0,followers=0,restBytes=0,largest=0,model
     for(const car of cars){
@@ -219,10 +270,15 @@ async function snapshots(cars){
     if(impacts)console.log(cars.length,low?'rivals':'players',impacts,'offset impacts',triangles,'deformed triangles, minimum projection ratio',minimum.toFixed(5))
     if(original)console.log(cars.length,low?'rivals':'players','restored, first-hit snapshot savings',savings,'of',original,'bytes',(savings/original*100).toFixed(2)+'%')
   }
+  if(screenMesh){
+    if(!screens.length){console.log('No windshield sampler on the selected vehicles');return}
+    const total=field=>screens.reduce((sum,screen)=>sum+screen[field],0)
+    console.log(new Set(screens.map(screen=>screen.id)).size,'windshields,',screens.length,'impact pairs,',total('rays'),'rays,',total('forks'),'forks,',total('rings'),'rings, max error (mm)',1000*Math.max(...screens.map(screen=>screen.error)))
+  }
 }
 
 async function check(){
-  const meshChecks=['--snapshots','--angles','--lamp-mesh','--joints','--materials']
+  const meshChecks=['--snapshots','--angles','--lamp-mesh','--joints','--materials','--screen-mesh']
   const offline=['--panels','--tyres',...meshChecks]
   if(process.argv.some(arg=>offline.includes(arg))){
     const {cars}=await import('./catalog.js')
@@ -237,7 +293,8 @@ async function check(){
       }
       console.log('Checked synthetic panel deformation for',targets.length,'vehicle profiles without a browser')
     }
-    if(meshChecks.some(option=>process.argv.includes(option)))await snapshots(targets)
+    const selected=meshChecks.filter(option=>process.argv.includes(option))
+    if(selected.length)await snapshots(targets,selected)
     return
   }
   const {chromium}=require('playwright-core')
@@ -255,7 +312,7 @@ async function check(){
     import {Drive} from './drive.js'
     import {vehicle,dispose} from './models.js'
     import {deformation,lensAnchor} from './crumple.js'
-    import {checkPanels,checkPanelLayout,triangleCross,checkLampSurface} from './damage-panels.js'
+    import {checkPanels,checkPanelLayout,triangleCross,checkLampSurface,checkScreenMesh,checkRays} from './damage-panels.js'
     import {glassThreshold} from './scrape.js'
     import {wetFinish,updateWetFinish} from './vehicle-finish.js'
     import {Color,Vector3,Quaternion,WebGLRenderer,Scene,PerspectiveCamera,HemisphereLight,DirectionalLight,Mesh,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,Group} from 'three'
@@ -678,37 +735,6 @@ async function check(){
       if(marks[7].z!==raised.z||Math.abs(marks[3].z-restHeight-.065)>1e-6)throw Error('Separated vertical scrapes collapsed')
       damage.restore()
     }
-    function checkRays(car,point,wipers,anchor,previous){
-      const {rays}=point
-      if(!(rays?.length>0&&rays.length<=11))throw Error(car.name+' missing projected rays')
-      const sample=new Vector3()
-      const radius=.066+point.strain*.38
-      for(const ray of rays){
-        const tip=ray.points.at(-1)
-        if(!tip||tip.across!==ray.across||tip.height!==ray.height)throw Error(car.name+' invalid ray tip')
-        if(ray.fork.length&&!ray.points.includes(ray.fork[0]))throw Error(car.name+' detached fork')
-        for(const path of [ray.points,ray.fork,...ray.rings]){
-          if(path!==ray.points&&path.length===1)throw Error(car.name+' empty fracture segment')
-          let last=0
-          for(const vertex of path){
-            if(!(Math.abs(vertex.across)<=1&&vertex.height>=0&&vertex.height<=1))throw Error(car.name+' vertex outside windshield')
-            const distance=wipers.sample(sample,vertex.across,vertex.height).distanceTo(anchor)
-            if(!(distance<=radius+.00002))throw Error(car.name+' ray beyond crack radius')
-            if(path===ray.points&&distance<last-.00002)throw Error(car.name+' inverted crack')
-            last=distance
-          }
-        }
-      }
-      if(!previous)return
-      for(const early of previous.rays){
-        const grown=rays.find(ray=>ray.points[0].across===early.points[0].across&&ray.points[0].height===early.points[0].height)
-        if(!grown||grown.points.length<early.points.length)throw Error(car.name+' crack shrank')
-        for(let index=0;index<early.points.length-1;index++){
-          const before=early.points[index],after=grown.points[index]
-          if(before.across!==after.across||before.height!==after.height)throw Error(car.name+' crack shifted')
-        }
-      }
-    }
     function paneBoundary(car){
       const width=car.width*.28,base=car.height*.68,depth=-car.length*.18
       const slope=car.height*.15,run=car.length*.075
@@ -947,27 +973,9 @@ async function check(){
     }
     window.fleetCount=cars.length
     window.windshieldCheck=ids=>cars.filter(car=>ids.includes(car.id)).map(car=>{
-      const rig=vehicle(car,car.color),wipers=rig.body.userData.wipers
+      const rig=vehicle(car,car.color)
       try{
-        if(!wipers?.sample)return {id:car.id,name:car.name,available:false}
-        const damage=deformation(rig.body,car)
-        const hit={front:.6,total:.6,contact:{right:-.46,forward:car.length*.5}}
-        damage.dent(hit)
-        const first=hit.windshieldHits?.[0]
-        hit.contact.right=.52;hit.front=hit.total=.93
-        damage.dent(hit)
-        const shader={uniforms:{},vertexShader:'',fragmentShader:''}
-        rig.body.userData.glazing.onBeforeCompile(shader,renderer)
-        const anchors=shader.uniforms.glassBreaks.value
-        const points=hit.windshieldHits??[]
-        const error=points.map((point,index)=>wipers.sample(new Vector3(),point.across,point.height).distanceTo(anchors[index*4]))
-        const correct=first?.across<0&&points.length===2&&points[1].across>0&&error.every(distance=>distance<=.004)
-        if(correct)points.forEach((point,index)=>checkRays(car,point,wipers,anchors[index*4],index===0&&first))
-        const detail=correct?null:{points:points.map(({across,height})=>[across,height]),anchors:[anchors[0].toArray(),anchors[4].toArray()]}
-        const rays=points.flatMap(point=>point.rays)
-        damage.restore()
-        if(hit.windshieldHits)throw Error(car.name+' retained points')
-        return {id:car.id,name:car.name,available:true,correct,error:Math.max(0,...error),detail,rays:rays.length,forks:rays.filter(ray=>ray.fork.length).length,rings:rays.reduce((count,ray)=>count+ray.rings.length,0)}
+        return checkScreenMesh(rig.body,car,deformation(rig.body,car),renderer)
       }finally{dispose(rig.root)}
     })
     window.captureBevel=()=>{

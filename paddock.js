@@ -381,7 +381,7 @@ function frontSeats(piece,track){
       if(entries.value===field.value.length)break
     }
   }
-  return {place,boxRow,animate,material,distant,proxy,dispose}
+  return {place,boxRow,animate,material,distant,proxy,dispose,field,entries}
 }
 
 function timingFeed(release){
@@ -736,30 +736,34 @@ function canopyFabric(release){
   return map
 }
 
-function broadcasterAim(material,driver){
+function broadcasterAim(material,driver,axle){
   material.onBeforeCompile=shader=>{
     shader.uniforms.aimCar=driver
-    shader.vertexShader=`uniform vec3 aimCar;\n${shader.vertexShader}`
+    shader.uniforms.cameraAxle={value:axle}
+    shader.vertexShader=`uniform vec3 aimCar;uniform float cameraAxle;\n${shader.vertexShader}`
       .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
         mat4 anchor=modelMatrix*instanceMatrix;
-        vec3 delta=aimCar-anchor[3].xyz;
+        vec3 delta=aimCar-anchor[3].xyz+anchor[1].xyz*cameraAxle;
         float ahead=dot(anchor[0].xyz,delta);
         float lateral=dot(anchor[2].xyz,delta);
         float reach=length(delta.xz);
         float focus=smoothstep(-1.0,4.0,ahead)*(1.0-smoothstep(56.0,133.0,reach));
         float pan=focus*clamp(atan(lateral,max(ahead,2.0)),-1.26,1.26);
-        float tilt=mix(-.083,clamp(atan(delta.y,max(reach,3.0)),-.48,.19),focus);
+        float sightline=atan(delta.y,max(reach,3.0))-asin(cameraAxle/max(3.0,length(delta)));
+        float tilt=mix(-.083,clamp(sightline,-.48,.19),focus);
         mat2 pitchLens=mat2(cos(tilt),sin(tilt),-sin(tilt),cos(tilt));
         mat2 panLens=mat2(cos(pan),sin(pan),-sin(pan),cos(pan));
         objectNormal.xy=pitchLens*objectNormal.xy;
         objectNormal.xz=panLens*objectNormal.xz;`)
       .replace('#include <begin_vertex>',`#include <begin_vertex>
+        transformed.y+=cameraAxle;
         transformed.xy=pitchLens*transformed.xy;
+        transformed.y-=cameraAxle;
         transformed.xz=panLens*transformed.xz;`)
   }
 }
 
-function broadcastRig(driver){
+function broadcastRig(driver,monza){
   const vertices=[],indices=[],normals=[],colors=[]
   const cube=new T.BoxGeometry(),ring=new T.CylinderGeometry(.5,.5,1,24),vertex=new T.Vector3()
   function part(shape,east,up,along,width,height,depth,paint){
@@ -794,6 +798,16 @@ function broadcastRig(driver){
     part(cube,.668,side*.189,0,.271,.018,.426,black)
     part(cube,.668,0,side*.205,.271,.361,.016,black)
   }
+  const axle=monza?.183:0
+  if(monza){
+    ring.rotateY(Math.PI/2)
+    part(ring,0,-axle,0,.152,.152,.375,slate)
+    for(const side of [-1,1]){
+      part(ring,0,-axle,side*.191,.122,.122,.024,nickel)
+      part(ring,0,-axle,side*.205,.073,.073,.018,black)
+      part(cube,0,-axle,side*.216,.053,.009,.008,stone)
+    }
+  }
   cube.dispose();ring.dispose()
   const geometry=new T.BufferGeometry(),material=new T.MeshLambertMaterial({vertexColors:true})
   geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
@@ -802,7 +816,8 @@ function broadcastRig(driver){
   geometry.setIndex(indices)
   geometry.userData.drawDistance=251
   geometry.userData.broadcastCamera=true
-  broadcasterAim(material,driver)
+  geometry.userData.axle=axle
+  broadcasterAim(material,driver,axle)
   return {geometry,material}
 }
 
@@ -2420,7 +2435,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       }
     }
     if(detail){
-      broadcast??=broadcastRig(aimCar)
+      broadcast??=broadcastRig(aimCar,monza)
       piece(post,structure,point,east,level+1.147,ahead,.224,.169,.224,black)
       piece(post,structure,point,east,level+1.239,ahead,.192,.052,.192,nickel)
       piece(head,structure,point,east,level+1.268,ahead,.16,.18,.16,slate)
@@ -3274,11 +3289,59 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     }
     return true
   }
+  const pressSections=[-7,1,5]
+  const canopyTilt=.064
+  function pitEndWall(point,front,end,side,roof){
+    const face=end+side*.134
+    block(point,front+6.45,roof/2,end+side*.052,12.926,roof,.154,stone,0,0,true)
+    for(const height of [4.64,8.08,roof])block(point,front+4.48,height,face,17.27,.327,.15,ivory)
+    for(const height of [6.36,9.94]){
+      block(point,front+6.38,height,face,11.676,2.687,.163,0x9eb5c3,0,0,false,glass)
+      for(let frame=-4;frame<=4;frame++)block(point,front+6.38+frame*1.46,height,face+side*.076,.109,2.864,.133,slate)
+      block(point,front+6.38,height-1.327,face+side*.091,11.815,.147,.184,nickel)
+    }
+    for(const across of [front+1.206,front+11.7]){
+      block(point,across,roof*.5,face,.306,roof,.192,slate)
+      block(point,across,roof*.5,face+side*.128,.151,roof,.066,rosso)
+    }
+    const center=front+6.38
+    block(point,center,1.537,face,3.826,3.074,.179,slate)
+    block(point,center,3.189,face+side*.875,5.134,.236,1.971,nickel,0,0,true)
+    block(point,center,3.172,face+side*1.851,5.183,.299,.089,rosso)
+    block(point,center,3.897,face+side*.063,5.812,1.151,.185,slate)
+    piece(lampPlane,nameplate,point,center,3.897,face+side*.162,5.714,1.084,1,ivory,side>0?Math.PI:0)
+    for(const leaf of [-1,1]){
+      const across=center+leaf*.913
+      block(point,across,1.46,face+side*.112,1.757,2.857,.115,0x96b0bf,0,0,false,glass)
+      if(!detail)continue
+      const trim={...point,closeTrim:true}
+      block(trim,center+leaf*.223,1.216,face+side*.229,.044,.672,.069,nickel)
+      for(const level of [.917,1.514])block(trim,center+leaf*.223,level,face+side*.19,.061,.056,.128,nickel)
+      block(trim,across,1.482,face+side*.182,1.72,.087,.016,ivory)
+      block(trim,center+leaf*1.844,3.027,face+side*.877,.138,.116,1.819,slate)
+      for(const shift of [1.749,3.365]){
+        const vent=center+leaf*(shift+1.418)
+        block(trim,vent,1.659,face,1.517,1.483,.179,slate)
+        for(let row=0;row<10;row++)block(trim,vent,1.028+row*.139,face+side*.126,1.473,.079,.159,nickel,0,side*.3)
+      }
+    }
+  }
   function monzaBox(point,section,front,pitch){
     const depth=12.9,expansion=section>=8,roof=expansion?12.33:11.77
     const glassAngle=0.201,edge=front-1.72,passage=section===1
+    const trim=detail?{...point,closeTrim:true,terraceGroup:section<2?'monza-pit-entry':'monza-pit-exit'}:null
     piece(lampPlane,apron,point,front-2.93,0.011,0,pitch,5.86,1,0xffffff,-Math.PI/2,0,-Math.PI/2)
-    block(point,front+depth/2,7.46,0,depth,8.34,pitch+0.031,0xbac1c4,0,0,true)
+    if(detail){
+      const channel=front-5.86*74.5/512
+      for(const side of [-1,1])block(trim,channel+side*.133,.013,0,.021,.009,pitch,nickel)
+      for(let strip=-8;strip<8;strip++)block(trim,channel,.014,-strip*pitch/16,.275,.009,.022,stone)
+    }
+    if(section===-8||section===11)pitEndWall(point,front,Math.sign(section)*pitch/2,Math.sign(section),roof)
+    block(point,front+depth/2,(roof+3.15)/2,0,depth,roof-3.43,pitch,0xbac1c4,0,0,true)
+    if(expansion){
+      block(point,front-2.037,11.885,0,4.1,.583,pitch,slate)
+      if(detail)for(let ridge=0;ridge<4;ridge++)block(point,front-4.097,11.677+ridge*.133,0,.092,.055,pitch,nickel)
+    }
     block(point,front+(depth+6)/2,1.37,passage?pitch/6:0,depth-6,4.03,passage?pitch*2/3:pitch,0x2c3540,0,0,true)
     block(point,front+3,-0.04,0,6.05,0.12,pitch,0x687581)
     block(point,front+2.84,3.29,0,6.32,0.1,pitch,black)
@@ -3302,10 +3365,24 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         continue
       }
       for(const distance of [1.21,3.26,5.24])block(point,front+distance,3.19,center,0.18,0.08,pitch/3-0.52,ivory,0,0,false,display)
-      const shutter=ordinal%11===0?3.21:0.12+ordinal%5*0.107
+      const shutter=ordinal%11===0?3.184:0.12+ordinal%5*0.107
       block(point,front+0.03,3.26-shutter/2,center,0.109,shutter,pitch/3-0.16,0x7f8c96)
-      for(let stripe=0;stripe<shutter;stripe+=0.131)block(point,front-0.037,3.26-stripe,center,0.029,0.023,pitch/3-0.16,slate)
+      for(let stripe=.061;stripe<shutter-.036;stripe+=.131)block(point,front-.037,3.26-stripe,center,.029,.023,pitch/3-.16,slate)
       block(point,front-0.012,3.26-shutter,center,0.134,0.068,pitch/3-0.16,black)
+      if(detail&&shutter>1){
+        for(const side of [-1,1]){
+          const rail=center+side*(pitch/6-.122)
+          block(trim,front-.081,1.656,rail,.102,3.225,.112,slate)
+          block(trim,front-.139,1.656,rail,.044,3.225,.033,nickel)
+          const grip=center+side*.813
+          for(const end of [-1,1])block(trim,front-.081,.821,grip+end*.193,.136,.076,.059,black)
+          block(trim,front-.144,.821,grip,.048,.057,.433,nickel)
+        }
+        for(let pane=-2;pane<=2;pane++){
+          block(trim,front-.062,1.753,center+pane*.637,.103,.394,.571,black)
+          block(trim,front-.106,1.753,center+pane*.637,.039,.314,.494,0x8399af,0,0,false,glass)
+        }
+      }
       if(shutter<1){
         const rack=seam+0.53
         const attenuation=0.58-shutter*0.45
@@ -3350,9 +3427,9 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     }
     if(section===11)block(point,front+2.97,1.61,pitch/2,6.12,3.31,0.152,stone)
     for(const [level,shade] of [[4.64,0x98a6ab],[8.08,0xc9cfd0],[roof,ivory]]){
-      block(point,front+4.48,level,0,17.27,0.32,pitch+0.041,shade,0,0,true)
-      block(point,front-4.17,level-0.09,0,0.146,0.25,pitch+0.03,slate)
-      block(point,front-4.22,level+0.058,0,0.083,0.084,pitch+0.014,level===roof?rosso:nickel)
+      block(point,front+4.48,level,0,17.27,0.32,pitch,shade,0,0,true)
+      block(point,front-4.17,level-0.09,0,0.146,0.25,pitch,slate)
+      block(point,front-4.22,level+0.058,0,0.083,0.084,pitch,level===roof?rosso:nickel)
     }
     for(const level of [6.36,9.94]){
       const tilt=level<8?glassAngle:glassAngle*0.69
@@ -3371,18 +3448,19 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     for(const shift of [-pitch/2,0]){
       beam(point,[front+0.07,3.53,shift],[front-3.81,4.52,shift],0.146,nickel)
       beam(point,[front-3.7,4.64,shift],[front-3.7,roof,shift],0.15,ivory)
+      if(pressSections.includes(section))continue
       beam(point,[front-3.81,roof-0.26,shift],[front-2.16,roof+0.91,shift],0.078,nickel)
       block(point,front-2.44,roof+0.83,shift,3.14,0.143,0.153,stone)
     }
-    block(point,front-2.44,roof+0.99,0,3.46,0.162,pitch,ivory,0.064,0,true)
+    if(!pressSections.includes(section))block(point,front-2.44,roof+0.99,0,3.46,0.162,pitch,ivory,canopyTilt,0,true)
     if([0,4,9].includes(section))decal(point,front-4.32,8.07,0,pitch-0.25,1.28,expansion?timer:press,1)
     if(section===7){
       block(point,edge-0.96,7.93,pitch*0.5,3.47,6.14,0.55,slate)
       block(point,front-4.21,8.14,pitch*0.5,0.18,6.74,0.41,rosso)
     }
     const middle=monzaUnit((section+8)*3+2)
-    if(passage||middle.office)pitRoof(point,section,front,roof+.31)
-    else pit(point,section,front,roof+.31,true,middle.paint)
+    if(passage||middle.office)pitRoof(point,section,front,roof+.16)
+    else pit(point,section,front,roof+.16,true,middle.paint)
   }
   function classicPits(station,sites,before,after){
     const argentina=track.id==='AR',count=argentina?24:28,pitch=(before+after)/count
@@ -4013,23 +4091,40 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     const index=section+32
     if(track.id==='FR3'&&Math.abs(section+.5)<6.5)return
     if(['AR','BR2','GB','US4','US6','US2','US3','ZA','PT2','CA','AT','SG','MY','FR'].includes(track.id)||track.id==='FR2'&&Math.abs(section+.5)<1||track.id==='NL'&&top<5)return
-    const pressBox=monza&&(section===1||section===5||section===-7)
+    const pressBox=monza&&pressSections.includes(section)
     if(!pressBox&&(index%4===1||index%5===2)){
-      block(point,front-1.64,top+0.88,2,2.31,1.74,4.43,0x909ca4,0,0,true)
+      const center=monza?front+1.32:front-1.64
+      block(point,center,top+0.88,2,2.31,1.74,4.43,0x909ca4,0,0,true)
       for(const shift of [0.97,3.04]){
-        piece(fan,structure,point,front-2.82,top+0.96,shift,1.29,1.29,1,slate,-Math.PI/2)
-        for(let blade=0;blade<4;blade++)block(point,front-2.88,top+0.96,shift,0.05,1.22,0.087,nickel,0,blade*Math.PI/4)
+        piece(fan,structure,point,center-1.18,top+0.96,shift,1.29,1.29,1,slate,-Math.PI/2)
+        for(let blade=0;blade<4;blade++)block(point,center-1.24,top+0.96,shift,0.05,1.22,0.087,nickel,0,blade*Math.PI/4)
+        if(monza){
+          block(point,center,top+.022,shift,2.475,.044,.384,slate)
+          if(detail){
+            piece(post,structure,point,center-1.273,top+.96,shift,.188,.049,.188,ivory,0,Math.PI/2)
+            for(let rib=-4;rib<=4;rib++)block(point,center-1.31,top+.96+rib*.13,shift,.026,.028,1.31,nickel)
+          }
+        }
       }
-      block(point,front+0.97,top+0.52,2,3.03,1.04,1.48,nickel)
+      block(point,center+2.61,top+0.52,2,3.03,1.04,1.48,nickel)
     }
-    if(section%(monza?3:2)===0)flag(point,front-3.51,top,-4.24,5.71)
+    if(monza&&section%3===0){
+      const pole=front-3.51,base=top+.83-1.07*Math.tan(canopyTilt)+.161/Math.cos(canopyTilt)
+      const socket=base+.08/Math.cos(canopyTilt)
+      block(point,pole,base,-4.24,.482,.16,.468,slate,canopyTilt)
+      piece(post,structure,point,pole,socket+.254,-4.24,.194,.536,.194,nickel)
+      flag(point,pole,socket,-4.24,5.71)
+    }else if(!monza&&section%2===0)flag(point,front-3.51,top,-4.24,5.71)
     if(!monza)return
     if(pressBox){
-      const height=top+1.79
-      block(point,front-1.23,height,0,6.22,3.55,bay+0.05,0xb6cecd,0,0,true,glass)
+      const height=top+1.72
+      block(point,front-1.02,height,0,6.22,3.44,bay+0.05,0xb6cecd,0,0,true,glass)
       block(point,front-1.74,height+1.96,0,8.66,0.31,bay+0.32,ivory,0.081,0,true)
-      for(let pane=-3;pane<=3;pane++)block(point,front-4.41,height,pane*bay/6,0.17,3.42,0.13,slate,-0.02)
-      camera(point,front-4.78,height+2.23,2.82,-1)
+      for(let pane=-3;pane<=3;pane++)block(point,front-4.18,height,pane*bay/6,0.17,3.44,0.13,slate,-0.02)
+      block(point,front-1.02,top+3.44,0,6.29,.66,bay+.092,slate,.081)
+      const platform=height+2.038
+      block(point,front-4.78,platform-.138,2.82,1.657,.276,1.602,nickel)
+      camera(point,front-4.78,platform,2.82,-1)
       decal(point,front-4.66,top-0.17,0,11.77,1.43,section===1?timer:nameplate,1)
     }
   }

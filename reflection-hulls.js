@@ -417,7 +417,7 @@ function reflectedLenses(group,front){
     const vertices=mesh.geometry.attributes.position
     for(let index=0;index<vertices.count;index++){
       const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
-      const slot=front?(point.x<0?0:1):Math.abs(point.x)<group.center?1:point.x<0?0:2
+      const slot=front?(point.x<0?0:1):tailSlot(group,point)
       const lamp=lamps[slot]
       if(lamp.w<=.035||Math.abs(point.y-lamp.y)>group.heights.getComponent(slot)+.01)continue
       const across=(point.x-lamp.x)/lamp.w
@@ -480,6 +480,44 @@ function lightsChanged(group){
   return false
 }
 
+function tailSlot(group,point){
+  const middle=group.upperCut?point.y>group.upperCut:Math.abs(point.x)<group.center
+  return middle?1:point.x<0?0:2
+}
+
+function separateRoofLight(group,bounds,recessed){
+  const [left,middle,right]=bounds
+  const floor=Math.max(left.min.y,right.min.y)
+  if(!Number.isFinite(floor))return
+  if(middle.isEmpty()){
+    const ceiling=Math.max(left.max.y,right.max.y)
+    const {min,max}=recessed
+    if(min.y>ceiling+.09&&min.x<-.08&&max.x>.08&&max.y-min.y<.12){
+      group.upperCut=(min.y+ceiling)*.5
+      middle.copy(recessed)
+    }
+    return
+  }
+  if(middle.min.y-floor<.27)return
+  const level=(floor+middle.min.y)*.5
+  const bands=group.bands??=bounds.map(()=>new T.Box3())
+  for(const band of bands)band.makeEmpty()
+  for(const mesh of group.parts){
+    const vertices=mesh.geometry.attributes.position
+    for(let index=0;index<vertices.count;index++){
+      const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+      if(!bounds[tailSlot(group,point)].containsPoint(point))continue
+      bands[point.y>level?1:point.x<0?0:2].expandByPoint(point)
+    }
+  }
+  const [port,strip,starboard]=bands
+  if(strip.isEmpty()||port.isEmpty()||starboard.isEmpty())return
+  if(strip.min.y-Math.max(port.max.y,starboard.max.y)<.16||strip.min.x<-.45||strip.max.x>.45)return
+  if(strip.max.y-strip.min.y>.12||strip.max.x-strip.min.x<=middle.max.x-middle.min.x)return
+  group.upperCut=level
+  for(let slot=0;slot<3;slot++)bounds[slot].copy(bands[slot])
+}
+
 export function tailLamps(body){
   let group=tailPositions.get(body)
   if(group&&!lightsChanged(group))return group
@@ -500,15 +538,20 @@ export function tailLamps(body){
   }
   const {center,split,bar}=lampSpanCuts(group.parts)
   group.center=center
+  group.upperCut=0
+  const recessed=ringBounds[0].makeEmpty()
   for(const mesh of group.parts){
     const vertices=mesh.geometry.attributes.position
     const edge=lampEdge(vertices,mesh.matrix,false)
     for(let index=0;index<vertices.count;index++){
       point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
-      if(point.z<edge*.72||point.y<.12)continue
+      if(point.y<.12)continue
+      if(point.z<edge*.72){
+        if(point.z>edge*.55&&Math.abs(point.x)<.45)recessed.expandByPoint(point)
+        continue
+      }
       lens=mesh
-      const slot=Math.abs(point.x)<center?1:point.x<0?0:2
-      bounds[slot].expandByPoint(point)
+      bounds[tailSlot(group,point)].expandByPoint(point)
     }
   }
   const middle=bounds[1]
@@ -541,6 +584,7 @@ export function tailLamps(body){
     }
     if(top.min.y-bottom.max.y>.16)middle.copy(top.max.x-top.min.x>bottom.max.x-bottom.min.x?top:bottom)
   }
+  if(!bar)separateRoofLight(group,bounds,recessed)
   for(let index=0;index<bounds.length;index++){
     const region=bounds[index]
     if(region.isEmpty()){

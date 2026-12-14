@@ -111,6 +111,19 @@ export function railInset(point,side){
   return (side<0?point.railInsetLeft:point.railInsetRight)??0
 }
 
+export function paddedSpan(first,second,ratio,side){
+  const field=side<0?'wallInsetLeft':'wallInsetRight'
+  const start=(first[field]??railInset(first,side))-railInset(first,side)
+  const end=(second[field]??railInset(second,side))-railInset(second,side)
+  return start+(end-start)*ratio>.33
+}
+
+export function paddedBarrier(path,station,side){
+  if(!path?.get||!(path.step>0)||!Number.isFinite(station)||!side)return false
+  const phase=station/path.step,index=Math.floor(phase)
+  return paddedSpan(path.get(index),path.get(index+1),phase-index,side)
+}
+
 export function lagunaGravel(path,index,side){
   const station=wrap(index,path.count)
   if(pitShoulder(path.track,station*path.step,side))return false

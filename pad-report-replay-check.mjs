@@ -60,6 +60,12 @@ const motorNotes=await feedbackNotes(motorReport.vibration)
 assert.match(motorNotes,/扳机接口.*3 次拒绝.*1 次超时.*2 次被中断/)
 assert.match(motorNotes,/握把双马达.*3 次.*接替/)
 assert.match(motorNotes,/单侧试振/)
+const timingReport={lastCommand:{recovered:true},lastTiming:{totalMs:110,routeMs:60,fallbackWaitMs:50}}
+assert.match(await feedbackNotes(timingReport),/回退前等待了 50 毫秒/)
+for(const overrides of [{totalMs:111},{fallbackWaitMs:'Private ID'},{routeMs:-1,totalMs:49},{fallbackWaitMs:49,totalMs:109}]){
+  assert.doesNotMatch(await feedbackNotes({...timingReport,lastTiming:{...timingReport.lastTiming,...overrides}}),/回退前等待|Private ID/)
+}
+assert.doesNotMatch(await feedbackNotes({...timingReport,lastCommand:{recovered:false}}),/回退前等待/)
 const manualOff=await feedbackNotes({enabled:false,strength:0.75})
 assert.match(manualOff,/路感振动已关闭/)
 assert.match(await feedbackNotes({enabled:true,strength:0}),/驾驶振动强度为 0%/)

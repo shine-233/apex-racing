@@ -255,9 +255,72 @@ export function checkDamageMaterials(rig,car,low,damage){
   return stats
 }
 
+export function checkRays(car,point,wipers,anchor,previous){
+  const {rays}=point
+  if(!(rays?.length>0&&rays.length<=11))throw Error(car.name+' missing projected rays')
+  const sample=new Vector3()
+  const radius=.066+point.strain*.38
+  for(const ray of rays){
+    const tip=ray.points.at(-1)
+    if(!tip||tip.across!==ray.across||tip.height!==ray.height)throw Error(car.name+' invalid ray tip')
+    if(ray.fork.length&&!ray.points.includes(ray.fork[0]))throw Error(car.name+' detached fork')
+    for(const path of [ray.points,ray.fork,...ray.rings]){
+      if(path!==ray.points&&path.length===1)throw Error(car.name+' empty fracture segment')
+      let last=0
+      for(const vertex of path){
+        if(!(Math.abs(vertex.across)<=1&&vertex.height>=0&&vertex.height<=1))throw Error(car.name+' vertex outside windshield')
+        const distance=wipers.sample(sample,vertex.across,vertex.height).distanceTo(anchor)
+        if(!(distance<=radius+.00002))throw Error(car.name+' ray beyond crack radius')
+        if(path===ray.points&&distance<last-.00002)throw Error(car.name+' inverted crack')
+        last=distance
+      }
+    }
+  }
+  if(!previous)return
+  for(const early of previous.rays){
+    const grown=rays.find(ray=>ray.points[0].across===early.points[0].across&&ray.points[0].height===early.points[0].height)
+    if(!grown||grown.points.length<early.points.length)throw Error(car.name+' crack shrank')
+    for(let index=0;index<early.points.length-1;index++){
+      const before=early.points[index],after=grown.points[index]
+      if(before.across!==after.across||before.height!==after.height)throw Error(car.name+' crack shifted')
+    }
+  }
+}
+
+export function checkScreenMesh(body,car,damage,renderer,firstOffset=-.46,secondOffset=.52){
+  const {wipers,glazing}=body.userData
+  if(!wipers?.sample)return {id:car.id,name:car.name,available:false}
+  const hit={front:.6,total:.6,contact:{right:firstOffset,forward:car.length*.5}}
+  damage.dent(hit)
+  const first=hit.windshieldHits?.[0]
+  hit.contact.right=secondOffset;hit.front=hit.total=.93
+  damage.dent(hit)
+  const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+  glazing.onBeforeCompile(shader,renderer)
+  const anchors=shader.uniforms.glassBreaks.value
+  const points=hit.windshieldHits??[]
+  const error=points.map((point,index)=>wipers.sample(new Vector3(),point.across,point.height).distanceTo(anchors[index*4]))
+  const correct=first?.across*firstOffset>0&&points.length===2&&points[1].across*secondOffset>0&&error.every(distance=>distance<=.004)
+  const glass=body.children.find(mesh=>mesh.material===glazing).geometry.attributes.position
+  const sample=new Vector3()
+  if(correct)points.forEach((point,index)=>{
+    const anchor=anchors[index*4]
+    let closest=Infinity
+    for(let vertex=0;vertex<glass.count&&closest>0;vertex++)closest=Math.min(closest,sample.fromBufferAttribute(glass,vertex).distanceToSquared(anchor))
+    if(closest>1e-10)throw Error(car.name+' fracture left glass vertex by '+Math.sqrt(closest)*1000+' mm')
+    checkRays(car,point,wipers,anchor,index===0&&first)
+  })
+  const detail=correct?null:{firstOffset,secondOffset,points:points.map(({across,height})=>[across,height]),anchors:[anchors[0].toArray(),anchors[4].toArray()]}
+  const rays=points.flatMap(point=>point.rays)
+  damage.restore()
+  if(hit.windshieldHits)throw Error(car.name+' retained points')
+  return {id:car.id,name:car.name,available:true,correct,error:Math.max(0,...error),detail,rays:rays.length,forks:rays.filter(ray=>ray.fork.length).length,rings:rays.reduce((count,ray)=>count+ray.rings.length,0)}
+}
+
 export function checkLampSurface(body,car,low,damage,renderer){
   const result={samples:0,misses:[],error:0}
   const point=new Vector3(),closest=new Vector3(),triangle=new Triangle()
+  const normal=new Vector3(),basis=new Vector3(),phases=new Map()
   const state={total:.95,front:.81,rear:.83,left:.57,right:.64,corners:[.9,.89,.87,.91],contact:{right:.28,forward:car.length*.38,paintRise:.035}}
   for(const repeat of [false,true]){
     if(repeat)Object.assign(state,{front:1,rear:1,left:.99,right:1,contact:{right:-.71,forward:-car.length*.41,paintRise:-.025}})
@@ -276,11 +339,19 @@ export function checkLampSurface(body,car,low,damage,renderer){
       material.onBeforeCompile(shader,renderer)
       const hits=shader.uniforms.lampHits?.value??shader.uniforms.coverHits?.value
       if(!hits)continue
+      const across=shader.uniforms.lampAcross?.value??shader.uniforms.coverAcross.value
+      const rise=shader.uniforms.lampRise?.value??shader.uniforms.coverRise.value
+      const angles=shader.uniforms.lampAngles?.value??shader.uniforms.coverAngles.value
+      if(!repeat)phases.set(material,angles.clone())
+      else if(!angles.equals(phases.get(material)))throw Error(car.name+' lamp crack rotated within the surface after a second impact')
       hits.forEach((hit,slot)=>{
         if(!hit.w)return
         result.samples++
         point.copy(hit)
-        let error=Infinity
+        const east=across[slot],up=rise[slot]
+        if(!(Math.abs(east.lengthSq()-1)+Math.abs(up.lengthSq()-1)+Math.abs(east.dot(up))<1e-6))throw Error(car.name+' invalid lamp crack basis at '+slot)
+        basis.crossVectors(east,up)
+        let error=Infinity,tangent=0
         for(const mesh of body.children){
           if(mesh.material!==material)continue
           const vertices=mesh.geometry.attributes.position.array
@@ -288,12 +359,14 @@ export function checkLampSurface(body,car,low,damage,renderer){
             triangle.a.fromArray(vertices,offset);triangle.b.fromArray(vertices,offset+3);triangle.c.fromArray(vertices,offset+6)
             if(!triangle.getArea())continue
             triangle.closestPointToPoint(point,closest)
-            error=Math.min(error,closest.distanceTo(point))
+            const distance=closest.distanceTo(point)
+            if(distance<1e-6)tangent=Math.max(tangent,Math.abs(triangle.getNormal(normal).dot(basis)))
+            error=Math.min(error,distance)
           }
         }
         result.error=Math.max(result.error,error)
         const front=material.userData.lampCover?slot<2:!!material.userData.headLight
-        if(!(error<.000001)||(hit.x>0)!==!!(slot%2)||(hit.z<0)!==front)result.misses.push({low,repeat,slot,front,error})
+        if(!(error<.000001&&tangent>1-1e-6)||(hit.x>0)!==!!(slot%2)||(hit.z<0)!==front)result.misses.push({low,repeat,slot,front,error,tangent})
       })
     }
   }
@@ -637,6 +710,33 @@ function timedTyreWash(car){
     const grouped=replay(consumed,1)
     if(grouped.some((value,index)=>Math.abs(value-baseline[index])>1e-10))throw Error('Tyre wash diverged after '+consumed+' earlier contacts')
   }
+  const entrance=[1572,1574,1576,1579].map((station,index)=>{
+    const heading=index*.09,pace=46-index,drift=14-index*3
+    const pose={station,heading,yaw:heading+.23,side:0,pace,drift,yawRate:1.6-index*.2}
+    const contact={...events[index].contact,pose,rubber:index?null:events[index].contact.rubber}
+    return {...events[index],contact}
+  })
+  function crossTunnel(grouped,opponent){
+    const rival=opponent?{road:{yaw:.23}}:null
+    for(const event of entrance){
+      const {clock,pose}=event.contact
+      const {station,heading,yaw,pace,drift,yawRate}=pose
+      const sine=Math.sin(heading),cosine=Math.cos(heading)
+      if(rival)Object.assign(rival,{distance:station,heading,speed:pace*cosine-drift*sine,sideSpeed:pace*sine+drift*cosine,yawRate})
+      else Object.assign(sim,{road:{yaw:.23},progress:station,yaw,speed:pace,lat:drift,yawRate})
+      sim.clock=clock
+      if(!grouped)rig.dent({...event,contact:{...event.contact,pose:undefined}},sim,rival)
+    }
+    if(grouped)rig.dent({...entrance[3],priorContacts:entrance.slice(0,3)},sim,rival)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    paint.onBeforeCompile(shader)
+    const dirt=shader.uniforms.tyreSlopes.value[0].w
+    rig.restore()
+    return dirt
+  }
+  const reference=crossTunnel(false,false)
+  if(!(reference>0&&reference<.7))throw Error('Tunnel approach did not rinse tyre dirt')
+  for(const opponent of [true,false])if(Math.abs(crossTunnel(true,opponent)-reference)>1e-10)throw Error('Grouped tyre wash missed motion into tunnel')
   geometry.dispose();paint.dispose()
 }
 
@@ -1162,6 +1262,14 @@ function meetingHeight(car){
     const slopes={}
     if(Math.abs(contactPlane(path,car,pose,scale,along,across,slopes)-expected)>1e-9)throw Error('Uniform grade or bank tilted the common contact point')
     if(Math.abs(slopes.grade-.085/scale)>1e-9||Math.abs(slopes.bank+.117)>1e-9)throw Error('Contact plane changed slope in world coordinates')
+    if(Math.abs(slopes.deckTwist)>1e-9)throw Error('Uniform slope displaced a wheel hub')
+  }
+  for(const rate of [-.005,.005]){
+    path.get=index=>({y:0,bank:.14+rate*index*path.step})
+    const slopes={}
+    contactPlane(path,car,{station:0,side:0,heading:0},scale,0,0,slopes)
+    const expected=-rate*car.base*.5/scale/Math.hypot(1,.14)
+    if(Math.abs(slopes.deckTwist-expected)>1e-9)throw Error('Changing bank displaced the wrong axle')
   }
   path.get=index=>({y:index>0?index*.22:0,bank:0})
   const crest=contactPlane(path,car,{station:0,side:0,heading:0},1,0,0)
@@ -1234,6 +1342,17 @@ function openWheelBarrier(car){
     rig.restore()
     front.steer=0
     if(!strike(0).z)throw Error('Inset tyres blocked a body scrape')
+    rig.restore()
+    const rubber={forward:0,radius:.34,height:.34,pressure:.85}
+    state.contact={tyreFirst:true,right:side*half,forward:0,speed:9,slideForward:12,slideRight:0,paintColor:0x37eaff,rubber}
+    rig.dent(state,sim,rival)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    paint.onBeforeCompile(shader)
+    const {tyrePrints,transferStreaks}=shader.uniforms
+    if(!tyrePrints.value[side>0?1:0].w||transferStreaks.value.some(mark=>mark.w))throw Error('Exposed tyre mixed paint into rubber print')
+    state.contact={...state.contact,tyreFirst:false,rubber:null}
+    rig.dent(state,sim,rival)
+    if(!transferStreaks.value[side>0?3:2].w)throw Error('Body contact did not resume paint transfer')
     rig.restore()
   }
   geometry.dispose();paint.dispose()

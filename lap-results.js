@@ -27,8 +27,23 @@ function practiceStart(sim){
   return sim.practiceTarget!=null&&sim.lap===1
 }
 
+function timingActive(sim){
+  return sim?.settings?.race===false&&sim.valid&&!sim.finished&&!practiceStart(sim)
+}
+
+function currentTiming(sim){
+  const current=currentSplits.get(sim)
+  if(!current)return
+  if(current.number===sim.lap&&current.resetSerial===sim.resetSerial&&timingActive(sim))return current
+  currentSplits.delete(sim)
+}
+
 function splitReference(laps){
-  return laps?.best?.segments?laps.best:null
+  return laps?.best?.segments?.length===3?laps.best:null
+}
+
+function firstTwoChange(current,best){
+  return formatChange(splitDifference(current.elapsed,best.segments[0]+best.segments[1]))
 }
 
 function advanceSplits(current,length,progress,time){
@@ -47,23 +62,23 @@ function advanceSplits(current,length,progress,time){
 }
 
 export function nextTimedSplit(sim){
-  if(sim?.settings?.race!==false||!sim.valid||sim.finished||practiceStart(sim))return 0
-  const current=currentSplits.get(sim)
-  return current?.number===sim.lap?current.segments.length+1:1
+  if(!timingActive(sim))return 0
+  const current=currentTiming(sim)
+  return current?current.segments.length+1:1
 }
 
 export function recordTimeSplit(sim){
   if(sim?.settings?.race!==false)return ''
-  const {lap,progress,time,valid}=sim
-  if(!valid||practiceStart(sim)){
+  const {lap,progress,time}=sim
+  if(!timingActive(sim)){
     currentSplits.delete(sim)
     return ''
   }
   const length=sim.path?.track?.length
   if(!Number.isFinite(length)||length<=0||!Number.isFinite(progress)||!Number.isFinite(time)||time<0||!Number.isSafeInteger(lap)||lap<1)return ''
-  let current=currentSplits.get(sim)
-  if(current?.number!==lap){
-    current={number:lap,progress:(lap-1)*length,time:0,elapsed:0,segments:[]}
+  let current=currentTiming(sim)
+  if(!current){
+    current={number:lap,resetSerial:sim.resetSerial,progress:(lap-1)*length,time:0,elapsed:0,segments:[]}
     currentSplits.set(sim,current)
   }
   const before=current.segments.length
@@ -72,6 +87,7 @@ export function recordTimeSplit(sim){
   const index=current.segments.length-1,seconds=current.segments[index]
   const best=splitReference(timedLaps.get(sim))
   const change=best?formatChange(splitDifference(seconds,best.segments[index])):''
+  if(index===1&&best)return `第 2 段 ${formatRaceTime(seconds)} · 较最佳第 ${best.number} 圈${change} · 累计${firstTwoChange(current,best)}`
   return `分段参考 ${index+1}/3 · ${formatRaceTime(seconds)}`+(change?` · 较本场最佳圈（第 ${best.number} 圈）${change}`:'')
 }
 
@@ -79,7 +95,7 @@ function completeSplits(sim,number,remaining,dt){
   const current=currentSplits.get(sim)
   if(!current||current.number>number)return
   currentSplits.delete(sim)
-  if(!sim.lastValid||current.number!==number)return
+  if(!sim.lastValid||current.number!==number||current.resetSerial!==sim.resetSerial)return
   const length=sim.path?.track?.length
   const lastStep=dt-remaining
   if(Number.isFinite(length)&&length>0&&
@@ -253,21 +269,24 @@ function splitHighlight(milliseconds,index){
 }
 
 function splitReview(sim,laps){
-  if(!sim.valid||practiceStart(sim)){
+  if(!timingActive(sim)){
     currentSplits.delete(sim)
     return ''
   }
-  const current=currentSplits.get(sim),best=splitReference(laps),last=laps?.latest
-  const active=current?.number===sim.lap&&current.segments.length>0
+  const current=currentTiming(sim),best=splitReference(laps),last=laps?.latest
+  const active=current?.segments.length>0
   const recovering=!active&&laps?.invalid>0&&laps.completed===sim.lap-1
   const lap=active?current:recovering?best:last
   if(!lap?.segments||(!active&&!recovering&&lap.number!==sim.lap-1))return ''
   const reference=active?best?.number:recovering?null:last.reference
-  const label=reference?` · 对比当时最佳第 ${reference} 圈`:''
+  const baseline=active?'本场最佳':'当时最佳'
+  const comparison=reference?` · 对比${baseline}第 ${reference} 圈`:''
+  const updated=!active&&!recovering&&best===last&&reference?` · 本圈改用第 ${best.number} 圈作参考`:''
+  const label=comparison+updated
   const changes=active?(best?lap.segments.map((seconds,index)=>splitDifference(seconds,best.segments[index])):[]):recovering?[]:last.changes??[]
   let total=''
   if(active&&changes.length===2){
-    total=' · 前两段合计'+formatChange(splitDifference(current.elapsed,best.segments[0]+best.segments[1]))
+    total=' · 前两段合计'+firstTwoChange(current,best)
   }else if(!active&&reference&&reference!==laps.previous?.number){
     total=' · 整圈'+formatChange(last.totalChange)
   }
@@ -310,8 +329,9 @@ function timedReview(sim){
   const latest=laps?.latest,best=laps?.best
   const summary=latest?`<span>最近有效圈 · 第 ${latest.number} 圈 <b>${formatRaceTime(latest.time)}</b>${latest===best?' · 本场最佳':''}</span>`:''
   const benchmark=best&&best!==latest?`<span>本场最佳 · 第 ${best.number} 圈 <b>${formatRaceTime(best.time)}</b></span>`:''
+  const missing=best&&!splitReference(laps)?'<span>本场最佳圈缺少完整分段，暂无法对比分段用时。</span>':''
   const comparison=laps?.previous&&!laps.invalid?`<span>${timedComparison(laps)}</span>`:''
-  return `<div style="display:flex;flex-wrap:wrap;gap:2px 12px;margin-bottom:10px;font-size:13px;font-variant-numeric:tabular-nums">${notice}${history}${summary}${comparison}${benchmark}${splits}</div>`
+  return `<div style="display:flex;flex-wrap:wrap;gap:2px 12px;margin-bottom:10px;font-size:13px;font-variant-numeric:tabular-nums">${notice}${history}${summary}${comparison}${benchmark}${missing}${splits}</div>`
 }
 
 function finishGap(seconds){

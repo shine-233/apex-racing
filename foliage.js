@@ -337,7 +337,7 @@ export function foliage(scene,path,settings){
         const paved=hardstand||point.paverSide===side||next.paverSide===side||get(index-1).paverSide===side||aprons.some(zone=>zone.side===side&&distance+step+.5>=zone.start&&distance-.5<=zone.end)
         if(!gravel&&!paved&&!pitShoulder(track,distance,side)){
           const mown=toe||track.id==='US5'&&distance>=3750&&distance<=4130
-          const space=toe?Math.max(0,5.52-Math.max(railInset(point,side),railInset(next,side))-1.35-2.06):0
+          const space=toe?Math.max(0,5.52-Math.max(railInset(point,side),railInset(next,side))-(side>0?.46:1.35)-2.06):0
           const clumps=Math.round((high?11:5)*(0.54+growth)*(toe?Math.sqrt(space/2.11):monza?1.34:1))
           for(let tuft=0;tuft<clumps;tuft++){
             const margin=toe?2.06+space*(tuft+random())/clumps:tuft%3===0?4.77+random()*0.4:2.06+random()*2.9

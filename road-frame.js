@@ -86,10 +86,12 @@ export function contactPlane(path,car,pose,scale,along,across,slopes){
   const leftRear=ground(-car.base/2,-rear/2),rightRear=ground(-car.base/2,rear/2)
   const height=(leftFront+rightFront+leftRear+rightRear)*.25
   const pitch=(leftFront+rightFront-leftRear-rightRear)/(2*car.base)
-  const roll=((rightFront-leftFront)/front+(rightRear-leftRear)/rear)*.5
+  const frontBank=(rightFront-leftFront)/front,rearBank=(rightRear-leftRear)/rear
+  const roll=(frontBank+rearBank)*.5
   if(slopes){
     slopes.grade=pitch*cosine-roll*sine
     slopes.bank=pitch*sine+roll*cosine
+    slopes.deckTwist=(frontBank-rearBank)*.5/Math.sqrt(1+pitch*pitch+roll*roll)
   }
   return height+pitch*(along*cosine+across*sine)+roll*(across*cosine-along*sine)
 }

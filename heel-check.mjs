@@ -59,7 +59,10 @@ if(process.argv.includes('--lesmo')){
   const deck=scene.getObjectByName('serraglio-banking'),frames=[],roads=[],size=new Vector3()
   const lesmoSigns=[],bleachers=[],faces=[],woodland=[],supports=[],banks=[],ladders=[],rungs=[]
   const cantilevers=[],footings=[],meshFences=[],pylons=[]
-  const displayParts=new Map()
+  const displayParts=new Map(),decks=[],canopies=[],beams=[],standBatches=[],cameras=[],tripods=[],risers=[],rails=[],handles=[]
+  const desks=[],cases=[],legsOfDesks=[],headsets=[]
+  const banners=[],clamps=[]
+  let cameraVertices
   const stats={...settings,boards:0,offset:0,footGap:0,views:0,platforms:0,exitDecks:0,shades:0}
   scene.updateMatrixWorld(true)
   scene.traverse(mesh=>{
@@ -70,6 +73,25 @@ if(process.argv.includes('--lesmo')){
     if(!mesh.isInstancedMesh&&mesh.geometry.attributes.position.count>1000&&mesh.material.isMeshLambertMaterial)roads.push(mesh)
     if(!mesh.isInstancedMesh&&mesh.material.isMeshBasicMaterial&&mesh.material.opacity===.73&&mesh.material.map)meshFences.push(mesh)
     if(!mesh.isInstancedMesh)return
+    if(mesh.geometry.userData.terraceBanner)banners.push(mesh)
+    if(mesh.geometry.userData.crew)for(let serial=0;serial<mesh.count;serial++){
+      mesh.getMatrixAt(serial,matrix);headsets.push(matrix.clone())
+    }
+    if(mesh.geometry.userData.broadcastCamera||mesh.geometry.type==='CylinderGeometry'){
+      if(mesh.geometry.userData.broadcastCamera)cameraVertices=mesh.geometry.attributes.position
+      for(let serial=0;serial<mesh.count;serial++){
+        mesh.getMatrixAt(serial,matrix);size.setFromMatrixScale(matrix)
+        const isLeg=Math.abs(size.x-.064)<.0001&&Math.abs(size.y-Math.hypot(.46,1.14))<.0001
+        const handle=Math.abs(size.x-.026)<.0001&&Math.abs(size.y-Math.hypot(.456,.097,.052))<.0001
+        if(!mesh.geometry.userData.broadcastCamera&&!isLeg&&!handle)continue
+        const location=matrix.clone()
+        displayParts.set(location,()=>mesh.visible&&mesh.count>serial)
+        if(isLeg)tripods.push(location)
+        else if(handle)handles.push(location)
+        else cameras.push(location)
+      }
+    }
+    if(mesh.name.startsWith('monza-terrace-'))standBatches.push(mesh)
     if(mesh.name==='braking-board-frames')frames.push(mesh)
     if(mesh.geometry.userData.woodland)for(let serial=0;serial<mesh.count;serial++){
       mesh.getMatrixAt(serial,matrix)
@@ -83,7 +105,7 @@ if(process.argv.includes('--lesmo')){
       size.setFromMatrixScale(matrix)
       if(Math.abs(size.x-5.427)<.0001&&Math.abs(size.y-1.388)<.0001)lesmoSigns.push(matrix.clone())
       if(Math.abs(size.x-4.924)<.0001&&Math.abs(size.y-1.367)<.0001)cantilevers.push(matrix.clone())
-      if(Math.abs(size.x-.859)<.0001&&Math.abs(size.y-3.874)<.0001)footings.push(matrix.clone())
+      if(mesh.name==='monza-cantilevers'&&Math.abs(size.x-.859)<.0001&&Math.abs(size.z-.872)<.0001)footings.push(matrix.clone())
       const signPanel=Math.abs(size.x-8.529)<.0001&&Math.abs(size.y-2.141)<.0001
       const signPrint=Math.abs(size.x-7.97)<.0001&&Math.abs(size.y-1.94)<.0001
       const signPost=mesh.geometry.userData.terraceSupport&&Math.abs(size.x-.217)<.0001&&Math.abs(size.z-.237)<.0001
@@ -92,11 +114,23 @@ if(process.argv.includes('--lesmo')){
         parts.push(location)
         displayParts.set(location,()=>mesh.visible&&mesh.count>serial)
       }
-      if(Math.abs(size.x-3.652)<.0001&&Math.abs(size.z-4.786)<.0001)stats.platforms++
-      if(Math.abs(size.x-3.764)<.0001&&Math.abs(size.z-4.418)<.0001)stats.exitDecks++
-      if(Math.abs(size.x-4.054)<.0001&&Math.abs(size.z-1.598)<.0001)stats.shades++
+      const register=parts=>{
+        const location=matrix.clone()
+        parts.push(location)
+        displayParts.set(location,()=>mesh.visible&&mesh.count>serial)
+      }
+      if(Math.abs(size.x-3.652)<.0001&&Math.abs(size.z-4.786)<.0001){stats.platforms++;register(decks)}
+      if(Math.abs(size.x-3.764)<.0001&&Math.abs(size.z-4.418)<.0001){stats.exitDecks++;register(decks)}
+      if(Math.abs(size.x-4.054)<.0001&&Math.abs(size.z-1.598)<.0001){stats.shades++;register(canopies)}
+      if(Math.abs(size.x-.114)<.0001&&Math.abs(size.y-2.856)<.0001)register(beams)
+      if(Math.abs(size.x-2.232)<.0001&&Math.abs(size.y-.456)<.0001)register(risers)
+      if(Math.abs(size.x-.631)<.0001&&Math.abs(size.z-2.827)<.0001)register(desks)
+      if(Math.abs(size.x-.673)<.0001&&Math.abs(size.z-.893)<.0001)register(cases)
+      if(Math.abs(size.x-.529)<.0001&&Math.abs(size.z-.074)<.0001&&Math.abs(size.y-.992)<.0001)register(legsOfDesks)
+      if(Math.abs(size.x-.128)<.0001&&Math.abs(size.y-.091)<.0001&&Math.abs(size.z-.067)<.0001)clamps.push(new Vector3().setFromMatrixPosition(matrix))
+      if(Math.abs(size.x-.069)<.0001&&Math.abs(size.y-.067)<.0001&&size.z>4)rails.push(matrix.clone())
       if(mesh.geometry.userData.terraceSupport){
-        if(Math.abs(size.x-.183)<.0001||Math.abs(size.x-.157)<.0001)supports.push(matrix.clone())
+        if(Math.abs(size.x-.183)<.0001||Math.abs(size.x-.157)<.0001)register(supports)
         if(Math.abs(size.x-.073)<.0001)ladders.push(matrix.clone())
       }
       if(Math.abs(size.x-.787)<.0001&&Math.abs(size.y-.046)<.0001&&Math.abs(size.z-.089)<.0001)rungs.push(matrix.clone())
@@ -104,9 +138,15 @@ if(process.argv.includes('--lesmo')){
   })
   const cast=new Raycaster(),hits=[]
   stats.clearance=Infinity;stats.landings=0;stats.treads=0;stats.exposure=Infinity;stats.anchorage=Infinity
+  stats.antiSlip=0;stats.bridgeLights=0;stats.downpipes=0
   for(const station of [1611,4389]){
     const bridge=scene.getObjectByName(`monza-bridge-${station}`),flights=scene.getObjectByName(`monza-stairs-${station}`)
     assert.ok(bridge&&flights)
+    for(let serial=0;serial<bridge.count;serial++){
+      bridge.getMatrixAt(serial,matrix);size.setFromMatrixScale(matrix)
+      if(Math.abs(size.y-.031)<.0001&&Math.abs(size.z-1.417)<.0001)stats.bridgeLights++
+      if(Math.abs(size.x-.124)<.0001&&Math.abs(size.y-6.062)<.0001)stats.downpipes++
+    }
     const point=course.get(Math.round(station/course.step))
     for(const lane of [-5,-2.5,0,2.5,5])for(const along of [-1.195,0,1.195]){
       cast.ray.origin.set(point.x+point.rx*lane+point.rz*along,point.y-point.bank*lane,point.z+point.rz*lane-point.rx*along)
@@ -117,6 +157,13 @@ if(process.argv.includes('--lesmo')){
     for(let serial=0;serial<flights.count;serial++){
       flights.getMatrixAt(serial,matrix);size.setFromMatrixScale(matrix)
       if(Math.abs(size.y-.272)<.0001)stats.treads++
+      if(Math.abs(size.y-.012)<.0001&&Math.abs(size.z-2.234)<.0001){
+        stats.antiSlip++
+        const tread=new Matrix4()
+        flights.getMatrixAt(serial-1,tread)
+        const contact=new Vector3(0,-.5,0).applyMatrix4(matrix).applyMatrix4(tread.invert())
+        assert.ok(Math.abs(contact.y-.5)<.0001&&Math.abs(Math.abs(contact.x)-.31)<.001)
+      }
       if(Math.abs(size.x-1.76)>.0001)continue
       stats.landings++
       for(const edge of [-.5,0,.5])for(const along of [-.5,0,.5]){
@@ -133,6 +180,16 @@ if(process.argv.includes('--lesmo')){
   stats.fenceMargin=Infinity;stats.fenceCrossings=0
   assert.equal(cantilevers.length,3)
   assert.equal(footings.length,5)
+  stats.panelDepth=Infinity;stats.panelExposure=Infinity;stats.panelSamples=0
+  for(const support of footings)for(const across of [-.5,0,.5])for(const depth of [-.5,0,.5]){
+    root.set(across,.5,depth).applyMatrix4(support)
+    cast.ray.origin.copy(root);cast.ray.origin.y+=8;cast.ray.direction.set(0,-1,0)
+    hits.length=0;cast.intersectObjects(banks,false,hits)
+    assert.ok(hits.length)
+    stats.panelExposure=Math.min(stats.panelExposure,root.y-hits[0].point.y)
+    stats.panelDepth=Math.min(stats.panelDepth,hits[0].point.y-root.y+support.elements[5])
+    stats.panelSamples++
+  }
   assert.equal(pylons.length,12)
   assert.ok(meshFences.length)
   stats.clearMeshRays=0
@@ -148,7 +205,7 @@ if(process.argv.includes('--lesmo')){
     assert.ok(heights.length>25)
     for(let serial=1;serial<heights.length;serial++)stats.rungGap=Math.max(stats.rungGap,Math.abs(heights[serial-1]-heights[serial]-.305))
   }
-  for(const support of [...supports,...ladders,...footings,...pylons])for(const across of [-.5,.5])for(const depth of [-.5,.5]){
+  for(const support of [...supports,...ladders,...pylons])for(const across of [-.5,.5])for(const depth of [-.5,.5]){
     root.set(across,-.5,depth).applyMatrix4(support)
     cast.ray.origin.copy(root);cast.ray.origin.y+=30;cast.ray.direction.set(0,-1,0)
     hits.length=0;cast.intersectObjects(banks,false,hits)
@@ -244,24 +301,142 @@ if(process.argv.includes('--lesmo')){
     return deck.count
   }
   stats.groupSamples=0
-  for(const sign of bleachers){
-    const center=new Vector3().setFromMatrixPosition(sign)
+  stats.cameraDecks=0;stats.cameraViews=0
+  stats.cameraClearance=Infinity
+  stats.trackingSamples=0;stats.clearOfFence=0;stats.maxPan=0;stats.maxDownTilt=0
+  stats.observers=0;stats.desks=desks.length;stats.groundingGap=0
+  stats.banners=0;stats.clampOffset=0;stats.billowing=0;stats.bannerBatches=0
+  assert.equal(banners.length>0,settings.quality>.8)
+  for(const mesh of banners){
+    const {position}=mesh.geometry.attributes
+    assert.equal(mesh.geometry,banners[0].geometry)
+    for(let serial=0;serial<mesh.count;serial++){
+      mesh.getMatrixAt(serial,matrix)
+      for(const corner of [0,mesh.geometry.parameters.widthSegments]){
+        const edge=new Vector3().fromBufferAttribute(position,corner).applyMatrix4(matrix)
+        stats.clampOffset=Math.max(stats.clampOffset,Math.min(...clamps.map(clamp=>clamp.distanceTo(edge))))
+      }
+      stats.banners++
+    }
+  }
+  if(banners.length){
+    const {position,normal}=banners[0].geometry.attributes,initial=position.array.slice()
+    stats.angleSpread=0;stats.edgeMotion=0
+    const rest=banners.map(mesh=>mesh.instanceMatrix.array.slice())
+    for(let frame=1;frame<=32;frame++){
+      sim.clock=frame/8;scene.userData.update(sim)
+      for(const [batch,mesh] of banners.entries()){
+        if(!mesh.visible)continue
+        let low=1,high=0
+        for(let serial=0;serial<mesh.count;serial++){
+          mesh.getMatrixAt(serial,matrix)
+          const first=new Matrix4().fromArray(rest[batch],16*serial)
+          const anchor=new Vector3(0,.605,0)
+          stats.edgeMotion=Math.max(stats.edgeMotion,anchor.clone().applyMatrix4(first).distanceTo(anchor.applyMatrix4(matrix)))
+          const angle=Math.acos(matrix.elements[5])
+          low=Math.min(angle,low);high=Math.max(angle,high)
+        }
+        stats.angleSpread=Math.max(stats.angleSpread,high-low)
+      }
+      for(let vertex=0;vertex<position.count;vertex++){
+        assert.ok(position.getZ(vertex)>=0&&normal.getZ(vertex)>0)
+        stats.billowing=Math.max(stats.billowing,Math.abs(position.getZ(vertex)-initial[vertex*3+2]))
+        if(vertex<29)assert.equal(position.getY(vertex),initial[vertex*3+1])
+      }
+    }
+    assert.ok(stats.angleSpread>.012&&stats.edgeMotion<.0002)
+    assert.ok(stats.billowing>.04&&stats.billowing<(settings.wet?.087:.152))
+    assert.ok(stats.banners>24&&stats.clampOffset<.04)
+  }
+  assert.equal(stats.desks,settings.quality>.8?2:0)
+  assert.equal(risers.length,3)
+  stats.batches=standBatches.length
+  stats.visibleBatches=0
+  assert.equal(new Set(standBatches.map(mesh=>mesh.name)).size,5)
+  assert.ok(standBatches.length<=26)
+  assert.equal(beams.length,8)
+  for(const landmark of [...bleachers,...decks]){
+    const center=new Vector3().setFromMatrixPosition(landmark)
     const distance=location=>center.distanceTo(new Vector3().setFromMatrixPosition(location))
-    const print=faces.find(face=>distance(face)<.5)
-    const columns=pylons.filter(post=>distance(post)<12)
-    assert.equal(columns.length,2)
+    const isSign=bleachers.includes(landmark)
     const closest=course.points.reduce((best,point,index)=>point.distanceToSquared(center)<course.get(best).distanceToSquared(center)?index:best,0)
+    const rigs=cameras.filter(rig=>distance(rig)<3),legs=tripods.filter(foot=>distance(foot)<3)
+    const controls=handles.filter(handle=>distance(handle)<3)
+    const equipment=[...desks,...cases,...legsOfDesks].filter(part=>distance(part)<3)
+    if(equipment.length){
+      const operators=headsets.filter(head=>distance(head)<3),floor=center.y+landmark.elements[5]/2
+      assert.equal(equipment.length,4)
+      assert.equal(operators.length,2)
+      stats.observers+=operators.length
+      for(const part of equipment){
+        const drop=part.elements[13]-part.elements[5]*.5-floor
+        stats.groundingGap=Math.max(stats.groundingGap,Math.abs(drop-(desks.includes(part)?.9915:0)))
+      }
+      for(const head of operators)stats.groundingGap=Math.max(stats.groundingGap,Math.abs(head.elements[13]-floor-1.591))
+    }
+    if(rigs.length){
+      stats.cameraDecks++
+      assert.equal(rigs.length,1)
+      assert.equal(legs.length,3)
+      assert.equal(controls.length,2)
+      const pivot=new Vector3().setFromMatrixPosition(rigs[0])
+      const front=new Vector3(1,0,0).transformDirection(rigs[0]),side=new Vector3(0,0,1).transformDirection(rigs[0])
+      for(const handle of controls){
+        const end=new Vector3(0,.5,0).applyMatrix4(handle).sub(pivot)
+        assert.ok(Math.abs(end.dot(front))<.001&&Math.abs(end.y+.308)<.001&&Math.abs(Math.abs(end.dot(side))-.132)<.001)
+      }
+      for(const offset of [-27,0,27])for(const lane of [-3,0,3]){
+        const point=course.get(closest+Math.round(offset/course.step))
+        const target=new Vector3(point.x+lane*point.rx,roadHeight(point,lane,course.track.width+5.52)+.68,point.z+lane*point.rz)
+        const delta=target.sub(pivot),ahead=delta.dot(front),reach=Math.hypot(delta.x,delta.z)
+        assert.ok(ahead>=4&&reach<=56)
+        stats.maxPan=Math.max(stats.maxPan,Math.abs(Math.atan2(delta.dot(side),ahead)))
+        stats.maxDownTilt=Math.max(stats.maxDownTilt,Math.atan2(-delta.y,reach))
+        cast.far=delta.length();cast.set(pivot,delta.normalize())
+        hits.length=0;cast.intersectObjects(meshFences,false,hits)
+        if(!hits.length)stats.clearOfFence++
+        else assert.ok(lane*point.rx*front.x+lane*point.rz*front.z<0,`Unexpected fence hit at ${closest}, offset ${offset}, lane ${lane}`)
+        stats.trackingSamples++
+      }
+      const fence=rails.filter(rail=>distance(rail)<3)
+      assert.equal(fence.length,4)
+      const top=Math.max(...fence.map(rail=>rail.elements[13]+.5*rail.elements[5]))
+      for(let sample=0;sample<=16;sample++){
+        const tilt=-.48+.67*sample/16
+        for(let index=0;index<cameraVertices.count;index++){
+          const height=rigs[0].elements[13]+cameraVertices.getX(index)*Math.sin(tilt)+cameraVertices.getY(index)*Math.cos(tilt)
+          stats.cameraClearance=Math.min(stats.cameraClearance,height-top)
+        }
+      }
+    }
+    const partners=isSign?[...faces.filter(face=>distance(face)<.5),...pylons.filter(post=>distance(post)<12)]:[...supports,...canopies,...beams,...risers].filter(part=>distance(part)<10)
+    if(isSign)assert.equal(partners.length,3)
+    else assert.ok(partners.length===5||partners.length===11)
     for(const lead of [-1160,-920,-685,-570,-430,-72,60,418,557,620,780,970,1090,1260]){
       const station=(closest*course.step+lead+course.track.length)%course.track.length
       visit(station)
-      const panelVisible=displayParts.get(sign)(),printVisible=displayParts.get(print)()
-      if(Math.abs(lead)<500)assert.ok(panelVisible&&printVisible,JSON.stringify({station,closest,lead,panelVisible,printVisible,index:sim.index,delta:Math.hypot(sim.x-center.x,sim.z-center.z)}))
-      assert.equal(printVisible,panelVisible,`Missing panel ${closest}, ${lead}`)
-      assert.ok(columns.every(post=>displayParts.get(post)()===panelVisible),`Missing column ${closest}, ${lead}`)
+      stats.visibleBatches=Math.max(stats.visibleBatches,standBatches.filter(mesh=>mesh.visible&&mesh.count>0).length)
+      stats.bannerBatches=Math.max(stats.bannerBatches,banners.filter(mesh=>mesh.visible&&mesh.count>0).length)
+      const visible=displayParts.get(landmark)()
+      if(Math.abs(lead)<170)assert.ok(equipment.every(part=>displayParts.get(part)()))
+      if(rigs.length){
+        const live=displayParts.get(rigs[0])()
+        if(Math.abs(lead)<170)assert.ok(live)
+        if(live){
+          assert.ok(visible&&[...legs,...controls].every(part=>displayParts.get(part)()))
+          stats.cameraViews++
+        }
+      }
+      if(Math.abs(lead)<500)assert.ok(visible,`Unexpected culling at ${station}, ${lead}`)
+      assert.ok(partners.every(part=>displayParts.get(part)()===visible),`Missing component at ${closest}, ${lead}`)
       stats.groupSamples++
     }
   }
   stats.hiddenTreads=0
+  assert.equal(stats.cameraDecks,settings.quality>.8?3:0)
+  if(settings.quality>.8)assert.ok(stats.cameraClearance>.15&&Number.isFinite(stats.cameraClearance))
+  else delete stats.cameraClearance
+  assert.ok(stats.visibleBatches<stats.batches)
   for(const station of [1611,4389]){
     const flights=scene.getObjectByName(`monza-stairs-${station}`)
     visit(station-86)
@@ -272,7 +447,10 @@ if(process.argv.includes('--lesmo')){
     visit(station-120)
     assert.equal(flights.count,closeCount)
   }
-  assert.equal(stats.hiddenTreads,stats.treads)
+  assert.equal(stats.antiSlip,stats.treads)
+  assert.equal(stats.hiddenTreads,stats.treads+stats.antiSlip)
+  assert.equal(stats.bridgeLights,settings.quality>.8?10:0)
+  assert.equal(stats.downpipes,settings.quality>.8?8:0)
   stats.near=visit(2950);stats.far=visit(2480)
   stats.opening=Infinity
   for(let station=3017;station<=3037;station+=2)for(const lane of [-5,0,5]){
@@ -283,7 +461,14 @@ if(process.argv.includes('--lesmo')){
     if(hits.length)stats.opening=Math.min(stats.opening,hits[0].distance)
   }
   console.log(stats)
+  assert.equal(stats.trackingSamples,settings.quality>.8?27:0)
+  assert.ok(stats.bannerBatches<=4&&(!banners.length||stats.bannerBatches>0))
+  assert.equal(stats.observers,settings.quality>.8?4:0)
+  assert.ok(stats.groundingGap<.001)
+  assert.ok(stats.clearOfFence>=stats.trackingSamples*2/3)
+  assert.ok(stats.maxPan<1.26&&stats.maxDownTilt<.48)
   assert.ok(stats.approachAngle<40&&stats.approachViews===99&&stats.faceGap<.03)
+  assert.ok(stats.panelSamples===45&&stats.panelDepth>.52&&stats.panelExposure>.17)
   assert.ok(stats.fenceCrossings>=153&&stats.fenceMargin>.15)
   assert.equal(stats.clearMeshRays,198)
   assert.ok(stats.exitDecks===4&&stats.shades===6&&supports.length===20&&stats.burial>.24)

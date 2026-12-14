@@ -721,13 +721,16 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       for(let strip=0;strip<9;strip++)line(graphite,steps(12,ratio=>crown(side,0.869+strip*0.067,ratio*0.951,0.002)),0.001,15)
     }
   }
-  const wing=(level,chord,slope,base,span)=>{
+  const wing=(level,chord,slope,base,span,moving=false)=>{
     const sectionPoint=(along,around)=>{
       const across=along*2-1,angle=around*tau,depth=0.5-0.5*Math.cos(angle)
       const camber=-0.017*Math.sin(Math.PI*depth)+0.012*across**2
       return [across*span,level+slope*depth+camber+0.017*Math.sin(angle)*(1-depth*0.74),base+chord*depth+0.035*across**2]
     }
-    patch(graphite,40,28,sectionPoint)
+    patch(graphite,40,28,sectionPoint).name=moving?'rs-flap':'gt3-main-wing'
+    if(moving)for(const edge of [0,1]){
+      patch(graphite,14,3,(along,ratio)=>interpolate(sectionPoint(edge,.5*along),sectionPoint(edge,1-.5*along),ratio)).name='rs-wing-cap'
+    }
     line(black,steps(24,along=>sectionPoint(along,0.5)),0.006,27)
   }
   let upperWing
@@ -735,12 +738,12 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     wing(1.071,0.266,0.041,1.919,0.795)
     for(const side of [-1,1]){
       const tip=(along,ratio,push=0)=>{
-        const edge=1.922+0.036*(1-ratio)**2+0.015*ratio**3
-        const height=1.056+0.035*(1-along)**3+0.029*along
+        const edge=1.922+0.022*(1-ratio)**2+0.015*ratio**3
+        const height=1.047+0.008*(1-along)**3+0.029*along
         return [side*(0.795+push),height+ratio*(0.055+0.048*along),mix(edge,2.22+0.015*ratio,along)]
       }
       for(const edge of [0,1]){
-        patch(graphite,26,8,(along,ratio)=>tip(along,ratio,(edge-.5)*.012))
+        patch(graphite,26,8,(along,ratio)=>tip(along,ratio,(edge-.5)*.012)).name='gt3-wing-plate'
         patch(black,26,2,(along,ratio)=>tip(along,edge,(ratio-.5)*.012))
         patch(black,12,2,(along,ratio)=>tip(edge,along,(ratio-.5)*.012))
       }
@@ -752,10 +755,10 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       const span=along*2-1,depth=1.983+0.262*chord
       return cap(span<0?-1:1,depth,Math.abs(span)*(0.655+0.039*chord),rise+0.008+chord**4*0.023)
     }
-    patch(voidMat,72,10,(along,chord)=>deck(along,chord,-0.004-0.023*chord**4))
+    patch(voidMat,72,10,(along,chord)=>deck(along,chord,-0.004-0.023*chord**4)).name='touring-recess'
     const start=parent.children.length
     patch(paint,72,15,(along,chord)=>deck(along,chord,0.011))
-    patch(graphite,72,10,deck)
+    patch(graphite,72,10,deck).name='touring-underwing'
     for(const edge of [0,1]){
       patch(paint,72,3,(along,amount)=>deck(along,edge,amount*0.011))
       patch(paint,15,3,(chord,amount)=>deck(edge,chord,amount*0.011))
@@ -766,7 +769,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   }else{
     wing(1.157,0.233,0.043,1.795,0.892)
     const upperStart=parent.children.length
-    wing(1.203,0.165,0.073,2.035,0.891)
+    wing(1.203,0.165,0.073,2.035,0.878,true)
     upperWing=parent.children.slice(upperStart)
   }
   if(car.id!==60)for(const side of [-1,1]){
@@ -806,17 +809,25 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     }
     for(const point of [0.081,0.282,0.513,0.836])oval(aluminum,brace(point,0.562,0.013),[0.003,0.004,0.004])
     for(const offsetX of [-0.021,0.021]){
-      line(graphite,[brace(0.749,0,offsetX*side),[0.358*side+offsetX,1.204,2.038]],0.006)
+      line(graphite,[brace(0.749,0,offsetX*side),[0.358*side+offsetX,1.203,2.035]],0.006)
       line(graphite,[brace(0.749,0.301),brace(0.749,0.301,offsetX*side)],0.007)
     }
-    line(aluminum,[[0.327*side,1.204,2.038],[0.389*side,1.204,2.038]],0.008)
+    line(aluminum,[[0.327*side,1.203,2.035],[0.389*side,1.203,2.035]],0.008).name='rs-wing-pivot'
+    for(const offset of [-.021,.021]){
+      const east=side*(.358+offset)
+      oval(graphite,[east,1.203,2.035],[.008,.014,.014])
+      if(!low){
+        oval(aluminum,[east+side*.008,1.203,2.035],[.003,.008,.008])
+        oval(black,[east+side*.01,1.203,2.035],[.002,.003,.003])
+      }
+    }
     line(graphite,[[0.358*side,1.206,1.89],brace(0.145,0.048)],0.017)
     const plate=(along,ratio,push=0)=>{
-      const forward=1.812+0.027*ratio**2+0.077*(1-ratio)**3
-      return [side*(0.891+push),1.068+0.092*(1-along)**2+(0.219-0.112*(1-along)**2)*ratio+0.035*along, mix(forward,2.214+0.067*ratio,along)]
+      const forward=1.795+0.037*ratio**2+0.031*(1-ratio)**3
+      return [side*(0.891+push),1.068+0.063*(1-along)**2+(0.219-0.083*(1-along)**2)*ratio+0.035*along, mix(forward,2.252+0.029*ratio,along)]
     }
-    patch(paint,16,9,(along,ratio)=>plate(along,ratio,0.008))
-    patch(black,16,9,(along,ratio)=>plate(along,ratio,-0.008))
+    patch(paint,16,9,(along,ratio)=>plate(along,ratio,0.008)).name='gt3-wing-plate'
+    patch(black,16,9,(along,ratio)=>plate(along,ratio,-0.008)).name='gt3-wing-plate'
     for(const boundary of [0,1]){
       patch(graphite,16,2,(along,ratio)=>plate(along,boundary,(ratio-0.5)*0.016))
       patch(graphite,12,2,(along,ratio)=>plate(boundary,along,(ratio-0.5)*0.016))
@@ -876,19 +887,55 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       flap.add(mesh)
     }
     parent.add(flap)
-    const linkage=new T.Group()
+    const bottom=flap.getObjectByName('touring-underwing')
+    const columns=bottom.geometry.index.array[2]-2,rows=bottom.geometry.attributes.position.count/(columns+1)-1
+    const linkage=new T.Group(),jacks=[]
+    linkage.name='touring-spoiler-jacks'
     parent.add(linkage)
+    const travel=new T.Vector3(),vertical=new T.Vector3(0,1,0)
     for(const side of [-1,1]){
-      const post=new T.Mesh(new T.BoxGeometry(0.047,1,0.058),graphite)
-      post.position.set(side*0.364,0.5,flap.position.z+0.135)
+      const station=columns/2+side*Math.round(.276*columns)
+      const joint=new T.Vector3().fromBufferAttribute(bottom.geometry.attributes.position,rows/2*(columns+1)+station)
+      const base=joint.clone().add(flap.position)
+      const seat=base.clone()
+      seat.y-=.013
+      base.y-=.168
+      const barrel=new T.Mesh(new T.CylinderGeometry(.025,.028,.149,low?8:24),graphite)
+      barrel.position.copy(base);barrel.position.y+=.0745
+      const guide=new T.Mesh(new T.CylinderGeometry(.031,.031,.009,low?8:24),black)
+      guide.position.copy(seat)
+      parent.add(barrel,guide)
+      if(!low){
+        const foot=new T.Mesh(new T.BoxGeometry(.092,.01,.066),graphite)
+        foot.position.copy(seat);foot.position.y-=.006
+        parent.add(foot)
+        for(const sign of [-1,1]){
+          oval(aluminum,[seat.x+sign*.038,seat.y,seat.z],[.004,.003,.004])
+          const bracket=new T.Mesh(new T.BoxGeometry(.009,.018,.036),black)
+          bracket.position.copy(joint);bracket.position.x+=sign*.022
+          bracket.position.y-=.006
+          flap.add(bracket)
+        }
+      }
+      const pin=new T.Mesh(new T.CylinderGeometry(.007,.007,.059,low?8:18),aluminum)
+      pin.rotation.z=Math.PI/2;pin.position.copy(joint);pin.position.y-=.007
+      pin.name='touring-spoiler-pin'
+      flap.add(pin)
+      const post=new T.Mesh(new T.CylinderGeometry(.016,.019,1,low?8:24),graphite)
+      post.name='touring-spoiler-rod'
       linkage.add(post)
+      jacks.push({seat,post,pin:pin.position})
     }
-    linkage.position.y=0.797
     parent.userData.spoiler=flap
     parent.userData.deploy=amount=>{
       flap.rotation.x=-0.172*amount
       flap.position.y=pivot+0.104*amount
-      linkage.scale.y=0.028+0.128*amount
+      for(const {seat,post,pin} of jacks){
+        travel.copy(pin).applyQuaternion(flap.quaternion).add(flap.position).sub(seat)
+        post.position.copy(seat).addScaledVector(travel,.5)
+        post.scale.y=travel.length()
+        post.quaternion.setFromUnitVectors(vertical,travel.normalize())
+      }
     }
     parent.userData.deploy(0)
     return
@@ -917,12 +964,13 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   for(const side of [-1,1]){
     const hinge=new T.Vector3(0.358*side,1.243,flap.position.z-0.149)
     const lever=new T.Vector3(hinge.x,0.044,0.031)
-    const stem=new T.Vector3(hinge.x,0.008,0.015)
+    const stem=new T.Vector3(hinge.x,0,0)
     const link=tube(graphite,0.019,flap),leverAxis=lever.clone().sub(stem)
     link.position.lerpVectors(stem,lever,0.5);link.scale.y=leverAxis.length()
     link.quaternion.setFromUnitVectors(axis,leverAxis.normalize())
     mount(aluminum,hinge,actuators);mount(aluminum,lever,flap)
     const barrel=tube(lipstick,0.029),sleeve=tube(graphite,0.031),rod=tube(silver,0.011)
+    link.name='rs-wing-link';barrel.name='rs-wing-cylinder';rod.name='rs-wing-rod'
     const span=new T.Vector3(),length=0.132
     barrel.scale.y=length;sleeve.scale.y=0.008
     controls.push(angle=>{

@@ -4,7 +4,7 @@
 
 按下列厂商规格，Valkyrie 和 Jesko Absolut 前轮都采用 9.5 英寸安装宽度的 20 英寸轮圈。后轮均为 325/30 R21 轮胎，轮圈安装宽度分别为 11.5 和 12.5 英寸。两款车均标注 Michelin Pilot Sport Cup 2，Nevera 标注 Pilot Sport 4S。胎纹和胎壁轮廓由程序生成，未对照厂商胎模测量。
 
-- [Porsche 911 GT3 RS 首发资料](https://newsroom.porsche.com/en/2022/products/porsche-911-gt3-rs-world-premiere-29177.html)列出前 275/35 R20 和后 335/30 R21，采用中央锁止。参考[车型页](https://www.porsche.com/international/models/911/911-gt3-rs/911-gt3-rs/)中红色轮圈、黄色卡钳的展示车，选用 PCCB 的前 410 毫米、后 390 毫米盘径。车库给出的几何半径分别为 353 和 360 毫米，按轮胎标称尺寸计算的无载半径为 350.25 和 367.2 毫米。胎壁字样按最接近的 5 个百分点标注扁平比，几何半径沿用车辆物理设置。
+- [Porsche 911 GT3 RS 首发资料](https://newsroom.porsche.com/en/2022/products/porsche-911-gt3-rs-world-premiere-29177.html)列出前 275/35 R20 和后 335/30 R21，采用中央锁止。参考[车型页](https://www.porsche.com/international/models/911/911-gt3-rs/911-gt3-rs/)中红色轮圈、黄色卡钳的展示车，选用 PCCB 的前 410 毫米、后 390 毫米盘径。近景和远景胎冠按轮胎标称尺寸计算，无载半径分别为 350.25 和 367.2 毫米。PDK 齿比计算沿用 353 毫米等效滚动半径。
 - [Koenigsegg Jesko Absolut 技术参数](https://www.koenigsegg.com/technical-specifications-jesko-absolut)给出前 265/35 R20 和后 325/30 R21，中央锁止、前六后四活塞。程序采用厂商公布的前 410 × 38 毫米、后 395 × 32 毫米通风盘。
 - [Aston Martin Valkyrie](https://www.astonmartin.com/en/models/valkyrie)采用前 265/35 ZR20、后 325/30 ZR21，通风盘直径分别为 420 和 385 毫米。轮圈参考官网所列七辐哑黑镁合金选装样式，配黑色卡钳。
 - [保时捷 Taycan Turbo GT](https://newsroom.porsche.com/en_AU/2024/products/porsche-taycan-turbo-gt-product-highlights-37958.html)配 21 英寸轮圈，前 9.5J 配 265/35 ZR21 XL、后 11.5J 配 305/30 ZR21 XL，PCCB 碳陶盘前 420 × 40、后 410 × 32 毫米。轮圈采用深银色漆，卡钳采用胜利金色。外侧可见的五个前凸台和两个后凸台分别对应前十和后四活塞的对向布局。背铣轮辐用分叉和后退的窄肋模拟。
@@ -180,7 +180,7 @@ M3 和 CT5-V 按媒体试车的打孔碳陶瓷制动盘绘制。IONIQ 5 N 使用
 |CT5-V Blackwing|Michelin Pilot Sport 4S|(100Y) TPC、(102Y) TPC|
 |[Taycan Turbo GT](https://www.caranddriver.com/porsche/taycan)|Pirelli P Zero Trofeo RS Elect|(101Y) XL NF0、(104Y) XL NF0|
 |[Model S Plaid](https://www.caranddriver.com/reviews/a38413754/2021-tesla-model-s-plaid-by-the-numbers/)|Michelin Pilot Sport 4S|(101Y) T1、(102Y) T1|
-|IONIQ 5 N|Pirelli P Zero PZ4 Elect|103Y PNCS HN|
+|IONIQ 5 N|Pirelli P Zero PZ4 Elect|103Y XL HN PNCS|
 |Civic Type R|Michelin Pilot Sport 4S|(93Y) DT1|
 |Golf GTI|Bridgestone Potenza S005|91Y +|
 |Cooper S|Pirelli Cinturato P7|89Y ★|
@@ -196,6 +196,10 @@ Urus 根据厂商公布的 650 马力车型配置选用 21 英寸 Pirelli P Zero
 
 Nevera、M3 Competition、CT5-V Blackwing、Model S Plaid 和 Civic Type R 参考[Michelin Pilot Sport 4 S](https://www.michelin.co.uk/auto/tyres/michelin-pilot-sport-4-s)的双配方说明，将外肩和内侧排水区分别着色，采用四条间距不一的主沟和内外错列的切槽。以上沟宽、间距、深度、重复次数及色差均为程序估算，未取得各车的原厂胎模数据。
 
+GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.co.uk/auto/tyres/michelin-pilot-super-sport)展示的 255/35 ZR19 96(Y) XL A 正视图和胎肩特写。三条宽沟从内向外的沟底宽度按 9、10 和 8 毫米估算，外侧另设 2.5 毫米窄沟。每圈 56 条外肩切槽，窄沟处另有错位短槽。轮胎的星标版本、后轮 275 毫米版本与展示图可能有差异。
+
+[倍耐力 P ZERO PZ4 275/35 R21 产品目录](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/new-p-zero/275_35-r21)列有现代 HN 认证的 103Y XL ELECT PNCS 版本，产品编号 4181200。IONIQ 5 N 的胎面参照该页系列示意图，用四条深沟和一条细纹分隔胎肩。四条沟底宽从内到外分别估算为 9.6、10、9 和 4 毫米，外肩长短槽各 32 条。图中胎纹未必对应 HN 专用胎模。
+
 ## 其余程序估算
 
 [保时捷澳洲 659 马力版 Cayenne Turbo GT 的技术说明](https://newsroom.porsche.com/en_AU/2023/products/porsche-cayenne-product-highlights-34078.html)列明 22 英寸轮圈，前 10.5J、后 11.5J，碳陶盘前 441 × 40、后 410 × 32 毫米，黄色卡钳前十后四活塞，前胎 285/40 ZR22 XL、后胎 315/35 ZR22 XL。配胎品牌与轮圈配色参考[首发款](https://newsroom.porsche.com/en/2021/products/porsche-cayenne-turbo-gt-24947.html)的倍耐力 P Zero Corsa 和 Neodyme 色。
@@ -210,9 +214,15 @@ GR Yaris Rally1、Impreza WRC、Quattro S1 和 Delta Integrale 采用 16 或 18 
 
 ## 远景轮组
 
-远景模型将轮胎、镂空轮圈和制动盘分别挂在轮轴下，卡钳留在转向节上。轮毂盖遮住制动盘的现代方程式和使用鼓刹的轮位省去卡钳。左右轮共享几何，法线存成归一化有符号字节，四轮分别读取外倾角和制动温度。轮辐按车型保留收腰、分叉或后掠的简化轮廓，卡钳沿盘缘分六段弯曲，制动盘省略孔道和车削纹路。
+远景模型将轮胎、镂空轮圈和制动盘分别挂在轮轴下，卡钳留在转向节上。轮毂盖遮住制动盘的现代方程式和使用鼓刹的轮位省去卡钳。左右轮共享几何，顶点坐标采用归一化有符号 16 位整数，每轴取整误差不超过 0.016 毫米，法线存成归一化有符号字节。轮辐按车型保留收腰、分叉或后掠的简化轮廓，盘帽连接制动盘和轮毂。轮辐背面、轮辋内侧和盘帽的遮蔽由顶点色近似。卡钳沿盘缘分六段弯曲，制动盘与近景共用基础材质参数和热盘发光曲线，省略孔道和车削纹路。四轮分别读取外倾角和制动温度。
 
-`node wheel-check.cjs --distant` 在 Node 中逐车检查共享几何、法线、轮位、热盘发光及冷却复位。四轮去重几何缓冲上限取 48 KiB，不包括材质、对象和渲染器开销。
+轮胎的可见表面和投影深度共用一套接地变形。轮载、失压程度和滚动半径控制胎冠压平和胎壁外鼓，离地时关闭附加接地阴影和形变。远景胎采用近似的湿润、磨耗、泥渍和雨胎排水沟。现代方程式另有外侧双环，和近景共用干胎配色，换雨胎时转为蓝色。轮位独立更新并向湿路倒影提供配方、湿度、泥渍和下沉量。
+
+远景胎与近景胎根据相同的接地长度和滚动前轮胎半径计算接地弦高。公路胎按近景胎纹配置显示三条或四条主沟，赛车雨胎按同款近景轮胎显示四条或六条主沟。远景排水沟仅在片元着色器中计算遮蔽，槽宽小于单个像素时按覆盖比例减弱，随磨耗逐渐降低对比度。
+
+`node wheel-check.cjs --distant` 在 Node 中逐车检查共享几何、法线、轮位、轮胎着色器参数、离地、干湿换胎、热盘发光及冷却复位。按各轮位 24 条轴向射线抽样检查盘帽外圈的覆盖。四轮去重几何缓冲上限取 48 KiB，不包括材质、对象和渲染器开销。
+
+`node wheel-check.cjs --distant-gl` 用 Edge 执行五款车的 WebGL 专项，比较换胎、沟槽、泥水和深度通道内失压前后发生变化的像素数。它只测远景轮组，可独立运行。
 
 ## 经典方程式轮组
 

@@ -510,6 +510,33 @@ function slidingPaint(car){
   geometry.dispose();material.dispose()
 }
 
+function rubberPrints(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),right=car.width*.5
+  const geometry=surface(body,paint,[right,.3,0,right,.48,.05,right,.31,.25])
+  const rig=deformation(body,car),sim={settings:{damage:true,wet:false},clock:0}
+  const rubber={height:.36,radius:.35,pressure:.74,forward:.18,foreBias:-.17,upBias:-.034,sweep:.053}
+  const contact={right,forward:0,speed:8,slideForward:0,slideRight:0,rubber}
+  const state={right:.54,total:.54,contact}
+  rig.dent(state,sim)
+  const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+  paint.onBeforeCompile(shader)
+  const [port,starboard]=shader.uniforms.tyrePrints.value
+  const [leftSlope,rightSlope]=shader.uniforms.tyreSlopes.value
+  if(leftSlope.lengthSq()||rightSlope.x!==.17||rightSlope.y!==-.034||rightSlope.z!==-.053)throw Error('Tyre contact slanted the wrong way')
+  if(port.w||starboard.x!==-.18||starboard.y!==.36||starboard.z!==.35||starboard.w!==.74)throw Error('Tyre print misplaced')
+  const previous=starboard.clone()
+  state.contact={...contact,rubber:{...rubber,pressure:.21,forward:-.33,sweep:-.072}}
+  rig.dent(state,sim)
+  if(!previous.equals(starboard)||rightSlope.z!==-.053)throw Error('Light tyre touch erased an earlier print')
+  sim.settings.wet=true;sim.clock+=.02
+  state.contact={...contact,right:-right}
+  rig.dent(state,sim)
+  if(!previous.equals(starboard)||!(port.w>0&&port.w<starboard.w))throw Error('Wet tyre print missing or crossed the car')
+  rig.restore()
+  if(port.lengthSq()||starboard.lengthSq()||leftSlope.lengthSq()||rightSlope.lengthSq())throw Error('Rubber print survived repair')
+  geometry.dispose();paint.dispose()
+}
+
 function timedTransfers(car){
   const body=new Group(),paint=new MeshPhysicalMaterial(),right=car.width*.5
   const geometry=surface(body,paint,[right,.3,0,right,.48,.05,right,.31,.25])
@@ -542,6 +569,63 @@ function timedTransfers(car){
   }
   const baseline=replay(4)
   for(const consumed of [0,1,2,3])if(replay(consumed)!==baseline)throw Error('Timed paint transfer diverged after '+consumed+' earlier contacts')
+  geometry.dispose();paint.dispose()
+}
+
+function timedAdhesion(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),right=car.width*.5
+  const geometry=surface(body,paint,[right,.3,0,right,.48,.05,right,.31,.25])
+  const sim={settings:{damage:true,wet:true},progress:1695,speed:0,path:{track:{id:'MC',length:3337}}}
+  const events=[.6,1.3,1.9,2.2].map((clock,index)=>{
+    const wall=index%2===0,total=.3+index*.13
+    const contact={clock,serial:index+1,right,forward:0,speed:8,slideForward:12,slideRight:0,normalForward:0,normalRight:1,wall,paintColor:index===1?0x2567fd:0xe35124,pose:{heave:index===0?-.09:.09}}
+    return {total,right:total,contact}
+  })
+  for(const rival of [{distance:1695,speed:0,heading:0,side:0},null]){
+    const vehicle={finish:[paint]}
+    if(!rival)vehicleFinish(paint)
+    const rig=deformation(body,car)
+    function replay(consumed){
+      if(!rival)wetFinish([vehicle],true)
+      function draw(state,clock){
+        sim.clock=clock
+        rig.dent(state,sim,rival)
+        if(!rival)updateWetFinish(vehicle,clock,1)
+      }
+      draw({total:0},0)
+      for(const event of events.slice(0,consumed))draw(event,event.contact.clock)
+      draw({...events[3],priorContacts:events.slice(0,3)},2.6)
+      const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      paint.onBeforeCompile(shader)
+      const {transferStreaks,wallPigments}=shader.uniforms
+      const levels=[wallPigments.value[3].w,transferStreaks.value[7].w,wallPigments.value[7].w,transferStreaks.value[3].w]
+      if(!(levels[2]>levels[0]&&levels[3]>levels[1]&&levels[1]>.56))throw Error('Contact moisture did not follow tunnel drying')
+      rig.restore()
+      if(!rival)wetFinish([vehicle],false)
+      return levels
+    }
+    const baseline=replay(4)
+    for(const consumed of [0,1,2,3]){
+      const grouped=replay(consumed)
+      if(grouped.some((value,index)=>Math.abs(value-baseline[index])>1e-8))throw Error('Grouped adhesion diverged after '+consumed+' earlier contacts')
+    }
+    if(!rival)wetFinish([vehicle],true)
+    sim.clock=0;rig.dent({total:0},sim,rival)
+    if(!rival)updateWetFinish(vehicle,sim.clock,0)
+    const crossing=[1100,1695].map((station,index)=>{
+      const state=events[1+2*index]
+      return {...state,contact:{...state.contact,serial:index+1,pose:{station,side:0}}}
+    })
+    sim.clock=2.6;rig.dent({...crossing[1],priorContacts:[crossing[0]]},sim,rival)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    paint.onBeforeCompile(shader)
+    const marks=shader.uniforms.transferStreaks.value
+    const dryTime=crossing[1].contact.clock-crossing[0].contact.clock
+    const retained=.54+.46*Math.exp(-dryTime/3.8)
+    if(Math.abs(marks[7].w-.56)>1e-8||Math.abs(marks[3].w-(.94-.38*retained))>1e-8)throw Error('Contact moisture ignored the tunnel entrance between collisions')
+    rig.restore()
+    if(!rival)wetFinish([vehicle],false)
+  }
   geometry.dispose();paint.dispose()
 }
 
@@ -655,6 +739,10 @@ function rivalFinish(car){
   damage.dent(state,sim,rival)
   const covered=film.value,dried=mist?.value
   if(Math.abs(covered-(.54+.46*Math.exp(-1)))>1e-9||mist&&!(dried<covered&&dried>0))throw Error('Rival rain film ignored tunnel')
+  const contact={right:0,forward:-front,speed:9,slideForward:-8,slideRight:7,paintColor:0x54da10}
+  damage.dent({...state,contact},sim,rival)
+  const amount=read(paint).transferStreaks.value[0].w
+  if(Math.abs(amount-(.94-.38*covered))>1e-8)throw Error('Rival paint adhesion ignored its local rain film')
   rival.distance=1100;damage.dent(state,sim,rival)
   if(film.value!==covered||mist&&mist.value!==dried)throw Error('Rival moisture changed on pause')
   sim.clock=5.9;damage.dent(state,sim,rival)
@@ -708,6 +796,25 @@ function sprayLocation(car){
     if((paints[4].w-paints[0].w)*(left?1:-1)<=0)throw Error('Front scrape ignored the side of incoming spray')
     damage.restore()
     if(glass.onBeforeCompile!==initial)throw Error('Repair left the physical window shader modified')
+  }
+  sim.clock=0;updateWetFinish(rig,sim.clock,0)
+  sim.clock=3.8;updateWetFinish(rig,sim.clock,1)
+  const film=finishMoisture(material)
+  for(const left of [1,0]){
+    film.spray.value.set([left,1-left])
+    for(const direction of [-1,1]){
+      const contact={right:direction*car.width*.4,forward:front,speed:9,normalForward:1,normalRight:0,slideForward:0,slideRight:direction*14}
+      state.contact={...contact,wall:true}
+      damage.dent(state,sim)
+      state.contact={...contact,paintColor:direction<0?0x174dda:0xf7441f}
+      damage.dent(state,sim)
+    }
+    const shader={...ShaderLib.physical,uniforms:{}}
+    material.onBeforeCompile(shader)
+    const paint=shader.uniforms.transferStreaks.value,wall=shader.uniforms.wallPigments.value
+    const side=left?1:-1
+    if(!(side*(paint[0].w-paint[4].w)>0&&side*(wall[4].w-wall[0].w)>0))throw Error('Local mist did not reduce initial paint and wall adhesion')
+    damage.restore()
   }
   wetFinish([rig],false)
   if(finishMoisture(material).spray.value.some(Boolean))throw Error('Groove mist survived the wet session')
@@ -1167,7 +1274,9 @@ export function checkPanels(car){
   panelSnapshots(car)
   passiveSnapshots(car)
   slidingPaint(car)
+  rubberPrints(car)
   timedTransfers(car)
+  timedAdhesion(car)
   timedRinsing(car)
   wallShelter(car)
   washDirection(car)

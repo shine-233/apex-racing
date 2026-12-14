@@ -1,9 +1,9 @@
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
-import {roadTyre} from './roadTyre.js'
+import {roadChannels,roadTyre} from './roadTyre.js'
 import {wheelBrake} from './wheelBrake.js'
-import {driveNut,spokeGeometry} from './slick.js'
-import {alloyFinish,brakeGlow,distantTyre,frictionTrack,lockFinish,markFitting,wheelSurface} from './wheelSurface.js'
+import {driveNut,formulaChannels,spokeGeometry} from './slick.js'
+import {alloyFinish,brakeGlow,discFinish,distantTyre,frictionTrack,lockFinish,markFitting,wheelSurface} from './wheelSurface.js'
 
 const tau=2*Math.PI
 function airBlade(rim,face,side){
@@ -195,7 +195,8 @@ export function brakePackage(id,front){
   const rotor=drum?lining+0.012:lining,vented=!drum&&(front||!spec.solidRear)
   const thickness=(spec.thick?.[end]??(front?35:vented?29:12))/1000
   const prototype=id>=6&&id<=11,competition=id>=15&&id<=22||prototype||id===50
-  return {spec,drum,lining,prototype,rotor,thickness,vented,competition,carbonVents:spec.carbonVents,
+  const tyreKind=prototype?'prototype':competition?'slick':spec.shape==='classic'||spec.shape==='historic'?spec.shape:'road'
+  return {spec,drum,lining,prototype,rotor,thickness,vented,competition,tyreKind,carbonVents:spec.carbonVents,
     pistonCount:spec.pistons?.[end],drilled:spec.drilled!==false,dimpled:spec.dimpled,pairedSlots:spec.pairedSlots}
 }
 
@@ -276,35 +277,53 @@ function distantParts(depth,radius,front,id){
     return shell.rotateZ(-Math.PI/2)
   }
   function pack(geometry){
-    const normal=geometry.attributes.normal
+    const {position,normal}=geometry.attributes
+    const points=Int16Array.from(position.array,value=>Math.round(value*32767))
     const packed=Int8Array.from(normal.array,value=>Math.round(T.MathUtils.clamp(value,-1,1)*127))
+    geometry.setAttribute('position',new T.BufferAttribute(points,3,true))
     geometry.setAttribute('normal',new T.BufferAttribute(packed,3,true))
     return geometry
   }
   const tyre=pack(turn([[rim-0.003,-bead],[radius-0.029,-half],[radius-0.004,-half+0.014],[radius,0],
     [radius-0.004,half-0.014],[radius-0.029,half],[(rim+radius)/2,half],[rim-0.003,bead]]))
   const hoop=turn([[rim,-bead],[rim,lip-0.005],[rim-0.007,lip],[rim-0.017,lip-0.006],[rim-0.017,-bead],[rim,-bead]])
-  const hub=turn([[0.058,face-0.035],[0.058,face-0.017],[0.035,face-0.011],[0.029,face+0.003],[0,face+0.003]],12)
+  const inner=rotor*0.42
+  const hub=turn([[0,plane-thickness-0.002],[inner+0.004,plane-thickness-0.002],[inner+0.004,plane+0.001],
+    [inner-0.004,plane+0.005],[0.042,face-0.044],[0.058,face-0.035],[0.058,face-0.017],
+    [0.035,face-0.011],[0.029,face+0.003],[0,face+0.003]],12)
   const pieces=[hoop,hub]
   if(covered)pieces.push(turn([[rim-0.012,face-0.012],[rim-0.04,face-0.005],[0.066,face-0.004],[0.033,face-0.012]]))
   if(spec.shape==='disc')pieces.push(turn([[0.049,face-0.018],[0.076,face-0.006],[0.131,face-0.007],[0.135,face-0.021]]))
   if(spokes)pieces.push(distantSpokes(rim,face,spokes,modern?'solid':spec.shape))
   const alloy=pack(mergeGeometries(pieces))
-  const disc=pack(turn([[rotor*0.42,plane-thickness],[rotor,plane-thickness],[rotor,plane],[rotor*0.42,plane],[rotor*0.42,plane-thickness]],24))
+  const shades=new Uint8Array(alloy.attributes.position.count*3).fill(255)
+  let cursor=0
+  function shade(section,values){
+    for(let index=0;index<section.attributes.position.count;index++,cursor+=3)shades.fill(values[index%values.length],cursor,cursor+3)
+  }
+  shade(hoop,[68,214,255,198,34,56])
+  shade(hub,[31,64,93,134,49,112,225,167,255,186])
+  if(covered)shade(pieces[2],[112,244,209,128])
+  if(spec.shape==='disc')shade(pieces[2],[93,231,250,159])
+  if(spokes)shade(pieces.at(-1),[174,174,58,58,248,248,91,91,220,220,78,78])
+  alloy.setAttribute('color',new T.BufferAttribute(shades,3,true))
+  const disc=pack(turn([[inner,plane-thickness],[rotor,plane-thickness],[rotor,plane],[inner,plane],[inner,plane-thickness]],24))
   const caliper=covered||drum?null:pack(distantCaliper(fit,options.pistonCount))
-  const finish=new T.MeshStandardMaterial({name:'wheel-alloy',color:covered?0x2d3036:modern?0x42474c:spec.finish,metalness:covered?0.2:0.7,roughness:0.32,side:T.DoubleSide})
+  const finish=new T.MeshStandardMaterial({name:'wheel-alloy',color:covered?0x2d3036:modern?0x42474c:spec.finish,vertexColors:true,metalness:covered?0.2:0.7,roughness:0.32,side:T.DoubleSide})
   const paint=new T.MeshStandardMaterial({name:'wheel-caliper',color:modern?0x777775:spec.caliper,metalness:0.21,roughness:0.38})
-  return {fit,tyre,alloy,disc,caliper,finish,paint}
+  const channels=modern?formulaChannels(front):roadChannels(id,front,half,options.tyreKind)
+  return {fit,tyre,alloy,disc,caliper,finish,paint,channels}
 }
 
 export function lowWheel(pivot,axle,side,depth,radius,front,id,{rubber}){
   if(!distantSets.has(rubber))distantSets.set(rubber,new Map())
   const cache=distantSets.get(rubber),key=[id,front,depth,radius].join('|')
   if(!cache.has(key))cache.set(key,distantParts(depth,radius,front,id))
-  const {fit,tyre,alloy,disc,caliper,finish,paint}=cache.get(key)
+  const {fit,tyre,alloy,disc,caliper,finish,paint,channels}=cache.get(key)
   pivot.userData.brakeFit=fit
-  const casing=rubber.clone(),deform=distantTyre(casing,radius,fit.rim,depth/2)
-  const brake=new T.MeshStandardMaterial({name:'wheel-brake',color:0x656462,metalness:0.45,roughness:0.55,side:T.DoubleSide})
+  const casing=rubber.clone(),deform=distantTyre(casing,radius,fit.rim,depth/2,channels,id)
+  const brake=new T.MeshStandardMaterial({name:'wheel-brake',color:0x494947,metalness:0.45,roughness:0.69,side:T.DoubleSide})
+  if(!fit.drum)discFinish(brake,id)
   for(const [shape,material] of [[tyre,casing],[alloy,finish],[disc,brake]]){
     const mesh=new T.Mesh(shape,material)
     if(side<0)mesh.rotation.y=Math.PI
@@ -319,13 +338,13 @@ export function lowWheel(pivot,axle,side,depth,radius,front,id,{rubber}){
   pivot.userData.updateWheel=state=>{
     pivot.rotation.z=-side*(state?.camber??0)
     deform(state,pivot.parent)
-    if(!fit.drum)brakeGlow(brake.emissive,state?.brakeTemp??0,T.MathUtils.clamp((1-(state?.brakeEfficiency??1))*2.5,0,1))
+    if(!fit.drum)brakeGlow(brake.emissive,state?.brakeTemp??0,state?.brakeEfficiency)
   }
 }
 
 export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,rubber}){
   const italia=id===34,rs=id===33,end=front?0:1
-  const {spec,drum,lining,prototype,...brakes}=brakePackage(id,front)
+  const {spec,drum,lining,tyreKind,...brakes}=brakePackage(id,front)
   const {rotor,thickness,competition}=brakes
   const classic=spec.shape==='classic',historic=spec.shape==='historic'
   const halfWidth=depth/2,inches=spec.inch[end],rim=inches*0.0127
@@ -353,7 +372,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   function disk(material,size,offset,thickness,segments=80,up=0,south=0){
     part(axle,new T.CylinderGeometry(size,size,thickness,segments),material,offset,up,south).rotation.z=Math.PI/2
   }
-  const tread=roadTyre(axle,rubber,side,radius,rim,halfWidth,inches,classic?'classic':prototype?'prototype':historic?'historic':competition?'slick':'road',bead,id,end,spec.supplier)
+  const tread=roadTyre(axle,rubber,side,radius,rim,halfWidth,inches,tyreKind,bead,id,end,spec.supplier)
   const {spokes,bolts,shape}=spec
   const mountingAngle=tau/spokes
   const valve=mountingAngle*(shape==='swept'?0.57:shape==='blade'?0.59:shape==='aero'?0.65:0.5)

@@ -255,7 +255,7 @@ function recordWall(body,hit,heading,closing,speed,lateral,normalForward,normalR
   const cosine=Math.cos(heading),sine=Math.sin(heading)
   recordContact(damage,hit.station*cosine+hit.projection*sine,hit.projection*cosine-hit.station*sine,closing,true)
   damage.contact.clock=clock
-  damage.contact.pose={heave,pitch,roll,wallStation:distance+hit.station,side}
+  damage.contact.pose={heave,pitch,roll,wallStation:distance+hit.station,side,station:distance,centerSide:body.side}
   damage.contact.slideForward=yawRate*damage.contact.right-speed
   damage.contact.slideRight=-yawRate*damage.contact.forward-lateral
   damage.contact.normalForward=normalForward
@@ -296,6 +296,35 @@ function panelSpeed({car,setup},{wheels},{forward,right}){
   const tilt=(leftFront+rightFront-leftRear-rightRear)/(2*car.base)
   const bank=(rightFront-leftFront+rightRear-leftRear)/(setup.trackFront+setup.trackRear)
   return lift+tilt*forward+bank*right
+}
+
+function tyreContact(car,hit,opposite,wheels,alignment){
+  if(alignment<.94||Math.abs(hit.right)<car.width*.49||Math.abs(opposite.right)<car.width*.49)return
+  const side=opposite.right<0?0:1,axle=car.base*.5
+  const pose=opposite.pose,heading=pose.heading-hit.pose.heading
+  const skew=Math.sin(heading)
+  let closest=Infinity
+  for(const index of [side,side+2]){
+    const wheel=wheels[index],radius=wheel.rollingRadius
+    const spin=Math.abs(wheel.rimSpeed)
+    if(spin<2||!radius)continue
+    const offset=(wheel.front?axle:-axle)-opposite.forward
+    const steer=heading+wheel.steer
+    const foreBias=wheel.side*Math.sin(steer),upBias=Math.sin(wheel.camber)
+    const shoulder=wheel.tyreWidth*.5*Math.cos(wheel.camber)
+    const center=hit.forward+offset*alignment-(wheel.offset-opposite.right)*skew-shoulder*foreBias
+    const distance=Math.abs(offset)
+    if(distance>=closest||distance>axle+.15||Math.abs(center)>car.length*.5-radius*.5)continue
+    if(Math.abs(Math.abs(center)-axle)<radius*1.24)continue
+    const inset=car.width*.5-Math.abs(wheel.offset)-wheel.tyreWidth*.5
+    const pressure=clamp((hit.speed-1.85)/6)*clamp((.09-inset)/.065)*clamp((spin-2)/17)
+    if(!pressure)continue
+    const lift=pose.heave+pose.pitch*opposite.forward+pose.roll*opposite.right
+    const height=radius+wheel.bump-lift+2*hit.paintRise-wheel.tyreWidth*.5*upBias
+    const sweep=clamp(hit.slideForward*.012,-.085,.085)
+    hit.rubber={forward:center,height,radius,pressure,foreBias,upBias,sweep}
+    closest=distance
+  }
 }
 
 function relativeSlide(rival,other,nextRate,along,across,firstCos,firstSin,nextCos,nextSin){
@@ -449,6 +478,9 @@ function vehicleContact(sim,rival,other){
   firstHit.slideUp=panelSpeed(sim,other===player?sim:other,nextHit)-panelSpeed(sim,rival,firstHit)
   nextHit.slideUp=-firstHit.slideUp
   if(sim.settings.damage!==false){
+    const alignment=firstCos*nextCos+firstSin*nextSin
+    tyreContact(car,firstHit,nextHit,other===player?sim.wheels:other.wheels,alignment)
+    tyreContact(car,nextHit,firstHit,rival.wheels,alignment)
     dent(car,rival.damage,push,along*firstCos+across*firstSin,across*firstCos-along*firstSin)
     dent(car,other.damage,push,-localForward,-localRight)
   }
@@ -521,7 +553,7 @@ function opponentGrip(sim,rival,index,dt){
     const water=wetGrip(sim,wheel,local,along,across,rival.distance,speed,yawRate,rival)
     if(settings.wet&&wheel.front)recordWaterTrail(wheel,rival.distance+along,across,speed,sim.clock)
     const rubber=path.rubber?.(index,across,settings.wet)??1
-    const grip=water*rubber*groundGrip(sim,wheel)*tyreCondition(wheel,setup.optimum,settings)
+    const grip=water*rubber*groundGrip(sim,wheel,speed)*tyreCondition(wheel,setup.optimum,settings)
     wheel.contactGrip=grip
     wheel.capacity=grip*wheel.load*sim.car.grip
     support+=wheel.load

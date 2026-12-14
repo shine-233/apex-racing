@@ -305,7 +305,7 @@ export function marking(grid,material,text,project,weight=0.942){
   }
 }
 
-export function wingLettering(tools,material,text,foil,span){
+export function wingLettering(tools,material,text,foil,span,lip=.015){
   const {grid,trim,grate,carbon}=tools
   const width=Math.min(0.775,text.length*0.098/span)
   for(const surface of [0,1]){
@@ -317,11 +317,11 @@ export function wingLettering(tools,material,text,foil,span){
   }
   const trailing=(along,ratio)=>{
     const point=foil(along,0.989)
-    point[1]+=0.015*ratio;point[2]+=0.004*ratio
+    point[1]+=lip*ratio;point[2]+=lip*4/15*ratio
     return point
   }
   grid(carbon,67,3,trailing)
-  trim(grate,0.0027,along=>trailing(along,1),49)
+  return trim(grate,Math.min(.0027,lip*.217),along=>trailing(along,1),49)
 }
 
 export function noseRoundel({grid,cap,widthAt},enamel,ink,depth,radius,number){

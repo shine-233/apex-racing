@@ -715,6 +715,7 @@ function broadcastRig(driver){
   geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   geometry.setIndex(indices)
   geometry.userData.drawDistance=251
+  geometry.userData.broadcastCamera=true
   broadcasterAim(material,driver)
   return {geometry,material}
 }
@@ -798,6 +799,58 @@ function headsetCrew(){
   return {geometry,material,driver}
 }
 
+function terraceBanner(cloth,wet){
+  const columns=28,rows=6,geometry=new T.PlaneGeometry(1,1.21,columns,rows)
+  const {position,normal}=geometry.attributes
+  const groups=[]
+  position.setUsage(T.DynamicDrawUsage);normal.setUsage(T.DynamicDrawUsage)
+  geometry.userData.terraceBanner=true
+  geometry.userData.drawDistance=246
+  geometry.userData.bindBanners=mesh=>{
+    mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    groups.push({mesh,rest:mesh.instanceMatrix.array.slice()})
+  }
+  const updateFlags=cloth.wind
+  let previous=-1
+  cloth.wind=(clock=0)=>{
+    updateFlags(clock)
+    if(clock>=previous&&clock-previous<1/18)return
+    previous=clock
+    const breeze=(wet?.51:1)*(.79+.21*Math.sin(clock*1.75))
+    for(let row=0;row<=rows;row++)for(let column=0;column<=columns;column++){
+      const across=column/columns,drop=row/rows,index=row*(columns+1)+column
+      const bow=Math.sin(Math.PI*across),fold=Math.sin(across*38.7-drop*1.68+.54*Math.sin(across*21))
+      const ripple=Math.sin(across*21.3+drop*.94-clock*4.16)+.42*Math.sin(across*39.7-clock*2.76)
+      const billow=breeze*drop*(.069+.046*ripple)
+      const sag=bow*(wet?.107:.082)+.016*drop*fold
+      position.setXYZ(index,across-.5,.605-1.21*drop-sag+billow*.24,.036*drop*(1+fold)+billow)
+    }
+    position.needsUpdate=true;geometry.computeVertexNormals()
+    for(const {mesh,rest} of groups){
+      if(!mesh.visible)continue
+      const current=mesh.instanceMatrix.array
+      for(let start=0;start<rest.length;start+=16){
+        const phase=rest[start+12]*.131+rest[start+14]*.209
+        const angle=breeze*(.036+.033*Math.sin(phase-clock*3.19))
+        const sine=Math.sin(angle),cosine=Math.cos(angle)
+        const east=rest[start+8],south=rest[start+10],depth=Math.hypot(east,south)
+        current[start+4]=-east*sine/depth
+        current[start+5]=cosine
+        current[start+6]=-south*sine/depth
+        current[start+8]=east*cosine
+        current[start+9]=depth*sine
+        current[start+10]=south*cosine
+        current[start+12]=rest[start+12]-.605*current[start+4]
+        current[start+13]=rest[start+13]+.605*(1-cosine)
+        current[start+14]=rest[start+14]-.605*current[start+6]
+      }
+      mesh.instanceMatrix.needsUpdate=true
+    }
+  }
+  cloth.wind()
+  return geometry
+}
+
 function foldedBench(wet,release){
   const outline=[[-.5,-.5],[-.5,.27],[-.456,.473],[-.39,.5],[-.14,.5],[-.125,.424],[-.11,.5],[.11,.5],[.125,.424],[.14,.5],[.39,.5],[.456,.473],[.5,.27],[.5,-.5],[.42,-.5],[.42,-.32],[.461,-.32],[.461,.27],[-.461,.27],[-.461,-.32],[-.42,-.32],[-.42,-.5]]
   const contour=outline.map(corner=>new T.Vector2(...corner)),caps=T.ShapeUtils.triangulateShape(contour,[])
@@ -845,6 +898,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
   head.userData.drawDistance=295
   fan.userData.drawDistance=231
   const cloth=flags(track,release,wet),canvas=new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true})
+  const banner=monza&&detail?terraceBanner(cloth,wet):null
   let flagCount=0
   let tent
   function board(title,caption){
@@ -2206,7 +2260,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     piece(post,structure,point,east,base+height+0.03,ahead,0.16,0.12,0.16,0xc3a161)
   }
   function person(point,east,base,ahead,facing,paint,pose){
-    const marshal=paint===0xe86126,lean=pose===1?0.135:0.017,shoulder=0.186
+    const marshal=paint===0xe86126,operator=pose===3,lean=pose===1?0.135:operator?.09:0.017,shoulder=0.186
     const position=(depth,height,side)=>[east+depth*facing,base+height,ahead+side]
     const limb=(from,to,diameter,color)=>beam(point,position(...from),position(...to),diameter,color)
     const oval=(depth,height,side,width,tall,span,color)=>piece(head,structure,point,...position(depth,height,side),width,tall,span,color)
@@ -2218,10 +2272,15 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       oval(toe+0.038,0.072,foot,0.31,0.151,0.164,black)
       if(marshal)limb([toe,0.22,foot],[toe,0.281,foot],0.153,ivory)
       const elbow=[0.116+lean,1.123,side*0.243]
-      const wrist=pose===2&&side===1?[0.114,1.632,side*0.143]:pose===1?[0.502,1.131,side*0.124]:[0.251,1.064,side*0.154]
+      const wrist=operator?[.49,1.046,side*.184]:pose===2&&side===1?[0.114,1.632,side*0.143]:pose===1?[0.502,1.131,side*0.124]:[0.251,1.064,side*0.154]
       limb([lean,1.36,side*shoulder],elbow,0.132,paint)
       limb(elbow,wrist,0.111,paint)
       oval(...wrist,0.113,0.121,0.119,black)
+      if(operator){
+        limb([.49,1.046,side*.184],[.946,1.143,side*.132],.026,nickel)
+        limb([.391,1.025,side*.195],[.579,1.065,side*.174],.047,black)
+        oval(.544,1.09,side*.181,.031,.026,.035,side<0?rosso:ivory)
+      }
       if(!crew)oval(lean+0.037,1.594,side*0.125,0.091,0.131,0.065,black)
       else{
         oval(lean,1.36,side*shoulder,.138,.14,.141,paint)
@@ -2540,6 +2599,37 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
   }
   const terraceSpan=bay
   let support
+  function mediaCamera(point,stage,shift,back,platform,side){
+    const rise=platform+.554
+    block(stage,shift(back+1.692),platform+.326,0,2.232,.456,2.208,slate,0,0,true)
+    block(stage,shift(back+2.973),platform+.221,0,.332,.212,1.94,nickel)
+    if(detail){
+      block(stage,shift(back+2.768),rise+.007,0,.072,.014,2.186,0xe3aa3d)
+      block(stage,shift(back+3.091),platform+.334,0,.072,.014,1.923,0xe3aa3d)
+      person(point,shift(back+2.132),rise,0,-side,0x364942,3)
+    }
+    camera(point,shift(back+1.186),rise,0,-side)
+  }
+  function observationDesk(point,stage,shift,back,platform,side){
+    const floor=platform+.1165
+    const fixture=(depth,rise,along,width,height,span,tone)=>block(stage,shift(back+depth),floor+rise,along,width,height,span,tone)
+    fixture(.842,1.031,.116,.631,.079,2.827,stone)
+    for(const end of [-1,1]){
+      const along=.116+end*1.315
+      fixture(.842,.496,along,.529,.992,.074,slate)
+      fixture(.842,.034,along,.592,.068,.159,nickel)
+      fixture(.912,1.168,along-end*.167,.284,.195,.328,black)
+      fixture(.912,1.246,along-end*.167,.298,.018,.34,nickel)
+      fixture(.785,1.456,along-end*.263,.022,.397,.023,slate)
+    }
+    fixture(.609,.692,.116,.087,.512,2.597,slate)
+    fixture(.554,.843,.116,.041,.078,2.592,ivory)
+    fixture(2.867,.413,1.388,.673,.826,.893,black)
+    for(const height of [.043,.638,.794])fixture(2.867,height,1.388,.692,.052,.915,nickel)
+    for(const end of [-1,1])fixture(2.515,.631,1.388+end*.291,.052,.148,.081,ivory)
+    person(point,shift(back+1.652),floor,-.521,-side,0xd2ac56,2)
+    person(point,shift(back+1.775),floor,.663,-side,0x365377,0)
+  }
   function mediaRails(point,shift,platform,inner,outer,half){
     const center=(inner+outer)*.5,width=outer-inner,entry=-half-.417,amber=0xe3aa3d
     for(const across of [inner,outer])for(const rise of [.65,1.22]){
@@ -2585,7 +2675,10 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     const italianEnd=monza&&[6,8,18,21,23,24].includes(number)
     const exitStand=monza&&(number===18||number===23)
     const standSignLevel=11.62,standSignDepth=5.26
-    const signFrame=italianEnd&&index===0?{...point,signGroup:`monza-${number}`}:null
+    const mediaDeck=exitStand&&(index===1||index===count-2)||monza&&number===10&&index===2
+    const groupNumber=number===8?6:number===24?23:number
+    const stage=italianEnd&&index===0||mediaDeck?{...point,grade:0,terraceGroup:`monza-terrace-${groupNumber}`}:null
+    const floorPoint=mediaDeck?{...point,grade:0}:null
     if(italianEnd){
       const green=0x16483b,scarlet=0xb72a23,face=number===18?0x242f32:number===23?0x9e3028:green
       block(point,shift(2.559),.33,0,.253,3.317,bay+.02,green)
@@ -2600,56 +2693,55 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         const middle=standSignDepth,height=standSignLevel
         for(const end of [-1,1]){
           const depth=shift(middle+end*3.29)
-          piece(support,structure,signFrame,depth,(height-1.738)*.5,along-.167,.217,height+3.482,.237,nickel)
-          for(const level of [1.65,3.04,height-1.46])block(signFrame,depth,level,along-.167,.356,.207,.372,slate)
-          beam(signFrame,[depth,height-3.43,along-.167],[shift(middle+end*.945),height-.956,along-.167],.139,nickel)
+          piece(support,structure,stage,depth,(height-1.738)*.5,along-.167,.217,height+3.482,.237,nickel)
+          for(const level of [1.65,3.04,height-1.46])block(stage,depth,level,along-.167,.356,.207,.372,slate)
+          beam(stage,[depth,height-3.43,along-.167],[shift(middle+end*.945),height-.956,along-.167],.139,nickel)
         }
-        block(signFrame,shift(middle),height,along-.463,8.529,2.141,.263,face)
-        for(const lift of [-1.04,1.04])block(signFrame,shift(middle),height+lift,along-.613,8.594,.083,.075,ivory)
-        for(const lift of [-.852,.852])block(signFrame,shift(middle),height+lift,along-.267,8.357,.152,.161,slate)
+        block(stage,shift(middle),height,along-.463,8.529,2.141,.263,face)
+        for(const lift of [-1.04,1.04])block(stage,shift(middle),height+lift,along-.613,8.594,.083,.075,ivory)
+        for(const lift of [-.852,.852])block(stage,shift(middle),height+lift,along-.267,8.357,.152,.161,slate)
         if(detail)for(const end of [-1,1])for(const lift of [-.79,.79]){
-          block(signFrame,shift(middle+4.07*end),height+lift,along-.619,.089,.094,.077,nickel)
+          block(stage,shift(middle+4.07*end),height+lift,along-.619,.089,.094,.077,nickel)
         }
       }
       if(exitStand){
         const edge=shift(back+.31),shade=number===18?0x2e5e49:0xa7342f
         block(point,edge,highest+.461,0,.161,1.127,bay+.014,shade)
         block(point,edge-side*.098,highest+.941,0,.066,.117,bay,ivory)
-        if(index===1||index===count-2){
+        if(mediaDeck){
           const platform=highest+1.14,outer=back+3.55
-          block(point,shift(back+1.917),platform,0,3.764,.233,4.418,slate,0,0,true)
-          mediaRails(point,shift,platform,back+.27,outer,2.071)
+          block(stage,shift(back+1.917),platform,0,3.764,.233,4.418,slate,0,0,true)
+          mediaRails(stage,shift,platform,back+.27,outer,2.071)
           for(const end of [-1,1]){
             const along=end*2.071
             for(const depth of [back+.27,outer]){
-              piece(support,structure,point,shift(depth),(platform-2.61)*.5,along,.183,platform+2.61,.185,nickel)
+              piece(support,structure,stage,shift(depth),(platform-2.61)*.5,along,.183,platform+2.61,.185,nickel)
             }
-            if(detail)beam(point,[shift(outer),platform-.31,along],[shift(outer),1.75,-along],.087,nickel)
+            if(detail)beam(stage,[shift(outer),platform-.31,along],[shift(outer),1.75,-along],.087,nickel)
           }
           if(index===1){
-            camera(point,shift(back+1.08),platform+.116,0,-side)
-            if(detail)person(point,shift(back+1.87),platform+.116,.316,-side,0x364942,1)
+            mediaCamera(floorPoint,stage,shift,back,platform,side)
           }else{
-            for(const [serial,tint] of [green,ivory,scarlet].entries())block(point,shift(back+1.91),platform+2.994,(serial-1)*1.598,4.054,.168,1.598,tint,0,0,true,roofMetal)
-            for(const along of [-2.071,2.071])for(const depth of [back+.27,outer])block(point,shift(depth),platform+2.068,along,.082,1.834,.078,nickel)
+            for(const [serial,tint] of [green,ivory,scarlet].entries())block(stage,shift(back+1.91),platform+2.994,(serial-1)*1.598,4.054,.168,1.598,tint,0,0,true,roofMetal)
+            for(const along of [-2.071,2.071])for(const depth of [back+.27,outer])block(stage,shift(depth),platform+1.483,along,.114,2.856,.094,nickel)
+            if(detail)observationDesk(floorPoint,stage,shift,back,platform,side)
           }
         }
       }
     }
-    if(monza&&number===10&&index===2){
+    if(mediaDeck&&number===10){
       const platform=highest+1.64
-      block(point,shift(back+1.91),platform,0,3.652,.236,4.786,slate,0,0,true)
-      mediaRails(point,shift,platform,back+.24,back+3.58,2.27)
+      block(stage,shift(back+1.91),platform,0,3.652,.236,4.786,slate,0,0,true)
+      mediaRails(stage,shift,platform,back+.24,back+3.58,2.27)
       for(const end of [-1,1]){
         const along=2.27*end
         for(const row of [.24,3.58]){
           const edge=shift(back+row)
-          piece(support,structure,point,edge,(platform-3.85)*.5,along,.157,platform+3.85,.156,nickel)
-          if(detail)beam(point,[edge,1.31,along],[edge,platform-.27,-along],.089,nickel)
+          piece(support,structure,stage,edge,(platform-3.85)*.5,along,.157,platform+3.85,.156,nickel)
+          if(detail)beam(stage,[edge,1.31,along],[edge,platform-.27,-along],.089,nickel)
         }
       }
-      camera(point,shift(back+1.03),platform+.118,0,-side)
-      if(detail)person(point,shift(back+1.88),platform+.118,.34,-side,0x36564f,1)
+      mediaCamera(floorPoint,stage,shift,back,platform,side)
     }
     if(track.id==='US5'){
       const depth=back+(access?3.72:1.18)
@@ -2952,11 +3044,16 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       const panelWidth=Math.min(9.44,bay-.21)
       block(point,shift(2.28),2.51,0,0.127,1.11,panelWidth,slate)
       decal(point,shift(2.19),2.51,0,panelWidth-.08,1.04,terraces.get(panelKey),side)
-      if(signFrame)piece(lampPlane,terraces.get(panelKey),signFrame,shift(standSignDepth),standSignLevel,-beamSpan-.486,7.97,1.94,1,ivory)
+      if(italianEnd&&index===0)piece(lampPlane,terraces.get(panelKey),stage,shift(standSignDepth),standSignLevel,-beamSpan-.486,7.97,1.94,1,ivory)
       if(spa&&number===3)decal(point,shift(1.276),highest+5.572,0,panelWidth-.08,.899,terraces.get(panelKey),side)
     }else{
       const width=index%3===0?5.47:3.69
-      if(monza||imola||spa||lemans||track.id==='IT3'){
+      if(banner){
+        const rail={...point,grade:0}
+        const tension=.65+.35*Math.abs(Math.sin(number*1.618+index*2.38))
+        piece(banner,cloth.material,rail,shift(2.295),2.515,0,width,1,tension,ivory,-side*Math.PI/2)
+        for(const end of [-1,1])block(rail,shift(2.334),3.12,end*width*.5,.128,.091,.067,black)
+      }else if(monza||imola||spa||lemans||track.id==='IT3'){
         const stripes=spa?[black,0xfcca27,rosso]:[lemans?0x203c82:0x008553,ivory,rosso]
         for(const [part,shade] of stripes.entries())block(point,shift(2.29),2.39,(part-1)*width/3,0.075,1.21,width/3,shade)
       }else if(suzuka){

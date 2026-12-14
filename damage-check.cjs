@@ -1,5 +1,52 @@
 const assert=require('node:assert/strict')
 
+async function tyreContacts(cars){
+  const {route,tracks}=await import('./catalog.js')
+  const {Drive}=await import('./drive.js')
+  const path=route(tracks.find(track=>track.id==='IT'))
+  let tested=0,prints=0
+  function impact(car,side,gap,spin=30,damage=true,rise=0){
+    const sim=new Drive(path,car,{race:true,wet:false,damage})
+    sim.rivals.length=1
+    const rival=sim.rivals[0]
+    sim.traffic=[rival,sim.player]
+    Object.assign(rival,{distance:gap,side:side*(car.width-.04),speed:24,plan:2,target:side*car.width})
+    Object.assign(sim,{clock:1,speed:30,lat:side*8})
+    for(const wheel of sim.wheels){wheel.rimSpeed=spin;wheel.bumpVelocity=rise}
+    sim.updateOpponents(1/120)
+    const first=sim.damage.contact,second=rival.damage.contact
+    assert(first&&second,car.name+' missing paired side impact')
+    assert.equal(first.slideUp,-second.slideUp,car.name+' mismatched vertical slip')
+    if(rise)assert(Math.abs(first.slideUp+rise)<.4,car.name+' wrong heave sign or magnitude')
+    return [first,second]
+  }
+  for(const car of cars){
+    const before=prints
+    for(const side of [-1,1]){
+      const offset=car.base*.45
+      for(const gap of [0,offset,-offset]){
+        for(const hit of impact(car,side,gap)){
+          tested++
+          if(!hit.rubber)continue
+          const {pressure,height,forward,radius,foreBias,upBias,sweep}=hit.rubber
+          assert(gap,car.name+' wheel-to-wheel contact marked a door')
+          assert(Number.isFinite(pressure+height+forward+radius),car.name+' invalid tyre print')
+          assert(pressure>0&&pressure<=1&&radius>0,car.name+' impossible tyre print')
+          assert(Math.abs(foreBias)<=1&&Math.abs(upBias)<=1&&Math.abs(sweep)<=.085,car.name+' invalid tyre print slope')
+          assert(sweep*hit.slideForward>=0,car.name+' tyre print moved against slip')
+          assert(Math.abs(Math.abs(forward)-car.base*.5)>=radius*1.24,car.name+' tyre print in wheel well')
+          prints++
+        }
+      }
+      assert(!impact(car,side,offset,0)[1].rubber,car.name+' locked player wheel marked a rival')
+      assert(!impact(car,side,offset,30,false).some(hit=>hit.rubber),car.name+' tyre mark with damage off')
+      impact(car,side,0,30,true,1.24*side)
+    }
+    assert(prints>before,car.name+' rotating wheel produced no tyre marks')
+  }
+  console.log('Checked',tested,'side contacts,',prints,'tyre marks, wheel lock, disabled damage and heave for',cars.length,'cars')
+}
+
 async function snapshots(cars){
   const {createHash}=require('node:crypto')
   const {deformation}=await import('./crumple.js')
@@ -98,12 +145,13 @@ async function snapshots(cars){
 
 async function check(){
   const meshChecks=['--snapshots','--angles','--lamp-mesh','--joints','--materials']
-  const offline=['--panels',...meshChecks]
+  const offline=['--panels','--tyres',...meshChecks]
   if(process.argv.some(arg=>offline.includes(arg))){
     const {cars}=await import('./catalog.js')
     const ids=process.argv.slice(2).filter(arg=>!offline.includes(arg)).map(Number)
     const targets=ids.length?cars.filter(car=>ids.includes(car.id)):cars
     assert.equal(targets.length,ids.length||cars.length,'Unknown or duplicated vehicle ID')
+    if(process.argv.includes('--tyres'))await tyreContacts(targets)
     if(process.argv.includes('--panels')){
       const {checkPanels}=await import('./damage-panels.js')
       for(const car of targets){
@@ -1066,6 +1114,34 @@ async function check(){
       scene.remove(rig.root);damage.restore();dispose(rig.root)
       return {count,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
+    window.captureRubber=()=>{
+      const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
+      const sim=new Drive(path,car,{race:true,wet:false})
+      sim.rivals.length=1
+      const rival=sim.rivals[0]
+      sim.traffic=[rival,sim.player]
+      Object.assign(rival,{distance:1.25,side:car.width-.04,speed:24,plan:2,target:car.width})
+      Object.assign(sim,{clock:1,speed:30,lat:8})
+      sim.updateOpponents(1/120)
+      const contact=sim.damage.contact
+      if(!contact?.rubber)throw Error('Missing tyre contact on the player door')
+      const image=document.createElement('canvas'),context=image.getContext('2d')
+      const width=720,height=450
+      image.width=width*2;image.height=height
+      renderer.setSize(width,height,false)
+      camera.position.set(2.39,.61,-.23);camera.lookAt(.94,.46,-.21)
+      scene.add(rig.root)
+      for(let column=0;column<2;column++){
+        const impact={...contact,rubber:column?contact.rubber:null}
+        damage.dent({...sim.damage,contact:impact},sim)
+        renderer.render(scene,camera)
+        context.drawImage(renderer.domElement,column*width,0)
+      }
+      const pixels=column=>context.getImageData(column*width,0,width,height).data
+      const count=changedPixels(pixels(0),pixels(1))
+      scene.remove(rig.root);damage.restore();dispose(rig.root)
+      return {count,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
+    }
     window.captureTransfer=(heavy=false,multiple=false)=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
       const contact={wall:false,speed:9,right:car.width*.5,forward:-.38,paintColor:0x174dda,slideRight:-9,slideForward:22,slideUp:multiple?-1.86:0}
@@ -1383,6 +1459,14 @@ async function check(){
         require('node:fs').writeFileSync('damage-'+mode+'.jpg',Buffer.from(image,'base64'))
         console.log(mode,'substrate pixels',count)
         assert(count>=100)
+      }
+      if(process.argv.includes('--rubber')){
+        const {image,count}=await page.evaluate(()=>window.captureRubber())
+        assert.deepEqual(errors,[])
+        require('node:fs').writeFileSync('damage-rubber.jpg',Buffer.from(image,'base64'))
+        console.log('Tyre imprint pixels',count)
+        assert(count>100)
+        return
       }
       if(process.argv.includes('--transfer')||process.argv.includes('--chips')||process.argv.includes('--layers')){
         const heavy=process.argv.includes('--chips'),multiple=process.argv.includes('--layers')

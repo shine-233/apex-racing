@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {mergeGeometries,mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
 import {TessellateModifier} from 'three/addons/modifiers/TessellateModifier.js'
-import {alloyFinish,contactPatch,frictionTrack,lockFinish,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
+import {alloyFinish,compoundColors,contactPatch,formulaCompound,frictionTrack,lockFinish,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
 import {brakeBell,formulaCaliper,formulaShield} from './wheelBrake.js'
 
 const turn=Math.PI*2
@@ -253,6 +253,10 @@ function trackRubber(side,front){
 
 const frontDrains=[0.17,0.52],rearDrains=[...frontDrains,0.74]
 
+export function formulaChannels(front){
+  return {centers:front?frontDrains:rearDrains,halfGap:0.019,depth:0.0065,crown:0.002,reach:front?0.1525:0.2025}
+}
+
 function rainPattern(dry,width,height,side,drains){
   const data=dry.slice(),blocks=48,pitch=width/blocks
   for(let row=0;row<height;row++){
@@ -282,9 +286,9 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   const legacy=car.id===4,face=depth/2,lip=legacy?0.1651:0.2286
   const seat=front?(legacy?0.174:0.16765):0.21465
   const flange=legacy?0.179:0.2453,flangeWidth=legacy?0.009:0.0085
-  const shoulder=front?0.1525:0.2025
+  const {centers:drains,halfGap,depth:grooveDepth,crown:rainCrown,reach:shoulder}=formulaChannels(front)
   const badge=(lip+radius)/2-0.003,letterHeight=legacy?0.055:0.043
-  const compoundColor=car.id===1?0xffcd30:car.id===2?0xff343f:0xe3e4dc
+  const compoundColor=compoundColors[formulaCompound(car.id)]
   const material=(color,metalness,roughness)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
   const rubber=material(0x17181b,0,0.785),tread=material(0x222225,0,0.648),ink=material(compoundColor,0,0.62)
   const graphite=material(0x292c31,0.58,0.32),bore=material(0x0b0c0f,0.18,0.67)
@@ -352,19 +356,18 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   }
   const halfTread=[[edge,face-0.006],[radius-0.021,shoulder+crown*0.91],[radius-0.013,shoulder+crown*0.72],
     [radius-0.007,shoulder+crown*0.46],[radius-0.003,shoulder+crown*0.19],[radius-0.002,shoulder]]
-  const drains=front?frontDrains:rearDrains
   function makeTread(wet){
     const profile=[...halfTread]
     if(wet){
-      const trench=face*0.019
+      const trench=face*halfGap
       for(let index=drains.length-1;index>=0;index--){
         const center=face*drains[index]
         for(const sign of [1,-1]){
-          const samples=[[trench+0.0045,0],[trench+0.0025,0],[trench+0.00185,0.00055],[trench+0.00062,0.00592],[trench,0.0065]]
+          const samples=[[trench+0.0045,0],[trench+0.0025,0],[trench+0.00185,0.00055],[trench+0.00062,0.00592],[trench,grooveDepth]]
           if(sign<0)samples.reverse()
           for(const [span,cut] of samples){
             const offset=center+sign*span
-            const height=radius-0.002*(offset/shoulder)**2
+            const height=radius-rainCrown*(offset/shoulder)**2
             profile.push([height-cut,offset])
           }
         }
@@ -472,11 +475,11 @@ export function slick(pivot,axle,side,depth,radius,front,car){
     if(wet&&!rain)rain=rainPattern(dry,texture.image.width,texture.image.height,side,drains)
     surface.geometry.dispose()
     surface.geometry=makeTread(wet)
-    if(wet)compound.userData.drainage.value.set(0.0065,0.002,shoulder)
+    if(wet)compound.userData.drainage.value.set(grooveDepth,rainCrown,shoulder)
     else compound.userData.drainage.value.setScalar(0)
     texture.image.data=wet?rain:dry
     texture.needsUpdate=true
-    ink.color.setHex(wet?0x258cf5:compoundColor)
+    ink.color.setHex(wet?compoundColors[4]:compoundColor)
     wetBadge.visible=wet;dryBadge.visible=!wet
   }
   lathe(disc,[[root,rotorPlane],[rotor-0.002,rotorPlane],[rotor,rotorPlane-0.002],[rotor,back+0.002],[rotor-0.002,back],[root,back],[root,rotorPlane]])

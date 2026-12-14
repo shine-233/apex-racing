@@ -25,7 +25,8 @@ const roadHybrids={
   24:{capacity:8.4*3.6e6,enginePeak:422000,front:240000,rear:120000,recovery:240000,motors:3},
   28:{capacity:2.3*3.6e6,enginePeak:800*735.5,front:0,rear:120000,recovery:105000,motors:1},
   29:{capacity:6.8*3.6e6,enginePeak:447000,front:95000,rear:115000,recovery:160000,motors:2,disconnect:265},
-  35:{capacity:3.8*3.6e6,enginePeak:607000,front:220000,rear:110000,recovery:180000,motors:3}
+  35:{capacity:3.8*3.6e6,enginePeak:607000,front:220000,rear:110000,recovery:180000,motors:3},
+  40:{capacity:3.9*3.6e6,enginePeak:500*735.5-100000,front:50000,rear:50000,recovery:90000,motors:1,shared:true}
 }
 
 export function powerStorage(car){
@@ -89,8 +90,8 @@ export function rivalPower(driver,requested,dt,maxSlip=0,accelerating=true){
   const boost=Math.min(requested-engine,energy.motorBudget/(1+maxSlip))
   const frontPower=boost*front/(front+rear)
   const total=energy.prototype?requested:engine+boost
-  energy.frontSplit=frontPower/(total||1)
-  energy.share=energy.frontMotor?energy.frontSplit:(boost-frontPower)/(total-frontPower||1)
+  energy.frontSplit=road?.shared?0.5:frontPower/(total||1)
+  energy.share=road?.shared?boost/(total||1):energy.frontMotor?energy.frontSplit:(boost-frontPower)/(total-frontPower||1)
   return total
 }
 
@@ -107,8 +108,8 @@ function roadDemand(sim,dt,force){
   const boost=Math.min(request,budget*0.947/Math.max(10,speed))
   const output=force-request+boost
   const frontForce=boost*front/(front+road.rear)
-  energy.frontSplit=frontForce/(output||1)
-  energy.share=(boost-frontForce)/(output-frontForce||1)
+  energy.frontSplit=road.shared?0.5:frontForce/(output||1)
+  energy.share=road.shared?boost/(output||1):(boost-frontForce)/(output-frontForce||1)
   return output
 }
 
@@ -119,7 +120,7 @@ export function motorWheelPower(sim,wheel){
     if(wheel.front!==energy.frontMotor||!energy.share)return Infinity
     return energy.motorBudget*0.5/(wheel.front?1:energy.share)
   }
-  const share=wheel.front?1:energy.share
+  const share=wheel.front&&!road.shared?1:energy.share
   if(!share)return Infinity
   const peak=wheel.front?road.front*frontCoupling(road,Math.abs(sim.speed)):road.rear
   const budget=peak*energy.motorAvailability*0.947*0.5
@@ -250,7 +251,7 @@ export function accountPower(sim,dt){
   let drive=0
   for(const wheel of wheels){
     if(hybrid&&!road&&wheel.front!==energy.frontMotor){wheel.recoverable=0;wheel.recoveryForce=0;continue}
-    drive+=wheel.shaftPower*(road&&wheel.front?1:share)
+    drive+=wheel.shaftPower*(road&&!road.shared&&wheel.front?1:share)
     const axleShare=hybrid?1:wheel.front?energy.frontShare:1-energy.frontShare
     const peak=road?(wheel.front?frontPower:road.rear)*0.5:(hybrid?energy.recovery:energy.peak)*axleShare*0.5
     const torqueLimit=peak/(hybrid?19:energy.baseSpeed)
@@ -281,7 +282,7 @@ export function accountPower(sim,dt){
     if(hybrid&&!road&&wheel.front!==energy.frontMotor)continue
     const motor=road?(wheel.front&&road.motors===3?index:wheel.front?0:road.motors-1):hybrid?0:energy.motors===4?index:index<2?0:energy.motors===3?index-1:1
     wheel.recoveryForce=wheel.recoverable*portion/(wheel.signedSpeed||1)
-    const motorShare=road&&wheel.front?1:share
+    const motorShare=road&&!road.shared&&wheel.front?1:share
     energy.motorTorque[motor]+=(wheel.shaftForce*motorShare-wheel.recoveryForce)*wheel.rollingRadius
     wheel.brakeHeat=Math.max(0,wheel.brakeHeat-wheel.recoverable*portion)
   }

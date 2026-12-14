@@ -29,6 +29,8 @@ const corsa={ribs:[-0.546,-0.164,0.277],depth:0.0053}
 const trofeo={ribs:[-0.548,-0.179,0.175],depth:0.0045}
 const trofeoR={ribs:[-0.55,-0.195,0.204],depth:0.0045}
 const biCompound={ribs:[-0.574,-0.234,0.117,0.493],depth:0.007}
+const superSport={ribs:[-0.471,-0.153,0.158,0.425],halfGaps:[0.0045,0.005,0.004,0.00125],depth:0.007}
+const pz4Elect={ribs:[-0.493,-0.182,0.15,0.449],halfGaps:[0.0048,0.005,0.0045,0.002],depth:0.007}
 const trackDay={ribs:[-0.56,-0.125,0.31],depth:0.0053}
 const qualifying={ribs:[-0.56,-0.15,0.23],depth:0.0045}
 const rowAt=position=>238+position*215
@@ -38,11 +40,14 @@ const narrowDrains=[47,118],wideDrains=[41,104,140]
 const slickLabels={slick:'DRY   GT3',prototype:'ENDURANCE',historic:'RACING   DRY'}
 const pilot4s='MICHELIN   PILOT SPORT 4S'
 const patterns=new Map([
+  ['MICHELIN   PILOT SUPER SPORT',superSport],
   ['BRIDGESTONE   POTENZA RE070',re070],
   ['MICHELIN   PILOT SPORT CUP 2 R',qualifying],['MICHELIN   PILOT SPORT CUP 2',trackDay],
   ['CONTINENTAL   SPORTCONTACT 7',sportContact],['PIRELLI   P ZERO',pZero],['PIRELLI   P ZERO CORSA',corsa],
-  ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],['PIRELLI   P ZERO TROFEO R',trofeoR],[pilot4s,biCompound]
+  ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],['PIRELLI   P ZERO TROFEO R',trofeoR],[pilot4s,biCompound],
+  ['PIRELLI   P ZERO PZ4 ELECT',pz4Elect]
 ])
+export const roadPatterns=[radial,nismoFront,nismoRear,...new Set(patterns.values())]
 const roadMarkings={
   23:['MICHELIN   PILOT SPORT CUP 2','ZR'],
   24:['MICHELIN   PILOT SPORT CUP 2 R','ZR'],
@@ -66,7 +71,7 @@ const roadMarkings={
   46:[pilot4s,'ZR','(100Y) TPC','(102Y) TPC'],
   48:['PIRELLI   P ZERO TROFEO RS ELECT','ZR','(101Y) XL NF0','(104Y) XL NF0'],
   49:[pilot4s,'R','(101Y) T1','(102Y) T1'],
-  51:['PIRELLI   P ZERO PZ4 ELECT','ZR','103Y PNCS HN'],
+  51:['PIRELLI   P ZERO PZ4 ELECT','ZR','103Y XL HN PNCS'],
   52:['PIRELLI   P ZERO','ZR'],
   53:['PIRELLI   P ZERO CORSA','ZR','XL'],
   55:[pilot4s,'ZR','(93Y) DT1'],
@@ -75,6 +80,21 @@ const roadMarkings={
   59:['DUNLOP   SP SPORT 5000','R','88V M+S'],
   60:['MICHELIN   PILOT SPORT CUP 2','ZR'],
   61:['MICHELIN   PILOT SPORT CUP 2','ZR']
+}
+
+function roadPattern(id,end,supplier){
+  return id===36?(end?nismoRear:nismoFront):patterns.get(supplier)??radial
+}
+
+export function roadChannels(id,front,face,kind){
+  if(kind==='prototype'||kind==='slick'){
+    const bands=face>=0.16?wideDrains:narrowDrains
+    return {centers:bands.map(row=>row/215),halfGap:4/215,depth:0.006,crown:0.0016,reach:face}
+  }
+  if(kind!=='road')return null
+  const pattern=roadPattern(id,!front,roadMarkings[id]?.[0])
+  const halfGap=(pattern.halfGap??0.003)/face
+  return {pattern:roadPatterns.indexOf(pattern),reach:face,centers:pattern.ribs,halfGap,halfGaps:pattern.halfGaps?.map(value=>value/face),depth:pattern.depth}
 }
 
 function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
@@ -206,6 +226,40 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
       line([start+26,outside+13],[start+29,outside+6],[start+36,outside],1.7)
     }
   }
+  if(kind==='road'&&pattern===pz4Elect){
+    const [inside,inner,outer,outside]=ribs.map(rowAt)
+    brush.fillStyle='#15151827';brush.fillRect(0,outside,width,422-outside)
+    brush.fillStyle='#0b0c0d';brush.fillRect(0,rowAt(0.638)-1,width,2)
+    for(let index=-2;index<=64;index++){
+      const start=(index+0.084*Math.sin(index*Math.PI/4))*width/64
+      line([start,45],[start+8,78],[start+9,inside-20],4.6)
+      line([start+9,inside-20],[start+8,inside-10],[start+6,inside],1.5)
+      line([start+7,inside],[start+6,inside+14],[start+12,inner],1.65)
+      if(index%2===0){
+        line([start+10,inner],[start+11,inner+11],[start+5,outer],1.5)
+        line([start+8,outer],[start+7,outer+14],[start+12,outside],1.7)
+        line([start+12,outside],[start+9,380],[start+4,423],5.3)
+      }else{
+        line([start+7,inner],[start+8,inner+12],[start+5,inner+24],1.65)
+        line([start+10,outer],[start+12,outer+10],[start+10,outer+24],1.65)
+        line([start+11,outside],[start+12,outside+18],[start+11,outside+33],1.7)
+        line([start+7,388],[start+6,404],[start+2,423],2.8)
+      }
+    }
+  }
+  if(kind==='road'&&pattern===superSport){
+    const [inside,inner,outer,outside]=ribs.map(rowAt)
+    brush.fillStyle='#0f0f1328';brush.fillRect(0,outside,width,422-outside)
+    for(let index=-1;index<=56;index++){
+      const start=(index+0.075*Math.sin(index*Math.PI/4))*width/56
+      line([start,46],[start+1,77],[start+6,inside-18],4.4)
+      line([start+7,inside],[start+12,inside+27],[start+16,inner],2.4)
+      line([start+16,inner],[start+19,inner+11],[start+22,inner+28],1.9)
+      line([start+17,outer],[start+20,outer+11],[start+22,outer+21],1.8)
+      line([start+3,outside-10],[start,outside],[start-2,outside+10],2.1)
+      line([start+17,outside+15],[start+20,383],[start+15,423],4.5)
+    }
+  }
   if(kind==='road'&&(pattern===trackDay||pattern===qualifying)){
     const race=pattern===qualifying
     brush.fillStyle='#17161632';brush.fillRect(0,rowAt(ribs[2]),width,422-rowAt(ribs[2]))
@@ -217,8 +271,8 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
       if(!(index%2))line([start+7,rowAt(ribs[1])],[start+15,217],[start+21,234],1.5)
     }
   }
-  if(kind==='road')for(const band of ribs){
-    const half=pattern.halfGap?6.5:5
+  if(kind==='road')for(const [index,band] of ribs.entries()){
+    const half=pattern.halfGaps?pattern.halfGaps[index]*1000+1:pattern.halfGap?6.5:5
     brush.fillStyle='#0b0c0d';brush.fillRect(0,rowAt(band)-half,width,2*half)
   }
   if(kind==='road')for(let station=0;station<wearStations;station++){
@@ -377,7 +431,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const scale=kind==='prototype'?10:1
   const [supplier=raceSupplier,speed='R',primary,rear=primary]=roadMarkings[id]??[]
   const rating=end?rear:primary
-  const pattern=id===36?(end?nismoRear:nismoFront):patterns.get(supplier)??radial
+  const pattern=roadPattern(id,end,supplier)
   const service=rating?`  ${rating}`:''
   const nominalTread=id===3?(end?16.3:11.75):0
   const racingSize=`${widthMM/scale}/${Math.round(radius*2000/scale)}${id===50?' R':'-'}${inches}`
@@ -386,6 +440,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const set=markings.get(rubber)
   const map=mould(set.maps,label,kind,supplier,pattern)
   const compound=new T.MeshStandardMaterial({roughness:0.76,bumpScale:0.008,side:T.DoubleSide})
+  compound.userData.channels=roadChannels(id,!end,face,kind)
   attachMap(compound,map)
   if(kind==='historic'){
     set.lettering??=letteringIntegral(map.image)
@@ -441,8 +496,8 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   }else if(flare)section.push([rim+0.033,-face-flare*0.47,19],[middle,-face,26])
   section.push([radius-0.036,-face,33],
     [radius-0.021,-face+0.004,44],[radius-0.006,-face+0.014,52],[radius-0.001,-face+0.026,62])
-  if(kind==='road')for(const band of pattern.ribs){
-    const center=face*band,row=rowAt(band),gap=pattern.halfGap??0.003
+  if(kind==='road')for(const [index,band] of pattern.ribs.entries()){
+    const center=face*band,row=rowAt(band),gap=pattern.halfGaps?.[index]??pattern.halfGap??0.003
     const floor=gap*1000,shoulder=floor+3,edge=shoulder+2
     section.push([radius,center-gap-0.005,row-edge],[radius,center-gap-0.003,row-shoulder],[radius-pattern.depth,center-gap,row-floor],
       [radius-pattern.depth,center+gap,row+floor],[radius,center+gap+0.003,row+shoulder],[radius,center+gap+0.005,row+edge])

@@ -233,12 +233,12 @@ function mp44Display(car){
   })
 }
 
-function segmentedDisplay(car){
-  const rotary=car.id===11,lit=rotary?'#ffb858':'#172925',unlit=rotary?'#402010':'#839684'
+function segmentedDisplay(){
+  const lit='#ffb858',unlit='#402010'
   const segments=[[8,4,38,7],[46,11,7,38],[46,58,7,38],[8,96,38,7],[1,58,7,38],[1,11,7,38],[8,50,38,7]]
   const masks=[63,6,91,79,102,109,125,7,127,111]
   return digitalSurface(544,224,0.067,(ctx,sim)=>{
-    ctx.fillStyle=rotary?'#1c1109':'#a0b298';ctx.fillRect(0,0,544,224)
+    ctx.fillStyle='#1c1109';ctx.fillRect(0,0,544,224)
     const digit=(value,east,down,scale)=>{
       const mask=masks[value]||0
       for(const [index,[left,top,width,height]] of segments.entries()){
@@ -1876,7 +1876,7 @@ export function instrumentPanel(car,mode){
   if([37,56].includes(car.id))return mode==='console'?hyperConsole(car):sportDials(car)
   if(car.id===46||car.id===55)return mode==='projection'?electricHud():mode==='console'?hyperConsole(car):sportsManualPanel(car)
   if(car.id===3)return mp44Display(car)
-  if(car.type==='C'||[5,11].includes(car.id))return mode==='aux'?segmentedDisplay(car):mechanicalPanel(car)
+  if(car.type==='C'||[5,11].includes(car.id))return mode==='aux'&&car.id===11?segmentedDisplay():mechanicalPanel(car)
   if([1,2,4].includes(car.id)&&!mode)return grandPrixPanel(car)
   if(car.id===30)return mode==='console'?hyperConsole(car):huayraPanel(car)
   if(car.type==='U'){

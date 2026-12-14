@@ -53,6 +53,7 @@ export function drivingSuit(body,{shoulder,reach,tilt,fabric,stitch,low,road=fal
     for(const edge of [0.1,0.9])trim(stitch,0.0012,ratio=>strap(edge,ratio),12)
   }
   if(low)return
+  if(body.userData.bonnet)body.userData.bonnet.suit=fabric
   const torso=new T.Group()
   torso.add(...body.children.slice(first))
   body.add(torso)
@@ -461,6 +462,37 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
         for(let vane=0;vane<(end<0?2:4);vane++){
           grid(carbon,11,17,(across,along)=>[side*(edge-0.023-(0.032+0.041*Math.sin(Math.PI*along))*across),radius-0.153+vane*0.021+0.036*along**2+0.014*across**3,hub-0.041+along*0.172+0.035*across])
         }
+        if(end<0&&!legacy){
+          const inside=(track-width)*.5
+          const crown=(around,across,offset=0)=>{
+            const angle=(italia?-.293:-.324)+(italia?.683:.721)*around+.046*across
+            const reach=radius+.031+.003*Math.sin(Math.PI*around)+.006*across+offset
+            const chord=.061+.046*Math.sin(Math.PI*around)**.81
+            return [side*(inside-.026+chord*across),radius+reach*Math.cos(angle),hub+reach*Math.sin(angle)]
+          }
+          const support=(along,rise,offset=0)=>{
+            const point=crown(.039+.922*along,0)
+            const root=[side*(inside-.026),radius+.121-.044*(along-.5)**2,hub-.066+.117*along]
+            const blend=point.map((value,index)=>T.MathUtils.lerp(root[index],value,rise))
+            blend[0]+=side*(offset-.012*Math.sin(Math.PI*rise))
+            return blend
+          }
+          for(const offset of [0,-.003]){
+            grid(carbon,32,8,(along,across)=>crown(along,across,offset)).name='wheel-deflector'
+            grid(carbon,28,10,(along,rise)=>support(along,rise,offset)).name='wheel-deflector'
+          }
+          for(const boundary of [0,1]){
+            grid(carbon,32,2,(along,depth)=>crown(along,boundary,-.003*depth)).name='wheel-deflector'
+            grid(carbon,8,2,(across,depth)=>crown(boundary,across,-.003*depth)).name='wheel-deflector'
+            grid(carbon,10,2,(rise,depth)=>support(boundary,rise,-.003*depth)).name='wheel-deflector'
+            tube(black,.0032,Array.from({length:11},(_,index)=>support(boundary,index/10))).name='wheel-deflector'
+          }
+          for(const extent of [.211,.784]){
+            const [east,up,south]=support(extent,.061)
+            rod(carbon,[side*(edge-.026),up-.019,south],[east,up,south],.0092,.012).name='wheel-deflector-seat'
+            rod(titanium,[east,up,south],[east-side*.008,up,south],.0049).name='wheel-deflector'
+          }
+        }
         upright.finish()
       }
     }
@@ -559,11 +591,60 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   loft(shell,[[0.199,0.138,0.485,0.629],[0.288,0.202,0.41,0.79],[0.39,0.177,0.422,0.938],[0.507,0.169,0.41,0.943],[0.871,0.176,0.391,0.857],[1.23,0.158,0.337,0.73],[1.572,0.127,0.322,0.614],[1.957,0.095,0.323,0.518],[2.176,0.066,0.359,0.489],[2.21,0.004,0.378,0.445]],0.79)
   panel(shell,0,[[0.357,0.809],[0.501,0.96],[0.862,0.92],[1.694,legacy?0.833:0.751],[1.818,0.541],[1.689,0.429],[0.762,0.494]],0.024)
   tube(bull?graphic:accent,0.012,[[0,0.961,0.499],[0,0.922,0.862],[0,legacy?0.835:0.754,1.694]])
-  bulb(bull?accent:shell,[0,0.849,0.317],[0.144,0.12,0.149])
-  bulb(black,[0,0.856,0.225],[0.111,0.088,0.073])
-  rod(carbon,[0,0.766,0.16],[0,0.949,0.183],0.009,0.014)
-  block(carbon,[0,0.949,0.421],[0.317,0.027,0.044])
-  block(accent,[0,0.966,0.411],[0.284,0.007,0.046])
+  const intakeWidth=italia?.092:legacy?.123:.111,intakeRise=italia?.086:legacy?.071:.079
+  const intakeLevel=italia?.855:legacy?.863:.857
+  const airbox=(around,scale,reach=0)=>{
+    const angle=2*Math.PI*around
+    const signed=value=>Math.sign(value)*Math.abs(value)**(italia?.819:legacy?.832:.941)
+    const vertical=scale*signed(Math.sin(angle))
+    const taper=1-(italia?.426:legacy?.073:.181)*vertical
+    const lateral=scale*signed(Math.cos(angle))*taper
+    return [intakeWidth*lateral,intakeLevel+intakeRise*vertical,.205+.013*vertical+.019*lateral**2+.012*Math.max(0,-vertical)+reach]
+  }
+  const ringCount=low?20:64
+  const inletTone=bull?accent:shell
+  grid(inletTone,ringCount,low?3:12,(around,ratio)=>airbox(around,1+.197*ratio,-.008*Math.sin(Math.PI*ratio)),true).name='airbox-rim'
+  grid(inletTone,ringCount,low?5:21,(around,ratio)=>{
+    const [east,up,south]=airbox(around,1.197+.053*Math.sin(Math.PI*ratio))
+    return [east*(1-.274*ratio**2),up-.123*ratio**2-.061*ratio*(intakeLevel-up),T.MathUtils.lerp(south,.551,ratio)]
+  },true).name='airbox-cowl'
+  const passage=(around,ratio)=>airbox(around,1-.089*ratio,.083*ratio)
+  grid(carbon,ringCount,low?3:12,passage,true).name='airbox-throat'
+  grid(black,ringCount,low?2:8,(around,ratio)=>airbox(around,.911*ratio,.083),true).name='airbox-screen'
+  const vanes=italia?[.25]:legacy?[.163,.337]:[.191,.309]
+  for(const station of vanes){
+    grid(carbon,low?4:16,low?3:9,(across,along)=>{
+      const top=passage(station,along),base=passage(1-station,along)
+      return top.map((value,index)=>T.MathUtils.lerp(value,base[index],across))
+    },false)
+    rod(carbon,passage(station,0),passage(1-station,0),.0038,.005)
+  }
+  if(!low){
+    for(const station of [.0625,.375,.53125,.6875,.8125,.96875]){
+      const center=airbox(station,1.098,-.008)
+      bulb(titanium,center,[.0023,.0023,.0016])
+    }
+    tube(carbon,.0022,Array.from({length:65},(_,index)=>airbox(index/64,.996,.002)))
+  }
+  block(carbon,[0,.944,.421],[.092,.034,.062])
+  for(const side of [-1,1]){
+    const housing=(around,ratio,offset=0)=>{
+      const angle=2*Math.PI*around
+      const radius=1-.185*ratio-.413*ratio**9
+      return [side*.161*ratio,.955+(.021*radius+offset)*Math.sin(angle),.421+(.043*radius+offset)*Math.cos(angle)+.018*ratio**2]
+    }
+    grid(carbon,low?10:36,low?6:22,housing,true)
+    grid(accent,low?6:18,low?4:15,(around,ratio)=>housing(.044+.412*around,ratio,.0009))
+    const cap=housing(0,1)
+    bulb(carbon,[cap[0],.955,.439],[.003,.009,.018])
+    if(!low){
+      const lens=[side*.107,.955,.389]
+      rod(black,[lens[0],lens[1],.408],lens,.0125)
+      bulb(glass,lens,[.0088,.0088,.0037])
+      bulb(titanium,[lens[0]-.002,lens[1]+.003,.3857],[.0019,.0012,.0008])
+      tube(black,.0014,Array.from({length:33},(_,index)=>housing(index/32,.819,.0007)))
+    }
+  }
   if(low)bulb(black,[0,0.534,-0.046],[0.263,0.065,0.411])
   else{
     const coaming=[
@@ -663,7 +744,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   for(const side of [-1,1]){
     const frame=[[0,0.773,-0.389],[side*0.18,0.774,-0.294],[side*0.258,0.762,-0.075],[side*0.265,0.705,0.166],[side*0.231,0.606,0.311]]
     haloFrame[side]=frame
-    tube(legacy?paint:carbon,0.028,frame)
+    tube(legacy?paint:carbon,0.028,frame).name='halo-tube'
     if(!low)tube(legacy?carbon:shell,0.009,frame.map(([east,up,south])=>[east,up+0.022,south]))
     bulb(black,[side*0.229,0.593,0.316],[0.05,0.04,0.083])
   }
@@ -712,6 +793,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   }
   drivingSuit(body,{shoulder:[0.534,0.019],reach:italia?0.137:legacy?0.129:0.133,tilt:0.19,fabric:italia?0xb31a21:bull?0x1c2542:0x282931,stitch:graphic,low})
   const rearSpan=legacy?0.523:0.607,rearHeight=legacy?0.747:0.73
+  const flapSpan=rearSpan-(legacy?.01:.007)
   const shoulder=extent=>legacy?0.012*extent:0.065*extent**3-0.023*Math.cos(extent*2*Math.PI)
   const flap=extent=>[2.522+0.019*extent,rearHeight+0.126+shoulder(extent)*0.44,0.224-0.025*extent+(car.length/2-2.746)*(1-extent**2),0.102-0.028*extent**3,0.014,0.025]
   const mainFoil=extent=>[2.243+0.081*extent**2,rearHeight+shoulder(extent),0.321-0.045*extent,0.098-0.56*shoulder(extent),0.024,0.042]
@@ -719,24 +801,45 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   if(!legacy)for(const level of [0,1])wing(black,0.517,extent=>[2.134+0.079*level,0.293+0.094*level+0.026*extent,0.213,0.076,0.012,0.019])
   for(const side of [-1,1]){
     if(legacy){
-      panel(carbon,side*rearSpan,[[2.145,0.321],[2.341,0.321],[2.555,0.653],[2.747,0.678],[2.747,0.979],[2.279,0.979],[2.219,0.769]])
+      panel(carbon,side*rearSpan,[[2.145,0.321],[2.341,0.321],[2.555,0.653],[2.747,0.678],[2.747,0.979],[2.279,0.979],[2.219,0.769]]).name='rear-endplate'
       for(let slot=0;slot<4;slot++)panel(titanium,side*(rearSpan+0.008),[[2.251,0.792+0.036*slot],[2.479,0.821+0.036*slot],[2.404,0.827+0.036*slot]],0.003)
     }else{
-      grid(shell,low?4:16,low?6:22,(fraction,progress)=>{
-        const [south,length,east,up,angle]=section([[2.108,0.249,0.493,0.273,0.026],[2.142,0.272,0.517,0.441,0.023],[2.214,0.298,0.577,0.621,0.074],[2.296,0.369,0.604,0.702,0.115],[2.338,0.389,0.604,0.763,0.184],[2.369,0.326,0.566,0.755,0.199]],progress)
-        return [side*(east+0.006*Math.sin(fraction*Math.PI)),up+fraction*angle,south+fraction*length]
-      })
-      tube(accent,0.009,[[side*0.495,0.278,2.346],[side*0.516,0.468,2.411],[side*0.58,0.692,2.512],[side*0.607,0.81,2.661],[side*0.603,0.937,2.719]])
+      const contour=[
+        [2.108,2.357,.493,.273],[2.142,2.414,.517,.441],[2.214,2.512,.577,.621],
+        [2.272,2.612,rearSpan,.717],[2.302,2.663,rearSpan,.789],
+        [italia?2.375:2.401,2.722,rearSpan,.856],[italia?2.447:2.486,2.749,rearSpan,.932],
+        [italia?2.509:2.534,2.745,rearSpan,.962]
+      ]
+      const edge=(fraction,progress)=>{
+        const [start,end,east,up]=section(contour,progress)
+        const camber=.006*Math.sin(fraction*Math.PI)*Math.max(0,1-progress*7/3)
+        return [side*(east+camber),up,start+fraction*(end-start)]
+      }
+      grid(shell,low?4:16,low?7:28,edge).name='rear-endplate'
+      tube(accent,.007,Array.from({length:15},(_,index)=>edge(1,index/14)))
+      if(!low){
+        tube(carbon,.0038,Array.from({length:15},(_,index)=>edge(0,index/14)))
+        tube(carbon,.0032,Array.from({length:9},(_,index)=>edge(index/8,1)))
+      }
     }
     panel(black,side*0.113,[[1.973,0.36],[2.11,0.351],[2.43,0.615],[2.496,0.802],[2.394,0.776],[2.335,0.648]],0.022)
     const light=(along,push=0)=>legacy
       ?[side*rearSpan,0.351+0.159*along,2.361+0.103*along+push]
       :[side*(0.506+0.024*along),0.353+0.157*along,2.376+0.064*along+push]
     rod(black,light(0),light(1),0.014,0.019)
-    if(low)rod(red,light(0.053,0.016),light(0.947,0.016),0.009)
+    const face=legacy?0.023:0.021
+    if(low)rod(red,light(0.053,face),light(0.947,face),0.009)
     else{
-      for(let lens=0;lens<9;lens++)bulb(red,light(0.108+0.098*lens,0.017),[0.0084,0.0074,0.0062])
-      for(const edge of [0.024,0.976])bulb(titanium,light(edge,0.016),[0.004,0.004,0.003])
+      for(let lens=0;lens<9;lens++){
+        const along=0.108+0.098*lens
+        rod(carbon,light(along,face-0.01),light(along,face+0.002),0.0094,0.0076)
+        bulb(red,light(along,face+0.003),[0.0084,0.0074,0.0062])
+      }
+      for(const edge of [0.024,0.976]){
+        const [east,up,south]=light(edge,face)
+        bulb(titanium,[east,up,south],[0.004,0.004,0.003])
+        rod(black,[east-0.0021,up,south+0.0026],[east+0.0021,up,south+0.0026],0.0006)
+      }
     }
   }
   const exhaust=(around,along,radius)=>{
@@ -754,8 +857,8 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     }
   }
   const hinge=new T.Group()
-  const [tip,rootHeight,tipChord,tipRise]=flap(1)
-  hinge.position.set(0,rootHeight+tipRise*0.947,tip+tipChord*0.947)
+  const [pivotDepth,pivotHeight]=wingSkin(flap(1),.923,0)
+  hinge.position.set(0,pivotHeight,pivotDepth)
   const wingMount=new T.Vector3(0,car.height-0.026,2.481)
   const eye=new T.Vector3(0,rearHeight+0.198,2.636)
   for(const [fraction,radius] of [[0.231,0.016],[0.725,0.011]]){
@@ -791,8 +894,16 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   update(0)
   for(const side of [-1,1]){
     const east=side*rearSpan
-    rod(titanium,[east-side*0.019,hinge.position.y,hinge.position.z],[east+side*0.009,hinge.position.y,hinge.position.z],0.009)
+    rod(titanium,[east-side*0.019,hinge.position.y,hinge.position.z],[east+side*0.009,hinge.position.y,hinge.position.z],0.009).name='rear-axle'
     bulb(black,[east,hinge.position.y,hinge.position.z],[0.011,0.014,0.014])
+    if(!low){
+      const bearing=(across,radius)=>rod(titanium,[east+side*across,hinge.position.y,hinge.position.z],[east+side*(across+.002),hinge.position.y,hinge.position.z],radius)
+      bearing(.009,.0105);bearing(.011,.0068)
+      for(let index=0;index<3;index++){
+        const angle=index*2*Math.PI/3
+        bulb(black,[east+side*.011,hinge.position.y+.0083*Math.sin(angle),hinge.position.z+.0083*Math.cos(angle)],[.0012,.0015,.0015])
+      }
+    }
   }
   block(black,[0,0.237,2.386],[0.117,0.187,0.067])
   if(low)block(red,[0,0.237,2.421],[0.087,0.154,0.012])
@@ -813,7 +924,15 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     formulaNumber(car.id,monocoque,grid,bull?graphic:white)
   }
   const flapStart=body.children.length
-  wing(carbon,rearSpan,flap).name='rear-flap'
+  wing(carbon,flapSpan,flap).name='rear-flap'
+  for(const side of [-1,1]){
+    const columns=low?5:14
+    grid(carbon,columns,2,(along,ratio)=>{
+      const fraction=(1-Math.cos(along*Math.PI))*.5
+      const [south,up]=wingSkin(flap(1),fraction,2*ratio-1)
+      return [side*flapSpan,up,south]
+    }).name='rear-cap'
+  }
   if(!low){
     for(const side of [-1,1]){
       panel(carbon,side*0.013,[[2.573,rearHeight+0.115],[2.634,rearHeight+0.15],[2.653,rearHeight+0.192],[2.636,rearHeight+0.21],[2.617,rearHeight+0.193]],0.006)
@@ -831,7 +950,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
           const distance=(across-0.5)*0.77/magnitude,travel=along+(along-0.5)*0.39/magnitude
           const east=(index+0.5-label.length/2+(left+horizontal*travel-distance*vertical-2)*0.15)*spacing
           const fraction=0.54+side*(top+vertical*travel+distance*horizontal-2)*0.154
-          const [south,up]=wingSkin(flap(Math.abs(east)/rearSpan),fraction,side)
+          const [south,up]=wingSkin(flap(Math.abs(east)/flapSpan),fraction,side)
           return [east,up+side*0.003,south]
         })
       }

@@ -375,7 +375,7 @@ async function check(){
   }
   function pointerTravel(body,car){
     const {pointers}=body.userData
-    if([3,5,11,12,13,14,27,28,29,30,31,33,34,39,41,42,43,60,61].includes(car.id))assert.ok(pointers?.length,`${car.name} instrument`)
+    if([5,11,12,13,14,27,28,29,30,31,33,34,39,41,42,43,60,61].includes(car.id))assert.ok(pointers?.length,`${car.name} instrument`)
     for(const {pivot,update,maxKph} of pointers??[]){
       const start=pivot.rotation.z
       assert.ok(start>2&&start<2.6,`${car.name} idle needle angle`)
@@ -387,6 +387,33 @@ async function check(){
       assert.equal(pivot.rotation.z,start,`${car.name} reset`)
       summary.pointers++
     }
+  }
+  function mp44Display(body){
+    const {strips,update}=body.userData.mp44Panel
+    assert.equal(strips.count,104)
+    assert.equal(strips.parent.parent,body)
+    assert.ok(!body.userData.pointers)
+    const color=new Color()
+    const tint=index=>{strips.getColorAt(index,color);return color.getHex()}
+    const digits=()=>Array.from({length:9},(_,digit)=>{
+      let mask=0
+      for(let bit=0;bit<7;bit++)if(tint(41+digit*7+bit)===0x28291e)mask|=1<<bit
+      return mask
+    })
+    assert.equal(tint(0),0x252727)
+    update(1,50,{gear:6,time:63.54})
+    assert.equal(tint(29),0xf6b564)
+    assert.equal(tint(31),0xff4730)
+    assert.equal(tint(32),0x252727)
+    assert.deepEqual(digits(),[125,6,127,63,0,6,63,79,109])
+    update(.5,-5,{reversing:true,time:119.99})
+    assert.equal(tint(0),0xf6b564)
+    assert.equal(tint(1),0x252727)
+    assert.deepEqual(digits(),[80,0,6,127,0,91,63,63,63])
+    update()
+    assert.equal(tint(0),0x252727)
+    assert.deepEqual(digits(),[0,0,0,63,0,63,63,63,63])
+    summary.tachometerBars=41;summary.lcdDigits=9
   }
   function lightTravel(body,car){
     const {revLights,updateLights,steeringWheel}=body.userData
@@ -550,6 +577,7 @@ async function check(){
     mirrorMounts(parent,car)
     if([1,2,4,6,7,8,9,10,15,16,17,18,19,20,21,22,23,24,28,34,40].includes(car.id))lightTravel(parent,car)
     pointerTravel(parent,car)
+    if(car.id===3)mp44Display(parent)
     if(car.id===12)fanTravel(parent)
     if([23,24,25,27,28,29,32,35,48,50,53].includes(car.id))activeTravel(parent,car)
     if(car.id===30)panelTravel(parent,car)

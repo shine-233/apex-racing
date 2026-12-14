@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict'
 import {cars,route,tracks} from './catalog.js'
 import {roadContact} from './effects.js'
-import {fitWheelbase,roadFrame} from './road-frame.js'
+import {fitWheelbase,roadFrame,wheelDeckOffsets} from './road-frame.js'
+import {Group,Vector3} from 'three'
 
 const car=cars[34]
+const root=new Group(),offsets=new Float32Array(4)
+const wheels=[0,2,1,3].map(index=>({index,pivot:{position:new Vector3((index%2?1:-1)*car.wheels[index>>1][0]/2,.35,(index<2?-1:1)*car.base/2)}}))
+const contact=new Vector3()
+root.position.y=.008
+wheelDeckOffsets(root,{deckHeight:(index,east,south)=>east*south*.045},0,wheels,offsets)
+for(const wheel of wheels){
+  const position=wheel.pivot.position
+  assert.ok(Math.abs(offsets[wheel.index]-position.x*position.z*.045)<1e-7)
+}
+wheelDeckOffsets(root,{deckHeight:()=>9},0,wheels,offsets)
+assert.ok(offsets.every(value=>value===0))
+wheelDeckOffsets(root,{deckHeight:()=>.28},0,wheels,offsets)
+assert.ok(offsets.every(value=>Math.abs(value-.085)<1e-7))
 const plane={deckHeight(index,east,south){return 3+.09*east+.17*south}}
 for(const yaw of [0,.3,1.5,Math.PI,-2.7]){
   const position={x:0,y:3.008,z:0}
@@ -21,7 +35,7 @@ for(const [location,station] of [['US9',2465],['US5',3995],['BE',550],['MC',1333
   const {roadHeight}=roadContact(path,2)
   const ground={deckHeight(index,east,south,base){return roadHeight(index,east,south,base+.009,null,true)-.009}}
   const turn=Math.round(station/path.step)
-  let samples=0,peak=0
+  let samples=0,peak=0,before=0,after=0
   for(const center of [0,turn])for(let offset=-12;offset<=12;offset++){
     const index=center+offset,point=path.get(index)
     const edge=(point.kerbMask&1?-1:1)*((point.width??path.track.width)-.21)
@@ -30,6 +44,19 @@ for(const [location,station] of [['US9',2465],['US5',3995],['BE',550],['MC',1333
       const yaw=point.yaw+slide,initial=position.y,frame=roadFrame(point,yaw,{})
       const grade=frame.forward
       fitWheelbase(frame,ground,index,position,yaw,car)
+      root.position.copy(position)
+      root.rotation.set(frame.pitch,-yaw,frame.roll,'YXZ')
+      wheelDeckOffsets(root,ground,index,wheels,offsets)
+      for(const wheel of wheels){
+        const {x,z}=wheel.pivot.position
+        function error(rise){
+          contact.set(x,rise,z).applyMatrix4(root.matrix)
+          const height=contact.y-.008
+          return Math.abs(height-ground.deckHeight(index,contact.x,contact.z,height))
+        }
+        before+=error(0)
+        after+=error(offsets[wheel.index])
+      }
       assert.ok(Math.abs(frame.roll)<.65&&Math.abs(frame.pitch)<.65)
       assert.ok(Math.abs(position.y-initial)<.25)
       peak=Math.max(peak,Math.abs(position.y-initial))
@@ -40,5 +67,6 @@ for(const [location,station] of [['US9',2465],['US5',3995],['BE',550],['MC',1333
       samples++
     }
   }
-  console.log({location,samples,peak})
+  assert.ok(after<=before*.5+1e-6,`${location} wheel contact error ${before} to ${after}`)
+  console.log({location,samples,peak,meanBeforeMm:before*250/samples,meanAfterMm:after*250/samples})
 }

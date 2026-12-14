@@ -2112,6 +2112,17 @@ function distanceFrame(detail,mounted=false,italian=false,hinged=false){
       }
       box(0x353c41,across,1.003,-.172,.092,.108,.061)
       box(0xd8dcd9,0,.624+side*.382,-.119,1.786,.04,.042)
+      if(hinged){
+        for(const height of [.133,1.003]){
+          const depth=height<.2?-.122:-.172
+          disc(steel,across,height,depth,.043,.143,.043,0,0,Math.PI/2)
+          for(const end of [-1,1]){
+            box(0x555f67,across+end*.051,height,depth,.016,.082,.061)
+            disc(ink,across+end*.064,height,depth,.056,.008,.056,0,0,Math.PI/2)
+          }
+        }
+        box(0x69737b,side*.934,.63,-.086,.021,1.197,.019)
+      }
       if(italian){
         box(0x414648,across,.062,-.359,.053,.018,.59)
         box(0xd1d4cd,side*.931,.63,.008,.032,1.193,.024)
@@ -2369,11 +2380,15 @@ function markerContact(base,contacts,step,halfWidth){
   }
 }
 
-function foldingSupports(scene,sites,contact){
-  const skids=model(({box,disc})=>{
+function foldingSupports(scene,sites,contact,wet,quality){
+  const skids=model(({box})=>{
+    for(const side of [-1,1])box(steel,side*.642,.004,-.361,.136,.108,.863)
+  })
+  const hinges=model(({box,disc})=>{
     for(const side of [-1,1]){
       const across=side*.642
-      box(steel,across,.004,-.361,.136,.108,.863)
+      box(0x444e57,across,.058,-.368,.079,.009,.492)
+      for(const edge of [-1,1])box(0x879299,across+edge*.052,.061,-.36,.014,.021,.623)
       box(ink,across,.066,-.72,.124,.043,.123)
       for(const end of [-.72,-.095]){
         box(0x444f58,across,.067,end,.112,.077,.084)
@@ -2382,11 +2397,14 @@ function foldingSupports(scene,sites,contact){
     }
   })
   const brace=model(({box})=>{
-    box(steel,0,.5,0,.052,1,.052)
-    box(0x515e69,0,.245,0,.064,.49,.064)
-    box(ink,0,.48,0,.067,.034,.067)
+    box(steel,0,.5,0,.039,1,.035)
   })
-  const finish=new T.MeshStandardMaterial({vertexColors:true,roughness:.52,metalness:.42})
+  const sleeve=model(({box})=>{
+    box(0x515e69,0,.245,0,.058,.49,.048)
+    box(ink,0,.48,0,.064,.034,.053)
+    box(0x86909a,0,.434,0,.061,.034,.051)
+  })
+  const finish=new T.MeshStandardMaterial({vertexColors:true,roughness:wet?.27:.52,metalness:.42})
   function group(geometry,name,count){
     const mesh=new T.InstancedMesh(geometry,finish,count)
     mesh.name=name;mesh.receiveShadow=true
@@ -2395,13 +2413,17 @@ function foldingSupports(scene,sites,contact){
     return mesh
   }
   const bases=group(skids,'braking-board-skids',sites.length),rods=group(brace,'braking-board-braces',sites.length*4)
-  const up=new T.Vector3(0,1,0),direction=new T.Vector3(),lower=new T.Vector3(),upper=new T.Vector3()
-  const platform=new T.Matrix4(),link=new T.Matrix4(),align=new T.Quaternion()
+  const pins=group(hinges,'braking-board-pins',sites.length),sleeves=group(sleeve,'braking-board-sleeves',sites.length*4)
+  for(const mesh of [pins,sleeves]){mesh.frustumCulled=false;mesh.count=0}
+  const reach=quality===2?94:quality>.8?67:44
+  const across=new T.Vector3(),normal=new T.Vector3(),direction=new T.Vector3(),lower=new T.Vector3(),upper=new T.Vector3()
+  const platform=new T.Matrix4(),link=new T.Matrix4()
   function connect(index){
     direction.subVectors(upper,lower)
-    const span=direction.length()
-    align.setFromUnitVectors(up,direction.normalize())
-    link.compose(lower,align,scale.set(1,span,1))
+    across.setFromMatrixColumn(platform,0)
+    normal.crossVectors(across,direction).normalize()
+    across.crossVectors(direction,normal).normalize()
+    link.makeBasis(across,direction,normal).setPosition(lower)
     rods.setMatrixAt(index,link)
   }
   function place(marker,pose,travel=0,twist=0,lateral=0){
@@ -2427,16 +2449,44 @@ function foldingSupports(scene,sites,contact){
       connect(index+2)
     }
     bases.instanceMatrix.needsUpdate=rods.instanceMatrix.needsUpdate=true
+    if(marker.near)copy(marker)
   }
   sites.forEach((marker,slot)=>{marker.hinge=slot;place(marker,marker.base)})
   for(const mesh of [bases,rods]){mesh.computeBoundingSphere();mesh.boundingSphere.radius+=3.1}
-  return place
+  function update(sim){
+    let changed=false
+    for(const marker of sites){
+      const limit=marker.near?reach+12:reach
+      const near=(sim.x-marker.base.elements[12])**2+(sim.z-marker.base.elements[14])**2<limit*limit
+      if(near!==marker.near){changed=true;marker.near=near}
+    }
+    if(!changed)return
+    let active=0
+    for(const marker of sites){
+      marker.detailSlot=marker.near?active++:-1
+      if(marker.near)copy(marker)
+    }
+    pins.count=active;sleeves.count=active*4
+    pins.visible=sleeves.visible=active>0
+  }
+  function copy(marker){
+    const index=marker.detailSlot
+    bases.getMatrixAt(marker.hinge,platform)
+    pins.setMatrixAt(index,platform)
+    for(let offset=0;offset<4;offset++){
+      rods.getMatrixAt(marker.hinge*4+offset,link)
+      sleeves.setMatrixAt(index*4+offset,link)
+    }
+    pins.instanceMatrix.needsUpdate=sleeves.instanceMatrix.needsUpdate=true
+  }
+  return {place,update}
 }
 
-function brakeMarkers(scene,boards,sites,wet,atlas,contact){
+function brakeMarkers(scene,boards,sites,settings,atlas,contact){
   if(!sites.length)return
+  const {quality,wet}=settings
   const hinged=sites.filter(marker=>marker.segment!==undefined)
-  const fold=hinged.length?foldingSupports(scene,hinged,contact):null
+  const fold=hinged.length?foldingSupports(scene,hinged,contact,wet,quality):null
   const face=new T.PlaneGeometry(1.86,1.18).translate(0,.63,0)
   const groups=[...boards,atlas.map].map((map,order)=>{
     const markers=sites.filter(site=>site.order===order)
@@ -2484,30 +2534,41 @@ function brakeMarkers(scene,boards,sites,wet,atlas,contact){
   }
   function settle(marker){
     let clearance=Infinity
+    function foot(across,height,depth){
+      support.set(across,height,depth).applyMatrix4(pose)
+      const ground=contact.roadHeight(marker.segment,support.x,support.z,NaN)-.009
+      if(Number.isFinite(ground))clearance=Math.min(clearance,support.y-ground)
+    }
     for(const flank of [-1,1]){
-      for(const height of [.03,1.23]){
-        support.set(flank*.938,height,marker.side<0?-.0875:0).applyMatrix4(pose)
-        const ground=contact.roadHeight(marker.segment,support.x,support.z,NaN)-.009
-        if(Number.isFinite(ground))clearance=Math.min(clearance,support.y-ground)
-      }
       if(marker.side<0){
-        support.set(flank*.642,1.003,-.203).applyMatrix4(pose)
-        const ground=contact.roadHeight(marker.segment,support.x,support.z,NaN)-.009
-        if(Number.isFinite(ground))clearance=Math.min(clearance,support.y-ground)
+        foot(flank*.9525,.024,-.119)
+        foot(flank*.9445,1.2285,-.0955)
+        foot(flank*.6755,.0285,-.159)
+        for(const edge of [-1,1]){
+          foot(flank*.642+edge*.059,.962,-.2025)
+          foot(flank*.642+edge*.046,1.057,-.2025)
+        }
+      }else{
+        foot(flank*.93,.04,0)
+        foot(flank*.9405,1.1985,.0235)
+        foot(flank*.9405,1.2395,.0235)
+        foot(flank*.947,.0315,.0045)
+        for(const height of [.086,1.174])foot(flank*.886,height,.014)
       }
     }
     return Number.isFinite(clearance)?clearance:0
   }
   let previous=0,moving=false
-  return (sim,contacts,reset)=>{
+  return (sim,contacts,reset,moved)=>{
     const dt=Math.min(.08,Math.max(0,sim.clock-previous))
     previous=sim.clock
+    if(moved||reset)fold?.update(sim)
     if(reset){
       moving=false
       for(const {mesh,markers} of groups)for(const [index,marker] of markers.entries()){
         if(!marker.elapsed)continue
         marker.elapsed=0;marker.done=false
-        if(marker.hinge!==undefined)fold(marker,marker.base)
+        if(marker.hinge!==undefined)fold.place(marker,marker.base)
         mesh.setMatrixAt(index,marker.base)
         marker.frame.setMatrixAt(marker.slot,marker.base)
         mesh.instanceMatrix.needsUpdate=marker.frame.instanceMatrix.needsUpdate=true
@@ -2552,7 +2613,7 @@ function brakeMarkers(scene,boards,sites,wet,atlas,contact){
           pose.elements[13]+=Math.max(0,-clearance)+T.MathUtils.smoothstep(progress,.45,1)*(recoil*.14-Math.max(0,clearance))
         }
         mesh.setMatrixAt(index,pose)
-        if(grounded)fold(marker,pose,travel,twist,lateral)
+        if(grounded)fold.place(marker,pose,travel,twist,lateral)
         else pose.scale(scale.set(1,1,1/(1+13*Math.abs(Math.sin(pitch)))))
         marker.frame.setMatrixAt(marker.slot,pose)
         marker.frame.instanceMatrix.needsUpdate=true
@@ -3538,7 +3599,7 @@ export function trackside(scene,path,settings,boards){
     scene.add(mesh)
   }
   atlas.finish(scene)
-  const topple=boards&&brakeMarkers(scene,boards,Array.from(boardSites.values()),settings.wet,atlas,contact)
+  const topple=boards&&brakeMarkers(scene,boards,Array.from(boardSites.values()),settings,atlas,contact)
   const scuffs=settings.quality>.8&&settings.damage!==false?wallScuffs(scene,tiles,tires,buffer):null
   const platform=settings.race?finishStand(scene,path):null
   const slowZones=sarthe?sartheSlowZones(scene,posts,track.length,pitExit):null
@@ -3572,7 +3633,7 @@ export function trackside(scene,path,settings,boards){
     }
     const time=sim.clock??0,capture=follow?.ready(time,moved)
     const {targets,contacts}=traffic(sim,capture)
-    topple?.(sim,contacts,reset)
+    topple?.(sim,contacts,reset,moved)
     for(const animate of postsToAnimate)animate(sim,contacts,reset)
     if(capture)follow.update(time,targets)
   }

@@ -20,6 +20,19 @@ export function fitWheelbase(frame,ground,index,position,yaw,car){
   return frame
 }
 
+export function wheelDeckOffsets(root,ground,index,wheels,offsets){
+  root.updateMatrix()
+  const matrix=root.matrix.elements
+  for(const wheel of wheels){
+    const {x:across,z:along}=wheel.pivot.position
+    const east=matrix[12]+matrix[0]*across+matrix[8]*along
+    const south=matrix[14]+matrix[2]*across+matrix[10]*along
+    const height=matrix[13]+matrix[1]*across+matrix[9]*along-.008
+    const difference=ground.deckHeight(index,east,south,height)-height
+    offsets[wheel.index]=Math.abs(difference)<.5?Math.max(-.085,Math.min(.085,difference*matrix[5])):0
+  }
+}
+
 export function roadFrame(point,yaw,frame){
   const offset=yaw-point.yaw,cosine=Math.cos(offset),sine=Math.sin(offset)
   const grade=point.grade/Math.sqrt(Math.max(1e-8,1-point.grade**2))

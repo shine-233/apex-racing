@@ -66,6 +66,24 @@ const hybrid={...analog,bindings:{...analog.bindings,turnRight:'b0'},turnKeys:{t
 const both=await replayReport(hybrid,{detail:true})
 assert.deepEqual(both.channels,result.channels)
 assert.deepEqual(both.timeline.map(row=>row.turnKeys.actual),[0,0,1,1,1,0])
+assert.deepEqual(both.drivingSteer,{axis:3,buttons:3,neutral:0,overridden:2})
+assert.deepEqual(both.timeline.map(row=>row.drivingSteer.source),['axis','axis','buttons','buttons','buttons','axis'])
+const mixedConflict={...hybrid,bindings:{...hybrid.bindings,turnLeft:'b1'},turnKeys:{...hybrid.turnKeys,turnLeft:[0,0,0,1,0.44,0]}}
+const mixedResult=await replayReport(mixedConflict,{advice:true,detail:true})
+assert.deepEqual(mixedResult.drivingSteer,{axis:3,buttons:1,neutral:2,overridden:3})
+assert.deepEqual(mixedResult.timeline.map(row=>row.drivingSteer.actual),[0,0,1,0,0,-1])
+assert.match(mixedResult.advice.join('\n'),/3 帧转向按键改变/)
+assert.match(mixedResult.advice.join('\n'),/1 帧按键读数已经回落.*40%/)
+assert.deepEqual((await replayReport(mixedConflict,{advice:true})).advice,mixedResult.advice)
+const sticky=report([-100,-75,-50,-25,0],{turnLeft:'b1',turnRight:'b2'},{},{},{})
+sticky.turnKeys={turnLeft:[0,1,0.5,0.41,0.4],turnRight:[0,0,1,1,1]}
+const stickyAdvice=await replayReport(sticky,{advice:true})
+assert.match(stickyAdvice.advice.join('\n'),/2 帧按键读数已经回落/)
+assert.equal(stickyAdvice.turnKeys.simultaneous,0)
+assert.equal(stickyAdvice.turnKeys.right,1)
+assert.equal(stickyAdvice.timeline,undefined)
+assert.deepEqual((await replayReport(mixedConflict)).drivingSteer,mixedResult.drivingSteer)
+await assert.rejects(replayReport({...hybrid,bindings:{...hybrid.bindings,turnRight:'b9'}}),/共用输入/)
 assert.equal((await replayReport(hybrid)).timeline,undefined)
 await assert.rejects(replayReport({...digital,turnKeys:{turnLeft:[1]}}),/转向按键曲线/)
 await assert.rejects(replayReport({...digital,bindings:{turnLeft:'p0'}}),/转向按键映射/)
@@ -83,6 +101,63 @@ assert.doesNotMatch(singlePlayback.advice.join('\n'),/同时松开/)
 assert(!JSON.stringify(singlePlayback).includes(oneSide.id))
 assert.deepEqual(environment(),original)
 console.log('Digital turn keys replay held inputs, recovery and conflicts independently of analog steering')
+
+const veryShort={...report([-26,-22,-18,-14,-10,-6,0],{turnRight:'b9'},{},{},{}),turnKeys:{turnRight:[0,1,0,0,0,0,0]}}
+const stepped=await replayReport(veryShort,{steps:true,detail:true,advice:true})
+assert.deepEqual(stepped.steps,{hz:120,count:3,withoutStep:3,clamped:0,left:0,right:1,turnTaps:1,drs:0})
+assert.deepEqual(stepped.timeline.map(frame=>frame.steps.map(input=>input.steer)),[[],[],[],[1],[],[0],[0]])
+assert.match(stepped.advice.join('\n'),/1 次转向短按/)
+assert.deepEqual((await replayReport(veryShort,{steps:true})).steps,stepped.steps)
+const activeAxis=report([-100,-60,-56,-52,-48,-44,0],{steer:'a0',turnRight:'b9'},
+  {steer:{...steer,center:0,low:-1,high:1}},{steer:[0,0,0,-1,-1,-1,-1]},{steer:[0,0,0,-1,-1,-1,-1]})
+activeAxis.turnKeys={turnRight:[0,0,1,0,0,0,0]}
+const resumedAxis=await replayReport(activeAxis,{steps:true,detail:true})
+assert.equal(resumedAxis.steps.turnTaps,0)
+assert.equal(resumedAxis.timeline.at(-1).steps.at(-1).steer,-1)
+const interruptedTap={...veryShort,trace:{offsetMs:[-500,-496,-492,-300,-200,-10,0]}}
+const expired=await replayReport(interruptedTap,{steps:true})
+assert.equal(expired.steps.clamped,2)
+assert.equal(expired.steps.turnTaps,0)
+assert.equal(expired.steps.right,0)
+const longFrames=[-1000,-850.01,-850,-700,-549.99,-299.99,0]
+const limits=await replayReport({...veryShort,trace:{offsetMs:longFrames},turnKeys:{turnRight:longFrames.map(()=>0)}},{steps:true,detail:true})
+assert.equal(limits.steps.clamped,3)
+assert.deepEqual(limits.timeline.map(frame=>frame.steps.length),[0,17,1,18,18,18,18])
+console.log('Fixed 120 Hz playback consumes short steering taps once and respects active wheels and elapsed caps')
+
+const levels=[1,0.1,0.99,0.09,0.5,0.51,0.49,0.41,0.4,null,1,0,1]
+const drsTimes=levels.map((_,index)=>(index-levels.length+1)*30)
+const drs={pressAbove:0.5,releaseAtOrBelow:0.4,values:levels}
+const drsOnly={...report(drsTimes,{drs:'p4'},{},{},{}),drs}
+const request=await replayReport(drsOnly,{advice:true,detail:true})
+assert.deepEqual(request.drs,{requested:4,blocked:3,invalid:1,held:2})
+assert.deepEqual(request.timeline.map(row=>Number(row.drs.requested)),[0,0,0,0,0,1,1,1,0,0,0,0,1])
+assert.match(request.advice.join('\n'),/DRS 有 3 帧.*10%/)
+assert.match(request.advice.join('\n'),/2 帧已降至.*40%/)
+const drsCapture={...keyStats,now:600,times:drsTimes.map(time=>600+time),drs:levels.map(value=>value??NaN),turnKeys:null}
+const drsConfig=parsePadBackup({steer:'-',throttle:'-',brake:'-',hand:'-',drs:'b0'}).profile
+const drsExport=JSON.parse(JSON.stringify(controllerReport(drsCapture,drsConfig,oneSide,true)))
+assert.deepEqual(drsExport.drs,drs)
+const drsReplay=await replayReport(drsExport,{detail:true})
+assert.deepEqual(drsReplay.timeline,request.timeline)
+assert(!JSON.stringify(drsReplay).includes(oneSide.id))
+const drsKeys={...drsOnly,bindings:{drs:'b5',turnRight:'b6'},turnKeys:{turnRight:levels}}
+const keysRequest=await replayReport(drsKeys,{detail:true})
+assert.deepEqual(keysRequest.drs,request.drs)
+assert.equal(keysRequest.turnKeys.right,request.drs.requested)
+await assert.rejects(replayReport({...drsOnly,drs:{...drs,values:[1]}}),/DRS 曲线/)
+await assert.rejects(replayReport({...drsOnly,drs:{...drs,pressAbove:0.6}}),/DRS 按下/)
+await assert.rejects(replayReport({...drsOnly,bindings:{drs:'i1'}}),/DRS 映射/)
+const sharedDrs={...drsKeys,bindings:{drs:'b05',turnRight:'b5'}}
+assert.deepEqual((await replayReport(sharedDrs)).drs,request.drs)
+await assert.rejects(replayReport({...sharedDrs,turnKeys:{turnRight:levels.map(()=>0)}}),/DRS 与共用输入/)
+const sharedAxis={...report([-120,-80,-40,0],{throttle:'p7',drs:'r07'},
+  {throttle:pedal},{throttle:[1,0,-1,null]},{throttle:[1,0,0,null]}),drs:{...drs,values:[0,0.5,1,null]}}
+const replayAxis=await replayReport(sharedAxis,{detail:true})
+assert.deepEqual(replayAxis.timeline.map(row=>row.drs.requested),[false,false,true,false])
+await assert.rejects(replayReport({...sharedAxis,drs:{...drs,values:[0,0.5,1,0]}}),/DRS 与共用输入/)
+assert.deepEqual(environment(),original)
+console.log('Manual DRS requests honor release, hysteresis and signal loss independently of turn keys')
 
 const wheel={id:'Private wheel',axes:[0],buttons:[]}
 const primary=parsePadBackup({steer:'a0',throttle:'-',brake:'-',dead:0,expo:1}).profile
@@ -112,6 +187,71 @@ exported.pedals.raw.brake[0]=-1
 await assert.rejects(replayReport(exported),/共用输入/)
 assert.deepEqual(environment(),original)
 console.log('Split pedals, shared axis and delayed report export passed')
+
+for(const rate of [24,60,120,144,240,360]){
+  const times=Array.from({length:rate+1},(_,index)=>500+1000*index/rate)
+  const zeros=times.map(()=>0),on=times.map((_,index)=>Number(index>=rate/2))
+  const profile=parsePadBackup({...primary,hand:'-',turnLeft:'b0',turnRight:'b1',drs:'b2'}).profile
+  const pedalProfile=parsePadBackup({steer:'-',throttle:'b0',brake:'b1',brakeRange:{rest:1,full:0}}).profile
+  const capture={...stats,times,now:1500,values:[zeros,zeros,zeros],turnKeys:{turnLeft:zeros,turnRight:on},drs:on,
+    pedals:{profile:pedalProfile,values:{throttle:on,brake:on.map(value=>1-value)}}}
+  const report=controllerReport(capture,profile,{...wheel,buttons:[0,0,0]})
+  const summary=await replayReport(report,{steps:true,detail:true})
+  const snapshots=summary.timeline.flatMap(row=>row.steps)
+  assert.equal(snapshots.length,120,`120 Hz physics at ${rate} Hz input`)
+  assert.equal(summary.steps.count,120)
+  assert.equal(summary.steps.withoutStep,Math.max(rate-120,0))
+  assert.equal(summary.steps.right,summary.steps.drs)
+  assert.equal(summary.steps.turnTaps,0)
+  for(const [index,frame] of summary.timeline.entries()){
+    const due=Math.floor(index*120/rate)-Math.floor(Math.max(index-1,0)*120/rate)
+    assert.equal(frame.steps.length,due,`${rate} Hz frame ${index}`)
+  }
+  for(const snapshot of snapshots){
+    assert.equal(snapshot.steer,Number(snapshot.drs))
+    assert.equal(snapshot.throttle,snapshot.steer)
+    assert.equal(snapshot.brake,snapshot.steer)
+  }
+}
+console.log('Mixed DRS, turn keys and split pedals retain exactly 120 steps per second at 24–360 Hz')
+
+for(const button of [false,true]){
+  const raw=button?[0,0.5,1]:[-1,0,1]
+  const shared=report([-80,-40,0],button?{throttle:'b07',brake:'b7'}:{throttle:'f7',brake:'r7'},
+    {throttle:pedal,brake:button?{...pedal,rest:1,full:0}:pedal},
+    {throttle:raw,brake:raw},{throttle:[0,0.5,1],brake:[1,0.5,0]})
+  const locked=await replayReport(shared,{detail:true,advice:true})
+  checkFrames(locked,'throttle',[0,0,0]);checkFrames(locked,'brake',[0,0,0])
+  assert.match(locked.advice.join('\n'),button?/同一个按键.*没有能.*同时松开/:/同一根轴.*没有能.*同时松开/)
+  shared.inputs.throttle=shared.inputs.brake={...pedal,rest:0.4,full:1,dead:0.2,expo:2.5}
+  shared.trace.output.throttle=[0,0,1]
+  shared.trace.output.brake=button?[0,0,1]:[1,0,0]
+  if(button){
+    shared.trace.raw.throttle=shared.trace.raw.brake=[1,0.5,1]
+    shared.trace.output.throttle=shared.trace.output.brake=[1,0,1]
+  }
+  const released=await replayReport(shared,{advice:true,detail:true})
+  checkFrames(released,'throttle',[0,0,1])
+  assert.match(released.advice.join('\n'),/需同时松开/)
+  assert.doesNotMatch(released.advice.join('\n'),/没有能/)
+}
+console.log('Shared axes and buttons distinguish incompatible release calibration from an ordinary release guard')
+
+const sharedHand=report([-80,-40,0],{brake:'b9',hand:'b009'},{brake:inverted},
+  {brake:[0.92,0.5,0.08]},{brake:[0,0.5,1]})
+const conflicted=await replayReport(sharedHand,{detail:true,advice:true})
+checkFrames(conflicted,'brake',[0,0,0])
+assert.match(conflicted.advice.join('\n'),/刹车、手刹共用同一个按键.*重新校准/)
+assert.doesNotMatch(conflicted.advice.join('\n'),/完全松开刹车/)
+assert(!conflicted.channels.hand)
+const independent=await replayReport({...sharedHand,bindings:{brake:'b9',hand:'p9'}},{detail:true})
+checkFrames(independent,'brake',[0,0.5,1])
+const analogueSwitch=report([-80,-40,0],{throttle:'p8',hand:'n8'},{throttle:pedal},
+  {throttle:[-1,1,0]},{throttle:[0,1,0]})
+const gatedSwitch=await replayReport(analogueSwitch,{advice:true,detail:true})
+checkFrames(gatedSwitch,'throttle',[0,0,0])
+assert.match(gatedSwitch.advice.join('\n'),/油门、手刹共用同一根轴.*需同时松开/)
+console.log('Digital handbrake guards reuse a shared pedal trace and ignore unrelated inputs')
 
 const short=report([-120,-100,-80,-60,-40,-20,0],
   {throttle:'b18',brake:'p18'},
@@ -150,6 +290,8 @@ const wheelStats={...stats,pedals:null,car:{type:'F'},now:1000,
 const wheelReport=controllerReport(wheelStats,fixed,wheel)
 assert.deepEqual(wheelReport.trace.targetDegrees,[0,0,180,0,0,90,-180,null,0,0,-90,180])
 const aligned=await replayReport(wheelReport,{detail:true,advice:true})
+assert.deepEqual(aligned.timing,{duplicates:0,longGaps:1,maximumMs:251,interruptions:null})
+assert.match(aligned.advice.join('\n'),/1 次间隔超过 250 毫秒，最长 251 毫秒/)
 checkFrames(aligned,'steer',[0,0,0,0,0,0.5,-1,0,0,0,-0.5,1])
 assert.deepEqual(aligned.steering,{wheelTravel:900,vehicleTravel:360,clippedFrames:2})
 assert.deepEqual(aligned.timeline.map(row=>row.steer.targetDegrees),wheelReport.trace.targetDegrees)
@@ -191,6 +333,8 @@ console.log('A compact 270 degree wheel spans the full 900 degree travel without
 const stale=report([-120,-80,-80,-40],{brake:'b9'},{brake:inverted},
   {brake:[0.08,0.92,0.5,0.08]},{brake:[1,0,0.6,1]})
 const mismatch=await replayReport(stale,{detail:true,advice:true})
+assert.equal(mismatch.timing.duplicates,1)
+assert.match(mismatch.advice.join('\n'),/1 帧与上一帧的采样时间相同/)
 assert.deepEqual(mismatch.channels.brake,{invalid:0,zeroed:1,mismatches:1,peak:1,firstNonzeroMs:-80})
 assert.equal(mismatch.timeline[2].brake.expected,0.6)
 assert(Math.abs(mismatch.timeline[2].brake.actual-0.5)<1e-7)
@@ -198,6 +342,9 @@ assert.match(mismatch.advice.join('\n'),/--detail/)
 const oneFrame=report([-85],{brake:'b9'},{brake:inverted},{brake:[0.08]},{brake:[1]})
 const fresh=await replayReport(oneFrame,{advice:true})
 assert.equal(fresh.spanMs,0)
+assert.equal(fresh.timing.maximumMs,null)
+const interrupted=await replayReport({...oneFrame,timing:{interruptions:2}},{advice:true})
+assert.match(interrupted.advice.join('\n'),/曾有 2 次采样中断/)
 assert.deepEqual(fresh.channels.brake,{invalid:0,zeroed:1,mismatches:0,peak:0,firstNonzeroMs:null})
 assert.match(fresh.advice[0],/85/)
 oneFrame.trace.raw.brake[0]=null
@@ -276,3 +423,14 @@ for(const [brake,status] of [['-','unassigned'],['b2','unavailable']]){
   assert.equal(playback.channels.throttle.peak,0.75)
 }
 console.log('Absent pedal channels do not leak stale curves into a split-device report')
+
+const queued=structuredClone(drsOnly)
+const pending=[replayReport(digital),replayReport({}),replayReport(queued),replayReport(analog)]
+queued.drs.values.fill(0)
+const batch=await Promise.allSettled(pending)
+assert.deepEqual(batch.map(entry=>entry.status),['fulfilled','rejected','fulfilled','fulfilled'])
+assert.match(batch[1].reason.message,/APEX/)
+assert.deepEqual(batch[2].value.drs,request.drs)
+assert.deepEqual(batch[3].value.channels,result.channels)
+assert.deepEqual(environment(),original)
+console.log('Queued replay snapshots survive edits and rejected reports without changing host input globals')

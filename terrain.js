@@ -3365,7 +3365,7 @@ function hills(scene,path,settings,noise,group){
     }
     const district=reflect&&['SG','SA','MC','CN','AU','AE','AZ','CA','RU','US7'].includes(track.id)?track.id:inland?'inland':null
     let landmark=null
-    if(district==='MC')landmark=harborSite.docks
+    if(district==='MC')landmark={docks:harborSite.docks,club:harborSite.site.club}
     if(district==='SG')landmark=helixRoute(path).getSpacedPoints(10)
     if(district==='AU')landmark=Math.max(shoreline+1.15,groundAt(808,-761)+.36)
     if(district==='AE')landmark=path.get(Math.round(4340/path.step))
@@ -3774,7 +3774,27 @@ function cornicheReflection(){
     }`
 }
 
-function monacoReflection(shader,docks){
+function monacoReflection(shader,{docks,club}){
+  shader.uniforms.clubCenter={value:club.center}
+  shader.uniforms.clubTiers={value:club.tiers}
+  shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    uniform vec4 clubCenter;
+    uniform vec4 clubTiers[5];
+    float clubWall(vec2 start,vec2 course,float radius,float halfRun,float speedSquared){
+      float side=course.x>0.?-radius:radius;
+      float reach=(side-start.x)/(abs(course.x)>.0001?course.x:.0001);
+      if(abs(course.x)>.0001&&reach>0.&&abs(start.y+reach*course.y)<=halfRun)return reach;
+      float hit=158.;
+      for(int end=0;end<2;end++){
+        vec2 offset=vec2(start.x,start.y+(end==0?halfRun:-halfRun));
+        float along=-dot(offset,course);
+        float gap=along*along-speedSquared*(dot(offset,offset)-radius*radius);
+        if(gap<0.||along<=0.)continue;
+        float arrival=(along-sqrt(gap))/speedSquared;
+        if(arrival>0.)hit=min(hit,arrival);
+      }
+      return hit;
+    }`)
   const piers=docks.map(({east,south,angle,length,slips})=>{
     const sine=Math.sin(angle).toFixed(6),cosine=Math.cos(angle).toFixed(6)
     return `{
@@ -3827,13 +3847,61 @@ function monacoReflection(shader,docks){
     }`
   }).join('')
   return `
-    if(bayWorld.x>48.&&bayWorld.x<580.&&bayWorld.z>-453.&&bayWorld.z<268.){
+    vec2 clubOffset=bayWorld.xz-clubCenter.xy;
+    bool byClub=dot(clubOffset,clubOffset)<219.*219.;
+    bool byDocks=bayWorld.x>48.&&bayWorld.x<580.&&bayWorld.z>-453.&&bayWorld.z<268.;
+    if(byDocks||byClub){
       float dockSquared=9801.,dockInterior=0.,dockDistance=157.,dockOpacity=0.;
       float wallReach=1.84/max(.0001,bayRay.y);
       vec3 dockColor=outgoingLight;
-      ${piers}
+      if(byDocks){${piers}}
+      vec2 forward=vec2(clubCenter.w,-clubCenter.z);
+      vec2 clubLocal=vec2(-dot(clubOffset,clubCenter.zw),dot(clubOffset,forward));
+      vec2 baseDelta=vec2(clubLocal.x,max(0.,abs(clubLocal.y)-clubTiers[0].w));
+      float shoreGap=length(baseDelta)-clubTiers[0].z+.3;
+      dockSquared=min(dockSquared,shoreGap*shoreGap);
+      bool clubHit=false;
+      if(byClub&&shoreGap>0.&&shoreGap<dockDistance&&bayRay.y>.0001){
+        vec2 course=vec2(-dot(bayRay.xz,clubCenter.zw),dot(bayRay.xz,forward));
+        float speedSquared=max(.0001,dot(course,course));
+        for(int layer=0;layer<5;layer++){
+          float bottom=layer==0?0.:1.824+float(layer-1)*4.1;
+          float top=layer==0?1.824:bottom+4.1;
+          if(bottom>=dockDistance*bayRay.y)break;
+          if(shoreGap*bayRay.y>top)continue;
+          vec4 tier=clubTiers[layer];
+          vec2 start=clubLocal-tier.xy;
+          float inset=layer==0?.3:1.77;
+          float run=tier.w-(layer==0?0.:2.55);
+          float travel=clubWall(start,course,tier.z-inset,run,speedSquared);
+          float rise=travel*bayRay.y;
+          if(layer>0&&rise>top-.55){
+            float slab=clubWall(start,course,tier.z,tier.w,speedSquared);
+            float entry=max(slab,(top-.55)/bayRay.y);
+            vec2 edge=start+course*entry;
+            edge.y=max(0.,abs(edge.y)-tier.w);
+            if(dot(edge,edge)>(tier.z+.01)*(tier.z+.01))continue;
+            travel=entry;
+            rise=entry*bayRay.y;
+          }
+          if(travel>=dockDistance||rise<bottom||rise>top)continue;
+          if(layer==0){
+            dockColor=mix(vec3(.045,.073,.081),vec3(.29,.3,.26),smoothstep(.05,.57,rise));
+            dockColor=mix(dockColor,vec3(.65,.61,.53),smoothstep(1.37,1.6,rise));
+          }else{
+            float along=start.y+travel*course.y;
+            float strip=smoothstep(.89,.99,cos(along*2.55));
+            float trim=1.-smoothstep(.28,.47,rise-bottom)+smoothstep(3.45,3.77,rise-bottom);
+            vec3 windowColor=mix(vec3(.039,.076,.11),vec3(.13,.19,.2),.5+.5*sin(along*1.38));
+            dockColor=mix(windowColor,vec3(.64,.68,.67),max(trim,.34*strip));
+          }
+          dockDistance=travel;
+          clubHit=true;
+          dockOpacity=.46*(1.-smoothstep(12.,18.224,rise));
+        }
+      }
       vec2 margin=min(bayWorld.xz-vec2(48.,-453.),vec2(580.,268.)-bayWorld.xz);
-      float coverage=smoothstep(0.,26.,min(margin.x,margin.y))*(1.-smoothstep(78.,157.,dockDistance));
+      float coverage=(clubHit?1.:smoothstep(0.,26.,min(margin.x,margin.y)))*(1.-smoothstep(78.,157.,dockDistance));
       outgoingLight=mix(outgoingLight,dockColor,dockOpacity*coverage);
       float crest=sin(dot(bayWorld.xz,vec2(1.11,1.42))+crossHeight*192.);
       float waterGap=sqrt(dockSquared)+dockInterior+.23*crest;

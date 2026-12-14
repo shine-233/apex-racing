@@ -1427,7 +1427,7 @@ for(const car of cars)for(const frequency of [60,120,240])for(const reserve of [
   sim.updateOpponents(1/frequency)
   let motor=0,slip=0
   for(const wheel of rival.wheels){
-    const split=wheel.front?Number(!!energy.road||energy.frontMotor):energy.frontMotor?0:energy.share
+    const split=energy.road?.shared?energy.share:wheel.front?Number(!!energy.road||energy.frontMotor):energy.frontMotor?0:energy.share
     motor+=wheel.shaftPower*split
     slip+=wheel.shaftForce*wheel.slipRatio*rival.travelSpeed*split
   }

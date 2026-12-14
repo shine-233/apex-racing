@@ -81,7 +81,7 @@ export const cars=data.split('\n').map((row,id)=>{
   const [category,grip,drag,down,base,length,width,height]=specs[type]
   const classic=id===3||id===5
   const profile={id,brand,name,type,hp:+hp,mass:+mass,limit:+limit,drive,cyl:+cyl,rpm:+rpm,color:'#'+color,category,grip:classic?1.45:grip,drag,down:classic?2:down,base,length,width,height}
-  if(id===33)Object.assign(profile,{base:2.457,length:4.572,width:1.90,height:1.322,grip:1.38,drag:0.87,down:2.12,turnRadius:5.25,rearSteer:[-0.052,0.026],color:'#e7eaef',wheels:[[1.58,0.275,0.353],[1.534,0.335,0.36]]})
+  if(id===33)Object.assign(profile,{base:2.457,length:4.572,width:1.90,height:1.322,grip:1.38,drag:0.87,down:2.12,turnRadius:5.25,rearSteer:[-0.052,0.026],color:'#e7eaef',wheels:[[1.58,0.275,0.35025],[1.534,0.335,0.3672]]})
   if(id===34)Object.assign(profile,{base:2.65,length:4.527,width:1.937,height:1.213,down:140*9.81/(0.612*(200/3.6)**2),aeroFront:0.41,wheels:[[1.672,0.235,0.336],[1.606,0.295,0.357]]})
   dimensions(profile)
   if(id===4)profile.wheelRadius=0.335

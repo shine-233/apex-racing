@@ -49,6 +49,15 @@ async function glenSurface(path){
   const {wheelRoad,roadProfile,groundGrip}=await import('./tyres.js')
   const {unpaved}=await import('./weather-cover.js')
   const {railInset,hasCatchFence}=await import('./surface.js')
+  for(const [entry,exit] of [[3354,3432],[4257,4383]]){
+    for(let station=entry;station<exit;station+=1.5){
+      const row=path.get(Math.floor(station/path.step))
+      const local=wheelRoad(path,row,station,{})
+      assert.ok(Math.abs(local.bank)<1e-8)
+    }
+  }
+  assert.ok(path.get(3300/path.step).bank>.01)
+  assert.ok(path.get(4311/path.step).curve<-.01)
   function sample(station,side,edge,distance=0){
     const wheel={side,treadWidth:.3}
     const row=path.get(Math.floor(station/path.step))
@@ -209,7 +218,7 @@ async function lagunaLips(path){
   const {roadContact}=await import('./effects.js')
   const {roadHeight}=roadContact(path,.8)
   const center=(yellowLip.inner+yellowLip.outer)/2
-  let starts=0,ends=0,probes=0,maximum=0
+  let starts=0,ends=0,probes=0,maximum=0,overlaps=0
   function triangleHeight(station,offset){
     if(offset<yellowLip.inner||offset>yellowLip.outer)return 0
     const sample=station/path.step,index=Math.floor(sample)
@@ -257,6 +266,20 @@ async function lagunaLips(path){
     }
     const station=(index+.5)*path.step
     const amplitude=Math.abs((point.lip??0)+(next.lip??0))*.5
+    if(point.lip&&next.lip)for(const treadWidth of [.305,.405])for(const edge of [1.08,1.17,1.34,1.47]){
+      const wheel={side,treadWidth,contactLength:.145}
+      const local=wheelRoad(path,point,station,wheel),across=side*(local.width+edge)
+      const rise=roadProfile(wheel,path,local,edge,station,35,across)
+      const maxCurb=Math.max(0,1.05-edge+treadWidth*.5)/treadWidth
+      const contact=(Math.min(edge+treadWidth*.5,yellowLip.outer)-Math.max(edge-treadWidth*.5,yellowLip.inner))/treadWidth
+      const vibration=wheel.curb
+      assert.ok(vibration>0&&vibration<=maxCurb+contact+1e-9)
+      assert.ok(Math.abs(roadProfile(wheel,path,local,edge,station,-35,across)-rise)<1e-9)
+      assert.ok(Math.abs(wheel.curb-vibration)<1e-9)
+      assert.ok(Math.abs(roadProfile(wheel,path,local,edge,station,7.5,across)-rise)<1e-9)
+      assert.ok(Math.abs(wheel.curb-vibration*.5)<1e-9)
+      overlaps++
+    }
     for(const width of [.125,.3,.405]){
       const wheel={side,treadWidth:width}
       const local=wheelRoad(path,point,station,wheel)
@@ -285,6 +308,7 @@ async function lagunaLips(path){
   assert.equal(starts,9)
   assert.equal(ends,9)
   console.log(`Laguna Seca ${probes} bevel contacts, peak integration error ${(1000*maximum).toFixed(4)} mm`)
+  console.log(`Laguna Seca ${overlaps} mixed contact vibration and reverse travel cases`)
   assert.ok(maximum<.00002)
 }
 
@@ -305,12 +329,14 @@ async function kerbGeometry(path,quality){
     const active=(point,index)=>raisedKerb(path.track,point,(index+.5)*path.step,side)
     kerbMesh(scene,path,offset,side,material,quality,active,()=>0xffffff,tiles)
   }
-  const samples=new Map(),direction=new Vector3()
+  const samples=new Map(),lipUvs=new Map(),direction=new Vector3()
+  const pigments=new Set()
   let paired=0,lips=0,worst=0,triangles=0,worstCenter=0
   const start=new Vector3(),middle=new Vector3(),end=new Vector3(),centroid=new Vector3()
   for(const {mesh} of tiles){
     const {position,normal,uv,color}=mesh.geometry.attributes
     const indices=mesh.geometry.index.array
+    const surfaceVertices=new Set()
     let nearest=0
     for(let offset=0;offset<indices.length;offset+=3){
       start.fromBufferAttribute(position,indices[offset])
@@ -319,6 +345,7 @@ async function kerbGeometry(path,quality){
       centroid.copy(start).add(middle).add(end).multiplyScalar(1/3)
       direction.subVectors(middle,start).cross(end.sub(start))
       if(Math.abs(direction.y)<.01)continue
+      for(let corner=0;corner<3;corner++)surfaceVertices.add(indices[offset+corner])
       let distance=Infinity
       const look=path.get(nearest)
       const local=Math.hypot(centroid.x-look.x,centroid.z-look.z)<18
@@ -329,12 +356,24 @@ async function kerbGeometry(path,quality){
         if(gap<distance){distance=gap;nearest=serial}
       }
       const height=contact.roadHeight(nearest,centroid.x,centroid.z,NaN)
+      if(path.track.id==='US5'){
+        const row=path.get(nearest)
+        const station=nearest*path.step
+        const side=Math.sign((centroid.x-row.x)*row.rx+(centroid.z-row.z)*row.rz)
+        const twoTone=uv.getX(indices[offset])>.5
+        if(station>2700&&station<4350){
+          assert.equal(twoTone,true)
+          pigments.add(station<3000?6:station<3500?7:station<4150?8:9)
+        }
+        if(side>0&&station>=4377&&station<4440){
+          assert.equal(twoTone,false)
+          pigments.add('exit')
+        }
+      }
       worstCenter=Math.max(worstCenter,Math.abs(height-centroid.y-.009))
       triangles++
     }
-    for(let index=0;index<position.count;index++){
-      const across=uv.getX(index)
-      if(Math.abs(normal.getY(index))<.5||across<.05||across>.95)continue
+    for(const index of surfaceVertices){
       const east=position.getX(index),south=position.getZ(index),height=position.getY(index)
       const key=[east,height,south].join(',')
       direction.fromBufferAttribute(normal,index)
@@ -343,7 +382,11 @@ async function kerbGeometry(path,quality){
         assert.ok(samples.get(key).distanceTo(direction)<1e-6)
         paired++
       }else samples.set(key,direction.clone())
-      if(color.getX(index)-color.getZ(index)<.3)continue
+      const yellow=color.getX(index)-color.getZ(index)>.3
+      if(path.track.id==='US9')assert.equal(uv.getX(index)>2/3,yellow)
+      if(!yellow)continue
+      if(lipUvs.has(key))assert.equal(lipUvs.get(key),uv.getY(index))
+      else lipUvs.set(key,uv.getY(index))
       let nearest=0,distance=Infinity
       for(const [serial,row] of path.points.entries()){
         const gap=(east-row.x)**2+(south-row.z)**2
@@ -360,8 +403,45 @@ async function kerbGeometry(path,quality){
   console.log(`${triangles} kerb face contacts, peak offset ${(1000*worstCenter).toFixed(3)} mm`)
   assert.ok(paired>300)
   assert.ok(triangles>10000&&worstCenter<.001)
+  if(path.track.id==='US5')assert.equal(pigments.size,5)
   if(path.track.id==='US9')assert.ok(lips>250&&worst<.001)
   return {triangles,paired,lips,worstCenter,worst}
+}
+
+async function copingCheck(path){
+  const {Scene,Vector3}=await import('three')
+  const {montereyCoping}=await import('./world.js')
+  const {railInset,roadHeight}=await import('./surface.js')
+  const repeat=path.track.length/Math.round(path.track.length/25.6)
+  const scene=new Scene(),spot=new Vector3(),expected=new Vector3()
+  for(const wet of [false,true]){
+    const mesh=montereyCoping(scene,path,repeat,wet)
+    const {position,normal,uv}=mesh.geometry.attributes
+    let maximum=0,minimum=1
+    assert.equal(position.count,path.count*24)
+    for(const side of [-1,1])for(const [index,row] of path.points.entries()){
+      const start=(index+Number(side>0)*path.count)*12
+      const edge=row.width+5.52-railInset(row,side)
+      for(const [offset,across,height] of [[0,0,1],[4,.021,1.02],[5,.318,1.01],[9,.34,.99]]){
+        const margin=side*(edge+across)
+        expected.set(row.x+margin*row.rx,roadHeight(row,margin,path.track.width+5.52)+height,row.z+margin*row.rz)
+        spot.fromBufferAttribute(position,start+offset)
+        maximum=Math.max(maximum,spot.distanceTo(expected))
+        minimum=Math.min(minimum,normal.getY(start+offset))
+        assert.ok(Math.abs(uv.getY(start+offset)-index*path.step/repeat)<.00001)
+        spot.fromBufferAttribute(position,start+offset+2)
+        expected.fromBufferAttribute(position,start+offset+(index===path.count-1?12-position.count/2:12))
+        assert.ok(spot.equals(expected))
+      }
+    }
+    assert.equal(mesh.material.roughness,wet?.33:.78)
+    let disposed=0
+    mesh.material.map.addEventListener('dispose',()=>disposed++)
+    mesh.material.dispose();mesh.geometry.dispose();scene.remove(mesh)
+    assert.equal(disposed,1)
+    console.log(`Laguna Seca ${wet?'wet':'dry'} ${path.count*2} coping sections, peak gap ${(1000*maximum).toFixed(3)} mm, lowest normal ${minimum.toFixed(3)}`)
+    assert.ok(maximum<.0002&&minimum>.4)
+  }
 }
 
 async function glenLampDetail(scene,path,quality){
@@ -737,6 +817,8 @@ async function boardAngles(path,frames){
 async function foldingCheck(scene){
   const {Matrix4,Vector3}=await import('three')
   const bases=scene.getObjectByName('braking-board-skids'),rods=scene.getObjectByName('braking-board-braces')
+  const pins=scene.getObjectByName('braking-board-pins'),sleeves=scene.getObjectByName('braking-board-sleeves')
+  const detail=new Matrix4()
   assert.equal(bases.count,32)
   assert.equal(rods.count,128)
   const base=new Matrix4(),rod=new Matrix4(),from=new Vector3(),to=new Vector3(),slots=new Map()
@@ -747,6 +829,17 @@ async function foldingCheck(scene){
   return (origin,pose)=>{
     const slot=slots.get(origin.elements.join(','))
     bases.getMatrixAt(slot,base)
+    let near=-1
+    for(let index=0;index<pins.count;index++){
+      pins.getMatrixAt(index,detail)
+      if(detail.equals(base))near=index
+    }
+    assert.ok(near>=0&&pins.count<12&&sleeves.count===pins.count*4)
+    for(let offset=0;offset<4;offset++){
+      rods.getMatrixAt(slot*4+offset,rod)
+      sleeves.getMatrixAt(near*4+offset,detail)
+      assert.ok(rod.equals(detail))
+    }
     for(const side of [-1,1]){
       rods.getMatrixAt(slot*4+Number(side>0),rod)
       from.set(side*.642,.084,-.72).applyMatrix4(base)
@@ -763,19 +856,39 @@ async function foldingCheck(scene){
   }
 }
 
+function bracketClearance(geometry,pose,segment,ground,foot){
+  let minimum=Infinity
+  const {position}=geometry.attributes
+  for(let vertex=0;vertex<position.count;vertex++){
+    foot.fromBufferAttribute(position,vertex).applyMatrix4(pose)
+    const surface=ground(segment,foot.x,foot.z,NaN)
+    assert.ok(Number.isFinite(surface))
+    minimum=Math.min(minimum,foot.y-surface+.009)
+  }
+  return minimum
+}
+
 async function wetBrakingBoards(scene,path,boards,ground){
   const {Matrix4,Vector3}=await import('three')
   const {railInset}=await import('./surface.js')
   const supports=await foldingCheck(scene)
+  const rods=scene.getObjectByName('braking-board-braces')
+  const sleeves=scene.getObjectByName('braking-board-sleeves')
+  const skids=scene.getObjectByName('braking-board-skids')
+  const anchors=new Map()
   const base=new Matrix4(),pose=new Matrix4(),frame=new Matrix4()
   const origin=new Vector3(),foot=new Vector3(),frames=new Map()
+  for(let index=0;index<skids.count;index++){
+    skids.getMatrixAt(index,base)
+    anchors.set(base.elements.join(','),index)
+  }
   for(const mesh of scene.children.filter(item=>item.name==='braking-board-frames')){
     for(let slot=0;slot<mesh.count;slot++){
       mesh.getMatrixAt(slot,base)
       frames.set(base.elements.join(','),{mesh,slot})
     }
   }
-  let count=0,worst=0,margin=Infinity
+  let count=0,worst=0,margin=Infinity,rodGap=Infinity
   for(const board of boards){
     const faces=scene.children.find(item=>item.material?.map===board)
     for(let instance=0;instance<faces.count;instance++){
@@ -824,14 +937,12 @@ async function wetBrakingBoards(scene,path,boards,ground){
           minimum=Math.min(minimum,foot.y-ground(nearest,foot.x,foot.z,NaN)+.009)
         }
         assert.ok(Math.abs(minimum+.001)<.0002)
-        minimum=Infinity
-        if(direction>0)for(const side of [-1,1]){
-          foot.set(side*.642,1.003,-.203).applyMatrix4(frame)
-          minimum=Math.min(minimum,foot.y-ground(nearest,foot.x,foot.z,NaN)+.009)
-        }
-        for(const flank of [-1,1])for(const height of [.03,1.23]){
-          foot.set(flank*.938,height,direction>0?-.0875:0).applyMatrix4(frame)
-          minimum=Math.min(minimum,foot.y-ground(nearest,foot.x,foot.z,NaN)+.009)
+        minimum=bracketClearance(mesh.geometry,frame,nearest,ground,foot)
+        const hinge=anchors.get(base.elements.join(','))
+        for(let link=0;link<4;link++){
+          rods.getMatrixAt(hinge*4+link,frame)
+          rodGap=Math.min(rodGap,bracketClearance(rods.geometry,frame,nearest,ground,foot))
+          rodGap=Math.min(rodGap,bracketClearance(sleeves.geometry,frame,nearest,ground,foot))
         }
         worst=Math.max(worst,Math.abs(minimum))
         sim.clock=0
@@ -843,6 +954,8 @@ async function wetBrakingBoards(scene,path,boards,ground){
     }
   }
   console.log(`Laguna Seca ${count} oblique wet hits and resets, peak settling mismatch ${(1000*worst).toFixed(3)} mm, minimum wall clearance ${margin.toFixed(3)} m`)
+  console.log(`Laguna Seca ${count*4} collapsed rods and hinges, ground clearance ${(1000*rodGap).toFixed(3)} mm`)
+  assert.ok(rodGap>=0)
   assert.ok(count===256&&worst<.002&&margin>.032)
 }
 
@@ -908,6 +1021,7 @@ async function brakeFrames(glen,laguna){
   const context=new Proxy({createLinearGradient:gradient,createRadialGradient:gradient,measureText:()=>({width:21})},{get:(object,key)=>object[key]??noop})
   globalThis.document={createElement:()=>({getContext:()=>context})}
   const {trackside}=await import('./trackside.js')
+  await copingCheck(laguna)
   for(const path of [glen,laguna])assert.deepEqual(await kerbGeometry(path,.8),await kerbGeometry(path,2))
   let highest=-Infinity,lowest=Infinity,feet=0,impacts=0,anchors=0,gap=0,settled=0
   for(const path of [laguna,glen]){
@@ -966,15 +1080,7 @@ async function brakeFrames(glen,laguna){
             scene.userData.update(sim)
           }
           mesh.getMatrixAt(slot,support)
-          let minimum=Infinity
-          for(const flank of [-1,1]){
-            foot.set(flank*.642,1.003,-.203).applyMatrix4(support)
-            minimum=Math.min(minimum,foot.y-roadHeight(nearest,foot.x,foot.z,NaN)+.009)
-            for(const height of [.03,1.23]){
-              foot.set(flank*.938,height,-.0875).applyMatrix4(support)
-              minimum=Math.min(minimum,foot.y-roadHeight(nearest,foot.x,foot.z,NaN)+.009)
-            }
-          }
+          const minimum=bracketClearance(mesh.geometry,support,nearest,roadHeight,foot)
           settled=Math.max(settled,Math.abs(minimum))
         }else assert.deepEqual(after.elements,matrix.elements)
         sim.clock=0

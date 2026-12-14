@@ -155,7 +155,7 @@ function openWheel(body,car,paint,black,glass,stripe,red){
   box(body,red,0,0.28,2.279,0.105,0.163,0.038)
 }
 export function vehicle(car,color,low=false){
-  const root=new T.Group(),wheels=[],body=new T.Group()
+  const root=new T.Group(),wheels=[],body=new T.Group(),deckOffsets=new Float32Array(4)
   root.add(body)
   const {type,length,width,height,base}=car,half=width/2,nose=length/2,formula=type==='F'
   const paint=new T.MeshPhysicalMaterial({color,metalness:0.47,roughness:0.211,clearcoat:1,clearcoatRoughness:0.091,side:T.DoubleSide})
@@ -252,7 +252,7 @@ export function vehicle(car,color,low=false){
     node.castShadow=!node.material.transparent;node.receiveShadow=node.material.isMeshStandardMaterial===true
     if(node.material.userData?.wheelDepth)node.customDepthMaterial=node.material.userData.wheelDepth()
   })
-  return {root,body,triangles,finish:[glass,paint],paint(value){paint.color.set(value)},animate(spin,steer,brake,states,trim=0,airbrake=0,speed=0,rev=0,clock=0,sweep=0){
+  return {root,body,wheels,deckOffsets,triangles,finish:[glass,paint],paint(value){paint.color.set(value)},animate(spin,steer,brake,states,trim=0,airbrake=0,speed=0,rev=0,clock=0,sweep=0,sim){
     body.userData.setSteering?.(steeringAngle(car,steer))
     if(driver)driver.visible=root.visible&&Boolean(states)
     if(driver?.visible){
@@ -262,6 +262,7 @@ export function vehicle(car,color,low=false){
       navigator?.update(clock)
     }
     body.userData.updateLights?.(rev,clock)
+    body.userData.mp44Panel?.update(rev,speed,sim)
     body.userData.coolingFan?.update(rev,clock)
     body.userData.wipers?.update(sweep)
     body.userData.rearWiper?.update(sweep)
@@ -275,7 +276,8 @@ export function vehicle(car,color,low=false){
       const state=states?.[index]
       pivot.userData.updateWheel?.(state)
       axle.rotation.x=state?.spin??spin
-      pivot.rotation.y=-(state?.steer??(front?steer:0));pivot.position.y=(state?.rollingRadius??rest)+(state?.bump??0)
+      pivot.rotation.y=-(state?.steer??(front?steer:0))
+      pivot.position.y=(state?.rollingRadius??rest)+(state?.bump??0)+(state?deckOffsets[index]:0)
     }
     body.userData.suspension?.update(wheels)
     const lit=formula?states?.[0]?.wetTyre&&clock%0.5<0.18:brake

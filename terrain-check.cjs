@@ -476,6 +476,22 @@ function tunnelGeometry(scene,path,groundAt,roadHeight,quality){
   assert(quay.getY(sections*32+3)<points.getY(tip))
   const apronGaps=[]
   const hillCount=(Math.floor(917/step)-Math.floor(347/step)+1)*6
+  const wallSite=wall.geometry.attributes.wallSite
+  assert.equal(!!wallSite,quality>.8)
+  if(wallSite){
+    assert.equal(wallSite.count,points.count)
+    assert(wallSite.array instanceof Int16Array&&!wallSite.normalized)
+    for(let row=0;row<hillCount;row+=6){
+      const height=points.getY(row),footing=height-wallSite.getY(row)/256
+      assert(height-footing>=2)
+      for(let vertex=row;vertex<row+6;vertex++){
+        assert(Math.abs(wallSite.getX(vertex)/256+points.getY(vertex)-height)<.002)
+        assert(Math.abs(wallSite.getY(vertex)/256+footing-points.getY(vertex))<.004)
+        assert.equal(wallSite.getZ(vertex),Math.floor(347/step)+row/6)
+      }
+    }
+    assert(wallSite.array.subarray(hillCount*3).every(value=>value===0))
+  }
   for(const end of [0,1]){
     const cap=hillCount+end*7,outer=end?hillCount-6:0
     for(let corner=0;corner<6;corner++){
@@ -665,13 +681,23 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
   const {vertexShader,fragmentShader}=ShaderLib.basic,shader={vertexShader,fragmentShader,uniforms:{}}
   ribbons[0].material.onBeforeCompile(shader)
   const stone={vertexShader:ShaderLib.standard.vertexShader,fragmentShader:ShaderLib.standard.fragmentShader,uniforms:{}}
-  scene.getObjectByName('hercules-quay').material.onBeforeCompile(stone)
+  const pavement=scene.getObjectByName('hercules-quay').material
+  pavement.onBeforeCompile(stone)
+  const grain=pavement.bumpMap
+  assert(grain.isDataTexture&&grain.generateMipmaps&&grain.image.data.byteLength===65536)
+  assert(grain.image.data.some(pixel=>pixel>185)&&grain.image.data.some(pixel=>pixel<67))
+  assert.equal(stone.uniforms.pavingRain.value,Number(wet))
+  assert(stone.fragmentShader.includes('mix(blocks,aggregate,isWalk)')&&stone.fragmentShader.includes('slabSlope'))
   assert.equal(stone.uniforms.washClock,shader.uniforms.waveTime)
   assert(stone.vertexShader.includes('paving=quaySite;')&&stone.fragmentShader.includes('float damp='))
   assert(stone.fragmentShader.includes('roughnessFactor,.29,damp)'))
   const wall={vertexShader:ShaderLib.standard.vertexShader,fragmentShader:ShaderLib.standard.fragmentShader,uniforms:{}}
   scene.getObjectByName('monaco-retaining-wall').material.onBeforeCompile(wall)
   assert(Math.abs(wall.uniforms.wallTide.value-(level-.072))<.0001)
+  assert.equal(wall.uniforms.wallRain.value,Number(wet))
+  assert(wall.vertexShader.includes('weathering=wallSite/vec3(256.,256.,5.);'))
+  assert.equal(wall.fragmentShader.split('textureGrad(map,stoneUv').length,4)
+  assert(wall.fragmentShader.includes('perturbNormalArb(-vViewPosition,normal,gradient,faceDirection)'))
   assert(wall.fragmentShader.includes('float wetBand=')&&wall.fragmentShader.includes('roughnessFactor,.32,wetBand)'))
   assert(shader.uniforms.coastMask.value.isDataTexture)
   if(reflectionShader){
@@ -791,7 +817,7 @@ function checkHullProjection(scene,reflection,shader){
 function checkArcades(scene,path,groundAt,quality,waterfront,Raycaster){
   const site=waterfront(path.track,path),arches=[],footings=[],obstacles=[]
   const buildings=site.site.buildings
-  let nearby=0,distant=0,clearance=Infinity,burial=Infinity
+  let nearby=0,distant=0,clearance=Infinity,burial=Infinity,panes=0
   scene.traverse(mesh=>{
     if(mesh.isMesh&&mesh.name!=='monaco-port-arcades'&&!mesh.material.transparent)obstacles.push(mesh)
     if(mesh.name==='monaco-port-arcades'){
@@ -800,6 +826,20 @@ function checkArcades(scene,path,groundAt,quality,waterfront,Raycaster){
       assert(shape.attributes.color.normalized&&shape.attributes.normal.normalized)
       assert(shape.attributes.position.array.every(Number.isFinite))
       assert(shape.index.array.every(index=>index<shape.attributes.position.count))
+      const {glazing,position,color}=shape.attributes
+      assert.equal(!!glazing,quality>.8)
+      if(glazing){
+        assert(glazing.normalized&&glazing.count===position.count)
+        assert.equal(mesh.material.customProgramCacheKey(),scene.getObjectByName('hercules-yacht-club').material.customProgramCacheKey())
+        for(let vertex=0;vertex<position.count;vertex+=4){
+          for(let corner=1;corner<4;corner++)assert.equal(glazing.getX(vertex),glazing.getX(vertex+corner))
+          if(!glazing.getX(vertex))continue
+          panes++
+          const height=position.getY(vertex+2)-position.getY(vertex)
+          assert(Math.abs(height-.85)<.00002||Math.abs(height-2.17)<.00002)
+          assert(color.getY(vertex)<color.getY(vertex+2))
+        }
+      }
       nearby+=shape.index.count/3
       if(quality<=.8)distant+=shape.index.count/3
       else{
@@ -818,6 +858,8 @@ function checkArcades(scene,path,groundAt,quality,waterfront,Raycaster){
     }
   })
   assert(buildings.length===6&&arches.length>0&&nearby>0)
+  const expected=buildings.reduce((sum,{bays,floors})=>sum+4*bays+floors*(2+bays*(quality>=2?2:1)),0)
+  assert.equal(panes,quality>.8?expected:0)
   assert(quality>.8?nearby>distant:nearby===distant)
   for(const {point,east,south,span} of buildings){
     assert(site.reserved(east,south))
@@ -852,7 +894,7 @@ function checkArcades(scene,path,groundAt,quality,waterfront,Raycaster){
     assert(!blocked.length,`port residence at ${station} blocked by ${blocked[0]?.object.name} at ${blocked[0]?.distance}`)
     hits.push(result[0].distance)
   }
-  return {nearby,distant,clearance,burial,hits}
+  return {nearby,distant,clearance,burial,hits,panes}
 }
 
 function checkEnsign(scene,quality,flag,columns){
@@ -872,6 +914,140 @@ function checkEnsign(scene,quality,flag,columns){
     if(clock>0&&quality>.8)assert.notDeepEqual(cloth.array,initial)
     else assert.deepEqual(cloth.array,initial)
   }
+}
+
+function checkRetainingView(scene,path,Raycaster){
+  const wall=scene.getObjectByName('monaco-retaining-wall'),points=wall.geometry.attributes.position
+  const eye=path.get(Math.round(1958/path.step)).clone(),target=eye.clone(),foot=eye.clone()
+  const start=Math.floor(347/path.step),bays=new Set()
+  eye.y+=2
+  for(let station=602;station<=767;station+=15){
+    const row=(Math.round(station/path.step)-start)*6
+    target.fromBufferAttribute(points,row+3).lerp(foot.fromBufferAttribute(points,row+4),.5)
+    const distance=eye.distanceTo(target)
+    const cast=new Raycaster(eye,target.sub(eye).normalize(),0,distance+.01)
+    const hit=cast.intersectObject(wall,false)[0]
+    if(!hit||Math.abs(hit.distance-distance)>.01)continue
+    bays.add(Math.floor((row/6+start)/5))
+  }
+  assert(bays.size>=3,`retaining wall from 1958m ${bays.size} bays`)
+  return bays.size
+}
+
+function checkCypresses(scene,path,quality,groundAt){
+  const mesh=scene.getObjectByName('monaco-palace-cypresses')
+  if(quality<=.8){assert(!mesh);return null}
+  assert(mesh?.count>0)
+  const values=mesh.instanceMatrix.array,shape=mesh.geometry
+  const {position,normal}=shape.attributes
+  let margin=Infinity,clearance=Infinity,rootError=0
+  for(let vertex=0;vertex<position.count;vertex++){
+    assert(Math.hypot(position.getX(vertex),position.getZ(vertex))<=1.001)
+    assert(Math.abs(Math.hypot(normal.getX(vertex),normal.getY(vertex),normal.getZ(vertex))-1)<.0001)
+  }
+  for(let offset=0;offset<values.length;offset+=16){
+    const east=values[offset+12],south=values[offset+14],level=values[offset+13]
+    const radius=Math.hypot(values[offset],values[offset+2])
+    rootError=Math.max(rootError,Math.abs(level-groundAt(east,south)))
+    assert(level+position.getY(0)*values[offset+5]<groundAt(east,south)-.55)
+    for(let prev=0;prev<offset;prev+=16){
+      margin=Math.min(margin,Math.hypot(east-values[prev+12],south-values[prev+14])-radius-Math.hypot(values[prev],values[prev+2]))
+    }
+    for(const point of path.points)clearance=Math.min(clearance,Math.hypot(point.x-east,point.z-south)-radius-point.width-5.52)
+  }
+  assert(rootError<.0002&&margin>.36&&clearance>20)
+  const camera={matrixWorld:mesh.matrixWorld.clone().makeTranslation(-2000,0,-2000)}
+  const nearby=shape.drawRange.count*mesh.count/3
+  mesh.onBeforeRender(null,scene,camera)
+  const distant=shape.drawRange.count*mesh.count/3
+  assert(distant<nearby*.3&&shape.drawRange.start+shape.drawRange.count===shape.index.count)
+  camera.matrixWorld.makeTranslation(values[12],values[13],values[14])
+  mesh.onBeforeRender(null,scene,camera)
+  assert.equal(shape.drawRange.start,0)
+  assert.equal(shape.drawRange.count*mesh.count/3,nearby)
+  return {trees:mesh.count,margin,clearance,rootError,nearby,distant}
+}
+
+function checkButtresses(scene,path,quality,ShaderLib){
+  const pillars=scene.getObjectByName('monaco-buttress'),pipes=scene.getObjectByName('monaco-downpipe')
+  if(quality<=.8){assert(!pillars&&!pipes);return null}
+  const {vertexShader,fragmentShader}=ShaderLib.standard,shader={vertexShader,fragmentShader,uniforms:{}}
+  pillars.material.onBeforeCompile(shader)
+  assert.equal(pillars.material.map,scene.getObjectByName('hercules-quay').material.bumpMap)
+  assert(shader.vertexShader.includes('vMapUv=vMapUv*panel')&&shader.fragmentShader.includes('float leak='))
+  assert.equal(pipes.geometry.parameters.radialSegments,quality>=2?12:8)
+  let columns=0,plinths=0,downpipes=0,collars=0,margin=Infinity
+  for(const mesh of [pillars,pipes]){
+    const values=mesh.instanceMatrix.array
+    let anchor
+    for(let offset=0;offset<values.length;offset+=16){
+      const width=Math.hypot(values[offset],values[offset+2]),height=values[offset+5]
+      const length=Math.hypot(values[offset+8],values[offset+10])
+      const east=values[offset+12],south=values[offset+14]
+      if(mesh===pillars){
+        if(Math.abs(length-.98)<.0001){columns++;continue}
+        assert(Math.abs(length-1.45)<.0001&&Math.abs(width-1.11)<.0001)
+        plinths++
+      }else if(height>1){
+        assert(Math.abs(width-.17)<.0001)
+        anchor=offset;downpipes++
+      }else{
+        assert(Math.abs(width-.25)<.0001)
+        assert.equal(east,values[anchor+12]);assert.equal(south,values[anchor+14])
+        assert(Math.abs(values[anchor+13]-values[offset+13])<values[anchor+5]*.5)
+        collars++
+      }
+      const radius=mesh===pillars?Math.hypot(width,length)*.5:width*.5
+      for(let row=Math.round(1370/path.step);row<Math.round(2490/path.step);row++){
+        const point=path.get(row)
+        margin=Math.min(margin,Math.hypot(point.x-east,point.z-south)-radius-point.width-5.52)
+      }
+    }
+  }
+  const start=Math.floor(347/path.step),end=Math.floor(917/path.step)
+  assert.equal(columns,Math.floor(end/5)-Math.floor((start-1)/5))
+  assert(plinths>0&&downpipes>0&&collars>downpipes&&margin>.4)
+  return {columns,plinths,downpipes,collars,margin}
+}
+
+function checkClubReflection(scene,shader,path,Raycaster){
+  const club=scene.getObjectByName('hercules-yacht-club')
+  const {x:east,y:south,z:rx,w:rz}=shader.uniforms.clubCenter.value
+  const tiers=shader.uniforms.clubTiers.value
+  const water=scene.getObjectByName('terrain-water').geometry.attributes.position.getY(0)
+  const origin=path.get(0).clone(),direction=origin.clone()
+  assert.equal(tiers.length,5)
+  assert(Math.abs(Math.hypot(rx,rz)-1)<.00001)
+  assert(shader.fragmentShader.includes('float clubWall(')&&shader.fragmentShader.includes('clubTiers[layer]'))
+  assert(shader.fragmentShader.includes('if(byDocks||byClub)')&&shader.fragmentShader.includes('clubHit?1.:'))
+  const surface=scene.getObjectByName('terrain-water').geometry.attributes.position
+  let samples=0
+  for(let vertex=0;vertex<surface.count;vertex++){
+    const horizontal=surface.getX(vertex)-east,depth=surface.getZ(vertex)-south
+    const across=-horizontal*rx-depth*rz,along=horizontal*rz-depth*rx
+    if(across>tiers[0].z&&across<tiers[0].z+78&&Math.abs(along)<tiers[0].w)samples++
+  }
+  assert(samples>0,`no water near club facade ${east} ${south}`)
+  let error=0,rays=0
+  for(const [layer,tier] of tiers.entries()){
+    const heights=layer===0?[.9]:[1.855,3.93]
+    for(const height of heights){
+      const base=layer===0?0:1.824+4.1*(layer-1),window=layer>0&&height<3
+      const radius=tier.z-(window?1.77:layer===0?.3:0),straight=tier.w-(window?2.55:0)
+      for(let step=0;step<12;step++){
+        const angle=step*Math.PI/6,across=Math.cos(angle),along=Math.sin(angle)
+        const cross=tier.x+(radius+3)*across,run=tier.y+(radius+3)*along+(step%6?Math.sign(along)*straight:0)
+        origin.set(east-cross*rx+run*rz,water+base+height,south-cross*rz-run*rx)
+        direction.set(across*rx-along*rz,0,across*rz+along*rx)
+        const hit=new Raycaster(origin,direction,0,5).intersectObject(club,false)[0]
+        assert(hit,`missing club wall ${layer} ${height} ${step}`)
+        error=Math.max(error,Math.abs(hit.distance-3))
+        rays++
+      }
+    }
+  }
+  assert(error<.1,`club reflection offset ${error}`)
+  return {rays,error,samples}
 }
 
 function checkYachtClub(scene,path,quality,groundAt,Raycaster,ShaderLib){
@@ -976,6 +1152,43 @@ function checkPromenade(scene,quay,entries,quality,wet,ShaderLib){
   return {count,error}
 }
 
+function checkRails(mesh,scene,quality){
+  const {geometry:shape}=mesh,{position}=shape.attributes
+  const {center,radius}=shape.boundingSphere
+  const camera={matrixWorld:mesh.matrixWorld.clone()}
+  const range=distance=>{
+    camera.matrixWorld.makeTranslation(center.x+radius+distance,center.y,center.z)
+    mesh.onBeforeRender(null,scene,camera)
+    return shape.drawRange.count
+  }
+  assert.equal(range(277),0)
+  const permanent=range(121),all=range(13)
+  assert(permanent>0&&all===position.count)
+  assert(quality>=2?all>permanent:all===permanent)
+  const hull=mesh.parent.children.find(object=>object.name==='yacht-hulls').geometry.attributes.position
+  const key=(array,index)=>`${array.getX(index)},${array.getY(index)},${array.getZ(index)}`
+  const rails=new Set(),pillars=new Set(),anchors=new Set()
+  for(let vertex=0;vertex<permanent;vertex+=2){
+    if(position.getX(vertex)===position.getX(vertex+1)&&position.getZ(vertex)===position.getZ(vertex+1)){
+      assert(position.getY(vertex+1)>position.getY(vertex))
+      anchors.add(key(position,vertex));pillars.add(key(position,vertex+1))
+    }else{
+      rails.add(key(position,vertex));rails.add(key(position,vertex+1))
+    }
+  }
+  for(const tip of pillars)assert(rails.has(tip))
+  const posts=anchors.size
+  assert(posts>0)
+  for(let vertex=0;vertex<hull.count&&anchors.size;vertex++)anchors.delete(key(hull,vertex))
+  assert.equal(anchors.size,0)
+  const fenders=mesh.parent.children.find(object=>object.name==='yacht-fenders')
+  if(fenders){
+    const rigging=mesh.parent.children.find(object=>object.name==='yacht-rigging').geometry.attributes.position
+    for(let line=rigging.count-fenders.count*2;line<rigging.count;line+=2)assert(pillars.has(key(rigging,line)))
+  }
+  return posts
+}
+
 function checkFenders(mesh,scene){
   const rig=mesh.parent.children.find(child=>child.name==='yacht-rigging')
   const {center,radius}=mesh.boundingSphere,camera={matrixWorld:mesh.matrixWorld.clone()}
@@ -1015,6 +1228,9 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   scene.updateMatrixWorld()
   const arcades=checkArcades(scene,path,groundAt,quality,waterfront,Raycaster)
   tunnel.club=checkYachtClub(scene,path,quality,groundAt,Raycaster,ShaderLib)
+  tunnel.wallBays=checkRetainingView(scene,path,Raycaster)
+  tunnel.buttresses=checkButtresses(scene,path,quality,ShaderLib)
+  tunnel.cypresses=checkCypresses(scene,path,quality,groundAt)
   tunnel.masts=0;tunnel.clearTips=0
   const water=scene.getObjectByName('terrain-water'),coast=new Map(),edges=new Map()
   const {position,normal}=water.geometry.attributes
@@ -1022,7 +1238,7 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   const connected=[],berthEntries=[],bollards=[]
   const reflection=scene.getObjectByName('yacht-reflections'),boats=new Map()
   const mastReflection=scene.getObjectByName('sailboat-mast-reflections'),poles=new Map()
-  const hulls={vertices:0,triangles:0,bytes:0,express:0,fenders:0,cleats:0}
+  const hulls={vertices:0,triangles:0,bytes:0,express:0,fenders:0,cleats:0,posts:0}
   let unmasked=0
   const key=(points,index)=>`${points.getX(index)},${points.getZ(index)}`
   let pairs=0,segments=0,ridges=0,borders=0
@@ -1044,6 +1260,8 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     water.material.onBeforeCompile(shader)
     assert.equal(shader.fragmentShader.match(/vec2 inverseCourse=/g)?.length??0,mirrored?7:0)
     assert.equal(shader.fragmentShader.match(/vec2 lamp=/g)?.length??0,mirrored?2:0)
+    assert.equal(!!shader.uniforms.clubTiers,mirrored)
+    if(mirrored)tunnel.club.reflection=checkClubReflection(scene,shader,path,Raycaster)
   }else{
     const {vertexShader,fragmentShader}=ShaderLib.standard,shader={vertexShader,fragmentShader,uniforms:{}}
     water.material.onBeforeCompile(shader)
@@ -1053,6 +1271,7 @@ function harborGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   }
   scene.traverse(mesh=>{
     if(mesh.name==='yacht-fenders')hulls.fenders+=checkFenders(mesh,scene)
+    if(mesh.name==='yacht-rails')hulls.posts+=checkRails(mesh,scene,quality)
     if(mesh.name==='yacht-fittings'){
       const poses=mesh.instanceMatrix.array
       for(let base=0;base<poses.length;base+=16){

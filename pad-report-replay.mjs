@@ -1,15 +1,18 @@
 import {readFile,stat} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
+import {Worker,parentPort,workerData} from 'node:worker_threads'
 import {cars} from './catalog.js'
 import {steeringTravel} from './steering.js'
+import {canReleaseTogether} from './controls.js'
 
-const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice]
-按原采样间隔在内存中重放转向轴、左右转向按键、油刹和模拟手刹，使用当前 controls.js。
+const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice] [--steps]
+按原采样间隔在内存中重放转向轴、左右转向按键、油刹、模拟手刹和手动 DRS 请求，使用当前 controls.js。
 zeroed 统计校准值非零但回放输出为零的帧，mismatches 统计其余差异。
 --detail 包含每帧相对报告时刻的毫秒数、校准目标和回放结果。指定方向盘行程后同时列出车型转向角度。
---advice 给出各通道第一次归零的时间、共轴松开要求和曲线前的残余输入。先回正方向并完全松开踏板，再操作目标输入并立即导出报告。
+--advice 给出各通道第一次归零的时间、共用输入能否同时松开和曲线前的残余输入。先回正方向并完全松开踏板，再操作目标输入并立即导出报告。
+--steps 按 120 Hz 固定步长重放驾驶输入，起始余量为零。配合 --detail 查看每帧各步的输入，不模拟车辆运动。
 每次从新连接开始，首段可能需要回中或松开。缺少录制窗口前的状态，无法还原原比赛。
-转向按键与转向轴分别重放。不包含键盘、振动或比赛物理。输出省略设备标识与文件路径。`
+转向按键与转向轴分别重放。混合设备的 drivingSteer 还表示按键优先后的转向输入。不包含键盘、振动或比赛物理。输出省略设备标识与文件路径。`
 
 const fields=['steer','throttle','brake','hand']
 const within=(value,low,high)=>Number.isFinite(value)&&value>=low&&value<=high
@@ -23,9 +26,13 @@ function device(index){
   return {index,id:`Replay ${index}`,connected:true,mapping:'',axes:[],buttons:[],profile:blank(),sources:new Map()}
 }
 
+function sourceKey(code){
+  return (code[0]==='b'?'b':'a')+Number(code.slice(1))
+}
+
 function bind(pad,field,code,raw){
   const button=code[0]==='b'
-  const key=(button?'b':'a')+Number(code.slice(1))
+  const key=sourceKey(code)
   const existing=pad.sources.get(key)
   if(existing){
     requireData(raw.every((value,index)=>value===existing.raw[index]),'共用输入的原始曲线不一致。')
@@ -36,7 +43,7 @@ function bind(pad,field,code,raw){
   return code[0]+index
 }
 
-function decodeTurnKeys(report,times){
+function decodeTurnKeys(report,times,primary){
   if(!report.turnKeys)return null
   const buttons=device(0),turns={}
   for(const field of ['turnLeft','turnRight']){
@@ -45,10 +52,33 @@ function decodeTurnKeys(report,times){
     requireData(typeof code==='string'&&/^b\d{1,16}$/.test(code)&&Number.isSafeInteger(Number(code.slice(1))),'转向按键映射无效。')
     const raw=report.turnKeys[field]
     requireData(Array.isArray(raw)&&raw.length===times.length&&raw.every(value=>value===null||within(value,0,1)),'转向按键曲线无效。')
+    const pedal=primary.sources.get(sourceKey(code))
+    if(pedal)requireData(raw.every((value,index)=>value===pedal.raw[index]),'转向按键与踏板共用输入的原始曲线不一致。')
     buttons.profile[field]=bind(buttons,field,code,raw)
     turns[field]=raw
   }
   return buttons.sources.size?{buttons,turns}:null
+}
+
+function decodeDrs(report,times,primary,turnKeys){
+  if(!report.drs)return null
+  const code=report.bindings?.drs
+  requireData(typeof code==='string'&&/^[bpnfr]\d{1,16}$/.test(code)&&Number.isSafeInteger(Number(code.slice(1))),'DRS 映射无效。')
+  const {values,pressAbove,releaseAtOrBelow}=report.drs
+  requireData(Array.isArray(values)&&values.length===times.length&&values.every(value=>value===null||within(value,0,1)),'DRS 曲线无效。')
+  requireData(pressAbove===0.5&&releaseAtOrBelow===0.4,'DRS 按下或松开阈值与当前版本不一致。')
+  const key=sourceKey(code),mode=code[0]
+  const shared=primary.sources.get(key)??turnKeys?.buttons.sources.get(key)
+  if(shared){
+    const projected=raw=>mode==='p'?Math.max(0,raw):mode==='n'?Math.max(0,-raw):mode==='r'?(1-raw)/2:mode==='f'?(1+raw)/2:raw
+    requireData(shared.raw.every((raw,index)=>raw===null?values[index]===null:values[index]!==null&&Math.abs(projected(raw)-values[index])<1e-7),'DRS 与共用输入的原始曲线不一致。')
+    primary.profile.drs=bind(primary,'drs',code,shared.raw)
+  }else{
+    const index=primary.buttons.push({value:0,pressed:false})-1
+    primary.sources.set('drs',{button:true,index,raw:values})
+    primary.profile.drs='b'+index
+  }
+  return values
 }
 
 function decode(report){
@@ -91,11 +121,18 @@ function decode(report){
     }
     channels.push({field,output})
   }
-  const turnKeys=decodeTurnKeys(report,times)
-  requireData(channels.length||turnKeys,pedalsDisconnected?'分体踏板已断开，没有其他可重放曲线。请重新配对后导出报告。':'报告没有可重放的驾驶曲线。')
+  const hand=report.bindings?.hand
+  if(!report.inputs?.hand&&typeof hand==='string'&&/^[bpnfr]\d{1,16}$/.test(hand)){
+    const key=sourceKey(hand)
+    const shared=['throttle','brake'].some(field=>primary.profile[field]!=='-'&&sourceKey(report.bindings[field])===key)
+    if(shared)primary.profile.hand=hand[0]+primary.sources.get(key).index
+  }
+  const turnKeys=decodeTurnKeys(report,times,primary)
+  const drs=decodeDrs(report,times,primary,turnKeys)
+  requireData(channels.length||turnKeys||drs,pedalsDisconnected?'分体踏板已断开，没有其他可重放曲线。请重新配对后导出报告。':'报告没有可重放的驾驶曲线。')
   if(!primary.sources.size)primary.axes.push(0)
   const pads=pedals?.sources.size?[primary,pedals]:[primary]
-  return {times,channels,car,pads,pedalsDisconnected,turnKeys}
+  return {times,channels,car,pads,pedalsDisconnected,turnKeys,drs}
 }
 
 function setSample(pads,sample){
@@ -106,20 +143,23 @@ function setSample(pads,sample){
   }
 }
 
-async function run({times,channels,car,pads,pedalsDisconnected,turns},detail){
+async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,steps},detail){
   const controls=await import(`./controls.js?replay=${++generation}`)
   const storage=new Map()
   for(const pad of pads){
     const {profile}=controls.parsePadBackup(pad.profile)
     storage.set('apex5.pad.'+pad.id,JSON.stringify(profile))
   }
-  let now=0
+  let now=0,lag=0
   const nodes={device:{},dialog:{open:false}}
+  if(steps)nodes.hud={hidden:false}
   const environment={document:{hidden:false,getElementById:id=>nodes[id]??null},performance:{now:()=>now},navigator:{getGamepads:()=>pads},localStorage:{getItem:key=>storage.get(key)??null}}
   const originals=new Map()
   const summary={start:'fresh-connection',frames:times.length,spanMs:times.at(-1)-times[0],splitPedals:pads.length===2,channels:{}}
   if(car)summary.steering={wheelTravel:pads[0].profile.wheelTravel,vehicleTravel:steeringTravel(car),clippedFrames:0}
   if(turns)summary.turnKeys={left:0,right:0,simultaneous:0,invalid:0,blocked:0}
+  if(drs)summary.drs={requested:0,blocked:0,invalid:0,held:0}
+  if(steps)summary.steps={hz:120,count:0,withoutStep:0,clamped:0,left:0,right:0,turnTaps:0,drs:0}
   if(pedalsDisconnected)summary.pedalsDisconnected=true
   if(detail)summary.timeline=[]
   for(const {field} of channels)summary.channels[field]={invalid:0,zeroed:0,mismatches:0,peak:0,firstNonzeroMs:null}
@@ -137,6 +177,34 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns},detail){
         requireData(controls.pairPedals(1),'无法配对合成踏板。')
       }
       const result=poll(),row={offsetMs:time}
+      if(steps){
+        const elapsed=sample?time-times[sample-1]:0
+        const totals=summary.steps
+        if(elapsed>150)totals.clamped++
+        lag+=Math.min(elapsed/1000,0.15)
+        if(sample&&lag+1e-10<1/120)totals.withoutStep++
+        if(detail)row.steps=[]
+        while(lag+1e-10>=1/120){
+          totals.count++
+          if(result.steer<0)totals.left++
+          if(result.steer>0)totals.right++
+          if(result.drs)totals.drs++
+          const steer=result.steer
+          if(detail)row.steps.push({...result})
+          controls.keys.consumeHandbrake(result)
+          if(result.steer!==steer)totals.turnTaps++
+          lag=Math.max(0,lag-1/120)
+        }
+      }
+      if(drs){
+        const value=drs[sample],requested=result.drs===true
+        if(value===null)summary.drs.invalid++
+        else if(requested){
+          summary.drs.requested++
+          if(value<=0.5)summary.drs.held++
+        }else if(value>0.5)summary.drs.blocked++
+        if(detail)row.drs={value,requested}
+      }
       if(turns){
         const left=turns.turnLeft?.[sample],right=turns.turnRight?.[sample]
         const stats=summary.turnKeys
@@ -145,7 +213,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns},detail){
         else if((left>0.5||right>0.5)&&!result.steer&&!result.steerNeutral)stats.blocked++
         if(result.steer<0)stats.left++
         if(result.steer>0)stats.right++
-        if(detail)row.turnKeys={left,right,actual:result.steer}
+        if(detail)row.turnKeys={left,right,actual:result.steer,neutral:!!result.steerNeutral}
       }
       for(const {field,output} of channels){
         const channel=summary.channels[field],recorded=output[sample]
@@ -182,7 +250,15 @@ let generation=0
 function playerAdvice(summary,{pads,turnKeys}){
   const names={steer:'转向',throttle:'油门',brake:'刹车',hand:'手刹'}
   const tips=[]
+  const {duplicates,longGaps,maximumMs,interruptions}=summary.timing
+  if(summary.steps?.turnTaps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.turnTaps} 次转向短按在松开后补入一次更新。可用 --steps --detail 对照按键与每步转向。`)
+  if(duplicates)tips.push(`有 ${duplicates} 帧与上一帧的采样时间相同，回放会保留读数，这些帧不会增加转向回正的稳定时间。`)
+  if(longGaps)tips.push(`采样窗口内有 ${longGaps} 次间隔超过 250 毫秒，最长 ${Number(maximumMs.toFixed(2))} 毫秒。等待转向回正时，稳定时间会重新计算。`)
+  else if(interruptions)tips.push(`本轮诊断曾有 ${interruptions} 次采样中断。当前曲线只包含中断后的窗口，无法据此判断手柄是否掉线。`)
   if(summary.pedalsDisconnected)tips.push('分体踏板已断开，未重放主手柄上的油门和刹车。请重新配对后再采样。')
+  if(summary.drs?.invalid)tips.push(`DRS 有 ${summary.drs.invalid} 帧缺少有效读数。请检查按键或轴信号。`)
+  if(summary.drs?.blocked)tips.push(`DRS 有 ${summary.drs.blocked} 帧超过按下阈值但没有发出请求。连接或信号恢复后请先松开至 10% 以下，再按到 50% 以上。`)
+  if(summary.drs?.held)tips.push(`DRS 有 ${summary.drs.held} 帧已降至 50% 或以下但仍维持请求。降至 40% 或以下后才解除。`)
   if(summary.turnKeys?.invalid)tips.push(`转向按键有 ${summary.turnKeys.invalid} 帧缺少有效读数。请检查连接和按键编号。`)
   if(summary.turnKeys?.blocked){
     const {turnLeft,turnRight}=turnKeys.turns
@@ -190,12 +266,47 @@ function playerAdvice(summary,{pads,turnKeys}){
     tips.push(`有 ${summary.turnKeys.blocked} 帧单侧转向按键按下但转向归零。连接或信号恢复后，请先${release}。`)
   }
   if(summary.turnKeys?.simultaneous)tips.push(`左右转向按键有 ${summary.turnKeys.simultaneous} 帧同时超过 50%。若只按了一侧，请核对按键映射并检查串扰。`)
+  if(summary.turnKeys){
+    const retained=summary.timeline.filter(row=>{
+      const {left,right,neutral}=row.turnKeys
+      return neutral&&(left<=0.5||right<=0.5)
+    }).length
+    if(retained)tips.push(`有 ${retained} 帧按键读数已经回落，游戏仍按双键回正处理。转向按键超过 50% 激活，降至 40% 或以下才松开。请核对松开时的读数。`)
+  }
+  if(summary.drivingSteer?.overridden)tips.push(`有 ${summary.drivingSteer.overridden} 帧转向按键改变了转向轴的非零输出。按键优先，左右同时按下时回正，全部松开后再使用转向轴。`)
   if(summary.steering?.clippedFrames){
     const {clippedFrames,wheelTravel,vehicleTravel}=summary.steering
     tips.push(`实体方向盘设置为 ${wheelTravel}°，车型总行程为 ${vehicleTravel}°。${clippedFrames} 帧转向目标超出车型行程，已限制在左右各 ${vehicleTravel/2}°。如需用完整转向轴，可在手柄设置中更改实体方向盘总行程。`)
   }else if(summary.steering&&summary.steering.wheelTravel<summary.steering.vehicleTravel){
     const {wheelTravel,vehicleTravel}=summary.steering
     tips.push(`实体方向盘设置为 ${wheelTravel}°，车型总行程为 ${vehicleTravel}°。实体盘单侧 ${wheelTravel/2}° 的行程对应游戏中的 ${vehicleTravel/2}°。请核对驱动中的方向盘总行程。`)
+  }
+  const incompatible=new Set()
+  for(const {profile} of pads){
+    const inputs=new Map()
+    for(const field of ['throttle','brake','hand']){
+      const code=profile[field]
+      if(code==='-')continue
+      const key=sourceKey(code),group=inputs.get(key)??[]
+      group.push(field)
+      inputs.set(key,group)
+      const expo=profile[field+'Expo']
+      if(!(expo>1)||!summary.channels[field].zeroed)continue
+      const residual=summary.timeline.map(row=>row[field]).find(({expected,actual})=>actual===0&&expected>1e-7&&expected<0.03&&expected**(1/expo)>=0.03)
+      if(!residual)continue
+      const linear=Number((100*residual.expected**(1/expo)).toFixed(2))
+      tips.push(`${names[field]}曲线输出低于 3% 时，按报告指数反推的曲线前行程仍有 ${linear}%。请校准松开位置，确认曲线前后的行程均低于 3%。`)
+    }
+    for(const [key,group] of inputs){
+      if(group.length<2||!group.some(field=>summary.channels[field]?.zeroed))continue
+      const button=key[0]==='b'
+      const shared=`${group.map(field=>names[field]).join('、')}共用${button?'同一个按键':'同一根轴'}。`
+      if(!canReleaseTogether(profile,group)){
+        for(const field of group)incompatible.add(field)
+        tips.push(shared+'当前校准下没有能让这些输入同时松开的读数。请核对方向并重新校准松开位置，或分配到独立输入。')
+      }
+      else tips.push(shared+'连接或信号中断后，需同时松开这些输入。请在校准的松开位置停留，让游戏采到全部松开的读数。')
+    }
   }
   for(const [field,counts] of Object.entries(summary.channels)){
     const name=names[field]
@@ -204,48 +315,81 @@ function playerAdvice(summary,{pads,turnKeys}){
       const row=summary.timeline.find(frame=>Math.abs(frame[field].expected)>1e-7&&frame[field].actual===0)
       const when=row.offsetMs===0?'最后一帧':`报告时刻前 ${Number((-row.offsetMs).toFixed(2))} 毫秒`
       const action=field==='steer'?'将方向盘或摇杆回正并保持至少 35 毫秒，再转向':`完全松开${name}，确认读数归零后再操作`
-      tips.push(`${name}在${when}首次出现校准值非零、回放输出为零。回放从新连接开始，请${action}，在两秒内导出新报告。`)
+      const advice=incompatible.has(field)?'':`回放从新连接开始，请${action}，在两秒内导出新报告。`
+      tips.push(`${name}在${when}首次出现校准值非零、回放输出为零。${advice}`)
     }
     if(counts.mismatches)tips.push(`${name}另有 ${counts.mismatches} 帧与目标值不符。请用 --detail 对照逐帧结果，并核对游戏版本和标定设置。`)
-  }
-  for(const {profile} of pads){
-    const axes=new Map()
-    for(const field of ['throttle','brake','hand']){
-      const code=profile[field]
-      if(code==='-')continue
-      if(code[0]!=='b'){
-        const index=code.slice(1),group=axes.get(index)??[]
-        group.push(field)
-        axes.set(index,group)
-      }
-      const expo=profile[field+'Expo']
-      if(!(expo>1)||!summary.channels[field].zeroed)continue
-      const residual=summary.timeline.map(row=>row[field]).find(({expected,actual})=>actual===0&&expected>1e-7&&expected<0.03&&expected**(1/expo)>=0.03)
-      if(!residual)continue
-      const linear=Number((100*residual.expected**(1/expo)).toFixed(2))
-      tips.push(`${names[field]}曲线输出低于 3% 时，按报告指数反推的曲线前行程仍有 ${linear}%。请校准松开位置，确认曲线前后的行程均低于 3%。`)
-    }
-    for(const group of axes.values()){
-      if(group.length<2||!group.some(field=>summary.channels[field].zeroed))continue
-      tips.push(`${group.map(field=>names[field]).join('、')}共用同一根轴。连接或信号中断后，需同时松开这些输入。请在中间位置停留，让游戏采到全部松开的读数。`)
-    }
   }
   if(!tips.length)tips.push('本次回放未检测到输入异常。如仍有异常，请在出现问题后两秒内导出新报告。')
   return tips
 }
 
-export async function replayReport(report,{detail=false,advice=false}={}){
+async function replay(report,{detail=false,advice=false,steps=false}={}){
   const decoded=decode(report)
   const {turnKeys,times,channels,pedalsDisconnected}=decoded
-  const digital=turnKeys&&await run({times,channels:[],pads:[turnKeys.buttons],turns:turnKeys.turns,pedalsDisconnected},detail)
-  const summary=channels.length?await run(decoded,detail||advice):digital
-  if(digital&&channels.length){
+  const mixed=!!turnKeys&&channels.some(({field})=>field==='steer')
+  const digital=turnKeys&&await run({times,channels:[],pads:[turnKeys.buttons],turns:turnKeys.turns,pedalsDisconnected},detail||advice||mixed)
+  const summary=channels.length||decoded.drs?await run(decoded,detail||advice||mixed):digital
+  const intervals=times.slice(1).map((time,index)=>time-times[index])
+  const interruptions=report.timing?.interruptions
+  summary.timing={duplicates:intervals.filter(interval=>interval===0).length,longGaps:intervals.filter(interval=>interval>250).length,
+    maximumMs:intervals.length?Math.max(...intervals):null,interruptions:Number.isSafeInteger(interruptions)&&interruptions>=0?interruptions:null}
+  if(digital&&summary!==digital){
     summary.turnKeys=digital.turnKeys
-    if(detail)for(const [index,row] of summary.timeline.entries())row.turnKeys=digital.timeline[index].turnKeys
+    if(mixed)summary.drivingSteer={buttons:0,neutral:0,axis:0,overridden:0}
+    if(detail||advice||mixed)for(const [index,row] of summary.timeline.entries()){
+      const keys=row.turnKeys=digital.timeline[index].turnKeys
+      if(!mixed)continue
+      const source=keys.neutral?'neutral':keys.actual?'buttons':'axis'
+      const actual=source==='axis'?row.steer.actual:keys.actual
+      summary.drivingSteer[source]++
+      if(row.steer.actual&&row.steer.actual!==actual)summary.drivingSteer.overridden++
+      if(detail)row.drivingSteer={source,actual}
+    }
+  }
+  if(steps){
+    const primary=decoded.pads[0]
+    for(const [field,raw] of Object.entries(turnKeys?.turns??{})){
+      primary.profile[field]=bind(primary,field,report.bindings[field],raw)
+    }
+    const driving=await run({...decoded,channels:[],steps:true},detail)
+    summary.steps=driving.steps
+    if(detail)for(const [index,row] of summary.timeline.entries())row.steps=driving.timeline[index].steps
   }
   if(advice)summary.advice=playerAdvice(summary,decoded)
   if(!detail)delete summary.timeline
   return summary
+}
+
+function replayWorker(report,detail,advice,steps){
+  return new Promise((resolve,reject)=>{
+    const worker=new Worker(new URL(import.meta.url),{
+      workerData:{entry:import.meta.url,report,detail,advice,steps},execArgv:[]
+    })
+    let summary,failure
+    worker.once('message',result=>{summary=result})
+    worker.once('error',error=>{failure=error})
+    worker.once('exit',code=>{
+      if(failure)reject(failure)
+      else if(code===0&&summary)resolve(summary)
+      else reject(new Error('回放线程未能完成采样，请检查报告格式。'))
+    })
+  })
+}
+
+const pendingReplays=[]
+let activeReplays=0
+export async function replayReport(report,{detail=false,advice=false,steps=false}={}){
+  if(activeReplays>=2){
+    report=structuredClone(report)
+    await new Promise(resolve=>pendingReplays.push(resolve))
+  }else activeReplays++
+  try{return await replayWorker(report,detail,advice,steps)}
+  finally{
+    const next=pendingReplays.shift()
+    if(next)next()
+    else activeReplays--
+  }
 }
 
 function example(){
@@ -254,7 +398,7 @@ function example(){
 }
 
 async function main(){
-  const args=process.argv.slice(2),files=args.filter(arg=>arg!=='--detail'&&arg!=='--advice')
+  const args=process.argv.slice(2),files=args.filter(arg=>!['--detail','--advice','--steps'].includes(arg))
   if(args.includes('--help'))return console.log(usage)
   requireData(files.length===1,usage)
   let report
@@ -265,9 +409,11 @@ async function main(){
     try{report=JSON.parse((await readFile(files[0],'utf8')).replace(/^\uFEFF/,''))}
     catch{throw new Error('无法解析诊断 JSON 文件。')}
   }
-  console.log(JSON.stringify(await replayReport(report,{detail:args.includes('--detail'),advice:args.includes('--advice')}),null,2))
+  console.log(JSON.stringify(await replay(report,{detail:args.includes('--detail'),advice:args.includes('--advice'),steps:args.includes('--steps')}),null,2))
 }
 
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
+if(parentPort&&workerData?.entry===import.meta.url){
+  parentPort.postMessage(await replay(workerData.report,workerData))
+}else if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   main().catch(error=>{console.error(error.code?'无法读取文件或载入游戏模块。':error.message);process.exitCode=1})
 }

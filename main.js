@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {cars,tracks,route,wrap,clamp} from './catalog.js'
 import {Drive} from './drive.js'
-import {roadFrame,fitWheelbase} from './road-frame.js'
+import {roadFrame,fitWheelbase,wheelDeckOffsets} from './road-frame.js'
 import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio} from './chase-camera.js'
 import {recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
@@ -284,6 +284,7 @@ function start(practiceTarget){
         sim.practiceLabel=mark.turn?`T${mark.turn}`:mark.name
         sim.totalIndex=wrap(Math.round((practiceTarget-180)/path.step),path.count)
         sim.reset(true);sim.valid=false
+        sim.practiceStartSerial=sim.resetSerial
       }
       resetCamera()
       sim.player.paintColor=rig.finish[1].color.getHex()
@@ -318,6 +319,7 @@ function start(practiceTarget){
 function action(type){
   if(loading)return
   if(photographing){if(type==='pause'||type==='mode')photoMode(false);return}
+  if(adjusting&&(type==='pause'||type==='mode')){endAdjustment();return}
   if(type==='lost'){if(sim){disconnected=true;pause()}return}
   if(type==='mode'&&paused){garage();return}
   if(type==='pause'&&sim?.finished){garage();start();return}
@@ -332,7 +334,8 @@ function action(type){
   if(!sim||paused)return
   if(type==='reset'){
     keys.resetDriving();sound(null,false);sim.reset();particles?.reset(sim)
-    scene.userData.resetTrackSignal?.(sim);displaySignal('');resetCamera();toast('车辆复位 · 本圈无效')
+    scene.userData.resetTrackSignal?.(sim);displaySignal('');resetCamera()
+    toast(sim.practiceTarget!=null&&sim.lap===1?'起步段已复位 · 过线后开始计时':'车辆复位 · 本圈无效')
   }
   if(type==='cam'){settings.cam=(settings.cam+1)%5;resetCamera();store();toast(['追尾视角','驾驶舱','高位视角','引擎盖视角','前保险杠视角'][settings.cam],1000)}
 }
@@ -411,23 +414,25 @@ function telemetry(){
 }
 const slopeFrame={}
 let chaseBack=Infinity
-function alignVehicle(root,point,yaw,index,vehicleCar){
+function alignVehicle(model,point,yaw,index,vehicleCar){
+  const {root,wheels,deckOffsets}=model
   roadFrame(point,yaw,slopeFrame)
   fitWheelbase(slopeFrame,particles,index,root.position,yaw,vehicleCar)
   root.rotation.set(slopeFrame.pitch,-yaw,slopeFrame.roll,'YXZ')
+  wheelDeckOffsets(root,particles,index,wheels,deckOffsets)
 }
 function drawRace(elapsed){
   dirty=false
   const {path,index,x,y,z,yaw,speed,rev}=sim,point=sim.road??path.get(index),cam=[0,4,1,2,3][settings.cam]
-  rig.root.visible=cam<3;rig.root.position.set(x,y+0.008,z);alignVehicle(rig.root,point,yaw,index,car)
+  rig.root.visible=cam<3;rig.root.position.set(x,y+0.008,z);alignVehicle(rig,point,yaw,index,car)
   rig.body.rotation.x=sim.pitch;rig.body.rotation.z=sim.roll;rig.body.position.y=sim.heave
-  rig.animate(sim.spin,sim.steer,sim.brake>0.08,sim.wheels,sim.trim,sim.airbrake,sim.speed,sim.rev,sim.clock,cabin.updateWipers(sim,cam===4))
+  rig.animate(sim.spin,sim.steer,sim.brake>0.08,sim.wheels,sim.trim,sim.airbrake,sim.speed,sim.rev,sim.clock,cabin.updateWipers(sim,cam===4),sim)
   damageModel.dent(sim.damage,sim)
   opponents.forEach((model,index)=>{
     const rival=sim.rivals[index],here=rival.road
     model.damage.dent(rival.damage,sim,rival)
     model.root.position.copy(here).add(target.set(here.rx*rival.side,0.008-here.bank*rival.side,here.rz*rival.side))
-    alignVehicle(model.root,here,here.yaw+rival.heading,Math.floor(rival.distance/path.step),rival.car??car)
+    alignVehicle(model,here,here.yaw+rival.heading,Math.floor(rival.distance/path.step),rival.car??car)
     model.body.rotation.x=rival.pitch;model.body.rotation.z=rival.roll;model.body.position.y=rival.heave
     model.animate(0,rival.steer,rival.braking,rival.wheels,rival.trim,rival.airbrake??0,rival.speed,0,sim.clock)
   })
@@ -444,11 +449,11 @@ function drawRace(elapsed){
   }else{
     roadFrame(point,cameraYaw,slopeFrame)
     const limit=chaseLimit(path,index,sim,east,south,back,view)
-    const distance=chaseDistance(chaseBack,limit,elapsed)
+    const distance=chaseDistance(chaseBack,limit,elapsed,sim,view,back)
     if(elapsed>0)chaseBack=distance
     const ratio=chaseRatio(distance,back)
     const ahead=chaseAim(cam===0?7:9,sim,elapsed)*ratio**3+.05*(1-ratio)
-    chaseFraming(sim,view,slopeFrame,back,distance,high,ahead,east,south,elapsed,rig.body)
+    chaseFraming(sim,view,slopeFrame,back,distance,high,ahead,east,south,elapsed,rig.body,opponents)
   }
   if(cam===4){
     view.translateX(cabin.eyeOffset)
@@ -457,7 +462,7 @@ function drawRace(elapsed){
     cabinView.aspect=view.aspect;cabinView.fov=measured||cabin.fov(view.aspect,seat);cabinView.updateProjectionMatrix()
   }
   scene.userData.update?.(sim)
-  displaySignal(sim.trackSignal||'')
+  displaySignal(sim.finished?'':sim.trackSignal||'')
   particles.update(sim,view,elapsed)
   const {sun,sunOffset}=scene.userData
   if(sun&&sunOffset){
@@ -515,14 +520,14 @@ function frame(now){
     else if(paused&&dirty)drawRace(0)
     else if(!paused){
       lag+=elapsed
-      while(!paused&&lag>=1/120){
+      while(!paused&&lag+1e-10>=1/120){
         sim.tick(1/120,input)
         keys.consumeHandbrake(input)
         if(!settings.race&&sim.started){
           const split=recordTimeSplit(sim)
           if(split)toast(split)
         }
-        sim.path.deposit?.(sim);lag-=1/120
+        sim.path.deposit?.(sim);lag=Math.max(0,lag-1/120)
       }
       drawRace(elapsed)
       if(!paused){feedback(sim);sound(sim,settings.sound&&sim.started)}
@@ -598,18 +603,20 @@ function events(){
       pointers.add(event.pointerId);keys.add(code)
     }
     button.onpointerup=button.onpointercancel=button.onlostpointercapture=event=>{
-      if(pointers.delete(event.pointerId)&&!pointers.size)keys.delete(code)
+      if(pointers.delete(event.pointerId)&&!pointers.size)keys.delete(code,event.type!=='pointerup')
     }
   }
   window.addEventListener('keydown',event=>{
+    if((event.code==='Escape'||event.code==='KeyP')&&keys.pauseChangedThisFrame()){event.preventDefault();return}
+    if(event.repeat&&(event.code==='Escape'||event.code==='Enter')){event.preventDefault();return}
     if(dialog.open||loading||graphicsLost)return
     const code=event.code
-    if(photographing){if(code==='Escape')photoMode(false);return}
+    if(photographing){if(code==='Escape'){event.preventDefault();photoMode(false)}return}
     if(inspecting&&code==='Escape'){inspect(false);return}
     if(sim&&code==='KeyT'&&!event.repeat)action('heat')
     if(sim||code.startsWith('Arrow'))event.preventDefault()
-    if(!sim){if(code==='ArrowLeft')showCar(car.id-1);if(code==='ArrowRight')showCar(car.id+1);if(code==='Enter'&&event.target===document.body)start();return}
     if(event.repeat)return
+    if(!sim){if(code==='ArrowLeft')showCar(car.id-1);if(code==='ArrowRight')showCar(car.id+1);if(code==='Enter'&&event.target===document.body)start();return}
     keys.add(code)
     if(code==='Escape'||code==='KeyP')action('pause');if(code==='KeyR')action('reset');if(code==='KeyC')action('cam')
   })

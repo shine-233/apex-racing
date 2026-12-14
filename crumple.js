@@ -704,6 +704,8 @@ function scuffs(material,panels,composite,rubs,donor,moisture){
     shader.uniforms.transferStreaks={value:donor.streaks}
     shader.uniforms.transferPigments={value:donor.pigments}
     shader.uniforms.transferAxes={value:donor.axes}
+    shader.uniforms.tyrePrints={value:donor.rubber}
+    shader.uniforms.tyreSlopes={value:donor.slopes}
     shader.uniforms.transferPasses=donor.passes
     const substrate=carbon?'panelCarbon':aramid?'panelAramid':null
     const weight=carbon?'carbonWeight':'aramidWeight'
@@ -724,6 +726,8 @@ function scuffs(material,panels,composite,rubs,donor,moisture){
       uniform vec4 transferStreaks[8];
       uniform vec3 transferPigments[8];
       uniform vec2 transferAxes[8];
+      uniform vec4 tyrePrints[2];
+      uniform vec3 tyreSlopes[2];
       uniform int transferPasses;
       float scuffHash(vec2 cell){
         vec3 mixed=fract(cell.xyx*vec3(.1031,.103,.0973));
@@ -925,8 +929,30 @@ function scuffs(material,panels,composite,rubs,donor,moisture){
         roughnessFactor=mix(roughnessFactor,.67,coverageRatio);
         metalnessFactor=mix(metalnessFactor,.15,coverageRatio);
       }
+      int wheelSide=panelPoint.x<0.?0:1;
+      vec4 imprint=tyrePrints[wheelSide];
+      float rubberCoverage=0.;
+      if(imprint.w>0.&&transferEdge.y>0.){
+        vec3 slope=tyreSlopes[wheelSide];
+        vec2 wheel=panelPoint.zy-imprint.xy;
+        wheel.x=(wheel.x-.5*slope.z)*imprint.z/(imprint.z+.5*abs(slope.z));
+        float radial=length(wheel)/imprint.z;
+        if(radial>.58&&radial<1.05){
+          float tread=scuffHash(vec2(floor(radial*94.),imprint.x));
+          vec2 sector=wheel/imprint.z;
+          float trail=scuffHash(floor(sector*4.+floor(radial*26.)));
+          float contactDepth=dot(wheel,slope.xy)+.018*imprint.w;
+          float pressure=smoothstep(-.011,.023,contactDepth+.011*strandDetail*(trail-.5));
+          float tyreEdge=smoothstep(.59,.8,radial)*(1.-smoothstep(.9,1.04,radial));
+          float grain=mix(.61,min(1.,.08+.58*tread+.52*trail),strandDetail)*pressure;
+          rubberCoverage=transferEdge.y*imprint.w*tyreEdge*grain*(1.-.32*chips);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.012,.011,.01),rubberCoverage);
+          metalnessFactor=mix(metalnessFactor,.02,rubberCoverage);
+          roughnessFactor=mix(roughnessFactor,.83,rubberCoverage);
+        }
+      }
       float grooveWater=localWater(scuffMoisture,panelPoint);
-      float grooveFilm=grooveWater*clamp(.71*wear+.59*grooveCut+.39*chipExposure,0.,1.);
+      float grooveFilm=grooveWater*clamp(.71*wear+.59*grooveCut+.39*chipExposure+.58*rubberCoverage,0.,1.);
       roughnessFactor=mix(roughnessFactor,.128,grooveFilm);
       diffuseColor.rgb*=1.-grooveFilm*.23;`).replace('#include <lights_physical_fragment>',`
       vec3 scrapeAcross=-dFdx(vViewPosition),scrapeUp=-dFdy(vViewPosition);
@@ -944,7 +970,7 @@ function scuffs(material,panels,composite,rubs,donor,moisture){
       #endif
       #include <lights_physical_fragment>
       #ifdef USE_CLEARCOAT
-        material.clearcoat*=1.-min(1.,max(wear*1.8,chipExposure*1.43));
+        material.clearcoat*=1.-min(1.,max(max(wear*1.8,chipExposure*1.43),rubberCoverage));
         material.clearcoat+=grooveFilm*(1.-material.clearcoat)*.62;
       #endif`)
   }
@@ -1187,7 +1213,9 @@ export function deformation(body,car){
   const streaks=Array.from({length:8},()=>new T.Vector4(0,0,0,0))
   const pigments=Array.from({length:8},()=>new T.Color())
   const axes=Array.from({length:8},()=>new T.Vector2())
-  const donor={streaks,pigments,axes,passes:{value:0}}
+  const rubber=[new T.Vector4(0,0,0,0),new T.Vector4(0,0,0,0)]
+  const slopes=[new T.Vector3(),new T.Vector3()]
+  const donor={streaks,pigments,axes,rubber,slopes,passes:{value:0}}
   const slidingMarks=new Map()
   let projectedDamage,screenProject
   function reportWindshield(damage){
@@ -1289,6 +1317,8 @@ export function deformation(body,car){
     donor.passes.value=0
     for(const streak of streaks)streak.w=0
     for(const axis of axes)axis.set(0,0)
+    for(const print of rubber)print.set(0,0,0,0)
+    for(const slope of slopes)slope.set(0,0,0)
     intensity.set(0,0,0,0);extra.set(0,0,0,0)
   }
   function extendMark(streak,movement,clock){
@@ -1301,17 +1331,43 @@ export function deformation(body,car){
   function advancePaint(clock){
     for(const [streak,movement] of slidingMarks)extendMark(streak,movement,clock)
   }
-  function transfer(contact,wet,clock){
+  const filmSample={value:1}
+  let sampleClock=null
+  function surfaceFilm(sim,rival,clock,right,forward,pose){
+    if(!sim?.settings?.wet)return 0
+    if(!Number.isFinite(sampleClock))return 1
+    const elapsed=clock-sampleClock
+    if(elapsed>0&&sim.path?.track){
+      const station=pose?.station??(rival?rival.distance:sim.progress)
+      const side=pose?.centerSide??pose?.side??(rival||sim).side
+      const cover=Number.isFinite(station)?shelter(sim.path.track,station,side):0
+      updateSurfaceWater(filmSample,elapsed,cover,0)
+      sampleClock=clock
+    }
+    return T.MathUtils.lerp(filmSample.value,1,sprayAt(moisture.spray?.value,right,forward))
+  }
+  function transfer(contact,sim,rival){
     if(!contact||contact===lastContact)return
     lastContact=contact
     const {wall,paintColor,right,forward,speed,slideRight,slideForward}=contact
-    if(wall||!Number.isInteger(paintColor)||!Number.isFinite(slideRight+slideForward+right+forward+speed))return
-    if(contact.clock<clock)clock=contact.clock
+    if(wall||!Number.isFinite(slideRight+slideForward+right+forward+speed))return
+    const clock=contact.clock<sim?.clock?contact.clock:sim?.clock
+    if(contact.rubber){
+      const tyre=contact.rubber,index=right<0?0:1,print=rubber[index]
+      const film=surfaceFilm(sim,rival,clock,right,tyre.forward,contact.pose)
+      const strength=tyre.pressure*(1-.46*film)
+      if(strength>=print.w){
+        print.set(-tyre.forward,tyre.height,tyre.radius,strength)
+        slopes[index].set(-(tyre.foreBias??0),tyre.upBias??0,-(tyre.sweep??0))
+      }
+    }
+    if(!Number.isInteger(paintColor))return
     if(slidingMarks.size)advancePaint(clock)
     const side=Math.abs(right)>=half-.002&&(Math.abs(forward)<car.length*.5-.002||Math.abs(slideForward)>Math.abs(slideRight))
     const face=side?(right<0?2:3):(forward>0?0:1)
     const slide=side?-slideForward:slideRight
-    const amount=edge(speed,.8,6)*edge(Math.abs(slide),.35,3.6)*(wet?.56:.94)
+    const adhesion=T.MathUtils.lerp(.94,.56,surfaceFilm(sim,rival,clock,right,forward,contact.pose))
+    const amount=edge(speed,.8,6)*edge(Math.abs(slide),.35,3.6)*adhesion
     if(amount<=0)return
     const size=side?car.length*.5:half
     let extent=Math.min(.57,.088+.028*Math.abs(slide))
@@ -1400,7 +1456,7 @@ export function deformation(body,car){
     rub.w+=(angle-rub.w)*influence
     rubs.rise[slot]+=(rise-rubs.rise[slot])*influence
   }
-  function markWall(sim,vehicle,forward,right,normalForward,normalRight,slide,exposure){
+  function markWall(sim,rival,vehicle,forward,right,normalForward,normalRight,slide,exposure){
     const track=sim.path?.track,id=track?.id
     rubs.solid.value=solidBarrier(id)
     if(!(Math.abs(slide)>1.2))return
@@ -1415,7 +1471,7 @@ export function deformation(body,car){
       station=(Math.floor(T.MathUtils.euclideanModulo(point,track.length)/sim.path.step)+.5)*sim.path.step
     }
     rubs.sample.setHex(rubs.solid.value?0xf2f3ef:guardrailPaint(id,vehicle.side,station))
-    const adhesion=sim.settings?.wet?(rubs.solid.value?.36:.64):1
+    const adhesion=T.MathUtils.lerp(1,rubs.solid.value?.36:.64,surfaceFilm(sim,rival,rubbedAt,right,forward,vehicle))
     const heave=.008+(vehicle.heave||0),roll=vehicle.roll||0,pitch=vehicle.pitch||0
     if(Math.abs(right)>half*.5)addRub(right<0?2:3,-forward,-slide*normalRight,exposure*normalRight**2,-pitch,heave+right*roll,adhesion)
     if(Math.abs(forward)>car.length*.25)addRub(forward>0?0:1,right,-slide*normalForward,exposure*normalForward**2,roll,heave+forward*pitch,adhesion)
@@ -1465,7 +1521,7 @@ export function deformation(body,car){
       const {forward,right,normalForward,normalRight,slideForward,slideRight}=hit
       const slide=slideForward*normalRight-slideRight*normalForward
       const exposure=.072*edge(hit.speed,1.85,8)
-      markWall(sim,hit.pose??vehicle,forward,right,normalForward,normalRight,slide,exposure)
+      markWall(sim,rival,hit.pose??vehicle,forward,right,normalForward,normalRight,slide,exposure)
       return
     }
     if(!(elapsed>0&&elapsed<=.18)||!vehicle.road||!sim.path)return
@@ -1477,7 +1533,7 @@ export function deformation(body,car){
     const right=contact.projection*cosine-contact.station*sine
     const normalForward=(sine+contact.slope*cosine)/contact.normal
     const normalRight=(cosine-contact.slope*sine)/contact.normal
-    markWall(sim,vehicle,forward,right,normalForward,normalRight,-contact.sliding,elapsed*contact.pressure)
+    markWall(sim,rival,vehicle,forward,right,normalForward,normalRight,-contact.sliding,elapsed*contact.pressure)
   }
   function loosenedPanels(sim,rival,damage){
     if(!sim||sim.settings?.damage===false){
@@ -1564,7 +1620,7 @@ export function deformation(body,car){
   }
   function rememberContact(sim,rival,contact,front,rear,left,right){
     if(sim)wallMarks(sim,rival,contact)
-    transfer(contact,sim?.settings?.wet,sim?.clock)
+    transfer(contact,sim,rival)
     if(front!==intensity.x||rear!==intensity.y||left!==intensity.z||right!==intensity.w){
       if(contact&&Number.isFinite(contact.right)&&Number.isFinite(contact.forward)){
         const lateral=T.MathUtils.clamp(contact.right,-0.76*half,0.76*half)
@@ -1608,8 +1664,42 @@ export function deformation(body,car){
     if(!head)noseWater.collect(sim,rival)
     if(!tail)rearWater.collect(sim,rival)
   }
+  function mapPanel(panel){
+    const {position,normal,zones,material}=panel
+    const smooth=material.isMeshStandardMaterial
+    let aliases=null
+    recent.fill(0)
+    for(let block=0;block<zones.length;block++){
+      const begin=block*blockSize,end=Math.min(position.length,begin+blockSize)
+      let zone=0
+      for(let index=begin;index<end;index+=3){
+        const east=position[index],up=position[index+1],south=position[index+2]
+        const canEnd=up<car.height*.696&&Math.abs(south)-axle>-.108
+        const canSide=up<belt&&Math.abs(east)/half>.417
+        const faces=(canEnd?(south<0?1:2):0)|(canSide?(east<0?4:8):0)
+        const vertex=index/3
+        if(!faces){if(aliases)aliases[vertex]=fixedVertex;continue}
+        if(!aliases){
+          aliases=new Uint16Array(position.length/3)
+          aliases.fill(fixedVertex,0,vertex)
+        }
+        zone|=faces
+        const crease=smooth?(normal[index]*337|0)^(normal[index+1]*673|0)^(normal[index+2]*1361|0):0
+        const slot=((east*23987|0)^(up*15281|0)^(south*57301|0)^crease)&4095
+        const match=recent[slot]-1
+        if(match>=0&&index-match<fixedVertex*3&&position[match]===east&&position[match+1]===up&&position[match+2]===south){
+          aliases[vertex]=(index-match)/3
+        }else recent[slot]=index+1
+      }
+      zones[block]=zone
+    }
+    panel.aliases=aliases
+    panel.mapped=true
+  }
   function dent(damage,sim,rival){
+    sampleClock=moisture.clock;filmSample.value=moisture.value
     if(!finish&&rival&&(sim?.settings?.wet||moisture.clock!==null))rivalWater(sim,rival)
+    if(sampleClock>sim?.clock)sampleClock=null
     if(!damage?.total||sim?.settings?.damage===false){
       if(originals.length)restore()
       intactLights(sim?.settings?.damage===false?null:sim,rival)
@@ -1670,8 +1760,9 @@ export function deformation(body,car){
     const frontSpread=.08+.30*edge(front,.12,.87),rearSpread=.08+.30*edge(rear,.12,.87)
     const leftSpread=.035+.114*edge(left,.12,.87),rightSpread=.035+.114*edge(right,.12,.87)
     for(const panel of originals){
-      const {geometry,normal,previous,changed,zones,mapped,material}=panel
-      let {position,aliases}=panel
+      if(!panel.mapped)mapPanel(panel)
+      const {geometry,normal,previous,changed,zones,aliases}=panel
+      let {position}=panel
       const coordinates=geometry.attributes.position.array
       for(let block=0;block<previous.length;block++){
         if(!previous[block])continue
@@ -1679,31 +1770,13 @@ export function deformation(body,car){
         coordinates.set(position.subarray(begin,end),begin)
         geometry.attributes.normal.array.set(normal.subarray(begin,end),begin)
       }
-      if(mapped&&!aliases)continue
-      if(!mapped)recent.fill(0)
+      if(!aliases)continue
       for(let index=0;index<position.length;index+=3){
-        if(mapped&&index%blockSize===0&&!(zones[index/blockSize]&affected)){index+=blockSize-3;continue}
+        if(index%blockSize===0&&!(zones[index/blockSize]&affected)){index+=blockSize-3;continue}
         const vertex=index/3
-        let alias=mapped?aliases[vertex]:0
+        const alias=aliases[vertex]
         if(alias===fixedVertex)continue
         const east=position[index],up=position[index+1],south=position[index+2]
-        if(!mapped){
-          const canEnd=up<car.height*.696&&Math.abs(south)-axle>-.108
-          const canSide=up<belt&&Math.abs(east)/half>.417
-          const faces=(canEnd?(south<0?1:2):0)|(canSide?(east<0?4:8):0)
-          if(!faces){if(aliases)aliases[vertex]=fixedVertex;continue}
-          if(!aliases){
-            aliases=panel.aliases=new Uint16Array(position.length/3)
-            aliases.fill(fixedVertex,0,vertex)
-          }
-          zones[Math.floor(index/blockSize)]|=faces
-          const crease=material.isMeshStandardMaterial?(normal[index]*337|0)^(normal[index+1]*673|0)^(normal[index+2]*1361|0):0
-          const slot=((east*23987|0)^(up*15281|0)^(south*57301|0)^crease)&4095
-          const match=recent[slot]-1
-          if(match>=0&&index-match<fixedVertex*3&&position[match]===east&&position[match+1]===up&&position[match+2]===south){
-            alias=aliases[vertex]=(index-match)/3
-          }else recent[slot]=index+1
-        }
         if(alias){
           const match=index-alias*3
           coordinates[index]=coordinates[match];coordinates[index+1]=coordinates[match+1];coordinates[index+2]=coordinates[match+2]
@@ -1759,7 +1832,6 @@ export function deformation(body,car){
         coordinates[index+2]=south-Math.sign(south)*(endHit*endTravel+0.018*endFold)+0.008*sideFold
         if(coordinates[index]!==east||coordinates[index+1]!==up||coordinates[index+2]!==south)changed[Math.floor(index/blockSize)]|=sliceMask(index)
       }
-      panel.mapped=true
     }
     repairCache=bracePanels(originals,car.height*0.696,repairCache)
     compression.set(0,0,0,0)

@@ -562,9 +562,18 @@ const rotorSurface=`
   }
 `
 
-export function frictionTrack(material,radius,inner,id,front,vents){
+export function discFinish(material,id){
   const {material:finish}=brakeSystem(cars[id])
-  const [color,metalness,roughness,grooves,grain]=finishes[finish]
+  const [color,metalness,roughness]=finishes[finish]
+  material.userData.discFinish=finish
+  material.color.setHex(color)
+  material.metalness=metalness
+  material.roughness=roughness
+  return finishes[finish]
+}
+
+export function frictionTrack(material,radius,inner,id,front,vents){
+  const [,,,grooves,grain]=discFinish(material,id)
   const direction=front?1:-1
   const occlusion=material.userData.caliperShade={value:new T.Vector3(0,direction,0.56)}
   const heating=material.userData.heating={value:new T.Vector2(),area:Math.PI*(radius*radius-inner*inner)}
@@ -572,10 +581,6 @@ export function frictionTrack(material,radius,inner,id,front,vents){
     const spin=mesh.parent.rotation.x
     occlusion.value.set(direction*Math.sin(spin),direction*Math.cos(spin),occlusion.value.z)
   }
-  material.userData.discFinish=finish
-  material.color.setHex(color)
-  material.metalness=metalness
-  material.roughness=roughness
   material.customProgramCacheKey=()=>vents?'rotor-vented-v6':material.userData.cavity?'rotor-cavity-v6':'rotor-wear-v7'
   material.onBeforeCompile=shader=>{
     shader.uniforms.brakeBand={value:new T.Vector4(inner,radius,grooves,grain)}
@@ -785,31 +790,99 @@ export function caliperFinish(material,disc,radius,center,thickness,layout=new T
   }
 }
 
-export function brakeGlow(emission,temperature,fade){
+export function brakeGlow(emission,temperature,efficiency=1){
+  const fade=T.MathUtils.clamp((1-efficiency)*2.5,0,1)
   const heat=T.MathUtils.smoothstep(temperature,510,1160)
   emission.setRGB(heat*(1.85+0.38*fade),heat**3*0.36,heat**5*0.026)
 }
 
-export function distantTyre(material,radius,rim,half){
+export const compoundColors=[0,0xff343f,0xffcd30,0xe3e4dc,0x258cf5]
+
+export function formulaCompound(id){
+  return id===1?2:id===2?1:id===4?3:0
+}
+
+function patchDepth(radius,contactLength){
+  const chord=T.MathUtils.clamp(contactLength??0,0,radius*0.66)
+  return chord?radius-Math.sqrt(radius*radius-chord*chord*0.25):0
+}
+
+export function distantTyre(material,radius,rim,half,channels,id){
   shadowProfile(material)
   const ground=new T.Vector3(0,1,0)
   const profile=new T.Vector3(radius,rim,half)
   const patch=new T.Vector3()
-  material.customProgramCacheKey=()=> 'distant-tyre-v1'
+  const {userData}=material
+  userData.channels=channels
+  const condition=userData.condition={value:new T.Vector3()}
+  const dirt=userData.dirt={value:0}
+  const drainage=userData.drainage={value:new T.Vector3()}
+  const footprint=userData.footprint={value:new T.Vector4()}
+  const deformation=userData.deformation={value:0}
+  const dry=formulaCompound(id),compound=userData.compound={value:dry}
+  const ink=new T.Color(compoundColors[dry])
+  const grooves=new T.Vector4(2,2,2,2)
+  channels?.centers.forEach((position,index)=>grooves.setComponent(index,position))
+  const spans=new T.Vector4().setScalar(channels?.halfGap??0)
+  channels?.halfGaps?.forEach((span,index)=>spans.setComponent(index,span))
+  const layout=new T.Vector2(channels?.depth??0,channels?.crown?1:0)
+  material.customProgramCacheKey=()=> 'distant-tyre-v5'
   material.onBeforeCompile=shader=>{
     shader.uniforms.patchGround={value:ground}
     shader.uniforms.patchProfile={value:profile}
     shader.uniforms.patchShape={value:patch}
+    shader.uniforms.tyreDirt=dirt
+    shader.uniforms.tyreCondition=condition
+    shader.uniforms.tyreRain=drainage
+    shader.uniforms.tyreGrooves={value:grooves}
+    shader.uniforms.tyreSpans={value:spans}
+    shader.uniforms.tyreLayout={value:layout}
+    shader.uniforms.tyreInk={value:ink}
+    shader.uniforms.tyreBand={value:dry?(id===4?0.055:0.043)*0.56:0}
     shader.vertexShader=`uniform vec3 patchGround;
       uniform vec3 patchProfile;
+      varying vec3 tyrePoint;
       uniform vec3 patchShape;\n`+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
       vec3 up=normalize(vec3(dot(patchGround,modelMatrix[0].xyz),dot(patchGround,modelMatrix[1].xyz),dot(patchGround,modelMatrix[2].xyz)));
       float gap=dot(position,up)+patchProfile.x;
-      float blend=1.-smoothstep(patchShape.y,patchShape.y+0.064,gap);
+      float blend=patchShape.x>0.?1.-smoothstep(patchShape.y,patchShape.y+0.064,gap):0.;
       float height=(length(position.yz)-patchProfile.y)/(patchProfile.x-patchProfile.y);
+      tyrePoint=vec3(position.x/patchProfile.z,height,blend);
       transformed.x+=sign(position.x)*patchShape.z*blend*smoothstep(0.,0.37,height)*(1.-smoothstep(0.59,1.,height));
       float floorGap=dot(transformed,up)+patchProfile.x-patchShape.y;
-      transformed-=up*min(floorGap,blend*patchShape.x);`)
+      if(patchShape.x>0.)transformed-=up*min(floorGap,blend*patchShape.x);`)
+    shader.fragmentShader=`uniform float tyreDirt;
+      uniform vec3 tyreCondition;
+      uniform vec3 tyreRain;
+      uniform vec4 tyreGrooves;
+      uniform vec4 tyreSpans;
+      uniform vec2 tyreLayout;
+      uniform vec3 tyreInk;
+      uniform vec3 patchProfile;
+      uniform float tyreBand;
+      varying vec3 tyrePoint;\n`+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      float tread=smoothstep(0.71,0.94,tyrePoint.y);
+      float wet=tyreCondition.x;
+      float dirt=tyreDirt*(1.-0.7*tread)*(1.-wet*0.68);
+      float across=abs(tyrePoint.x);
+      float footprint=max(fwidth(tyrePoint.x),0.001);
+      if(tyreBand>0.){
+        float radial=(tyrePoint.y-0.5)*(patchProfile.x-patchProfile.y)+0.003;
+        float width=max(0.0001,fwidth(radial));
+        vec2 edge=abs(radial+vec2(tyreBand,-tyreBand));
+        vec2 cover=clamp((0.0017+width*0.5-edge)/width,0.,min(1.,0.0034/width));
+        diffuseColor.rgb=mix(diffuseColor.rgb,tyreInk,(cover.x+cover.y)*smoothstep(0.85,0.96,tyrePoint.x));
+      }
+      if(tyreLayout.x>0.&&(tyreLayout.y<0.5||tyreRain.x>0.)){
+        vec4 gap=abs(vec4(mix(tyrePoint.x,across,tyreLayout.y))-tyreGrooves);
+        vec4 cover=clamp((tyreSpans+footprint*0.5-gap)/footprint,vec4(0.),min(vec4(1.),2.*tyreSpans/footprint));
+        float depth=mix(tyreLayout.x,0.0016,tyreCondition.y);
+        diffuseColor.rgb*=1.-min(1.,dot(cover,vec4(1.)))*tread*(0.19+0.54*smoothstep(0.001,0.006,depth));
+      }
+      diffuseColor.rgb*=1.-wet*0.2+tyreCondition.y*0.23;
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.118,0.076,0.04),dirt)*(1.-0.56*tyrePoint.z);`)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+        roughnessFactor=clamp(roughnessFactor-wet*(0.23+tread*0.22)+dirt*0.11,0.25,0.95);`)
   }
   return (state,root)=>{
     ground.set(0,1,0)
@@ -818,7 +891,19 @@ export function distantTyre(material,radius,rim,half){
     const load=loaded?T.MathUtils.clamp((state?.load??0)/Math.max(1,state?.staticLoad??1),0,2):0
     const loss=T.MathUtils.clamp(state?.pressureLoss??0,0,1)
     const sag=state?.rollingRadius>0?Math.max(0,radius-state.rollingRadius):0
-    patch.set(Math.min(0.012,(radius-rim)*0.105)*load,sag,Math.min(0.018,half*0.12)*(0.3+0.7*loss)*Math.min(1,load))
+    const flatten=load>0?patchDepth(radius,state?.contactLength)||Math.min(0.014,(radius-rim)*0.136)*load:0
+    patch.set(flatten,sag,Math.min(0.018,half*0.12)*(0.3+0.7*loss)*Math.min(1,load))
+    condition.value.set(T.MathUtils.clamp((state?.water??0)*1.4,0,1),state?.wear??0,T.MathUtils.smoothstep(state?.temperature??0,85,139))
+    dirt.value=T.MathUtils.clamp(state?.dirt??0,0,1)
+    if(channels?.crown&&state?.wetTyre)drainage.value.set(channels.depth,channels.crown,channels.reach)
+    else drainage.value.setScalar(0)
+    if(dry){
+      const band=state?.wetTyre?4:dry
+      if(band!==compound.value)ink.setHex(compoundColors[band])
+      compound.value=band
+    }
+    deformation.value=load
+    footprint.value.set(patch.x,1,T.MathUtils.smoothstep(loss,0.1,0.84)*Math.min(1,load),sag)
   }
 }
 
@@ -1170,7 +1255,7 @@ export function wheelSurface(pivot,tread,rotor,damage){
       deformation.value=unloaded?0:T.MathUtils.clamp((state?.load??staticLoad)/staticLoad,0,2.1)
       const radius=deflection.radius
       const chord=Math.min(radius*0.66,Math.max(0,state?.contactLength??0))
-      const depth=radius-Math.sqrt(radius*radius-chord*chord*0.25)
+      const depth=patchDepth(radius,chord)
       const compliance=state?.pressureKPa>0&&state.hotPressureKPa>0?T.MathUtils.clamp(state.hotPressureKPa/state.pressureKPa,0.75,1.35):1
       const collapse=T.MathUtils.smoothstep(state?.pressureLoss??0,0.1,0.84)*Math.min(1,deformation.value)
       const sag=state?.rollingRadius>0?Math.max(0,radius-state.rollingRadius):0
@@ -1204,10 +1289,9 @@ export function wheelSurface(pivot,tread,rotor,damage){
       const flux=(state?.brakeHeat??0)*0.75/(2*heating.area)
       heating.value.set(T.MathUtils.smoothstep(flux,0,1200000),T.MathUtils.smoothstep(spinRate,45,185))
     }
-    const fade=T.MathUtils.clamp((1-(state?.brakeEfficiency??1))*2.5,0,1)
     const finish=rotor.userData.discFinish
     const oxidation=finish==='carbon'||finish==='ceramic'?0:T.MathUtils.smoothstep(temperature,270,540)*(1-T.MathUtils.smoothstep(temperature,545,815))
     rotor.color.setRGB(cold.r*(1-0.2*oxidation),cold.g*(1-0.32*oxidation),cold.b*(1+0.16*oxidation))
-    brakeGlow(rotor.emissive,temperature,fade)
+    brakeGlow(rotor.emissive,temperature,state?.brakeEfficiency)
   }
 }

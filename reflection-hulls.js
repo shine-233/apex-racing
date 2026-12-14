@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {roadPatterns} from './roadTyre.js'
 
 const limit=6
 const localPoint=new T.Vector3(),identity=new T.Matrix4()
@@ -35,7 +36,7 @@ function wheelGeometry(rig){
     })
     if(bounds.isEmpty())continue
     const radius=(bounds.max.z-bounds.min.z)*.5
-    const halfWidth=Math.min(bounds.max.x,-bounds.min.x)
+    const halfWidth=Number.isInteger(tread?.channels?.pattern)?tread.channels.reach:Math.min(bounds.max.x,-bounds.min.x)
     if(radius>.18&&radius<.6&&halfWidth>.05){
       const fit=pivot.userData.brakeFit
       const rotor=brake&&fit?.spokes&&!fit.drum?Math.round(fit.rotor/fit.rim*255):0
@@ -119,11 +120,16 @@ function tyreProfile(wheel){
   if(!tread&&!compound)return halfWidth
   const water=Math.round((tread?.condition?.value.x??0)*31)
   const soil=Math.round((tread?.dirt?.value??0)*31)
-  let band=0
+  const pattern=tread?.channels?.pattern
+  if(Number.isInteger(pattern)&&pattern>=0&&pattern<16){
+    const wear=Math.round(T.MathUtils.clamp(tread.condition.value.y,0,1)*7)
+    return Math.round(halfWidth*400)+128*pattern+2048*(water+32*(soil+32*wear))
+  }
+  let band=tread?.compound?.value??0
   if(compound){
     const tint=compound.material.color
     band=compound.visible?4:tint.b>.5?3:tint.g>.2?2:1
-  }else if(tread?.drainage.value.x>0)band=Math.round(tread.drainage.value.z*2000)>=320?6:5
+  }else if(!band&&tread?.drainage.value.x>0)band=Math.round(tread.drainage.value.z*2000)>=320?6:5
   if(!water&&!soil&&!band)return halfWidth
   return -(Math.round(halfWidth*4096)+2048*(water+32*(soil+32*band)))
 }
@@ -895,7 +901,44 @@ export const hullPlanes=`
     }
 `
 
+const roadLayout=roadPatterns.map(({ribs,halfGap,halfGaps,depth},index)=>{
+  const offsets=Array.from({length:4},(_,slot)=>(ribs[slot]??2).toFixed(5))
+  const widths=halfGaps?Array.from({length:4},(_,slot)=>(halfGaps[slot]??0).toFixed(6)):halfGap??.003
+  return `case ${index}: centers=vec4(${offsets}); widths=vec4(${widths}); depth=${depth}; break;`
+}).join('\n')
+
 const lensAndLayers=`
+    float roadTread(float code,float offset,float halfWidth,float footprint,float wear){
+      vec4 centers,widths;
+      float depth;
+      switch(int(mod(floor(code/128.),16.))){
+        ${roadLayout}
+        default:return 0.;
+      }
+      vec4 gap=abs(offset-halfWidth*centers);
+      vec4 cover=clamp((widths+.5*footprint-gap)/footprint,vec4(0.),min(vec4(1.),2.*widths/footprint));
+      float trench=mix(depth,.0016,wear);
+      return min(1.,dot(cover,vec4(1.)))*(.19+.54*smoothstep(.001,.006,trench));
+    }
+    float compoundBand(float radial,float radius,float rimRadius,float footprint){
+      float offset=(rimRadius<.2?.055:.043)*.56;
+      float center=(rimRadius+radius)*.5-.003;
+      vec2 distanceToBand=abs(radial-center+vec2(offset,-offset));
+      vec2 cover=clamp((.0017+.5*footprint-distanceToBand)/footprint,0.,min(1.,.0034/footprint));
+      return cover.x+cover.y;
+    }
+    float sweepLamp(inout vec4 lamp,inout float height){
+      if(lamp.y>=0.)return 0.;
+      float shape=floor(-lamp.y/4096.);
+      height=floor(shape/128.)*.002;
+      lamp.y=mod(-lamp.y,4096.)*.0005;
+      return (mod(shape,128.)-64.)*.002;
+    }
+    float beamCoverage(vec2 offset,vec2 radii,float rise,float diffusion){
+      offset.y-=rise*clamp(offset.x/radii.x,-1.,1.);
+      offset/=radii+.55*diffusion;
+      return 1.-smoothstep(.45,1.27,dot(offset,offset));
+    }
     vec4 lampRings(inout vec4 lamp){
       vec2 shape=floor(lamp.yz/4096.);
       vec4 rings=vec4(mod(shape.y,64.),floor(shape.y/64.),mod(shape.x,64.)-32.,floor(shape.x/64.));
@@ -934,6 +977,7 @@ export const archGeometry=`
     vec4 axleSize(vec4 axis){
       if(axis.x>1.)axis.x=sqrt(max(0.,1.-dot(axis.yz,axis.yz)));
       if(axis.w<0.)axis.w=mod(-axis.w,2048.)/4096.;
+      else if(axis.w>1.)axis.w=mod(axis.w,128.)*.0025;
       return axis;
     }
     float fixedArch(vec3 start,vec3 dir,vec4 hub,float code,inout vec2 interval){
@@ -1001,13 +1045,17 @@ export const hullIntersection=`
       vec3 rubber=vec3(.006,.007,.009)+vec3(.014,.017,.021)*sheen;
       float moisture=0.,dirt=0.;
       vec3 mud=vec3(0.);
-      if(tread<0.){
-        float code=floor(-tread/2048.);
+      if(tread<0.||tread>1.){
+        float code=floor(abs(tread)/2048.);
         moisture=mod(code,32.)/31.;
         dirt=mod(floor(code/32.),32.)/31.;
-        float band=floor(code/1024.);
+        float band=tread<0.?floor(code/1024.):0.;
         rubber=mix(rubber,rubber*.74+vec3(.026,.032,.038)*sheen,moisture);
-        if(band>=4.&&cap<1.&&distanceToEye<12.){
+        if(tread>1.&&cap<1.&&distanceToEye<12.){
+          float footprint=2.*pixelSize.y*distanceToEye/(projection[1][1]*max(.18,facing));
+          float groove=roadTread(tread,depth*side,mod(tread,128.)*.0025,max(.0001,footprint),floor(code/1024.)/7.);
+          rubber*=1.-groove*(1.-cap)*(1.-smoothstep(5.,12.,distanceToEye));
+        }else if(band>=4.&&cap<1.&&distanceToEye<12.){
           float across=abs(depth)/axis.w;
           vec3 channels=band<4.5?vec3(.17,.52,rear?.74:2.):band<5.5?vec3(47.,118.,430.)/215.:vec3(41.,104.,140.)/215.;
           vec3 separation=abs(channels-across);
@@ -1019,11 +1067,11 @@ export const hullIntersection=`
           float contrast=groove*shoulder*min(1.,width/blur);
           rubber=mix(rubber,rubber*.21,contrast);
         }
-        if(band>0.&&band<=4.&&cap>.0){
-          float sidewall=(length(radial)-rimRadius)/max(.02,radius-rimRadius);
-          float label=1.-smoothstep(.045,.11,abs(abs(sidewall-.56)-.157));
-          vec3 ink=band>3.5?vec3(.015,.23,.83):band>2.5?vec3(.71,.72,.68):band>1.5?vec3(.91,.59,.03):vec3(.89,.03,.05);
-          rubber+=.33*ink*label*cap;
+        if(band>0.&&band<=4.&&cap>0.&&depth*side>0.){
+          float footprint=2.*pixelSize.y*distanceToEye/(projection[1][1]*max(.18,facing));
+          float label=compoundBand(length(radial),radius,rimRadius,max(.0001,footprint));
+          vec3 ink=band>3.5?vec3(.0185,.262,.913):band>2.5?vec3(.768,.776,.716):band>1.5?vec3(1.,.61,.0296):vec3(1.,.0343,.0497);
+          rubber=mix(rubber,.33*ink,label*cap);
         }
         mud=mix(vec3(.172,.117,.068),vec3(.064,.039,.021),moisture);
         rubber=mix(rubber,.49*mud,dirt*mix(.93,.64,cap)*smoothstep(.93,1.06,reach));
@@ -1174,13 +1222,7 @@ export const hullIntersection=`
       if(lamp.w<=0.)return finish;
       float power=(side==0?mod(hull.headHeight.z,4096.):floor(hull.headHeight.z/4096.))/4095.;
       vec3 profile=lensProfile(hull.headHeight[side]);
-      float rise=0.;
-      if(lamp.y<0.){
-        float shape=floor(-lamp.y/4096.);
-        rise=(mod(shape,128.)-64.)*.002;
-        profile.z=floor(shape/128.)*.002;
-        lamp.y=mod(-lamp.y,4096.)*.0005;
-      }
+      float rise=sweepLamp(lamp,profile.z);
       vec3 axis=lensSurface(lamp,vec3(profile.xy,-1.),start,dir);
       float angle=-dot(axis,dir);
       if(angle<=.09)return finish;
@@ -1189,10 +1231,7 @@ export const hullIntersection=`
       if(travel<=0.||alignment<=0.)return finish;
       float diffusion=min(.1,travel*cone)+.003*travel;
       vec2 radii=vec2(lamp.w,profile.z);
-      vec2 offset=start.xy+travel*dir.xy-lamp.xy;
-      offset.y-=rise*clamp(offset.x/lamp.w,-1.,1.);
-      offset/=radii+.55*diffusion;
-      float glow=1.-smoothstep(.45,1.27,dot(offset,offset));
+      float glow=beamCoverage(start.xy+travel*dir.xy-lamp.xy,radii,rise,diffusion);
       glow*=alignment*smoothstep(.28,.8,angle)*radii.y/(radii.y+.7*diffusion);
       if(hull.headHeight[side]<0.){
         vec2 beam=dir.xy/dir.z;

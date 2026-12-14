@@ -286,7 +286,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
   }
   if(surface){
     studio.background=new THREE.Color(0)
-    const layerTarget=new THREE.WebGLRenderTarget(2,4,{depthBuffer:false})
+    const layerTarget=new THREE.WebGLRenderTarget(2,7,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
@@ -302,6 +302,35 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           return gl_FragCoord.y>2.?shade:interval.x-.4;
         }
         void main(){
+          if(gl_FragCoord.y>6.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
+            vec4 centers=vec4(-.471,-.153,.158,.425)*.1275;
+            float code=${window.modules.roadChannels(37,true,.1275,'road').pattern}.*128.+51.;
+            vec3 hit=vec3(centers.x,centers.w,centers.y)*side;
+            gl_FragColor=vec4(roadTread(code,hit.x*side,.1275,.010,0.),roadTread(code,hit.y*side,.1275,.010,0.),
+                              roadTread(code,hit.z*side,.1275,.010,1.),roadTread(code,-hit.x*side,.1275,.001,0.));
+            return;
+          }
+          if(gl_FragCoord.y>5.){
+            bool legacy=gl_FragCoord.x>1.;
+            float radius=legacy?.33:.36,rim=legacy?.1651:.2286;
+            float inner=legacy?.21375:.26722,outer=legacy?.27535:.31538;
+            gl_FragColor=vec4(compoundBand(inner,radius,rim,.001),compoundBand((inner+outer)*.5,radius,rim,.001),
+                              compoundBand(outer,radius,rim,.001),compoundBand(outer,radius,rim,.0102));
+            return;
+          }
+          if(gl_FragCoord.y>4.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
+            vec4 lamp=vec4(.75*side,-(1500.+4096.*(64.+35.*side+128.*15.)),-2.,.12);
+            float height=.078;
+            float rise=sweepLamp(lamp,height);
+            vec2 radii=vec2(lamp.w,height);
+            vec2 outer=vec2(side*.822,.792)-lamp.xy;
+            vec2 inner=vec2(side*.678,.708)-lamp.xy;
+            gl_FragColor=vec4(beamCoverage(outer,radii,rise,0.),beamCoverage(outer*vec2(1.,-1.),radii,rise,0.),
+                              beamCoverage(inner,radii,rise,0.),beamCoverage(vec2(0.,.042),radii,rise,0.));
+            return;
+          }
           if(gl_FragCoord.y>3.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             vec4 lamp=vec4(side*.615,1664.+4096.*(45.+64.*39.),2310.+4096.*(40.+64.*49.),-.201);
@@ -342,14 +371,17 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     layerSheet.frustumCulled=false
     layerScene.add(layerSheet)
     try{
-      const data=new Uint8Array(32)
+      const data=new Uint8Array(56)
       renderer.setRenderTarget(layerTarget)
       renderer.render(layerScene,camera)
-      renderer.readRenderTargetPixels(layerTarget,0,0,2,4,data)
+      renderer.readRenderTargetPixels(layerTarget,0,0,2,7,data)
       result.layerOrder=Array.from(data.subarray(0,8))
       result.archDepth=Array.from(data.subarray(8,16))
       result.archEdge=Array.from(data.subarray(16,24))
-      result.lampRings=Array.from(data.subarray(24))
+      result.lampRings=Array.from(data.subarray(24,32))
+      result.sweptBeams=Array.from(data.subarray(32,40))
+      result.tyreRings=Array.from(data.subarray(40,48))
+      result.roadTread=Array.from(data.subarray(48))
     }finally{
       renderer.setRenderTarget(null)
       layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
@@ -2698,6 +2730,11 @@ function unpackAxle(Vector3,packed){
   return axis
 }
 
+function reflectedWidth(code){
+  if(code>1)return Math.fround(code)%128*.0025
+  return code<0?-Math.fround(code)%2048/4096:code
+}
+
 async function checkOpenings(){
   mockCanvas()
   const THREE=await import('three')
@@ -2715,7 +2752,8 @@ async function checkOpenings(){
   camera.position.set(5,.65,0);camera.lookAt(0,.1,0);camera.updateMatrixWorld()
   const low=process.argv.includes('--rival')
   const report=[]
-  for(const [id,front,rear,frontLiner,rearLiner] of [[34,.375,.393,.535,.558],[33,.387,.394,.465,.536],[6,.387,.387],[38,.329,.348,.456,.456]]){
+  const gt3=cars.find(car=>car.id===33).wheels.map(wheel=>wheel[2]+.034)
+  for(const [id,front,rear,frontLiner,rearLiner] of [[34,.375,.393,.535,.558],[33,...gt3,.465,.536],[6,.387,.387],[38,.329,.348,.456,.456]]){
     const car=cars.find(item=>item.id===id),rig=vehicle(car,car.color,low)
     const paint=new THREE.MeshStandardMaterial(),shader={uniforms:{},vertexShader:'',fragmentShader:''}
     const probe=paintProbe(renderer,{root:new THREE.Group(),finish:[paint]},2,[rig])
@@ -2760,7 +2798,8 @@ async function checkOpenings(){
           }
           assert.equal(last,0,'Wheel-well shading should end before the broad paint surface')
         }
-        const halfWidth=hull.axes[index].w<0?-hull.axes[index].w%2048/4096:hull.axes[index].w
+        const halfWidth=reflectedWidth(hull.axes[index].w)
+        assert.ok(Math.abs(halfWidth-observed.w)<.000125,'Reflections must agree on tyre width')
         const side=Math.sign(mount.position.x)
         for(const level of [.15,.2,.25,.3])for(const edge of [-1,1]){
           const radialRise=Math.max(0,level-radius)
@@ -2907,7 +2946,7 @@ async function checkPose(){
         const channels=[64,2048,65536].map(factor=>(Math.floor(-packedRim/factor)%32/31)**2)
         caliper.material.color.toArray().forEach((value,channel)=>assert.ok(Math.abs(channels[channel]-value)<.033,'Caliper enamel should match the model'))
       }
-      const halfWidth=width<0?-width%2048/4096:width
+      const halfWidth=reflectedWidth(width)
       const packed=Math.fround(hub.w)
       assert.ok(packed>1&&packed<4096,'Normal camber requires the contact plane without any pressure loss')
       const radius=packed/4096,depth=radius*Math.sqrt(1-sine*sine)+halfWidth*Math.abs(sine)
@@ -3118,11 +3157,20 @@ async function checkLamps(){
   const {deformation}=await import('./crumple.js')
   const {lampPower}=await import('./scrape.js')
   const {headLamps,tailLamps,reflectionHulls}=await import('./reflection-hulls.js')
+  const {roadPatterns}=await import('./roadTyre.js')
+  assert.ok(roadPatterns.length<=16)
+  const treads=new Set()
+  let treadsChecked=0
   mockCanvas()
   const {vehicle,dispose}=await import('./models.js')
   const camera=new PerspectiveCamera()
-  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,openings=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0,rings=0,swept=0
+  const beamReport=[]
+  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,openings=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0,rings=0,swept=0,tyreRings=0
   for(const low of [true,false])for(const car of cars){
+    if(process.argv.includes('--rival')&&!low)continue
+    if(process.argv.includes('--bands')&&![1,2,4].includes(car.id))continue
+    if(process.argv.includes('--treads')&&![33,34,36,37,38,51].includes(car.id))continue
+    if(process.argv.includes('--sweeps')&&![34,38,48,50].includes(car.id))continue
     if(process.argv.includes('--rings')&&![28,33,34,36].includes(car.id))continue
     const rig=vehicle(car,car.color,low)
     const damage=deformation(rig.body,car),key=car.name+(low?' rival':' player')
@@ -3235,6 +3283,23 @@ async function checkLamps(){
     }
     verify(pristine)
     if([34,38,48,50].includes(car.id))assert.ok(headlamps.every(lamp=>lamp.y<0),key+' swept headlight shape')
+    if(process.argv.includes('--sweeps')){
+      const {lens,lamps,heights}=headLamps(rig.body),point=new Vector3()
+      const vertices=lens.geometry.attributes.position
+      let samples=0,prior=0,fitted=0
+      for(let index=0;index<vertices.count;index++){
+        point.fromBufferAttribute(vertices,index).applyMatrix4(lens.matrix)
+        const side=Number(point.x>0),center=lamps[side],code=-Math.fround(headlamps[side].y)
+        const across=(point.x-center.x)/center.w,vertical=point.y-center.y
+        if(Math.abs(across)>1.001||Math.abs(vertical)>heights.getComponent(side)+.01||point.z>=center.z*.65)continue
+        const rise=(Math.floor(code/4096)%128-64)*.002
+        prior+=vertical*vertical
+        fitted+=(point.y-code%4096*.0005-across*rise)**2
+        samples++
+      }
+      assert.ok(samples>100&&fitted<prior*.4,key+' lens sweep should reduce vertical residuals')
+      beamReport.push({key,samples,flatRmsMM:Math.sqrt(prior/samples)*1000,fittedRmsMM:Math.sqrt(fitted/samples)*1000})
+    }
     swept+=headlamps.filter(lamp=>lamp.y<0).length
     if([28,34,36].includes(car.id))assert.ok(lamps[0].w<0&&lamps[2].w<0,key+' annular taillights')
     if(car.id===33)assert.ok(lamps.every(lamp=>lamp.w>=0),key+' continuous light bar')
@@ -3252,7 +3317,7 @@ async function checkLamps(){
       rig.animate(0,0,true);profile.update(camera)
     }
     const {brakeGlow,hubs,axes,rotation,translation,wing}=profile.uniforms.vehicleHulls.value[0]
-    if(!low&&[1,2,4].includes(car.id)){
+    if([1,2,4].includes(car.id)){
       const mode=wetTyre=>{
         rig.animate(0,0,false,Array.from({length:4},()=>({wetTyre,water:1,dirt:.5})))
         profile.update(camera)
@@ -3284,19 +3349,57 @@ async function checkLamps(){
       wings++
     }
     const mounts=hubs.map(hub=>rig.root.children.find(part=>part.isGroup&&Math.abs(part.position.z-hub.z)<.01&&Math.abs(part.position.x-hub.x)<.01))
-    if(!low){
+    if([1,2,4].includes(car.id))hubs.forEach((hub,index)=>{
+      const hull=profile.uniforms.vehicleHulls.value[0]
+      const stored=Math.fround(hub.z<0?hull.low.w:hull.high.w)
+      const rim=stored<0?-stored%64*.00635:stored
+      const badge=(rim+hub.w)*.5-.003,spacing=rim<.2?.055:.043
+      let measured
+      if(!low)mounts[index].traverse(part=>{
+        if(part.material?.userData.lettering)measured=part.material.userData.lettering.layout
+      })
+      const radius=car.wheels[hub.z<0?0:1][2]
+      const center=low?(mounts[index].userData.brakeFit.rim+radius)*.5-.003:measured.x
+      const height=low?(car.id===4?.055:.043):measured.y
+      for(const sign of [-1,1]){
+        const delta=badge-center+sign*.56*(spacing-height)
+        assert.ok(Math.abs(delta)<.0002,key+' reflected tyre band position '+delta)
+        tyreRings++
+      }
+    })
+    {
       const radii=hubs.map(hub=>hub.w)
       const footprint=mounts.map(mount=>{
         let state
         mount.traverse(part=>{if(part.material?.userData.footprint)state=part.material.userData})
         return state
       })
+      if(footprint.every(state=>Number.isInteger(state?.channels?.pattern))){
+        const original=axes.map(axis=>axis.w)
+        rig.animate(0,0,false,Array.from({length:4},()=>({water:1,dirt:.5,wear:1})))
+        profile.update(camera)
+        axes.forEach((axis,index)=>{
+          const code=Math.fround(axis.w),channels=footprint[index].channels
+          const pattern=Math.floor(code/128)%16
+          assert.equal(pattern,channels.pattern,key+' tyre pattern')
+          assert.equal(Math.floor(code/2048)%32,31,key+' wet road tyres')
+          assert.equal(Math.floor(code/65536)%32,16,key+' road tyre dirt')
+          assert.equal(Math.floor(code/2097152),7,key+' road tyre wear')
+          assert.ok(Math.abs(reflectedWidth(code)-channels.reach)<.000125,key+' road tyre span')
+          assert.deepEqual(roadPatterns[pattern].ribs,channels.centers,key+' asymmetric grooves')
+          treads.add(pattern)
+          treadsChecked++
+        })
+        rig.animate(0,0,true);profile.update(camera)
+        assert.deepEqual(axes.map(axis=>axis.w),original,key+' tyre wear reset')
+      }
       if(footprint.every(Boolean)){
         const pressures=[]
         footprint.forEach((state,index)=>{
           const pivot=mounts[index]
           const corner=(pivot.position.z>0?2:0)+(pivot.position.x>0?1:0)
-          pressures[corner]={pressureLoss:.84,rollingRadius:state.deflection.radius-.005*(index+1),contactLength:.18,load:3000,staticLoad:3000}
+          const radius=state.deflection?.radius??car.wheels?.[corner<2?0:1]?.[2]??radii[index]
+          pressures[corner]={pressureLoss:.84,rollingRadius:radius-.005*(index+1),contactLength:.18,load:3000,staticLoad:3000}
         })
         rig.animate(0,0,true,pressures)
         profile.update(camera)
@@ -3398,7 +3501,8 @@ async function checkLamps(){
     dispose(rig.root);models++
     if(front)headlights++
   }
-  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept})
+  if(beamReport.length)console.table(beamReport)
+  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,treadsChecked,patterns:treads.size})
 }
 
 async function checkOcclusion(){
@@ -3871,7 +3975,7 @@ async function run(){
   if(process.argv.includes('--resources'))return checkResourceLifecycle()
   if(process.argv.includes('--budget'))return checkBudget()
   if(process.argv.includes('--race-recovery'))return checkRaceRecovery()
-  if(process.argv.includes('--lamps')||process.argv.includes('--rings'))return checkLamps()
+  if(['--lamps','--rings','--sweeps','--bands','--treads'].some(mode=>process.argv.includes(mode)))return checkLamps()
   if(process.argv.includes('--timing'))return checkTiming()
   const bundle=await build({stdin:{resolveDir:__dirname,contents:`
     import * as THREE from 'three'
@@ -3882,8 +3986,9 @@ async function run(){
     import {rainReflections,paintProbe,roadWater} from './reflections.js'
     import {releaseContextResources,configureShowroomMirror,configureEnvironment} from './graphics-recovery.js'
     import {reflectionHulls,vehicleLayers} from './reflection-hulls.js'
+    import {roadChannels} from './roadTyre.js'
     import {wetGrip} from './tyres.js'
-    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
+    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,roadChannels,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
   `},bundle:true,write:false,target:'es2022'})
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
@@ -4113,6 +4218,9 @@ async function run(){
       assert.ok(result.archDepth.every((channel,index)=>Math.abs(channel/255-[.325,.375,.436,.375][index%4])<=1/255),'The wheel opening must clip both sides at the inner liner, sill edge and curved crown')
       assert.ok(result.archEdge.every((channel,index)=>Math.abs(channel-[255,255,248,0][index%4])<=1),'Grazing the sill must not open a bright seam inside the wheel arch')
       assert.deepEqual(result.lampRings,[0,255,0,255,0,255,0,255],'Both sides must retain the unlit lamp cores and the gap between rings')
+      assert.deepEqual(result.sweptBeams,[255,0,255,0,255,0,255,0],'Headlamp stripes must rise toward their respective outside edges')
+      assert.deepEqual(result.tyreRings,[255,0,255,85,255,0,255,85],'13 and 18 inch sidewall stripes should retain their spacing and subpixel coverage')
+      assert.ok(result.roadTread.every((value,index)=>Math.abs(value-[168,47,54,0][index%4])<=1),'Asymmetric road grooves must retain individual widths and fade with tyre wear')
       assert.ok(result.layerOrder.every((channel,index)=>Math.abs(channel-[64,191,0,128][index%4])<=1),'A partially covered vehicle edge should reveal the next surface without background leakage')
       for(const ratio of [1,1.35,2]){
         const {red,blue}=result['contact'+ratio]

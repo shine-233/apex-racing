@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {parsePadBackup,controllerReport,identifyBinding,pairPedals,poll,searchByControl,stablePedalPoint,storeProfile} from './controls.js'
+import {parsePadBackup,controllerReport,identifyBinding,pairPedals,pedalWarnings,poll,releaseWarnings,searchByControl,stablePedalPoint,storeProfile} from './controls.js'
 import {replayReport} from './pad-report-replay.mjs'
 
 const name='Custom analog'
@@ -8,6 +8,15 @@ const legacy={steer:'i00',center:0.2,steerLow:-0.6,steerHigh:0.8,dead:0,expo:1,
 const parsed=parsePadBackup(legacy,name)
 assert.equal(parsed.legacy,true)
 assert.equal(parsed.profile.hand,'-')
+assert.deepEqual(releaseWarnings(parsed.profile),[])
+const manualHand=parsePadBackup({...legacy,hand:'b0'},name).profile
+assert.match(releaseWarnings(manualHand)[0],/B0.*刹车、手刹无法同时松开/)
+assert.deepEqual(releaseWarnings(manualHand,true),[])
+assert.equal(pedalWarnings(manualHand,{axes:[0,0],buttons:[0]}),'')
+assert.match(pedalWarnings({...manualHand,throttle:'b0',throttleRange:{rest:0,full:1}},{axes:[],buttons:[0]}),/油门、刹车无法同时松开/)
+assert.deepEqual(releaseWarnings({throttle:'p2',brake:'n2'}),[])
+assert.match(releaseWarnings({throttle:'f2',brake:'r2'})[0],/A2.*油门、刹车无法同时松开/)
+assert.deepEqual(releaseWarnings({throttle:'f2',brake:'r2',throttleRange:{rest:0.5,full:1},brakeRange:{rest:0.5,full:1}}),[])
 assert.equal(parsePadBackup({...legacy,throttle:'b00',brake:'b6'},name).profile.hand,'-')
 assert.equal(parsePadBackup({...legacy,brake:'b6'},name).profile.hand,'b0')
 for(const hand of ['b0','b9','-'])assert.equal(parsePadBackup({...legacy,hand},name).profile.hand,hand)
@@ -312,6 +321,34 @@ try{
     assert.equal(heldSearch([dual],615)?.candidate,dual)
   }
   console.log('A mirrored HID axis cannot bypass a calibrated trigger hold or release during device selection')
+  for(const [rest,full] of [[0.21,0.85],[0.91,0.17]])for(const start of [NaN,rest,rest+(full-rest)*0.12]){
+    const entry={key:'mirrored',slot:2,index:1,pad:{axes:[-1],buttons:[start]}}
+    const notices=[]
+    const search=searchByControl([entry],0,text=>notices.push(text),()=>({throttle:'b0',throttleRange:{rest,full}}))
+    const sample=(time,axis,button)=>{
+      entry.pad.axes[0]=axis;entry.pad.buttons[0]=button
+      return search([entry],time)
+    }
+    if(start===rest)assert.equal(sample(10,-1,NaN),undefined)
+    for(const time of [15,100,165,210])assert.equal(sample(time,1,full),undefined)
+    for(const time of [230,270])assert.equal(sample(time,-1,full),undefined)
+    assert.match(notices.at(-1),/B0 扳机尚未松开/)
+    for(const time of [280,314,315])assert.equal(sample(time,-1,rest),undefined)
+    assert.match(notices.at(-1),/扳机已松开/)
+    for(const time of [340,440,550,660])assert.equal(sample(time,1,full),undefined)
+    assert.equal(sample(690,-1,rest),undefined)
+    assert.equal(sample(725,-1,rest)?.candidate,entry)
+  }
+  console.log('A mirrored axis waits for a stable release after a missing or partially pressed calibrated trigger')
+  const thresholdPad={key:'edge',slot:1,index:0,pad:{axes:[],buttons:[0.02]}}
+  const thresholdSearch=searchByControl([thresholdPad],0,null,()=>({brake:'b0',brakeRange:{rest:0,full:1}}))
+  const triggerAt=(time,value)=>{thresholdPad.pad.buttons[0]=value;return thresholdSearch([thresholdPad],time)}
+  for(const time of [10,120,240,360])assert.equal(triggerAt(time,1),undefined)
+  for(const time of [370,405,440])assert.equal(triggerAt(time,0.03),undefined)
+  assert.equal(triggerAt(450,0.029),undefined)
+  assert.equal(triggerAt(484,0.029),undefined)
+  assert.equal(triggerAt(485,0.029)?.candidate,thresholdPad)
+  console.log('Calibrated trigger release must remain strictly below 3% for 35 ms regardless of the initial offset')
   for(const [mode,rest,full] of [['p',0.42,0.52],['n',0.54,0.43],['f',0.68,0.58],['r',0.34,0.46]]){
     const value=position=>mode==='p'?position:mode==='n'?-position:mode==='f'?2*position-1:1-2*position
     const axis={key:'short',slot:1,index:1,pad:{axes:[value(full)],buttons:[]}}
@@ -402,6 +439,22 @@ try{
     primary.axes[0]=1;assert.equal(bootFrame().steer,-firstDirection)
   }
   console.log('Cold start matches unique HID layouts in reversed and delayed port order, with ambiguous layouts retaining port order')
+  for(const slot of [3,4]){
+    const id='Sequential plug-in '+slot
+    const controller={index:0,id,connected:true,mapping:'',axes:[0],buttons:[0]}
+    const layout={axes:1,buttons:1,mapping:''}
+    const expectedKey=`apex5.pad.slot${slot}.${id}`
+    storage.set(expectedKey,{layout,steer:'i0',dead:0,expo:1})
+    const session=await import('./controls.js?sequential-'+slot)
+    pads.splice(0,pads.length,controller)
+    const readSingle=()=>{now+=40;return session.poll(()=>{})}
+    readSingle();readSingle();controller.axes[0]=1
+    assert.equal(readSingle().steer,-1)
+    assert(session.storeProfile())
+    assert.equal(storage.get(expectedKey).expo,1)
+    assert(!storage.has('apex5.pad.'+id))
+  }
+  console.log('A lone controller with a unique layout restores its third or fourth calibration slot on a fresh start')
   for(const shared of [false,true]){
     const id='Multiple firmware modes '+shared
     const controller={index:0,id,connected:true,mapping:'',axes:[0],buttons:[0]}
@@ -418,6 +471,29 @@ try{
     assert.equal(readMode().steer,shared?1:-1)
   }
   console.log('An alternate firmware layout restores the matching profile while ambiguous saved modes keep slot order')
+  const chainSession=await import('./controls.js?firmware-chain')
+  const chainFrame=()=>{now+=40;return chainSession.poll(()=>{})}
+  const orders=[[1,4,3,2],[2,1,4,3],[3,4,2,1],[4,3,2,1]]
+  for(const order of orders){
+    const id='Linked firmware '+order.join('')
+    const devices=order.map((slot,index)=>{
+      const key=slot===1?'pad.'+id:`pad.slot${slot}.${id}`
+      const layout={axes:slot,buttons:1,mapping:''}
+      storage.set('apex5.'+key,{layout,steer:'a0',dead:0,expo:1})
+      if(slot<4){
+        const alternate='apex5.pad.layout.'+JSON.stringify([key,slot+1,1,''])
+        storage.set(alternate,{layout:{...layout,axes:slot+1},steer:'i0',dead:0,expo:1})
+      }
+      return {index,id,connected:true,mapping:'',axes:Array(slot).fill(0),buttons:[0]}
+    })
+    pads.splice(0,pads.length,...devices)
+    for(const current of devices){
+      chainFrame();chainFrame();current.axes[0]=1
+      assert.equal(chainFrame().steer,1,`order ${order} at port ${current.index}`)
+      current.connected=false
+    }
+  }
+  console.log('Four controllers with interlocking firmware layouts resolve uniquely regardless of port order')
 }finally{
   for(const [key,descriptor] of original){
     if(descriptor)Object.defineProperty(globalThis,key,descriptor)

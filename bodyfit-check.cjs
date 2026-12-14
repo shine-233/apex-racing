@@ -114,10 +114,209 @@ function fixedWing(parent,car,report,Vector3,Raycaster){
   }
 }
 
-function rearWing(parent,car,report,Vector3){
-  const {update}=parent.userData.formulaWing
+function touringSpoiler(parent,report,Vector3,Raycaster){
+  const {spoiler,deploy}=parent.userData
+  const pins=spoiler.children.filter(mesh=>mesh.name==='touring-spoiler-pin')
+  const rods=parent.getObjectByName('touring-spoiler-jacks').children
+  const deck=parent.getObjectByName('touring-underwing')
+  const recess=parent.getObjectByName('touring-recess')
+  const ray=new Raycaster(),point=new Vector3(),tip=new Vector3()
+  assert.equal(pins.length,2)
+  assert.equal(rods.length,2)
+  const foot=rods.map(rod=>new Vector3(0,-.5,0).applyMatrix4(rod.matrixWorld))
+  const origin=spoiler.position.clone()
+  const {position}=deck.geometry.attributes
+  for(let step=12;step>=0;step--){
+    deploy(step/12)
+    parent.updateMatrixWorld(true)
+    assert.ok(Math.abs(spoiler.position.y-origin.y-.104*step/12)<1e-6,'Touring spoiler travel')
+    for(const [index,rod] of rods.entries()){
+      assert.ok(point.set(0,-.5,0).applyMatrix4(rod.matrixWorld).distanceTo(foot[index])<1e-6,'Touring base movement')
+      tip.setFromMatrixPosition(pins[index].matrixWorld)
+      assert.ok(point.set(0,.5,0).applyMatrix4(rod.matrixWorld).distanceTo(tip)<1e-6,'Touring pin movement')
+      assert.ok(rod.scale.y>.004&&rod.scale.y<.149,'Touring strut stroke')
+      ray.ray.direction.set(0,1,0).applyQuaternion(spoiler.quaternion)
+      ray.ray.origin.copy(tip)
+      const hit=ray.intersectObject(deck,false)[0]
+      assert.ok(hit&&Math.abs(hit.distance-.007)<.0001,'Touring strut to spoiler joint')
+      report.touringActuators=(report.touringActuators??0)+1
+    }
+    ray.ray.direction.set(0,-1,0)
+    for(let index=0;index<position.count;index+=3){
+      point.fromBufferAttribute(position,index).applyMatrix4(deck.matrixWorld)
+      ray.ray.origin.copy(point);ray.ray.origin.y+=.02
+      const hit=ray.intersectObject(recess,false)[0]
+      if(!hit)continue
+      const clearance=hit.distance-.02
+      assert.ok(clearance>.002,'Touring recessed panel clearance')
+      report.touringGapMm=Math.min(report.touringGapMm??Infinity,Math.round(clearance*10000)/10)
+      report.touringSamples=(report.touringSamples??0)+1
+    }
+  }
+  assert.ok(report.touringSamples>position.count,'Touring sampled contact area')
+}
+
+function porscheWing(parent,car,report,Vector3,Raycaster){
+  const main=parent.getObjectByName('gt3-main-wing')
+  const plates=parent.children.filter(mesh=>mesh.name==='gt3-wing-plate')
+  const point=new Vector3(),target=new Vector3(),ray=new Raycaster()
+  const vertex=(mesh,index)=>point.fromBufferAttribute(mesh.geometry.attributes.position,index).applyMatrix4(mesh.matrixWorld)
+  const gap=(braking=false)=>{
+    ray.ray.direction.set(Math.sign(point.x),0,0)
+    ray.ray.origin.copy(point).addScaledVector(ray.ray.direction,-.05)
+    const contacts=ray.intersectObjects(plates,false)
+    if(!contacts.length&&braking&&point.y>1.303){
+      const closest=Math.min(...plates.map(mesh=>Math.abs(mesh.geometry.attributes.position.getX(0))))
+      report.porscheRaisedTips=(report.porscheRaisedTips??0)+1
+      return [closest-Math.abs(point.x)]
+    }
+    assert.ok(contacts.length>=2,`${car.name} incomplete endplate at ${point.toArray()}`)
+    return [contacts[0].distance-.05,contacts.at(-1).distance-.05]
+  }
+  assert.equal(plates.length,4)
+  const stride=main.geometry.index.array[2]-1
+  for(let row=0;row<main.geometry.attributes.position.count;row+=stride)for(const edge of [0,stride-1]){
+    vertex(main,row+edge)
+    const [inner,outer]=gap()
+    assert.ok(inner<0&&outer>0,`${car.name} main wing tip`)
+    report.porscheTips=(report.porscheTips??0)+1
+  }
+  if(car.id!==33)return
+  const {flap,updateStrut}=parent.userData
+  const parts=(group,name)=>group.children.filter(mesh=>mesh.name==='rs-wing-'+name)
+  const struts=parent.getObjectByName('GT3 RS wing actuators')
+  const rods=parts(struts,'rod'),cylinders=parts(struts,'cylinder'),links=parts(flap,'link')
+  const caps=parts(flap,'cap'),pivots=parts(parent,'pivot')
+  for(const parts of [rods,cylinders,links,caps,pivots])assert.equal(parts.length,2)
+  for(const pivot of pivots){
+    const box=pivot.geometry.boundingBox
+    box.getCenter(point).applyMatrix4(pivot.matrixWorld)
+    assert.ok(Math.hypot(point.y-flap.position.y,point.z-flap.position.z)<1e-6,`${car.name} wing pivot`)
+  }
+  const endpoint=(mesh,end,vector)=>vector.set(0,end*.5,0).applyMatrix4(mesh.matrixWorld)
+  for(const step of [-1,-.875,-.75,-.625,-.5,-.375,-.25,-.125,.125,.25,.375,.5,.625,.75,.875,1,0]){
+    flap.rotation.x=step*(step<0?.48:.35)
+    updateStrut(flap.rotation.x)
+    parent.updateMatrixWorld(true)
+    for(const [index,cap] of caps.entries()){
+      for(let cursor=0;cursor<cap.geometry.attributes.position.count;cursor++){
+        vertex(cap,cursor)
+        const [inner]=gap(step<0)
+        assert.ok(inner>.0049&&inner<.0051,`${car.name} moving wing gap ${inner}`)
+        report.porscheMovingTips=(report.porscheMovingTips??0)+1
+      }
+      const link=links[index],rod=rods[index],barrel=cylinders[index]
+      endpoint(link,-1,point)
+      assert.ok(Math.hypot(point.y-flap.position.y,point.z-flap.position.z)<1e-6,`${car.name} actuator pivot`)
+      assert.ok(endpoint(link,1,point).distanceTo(endpoint(rod,1,target))<1e-6,`${car.name} actuator joint`)
+      assert.ok(endpoint(barrel,1,point).distanceTo(endpoint(rod,-1,target))<1e-6,`${car.name} hydraulic travel`)
+      assert.ok(rod.scale.y>.001&&rod.scale.y<barrel.scale.y,`${car.name} piston stroke`)
+      report.porscheActuators=(report.porscheActuators??0)+1
+    }
+  }
+}
+
+function frontDeflectors(parent,car,report,Vector3){
+  if(report.low)return
+  const point=new Vector3(),[,width,radius]=car.wheels[0]
+  for(const [index,upright] of parent.userData.suspension.uprights.entries()){
+    const parts=upright.children.filter(mesh=>mesh.name.startsWith('wheel-deflector'))
+    assert.equal(parts.length,index<2&&car.id!==4?16:0,`${car.name} deflector pieces`)
+    for(const mesh of parts){
+      const {position}=mesh.geometry.attributes
+      for(let vertex=0;vertex<position.count;vertex++){
+        point.fromBufferAttribute(position,vertex).applyMatrix4(mesh.matrix)
+        const lateral=Math.max(0,Math.abs(point.x)-width*.5)
+        const radial=Math.max(0,Math.hypot(point.y,point.z)-radius)
+        const clearance=Math.hypot(lateral,radial)
+        if(mesh.name==='wheel-deflector-seat')assert.ok(Math.hypot(point.y,point.z)<.202,`${car.name} mount inside wheel barrel`)
+        else{
+          assert.ok(clearance>.015,`${car.name} front deflector clearance ${clearance}`)
+          report.deflectorMm=Math.min(report.deflectorMm??Infinity,Math.round(clearance*10000)/10)
+        }
+        report.deflectorSamples=(report.deflectorSamples??0)+1
+      }
+    }
+  }
+}
+
+function airbox(parent,car,report,Vector3,Raycaster){
+  const columns=report.low?20:64
+  const point=new Vector3(),other=new Vector3()
+  const ring=(name,edge,column,target)=>{
+    const mesh=parent.getObjectByName('airbox-'+name),position=mesh.geometry.attributes.position
+    return target.fromBufferAttribute(position,column+(position.count-columns)*edge).applyMatrix4(mesh.matrixWorld)
+  }
+  for(let column=0;column<columns;column++){
+    for(const [first,start,second,end] of [['rim',0,'throat',0],['rim',1,'cowl',0],['throat',1,'screen',1]]){
+      ring(first,start,column,point);ring(second,end,column,other)
+      assert.ok(point.distanceTo(other)<1e-6,`${car.name} ${first} and ${second} seam`)
+      report.airboxJoints=(report.airboxJoints??0)+1
+    }
+    ring('throat',1,column,point);ring('throat',0,column,other)
+    assert.ok(point.z-other.z>.075,`${car.name} airbox depth`)
+  }
+  if(report.low)return
+  const {helmet}=parent.userData
+  const surfaces=parent.children.filter(mesh=>mesh.name.startsWith('airbox-')||mesh.name==='halo-tube')
+  const ray=new Raycaster()
+  ray.ray.origin.copy(helmet.position)
+  for(const turn of [-.182,-.091,0,.091,.182]){
+    helmet.rotation.set(0,-turn,-turn*.271)
+    helmet.updateMatrixWorld(true)
+    for(const mesh of surfaces){
+      const {position}=mesh.geometry.attributes
+      const step=mesh.name==='halo-tube'?4:mesh.name==='airbox-rim'?16:67
+      for(let index=0;index<position.count;index+=step){
+        point.fromBufferAttribute(position,index).applyMatrix4(mesh.matrixWorld)
+        ray.ray.direction.subVectors(point,helmet.position).normalize()
+        const shell=ray.intersectObject(helmet,true).at(-1)
+        if(!shell)continue
+        const gap=point.distanceTo(helmet.position)-shell.distance
+        assert.ok(gap>.008,`${car.name} ${mesh.name} to helmet ${gap}`)
+        report.airboxHelmetMm=Math.min(report.airboxHelmetMm??Infinity,Math.round(gap*10000)/10)
+        report.airboxSightlines=(report.airboxSightlines??0)+1
+      }
+    }
+  }
+  helmet.rotation.set(0,0,0)
+  helmet.updateMatrixWorld(true)
+}
+
+function rearWing(parent,car,report,Vector3,Raycaster){
+  const {update,hinge}=parent.userData.formulaWing
   const columns=report.low?10:28,rows=report.low?13:53
   const vector=new Vector3()
+  const plates=parent.children.filter(mesh=>mesh.name==='rear-endplate')
+  const pins=parent.children.filter(mesh=>mesh.name==='rear-axle')
+  const caps=hinge.children.filter(mesh=>mesh.name==='rear-cap')
+  assert.equal(plates.length,2)
+  assert.equal(pins.length,2)
+  assert.equal(caps.length,2)
+  const lateral=new Raycaster()
+  const tipDistance=point=>{
+    lateral.ray.direction.set(Math.sign(point.x),0,0)
+    lateral.ray.origin.copy(point).addScaledVector(lateral.ray.direction,-.04)
+    const hit=lateral.intersectObjects(plates,false)[0]
+    assert.ok(hit,`${car.name} rear wing tip ${point.toArray()}`)
+    return hit.distance-.04
+  }
+  const main=parent.getObjectByName('rear-foil')
+  for(const row of [0,rows-1])for(let column=0;column<columns;column++){
+    vector.fromBufferAttribute(main.geometry.attributes.position,row*columns+column).applyMatrix4(main.matrixWorld)
+    const clearance=tipDistance(vector)
+    assert.ok(clearance<=.0001&&clearance>-.0061,`${car.name} main wing to plate ${clearance}`)
+    report.rearTips=(report.rearTips??0)+1
+  }
+  for(const [index,pin] of pins.entries()){
+    const offset=pin.position.clone().sub(hinge.position)
+    assert.ok(Math.abs(offset.y)+Math.abs(offset.z)<1e-6,`${car.name} wing hinge alignment`)
+    const spindle=pin.geometry.parameters.height
+    lateral.ray.direction.set(Math.sign(offset.x),0,0)
+    lateral.ray.origin.copy(pin.position).addScaledVector(lateral.ray.direction,-spindle/2)
+    const hit=lateral.intersectObject(caps[index],false)[0]
+    assert.ok(hit&&hit.distance<spindle,`${car.name} pin through cap`)
+  }
   const profile=(name,face)=>{
     const mesh=parent.getObjectByName(name),position=mesh.geometry.attributes.position
     assert.equal(position.count,rows*columns)
@@ -145,6 +344,16 @@ function rearWing(parent,car,report,Vector3){
   for(let step=12;step>=0;step--){
     update(step/12)
     parent.updateMatrixWorld(true)
+    for(const cap of caps){
+      const position=cap.geometry.attributes.position
+      for(let index=0;index<position.count;index++){
+        vector.fromBufferAttribute(position,index).applyMatrix4(cap.matrixWorld)
+        const clearance=tipDistance(vector)
+        assert.ok(clearance>.003&&clearance<.009,`${car.name} flap to plate ${clearance}`)
+        report.movingTips=(report.movingTips??0)+1
+        report.rearSideMm=Math.min(report.rearSideMm??Infinity,Math.round(clearance*10000)/10)
+      }
+    }
     const flap=profile('rear-flap',-1)
     for(const [row,bottom] of fixed.entries()){
       const top=flap[row]
@@ -155,6 +364,85 @@ function rearWing(parent,car,report,Vector3){
         assert.ok(gap>0.001,`${car.name} rear wing travel ${step} row ${row} gap ${gap}`)
         report.minRearSlotMm=Math.min(report.minRearSlotMm??Infinity,Math.round(gap*10000)/10)
         report.rearSamples++
+      }
+    }
+  }
+}
+
+function historicWing(parent,car,report,Vector3,Raycaster){
+  const surfaces=name=>parent.children.filter(mesh=>mesh.userData.wingSection===name)
+  const stride=mesh=>mesh.geometry.index.array[2]-1
+  const ray=new Raycaster(),point=new Vector3()
+  const vertex=(mesh,index)=>point.fromBufferAttribute(mesh.geometry.attributes.position,index).applyMatrix4(mesh.matrixWorld)
+  for(const end of ['front','rear']){
+    const plates=surfaces(end+'-plate')
+    const bottom=surfaces(end+'-main-upper')
+    const top=surfaces(end+'-flap-lower')
+    assert.equal(plates.length,2)
+    assert.equal(bottom.length,1)
+    assert.equal(top.length,end==='rear'?1:car.id===3?2:0)
+    for(const part of ['main','flap'])for(const face of ['lower','upper']){
+      const skins=surfaces(`${end}-${part}-${face}`)
+      assert.equal(skins.length,part==='main'?1:top.length)
+      for(const mesh of skins){
+        const columns=stride(mesh)
+        for(const edge of skins.length===1?[0,columns-1]:[columns-1]){
+          for(let index=edge;index<mesh.geometry.attributes.position.count;index+=columns){
+            vertex(mesh,index)
+            const side=Math.sign(point.x)
+            ray.ray.direction.set(-side,0,0)
+            ray.ray.origin.copy(point).addScaledVector(ray.ray.direction,-.05)
+            const hit=ray.intersectObjects(plates,false)[0]
+            assert.ok(hit&&Math.abs(hit.distance-.05)<1e-6,`${car.name} exposed ${end} ${part} ${face} at ${point.toArray()}`)
+            report.historicTips=(report.historicTips??0)+1
+          }
+        }
+      }
+    }
+    ray.ray.direction.set(0,-1,0)
+    for(const flap of top){
+      const columns=stride(flap)
+      for(let column=1;column<columns-1;column++){
+        let samples=0
+        for(let index=column;index<flap.geometry.attributes.position.count;index+=columns){
+          ray.ray.origin.copy(vertex(flap,index)).addScaledVector(ray.ray.direction,-.05)
+          const hit=ray.intersectObjects(bottom,false)[0]
+          if(!hit)break
+          const gap=hit.distance-.05
+          assert.ok(gap>.001,`${car.name} ${end} slot ${gap}`)
+          report.historicSlotMm=Math.min(report.historicSlotMm??Infinity,Math.round(gap*10000)/10)
+          report.historicSamples=(report.historicSamples??0)+1
+          samples++
+        }
+        assert.ok(samples>0,`${car.name} ${end} overlap`)
+      }
+    }
+    if(end==='rear'){
+      const lips=surfaces('rear-lip')
+      assert.equal(lips.length,report.low?0:1)
+      for(const lip of lips){
+        const count=lip.geometry.attributes.position.count,halfSpan=Math.abs(vertex(lip,0).x)
+        for(let index=0;index<count;index++){
+          ray.ray.origin.copy(vertex(lip,index)).addScaledVector(ray.ray.direction,-.05)
+          if(Math.abs(point.x)>halfSpan-.001)continue
+          const hit=ray.intersectObjects(top,false)[0]
+          assert.ok(hit&&hit.distance<.049,`${car.name} rear lip to flap`)
+          report.historicLipMm=Math.min(report.historicLipMm??Infinity,Math.round((.05-hit.distance)*10000)/10)
+          report.historicLipSamples=(report.historicLipSamples??0)+1
+        }
+      }
+      continue
+    }
+    const links=surfaces('front-link')
+    assert.equal(links.length,car.id===3&&!report.low?6:0)
+    for(const link of links){
+      const columns=stride(link),last=link.geometry.attributes.position.count-columns
+      for(const [name,offset] of [['main',0],['flap',last]])for(let column=0;column<columns;column++){
+        ray.ray.origin.copy(vertex(link,offset+column)).addScaledVector(ray.ray.direction,-.05)
+        const ceiling=ray.intersectObjects(surfaces(`front-${name}-upper`),false)[0]
+        const floor=ray.intersectObjects(surfaces(`front-${name}-lower`),false)[0]
+        assert.ok(ceiling?.distance<.05&&floor?.distance>.05,`${car.name} detached ${name} link`)
+        report.historicJoints=(report.historicJoints??0)+1
       }
     }
   }
@@ -251,10 +539,14 @@ async function check(){
     parent.updateMatrixWorld(true)
     geometryData(parent,car,report)
     if(car.type==='G')gtIntakes(parent,car,report,Vector3)
+    if(car.id===33||car.id===61)porscheWing(parent,car,report,Vector3,Raycaster)
+    if(car.id===60)touringSpoiler(parent,report,Vector3,Raycaster)
     if(car.type==='G'||car.type==='P')fixedWing(parent,car,report,Vector3,Raycaster)
     if([1,2,4].includes(car.id)){
+      frontDeflectors(parent,car,report,Vector3)
+      airbox(parent,car,report,Vector3,Raycaster)
       frontWing(parent,car,report)
-      rearWing(parent,car,report,Vector3)
+      rearWing(parent,car,report,Vector3,Raycaster)
     }
     const envelope=new Box3().setFromObject(parent,true),size=envelope.getSize(new Vector3())
     const fenders=new Box3(),wheelCenters=[],main=new Box3()
@@ -279,6 +571,7 @@ async function check(){
       report.openWheels++
       report.maxFormulaWidthDelta=Math.max(report.maxFormulaWidthDelta,Math.abs(tyreEnvelope))
       if([3,5].includes(car.id)){
+        historicWing(parent,car,report,Vector3,Raycaster)
         const [,breadth,radius]=car.wheels[0]
         const bounds=new Box3(),point=new Vector3()
         for(const mesh of parent.children.filter(mesh=>mesh.name==='formula-wing')){

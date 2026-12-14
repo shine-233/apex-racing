@@ -1508,8 +1508,8 @@ export function surroundings(scene,path,offset,wall,settings={}){
       const basis=matrix.elements
       for(let column=0;column<12;column+=4)basis[column+1]+=point.grade*(point.rz*basis[column]-point.rx*basis[column+2])
     }
-    const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher?128:mat===structure||mat===castStone?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
-    const grandstand=point.signGroup??(geo===box?point.grandstand??null:null)
+    const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher||monza&&geo.userData.broadcastCamera?128:mat===structure||mat===castStone||geo.userData.terraceBanner?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
+    const grandstand=point.terraceGroup??(geo===box?point.grandstand??null:null)
     const tile=grandstand!==null?'stand'+grandstand:stride?Math.floor(worldX/stride)*30000+Math.floor(worldZ/stride):0
     const id=mat.id+'_'+geo.id+'_'+tile+'_'+casts
     if(!batches.has(id))batches.set(id,{geo,mat,casts,grandstand,items:[],fine:[],fasteners:[]})
@@ -4242,11 +4242,13 @@ export function surroundings(scene,path,offset,wall,settings={}){
       mesh.setColorAt(index++,color)
     }
     mesh.castShadow=casts;mesh.receiveShadow=mat===structure||mat===castStone||mat===glass||mat===roofMetal||crowdMaterials.has(mat)||cityStyles.includes(mat)||!!geo.userData.seats||!!geo.userData.bleacher||!!mat.userData.apron
-    const reach=geo.userData.drawDistance??(geo.userData.crew?295:crowdMaterials.has(mat)?425:scene.fog.density>0.003?587:1050)
+    const reach=monza&&geo.userData.broadcastCamera?209:geo.userData.drawDistance??(geo.userData.crew?295:crowdMaterials.has(mat)?425:scene.fog.density>0.003?587:1050)
     mesh.computeBoundingSphere()
+    geo.userData.bindBanners?.(mesh)
     if(geo.userData.terraceSupport)supports.push(mesh)
     if(geo.userData.platformSupport)mesh.name='spa-platform-supports'
     if(grandstand!==null){
+      if(monza)mesh.name=grandstand
       if(!grandstands.has(grandstand))grandstands.set(grandstand,new T.Sphere())
       grandstands.get(grandstand).union(mesh.boundingSphere)
     }
@@ -4331,7 +4333,8 @@ export function surroundings(scene,path,offset,wall,settings={}){
   for(const batch of distantBatches)if(batch.grandstand!==null){
     const {center,radius}=grandstands.get(batch.grandstand)
     batch.east=center.x;batch.south=center.z
-    batch.limit=((scene.fog.density>.003?587:1050)+radius)**2
+    const reach=monza?scene.fog.density>.003?483:628:scene.fog.density>.003?587:1050
+    batch.limit=(reach+radius)**2
     batch.fineLimit=(radius+229)**2
     batch.fastenerLimit=(radius+103)**2
   }

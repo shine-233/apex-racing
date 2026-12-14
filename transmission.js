@@ -28,7 +28,8 @@ const profiles={
   auto8:[0.159,0.41,[0.211,0.32,0.471,0.596,0.766,0.912,1.07,1.236]],
   rally5:[0.066,0.17,[0.333,0.466,0.617,0.794,1.035]],
   rally6:[0.094,0.19,[0.281,0.402,0.537,0.68,0.84,1.04]],
-  rallyOld:[0.186,0.02,[0.298,0.45,0.618,0.82,1.047]],
+  quattro:[0.184,0.026,[0.281,0.402,0.537,0.68,0.84,1.04]],
+  rallyOld:[0.186,0.02,redlineSpeeds([3.18,2.46,1.875,1.473,1.238,1.043],3.75,0.303,7800,220)],
   street:[0.168,0.31,[0.246,0.362,0.501,0.635,0.779,0.94,1.147]],
   pdk:[0.083,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.54,0.353,9000,296)],
   touringPDK:[0.092,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.19,0.35,9000,318)],
@@ -41,7 +42,7 @@ const profiles={
 const specials={
   3:'mp4',5:'lotus',11:'rotary',12:'classic4',13:'classic4',14:'classic5',
   23:'single',24:'single',26:'jesko',27:'chiron',30:'single',31:'f1road',33:'pdk',34:'italia',35:'hyper8',
-  36:'double6',37:'auto8',38:'nsxr',39:'mx5',40:'rally5',41:'rally6',42:'rally6',43:'rallyOld',
+  36:'double6',37:'auto8',38:'nsxr',39:'mx5',40:'rally5',41:'rally6',42:'quattro',43:'rallyOld',
   46:'blackwing',48:'taycan',55:'civicFL5',57:'street',58:'cvt',59:'cvt',60:'touringPDK',61:'touringPDK'
 }
 
@@ -52,6 +53,18 @@ const eightSpeedGears={
   45:redlineSpeeds([4.71,3.14,2.11,1.67,1.28,1,0.84,0.67],3.20,0.354,6800,305)
 }
 const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
+const rallyDiffs={
+  40:{nominal:0.5,center:0,front:0.56,rear:0.68,coast:0.34,preload:0.76},
+  41:{nominal:0.5,center:0.21,front:0.66,rear:0.74,coast:0.32,preload:0.84,active:true},
+  42:{nominal:0.5,center:0.12,front:0.34,rear:0.61,coast:0.28,preload:0.48},
+  43:{nominal:0.45,center:0.16,front:0.4,rear:0.9,coast:0.4,preload:0.58}
+}
+
+export function drivenSlip(wheel){
+  const direction=wheel.hubSpeed<0?-1:1
+  const excess=Math.max(0,direction*(wheel.slipRatio??0)-0.06)
+  return Math.max(0,direction*(wheel.overspeed??0))+excess*6
+}
 
 export function prototypeFrontDrive(speed,id){
   const axle=prototypeAxles[id]
@@ -60,6 +73,16 @@ export function prototypeFrontDrive(speed,id){
 }
 
 export function frontDrive(sim,setup=sim.setup){
+  if(setup.rallyDiff?.center){
+    const {nominal,center,active}=setup.rallyDiff
+    const [frontLeft,frontRight,rearLeft,rearRight]=sim.wheels
+    const excess=(drivenSlip(rearLeft)+drivenSlip(rearRight)-drivenSlip(frontLeft)-drivenSlip(frontRight))/2
+    const front=(frontLeft.capacity??0)+(frontRight.capacity??0),rear=(rearLeft.capacity??0)+(rearRight.capacity??0)
+    const unloaded=clamp(1-4*Math.min(front,rear)/(front+rear||1))
+    const preferred=Math.sign(front-rear)*unloaded
+    const response=active?1.85:3.9
+    return nominal+center*(preferred+(1-unloaded)*Math.tanh(excess/(response+0.085*Math.abs(sim.speed))))
+  }
   if(sim.car.id===45){
     const wheels=sim.wheels
     const front=Math.abs(wheels[0].slipRatio+wheels[1].slipRatio)/2
@@ -79,16 +102,18 @@ const chargers={
   electric:[0.07,0.317,0.52,0.36],
   diesel:[0.266,0.38,0.47,0.16],
   race:[0.165,0.414,0.44,0.24],
-  classic:[0.53,0.588,0.62,0.066],
+  s1:[0.435,0.582,0.61,0.326],
+  integrale:[0.423,0.535,0.44,0.066],
   ra168e:[0.39,1-1/2.5,0.67,0.035],
   rally:[0.141,0.45,0.54,0.52],
+  impreza:[0.181,0.48,0.5,0.48],
   road:[0.223,0.376,0.32,0.084],
   hyper:[0.295,0.53,0.445,0.1]
 }
 
 const turboIds={
-  electric:[1,2,4,24],diesel:[10],race:[6,7,8,9,17,18,20],classic:[42,43],ra168e:[3],
-  rally:[40,41],road:[36,37,44,45,52,53,54,55,56,57],hyper:[25,26,27,30]
+  electric:[1,2,4,24],diesel:[10],race:[6,7,8,9,17,18,20],s1:[42],integrale:[43],ra168e:[3],
+  rally:[40],impreza:[41],road:[36,37,44,45,52,53,54,55,56,57],hyper:[25,26,27,30]
 }
 
 export function boostFactor(sim,dt,throttle){
@@ -121,5 +146,7 @@ export function transmission(car){
   const [shiftTime,shiftTorque,defaultGears]=profiles[gearbox]
   const gears=eightSpeedGears[car.id]??defaultGears
   const charger=Object.keys(turboIds).find(key=>turboIds[key].includes(car.id))
-  return {gearbox,shiftTime,shiftTorque,gears,turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id]}
+  const rallyDiff=rallyDiffs[car.id]
+  const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45?0.40:rallyDiff?.nominal??0.44
+  return {gearbox,shiftTime,shiftTorque,gears,turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id],rallyDiff,drivenFront}
 }

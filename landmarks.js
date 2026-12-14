@@ -90,7 +90,31 @@ export function landmarks(scene,path,settings={}){
     box(edge,up+2.4,forward,0.08,4.8,0.08,white)
     palette.forEach((paint,index)=>box(edge+0.42+index*0.83,up+3.93,forward-index*0.16,0.866,1.47,0.03,paint,-0.04,index===1?-0.54:-0.1))
   }
-  const monzaCrossings=[]
+  const monzaCrossings=[],monzaBases=[]
+  function monzaPost(support,level,base,foot){
+    const top=level+.665
+    box(support,(top+base)*.5,0,.246,top-base,.251,steel)
+    box(support,(base+foot)*.5,0,.859,base-foot,.872,stone)
+    box(support,base+.0735,0,.596,.147,.609,slate)
+    if(detail){
+      for(const wing of sides)for(const tip of sides)box(support+wing*.217,base+.183,tip*.219,.074,.127,.079,steel)
+    }
+  }
+  function fitMonzaPanels(surface,mesh){
+    for(const {orientation,support,level,first} of monzaBases){
+      frame.copy(orientation)
+      const heights=[]
+      for(const across of [-.4295,0,.4295])for(const along of [-.436,0,.436]){
+        position.set(support+across,0,along).applyMatrix4(frame)
+        heights.push(surface(position.x,position.z)-position.y)
+      }
+      monzaPost(support,level,Math.max(...heights)+.172,Math.min(...heights)-.527)
+      transforms.forEach((matrix,index)=>mesh.setMatrixAt(first+index,matrix))
+      transforms.length=paints.length=0
+    }
+    mesh.instanceMatrix.needsUpdate=true
+    mesh.computeBoundingSphere()
+  }
   function monzaStairs(surface){
     const stairMeshes=[]
     for(const crossing of monzaCrossings){
@@ -129,6 +153,7 @@ export function landmarks(scene,path,settings={}){
         for(let tread=0;tread<count;tread++){
           const edge=origin+(tread+.5)*step,height=level-rise*(tread+1)
           box(side*edge,height-.136,0,step,.272,2.446,tread%4===0?0xb0b5b3:stone)
+          box(side*(edge+.31*step),height+.006,0,.059,.012,2.234,tread===0||tread===count-1?0xe9ac31:slate)
         }
       }
       const mesh=flush()
@@ -147,6 +172,26 @@ export function landmarks(scene,path,settings={}){
       }
     }
     delete scene.userData.fitMonzaStairs
+  }
+  function monzaBridgeFixtures(span){
+    for(const face of sides){
+      const along=face*1.818
+      box(0,9.016,along,2*span+2.17,.051,.218,slate)
+      box(0,9.069,face*1.907,2*span+2.17,.154,.042,steel)
+      for(const side of sides){
+        const edge=side*(span+.404)
+        box(edge,8.886,along,.227,.226,.201,slate)
+        box(edge,2.881,along,.124,6.062,.128,steel)
+        box(edge,7.677,along,.124,2.242,.128,steel)
+        for(const up of [1.31,3.94,6.617,8.89])box(edge,up,face*1.743,.168,.081,.351,slate)
+      }
+    }
+    for(const index of [-4,-2,0,2,4]){
+      const edge=index*span/8
+      box(edge,6.004,0,.279,.069,1.549,slate)
+      box(edge,5.964,0,.209,.031,1.417,0xf5f6e1)
+      for(const end of sides)box(edge,5.957,end*.718,.294,.049,.097,steel)
+    }
   }
   function footbridge(station,title){
     const span=site(station)+2.25
@@ -172,6 +217,7 @@ export function landmarks(scene,path,settings={}){
       const stripe=(span*2+1.65)/3
       for(const [index,tint] of italian.entries())box((index-1)*stripe,6.707,-1.594,stripe,.19,.126,tint)
       if(detail){
+        monzaBridgeFixtures(span)
         for(let rib=-7;rib<=7;rib++)box(rib*span/8,6.108,0,.133,.184,3.046,steel)
         for(const side of sides){
           box(0,5.986,side*1.197,span*2-.46,.139,.291,slate)
@@ -1027,9 +1073,8 @@ export function landmarks(scene,path,settings={}){
     frame.makeRotationY(Math.atan2(approach.x-east,approach.z-south))
     frame.setPosition(east,point.y,south)
     const support=side*3.669,level=lesmo?7.65:7.216
-    box(support,(level-2.738)*.5,0,.246,level+4.068,.251,steel)
-    box(support,-1.611,0,.859,3.874,.872,stone)
-    box(support,.391,0,.596,.147,.609,slate)
+    monzaBases.push({orientation:frame.clone(),support,level,first:transforms.length})
+    monzaPost(support,level,.172,-.527)
     for(const up of [level-.492,level+.513])box(side*.574,up,0,6.388,.167,.152,steel)
     beam([support,4.43,0],[side*.856,level-.492,0],.158,steel)
     const width=lesmo?5.427:4.924,height=lesmo?1.388:1.367
@@ -1038,7 +1083,6 @@ export function landmarks(scene,path,settings={}){
     for(const [stripe,tint] of italian.entries())box((stripe-1)*width/3,level-height*.5-.068,-.191,width/3,.136,.167,tint)
     if(detail){
       for(const wing of sides){
-        for(const tip of sides)box(support+wing*.217,.492,tip*.219,.074,.127,.079,steel)
         for(const up of [level-.491,level+.513])box(wing*2.269,up,-.107,.135,.189,.118,slate)
       }
       for(let section=0;section<7;section++){
@@ -2530,10 +2574,15 @@ export function landmarks(scene,path,settings={}){
     footbridge(1611,'AUTODROMO   •   MONZA')
     banking()
     footbridge(4389,'MONZA     /     ALBORETO')
-    scene.userData.fitMonzaStairs=monzaStairs
     for(const [distance,side,name] of [[894,-1,'BIASSONO'],[2751,1,'SERRAGLIO'],[3287,1,'ASCARI']])roadside(distance,side,name)
     for(const turn of track.landmarks.filter(mark=>mark.turn===6||mark.turn===7)){
       monzaPanel(sample(turn.entry+18),sample(turn.entry-49),-1,`LESMO    ${turn.turn-5}`,true)
+    }
+    const panels=flush()
+    panels.name='monza-cantilevers'
+    scene.userData.fitMonzaStairs=surface=>{
+      fitMonzaPanels(surface,panels)
+      monzaStairs(surface)
     }
   }else if(track.id==='IT2'){
     imola()

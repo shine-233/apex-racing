@@ -49,12 +49,14 @@ function inspect(parent,car,material,pitch,end){
       }
     }
   }
-  const sides=[{total:0,visible:0},{total:0,visible:0}]
+  const formula=car.type==='F',modern=[1,2,4].includes(car.id)
+  const sides=Array.from({length:formula?modern?3:1:2},()=>({total:0,visible:0}))
   for(let cell=0;cell<lamp.length;cell++){
     if(lamp[cell]===-Infinity)continue
     const column=cell%width
-    if(Math.abs(column-width/2)*pixel<0.18)continue
-    const side=sides[Number(column>=width/2)]
+    const central=Math.abs(column-width/2)*pixel<0.18
+    if(!formula&&central)continue
+    const side=sides[formula&&central?sides.length-1:Number(column>=width/2)]
     side.total++
     if(lamp[cell]>surface[cell])side.visible++
   }
@@ -65,16 +67,20 @@ async function check(){
   const {DoubleSide,Group,MeshStandardMaterial}=await import('three')
   const {cars}=await import('./catalog.js')
   const {sculpt}=await import('./sculpt.js')
+  const {formulaCar}=await import('./formula.js')
   const material=()=>new MeshStandardMaterial({side:DoubleSide})
   const low=process.argv.includes('--low')
   const front=process.argv.includes('--front')
-  const minimum=front?175:350
+  const formula=process.argv.includes('--formula')
+  assert.ok(!(formula&&front),'Formula cars have rear lights only')
+  const minimum=formula?110:front?175:350
   const filters=process.argv.slice(2).filter(value=>!value.startsWith('--')).map(Number)
-  const report={low,front,cars:0,views:0,reflectors:0,minVisible:Infinity,minShare:100,total:0,visible:0}
+  const report={low,front,formula,cars:0,views:0,reflectors:0,minVisible:Infinity,minShare:100,total:0,visible:0}
   for(const car of cars){
-    if(car.type==='F'||filters.length&&!filters.includes(car.id))continue
+    if((car.type==='F')!==formula||filters.length&&!filters.includes(car.id))continue
     const parent=new Group(),red=material(),white=material()
-    sculpt({car,parent,red,paint:material(),glass:material(),black:material(),silver:material(),white,radius:car.wheelRadius??0.35,low})
+    if([1,2,4].includes(car.id))formulaCar(parent,car,material(),material(),material(),material(),red,low)
+    else sculpt({car,parent,red,paint:material(),glass:material(),black:material(),silver:material(),white,radius:car.wheelRadius??0.35,low})
     parent.updateMatrixWorld(true)
     if([44,45,48,49,51,52,53,54,55,56,57,58,59].includes(car.id)){
       const panels=parent.children.filter(mesh=>mesh.name==='bumper-reflector')
@@ -87,6 +93,7 @@ async function check(){
     }
     for(const degrees of [0,12]){
       const lamps=inspect(parent,car,front?white:red,degrees*Math.PI/180,front?-1:1)
+      if(formula)assert.ok(lamps.at(-1).visible>=450,`${car.name} central rain light`)
       for(const lamp of lamps){
         report.minVisible=Math.min(report.minVisible,lamp.visible)
         report.minShare=Math.min(report.minShare,lamp.share)

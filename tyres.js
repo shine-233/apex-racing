@@ -1,6 +1,6 @@
 import {clamp,wrap} from './catalog.js'
 import {electricDemand,hybridDemand,distributePower,accountPower,motorWheelPower} from './energy.js'
-import {transmission,boostFactor,frontDrive} from './transmission.js'
+import {transmission,boostFactor,frontDrive,drivenSlip} from './transmission.js'
 import {brakeSystem,brakeCapacity,brakeCooling} from './brakes.js'
 import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
 import {shelter} from './weather-cover.js'
@@ -47,6 +47,9 @@ const engines={
   37:[0.865,1.114,[[0,186],[950,285],[1520,432],[1800,499],[5000,499],[5500,489],[5800,469],[6000,453.4],[6250,435.2],[6500,418.5],[7000,375]]],
   38:[0.868,1.013,[[0,99],[1700,181],[2600,223],[3900,258],[5300,304],[6100,292],[6600,286],[7300,269.5],[8000,239],[8450,207]]],
   39:[0.799,0.971,[[0,81],[1200,133],[2400,171],[3400,193],[4000,205],[5100,199],[6200,191],[7000,184],[7500,166]]],
+  41:[0.863,1,[[0,100],[1800,251],[2800,396],[3600,505],[4000,520],[4500,478],[5000,433],[5500,395.87],[6000,355],[6900,298],[7900,234]]],
+  42:[0.857,0.93,[[0,94],[2500,236],[3700,382],[4800,503],[5500,535],[6400,523],[7300,481],[8000,447.75],[8500,398]]],
+  43:[0.872,1,[[0,88],[1800,219],[2800,388],[3500,450],[4200,444],[5000,410],[5500,376.72],[6200,329],[7000,276],[7800,227]]],
   44:[0.86,1.28,[[0,185],[1200,329],[1900,490],[2750,650],[5400,650],[6250,573],[6900,505],[7200,461]]],
   45:[0.77,1.17,[[0,208],[1100,465],[1900,752],[2300,850],[4500,850],[5250,823],[6000,737],[6500,671],[6800,614]]],
   46:[0.75,1.26,[[0,382],[1200,634],[2400,803],[3600,893.5],[4800,868],[5600,824],[6500,731.8],[6600,699]]],
@@ -137,7 +140,6 @@ export function chassis(car,wet,trackId){
     frontRollShare:car.id===38?0.43:null,
     steeringRatio:steeringTravel(car)*degrees/(2*steeringLock(car)),scrubRadius:formula?0.012:competition?0.018:0.016,
     torque,efficiency,longitudinalGrip,brakingGrip:brakingGrip[platform]??1,lateralGrip:lateralGrip[platform]??1,
-    drivenFront:car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45?0.40:0.44,
     ...(car.id===53?{shiftTime:0.12,shiftTorque:0.58}:{}),
     inertia:car.mass*(car.base**2*0.214+car.width**2*0.049),
     aeroFront:car.aeroFront??(gt3?0.36:car.id===61?0.368:touring?0.39:formula?0.427:car.type==='P'?0.415:0.439),
@@ -190,14 +192,14 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   const variable=setup.gearbox==='cvt'
   const ratio=variable?clamp(fraction/(0.27+0.671*throttle),0.227,1.028):gears[sim.gear-1]
   const topSpeed=ratio*car.limit/3.6
-  const clutch=sim.gear===1||!['mp4','lotus'].includes(setup.gearbox)
+  const clutch=sim.gear===1||!(setup.rallyDiff&&torque||setup.gearbox==='mp4'||setup.gearbox==='lotus')
   const floor=car.cyl?0.114+(clutch?throttle*(torque?0.414:0.319):0):0
   const motorFraction=car.finalDrive?speed*car.finalDrive*30/(Math.PI*car.wheels[0][2]*car.rpm):0
   const desired=car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse?speed/14:speed/topSpeed))
   sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
   const shift=sim.shift>0?setup.shiftTorque:1
   if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)*shift
-  if(sim.energy){sim.energy.share=0;sim.energy.frontSplit=0}
+  if(sim.energy){sim.energy.share=0;sim.energy.frontSplit=sim.energy.road?.shared?setup.drivenFront:0}
   if(reverse){
     if(setup.gearbox==='mp4')boostFactor(sim,dt,0)
     return -car.mass*4.2*throttle*clamp((12-speed)/2)*(1-driveLoss)
@@ -411,8 +413,8 @@ function kerbSection(edge,width,row,enter,exit,start,end,wheel,share){
   const fraction=(enter+exit)*.5
   const wave=kerbWave[row]*start*(1-fraction)+kerbWave[row+1]*end*fraction
   const scale=start+(end-start)*fraction
-  wheel.curb+=share*((.47+.32*edge)*scale+.17*wave/.008)
   const inner=Math.max(0,edge-width*.5),outer=Math.min(1.05,edge+width*.5)
+  wheel.curb+=share*((.47+.16*(inner+outer))*scale+.17*wave/.008)
   let area=wave*(outer-inner)
   for(let band=1;band<=2;band++){
     const [left,low]=kerbProfile[band],[right,high]=kerbProfile[band+1]
@@ -566,7 +568,7 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
   wheel.curbShare=curb
   wheel.looseShare=grass
   wheel.paverShare=paver
-  let lift=0
+  let lift=0,lipVibration=0
   if(laguna&&edge+width*.5>yellowLip.inner&&edge-width*.5<yellowLip.outer){
     lift=sweptLip(path,position,travel,across,point.lip,wheel,edge,width)
     wheel.curbShare+=lift/yellowLip.height
@@ -579,7 +581,9 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
     if(raisedShare&&outside)paint+=raisedShare*(clamp((edge-lagunaStripe.inner)/width+.5)-clamp((edge-lagunaStripe.outer)/width+.5))
     if(lift){
       const yellow=clamp((edge-yellowLip.inner)/width+.5)-clamp((edge-yellowLip.outer)/width+.5)
-      paint+=yellow*wheel.lipShare-lift/yellowLip.height
+      const contact=yellow*wheel.lipShare
+      paint+=contact-lift/yellowLip.height
+      lipVibration=Math.min(contact,lift/.057)
     }
     wheel.paintShare=clamp(paint)
   }else wheel.paintShare=outside-wheel.curbShare-grass-paver-wheel.runoffShare
@@ -600,22 +604,22 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
   if(!swept&&grass&&(point.gravelSide*across>0||(across<0?point.leftGravel:point.rightGravel)))wheel.gravelShare=grass
   if(wheel.gravelShare){
     if(wheel.gravelShare>0.5)wheel.road='gravel'
-    wheel.curb=clamp(lift/.057)*speedFactor
+    wheel.curb=lipVibration*speedFactor
     const sweep=Math.max(0.01,Math.abs(distance),wheel.contactLength??0.15)
     const wave=Math.PI*sweep/0.69
     const stones=Math.sin(position*2*Math.PI/0.69+across*3.5)*Math.sin(wave)/wave
     return lift+wheel.gravelShare*(-0.017+(0.009*ripple+0.007*stones)*speedFactor)+(grass-wheel.gravelShare)*.008*ripple*speedFactor
   }
-  if(grass){wheel.curb=clamp(lift/.057)*speedFactor;return lift+grass*0.008*ripple*speedFactor}
-  if(!curb){wheel.curb=clamp(lift/.057)*speedFactor;return lift}
+  if(grass){wheel.curb=lipVibration*speedFactor;return lift+grass*0.008*ripple*speedFactor}
+  if(!curb){wheel.curb=lipVibration*speedFactor;return lift}
   if(glen||laguna){
     const sample=position/path.step,index=Math.floor(sample)
     const height=rampHeight(path,index,sample-index,across,edge,width,travel,wheel)
-    wheel.curb=clamp(wheel.curb*overlap+lift/.057)*speedFactor
+    wheel.curb=clamp(wheel.curb*overlap+lipVibration)*speedFactor
     return lift+height
   }
   const baseCurb=curb*(0.47+0.17*ripple+0.32*edge)
-  wheel.curb=(lift?clamp(baseCurb+lift/.057):baseCurb)*speedFactor
+  wheel.curb=baseCurb*speedFactor
   if(curb&&across>0&&path.track.id==='CA'){
     const seam=Math.round(position/path.step),widthCut=path.get(seam).rightDrain
     if(widthCut){
@@ -639,9 +643,16 @@ function curbHeight(width,edge,curb,ripple){
   return (up+down)/width+curb*0.008*ripple
 }
 
-export function groundGrip(sim,wheel){
+export function groundGrip(sim,wheel,speed=sim.speed){
   const loose=sim.path.track.city?0.74:sim.car.type==='R'?0.76:0.432
-  return 1-wheel.looseShare*(1-loose)-wheel.paverShare*(sim.settings.wet?0.42:0.254)-wheel.curbShare*(sim.settings.wet?0.31:0.115)-wheel.paintShare*0.11+wheel.runoffShare*0.025+wheel.redZoneShare*0.065
+  const base=1-wheel.looseShare*(1-loose)-wheel.paverShare*(sim.settings.wet?0.42:0.254)-wheel.curbShare*(sim.settings.wet?0.31:0.115)-wheel.paintShare*0.11+wheel.runoffShare*0.025+wheel.redZoneShare*0.065
+  if(!sim.setup?.rallyDiff||!wheel.gravelShare||!wheel.load||sim.path.track.city)return base
+  const pressure=wheel.load/Math.max(1,wheel.contactArea*1000)
+  const stress=clamp((pressure-230)/230,-0.2,0.8)
+  const load=clamp(wheel.load/wheel.staticLoad-1,-0.6,1.5)
+  const scattering=speed*speed/(speed*speed+22*22)
+  const loss=(sim.settings.wet?0.103:0.06)+0.065*stress+0.038*load+0.088*scattering
+  return base-wheel.gravelShare*loss
 }
 
 export const runoffDrag={city:0.0166,blue:0.029,redExtra:0.034}
@@ -1236,7 +1247,19 @@ function brakeImbalance(sim,left,right,pressure){
   return support*support*(3-2*support)*clamp(difference/Math.max(1,difference>0?rightBrake:leftBrake),-1,1)
 }
 
-export function driveSplit(setup,leftWheel,rightWheel){
+export function driveSplit(setup,leftWheel,rightWheel,coasting=false){
+  if(setup.rallyDiff){
+    const {front,rear,coast,preload,active}=setup.rallyDiff
+    const lock=leftWheel.front?front:rear
+    const bias=0.5*(coasting?Math.min(coast,lock):lock)
+    const capacity=leftWheel.capacity+rightWheel.capacity
+    if(!capacity)return 0.5
+    const load=(leftWheel.capacity-rightWheel.capacity)/capacity
+    const speed=Math.abs((leftWheel.hubSpeed??0)+(rightWheel.hubSpeed??0))*0.5
+    const excess=coasting?0:drivenSlip(rightWheel)-drivenSlip(leftWheel)
+    const response=(active?2.2:3.6)+speed*0.094
+    return 0.5+bias*(preload*load+(1-Math.abs(load))*Math.tanh(excess/response))
+  }
   if(!leftWheel.front&&(setup.gearbox==='mp4'||setup.gearbox==='lotus')){
     const difference=Math.abs(rightWheel.overspeed)-Math.abs(leftWheel.overspeed)
     const locking=setup.gearbox==='mp4'?0.24:0.19
@@ -1250,13 +1273,13 @@ export function driveSplit(setup,leftWheel,rightWheel){
 
 export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slopeAt(sim.path,sim.progress/sim.path.step,sim.side):point.grade){
   const {car,setup}=sim,{wheels}=setup
-  const drivenFront=sim.energy?.frontSplit??frontDrive(sim)
   const damage=condition(sim)
   const pressure=0.612*sim.speed*sim.speed
   straightLineTrim(sim,dt,Math.max(hand,brake))
   const area=dragArea(setup,sim)
   aeroLoads(sim,sim,pressure)
   const support=wheelLoads(sim,dt,point,sim.downforce,sim.frontAero,grade)
+  const drivenFront=sim.energy?.frontSplit??frontDrive(sim)
   bodyMotion(sim,car,setup)
   const normal=car.mass*sim.normalGravity+sim.downforce
   const frontShare=support?(wheels[0].load+wheels[1].load)/support:setup.frontShare
@@ -1280,7 +1303,7 @@ export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slop
   for(let axle=0;axle<2;axle++){
     const leftWheel=wheels[2*axle],rightWheel=wheels[2*axle+1]
     const requested=force*(axle?1-drivenFront:drivenFront)
-    const split=driveSplit(setup,leftWheel,rightWheel)
+    const split=driveSplit(setup,leftWheel,rightWheel,requested*sim.speed<0)
     const brakeLoad=braking*(axle?1-bias:bias)*0.5
     const imbalance=anticipation?brakeImbalance(sim,leftWheel,rightWheel,brakeLoad):0
     const release=clamp(correction*(axle?0.47:0.16)+anticipation*imbalance,-0.72,0.72)

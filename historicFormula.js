@@ -1,4 +1,5 @@
-import {at,blend,coachTools,ease,hump,mix,ovalMirror,steel,wave,wingLettering} from './coachkit.js'
+import * as T from 'three'
+import {at,blend,coachTools,ease,hump,marking,mix,ovalMirror,steel,wave,wingLettering} from './coachkit.js'
 import {articulatedSuspension,driverHead,drivingSuit} from './formula.js'
 
 const mclaren={
@@ -73,7 +74,7 @@ export function historicFormula(config){
     const lateral=(.5-across-.069*(along-.5))*(groundEffect?.171:.233)
     return roof(Math.sign(lateral),depth,Math.abs(lateral)/at(tub,depth,1),.005)
   }
-  if(!low)parent.userData.bonnet={nose,wind,roof,flank,numberAt}
+  if(!low)parent.userData.bonnet={nose,wind,roof,flank,numberAt,visor:{}}
   racingNumber(tools,steel(groundEffect?0xdfbd7a:0x191c22,.111,.533),groundEffect,numberAt)
   for(const side of [-1,1]){
     for(const [start,end] of [[nose,wind],[wind,rest],[rest,back]]){
@@ -118,11 +119,19 @@ export function historicFormula(config){
       const depth=wind-.104+.427*along+.076*ratio*(1-along)
       return [side*.241*Math.sin(Math.PI*.5*along),at(tub,depth,3)-.009+.087*ratio*(1-along**2),depth]
     }
-    grid(glass,39,9,visor);trim(black,.005,along=>visor(along,1),33)
+    if(!low)parent.userData.bonnet.visor[side]=visor
+    grid(glass,39,9,visor);trim(black,.002,along=>visor(along,1),33)
+    trim(black,.0034,along=>visor(along,0),39)
+    if(!low)for(const station of [.43,.62,.81])oval(silver,visor(station,.034),[.004,.0045,.0052])
     const glassCenter=[side*(groundEffect?.397:.345),groundEffect?.681:.632,wind+.147]
     const anchor=flank(side,wind+.175,.054)
     ovalMirror(tools,config,side,groundEffect?paint:accent,anchor,glassCenter,[glassCenter[0],glassCenter[1],glassCenter[2]+.052],[.063,.032,.045],[.054,.027],{sweep:.144,exponent:groundEffect?1:.38})
-    line(silver,.009,anchor,glassCenter)
+    if(groundEffect)line(silver,.009,anchor,glassCenter)
+    else{
+      const joint=[glassCenter[0]-side*.013,glassCenter[1]-.028,glassCenter[2]+.013]
+      path(black,.0054,[anchor,[side*.316,.592,wind+.155],joint],22)
+      oval(black,joint,[.011,.009,.013]);oval(black,anchor,[.018,.01,.024])
+    }
     path(groundEffect?silver:shell,.016,[[side*.084,.655,rest+.086],[side*.076,bar-.047,rest+.133],[side*.046,bar-.013,rest+.143],[0,bar,rest+.143]],16)
     line(groundEffect?silver:shell,.012,[side*.058,bar-.025,rest+.143],[side*.123,.622,.707])
     if(!low){
@@ -190,7 +199,85 @@ function periodHelmet({parent,tools,groundEffect,profile,silver,black,accent,low
   finish()
 }
 
-function cockpit({tools,profile,groundEffect,silver,black,accent,low},seat){
+function mp44Panel(parent,car,tools,silver,black,level,depth){
+  const {block,grid,oval,line,grate,carbon,inlet}=tools
+  const atPanel=(east,up,lift=0)=>[east,level+up,depth+lift]
+  block(carbon,atPanel(0,.068,-.017),[.255,.063,.041])
+  for(const upper of [true,false]){
+    const rise=upper?.117:.006,width=upper?.237:.124,height=upper?.034:.03
+    block(grate,atPanel(0,rise,-.023),[width+.021,height+.018,.055])
+    block(black,atPanel(0,rise,.007),[width+.009,height+.006,.006])
+  }
+  const lcd=new T.MeshBasicMaterial({color:0xc4b68e})
+  block(lcd,atPanel(0,.006,.01),[.124,.03,.001])
+  block(inlet,atPanel(-.041,.006,.011),[.0009,.025,.0005])
+  marking(grid,inlet,'KMH',(along,ratio)=>atPanel(.006+.013*along,.008-.005*ratio,.011))
+  for(const [east,up] of [[.037,.008],[.037,.004],[.051,.001]])block(inlet,atPanel(east,up,.011),[.0014,.0014,.0005])
+  for(const side of [-1,1]){
+    for(const rise of [.032,-.021]){
+      oval(silver,atPanel(side*.097,rise),[.0035,.0035,.002])
+      oval(inlet,atPanel(side*.097,rise,.002),[.0016,.0016,.001])
+    }
+    oval(grate,atPanel(side*.118,.001),[.009,.009,.005])
+    line(silver,.0018,atPanel(side*.118,.001),atPanel(side*.118,.009,.024))
+  }
+  const button=steel(0xe54437,.2,.21)
+  for(const [east,tint,word] of [[-.059,steel(0x294bbd)],[-.035,black],[.057,steel(0x008d69),'FUEL'],[.081,button,'OIL'],[-.118,button,'FIRE']]){
+    const rise=word==='FIRE'?-.026:-.041
+    oval(grate,atPanel(east,rise),[.0097,.0097,.003])
+    oval(tint,atPanel(east,rise,.003),[.0073,.0073,.005])
+    if(word)marking(grid,silver,word,(along,ratio)=>atPanel(east+.022*(along-.5),(word==='FIRE'?-.042:-.023)-.007*ratio,.001))
+  }
+  const digits=[-.051,-.032,-.019,-.006,.027,.033,.041,.047,.055]
+  const strips=new T.InstancedMesh(new T.PlaneGeometry(),new T.MeshBasicMaterial(),41+7*digits.length)
+  const matrix=new T.Matrix4(),color=new T.Color()
+  function rectangle(index,east,up,width,height){
+    matrix.makeScale(width,height,1).setPosition(...atPanel(east,up,.0112))
+    strips.setMatrixAt(index,matrix)
+  }
+  for(let index=0;index<=40;index++){
+    const east=(index-20)*.00525,major=index%5===0
+    rectangle(index,east,.109,.004,.0114)
+    block(silver,atPanel(east,major?.119:.1175,.011),[major?.0012:.0006,major?.006:.003,.0004])
+    if(major){
+      const text=String(6+index/5)
+      marking(grid,silver,text,(along,ratio)=>atPanel(east+(along-.5)*.005*text.length,.131-.006*ratio,.011))
+    }
+  }
+  const strokes=[[0,1],[1,.5],[1,-.5],[0,-1],[-1,-.5],[-1,.5],[0,0]]
+  const masks=[63,6,91,79,102,109,125,7,127,111]
+  for(const [digit,east] of digits.entries()){
+    const size=digit<4?.0046:.0021
+    for(const [index,[across,up]] of strokes.entries()){
+      rectangle(41+digit*7+index,east+size*across,.006+size*2*up,size*(across?.33:1.72),size*(across?1.72:.33))
+    }
+  }
+  const panel=new T.Group()
+  panel.add(strips);parent.add(panel)
+  let previousBars,previousDigits
+  const update=(rev=0,speed=0,sim)=>{
+    const bars=Math.max(0,Math.min(41,Math.floor((rev*car.rpm-6000)/200)+1))
+    const tenths=Math.round((sim?.time??0)*10)
+    const gear=sim?.reversing?'R':sim?.gear??' '
+    const velocity=String(Math.round(Math.abs(speed)*3.6)).padStart(3,' ').slice(-3)
+    const text=gear+velocity+String(Math.floor(tenths/600)%100).padStart(2,' ')+String(tenths%600).padStart(3,'0')
+    if(previousBars===bars&&previousDigits===text)return
+    if(previousBars!==bars)for(let index=0;index<=40;index++){
+      strips.setColorAt(index,color.set(index>=bars?0x252727:6000+index*200>=car.rpm*.96?0xff4730:0xf6b564))
+    }
+    for(const [digit,value] of [...text].entries()){
+      if(previousDigits?.[digit]===value)continue
+      const bits=value==='R'?80:masks[value]??0
+      for(let index=0;index<7;index++)strips.setColorAt(41+digit*7+index,color.set(bits&(1<<index)?0x28291e:0xb6a980))
+    }
+    previousBars=bars;previousDigits=text
+    strips.instanceColor.needsUpdate=true
+  }
+  parent.userData.mp44Panel={strips,update}
+  update()
+}
+
+function cockpit({parent,car,tools,profile,groundEffect,silver,black,accent,low},seat){
   const {grid,trim,oval,line,block,grate,carbon,inlet}=tools
   const {aperture,head}=profile,[wind,rest]=aperture
   const webbing=steel(groundEffect?0x384076:0xbd3024,.073,.729)
@@ -219,12 +306,28 @@ function cockpit({tools,profile,groundEffect,silver,black,accent,low},seat){
   trim(seat,.014,angle=>wheel(angle),41)
   for(const spoke of [0,.5,.75])line(grate,.014,wheel(spoke,0),wheel(spoke))
   oval(black,wheel(0,0),[.035,.035,.022])
-  if(!low)for(const side of [-1,1])oval(groundEffect?black:accent,wheel(side<0?.5:0,.723),[.008,.009,.016])
+  if(!low&&!groundEffect){
+    const blue=steel(0x11baca),scarlet=steel(0xe54437)
+    const plate=(east,up,lift=0)=>[east,head-.149+up,wind+.221+lift-.031/.123*up]
+    trim(silver,.0007,angle=>wheel(angle,.914),72)
+    for(let stud=0;stud<3;stud++){
+      const angle=stud*2*Math.PI/3
+      const point=plate(.021*Math.sin(angle),.021*Math.cos(angle),.019)
+      oval(silver,point,[.004,.004,.003])
+    }
+    for(const side of [-1,1]){
+      grid(black,12,4,(along,ratio)=>plate(side*(.023+.109*along),(.5-ratio)*(.032+.011*along),.013))
+      oval(silver,plate(side*.063,0,.014),[.009,.009,.004])
+      oval(side<0?blue:scarlet,plate(side*.063,0,.018),[.007,.007,.004])
+      marking(grid,silver,side<0?'RADIO':'BOOST',(along,ratio)=>plate(side*.062+.029*(along-.5),-.009-.006*ratio,.0143))
+    }
+  }
   finishWheel()
   const level=head-.166
   block(black,[0,level,wind+.101],[.351,.149,.063])
   if(low)return
-  for(const offset of [-.118,0,.118]){
+  if(!groundEffect)mp44Panel(parent,car,tools,silver,black,level,wind+.1325)
+  else for(const offset of [-.118,0,.118]){
     const size=offset?.032:.049
     oval(silver,[offset,level,wind+.134],[size,size,.009])
     oval(inlet,[offset,level,wind+.139],[size*.911,size*.911,.009])
@@ -237,10 +340,46 @@ function cockpit({tools,profile,groundEffect,silver,black,accent,low},seat){
     else tools.pointer(accent,dial(0,0),size*.791,.8)
   }
   line(silver,.006,[.163,.273,-.344],[.174,.475,-.312])
-  oval(groundEffect?steel(0x75452b,.14,.256):grate,[.174,.475,-.312],[.019,.026,.019])
+  oval(groundEffect?steel(0x75452b,.14,.256):silver,[.174,.475,-.312],[.019,.026,.019])
 }
 
-function runningGear({parent,car,tools,groundEffect,silver,black,red,low}){
+function rainLamp({tools,groundEffect,silver,black,red,low},axle){
+  const {grid,trim,line,oval,path,grate}=tools
+  const halfWidth=groundEffect?.043:.047,halfHeight=groundEffect?.043:.039
+  const shape=groundEffect?1:.291,level=groundEffect?.341:.361
+  const edge=value=>Math.sign(value)*Math.abs(value)**shape
+  const contour=(around,radius,push)=>{
+    const angle=around*Math.PI*2
+    return [halfWidth*edge(Math.cos(angle))*radius,level+halfHeight*edge(Math.sin(angle))*radius,axle+.373+push]
+  }
+  const section=(finish,start,end)=>grid(finish,64,3,(around,along)=>contour(around,mix(start[0],end[0],along),mix(start[1],end[1],along)))
+  section(black,[0,-.095],[.81,-.095])
+  section(black,[.81,-.095],[1.24,-.029])
+  section(grate,[1.24,-.029],[1.24,-.009])
+  section(black,[1.24,-.009],[1.08,.001])
+  section(grate,[1.08,.001],[.98,.001])
+  section(red,[1,0],[1,.008])
+  const lens=(around,radius)=>contour(around,radius,.008+.008*(1-radius**2))
+  grid(red,64,16,lens)
+  if(low)return
+  const ruby=steel(0x80111a,.316,.188)
+  for(const radius of [1,.81,.619,.424,.235])trim(ruby,radius===1?.00065:.00026,around=>lens(around,radius),64)
+  for(let index=0;index<24;index++){
+    const around=(index+.5)/24
+    trim(ruby,.00021,along=>lens(around,.424+.566*along),8)
+  }
+  for(const side of [-1,1]){
+    const point=contour(side<0?.5:0,1.138,0)
+    oval(silver,point,[.0035,.0035,.003])
+    line(black,.0007,[point[0]-.002,level,point[2]+.0025],[point[0]+.002,level,point[2]+.0025])
+    line(grate,.006,[side*.036,level-.016,axle+.331],[side*.067,.324,axle+.231])
+    oval(silver,[side*.067,.324,axle+.231],[.007,.007,.006])
+  }
+  path(black,.004,[[.034,level-.007,axle+.313],[.065,.28,axle+.294],[.093,.262,axle+.222],[.089,.289,axle+.151]],15)
+}
+
+function runningGear(config){
+  const {parent,car,tools,groundEffect,silver,black,low}=config
   const {block,grid,oval,line,path,trim,outlet,grate,carbon}=tools
   const axle=car.base/2,alloy=steel(0x78726c,.699,.362),pipe=steel(0x887565,.721,.241)
   const wishbone=groundEffect?grate:carbon
@@ -259,9 +398,7 @@ function runningGear({parent,car,tools,groundEffect,silver,black,red,low}){
       oval(silver,casePoint(.953,edge/12,.003),[.007,.007,.006])
     }
   }
-  block(black,[0,.361,axle+.33],[.119,.099,.081])
-  block(red,[0,.361,axle+.375],[.094,.078,.016])
-  if(!low)for(let lens=-2;lens<=2;lens++)line(red,.006,[.017*lens,.332,axle+.383],[.017*lens,.39,axle+.383])
+  rainLamp(config,axle)
   for(const side of [-1,1]){
     let rearUpright
     for(const end of [-1,1]){
@@ -378,30 +515,34 @@ function aerofoils({car,groundEffect,tools,shell,accent,silver,low}){
   const [,frontWidth,frontRadius]=car.wheels[0]
   const frontLimit=-axis-Math.hypot(frontWidth/2,frontRadius)-.016
   const height=groundEffect?car.height-.102:car.height-.113
-  function airfoil(material,surface,size){
+  function airfoil(material,surface,size,part){
     const skin=(along,ratio,underside=0)=>{
       const point=surface(along,ratio)
       point[1]+=(.5-underside)*size*Math.max(0,wave(ratio))**.631*(1.23-.58*ratio)
       return point
     }
-    for(const underside of [0,1])grid(material,58,18,(along,ratio)=>skin(along,ratio,underside))
-    for(const edge of [0,1])trim(material,.004,along=>surface(along,edge),53)
+    for(const underside of [0,1]){
+      const mesh=grid(material,58,18,(along,ratio)=>skin(along,ratio,underside))
+      mesh.userData.wingSection=part+(underside?'-lower':'-upper')
+    }
+    for(const edge of [0,1])trim(material,edge?.0015:.003,along=>surface(along,edge),53)
+    if(part==='front-flap')grid(material,18,3,(ratio,across)=>skin(0,ratio,across))
     return skin
   }
   const rear=(along,ratio)=>{
     const across=along*2-1
-    return [across*rearSpan,height-.023*wave(ratio)+.057*ratio,rearEdge-(groundEffect?.417:.381)+ratio*(groundEffect?.283:.251)]
+    return [across*rearSpan,height-.009-.023*wave(ratio)+.057*ratio,rearEdge-(groundEffect?.417:.381)+ratio*(groundEffect?.283:.251)]
   }
-  const flap=(along,ratio)=>[(along*2-1)*rearSpan,height+.062+.031*ratio-.009*wave(ratio),rearEdge-.144+.144*ratio]
-  const mainWing=airfoil(groundEffect?shell:carbon,rear,.034)
-  if(!low)wingLettering(tools,groundEffect?accent:shell,groundEffect?'LOTUS':'MCLAREN',mainWing,rearSpan)
-  airfoil(groundEffect?shell:accent,flap,.017)
+  const flap=(along,ratio)=>[(along*2-1)*rearSpan,height+.062+.028*ratio-.009*wave(ratio),rearEdge-.144+.14*ratio]
+  const mainWing=airfoil(groundEffect?shell:carbon,rear,.034,'rear-main')
+  if(!low)wingLettering(tools,groundEffect?accent:shell,groundEffect?'LOTUS':'MCLAREN',mainWing,rearSpan,groundEffect?.004:.005).userData.wingSection='rear-lip'
+  airfoil(groundEffect?shell:accent,flap,.017,'rear-flap')
   const front=(along,ratio)=>{
     const across=along*2-1
     const chord=groundEffect?.211-.036*across**2:.302-.031*across**4
     return [across*frontSpan,.097+.041*ratio-.019*wave(ratio)+.013*across**2,frontEdge+.02*across**2+chord*ratio]
   }
-  airfoil(shell,front,.029)
+  airfoil(shell,front,.029,'front-main')
   if(groundEffect){
     const pylon=(along,ratio)=>blend([0,.383,axis+.114+.151*along],rear(.5,.112+.761*along),ratio)
     grid(grate,16,19,pylon);border(silver,.011,pylon,16,19)
@@ -411,9 +552,10 @@ function aerofoils({car,groundEffect,tools,shell,accent,silver,low}){
   for(const side of [-1,1]){
     const rearPlate=(along,ratio)=>{
       const lower=groundEffect?.736+.059*along:.473+.039*along
-      return [side*rearSpan,mix(lower,car.height-.008,ratio),rearEdge-(groundEffect?.431:.418)*(1-along)+.056*(1-ratio)*(1-along)]
+      return [side*rearSpan,mix(lower,car.height-.008,ratio),rearEdge-(groundEffect?.454:.418)*(1-along)+.056*(1-ratio)*(1-along)]
     }
-    grid(groundEffect?shell:accent,22,13,rearPlate);border(groundEffect?accent:carbon,.008,rearPlate,21,12)
+    grid(groundEffect?shell:accent,22,13,rearPlate).userData.wingSection='rear-plate'
+    border(groundEffect?accent:carbon,.008,rearPlate,21,12)
     racingNumber(tools,groundEffect?accent:shell,groundEffect,(across,along)=>{
       const point=rearPlate(.504-side*(across-.5+.058*(along-.5))*(groundEffect?.298:.438),.463+(along-.5)*(groundEffect?.588:.483))
       point[0]+=side*.004
@@ -421,17 +563,26 @@ function aerofoils({car,groundEffect,tools,shell,accent,silver,low}){
     })
     const blade=(along,ratio)=>{
       const point=front(.5+side*(.117+.383*along),1)
-      point[1]+=.008+.048*ratio+.026*along**6
-      point[2]=mix(point[2]-.037,Math.min(point[2]+.052,frontLimit),ratio)
+      point[1]+=.016+.048*ratio+.026*along**6
+      point[2]=mix(point[2]-.037,Math.min(point[2]+.052,frontLimit-.004),ratio)
       return point
     }
-    if(!groundEffect)airfoil(shell,blade,.012)
+    if(!groundEffect){
+      airfoil(shell,blade,.012,'front-flap')
+      if(!low)for(const station of [.067,.541,.942]){
+        const bridge=(along,ratio)=>blend(front(.5+side*(.117+.383*station),.892+.088*along),blade(station,.087+.37*along),ratio)
+        grid(grate,7,4,bridge).userData.wingSection='front-link'
+        for(const edge of [0,1])trim(silver,.0014,ratio=>bridge(edge,ratio),7)
+        for(const edge of [0,1])oval(silver,bridge(.478,edge),[.0031,.0036,.0036])
+      }
+    }
     const endplate=(along,ratio)=>{
       const up=groundEffect?.109+.066*along:.111+.187*along**2
       const aft=groundEffect?frontEdge+.205:frontLimit
       return [side*frontSpan,.063+up*ratio,mix(frontEdge+.014,aft,along)]
     }
-    grid(shell,22,9,endplate);border(groundEffect?accent:shell,.006,endplate,19,9)
+    grid(shell,22,9,endplate).userData.wingSection='front-plate'
+    border(groundEffect?accent:shell,.006,endplate,19,9)
     if(groundEffect){
       line(silver,.007,[side*.041,.404,axis+.217],rear(.5+side*.374,.677))
       line(grate,.011,[side*.039,.401,axis+.188],rear(.5+side*.073,.211))

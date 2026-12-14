@@ -6,9 +6,29 @@
 
 海拔来自 [USGS 3DEP 1/3 角秒高程栅格 n43w077](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/current/n43w077/USGS_13_n43w077.tif)，沿线每 10 米用双线性插值取样。里程 1070 至 1090 米和 4500 至 4530 米分别经过[第一处下穿通道](https://www.openstreetmap.org/way/50289308)与[第二处下穿通道](https://www.openstreetmap.org/way/50263474)，桥面高度按前后坡度估算。周边地形取 23×33 个间隔 100 米的地形点，减去起点海拔 480.57 米后按米取整。坡脚、路肩和植被之间通过程序插值过渡。
 
-连续弯外侧[上池](https://www.openstreetmap.org/way/1239023938)与[下池](https://www.openstreetmap.org/way/1239023942)采用两组岸线横断面，按地形估算两处水面相差 3.9 米。雨天水面抬升 0.62 米，旱天池岸退缩 3 米。两者均为天气表现参数，尚无实测水文数据。
+Boot 弯组的 600×900 米区域取 25×37 个高程点，间隔 25 米。连续弯蓄水池附近的 260×280 米区域取 14×15 个点，间隔 20 米。两处沿用 USGS 3DEP 1/3 角秒数据，边缘与周围坡面平滑过渡。
 
-场内道路根据 [Grand Prix Road](https://www.openstreetmap.org/way/20166278)、[Wedgewood Road](https://www.openstreetmap.org/way/293208076)、[Bronson Hill Road](https://www.openstreetmap.org/way/50263472) 以及沿线便道布置，地图来源和许可同上。十条主要路线和五条便道绘制到场地表面，林带按距路中心的横向距离缩窄。三处下穿段有入口渐暗效果，仅用于场景表现。
+连续弯外侧[上池](https://www.openstreetmap.org/way/1239023938)与[下池](https://www.openstreetmap.org/way/1239023942)采用两组岸线横断面，按地形估算两处水面相差 3.9 米。岸石湿痕跟随各自水位，水中倒影按周围高度场估算。雨天水面抬升 0.62 米，旱天池岸退缩 3 米。两者均为天气表现参数，尚无实测水文数据。
+
+蓄水池局部渲染网格沿两个方向各细分为四份，高画质间距 2 米，其他画质间距 3 米。岸边以 17% 的假定坡度向池底过渡，并在 17 米内接回外围地形。芦苇和岸石沿用细分网格的地面与水位插值。本站和拉古纳塞卡在高画质且开启反射时，按局部水深估算湖底颜色和透光衰减。这些局部细节由代码生成，未做池底测量。
+
+高画质的 Boot 弯组与两池附近，距赛道中心 55 至 133 米的范围内，依据林地覆盖比例、坡度及便道位置生成低灌丛。枝叶沿地势变化并跟随风向摆动，单株位置和品种仅作模拟。
+
+按下文 ESA WorldCover 2021 v200 的 N42W078 图幅，另外对 28×44 个地块各采样 36 次。第 30 类草地和第 40 类耕地合计记录 2464 个面积比例，按十档取整。农田主要位于北部和东缘，具体作物、田垄和树篱形态仅为模拟。
+
+晴天的中景用同一份 USGS 高程栅格，由场区局部坐标 (375, 505) 向外按五度间距采样。半径从 900 米至 2300 米，每隔 200 米一圈，合计 576 个点。地面及树冠共用随距离变化的薄雾。本站与拉古纳塞卡的中景在相机纵深超过 1850 米时沿视线压缩渲染深度，以适应 2600 米远裁剪面。山脊的投影角度保持不变。
+
+晴天高画质下，本站和拉古纳塞卡在距赛道 375 至 632 米处加入顺坡林带，优先使用林地覆盖率，超出覆盖区域的树丛用平滑噪声估算。中景林带与近景共用材质及分区绘制。
+
+场内道路根据 [Grand Prix Road](https://www.openstreetmap.org/way/20166278)、[Wedgewood Road](https://www.openstreetmap.org/way/293208076)、[Bronson Hill Road](https://www.openstreetmap.org/way/50263472) 以及沿线便道布置，地图来源和许可同上。十条主要路线和五条便道绘制到场地表面，林带按距路中心的横向距离缩窄。主要道路沿中心线每隔约 5 米取样，按前后约 20 米的高程估算纵坡，向两侧 15 米内的地形平滑过渡。避开蓄水池和距赛道中心 48 米以内的路肩。三处下穿段的入口渐暗与挡墙轮廓仅用于场景表现。
+
+内场三处沥青停车区按 [西侧](https://www.openstreetmap.org/way/1239002846)、[中部](https://www.openstreetmap.org/way/1239002847)、[东侧](https://www.openstreetmap.org/way/1239005055) 地图边界估算位置、长宽和朝向，来源与许可同上。车位、入口、标线和停放车辆由程序布置，未逐个核对现场。
+
+内场支路另参考 OpenStreetMap 的 [停车通道](https://www.openstreetmap.org/way/1211156935)、[车场连接路](https://www.openstreetmap.org/way/1211156936)、[中间通道](https://www.openstreetmap.org/way/1211156937)、[北侧支路](https://www.openstreetmap.org/way/1239002843)、[北侧环道](https://www.openstreetmap.org/way/1211156931) 和 [长楼旁的通道](https://www.openstreetmap.org/way/1239033559)。按相邻路段合并为 31 条折线，使用估算的统一路宽。
+
+北侧另有 14 处小型停车带，参考 OpenStreetMap 的 1239005057、1239005061、1239006657、1239006670 至 1239006674，以及 1239011085 至 1239011090。按场地深度布置一至两排车位，材质和占用率为估计。
+
+周边建筑轮廓参考 OpenStreetMap 的 [长条建筑](https://www.openstreetmap.org/way/823140403)、[东侧建筑](https://www.openstreetmap.org/way/823136016)，以及编号为 823137188、823136094、823136237、823136520、823136765、823136924 和 823140088 的建筑。排除与赛道距离过近和坡度较大的位置，门窗、外墙颜色、屋面设备及高度均未逐栋实测。
 
 ## 拉古纳塞卡
 
@@ -18,7 +38,9 @@
 
 内场四处湖盆参考 [Laguna Seca](https://www.openstreetmap.org/way/60116195)、[北侧水塘](https://www.openstreetmap.org/way/60116196)、[南侧湖湾](https://www.openstreetmap.org/way/60116199)和[小塘](https://www.openstreetmap.org/way/640438828)的地图轮廓。沿坡营地参考 [A](https://www.openstreetmap.org/way/220990670)、[B](https://www.openstreetmap.org/way/220990671)、[C](https://www.openstreetmap.org/way/220990672)、[Corkscrew](https://www.openstreetmap.org/way/220990673)、[Fox Hill](https://www.openstreetmap.org/way/220990674)、[General](https://www.openstreetmap.org/way/220990676) 和 [Terrace](https://www.openstreetmap.org/way/220990679)。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。旱天模拟湖面退缩约 11 米、水位下降约 0.8 米。水位随天气切换，未使用实测水文数据。营地根据地形可见范围和道路净空布置，平台横坡、纵坡各限于约 3.2%，具体营位和车辆数量采用程序估计。
 
-周边道路参考 [South Perimeter Road](https://www.openstreetmap.org/way/10459465)、[North Perimeter Road](https://www.openstreetmap.org/way/10475905)、[Pope Road](https://www.openstreetmap.org/way/10468500)、[Directors Road](https://www.openstreetmap.org/way/10462983) 等道路的地图折线。[Wolf Hill Parking](https://www.openstreetmap.org/way/60116214) 按场界内两个相邻区域设计露天停车位。路面、车位和标线使用程序绘制，车辆朝向根据地形坡度调整，停车数量随画质和可用坡度变化。
+周边道路参考 [South Perimeter Road](https://www.openstreetmap.org/way/10459465)、[North Perimeter Road](https://www.openstreetmap.org/way/10475905)、[Pope Road](https://www.openstreetmap.org/way/10468500)、[Directors Road](https://www.openstreetmap.org/way/10462983) 等道路的地图折线。六条主要道路沿用沃特金斯格伦的路基坡度处理。[Wolf Hill Parking](https://www.openstreetmap.org/way/60116214) 按场界内两个相邻区域设计露天停车位，两区共用一块缓坡平台，横坡和纵坡限制均约为 3.2%。路面、车位和标线使用程序绘制，车辆朝向根据地形坡度调整，停车数量随画质和可用坡度变化。
+
+四处湖盆采用与沃特金斯格伦相同的局部网格细分。旱季岸滩以 11 米水平距离对应 0.8 米高差，退水后显示湿泥、干涸表土与前一季的水线。浅滩、雨季高水位和湖底最大深度 3.85 米均为场景估计。
 
 螺旋弯与 Rahal 直道周边进一步采用美国地质调查局 [USGS 3DEP 1/3 arc-second n37w122](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/current/n37w122/USGS_13_n37w122.tif) 的地面高程，以该数据中的起点高度 233.9 米为基准。用双线性插值估算 30×30 个相距 20 米的高度点，边缘 81 米平滑衔接外围地形。螺旋弯对应的[地图路段](https://www.openstreetmap.org/way/1315957503)首尾地面高差估计约 14.4 米。约十米分辨率的公开地形只用于约束坡面形状，路肩邻近区域单独衔接游戏路面。
 
@@ -416,3 +438,5 @@ produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defenc
 临水林带沿两个交叉方向分别采样近岸水深权重，并在树丛横跨水面时缩窄其宽度。偏斜岸线两侧的收缩程度可以不同。
 
 地形模块生成的普通城市楼群也沿楼体周界和中心采样，圆塔使用外接矩形，地基下探时保留原楼顶高程。高层窗格以约 3.2 米层高、2.6 米窗宽换算。上海、新加坡、巴库、拉斯维加斯、迈阿密、吉达、亚斯码头、墨尔本、蒙特利尔、圣保罗、墨西哥城和雅卡雷帕瓜各自设定楼层变化、圆塔比例及外墙色系，未使用真实建筑登记资料。
+
+US5 与 US9 停车车辆按四个车轮落点分别读取程序地面高程，以四轮平均值设定车身基准并调整各轮垂向位置；该处理用于减少粗略坡面采样造成的悬空或穿地，不代表现场车辆、道路高程或悬架行程的实测复刻。沃特金斯格伦附属建筑的基础裙墙沿建筑周界分段取样并随地面改变高度，建筑平面及坡度仍为场景估计。

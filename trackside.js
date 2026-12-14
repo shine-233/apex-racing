@@ -1092,9 +1092,10 @@ function closeRailJoints(scene,path,settings){
       const point=get(index)
       for(const side of [-1,1]){
         if(!hasCatchFence(track.id,distance,side))continue
-        const edge=side*(point.width+5.52),bankEdge=T.MathUtils.clamp(edge,-track.width-5.52,track.width+5.52)
-        matrix.makeRotationY(-point.yaw-side*Math.PI/2)
-        matrix.setPosition(point.x+point.rx*edge,point.y-point.bank*bankEdge,point.z+point.rz*edge)
+        const edge=side*(point.width+5.52-railInset(point,side))
+        const slope=(railInset(get(index+1),side)-railInset(get(index-1),side))/(2*step)
+        matrix.makeRotationY(-point.yaw-side*Math.PI/2+side*Math.atan2(slope,1-edge*point.curve))
+        matrix.setPosition(point.x+point.rx*edge,roadHeight(point,edge,track.width+5.52),point.z+point.rz*edge)
         joints.setMatrixAt(active++,matrix)
       }
     }
@@ -1527,8 +1528,8 @@ function railMark(path,station,side,projector,angles,size){
       continue
     }
     for(const up of [.135,.429,.723])for(const [across,height] of [[0,-.091],[-.115,.013],[0,.159]]){
-      const edge=side*(point.width+5.52+across)
-      const level=point.y-T.MathUtils.clamp(edge,-wall,wall)*point.bank
+      const edge=side*(point.width+5.52+across-railInset(point,side))
+      const level=roadHeight(point,edge,wall)
       vertices.push(point.x+edge*point.rx,level+up+height,point.z+edge*point.rz)
     }
     if(index===station+reach)break
@@ -1616,16 +1617,17 @@ function wallScuffs(scene,tiles,tires,buffer){
     record.time=sim.clock;record.side=side;record.progress=progress
     const rail=railInset(contact,side)
     const guarded=(side<0?contact.wallInsetLeft:contact.wallInsetRight)-rail>.33
-    const lateral=side*(contact.width+5.52-(guarded?wallInset:concrete?rail:.075))
+    const lateral=side*(contact.width+5.52-(guarded?wallInset:rail+(concrete?0:.075)))
     projector.set(contact.x+contact.rx*lateral,contact.y-contact.bank*lateral+Math.min(.61,car.height*.31),contact.z+contact.rz*lateral)
     const gap=progress+corner-station*sim.path.step
     projector.x+=gap*contact.rz;projector.z-=gap*contact.rx;projector.y+=gap*contact.grade
     size.set(streak,.18+.26*force,.48)
     angles.set(0,-contact.yaw-side*Math.PI/2,side*contact.grade,'YXZ')
-    if(concrete&&!guarded){
+    if((concrete||sim.path.track.id==='US5')&&!guarded){
       const segment=Math.floor(position),ratio=position-segment
       const start=sim.path.get(segment),end=sim.path.get(segment+1)
-      const from=side*(start.width+5.506-railInset(start,side)),to=side*(end.width+5.506-railInset(end,side))
+      const face=concrete?5.506:5.445
+      const from=side*(start.width+face-railInset(start,side)),to=side*(end.width+face-railInset(end,side))
       const east=start.x+start.rx*from,south=start.z+start.rz*from,up=start.y-start.bank*from
       const across=end.x+end.rx*to-east,along=end.z+end.rz*to-south,rise=end.y-end.bank*to-up
       projector.set(east+across*ratio,up+rise*ratio+Math.min(.61,car.height*.31),south+along*ratio)
@@ -1782,8 +1784,24 @@ function distantModels(tires,buffer,post,photo,van){
   return models
 }
 
-function distanceFrame(detail){
+function distanceFrame(detail,mounted=false){
   return model(({box,disc})=>{
+    if(mounted){
+      box(0x202831,0,.63,-.041,1.902,1.204,.072)
+      box(0x597ca3,0,-.078,-.133,2.132,.086,.095)
+      box(steel,0,-.016,-.132,2.146,.038,.136)
+      for(const side of [-1,1]){
+        box(steel,side*.58,.509,-.113,.058,1.49,.074)
+        if(detail){
+          box(0x507797,side*1.035,-.121,-.131,.098,.205,.225)
+          disc(steel,side*1.035,-.111,.001,.046,.015,.046,Math.PI/2)
+          box(0x729ab3,side*.58,-.138,-.105,.154,.285,.133)
+          box(steel,side*.58,.357,-.317,.061,1.109,.056,.41)
+          for(const end of [-1,1])disc(steel,side*.886,.63+end*.544,.006,.032,.013,.032,Math.PI/2)
+        }
+      }
+      return
+    }
     box(0xbcc1c0,0,.63,-.05,1.876,1.199,.075)
     box(ink,0,.054,-.067,1.905,.06,.104)
     for(const side of [-1,1]){
@@ -2067,7 +2085,7 @@ function brakeMarkers(scene,boards,sites,wet,atlas){
     for(const {mesh,markers,halfWidth} of groups){
       let dirty=false
       for(const [index,marker] of markers.entries()){
-        if(marker.done)continue
+        if(marker.done||marker.mounted)continue
         if(!marker.elapsed){
           const impact=markerContact(marker.base,contacts,sim.car,dt,halfWidth)
           if(!impact)continue
@@ -2173,6 +2191,10 @@ function brakingZones(path,turns){
     for(const [index,turn] of turns.entries()){
       if(track.id==='US9'&&turn.turn===8){
         zones.push({entry:turn.entry,side:turn.side,available:122})
+        continue
+      }
+      if(track.id==='US5'&&turn.turn==='4A'){
+        for(const side of [-1,1])zones.push({entry:turn.entry,side,available:152.4})
         continue
       }
       if(turn.radius>170)continue
@@ -2493,8 +2515,8 @@ export function trackside(scene,path,settings,boards){
     }
     return true
   }
-  const position=(distance,side,edge)=>{
-    const row=get(Math.round(distance/step)),delta=side*(row.width+5.52+edge-railInset(row,side)),wall=track.width+5.52
+  const position=(distance,side,edge,followWall=true)=>{
+    const row=get(Math.round(distance/step)),delta=side*(row.width+5.52+edge-(followWall?railInset(row,side):0)),wall=track.width+5.52
     return {row,station:distance,east:row.x+row.rx*delta,south:row.z+row.rz*delta,up:roadHeight(row,delta,wall)}
   }
   function add(geometry,place,angle,color=0xffffff,lateral=1,tilt=0){
@@ -2508,30 +2530,33 @@ export function trackside(scene,path,settings,boards){
     return transform
   }
   let drsBoard
-  const frame=distanceFrame(true),boardSites=new Map(),laguna=track.id==='US9'
-  const interval=laguna?30.48:50
+  const glen=track.id==='US5',laguna=track.id==='US9'
+  const frame=distanceFrame(true,glen),boardSites=new Map()
+  const interval=laguna||glen?30.48:50
   for(const {entry,side,available} of brakingZones(path,turns)){
-    for(let order=0;order<(laguna?4:3);order++){
+    for(let order=0;order<(glen?5:laguna?4:3);order++){
       const distance=(order+1)*interval
       if(distance>available)break
       const station=(entry-distance+track.length)%track.length
       if(tunnel(station)||pitShoulder(track,station,side))continue
       const index=Math.floor(station/step),ratio=station/step-index
-      const board=position(index*step,side,-1.66),next=position((index+1)*step,side,-1.66)
-      if(!laguna&&(railInset(board.row,side)||railInset(next.row,side)))continue
+      const inset=glen?-1.055:-1.66
+      const board=position(index*step,side,inset,!laguna),next=position((index+1)*step,side,inset,!laguna)
+      if(!laguna&&!glen&&(railInset(board.row,side)||railInset(next.row,side)))continue
       board.east+=(next.east-board.east)*ratio
       board.up+=(next.up-board.up)*ratio
       board.south+=(next.south-board.south)*ratio
-      if(!roadClear(board.east,board.south,1.24))continue
+      if(glen)board.up+=1.042
+      if(!roadClear(board.east,board.south,glen?.79:1.24))continue
       obstacles.push({...board,radius:1.28})
       const delta=next.row.yaw-board.row.yaw
       const base=add(frame,board,-ratio*Math.atan2(Math.sin(delta),Math.cos(delta)))
       if(boards){
         const {grade,bank,curve}=board.row
-        const gravel=Math.sign(curve)===-side&&Math.abs(curve)>.004
+        const gravel=Math.sign(curve)===-side&&Math.abs(curve)>.004||laguna&&railInset(board.row,side)<0
         const drag=track.city?0.54:gravel||track.desert?0.93:0.76
-        base.multiply(new T.Matrix4().makeRotationZ(-bank))
-        boardSites.set(base,{base,order,grade,drag})
+        if(!glen)base.multiply(new T.Matrix4().makeRotationZ(-bank))
+        boardSites.set(base,{base,order,grade,drag,mounted:glen})
       }
     }
   }
@@ -2955,7 +2980,7 @@ export function trackside(scene,path,settings,boards){
     new T.MeshStandardMaterial({vertexColors:true,roughness:settings.wet?0.49:0.78,metalness:0.062,side:T.DoubleSide})
   const pitExit=sarthe?sarthePitExit(scene,position,add):null
   const tiles=[],postsToAnimate=[]
-  distant.set(frame,distanceFrame(false))
+  distant.set(frame,distanceFrame(false,glen))
   let worn
   if(tower)distant.set(tower,mediaTower(false))
   if(housing)distant.set(housing,signalHousing(square,true))

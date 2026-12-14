@@ -101,6 +101,57 @@ async function inspect(){
       if(film.visible||uniforms.backgroundFrame.value)throw Error('Spray film reset')
       cabin.root.removeFromParent();dispose(cabin.root);cabin.dispose()
     }
+    function checkDisplayReflection(car){
+      const cabin=cockpit(car),street=route(tracks.find(track=>track.id==='MC'))
+      const sim=new Drive(street,car,{assist:true,wet:false})
+      const display=cabin.root.getObjectByName('instrument-cluster').children.find(mesh=>mesh.material?.map?.image.width===800)
+      const stage=new T.Scene(),frame=new T.WebGLRenderTarget(65,65)
+      const plane=new T.Mesh(new T.PlaneGeometry(0.3,0.3),display.material)
+      const pixel=new Uint8Array(4),saved=plane.material.map
+      const black=new T.DataTexture(new Uint8Array([0,0,0,255]),1,1);black.needsUpdate=true
+      plane.material.map=black;plane.position.z=-0.4;stage.add(plane)
+      const facing=new T.Vector3(0,0,1),half=new T.Vector3(-1.4,3,0.56).normalize().add(facing).normalize()
+      function sample(normal,station,wet){
+        plane.quaternion.setFromUnitVectors(facing,normal)
+        sim.clock+=1;sim.progress=station;sim.settings.wet=wet;cabin.update(sim)
+        renderer.render(stage,view);renderer.readRenderTargetPixels(frame,32,32,1,1,pixel)
+        return pixel[0]
+      }
+      renderer.setRenderTarget(frame)
+      try{
+        const day=sample(half,1300,false),shade=sample(facing,1300,false),rain=sample(half,1300,true),tunnel=sample(half,1695,false)
+        if(day<18||shade>=day*0.25||rain>=day*0.3||tunnel>=day*0.1)throw Error('Instrument glass reflected light '+[day,shade,rain,tunnel])
+      }finally{
+        renderer.setRenderTarget(null);frame.dispose();plane.material.map=saved;black.dispose();plane.geometry.dispose();dispose(cabin.root);cabin.dispose()
+      }
+    }
+    function checkVentReflection(car){
+      const cabin=cockpit(car),glass=cabin.root.getObjectByName('dashboard-reflection')
+      const stage=new T.Scene(),camera=view.clone(),frame=new T.WebGLRenderTarget(640,360)
+      glass.material.opacity=1;stage.add(glass)
+      renderer.setRenderTarget(frame)
+      const point=new T.Vector3()
+      function sample(rise){
+        camera.position.y=rise;renderer.render(stage,camera)
+        const pixels=new Uint8Array(frame.width*frame.height*4),profile=[]
+        renderer.readRenderTargetPixels(frame,0,0,frame.width,frame.height,pixels)
+        for(let row=0;row<28;row++){
+          const up=(row-14)*0.004
+          point.set(0.32,up-0.105,up*0.4-0.975).project(camera)
+          const across=Math.round((1+point.x)*320),down=Math.round((1+point.y)*180)
+          let total=0
+          for(let delta=-8;delta<=8;delta++)total+=pixels[(640*down+across+delta)*4+1]
+          profile.push(total/17)
+        }
+        return profile
+      }
+      try{
+        const low=sample(-0.065),high=sample(0.065)
+        if(low.filter((value,index)=>Math.abs(value-high[index])>25).length<4)throw Error('Missing vent reflection parallax on '+car.name)
+      }finally{
+        renderer.setRenderTarget(null);frame.dispose();dispose(glass);dispose(cabin.root);cabin.dispose()
+      }
+    }
     function checkTunnelFinish(car){
       const street=route(tracks.find(track=>track.id==='MC'))
       const cabin=cockpit(car),sim=new Drive(street,car,{assist:true,wet:true,quality:1.5})
@@ -290,12 +341,21 @@ async function inspect(){
     function checkSignals(cabin,sim){
       const speed=sim.speed,prior=sim.slowZoneDistance,steer=sim.steer
       sim.speed=80/3.6;sim.slowZoneDistance=()=>248;sim.steer=0.46
+      const lamps=cabin.root.getObjectByName('marshal-lights')
+      const readLamp=index=>{const tint=new T.Color();lamps.getColorAt(index,tint);return tint.getHex()}
+      if(sim.car.type==='F'&&lamps?.parent!==cabin.root.getObjectByName('instrument-cluster'))throw Error('Missing wheel flag LEDs')
       let version=-1
       for(const signal of ['yellow','doubleYellow','green','blue','chequered','nextSlow','slow80']){
         sim.trackSignal=signal;cabin.update(sim)
         const face=cabin.root.getObjectByName('marshal-display')
         if(!face?.visible||face.material.map.version<=version)throw Error('Missing signal '+signal)
+        const priorLamp=lamps?.instanceColor.version
         version=face.material.map.version;cabin.update(sim)
+        if(lamps){
+          const active={yellow:2,doubleYellow:6,green:6,blue:6,chequered:3,nextSlow:4,slow80:6}
+          const lit=Array.from({length:6},(_,index)=>readLamp(index)).filter(tint=>tint!==0x222733)
+          if(lit.length!==active[signal]||new Set(lit).size!==1||lamps.instanceColor.version!==priorLamp)throw Error('Wrong flag LED state '+signal)
+        }
         if(face.frustumCulled)throw Error('Signal may be culled before projection')
         for(const [fov,aspect,tilt] of [[10,4/3,8],[65,16/9,0],[110,32/9,-8],[10,9/16,-6]]){
           const camera=view.clone(),position=face.geometry.attributes.position
@@ -333,11 +393,13 @@ async function inspect(){
           if(ctx.getImageData(14,14,1,1).data[1]<100)throw Error('Unexpected speed alert')
           sim.speed=80.1/3.6;cabin.update(sim)
           if(ctx.getImageData(14,14,1,1).data[1]>50)throw Error('Missing speed alert')
+          if(lamps&&readLamp(0)!==0xff3229)throw Error('Missing 80 km/h LED warning')
         }
       }
       sim.speed=speed;sim.slowZoneDistance=prior;sim.steer=steer
       sim.trackSignal='';cabin.update(sim)
       if(cabin.root.getObjectByName('marshal-display').visible)throw Error('Signal reset')
+      if(lamps&&Array.from({length:6},(_,index)=>readLamp(index)).some(tint=>tint!==0x222733))throw Error('Stale wheel flag LEDs')
     }
     function checkFlatSix(cabin,sim,id){
       const rs=id===33,touring=id===60
@@ -425,6 +487,9 @@ async function inspect(){
               if(consoleSpeed!==expected)throw Error('GT3 RS console desync expected '+expected+' got '+consoleSpeed)
             }
           }finally{text.fillText=write}
+          const thumb=cabin.root.getObjectByName('drs-thumb'),button=wheel.getObjectByName('drs-switch'),steer=sim.steer
+          if(thumb.parent.name!=='left-grip')throw Error('GT3 RS DRS should be on left')
+          sim.steer=0
           for(const [ready,request,drag,brake,title,tint] of [
             [false,false,0,0,'TRACK',0x43454b],
             [true,false,0,0,'DRS READY',0xffdf74],
@@ -435,7 +500,15 @@ async function inspect(){
             labels.length=0;Object.assign(sim,{drsReady:ready,drsRequest:request,trim:drag,airbrake:brake})
             sim.clock+=0.2;cabin.update(sim)
             if(labels[0]!==title||indicator.material.color.getHex()!==tint)throw Error('GT3 RS indicator '+title+' got '+labels.join(' '))
+            if(request){
+              checkContact(thumb,button,0.0265)
+              sim.steer=steeringLock(sim.car)*0.83;sim.clock+=0.2;cabin.update(sim)
+              if(button.position.z!==0||thumb.children.some(mesh=>mesh.morphTargetInfluences.some(Boolean)))throw Error('GT3 RS pressed out of reach')
+              sim.steer=0;sim.clock+=0.2;cabin.update(sim)
+              checkContact(thumb,button,0.0265)
+            }
           }
+          sim.steer=steer
           return
         }
         const up=wheel.getObjectByName('pdk-upshift'),down=wheel.getObjectByName('pdk-downshift')
@@ -486,7 +559,31 @@ async function inspect(){
         const version=position.version;cabin.update(sim)
         if(version!==position.version)throw Error('Repeated windshield mapping')
       }
-      contacts.pop();cabin.update(sim)
+      const originalMap=cracks[0].material.map
+      const start={across:-0.131,height:0.411},end={across:-0.053,height:0.452}
+      const fork=[start,{across:-0.148,height:0.52}],ring=[end,{across:0.052,height:0.23}]
+      const crossing=[{across:-0.103,height:0.397},{across:-0.071,height:0.427}]
+      contacts[0].rays=[{...end,points:[start,end],fork,rings:[ring]},{...crossing[1],points:crossing}]
+      cabin.update(sim)
+      const pane=cracks[0],{rayBounds,droplets}=pane.userData
+      if(pane.material.map===originalMap||pane.userData.beadCount!==4)throw Error('Missing shared windshield crack')
+      if(Math.abs(droplets.geometry.attributes.position.getX(0)-droplets.geometry.attributes.position.getX(1))<0.001)throw Error('Rain beads concentrated on first crack')
+      const ctx=pane.material.map.image.getContext('2d'),revision=pane.material.map.version
+      const impactX=768*(contacts[0].across-rayBounds.west)/rayBounds.width,impactY=768*(rayBounds.low+rayBounds.height-contacts[0].height)/rayBounds.height
+      const frost=ctx.getImageData(Math.floor(impactX)-2,Math.floor(impactY)-2,5,5).data
+      if(!frost.some((value,channel)=>channel%4===3&&value>175&&frost[channel-3]>175))throw Error('Missing impact glass frosting')
+      for(const [index,point] of [start,end,fork[1],ring[1]].entries()){
+        const along=(point.across-rayBounds.west)/rayBounds.width,down=(point.height-rayBounds.low)/rayBounds.height
+        const alpha=ctx.getImageData(768*along-2,768*(1-down)-2,5,5).data
+        if(!alpha.some((value,channel)=>channel%4===3&&value>125))throw Error('Missing shared crack vertex')
+        if(index>=2)continue
+        const expected=-0.958-0.017*(1-point.across**2)+0.001
+        if(Math.abs(pane.position.z+droplets.geometry.attributes.position.getZ(index)-expected)>1e-6)throw Error('Misplaced crack bead')
+      }
+      cabin.update(sim)
+      if(pane.material.map.version!==revision)throw Error('Repeated crack texture upload')
+      delete contacts[0].rays;contacts.pop();cabin.update(sim)
+      if(pane.material.map!==originalMap)throw Error('Stale windshield crack texture')
       if(visible().length!==1)throw Error('Unexpected second windshield fracture')
       delete sim.damage.windshieldHits;cabin.update(sim)
       if(visible().length!==2||visible().some(pane=>pane.geometry.attributes.position.getZ(0)!==0))throw Error('Stale windshield projection')
@@ -547,6 +644,9 @@ async function inspect(){
         for(const [index,wheel] of wheels.entries()){
           const hub=cabin.root.getObjectByName(index?'cockpit-front-right':'cockpit-front-left')
           if(Math.abs(hub.rotation.y+wheel.steer)>1e-6||Math.abs(hub.rotation.z+(index?1:-1)*wheel.camber)>1e-6)throw Error('Front hub rotation on '+car.name)
+          const source=bonnet.frontUprights[index],assembly=hub.getObjectByName('front-upright')
+          const count=group=>group.children.reduce((sum,node)=>sum+(node.geometry.index??node.geometry.attributes.position).count,0)
+          if(!source.children.length||count(source)!==count(assembly)||assembly.parent!==hub)throw Error('Upright assembly on '+car.name)
           let load
           hub.traverse(node=>{if(node.material?.userData.deformation)load=node.material.userData.deformation.value})
           if(!Number.isFinite(load)||Math.abs(load-wheel.load/wheel.staticLoad)>1e-5)throw Error('Front load on '+car.name)
@@ -554,6 +654,8 @@ async function inspect(){
           for(const [number,arm] of links[index].children.entries()){
             const joint=point(arm,1).sub(hub.position).applyQuaternion(hub.quaternion.clone().invert())
             const {start,relative}=bonnet.frontSuspension[index][number]
+            const width=new T.Vector3(1,0,0).applyQuaternion(arm.quaternion)
+            if(Math.abs(width.z)>1e-6)throw Error('Wishbone chord rotation on '+car.name)
             const anchor=point(arm,-1);anchor.y+=car.height*0.801
             if(joint.distanceTo(relative)>1e-6||anchor.distanceTo(start)>1e-6)throw Error('Mismatched suspension geometry on '+car.name)
             if(point(arm,-1).distanceTo(anchors[index][number])>1e-6||Math.abs(joint.x)>0.23||Math.abs(joint.y)>0.162)throw Error('Wishbone travel on '+car.name)
@@ -562,6 +664,30 @@ async function inspect(){
       }
       wheels.forEach((wheel,index)=>Object.assign(wheel,saved[index]));sim.heave=heave;sim.clock+=0.04;cabin.update(sim)
     }
+    function checkHalo(cabin,car,bonnet){
+      if([3,5].includes(car.id))return
+      const halo=cabin.root.getObjectByName('formula-halo'),spec=bonnet?.halo
+      if(!halo||!spec?.frame?.[-1]?.length||!spec.frame[1]?.length||spec.stem?.length!==2)throw Error('Missing shared Halo geometry on '+car.name)
+      const transform=([east,up,south])=>new T.Vector3(east*1.72,up-0.574,south*1.06-0.4),vertices=[]
+      halo.traverse(mesh=>{
+        const position=mesh.geometry?.attributes?.position
+        if(!position)return
+        for(let index=0;index<position.count;index++)vertices.push(new T.Vector3().fromBufferAttribute(position,index))
+      })
+      for(const point of [...spec.frame[-1],...spec.frame[1],...spec.stem].map(transform)){
+        if(Math.min(...vertices.map(vertex=>vertex.distanceTo(point)))>0.026)throw Error('Cockpit Halo differs from exterior structure on '+car.name)
+      }
+      if(halo.children.length<7)throw Error('Missing Halo fasteners on '+car.name)
+    }
+    function checkContact(thumb,button,depth){
+      const point=new T.Vector3(),skin=thumb.children[0]
+      let closest=Infinity
+      for(let index=0;index<skin.geometry.attributes.position.count;index++){
+        skin.getVertexPosition(index,point);button.worldToLocal(skin.localToWorld(point))
+        if(Math.hypot(point.x,point.y)<0.005)closest=Math.min(closest,point.z)
+      }
+      if(button.position.z!==-0.0016||Math.abs(closest-depth)>0.0007)throw Error('DRS thumb missed switch by '+(closest-depth)+' m')
+    }
     function checkSteering(cabin,sim,car){
       const wheel=cabin.root.getObjectByName('steering-wheel')
       const display=cabin.root.getObjectByName('instrument-cluster')
@@ -569,14 +695,36 @@ async function inspect(){
       sim.steer=0.054;sim.clock+=0.03;cabin.update(sim)
       if(!wheel||display?.parent!==wheel||!leds||wheel.getObjectByName('shift-lights')!==leds||Math.abs(wheel.rotation.z+0.054*Math.PI/0.513)>0.0001)throw Error('Lost display on '+car.name)
       const indicator=wheel.children.find(mesh=>mesh.material?.name==='drs-indicator')
-      const page=display.children.find(mesh=>mesh.material?.map?.image.width===800).material.map
-      const {drsReady,trim}=sim,context=page.image.getContext('2d')
+      const lcd=display.children.find(mesh=>mesh.material?.map?.image.width===800)
+      lcd.geometry.computeBoundingBox()
+      const page=lcd.material.map,{x:width,y:height}=lcd.geometry.boundingBox.getSize(new T.Vector3())
+      if(page.image.height!==480||Math.abs(width/height-800/480)>0.00001||Math.abs(Math.hypot(width,height)*wheel.scale.x-4.3*0.0254)>0.00001)throw Error('Formula display format on '+car.name)
+      if(leds.count!==15)throw Error('Formula shift light count on '+car.name)
+      const {drsReady,trim,drsRequest,lastPaddle}=sim,context=page.image.getContext('2d')
+      const thumb=cabin.root.getObjectByName('drs-thumb'),button=wheel.getObjectByName('drs-switch')
+      sim.drsRequest=undefined
       for(const [ready,ratio,tint] of [[true,0,0xffdf74],[true,1,0x62ffaa],[false,0,0x43454b]]){
         sim.drsReady=ready;sim.trim=ratio;sim.clock+=0.08;cabin.update(sim)
         const [red,green]=context.getImageData(253,260,1,1).data
         if(indicator?.material.color.getHex()!==tint||(!ready?green>48:ratio?green-red<90:red-green<12))throw Error('DRS indication on '+car.name)
+        if(button.position.z!==0||thumb.children.some(mesh=>mesh.morphTargetInfluences.some(Boolean)))throw Error('Automatic DRS moved the hand on '+car.name)
       }
-      sim.drsReady=drsReady;sim.trim=trim;sim.clock+=0.08;cabin.update(sim)
+      sim.drsRequest=true;sim.clock+=0.055;cabin.update(sim)
+      if(button.position.z!==0||thumb.children.some(mesh=>mesh.morphTargetInfluences[0]<0.98))throw Error('DRS approach on '+car.name)
+      sim.clock+=0.08;cabin.update(sim)
+      if(button.position.z!==-0.0016||indicator.material.color.getHex()!==0x43454b)throw Error('DRS switch travel on '+car.name)
+      checkContact(thumb,button,0.0185)
+      sim.drsRequest=false;sim.clock+=0.18;cabin.update(sim)
+      if(button.position.z!==0||thumb.children.some(mesh=>mesh.morphTargetInfluences.some(Boolean)))throw Error('DRS switch stuck on '+car.name)
+      for(const direction of [1,-1]){
+        sim.lastPaddle={direction};sim.clock+=0.05;cabin.update(sim)
+        sim.clock+=0.075;cabin.update(sim)
+        const finger=cabin.root.getObjectByName(direction>0?'upshift-finger':'downshift-finger')
+        if(finger.rotation.y<0.14)throw Error('Ignored rejected paddle on '+car.name)
+        sim.clock+=0.09;cabin.update(sim)
+        if(Math.abs(finger.rotation.y)>1e-6)throw Error('Repeated held paddle on '+car.name)
+      }
+      Object.assign(sim,{drsReady,trim,drsRequest,lastPaddle});sim.clock+=0.08;cabin.update(sim)
     }
     function checkRange(cabin,sim,car){
       const wheel=cabin.root.getObjectByName('steering-wheel'),steer=sim.steer
@@ -1000,7 +1148,7 @@ async function inspect(){
         }
       }finally{renderer.render=original}
     }
-    if(INTERIOR_RACE)window.race=async({carId,trackId,wet,cracked,distance})=>{
+    if(INTERIOR_RACE)window.race=async({carId,trackId,wet,cracked,distance,drs})=>{
       const {racetrack}=await import('./world.js')
       const path=route(tracks.find(track=>track.id===trackId)),car=cars[carId]
       const settings={quality:1.5,wet,damage:true,assist:true,stability:true,race:true,line:false,wear:true,reflections:true}
@@ -1016,7 +1164,7 @@ async function inspect(){
         model.root.rotation.set(frame.pitch,-yaw,frame.roll,'YXZ')
         if(model.root.parent!==world)world.add(model.root)
       }
-      const rolling=wet||distance!==undefined
+      const rolling=wet||drs||distance!==undefined
       if(distance!==undefined&&!(distance>=0&&distance<path.track.length))throw Error('Invalid station on '+trackId)
       const end=Math.round((distance??0)/path.step)
       const pace=distance===undefined?50:Math.min(50,sim.limits[end%path.count]*0.77)
@@ -1056,6 +1204,7 @@ async function inspect(){
         const {rainReflections}=await import('./reflections.js'),{effects}=await import('./effects.js')
         const particles=effects(world,path,settings,rig,opponents)
         const controls={throttle:0.35,brake:0,steer:0,wheelSteer:distance!==undefined}
+        if(drs)controls.drs=true
         for(let frame=0;frame<18;frame++){
           for(let step=0;step<4;step++){
             if(controls.wheelSteer){
@@ -1090,11 +1239,28 @@ async function inspect(){
       return {car:car.name,track:path.track.title,station:sim.progress,side:sim.side,speed:sim.speed*3.6,markers:display?.geometry.drawRange.count/3||0,cracks:sim.damage.windshieldHits?.length??0,spray}
     }
     window.check=({all,exteriors,cracked,carId})=>{
-      if(all){checkSpray(cars[2]);checkSprayFilm(cars[44]);checkTunnel(cars[13]);checkTunnel(cars[44]);checkTunnelFinish(cars[6]);checkCameraExposure(cars[7]);checkAntiGlare(cars[44])}
+      if(all){checkSpray(cars[2]);checkSprayFilm(cars[44]);checkTunnel(cars[13]);checkTunnel(cars[44]);checkTunnelFinish(cars[6]);checkCameraExposure(cars[7]);checkAntiGlare(cars[44]);checkVentReflection(cars[33]);checkDisplayReflection(cars[2])}
       let total=0,drawCalls=0,triangles=0,shifts=0,displays=0,gauges=0,mirrors=0
       for(const car of all?cars:[cars[carId]]){
         const model=exteriors||car.type==='F'||[6,13,15,23,25,33,34,38,39,40,42,44,47,54,58].includes(car.id)||car.id===carId?buildVehicle(car,car.color):null
         const bonnet=model?.body.userData.bonnet,cabin=cockpit(car,bonnet)
+        if([1,2,4].includes(car.id)){
+          const braces=cabin.root.getObjectsByProperty('name','mirror-braces')
+          if(braces.length!==2)throw Error('Missing formula mirror braces on '+car.name)
+          for(const brace of braces){
+            const spec=bonnet.mirrors[Math.sign(brace.parent.position.x)],point=new T.Vector3()
+            const {position}=brace.children[0].geometry.attributes
+            for(const mount of [spec.anchor,spec.support,...spec.brace]){
+              const target=new T.Vector3(...mount).sub(new T.Vector3(...spec.lens))
+              let closest=Infinity
+              for(let index=0;index<position.count;index++){
+                point.fromBufferAttribute(position,index).applyQuaternion(brace.parent.quaternion)
+                closest=Math.min(closest,point.distanceTo(target))
+              }
+              if(closest>0.00001)throw Error('Missing mirror support endpoint on '+car.name)
+            }
+          }
+        }
         const exterior=model?.body.userData.wipers
         if(exterior){
           const slope=cabin.root.getObjectByName('windshield-droplets').userData.screenShape
@@ -1154,7 +1320,7 @@ async function inspect(){
           }
           if([1,2,4].includes(car.id)){checkSteering(cabin,sim,car);displays++}
           if(!wet)checkRange(cabin,sim,car)
-          if(car.type==='F')checkWishbones(cabin,sim,car,bonnet)
+          if(car.type==='F'){checkWishbones(cabin,sim,car,bonnet);checkHalo(cabin,car,bonnet)}
           if(car.type==='F'&&sim.wiperPhase!==0)throw Error('Unexpected wiper on '+car.name)
           if(car.type==='G')checkGT(cabin,sim,car)
           if(car.type==='P'&&car.id!==11)checkEndurance(cabin,sim,car)
@@ -1181,7 +1347,7 @@ async function inspect(){
             const seconds=cabin.root.getObjectByName('lap-seconds')
             if(!seconds||Math.abs(seconds.rotation.z+Math.PI*(sim.time%60)/30)>1e-5)throw Error('Lap timer on '+car.name)
           }
-          if([2,13,44].includes(car.id))checkSignals(cabin,sim)
+          if([1,2,4,13,44].includes(car.id))checkSignals(cabin,sim)
           if([32,50].includes(car.id)){
             for(const name of ['center-console','passenger-display','instrument-cluster'])if(!cabin.root.getObjectByName(name))throw Error('Missing '+name+' on '+car.name)
             const wheel=cabin.root.getObjectByName('steering-wheel'),inset=wheel.getObjectByName('wheel-display')
@@ -1242,6 +1408,20 @@ async function inspect(){
             const bounds=hood.geometry.boundingBox
             const front=-bonnet.fixed+(bonnet.nose+bonnet.fixed)*bonnet.forward
             if(Math.abs(bounds.min.z-front)>0.001||bounds.max.x-bounds.min.x<car.width*0.84)throw Error('Road bonnet dimensions on '+car.name)
+            if(car.id===38){
+              const grille=hood.parent.children.find(mesh=>mesh.material.customProgramCacheKey()==='hexagonal-grille-xy-62')
+              const paint=hood.material,screen=grille?.material
+              if(!screen||!bonnet.hoodVent)throw Error('Missing NSX-R radiator grille')
+              bonnet.hoodVent((finish,columns,rows,sample)=>{
+                const [east,up,depth]=sample(Math.floor(columns/2)/columns,1-Math.floor(rows/2)/rows)
+                const south=depth<-bonnet.fixed?-bonnet.fixed+(depth+bonnet.fixed)*bonnet.forward:depth
+                const {position}=finish===paint?hood.geometry.attributes:grille.geometry.attributes
+                for(let index=0;index<position.count;index++){
+                  if(Math.abs(position.getX(index)-east)<1e-6&&Math.abs(position.getY(index)-up)<1e-6&&Math.abs(position.getZ(index)-south)<1e-6)return
+                }
+                throw Error('NSX-R radiator duct does not share the exterior surface or its wet paint')
+              },paint,screen)
+            }
           }
           if(car.type==='P'||car.type==='C'){
             if(!surface||!surface.every(Number.isFinite))throw Error('Invalid front fairings on '+car.name)
@@ -1276,6 +1456,7 @@ async function inspect(){
             impactModel.dent(sim.damage,sim);cabin.update(sim)
             const hit=sim.damage.windshieldHits?.[0]
             if(!hit||visibleCracks().length!==1)throw Error('Missing mapped windshield contact')
+            if(hit.rays?.length&&visibleCracks()[0].userData.rays!==hit.rays)throw Error('Mismatched windshield branches on '+car.name)
             const target=new T.Vector3(...bonnet.screenSample(hit.across,hit.height)).add(new T.Vector3(-cabin.eyeOffset,-car.height*0.801,0.24))
             if(visibleCracks()[0].position.distanceTo(target)>0.00001)throw Error('Bonnet crack origin mismatch')
             if(car.id===33){
@@ -1312,10 +1493,10 @@ async function inspect(){
     const trackId=process.argv.find(arg=>arg.startsWith('--track='))?.split('=')[1]??'BE'
     const station=process.argv.find(arg=>arg.startsWith('--distance='))?.split('=')[1]
     const distance=station===undefined?undefined:Number(station)
-    const options={all:process.argv.includes('--all'),exteriors:process.argv.includes('--exteriors'),cracked:process.argv.includes('--cracked'),wet:process.argv.includes('--wet'),carId,trackId,race,distance}
+    const options={all:process.argv.includes('--all'),exteriors:process.argv.includes('--exteriors'),cracked:process.argv.includes('--cracked'),wet:process.argv.includes('--wet'),drs:process.argv.includes('--drs'),carId,trackId,race,distance}
     console.log(await page.evaluate(options=>options.race?window.race(options):window.check(options),options))
     const prefix=carId===27?'chiron':'cabin-'+carId
-    const variant=race?'-race-'+trackId+(distance===undefined?'':'-'+distance)+(options.wet?'-rain':'')+(options.cracked?'-glass':''):options.cracked?'-glass':'-seat'
+    const variant=race?'-race-'+trackId+(distance===undefined?'':'-'+distance)+(options.wet?'-rain':'')+(options.cracked?'-glass':'')+(options.drs?'-drs':''):options.cracked?'-glass':'-seat'
     await page.screenshot({path:prefix+variant+'.jpg',quality:94})
   }finally{await browser.close()}
 }

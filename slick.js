@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {TessellateModifier} from 'three/addons/modifiers/TessellateModifier.js'
-import {alloyFinish,contactPatch,frictionTrack,sidewallFlex,wheelSurface} from './wheelSurface.js'
+import {alloyFinish,contactPatch,frictionTrack,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
 import {brakeBell,formulaCaliper} from './wheelBrake.js'
 
 const turn=Math.PI*2
@@ -58,30 +58,28 @@ function weave(){
 
 export function driveNut(side,face){
   const points=[],triangles=[]
-  const bands=[[0.031,-0.019,0],[0.036,-0.015,0.001],[0.036,0.0008,0.001],[0.033,0.003,0.001],
-    [0.024,0.003,0],[0.0225,0.0014,0],[0.0225,-0.019,0],[0.031,-0.019,0]]
-  const teeth=[0,0.1,0.2,0.28,0.72,0.8,0.9,1]
-  const relief=[0,0,1.6,2.9,2.9,1.6,0,0]
-  for(let tooth=0;tooth<12;tooth++){
-    for(let step=0;step<teeth.length;step++){
-      const angle=(tooth+teeth[step])*turn/12
-      const start=points.length/3
-      for(const [base,depth,height] of bands){
-        const radial=base+height*relief[step]
-        points.push(side*(face+depth),radial*Math.cos(angle),radial*Math.sin(angle))
+  const bands=[[31,-19,0],[36,-15,1],[36,0.8,1],[35.5,1.6,1],[33,3,1],
+    [30,3,0],[29.55,2.56,0],[28.9,2.56,0],[28.45,3,0],[24,3,0],[22.5,1.4,0],[22.5,-19,0],[31,-19,0]]
+  const teeth=[[0,0],[0.1,0],[0.2,1.6],[0.28,2.9],[0.5,2.9],[0.72,2.9],[0.8,1.6],[0.9,0]]
+  const count=12*teeth.length
+  for(let band=1;band<bands.length;band++){
+    const start=points.length/3
+    for(let step=0;step<count;step++){
+      const [phase,relief]=teeth[step%teeth.length]
+      const angle=(Math.floor(step/teeth.length)+phase)*turn/12
+      for(let edge=band-1;edge<=band;edge++){
+        const [base,depth,height]=bands[edge],radial=(base+height*relief)/1000
+        points.push(side*(face+depth/1000),radial*Math.cos(angle),radial*Math.sin(angle))
       }
-      if(!step)continue
-      for(let band=1;band<bands.length;band++){
-        const here=start+band,previous=here-bands.length
-        triangles.push(previous-1,previous,here-1,previous,here,here-1)
-      }
+      const here=start+2*step,next=start+2*((step+1)%count)
+      if(side>0)triangles.push(here,next,here+1,next,next+1,here+1)
+      else triangles.push(here,here+1,next,next,here+1,next+1)
     }
   }
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',new T.Float32BufferAttribute(points,3));geometry.setIndex(triangles)
-  const faceted=geometry.toNonIndexed()
-  faceted.computeVertexNormals()
-  return faceted
+  geometry.computeVertexNormals()
+  return geometry
 }
 
 function splitSpoke(side,face,angle,branch){
@@ -108,7 +106,9 @@ function splitSpoke(side,face,angle,branch){
 }
 
 function trackRubber(side,front){
-  const width=1024,height=192,data=new Uint8Array(width*height*4)
+  const width=2048,height=384,data=new Uint8Array(width*height)
+  const response=Uint8Array.from({length:128},(_,level)=>Math.min(255,Math.round(2550*((level/255+0.055)/1.055)**2.4)))
+  const wave=Float32Array.from({length:width},(_,index)=>Math.sin(2*turn*index/width+0.7*side))
   let seed=front?1340:3288
   const random=()=>{
     seed=(Math.imul(seed,1664525)+1013904223)>>>0
@@ -118,23 +118,23 @@ function trackRubber(side,front){
     const shoulder=Math.abs(row/(height-1)*2-1)**3
     const grain=(random()-0.5)*5-shoulder*9
     for(let column=0;column<width;column++){
-      const wave=Math.sin(2*turn*column/width+0.7*side)
-      const streak=Math.sin(1.8*row+wave)+Math.sin(0.49*row+0.4*wave)
+      const streak=Math.sin(0.9*row+wave[column])+Math.sin(0.245*row+0.4*wave[column])
       const shade=39+grain+streak*1.7+(random()-0.5)*(15+shoulder*8)
-      data.set([shade,shade,shade+2,255],4*(row*width+column))
+      data[row*width+column]=shade
     }
   }
-  for(let mark=0;mark<440;mark++){
+  for(let mark=0;mark<880;mark++){
     const start=Math.floor(random()*width),row=Math.floor(random()*height)
-    const length=1+Math.floor(random()*14),intensity=7+random()*16
+    const length=2+Math.floor(random()*28),intensity=7+random()*16
     for(let step=0;step<length;step++){
-      const offset=4*(row*width+(start+step)%width)
+      const offset=row*width+(start+step)%width
       const shade=Math.max(10,data[offset]-intensity*(1-step/length))
-      data.set([shade,shade,shade+2,255],offset)
+      data[offset]=shade
     }
   }
-  const map=new T.DataTexture(data,width,height)
-  map.colorSpace=T.SRGBColorSpace;map.userData.owned=true;map.needsUpdate=true
+  for(let index=0;index<data.length;index++)data[index]=response[data[index]]
+  const map=new T.DataTexture(data,width,height,T.RedFormat)
+  map.userData.owned=true;map.needsUpdate=true
   map.generateMipmaps=true;map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter
   map.wrapS=T.RepeatWrapping;map.anisotropy=4
   return map
@@ -153,14 +153,15 @@ function rainPattern(dry,width,height,side,drains){
     const shoulder=T.MathUtils.smoothstep(span,0.46,0.79)
     const tip=T.MathUtils.smoothstep(span,0.052,0.125)*(1-T.MathUtils.smoothstep(span,0.864,0.94))
     for(let column=0;column<width;column++){
-      const phase=column/pitch+side*sweep
-      const cross=Math.abs(phase-Math.round(phase))*pitch
-      const fork=Math.abs(phase-0.5-Math.round(phase-0.5))*pitch
+      const phase=(column+0.5)/pitch+side*sweep
+      const cross=Math.abs(phase-Math.round(phase))*1024/blocks
+      const fork=Math.abs(phase-0.5-Math.round(phase-0.5))*1024/blocks
       const shoulderCut=span>0.6&&span<0.895?fork-0.94*shoulder:99
-      const trench=Math.min(ribs*height/2-1.9,tip>0?cross-(1.14+shoulder*0.78)*tip:99,shoulderCut)
-      const index=4*(row*width+column)
-      const relief=trench<0?0.18:trench<0.6?0.49:trench<1.35?1.27:1
-      for(let channel=0;channel<3;channel++)data[index+channel]*=relief
+      const trench=Math.min(ribs*96-1.9,tip>0?cross-(1.14+shoulder*0.78)*tip:99,shoulderCut)
+      const index=row*width+column
+      if(trench>1.3)continue
+      const relief=0.18+1.06*T.MathUtils.smoothstep(trench,-0.15,0.79)-0.24*T.MathUtils.smoothstep(trench,0.79,1.3)
+      data[index]=Math.min(255,Math.round(data[index]*relief*relief))
     }
   }
   return data
@@ -180,7 +181,9 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   const foil=material(0xc8c7bf,0.38,0.51)
   rubber.name='wheel-sidewall'
   graphite.name='wheel-rim'
+  graphite.userData.fittings=true
   function mesh(geometry,finish,distance=0,level=0,south=0,parent=axle){
+    if(finish===graphite)markFitting(geometry)
     const part=new T.Mesh(geometry,finish)
     part.position.set(distance*side,level,south);parent.add(part)
     return part
@@ -191,7 +194,9 @@ export function slick(pivot,axle,side,depth,radius,front,car){
     return part
   }
   function disk(finish,size,offset,thickness,segments=48,level=0,south=0,parent=axle){
-    mesh(new T.CylinderGeometry(size,size,thickness,segments),finish,offset,level,south,parent).rotation.z=Math.PI/2
+    const part=mesh(new T.CylinderGeometry(size,size,thickness,segments),finish,offset,level,south,parent)
+    part.rotation.z=Math.PI/2
+    return part
   }
   function bar(finish,angle,distance,radial,thickness,height,width){
     const part=mesh(new T.BoxGeometry(thickness,height,width),finish,distance,Math.cos(angle)*radial,Math.sin(angle)*radial)
@@ -222,9 +227,9 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   axle.add(holder)
   const compound=material(0xffffff,0,0.648)
   compound.name='wheel-slick'
-  contactPatch(compound,radius,lip,face,side,edge)
   compound.userData.wearPits=true
-  compound.map=trackRubber(side,front);compound.bumpMap=compound.map;compound.bumpScale=0.006
+  compound.map=trackRubber(side,front);compound.bumpMap=compound.map;compound.bumpScale=0.0006
+  contactPatch(compound,radius,lip,face,side,edge)
   const crown=face-0.006-shoulder
   const baseOfInk=badge-letterHeight*0.57,topOfInk=badge+letterHeight*0.57
   const seamSlope=0.5*(0.003/(edge-0.005-topOfInk)+0.09*crown/0.008)
@@ -321,16 +326,18 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   const lipSection=[[lip-0.001,seat],[lip-0.001,shoulderSeat],[flange-0.002,shoulderSeat],[flange,shoulderSeat-0.002],
     [flange,seat+0.002],[flange-0.002,seat],[lip-0.001,seat]]
   for(const end of [-1,1])lathe(graphite,lipSection.map(([size,offset])=>[size,end*offset]))
-  lathe(steel,[[lip-0.003,shoulderSeat],[lip-0.001,shoulderSeat+0.001],[lip+0.001,shoulderSeat]])
+  const trim=lathe(graphite,[[lip-0.003,shoulderSeat],[lip-0.001,shoulderSeat+0.001],[lip+0.001,shoulderSeat]])
+  trim.geometry.attributes.fitting.array.fill(4)
   if(legacy){
     const angle=turn/24,level=Math.cos(angle)*(lip-0.012),south=Math.sin(angle)*(lip-0.012)
-    disk(bore,0.006,shoulderSeat-0.015,0.011,20,level,south)
-    disk(steel,0.0045,shoulderSeat-0.008,0.005,6,level,south)
-    disk(graphite,0.003,shoulderSeat-0.003,0.009,12,level,south)
-    disk(steel,0.0039,shoulderSeat+0.003,0.004,8,level,south)
+    for(const [size,offset,length,segments,finish] of [[0.006,-0.015,0.011,20,1],[0.0045,-0.008,0.005,6,4],[0.003,-0.003,0.009,12,1],[0.0039,0.003,0.004,8,4]]){
+      const fitting=disk(graphite,size,shoulderSeat+offset,length,segments,level,south)
+      fitting.geometry.attributes.fitting.array.fill(finish)
+    }
   }
   disk(bore,lip-0.01,-face+0.019,0.011,72)
-  disk(graphite,lip*0.8,-face+0.008,0.014,64,0,0,pivot)
+  const shield=disk(bore,lip*0.8,-face+0.008,0.014,64,0,0,pivot)
+  shield.name='fixed-brake-shield'
   const root=rotor*0.56,back=rotorPlane-thickness
   frictionTrack(disc,rotor,root,car.id,front,vents)
   disc.userData.caliperShade.value.z=0.505

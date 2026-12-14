@@ -5,6 +5,7 @@ const localPoint=new T.Vector3(),identity=new T.Matrix4()
 const lightBounds=Array.from({length:3},()=>new T.Box3())
 const tailPositions=new WeakMap()
 const headPositions=new WeakMap()
+const envelopes=new WeakMap()
 const brakeColors=new Set([0xd41020,0xff3611,0xb40916])
 const hoodSlope=.26,deckSlope=.17,windowSlope=.3
 
@@ -428,7 +429,18 @@ function encloseVehicle(rig){
   hull.low.w=hull.wheels.find(wheel=>wheel.axle.parent.position.z<0)?.rim??0
   hull.high.w=hull.wheels.find(wheel=>wheel.axle.parent.position.z>=0)?.rim??0
   hull.tray=undertray(rig,hull.box)
+  envelopes.set(rig,hull)
   return hull
+}
+
+export function trafficEnvelope(rig,wing){
+  if(!rig?.body||!rig.finish)return null
+  rig.root.updateMatrixWorld(true)
+  const hull=envelopes.get(rig)??encloseVehicle(rig)
+  if(!hull)return null
+  if(shapeChanged(hull))vehicleBounds(hull)
+  if(wing)updateWing(hull.wing,wing,hull.sphere.center)
+  return hull.box.isEmpty()?null:hull
 }
 
 function lampProfile(height,tilt,side){
@@ -525,32 +537,7 @@ export function reflectionHulls(vehicles){
   return {uniforms,update,count:hulls.length}
 }
 
-export const hullIntersection=`
-  #ifdef VEHICLE_COUNT
-    struct VehicleHull {
-      vec4 low,high;
-      vec4 sumLow,diffLow,sumHigh,diffHigh;
-      vec4 fromView[3],brakeGlow;
-      vec4 color;
-      vec4 sphere,floorBox,lamps[3],lampHeight;
-      vec4 headlamps[2];
-      vec4 headHeight;
-      vec4 hubs[4],axes[4],wheelMotion,wing;
-    };
-    uniform VehicleHull vehicleHulls[VEHICLE_COUNT];
-    vec3 hullLocal(vec4 rows[3],vec4 point){
-      return vec3(dot(rows[0],point),dot(rows[1],point),dot(rows[2],point));
-    }
-    bool vehicleAt(vec3 position){
-      for(int index=0;index<VEHICLE_COUNT;index++){
-        vec4 sphere=vehicleHulls[index].sphere;
-        vec3 offset=position-sphere.xyz;
-        if(sphere.w<=0.||dot(offset,offset)>sphere.w)continue;
-        vec3 local=hullLocal(vehicleHulls[index].fromView,vec4(position,1.));
-        if(all(greaterThan(local,vehicleHulls[index].low.xyz-.18))&&all(lessThan(local,vehicleHulls[index].high.xyz+.18)))return true;
-      }
-      return false;
-    }
+export const hullPlanes=`
     bool clipSlabs(vec3 pos,vec3 direction,vec3 low,vec3 high,inout vec2 interval){
       vec3 divisor=mix(vec3(-1.),vec3(1.),step(vec3(0.),direction))*max(abs(direction),vec3(.000001));
       vec3 front=(low-pos)/divisor,back=(high-pos)/divisor;
@@ -590,6 +577,79 @@ export const hullIntersection=`
       interval.x=max(interval.x,max(max(entry.x,entry.y),max(entry.z,entry.w)));
       interval.y=min(interval.y,min(min(exitTime.x,exitTime.y),min(exitTime.z,exitTime.w)));
       return interval.x<interval.y;
+    }
+    bool clipBody(vec3 start,vec3 dir,vec4 low,vec4 high,vec4 sumLow,vec4 sumHigh,vec4 diffLow,vec4 diffHigh,inout vec2 interval){
+      if(!clipSlabs(start,dir,low.xyz,high.xyz,interval))return false;
+      if(!clipSlabs(start.yzx+start.zxy,dir.yzx+dir.zxy,sumLow.xyz,sumHigh.xyz,interval))return false;
+      if(!clipSlabs(start.yzx-start.zxy,dir.yzx-dir.zxy,diffLow.xyz,diffHigh.xyz,interval))return false;
+      return clipRoof(start,dir,vec4(diffHigh.w,sumHigh.w,diffLow.w,sumLow.w),interval);
+    }
+    bool clipWing(vec3 start,vec3 dir,vec4 wing,inout vec2 plate,out float edge){
+      float angle=(mod(wing.w,4096.)-2048.)*.001;
+      float chord=mod(floor(wing.w/4096.),1024.)*.001;
+      float thickness=.006+.019*floor(wing.w/4194304.);
+      mat2 rotate=mat2(cos(angle),sin(angle),-sin(angle),cos(angle));
+      vec3 localStart=vec3(start.x,rotate*(start.yz-wing.xy));
+      vec3 localDir=vec3(dir.x,rotate*dir.yz);
+      vec3 span=vec3(mod(wing.z,4096.)/2048.,thickness,chord);
+      if(!clipSlabs(localStart,localDir,-span,span,plate))return false;
+      edge=abs(localStart.z+localDir.z*plate.x)/chord;
+      return plate.x>.025;
+    }
+    bool openDeck(vec3 start,vec3 dir,vec4 wing,vec4 high,inout vec2 interval){
+      if(wing.w<=0.||wing.x<=high.y*.8)return true;
+      float deck=floor(wing.z/4096.)/2048.;
+      if(deck<high.y*.45)deck=high.y*.73;
+      float span=mod(wing.z,4096.)/2048.-.022;
+      vec3 gapLow=vec3(-span,deck,wing.y-.37);
+      vec3 gapHigh=vec3(span,high.y+.01,high.z+.01);
+      vec3 entry=start+interval.x*dir;
+      if(all(greaterThanEqual(entry,gapLow))&&all(lessThanEqual(entry,gapHigh))){
+        vec2 opening=interval;
+        if(clipSlabs(start,dir,gapLow,gapHigh,opening))interval.x=opening.y;
+      }
+      return interval.x<interval.y;
+    }
+    float openArch(vec3 offset,vec3 dir,vec4 axis,float radius,inout vec2 interval){
+      float archRadius=radius+.027;
+      axis.w+=.078;
+      vec3 entry=offset+interval.x*dir;
+      float depth=dot(entry,axis.xyz);
+      vec3 radial=entry-depth*axis.xyz;
+      if(abs(depth)>axis.w||dot(radial,radial)>archRadius*archRadius)return 0.;
+      vec2 opening=interval;
+      if(!clipTire(offset,dir,axis,archRadius,opening))return 0.;
+      interval.x=opening.y;
+      return smoothstep(0.,.032,opening.y-opening.x);
+    }
+`
+
+export const hullIntersection=`
+  #ifdef VEHICLE_COUNT
+    ${hullPlanes}
+    struct VehicleHull {
+      vec4 low,high;
+      vec4 sumLow,diffLow,sumHigh,diffHigh;
+      vec4 fromView[3],brakeGlow;
+      vec4 color;
+      vec4 sphere,floorBox,lamps[3],lampHeight;
+      vec4 headlamps[2];
+      vec4 headHeight;
+      vec4 hubs[4],axes[4],wheelMotion,wing;
+    };
+    uniform VehicleHull vehicleHulls[VEHICLE_COUNT];
+    vec3 hullLocal(vec4 rows[3],vec4 point){
+      return vec3(dot(rows[0],point),dot(rows[1],point),dot(rows[2],point));
+    }
+    bool vehicleAt(vec3 position){
+      for(int index=0;index<VEHICLE_COUNT;index++){
+        vec4 sphere=vehicleHulls[index].sphere;
+        vec3 offset=position-sphere.xyz;
+        if(sphere.w<=0.||dot(offset,offset)>sphere.w)continue;
+        vec3 local=hullLocal(vehicleHulls[index].fromView,vec4(position,1.));
+        if(all(greaterThan(local,vehicleHulls[index].low.xyz-.18))&&all(lessThan(local,vehicleHulls[index].high.xyz+.18)))return true;
+      }
+      return false;
     }
     vec4 axleSize(vec4 axis){
       if(axis.w<0.)axis.w=mod(-axis.w,2048.)/4096.;
@@ -835,41 +895,18 @@ export const hullIntersection=`
           }
         }
         if(hull.wing.w>0.){
-          float angle=(mod(hull.wing.w,4096.)-2048.)*.001;
-          float chord=mod(floor(hull.wing.w/4096.),1024.)*.001;
-          float thickness=.006+.019*floor(hull.wing.w/4194304.);
-          mat2 rotate=mat2(cos(angle),sin(angle),-sin(angle),cos(angle));
-          vec3 localStart=vec3(start.x,rotate*(start.yz-hull.wing.xy));
-          vec3 localDir=vec3(dir.x,rotate*dir.yz);
-          vec3 span=vec3(mod(hull.wing.z,4096.)/2048.,thickness,chord);
+          float edge;
           vec2 plate=vec2(0.,18.);
-          if(clipSlabs(localStart,localDir,-span,span,plate)&&plate.x>.025&&plate.x<nearest){
+          if(clipWing(start,dir,hull.wing,plate,edge)&&plate.x<nearest){
             nearest=plate.x;
-            float edge=abs(localStart.z+localDir.z*nearest)/chord;
             vec3 finish=mix(vec3(.014,.017,.021),vec3(.06,.07,.082),smoothstep(.8,1.,edge));
             float weight=visibility*(1.-smoothstep(11.,18.,nearest))*smoothstep(0.,.013,plate.y-plate.x);
             result=mix(base,finish,strength*weight*.84);
           }
         }
         vec2 interval=vec2(0.,18.);
-        if(!clipSlabs(start,dir,hull.low.xyz,hull.high.xyz,interval))continue;
-        if(!clipSlabs(start.yzx+start.zxy,dir.yzx+dir.zxy,hull.sumLow.xyz,hull.sumHigh.xyz,interval))continue;
-        if(!clipSlabs(start.yzx-start.zxy,dir.yzx-dir.zxy,hull.diffLow.xyz,hull.diffHigh.xyz,interval))continue;
-        if(!clipRoof(start,dir,vec4(hull.diffHigh.w,hull.sumHigh.w,hull.diffLow.w,hull.sumLow.w),interval))continue;
-        if(interval.x<.025||interval.x>=nearest)continue;
-        if(hull.wing.w>0.&&hull.wing.x>hull.high.y*.8){
-          float deck=floor(hull.wing.z/4096.)/2048.;
-          if(deck<hull.high.y*.45)deck=hull.high.y*.73;
-          float span=mod(hull.wing.z,4096.)/2048.-.022;
-          vec3 gapLow=vec3(-span,deck,hull.wing.y-.37);
-          vec3 gapHigh=vec3(span,hull.high.y+.01,hull.high.z+.01);
-          vec3 entry=start+interval.x*dir;
-          if(all(greaterThanEqual(entry,gapLow))&&all(lessThanEqual(entry,gapHigh))){
-            vec2 opening=interval;
-            if(clipSlabs(start,dir,gapLow,gapHigh,opening))interval.x=opening.y;
-            if(interval.x>=nearest||interval.x>=interval.y)continue;
-          }
-        }
+        if(!clipBody(start,dir,hull.low,hull.high,hull.sumLow,hull.sumHigh,hull.diffLow,hull.diffHigh,interval))continue;
+        if(interval.x<.025||!openDeck(start,dir,hull.wing,hull.high,interval)||interval.x>=nearest)continue;
         float wheelWell=0.;
         for(int wheel=0;wheel<4;wheel++){
           vec4 hub=hull.hubs[wheel];
@@ -877,17 +914,7 @@ export const hullIntersection=`
           if(hub.w>1.)hub.w=mod(hub.w,4096.)/4096.;
           vec3 offset=start-hub.xyz;
           vec4 axis=axleSize(hull.axes[wheel]);
-          float archRadius=hub.w+.027;
-          axis.w+=.078;
-          vec3 entry=offset+interval.x*dir;
-          float depth=dot(entry,axis.xyz);
-          vec3 radial=entry-depth*axis.xyz;
-          if(abs(depth)>axis.w||dot(radial,radial)>archRadius*archRadius)continue;
-          vec2 opening=interval;
-          if(clipTire(offset,dir,axis,archRadius,opening)){
-            wheelWell=max(wheelWell,smoothstep(0.,.032,opening.y-opening.x));
-            interval.x=opening.y;
-          }
+          wheelWell=max(wheelWell,openArch(offset,dir,axis,hub.w,interval));
         }
         if(interval.x>=nearest||interval.x>=interval.y)continue;
         nearest=interval.x;

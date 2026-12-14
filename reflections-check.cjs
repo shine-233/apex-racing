@@ -155,9 +155,25 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
       result[label+'Bridge']=delta(pixels(studio,uncovered,4,station),pixels(studio,pass,4,station))
       if(id==='JP'){
         const lower=pixels(studio,pass,4,station)
-        get(Math.round(4691/3)).grade=-.085
+        const upper=get(Math.round(4691/3))
+        upper.grade=-.085
         result.jpUpper=delta(pixels(studio,uncovered,4,4691),pixels(studio,pass,4,4691))
         result.jpGrade=delta(lower,pixels(studio,pass,4,station))
+        function bridgeEnd(offset){
+          upper.grade=0
+          upper.x=Math.cos(.610865)*offset
+          upper.z=-10+Math.sin(.610865)*offset
+          pixels(studio,pass,4,4691)
+          camera.rotation.x=-Math.atan2(9.8-.76+1.6,16)
+          const absent=pixels(studio,uncovered,4,station),visible=pixels(studio,pass,4,station)
+          let changed=0
+          for(let row=138;row<142;row++)for(let column=236;column<244;column++){
+            const pixel=(row*480+column)*4
+            if(Math.abs(absent[pixel]-visible[pixel])>3)changed++
+          }
+          return changed
+        }
+        result.jpCantilever={before:bridgeEnd(-29.5),after:bridgeEnd(29.5),beyond:bridgeEnd(35)}
       }
       if(id==='GB'){
         function panel(reverse){
@@ -176,7 +192,7 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
         camera.rotation.set(0,0,0,'XYZ')
       }
       if(id==='SG'||id==='US2'){
-        const beam=id==='SG'?17.59:7.2,slab=id==='SG'?19.895:8.465
+        const beam=id==='SG'?17.59:7.2,slab=id==='SG'?19.895:8.465,center=id==='SG'?20.14:8.98
         function opening(range,level=beam,reverse=false){
           camera.rotation.set(-Math.atan2(level+1.6,range),reverse?Math.PI:0,0,'YXZ')
           const upper=pixels(studio,uncovered,4,station),lower=pixels(studio,pass,4,station)
@@ -189,9 +205,14 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
         }
         const deckView=opening(11)
         camera.position.z=-1
-        result[id+'Slot']={gap:opening(9,slab),deck:deckView,oblique:opening(9)}
+        const flank=id==='SG'?9.52:9.5
+        const front={deck:deckView,oblique:opening(9),side:opening(flank,slab)}
+        camera.position.z=-4
+        result[id+'Slot']={gap:opening(6,center),...front}
         camera.position.z=-19
-        result[id+'Reverse']={gap:opening(9,slab,true),deck:opening(5,beam,true),oblique:opening(9,beam,true)}
+        const reverse={deck:opening(5,beam,true),oblique:opening(9,beam,true),side:opening(flank,slab,true)}
+        camera.position.z=-16
+        result[id+'Reverse']={gap:opening(6,center,true),...reverse}
         camera.position.z=6
         camera.rotation.set(0,0,0,'XYZ')
       }
@@ -346,7 +367,7 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     const sample=new THREE.Mesh(new THREE.PlaneGeometry(3,1.1),rig.finish[0])
     sample.position.set(0,1,0);rig.root.add(sample);rig.body.visible=false
     profile.add(wall,rig.root)
-    const probe=paintProbe(renderer,rig,2)
+    const opponents=[],probe=paintProbe(renderer,rig,2,opponents)
     for(const direction of [-1,1]){
       const name=direction>0?'right':'left'
       wall.position.set(direction*3,2,0)
@@ -445,7 +466,40 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
       }
       result[label+'BridgePaint']=delta(ordinary,deck(station))
       if(id==='JP')result.jpUpperPaint=delta(ordinary,deck(4691))
+      if(label==='Gallery'){
+        sample.rotation.x=-Math.PI/8
+        const blank=deck(1000)
+        function sideFace(offset){
+          points[Math.round(station/3)].z=offset+3.17
+          const image=deck(station)
+          let energy=0
+          for(let row=138;row<142;row++)for(let column=200;column<280;column++){
+            const pixel=(row*480+column)*4
+            energy+=Math.abs(image[pixel]-blank[pixel])
+          }
+          return energy
+        }
+        result.glenFace={under:sideFace(5),side:sideFace(6.3),beyond:sideFace(9)}
+      }
     }
+    sample.rotation.set(Math.PI/8,0,0)
+    wall.position.set(0,0,0)
+    wall.rotation.set(-Math.PI/2,0,0)
+    const pavementView=(rise,roll,lap=0)=>{
+      const track={id:'GB',width:5.5,length:3000}
+      const points=Array.from({length:1000},(_,index)=>({width:5.5,bank:(index-100)*roll,grade:(index-100)*rise,curve:0,rx:1,rz:0}))
+      const path={track,points,count:points.length,step:3,get:index=>points[(index+1000)%1000]}
+      wall.visible=true
+      probe.update(profile,true,{path,progress:300+lap*track.length,road:points[100],side:0})
+      wall.visible=false
+      return pixels(profile)
+    }
+    const levelRoad=pavementView(0,0),valley=pavementView(.09,0),hill=pavementView(-.09,0)
+    result.roadDip=delta(levelRoad,valley)
+    result.roadRise=delta(levelRoad,hill)
+    result.roadTwist=delta(levelRoad,pavementView(0,.07))
+    result.roadLap=delta(valley,pavementView(.09,0,1))
+    result.roadFlat=delta(levelRoad,pavementView(0,0))
     sample.rotation.set(0,Math.PI*.25,0)
     wall.rotation.set(0,-Math.PI*.5,0)
     const traffic={road:{x:0,y:0,z:12,rx:1,rz:0,bank:0},side:2.8}
@@ -514,10 +568,104 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
       const screened=passing(0,0,true)
       sim.rivals=[]
       result.screened=delta(screened,passing(0,0,true))
+      sim.rivals=[traffic];sim.side=0;sim.path=undefined;sim.car=car
+      const nose=1.76
+      const ellipsoid=passing(0,nose,true)
+      const model=vehicle(car,'#ffaf17',true),damage=deformation(model.body,car)
+      model.root.updateMatrixWorld()
+      opponents.push(model)
+      const clean=passing(0,nose,true)
+      result.profile=delta(ellipsoid,clean)
+      traffic.damage={total:1,front:1,rear:0,left:1,right:0}
+      damage.dent(traffic.damage)
+      result.dentBefore=delta(clean,passing(245,nose))
+      result.dent=delta(clean,passing(100,nose))
+      damage.restore();traffic.damage=null
+      passing(145,nose)
+      result.restored=delta(clean,passing(100,nose))
+      const flap=model.body.userData.flap
+      sample.position.y=flap.position.y
+      camera.position.y=flap.position.y;camera.lookAt(0,flap.position.y,0)
+      traffic.side=4.25;traffic.heading=Math.PI*.5
+      wall.scale.set(.42,.52,1)
+      const wingView=(trim,elapsed=0)=>{
+        model.animate(0,0,false,null,trim)
+        model.root.updateMatrixWorld()
+        return passing(elapsed,0,!elapsed)
+      }
+      const standard=wingView(0)
+      result.waitWing=delta(standard,wingView(1,245))
+      result.openWing=delta(standard,wingView(1,100))
+      wingView(0,145)
+      result.closedWing=delta(standard,wingView(0,100))
+      flap.visible=false
+      result.noWing=delta(standard,wingView(0))
+      traffic.side=2.8;traffic.heading=0
+      flap.visible=true
+      sample.visible=false;rig.body.visible=true
+      const lighting=new THREE.HemisphereLight(0xffffff,0x7a8085,2.5)
+      profile.add(model.root,lighting)
+      model.root.position.set(traffic.side,.008,0)
+      camera.position.set(4,1.15,4.7);camera.lookAt(0,.65,0)
+      const opponentPaint=(color,steer=0)=>{
+        model.paint(color)
+        model.animate(0,steer,false)
+        model.root.visible=true
+        probe.update(profile,true,sim)
+        model.root.visible=false
+        return pixels(profile)
+      }
+      const blue=opponentPaint('#0156fe')
+      result.actualTint=delta(blue,opponentPaint('#ff1101'))
+      result.actualWheel=delta(blue,opponentPaint('#0156fe',.49))
+      result.actualRestored=delta(blue,opponentPaint('#0156fe'))
+      const playerDamage=deformation(rig.body,car)
+      playerDamage.dent({total:1,front:1,rear:.81,left:1,right:.8})
+      const damagedBlue=opponentPaint('#0156fe')
+      result.damagedTint=delta(damagedBlue,opponentPaint('#ff1101'))
+      const activeSlots=surface=>{
+        const {program}=renderer.properties.get(surface).currentProgram
+        const count=context.getProgramParameter(program,context.ACTIVE_UNIFORMS)
+        let vectors=0,traffic=0
+        for(let index=0;index<count;index++){
+          const {type,size,name}=context.getActiveUniform(program,index)
+          const rows=type===context.FLOAT_MAT4?4:type===context.FLOAT_MAT3?3:type===context.FLOAT_MAT2?2:1
+          vectors+=size*rows
+          if(name.startsWith('traffic'))traffic+=size*rows
+        }
+        return {vectors,traffic}
+      }
+      result.paintSlots=activeSlots(rig.finish[1])
+      result.glassSlots=activeSlots(rig.finish[0])
+      playerDamage.restore()
+      profile.remove(lighting)
+      sample.visible=true;rig.body.visible=false
+      camera.position.set(0,.38,3)
+      dispose(model.root)
+      const formula=cars.find(entry=>entry.id===1)
+      sim.car=formula
+      const racer=opponents[0]=vehicle(formula,'#d82818',true)
+      const front=racer.root.children.find(child=>child.isGroup&&child.position.x<0&&child.position.z<0)
+      wall.scale.set(.4,.52,1)
+      sample.position.y=.38
+      camera.position.y=.38;camera.lookAt(0,.38,0)
+      const tyreView=(steer,elapsed=0)=>{
+        racer.animate(0,steer,false)
+        racer.root.updateMatrixWorld()
+        return passing(elapsed,formula.base*.5,!elapsed)
+      }
+      const wheel=tyreView(0)
+      result.waitWheel=delta(wheel,tyreView(.48,245))
+      result.turnedWheel=delta(wheel,tyreView(.48,100))
+      tyreView(0,145)
+      result.straightWheel=delta(wheel,tyreView(0,100))
+      front.visible=false
+      result.noWheel=delta(wheel,tyreView(0))
+      dispose(racer.root)
     }finally{
       delete performance.now
     }
-    probe.dispose();renderer.dispose()
+      probe.dispose();renderer.dispose()
     return result
   }
   if(finish){
@@ -832,8 +980,8 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     result.concreteMesh=wallPass('US9',1,3,-1)
     result.window=wallPass('MC',-1,4.35)
     result.concrete=wallPass('MC',1,4.35)
-    function crestPass(rise){
-      const get=index=>Object.assign(new THREE.Vector3(0,index===499?rise:0,(500-index)*3),{rx:1,rz:0,bank:0,width:5.5})
+    function crestPass(rise,shift=0,direction=1){
+      const get=index=>Object.assign(new THREE.Vector3(0,index===500-direction?rise:0,(500-index)*3*direction+shift),{rx:direction,rz:0,bank:0,width:5.5})
       const pass=rainReflections(renderer,[rig],{track:{id:'GB',width:5.5,length:3000},count:1000,step:3,get})
       const signal=delta(bulbs(false,pass),bulbs(true,pass))
       pass.dispose()
@@ -841,6 +989,9 @@ function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights})
     }
     result.level=crestPass(0)
     result.crest=crestPass(.89)
+    result.crestSlope=crestPass(1.25,-1.8)
+    result.reverseCrest=crestPass(1.25,-1.8,-1)
+    result.pastCrest=crestPass(1.25,-5.8)
     function curvedPass(inset,level=0,open=false){
       const get=index=>Object.assign(new THREE.Vector3(0,level,(500-index)*3+(level?1.3:0)),{rx:1,rz:0,bank:0,width:5.5,
         wallInsetRight:9.85+(index===499||open&&index<499?inset:0)})
@@ -1776,15 +1927,15 @@ async function checkTiming(){
     const pose=shader.uniforms.trafficAfter.value[0],normal=shader.uniforms.roadNormal.value
     const origin=new THREE.Vector3(banked.rx,-banked.bank,banked.rz).multiplyScalar(tilted.side)
     origin.y+=.008
-    assert.ok(new THREE.Vector3(0,1,0).applyMatrix3(pose.captured).distanceTo(normal)<1e-9,'Opponent orientation should follow its bank even when sliding')
+    assert.ok(new THREE.Vector3(0,1,0).applyQuaternion(pose.captured).distanceTo(normal)<1e-9,'Opponent orientation should follow its bank even when sliding')
     assert.ok(pose.origin.distanceTo(origin.addScaledVector(normal,.51*car.height))<1e-9,'Traffic ellipsoid must be centered on the banked body')
-    const point=new THREE.Vector3(.9,.31,1.06),saved=point.clone().applyMatrix3(pose.captured)
+    const point=new THREE.Vector3(.9,.31,1.06),saved=point.clone().applyQuaternion(pose.captured)
     const captured=pose.samplePosition.clone()
     tilted.pitch=.061;tilted.roll=-.024;tilted.heave=-.03;tilted.heading=.39
     now+=20;sim.clock+=.02
     probe.update(scene,false,sim)
-    assert.ok(saved.applyMatrix3(pose.localFrame).distanceTo(point)>.05,'Body movement should update the opponent frame before the next capture')
-    assert.ok(Math.abs(pose.localFrame.determinant()-1)<1e-9,'Banked traffic should rotate without stretching its bounds')
+    assert.ok(saved.applyQuaternion(pose.localFrame).distanceTo(point)>.05,'Body movement should update the opponent frame before the next capture')
+    assert.ok(Math.abs(pose.localFrame.lengthSq()-1)<1e-9,'Banked traffic should rotate without stretching its bounds')
     assert.equal(captured.distanceTo(pose.samplePosition),0,'The prior capture position must stay fixed during motion')
     const daytona={track:{id:'US7',length:4023}}
     probe.update(scene,true,{road:{...road,width:7.5},side:0,path:daytona})
@@ -1811,6 +1962,29 @@ async function checkTiming(){
       }
       assert.ok(opening>.02&&closing<-.02,'Laguna Seca turn '+turn+' should reflect both tapered edges of the gravel bed')
     }
+    const fitResults=[]
+    for(const code of ['US9','US5','JP','DE2','US7']){
+      const profile=route(tracks.find(track=>track.id===code))
+      let count=0,flat=0,curved=0,peak=0
+      for(let index=0;index<profile.count;index+=11)for(const side of [-3,0,3]){
+        const row=profile.get(index)
+        probe.update(scene,true,{road:row,side,path:profile,progress:index*profile.step})
+        const {roadNormal,pavementShape}=shader.uniforms
+        const shape=pavementShape.value,normal=roadNormal.value
+        for(const delta of [-1,1]){
+          const sample=profile.get(index+delta)
+          const east=sample.x-row.x+side*(sample.rx-row.rx),south=sample.z-row.z+side*(sample.rz-row.rz)
+          const rise=sample.y-row.y-side*(sample.bank-row.bank)
+          const along=east*row.rz-south*row.rx,across=east*row.rx+south*row.rz
+          const residual=normal.x*east+normal.y*rise+normal.z*south
+          const error=Math.abs(residual-along*(shape.x*along+shape.y*across+shape.z))
+          flat+=Math.abs(residual);curved+=error;count++;peak=Math.max(peak,error)
+        }
+      }
+      fitResults.push({code,count,planeMM:flat*1000/count,curveMM:curved*1000/count,peakMM:peak*1000})
+      assert.ok(curved<flat,code+' local road fit should improve adjacent row height')
+    }
+    console.table(fitResults)
     const overhead={track:{id:'US9',length:3600},step:3,get:index=>({x:0,y:0,z:27.9-index*3,rx:1,rz:0,yaw:0})}
     for(const side of [0,45]){
       const frames=[]
@@ -2350,6 +2524,9 @@ async function run(){
       assert.equal(result.dryReset.changed,0,'Dry tyres must remove drainage grooves')
       assert.equal(result.farChannels.changed,0,'Distant tyres should suppress subpixel drainage grooves')
       assert.ok(result.level.bright>30&&result.crest.bright<result.level.bright*.1,'Headlight reflections should not cross a nearby road crest')
+      assert.ok(result.crestSlope.bright<result.level.bright*.1,'The incline should hide the lamp before the crest reaches it')
+      assert.deepEqual(result.reverseCrest,result.crestSlope,'An incline should occlude both directions of travel')
+      assert.deepEqual(result.pastCrest,result.level,'A crest beyond the vehicle should leave the lamp visible')
       assert.ok(result.rail.bright>100,'Expected the guardrail behind the open tunnel windows')
       for(const key of ['steel','window','concrete','speedway'])assert.equal(result[key].changed,0,key)
       return
@@ -2359,6 +2536,9 @@ async function run(){
       for(const key of ['pastBridge','beyondSpan'])assert.equal(result[key].changed,0,key)
       for(const id of ['FR','IT','JP','Truss','Gallery'])assert.ok(result[id+'BridgePaint'].red>100,id+' bridge geometry should shift reflected paint')
       assert.equal(result.jpUpperPaint.changed,0,'Suzuka upper deck should not reflect its underside in paint')
+      assert.ok(result.glenFace.under>100&&result.glenFace.side>100&&result.glenFace.beyond===0,'The solid gallery side must shift reflected paint above the slab underside')
+      for(const key of ['roadDip','roadRise','roadTwist'])assert.ok(result[key].changed>100,key+' should shift ground reflections on paint')
+      for(const key of ['roadLap','roadFlat'])assert.equal(result[key].changed,0,key+' should restore the same ground reflection')
       for(const id of ['US2','SG']){
         assert.equal(result[id+'Paint'].slot,0,id+' gap should not shift reflections')
         assert.ok(result[id+'Paint'].deck>50,id+' slab should shift reflections')
@@ -2369,6 +2549,26 @@ async function run(){
         assert.ok(result[side+'Rotation'].changed<10,'Taper should match a rotated straight wall on '+side)
       }
       assert.ok(result.trafficParallax.changed>100,'Passing vehicles should use their own parallax distance')
+      assert.ok(result.profile.changed>100,'The projected vehicle body should replace the generic ellipsoid when a model exists')
+      assert.equal(result.dentBefore.changed,0,'The first frame of a dent must still use the previous shape')
+      assert.ok(result.dent.changed>60,'A dent on the visible nose should change reflected parallax')
+      assert.equal(result.restored.changed,0,'The repaired body should match the undamaged reflection')
+      assert.equal(result.waitWing.changed,0,'The wing should start blending from the previous capture')
+      assert.equal(result.waitWheel.changed,0,'The wheels should start blending from the previous capture')
+      assert.ok(result.openWing.changed>100,'Opening the flap should change the reflected section of the wing')
+      assert.equal(result.closedWing.changed,0,'Retracting the flap should restore the same reflection')
+      assert.ok(result.noWing.changed>100,'Removing the wing should reveal the body underneath it')
+      assert.ok(result.actualTint.red>100,'The player finish should reflect the real opponent livery')
+      assert.ok(result.actualWheel.changed>10,'The player finish should respond to steering on the other car')
+      assert.equal(result.actualRestored.changed,0,'Restoring the livery and steering should restore the original body reflection')
+      assert.ok(result.damagedTint.red>100,'The damaged player finish should still reflect the other vehicle')
+      for(const material of [result.paintSlots,result.glassSlots]){
+        assert.ok(material.vectors<224,'The damaged reflection shader should leave room below WebGL minimum fragment uniform vectors')
+        assert.ok(material.traffic>0&&material.traffic<=77,'The four captured traffic poses should use compact orientations')
+      }
+      assert.ok(result.noWheel.changed>100,'Exposed wheels should affect the reflected Formula car silhouette')
+      assert.ok(result.turnedWheel.changed>50,'Steering should rotate the reflected tyre cylinders')
+      assert.equal(result.straightWheel.changed,0,'Returning to centre should restore the original tyre reflection')
       assert.ok(result.follow.changed>100&&result.turn.changed>100,'Nearby cars should move and turn between probe captures')
       assert.ok(result.suspension.changed>100,'Suspension motion should shift the sampled reflection')
       assert.equal(result.unloaded.changed,0,'Releasing the suspension should restore the original reflection')
@@ -2422,12 +2622,14 @@ async function run(){
       for(const code of ['FR','CA','AE','CN','SG','US2','JP','IT','GB','US9','Monterey','Laguna','Perimeter','Corkscrew','Truss','Gallery'])assert.ok(result[code+'Bridge'].changed>100,code+' overhead structure should change the road reflection')
       assert.equal(result.jpUpper.changed,0,'The upper road must not reflect its own underside')
       assert.ok(result.jpGrade.changed>100,'Suzuka reflection should respond to the upper road grade')
+      assert.ok(result.jpCantilever.before>20&&result.jpCantilever.after>20&&result.jpCantilever.beyond===0,'Suzuka concrete deck should extend three metres beyond the beams at each end')
       assert.ok(result.gbSign.front>3*result.gbSign.rear,'The footbridge sign should block more sky on the approach')
       for(const code of ['SG','US2'])for(const angle of ['Slot','Reverse']){
         const slot=result[code+angle]
         assert.equal(slot.gap,0,code+' the sky should remain visible between separate decks')
         assert.ok(slot.deck>100,code+' the adjacent span should occlude the sky')
         assert.ok(slot.oblique>100,code+' the taller road slab should eclipse the gap seen at the lower flange')
+        assert.ok(slot.side>100,code+' the slab side should eclipse the gap when viewed at a shallow angle')
       }
       for(const key of ['staleSky','releasedSky','lowSky'])assert.equal(result[key].changed,0,key)
       assert.ok(result.lightAsphalt.count>100&&result.lightPool.count>100,'Insufficient wet-grip samples')

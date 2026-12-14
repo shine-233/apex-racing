@@ -446,6 +446,33 @@ for(const car of castleVehicles)for(const wet of [false,true])for(const sign of 
 }
 console.log(`${castleVehicles.length*4} Baku castle wet and dry recovery runs cleared turns 8 to 12`)
 
+const glen=route(tracks.find(track=>track.id==='US5'))
+const glenRails=[[1827,-1,2.5],[1990,-1,13.5],[2184,1,2.6],[2560,-1,1.9],[3277,-1,13.5],[4620,-1,1.9],[4956,1,2.8],[4968,-1,1.9]]
+for(const [distance,sign,clearance] of glenRails){
+  const field=sign<0?'wallInsetLeft':'wallInsetRight',rail=sign<0?'railInsetLeft':'railInsetRight'
+  const index=Math.round(distance/glen.step),point=glen.get(index)
+  near(point[field],point[rail])
+  assert(Math.abs(5.52-point[field]-clearance)<0.03,`US5 ${distance} ${5.52-point[field]}`)
+  for(const car of cars){
+    const sim=new Drive(glen,car,{race:true})
+    const rival=sim.rivals[0]
+    sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+    const margin=point.width+5.48-point[field]-car.width/2
+    Object.assign(rival,{distance:index*glen.step,speed:0,side:sign*(margin-0.15),sideSpeed:0})
+    sim.updateOpponents(0)
+    near(rival.side,sign*(margin-0.15))
+    rival.side=sign*(margin+0.15)
+    sim.updateOpponents(0)
+    assert(rival.side*sign<=margin+1e-6&&rival.side*sign>margin-0.15,`US5 ${distance} ${car.name} barrier margin`)
+    const heading=sign*Math.atan2(car.length,car.width)
+    const side=sign*(point.width+5.48-point[field]-Math.hypot(car.length,car.width)/2+0.25)
+    Object.assign(sim,{index,totalIndex:index,x:point.x+point.rx*side,z:point.z+point.rz*side,yaw:point.yaw+heading,speed:14})
+    sim.locate()
+    assert(sim.impact>0&&sim.damage.contact?.wall,`${car.name} missed US5 rail at ${distance}`)
+  }
+}
+console.log(`${cars.length*glenRails.length} Watkins Glen rail clearance and angled wall contacts passed`)
+
 const laguna=route(tracks.find(track=>track.id==='US9'))
 const nord=route(tracks.find(track=>track.id==='DE2'))
 for(const [circuit,turn,sign] of [[laguna,8,1],[laguna,'8A',-1],[laguna,11,1],[nord,'Aremberg',-1]]){
@@ -731,6 +758,42 @@ for(const car of cars)for(const wet of [false,true])for(const fraction of [0,0.1
 }
 console.log(`${cars.length*6} brake fade tests passed on an unloaded, lightly loaded and heavily loaded front corner`)
 
+for(const car of cars)for(const wet of [false,true])for(const side of [-1,1]){
+  function fadedStop(hotSide){
+    const path=straight()
+    path.rubber=(index,across)=>across*side>0?0.25:1
+    const sim=new Drive(path,car,{race:true,wet})
+    const rival=sim.rivals[0]
+    sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+    sim.limits.fill(0)
+    Object.assign(rival,{distance:110,speed:18,side:0,target:0,plan:3})
+    const hot=rival.wheels[Number(hotSide>0)]
+    hot.brakeTemp=sim.setup.brakes.fade+sim.setup.brakes.range
+    sim.updateOpponents(1/120)
+    near(rival.brakeEfficiency,1-sim.setup.brakes.loss*sim.setup.frontShare*(hotSide===side?0.2:0.8))
+    return rival.brakeForce
+  }
+  assert(fadedStop(side)>fadedStop(-side))
+}
+console.log(`${cars.length*4} single hot brake tests accounted for split grip in total braking force`)
+
+for(const car of cars)for(const side of [-1,1])for(const wet of [false,true]){
+  function edge(fraction){
+    const path=straight(),sim=new Drive(path,car,{race:true,wet})
+    const rival=sim.rivals[0]
+    sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+    Object.assign(rival,{distance:90,speed:36,side:side*(path.track.width+1.63),plan:5})
+    for(const wheel of rival.wheels)wheel.load=wheel.staticLoad*2*(wheel.side===side?fraction:1-fraction)
+    sim.updateOpponents(1/120)
+    return rival
+  }
+  const inner=edge(0),mixed=edge(0.3),outer=edge(1)
+  near(inner.loose,0);near(outer.loose,1)
+  assert(inner.capacity>outer.capacity&&inner.rolling<outer.rolling,car.name)
+  for(const key of ['capacity','rolling','hydro','loose'])near(mixed[key],inner[key]*0.7+outer[key]*0.3)
+}
+console.log(`${cars.length*4} dry and wet split surface tests passed with unloaded and partly supported shoulders`)
+
 const descent=approach(-0.1)
 assert(descent.assistBrake>0&&descent.throttle===0)
 assert.equal(approach(0.1).assistBrake,0)
@@ -738,6 +801,27 @@ assert.equal(approach(-0.1,false).brake,0)
 assert.equal(approach(-0.1,true,0.9).brake,0.9)
 descent.reset()
 assert.equal(descent.assistBrake,0)
+
+for(const car of cars)for(const frequency of [60,120,240]){
+  function demand(hydro,wear,enabled=true,unloaded=false){
+    const sim=new Drive(straight(),car,{assist:true,wet:true,wear:enabled})
+    sim.limits.fill(30/0.905)
+    sim.speed=29.4
+    for(const wheel of sim.wheels){
+      wheel.temperature=sim.setup.optimum
+      if(unloaded&&wheel.corner!==0)continue
+      if(unloaded){wheel.load=0;wheel.capacity=0}
+      Object.assign(wheel,{hydro,wear,innerWear:wear,outerWear:wear})
+    }
+    sim.tick(1/frequency,{throttle:1})
+    return sim.assistBrake
+  }
+  near(demand(0,0),0)
+  assert(demand(0.22,0)>0&&demand(0,1)>0)
+  near(demand(0,1,false),0)
+  near(demand(0.22,1,true,true),0)
+}
+console.log(`${cars.length*3} wet assist tests reacted to hydroplaning and loaded tread wear`)
 
 function approachSpeed(car,wet,frequency){
   const sim=new Drive(straight(-0.06),car,{assist:true,wet})
@@ -983,6 +1067,113 @@ function turningRival(car,sign){
 for(const car of cars)for(const sign of [-1,1])turningRival(car,sign)
 console.log(`${cars.length} cars passed inside and outside corner distance, Ackermann steering, wheel rotation and weight transfer`)
 
+for(const car of cars)for(const frequency of [60,120,240])for(const speed of [8,56]){
+  const sim=new Drive(runway,car,{race:true})
+  const rival=sim.rivals[0]
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(110)
+  Object.assign(rival,{distance:55,speed,side:0,target:0,plan:3})
+  sim.updateOpponents(1/frequency)
+  assert(rival.tractionForce>0)
+  near(rival.wheels.reduce((sum,wheel)=>sum+wheel.forceLong,0),rival.tractionForce)
+  for(const wheel of rival.wheels){
+    if(rival.energy)near(wheel.forceLong,wheel.shaftForce)
+    else if(car.drive==='RWD'?wheel.front:car.drive==='FWD'&&!wheel.front)near(wheel.forceLong,0)
+    if(wheel.forceLong>0)assert(wheel.slipRatio>0&&wheel.rimSpeed>wheel.hubSpeed)
+    else {near(wheel.slipRatio,0);near(wheel.rimSpeed,wheel.hubSpeed)}
+  }
+}
+console.log(`${cars.length*6} driven and free-rolling axle tests passed at 8 and 56 m/s`)
+
+for(const car of cars)for(const frequency of [60,120,240])for(const wet of [false,true]){
+  const sim=new Drive(runway,car,{race:true,wet})
+  const rival=sim.rivals[0]
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(110)
+  Object.assign(rival,{distance:65,speed:6,side:0,target:0,plan:3,pace:1.4})
+  sim.updateOpponents(1/frequency)
+  for(const first of [0,2]){
+    const left=rival.wheels[first],right=rival.wheels[first+1]
+    const grip=first?rival.rearGrip:rival.frontGrip
+    const limit=(left.load+right.load)*car.grip*grip*sim.setup.longitudinalGrip
+    const force=left.forceLong+right.forceLong
+    assert(force<=limit+1e-6,`${car.name} ${first} exceeded driven axle limit by ${force-limit} N`)
+    if(car.drive==='FWD'&&!first){
+      assert(left.load+right.load<car.mass*sim.setup.frontShare*rival.normal)
+      near(force,limit)
+    }
+  }
+}
+console.log(`${cars.length*6} dry and wet launches respected driven axle load transfer at 60, 120 and 240 Hz`)
+
+for(const car of cars)for(const wet of [false,true])for(const lowSide of [-1,1]){
+  const path=straight()
+  path.rubber=(index,across)=>across*lowSide>0?0.36:1
+  const sim=new Drive(path,car,{race:true,wet})
+  const rival=sim.rivals[0]
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(110)
+  Object.assign(rival,{distance:80,speed:6,side:0,target:0,plan:3,pace:1.4})
+  sim.updateOpponents(1/120)
+  assert(rival.tractionForce>0)
+  near(rival.wheels.reduce((sum,wheel)=>sum+wheel.forceLong,0),rival.tractionForce)
+  for(const first of [0,2]){
+    const low=rival.wheels[first+Number(lowSide>0)],high=rival.wheels[first+Number(lowSide<0)]
+    if(!high.forceLong){near(low.forceLong,0);continue}
+    assert(low.forceLong<high.forceLong)
+    near(low.forceLong/low.capacity,high.forceLong/high.capacity)
+    near(low.slipRatio,high.slipRatio)
+    assert(low.forceLong<=low.capacity*sim.setup.longitudinalGrip+1e-6)
+  }
+}
+console.log(`${cars.length*4} left and right low-grip launches distributed torque within contact patch limits`)
+
+for(const car of cars)for(const wet of [false,true])for(const lowSide of [-1,1]){
+  const path=straight()
+  path.rubber=(index,across)=>across*lowSide>0?0.29:1
+  const sim=new Drive(path,car,{race:true,wet})
+  const rival=sim.rivals[0]
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(0)
+  Object.assign(rival,{distance:80,speed:24,side:0,target:0,plan:3})
+  sim.updateOpponents(1/120)
+  assert(rival.braking)
+  near(rival.wheels.reduce((sum,wheel)=>sum-wheel.forceLong,0),rival.brakeForce)
+  for(const first of [0,2]){
+    const low=rival.wheels[first+Number(lowSide>0)],high=rival.wheels[first+Number(lowSide<0)]
+    assert(low.forceLong>high.forceLong&&low.forceLong<0)
+    near(low.forceLong/low.capacity,high.forceLong/high.capacity)
+    for(const wheel of [low,high]){
+      const recovered=rival.energy?wheel.recoveryForce*wheel.signedSpeed:0
+      near(wheel.brakeHeat+wheel.brakeSlipPower+recovered,-wheel.forceLong*rival.travelSpeed)
+    }
+  }
+}
+console.log(`${cars.length*4} split-grip stops balanced friction, slip and recovered energy per wheel`)
+
+for(const car of cars)for(const wet of [false,true])for(const sign of [-1,1])for(const brake of [false,true]){
+  const path=straight()
+  for(const point of path.points)point.curve=sign/115
+  path.rubber=(index,across)=>across*sign>0?0.56:1
+  const sim=new Drive(path,car,{race:true,wet})
+  const rival=sim.rivals[0]
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(brake?0:100)
+  Object.assign(rival,{distance:80,speed:17,side:0,target:0,plan:3})
+  sim.updateOpponents(1/120)
+  assert.equal(rival.braking,brake)
+  let force=0,reserve=0
+  for(const wheel of rival.wheels){
+    const longitudinal=wheel.forceLong/(wheel.capacity*sim.setup.longitudinalGrip)
+    const lateral=wheel.forceLat/(wheel.capacity*sim.setup.lateralGrip)
+    assert(longitudinal**2+lateral**2<=1+1e-7,`${car.name} outside friction ellipse`)
+    assert(wheel.forceLat*sign>=0)
+    force+=wheel.forceLat;reserve+=wheel.lateralCapacity
+  }
+  near(force*sign,Math.min(reserve,car.mass*rival.lateral*sign))
+}
+console.log(`${cars.length*8} split-grip corner exits and trail braking runs respected per-wheel friction ellipses`)
+
 function toeScrub(car,corner,wet,damage){
   const sim=new Drive(runway,car,{race:true,wet,damage})
   const rival=sim.rivals[0]
@@ -1023,7 +1214,10 @@ function aerodynamicDamage(car,speed,damage){
   near(rival.airDamageDrag,expected*(1-(sim.setup.active?.[0]??0)*rival.trim))
   near(sim.frontAero,rival.frontAero)
   near(sim.downforce,rival.downforce)
-  const front=sim.setup.frontShare*car.mass*9.81+rival.frontAero-rival.acceleration*car.mass*sim.setup.cg/car.base
+  const predictedRolling=rival.rolling*rival.normal*car.mass*Math.tanh(speed*2.1)
+  const actualRolling=rival.wheels.reduce((sum,wheel)=>sum+wheel.rollingForce+wheel.scrubForce,0)
+  const predictedForce=rival.acceleration*car.mass+actualRolling-predictedRolling
+  const front=sim.setup.frontShare*car.mass*9.81+rival.frontAero-predictedForce*sim.setup.cg/car.base
   near(rival.wheels[0].load+rival.wheels[1].load,front)
   near(rival.wheels.reduce((sum,wheel)=>sum+wheel.load,0),car.mass*9.81+rival.downforce)
   sim.reset()
@@ -1081,13 +1275,15 @@ function brakingRival(car,temperature,gradeChange=0,wear=0,enabled=true,wet=fals
   for(const wheel of rival.wheels)Object.assign(wheel,{brakeTemp:temperature[wheel.corner]??temperature,wear})
   sim.updateOpponents(1/120)
   assert(rival.braking&&rival.wheels.every(wheel=>wheel.brakeHeat>=0))
-  const thermal=rival.wheels.reduce((sum,wheel)=>sum+wheel.brakeHeat,0)
+  const thermal=rival.wheels.reduce((sum,wheel)=>sum+wheel.brakeHeat+wheel.brakeSlipPower,0)
   const mechanical=rival.energy?rival.wheels.reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0):0
   near(thermal+mechanical,(38+rival.speed)*0.5*rival.brakeForce)
   near(rival.wheels.reduce((sum,wheel)=>sum+wheel.forceLong,0),-rival.brakeForce)
   for(const wheel of rival.wheels){
     const recovered=rival.energy?wheel.recoveryForce*wheel.signedSpeed:0
-    near(wheel.brakeHeat+recovered,-wheel.forceLong*rival.travelSpeed)
+    assert(wheel.brakeSlipPower>0)
+    near(wheel.brakeSlipPower,wheel.forceLong*rival.travelSpeed*wheel.slipRatio)
+    near(wheel.brakeHeat+wheel.brakeSlipPower+recovered,-wheel.forceLong*rival.travelSpeed)
   }
   if(rival.energy){
     near(rival.energy.regenKW*1000,mechanical*(rival.energy.type==='ERS'?0.88:0.81))
@@ -1206,7 +1402,8 @@ for(const car of cars.slice(6,11))for(const frequency of [60,120,240]){
     Object.assign(rival,{distance:50,speed,side:0,target:0,plan:5})
     energy.soc=charge
     sim.updateOpponents(1/frequency)
-    near(energy.frontSplit,step<=0||!charge?0:step===6?split/2:split)
+    const target=step<=0||!charge?0:step===6?split/2:split
+    near(energy.frontSplit,Math.min(target,energy.motorBudget/(1.091*car.hp*639*rival.pace)))
     const front=rival.wheels[0].shaftPower+rival.wheels[1].shaftPower
     const rear=rival.wheels[2].shaftPower+rival.wheels[3].shaftPower
     near(energy.driveKW*1000*0.947*0.93,energy.frontMotor?front:rear*energy.share)
@@ -1215,6 +1412,32 @@ for(const car of cars.slice(6,11))for(const frequency of [60,120,240]){
   }
 }
 console.log('Prototype rivals passed front motor coupling, combustion fallback and motor draw at 60, 120 and 240 Hz')
+
+let hybridChecks=0
+for(const car of cars)for(const frequency of [60,120,240])for(const reserve of [8,2e6]){
+  const sim=new Drive(runway,car,{race:true})
+  const rival=sim.rivals[0],energy=rival.energy
+  if(energy?.type!=='ERS')continue
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(110)
+  Object.assign(rival,{distance:90,speed:62,side:0,target:0,plan:4})
+  if(Number.isFinite(energy.lapUseLimit))energy.lapUsed=energy.lapUseLimit-reserve
+  else energy.soc=reserve/energy.capacity
+  const initial=energy.soc*energy.capacity,used=energy.lapUsed
+  sim.updateOpponents(1/frequency)
+  let motor=0,slip=0
+  for(const wheel of rival.wheels){
+    const split=wheel.front?Number(!!energy.road||energy.frontMotor):energy.frontMotor?0:energy.share
+    motor+=wheel.shaftPower*split
+    slip+=wheel.shaftForce*wheel.slipRatio*rival.travelSpeed*split
+  }
+  assert(slip>0&&motor>slip&&motor<=energy.motorBudget+1e-6,car.name)
+  near(energy.driveKW*1000,motor/(0.947*0.93))
+  near(initial-energy.soc*energy.capacity,energy.driveKW*1000/frequency)
+  near(energy.lapUsed-used,energy.driveKW*1000/frequency)
+  hybridChecks++
+}
+console.log(`${hybridChecks} hybrid rivals balanced slip, motor power, battery and lap budgets`)
 
 for(const car of cars.filter(car=>!car.cyl))for(const frequency of [60,120,240]){
   const sim=new Drive(runway,car,{race:true})
@@ -1226,7 +1449,7 @@ for(const car of cars.filter(car=>!car.cyl))for(const frequency of [60,120,240])
   const freeSpeed=28+rival.acceleration/frequency
   assert(rival.speed<freeSpeed&&rival.brakeForce>0&&rival.damage.contact.wall)
   assert(Math.abs(rival.yawRate)<1)
-  const friction=rival.wheels.reduce((sum,wheel)=>sum+wheel.brakeHeat,0)
+  const friction=rival.wheels.reduce((sum,wheel)=>sum+wheel.brakeHeat+wheel.brakeSlipPower,0)
   near(friction+energy.regenKW*1000/0.81,rival.brakeForce*(28+freeSpeed)/2)
 }
 console.log('EV rivals kept wall impact losses separate from friction and regenerative braking')
@@ -1242,12 +1465,15 @@ for(const car of cars.filter(car=>!car.cyl))for(const frequency of [60,120,240])
     sim.updateOpponents(1/frequency)
     const work=rival.tractionForce*(rival.speed+speed)/(2*frequency)
     const demand=energy.driveKW*1000/frequency
-    near(demand,work/0.905)
+    const slip=rival.wheels.reduce((total,wheel)=>total+wheel.shaftForce*wheel.slipRatio*rival.travelSpeed,0)/frequency
+    assert(slip>0&&demand>work/0.905)
+    near(demand,(work+slip)/0.905)
+    assert(demand*0.905*frequency<=energy.motorBudget+1e-6)
     near(energy.soc*energy.capacity,joules-demand)
     assert(energy.soc>=0&&energy.soc<=1)
   }
 }
-console.log('EV rivals passed standing launch and high-speed mechanical energy balance with 10 J and 1 MJ remaining')
+console.log('EV rivals passed standing launch and high-speed mechanical and slip energy balance with 10 J and 1 MJ remaining')
 assert.equal(rivalWater(false,56),0)
 assert.equal(rivalWater(true,12),0)
 const hydro=rivalWater(true,56)
@@ -1297,13 +1523,15 @@ for(const car of cars)for(const frequency of [60,120,240])for(const side of [-1,
   const lifted=rival.wheels[side<0?2:3]
   lifted.bump=0.14
   sim.updateOpponents(1/frequency)
-  const total=rival.wheels.reduce((sum,wheel)=>sum+wheel.load,0)
+  const total=rival.wheels.reduce((sum,wheel)=>sum+wheel.capacity,0)
   const demand=rival.brakeForce*rival.travelSpeed
   assert(demand>0)
   for(const wheel of rival.wheels){
     const recovery=rival.energy?wheel.recoveryForce*wheel.signedSpeed:0
-    near(wheel.brakeHeat+recovery,demand*wheel.load/total)
+    near(wheel.brakeHeat+wheel.brakeSlipPower+recovery,demand*wheel.capacity/total)
     if(!wheel.load){
+      near(wheel.brakeSlipPower,0)
+      near(wheel.rollingForce,0);near(wheel.scrubForce,0)
       near(wheel.tyreHeat,0);near(wheel.brakeDust,0)
       unloaded++
     }
@@ -1311,6 +1539,58 @@ for(const car of cars)for(const frequency of [60,120,240])for(const side of [-1,
 }
 assert(unloaded>0)
 console.log(`${unloaded} unloaded rival wheel samples carried no friction heat, dust or regenerative power`)
+
+for(const car of cars)for(const frequency of [60,120,240])for(const brake of [false,true]){
+  const sim=new Drive(runway,car,{race:true})
+  const rival=sim.rivals[0]
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(brake?0:100)
+  Object.assign(rival,{distance:60,speed:19,side:0,target:0,plan:5})
+  for(const wheel of rival.wheels){wheel.bump=0.27;wheel.rotationRate=24/wheel.rollingRadius}
+  sim.updateOpponents(1/frequency)
+  assert(rival.wheels.every(wheel=>wheel.load===0),car.name)
+  for(const wheel of rival.wheels){
+    const free=24*Math.exp(-0.12/frequency)
+    if(brake)assert(wheel.rimSpeed<free&&wheel.brakeHeat>0)
+    else near(wheel.rimSpeed,free)
+    const energy=0.5*(wheel.staticLoad/9.81*0.046+6)*(free**2-wheel.rimSpeed**2)
+    near(wheel.brakeHeat/frequency,energy)
+    near(wheel.tyreHeat,0)
+  }
+  near(rival.brakeForce,0);near(rival.tractionForce,0)
+  if(rival.energy){near(rival.energy.driveKW,0);near(rival.energy.regenKW,0)}
+  assert(rival.speed<19&&rival.speed>18.9)
+  const freeAcceleration=rival.acceleration
+  for(let step=0;step<frequency/2;step++){
+    const previous=rival.wheels[0].rimSpeed
+    sim.updateOpponents(1/frequency)
+    if(rival.wheels.every(wheel=>wheel.load===0)){
+      near(rival.brakeForce,0);near(rival.tractionForce,0)
+      assert(Math.abs(freeAcceleration-rival.acceleration)<0.03,car.name)
+      assert.equal(rival.braking,brake)
+      if(brake&&previous>0)assert(rival.wheels[0].brakeHeat>0)
+      else near(rival.wheels[0].brakeHeat,0)
+    }
+  }
+  assert(rival.wheels.every(wheel=>wheel.load>0),car.name)
+  assert(brake?rival.brakeForce>0:rival.tractionForce>0,car.name)
+}
+console.log(`${cars.length*6} airborne rivals recovered tractive and braking force after landing`)
+
+for(const car of cars)for(const frequency of [60,120,240])for(const speed of [0.25,16]){
+  const sim=new Drive(runway,car,{race:true})
+  const rival=sim.rivals[0]
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(0)
+  Object.assign(rival,{distance:70,speed,side:0,target:0,plan:5})
+  rival.wheels[0].bump=0.18
+  sim.updateOpponents(1/frequency)
+  for(const wheel of rival.wheels){
+    near(wheel.rollingForce,0.0134*wheel.load*Math.tanh(speed*2.1))
+    near(wheel.tyreHeat,wheel.brakeSlipPower*0.383+wheel.rollingForce*rival.travelSpeed*0.407)
+  }
+}
+console.log(`${cars.length*6} low-speed and unloaded rolling losses matched tyre heat at each wheel`)
 
 function gridLaps(){
   let peakStep=0,completed=0,peakRoll=0,peakPitch=0

@@ -228,6 +228,13 @@ export function sidewallFlex(material,damage,flange,edge,side,front,compound){
   }
 }
 
+export function markFitting(geometry,kind=0){
+  const values=new Uint8Array(geometry.attributes.position.count)
+  if(kind)values.fill(kind)
+  geometry.setAttribute('fitting',new T.BufferAttribute(values,1))
+  return geometry
+}
+
 export function alloyFinish(material,rim,side,polished,front,face,tread,disc,damage={value:0}){
   shadowProfile(material)
   const {dirt,condition,spokeSweep,brakeDust}=tread.userData
@@ -235,7 +242,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
   material.userData.dirt=dirt
   material.userData.brakeDust=brakeDust
   const fittings=material.userData.fittings
-  material.customProgramCacheKey=()=>fittings?'wheel-fittings-v1':'wheel-finish-v12'
+  material.customProgramCacheKey=()=>fittings?'wheel-fittings-v2':'wheel-finish-v13'
   material.onBeforeRender=(renderer,scene,camera,geometry,mesh)=>{
     if(disc.userData.caliperShade)disc.onBeforeRender(renderer,scene,camera,geometry,mesh)
   }
@@ -297,7 +304,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
         float cut=exposed*mix(wheelFinish.z*0.8,1.,lipFinish);
         ${fittings?`if(fittingType>0.5){
           cut=0.;
-          diffuseColor.rgb=fittingType<1.5?vec3(0.005,0.006,0.008):fittingType<2.5?vec3(0.429,0.491,0.552):vec3(0.256,0.275,0.295);
+          diffuseColor.rgb=fittingType<1.5?vec3(0.005,0.006,0.008):fittingType<2.5?vec3(0.429,0.491,0.552):fittingType<3.5?vec3(0.256,0.275,0.295):vec3(0.371,0.337,0.275);
         }`:''}
         float fine=1.-smoothstep(0.00021,0.00115,fwidth(alloyRadius));
         float tooling=fine*(0.051*sin(3825.*alloyRadius)+0.034*sin(5910.*alloyRadius));
@@ -380,12 +387,16 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
         ${fittings?'if(fittingType>0.5)metalnessFactor=fittingType<1.5?0.:0.76;':''}
         metalnessFactor*=(1.-rimMud)*(1.-soot)*(1.-0.76*droplets);`)
       .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-        if(droplets>0.){
-          vec3 slope=normalMatrix*vec3(0.,beadSlope);
-          normal=normalize(normal+0.68*(slope-normal*dot(slope,normal)));
+        float machining=cut*fine*(1.-scrape)*(1.-soot)*(1.-rimMud)*(1.-droplets);
+        float cutterSlope=0.;
+        if(machining>0.)cutterSlope=machining*(0.031*cos(3825.*alloyRadius)+0.022*cos(5910.*alloyRadius));
+        if(droplets>0.||machining>0.){
+          vec2 gradient=0.68*beadSlope-cutterSlope*alloySample.xy/max(0.001,alloyRadius);
+          vec3 slope=normalMatrix*vec3(0.,gradient);
+          normal=normalize(normal+slope-normal*dot(slope,normal));
         }`)
       .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
-        ${fittings?'if(fittingType>0.5)roughnessFactor=fittingType<1.5?0.72:fittingType<2.5?0.23:0.44;':''}
+        ${fittings?'if(fittingType>0.5)roughnessFactor=fittingType<1.5?0.72:fittingType<2.5?0.23:fittingType<3.5?0.44:0.275;':''}
         roughnessFactor=clamp(roughnessFactor+0.067*recess-cut*(0.059+tooling*0.48)+0.23*scrape+0.44*rimMud+0.36*soot*(1.-rimMud)-0.045*rimWet,0.14,0.79);
         roughnessFactor=mix(roughnessFactor,0.107,droplets);
         float spokeCoverage=1.;
@@ -592,7 +603,8 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
   compound.userData.brakeDust={value:0}
   const dirt=compound.userData.dirt={value:0}
   const drainage=compound.userData.drainage={value:new T.Vector3()}
-  compound.customProgramCacheKey=()=>compound.userData.raceSlot?'contact-patch-tag-v5':compound.userData.wearPits?'contact-patch-slick-v2':'contact-patch-v23'
+  const singleChannel=compound.map?.format===T.RedFormat
+  compound.customProgramCacheKey=()=>singleChannel?'contact-patch-r8-v1':compound.userData.raceSlot?'contact-patch-tag-v6':compound.userData.wearPits?'contact-patch-slick-v3':'contact-patch-v24'
   compound.onBeforeCompile=shader=>{
     const slot=compound.userData.raceSlot
     if(slot)shader.uniforms.raceSlot=slot
@@ -709,24 +721,31 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
       varying float skidWear;
       varying vec3 treadProfile;
       vec2 pickupRubber(vec2 uv){
-        vec2 tile=uv*vec2(138.,79.);
+        vec2 tile=uv*vec2(153.,87.);
+        tile.x+=0.51*sin(24.*uv.y)+0.38*cos(51.*uv.y);
+        tile.y+=0.36*sin(37.6991*uv.x)+0.49*cos(81.6814*uv.x);
         vec2 footprint=fwidth(tile);
         float detail=(1.-smoothstep(0.41,1.18,length(footprint)))*(1.-smoothstep(0.,0.013,treadExposure));
         vec3 seed=dirtSeed(tile);
-        vec2 center=fract(tile)-0.39-0.22*seed.xy;
-        center.y+=center.x*(seed.y-0.5)*0.72;
-        float distanceFromCore=length(center*vec2(2.65+seed.z,3.12+seed.y*3.9));
-        float grain=1.-smoothstep(0.16,1.,distanceFromCore);
-        float rim=smoothstep(0.55,0.83,distanceFromCore)*(1.-smoothstep(0.89,1.12,distanceFromCore));
-        float edge=clamp(1.+2.1*center.y,0.,1.);
-        float coverage=detail*smoothstep(0.36,0.88,seed.z);
+        vec2 center=fract(tile)-0.3-0.4*seed.xy;
+        center.y+=center.x*(seed.y-0.5)*0.64;
+        center.y+=0.022*sin(28.*center.x+seed.y*8.);
+        float textureNoise=dirtSeed(tile*vec2(19.,41.)).z-0.5;
+        float size=0.65+0.35*fract(seed.x*17.1);
+        float distanceFromCore=length(center*vec2(3.46+seed.z,4.65+seed.y*4.75))/size+0.31*textureNoise;
+        float grain=1.-smoothstep(0.04,1.1,distanceFromCore);
+        float rim=smoothstep(0.34,0.68,distanceFromCore)*(1.-smoothstep(0.74,1.07,distanceFromCore));
+        float edge=clamp(0.38+5.9*center.y-1.78*center.x+0.61*textureNoise,0.,1.);
+        float coverage=detail*smoothstep(0.26,0.74,seed.z);
         return vec2(grain,edge*rim)*coverage;
-      }\n`+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      }\n`+shader.fragmentShader.replace('#include <map_fragment>',`${singleChannel?`vec4 sampledDiffuseColor=vec4(texture2D(map,vMapUv).r*vec3(0.1,0.1,0.109),1.);
+        diffuseColor*=sampledDiffuseColor;`:'#include <map_fragment>'}
         #ifdef USE_MAP
           if(treadExposure>0.){
             vec2 stepUV=vec2(treadExposure*0.2,0.);
             vec4 blurred=texture2D(map,vMapUv-stepUV*2.)+texture2D(map,vMapUv-stepUV);
             blurred+=texture2D(map,vMapUv+stepUV)+texture2D(map,vMapUv+stepUV*2.);
+            ${singleChannel?'blurred.rgb=blurred.r*vec3(0.1,0.1,0.109);':''}
             vec3 raw=max(vec3(0.0001),sampledDiffuseColor.rgb);
             diffuseColor.rgb*=0.2*(raw+blurred.rgb)/raw;
           }
@@ -746,13 +765,40 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
         float flatMark=skidWear*tyreFace*(1.-0.88*treadProfile.z);
         float mudMask=0.;
         float deposits=0.;
+        float treadRelief=0.;
+        float treadBeads=0.;
         float shallowWear=0.;
         #ifdef USE_MAP
+          if(rubberCondition.x>0.&&treadExposure<0.013){
+            float pitch=tyreProfile.x*0.01745329;
+            vec2 tile=vec2(vMapUv.x*360.,treadProfile.x*tyreProfile.z*177.);
+            vec3 seed=dirtSeed(vec2(mod(floor(tile.x),360.),tile.y));
+            vec2 delta=(fract(tile)-0.24-0.52*seed.xy)*vec2(pitch,0.00565);
+            float size=0.00027+0.00098*seed.z*seed.z;
+            float footprint=length(fwidth(tile)*vec2(pitch,0.00565));
+            float edge=0.35*footprint+0.00001;
+            float focus=1.-smoothstep(0.54*size,1.62*size,footprint);
+            float hold=1.-smoothstep(0.001,0.013,treadExposure);
+            float distanceFromCenter=length(delta);
+            float fill=1.-smoothstep(0.67*size-edge,size+edge,distanceFromCenter);
+            float intensity=focus*hold*waterFilm*(1.-treadProfile.z)*(0.41+0.59*shoulderWear);
+            treadBeads=intensity*fill;
+            float crown=max(0.,1.-dot(delta,delta)/(size*size));
+            treadRelief+=0.47*size*crown*treadBeads;
+          }
           if(max(grooveDepth,rainChannels.x)>0.){
             float compoundWear=smoothstep(0.37,0.98,localState.x+0.31*flatMark);
             float surface=tyreFace*(1.-smoothstep(0.04,0.55,treadProfile.z));
             float fade=rainChannels.x>0.?0.59:0.87;
             shallowWear=compoundWear*surface*fade;
+            if(treadExposure<0.013){
+              float darkCut=1.-smoothstep(0.004,0.0095,sampledDiffuseColor.r);
+              float brightLip=smoothstep(0.026,0.043,sampledDiffuseColor.r);
+              float focus=1.-smoothstep(0.001,0.003,length(fwidth(vMapUv)*vec2(tyreProfile.x*6.2831853,tyreProfile.z*2.)));
+              float visibility=focus*surface*(1.-shallowWear)*(1.-smoothstep(0.001,0.013,treadExposure));
+              float cutHeight=0.00012*brightLip-0.00083*darkCut;
+              treadRelief+=visibility*cutHeight;
+            }
             vec3 rubberColor=vec3(0.0176,0.0176,0.0194)*diffuse;
             diffuseColor.rgb=mix(diffuseColor.rgb,rubberColor,shallowWear);
             grain=mix(grain,0.5,shallowWear);
@@ -768,12 +814,14 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
             float bore=1.-smoothstep(reach-edge-0.00046,reach+edge,distanceToMark);
             float bevel=1.-smoothstep(0.00012,0.00061+edge,abs(distanceToMark-reach));
             diffuseColor.rgb*=1.+visibility*(0.35*bevel-0.87*bore);
+            treadRelief+=visibility*(0.000083*bevel-0.00046*bore);
           }`:''}
           if(treadExposure<0.013&&max(tyreShoulders.x*tyreShoulders.z,tyreShoulders.y*tyreShoulders.w)>0.){
             vec2 rubber=pickupRubber(vMapUv);
             float transfer=heatStain*(0.37+0.63*shoulderWear)*(1.-waterFilm*0.57);
             deposits=transfer*(rubber.x+rubber.y);
-            diffuseColor.rgb*=1.+transfer*(rubber.y*1.92-rubber.x*0.86);
+            treadRelief+=transfer*(0.00041*rubber.x+0.00009*rubber.y);
+            diffuseColor.rgb*=1.+transfer*(rubber.y*1.63-rubber.x*0.79);
           }
         #endif
         ${slot?'inspectionMark(diffuseColor.rgb,vMapUv);':''}
@@ -798,10 +846,21 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
       .replace('#include <lights_fragment_end>',occludeRubber)
       .replace('#include <normal_fragment_maps>',`vec3 mouldNormal=normal;
         #include <normal_fragment_maps>
-        normal=normalize(mix(normal,mouldNormal,shallowWear));`)
+        normal=normalize(mix(normal,mouldNormal,shallowWear));
+        vec3 reliefSlope=vec3(0.);
+        if(treadExposure<0.013){
+          vec3 along=dFdx(-vViewPosition),across=dFdy(-vViewPosition);
+          vec3 crossAlong=cross(across,mouldNormal),crossAcross=cross(mouldNormal,along);
+          float determinant=dot(along,crossAlong);
+          float relief=treadRelief*(1.-mudMask)*(1.-0.42*waterFilm);
+          vec3 slope=crossAlong*dFdx(relief)+crossAcross*dFdy(relief);
+          reliefSlope=slope*sign(determinant)/max(abs(determinant),1.e-10);
+          normal=normalize(normal-reliefSlope/max(1.,length(reliefSlope)*1.3));
+        }`)
       .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
         float graining=heatStain*grain*0.19;
-        roughnessFactor=clamp(roughnessFactor+graining+deposits*0.27-0.145*polish-waterFilm*(0.075+0.096*treadProfile.z)+mudMask*0.16+flatMark*0.14+0.17*scuff,0.14,0.91);`)
+        roughnessFactor=clamp(roughnessFactor+graining+deposits*0.27-0.145*polish-waterFilm*(0.075+0.096*treadProfile.z)+mudMask*0.16+flatMark*0.14+0.17*scuff,0.14,0.91);
+        roughnessFactor=mix(roughnessFactor,0.082,treadBeads*(1.-mudMask));`)
   }
 }
 

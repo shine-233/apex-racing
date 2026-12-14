@@ -58,14 +58,14 @@ export function prototypeFrontDrive(speed,id){
   return axle[1]*engage*engage*(3-2*engage)
 }
 
-export function frontDrive(sim){
+export function frontDrive(sim,setup=sim.setup){
   if(sim.car.id===36){
     const launch=clamp(1-Math.abs(sim.speed)/33)
-    const load=clamp(sim.longTransfer/9.81)
+    const load=clamp((sim.longTransfer??sim.acceleration??0)/9.81)
     const slip=clamp((sim.wheels[2].slipRatio+sim.wheels[3].slipRatio)*5)
     return clamp(0.082+0.326*launch+0.184*slip-0.045*load,0.055,0.5)
   }
-  return sim.setup.prototypeAxle?prototypeFrontDrive(sim.speed,sim.car.id):sim.setup.drivenFront
+  return setup.prototypeAxle?prototypeFrontDrive(sim.speed,sim.car.id):setup.drivenFront
 }
 
 const chargers={

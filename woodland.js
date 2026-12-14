@@ -1,9 +1,31 @@
 import * as T from 'three'
 import {texture} from './models.js'
 import {generator} from './materials.js'
+import {railInset,roadHeight} from './surface.js'
 
 const tau=2*Math.PI
 let atlas
+let atlasUsers=0
+
+export function* pineWhorls(levels,base,top){
+  const random=generator(7837+levels*231)
+  const phase=random()*tau
+  for(let tier=0;tier<levels;tier++){
+    const fraction=tier/(levels-1),heading=phase+tier*2.4
+    const altitude=base+(top-base)*(fraction+.021*Math.sin(tier*2.81))
+    const radius=(.19-.157*fraction**1.19)*(.9+random()*.18)
+    const count=tier===levels-1?3:tier%2?5:4
+    for(let index=0;index<count;index++){
+      const angle=heading+tau*(index+random()*.28)/count
+      const length=radius*(.81+random()*.32)
+      const sag=.015*(1-fraction)**2+random()*.008
+      const lift=.011+fraction**2*.033+random()*.013
+      const level=altitude+(random()-.5)*.034
+      const light=(.69+.68*fraction)*(.87+random()*.31)
+      yield {angle,length,level,sag,lift,light,fraction}
+    }
+  }
+}
 
 function woodlandAtlas(){
   const random=generator(116513)
@@ -97,16 +119,37 @@ function woodlandAtlas(){
         stroke(center(down),down,center(down-7)-center(down),-8,reach,'#473f35')
         stroke(center(down)+reach*0.31,down,center(down-7)-center(down),-8,reach*0.23,'#776956')
       }
-      for(let tier=0;tier<62;tier++){
+      if(fir){
+        const sprays=[]
+        for(const {angle,length,level,sag,lift,fraction,light} of pineWhorls(8,.153,.881)){
+          const projected=Math.sin(angle)*length*791
+          const down=499-450*level,across=center(down),drop=sag*450
+          const elbow=across+projected*.57
+          stroke(across,down,projected*.57,drop,4-fraction*2,'#493c2b')
+          stroke(elbow,down+drop,projected*.43,-lift*450,2.8-fraction*2,'#584931')
+          for(const sign of [-1,1]){
+            const direction=Math.sin(angle+sign*.49),rise=1.37-.79*fraction
+            sprays.push({across:elbow,down:down+drop,heading:direction*rise,size:104-56*fraction,depth:Math.cos(angle),light})
+          }
+        }
+        sprays.push({across:center(88),down:88,heading:0,size:76,depth:1,light:1.48})
+        sprays.sort((first,second)=>first.depth-second.depth)
+        for(const {across,down,heading,size,light} of sprays){
+          ctx.save();ctx.translate(across,down);ctx.rotate(heading)
+          ctx.globalAlpha=Math.min(1,.74+.21*light)
+          ctx.drawImage(ctx.canvas,1536,0,512,512,-.62*size,-size,size*1.24,size)
+          ctx.restore()
+        }
+      }else for(let tier=0;tier<62;tier++){
         const portion=tier/62,sign=tier%2?1:-1
-        const down=(bush?499:fir?444:kind===0?385:412)*(1-portion)+136*portion
-        const width=fir?159*(1-portion):Math.sin((0.27+portion*0.68)*Math.PI)*(bush?173:149)
-        const horizontal=sign*(0.11+0.95*random())*width,rise=fir?random()*18-19:random()*71+15
+        const down=(bush?499:kind===0?385:412)*(1-portion)+136*portion
+        const width=Math.sin((0.27+portion*0.68)*Math.PI)*(bush?173:149)
+        const horizontal=sign*(0.11+0.95*random())*width,rise=random()*71+15
         stroke(center(down),down,horizontal,-rise,1.5+3*(1-portion),'#514532')
         ctx.save();ctx.translate(center(down)+horizontal*0.74,down-rise*0.72)
-        ctx.rotate(sign*(fir?1.22+random()*0.6:0.17+random()*1.02)*(1-portion**5))
-        const height=(fir?118:110)*(0.89+random()*0.51)*(1-0.26*portion)
-        ctx.drawImage(ctx.canvas,(fir?3:tier%2+1)*512,0,512,512,-height*0.59,-height,height*1.18,height)
+        ctx.rotate(sign*(0.17+random()*1.02)*(1-portion**5))
+        const height=110*(0.89+random()*0.51)*(1-0.26*portion)
+        ctx.drawImage(ctx.canvas,(tier%2+1)*512,0,512,512,-height*0.59,-height,height*1.18,height)
         ctx.restore()
       }
       ctx.globalCompositeOperation='source-atop'
@@ -177,38 +220,53 @@ function specimen(kind,detail){
       radii.push((fir?0.015:0.018)*(1-up/rise*0.915)*(up<0.01?1.75:1))
     }
     stem(trunk,radii,10)
+    function attachment(height){
+      const index=trunk.findIndex(point=>point.y>=height)
+      if(index<0)return trunk.at(-1).clone()
+      const lower=trunk[index-1],upper=trunk[index]
+      return lower.clone().lerp(upper,(height-lower.y)/(upper.y-lower.y))
+    }
     for(let root=0;root<6;root++){
       const angle=root*tau/6+random()*0.54
       const tip=new T.Vector3(Math.sin(angle)*0.054,-0.019,Math.cos(angle)*0.054)
       stem([center(0.046),tip.clone().multiplyScalar(0.54).setY(0.008),tip],[0.013,0.009,0.003],4)
     }
-    const total=fir?34:17
-    for(let limb=0;limb<total;limb++){
+    if(fir)for(const {angle,length,level,sag,lift,light,fraction} of pineWhorls(8,.153,.881)){
+      const base=attachment(level),direction=new T.Vector3(Math.sin(angle),0,Math.cos(angle))
+      const elbow=base.clone().addScaledVector(direction,length*.57);elbow.y-=sag
+      const tip=base.clone().addScaledVector(direction,length);tip.y+=lift-sag
+      const girth=.0056*(1-.73*fraction)
+      stem([base,elbow,tip],[girth,girth*.63,.00086],3)
+      const plume=.153-.077*fraction
+      for(const side of [-1,1]){
+        const pitch=1.38-.74*fraction+random()*.23
+        const joint=elbow.clone().lerp(tip,random()*.47)
+        branch(joint,-angle+side*.56,pitch,plume*1.12,plume,3,light)
+      }
+      branch(base.lerp(elbow,.43),-angle,1.16-.79*fraction,plume*1.42,plume*1.32,3,light*.78)
+    }
+    const total=17
+    if(!fir)for(let limb=0;limb<total;limb++){
       const ratio=limb/total,angle=limb*2.4+random()*0.54
-      const base=center((fir?0.16:kind===1?0.244:0.173)*(1-ratio)+rise*ratio)
-      const width=(fir?0.196*(1-ratio):0.236*Math.sin((0.28+ratio*0.69)*Math.PI))*(0.69+random()*0.46)
+      const base=attachment((kind===1?0.244:0.173)*(1-ratio)+rise*ratio)
+      const width=.236*Math.sin((0.28+ratio*0.69)*Math.PI)*(0.69+random()*0.46)
       const direction=new T.Vector3(Math.sin(angle),0,Math.cos(angle))
       const across=new T.Vector3(direction.z,0,-direction.x)
-      const tip=base.clone().addScaledVector(direction,width);tip.y+=fir?0.041*random()-0.017:0.107+random()*0.084
+      const tip=base.clone().addScaledVector(direction,width);tip.y+=.107+random()*0.084
       const elbow=base.clone().lerp(tip,0.54).addScaledVector(across,random()*0.04-0.02)
-      elbow.y+=fir?-0.017:random()*0.082-0.041
-      const girth=(fir?0.0049:0.0098)*(1-ratio*0.68)
-      stem([base,elbow,tip],[girth,girth*0.67,0.001],fir?3:4)
-      const length=(fir?0.174-0.077*ratio:0.268-0.081*ratio)*(0.89+0.31*random())
+      elbow.y+=random()*0.082-0.041
+      const girth=.0098*(1-ratio*0.68)
+      stem([base,elbow,tip],[girth,girth*0.67,0.001],4)
+      const length=(.268-.081*ratio)*(0.89+0.31*random())
       const brightness=0.62+ratio*0.72+random()*0.27
-      if(fir){
-        for(const sign of [-1,1])branch(elbow,-angle+sign*0.41,(0.69+random()*0.83)*(1-ratio**4),length*1.14,length,3,brightness)
-        branch(base,-angle,0.34+random()*0.46,length*1.35,length*1.2,3,brightness*0.83)
-      }else{
-        for(const sign of [-1,1]){
-          const joint=elbow.clone().lerp(tip,random()*0.45)
-          const fork=joint.clone().addScaledVector(across,sign*(0.041+random()*0.061));fork.y+=0.039+random()*0.057
-          stem([joint,fork],[girth*0.46,0.0012],3)
-          branch(joint,-angle+sign*0.92,0.47+random()*0.67,length*1.46,length,sign===1?1:2,brightness)
-          branch(fork,-angle+sign*1.7,random()*0.68,length*0.97,length*0.79,sign===1?2:1,brightness*1.08)
-        }
-        branch(tip,-angle,0.54+random()*0.84,length*1.24,length,1+limb%2,brightness)
+      for(const sign of [-1,1]){
+        const joint=elbow.clone().lerp(tip,random()*0.45)
+        const fork=joint.clone().addScaledVector(across,sign*(0.041+random()*0.061));fork.y+=0.039+random()*0.057
+        stem([joint,fork],[girth*0.46,0.0012],3)
+        branch(joint,-angle+sign*0.92,0.47+random()*0.67,length*1.46,length,sign===1?1:2,brightness)
+        branch(fork,-angle+sign*1.7,random()*0.68,length*0.97,length*0.79,sign===1?2:1,brightness*1.08)
       }
+      branch(tip,-angle,0.54+random()*0.84,length*1.24,length,1+limb%2,brightness)
     }
     branch(center(rise),phase,0.06,fir?0.105:0.29,fir?0.093:0.257,fir?3:2,1.4)
   }else{
@@ -224,19 +282,27 @@ function specimen(kind,detail){
 }
 
 export function woodland(track,wall,piece,clear){
-  atlas??=woodlandAtlas()
-  const lit=new T.MeshLambertMaterial({map:atlas,alphaTest:0.34,vertexColors:true,side:T.DoubleSide})
+  const lit=new T.MeshLambertMaterial({alphaTest:0.34,vertexColors:true,side:T.DoubleSide})
   lit.onBeforeCompile=shader=>{
     shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_begin>',`#include <normal_fragment_begin>
       if(vMapUv.x>0.25) normal*=faceDirection;`).replace('#include <lights_fragment_end>',`#include <lights_fragment_end>
       if(vMapUv.x>0.25) reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.075,0.105,0.155);`)
   }
-  const flat=new T.MeshBasicMaterial({map:atlas,alphaTest:0.39,vertexColors:true,side:T.DoubleSide})
-  const samples=[0,1,2,3].map(kind=>specimen(kind,false))
-  for(const [kind,sample] of samples.entries()){
+  const flat=new T.MeshBasicMaterial({alphaTest:0.39,vertexColors:true,side:T.DoubleSide})
+  const samples=new Map()
+  function model(kind){
+    if(samples.has(kind))return samples.get(kind)
+    if(!samples.size){
+      atlas??=woodlandAtlas()
+      atlasUsers++
+      lit.map=flat.map=atlas
+    }
+    const sample=specimen(kind,false)
     sample.userData.woodland=true
     sample.userData.drawDistance=kind===3?194:758
     if(kind!==3)sample.userData.near=specimen(kind,true)
+    samples.set(kind,sample)
+    return sample
   }
   const random=generator(27449+track.index*311)
   const monza=track.id==='IT',alpine=track.region==='hill',coast=track.region==='coast'
@@ -248,16 +314,25 @@ export function woodland(track,wall,piece,clear){
     const height=(monza?12.8:alpine?11.9:7.8)+random()*(alpine?11.6:8.9)
     const yaw=random()*tau,span=height*(kind===1?0.69:0.88)*(0.88+random()*0.34)
     const shade=new T.Color().setRGB(0.52+0.43*random(),0.68+0.31*random(),0.82+0.53*random())
-    const descent=-0.069-3.751*margin/(44-wall)
-    piece(samples[kind],flat,point,edge,descent,0,span,height,span,shade,yaw,0,0,margin<17)
+    const inset=railInset(point,side),width=point.width??track.width
+    if(margin+inset<.5)return
+    const lateral=side*(width+5.52-inset),outer=side*(width+44-track.width)
+    const innerHeight=roadHeight(point,lateral,wall)-.069,outerHeight=roadHeight(point,outer,wall)-3.82
+    const descent=T.MathUtils.lerp(innerHeight,outerHeight,(margin+inset)/(44-wall+inset))-roadHeight(point,side*(width+dist-track.width),wall)
+    piece(model(kind),flat,point,edge,descent,0,span,height,span,shade,yaw,0,0,margin<17)
     if(margin<20&&random()<(monza?0.84:0.52)){
       const width=2.2+random()*4.72,up=1.14+random()*2.36
-      piece(samples[3],flat,point,edge-side*1.72,descent+0.13,random()*3-1.5,width,up,width,shade,yaw+0.63)
+      piece(model(3),flat,point,edge-side*1.72,descent+0.13,random()*3-1.5,width,up,width,shade,yaw+0.63)
     }
   }
+  let disposed=false
   function dispose(){
+    if(disposed)return
+    disposed=true
     lit.dispose();flat.dispose()
-    for(const sample of samples){sample.userData.near?.dispose();sample.dispose()}
+    for(const sample of samples.values()){sample.userData.near?.dispose();sample.dispose()}
+    if(samples.size&&--atlasUsers===0){atlas.dispose();atlas=undefined}
+    samples.clear()
   }
   return {plant,lit,flat,dispose}
 }

@@ -64,7 +64,7 @@ function frontCoupling(road,speed){
   return road.disconnect?clamp((road.disconnect-speed*3.6)/8):1
 }
 
-export function rivalPower(driver,requested,dt){
+export function rivalPower(driver,requested,dt,maxSlip=0){
   const {energy,speed}=driver
   if(!energy)return requested
   const charge=energy.soc*energy.capacity
@@ -72,7 +72,8 @@ export function rivalPower(driver,requested,dt){
   if(energy.type==='EV'){
     const thermal=1-0.77*clamp((energy.temperature-51)/16)
     energy.derate=Math.min(thermal,clamp(0.23+0.77*energy.soc/0.14))
-    return Math.min(requested*energy.derate,0.905*Math.min(supply,energy.dischargeLimit))
+    energy.motorBudget=Math.min(energy.peak*energy.derate,0.905*Math.min(supply,energy.dischargeLimit))
+    return Math.min(requested*energy.derate,energy.motorBudget/(1+maxSlip))
   }
   const {road}=energy
   const peak=driver.car.hp*735.5
@@ -83,7 +84,8 @@ export function rivalPower(driver,requested,dt){
   const available=Math.max(0,energy.lapUseLimit-energy.lapUsed)/Math.max(dt,1e-6)
   energy.derate=1-0.83*clamp((energy.temperature-64)/19)
   const deployment=road?1:clamp((speed-14)/15)
-  const boost=Math.min(requested-engine,(front+rear)*0.947*energy.derate*deployment*clamp(energy.soc/0.07),Math.min(supply,available)*0.947*0.93)
+  energy.motorBudget=Math.min((front+rear)*0.947*energy.derate*deployment*clamp(energy.soc/0.07),Math.min(supply,available)*0.947*0.93)
+  const boost=Math.min(requested-engine,energy.motorBudget/(1+maxSlip))
   const frontPower=boost*front/(front+rear)
   const total=energy.prototype?requested:engine+boost
   energy.frontSplit=frontPower/(total||1)

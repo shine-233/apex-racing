@@ -2,20 +2,22 @@ import * as T from 'three'
 export {steeringAngle} from './steering.js'
 
 export const shiftPattern=id=>['ramp','center','split','center','ramp','split','ramp','split'][id-15]
+export const shiftLightCount=id=>[1,2,4].includes(id)?15:17
 
 export function shiftLights(lights,id,pattern=shiftPattern(id)){
   const paired=id===24||pattern==='center'||pattern==='split'
+  const count=shiftLightCount(id),middle=(count-1)/2
   const onset=id===23?0.69:id===24?0.63:0.56
   const color=new T.Color()
   let previous=-1
   return (rev=0,clock=0)=>{
     const flashing=rev>0.957&&Math.floor(clock*13)%2===1
-    const active=flashing?18:Math.floor(T.MathUtils.clamp((rev-onset)/(0.955-onset),0,1)*(paired?9:17))
+    const active=flashing?count+1:Math.floor(T.MathUtils.clamp((rev-onset)/(0.955-onset),0,1)*(paired?middle+1:count))
     if(previous===active)return
     previous=active
-    for(let index=0;index<17;index++){
-      const rank=paired?(pattern==='split'?Math.abs(index-8):8-Math.abs(index-8)):index
-      const tint=paired?rank<4?0x39f6d8:rank<7?0xffcb40:0xff303b:rank<9?id===23?0xb7f248:0x46f3a1:rank<14?0xffcc00:0xff3221
+    for(let index=0;index<count;index++){
+      const rank=paired?(pattern==='split'?Math.abs(index-middle):middle-Math.abs(index-middle)):index
+      const tint=paired?rank<4?0x39f6d8:rank<7?0xffcb40:0xff303b:rank<count-8?id===23?0xb7f248:0x46f3a1:rank<count-3?0xffcc00:0xff3221
       lights.setColorAt(index,color.set(flashing?0x93caff:rank>=active?0x222631:tint))
     }
     lights.instanceColor.needsUpdate=true
@@ -23,9 +25,10 @@ export function shiftLights(lights,id,pattern=shiftPattern(id)){
 }
 
 export function revStrip(parent,id,point,radius=0.003){
-  const lights=new T.InstancedMesh(new T.SphereGeometry(radius,10,6),new T.MeshBasicMaterial({color:0xffffff}),17)
+  const count=shiftLightCount(id)
+  const lights=new T.InstancedMesh(new T.SphereGeometry(radius,10,6),new T.MeshBasicMaterial({color:0xffffff}),count)
   const matrix=new T.Matrix4()
-  for(let index=0;index<17;index++)lights.setMatrixAt(index,matrix.makeTranslation(...point(index-8)))
+  for(let index=0;index<count;index++)lights.setMatrixAt(index,matrix.makeTranslation(...point(index-(count-1)/2)))
   const fixture=new T.Group()
   fixture.add(lights)
   parent.add(fixture)

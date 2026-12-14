@@ -24,6 +24,7 @@ const sportContact={ribs:[-0.56,-0.21,0.128,0.473],depth:0.007}
 const pZero={ribs:[-0.55,-0.143,0.265],depth:0.007,halfGap:0.0045}
 const corsa={ribs:[-0.546,-0.164,0.277],depth:0.0053}
 const trofeo={ribs:[-0.548,-0.179,0.175],depth:0.0045}
+const trofeoR={ribs:[-0.55,-0.195,0.204],depth:0.0045}
 const biCompound={ribs:[-0.574,-0.234,0.117,0.493],depth:0.007}
 const trackDay={ribs:[-0.56,-0.125,0.31],depth:0.0053}
 const qualifying={ribs:[-0.56,-0.15,0.23],depth:0.0045}
@@ -36,11 +37,14 @@ const pilot4s='MICHELIN   PILOT SPORT 4S'
 const patterns=new Map([
   ['MICHELIN   PILOT SPORT CUP 2 R',qualifying],['MICHELIN   PILOT SPORT CUP 2',trackDay],
   ['CONTINENTAL   SPORTCONTACT 7',sportContact],['PIRELLI   P ZERO',pZero],['PIRELLI   P ZERO CORSA',corsa],
-  ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],[pilot4s,biCompound]
+  ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],['PIRELLI   P ZERO TROFEO R',trofeoR],[pilot4s,biCompound]
 ])
 const roadMarkings={
   23:['MICHELIN   PILOT SPORT CUP 2','ZR'],
+  24:['MICHELIN   PILOT SPORT CUP 2 R','ZR'],
+  25:['PIRELLI   P ZERO TROFEO R','ZR','(93Y)','(104Y)'],
   26:['MICHELIN   PILOT SPORT CUP 2','ZR'],
+  29:['MICHELIN   PILOT SPORT CUP 2','R'],
   30:['PIRELLI   P ZERO CORSA','ZR'],
   32:[pilot4s,'R'],
   33:['MICHELIN   PILOT SPORT CUP 2 R','ZR','(102Y)','(109Y)'],
@@ -134,8 +138,9 @@ function mould(rubber,label,kind,supplier,pattern,rainSide=0,wide=false){
       line([start+29,376],[start+41,366],[start+44,352],2.1)
     }
   }
-  if(kind==='road'&&pattern===trofeo){
+  if(kind==='road'&&(pattern===trofeo||pattern===trofeoR)){
     const [inside,center,outside]=ribs.map(rowAt)
+    const short=pattern===trofeoR
     brush.fillStyle='#10101231';brush.fillRect(0,outside,width,422-outside)
     for(let index=-2;index<=48;index++){
       const start=(index+Math.sin(index*Math.PI/3)*0.07)*width/48
@@ -144,7 +149,7 @@ function mould(rubber,label,kind,supplier,pattern,rainSide=0,wide=false){
       if(index%2===0){
         line([start+5,center],[start+29,center+34],[start+57,outside-16],1.8)
         line([start+3,422],[start+4,403],[start+25,375],3.1)
-        line([start+25,375],[start+37,358],[start+53,349],1.4)
+        if(!short)line([start+25,375],[start+37,358],[start+53,349],1.4)
       }
     }
   }
@@ -258,6 +263,7 @@ function mould(rubber,label,kind,supplier,pattern,rainSide=0,wide=false){
   }
   const map=new T.CanvasTexture(canvas)
   map.name=label
+  map.userData.treadCompound=supplier??kind
   map.colorSpace=T.SRGBColorSpace;map.wrapS=T.RepeatWrapping;map.anisotropy=4
   maps.set(key,map)
   return map

@@ -1,8 +1,9 @@
 import * as T from 'three'
-import {pitShoulder,railInset} from './surface.js'
+import {pitShoulder,railInset,roadHeight} from './surface.js'
 import {kerbZones} from './tyres.js'
 import {generator} from './materials.js'
 import {texture} from './models.js'
+import {pineWhorls} from './woodland.js'
 
 const turn=Math.PI*2
 const mix=(start,end,ratio)=>start+(end-start)*ratio
@@ -44,8 +45,9 @@ function leafAtlas(){
         stroke([east,up],[east-slope*rise,up+rise],'#384725',2.8)
         for(let needle=0;needle<17;needle++){
           const ratio=random(),base=[east-slope*rise*ratio,up+rise*ratio]
-          const light=0.42+random()*0.52+0.14*ratio
-          stroke(base,[base[0]+side*(random()*39-10),base[1]-5-random()*22],`rgb(${78*light},${114*light},${68*light})`,1+random()*1.8)
+          const light=.36+random()*.46+.17*ratio+.14*fraction+.06*side
+          const bud=ratio*fraction
+          stroke(base,[base[0]+side*(random()*39-10),base[1]-5-random()*22],`rgb(${(76+43*bud)*light},${(114+27*bud)*light},${(72+3*bud)*light})`,1+random()*1.8)
         }
       }
     }
@@ -132,24 +134,49 @@ function specimen(kind,detail){
       point(center.clone().add(new T.Vector3(0,0.017,0)),color.multiplyScalar(1.36))
       for(let edge=0;edge<4;edge++)indices.push(start+edge,start+4,start+(edge+1)%4)
     }
-  }else{
-    const pine=kind==='pine',shrub=kind==='shrub'
-    const top=new T.Vector3(0.016,pine?0.951:0.76,-0.026)
-    limb(new T.Vector3(0,-0.085,0),top,shrub?0.025:0.019,0.004,detail?8:5)
-    const branches=shrub?9:pine?22:15
-    for(let index=0;index<branches;index++){
-      const angle=index*2.399+random()*0.31,fraction=index/branches,spread=(0.66+0.41*random())*(pine?0.199*(1-fraction*0.78):shrub?0.39:0.232)
-      const base=top.clone().multiplyScalar(shrub?0.064+fraction*0.26:0.302+fraction*0.684)
-      const tip=base.clone().add(new T.Vector3(Math.cos(angle)*spread,pine?0.018:0.161+0.07*random(),Math.sin(angle)*spread))
-      limb(base,tip,pine?0.005:0.011,0.002,4)
-      const size=pine?0.248-0.117*fraction:shrub?0.696:0.347
-      const leaves=pine?1:0,light=0.67+0.477*fraction+0.053*random()
-      for(let layer=0;layer<(detail?3:2);layer++){
-        const yaw=angle+layer*1.24,tilt=pine?0.69:0.39+random()*0.71
-        const start=base.clone().lerp(tip,layer===0?0.42:0.762)
-        card(start,yaw,tilt,size*1.29,size,leaves,light)
+  }else if(kind==='pine'){
+    const foot=new T.Vector3(0,-.085,0),top=new T.Vector3(.016,.951,-.026)
+    limb(foot,top,.019,.003,detail?8:5)
+    for(const {angle,length,level,sag,lift,light,fraction} of pineWhorls(6,.236,.882)){
+      const direction=new T.Vector3(Math.sin(angle),0,Math.cos(angle))
+      const base=foot.clone().lerp(top,(level-foot.y)/(top.y-foot.y))
+      const elbow=base.clone().addScaledVector(direction,.59*length);elbow.y-=sag
+      const tip=base.clone().addScaledVector(direction,length);tip.y+=lift-sag
+      const radius=.0051*(1-.74*fraction),spread=.176-.093*fraction
+      if(detail){
+        limb(base,elbow,radius,.66*radius,3)
+        limb(elbow,tip,.66*radius,.0008,3)
+      }else{
+        limb(base,tip,radius,.001,3)
+        elbow.lerpVectors(base,tip,.59)
       }
-      if(!pine&&detail){
+      const pitch=1.36-.68*fraction
+      for(const side of [-1,1]){
+        const fork=elbow.clone().lerp(tip,random()*.54)
+        card(fork,-angle+side*.57,pitch+random()*.22,spread*1.09,spread,1,light)
+      }
+      if(detail)card(base.lerp(elbow,.37),-angle,pitch-.39,spread*1.36,spread*1.29,1,light*.83)
+    }
+    for(const yaw of [0,Math.PI/2])card(top,yaw,.061,.093,.091,1,1.46)
+  }else{
+    const shrub=kind==='shrub'
+    const foot=new T.Vector3(0,-.085,0),top=new T.Vector3(0.016,0.76,-0.026)
+    limb(foot,top,shrub?0.025:0.019,0.004,detail?8:5)
+    const branches=shrub?9:15
+    for(let index=0;index<branches;index++){
+      const angle=index*2.399+random()*0.31,fraction=index/branches,spread=(0.66+0.41*random())*(shrub?0.39:0.232)
+      const level=top.y*(shrub?0.064+fraction*0.26:0.302+fraction*0.684)
+      const base=foot.clone().lerp(top,(level-foot.y)/(top.y-foot.y))
+      const tip=base.clone().add(new T.Vector3(Math.cos(angle)*spread,0.161+0.07*random(),Math.sin(angle)*spread))
+      limb(base,tip,0.011,0.002,4)
+      const size=shrub?0.696:0.347
+      const light=0.67+0.477*fraction+0.053*random()
+      for(let layer=0;layer<(detail?3:2);layer++){
+        const yaw=angle+layer*1.24,tilt=0.39+random()*0.71
+        const start=base.clone().lerp(tip,layer===0?0.42:0.762)
+        card(start,yaw,tilt,size*1.29,size,0,light)
+      }
+      if(detail){
         const fork=tip.clone().add(new T.Vector3(-0.079*Math.sin(angle),0.086,0.079*Math.cos(angle)))
         limb(base.clone().lerp(tip,0.74),fork,0.004,0.001,3)
         card(fork,angle+0.6,-0.34,size*0.73,size*0.58,0,light*1.12)
@@ -206,40 +233,72 @@ export function foliage(scene,path,settings){
   })
   const atlas=leafAtlas(),material=new T.MeshLambertMaterial({map:atlas,alphaTest:0.37,side:T.DoubleSide,vertexColors:true})
   const varieties=['meadow','flowers','litter','shrub','oak','pine']
-  const samples=Object.fromEntries(varieties.map(kind=>[kind,specimen(kind,high)]))
+  const samples={},tintColor=new T.Color()
+  const batches=Object.fromEntries(varieties.map(kind=>[kind,{count:0,matrices:new Float32Array(0),colors:new Float32Array(0)}]))
   const span=Math.max(5,Math.round(54/step)),chunks=[]
   for(let index=0;index<count;index+=span){
     const end=Math.min(index+span,count)
     chunks.push({index,end,center:get(Math.floor((index+end)/2)),objects:null})
   }
   const position=new T.Vector3(),scale=new T.Vector3(),rotation=new T.Quaternion(),orientation=new T.Euler(),transform=new T.Matrix4()
+  const inner=new T.Vector3(),outer=new T.Vector3(),corner=new T.Vector3()
+  function bankVertex(target,point,side,far){
+    const inset=far?0:railInset(point,side)
+    const lateral=side*((point.width??track.width)+(far?44-track.width:Math.max(.04,5.52-inset)))
+    return target.set(point.x+point.rx*lateral,roadHeight(point,lateral,wall)-(far?3.82:.069),point.z+point.rz*lateral)
+  }
+  function bankPosition(point,next,side,along,margin,up){
+    const inset=mix(railInset(point,side),railInset(next,side),along)
+    const ratio=(margin-5.52+inset)/(44-wall+inset)
+    bankVertex(inner,next,side,false)
+    bankVertex(outer,point,side,true)
+    if(along+ratio<=1){
+      bankVertex(corner,point,side,false)
+      position.copy(corner).multiplyScalar(1-along-ratio).addScaledVector(inner,along).addScaledVector(outer,ratio)
+    }else{
+      bankVertex(corner,next,side,true)
+      position.copy(corner).multiplyScalar(along+ratio-1).addScaledVector(inner,1-ratio).addScaledVector(outer,1-along)
+    }
+    position.y+=up
+  }
   function populate(chunk){
     const random=generator(13647+(track.index??0)*19417+chunk.index*317)
-    const batches=Object.fromEntries(varieties.map(kind=>[kind,[]]))
     const plant=(kind,width,height,tint,tilt=0,bank=0,yaw=random()*turn)=>{
       orientation.set(tilt,yaw,bank,'YXZ');rotation.setFromEuler(orientation)
       transform.compose(position,rotation,scale.set(width,height,width))
-      batches[kind].push([transform.clone(),new T.Color(tint).multiplyScalar(0.76+0.42*random())])
+      const batch=batches[kind]
+      if(batch.count*16===batch.matrices.length){
+        const capacity=Math.max(8,batch.count*2)
+        const matrices=new Float32Array(capacity*16),colors=new Float32Array(capacity*3)
+        matrices.set(batch.matrices);colors.set(batch.colors)
+        batch.matrices=matrices;batch.colors=colors
+      }
+      transform.toArray(batch.matrices,16*batch.count)
+      tintColor.set(tint).multiplyScalar(0.76+0.42*random()).toArray(batch.colors,3*batch.count)
+      batch.count++
     }
     for(let index=chunk.index;index<chunk.end;index++){
       const point=get(index),next=get(index+1),distance=index*step
       for(const side of [-1,1]){
         if(railInset(point,side)<0||railInset(next,side)<0)continue
         const locate=(along,margin,up)=>{
+          if(margin>=5.52)return bankPosition(point,next,side,along,margin,up)
           const lateral=side*(mix(point.width??track.width,next.width??track.width,along)+margin)
           const slope=mix(point.bank,next.bank,along),bankOffset=T.MathUtils.clamp(lateral,-wall,wall)*slope
-          const descent=margin<5.52?mix(0.008,0.016,(margin-1.56)/3.96):0.069+3.751*(margin-5.52)/(44-wall)
+          const descent=mix(0.008,0.016,(margin-1.56)/3.96)
           position.lerpVectors(point,next,along)
           position.x+=lateral*mix(point.rx,next.rx,along);position.z+=lateral*mix(point.rz,next.rz,along)
           position.y+=up-bankOffset-descent
         }
         const growth=0.5+0.28*Math.sin(distance*0.085+side)+0.22*Math.cos(distance*0.174-side*1.35)
         const gravel=Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004
-        const paved=point.paverSide===side||next.paverSide===side||get(index-1).paverSide===side||aprons.some(zone=>zone.side===side&&distance+step+.5>=zone.start&&distance-.5<=zone.end)
+        const hardstand=(point.apronMask|next.apronMask|get(index-1).apronMask)&(side<0?1:2)
+        const paved=hardstand||point.paverSide===side||next.paverSide===side||get(index-1).paverSide===side||aprons.some(zone=>zone.side===side&&distance+step+.5>=zone.start&&distance-.5<=zone.end)
         if(!gravel&&!paved&&!pitShoulder(track,distance,side)){
           const clumps=Math.round((high?11:5)*(0.54+growth)*(monza?1.34:1))
           for(let tuft=0;tuft<clumps;tuft++){
             const margin=tuft%3===0?4.77+random()*0.4:2.06+random()*2.9
+            if(track.id==='US5'&&margin>5.15-Math.max(railInset(point,side),railInset(next,side)))continue
             locate(random(),margin,-0.012)
             if(!free(position,0.315,false))continue
             const grassHeight=(margin>4.64?0.21:0.093)*(0.69+growth*0.76)*(0.76+random()*0.67)
@@ -274,9 +333,11 @@ export function foliage(scene,path,settings){
     chunk.objects=[]
     for(const kind of varieties){
       const batch=batches[kind]
-      if(!batch.length)continue
-      const mesh=new T.InstancedMesh(samples[kind],material,batch.length)
-      batch.forEach(([matrix,color],index)=>{mesh.setMatrixAt(index,matrix);mesh.setColorAt(index,color)})
+      if(!batch.count)continue
+      const mesh=new T.InstancedMesh(samples[kind]??=specimen(kind,high),material,batch.count)
+      mesh.instanceMatrix.array.set(batch.matrices.subarray(0,batch.count*16))
+      mesh.instanceColor=new T.InstancedBufferAttribute(batch.colors.slice(0,batch.count*3),3)
+      batch.count=0
       mesh.name=`vegetation-${kind}-${chunk.index}`;mesh.receiveShadow=true
       mesh.castShadow=high&&(kind==='oak'||kind==='pine')
       mesh.computeBoundingSphere()

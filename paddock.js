@@ -878,6 +878,36 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       decal(point,front-.34,4.09,center,width-.2,.81,new T.MeshLambertMaterial({map:sign}),1)
     }
     const level=monza?3.19:4.37,reach=width-1.48
+    function direction(label){
+      const guide=texture(512,128,context=>{
+        context.fillStyle='#087050';context.fillRect(0,0,512,128)
+        context.fillStyle=context.strokeStyle='#f4fff3';context.lineWidth=5
+        context.strokeRect(5,5,502,118)
+        context.font='bold 53px Arial';context.fillText(label,32,82,317)
+        context.lineWidth=15;context.lineJoin='round'
+        context.beginPath();context.moveTo(387,66);context.lineTo(428,27);context.lineTo(469,66)
+        context.moveTo(428,27);context.lineTo(428,105);context.stroke()
+      })
+      release.push(guide)
+      return new T.MeshBasicMaterial({map:guide})
+    }
+    const toPaddock=direction('PADDOCK'),toPit=direction('PIT LANE'),boardHeight=level-.48
+    for(const end of [-1,1]){
+      const across=front+(end===-1?.53:depth-.53)
+      block(point,across,boardHeight,center,.14,.52,1.96,slate)
+      decal(point,across-.077,boardHeight,center,1.88,.47,toPaddock,1)
+      decal(point,across+.077,boardHeight,center,1.88,.47,toPit,-1)
+      for(const side of [-1,1]){
+        const along=center+side*(width/2-.332)
+        block(point,across,level-.04,center+side*.73,.044,.48,.044,nickel)
+        block(point,across+end*.53,1.49,along,.23,2.87,.174,slate)
+        block(point,across+end*.658,2.14,along,.036,1.31,.085,ivory,0,0,false,display)
+        if(!detail)continue
+        for(const up of [.28,.49,.7])block(point,across+end*.53,up,along,.251,.082,.187,0xe2ba52)
+        block(point,across+end*.662,.94,along,.051,.16,.117,ivory,0,0,false,display)
+        piece(lampPlane,floorLight,point,across+end*.61,.073,along-side*.19,1.08,2.28,1,new T.Color().setScalar(wet?.64:.39),Math.PI/2,0,-Math.PI/2)
+      }
+    }
     for(let stripe=0;stripe<7;stripe++)block(point,front-4.56+.68*stripe,.057,center,.31,.019,reach,ivory)
     for(const side of [-1,1]){
       const sideEdge=center+side*(width/2-.63)
@@ -2399,7 +2429,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
   }
   function bleacherLanding(point,side,back,highest,span){
     const edge=offset=>side*(wall+back+offset),top=highest-.39,half=span/2
-    const levels=3,risers=Math.ceil(top/(levels*.17)),run=Math.min(.292,(span-3.51)/risers)
+    const levels=Math.max(3,Math.ceil((top/3.7-1)/2)*2+1),risers=Math.ceil(top/(levels*.17)),run=Math.min(.292,(span-3.51)/risers)
     const flight=run*risers,landing=(span-flight)*.5
     block(point,edge(.73),top-.105,0,1.86,.21,span,stone,0,0,true)
     for(const end of [-1,1]){
@@ -2431,20 +2461,41 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     if(detail)person(point,edge(.83),top,.96,-side,0xd6af4b,1)
   }
   const terraceSpan=bay
+  let support
   function terrace(point,side,index,count,number,title,rows,bay=terraceSpan){
+    if(!support){
+      support=new T.BoxGeometry()
+      support.userData.terraceSupport=true
+    }
     const stepped=!point.ramp&&Math.abs(point.grade)*bay>0.19
     if(stepped)point=Object.assign(point.clone(),point,{grade:0})
     const shift=dist=>side*(wall+dist),back=2.97+rows*0.83,highest=2.12+rows*0.46
     const spa=track.id==='BE',suzuka=track.id==='JP',silverstone=track.id==='GB',lemans=track.id==='FR',imola=track.id==='IT2',austin=track.id==='US'
     const covered=spa&&number!==2||silverstone||lemans&&number==='T9'||track.id==='HU'&&number===1||track.id==='BR'&&number==='M'||track.id==='US6'&&number==='E'
     const deck=austin&&(number===12||number===15)&&!accessibleSections.has(number)
-    const access=track.id==='US9'&&index===count-1
+    const access=(track.id==='US9'||track.id==='US5'&&number!=='I')&&index===count-1
     const aisle=deck||access||index%4===3&&track.id!=='US9',beamSpan=bay/2
     if(deck){
       accessibleSections.add(number)
       viewingDeck(point,shift,back,highest,beamSpan)
     }
     const exposed=wet&&!covered&&!['CN','BH','AE','QA','MY'].includes(track.id)
+    if(track.id==='US5'){
+      const depth=back+(access?3.72:1.18)
+      block(point,shift(depth*.5+.74),-2.39,0,depth-1.48,4.62,bay+.026,stone)
+      if(access)bleacherLanding(point,side,back,highest,bay)
+      block(point,shift(1.59),-.139,0,.23,.36,bay+.04,nickel)
+      block(point,shift(1.98),-.061,0,.37,.059,bay,slate)
+      block(point,shift(depth-.35),.015,0,.26,.23,bay+.04,stone)
+      for(const post of [-beamSpan,0]){
+        for(const row of [2.74,back]){
+          block(point,shift(row),.11,post,.77,.42,.76,stone)
+          block(point,shift(row),.339,post,.57,.073,.57,slate)
+          if(detail)for(const sideBolt of [-.215,.215])for(const depthBolt of [-.215,.215])block(point,shift(row+sideBolt),.405,post+depthBolt,.057,.074,.057,nickel)
+        }
+        if(detail)for(let bar=0;bar<16;bar++)block(point,shift(1.98),-.024,post+bar*bay/32,.35,.036,.051,nickel)
+      }
+    }
     if(track.id==='US9'){
       const rear=back+(access?3.73:2.49),span=rear-1.68
       block(point,shift(1.68+span/2),-3.13,0,span,6.14,bay+.04,stone,0,0,true)
@@ -2525,7 +2576,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       beam(point,[shift(2.61),1.49,forward],[shift(back),highest-0.52,forward],0.315,slate)
       for(let leg=0;leg<=3;leg++){
         const ratio=leg/3,across=shift(2.74+ratio*(back-2.74)),rise=1.64+ratio*(highest-2.16)
-        block(point,across,(rise-2.61)/2,forward,0.26,rise+2.61,0.26,nickel)
+        piece(support,structure,point,across,(rise-2.61)/2,forward,.26,rise+2.61,.26,nickel)
         if(leg===0)continue
         const previous=shift(2.74+(ratio-1/3)*(back-2.74))
         beam(point,[previous,-0.46,forward],[across,rise-0.23,forward],0.083,stone)
@@ -2806,6 +2857,24 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
           block(point,front+3.54,0.59,rack,2.22,1.15,0.87,shade)
           block(point,front+3.54,1.19,rack,2.27,0.062,0.91,nickel)
           block(point,front+3.54,1.73,rack-0.22,1.41,0.79,0.12,black)
+          if(detail){
+            diagnosticStation(point,front,rack,shade,-1)
+            const shelf=center+1.48
+            for(const level of [.17,1.08,2.01])block(point,front+4.64,level,shelf,1.82,.089,.862,nickel)
+            for(const edge of [-1,1])for(const end of [-1,1])block(point,front+4.64+edge*.86,1.09,shelf+end*.382,.076,2.15,.069,slate)
+            for(let tyre=0;tyre<4;tyre++){
+              const east=front+4.052+tyre*.385,level=ordinal%2?.574:1.482
+              piece(wheel,rubber,point,east,level,shelf,1,1,1,black,0,Math.PI/2)
+              piece(sidewall,rubber,point,east-.161,level,shelf,1,1,1,ivory,-Math.PI/2)
+              piece(tread,rubber,point,east,level,shelf,1,.235,1,slate,0,Math.PI/2)
+            }
+            for(const shift of [-.38,.38]){
+              const level=ordinal%2?1.456:.553
+              block(point,front+4.64+shift,level,shelf,.711,.571,.64,shade)
+              block(point,front+4.64+shift,level+.228,shelf,.716,.049,.65,nickel)
+              block(point,front+4.27+shift,level+.073,shelf,.036,.079,.232,slate)
+            }
+          }
           if(ordinal%3===1)person(point,front+2.15,0.02,center,-1,shade,1)
         }
       }
@@ -3560,10 +3629,16 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
   }
   function control(point){
     const center=wall+8.44
+    const radial=(radius,phase,level)=>[center+radius*Math.cos(phase),level,radius*Math.sin(phase)]
     piece(post,structure,point,center,9.47,0,7.05,20.8,7.05,stone,0,0,0,true)
     for(let flute=0;flute<12;flute++){
       const phase=flute*Math.PI/6
       block(point,center+3.52*Math.cos(phase),8.61,3.52*Math.sin(phase),0.43,17.69,0.43,ivory)
+      beam(point,radial(3.51,phase,11.89),radial(5.81,phase,14.82),.28,slate)
+      if(flute%2===0){
+        beam(point,radial(3.51,phase,12.08),radial(5.56,phase+.47,14.61),.12,nickel)
+        beam(point,radial(3.51,phase,12.08),radial(5.56,phase-.47,14.61),.12,nickel)
+      }
     }
     for(let floor=0;floor<3;floor++){
       const width=11.33+floor*1.56,up=16.63+floor*3.51
@@ -3572,10 +3647,27 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       for(let pane=0;pane<12;pane++){
         const phase=pane*Math.PI/6
         block(point,center+width*0.5*Math.cos(phase),up,width*0.5*Math.sin(phase),0.129,3.29,0.129,slate)
+        if(!detail)continue
+        const end=phase+Math.PI/6,mid=phase+Math.PI/12
+        const edge=width*.5+.491
+        block(point,...radial(width*.483,mid,up),.075,3.26,.071,nickel)
+        for(const level of [-.91,.78])beam(point,radial(width*.5+.052,phase,up+level),radial(width*.5+.052,end,up+level),.075,ivory)
+        beam(point,radial(edge,phase,up-1.42),radial(edge,end,up-1.42),.093,rosso)
+        beam(point,radial(edge,phase,up-1.26),radial(edge,end,up-1.26),.062,ivory)
       }
     }
     piece(post,structure,point,center,25.47,0,16.12,0.62,16.12,ivory,0,0,0,true)
     piece(post,structure,point,center,25.16,0,16.25,0.16,16.25,rosso)
+    for(let rail=0;rail<24;rail++){
+      const phase=rail*Math.PI/12,next=phase+Math.PI/12
+      block(point,...radial(7.48,phase,26.38),.083,1.23,.083,slate)
+      for(const level of [26.31,26.95])beam(point,radial(7.48,phase,level),radial(7.48,next,level),.072,ivory)
+    }
+    for(const offset of [-1.36,1.36]){
+      block(point,center+offset,26.36,3.18,2.17,1.19,1.91,nickel,0,0,true)
+      block(point,center+offset,26.99,3.18,1.87,.097,1.68,slate)
+      if(detail)for(let vent=-5;vent<=5;vent++)block(point,center+offset+vent*.164,27.06,3.18,.074,.061,1.72,ivory)
+    }
     block(point,center,14.78,-6.52,10.11,1.35,0.55,slate)
     decal(point,center,14.78,-6.82,10.11,1.35,timer,0)
     for(const shift of [-2.5,0,2.5]){

@@ -3,9 +3,32 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {roadTyre} from './roadTyre.js'
 import {wheelBrake} from './wheelBrake.js'
 import {driveNut} from './slick.js'
-import {alloyFinish,frictionTrack,wheelSurface} from './wheelSurface.js'
+import {alloyFinish,frictionTrack,markFitting,wheelSurface} from './wheelSurface.js'
 
 const tau=2*Math.PI
+function fastenerHead(width,closed){
+  const profile=[[width-0.001,-0.019],[width,-0.017],[width,-0.011],[width-0.0015,-0.009],[closed?0:0.006,-0.009]]
+  const points=[],indices=[]
+  for(let flat=0;flat<6;flat++)for(let band=1;band<profile.length;band++){
+    const start=points.length/3
+    for(const corner of [flat,flat+1]){
+      const angle=corner*tau/6
+      for(let row=band-1;row<=band;row++){
+        const [radius,depth]=profile[row]
+        if(radius===0&&corner===flat+1)continue
+        points.push(radius*Math.sin(angle),depth,radius*Math.cos(angle))
+      }
+    }
+    indices.push(start,start+2,start+1)
+    if(profile[band][0])indices.push(start+2,start+3,start+1)
+  }
+  const head=new T.BufferGeometry()
+  head.setAttribute('position',new T.Float32BufferAttribute(points,3))
+  head.setIndex(indices)
+  head.computeVertexNormals()
+  return head
+}
+
 export function mergeWheel(axle){
   const groups=new Map()
   for(const mesh of [...axle.children]){
@@ -133,11 +156,11 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   steel.name='wheel-brake'
   accent.name='wheel-caliper'
   function part(parent,geometry,material,offset,up=0,south=0){
-    if(material===alloy&&!geometry.hasAttribute('fitting'))geometry.setAttribute('fitting',new T.BufferAttribute(new Uint8Array(geometry.attributes.position.count),1))
+    if(material===alloy&&!geometry.hasAttribute('fitting'))markFitting(geometry)
     const mesh=new T.Mesh(geometry,material);parent.add(mesh);mesh.position.set(offset*side,up,south);return mesh
   }
   function fitting(geometry,finish,offset,up=0,south=0){
-    geometry.setAttribute('fitting',new T.BufferAttribute(new Uint8Array(geometry.attributes.position.count).fill(finish),1))
+    markFitting(geometry,finish)
     return part(axle,geometry,alloy,offset,up,south)
   }
   function profile(material,points,resolution=96){
@@ -313,6 +336,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     }
   }
   const hub=hardware[id],circle=hub?hub.pcd/2000:0.051
+  const porscheLock=rs||shape==='touring'
   disk(alloy,Math.max(0.065,circle+0.015),face-0.037,0.026);disk(black,bolts?0.033:0.043,face-0.021,0.011)
   if(bolts){
     const width=hub?.thread===14?0.011:0.0101
@@ -326,8 +350,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
       part(axle,recess,alloy,face,level,south).rotation.z=-side*Math.PI/2
       disk(dark,width+0.003,face-0.022,0.005,24,level,south)
       disk(silver,width+0.001,face-0.019,0.002,18,level,south)
-      const hex=new T.LatheGeometry([[width-0.001,-0.019],[width,-0.017],[width,-0.011],
-        [width-0.0015,-0.009],[hub?.bolt?0:0.006,-0.009]].map(([radius,offset])=>new T.Vector2(radius,offset)),6)
+      const hex=fastenerHead(width,hub?.bolt)
       const head=part(axle,hex,silver,face,level,south)
       head.rotation.set(angle,-Math.PI/2,-side*Math.PI/2,'XZY')
       if(!hub?.bolt){
@@ -335,15 +358,15 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
         disk(black,0.0048,face-0.009,0.002,18,level,south)
       }
     }
-  }else if((!competition||historic)&&shape!=='touring'){
+  }else if((!competition||historic)&&!porscheLock){
     disk(silver,0.035,face-0.013,0.016,12)
     disk(black,0.031,face-0.008,0.011,12)
   }
-  if(shape==='touring'){
-    profile(silver,[[0.045,face-0.021],[0.045,face-0.016],[0.042,face-0.014],[0.031,face-0.014]])
+  if(porscheLock){
+    profile(silver,[[0.045,face-0.021],[0.045,face-0.016],[0.042,face-0.014],[0.0415,face-0.013],[0.0395,face-0.013],[0.039,face-0.014],[0.031,face-0.014]])
     part(axle,driveNut(side,face+0.002),black,0)
-    profile(silver,[[0.022,face-0.007],[0.022,face+0.003],[0.021,face+0.004],[0.019,face+0.004]])
-    disk(black,0.0195,face+0.001,0.006,48)
+    profile(silver,[[0.0224,face-0.007],[0.0224,face+0.003],[0.0218,face+0.004],[0.0208,face+0.004],[0.0204,face+0.003],[0.0196,face+0.003],[0.0192,face+0.002]])
+    profile(black,[[0.0197,face-0.007],[0.0197,face+0.001],[0.0188,face+0.0023],[0.0173,face+0.0023],[0.017,face+0.0014],[0.016,face+0.0014],[0.0157,face+0.0023],[0.011,face+0.0028],[0,face+0.0031]],56)
   }else if(competition&&!historic){
     const lock=metal(side>0?0x1957ab:0xb82b22,0.63,0.31)
     profile(silver,[[0.039,face-0.017],[0.039,face-0.012],[0.038,face-0.011],[0.021,face-0.011]])
@@ -351,8 +374,12 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     profile(silver,[[0.022,face-0.013],[0.022,face+0.006],[0.021,face+0.007],[0.017,face+0.007],[0.016,face+0.006],[0.016,face-0.013]])
     disk(dark,0.016,face-0.007,0.005,32)
     part(axle,new T.CylinderGeometry(0.002,0.002,0.034,10),silver,face+0.003)
+  }else if(bolts){
+    profile(black,[[0.026,face-0.017],[0.026,face-0.005],[0.025,face-0.0018],[0.024,face-0.0009],[0.0216,face-0.0009],[0.0216,face-0.006],[0,face-0.006]],48)
+    profile(silver,[[0.023,face-0.001],[0.0226,face],[0.0218,face+0.0004],[0.0212,face],[0.0212,face-0.001]],48)
+    profile(italia?metal(spec.caliper,0.21):alloy,[[0.0215,face-0.001],[0.0215,face],[0.0208,face+0.0006],[0.016,face+0.0014],[0.009,face+0.002],[0,face+0.0023]],48)
   }else{
-    disk(black,0.026,face-0.006,0.007);disk(italia?metal(spec.caliper,0.21):alloy,italia?0.022:0.017,face-0.001,0.005,24)
+    disk(black,0.026,face-0.006,0.007);disk(alloy,0.017,face-0.001,0.005,24)
   }
   if(classic&&id!==12){
     for(let wing=0;wing<3;wing++)spoke(wing*tau/3,[[0.019,0,0.012,-0.005],[0.035,0,0.01,-0.009],[0.058,side*0.006,0.008,-0.013],[0.064,side*0.009,0.003,-0.013]],silver)

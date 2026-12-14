@@ -237,10 +237,12 @@ const lagunaCamps=[
   {east:-656,south:-518,angle:-.83,lanes:1,pitches:3},
   {east:-902,south:-307,angle:-.56,lanes:2,pitches:4}
 ]
-function lagunaTerraces(camps,groundAt,clearance,spacing,left,top,width,height,altitude,mask){
-  for(const {east,south,angle,lanes,pitches} of camps){
+function gradedTerraces(camps,groundAt,clearance,spacing,left,top,width,height,altitude,mask){
+  const pads=camps?camps.map(({east,south,angle,lanes,pitches})=>[east,south,angle,lanes*15+9,pitches*12.9+9]):[]
+  pads.push(camps?[334,46,0,113,95]:[186,2,.089,73,70])
+  for(const [east,south,angle,acrossRadius,alongRadius] of pads){
     const cosine=Math.cos(angle),sine=Math.sin(angle)
-    const acrossRadius=lanes*15+9,alongRadius=pitches*12.9+9,radius=Math.hypot(acrossRadius,alongRadius)+23
+    const radius=Math.hypot(acrossRadius,alongRadius)+23
     const firstColumn=Math.max(0,Math.floor((east-radius-left)/spacing)),lastColumn=Math.min(width-1,Math.ceil((east+radius-left)/spacing))
     const firstRow=Math.max(0,Math.floor((south-radius-top)/spacing)),lastRow=Math.min(height-1,Math.ceil((south+radius-top)/spacing))
     const ground=groundAt(east,south)
@@ -270,6 +272,32 @@ const speedwayEntries=[
 const speedwayLinks=speedwayAccess.concat(speedwayEntries,campAccess,[speedwayRail])
 const wolfHill=[[280,48,109,177],[392,38,103,145]]
 const wolfEntries=[[[225,46],[186,46]],[[340,46],[334,46]]]
+const watkinsLots=[
+  [143,4,43,131,.076],[198,1,45,134,.093],[241,-2,21,133,.093],
+  [139,-79,39,6,.117],[137,-96,39,12,.107],[136,-115,39,12,.126],
+  [221,-184,15,12,.121],[223,-165,15,12,.121],[224,-146,15,12,.105],
+  [226,-127,15,12,.12],[228,-106,15,11,.092],
+  [174,-120,19,12,.11],[175,-101,19,12,.109],[176,-84,19,6,.109],
+  [185,-141,46,12,.106],[183,-160,46,12,.106],[181,-179,46,12,.106]
+]
+const watkinsEntries=[[[148,69],[149,79]],[[204,68],[204,72]],[[247,64],[248,68]]]
+const watkinsAisles=[
+  [[196,278],[176,261],[67,173],[35,136]],
+  [[83,-64],[111,-65],[113,43],[115,54],[122,71],[138,98],[144,114],[146,125]],
+  [[492,82],[413,93],[361,100],[276,110]],[[376,189],[285,195]],
+  [[237,114],[233,70],[219,-73]],[[138,98],[142,85],[150,79],[162,76],[178,74],[233,70]],
+  [[178,74],[165,-69]],[[267,24],[351,18]],[[259,-76],[219,-73],[165,-69],[111,-65]],[[233,69],[271,66]],
+  [[149,-263],[155,-187],[159,-128],[165,-69]],[[219,-73],[207,-196]],
+  [[231,-197],[238,-117],[240,-102],[237,-97]],[[237,-97],[217,-95]],[[238,-117],[215,-115]],
+  [[237,-137],[213,-134]],[[235,-156],[211,-154]],[[233,-176],[209,-173]],[[231,-197],[165,-194],[155,-187]],
+  [[213,-134],[159,-128],[112,-122]],[[211,-154],[157,-147],[114,-142]],[[209,-173],[156,-167],[115,-163]],
+  [[242,-267],[230,-266],[149,-263],[119,-260],[101,-254],[83,-245],[74,-230],[66,-212],[55,-186],[33,-191]],
+  [[83,-245],[70,-258],[65,-271],[68,-285],[81,-300],[107,-303],[208,-299],[218,-295],[225,-273],[230,-266]],
+  [[83,-64],[85,-159],[88,-186],[91,-195],[91,-198],[66,-212]],
+  [[83,-64],[71,-64],[68,50],[99,49],[101,47],[99,-65]],[[185,-92],[162,-89],[119,-84],[113,-87],[112,-122],[115,-163],[108,-168],[86,-168]],
+  [[112,-103],[161,-109],[184,-111]],[[353,-67],[260,-59]],[[327,-114],[307,-117],[271,-122],[256,-121]],
+  [[181,265],[217,222],[219,217],[216,209],[148,159],[127,145],[120,147],[109,157]]
+]
 const lagunaLinks=[
   [[224,-324],[207,-346],[180,-362],[-212,-470],[-276,-472],[-347,-492],[-442,-497],[-504,-490],[-599,-494],[-625,-485],[-679,-456],[-708,-435],[-768,-407],[-845,-356],[-854,-335],[-853,-318],[-842,-294],[-824,-277],[-795,-256],[-740,-242],[-616,-250],[-594,-244],[-571,-231],[-543,-201],[-505,-108],[-420,6],[-403,22],[-385,31],[-333,38]],
   [[95,254],[80,237],[75,213],[100,141],[98,92],[77,-4],[51,-40],[40,-64],[36,-88],[40,-106],[63,-142],[216,-308],[224,-324],[263,-324]],
@@ -308,17 +336,66 @@ const roadSegments=links=>links.flatMap(route=>route.slice(1).map(([end,bottom],
   return {start,top,across,along,inverse:1/(across*across+along*along)}
 }))
 const speedwaySegments=roadSegments(speedwayLinks),lagunaSegments=roadSegments(lagunaLinks.concat(lagunaTracks,wolfEntries))
-const watkinsSegments=roadSegments(watkinsLinks.concat(watkinsTracks))
+const watkinsSegments=roadSegments(watkinsLinks.concat(watkinsTracks,watkinsEntries,watkinsAisles))
+const watkinsUnderpasses=[[547,15,-.927,20],[401,618,-.271,37],[129,406,1.546,41]]
+function serviceGrades(routes,{spacing,width,height,left,top,distances,ceiling,altitude,groundAt,waterline,reach}){
+  const targets=new Map()
+  for(const route of routes){
+    const profile=[]
+    for(let index=1;index<route.length;index++){
+      const [start,north]=route[index-1],[end,south]=route[index]
+      const steps=Math.ceil(Math.hypot(end-start,south-north)/5)
+      for(let sample=index===1?0:1;sample<=steps;sample++){
+        const east=T.MathUtils.lerp(start,end,sample/steps),depth=T.MathUtils.lerp(north,south,sample/steps)
+        profile.push({east,depth,level:groundAt(east,depth)})
+      }
+    }
+    for(let index=0;index<profile.length;index++){
+      const {east,depth,level}=profile[index]
+      const col=Math.round((east-left)/spacing),row=Math.round((depth-top)/spacing)
+      let sum=0,weights=0
+      for(let shift=-4;shift<=4;shift++){
+        const sample=profile[index+shift]
+        if(!sample)continue
+        const weight=5-Math.abs(shift)
+        sum+=sample.level*weight;weights+=weight
+      }
+      const target=T.MathUtils.clamp(sum/weights,level-1.25,level+1.25)
+      for(let down=Math.max(0,row-2);down<=Math.min(height-1,row+2);down++){
+        for(let across=Math.max(0,col-2);across<=Math.min(width-1,col+2);across++){
+          const site=down*width+across
+          if(distances[site]<48**2||distances[site]>(reach-36)**2||waterline[site]>.002)continue
+          const gap=Math.hypot(across*spacing+left-east,down*spacing+top-depth)
+          if(gap>=15)continue
+          const strength=1-smooth(4,15,gap),weight=strength**2
+          if(!targets.has(site))targets.set(site,{height:0,weight:0,strength:0})
+          const entry=targets.get(site)
+          entry.height+=weight*target;entry.weight+=weight;entry.strength=Math.max(entry.strength,strength)
+        }
+      }
+    }
+  }
+  for(const [site,entry] of targets){
+    const weight=entry.strength*smooth(48,67,Math.sqrt(distances[site]))
+    altitude[site]=Math.min(ceiling[site],T.MathUtils.lerp(altitude[site],entry.height/entry.weight,weight))
+  }
+}
+const speedwaySites={
+  US5:{lots:watkinsLots,entries:watkinsEntries,links:watkinsLinks,tracks:watkinsTracks,camps:[]},
+  US8:{lots:speedwayLots,entries:speedwayEntries,links:speedwayAccess,tracks:campAccess,camps:speedwayCamps},
+  US9:{lots:wolfHill,entries:wolfEntries,links:lagunaLinks,tracks:lagunaTracks,camps:lagunaCamps}
+}
 const speedwayMaps={}
-function speedwayGround(material,id){
+function speedwayGround(material,id,wet){
   const laguna=id==='US9',watkins=id==='US5'
-  const lots=watkins?[]:laguna?wolfHill:speedwayLots,entries=watkins?[]:laguna?wolfEntries:speedwayEntries
+  const {lots,entries,links,tracks,camps}=speedwaySites[id]
   const speedwayMap=speedwayMaps[id]??=texture(2048,2048,context=>{
     if(watkins){context.scale(.89,.89);context.translate(680,760)}
     else if(laguna)context.translate(1280,1024)
     else{context.scale(2,2);context.translate(512,512)}
     context.lineJoin='round';context.lineCap='round'
-    for(const {east,south,angle,lanes,pitches} of watkins?[]:laguna?lagunaCamps:speedwayCamps){
+    const wear=generator(watkins?792557:laguna?642703:115240)
+    for(const {east,south,angle,lanes,pitches} of camps){
       context.save();context.translate(east,south);context.rotate(-angle)
       const span=lanes*15+7,run=pitches*12.9+6
       context.fillStyle='#888354b0';context.fillRect(-span,-run,span*2,run*2)
@@ -326,32 +403,70 @@ function speedwayGround(material,id){
       for(let lane=-lanes;lane<=lanes;lane++)context.fillRect(lane*15-6.25,-run,3.15,run*2)
       context.restore()
     }
-    for(const route of watkins?watkinsLinks:laguna?lagunaLinks:speedwayAccess){
+    for(const route of links){
       context.beginPath();context.moveTo(...route[0])
       for(const point of route.slice(1))context.lineTo(...point)
       context.strokeStyle='#938975';context.lineWidth=9.1;context.stroke()
       context.strokeStyle='#555653';context.lineWidth=7.5;context.stroke()
+      if(laguna||watkins){
+        context.strokeStyle='#292b2a44';context.lineWidth=5.8;context.stroke()
+        context.strokeStyle='#65645f74';context.lineWidth=3.2;context.stroke()
+        for(let index=1;index<route.length;index++){
+          const [east,south]=route[index-1],[end,bottom]=route[index]
+          const span=Math.hypot(end-east,bottom-south)
+          context.save();context.translate(east,south);context.rotate(Math.atan2(bottom-south,end-east))
+          for(let station=wear()*23;station<span-6;station+=17+wear()*31){
+            const width=1+wear()*2.26,offset=wear()*(7-width)-3.5
+            context.fillStyle=wear()<.46?'#77766e66':'#292f2d55'
+            context.fillRect(station,offset,1.7+wear()*4.3,width)
+          }
+          context.restore()
+        }
+      }
       context.setLineDash([3,5]);context.strokeStyle='#b5ad84';context.lineWidth=.43;context.stroke();context.setLineDash([])
     }
-    for(const route of watkins?watkinsTracks:laguna?lagunaTracks:campAccess){
+    for(const route of tracks){
       context.beginPath();context.moveTo(...route[0])
       for(const point of route.slice(1))context.lineTo(...point)
       context.strokeStyle='#a99c82';context.lineWidth=4.15;context.stroke()
+      if(laguna||watkins){
+        context.strokeStyle='#725f4a75';context.lineWidth=2.82;context.stroke()
+        context.strokeStyle='#a7a47cbe';context.lineWidth=1.14;context.stroke()
+      }
     }
-    for(const [index,[east,south,width,depth]] of lots.entries()){
+    if(watkins){
+      context.beginPath()
+      for(const route of watkinsAisles){
+        context.moveTo(...route[0]);for(const point of route.slice(1))context.lineTo(...point)
+      }
+      context.strokeStyle='#87806f';context.lineWidth=6.47;context.stroke()
+      context.strokeStyle='#595b58';context.lineWidth=5.62;context.stroke()
+      context.strokeStyle='#adab965e';context.lineWidth=.34
+      for(const route of watkinsAisles){
+        const [first,second]=route
+        const length=Math.hypot(first[0]-second[0],first[1]-second[1])
+        if(length<12)continue
+        context.save();context.translate(...first);context.rotate(Math.atan2(second[1]-first[1],second[0]-first[0]))
+        context.beginPath();context.moveTo(5,.09);context.lineTo(5,2.66);context.stroke();context.restore()
+      }
+    }
+    for(const [index,[east,south,width,depth,angle=0]] of lots.entries()){
+      context.save();context.translate(east,south);context.rotate(-angle);context.translate(-east,-south)
+      const narrow=watkins&&index>=watkinsEntries.length
       const left=east-width/2,top=south-depth/2
       context.fillStyle='#77776e';context.fillRect(left-1,top-1,width+2,depth+2)
       context.fillStyle='#55575a';context.fillRect(left,top,width,depth)
       context.strokeStyle='#afaf9c';context.lineWidth=.36;context.beginPath()
-      for(let along=top+5;along<=top+depth-4;along+=12){
-        for(let across=left+3;across<left+width-2;across+=3.05){
+      for(let along=top+(narrow?3:5);along<=top+depth-(narrow?2.5:4);along+=narrow?6:12){
+        for(let across=left+(narrow?1.23:3);across<left+width-(narrow?.71:2);across+=3.05){
           context.moveTo(across,along-2.52);context.lineTo(across,along+2.52)
         }
       }
       context.stroke()
+      if(narrow){context.restore();continue}
       context.fillStyle='#5f6263';context.fillRect(east-3.4,top,6.8,depth)
       const [entryEast,entrySouth]=entries[index][0]
-      context.fillRect(Math.min(entryEast,east)-3.4,entrySouth-3.4,Math.abs(entryEast-east)+6.8,6.8)
+      if(!watkins)context.fillRect(Math.min(entryEast,east)-3.4,entrySouth-3.4,Math.abs(entryEast-east)+6.8,6.8)
       context.fillStyle='#bebaa5'
       for(let along=top+9;along<top+depth-5;along+=24){
         if(Math.abs(along-entrySouth)<6)continue
@@ -359,22 +474,30 @@ function speedwayGround(material,id){
         context.beginPath();context.moveTo(east-1.26,along+1.1)
         context.lineTo(east,along-1.24);context.lineTo(east+1.26,along+1.1);context.fill()
       }
+      context.restore()
     }
     for(const [[start,top],[end,bottom]] of entries){
       context.save();context.translate(start,top);context.rotate(Math.atan2(bottom-top,end-start))
-      context.fillStyle='#555653';context.fillRect(-.5,-3.75,Math.hypot(end-start,bottom-top)-2.7,7.5)
+      context.fillStyle='#555653';context.fillRect(-.5,-3.75,Math.hypot(end-start,bottom-top)-(watkins?0:2.7),7.5)
       context.fillStyle='#c8c7bb'
-      for(let mark=-3;mark<=3;mark++)context.fillRect(5.5,mark-.26,2.6,.52)
-      context.fillRect(8.65,.15,.48,3.22)
+      if(watkins)context.fillRect(.64,.15,.48,3.22)
+      else{
+        for(let mark=-3;mark<=3;mark++)context.fillRect(5.5,mark-.26,2.6,.52)
+        context.fillRect(8.65,.15,.48,3.22)
+      }
       context.restore()
     }
     if(watkins){
-      for(const [east,south,angle,span] of [[547,15,-.927,20],[401,618,-.271,37],[129,406,1.546,41]]){
+      for(const [east,south,angle,span] of watkinsUnderpasses){
         context.save();context.translate(east,south);context.rotate(angle)
         const tunnel=context.createLinearGradient(-span/2-11,0,span/2+11,0)
         tunnel.addColorStop(0,'#15181700');tunnel.addColorStop(.27,'#111411dd')
         tunnel.addColorStop(.73,'#111411dd');tunnel.addColorStop(1,'#15181700')
         context.fillStyle=tunnel;context.fillRect(-span/2-11,-4.7,span+22,9.4)
+        for(const side of [-1,1]){
+          context.fillStyle='#978f7f';context.fillRect(-span/2-4,side*4.67-.62,span+8,1.24)
+          context.fillStyle='#48443e';context.fillRect(-span/2-4,side*4.02-.3,span+8,.6)
+        }
         context.restore()
       }
     }
@@ -389,13 +512,17 @@ function speedwayGround(material,id){
   material.onBeforeCompile=shader=>{
     previous.call(material,shader)
     shader.uniforms.speedwayLots={value:speedwayMap}
+    shader.uniforms.accessDamp={value:wet?1:0}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       varying vec2 speedwayUv;`).replace('#include <begin_vertex>',`#include <begin_vertex>
       speedwayUv=${watkins?'vec2(0.,1.)+(position.xz+vec2(680.,760.))*vec2(.89,-.89)/2048.':laguna?'vec2(.625,.5)+position.xz*vec2(1.,-1.)/2048.':'vec2(.5)+position.xz*vec2(1.,-1.)/1024.'};`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       uniform sampler2D speedwayLots;
+      uniform float accessDamp;
       varying vec2 speedwayUv;`).replace('#include <color_fragment>',`#include <color_fragment>
       vec4 accessPaving=texture2D(speedwayLots,speedwayUv);
+      vec3 gravel=texture2D(map,speedwayUv*213.).rgb;
+      accessPaving.rgb*=mix(vec3(.87)+gravel*.36,vec3(.56,.61,.67)+gravel*.21,accessDamp);
       diffuseColor.rgb=mix(diffuseColor.rgb,accessPaving.rgb,accessPaving.a);`)
   }
 }
@@ -493,10 +620,11 @@ function parkingShell(){
   return shell
 }
 
-function speedwayParking(scene,land,settings,laguna=false){
+function speedwayParking(scene,land,settings,id){
+  const laguna=id==='US9',watkins=id==='US5'
   const detailed=settings.quality>.8
-  const lots=laguna?wolfHill:speedwayLots,entries=laguna?wolfEntries:speedwayEntries
-  const groups=Array.from({length:3},()=>({shells:[],trim:[],glass:[],shadows:[],wheels:[]}))
+  const {lots,entries}=speedwaySites[id]
+  const groups=Array.from({length:3},()=>({shells:[],trim:[],glass:[],shadows:[],wheels:[],fittings:[]}))
   const palette=[0xeeeeec,0x363c48,0xb5bec2,0x263953,0x953626,0xe9e7e1,0x4a4c56,0xd9d5cd,0x2c3842,0x683338]
   const frame=new T.Matrix4(),transform=new T.Matrix4(),rotate=new T.Matrix4(),size=new T.Matrix4()
   const normal=new T.Vector3(),up=new T.Vector3(0,1,0),tilt=new T.Quaternion()
@@ -504,13 +632,14 @@ function speedwayParking(scene,land,settings,laguna=false){
     transform.makeTranslation(east,level,south).multiply(size.makeScale(width,height,depth))
     batch.push([transform.clone().premultiply(frame),paint])
   }
-  for(const [index,[center,depth,width,length]] of lots.entries()){
-    const {shells,trim,glass,shadows,wheels}=groups[depth< -200?0:depth<200?1:2]
-    const [[entryEast,entrySouth],[streetEast,streetSouth]]=entries[index]
+  for(const [index,[center,depth,width,length,angle=0]] of lots.entries()){
+    const {shells,trim,glass,shadows,wheels,fittings}=groups[depth< -200?0:depth<200?1:2]
+    const narrow=watkins&&index>=watkinsEntries.length
+    const [[entryEast,entrySouth],[streetEast,streetSouth]]=entries[index]??[[center,depth],[center,depth]]
     const heading=Math.atan2(streetEast-entryEast,streetSouth-entrySouth)
-    for(const sign of [-1,1]){
-      const east=entryEast+Math.sin(heading)*4+Math.cos(heading)*sign*4.75
-      const south=entrySouth+Math.cos(heading)*4-Math.sin(heading)*sign*4.75
+    if(!narrow)for(const sign of [-1,1]){
+      const east=entryEast+Math.sin(heading)*(watkins?-.5:4)+Math.cos(heading)*sign*4.75
+      const south=entrySouth+Math.cos(heading)*(watkins?-.5:4)-Math.sin(heading)*sign*4.75
       frame.makeRotationY(heading).setPosition(east,land.groundAt(east,south),south)
       block(trim,0,2.35,0,.125,4.85,.125,0x53565b)
       block(trim,0,4.75,0,.74,.17,.5,0xd8d8cb)
@@ -521,9 +650,11 @@ function speedwayParking(scene,land,settings,laguna=false){
       block(trim,.06,2.62,.081,.39,.13,.024,0xf2f3ea)
       block(trim,.19,2.81,.081,.13,.25,.024,0xf2f3ea)
     }
-    for(let row=5;row<=length-4;row+=12)for(let column=4.525;column<width-3.525;column+=3.05){
-      const east=center-width/2+column,south=depth-length/2+row
-      if(Math.abs(east-center)<4.45||south>Math.min(entrySouth,streetSouth)-6.1&&south<Math.max(entrySouth,streetSouth)+6.1&&
+    for(let row=narrow?3:5;row<=length-(narrow?2.5:4);row+=narrow?6:12)for(let column=narrow?2.755:4.525;column<width-(narrow?1.6:3.525);column+=3.05){
+      const offset=column-width*.5,station=row-length*.5
+      const east=center+offset*Math.cos(angle)+station*Math.sin(angle)
+      const south=depth+station*Math.cos(angle)-offset*Math.sin(angle)
+      if(!narrow&&Math.abs(offset)<4.45||!watkins&&south>Math.min(entrySouth,streetSouth)-6.1&&south<Math.max(entrySouth,streetSouth)+6.1&&
         east>Math.min(center,entryEast,streetEast)-4.6&&east<Math.max(center,entryEast,streetEast)+4.6)continue
       const random=generator(1+siteSeed(east,south,79101)%2147483646)
       if(random()>(detailed?.73:.48))continue
@@ -533,11 +664,32 @@ function speedwayParking(scene,land,settings,laguna=false){
       if(across*across+along*along>.034||clearance<89**2)continue
       const level=land.groundAt(east,south)
       tilt.setFromUnitVectors(up,normal.set(-across,1,-along).normalize())
-      frame.makeRotationFromQuaternion(tilt).multiply(rotate.makeRotationY((random()<.48?0:Math.PI)+(random()-.5)*.11))
+      frame.makeRotationFromQuaternion(tilt).multiply(rotate.makeRotationY(angle+(random()<.48?0:Math.PI)+(random()-.5)*.11))
       frame.setPosition(east,level,south)
       const van=random()<.23,paint=palette[Math.floor(random()*palette.length)]
       const span=1.74+random()*.21,run=van?4.78:4.15+random()*.47
       const cabin=van?3.56:2.44,top=van?1.95:1.43+random()*.18
+      const wheelTrack=span*.508-.102,wheelbase=run*.32
+      const wheelStations=[]
+      for(const side of [-1,1])for(const axle of [-1,1]){
+        const localX=side*wheelTrack,localZ=axle*wheelbase
+        const wheelEast=east+localX*Math.cos(angle)-localZ*Math.sin(angle)
+        const wheelSouth=south+localX*Math.sin(angle)+localZ*Math.cos(angle)
+        wheelStations.push({side,axle,level:land.groundAt(wheelEast,wheelSouth)})
+      }
+      const chassisLevel=wheelStations.reduce((sum,wheel)=>sum+wheel.level,0)/wheelStations.length
+      frame.setPosition(east,chassisLevel,south)
+      for(const wheel of wheelStations){
+        const wheelFrame=frame.clone()
+        wheelFrame.elements[13]+=wheel.level-chassisLevel
+        const {side,axle}=wheel
+        if(detailed){
+          block(wheels,side*wheelTrack,.33,axle*wheelbase,.231,.66,.66,0x242526)
+          block(wheels,side*(span*.508+.013),.33,axle*wheelbase,.038,.41,.41,0x858a8f)
+        }else block(wheels,side*span*.508,.33,axle*wheelbase,.66,.66,.66,0x242526)
+        const matrices=wheels.slice(- (detailed?2:1))
+        for(const [matrix] of matrices)matrix.premultiply(wheelFrame).premultiply(frame.clone().invert())
+      }
       block(shells,0,.63,0,span,.77,run,paint)
       block(glass,0,(.94+top)*.5,.25,span*.94,top-.94,cabin,0x2c3944)
       block(trim,0,top,.25,span*.76,.12,cabin*.75,paint)
@@ -545,10 +697,21 @@ function speedwayParking(scene,land,settings,laguna=false){
       if(!detailed)continue
       block(shadows,0,.064,0,span*1.22,1,run*1.09,0x15171a)
       if(clearance>195**2)continue
+      const close=clearance<152**2
+      if(close){
+        block(fittings,0,.63,-run*.499,span*.53,.21,.04,0x282c2e)
+        block(fittings,0,.52,run*.498,.44,.15,.042,0xd4d4bf)
+        block(fittings,0,.43,run*.48,span*.83,.13,.244,0x2e3032)
+        if(van)for(const side of [-1,1])block(fittings,side*span*.29,top+.09,.25,.056,.094,cabin*.67,0x4b4c4a)
+      }
       for(const sign of [-1,1]){
-        block(wheels,0,.33,run*.32*sign,span*1.028,.66,.66,0x242526)
-        block(trim,sign*span*.33,.77,run*.5,.49,.16,.045,0x942520)
-        block(trim,sign*span*.33,.77,-run*.5,.49,.16,.045,0xd5d6cd)
+        if(close){
+          const glassOffset=span*.401
+          block(fittings,sign*glassOffset,(top+.94)*.5,.19,span*.144,top-.94,.093,0x1f2529)
+          block(fittings,sign*(span*.5+.068),1.047,.25-cabin*.38,.212,.116,.174,paint)
+        }
+        block(fittings,sign*span*.33,.77,run*.5,.49,.16,.045,0x942520)
+        block(fittings,sign*span*.33,.77,-run*.5,.49,.16,.045,0xd5d6cd)
       }
     }
   }
@@ -558,18 +721,32 @@ function speedwayParking(scene,land,settings,laguna=false){
   const parts=[['shells',parkingShell(),painted],['trim',body,painted],
     ['glass',windows,new T.MeshStandardMaterial({roughness:.29,metalness:.37})]]
   if(detailed){
+    parts.push(['fittings',body,painted])
     parts.push(['wheels',new T.CylinderGeometry(.5,.5,1,8).rotateZ(Math.PI/2),painted])
     parts.push(['shadows',new T.PlaneGeometry().rotateX(-Math.PI/2),
       new T.MeshBasicMaterial({transparent:true,opacity:.64,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})])
   }
+  const ranges=[]
   for(const group of groups){
     for(const [part,geometry,material] of parts){
       const batch=group[part]
       if(!batch.length)continue
       const mesh=new T.InstancedMesh(geometry,material,batch.length)
       batch.forEach(([matrix,paint],index)=>{mesh.setMatrixAt(index,matrix);mesh.setColorAt(index,tone.setHex(paint))})
-      const parent=laguna?land.group(334,46):scene
+      if(part==='wheels'||part==='fittings'||part==='shadows'){
+        mesh.computeBoundingSphere()
+        const {center,radius}=mesh.boundingSphere
+        ranges.push({mesh,center,radius,reach:part==='shadows'?375:part==='wheels'?261:226})
+      }
+      const parent=laguna?land.group(334,46):watkins?land.group(187,0):scene
       parent.add(mesh)
+    }
+  }
+  if(ranges.length){
+    const update=scene.userData.update
+    scene.userData.update=sim=>{
+      update?.(sim)
+      for(const {mesh,center,radius,reach} of ranges)mesh.visible=(sim.x-center.x)**2+(sim.z-center.z)**2<(radius+reach)**2
     }
   }
 }
@@ -745,6 +922,55 @@ function foothillHaze(material){
   }
 }
 
+let clayCells
+function driedMud(material,shoreline){
+  clayCells??=texture(256,256,ctx=>{
+    const seed=generator(137885),image=ctx.createImageData(256,256)
+    const cells=Array.from({length:256},()=>[seed()*.79+.11,seed()*.79+.11,.88+seed()*.26])
+    for(let row=0;row<256;row++)for(let col=0;col<256;col++){
+      const east=col/16+.067*Math.sin(row*tau/32),south=row/16+.063*Math.sin(col*tau/16)
+      const horizontal=Math.floor(east),vertical=Math.floor(south)
+      let first=Infinity,second=Infinity,tone=1
+      for(let depth=vertical-1;depth<=vertical+1;depth++)for(let across=horizontal-1;across<=horizontal+1;across++){
+        const sample=cells[(depth&15)*16+(across&15)]
+        const delta=(east-across-sample[0])**2+(south-depth-sample[1])**2
+        if(delta<first){second=first;first=delta;tone=sample[2]}
+        else if(delta<second)second=delta
+      }
+      const seam=Math.sqrt(second)-Math.sqrt(first)
+      const value=tone*(91+89*smooth(.008,.081,seam)+seed()*25)
+      const offset=4*(row*256+col)
+      image.data[offset]=value;image.data[offset+1]=value;image.data[offset+2]=value;image.data[offset+3]=255
+    }
+    ctx.putImageData(image,0,0)
+  })
+  clayCells.wrapS=clayCells.wrapT=T.RepeatWrapping
+  const prior=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-dry-lake`
+  material.onBeforeCompile=shader=>{
+    prior.call(material,shader)
+    shader.uniforms.bedTide={value:shoreline};shader.uniforms.mudCells={value:clayCells}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute float lakeShore;
+      varying float lakeBand;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      lakeBand=lakeShore;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying float lakeBand;
+      uniform sampler2D mudCells;
+      uniform float bedTide;`).replace('#include <map_fragment>',`#include <map_fragment>
+      vec2 crustUv=grassPoint.xz/6.3;
+      vec2 crustDx=dFdx(crustUv),crustDy=dFdy(crustUv);
+      float clayDetail=lakeBand*(1.-smoothstep(85.,174.,distance(grassPoint,cameraPosition)));
+      if(clayDetail>.01){
+        float heightAbove=grassPoint.y-bedTide;
+        float flake=textureGrad(mudCells,crustUv,crustDx,crustDy).r;
+        float drySurface=smoothstep(.02,.26,heightAbove);
+        float shade=mix(.61,.48+.93*flake,drySurface);
+        diffuseColor.rgb*=mix(1.,shade,clayDetail);
+      }`)
+  }
+}
+
 function tiledGround(land,group,track,shoreline,site,settings,castle){
   const byRegion=new Map(),positions=land.attributes.position.array,triangles=land.index.array
   for(let start=0;start<triangles.length;start+=6){
@@ -757,9 +983,10 @@ function tiledGround(land,group,track,shoreline,site,settings,castle){
   if(site?.greens)fairways(material,site)
   if(track.id==='MC'||track.region==='hill')escarpment(material,track.id==='MC'?shoreline:-10000,settings)
   if(land.attributes.crop)cropRows(material)
-  if(!track.desert&&!track.city&&settings.quality>.8)roughGrass(material,settings.wet)
+  if(!track.desert&&!track.city&&settings.quality>.8)roughGrass(material,settings.wet,track.id==='US9')
+  if(land.attributes.lakeShore)driedMud(material,shoreline)
   if(castle)villageLane(material,castle.point)
-  if(track.id==='US5'||track.id==='US8'||track.id==='US9')speedwayGround(material,track.id)
+  if(speedwaySites[track.id])speedwayGround(material,track.id,settings.wet)
   if((track.id==='US9'||track.id==='US5')&&!settings.wet)foothillHaze(material)
   if(track.id==='FR2')castelletGround(material)
   if(track.id==='GB')silverstoneGround(material)
@@ -795,6 +1022,7 @@ function rainHaze(material){
 
 function cropland(track,noise,borders){
   const region={
+    US5:[-.064,108,156,.56,0x84984b,0xb3af67],
     GB:[.41,171,234,.31,0x879452,0xc1af67],
     AT:[-.26,102,163,.56,0x839f4a,0xb3bc68],
     IT3:[.54,95,139,.51,0x909d5c,0xc5aa68],
@@ -811,12 +1039,14 @@ function cropland(track,noise,borders){
     coords[site*3]=across
     coords[site*3+1]=along
     if(!clearing||distance<107||distance>640||slope>.25)return false
-    const cover=smooth(107,192,distance)*(1-smooth(.073,.25,slope))*(1-smooth(538,640,distance))
     const row=Math.floor(along/depth),offset=across+row*width*.367
     const column=Math.floor(offset/width),seed=noise(column,row,1)
-    const fraction=mappedCrops?.(east,south,.5)
+    const fraction=mappedCrops?.(east,south,track.id==='US5'?0:.5)
+    if(track.id==='US5'&&fraction<.14)return false
     const fieldEdge=mappedCrops?T.MathUtils.lerp(.95,.15,fraction):edge
     if(seed<fieldEdge)return false
+    const roadside=track.id==='US5'?smooth(6,18,laneDistance(east,south,watkinsSegments)):1
+    const cover=smooth(107,192,distance)*(1-smooth(.073,.25,slope))*(1-smooth(538,640,distance))*roadside
     const side=offset-column*width,end=along-row*depth
     const margin=Math.min(side,width-side,end,depth-end)
     const blend=smooth(1.2,13,margin),golden=smooth(.52,.84,noise(row+73,column-25,1))
@@ -829,7 +1059,7 @@ function cropland(track,noise,borders){
       const lateral=sideways?(side<width*.5?-side:width-side):0
       const forward=sideways?0:(end<depth*.5?-end:depth-end)
       const center=east+cosine*lateral-sine*forward,station=south+sine*lateral+cosine*forward
-      if(noise(center,station,65)>.35)borders.push([center,station,sideways?-angle:Math.PI*.5-angle])
+      if(noise(center,station,65)>.35&&(track.id!=='US5'||laneDistance(center,station,watkinsSegments)>14))borders.push([center,station,sideways?-angle:Math.PI*.5-angle])
     }
     return cover>.45&&margin>13
   }
@@ -884,6 +1114,56 @@ function cropRows(material){
       float wheels=1.-smoothstep(.17,.35+rowScale,cut);
       float crops=abs(cropPosition.z)*(1.-smoothstep(1.6,4.6,rowScale));
       diffuseColor.rgb*=1.+crops*(furrow-.19*wheels);`)
+  }
+}
+
+function gridSample(samples,across,down,width,height,stride=1,channel=0){
+  const col=Math.min(width-2,Math.floor(across)),row=Math.min(height-2,Math.floor(down))
+  const site=(row*width+col)*stride+channel,horizontal=across-col,vertical=down-row
+  const northEast=samples[site+stride],southWest=samples[site+width*stride]
+  if(horizontal+vertical<=1)return samples[site]*(1-horizontal-vertical)+northEast*horizontal+southWest*vertical
+  return samples[site+(width+1)*stride]*(horizontal+vertical-1)+northEast*(1-vertical)+southWest*(1-horizontal)
+}
+
+function wetlandGrid({width,height,left,top,total},spacing,[west,north,east,south]){
+  const first=Math.floor((west-left)/spacing),last=Math.ceil((east-left)/spacing)
+  const start=Math.floor((north-top)/spacing),end=Math.ceil((south-top)/spacing)
+  const split=4,columns=(last-first)*split+1,rows=(end-start)*split+1
+  return {columns,rows,total:total+columns*rows,pitch:spacing/split,
+    west:left+first*spacing,north:top+start*spacing,east:left+last*spacing,south:top+end*spacing,
+    includes:(col,row)=>col>first&&col<=last&&row>start&&row<=end,
+    sample:(values,col,row,size,channel)=>gridSample(values,first+col/split,start+row/split,width,height,size,channel)}
+}
+
+function fillWetland(grid,harbor,noise,{positions,colors,uv,mist,waterline,indices,distances,altitude,lakeShore}){
+  const {columns,rows,west,north,pitch,sample}=grid
+  const dryLake=harbor.site.summerMargin>0
+  const mud=new T.Color(dryLake?0x6c553d:0x635542),grass=new T.Color(dryLake?0xb69356:0x797e49),tone=new T.Color()
+  const clay=new T.Color(0x998360),strand=new T.Color(0x80623e)
+  for(let row=0;row<rows;row++)for(let col=0;col<columns;col++){
+    const site=altitude.length+row*columns+col,east=west+col*pitch,south=north+row*pitch
+    const margin=harbor.bank(east,south)+1.45*(noise(east,south,5)-.5)
+    const distance=Math.sqrt(sample(distances,col,row,1,0))
+    const weight=(1-smooth(dryLake?12:5,dryLake?24:17,margin))*smooth(48,56,distance)
+    const shore=harbor.site.levelAt?.(east,south)??harbor.waterHeight
+    const level=shore+Math.max(-3.85,margin*(dryLake?.8/harbor.site.summerMargin:.17))
+    const base=sample(altitude,col,row,1,0)
+    positions[site*3]=east;positions[site*3+1]=T.MathUtils.lerp(base,level,weight);positions[site*3+2]=south
+    waterline[site]=weight*T.MathUtils.clamp(.58-margin*.09,0,1)
+    if(dryLake){
+      const previous=margin-harbor.site.summerMargin
+      if(lakeShore)lakeShore[site]=weight*(1-smooth(.5,3,previous))
+      tone.copy(mud).lerp(clay,smooth(.2,4,margin)).lerp(grass,smooth(0,6,previous))
+      tone.lerp(strand,(1-smooth(.2,1.9,Math.abs(previous)))*.81)
+    }else tone.copy(mud).lerp(grass,smooth(.2,5,margin))
+    tone.multiplyScalar(.78+.43*noise(east,south,3))
+    tone.toArray(colors,site*3)
+    for(let channel=0;channel<3;channel++)colors[site*3+channel]=T.MathUtils.lerp(sample(colors,col,row,3,channel),colors[site*3+channel],weight)
+    for(let channel=0;channel<2;channel++)uv[site*2+channel]=sample(uv,col,row,2,channel)
+    if(mist)mist[site]=sample(mist,col,row,1,0)
+    if(!row||!col)continue
+    const prior=site-columns
+    indices.push(prior-1,site-1,prior,prior,site-1,site)
   }
 }
 
@@ -1155,6 +1435,62 @@ const mugelloSlopes=[
   [11,11,11,12,-6,-9,-17,-30,-24,-20,-25]
 ]
 
+const bootSlopes=[
+  [8,8,6,4,2,0,-1,-2,-2,-3,-3,-2,-1,-2,-2,-1,0,1,3,3,4,4,5,6,7],
+  [8,8,7,5,3,1,-1,-2,-3,-4,-4,-3,-2,-3,-3,-2,0,1,2,3,3,4,5,6,7],
+  [8,7,7,6,3,1,-1,-2,-3,-4,-5,-4,-3,-4,-4,-2,0,1,2,3,4,4,5,6,7],
+  [9,7,6,6,3,0,-2,-3,-4,-4,-5,-5,-6,-6,-4,-2,0,1,2,3,4,5,5,6,7],
+  [9,7,6,5,3,0,-3,-3,-4,-6,-6,-6,-6,-6,-4,-2,-1,1,2,3,4,5,6,6,7],
+  [9,8,6,5,3,-1,-3,-1,-3,-5,-7,-9,-8,-6,-4,-3,-1,0,1,3,4,6,6,7,8],
+  [11,9,6,5,4,-1,-2,-2,-3,-5,-7,-9,-11,-8,-4,-2,0,1,2,3,4,6,7,8,9],
+  [11,10,7,6,5,0,-1,-2,-4,-6,-8,-10,-12,-8,-5,-3,-2,1,2,3,4,5,7,8,9],
+  [10,10,8,6,5,1,-1,-3,-5,-7,-9,-11,-13,-8,-6,-4,-3,-1,0,2,4,4,7,8,10],
+  [10,8,7,5,5,2,0,-3,-4,-6,-10,-12,-14,-9,-7,-5,-4,-2,-1,1,3,4,6,8,9],
+  [11,8,7,4,5,2,0,-2,-4,-6,-9,-11,-14,-11,-8,-7,-5,-4,-1,1,3,4,5,7,9],
+  [12,10,7,4,4,2,0,-1,-3,-5,-8,-11,-13,-11,-10,-9,-7,-5,-3,0,2,4,4,7,8],
+  [13,12,9,6,5,2,-1,-1,-3,-5,-7,-10,-12,-13,-13,-11,-9,-6,-3,-1,1,4,4,6,8],
+  [13,12,10,7,5,2,-2,-1,-3,-5,-8,-10,-13,-15,-17,-14,-10,-6,-3,-1,0,3,4,6,7],
+  [12,11,10,9,7,3,-2,-1,-5,-6,-7,-10,-14,-16,-21,-16,-11,-8,-5,-2,1,3,4,4,7],
+  [10,9,9,8,7,5,0,-2,-8,-9,-10,-11,-15,-17,-22,-19,-14,-9,-7,-4,-1,2,4,3,6],
+  [10,9,8,8,7,6,1,-2,-7,-10,-13,-14,-15,-18,-23,-21,-15,-10,-8,-6,-4,2,3,4,5],
+  [11,10,7,7,6,6,2,-3,-5,-9,-12,-15,-17,-19,-24,-23,-15,-11,-9,-8,-6,-1,3,4,3],
+  [12,11,8,6,5,4,2,-3,-4,-8,-11,-16,-20,-20,-26,-26,-16,-13,-10,-9,-7,-4,1,4,4],
+  [12,11,9,5,4,3,1,-4,-5,-7,-10,-15,-20,-21,-26,-27,-18,-15,-13,-10,-8,-6,-4,1,5],
+  [11,10,9,6,2,1,0,-4,-5,-7,-10,-14,-17,-22,-26,-28,-19,-17,-15,-10,-8,-7,-6,-3,4],
+  [10,10,8,6,3,0,-2,-5,-6,-9,-11,-15,-18,-24,-25,-30,-22,-20,-16,-12,-9,-9,-6,-3,2],
+  [9,8,7,5,3,1,-3,-7,-7,-10,-13,-17,-20,-25,-25,-31,-25,-22,-18,-14,-12,-11,-6,-3,2],
+  [8,7,6,5,2,0,-2,-6,-8,-13,-15,-18,-21,-26,-26,-30,-29,-24,-19,-18,-12,-10,-7,-2,2],
+  [7,6,5,3,1,-1,-2,-5,-10,-11,-14,-17,-21,-27,-27,-30,-31,-27,-24,-15,-12,-9,-6,-2,2],
+  [6,5,4,3,0,-2,-3,-4,-11,-13,-14,-17,-21,-27,-28,-31,-33,-28,-21,-16,-13,-9,-6,-1,2],
+  [5,4,2,2,0,-2,-3,-4,-12,-14,-15,-17,-21,-28,-28,-33,-34,-29,-22,-18,-14,-9,-6,-2,2],
+  [3,3,1,0,-1,-3,-4,-5,-12,-15,-17,-18,-22,-28,-27,-34,-35,-32,-23,-18,-15,-11,-6,-3,1],
+  [2,1,0,-1,-3,-4,-5,-7,-10,-16,-19,-21,-24,-26,-26,-34,-37,-34,-23,-19,-16,-13,-7,-3,0],
+  [1,0,-1,-2,-4,-6,-7,-9,-10,-14,-18,-21,-22,-24,-26,-34,-38,-36,-26,-21,-17,-13,-8,-4,0],
+  [0,-2,-2,-3,-6,-7,-9,-10,-13,-15,-17,-20,-22,-23,-27,-33,-39,-37,-26,-22,-18,-13,-9,-5,-1],
+  [-2,-3,-4,-5,-7,-8,-10,-12,-14,-16,-18,-19,-23,-27,-30,-33,-39,-38,-27,-24,-19,-16,-10,-5,-2],
+  [-3,-4,-5,-6,-8,-9,-10,-12,-15,-17,-19,-21,-24,-28,-32,-36,-40,-39,-30,-24,-20,-16,-11,-7,-4],
+  [-5,-6,-6,-7,-9,-10,-12,-13,-15,-17,-19,-23,-25,-28,-32,-37,-41,-41,-31,-26,-21,-17,-14,-11,-8],
+  [-6,-6,-6,-8,-9,-11,-13,-14,-16,-18,-20,-22,-26,-29,-31,-36,-41,-41,-31,-28,-24,-20,-17,-13,-8],
+  [-7,-7,-8,-8,-10,-11,-13,-15,-18,-20,-21,-23,-25,-30,-33,-36,-42,-43,-34,-31,-25,-21,-17,-14,-10],
+  [-10,-8,-9,-8,-10,-12,-14,-15,-18,-21,-23,-24,-26,-31,-35,-37,-42,-45,-35,-31,-25,-22,-18,-16,-12]
+]
+const essesSlopes=[
+  [-29,-30,-31,-32,-33,-35,-37,-38,-40,-41,-42,-44,-45,-46],
+  [-29,-30,-30,-31,-32,-34,-36,-37,-39,-41,-42,-44,-46,-46],
+  [-28,-29,-29,-30,-32,-33,-35,-37,-39,-41,-41,-44,-46,-48],
+  [-27,-27,-29,-30,-33,-35,-36,-38,-40,-40,-41,-45,-46,-46],
+  [-26,-27,-28,-31,-35,-36,-36,-38,-39,-39,-40,-44,-44,-42],
+  [-25,-26,-29,-33,-34,-36,-36,-36,-38,-39,-40,-43,-41,-40],
+  [-25,-26,-28,-31,-32,-35,-36,-35,-36,-38,-40,-42,-38,-38],
+  [-25,-26,-27,-28,-29,-32,-33,-33,-35,-37,-40,-39,-36,-36],
+  [-24,-25,-25,-27,-28,-31,-32,-32,-33,-36,-39,-37,-35,-35],
+  [-24,-25,-25,-25,-27,-31,-32,-33,-32,-35,-36,-36,-34,-33],
+  [-22,-24,-26,-25,-26,-28,-31,-32,-32,-34,-35,-34,-32,-32],
+  [-22,-23,-24,-26,-25,-26,-29,-30,-30,-32,-32,-32,-31,-31],
+  [-21,-22,-23,-24,-26,-24,-27,-28,-28,-29,-30,-30,-29,-30],
+  [-19,-20,-21,-22,-24,-24,-24,-26,-26,-27,-28,-28,-28,-28],
+  [-18,-19,-20,-21,-22,-23,-22,-23,-24,-25,-26,-27,-27,-27]
+]
 const corkscrewSlopes=[
   [27,33,40,45,47,46,45,43,40,37,34,30,25,19,13,7,4,4,3,-1,-4,-4,-5,-5,-6,-6,-5,-5,-5,-6],
   [25,33,40,45,47,46,43,41,38,37,34,29,23,18,13,8,5,4,4,3,-1,-4,-4,-5,-6,-6,-6,-5,-6,-6],
@@ -1726,6 +2062,30 @@ const forestSurveys={
     '4960003000018999610007999600','4880000002104999996204999600','9992000001202999999204999600','8998000000003999999704999800',
     '8399300000224999999904999920','9799700004999999998201542200','9999930004999998886831000000','9799993004999999999995100000',
     '9999996006999999999994767882','9999997028999999999988999991','9999998066999999999949999980','9999998056899999999969999951'
+  ],grass:[
+    '1863000477400024288788544368','0640001669643696875884001058','0275566778789995996201000057','5776864698989994982000000000',
+    '8699988797869993840000000000','0374777849979993400000000000','0062104228959984100000000000','0011012001421795002000000000',
+    '5062024079858482002000000445','7131234099969974302000000899','9981297123118889912000000799','7611193000004779823000000589',
+    '8999992000007466823000000059','7999960000000272751001003299','2889990000010387886714449699','2008994201220147997972359688',
+    '4007898000000089899987898799','6665997110000248598989999389','8998978221000489999898778389','7998967245600049999960197379',
+    '6996896158222228999960055263','8993889899999899999860000470','6876689798799999996970002040','8999997889899978996990003043',
+    '8899999999968869999991002367','3896689950488999998892352824','4963049984766858999782484766','5910029998898446998364172810',
+    '2960204999995248998264082424','4660607999994276999554022156','7280016999994026699870000203','7041029999983006599962000135',
+    '5037886998970000268483000247','6029899998773000000335000284','0008999998497000000696000256','0003989986895000000296000088',
+    '0400698999965000000086000048','0300399996001000000687234666','0000079894000000002289778899','0100016896000000101003679757',
+    '0200004984000000000005344426','0000002981000000000003000006','0000002921000000000030000008','0000001926000000000040000027'
+  ],crops:[
+    '8005999502699966721000100000','9358998300244200001000000001','9102320000000000002000000020','1021000000000000010000000000',
+    '0300000000000000000000000000','0006200010000000000000000000','0000000000000000000000000000','0000000000000000000000000000',
+    '0000000000000000000000000000','2000000000000000000000000000','0000000000000000000000000000','0000000000000000000000000000',
+    '0000000000000000000000000000','0000000000000000000000000000','0000000000000000000000000000','0000000000000000000000310001',
+    '0000000000000000000000000000','0000000000000000000000000000','0000000000000000000000001000','0000000000000000000000002000',
+    '0000100000000000000000000000','0000000000000000000000000200','0000000000000000000000004930','0000000000000000000000006940',
+    '0000000000000000000000007610','0000000000000000000000026075','0000000000000000000000015023','1000000001100000000000027189',
+    '3000000000000000000000006075','2000000000000000000000000034','0000000000000000000000000096','0000000000000000000000000064',
+    '0000000000000000000000000052','0000000000120000000000000025','0000000000000000000000000043','0000000000000000000000000011',
+    '0000000000000000000000000030','0000000000000000000000000022','0000000000000000000000221000','0000000000000000000000220242',
+    '0000000000000000000000120110','0000000000000000000000000000','0000000000000000000000000000','0000000000000000000000000002'
   ]}
 }
 
@@ -2032,7 +2392,8 @@ function paulistaStreet(east,south){
 function hills(scene,path,settings,noise,group){
   const {points,track}=path,spacing=track.length>10000?16:(track.id==='MC'||track.id==='US9'||track.id==='US5')&&settings.quality>0.8?8:12
   const reach=settings.wet?700-Math.floor(236/spacing)*spacing:700
-  const {near,ceiling,distances,box,width,height,left,top,total}=survey(path,spacing,reach)
+  const surveyed=survey(path,spacing,reach)
+  const {near,ceiling,distances,box,width,height,left,top,total}=surveyed
   const upland=track.region==='hill',coast=track.region==='coast',flat=track.city||track.id==='CN'
   const harborSite=waterfront(track,path,settings.wet),monaco=track.id==='MC',baku=track.id==='AZ'
   const forest=['BE','DE2','DE','AT','A02'].includes(track.id)
@@ -2040,6 +2401,7 @@ function hills(scene,path,settings,noise,group){
   const estate=track.id==='MY'?sepangEstate(path):null
   const valleySurvey=valleySurveys[track.id]
   const mappedForest=landUse(track,'rows'),mappedShrubs=landUse(track,'shrubs')
+  const mappedGrass=landUse(track,'grass')
   const slopes=track.id==='DE2'?eifelSlopes(path,box):null
   const eifel=slopes?eifelForest(path):null
   const castle=eifel?nurburgSite(path):null
@@ -2061,12 +2423,14 @@ function hills(scene,path,settings,noise,group){
   const meadow=new T.Color(track.id==='AT'?0x96a357:0x73864c),beachGrass=new T.Color(0x737640),gravelBank=new T.Color(0xaaa08c)
   const litter=new T.Color(mixed?0x766749:0x5a5439),fern=new T.Color(mixed?0x588147:0x456336)
   const exposure=scene.userData.sunOffset?.clone().normalize()??new T.Vector3(0,1,0)
-  const shoreline=harborSite?.waterHeight??box.min.y-2.9,positions=new Float32Array(total*3),colors=new Float32Array(total*3),indices=[]
-  const waterline=new Float32Array(total)
-  const borders=settings.quality>.8&&(track.id==='GB'||track.id==='FR3'||track.id==='IT3')?[]:null
-  const farmland=cropland(track,noise,borders),crop=farmland?new Float32Array(3*total):null
+  const ponds=track.id==='US5'||monterey?wetlandGrid(surveyed,spacing,harborSite.site.bounds):null
+  const vertices=ponds?.total??total
+  const shoreline=harborSite?.waterHeight??box.min.y-2.9,positions=new Float32Array(vertices*3),colors=new Float32Array(vertices*3),indices=[]
+  const waterline=new Float32Array(vertices)
+  const borders=settings.quality>.8&&(track.id==='GB'||track.id==='FR3'||track.id==='IT3'||track.id==='US5')?[]:null
+  const farmland=cropland(track,noise,borders),crop=farmland?new Float32Array(3*vertices):null
   const altitude=new Float32Array(total),color=new T.Color(),mask=new Float32Array(total)
-  const mist=settings.wet&&settings.quality>.8&&(forest||upland||valleySurvey)?new Float32Array(total):null
+  const mist=settings.wet&&settings.quality>.8&&(forest||upland||valleySurvey)?new Float32Array(vertices):null
   const groves=[],plots=[],berths=[]
   const forestSeed=47226+track.index*137
   function scatter(east,south,channel){
@@ -2078,13 +2442,14 @@ function hills(scene,path,settings,noise,group){
   const reg=track.id==='BH'||track.id==='QA'||track.id==='A03'
   const gravel=reg?new T.Color(track.id==='QA'?0xbcb39b:track.id==='BH'?0xae9070:0x9e6545):null
   const stones=[]
+  let pondHeight,pondWater
   function groundAt(east,south,samples=altitude){
+    if(pondHeight&&(samples===altitude||samples===waterline)&&east>=ponds.west&&east<=ponds.east&&south>=ponds.north&&south<=ponds.south){
+      const local=samples===altitude?pondHeight:pondWater
+      return gridSample(local,(east-ponds.west)/ponds.pitch,(south-ponds.north)/ponds.pitch,ponds.columns,ponds.rows,samples===altitude?3:1)
+    }
     const across=T.MathUtils.clamp((east-left)/spacing,0,width-1),down=T.MathUtils.clamp((south-top)/spacing,0,height-1)
-    const col=Math.min(width-2,Math.floor(across)),row=Math.min(height-2,Math.floor(down)),site=row*width+col
-    const horizontal=across-col,vertical=down-row
-    const northEast=samples[site+1],southWest=samples[site+width]
-    if(horizontal+vertical<=1)return samples[site]*(1-horizontal-vertical)+northEast*horizontal+southWest*vertical
-    return samples[site+width+1]*(horizontal+vertical-1)+northEast*(1-vertical)+southWest*(1-horizontal)
+    return gridSample(samples,across,down,width,height)
   }
   const berthHeading=({AE:0.36,SG:1.46})[track.id]
   function mooring(east,south){
@@ -2166,12 +2531,20 @@ function hills(scene,path,settings,noise,group){
       const texture=(form-.5)*(slopes?18+depth*28:11+smooth(48,170,ground)*33)
       const shoulder=point.y-Math.abs(point.bank)*(track.width+5.52)-3.53
       const corkscrew=monterey?smooth(0,81,Math.min(east+840,-260-east,south+120,460-south)):0
+      const boot=track.id==='US5'?smooth(0,55,Math.min(east+50,550-east,south-650,1550-south)):0
+      const esses=track.id==='US5'?smooth(0,38,Math.min(east-300,560-east,south+500,-220-south)):0
       let target=ground+texture
       if(corkscrew){
         const level=meadowHeight(corkscrewSlopes,east/20+42,south/20+6)
         target=T.MathUtils.lerp(target,level+(detail-.5)*.78,corkscrew)
+      }else if(boot){
+        const level=meadowHeight(bootSlopes,east/25+2,south/25-26)
+        target=T.MathUtils.lerp(target,level+(detail-.5)*.64,boot)
+      }else if(esses){
+        const level=meadowHeight(essesSlopes,east/20-15,south/20+25)
+        target=T.MathUtils.lerp(target,level+(detail-.5)*.46,esses)
       }
-      const blendWidth=T.MathUtils.clamp(Math.abs(target-shoulder)*2.6,77-42*corkscrew,210)
+      const blendWidth=T.MathUtils.clamp(Math.abs(target-shoulder)*2.6,77-42*Math.max(corkscrew,boot,esses),210)
       elevation=T.MathUtils.lerp(shoulder,target,smooth(44,44+blendWidth,distance))
     }
     const foothill=castle&&Math.abs(east-castle.east)<300&&Math.abs(south-castle.south)<300?castle.radius(east,south):Infinity
@@ -2214,7 +2587,7 @@ function hills(scene,path,settings,noise,group){
     if(harborSite?.bank&&distance>44){
       const margin=harborSite.bank(east,south)
       const bank=pondLevel+.37+Math.max(0,margin)*(floodplain?.067:.13)+.52*rough
-      const weight=(1-smooth(7,46,margin))*smooth(44,63,distance)
+      const weight=(1-smooth(7,track.id==='US5'?26:46,margin))*smooth(44,63,distance)
       if(track.id==='US'||monterey||track.id==='US5'||track.id==='JP'||track.id==='IT2'||track.id==='BR'||track.id==='MY'||track.id==='CN')elevation=T.MathUtils.lerp(elevation,bank,weight)
       heightLimit=Math.min(heightLimit,T.MathUtils.lerp(elevation,bank,weight))
     }
@@ -2270,7 +2643,7 @@ function hills(scene,path,settings,noise,group){
       mask[site]=T.MathUtils.lerp(mask[site],density,.8)
     }
     if(park)mask[site]=Math.min(.96,(.13+.88*mask[site])*monzaPark(east,south,wide))
-    if(row&&col&&distance<reach){
+    if(row&&col&&distance<reach&&!ponds?.includes(col,row)){
       const prior=site-width
       indices.push(prior-1,site-1,prior,prior,site-1,site)
     }
@@ -2287,8 +2660,9 @@ function hills(scene,path,settings,noise,group){
   if(track.id==='US8')for(let site=0;site<total;site++){
     altitude[site]=speedwayGrade(positions[site*3],positions[site*3+2],altitude[site],Math.sqrt(distances[site]))
   }
+  if(ponds)serviceGrades(monterey?lagunaLinks:watkinsLinks.concat(watkinsEntries,watkinsAisles),{spacing,width,height,left,top,distances,ceiling,altitude,groundAt,waterline,reach})
   const camps=track.id==='US8'?speedwayCamps:monterey?lagunaCamps.filter(camp=>groundAt(camp.east,camp.south,distances)<(reach-114)**2):null
-  if(monterey)lagunaTerraces(camps,groundAt,distances,spacing,left,top,width,height,altitude,mask)
+  if(ponds)gradedTerraces(camps,groundAt,distances,spacing,left,top,width,height,altitude,mask)
   if(track.id==='FR2'){
     const firstColumn=Math.max(0,Math.floor((105-left)/spacing)),lastColumn=Math.min(width-1,Math.ceil((590-left)/spacing))
     const firstRow=Math.max(0,Math.floor((-533-top)/spacing)),lastRow=Math.min(height-1,Math.ceil((1418-top)/spacing))
@@ -2306,7 +2680,7 @@ function hills(scene,path,settings,noise,group){
     const distance=Math.sqrt(groundAt(east,south,distances))
     if(distance>76&&distance<reach-38&&vacant(east,south,29))plots.push([east,groundAt(east,south),south,distance,1,18])
   }
-  const uv=new Float32Array(total*2)
+  const uv=new Float32Array(vertices*2)
   for(let site=0;site<total;site++){
     const east=positions[site*3],south=positions[site*3+2],level=altitude[site],distance=Math.sqrt(distances[site])
     positions[site*3+1]=level
@@ -2323,7 +2697,9 @@ function hills(scene,path,settings,noise,group){
     color.copy(low).lerp(high,variation)
     if(forest||mixed){
       const canopy=smooth(.22,.54,mask[site])
-      color.lerp(meadow,.84*(1-canopy))
+      const lawn=mappedGrass?.(east,south,.53)??.53
+      color.lerp(meadow,(.84+(lawn-.53)*.26)*(1-canopy))
+      if(mappedGrass)color.multiplyScalar(.94+(.08+.15*noise(east,south,33))*lawn)
       if(distance>56&&distance<reach-20){
         const across=altitude[site-1]-altitude[site+1],along=altitude[site-width]-altitude[site+width]
         const sunlit=(across*exposure.x+along*exposure.z+2*spacing*exposure.y)/Math.hypot(across,along,2*spacing)
@@ -2413,39 +2789,62 @@ function hills(scene,path,settings,noise,group){
       }
     }
   }
+  const lakeShore=monterey&&settings.quality>.8&&!settings.wet?new Float32Array(vertices):null
+  if(ponds){
+    fillWetland(ponds,harborSite,noise,{positions,colors,uv,mist,waterline,indices,distances,altitude,lakeShore})
+    pondHeight=positions.subarray(total*3+1);pondWater=waterline.subarray(total)
+  }
   const land=geometry(positions,colors,indices,uv);land.computeVertexNormals()
   if(borders?.length)fieldHedges(borders,groundAt,group,noise)
   if(stones.length)stoneFields(stones,groundAt,group,gravel)
   if(crop)land.setAttribute('crop',new T.BufferAttribute(crop,3))
   if(mist)land.setAttribute('valleyHaze',new T.BufferAttribute(mist,1))
+  if(lakeShore)land.setAttribute('lakeShore',new T.BufferAttribute(lakeShore,1))
   tiledGround(land,group,track,shoreline,harborSite?.site,settings,castle)
   const groundPaint=land.attributes.color.array,sun=scene.userData.sunOffset
   const daylight=settings.wet||!sun?0:0.24/Math.max(1,sun.y)
   const reflect=settings.reflections!==false&&settings.quality>.8
   const inland=reflect&&['AR','BR2','BR','FR','IT2','US','US4','US5','US6','US7','US9','AU','CA','CN','JP','MY'].includes(track.id)
-  const heights=inland?new Uint8Array(total*4):null
+  const reachSteps=ponds?Math.ceil(192/ponds.pitch):0
+  const basin=ponds?{left:ponds.west-ponds.pitch*reachSteps,top:ponds.north-ponds.pitch*reachSteps,
+    width:ponds.columns+2*reachSteps,height:ponds.rows+2*reachSteps,spacing:ponds.pitch}:{left,top,width,height,spacing}
+  const heights=inland?new Uint8Array(basin.width*basin.height*4):null
   const encodeHeight=height=>T.MathUtils.clamp(Math.round((height-shoreline)*3+21),0,255)
   function storeBasinColor(site,red,green,blue){
     const light=.21*red+.72*green+.07*blue
     heights[site*4+2]=T.MathUtils.clamp(Math.round(255*Math.sqrt(light)),0,255)
     heights[site*4+3]=T.MathUtils.clamp(Math.round(128+127*(red-blue)/Math.max(.08,red+blue)),0,255)
   }
-  if(heights)for(let index=0;index<total;index++){
-    heights[4*index]=heights[4*index+1]=encodeHeight(altitude[index])
-    storeBasinColor(index,groundPaint[index*3],groundPaint[index*3+1],groundPaint[index*3+2])
+  if(heights)for(let index=0;index<heights.length/4;index++){
+    let source=index,level=altitude[index]
+    if(ponds){
+      const column=index%basin.width-reachSteps,row=Math.floor(index/basin.width)-reachSteps
+      const east=ponds.west+column*ponds.pitch,south=ponds.north+row*ponds.pitch
+      if(column>=0&&column<ponds.columns&&row>=0&&row<ponds.rows){
+        source=total+row*ponds.columns+column
+        level=positions[source*3+1]
+      }else{
+        source=Math.round((east-left)/spacing)+Math.round((south-top)/spacing)*width
+        level=groundAt(east,south)
+      }
+    }
+    heights[4*index]=heights[4*index+1]=encodeHeight(level)
+    storeBasinColor(index,groundPaint[source*3],groundPaint[source*3+1],groundPaint[source*3+2])
   }
   function shadeGrove(east,south,span,treeHeight,leaves){
-    const radius=Math.max(spacing*1.25,span*.54),reach=Math.ceil(radius/spacing)
+    const radius=Math.max(spacing*1.25,span*.54)
     const across=(east-(sun?.x??0)*treeHeight*daylight-left)/spacing
     const along=(south-(sun?.z??0)*treeHeight*daylight-top)/spacing
     if(heights){
-      const middle=(east-left)/spacing,depth=(south-top)/spacing
+      const middle=(east-basin.left)/basin.spacing,depth=(south-basin.top)/basin.spacing
+      const cells=Math.ceil(radius/basin.spacing)
       const crown=groundAt(east,south)+treeHeight*.79
-      for(let row=Math.max(0,Math.ceil(depth-reach));row<=Math.min(height-1,depth+reach);row++){
-        for(let column=Math.max(0,Math.ceil(middle-reach));column<=Math.min(width-1,middle+reach);column++){
-          const distance=Math.hypot(column-middle,row-depth)*spacing/radius
-          const site=row*width+column
-          if(distance>1||waterline[site]>.4)continue
+      for(let row=Math.max(0,Math.ceil(depth-cells));row<=Math.min(basin.height-1,depth+cells);row++){
+        for(let column=Math.max(0,Math.ceil(middle-cells));column<=Math.min(basin.width-1,middle+cells);column++){
+          const distance=Math.hypot(column-middle,row-depth)*basin.spacing/radius
+          const site=row*basin.width+column
+          if(distance>1)continue
+          if((ponds?groundAt(basin.left+column*basin.spacing,basin.top+row*basin.spacing,waterline):waterline[site])>.4)continue
           const canopy=encodeHeight(crown-treeHeight*distance*distance*.48)
           if(canopy<=heights[4*site+1])continue
           heights[4*site+1]=canopy
@@ -2453,16 +2852,24 @@ function hills(scene,path,settings,noise,group){
         }
       }
     }
-    for(let row=Math.max(0,Math.ceil(along-reach));row<=Math.min(height-1,along+reach);row++){
-      for(let column=Math.max(0,Math.ceil(across-reach));column<=Math.min(width-1,across+reach);column++){
-        const weight=1-smooth(0,1,Math.hypot(column-across,row-along)*spacing/radius)
-        if(!weight)continue
-        const site=row*width+column
-        const occlusion=1-weight*(settings.wet?0.19:0.36)
-        for(let channel=site*3;channel<site*3+3;channel++){
-          groundPaint[channel]=Math.max(colors[channel]*.38,groundPaint[channel]*occlusion)
+    function shadePatch(center,depth,count,rows,pitch,offset){
+      const cells=Math.ceil(radius/pitch)
+      for(let row=Math.max(0,Math.ceil(depth-cells));row<=Math.min(rows-1,depth+cells);row++){
+        for(let column=Math.max(0,Math.ceil(center-cells));column<=Math.min(count-1,center+cells);column++){
+          const weight=1-smooth(0,1,Math.hypot(column-center,row-depth)*pitch/radius)
+          if(!weight)continue
+          const site=offset+row*count+column
+          const occlusion=1-weight*(settings.wet?0.19:0.36)
+          for(let channel=site*3;channel<site*3+3;channel++){
+            groundPaint[channel]=Math.max(colors[channel]*.38,groundPaint[channel]*occlusion)
+          }
         }
       }
+    }
+    shadePatch(across,along,width,height,spacing,0)
+    if(ponds){
+      const horizontal=left+across*spacing-ponds.west,vertical=top+along*spacing-ponds.north
+      shadePatch(horizontal/ponds.pitch,vertical/ponds.pitch,ponds.columns,ponds.rows,ponds.pitch,total)
     }
   }
   const surface=harborSite?.tint&&basinSurface(positions,indices,waterline,shoreline,harborSite,group)
@@ -2484,11 +2891,11 @@ function hills(scene,path,settings,noise,group){
     if(district==='US7')landmark=lloydCamps(harborSite.site,sea.material,shoreline)
     let terrainField
     if(inland){
-      const field=new T.DataTexture(heights,width,height,T.RGBAFormat)
+      const field=new T.DataTexture(heights,basin.width,basin.height,T.RGBAFormat)
       field.magFilter=field.minFilter=T.LinearFilter
       field.needsUpdate=true
       sea.material.addEventListener('dispose',()=>field.dispose())
-      terrainField={field,projection:new T.Vector4(left-spacing*.5,top-spacing*.5,1/(spacing*width),1/(spacing*height))}
+      terrainField={field,shoreline,wetland:!!ponds,projection:new T.Vector4(basin.left-basin.spacing*.5,basin.top-basin.spacing*.5,1/(basin.spacing*basin.width),1/(basin.spacing*basin.height))}
     }
     const crossFlow=settings.quality>0.8?crossRipples(sea.material,district,!!harborSite.shoals,settings.wet,landmark,terrainField):null
     scene.add(sea)
@@ -2689,7 +3096,7 @@ function streamBed(scene,land,settings){
 }
 
 let fieldGrass
-function roughGrass(material,wet){
+function roughGrass(material,wet,drySlope=false){
   fieldGrass??=texture(256,256,ctx=>{
     const random=generator(47562),noise=field(46781)
     ctx.fillStyle='#a7a7a7';ctx.fillRect(0,0,256,256)
@@ -2717,7 +3124,7 @@ function roughGrass(material,wet){
   })
   fieldGrass.wrapS=fieldGrass.wrapT=T.RepeatWrapping
   const prior=material.onBeforeCompile,key=material.customProgramCacheKey()
-  material.customProgramCacheKey=()=>`${key}-rough-grass`
+  material.customProgramCacheKey=()=>`${key}-rough-grass-${drySlope}`
   material.onBeforeCompile=shader=>{
     prior.call(material,shader)
     shader.uniforms.roughGrassMap={value:fieldGrass}
@@ -2732,11 +3139,21 @@ function roughGrass(material,wet){
       vec2 grassUv=grassPoint.xz*.337;
       float distanceFade=1.-smoothstep(56.,148.,distance(grassPoint,cameraPosition));
       float coverage=smoothstep(.005,.04,diffuseColor.g-diffuseColor.r)*distanceFade;
+      ${drySlope?`
+      float hay=smoothstep(.014,.064,diffuseColor.g-diffuseColor.b)*smoothstep(.015,.092,diffuseColor.r-diffuseColor.b);
+      coverage=max(coverage,hay*distanceFade);`:''}
       vec2 gradX=dFdx(grassUv),gradY=dFdy(grassUv);
       if(coverage>.001){
         vec3 litter=textureGrad(roughGrassMap,grassUv,gradX,gradY).rgb;
         vec3 mottling=textureGrad(map,grassUv*.238,gradX*.238,gradY*.238).rgb;
         vec3 growth=vec3(.736,.721,.756)+litter*.68+(mottling-.41)*.49;
+        ${drySlope?`
+        mat2 strawBasis=mat2(.71,-.5,.42,.71);
+        vec3 straw=textureGrad(roughGrassMap,strawBasis*grassUv,strawBasis*gradX,strawBasis*gradY).rgb;
+        float dryMatter=dot(straw,vec3(.35,.55,.1));
+        float exposed=1.-smoothstep(.28,.46,mottling.r+.2*(dryMatter-.4));
+        vec3 stalkColor=vec3(.731,.682,.61)+dryMatter*vec3(.83,.86,.97)+(mottling-.41)*.42;
+        growth=mix(growth,mix(stalkColor,vec3(.79,.71,.67)+litter*.26,exposed),hay);`:''}
         growth*=mix(vec3(1.),vec3(.76,.83,.88),grassMoisture);
         diffuseColor.rgb*=mix(vec3(1.),growth,coverage);
       }`)
@@ -2794,7 +3211,7 @@ function cuttings(path,land,settings){
     }
   }
   const material=new T.MeshLambertMaterial({map:soilMap(track.desert),vertexColors:true,side:T.DoubleSide})
-  if(!track.desert&&settings.quality>.8)roughGrass(material,settings.wet)
+  if(!track.desert&&settings.quality>.8)roughGrass(material,settings.wet,track.id==='US9')
   for(const [region,{positions,colors,indices,uv}] of sections){
     const surface=geometry(positions,colors,indices,uv)
     const bank=new T.Mesh(surface,material)
@@ -3107,11 +3524,13 @@ function rowingReflection(){
   }`
 }
 
-function inlandReflection(shader,{field,projection}){
+function inlandReflection(shader,{field,projection,shoreline,wetland}){
   shader.uniforms.basinHeights={value:field}
   shader.uniforms.basinProjection={value:projection}
+  shader.uniforms.basinDatum={value:shoreline}
   shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
     uniform sampler2D basinHeights;
+    uniform float basinDatum;
     uniform vec4 basinProjection;`)
   return `{
     float coverage=0.;
@@ -3120,11 +3539,22 @@ function inlandReflection(shader,{field,projection}){
     float lastTravel=0.;
     float lastDepth=0.;
     float ascent=max(.006,bayRay.y);
-    vec2 nearShore=texture2D(basinHeights,(bayWorld.xz-basinProjection.xy)*basinProjection.zw).rg*85.-7.;
+    float basinOffset=7.+bayWorld.y-basinDatum;
+    vec2 nearShore=texture2D(basinHeights,(bayWorld.xz-basinProjection.xy)*basinProjection.zw).rg*85.-basinOffset;
     float shallow=1.-smoothstep(.12,3.8,-nearShore.x);
     float turbulence=.5+.5*cos(crossHeight*172.+swell*2.9);
     vec3 silt=mix(vec3(.068,.105,.04),vec3(.164,.151,.081),turbulence);
     outgoingLight=mix(outgoingLight,silt,shallow*.26*smoothstep(.07,.65,abs(sight.y)));
+    ${wetland?`
+    float columnDepth=max(0.,-nearShore.x);
+    vec2 shallowCoords=(bayWorld.xz+sight.xz*columnDepth*.54+waveNormal.xz*.21-basinProjection.xy)*basinProjection.zw;
+    vec2 shallows=texture2D(basinHeights,shallowCoords).ba;
+    vec3 transmission=exp(-vec3(1.88,1.21,2.12)*columnDepth/max(.42,abs(sight.y)));
+    vec3 bedColor=shallows.x*shallows.x*vec3(.69+shallows.y,.97,1.41-shallows.y);
+    float swash=(1.-smoothstep(.03,.43,columnDepth))*(.7+.3*swell);
+    outgoingLight=mix(outgoingLight,bedColor,transmission*.42*smoothstep(.02,.67,abs(sight.y)));
+    outgoingLight*=1.-swash*.19;
+    outgoingLight+=vec3(.058,.063,.037)*swash*turbulence*turbulence;`:''}
     for(int sampleIndex=0;sampleIndex<12;sampleIndex++){
       float stepIndex=float(sampleIndex);
       float travel=3.+5.*stepIndex+1.08*stepIndex*stepIndex;
@@ -3132,7 +3562,7 @@ function inlandReflection(shader,{field,projection}){
       vec2 coords=(site-basinProjection.xy)*basinProjection.zw;
       if(any(lessThan(coords,vec2(0.)))||any(greaterThan(coords,vec2(1.))))break;
       vec4 terrainHit=texture2D(basinHeights,coords);
-      vec2 horizon=terrainHit.rg*85.-7.;
+      vec2 horizon=terrainHit.rg*85.-basinOffset;
       float height=travel*ascent+swell*.28;
       float depth=horizon.y-height;
       if(depth>.55&&lastDepth<-.55&&coverage<.03){
@@ -3140,7 +3570,7 @@ function inlandReflection(shader,{field,projection}){
         float arrival=mix(lastTravel,travel,fraction);
         vec2 location=bayWorld.xz+bayRay.xz*arrival;
         vec4 shoreHit=texture2D(basinHeights,(location-basinProjection.xy)*basinProjection.zw);
-        vec2 soil=shoreHit.rg*85.-7.;
+        vec2 soil=shoreHit.rg*85.-basinOffset;
         float rise=ascent*arrival+swell*.28;
         if(soil.y>rise){
           terrainHit=shoreHit;
@@ -3444,7 +3874,7 @@ function waterDrops(){
 
 function crossRipples(material,district,surf,wet,landmark,terrainField){
   const drift=new T.Vector3()
-  material.customProgramCacheKey=()=>`harbor-cross-flow-${district}-${surf}-${!!wet}`
+  material.customProgramCacheKey=()=>`harbor-cross-flow-${district}-${surf}-${!!wet}-${!!terrainField?.wetland}`
   material.onBeforeCompile=shader=>{
     shader.uniforms.harborDrift={value:drift}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
@@ -3756,6 +4186,58 @@ function crownBreeze(scene,material,settings,mixed){
   }
 }
 
+let brambleLeaves
+function watkinsUnderstory(scene,land,settings,noise){
+  const canopy=landUse({id:'US5'},'rows'),sections=new Map(),frame=new T.Object3D()
+  const random=generator(417280),moss=new T.Color(0x788750),fern=new T.Color(0xb5cb8d),tone=new T.Color()
+  for(const [west,north,limit,bottom,step] of [[-28,692,538,1521,4.1],[309,-476,533,-238,3.4]]){
+    for(let south=north;south<bottom;south+=step)for(let east=west;east<limit;east+=step){
+      const across=east+random()*step,along=south+random()*step,distance=land.clearance(across,along)
+      if(distance<55**2||distance>133**2||land.waterAt(across,along)>.03)continue
+      const cover=canopy(across,along,0),cluster=noise(across,along,21)*.71+noise(across,along,6)*.29
+      const edge=smooth(.05,.57,cover)*(1-.69*smooth(.68,1,cover))
+      const level=land.groundAt(across,along)
+      const uphill=land.groundAt(across,along+4)-land.groundAt(across,along-4)
+      const incline=land.groundAt(across+4,along)-land.groundAt(across-4,along)
+      const slope=Math.hypot(uphill,incline)/8,bank=smooth(.11,.28,slope)*(1-smooth(.39,.68,slope))
+      if(random()>smooth(.24,.77,cluster)*(.73*edge+.44*bank)||laneDistance(across,along,watkinsSegments)<8.1)continue
+      const region=land.group(across,along)
+      if(!sections.has(region))sections.set(region,[])
+      const heading=Math.atan2(incline,uphill)+random()*.9-.45,shade=1-.29*cover
+      const height=.68+.67*random()+edge*.83+cluster*.32
+      tone.copy(moss).lerp(fern,cluster).multiplyScalar(shade*(settings.wet?.72:.97)*(.83+.28*random()))
+      for(let panel=0;panel<3;panel++){
+        const rotation=heading+panel*1.047,span=height*(1.53+.61*random())
+        const deltaEast=Math.cos(rotation)*span*.5,deltaSouth=-Math.sin(rotation)*span*.5
+        const left=land.groundAt(across-deltaEast,along-deltaSouth),right=land.groundAt(across+deltaEast,along+deltaSouth)
+        frame.rotation.set(0,rotation,0);frame.scale.set(span,height,1)
+        frame.position.set(across,Math.min(level,(left+right)*.5)+height*.38,along);frame.updateMatrix()
+        frame.matrix.elements[1]=right-left
+        sections.get(region).push([frame.matrix.clone(),tone.clone()])
+      }
+    }
+  }
+  if(!sections.size)return
+  brambleLeaves??=texture(512,256,context=>{
+    const seed=generator(932721)
+    for(let branch=0;branch<104;branch++){
+      const root=133+seed()*226,offset=seed()*414-207,tip=256+offset
+      const high=24+Math.abs(offset)*.44+seed()*93
+      context.strokeStyle='#755f47';context.lineWidth=1.5+seed()*2.5
+      context.beginPath();context.moveTo(root,256);context.quadraticCurveTo(root,high+28,tip,high);context.stroke()
+      for(let leaf=0;leaf<23;leaf++){
+        const ratio=.16+.84*seed(),side=seed()<.5?-1:1
+        const center=root+(tip-root)*ratio*ratio+side*(4+seed()*16)
+        const up=high+(256-high)*(1-ratio)**2+56*(1-ratio)*ratio
+        const light=22+seed()*19+38*(1-up/256)
+        context.fillStyle=`hsl(${68+seed()*26},${14+seed()*19}%,${light}%)`
+        context.beginPath();context.ellipse(center,up,8+seed()*12,4+seed()*4,-side*(.07+seed()*.81),0,tau);context.fill()
+      }
+    }
+  })
+  hillsideFoliage(scene,settings,sections,brambleLeaves,.57)
+}
+
 let wildOats
 function corkscrewGrass(scene,land,settings,noise){
   const random=generator(419615),sections=new Map(),frame=new T.Object3D()
@@ -3801,14 +4283,18 @@ function corkscrewGrass(scene,land,settings,noise){
       context.beginPath();context.ellipse(lean,top,1.9,8,-Math.atan2(bend*.79,-29),0,tau);context.fill()
     }
   })
+  hillsideFoliage(scene,settings,sections,wildOats,1)
+}
+
+function hillsideFoliage(scene,settings,sections,map,flex){
   const blade=new T.PlaneGeometry(1,1,2,2)
-  const straw=new T.MeshBasicMaterial({map:wildOats,alphaTest:.39,side:T.DoubleSide})
+  const straw=new T.MeshBasicMaterial({map,alphaTest:.39,side:T.DoubleSide})
   const time={value:0},update=scene.userData.update
   scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
   straw.customProgramCacheKey=()=>'corkscrew-grass'
   straw.onBeforeCompile=shader=>{
     shader.uniforms.oatTime=time
-    shader.uniforms.oatWind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(settings.wet?.21:.115)}
+    shader.uniforms.oatWind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(flex*(settings.wet?.21:.115))}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       uniform float oatTime;
       uniform vec2 oatWind;`).replace('#include <project_vertex>',`
@@ -3919,6 +4405,7 @@ function woodland(scene,group,{groves,forest,plots,groundAt,waterAt,lakeside,foo
   const tones=riviera?[0xabc3a3,0xffe9bf]:dunes||dry?[0xcbc390,0xffdb9b]:tropical?[0x88b69a,0xdbeeae]:[0xa9cbd8,0xf7efdb]
   const built=new Map(),lot=(east,south)=>Math.floor(east/32)*65536+Math.floor(south/32)
   const buildings=footprints??plots.map(([east,,south])=>[east,south,1,0,19,19])
+  const cultivated=track.id==='US5'?landUse(track,'crops'):null
   for(const footprint of buildings){
     const [east,south]=footprint
     for(let across=-32;across<=32;across+=32)for(let along=-32;along<=32;along+=32){
@@ -3928,7 +4415,11 @@ function woodland(scene,group,{groves,forest,plots,groundAt,waterAt,lakeside,foo
     }
   }
   function canopyWidth(east,south,width){
-    if(track.id==='US5')width=Math.min(width,1.72*(laneDistance(east,south,watkinsSegments)-4.9))
+    if(cultivated){
+      const farm=cultivated(east,south,0)
+      width=Math.min(width*(1-smooth(.13,.53,farm)),1.72*(laneDistance(east,south,watkinsSegments)-4.9))
+      width=Math.min(width,1.72*Math.max(Math.abs(east-186)-74,Math.abs(south-3)-70))
+    }
     if(track.id==='US8'||track.id==='US9')width=Math.min(width,1.72*speedwayDistance(east,south,track.id==='US9'))
     if(track.id==='GB')width=Math.min(width,1.72*silverstoneDistance(east,south))
     if(castle&&Math.abs(east-castle.east)<560&&Math.abs(south-castle.south)<560)width=Math.min(width,1.74*(castle.laneDistance(east,south)-4.6))
@@ -3952,6 +4443,31 @@ function woodland(scene,group,{groves,forest,plots,groundAt,waterAt,lakeside,foo
   const picker=generator(16482+track.index*61),slots=Math.min(groves.length,settings.quality>.8?4700:2100)
   const oaks=track.id==='US9'&&settings.quality>.8?coastOaks(scene,settings,group):null
   const sections=new Map(),transform=new T.Object3D()
+  if((track.id==='US5'||track.id==='US9')&&!settings.wet&&settings.quality>.8){
+    const mapped=landUse(track,'rows'),random=generator(412635+track.index*87),watkins=track.id==='US5'
+    const [west,north,east,south]=watkins?[-649,-1001,1418,2030]:[-1493,-1186,920,1162]
+    const patch=field(9847+track.index*39)
+    for(let row=north;row<south;row+=22)for(let col=west;col<east;col+=22){
+      const center=col+random()*22,depth=row+random()*22
+      const distance=clearance(center,depth)
+      if(distance<375**2||distance>632**2||waterAt(center,depth)>.04)continue
+      const cover=mapped(center,depth,smooth(.31,.75,patch(center,depth,138)))
+      if(random()>.87*smooth(.16,.73,cover))continue
+      const span=canopyWidth(center,depth,37+random()*38)
+      if(span<26)continue
+      const heading=random()*Math.PI,across=Math.cos(heading)*span*.5,along=-Math.sin(heading)*span*.5
+      const from=groundAt(center-across,depth-along),to=groundAt(center+across,depth+along)
+      const level=groundAt(center,depth),rise=to-from
+      if(Math.abs(rise)>span*.44)continue
+      const height=(watkins?16+random()*10:9+random()*6)*(.69+.31*cover)
+      transform.scale.set(span,height,1)
+      transform.position.set(center,Math.min(level,(from+to)/2)+height*.34,depth)
+      transform.rotation.y=heading;transform.updateMatrix();transform.matrix.elements[1]=rise
+      const region=group(center,depth),color=tint(...tones,random())
+      if(!sections.has(region))sections.set(region,[])
+      sections.get(region).push([transform.matrix.clone(),color])
+    }
+  }
   for(let slot=0;slot<slots;slot++){
     const start=Math.floor(slot*groves.length/slots),end=Math.floor((slot+1)*groves.length/slots)
     const index=start+Math.floor(picker()*(end-start))
@@ -4548,14 +5064,36 @@ function surveyedHills(scene,land,settings,noise,survey,sun,track){
   const normal=new T.Vector3()
   for(let index=0;index<meshGeometry.attributes.position.count;index++){
     normal.fromBufferAttribute(meshGeometry.attributes.normal,index)
-    const ratio=(index%(rows+1))/rows
     const light=normal.dot(sun)*Math.sign(normal.y)
     color.fromBufferAttribute(meshGeometry.attributes.color,index)
-    color.multiplyScalar(.47+.62*Math.max(light,0)).lerp(scene.fog.color,.51+.17*ratio)
+    color.multiplyScalar(.47+.62*Math.max(light,0))
     meshGeometry.attributes.color.setXYZ(index,color.r,color.g,color.b)
   }
-  const mesh=new T.Mesh(meshGeometry,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false}))
-  mesh.renderOrder=-18
+  const material=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false})
+  material.customProgramCacheKey=()=>'surveyed-slopes'
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.valleyHorizon={value:scene.fog.color}
+    shader.uniforms.valleyLight={value:sun}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      uniform vec3 valleyHorizon;
+      uniform vec3 valleyLight;`).replace('#include <color_vertex>',`#include <color_vertex>
+      vec3 valleySight=position-cameraPosition;
+      float valleyRange=max(1.,length(valleySight));
+      float lowMist=1.-smoothstep(-98.,62.,cameraPosition.y+valleySight.y*.57);
+      float forward=pow(max(0.,dot(valleySight/valleyRange,valleyLight)),6.);
+      float distanceFade=1.-exp(-valleyRange*(.00044+.00017*lowMist+.000091*forward));
+      vec3 haze=valleyHorizon+forward*vec3(.15,.1,.039);
+      vColor.rgb=mix(vColor.rgb,haze,.22+.78*distanceFade);`).replace('#include <project_vertex>',`#include <project_vertex>
+      float slopeDepth=-mvPosition.z;
+      if(slopeDepth>1850.){
+        float excess=slopeDepth-1850.;
+        float adjustedDepth=1850.+excess/(1.+excess/681.);
+        mvPosition.xyz*=adjustedDepth/slopeDepth;
+        gl_Position=projectionMatrix*mvPosition;
+      }`)
+  }
+  const mesh=new T.Mesh(meshGeometry,material)
+  mesh.renderOrder=-17
   scene.add(mesh)
 }
 
@@ -4723,16 +5261,16 @@ function ridges(scene,path,settings,noise,land){
 export function terrain(scene,path,settings){
   const noise=field(13349+path.track.index*713)
   const group=zones(scene,settings),land=hills(scene,path,settings,noise,group)
+  scene.userData.fitWoodlandRoots?.(land.groundAt)
   if(path.track.id==='US9')scene.userData.fitLagunaCrossings?.(land.groundAt)
+  scene.userData.fitTerraceSupports?.(land.groundAt)
   cuttings(path,land,settings)
   if(path.track.id==='BE'||path.track.id==='IT')streamBed(scene,land,settings)
   cityscape(scene,land,path,settings)
-  if(path.track.id==='US9')speedwayParking(scene,land,settings,true)
+  if(speedwaySites[path.track.id])speedwayParking(scene,land,settings,path.track.id)
   if(path.track.id==='US9'&&settings.quality>.8)corkscrewGrass(scene,land,settings,noise)
-  if(path.track.id==='US8'){
-    speedwayParking(scene,land,settings)
-    speedwayRails(scene,land)
-  }
+  if(path.track.id==='US5'&&settings.quality>.8)watkinsUnderstory(scene,land,settings,noise)
+  if(path.track.id==='US8')speedwayRails(scene,land)
   if(land.castle)nurburgVillage(land,settings)
   woodland(scene,group,land,settings,path.track)
   if(path.track.id!=='MC')skyline(scene,land,path.track)

@@ -151,35 +151,69 @@ export function route(track){
     point.curve=Math.atan2(Math.sin(turn),Math.cos(turn))/(2*step)
     point.bank=track.bankAt?.(index/count,point.curve)??clamp(point.curve*1.6,-0.095,0.095)
   })
-  if(track.id==='US9'){
-    const turns=new Map(track.landmarks.map(bend=>[bend.turn,bend]))
+  function railProfile(side,profile,distance=0){
+    for(let key=1;key<profile.length;key++){
+      const [begin,startWidth]=profile[key-1],[finish,endWidth]=profile[key]
+      for(let index=Math.ceil((distance+begin)/step);index*step<distance+finish;index++){
+        const point=get(index),phase=(index*step-distance-begin)/(finish-begin)
+        const inset=5.52-startWidth-(endWidth-startWidth)*phase*phase*(3-2*phase)
+        if(side<0)point.wallInsetLeft=point.railInsetLeft=inset
+        else point.wallInsetRight=point.railInsetRight=inset
+      }
+    }
+  }
+  function markSections(field,mask,sections){
+    for(const [begin,end] of sections){
+      for(let index=Math.round(begin/step);index<Math.round(end/step);index++)get(index)[field]|=mask
+    }
+  }
+  if(track.id==='US5'||track.id==='US9'){
     for(const point of points){
       point.kerbMask=0
       point.wallInsetLeft=point.railInsetLeft=0
       point.wallInsetRight=point.railInsetRight=0
     }
+  }
+  if(track.id==='US5'){
+    markSections('kerbMask',1,[[387,610],[883,1064],[1932,1967],[2019,2038],[2465,2514],[2692,2899],[4256,4391],[4677,4776],[5095,5154]])
+    markSections('kerbMask',2,[[321,377],[639,841],[1108,1310],[1952,2111],[2159,2531],[2902,2965],[3196,3417],[3948,4069],[4377,4452],[4752,4871],[4979,5100]])
+    markSections('kerbMask',8,[[1873,1911]])
+    markSections('kerbMask',4,[[4024,4135]])
+    for(let index=Math.round(321/step);index<Math.round(377/step);index++)get(index).lowKerb=true
+    markSections('apronMask',1,[[312,612],[1886,1934],[2038,2481],[3931,4135],[4981,5154]])
+    markSections('apronMask',2,[[1873,1911],[1936,2055],[2478,2545],[4348,4412],[4673,4898]])
+    railProfile(-1,[[280,5.52],[337,13.5],[440,13.5],[574,5.52]])
+    railProfile(-1,[[1790,5.52],[1827,2.5],[1886,3],[1943,13.5],[2044,13.5],[2089,11],[2143,6.3],[2166,5.7],[2202,7],[2254,13.5],
+      [2345,13.5],[2360,10.7],[2382,9.4],[2404,7.5],[2434,6.4],[2465,4.6],[2486,4.2],[2515,1.9],[2607,1.9],[2654,2.8],[2700,4.2],
+      [2736,2.2],[2780,2.6],[2815,5.2],[2841,4.7],[2879,2.3],[2929,4.1],[2973,3.4],[3006,3.7],[3102,2.4],[3160,5.52]])
+    railProfile(1,[[1880,5.52],[1904,3.8],[1944,13.5],[2032,13.5],[2110,9.5],[2146,3.6],[2163,3.1],[2184,2.6],[2218,4.7],[2250,4],[2270,4.4],[2305,5.52]])
+    railProfile(-1,[[3204,5.52],[3256,13.5],[3298,13.5],[3306,11.7],[3350,5.52]])
+    railProfile(-1,[[3910,5.52],[3978,13.5],[4049,13.5],[4144,5.52]])
+    railProfile(1,[[4645,5.52],[4716,13.5],[4854,13.5],[4903,5.52]])
+    railProfile(-1,[[4530,5.52],[4581,1.9],[4664,1.9],[4718,2.5],[4779,2.9],[4824,3.2],[4847,2.7],[4924,2.7],[4956,1.9],[4981,1.9],[5013,5.52]])
+    railProfile(1,[[4916,5.52],[4956,2.8],[4977,2.9],[4994,3.7],[5031,3.5],[5075,4.5],[5098,3.7],[5144,5.52]])
+    for(const [side,begin,end] of [[-1,3950,4094],[1,4692,4876]]){
+      for(let index=Math.round(begin/step);index<=Math.round(end/step);index++){
+        const point=get(index),rail=5.52-(side<0?point.railInsetLeft:point.railInsetRight)
+        const ramp=clamp(Math.min(index*step-begin,end-index*step)/26)
+        point.gravelSide=side
+        point.gravelEdge=rail-(rail-7.35)*ramp*ramp*(3-2*ramp)
+      }
+    }
+  }
+  if(track.id==='US9'){
+    const turns=new Map(track.landmarks.map(bend=>[bend.turn,bend]))
     const left=[[422,483],[504,556],[671,751],[823,1004],[1096,1196],[1498,1578],[1930,1976],[2234,2311],[2440,2521],[2738,2780],[2898,2951],[3260,3314]]
     const right=[[273,331],[556,635],[764,826],[1030,1086],[1227,1487],[1632,1925],[1968,2080],[2356,2444],[2452,2542],[2619,2698],[2800,2846],[2966,3036],[3163,3273],[3300,3412]]
     for(const [mask,sections] of [[1,left],[2,right],[4,[[47,239],[2536,2587],[3028,3121]]]]){
-      for(const [begin,end] of sections){
-        for(let index=Math.round(begin/step);index<Math.round(end/step);index++)get(index).kerbMask|=mask
-      }
+      markSections('kerbMask',mask,sections)
     }
     for(const [number,side,profile] of [
       [8,1,[[-139,5.52],[-105,8.9],[-75,8.5],[-36,9.3],[-20,9.1],[-8,11.8],[6,15.5],[17,13.6],[30,8.7],[47,5.52]]],
       ['8A',-1,[[-25,5.52],[-8,5.8],[0,7.6],[15,13.7],[31,12.6],[44,13.1],[62,10.4],[75,9.2],[91,5.52]]],
       [11,1,[[-177,5.52],[-102,17.5],[-55,17],[-18,16.8],[7,19.1],[31,18.3],[54,16.5],[78,13.4],[105,5.52]]]
     ]){
-      const {distance}=turns.get(number)
-      for(let key=1;key<profile.length;key++){
-        const [begin,startWidth]=profile[key-1],[finish,endWidth]=profile[key]
-        for(let index=Math.ceil((distance+begin)/step);index*step<distance+finish;index++){
-          const point=get(index),phase=(index*step-distance-begin)/(finish-begin)
-          const inset=5.52-startWidth-(endWidth-startWidth)*phase*phase*(3-2*phase)
-          if(side<0)point.wallInsetLeft=point.railInsetLeft=inset
-          else point.wallInsetRight=point.railInsetRight=inset
-        }
-      }
+      railProfile(side,profile,turns.get(number).distance)
     }
   }
   if(track.id==='AZ'){

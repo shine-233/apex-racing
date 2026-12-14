@@ -230,12 +230,39 @@ export function landmarks(scene,path,settings={}){
   function clock(){
     const edge=-site(-231)-3.37
     box(edge,5.82,0,3.32,15.43,3.39,slate)
+    box(edge,-.93,0,4.38,2.46,4.45,stone)
+    box(edge,.39,0,3.96,.18,3.98,steel)
+    box(edge-1.68,1.57,0,.17,2.22,1.21,steel)
+    box(edge-1.78,2.5,0,.06,.15,1.07,red)
+    box(edge-1.83,1.58,.41,.12,.081,.21,white)
+    box(edge,2.89,0,5.02,.196,5.23,steel)
+    for(const side of sides){
+      const outer=edge+side*2.39
+      for(const rail of [.53,1.12])box(outer,2.96+rail,0,.064,.072,5.01,white)
+      for(let post=-2;post<=2;post++)box(outer,3.51,post*1.184,.07,1.12,.07,steel)
+      for(const corner of sides){
+        beam([edge+side*1.57,1.98,corner*1.53],[outer,2.84,corner*2.33],.128,steel)
+        box(edge+side*1.77,.68,corner*1.74,.13,.57,.14,slate)
+      }
+    }
     box(edge,13.53,0,4.38,1.04,4.4,steel)
     box(edge,8.05,0,3.64,9.84,3.59,0x101415)
     for(const side of sides){
       for(const up of [3.12,12.97])box(edge,up,side*1.83,3.88,0.19,0.34,steel)
       for(const end of sides)box(edge+end*1.71,8.05,side*1.79,0.137,9.78,0.147,steel)
-      for(let vent=0;vent<8;vent++)box(edge-1.85,4.12+vent*1.03,side*0.76,0.07,0.58,1.24,0x303840)
+      for(let vent=0;vent<8;vent++){
+        const height=4.12+vent*1.03
+        box(edge-1.85,height,side*.76,.07,.58,1.24,0x303840)
+        if(detail)for(let slat=-2;slat<=2;slat++)box(edge-1.938,height+slat*.112,side*.76,.136,.031,1.18,steel,-.287)
+      }
+    }
+    box(edge+.82,14.37,0,1.81,.71,1.62,white)
+    for(const side of sides){
+      const mast=edge+.47+side*.77
+      box(mast,15.86,side*.667,.093,2.96,.094,steel)
+      box(mast,17.47,side*.667,.061,.77,.064,red)
+      box(mast,17.96,side*.667,.128,.184,.126,0xf98153)
+      for(const height of [15.11,15.85,16.61])box(mast,height,side*.667,.59,.064,.067,white)
     }
     sign(edge,13.5,-2.23,4.25,0.95,'MONZA','#9a261a')
     flag(edge-1.42,14,0,italian)
@@ -355,6 +382,22 @@ export function landmarks(scene,path,settings={}){
     rim.matrixAutoUpdate=false
     rim.matrix.copy(pivot)
     rim.matrixWorldNeedsUpdate=true
+    const glazing=new T.LatheGeometry([[1.09,-1.78],[1.22,-1.64],[1.32,-1.32],[1.34,-.91],[1.29,-.64],[1.14,-.47]].map(([width,height])=>new T.Vector2(width,height)),detail?24:12)
+    const panes=new T.InstancedMesh(glazing,new T.MeshStandardMaterial({color:0x497b94,roughness:settings.wet?.16:.24,metalness:.25,transparent:true,opacity:.56,depthWrite:false}),steps/2)
+    panes.receiveShadow=true
+    if(detail){
+      const lamps=new T.InstancedMesh(geometry,new T.MeshBasicMaterial(),steps*8)
+      for(let index=0;index<lamps.count;index++){
+        const phase=index*4*Math.PI/lamps.count
+        transform.makeRotationZ(phase).scale(scale.set(.123,.259,.122))
+        transform.setPosition(radius*Math.cos(phase),radius*Math.sin(phase),index<steps*4?1.85:-1.85)
+        lamps.setMatrixAt(index,transform)
+        lamps.setColorAt(index,new T.Color(index%16<8?0xfff4c9:0xf44232))
+      }
+      const lightLevel=scene.userData.sun?.intensity??2
+      lamps.material.color.setScalar(T.MathUtils.clamp((settings.wet?2.5:1.94)-.36*lightLevel,.77,2.46))
+      rim.add(lamps)
+    }
     frame.identity()
     for(let index=0;index<steps;index+=2){
       const [edge,up]=point(index,0)
@@ -362,44 +405,71 @@ export function landmarks(scene,path,settings={}){
       const start=transforms.length
       cabins.push({edge,rise:up-center,start})
       box(edge,up,0,0.28,0.28,3.52,steel)
-      box(edge,up-1.16,0,2.42,1.65,2.48,0x254658)
-      box(edge,up-2.05,0,2.63,0.92,2.69,tint)
-      box(edge,up-0.41,0,2.72,0.38,2.77,tint)
+      box(edge,up-2.37,0,1.94,.27,1.94,tint)
+      box(edge,up-.36,0,1.89,.29,1.89,tint)
+      const count=detail?12:8
+      for(let segment=0;segment<count;segment++){
+        const sector=(segment+.5)*Math.PI*2/count,sine=Math.sin(sector),cosine=Math.cos(sector)
+        const arc=(offset,height,depth,span,paint)=>box(edge+offset*sine,up+height,-offset*cosine,2*offset*Math.tan(Math.PI/count)+.034,span,depth,paint,0,sector)
+        arc(1.13,-2.03,.251,.723,tint)
+        arc(1.12,-.46,.25,.238,tint)
+        if(!detail)continue
+        arc(1.232,-1.68,.092,.106,white)
+        arc(1.191,-2.29,.168,.055,white)
+        if(segment%2===0)box(edge+sine*1.302,up-1.12,-cosine*1.302,.082,1.24,.104,white,0,sector)
+      }
       if(detail){
         for(const side of sides){
-          box(edge+side*1.18,up-1.04,0,.14,1.29,2.56,white)
-          box(edge,up-1.12,side*1.26,.096,1.31,.089,white)
-          box(edge,up-1.69,side*1.28,2.49,.086,.076,white)
-          box(edge,up-2.34,side*1.36,2.53,.061,.039,white)
+          box(edge,up-1.83,side*.66,1.49,.173,.47,slate)
+          box(edge,up-1.51,side*.84,1.49,.49,.092,slate)
+          box(edge,up-1.61,side*1.298,.41,.057,.089,steel)
           beam([edge,up,side*1.36],[edge+side*1.02,up-.39,side*1.29],.086,steel)
         }
         const occupants=(index*13+4)%7
         for(let rider=0;rider<occupants;rider++){
-          const lateral=edge+((rider%3)-1)*.66,side=rider<3?1:-1
-          box(lateral,up-1.46,side*1.247,.33,.43,.033,0x183641)
-          box(lateral,up-1.18,side*1.247,.19,.24,.033,0x192f37)
+          const lateral=edge+((rider%3)-1)*.509,side=rider<3?1:-1
+          box(lateral,up-1.48,side*.613,.349,.54,.258,[white,red,steel,slate][(rider+index)%4])
+          box(lateral,up-1.063,side*.591,.211,.256,.218,0xbd8c6d)
+          box(lateral,up-.971,side*.608,.228,.097,.236,slate)
         }
       }
       cabins.at(-1).count=transforms.length-start
     }
-    orbit(origin,pivot,rim,cabins,center,radius,720)
+    animatedCabins(origin,pivot,rim,cabins,center,radius,720,panes)
   }
-  function orbit(origin,pivot,rim,cabins,center,radius,period,carriage=null){
-    const offsets=transforms.slice(),gondolas=carriage??flush()
-    if(carriage){
-      for(const {edge,rise,start} of cabins){
-        const matrix=new T.Matrix4().makeTranslation(edge,center+rise,0)
-        offsets.push(matrix);gondolas.setMatrixAt(start,matrix)
+  function animatedCabins(origin,pivot,rim,cabins,center,radius,period,panes){
+    const gondolas=flush(),anchors=new Float32Array(gondolas.count*2)
+    for(const {edge,rise,start,count} of cabins){
+      for(let part=start;part<start+count;part++){
+        anchors[2*part]=edge
+        anchors[2*part+1]=rise
       }
-      scene.add(gondolas)
     }
+    gondolas.geometry=geometry.clone()
+    gondolas.geometry.setAttribute('cabinAnchor',new T.InstancedBufferAttribute(anchors,2))
+    const rotationDelta={value:new T.Vector2()}
+    const rotateCabin=shader=>{
+      shader.uniforms.rotationDelta=rotationDelta
+      shader.vertexShader='attribute vec2 cabinAnchor; uniform vec2 rotationDelta;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+        vec2 shift=vec2(dot(cabinAnchor,rotationDelta*vec2(1.,-1.)),dot(cabinAnchor.yx,rotationDelta));
+        mat4 shifted=instanceMatrix;
+        shifted[3].xy+=shift;
+        #define instanceMatrix shifted
+      `)
+    }
+    gondolas.material=material.clone()
+    gondolas.customDepthMaterial=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking})
+    gondolas.material.onBeforeCompile=gondolas.customDepthMaterial.onBeforeCompile=rotateCabin
     frame.copy(origin)
     gondolas.matrixAutoUpdate=false
     gondolas.matrix.copy(origin)
     gondolas.matrixWorldNeedsUpdate=true
-    gondolas.instanceMatrix.setUsage(T.DynamicDrawUsage)
     gondolas.boundingSphere=new T.Sphere(new T.Vector3(0,center,0),radius+6)
-    const spin=new T.Matrix4(),move=new T.Matrix4(),part=new T.Matrix4()
+    panes.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    panes.boundingSphere=gondolas.boundingSphere.clone()
+    cabins.forEach(({edge,rise},index)=>panes.setMatrixAt(index,transform.makeTranslation(edge,center+rise,0)))
+    gondolas.add(panes)
+    const spin=new T.Matrix4(),part=new T.Matrix4()
     const update=scene.userData.update
     let previous=-1
     scene.userData.update=sim=>{
@@ -411,11 +481,12 @@ export function landmarks(scene,path,settings={}){
       const phase=(sim.clock??0)*Math.PI*2/period,cosine=Math.cos(phase),sine=Math.sin(phase)
       rim.matrix.multiplyMatrices(pivot,spin.makeRotationZ(phase))
       rim.matrixWorldNeedsUpdate=true
-      for(const {edge,rise,start,count} of cabins){
-        move.makeTranslation(edge*(cosine-1)-rise*sine,rise*(cosine-1)+edge*sine,0)
-        for(let index=start;index<start+count;index++)gondolas.setMatrixAt(index,part.multiplyMatrices(move,offsets[index]))
+      rotationDelta.value.set(cosine-1,sine)
+      for(let index=0;index<cabins.length;index++){
+        const {edge,rise}=cabins[index]
+        panes.setMatrixAt(index,part.makeTranslation(edge*cosine-rise*sine,center+rise*cosine+edge*sine,0))
       }
-      gondolas.instanceMatrix.needsUpdate=true
+      panes.instanceMatrix.needsUpdate=true
     }
   }
   function singaporeFlyer(){
@@ -502,17 +573,41 @@ export function landmarks(scene,path,settings={}){
       const [,depth,color]=profile[vertex%profile.length],height=points.getY(vertex)
       const stripe=Math.abs(depth)<3.43&&(height>1.42||height<-.99||Math.abs(height+.67)<.055)
       tone.setHex(stripe?white:color)
-      colors.push(tone.r,tone.g,tone.b)
+      colors.push(tone.r,tone.g,tone.b,!stripe&&color===glass?.52:1)
     }
-    shell.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-    const finish=new T.MeshStandardMaterial({vertexColors:true,roughness:.24,metalness:.36})
+    shell.setAttribute('color',new T.Float32BufferAttribute(colors,4))
+    const cabinWidth=2.72,cabinLength=26/cabinWidth
+    shell.scale(1.16,1.11,cabinLength/6.62)
+    const finish=new T.MeshStandardMaterial({vertexColors:true,roughness:settings.wet?.16:.24,metalness:.36,transparent:true,depthWrite:false})
     const capsules=new T.InstancedMesh(shell,finish,segments/4)
     capsules.castShadow=detail;capsules.receiveShadow=true
     for(let index=0;index<segments;index+=4){
       const [edge,rise]=ring(index,0,radius)
-      cabins.push({edge,rise,start:index/4,count:1})
+      const start=transforms.length,height=rise+center
+      box(edge,height-1.11,0,cabinWidth,.16,cabinLength,silver)
+      box(edge,height-.78,0,.69,.49,5.56,slate)
+      box(edge,height-.504,0,.75,.117,5.66,white)
+      for(const side of sides){
+        for(const rail of sides)box(edge+side*1.66,height-.184,rail*2.26,.072,.081,4.48,silver)
+        box(edge+side*1.45,height-.076,0,.112,1.97,.132,white)
+        box(edge,height-.068,side*4.64,.14,2.19,.14,white)
+        if(!detail)continue
+        for(let panel=0;panel<16;panel++){
+          const phase=(panel+.5)*Math.PI/8
+          box(edge+2.02*Math.cos(phase),height+1.93*Math.sin(phase),side*2.59,.121,.81,.237,silver,phase)
+        }
+        for(let guest=0;guest<9;guest++){
+          if((guest+index+side)%5===0)continue
+          const along=(guest-4)*.95,across=edge+side*(1.02+.15*Math.sin(guest*3+index))
+          box(across,height-.613,along,.224,.822,.311,slate)
+          box(across,height+.083,along,.29,.601,.426,[teal,white,red,slate,silver][(index+guest)%5])
+          box(across,height+.548,along,.217,.279,.219,0xb48668)
+          box(across,height+.671,along,.242,.116,.244,slate)
+        }
+      }
+      cabins.push({edge,rise,start,count:transforms.length-start})
     }
-    orbit(origin,pivot,rim,cabins,center,radius,1920,capsules)
+    animatedCabins(origin,pivot,rim,cabins,center,radius,1920,capsules)
   }
   function crossing(){
     const upper=sample(4691),lower=sample(2610)
@@ -645,15 +740,43 @@ export function landmarks(scene,path,settings={}){
         box(side*span*.9,3.12,end*3.14,3.22,2.63,.16,0x244178)
         for(let seam=-1;seam<=1;seam++)box(side*span*.9+seam,3.14,end*3.24,.042,2.56,.069,steel)
       }
-      for(let step=0;step<29;step++){
-        const across=side*(span*.9+step*.32),up=4.79-step*.169
-        box(across,up,0,.344,.21,2.83,stone)
-        if(step%4===0)for(const end of sides)box(across,up+.65,end*1.36,.086,1.27,.086,steel)
-      }
+      const crown=side<0?21.04:14.79,run=side<0?19.88:22.95
+      const pier=span*.9,link=crown-pier,mid=side*(pier+link/2)
+      box(mid,4.61,0,link+.04,.52,6.63,steel)
+      box(mid,4.89,0,link+.04,.064,6.52,0x929b9d)
       for(const end of sides){
-        const start=side*span*.9,finish=start+side*8.96
-        beam([start,6.02,end*1.36],[finish,1.29,end*1.36],.096,white)
-        beam([start,4.54,end*1.36],[finish,-.192,end*1.36],.36,slate)
+        box(mid,5.38,end*3.25,link,.94,.13,0x213b65)
+        box(mid,5.96,end*3.25,link,.077,.074,white)
+        box(mid,4.21,end*2.88,link,.47,.27,slate)
+        const intervals=Math.ceil(link/1.37)
+        for(let index=0;index<=intervals;index++)box(side*(pier+link*index/intervals),5.4,end*3.28,.083,1.23,.094,steel)
+        if(link>4){
+          box(side*(crown-.29),.88,end*2.87,.47,6.33,.47,steel)
+          beam([side*(crown-.29),.7,end*2.87],[side*(pier+1.74),4.16,end*2.87],.24,slate)
+        }
+      }
+      const platform=(run-32*.334)/4
+      for(let flight=0;flight<4;flight++){
+        const start=side*(crown+flight*(platform+8*.334)),finish=start+side*8*.334
+        const top=4.922-flight*1.264,base=top-1.264
+        for(let tread=0;tread<8;tread++){
+          const across=start+side*(tread+.5)*.334,up=top-(tread+1)*.158
+          box(across,up-.084,0,.34,.168,4.19,tread%2?0x8b9599:0x79858d)
+          if(detail)box(across+side*.138,up+.007,0,.042,.018,4.15,0xc1ba9c)
+        }
+        const middle=finish+side*platform/2
+        box(middle,base-.118,0,platform,.236,4.23,steel)
+        for(const end of sides){
+          const rail=end*2.084
+          for(const height of [-.29,.59,1.15]){
+            const thick=height<0?.29:.075,tint=height<0?slate:white
+            beam([start,top+height,rail],[finish,base+height,rail],thick,tint)
+            box(middle,base+height,rail,platform+.033,thick,thick,tint)
+          }
+          for(const shift of [0,.5,1])box(start+(finish-start)*shift,top-1.264*shift+.49,rail,.081,1.39,.082,steel)
+          if(flight===3)box(finish+side*platform,base+.49,rail,.081,1.39,.082,steel)
+          else box(middle,(base-2.18)/2,rail,.19,base+1.74,.219,slate)
+        }
       }
     }
     const title='LE MANS'
@@ -665,6 +788,28 @@ export function landmarks(scene,path,settings={}){
       if(title[index]===' ')continue
       sign(edge,level,-3.341,1.51,1.68,title[index],'#f3ca21','#171e23')
       boards.at(-1).matrix.multiply(new T.Matrix4().makeRotationZ(roll))
+    }
+    for(const [edge,forward] of [[-23.2,14.02],[-22.88,20.44]]){
+      box(edge,-1.09,forward,6.11,2.27,3.72,stone)
+      box(edge,3.06,forward,6.44,.17,4.08,white)
+      for(const end of sides){
+        const border=forward+end*1.78
+        box(edge,2.87,border,6.12,.21,.086,steel)
+        box(edge,3.09,forward+end*2.031,6.51,.171,.069,0x1a4586)
+        for(const side of sides){
+          const support=edge+side*2.93
+          box(support,1.51,border,.111,2.96,.108,steel)
+          box(support,.54,border,.14,.91,.14,0xff7224)
+          beam([support,2.21,border],[support-side*.67,2.86,border],.087,steel)
+        }
+        box(edge+end*3.159,3.06,forward,.171,.19,4.08,0x1a4586)
+      }
+      box(edge-2.38,.68,forward,1.02,1.26,3.11,slate)
+      for(const end of sides){
+        box(edge-1.85,.69,forward+end*.74,.049,1.21,1.42,0x9eaaae)
+        box(edge-1.81,.71,forward+end*.17,.046,.27,.071,slate)
+      }
+      sign(edge+3.26,2.81,forward,2.92,.55,'POSTE   05','#1a4586','#ffffff',Math.PI/2)
     }
   }
   function roadside(station,side,name){
@@ -1057,6 +1202,12 @@ export function landmarks(scene,path,settings={}){
   function observation(){
     site(4470,49)
     const platform=230*.3048,top=251*.3048,rays=18,steps=419,glass=0x78949f,radius=4*.0254
+    const origin=sample(4470)
+    const clearance=path.points.every(road=>{
+      const east=road.x-origin.x,south=road.z-origin.z
+      const lateral=east*origin.rx+south*origin.rz-49,station=east*origin.rz-south*origin.rx
+      return Math.abs(lateral)>32||station< -7||station>46
+    })
     box(0,-3.03,0,24.35,6.28,21.12,stone)
     box(0,platform*.5,0,2.43,platform,2.44,glass)
     for(const side of sides)for(const face of sides){
@@ -1089,7 +1240,11 @@ export function landmarks(scene,path,settings={}){
     for(let index=0;index<rays;index++){
       const offset=index/(rays-1)-0.5
       const path=new T.CatmullRomCurve3([
-        new T.Vector3(offset*15,0,-6.5),new T.Vector3(offset*10,34,-4.56),
+        ...clearance?[
+          new T.Vector3(offset*35.1,12.87,-32.6),new T.Vector3(offset*29.2,13.19,-22.81),
+          new T.Vector3(offset*21.06,13.84,-12.93),new T.Vector3(offset*14,16.45,-7.13),
+          new T.Vector3(offset*12,21.63,-5.44)
+        ]:[new T.Vector3(offset*15,0,-6.5)],new T.Vector3(offset*10,34,-4.56),
         new T.Vector3(offset*8,63,-4.55),new T.Vector3(offset*9.4,72,-3.34),
         new T.Vector3(offset*12,top-.17,2.3),new T.Vector3(offset*16,top-.69,10.46)
       ])
@@ -1104,6 +1259,32 @@ export function landmarks(scene,path,settings={}){
     ribbons.setIndex(faces);ribbons.computeVertexNormals()
     const canopy=new T.Mesh(ribbons,new T.MeshStandardMaterial({color:0xdf212b,roughness:.38,metalness:.23}))
     canopy.applyMatrix4(frame);canopy.castShadow=detail;canopy.receiveShadow=true;scene.add(canopy)
+    if(clearance){
+      box(0,-2.31,20.64,33.92,7.59,21.48,slate)
+      box(0,1.45,20.64,34.07,.19,21.77,steel)
+      box(0,6.68,10.42,24.3,10.59,.41,slate)
+      box(0,7.04,10.7,17.9,8.38,.18,0x172028)
+      box(0,12.47,22.17,27.72,.34,20.12,slate,0,0,-.029)
+      for(const side of sides){
+        for(const depth of [12.26,29.9]){
+          const edge=side*13.21
+          for(const offset of [-.48,.48])box(edge+offset,6.77,depth,.189,11.79,.181,white)
+          for(let bay=0;bay<9;bay++){
+            const offset=bay%2?.48:-.48
+            beam([edge+offset,1.32+bay*1.24,depth],[edge-offset,2.56+bay*1.24,depth],.124,steel)
+          }
+          box(0,12.31,depth,27.93,.38,.22,steel)
+        }
+        box(side*13.21,12.06,21.08,.26,.34,17.98,white)
+        for(let cabinet=0;cabinet<9;cabinet++)box(side*11.84,11.53-cabinet*.57,29.7+cabinet*.051,1.61,.519,.87,0x1d2429,0,0,-cabinet*.041)
+        for(let row=0;row<10;row++)box(side*16.12,1.33-row*.177,31.54+row*.294,1.51,.22,.323,steel)
+      }
+      for(let light=-6;light<=6;light++){
+        box(light*1.68,11.81,29.9,.36,.59,.37,slate)
+        box(light*1.68,11.56,30.12,.31,.281,.24,white,0,0,.43)
+      }
+      sign(0,6.73,10.83,16.74,3.12,'AUSTIN    /    TEXAS','#192730','#f9f6e9',Math.PI)
+    }
     box(0,platform-.43,-.38,14.64,.86,7.84,white)
     box(0,platform-.43,-9.4975,14.64,.86,.555,white)
     for(const side of sides)box(side*5.8975,platform-.43,-6.76,2.845,.86,4.92,white)
@@ -1137,13 +1318,25 @@ export function landmarks(scene,path,settings={}){
   function desertTower(){
     const tower=sakhirTower(track)
     site(tower.station,tower.edge)
-    const sides=detail?24:14
+    const sides=detail?32:16
+    const glazing=new T.MeshStandardMaterial({color:0x527d91,metalness:.38,roughness:settings.wet?.165:.24,envMapIntensity:.94})
+    const windows=new T.InstancedMesh(geometry,glazing,sides*8)
+    const lights=new T.InstancedMesh(geometry,new T.MeshBasicMaterial({color:0xffe7bd}),sides*8)
+    const random=generator(3221)
     for(let floor=0;floor<8;floor++){
       const radius=8.88+floor*0.29,up=4.7*floor
       for(let segment=0;segment<sides;segment++){
         const sector=segment*2*Math.PI/sides,span=2*radius*Math.tan(Math.PI/sides)
         const shell=(size,low,high,depth,tint)=>box(Math.sin(sector)*size,low,-Math.cos(sector)*size,span*size/radius+.04,high,depth,tint,0,sector)
-        shell(radius,up,4.78,1.17,0x49768b)
+        const pane=floor*sides+segment
+        const sin=Math.sin(sector),cos=Math.cos(sector)
+        rotation.setFromAxisAngle(position.set(0,1,0),sector)
+        transform.compose(position.set(sin*(radius+.52),up,cos*(radius+.52)),rotation,scale.set(span*(1+.62/radius)+.032,4.78,.128))
+        windows.setMatrixAt(pane,transform.premultiply(frame))
+        windows.setColorAt(pane,new T.Color().setScalar(.62+.41*random()))
+        transform.compose(position.set(sin*(radius+1.29),up+.87,cos*(radius+1.29)),rotation,scale.set(span*.93,.074,.052))
+        lights.setMatrixAt(pane,transform.premultiply(frame))
+        lights.setColorAt(pane,new T.Color().setScalar(floor===7||floor===0?.92:.42))
         shell(radius+0.43,up+1.58,1.75,1.68,0xe0d9c8)
         shell(radius+0.44,up+2.41,0.18,1.75,red)
         if(detail){
@@ -1151,6 +1344,11 @@ export function landmarks(scene,path,settings={}){
           shell(radius+0.59,up-0.62,0.078,0.18,steel)
           shell(radius+1.28,up+1.12,0.086,0.16,slate)
           if(floor>0){
+            const lateral=(offset,height)=>[sin*(radius+offset),up+height,-cos*(radius+offset)]
+            beam(lateral(.48,-2.95),lateral(1.78,-2.27),.109,steel)
+            beam(lateral(.52,.59),lateral(1.23,.76),.099,white)
+            shell(radius+.75,up+.633,.093,1.11,white)
+            shell(radius+1.71,up-2.36,.091,.29,red)
             shell(radius+1.05,up-2.16,.31,1.79,0xccc4b2)
             shell(radius+1.83,up-1.62,.76,.087,0x849baa)
             shell(radius+1.83,up-1.17,.089,.131,white)
@@ -1166,6 +1364,8 @@ export function landmarks(scene,path,settings={}){
         }
       }
     }
+    windows.receiveShadow=true
+    scene.add(windows,lights)
     const roof=new T.Mesh(new T.ConeGeometry(11.85,4.32,sides,1,false),new T.MeshStandardMaterial({color:0xe4dcc7,metalness:0.19,roughness:0.57,flatShading:true}))
     roof.position.set(0,37.42,0).applyMatrix4(frame)
     roof.quaternion.setFromRotationMatrix(frame)

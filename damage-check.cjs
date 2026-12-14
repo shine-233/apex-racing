@@ -3,7 +3,15 @@ const {chromium}=require('playwright-core')
 const {build}=require('esbuild')
 
 async function check(){
-  const bundle=await build({stdin:{resolveDir:__dirname,contents:`
+  const captureNormals={name:'capture-panel-rotation',setup(builder){
+    builder.onLoad({filter:/[\\/]crumple\.js$/},({path})=>{
+      const source=require('node:fs').readFileSync(path,'utf8')
+      const marker='function smoothPanel(panel){'
+      assert(source.includes(marker))
+      return {contents:source.replace(marker,marker+'window.recordPanelNormals(panel);'),loader:'js'}
+    })
+  }}
+  const bundle=await build({plugins:[captureNormals],stdin:{resolveDir:__dirname,contents:`
     import {cars,route,tracks} from './catalog.js'
     import {Drive} from './drive.js'
     import {vehicle,dispose} from './models.js'
@@ -11,6 +19,13 @@ async function check(){
     import {wetFinish,updateWetFinish} from './vehicle-finish.js'
     import {Color,Vector3,Quaternion,WebGLRenderer,Scene,PerspectiveCamera,HemisphereLight,DirectionalLight,Mesh,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,Group} from 'three'
     const path=route(tracks.find(track=>track.id==='IT'))
+    const rotated=new WeakMap()
+    window.recordPanelNormals=panel=>{
+      const geometry=panel.geometry,normals=geometry.attributes.normal.array
+      let snapshot=rotated.get(geometry)
+      if(!snapshot){snapshot=new Float32Array(normals.length);rotated.set(geometry,snapshot)}
+      snapshot.set(normals)
+    }
     const scene=new Scene(),camera=new PerspectiveCamera(38,1.6,0.1,30)
     const sun=new DirectionalLight(0xfff4ed,3.4)
     sun.position.set(3,5,-3)
@@ -75,6 +90,10 @@ async function check(){
       const height=car.height*0.30,depth=-car.length/2,offset=car.width*0.38
       const points=[]
       for(const point of [-offset,0,offset])points.push(point,height,depth,point+0.025,height,depth,point,height+0.025,depth)
+      for(const sample of [.17,.44]){
+        const station=car.height*sample
+        points.push(0,station,depth,.025,station,depth,0,station+.025,depth)
+      }
       panel.setAttribute('position',new Float32BufferAttribute(points,3));panel.computeVertexNormals()
       body.add(new Mesh(panel,paint))
       const rig=deformation(body,car),position=panel.attributes.position
@@ -91,6 +110,18 @@ async function check(){
       if(Math.abs(uniforms.panelCenters.value.x+offset)>1e-6||Math.abs(uniforms.secondaryCenters.value.x-offset)>1e-6||uniforms.secondaryDamage.value.x!==0.4)throw Error(car.name+' paint did not retain both contacts')
       rig.restore();dent(0.8,0)
       if(position.getZ(3)-middle<0.01)throw Error(car.name+' two separate contacts collapsed to one')
+      function heightDent(front,right,paintRise){
+        rig.dent({front,total:front,contact:{right,forward:-depth,paintRise}})
+        return [position.getZ(9),position.getZ(12)]
+      }
+      rig.restore()
+      const below=heightDent(.77,0,-.125)
+      rig.restore()
+      const above=heightDent(.77,0,.125)
+      if(!(above[1]>below[1]+.001&&below[0]>above[0]+.001))throw Error('Front panel ignored impact height')
+      rig.restore()
+      heightDent(.4,-offset,-.07);heightDent(.8,offset,.082)
+      if(Math.abs(uniforms.panelRise.value.x+.07)>1e-7||Math.abs(uniforms.secondaryRise.value.x-.082)>1e-7)throw Error('Dents lost distinct vertical offsets')
       function rub(speed,count){
         rig.restore()
         const road=path.get(0),damage={front:.4,right:.6,total:.8}
@@ -125,17 +156,22 @@ async function check(){
         paint.onBeforeCompile(shader,renderer)
         const rubs=shader.uniforms.wallScrapes.value,first=rubs.map(mark=>mark.clone()),version=position.version
         const pigments=shader.uniforms.wallPigments.value
+        const passes=shader.uniforms.wallPasses
+        if(passes.value!==(slide?normalRight?2:1:0))throw Error('Wall shader pass count mismatch')
         if(site){
           const mark=pigments[normalRight>0?3:2]
           const paint=new Color(mark.x,mark.y,mark.z).getHex()
           if(paint!==site.color||shader.uniforms.solidWall.value!==site.solid||mark.w!==site.adhesion)throw Error('Wall pigment mismatch at '+site.id)
+          const height=shader.uniforms.panelRise.value.x+shader.uniforms.panelSize.value.z*.54
+          const world=height+.008+driver.roll*contact.right+driver.pitch*contact.forward
+          if(Math.abs(world-(site.solid?.469:.442))>1e-6)throw Error('Wall deformation is not at the contact height')
         }
         if(!slide&&pigments.some(mark=>mark.w))throw Error('Normal impact transferred wall pigment')
         draw();sim.clock=.03;draw()
         if(position.version!==version||rubs.some((mark,index)=>!mark.equals(first[index])))throw Error('Repeated or paused wall impact')
         rig.restore()
         if(rubs.some(mark=>mark.lengthSq()))throw Error('Repair left wall impact marks')
-        if(pigments.some(mark=>mark.lengthSq()))throw Error('Repair left wall pigment')
+        if(passes.value||pigments.some(mark=>mark.lengthSq()))throw Error('Repair left wall pigment')
         return first
       }
       const rightHit=bounce(0,1,-28,false),leftHit=bounce(0,-1,28,true)
@@ -170,7 +206,53 @@ async function check(){
       const slow=wash('CA',true,0,10),fastWash=wash('CA',true,52,10),fine=wash('CA',true,52,480)
       if(!(fastWash>0&&fastWash<slow&&slow<1&&Math.abs(fastWash-fine)<1e-6))throw Error('Water erosion rate mismatch')
       if(wash('CA',false,52,10)!==1||wash('CA',true,52,10,1740)!==1||wash('US5',true,52,10)<=fastWash)throw Error('Shelter or wall material ignored during wash')
+      const sameSide={right:.5,total:.5}
+      const driver={clock:0,speed:0,settings:{damage:true},damage:sameSide}
+      function brush(forward,heave){
+        driver.heave=heave
+        sameSide.contact={wall:true,right:car.width*.5,forward,speed:9,normalForward:0,normalRight:1,slideRight:-9,slideForward:-14}
+        rig.dent(sameSide,driver)
+      }
+      brush(1.36,.02)
+      const damageShader={uniforms:{},vertexShader:'',fragmentShader:''}
+      paint.onBeforeCompile(damageShader,renderer)
+      const scars=damageShader.uniforms.wallScrapes.value,rise=damageShader.uniforms.wallRise.value
+      const initial=scars[3].clone()
+      brush(-1.13,-.02)
+      if(damageShader.uniforms.wallPasses.value!==4)throw Error('Secondary side rub not rendered')
+      if(!scars[3].equals(initial)||!scars[7].z||scars[3].y>=scars[7].x||rise[3]<=rise[7])throw Error('Two distant rubs merged on the same door')
+      const later=scars[7].clone()
+      brush(-1.01,-.02)
+      if(!scars[3].equals(initial)||scars[7].z<=later.z||scars[7].x>=later.x)throw Error('Continued rub extended the wrong scrape')
+      rig.restore()
+      if(scars.some(mark=>mark.z)||rise.some(Boolean))throw Error('Secondary wall rub survived repair')
       rig.restore();panel.dispose();paint.dispose()
+    }
+    function paintSeams(car){
+      const panel=new BufferGeometry(),body=new Group(),paint=new MeshPhysicalMaterial()
+      const depth=-car.length*.5,points=[
+        -.37,.26,depth,.08,.46,depth,.08,.26,depth,
+        -.37,.26,depth,-.37,.46,depth,.08,.46,depth,
+        -.37,.26,depth,.08,.26,depth,.08,.26,depth+.11
+      ]
+      panel.setAttribute('position',new Float32BufferAttribute(points,3));panel.computeVertexNormals()
+      body.add(new Mesh(panel,paint))
+      const rig=deformation(body,car),normals=panel.attributes.normal,original=normals.array.slice()
+      const sample=index=>new Vector3().fromBufferAttribute(normals,index)
+      for(const front of [.54,.78,1]){
+        rig.dent({front,total:front,contact:{forward:-depth,right:.26,paintRise:.09}})
+        const raw=rotated.get(panel)
+        for(const [first,second] of [[0,3],[1,5]]){
+          const mean=new Vector3().fromArray(raw,3*first).add(new Vector3().fromArray(raw,3*second)).normalize()
+          if(mean.distanceTo(sample(first))>1e-6)throw Error('Incorrect average at paint seam')
+        }
+        if(!sample(0).equals(sample(3))||!sample(1).equals(sample(5)))throw Error('Split clearcoat normal on a smooth seam')
+        if(Math.abs(sample(0).dot(sample(6)))>.35)throw Error('Authored sharp edge was smoothed')
+        if(sample(0).z===-1)throw Error('Smooth seam ignored the new slope')
+      }
+      rig.restore()
+      if(original.some((value,index)=>value!==normals.array[index]))throw Error('Repair changed original normals')
+      panel.dispose();paint.dispose()
     }
     function sparseImpacts(car){
       const panel=new BufferGeometry(),body=new Group(),paint=new MeshPhysicalMaterial()
@@ -231,14 +313,54 @@ async function check(){
       const shader={uniforms:{},vertexShader:'',fragmentShader:''}
       glass.onBeforeCompile(shader,renderer)
       const cracks=shader.uniforms.glassBreaks.value,first=cracks[0].clone()
+      const angles=shader.uniforms.crackAngles.value,originalAngle=angles[0]
       const span=shader.uniforms.glassAcross.value[0],rise=shader.uniforms.glassRise.value[0]
       const surfaceNormal=new Vector3().fromBufferAttribute(geometry.attributes.normal,0)
       if(Math.abs(span.dot(rise))+Math.abs(span.dot(surfaceNormal))+Math.abs(rise.dot(surfaceNormal))+Math.abs(span.length()-1)+Math.abs(rise.length()-1)>1e-6)throw Error('Crack plane does not follow the windshield')
       if(first.x>=0||!first.w||cracks[4].w)throw Error('Unexpected first windshield impact')
       dent(.92,1)
+      if(angles[0]!==originalAngle||angles[0]===angles[4])throw Error('Second impact changed an earlier crack pattern')
       if(cracks[0].x!==first.x||cracks[0].w<=first.w||cracks[4].x<=0||!cracks[4].w)throw Error('Windshield lost the initial or second crack')
+      const savedCamera=camera.position.clone(),savedRotation=camera.quaternion.clone()
+      const eye=new Vector3().copy(first),axis=new Vector3().crossVectors(span,rise).normalize()
+      camera.position.copy(eye).addScaledVector(axis,.16)
+      camera.lookAt(eye)
+      const originalStrength=cracks[0].w
+      const growthPixels=amount=>{cracks[0].w=amount;return render(body)}
+      const intact=growthPixels(0),initial=growthPixels(.33),grown=growthPixels(.95)
+      cracks[0].w=originalStrength
+      let faded=0,visible=0
+      for(let offset=0;offset<intact.length;offset+=4){
+        const difference=frame=>Math.abs(frame[offset]-intact[offset])+Math.abs(frame[offset+1]-intact[offset+1])+Math.abs(frame[offset+2]-intact[offset+2])
+        if(difference(initial)>18){visible++;if(difference(grown)<8)faded++}
+      }
+      if(visible<12||faded>visible*.01)throw Error('Existing cracks moved during growth '+faded+'/'+visible)
+      const crackPixels=()=>{
+        const visible=render(body)
+        cracks[0].w=0
+        const clean=render(body)
+        cracks[0].w=originalStrength
+        return changedPixels(visible,clean)
+      }
+      if(crackPixels()<12)throw Error('No cracks on target pane')
+      const offset=axis.clone().multiplyScalar(.042)
+      cracks[0].set(first.x+offset.x,first.y+offset.y,first.z+offset.z,originalStrength)
+      if(crackPixels())throw Error('Cracks transferred to separated parallel glass')
+      cracks[0].copy(first);cracks[0].w=originalStrength
+      const previous=rise.clone()
+      rise.copy(axis)
+      if(crackPixels())throw Error('Cracks transferred to an adjacent perpendicular pane')
+      rise.copy(previous)
+      camera.position.copy(savedCamera);camera.quaternion.copy(savedRotation)
       rig.restore()
       if(glass.onBeforeCompile!==compile)throw Error('Windshield material not restored')
+      for(const side of [1,-1]){
+        dent(.59,side)
+        const fresh={uniforms:{},vertexShader:'',fragmentShader:''}
+        glass.onBeforeCompile(fresh,renderer)
+        if((fresh.uniforms.crackAngles.value[0]===originalAngle)!==(side<0))throw Error('Glass impact location did not produce a repeatable crack pattern')
+        rig.restore()
+      }
       geometry.dispose();glass.dispose()
     }
     function transferPaint(rig,damage,car){
@@ -250,6 +372,7 @@ async function check(){
       rig.finish[1].onBeforeCompile(shader,renderer)
       const marks=shader.uniforms.transferStreaks.value,colors=shader.uniforms.transferPigments.value
       const streak=marks[3],amount=streak.w
+      const restHeight=streak.z
       if(!(amount>0&&streak.x<0)||marks.slice(0,3).some(mark=>mark.w)||colors[3].getHex()!==contact.paintColor)throw Error('Incorrect paint transfer')
       const start=streak.clone()
       damage.dent(state,sim)
@@ -264,27 +387,96 @@ async function check(){
       sim.clock+=.215;damage.dent(state,sim)
       const second=render(rig.root)
       if(colors[3].getHex()!==state.contact.paintColor||changedPixels(first,second)<4)throw Error('No visible impact from donor paint')
-      const prior=streak.clone()
+      const latest=marks[3],prior=latest.clone()
+      if(colors[7].getHex()!==contact.paintColor||marks[7]!==streak||shader.uniforms.transferPasses.value!==4)throw Error('Earlier paint removed by second contact')
+      const savedOpacity=streak.w
+      streak.w=0
+      if(changedPixels(second,render(rig.root))<2)throw Error('Older paint is not rendered')
+      streak.w=savedOpacity
       state.contact={...state.contact,forward:.43}
       damage.dent(state,sim)
-      if(!prior.equals(streak))throw Error('Continuing scrape shrank on contact')
+      if(!prior.equals(latest))throw Error('Continuing scrape shrank on contact')
       sim.clock+=.2;damage.dent(state,sim)
-      if(streak.x-streak.y>=prior.x-prior.y||streak.x+streak.y<prior.x+prior.y-1e-6)throw Error('Continuing scrape did not retain older paint')
+      if(latest.x-latest.y>=prior.x-prior.y||latest.x+latest.y<prior.x+prior.y-1e-6)throw Error('Continuing scrape did not retain older paint')
       const extended=render(rig.root)
       state.contact={...contact,wall:true}
       damage.dent(state,sim)
       if(changedPixels(extended,render(rig.root)))throw Error('Wall contact added vehicle paint')
+      state.contact={...contact,forward:.41}
+      damage.dent(state,sim)
+      if(marks[3]!==streak||marks[7]!==latest)throw Error('Older paint did not resume as newest layer')
+      state.contact={...contact,paintColor:0xff0000,speed:1.05}
+      damage.dent(state,sim)
+      if(marks[3]!==streak||colors[7].getHex()!==0x2244ff)throw Error('Light tap replaced strong paint')
+      state.contact={...contact,paintColor:0xff0000,slideForward:-24}
+      damage.dent(state,sim)
+      sim.clock+=.21;damage.dent(state,sim)
+      if(colors[3].getHex()!==0xff0000||colors[7].getHex()!==contact.paintColor||marks[3].x<=0)throw Error('Third paint did not replace older layer')
       damage.restore()
-      if(marks.some(mark=>mark.w))throw Error('Paint transfer survived repair')
+      if(marks.some(mark=>mark.w)||shader.uniforms.transferPasses.value)throw Error('Paint transfer survived repair')
       sim.settings.wet=true;state.contact={...contact,slideForward:-12}
       damage.dent(state,sim)
-      if(!(streak.x>0&&streak.w>0&&streak.w<amount))throw Error('Wet or reversed paint transfer incorrect')
+      if(!(marks[3].x>0&&marks[3].w>0&&marks[3].w<amount))throw Error('Wet or reversed paint transfer incorrect')
       damage.restore()
+      const run=new Drive(path,car,{race:true,wet:false})
+      run.rivals.length=1
+      const rival=run.rivals[0]
+      run.traffic=[rival,run.player]
+      Object.assign(rival,{distance:0,side:car.width-.04,speed:14,plan:2,target:car.width,paintColor:0x2244ff})
+      Object.assign(run,{clock:1,speed:30,lat:6,roll:.035,pitch:.02,heave:.072})
+      run.updateOpponents(1/120)
+      const impact=run.damage.contact,other=rival.damage.contact
+      if(!(impact?.paintRise<-.02&&impact.paintRise===-other?.paintRise))throw Error('Vehicle contact did not record opposite height offsets')
+      damage.dent(run.damage,run)
+      const raised=marks[3].clone()
+      if(Math.abs(raised.z-restHeight-impact.paintRise)>1e-6)throw Error('Contact rise did not shift donor paint')
+      run.heave=0;run.roll=0;run.pitch=0;run.clock+=.3
+      damage.dent(run.damage,run)
+      if(marks[3].z!==raised.z)throw Error('Suspension rebound moved the paint')
+      run.damage.contact={...impact,paintRise:.065}
+      damage.dent(run.damage,run)
+      if(marks[7].z!==raised.z||Math.abs(marks[3].z-restHeight-.065)>1e-6)throw Error('Separated vertical scrapes collapsed')
+      damage.restore()
+    }
+    function checkRays(car,point,wipers,anchor,previous){
+      const {rays}=point
+      if(!(rays?.length>0&&rays.length<=11))throw Error(car.name+' missing projected rays')
+      const sample=new Vector3()
+      const radius=.066+point.strain*.38
+      for(const ray of rays){
+        const tip=ray.points.at(-1)
+        if(!tip||tip.across!==ray.across||tip.height!==ray.height)throw Error(car.name+' invalid ray tip')
+        if(ray.fork.length&&!ray.points.includes(ray.fork[0]))throw Error(car.name+' detached fork')
+        for(const path of [ray.points,ray.fork,...ray.rings]){
+          if(path!==ray.points&&path.length===1)throw Error(car.name+' empty fracture segment')
+          let last=0
+          for(const vertex of path){
+            if(!(Math.abs(vertex.across)<=1&&vertex.height>=0&&vertex.height<=1))throw Error(car.name+' vertex outside windshield')
+            const distance=wipers.sample(sample,vertex.across,vertex.height).distanceTo(anchor)
+            if(!(distance<=radius+.00002))throw Error(car.name+' ray beyond crack radius')
+            if(path===ray.points&&distance<last-.00002)throw Error(car.name+' inverted crack')
+            last=distance
+          }
+        }
+      }
+      if(!previous)return
+      for(const early of previous.rays){
+        const grown=rays.find(ray=>ray.points[0].across===early.points[0].across&&ray.points[0].height===early.points[0].height)
+        if(!grown||grown.points.length<early.points.length)throw Error(car.name+' crack shrank')
+        for(let index=0;index<early.points.length-1;index++){
+          const before=early.points[index],after=grown.points[index]
+          if(before.across!==after.across||before.height!==after.height)throw Error(car.name+' crack shifted')
+        }
+      }
     }
     function checkWindshield(rig,damage,car){
       const hit={front:.6,total:.6,contact:{right:-.46,forward:car.length*.5}}
       damage.dent(hit)
       if(hit.windshieldHits?.length!==1||hit.windshieldHits[0].across>=0||Object.keys(hit).includes('windshieldHits'))throw Error('Missing left glass impact')
+      const first=hit.windshieldHits[0]
+      hit.rear=.14
+      damage.dent(hit)
+      if(hit.windshieldHits[0].rays!==first.rays)throw Error('Unrelated hit regenerated windshield paths')
       hit.contact.right=.52;hit.front=hit.total=.93
       damage.dent(hit)
       if(hit.windshieldHits?.length!==2||hit.windshieldHits[1].across<=0)throw Error('Missing second glass impact')
@@ -294,7 +486,9 @@ async function check(){
       for(const [index,point] of hit.windshieldHits.entries()){
         const position=rig.body.userData.wipers.sample(new Vector3(),point.across,point.height)
         if(position.distanceTo(anchors[index*4])>.004||point.strain!==anchors[index*4].w)throw Error('Windshield projection mismatch')
+        checkRays(car,point,rig.body.userData.wipers,anchors[index*4],index===0&&first)
       }
+      if(!hit.windshieldHits[0].rays.some(ray=>ray.fork.length&&ray.rings.length))throw Error('Missing secondary crack paths')
       const moisture=shader.uniforms.crackMoisture
       if(!moisture||moisture.value!==0)throw Error('Dry windshield retained moisture')
       const film=material=>{
@@ -402,12 +596,52 @@ async function check(){
         const points=hit.windshieldHits??[]
         const error=points.map((point,index)=>wipers.sample(new Vector3(),point.across,point.height).distanceTo(anchors[index*4]))
         const correct=first?.across<0&&points.length===2&&points[1].across>0&&error.every(distance=>distance<=.004)
-        const detail=correct?null:{points,anchors:[anchors[0].toArray(),anchors[4].toArray()]}
+        if(correct)points.forEach((point,index)=>checkRays(car,point,wipers,anchors[index*4],index===0&&first))
+        const detail=correct?null:{points:points.map(({across,height})=>[across,height]),anchors:[anchors[0].toArray(),anchors[4].toArray()]}
+        const rays=points.flatMap(point=>point.rays)
         damage.restore()
         if(hit.windshieldHits)throw Error(car.name+' retained points')
-        return {id:car.id,name:car.name,available:true,correct,error:Math.max(0,...error),detail}
+        return {id:car.id,name:car.name,available:true,correct,error:Math.max(0,...error),detail,rays:rays.length,forks:rays.filter(ray=>ray.fork.length).length,rings:rays.reduce((count,ray)=>count+ray.rings.length,0)}
       }finally{dispose(rig.root)}
     })
+    window.captureBevel=()=>{
+      const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
+      const state={front:.92,total:.92,contact:{right:-.46,forward:car.length*.5}}
+      damage.dent(state)
+      const material=rig.body.userData.glazing,compile=material.onBeforeCompile
+      const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      compile.call(material,shader,renderer)
+      const anchor=shader.uniforms.glassBreaks.value[0],target=new Vector3().copy(anchor)
+      const axis=new Vector3().crossVectors(shader.uniforms.glassAcross.value[0],shader.uniforms.glassRise.value[0])
+      if(axis.z>0)axis.negate()
+      camera.position.copy(target).addScaledVector(axis,.34)
+      camera.lookAt(target)
+      sun.position.copy(axis).multiplyScalar(4).add(new Vector3(2,1,-.4))
+      const bevel={value:0},moisture={value:0}
+      material.onBeforeCompile=function(shader,renderer){
+        compile.call(this,shader,renderer)
+        shader.uniforms.bevelWeight=bevel
+        shader.uniforms.crackMoisture=moisture
+        shader.fragmentShader='uniform float bevelWeight;\\n'+shader.fragmentShader.replace('vec3 deflection=facet','vec3 deflection=bevelWeight*facet')
+      }
+      const image=document.createElement('canvas'),context=image.getContext('2d')
+      const width=720,height=450,counts=[]
+      image.width=2*width;image.height=2*height
+      renderer.setSize(width,height,false)
+      scene.add(rig.root)
+      for(let row=0;row<2;row++){
+        moisture.value=row
+        for(let column=0;column<2;column++){
+          bevel.value=column
+          renderer.render(scene,camera)
+          context.drawImage(renderer.domElement,column*width,row*height)
+        }
+        const pixels=column=>context.getImageData(column*width,row*height,width,height).data
+        counts.push(changedPixels(pixels(0),pixels(1)))
+      }
+      scene.remove(rig.root);damage.restore();dispose(rig.root)
+      return {counts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
+    }
     window.captureGlass=()=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
       renderer.setSize(1280,800,false)
@@ -421,7 +655,7 @@ async function check(){
       scene.remove(rig.root);damage.restore();dispose(rig.root)
       return image
     }
-    window.captureWall=(wet=false,barrier=false)=>{
+    window.captureWall=(wet=false,barrier=false,fold=false)=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
       const image=document.createElement('canvas'),context=image.getContext('2d')
       const width=640,height=400,counts=[]
@@ -433,13 +667,14 @@ async function check(){
       for(const [row,face] of ['right','front','rear'].entries()){
         const normalForward=[0,1,-1][row],normalRight=row?0:1
         const contact={wall:true,right:row?.29:car.width*.5,forward:row?normalForward*car.length*.5:.22,speed:9,normalForward,normalRight}
-        const severity=wet?.72:.25
+        const severity=fold?.91:wet?.72:.25
         const state={[face]:severity,total:severity}
         const sim={clock:1,settings:{damage:true,wet},speed:0,damage:state}
+        if(fold&&face==='rear')sun.position.set(-3,4,3)
         if(row){camera.position.set(.44,.54,-normalForward*(car.length*.5+1.22));camera.lookAt(.16,.39,-normalForward*car.length*.47)}
         else{camera.position.set(2.18,.46,-.32);camera.lookAt(.84,.39,.03)}
         const override={value:0}
-        for(const [column,slide] of [wet||barrier?-38:0,-38].entries()){
+        for(const [column,slide] of [wet||barrier?-38:0,fold?0:-38].entries()){
           if(barrier){
             damage.restore()
             sim.path={track:{id:column?'AZ':'US5'}}
@@ -448,13 +683,16 @@ async function check(){
             state.contact={...contact,slideForward:-9*normalForward+slide*normalRight,slideRight:-9*normalRight-slide*normalForward}
             damage.dent(state,sim)
           }
-          if(wet&&!column)for(const mesh of rig.body.children){
+          if((wet||fold)&&!column)for(const mesh of rig.body.children){
             const material=mesh.material
             if(!material?.userData.trimScuffs&&!material?.isMeshPhysicalMaterial)continue
             const compile=material.onBeforeCompile
             material.onBeforeCompile=function(shader,renderer){
               compile.call(this,shader,renderer)
-              shader.uniforms.scuffMoisture=override
+              if(fold){
+                shader.uniforms.foldWeight=override
+                shader.fragmentShader='uniform float foldWeight;\\n'+shader.fragmentShader.replace('grooveSlope+=foldSlope','grooveSlope+=foldWeight*foldSlope')
+              }else shader.uniforms.scuffMoisture=override
             }
           }
           override.value=column
@@ -493,7 +731,7 @@ async function check(){
       scene.remove(rig.root);damage.restore();dispose(rig.root)
       return {count,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
-    window.captureTransfer=(heavy=false)=>{
+    window.captureTransfer=(heavy=false,multiple=false)=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
       const contact={wall:false,speed:9,right:car.width*.5,forward:-.38,paintColor:0x174dda,slideRight:-9,slideForward:22}
       const state={front:0,rear:0,left:0,right:heavy?.99:.59,total:heavy?.99:.59,contact}
@@ -506,7 +744,11 @@ async function check(){
       if(heavy){camera.position.set(1.91,.51,-.28);camera.lookAt(.84,.4,.07)}
       scene.add(rig.root)
       for(let index=0;index<4;index++){
-        if(index){sim.clock=[0,1,1.012,1.2][index];damage.dent(state,sim)}
+        if(multiple){
+          if(index===2)state.contact={...contact,paintColor:0xde2c07,forward:-.04,slideForward:-16,paintRise:.052}
+          sim.clock=[1,1.2,1.21,1.41][index]
+          damage.dent(state,sim)
+        }else if(index){sim.clock=[0,1,1.012,1.2][index];damage.dent(state,sim)}
         renderer.render(scene,camera)
         context.drawImage(renderer.domElement,index%2*720,Math.floor(index/2)*450)
       }
@@ -514,7 +756,7 @@ async function check(){
       return image.toDataURL('image/jpeg',.94).split(',')[1]
     }
     window.damageCheck=(ids,oblique)=>cars.filter(car=>!ids.length||ids.includes(car.id)).map(car=>{
-      if(car.id===33){splitContact(car);sparseImpacts(car);slicedUploads(car);splitGlazing(car)}
+      if(car.id===33){splitContact(car);paintSeams(car);sparseImpacts(car);slicedUploads(car);splitGlazing(car)}
       const rig=vehicle(car,car.color),damage=deformation(rig.body,car)
       if(car.id===33){rearLights(rig,damage,car);transferPaint(rig,damage,car);checkWindshield(rig,damage,car)}
       const preview=render(rig.root)
@@ -555,7 +797,7 @@ async function check(){
       ]
       const angled=[]
       if(oblique)for(const end of [-1,1])for(const side of [-1,1])for(const strike of [.33,.96]){
-        const impact={front:0,rear:0,left:0,right:0,total:1,contact:{right:side*car.width*.5,forward:end*car.length*.5}}
+        const impact={front:0,rear:0,left:0,right:0,total:1,contact:{right:side*car.width*.5,forward:end*car.length*.5,paintRise:side*end*.14}}
         impact[end>0?'front':'rear']=1
         impact[side>0?'right':'left']=strike
         angled.push(impact)
@@ -605,6 +847,7 @@ async function check(){
         for(const {group,index,area,normal} of reference){
           const geometry=live[group]
           const positions=geometry.attributes.position.array,normals=geometry.attributes.normal.array
+          const facing=rotated.get(geometry)??normals
           const middle=index+3,end=index+6
           const ab=[positions[middle]-positions[index],positions[middle+1]-positions[index+1],positions[middle+2]-positions[index+2]]
           const ac=[positions[end]-positions[index],positions[end+1]-positions[index+1],positions[end+2]-positions[index+2]]
@@ -622,10 +865,14 @@ async function check(){
           rotation.setFromUnitVectors(before,after)
           for(let vertex=index;vertex<index+9;vertex+=3){
             expected.fromArray(original[group].normals,vertex).applyQuaternion(rotation)
-            actual.fromArray(normals,vertex)
+            actual.fromArray(facing,vertex)
             const error=expected.distanceToSquared(actual)
             if(!Number.isFinite(error)||actual.lengthSq()<1e-10)invalid++
             else maxNormalError=Math.max(maxNormalError,error)
+            if(facing!==normals){
+              expected.fromArray(normals,vertex)
+              if(!(Math.abs(expected.lengthSq()-1)<1e-5&&actual.dot(expected)>.94))invalid++
+            }
           }
         }
       }
@@ -728,18 +975,26 @@ async function check(){
       page.on('pageerror',error=>errors.push(error.stack||error.message))
       page.on('console',message=>{if(message.type()==='error')errors.push(message.text())})
       await page.addScriptTag({content:bundle.outputFiles[0].text})
+      if(process.argv.includes('--bevel')){
+        const {image,counts}=await page.evaluate(()=>window.captureBevel())
+        assert.deepEqual(errors,[])
+        require('node:fs').writeFileSync('damage-bevel.jpg',Buffer.from(image,'base64'))
+        console.log('Dry and wet glass edge pixels',counts)
+        assert(counts.every(count=>count>80))
+        return
+      }
       if(process.argv.includes('--glass')){
         const image=await page.evaluate(()=>window.captureGlass())
         assert.deepEqual(errors,[])
         require('node:fs').writeFileSync('damage-glass.jpg',Buffer.from(image,'base64'))
         return
       }
-      if(process.argv.includes('--wall')||process.argv.includes('--film')||process.argv.includes('--barrier')){
-        const wet=process.argv.includes('--film'),barrier=process.argv.includes('--barrier')
-        const {image,counts}=await page.evaluate(options=>window.captureWall(...options),[wet,barrier])
+      if(process.argv.includes('--wall')||process.argv.includes('--film')||process.argv.includes('--barrier')||process.argv.includes('--fold')){
+        const wet=process.argv.includes('--film'),barrier=process.argv.includes('--barrier'),fold=process.argv.includes('--fold')
+        const {image,counts}=await page.evaluate(options=>window.captureWall(...options),[wet,barrier,fold])
         assert.deepEqual(errors,[])
-        require('node:fs').writeFileSync(wet?'damage-film.jpg':barrier?'damage-barrier.jpg':'damage-wall.jpg',Buffer.from(image,'base64'))
-        console.log(wet?'Water film':barrier?'Barrier coating':'Wall scrape','pixels on right, front, rear',counts)
+        require('node:fs').writeFileSync(wet?'damage-film.jpg':barrier?'damage-barrier.jpg':fold?'damage-fold.jpg':'damage-wall.jpg',Buffer.from(image,'base64'))
+        console.log(wet?'Water film':barrier?'Barrier coating':fold?'Metal fold':'Wall scrape','pixels on right, front, rear',counts)
         assert(counts.every(count=>count>=80))
         return
       }
@@ -751,11 +1006,11 @@ async function check(){
         assert(count>=100)
         return
       }
-      if(process.argv.includes('--transfer')||process.argv.includes('--chips')){
-        const heavy=process.argv.includes('--chips')
-        const image=await page.evaluate(heavy=>window.captureTransfer(heavy),heavy)
+      if(process.argv.includes('--transfer')||process.argv.includes('--chips')||process.argv.includes('--layers')){
+        const heavy=process.argv.includes('--chips'),multiple=process.argv.includes('--layers')
+        const image=await page.evaluate(options=>window.captureTransfer(...options),[heavy,multiple])
         assert.deepEqual(errors,[])
-        require('node:fs').writeFileSync(heavy?'damage-chips.jpg':'damage-transfer.jpg',Buffer.from(image,'base64'))
+        require('node:fs').writeFileSync(heavy?'damage-chips.jpg':multiple?'damage-layers.jpg':'damage-transfer.jpg',Buffer.from(image,'base64'))
         return
       }
       if(!total){
@@ -775,6 +1030,7 @@ async function check(){
       const failures=windows.filter(row=>!row.correct)
       for(const row of failures)console.log(row.id,row.name,JSON.stringify(row.detail))
       console.log(windows.length,'windshields,',failures.length,'mismatches, peak projected error (mm)',Math.max(...windows.map(row=>row.error))*1000)
+      for(const collection of ['rays','forks','rings'])console.log(collection,windows.reduce((count,row)=>count+row[collection],0))
       assert(windows.length>0)
       assert.equal(failures.length,0)
       return

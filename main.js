@@ -222,7 +222,7 @@ function photoMode(active){
     angle=sim.damage.right>sim.damage.left?0.94:-0.94
     if(sim.damage.rear>sim.damage.front)angle=Math.sign(angle)*(Math.PI-Math.abs(angle))
     elevation=0.185;zoom=1;dirty=true;dialog.close()
-    probe??=paintProbe(renderer,rig,2);probe.update(scene,true,sim)
+    probe??=paintProbe(renderer,rig,2,opponents);probe.update(scene,true,sim)
     text('photoInfo',`拖动旋转　滚轮缩放　·　车损 ${Math.ceil(sim.damage.total*100)}%`)
   }else{
     if(settings.quality<2){probe?.dispose();probe=null}
@@ -424,7 +424,7 @@ function drawRace(elapsed){
   }
   if(cam===4)cabin.renderMirror?.(renderer,scene,view,rig.root,performance.now(),cabinView.position,cabinView)
   if(cam<3&&settings.quality>=2){
-    probe??=paintProbe(renderer,rig,settings.quality)
+    probe??=paintProbe(renderer,rig,settings.quality,opponents)
     probe.update(scene,false,sim)
   }else if(settings.quality<2&&probe){probe.dispose();probe=null}
   if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
@@ -490,7 +490,7 @@ function graphicsRecovery(){
     probe?.dispose();probe=null
     resize()
     if(photographing){
-      probe=paintProbe(renderer,rig,2);probe.update(scene,true,sim)
+      probe=paintProbe(renderer,rig,2,opponents);probe.update(scene,true,sim)
       drawPhoto()
     }else if(sim)drawRace(0)
     notice.close();notice.remove()

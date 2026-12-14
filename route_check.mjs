@@ -36,6 +36,9 @@ for(const track of tracks){
     if(track.landmarks.map(mark=>mark.direction).join('')!=='RRLRRLLRRLRRLLR')throw Error('Watkins Glen direction')
     if(!(range>43&&range<45&&track.heightAt(350/track.length)<-10))throw Error('Watkins Glen relief '+range)
     if(Math.abs(path.get(-1).grade-path.get(0).grade)>.01||path.get(0).distanceTo(path.get(-1))>3.1)throw Error('Watkins Glen finish seam')
+    const outer=path.points.filter((point,index)=>index*path.step>=2210&&index*path.step<=2380)
+    if(outer.some(point=>point.curve<1/250||point.curve>1/75))throw Error('Outer Loop curvature discontinuity')
+    if(outer.some((point,index)=>index&&Math.abs(point.bank-outer[index-1].bank)>.003))throw Error('Outer Loop camber step')
     for(const mark of track.landmarks)if(!(mark.entry<mark.distance&&mark.distance<mark.exit))throw Error('Watkins Glen apex '+mark.turn)
   }
   if(track.id==='US9'){

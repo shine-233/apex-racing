@@ -22,7 +22,7 @@ export const paverContact=wheel=>wheel.paverShare||(wheel.road==='paver'?1:0)
 export const abrasiveContact=wheel=>.42*(wheel.runoffShare||0)+.58*(wheel.redZoneShare||0)
 
 export function gravelContact(path,road,station,side,wheel,sine,cosine){
-  if(path.track.id==='US9'&&wheel.gravelShare!=null)return wheel.gravelShare>0
+  if((path.track.id==='US9'||path.track.id==='US5')&&wheel.gravelShare!=null)return wheel.gravelShare>0
   const across=side+wheel.arm*sine+wheel.offset*cosine
   if(path.track.id==='DE2'){
     const along=wheel.arm*cosine-wheel.offset*sine

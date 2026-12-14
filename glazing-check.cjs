@@ -19,7 +19,8 @@ async function check(){
       const mount=mounts?.[side]
       assert.ok(mount,`${car.name} mirror ${side}`)
       const {anchor,center,lens,support,elbow,radiusX,radiusY,size,lean,exponent}=mount
-      for(const point of [anchor,center,lens,support,elbow].filter(Boolean)){
+      if([1,2,4].includes(car.id))assert.equal(mount.brace?.length,2,`${car.name} mirror brace`)
+      for(const point of [anchor,center,lens,support,elbow,...(mount.brace??[])].filter(Boolean)){
         assert.ok(point.length===3&&point.every(Number.isFinite),`${car.name} mirror position`)
       }
       assert.ok(side*lens[0]>0.3&&lens[1]>0.38&&lens[2]>center[2],`${car.name} mirror coordinates`)
@@ -140,7 +141,8 @@ async function check(){
   function lightTravel(body,car){
     const {revLights,updateLights,steeringWheel}=body.userData
     const color=new Color()
-    assert.equal(revLights?.count,17,`${car.name} lamp count`)
+    const lamps=[1,2,4].includes(car.id)?15:17
+    assert.equal(revLights?.count,lamps,`${car.name} lamp count`)
     assert.equal(revLights.parent.parent===steeringWheel,!['G','R'].includes(car.type),`${car.name} lamp mount`)
     const count=tint=>{
       let total=0
@@ -150,14 +152,14 @@ async function check(){
       }
       return total
     }
-    assert.equal(count(0x222631),17,`${car.name} standby`)
+    assert.equal(count(0x222631),lamps,`${car.name} standby`)
     updateLights(0.8,0)
     const dark=count(0x222631)
-    assert.ok(dark>0&&dark<17,`${car.name} partial strip`)
+    assert.ok(dark>0&&dark<lamps,`${car.name} partial strip`)
     updateLights(1,0.1)
-    assert.equal(count(0x93caff),17,`${car.name} redline`)
+    assert.equal(count(0x93caff),lamps,`${car.name} redline`)
     updateLights(0,0)
-    assert.equal(count(0x222631),17,`${car.name} reset`)
+    assert.equal(count(0x222631),lamps,`${car.name} reset`)
     summary.shiftStrips++
   }
   function activeTravel(body,car){

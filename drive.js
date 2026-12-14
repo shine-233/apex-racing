@@ -1,7 +1,8 @@
 import {clamp,wrap,speeds} from './catalog.js'
-import {chassis,powertrain,contactPatch,normalGravity,loadCurve,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint} from './tyres.js'
+import {chassis,powertrain,contactPatch,normalGravity,loadCurve,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation} from './tyres.js'
 import {drsZones,drsAllowed,aeroLoads,gt3Wing,speedWing,dragArea} from './aero.js'
 import {steeringLock} from './steering.js'
+import {frontDrive} from './transmission.js'
 import {brakingEfficiency} from './brakes.js'
 import {powerStorage,resetPower,powerLap,accountPower,rivalPower} from './energy.js'
 import {gridPosition} from './grid-position.js'
@@ -153,14 +154,17 @@ function brakeAssist(sim,dt,off){
   const {settings,car,wheels,path,road,speed}=sim
   sim.assistThrottle=1
   if(!settings.assist||off||speed<1||Math.cos(sim.yaw-road.yaw)<0.5)return 0
-  let wear=0
+  let grip=0,load=0
   const efficiency=brakingEfficiency(sim.setup.brakes,wheels)
-  for(const wheel of wheels)wear+=wheel.wear*0.25
-  const tread=settings.wear===false?1:1-wear*(settings.wet?0.095:0.063)
-  const scale=0.905*tread*(settings.damage===false?1:1-sim.damage.total*0.119)
+  for(const wheel of wheels){
+    load+=wheel.load
+    grip+=wheel.load*tyreCondition(wheel,sim.setup.optimum,settings)*(1-wheel.hydro)
+  }
+  const available=load?clamp(grip/load,0.2,1):0.2
+  const scale=0.905*Math.sqrt(available)*(settings.damage===false?1:1-sim.damage.total*0.119)
   const station=sim.progress/path.step
   const distance=sim.slowZoneDistance?.(sim.progress)??Infinity
-  const slowingRate=(settings.wet?3.4:4.8)*efficiency*tread
+  const slowingRate=(settings.wet?3.4:4.8)*efficiency*available
   const target=Math.min(referenceSpeed(sim,station)*scale,slowLimit(distance,slowingRate))
   const horizon=Math.max(3,speed*0.22)
   const upcoming=Math.min(referenceSpeed(sim,station+horizon/path.step)*scale,slowLimit(distance-horizon,slowingRate))
@@ -240,6 +244,10 @@ function contactSlide(contact,paintColor,along,across,cosine,sine){
   contact.paintColor=paintColor
   contact.slideForward=along*cosine+across*sine
   contact.slideRight=across*cosine-along*sine
+}
+
+function panelRise(body,point){
+  return body.heave+body.pitch*point.forward+body.roll*point.right
 }
 
 function relativeSlide(rival,other,nextRate,along,across,firstCos,firstSin,nextCos,nextSin){
@@ -369,6 +377,9 @@ function vehicleContact(sim,rival,other){
   recordVehicle(car,rival.damage,first,next,gap+next.forward*nextCos-next.right*nextSin,side+next.forward*nextSin+next.right*nextCos,firstCos,firstSin,closing)
   recordVehicle(car,other.damage,next,first,-gap+first.forward*firstCos-first.right*firstSin,-side+first.forward*firstSin+first.right*firstCos,nextCos,nextSin,closing)
   relativeSlide(rival,other,nextRate,relativeAlong,relativeAcross,firstCos,firstSin,nextCos,nextSin)
+  const firstHit=rival.damage.contact,nextHit=other.damage.contact
+  firstHit.paintRise=(panelRise(other===player?sim:other,nextHit)-panelRise(rival,firstHit))*.5
+  nextHit.paintRise=-firstHit.paintRise
   if(sim.settings.damage!==false){
     dent(car,rival.damage,push,along*firstCos+across*firstSin,across*firstCos-along*firstSin)
     dent(car,other.damage,push,-localForward,-localRight)
@@ -431,7 +442,7 @@ function opponentGrip(sim,rival,index,dt){
   const {speed,side,road,heading,scale}=rival
   const sine=Math.sin(heading),cosine=Math.cos(heading)
   const yawRate=road.curve*speed/scale
-  let surface=0,lift=0,rolling=0,loose=0
+  let support=0,surface=0,lift=0,rolling=0,loose=0,frontSupport=0,frontGrip=0
   for(const wheel of rival.wheels){
     const along=wheel.arm*cosine-wheel.offset*sine
     const across=side+wheel.arm*sine+wheel.offset*cosine-0.5*road.curve*along*along
@@ -443,23 +454,92 @@ function opponentGrip(sim,rival,index,dt){
     if(settings.wet&&wheel.front)recordWaterTrail(wheel,rival.distance+along,across,speed,sim.clock)
     const rubber=path.rubber?.(index,across,settings.wet)??1
     const grip=water*rubber*groundGrip(sim,wheel)*tyreCondition(wheel,setup.optimum,settings)
-    surface+=grip
+    wheel.contactGrip=grip
+    wheel.capacity=grip*wheel.load*sim.car.grip
+    support+=wheel.load
+    surface+=grip*wheel.load
+    if(wheel.front){frontSupport+=wheel.load;frontGrip+=grip*wheel.load}
     const toe=wheel.toeDamage
     wheel.scrubDrag=toe?sim.car.grip*grip*Math.tanh(toe*(wheel.front?10.21:11.56))*Math.sin(toe)*clamp(speed/4):0
-    lift+=wheel.hydro
-    rolling+=rollingResistance(sim,wheel)+wheel.scrubDrag
-    loose+=wheel.looseShare+wheel.runoffShare+wheel.paverShare*0.55
+    lift+=wheel.hydro*wheel.load
+    rolling+=(rollingResistance(sim,wheel)+wheel.scrubDrag)*wheel.load
+    loose+=(wheel.looseShare+wheel.runoffShare+wheel.paverShare*0.55)*wheel.load
   }
   rival.brakeEfficiency=brakingEfficiency(setup.brakes,rival.wheels)
-  rival.hydro=lift*0.25
-  rival.rolling=rolling*0.25
-  rival.loose=loose*0.25
-  return surface/(settings.wet?4*0.732:4)
+  rival.hydro=lift/(support||1)
+  rival.rolling=rolling/(support||1)
+  rival.loose=loose/(support||1)
+  rival.frontGrip=frontGrip/(frontSupport||1)
+  rival.rearGrip=(surface-frontGrip)/(support-frontSupport||1)
+  return surface/((support||1)*(settings.wet?0.732:1))
+}
+
+function axleTraction(sim,rival,weight,normal,resistance,reserve){
+  const {car,setup}=sim
+  const {energy}=rival
+  const front=energy?.type==='EV'?energy.frontShare:energy?.frontSplit??frontDrive(rival,setup)
+  rival.driveSplit=front
+  const transfer=setup.cg/car.base
+  const frontLoad=weight*setup.frontShare+rival.frontAero/car.mass+resistance*transfer
+  const friction=car.grip*setup.longitudinalGrip*reserve
+  const frontMu=friction*rival.frontGrip,rearMu=friction*rival.rearGrip
+  const frontLimit=front>0?clamp(frontMu*frontLoad/(front+frontMu*transfer),0.13*normal*frontMu/front,0.856*normal*frontMu/front):Infinity
+  const rear=1-front
+  const rearLimit=rear>rearMu*transfer?Math.max(0.144*normal*rearMu/rear,rearMu*(normal-frontLoad)/(rear-rearMu*transfer)):Infinity
+  return Math.min(frontLimit,rearLimit,rear>0?0.87*normal*rearMu/rear:Infinity)
+}
+
+function driveSlip(longitudinal){
+  return longitudinal*(0.043+0.048*longitudinal**2)
+}
+
+function opponentLoads(sim,rival,dt,reserve,rolling){
+  const {car,setup}=sim
+  const {normal,lateral,acceleration}=rival
+  const weight=car.mass*normal-rival.downforce
+  const loadedFront=setup.frontShare*weight+rival.frontAero-car.mass*acceleration*setup.cg/car.base
+  const front=clamp(loadedFront/(car.mass*normal),0.13,0.856)
+  const frontLoad=car.mass*normal*front,rearLoad=car.mass*normal*(1-front)
+  const shift=lateral*setup.cg/normal
+  const frontDelta=clamp(shift/setup.trackFront,-0.482,0.482)*frontLoad
+  const rearDelta=clamp(shift/setup.trackRear,-0.482,0.482)*rearLoad
+  antiRoll(rival.wheels,setup,dt,frontLoad,rearLoad,frontDelta,rearDelta)
+  let brakeSupport=0,rollingForce=0
+  const speedFactor=Math.tanh(rival.speed*2.1)
+  for(const wheel of rival.wheels){
+    const load=wheel.front?frontLoad/2-wheel.side*frontDelta:rearLoad/2-wheel.side*rearDelta
+    suspension(wheel,setup,dt,wheel.rise,load)
+    wheel.capacity=wheel.contactGrip*wheel.load*car.grip
+    wheel.rollingForce=rollingResistance(sim,wheel)*wheel.load*speedFactor
+    wheel.scrubForce=wheel.scrubDrag*wheel.load*speedFactor
+    rollingForce+=wheel.rollingForce+wheel.scrubForce
+    brakeSupport+=wheel.capacity*wheel.brakeEfficiency
+  }
+  const [frontLeft,frontRight,rearLeft,rearRight]=rival.wheels
+  rival.frontCapacity=frontLeft.capacity+frontRight.capacity
+  rival.rearCapacity=rearLeft.capacity+rearRight.capacity
+  rival.brakeSupport=brakeSupport
+  if(!dt)return
+  const frontSplit=rival.driveSplit
+  const driveLimit=Math.min(frontSplit?rival.frontCapacity/frontSplit:Infinity,frontSplit<1?rival.rearCapacity/(1-frontSplit):Infinity)
+  const brakeLimit=brakeSupport*setup.longitudinalGrip
+  if(rival.frontCapacity+rival.rearCapacity||rival.brakeForce>1e-6)rival.brakeDemand=rival.brakeForce
+  const braking=Math.min(rival.brakeForce,brakeLimit)
+  const driving=Math.min(rival.tractionForce,driveLimit*setup.longitudinalGrip*reserve)
+  const change=driving-rival.tractionForce+rival.brakeForce-braking+car.mass*rolling-rollingForce
+  if(change){
+    rival.nextSpeed=Math.max(0,rival.nextSpeed+change*dt/car.mass)
+    rival.acceleration=(rival.nextSpeed-rival.speed)/dt
+    rival.travelSpeed=(rival.speed+rival.nextSpeed)*0.5
+    rival.brakeForce=braking
+    rival.tractionForce=driving
+  }
 }
 
 function opponentWheels(sim,rival,dt){
   const {car,setup}=sim
-  const {speed,sideSpeed,normal,lateral,acceleration}=rival
+  const {speed,sideSpeed,lateral,energy,travelSpeed,frontCapacity,rearCapacity,brakeSupport}=rival
+  const frontSplit=rival.driveSplit
   const velocity=Math.hypot(speed,sideSpeed)
   const intended=rival.road.curve/rival.scale+rival.laneAccel/Math.max(64,speed*speed)
   const lock=steeringLock(car)
@@ -468,60 +548,47 @@ function opponentWheels(sim,rival,dt){
   const limit=dt*Math.min(2.65,1.07+18/Math.max(6,speed))
   rival.steer+=clamp(change,-limit,limit)
   const curve=Math.tan(rival.steer)/car.base
-  const weight=car.mass*normal-rival.downforce
-  const loadedFront=setup.frontShare*weight+rival.frontAero-car.mass*acceleration*setup.cg/car.base
-  const front=clamp(loadedFront/(car.mass*normal),0.13,0.856)
-  const longitudinal=clamp((rival.tractionForce-rival.brakeForce)/(car.mass*rival.capacity),-1,1)
-  const transverse=clamp(lateral/rival.capacity,-0.975,0.975)
-  const slipRatio=longitudinal*(0.043+0.048*longitudinal**2)
-  const slipAngle=Math.atanh(transverse)
-  const energy=rival.energy
-  const travelSpeed=rival.travelSpeed
-  const frontLoad=car.mass*normal*front,rearLoad=car.mass*normal*(1-front)
-  const shift=lateral*setup.cg/normal
-  const frontDelta=clamp(shift/setup.trackFront,-0.482,0.482)*frontLoad
-  const rearDelta=clamp(shift/setup.trackRear,-0.482,0.482)*rearLoad
-  antiRoll(rival.wheels,setup,dt,frontLoad,rearLoad,frontDelta,rearDelta)
-  let brakeSupport=0
+  let lateralReserve=0
   for(const wheel of rival.wheels){
-    const load=wheel.front?frontLoad/2-wheel.side*frontDelta:rearLoad/2-wheel.side*rearDelta
-    suspension(wheel,setup,dt,wheel.rise,load)
-    brakeSupport+=wheel.load*wheel.brakeEfficiency
-  }
-  const [frontLeft,frontRight,rearLeft,rearRight]=rival.wheels
-  const actualFront=frontLeft.load+frontRight.load,actualRear=rearLeft.load+rearRight.load
-  const totalLoad=actualFront+actualRear
-  for(const wheel of rival.wheels){
+    const braking=rival.brakeForce*wheel.capacity*wheel.brakeEfficiency/(brakeSupport||1)
+    const axleCapacity=wheel.front?frontCapacity:rearCapacity
+    const motorShare=(wheel.front?frontSplit:1-frontSplit)*wheel.capacity/(axleCapacity||1)
+    wheel.forceLong=rival.tractionForce*motorShare-braking
+    const limit=wheel.capacity*setup.longitudinalGrip
+    const longitudinal=limit?clamp(wheel.forceLong/limit,-1,1):0
+    wheel.lateralCapacity=wheel.capacity*setup.lateralGrip*Math.sqrt(1-longitudinal**2)
+    lateralReserve+=wheel.lateralCapacity
+    const slipRatio=driveSlip(longitudinal)
     const radiusRatio=1-curve*wheel.offset
     const turn=wheel.front?curve*car.base:0
     wheel.steer=Math.atan2(turn,radiusRatio)+wheel.toeDamage
-    wheel.hubSpeed=velocity*Math.hypot(radiusRatio,turn)
-    wheel.rimSpeed=wheel.hubSpeed*(1+slipRatio)
-    wheel.spin-=wheel.rimSpeed*dt/wheel.rollingRadius
-    const share=wheel.load/(totalLoad||1)
-    const braking=rival.brakeForce*wheel.load*wheel.brakeEfficiency/(brakeSupport||1)
-    wheel.forceLat=car.mass*lateral*share
-    wheel.forceLong=rival.tractionForce*share-braking
+    const hubSpeed=velocity*Math.hypot(radiusRatio,turn)
+    const brakeTorqueForce=wheel.load?0:(rival.brakeDemand??0)*wheel.staticLoad*wheel.brakeEfficiency/(9.81*car.mass)
+    wheelRotation(wheel,dt,hubSpeed,hubSpeed*(1+slipRatio),brakeTorqueForce)
     wheel.rollingSpeed=speed
-    wheel.brakeHeat=braking*travelSpeed
+    const brakingPower=braking*travelSpeed
+    wheel.brakeSlipPower=brakingPower*Math.max(0,-slipRatio)
+    wheel.brakeHeat=brakingPower-wheel.brakeSlipPower+wheel.rotorLoss
     if(energy){
       wheel.signedSpeed=Math.min(wheel.hubSpeed,wheel.rimSpeed)
       wheel.recoverable=Math.min(wheel.brakeHeat,braking*wheel.signedSpeed)
-      const frontSplit=energy.type==='EV'?energy.frontShare:energy.frontSplit
-      const axle=wheel.front?actualFront:actualRear
-      const motorShare=(wheel.front?frontSplit:1-frontSplit)*wheel.load/(axle||1)
       wheel.shaftForce=rival.tractionForce*motorShare
-      wheel.shaftPower=wheel.shaftForce*travelSpeed
+      const wheelSpeed=travelSpeed*(1+Math.max(0,slipRatio))
+      wheel.shaftPower=wheel.shaftForce*wheelSpeed
     }
-    wheel.slipAngle=slipAngle/(wheel.front?10.21:11.56)
     wheel.slipRatio=slipRatio
-    wheel.slip=clamp(Math.max((Math.abs(wheel.slipAngle)-0.083)*5.5,(Math.abs(slipRatio)-0.084)*6.5))*clamp(speed/6)
   }
+  const transverse=clamp(car.mass*lateral/(lateralReserve||1),-1,1)
+  const slipAngle=Math.atanh(clamp(transverse,-0.975,0.975))
   bodyMotion(rival,car,setup)
   if(energy&&dt>0)accountPower(rival,dt)
   for(const wheel of rival.wheels){
-    const work=speed*(Math.abs(wheel.forceLat*Math.tan(wheel.slipAngle))+Math.abs(wheel.forceLong*slipRatio)+wheel.load*wheel.scrubDrag)
-    const drag=speed*wheel.load*rollingResistance(sim,wheel)
+    wheel.forceLat=wheel.lateralCapacity*transverse
+    wheel.slipAngle=wheel.load?slipAngle/(wheel.front?10.21:11.56):0
+    wheel.slip=clamp(Math.max((Math.abs(wheel.slipAngle)-0.083)*5.5,(Math.abs(wheel.slipRatio)-0.084)*6.5))*clamp(speed/6)
+    const longitudinalWork=wheel.brakeSlipPower+Math.max(0,wheel.forceLong)*travelSpeed*Math.max(0,wheel.slipRatio)
+    const work=longitudinalWork+travelSpeed*(Math.abs(wheel.forceLat*Math.tan(wheel.slipAngle))+wheel.scrubForce)
+    const drag=travelSpeed*wheel.rollingForce
     tyreWork(sim,wheel,dt,speed,work,drag)
     heat(sim,dt,wheel)
   }
@@ -634,8 +701,8 @@ export class Drive {
     Object.assign(this,{x:point.x+side*point.rx,z:point.z+side*point.rz,y:point.y-point.bank*side,yaw:point.yaw,side,yawRate:0,speed:0,lat:0,gear:1,shift:0,rev:this.car.cyl?0.114:0,steer:0,accel:0,lateral:0,spin:0,impact:0,slip:0,reverseTime:0,throttle:0,brake:0,curb:0,roll:0,pitch:0,heave:0,sideTransfer:0,longTransfer:0,abs:false,tc:false})
     for(const wheel of this.wheels)Object.assign(wheel,{
       flatAngle:(wheel.flatAngle-wheel.spin)%(2*Math.PI),flatDepth:0,lockWork:0,crossLoad:0,rimStrike:0,rimStrikePeak:0,
-      compression:0,bump:0,bumpVelocity:0,velocity:0,stop:0,barForce:0,barLoad:0,spin:0,rimSpeed:0,hubSpeed:0,overspeed:0,slip:0,steer:0,camber:wheel.staticCamber,
-      load:wheel.staticLoad,slipRatio:0,slipAngle:0,abs:false,absRelease:0,tc:false,tcRelease:0,road:'asphalt',forceLong:0,forceLat:0,shoulderBias:0,
+      compression:0,bump:0,bumpVelocity:0,velocity:0,stop:0,barForce:0,barLoad:0,spin:0,rotationRate:0,rotorLoss:0,airborne:false,landingSlip:0,landingHeat:0,rimSpeed:0,hubSpeed:0,overspeed:0,slip:0,steer:0,camber:wheel.staticCamber,
+      load:wheel.staticLoad,capacity:wheel.staticLoad*this.car.grip,slipRatio:0,slipAngle:0,abs:false,absRelease:0,tc:false,tcRelease:0,road:'asphalt',forceLong:0,forceLat:0,shoulderBias:0,
       water:0,hydro:0,waterTrail:null,curb:0,curbPeak:0,curbShare:0,paintShare:0,looseShare:0,gravelShare:0,paverShare:0,runoffShare:0,redZoneShare:0,rollingSpeed:0,signedSpeed:0,brakeHeat:0,tyreHeat:0,shaftForce:0,shaftPower:0,recoverable:0,recoveryForce:0
     })
     for(const wheel of this.wheels)footprint(wheel)
@@ -786,7 +853,7 @@ export class Drive {
       const normal=weight+rival.downforce/car.mass
       const across=curve*speed*speed/rival.scale-9.81*here.bank
       const lateral=path.track.oval?across/Math.sqrt(1+here.bank**2):across
-      const capacity=grip*normal*surface
+      const capacity=Math.max(1e-6,grip*normal*surface)
       rival.capacity=capacity
       const corner=clamp(Math.abs(lateral)/capacity)
       const draftPace=1+0.046*rival.draft*(1-corner)
@@ -835,15 +902,18 @@ export class Drive {
       const previousHeading=Math.atan2(rival.sideSpeed,Math.max(12,speed))
       rival.sideSpeed+=laneAccel*dt
       const combined=clamp(Math.abs(lateral+laneAccel)/capacity)
-      const traction=capacity*Math.sqrt(Math.max(0.09,1-combined**2))
+      const reserveLong=Math.sqrt(Math.max(0.09,1-combined**2))
+      const traction=capacity*reserveLong
       const drag=0.612*dragArea(this.setup,rival)*speed*speed*(1-0.28*rival.draft)
       rival.airDamageDrag=this.settings.damage===false?0:drag*dragPenalty(rival.damage)
-      const availablePower=rivalPower(rival,car.hp*639*rival.pace*(1-0.34*wear),dt)
-      const resistance=(drag+rival.airDamageDrag)/car.mass+here.grade*9.81+rival.rolling*normal*Math.tanh(speed*2.1)
+      const availablePower=rivalPower(rival,car.hp*639*rival.pace*(1-0.34*wear),dt,driveSlip(1))
+      const rolling=rival.rolling*normal*Math.tanh(speed*2.1)
+      const resistance=(drag+rival.airDamageDrag)/car.mass+here.grade*9.81+rolling
       const coastMidpoint=speed-resistance*dt/2
       const midpoint=0.5*(coastMidpoint+Math.sqrt(coastMidpoint**2+2*dt*availablePower/car.mass))
       const power=availablePower/Math.max(midpoint,6)/car.mass
-      const propulsion=Math.min(grip*6.1*rival.pace,power,traction)
+      const driven=axleTraction(this,rival,weight,normal,resistance,reserveLong)
+      const propulsion=Math.min(grip*6.1*rival.pace,power,traction,driven)
       const acceleration=propulsion-resistance
       const braking=Math.min(decel*surface*rival.brakeEfficiency,traction)+resistance
       rival.nextSpeed=clock<rival.reaction?0:Math.max(0,speed+clamp(desired-speed,-braking*dt,acceleration*dt))
@@ -852,7 +922,8 @@ export class Drive {
       rival.travelSpeed=(speed+rival.nextSpeed)*0.5
       rival.brakeForce=car.mass*Math.max(0,-rival.acceleration-resistance)
       rival.tractionForce=rival.nextSpeed>0?car.mass*clamp(rival.acceleration+resistance,0,propulsion):0
-      rival.braking=rival.brakeForce>car.mass*0.5
+      opponentLoads(this,rival,dt,reserveLong,rolling)
+      rival.braking=rival.brakeDemand>car.mass*0.5
       rival.nextHeading=Math.atan2(rival.sideSpeed,Math.max(12,rival.nextSpeed))
       rival.yawRate=rival.road.curve*rival.travelSpeed/rival.scale+(dt>0?(rival.nextHeading-previousHeading)/dt:0)
       const moved=side+rival.sideSpeed*dt

@@ -14,4 +14,4 @@ const script=esbuild.buildSync({entryPoints:['main.js'],bundle:true,minify:true,
 const licenses=['CREDITS.md',...fs.readdirSync('.').filter(name=>name.endsWith('-notes.md')).sort(),'circuits.LICENSE',path.join(path.dirname(require.resolve('three')),'..','LICENSE')].map(read).join('\n\n')
 const html=read('index.html').replace('STYLES',()=>style).replace('SCRIPT',()=>script.replace(/<\/script/gi,'<\\/script')).replace('</body>',()=>'<template id="licenses">'+licenses.replaceAll('&','&amp;').replaceAll('<','&lt;')+'</template></body>')
 fs.writeFileSync(path.join(out,'APEX.html'),html)
-console.log('Built APEX.html',Math.round(html.length/1048576*10)/10,'MiB')
+console.log('Built APEX.html',(Buffer.byteLength(html)/1048576).toFixed(2),'MiB')

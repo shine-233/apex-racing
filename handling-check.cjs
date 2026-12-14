@@ -40,6 +40,21 @@ for(const car of cars)for(const wet of [false,true]){
 }
 console.log(`${cars.length} cars passed wet and dry brake-to-tyre conduction balance, forced cooling and damaged airflow`)
 
+for(const car of cars)for(const frequency of [60,120,240]){
+  function cooling(water,support){
+    const sim=new Drive(path,car,{wet:true}),wheel=sim.wheels[0]
+    Object.assign(wheel,{rollingSpeed:40,water,load:support*wheel.staticLoad,brakeTemp:530,temperature:88})
+    heat(sim,1/frequency,wheel)
+    return wheel
+  }
+  const dry=cooling(0,1),damp=cooling(0.12,1),puddle=cooling(1,1),lifted=cooling(1,0)
+  for(const field of ['brakeTemp','temperature']){
+    assert(dry[field]>damp[field]&&damp[field]>puddle[field])
+    assert.equal(dry[field],lifted[field])
+  }
+}
+console.log(`${cars.length*3} water-film cooling checks passed brake rotors, tyres and unloaded wheels`)
+
 function dustCycle(car,frequency){
   const sim=new Drive(path,car,{wet:true})
   const wheel=sim.wheels[0]
@@ -53,7 +68,14 @@ function dustCycle(car,frequency){
   for(let frame=0;frame<frequency;frame++)heat(sim,1/frequency,wheel)
   assert.equal(wheel.brakeDust,dry)
   wheel.rollingSpeed=29
-  for(let frame=0;frame<frequency*20;frame++)heat(sim,1/frequency,wheel)
+  wheel.load=0
+  for(let frame=0;frame<frequency;frame++)heat(sim,1/frequency,wheel)
+  assert.equal(wheel.brakeDust,dry)
+  wheel.load=wheel.staticLoad/2
+  for(let frame=0;frame<frequency*10;frame++)heat(sim,1/frequency,wheel)
+  assert(Math.abs(wheel.brakeDust-dry*Math.exp(-0.25))<1e-10)
+  wheel.load=wheel.staticLoad
+  for(let frame=0;frame<frequency*15;frame++)heat(sim,1/frequency,wheel)
   assert(Math.abs(wheel.brakeDust-dry/Math.E)<1e-10)
   wheel.brakeHeat=280000
   for(let frame=0;frame<frequency*4;frame++)heat(sim,1/frequency,wheel)
@@ -64,7 +86,7 @@ for(const car of cars){
   const reference=dustCycle(car,120)
   for(const frequency of [60,240])assert(Math.abs(dustCycle(car,frequency)-reference)<1e-10)
 }
-console.log(`${cars.length} vehicles passed per-wheel brake dust accumulation, reset, stationary hold and moving wet rinse`)
+console.log(`${cars.length} vehicles passed per-wheel brake dust accumulation, reset, stationary hold and load-dependent wet rinse`)
 
 function repeatedBraking(car,frequency,wet){
   const sim=new Drive(path,car,{wet})
@@ -100,6 +122,19 @@ for(const id of [1,12,16,33,39,56])for(const wet of [false,true]){
   }
 }
 console.log(`Six braking cycles and parked cooling at 60, 120 and 240 Hz passed, peak temperature spread ${thermalDifference.toFixed(3)} °C`)
+
+for(const car of cars)for(const wet of [false,true]){
+  const sim=new Drive(path,car,{wet}),wheel=sim.wheels[0],optimum=sim.setup.optimum
+  Object.assign(wheel,{wear:0.42,innerWear:0.42,outerWear:0.42,shoulderBias:0.61,temperature:optimum+2.5,innerTemp:optimum+14,outerTemp:optimum-9})
+  const hotInside=tyreCondition(wheel,optimum,sim.settings)
+  Object.assign(wheel,{innerTemp:optimum-9,outerTemp:optimum+14})
+  const hotOutside=tyreCondition(wheel,optimum,sim.settings)
+  Object.assign(wheel,{temperature:optimum,innerTemp:optimum,outerTemp:optimum})
+  const uniform=tyreCondition(wheel,optimum,sim.settings)
+  assert(uniform>hotOutside&&hotOutside>hotInside,`${car.name} ${wet} ${hotOutside} ${uniform} ${hotInside}`)
+  assert.equal(tyreCondition(wheel,optimum,{...sim.settings,wear:false}),1)
+}
+console.log(`${cars.length*2} inner and outer tread temperatures independently affected wet and dry grip`)
 
 const grandPrix='AU CN JP BH SA US2 IT2 MC ES CA AT GB BE HU NL IT AZ SG US MX BR US3 QA AE'.split(' ')
 const frontPsi=[25.5,26.5,24.5,23,25.5,24.5,24.5,20,26,23.5,22.5,26.5,26.5,22,25,25.5,27,22,24,23.5,25,28,28,23.5]
@@ -235,6 +270,73 @@ for(const car of cars)for(const frequency of [60,120,240])for(const wet of [fals
   assert(Math.abs(sim.steeringTorque)>1e-4)
 }
 console.log(`${cars.length*6} airborne front axle checks passed steering, braking and heat loss then recovery`)
+
+for(const car of cars)for(const frequency of [60,120,240])for(const sign of [-1,1]){
+  const sim=new Drive(path,car,{})
+  sim.speed=sign*22
+  contactPatch(sim,1/frequency,points[0],0,0)
+  const wheel=sim.wheels[0],start=wheel.spin,rate=wheel.rotationRate
+  wheel.bump=0.32
+  sim.speed=sign*15
+  contactPatch(sim,1/frequency,points[0],0,0)
+  assert(!wheel.load&&rate*sign>0&&Math.abs(wheel.rimSpeed)>20)
+  assert(Math.abs(wheel.rotationRate-rate*Math.exp(-0.12/frequency))<1e-8)
+  assert(Math.abs(wheel.spin-start+wheel.rotationRate/frequency)<1e-8)
+  sim.reset()
+  assert(!wheel.rotationRate&&!wheel.spin)
+}
+console.log(`${cars.length*6} airborne wheels retained forward and reverse angular velocity until reset`)
+
+for(const car of cars)for(const frequency of [60,120,240])for(const sign of [-1,1]){
+  const sim=new Drive(path,car,{})
+  sim.speed=sign*22
+  contactPatch(sim,1/frequency,points[0],0,0)
+  const wheel=sim.wheels[2]
+  const free=wheel.rimSpeed*Math.exp(-0.12/frequency)
+  wheel.bump=0.32
+  contactPatch(sim,1/frequency,points[0],0,0,1)
+  const energy=0.5*(wheel.staticLoad/9.81*0.046+6)*(free**2-wheel.rimSpeed**2)
+  assert(!wheel.load&&!wheel.tyreHeat&&!wheel.forceLong&&!wheel.recoveryForce)
+  assert(energy>0&&Math.abs(wheel.brakeHeat/frequency-energy)<1e-8)
+  assert(wheel.rimSpeed*sign>=0)
+}
+console.log(`${cars.length*6} airborne handbrake tests converted wheel rotational energy into brake heat`)
+
+for(const car of cars)for(const frequency of [60,120,240])for(const corner of [0,1])for(const gap of [-8,8]){
+  const sim=new Drive(path,car,{})
+  sim.speed=22
+  const wheel=sim.wheels[corner]
+  wheel.airborne=true
+  wheel.rotationRate=(sim.speed+gap)/wheel.radius
+  const mass=wheel.staticLoad/9.81*0.046+6
+  let dissipated=0,impulse=0
+  for(let step=0;step<frequency/3;step++){
+    contactPatch(sim,1/frequency,points[0],0,0)
+    if(!step)assert(sim.steeringPull*wheel.side*gap<0)
+    const longitudinal=wheel.forceLong+wheel.load*0.0134
+    assert(Math.abs(longitudinal)<=wheel.capacity*sim.setup.longitudinalGrip+1e-6)
+    impulse+=longitudinal/frequency
+    dissipated+=wheel.landingHeat/frequency
+    if(!wheel.landingSlip)break
+  }
+  assert(!wheel.landingSlip&&Math.abs(wheel.rimSpeed-wheel.hubSpeed)<1e-8)
+  assert(Math.abs(dissipated-0.5*mass*gap**2)<1e-6)
+  assert(Math.abs(impulse-mass*gap)<1e-6)
+}
+console.log(`${cars.length*12} wheel touchdown tests balanced slip energy, contact impulse and steering feedback`)
+
+for(const car of cars)for(const frequency of [60,120,240])for(const wet of [false,true]){
+  const sim=new Drive(path,car,{stability:true,wet})
+  Object.assign(sim,{speed:25,steer:0.19,throttle:1})
+  for(const wheel of sim.wheels)Object.assign(wheel,{bump:0.35,slipRatio:0.25,slipAngle:0.2,overspeed:10})
+  contactPatch(sim,1/frequency,points[0],50000,1)
+  assert(!sim.abs&&!sim.tc&&!sim.slip)
+  for(const wheel of sim.wheels){
+    assert(wheel.airborne&&!wheel.abs&&!wheel.tc&&!wheel.slip)
+    assert(!wheel.absRelease&&!wheel.tcRelease&&!wheel.slipRatio&&!wheel.slipAngle&&!wheel.overspeed)
+  }
+}
+console.log(`${cars.length*6} airborne cars suppressed false ABS, traction and tyre slip signals`)
 
 function turnIn(car,wet,temperature,pressure,frequency){
   const sim=new Drive(path,car,{wet})

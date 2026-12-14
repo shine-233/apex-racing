@@ -49,12 +49,9 @@ function warnings(ctx,sim,east,down,size){
   }
 }
 function glint(ctx,width,height){
-  const sheen=ctx.createLinearGradient(0,0,width*0.095,height)
-  sheen.addColorStop(0,'#bcd3e834');sheen.addColorStop(0.42,'#a5bcd811');sheen.addColorStop(0.424,'#7088a307');sheen.addColorStop(1,'#243d5805')
-  ctx.fillStyle=sheen;ctx.fillRect(0,0,width,height)
-  const sky=ctx.createLinearGradient(width*0.55,0,width*0.84,height*0.4)
-  sky.addColorStop(0,'#95b7d600');sky.addColorStop(0.25,'#e1f2ff12');sky.addColorStop(0.27,'#e1f2ff05');sky.addColorStop(0.45,'#e1f2ff12');sky.addColorStop(0.6,'#95b7d600')
-  ctx.fillStyle=sky;ctx.fillRect(0,0,width,height)
+  ctx.save()
+  ctx.lineWidth=Math.max(1,height*0.008);ctx.strokeStyle='#a7c8e826'
+  ctx.strokeRect(0,0,width,height);ctx.restore()
 }
 function routeOutline(ctx,path){
   const bounds=new T.Box3().setFromPoints(path.points),center=bounds.getCenter(new T.Vector3()),size=bounds.getSize(new T.Vector3())
@@ -850,30 +847,30 @@ function electricPanel(car){
 
 function grandPrixPanel(car){
   const accent=car.id===1?'#f9d534':car.id===2?'#ff625a':'#42dfc0'
-  return digitalSurface(800,440,0.024,(ctx,sim,speed)=>{
+  return digitalSurface(800,480,0.024,(ctx,sim,speed)=>{
     const deployed=sim.energy?.driveKW||0,regen=sim.energy?.regenKW||0
     const charge=T.MathUtils.clamp(sim.energy?.soc??0,0,1)
-    ctx.fillStyle='#06090f';ctx.fillRect(0,0,800,440)
+    ctx.fillStyle='#06090f';ctx.fillRect(0,0,800,480)
     ctx.fillStyle='#24303e';ctx.fillRect(0,0,800,78)
     label(ctx,car.name,111,42,52,accent,800,true)
     label(ctx,'L'+sim.lap,326,42,52,light,700)
     label(ctx,clock(sim.time),589,42,62,sim.valid?light:red,700)
-    ctx.fillStyle=sim.rev>0.95?red:accent;ctx.fillRect(12,92,214,232)
-    label(ctx,sim.speed< -0.1?'R':sim.gear,112,214,221,'#040609',900,true)
-    label(ctx,speed,405,178,152,light,800,true)
+    ctx.fillStyle=sim.rev>0.95?red:accent;ctx.fillRect(12,92,214,246)
+    label(ctx,sim.speed< -0.1?'R':sim.gear,112,221,232,'#040609',900,true)
+    label(ctx,speed,407,178,164,light,800,true)
     const open=sim.trim>0.1
     if(open||sim.drsReady){
       ctx.fillStyle=open?'#62ffaa':'#ffdf74';ctx.fillRect(247,244,324,49)
       label(ctx,open?'DRS OPEN':'DRS READY',409,270,41,'#040609',800)
-    }else label(ctx,'km/h',414,270,41,subtle)
-    label(ctx,'ERS',687,131,39,accent)
-    label(ctx,Math.round(charge*100)+'%',687,199,70,light,700)
+    }else label(ctx,'km/h',414,275,49,subtle)
+    label(ctx,'ERS',687,128,46,accent)
+    label(ctx,Math.round(charge*100)+'%',687,201,74,light,700)
     label(ctx,Math.round(regen?-regen:deployed)+' kW',686,274,45,regen?'#64da96':light)
-    ctx.fillStyle='#303845';ctx.fillRect(239,310,544,17)
-    ctx.fillStyle=accent;ctx.fillRect(239,310,544*charge,17)
-    label(ctx,Math.round(sim.rev*car.rpm)+' RPM',204,382,54,light,700)
-    warnings(ctx,sim,609,382,39)
-    glint(ctx,800,440)
+    ctx.fillStyle='#303845';ctx.fillRect(239,317,544,21)
+    ctx.fillStyle=accent;ctx.fillRect(239,317,544*charge,21)
+    label(ctx,Math.round(sim.rev*car.rpm)+' RPM',204,398,64,light,700)
+    warnings(ctx,sim,609,398,45)
+    glint(ctx,800,480)
   })
 }
 

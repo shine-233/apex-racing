@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {reflectionHulls,hullIntersection} from './reflection-hulls.js'
+import {reflectionHulls,hullIntersection,hullPlanes,trafficEnvelope} from './reflection-hulls.js'
 import {coveredSection,deckPlanes,rainfallWind,shelter,sprayWash} from './weather-cover.js'
 import {wetFinish,updateWetFinish} from './vehicle-finish.js'
 import {lampPower} from './scrape.js'
@@ -233,41 +233,100 @@ const probeLighting=`
     uniform vec3 roadCenter,roadNormal,beforeShift,afterShift;
     uniform vec4 barrierFrame,barrierLimits;
     uniform vec2 fenceCoverage,wallTaper;
+    uniform vec3 pavementShape;
     uniform vec4 deckOrigin,deckAxis;
-    uniform vec2 deckSlope;
+    uniform vec3 deckShape;
     uniform vec3 previousEye,latestEye;
     uniform float probeMix,probeResolution,roadBend;
+    ${hullPlanes}
     struct ProbeTraffic{
       vec4 center;
+      vec4 low,high,sumLow,sumHigh,diffLow,diffHigh;
+      vec4 hubs[4],axes[4];
+      vec4 wing;
       vec3 samplePosition;
-      mat3 localFrame,captured;
+      vec4 localFrame,captured;
     };
     uniform ProbeTraffic trafficBefore[2],trafficAfter[2];
     uniform vec3 trafficSize;
+    vec3 turnVector(vec4 rotation,vec3 point){
+      return point+2.*cross(rotation.xyz,cross(rotation.xyz,point)+rotation.w*point);
+    }
     vec4 trafficLookup(vec3 direction,vec3 offset,ProbeTraffic pose,float opaqueDistance,out float depth){
       depth=18.;
       if(pose.center.w<.5)return vec4(0.);
-      vec3 delta=pose.localFrame*(offset-pose.center.xyz);
-      vec3 start=delta/trafficSize;
-      vec3 velocity=pose.localFrame*direction;
-      vec3 ray=velocity/trafficSize;
-      float speed=dot(ray,ray),nearPoint=-dot(start,ray)/speed;
-      if(nearPoint<=0.)return vec4(0.);
-      vec3 side=start+nearPoint*ray;
-      float chord=1.-dot(side,side);
-      if(chord<=0.)return vec4(0.);
-      float travel=nearPoint-sqrt(chord/speed);
+      vec3 delta=turnVector(pose.localFrame,offset-pose.center.xyz);
+      vec3 velocity=turnVector(pose.localFrame,direction);
+      float travel,chord;
+      if(pose.center.w>1.5){
+        vec3 start=delta+vec3(0.,trafficSize.y,0.);
+        vec2 interval=vec2(0.,18.);
+        travel=18.;
+        chord=0.;
+        bool intersects=clipBody(start,velocity,pose.low,pose.high,pose.sumLow,pose.sumHigh,pose.diffLow,pose.diffHigh,interval);
+        if(intersects)intersects=openDeck(start,velocity,pose.wing,pose.high,interval);
+        if(pose.wing.w>0.){
+          vec2 plate=vec2(0.,8.);
+          float edge;
+          if(clipWing(start,velocity,pose.wing,plate,edge)&&plate.x<travel){
+            travel=plate.x;
+            chord=18.*(plate.y-plate.x);
+          }
+        }
+        for(int wheel=0;wheel<4;wheel++){
+          vec4 hub=pose.hubs[wheel];
+          if(hub.w<=0.)continue;
+          vec3 relative=start-hub.xyz;
+          vec3 lateral=relative+velocity*clamp(-dot(relative,velocity),0.,min(travel,opaqueDistance+.03));
+          vec4 axis=pose.axes[wheel];
+          if(intersects&&interval.x<travel)openArch(relative,velocity,axis,hub.w,interval);
+          if(dot(lateral,lateral)>hub.w*hub.w+axis.w*axis.w)continue;
+          vec2 tread=vec2(0.,8.);
+          if(!clipTire(relative,velocity,axis,hub.w,tread)||tread.x>=travel)continue;
+          travel=tread.x;
+          chord=3.*(tread.y-tread.x);
+        }
+        if(intersects&&interval.x<min(interval.y,travel)){
+          travel=interval.x;
+          chord=interval.y-interval.x;
+        }
+      }else{
+        vec3 start=delta/trafficSize;
+        vec3 ray=velocity/trafficSize;
+        float speed=dot(ray,ray),nearPoint=-dot(start,ray)/speed;
+        if(nearPoint<=0.)return vec4(0.);
+        vec3 side=start+nearPoint*ray;
+        chord=1.-dot(side,side);
+        if(chord<=0.)return vec4(0.);
+        travel=nearPoint-sqrt(chord/speed);
+      }
       if(travel<=.04||travel>=min(8.,opaqueDistance+.03))return vec4(0.);
       depth=travel;
       float weight=smoothstep(.0,.24,chord)*smoothstep(.04,.4,travel)*(1.-smoothstep(4.5,8.,travel));
       weight*=smoothstep(-.03,.16,opaqueDistance-travel);
       vec3 hit=delta+velocity*travel;
-      vec3 corrected=normalize(pose.captured*hit+pose.samplePosition);
+      vec3 corrected=normalize(turnVector(pose.captured,hit)+pose.samplePosition);
       return vec4(corrected,weight);
     }
     vec4 probeLookup(vec3 direction,vec3 offset,vec3 shift,vec3 eye,float roughness,ProbeTraffic poses[2]){
       float down=-dot(direction,roadNormal);
-      float travel=clamp(dot(offset,roadNormal)/max(.02,down),.1,18.);
+      float heightAbove=dot(offset,roadNormal);
+      float travel=clamp(heightAbove/max(.02,down),.1,18.);
+      if(down>.02&&travel<15.&&dot(pavementShape,pavementShape)>1.e-10){
+        vec2 forward=vec2(barrierFrame.y,-barrierFrame.x);
+        vec2 start=vec2(dot(offset.xz,forward),dot(offset.xz,barrierFrame.xy));
+        vec2 rate=vec2(dot(direction.xz,forward),dot(direction.xz,barrierFrame.xy));
+        float grade=dot(start,pavementShape.xy)+pavementShape.z;
+        float change=dot(rate,pavementShape.xy);
+        float clearance=heightAbove-start.x*grade;
+        float descent=down+rate.x*grade+start.x*change;
+        float curvature=rate.x*change;
+        float discriminant=descent*descent+4.*curvature*clearance;
+        float root=2.*clearance/max(.001,descent+sqrt(max(0.,discriminant)));
+        float weight=smoothstep(.02,.09,down)*(1.-smoothstep(8.,15.,travel));
+        float distance=mix(18.,clamp(root,.1,18.),smoothstep(-.002,.001,discriminant));
+        travel=mix(travel,distance,weight);
+      }
       float opaqueDistance=down>.02?travel:18.;
       vec3 correction=offset-roadNormal*1.05+shift;
       vec3 ground=normalize(direction*travel+correction);
@@ -283,24 +342,43 @@ const probeLighting=`
       if(deckOrigin.w>0.&&direction.y>.1){
         vec2 sideways=vec2(-deckAxis.y,deckAxis.x);
         vec3 source=roadCenter-deckOrigin.xyz+offset;
-        float distanceUp;
+        float distanceUp,edge;
         if(deckAxis.w<0.){
           vec2 start=vec2(dot(source.xz,sideways),source.y);
           vec2 rate=vec2(dot(direction.xz,sideways),direction.y);
           float speed=dot(rate,rate),approach=dot(start,rate);
           float discriminant=approach*approach-speed*(dot(start,start)-deckAxis.z*deckAxis.z);
           distanceUp=discriminant>0.?(sqrt(max(0.,discriminant))-approach)/speed:0.;
+          float along=abs(dot(source.xz+direction.xz*distanceUp,deckAxis.xy));
+          edge=min(deckOrigin.w-along,source.y+direction.y*distanceUp-.474*deckAxis.z);
+        }else if(deckShape.z>0.){
+          vec2 base=vec2(dot(source.xz,deckAxis.xy),dot(source.xz,sideways));
+          vec2 rate=vec2(dot(direction.xz,deckAxis.xy),dot(direction.xz,sideways));
+          float extent=deckOrigin.w;
+          if(deckAxis.w>0.){
+            float entry=base.x-rate.x*(source.y+deckShape.z)/direction.y;
+            float side=abs(entry)<deckAxis.w?sign(rate.x):sign(entry);
+            if(side==0.)side=1.;
+            base.x-=side*.5*(extent+deckAxis.w);
+            extent=.5*(extent-deckAxis.w);
+          }
+          vec2 grade=deckShape.xy,cosine=inversesqrt(1.+grade*grade);
+          float scale=cosine.x*cosine.y;
+          vec3 start=vec3((base+source.y*grade)*cosine,(source.y-dot(base,grade))*scale);
+          vec3 velocity=vec3((rate+direction.y*grade)*cosine,(direction.y-dot(rate,grade))*scale);
+          vec3 inverse=mix(vec3(-1.),vec3(1.),step(vec3(0.),velocity))/max(abs(velocity),vec3(.00001));
+          vec3 center=-start*inverse,radius=abs(inverse)*vec3(extent,deckAxis.z,deckShape.z);
+          vec3 nearFace=center-radius,farFace=center+radius;
+          distanceUp=max(max(nearFace.x,nearFace.y),nearFace.z);
+          edge=min(min(farFace.x,farFace.y),farFace.z)-distanceUp;
         }else{
-          float climb=direction.y-dot(direction.xz,deckSlope);
-          distanceUp=(dot(source.xz,deckSlope)-source.y)/max(.001,climb);
+          distanceUp=-source.y/direction.y;
+          vec2 local=source.xz+direction.xz*distanceUp;
+          float along=abs(dot(local,deckAxis.xy));
+          edge=min(deckOrigin.w-along,deckAxis.z-abs(dot(local,sideways)));
+          if(deckAxis.w>0.)edge=min(edge,along-deckAxis.w);
         }
         vec3 hit=offset+direction*distanceUp;
-        vec2 local=roadCenter.xz-deckOrigin.xz+hit.xz;
-        float along=abs(dot(local,deckAxis.xy));
-        float across=abs(dot(local,sideways));
-        float edge=min(deckOrigin.w-along,deckAxis.z-across);
-        if(deckAxis.w>0.)edge=min(edge,along-deckAxis.w);
-        if(deckAxis.w<0.)edge=min(edge,source.y+direction.y*distanceUp-.474*deckAxis.z);
         float contact=smoothstep(-.42,.18,edge)*smoothstep(.1,.4,direction.y);
         contact*=smoothstep(.1,1.,distanceUp)*(1.-smoothstep(16.,24.,distanceUp));
         vec3 shiftEye=roadCenter-eye;
@@ -378,9 +456,44 @@ const probeLighting=`
 const probeCallbacks=new WeakMap()
 const roadCaptures=new WeakMap()
 
+function slabThickness(id,depth){
+  if(depth===4)return .71
+  if(id==='IT'&&depth===15)return .93
+  if(id==='CA')return .88
+  if(id==='CN')return .59
+  if(id==='AE')return .42
+  if(id==='SG')return .49
+  if(id==='US2')return 1.03
+  if(id==='US9')return depth===3.92?.48:.42
+  if(id==='US5')return depth===7.35?1.34:.27
+  return 0
+}
+
 function trafficPose(){
-  return {center:new T.Vector4(0,0,0,0),samplePosition:new T.Vector3(),localFrame:new T.Matrix3(),captured:new T.Matrix3(),
-    origin:new T.Vector3(),reference:new T.Quaternion(),rival:null}
+  return {center:new T.Vector4(0,0,0,0),samplePosition:new T.Vector3(),localFrame:new T.Quaternion(),captured:new T.Quaternion(),
+    low:new T.Vector4(),high:new T.Vector4(),sumLow:new T.Vector4(),sumHigh:new T.Vector4(),diffLow:new T.Vector4(),diffHigh:new T.Vector4(),
+    hubs:Array.from({length:4},()=>new T.Vector4(0,0,0,0)),axes:Array.from({length:4},()=>new T.Vector4()),wing:new T.Vector4(0,0,0,0),
+    origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4()}
+}
+
+function componentMotion(pose,ahead,end,store=false){
+  const hull=pose?.envelope
+  if(!hull)return false
+  const hinge=hull.wing?.hinge
+  if(hinge&&(store||ahead>-end)){
+    if(store){
+      pose.deployed=hinge.visible
+      pose.wingAngle=hinge.rotation.x
+      pose.wingHeight=hinge.position.y
+    }else if(hinge.visible!==pose.deployed||hinge.visible&&(
+      Math.abs(hinge.rotation.x-pose.wingAngle)>.12||Math.abs(hinge.position.y-pose.wingHeight)>.045))return true
+  }
+  for(let index=0;index<hull.wheels.length;index++){
+    const pivot=hull.wheels[index].axle.parent
+    if(store)pose.steering.setComponent(index,pivot.rotation.y)
+    else if((pivot.position.z<0?ahead<end:ahead>-end)&&Math.abs(pivot.rotation.y-pose.steering.getComponent(index))>.15)return true
+  }
+  return false
 }
 
 function restoreProbe(surface){
@@ -390,12 +503,46 @@ function restoreProbe(surface){
   if(surface.customProgramCacheKey===layer.cacheKey)surface.customProgramCacheKey=layer.key
 }
 
-function barrierTaper(target,path,progress,bend,left,right){
+function pavementFit(shape,road,behind,before,after,ahead,phase,lateral,twist){
+  let firstDistance,firstSlope
+  for(let side=0;side<2;side++){
+    const start=side?after:behind,end=side?ahead:before
+    const east=T.MathUtils.lerp(start.x,end.x,phase)-road.x+lateral*(T.MathUtils.lerp(start.rx,end.rx,phase)-road.rx)
+    const south=T.MathUtils.lerp(start.z,end.z,phase)-road.z+lateral*(T.MathUtils.lerp(start.rz,end.rz,phase)-road.rz)
+    const along=east*road.rz-south*road.rx,across=east*road.rx+south*road.rz
+    if(!(side?along>1:along< -1))return
+    const rise=T.MathUtils.lerp(start.y,end.y,phase)-road.y-lateral*(T.MathUtils.lerp(start.bank,end.bank,phase)-road.bank)
+    const slope=(rise+road.bank*across)/along-road.grade/Math.sqrt(Math.max(.25,1-road.grade*road.grade))-twist*across
+    if(!Number.isFinite(slope))return
+    if(!side){firstDistance=along;firstSlope=slope;continue}
+    const curve=(slope-firstSlope)/(along-firstDistance)
+    shape.set(curve,twist,slope-curve*along)
+  }
+}
+
+function localRoadShape(target,shape,path,progress,bend,left,right,lateral,normalY,road){
   target.set(0,0)
+  shape.set(0,0,0)
   if(!path?.points||!Number.isFinite(progress)||!path.count||!path.step)return
   const station=progress/path.step,index=Math.floor(station),phase=station-index
   const before=path.get(index-1),start=path.get(index),end=path.get(index+1),after=path.get(index+2)
   if(!before||!start||!end||!after)return
+  if(Number.isFinite(before.grade+start.grade+end.grade+after.grade+before.bank+start.bank+end.bank+after.bank)){
+    const gradient=T.MathUtils.lerp(start.grade,end.grade,phase)
+    const bank=T.MathUtils.lerp(start.bank,end.bank,phase)
+    const gradeRate=T.MathUtils.lerp(end.grade-before.grade,after.grade-start.grade,phase)/(2*path.step)
+    const bankRate=T.MathUtils.lerp(end.bank-before.bank,after.bank-start.bank,phase)/(2*path.step)
+    const horizontal=Math.sqrt(Math.max(.25,1-gradient*gradient))
+    const scale=Math.max(.45,horizontal-bend*lateral)
+    const twist=(gradient*bend/horizontal-bankRate)/scale
+    const curve=(gradeRate/(horizontal*horizontal)+bank*bend*scale)/(2*scale*scale)
+    shape.set(curve,twist,twist*lateral)
+    if(Number.isFinite(road.x+road.y+road.z)){
+      const behind=path.get(index-2),ahead=path.get(index+3)
+      if(behind&&ahead)pavementFit(shape,road,behind,before,after,ahead,phase,lateral,twist)
+    }
+    shape.set(T.MathUtils.clamp(shape.x,-.025,.025),T.MathUtils.clamp(shape.y,-.03,.03),T.MathUtils.clamp(shape.z,-.18,.18)).multiplyScalar(normalY)
+  }
   for(const side of [-1,1]){
     const field=side<0?'wallInsetLeft':'wallInsetRight'
     const incoming=(end.width??path.track.width)-(end[field]??0)-(before.width??path.track.width)+(before[field]??0)
@@ -405,20 +552,21 @@ function barrierTaper(target,path,progress,bend,left,right){
   }
 }
 
-export function paintProbe(renderer,rig,quality){
+export function paintProbe(renderer,rig,quality,opponents=[]){
   const resolution=quality>=2?256:128
   const targets=[],camera=new T.CubeCamera(.32,420,null),last=new T.Vector3(),lastNormal=new T.Vector3()
   const previousPosition=new T.Vector3(),frameNormal=new T.Vector3()
-  const deckOrigin=new T.Vector4(0,0,0,0),deckAxis=new T.Vector4(),deckSlope=new T.Vector2()
+  const deckOrigin=new T.Vector4(0,0,0,0),deckAxis=new T.Vector4(),deckShape=new T.Vector3()
   const deckStart=new T.Vector4(),deckEnd=new T.Vector4(),deckBounds=new T.Vector4()
   let deckSection=null,deckPath=null
   const traffic=[],relative=new T.Vector3()
   const alignment={},angles=new T.Euler(),basis=new T.Matrix4(),orientation=new T.Quaternion(),lean=new T.Quaternion(),lift=new T.Vector3()
+  const wheelFrame=new T.Matrix4(),wheelAxis=new T.Vector3()
   const surfaces=new Map()
   const uniforms={probeBefore:{value:null},probeAfter:{value:null},probeMix:{value:1},probeResolution:{value:resolution},
     roadCenter:{value:new T.Vector3()},roadNormal:{value:new T.Vector3()},barrierFrame:{value:new T.Vector4()},
-    deckOrigin:{value:deckOrigin},deckAxis:{value:deckAxis},deckSlope:{value:deckSlope},previousEye:{value:new T.Vector3()},latestEye:{value:new T.Vector3()},
-    barrierLimits:{value:new T.Vector4(1.02,1.02,4.54,0)},fenceCoverage:{value:new T.Vector2(1,1)},roadBend:{value:0},wallTaper:{value:new T.Vector2()},
+    deckOrigin:{value:deckOrigin},deckAxis:{value:deckAxis},deckShape:{value:deckShape},previousEye:{value:new T.Vector3()},latestEye:{value:new T.Vector3()},
+    barrierLimits:{value:new T.Vector4(1.02,1.02,4.54,0)},fenceCoverage:{value:new T.Vector2(1,1)},roadBend:{value:0},wallTaper:{value:new T.Vector2()},pavementShape:{value:new T.Vector3()},
     trafficBefore:{value:[trafficPose(),trafficPose()]},trafficAfter:{value:[trafficPose(),trafficPose()]},trafficSize:{value:new T.Vector3()},
     beforeShift:{value:new T.Vector3()},afterShift:{value:new T.Vector3()}}
   let timestamp=-Infinity,lastUpdate=-Infinity,duration=1,activeIndex=-1,disposed=false,covered=null,lastClock=null
@@ -447,7 +595,7 @@ export function paintProbe(renderer,rig,quality){
       Object.assign(shader.uniforms,uniforms)
       shader.fragmentShader=shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>',probeLighting)
     }
-    layer.signature=cache+'-local-probe-v8'
+    layer.signature=cache+'-local-probe-v9'
     layer.cacheKey=()=>layer.active?layer.signature:cache
     probeCallbacks.set(layer.inject,layer)
     surface.onBeforeCompile=layer.inject
@@ -468,7 +616,7 @@ export function paintProbe(renderer,rig,quality){
     const {road,heading=0,side}=rival
     if(!road||!Number.isFinite(side)||!rivals?.includes(rival)){
       pose.center.w=0
-      pose.rival=null
+      pose.rival=pose.envelope=null
       return
     }
     if(!rivalOffset(road,side,position)){
@@ -486,20 +634,34 @@ export function paintProbe(renderer,rig,quality){
     relative.add(lift.applyQuaternion(orientation))
     orientation.multiply(lean)
     if(store){
+      const hull=trafficEnvelope(opponents[rivals.indexOf(rival)],pose.wing)
+      pose.envelope=hull
+      if(hull){
+        componentMotion(pose,0,0,true)
+        for(const field of ['low','high','sumLow','sumHigh','diffLow','diffHigh'])pose[field].copy(hull[field])
+        basis.copy(hull.rig.body.matrixWorld).invert()
+        for(let index=0;index<4;index++){
+          const wheel=hull.wheels[index],hub=pose.hubs[index]
+          if(!wheel||!wheel.axle.parent.visible||!wheel.axle.visible){hub.w=0;continue}
+          wheelFrame.multiplyMatrices(basis,wheel.axle.matrixWorld)
+          wheelAxis.setFromMatrixColumn(wheelFrame,0).normalize()
+          pose.axes[index].set(wheelAxis.x,wheelAxis.y,wheelAxis.z,wheel.halfWidth)
+          const coordinates=wheelFrame.elements
+          hub.set(coordinates[12],coordinates[13],coordinates[14],wheel.radius)
+        }
+      }
       pose.origin.copy(relative)
-      pose.reference.copy(orientation)
+      pose.captured.copy(orientation)
       pose.samplePosition.copy(relative).addScaledVector(frameNormal,-1.05)
-      pose.captured.setFromMatrix4(basis.makeRotationFromQuaternion(orientation))
-      pose.localFrame.copy(pose.captured).transpose()
     }else{
-      const cosine=orientation.dot(pose.reference)
+      const cosine=orientation.dot(pose.captured)
       const turn=4*uniforms.trafficSize.value.z**2*Math.max(0,1-cosine*cosine)
       const fade=T.MathUtils.smoothstep(Math.max(relative.distanceToSquared(pose.origin),turn),.16,1.96)
       relative.lerp(pose.origin,fade)
-      orientation.slerp(pose.reference,fade)
-      pose.localFrame.setFromMatrix4(basis.makeRotationFromQuaternion(orientation)).transpose()
+      orientation.slerp(pose.captured,fade)
     }
-    pose.center.set(relative.x,relative.y,relative.z,1)
+    pose.localFrame.copy(orientation).conjugate()
+    pose.center.set(relative.x,relative.y,relative.z,pose.envelope?2:1)
   }
   function trafficChanged(sim,position,store=false){
     const rivals=sim?.rivals
@@ -510,6 +672,7 @@ export function paintProbe(renderer,rig,quality){
     if(store){
       primary.center.w=secondary.center.w=0
       primary.rival=secondary.rival=null
+      primary.envelope=secondary.envelope=null
       if(sim?.car)uniforms.trafficSize.value.set((sim.car.width??1.9)*.55,(sim.car.height??1.31)*.51,(sim.car.length??4.4)*.54)
     }
     if(!store)for(const sample of traffic){
@@ -549,6 +712,8 @@ export function paintProbe(renderer,rig,quality){
         sample.yaw=yaw
         sample.tailLit=tailLit
         sample.damaged=Boolean(damage?.total)
+        sample.leftDent=damage?.left??0
+        sample.rightDent=damage?.right??0
         sample.leftTail=lampPower(damage,-1)
         sample.rightTail=lampPower(damage,1)
         sample.leftHead=lampPower(damage,-1,true)
@@ -558,11 +723,18 @@ export function paintProbe(renderer,rig,quality){
         const end=(sim.car?.length??4.4)*.5
         const turn=2*end*Math.sin((yaw-lastSample.yaw)*.5)
         if(Math.abs(turn)>.48)return true
-        const damaged=!formula&&(damage?.total||lastSample.damaged)
-        if(lastSample.tailLit!==tailLit||damaged){
+        const damaged=damage?.total||lastSample.damaged
+        const tracked=primary.rival===rivals[index]?primary:secondary.rival===rivals[index]?secondary:null
+        if(lastSample.tailLit!==tailLit||damaged||tracked?.envelope){
           const ahead=relative.x*Math.sin(yaw)-relative.z*Math.cos(yaw)
+          if(nearby&&componentMotion(tracked,ahead,end))return true
+          if(tracked?.envelope&&damaged&&Math.abs(ahead)<=end){
+            const left=relative.x*Math.cos(yaw)+relative.z*Math.sin(yaw)>0
+            const dent=left?(damage?.left??0)-lastSample.leftDent:(damage?.right??0)-lastSample.rightDent
+            if(Math.abs(dent)>.12)return true
+          }
           if(ahead>end&&lastSample.tailLit!==tailLit)return true
-          if(damaged&&Math.abs(ahead)>end){
+          if(!formula&&damaged&&Math.abs(ahead)>end){
             const front=ahead<0
             const left=front?lastSample.leftHead:lastSample.leftTail
             const right=front?lastSample.rightHead:lastSample.rightTail
@@ -597,16 +769,20 @@ export function paintProbe(renderer,rig,quality){
       if(Number.isFinite(height)){
         const id=deckPath.track.id
         if(id==='JP'){
-          deckOrigin.set(deckEnd.x,height,deckEnd.y,deckEnd.w)
-          deckAxis.set(deckStart.z,deckStart.w,deckBounds.w,0)
-          deckSlope.set(-deckStart.w,deckStart.z).multiplyScalar(deckEnd.z)
+          const depth=.48/Math.hypot(1,deckEnd.z),shift=depth*deckEnd.z
+          deckOrigin.set(deckEnd.x-deckStart.w*shift,deckBounds.z-depth,deckEnd.y+deckStart.z*shift,deckEnd.w)
+          deckAxis.set(deckStart.z,deckStart.w,deckBounds.w+3,0)
+          deckShape.set(0,deckEnd.z,.28)
         }else{
           const banking=id==='IT'&&section[1]===15
-          const extent=section[1]===4?1.54:id==='CN'?10.76:banking?7.255*Math.cos(.046):id==='US5'&&section[1]===7.35?3.17:section[1]*.5
+          const extent=section[1]===4?1.54:id==='CN'?10.76:banking?7.255:id==='US5'&&section[1]===7.35?3.17:section[1]*.5
           const gap=id==='SG'?.605:id==='US2'?.88:id==='FR'?-1:0
-          deckOrigin.set((deckStart.x+deckEnd.x)*.5,height,(deckStart.y+deckEnd.y)*.5,extent)
-          deckAxis.set(deckStart.z,deckStart.w,deckBounds.w,gap)
-          deckSlope.set(deckStart.z,deckStart.w).multiplyScalar(banking?Math.tan(.046):0)
+          const halfDepth=slabThickness(id,section[1])*.5
+          const halfSpan=deckBounds.w+(id==='US9'?(section[1]===3.92?.12:.17):banking?-.45:0)
+          const level=banking?height+halfDepth/Math.cos(.046):height+halfDepth
+          deckOrigin.set((deckStart.x+deckEnd.x)*.5,level,(deckStart.y+deckEnd.y)*.5,extent)
+          deckAxis.set(deckStart.z,deckStart.w,halfSpan,gap)
+          deckShape.set(banking?Math.tan(.046):0,0,halfDepth)
         }
       }else deckOrigin.w=0
     }
@@ -628,10 +804,13 @@ export function paintProbe(renderer,rig,quality){
       const left=road.wallInsetLeft??0,right=road.wallInsetRight??0
       const halfWidth=road.width+5.52-(tunnel?1.475:oval?.075:0)-(left+right)*.5
       const bend=T.MathUtils.clamp(road.curve??0,-.09,.09)
-      barrierTaper(uniforms.wallTaper.value,sim.path,sim.progress,bend,road.width+5.52-left,road.width+5.52-right)
+      localRoadShape(uniforms.wallTaper.value,uniforms.pavementShape.value,sim.path,sim.progress,bend,road.width+5.52-left,road.width+5.52-right,sim.side,frameNormal.y,road)
       uniforms.roadBend.value=bend/Math.max(.25,1.-bend*(left-right)*.5)
       uniforms.barrierFrame.value.set(road.rx,road.rz,sim.side+(right-left)*.5,halfWidth)
-    }else if(!force)uniforms.barrierFrame.value.set(0,0,0,0)
+    }else if(!force){
+      uniforms.barrierFrame.value.set(0,0,0,0)
+      uniforms.pavementShape.value.set(0,0,0)
+    }
     const barrier=uniforms.barrierFrame.value
     const clearance=barrier.w>0?barrier.w-Math.abs(barrier.z):Infinity
     const nearWall=clearance<4.8&&Math.abs(clearance-lastClearance)>.95
@@ -710,8 +889,10 @@ export function paintProbe(renderer,rig,quality){
     invalidate()
     capture.scene=null
     deckSection=deckPath=null;deckOrigin.w=0
-    for(const pose of uniforms.trafficBefore.value)pose.rival=null
-    for(const pose of uniforms.trafficAfter.value)pose.rival=null
+    for(const capture of [uniforms.trafficBefore,uniforms.trafficAfter])for(const pose of capture.value){
+      pose.rival=pose.envelope=null
+      pose.center.w=0
+    }
     for(const [surface,layer] of surfaces){
       layer.active=false
       surface.dispose();surface.needsUpdate=true
@@ -725,7 +906,7 @@ export function paintProbe(renderer,rig,quality){
   return {update,dispose(){
     if(disposed)return
     renderer.domElement.removeEventListener('webglcontextrestored',invalidate)
-    release();disposed=true
+    release();opponents=[];disposed=true
   }}
 }
 
@@ -974,6 +1155,17 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     #endif
     #ifdef WALL_COUNT
       #ifdef RIBBED_DECK
+      void slabFace(float row,float slope,float extent,float gap,float thickness,float blur,inout float rise,inout float edge,inout vec3 panel){
+        if(edge>=0.)return;
+        float position=(row+slope*rise)*(slope<0.?-1.:1.);
+        float distance=position< -extent?-extent-position:gap-position;
+        if(distance<=0.)return;
+        float reach=abs(slope)*thickness;
+        if(distance>reach+blur)return;
+        edge=max(edge,reach-distance);
+        rise+=min(thickness,distance/max(.00001,abs(slope)));
+        panel*=mix(1.,.61,smoothstep(0.,blur,distance));
+      }
       void girderRow(float offset,float slope,float pitch,float count,float width,float bottom,float top,float blur,float tone,inout vec3 contact){
         float speed=max(abs(slope),.00001);
         float start=(offset+slope*bottom)*(slope<0.?-1.:1.);
@@ -1066,6 +1258,8 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         const float maxRise=3.42,overhang=.3;
         #elif defined(GLEN_BRIDGE)
         const float maxRise=4.822,overhang=.16;
+        #elif defined(SHEARES_BRIDGE)
+        const float maxRise=2.795,overhang=0.;
         #else
         const float maxRise=2.755,overhang=0.;
         #endif
@@ -1092,11 +1286,22 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         #elif defined(SUZUKA_CROSSING)
         float slabRise=1.395;
         float spacing=(crossingDeck.w-.48)*.25;
+        float deckLength=(dot(hit-crossingDeck.xy,across)+grade*(origin.y+ray.y*travel-wallFrame.z))*pitchScale;
+        float deckRate=(dot(ray.xz,across)+grade*ray.y)*pitchScale/climb;
         girderRow(row,slope,spacing,4.,.069,0.,slabRise,spread,.75,contact);
         girderRow(row,slope,spacing,4.,.255,.0065,.0955,spread,1.,contact);
         girderRow(row,slope,spacing,4.,.255,1.2915,1.3805,spread,1.,contact);
-        float deckEdge=crossingDeck.w-abs(row+slope*slabRise);
+        contact.y=min(contact.y,wallFrame.w-abs(deckLength+deckRate*contact.x));
+        if(contact.y< -spread)contact.x=maxRise+1.;
+        vec2 local=vec2(row,deckLength),velocity=vec2(slope,deckRate);
+        vec2 inverse=mix(vec2(-1.),vec2(1.),step(vec2(0.),velocity))/max(abs(velocity),vec2(.00001));
+        vec2 interval=-local*inverse,radius=vec2(crossingDeck.w,wallFrame.w+3.)*abs(inverse);
+        vec2 start=interval-radius,end=interval+radius;
+        slabRise=max(slabRise,max(start.x,start.y));
+        float deckEdge=min(min(end.x-slabRise,end.y-slabRise),1.955-slabRise);
+        if(deckEdge< -spread)slabRise=maxRise+1.;
         vec3 panel=vec3(.065,.069,.064),beam=vec3(.042,.067,.058);
+        if(slabRise>1.395)panel*=.74;
         #elif defined(MONTEREY_BRIDGE)
         bool paddock=abs(span-3.92)<.02,road=span>5.;
         float halfSpan=.5*span;
@@ -1126,6 +1331,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         }
         if(!paddock)girderRow(row+halfSpan+.18,slope,1.,0.,.105,road?.68:.75,road?2.2:3.07,spread,road?.82:2.87,contact);
         float deckEdge=halfSpan-abs(row+slope*slabRise);
+        slabFace(row,slope,halfSpan,0.,paddock?.48:.42,spread,slabRise,deckEdge,panel);
         if(deckEdge< -spread)slabRise=maxRise+1.;
         if(contact.x>slabRise)contact.y=-1.;
         #elif defined(GLEN_BRIDGE)
@@ -1154,6 +1360,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
           girderRow(row,slope,1.,0.,3.675,4.482,4.822,spread,3.31,contact);
         }
         float deckEdge=(truss?1.8:3.17)-abs(row+slope*slabRise);
+        if(truss)slabFace(row,slope,1.8,0.,.27,spread,slabRise,deckEdge,panel);
         if(deckEdge< -spread)slabRise=maxRise+1.;
         if(contact.x>=slabRise)contact.y=-1.;
         #elif defined(QUEBEC_BRIDGE)
@@ -1161,6 +1368,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         girderRow(row,slope,1.71,4.,.29,0.,slabRise,spread,1.,contact);
         float deckEdge=7.45-abs(row+slope*slabRise);
         vec3 panel=vec3(.095,.104,.115),beam=vec3(.03,.042,.057);
+        slabFace(row,slope,7.45,0.,.88,spread,slabRise,deckEdge,panel);
         #elif defined(SHANGHAI_GALLERY)
         float slabRise=2.045;
         float spanHalf=wallFrame.w-3.5;
@@ -1179,11 +1387,13 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         if(abs(row+slope*1.595)<10.215)girderRow(lateral,crossSlope,spanHalf/14.,15.,.081,1.595,slabRise,spread,.22,contact);
         float deckEdge=10.76-abs(row+slope*slabRise);
         vec3 panel=vec3(.16,.18,.2),beam=vec3(.24,.26,.275);
+        slabFace(row,slope,10.76,0.,.59,spread,slabRise,deckEdge,panel);
         #elif defined(MARINA_BRIDGE)
         float slabRise=.065;
         if(abs(lateral)<wallFrame.w-.5)girderRow(row,slope,1.36,4.,.125,0.,slabRise,spread,1.,contact);
         float deckEdge=6.7-abs(row+slope*slabRise);
         vec3 panel=vec3(.21,.224,.252),beam=vec3(.046,.057,.079);
+        slabFace(row,slope,6.7,0.,.42,spread,slabRise,deckEdge,panel);
         #elif defined(SHEARES_BRIDGE)
         float slabRise=2.305;
         for(int side=0;side<2;side++){
@@ -1194,6 +1404,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         }
         float deckEdge=8.355-abs(abs(row+slope*slabRise)-8.96);
         vec3 panel=vec3(.148,.143,.132),beam=vec3(.086,.082,.073);
+        slabFace(row,slope,17.315,.605,.49,spread,slabRise,deckEdge,panel);
         #else
         float slabRise=1.265;
         for(int side=0;side<2;side++){
@@ -1204,16 +1415,17 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         }
         float deckEdge=9.86-abs(abs(row+slope*slabRise)-10.74);
         vec3 panel=vec3(.085,.082,.073),beam=vec3(.134,.134,.118);
+        slabFace(row,slope,20.6,.88,1.03,spread,slabRise,deckEdge,panel);
         #endif
         float rise=min(contact.x,slabRise);
         travel+=rise/climb;
         if(travel>=nearest)return;
         #ifdef SUZUKA_CROSSING
-        lateral=(dot(origin.xz+ray.xz*travel-crossingDeck.xy,across)+grade*(origin.y+ray.y*travel-wallFrame.z))*pitchScale;
+        edge=max(deckEdge,contact.y);
         #else
         lateral+=rise*dot(ray.xz,across)/climb;
-        #endif
         edge=min(max(deckEdge,contact.y),wallFrame.w-abs(lateral));
+        #endif
         #elif !defined(ARCH_BRIDGE)
         float row=forward-.5*span;
         vec3 crossing=footbridgeHit(row,dot(ray.xz,rainEntrance.zw)/ray.y,spread);
@@ -1246,14 +1458,24 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         float code=wallBends[slot/4][slot%4];
         return (vec2(mod(code,4096.),floor(code/4096.))-2048.)/1024.;
       }
-      void crestLimit(vec3 left,vec3 right,vec3 origin,vec3 ray,vec2 perpendicular,float horizontalScale,inout float nearest){
+      void crestLimit(vec3 left,vec3 right,vec3 origin,vec3 ray,vec2 perpendicular,float horizontalScale,inout vec2 previous,inout float nearest){
         float nearSide=dot(left.xz-origin.xz,perpendicular);
         float farSide=dot(right.xz-origin.xz,perpendicular);
-        if(nearSide*farSide>=0.)return;
+        if(nearSide*farSide>=0.){previous.x=-1.;return;}
         vec3 pavement=mix(left,right,nearSide/(nearSide-farSide));
         float travel=dot(pavement.xz-origin.xz,ray.xz)*horizontalScale;
-        float clearance=origin.y+travel*ray.y-pavement.y;
-        if(travel>.4&&travel<nearest&&clearance<-.035&&clearance> -2.5)nearest=travel;
+        float clearance=origin.y+travel*ray.y-pavement.y+.035;
+        vec2 current=vec2(travel,clearance);
+        if(previous.x>.0&&travel>.0&&abs(previous.x-travel)<9.){
+          vec2 start=previous.x<travel?previous:current;
+          vec2 end=previous.x<travel?current:previous;
+          if(start.y>=0.&&end.y<0.&&end.y> -2.465&&start.x<nearest){
+            float contact=mix(start.x,end.x,start.y/(start.y-end.y));
+            if(contact>.4)nearest=min(nearest,contact);
+          }
+        }
+        if(travel>.4&&travel<nearest&&clearance<0.&&clearance> -2.465)nearest=travel;
+        previous=current;
       }
     #endif
     vec3 geometricReflection(vec3 origin,vec3 ray,vec3 base,float strength,float limit,float water,vec3 pavementNormal){
@@ -1272,15 +1494,16 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         vec2 perpendicular=vec2(-worldRay.z,worldRay.x);
         float horizontalScale=1./max(.00001,dot(worldRay.xz,worldRay.xz));
         if(worldRay.y<.38){
+          vec2 previous=vec2(-1.);
           for(int section=0;section<WALL_COUNT;section++){
             vec4 left=wallSegments[section],right=wallSegments[section+WALL_COUNT+1];
-            if(section>0)crestLimit(left.xyz,right.xyz,worldOrigin,worldRay,perpendicular,horizontalScale,nearest);
-            if(max(left.w,right.w)>.012){
+            if(section>0)crestLimit(left.xyz,right.xyz,worldOrigin,worldRay,perpendicular,horizontalScale,previous,nearest);
+            if(max(abs(left.w),abs(right.w))>.012){
               vec3 middleLeft=(left.xyz+wallSegments[section+1].xyz)*.5;
               vec3 middleRight=(right.xyz+wallSegments[section+WALL_COUNT+2].xyz)*.5;
               middleLeft.xz+=wallBend(section);middleRight.xz+=wallBend(section+WALL_COUNT);
               middleLeft.y+=left.w;middleRight.y+=right.w;
-              crestLimit(middleLeft,middleRight,worldOrigin,worldRay,perpendicular,horizontalScale,nearest);
+              crestLimit(middleLeft,middleRight,worldOrigin,worldRay,perpendicular,horizontalScale,previous,nearest);
             }
           }
         }

@@ -230,7 +230,10 @@ export function articulatedSuspension(body,car,metal){
     return {attach,finish,flex}
   }
   body.userData.suspension={uprights,update,frame}
-  if(body.userData.bonnet)body.userData.bonnet.frontSuspension=[[],[]]
+  if(body.userData.bonnet){
+    body.userData.bonnet.frontSuspension=[[],[]]
+    body.userData.bonnet.frontUprights=uprights
+  }
   return corner
 }
 
@@ -486,9 +489,10 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     for(const extent of [0.145,0.318,0.521])panel(black,side*extent,[[1.515,0.073],[1.78,0.154],[2.26,0.262],[2.26,0.097],[2.122,0.055],[1.591,0.042]])
     const anchor=[side*0.227,0.556,-0.43],support=[side*0.525,0.66,-0.432]
     const mirror=[side*0.561,0.658,-0.428],lens=[side*0.561,0.657,-0.369]
-    mirrorMount(body,side,anchor,mirror,lens,0.095,0.029,{support,exponent:0.584})
+    const brace=[[side*0.645,peak-0.041,inlet+0.067],[side*0.602,0.65,-0.428]]
+    mirrorMount(body,side,anchor,mirror,lens,0.095,0.029,{support,brace,exponent:0.584})
     rod(carbon,anchor,support,0.012,0.025)
-    rod(carbon,[side*0.645,peak-0.041,inlet+0.067],[side*0.602,0.65,-0.428],0.008,0.018)
+    rod(carbon,...brace,0.008,0.018)
     const outer=(angle,scale,depth)=>{
       const power=value=>Math.sign(value)*Math.abs(value)**0.584
       const across=power(Math.cos(angle*2*Math.PI))*scale
@@ -601,13 +605,17 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     piping(carbon,0.003,along=>helmet(Math.PI+(2*along-1)*0.747,0.547,0.003+0.017*Math.sin(Math.PI*along)),26)
   }
   finishHelmet()
+  const haloFrame={}
   for(const side of [-1,1]){
     const frame=[[0,0.773,-0.389],[side*0.18,0.774,-0.294],[side*0.258,0.762,-0.075],[side*0.265,0.705,0.166],[side*0.231,0.606,0.311]]
+    haloFrame[side]=frame
     tube(legacy?paint:carbon,0.028,frame)
     if(!low)tube(legacy?carbon:shell,0.009,frame.map(([east,up,south])=>[east,up+0.022,south]))
     bulb(black,[side*0.229,0.593,0.316],[0.05,0.04,0.083])
   }
-  rod(carbon,[0,0.579,-0.453],[0,0.775,-0.389],0.019,0.042)
+  const haloStem=[[0,0.579,-0.453],[0,0.775,-0.389]]
+  if(!low&&body.userData.bonnet)body.userData.bonnet.halo={frame:haloFrame,stem:haloStem}
+  rod(carbon,haloStem[0],haloStem[1],0.019,0.042)
   if(!low){
     const hub=[0,0.597,-0.277],tilt=0.19
     const rotor=(east,up,depth=0)=>[east,hub[1]+up+depth*tilt,hub[2]-up*tilt+depth]

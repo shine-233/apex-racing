@@ -3456,9 +3456,6 @@ export function surroundings(scene,path,offset,wall,settings={}){
       [named('STOWE').entry-145,-1,12,7,'STOWE',16]
     ]
     if(track.id==='FR')return [
-      [named('DUNLOP').entry-96,-1,9,'T9','GOODYEAR',15],
-      [named('DUNLOP CHICANE II').exit+19,-1,4,'T8','PANORAMA',15],
-      [named('ESSES I').entry-63,-1,4,'T7','BOLLÉE',15],
       [named('TERTRE ROUGE').entry-105,1,8,'T2','TERTRE ROUGE',14],
       [named('MULSANNE').entry-92,1,10,'','MULSANNE',13],
       [named('PORSCHE').entry-90,-1,10,'','PORSCHE',15],
@@ -3508,7 +3505,8 @@ export function surroundings(scene,path,offset,wall,settings={}){
     return []
   }
   function mappedTerrace(station,near,far,length,modules,code,title,rows,projection,side=Math.sign(near),stationLength){
-    const center=projection===undefined?get(Math.round(station/step)):pitStation(projection,length),yaw=center.yaw+Math.atan2(far-near,length)
+    const center=typeof projection==='number'?pitStation(projection,length):projection??get(Math.round(station/step))
+    const yaw=center.yaw+Math.atan2(far-near,length)
     const span=Math.hypot(length,far-near)/modules,rx=Math.cos(yaw),rz=Math.sin(yaw)
     const east=center.x+center.rx*(near+far)/2-rx*side*(wall+2.61)
     const south=center.z+center.rz*(near+far)/2-rz*side*(wall+2.61)
@@ -3520,6 +3518,18 @@ export function surroundings(scene,path,offset,wall,settings={}){
       details.terrace(point,side,index,modules,code,title,rows,span)
       reserved.push([(distance+track.length)%track.length,side])
     }
+  }
+  if(lemans){
+    const bridge=get(Math.round(759/step))
+    function panorama(start,end,near,far,bays,code,title,rows){
+      const offset=(start+end)/2
+      const center={x:bridge.x+bridge.rz*offset,z:bridge.z-bridge.rx*offset,rx:bridge.rx,rz:bridge.rz,yaw:bridge.yaw}
+      mappedTerrace(759+offset,near,far,end-start,bays,code,title,rows,center,-1,end-start)
+    }
+    panorama(-179.01,-121.65,-35.24,-47.11,5,'T9','GOODYEAR',13)
+    panorama(-63.76,-25.61,-57.87,-43.58,4,'T8','PANORAMA',17)
+    panorama(55.17,87.49,-45.62,-57.69,3,'T7','RONDEAU',17)
+    panorama(88.68,121,-56.82,-68.89,3,'T6','BELL',17)
   }
   if(laguna){
     mappedTerrace(1097.8,-56.9,-40.4,69.5,6,'E','TURN 4',18)
@@ -3792,7 +3802,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
       }
     }
   }
-  const distantBatches=[],grandstands=new Map()
+  const distantBatches=[],grandstands=new Map(),supports=[]
   for(const {geo,mat,casts,grandstand,items,fine,fasteners} of batches.values()){
     const mesh=new T.InstancedMesh(geo,mat,items.length+fine.length+fasteners.length)
     let index=0
@@ -3803,6 +3813,7 @@ export function surroundings(scene,path,offset,wall,settings={}){
     mesh.castShadow=casts;mesh.receiveShadow=mat===structure||mat===castStone||mat===glass||mat===roofMetal||crowdMaterials.has(mat)||cityStyles.includes(mat)||!!geo.userData.seats||!!mat.userData.apron
     const reach=geo.userData.drawDistance??(geo.userData.crew?295:crowdMaterials.has(mat)?425:scene.fog.density>0.003?587:1050)
     mesh.computeBoundingSphere()
+    if(geo.userData.terraceSupport)supports.push(mesh)
     if(grandstand!==null){
       if(!grandstands.has(grandstand))grandstands.set(grandstand,new T.Sphere())
       grandstands.get(grandstand).union(mesh.boundingSphere)
@@ -3812,6 +3823,45 @@ export function surroundings(scene,path,offset,wall,settings={}){
     distantBatches.push({mesh,geo,grandstand,east:center.x,south:center.z,limit:((geo.userData.seats?425:reach)+radius)**2,detail:(radius+near)**2,
       fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.length+fine.length,coarse:items.length})
     scene.add(mesh)
+  }
+  if(laguna)scene.userData.fitWoodlandRoots=groundAt=>{
+    for(const {geo,mesh} of distantBatches){
+      if(!geo.userData.woodland||!geo.userData.near)continue
+      let altered=false
+      for(let index=0;index<mesh.count;index++){
+        mesh.getMatrixAt(index,matrix)
+        const transform=matrix.elements,ground=groundAt(transform[12],transform[14])
+        if(!Number.isFinite(ground))continue
+        if(transform[13]<=ground)continue
+        transform[13]=ground
+        mesh.setMatrixAt(index,matrix)
+        altered=true
+      }
+      if(altered){mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere()}
+    }
+    delete scene.userData.fitWoodlandRoots
+  }
+  if(supports.length)scene.userData.fitTerraceSupports=groundAt=>{
+    for(const mesh of supports){
+      let altered=false
+      for(let index=0;index<mesh.count;index++){
+        mesh.getMatrixAt(index,matrix)
+        const frame=matrix.elements
+        const base=frame[13]-.5*frame[5]
+        const ground=groundAt(frame[12],frame[14])-.34
+        if(!Number.isFinite(ground)||ground>=base)continue
+        const extension=base-ground
+        frame[5]+=extension
+        frame[13]-=.5*extension
+        mesh.setMatrixAt(index,matrix)
+        altered=true
+      }
+      if(altered){
+        mesh.instanceMatrix.needsUpdate=true
+        mesh.computeBoundingSphere()
+      }
+    }
+    delete scene.userData.fitTerraceSupports
   }
   for(const batch of distantBatches)if(batch.grandstand!==null){
     const {center,radius}=grandstands.get(batch.grandstand)

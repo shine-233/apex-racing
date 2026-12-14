@@ -27,23 +27,23 @@ export function brakingEfficiency(system,wheels){
   let support=0,braking=0
   for(const wheel of wheels){
     wheel.brakeEfficiency=brakeCapacity(system,wheel)
-    braking+=wheel.brakeEfficiency*wheel.load
-    support+=wheel.load
+    braking+=wheel.brakeEfficiency*wheel.capacity
+    support+=wheel.capacity
   }
   return support>0?braking/support:0
 }
 
-export function brakeCooling(sim,dt,wheel){
+export function brakeCooling(sim,dt,wheel,spray=0){
   const {brakes,roadTemperature}=sim.setup
   const rotorSize=wheel.front?1.09:0.88
   const heat=wheel.brakeHeat*0.75
   const deposit=wheel.brakeHeat/(brakes.material==='ceramic'?8.8e6:brakes.material==='carbon'?5.7e6:4.2e6)
-  const rinse=sim.settings.wet?clamp(wheel.water/1.2)*wheel.rollingSpeed/580:0
+  const rinse=sim.settings.wet?clamp(wheel.load/wheel.staticLoad)*clamp(wheel.water/1.2)*wheel.rollingSpeed/580:0
   const rate=deposit+rinse
   const dust=wheel.brakeDust??0
   wheel.brakeDust=rate>0?clamp(dust+(deposit/rate-dust)*-Math.expm1(-rate*dt)):dust
   const flow=1-0.3*wheel.suspensionDamage
-  const cooling=(wheel.brakeTemp-roadTemperature)*(16+brakes.cooling*wheel.rollingSpeed*flow*(sim.settings.wet?1.18:1))
+  const cooling=(wheel.brakeTemp-roadTemperature)*(16+brakes.cooling*wheel.rollingSpeed*flow*(1+0.18*spray))
   const radiation=0.0000000068*((wheel.brakeTemp+273.15)**4-(roadTemperature+273.15)**4)
   const conduction=(wheel.brakeTemp-wheel.temperature)*1.04
   wheel.brakeTemp=clamp(wheel.brakeTemp+dt*(heat-cooling-radiation-conduction)/(brakes.capacity*rotorSize),roadTemperature,1190)

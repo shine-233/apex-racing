@@ -219,7 +219,7 @@ function lagunaPonds(wet){
       sectionBank(north,across,depth),sectionBank(spur,across,depth),sectionBank(south,across,depth))
   }
   const setback=wet?0:11
-  return {site:{bounds:[-410,-330,-140,2]},tint:wet?0x657452:0x806e47,shelf:65,waterHeight:wet?-8.8:-9.6,
+  return {site:{bounds:[-410,-330,-140,2],summerMargin:setback},tint:wet?0x657452:0x806e47,shelf:65,waterHeight:wet?-8.8:-9.6,
     bank:(across,depth)=>bank(across,depth)+setback,
     basin:(across,depth,side,rough)=>smooth(-8,8,-bank(across,depth)-setback+5*(rough-.5)),
     reserved:(across,depth)=>bank(across,depth)<21}
@@ -1373,8 +1373,10 @@ function lakeFringe(scene,land,settings,site){
           matrix.position.set(center,level+.09*radius,station)
           matrix.scale.set(radius,.54*radius,radius*.81)
           matrix.rotation.set(.51*random(),Math.PI*random(),.54*random());matrix.updateMatrix()
-          if(!stones.has(region))stones.set(region,[])
-          stones.get(region).push([matrix.matrix.clone(),tone.setHex(0x918e7b).multiplyScalar(.68+.6*random()).clone()])
+          if(!stones.has(shoreline))stones.set(shoreline,new Map())
+          const coast=stones.get(shoreline)
+          if(!coast.has(region))coast.set(region,[])
+          coast.get(region).push([matrix.matrix.clone(),tone.setHex(0x918e7b).multiplyScalar(.68+.6*random()).clone()])
         }
         continue
       }
@@ -1385,21 +1387,32 @@ function lakeFringe(scene,land,settings,site){
       const direction=Math.atan2(across,along)
       const height=.88+density*.86+random()*.5
       for(let layer=0;layer<2;layer++){
-        const base=depth<.58?ground:shoreline
-        matrix.position.set(east+random()-.5,base+height*.24,south+random()-.5)
-        matrix.scale.set(4.8+random()*3.3,height*(1+random()*.15),1)
-        matrix.rotation.set(0,direction+(layer-.5)*.91+random()*.31,0)
+        const local=site?.levelAt||site?.summerMargin!==undefined
+        const center=east+random()-.5,station=south+random()-.5
+        const width=4.8+random()*3.3,rise=height*(1+random()*.15)
+        const angle=direction+(layer-.5)*(local?.48:.91)+random()*.31
+        const deltaEast=Math.cos(angle)*width*.5,deltaSouth=-Math.sin(angle)*width*.5
+        const start=local?groundAt(center-deltaEast,station-deltaSouth):0
+        const end=local?groundAt(center+deltaEast,station+deltaSouth):0
+        const base=local?Math.max(shoreline-.28,(start+end)*.5):depth<.58?ground:shoreline
+        matrix.position.set(center,base+height*(local?.39:.24),station)
+        matrix.scale.set(width,rise,1)
+        matrix.rotation.set(0,angle,0)
         matrix.updateMatrix()
+        if(local)matrix.matrix.elements[1]=T.MathUtils.clamp(end-start,-rise*.43,rise*.43)
         layout.get(group).push([matrix.matrix.clone(),tone.setHex(layer?0xd1d99a:0xe2d9be).multiplyScalar(.7+random()*.39).clone()])
       }
     }
   }
   if(stones.size){
-    const geometry=new T.DodecahedronGeometry(1),material=tidalStone(scene,land.shoreline,settings.wet?.42:.19)
-    for(const [region,batch] of stones){
-      const outcrop=new T.InstancedMesh(geometry,material,batch.length)
-      batch.forEach(([transform,shade],index)=>{outcrop.setMatrixAt(index,transform);outcrop.setColorAt(index,shade)})
-      region.add(outcrop)
+    const geometry=new T.DodecahedronGeometry(1)
+    for(const [level,regions] of stones){
+      const material=tidalStone(scene,level,settings.wet?.42:.19)
+      for(const [region,batch] of regions){
+        const outcrop=new T.InstancedMesh(geometry,material,batch.length)
+        batch.forEach(([transform,shade],index)=>{outcrop.setMatrixAt(index,transform);outcrop.setColorAt(index,shade)})
+        region.add(outcrop)
+      }
     }
   }
   if(!layout.size)return
@@ -3178,6 +3191,72 @@ function lloydBoardwalk(land,block,settings){
   }
 }
 
+function watkinsOutbuildings(land,block,settings){
+  const buildings=[
+    [135,206,121,21,-.66,5.6],[314,52,38,31,.119,6.8],[291,-142,35,17,-.054,4.6],
+    [193,-114,7,7,.052,3.3],[289,-7,17,9,.068,3.7],[309,126,13,8,.076,3.7],
+    [149,143,13,8,.079,3.7],[151,274,19,13,.055,4.1],[325,249,20,10,.097,3.8]
+  ]
+  land.footprints=[]
+  for(const [east,south,width,depth,angle,height] of buildings){
+    const cosine=Math.cos(angle),sine=Math.sin(angle)
+    const point=(across,along)=>[east+across*cosine+along*sine,south+along*cosine-across*sine]
+    const bays=Math.max(1,Math.round(width/6.1)),unit=width/bays
+    let bottom=Infinity,top=-Infinity,near=Infinity
+    for(let sample=0;sample<=bays;sample++)for(const side of [-1,1]){
+      const location=point(sample*unit-width*.5,side*depth*.5)
+      const base=land.groundAt(...location)
+      bottom=Math.min(bottom,base);top=Math.max(top,base);near=Math.min(near,land.clearance(...location))
+    }
+    if(near<56**2||top-bottom>height*1.13)continue
+    const floor=top+.13,base=Math.min(bottom-.32,land.footing(east,south,width,depth,angle)),roof=floor+height
+    const part=(across,level,along,span,rise,run,shade)=>{
+      const [horizontal,vertical]=point(across,along)
+      block(horizontal,level,vertical,span,rise,run,shade,angle)
+    }
+    for(let cell=0;cell<bays;cell+=3){
+      const count=Math.min(3,bays-cell),anchor=point((cell+count*.5)*unit-width*.5,0)
+      land.footprints.push([...anchor,cosine,sine,unit*count*.5+1.6,depth*.5+1.6])
+    }
+    land.shadows?.shade(east,south,angle,width,depth,height)
+    const foundation=(across,along,span,run)=>{
+      const [horizontal,vertical]=point(across,along),ground=land.groundAt(horizontal,vertical)
+      const footing=Math.min(floor-.18,ground-.08)
+      part(across,(footing+floor)*.5,along,span,Math.max(.22,floor-footing),run,0x757778)
+    }
+    const foundationSegments=Math.max(2,Math.ceil(width/5.5))
+    for(let segment=0;segment<foundationSegments;segment++){
+      const across=(segment+.5)*width/foundationSegments-width*.5
+      foundation(across,-depth*.5-.04,width/foundationSegments+.08,.2)
+      foundation(across,depth*.5+.04,width/foundationSegments+.08,.2)
+    }
+    for(const side of [-1,1])foundation(side*(width*.5+.04),0,.2,depth+.16)
+    part(0,floor+height*.5,0,width,height,depth,0xcdccc1)
+    part(0,roof+.18,0,width+.85,.36,depth+.9,0x676e77)
+    part(0,roof-.33,0,width+.19,.51,depth+.24,0x406888)
+    for(const side of [-1,1])for(let bay=0;bay<bays;bay++){
+      const center=(bay+.5)*unit-width*.5
+      const garage=width>30&&side>0
+      const aperture=garage?height*.79:1.23,level=floor+(garage?aperture*.5:height*.56)
+      const span=unit*(garage?.79:.69),face=side*(depth*.5+.074)
+      part(center,level,face,span,aperture,.15,garage?0x848b8f:0x3d525c)
+      if(settings.quality<=.8)continue
+      part(center,level+aperture*.5+.07,face+side*.11,span+.24,.14,.48,0x9b9d9a)
+      part(center,level,face+side*.09,span,.09,.07,0xb5b7b6)
+      part(center,level,face+side*.09,.092,aperture,.07,0xd8d5c9)
+      if(bay%2===0){
+        const drain=center-unit*.47,run=unit*Math.min(2,bays-bay)
+        part(drain+run*.5,roof-.13,face+side*.23,run,.14,.18,0x777f86)
+        part(drain,(roof+base)*.5,face+side*.17,.14,roof-base,.16,0x8f9898)
+      }
+      if(side>0&&bay%3===0){
+        part(center,roof+.61,0,1.87,.55,1.68,0xb9bbb2)
+        part(center,roof+.92,0,1.37,.092,1.18,0x575e63)
+      }
+    }
+  }
+}
+
 function campsite(land,block,settings,site,waterfrontRow=0){
   const {east,south,angle}=site,cosine=Math.cos(angle),sine=Math.sin(angle)
   const random=generator(site.pitches?1+siteSeed(east,south,453799)%2147483646:453799+waterfrontRow*291),palette=[0x93886e,0x7b9174,0x497083,0xc68a42,0x5c6454,0xc35337]
@@ -3228,7 +3307,37 @@ function campsite(land,block,settings,site,waterfrontRow=0){
         part(4.29,2.47,-.56,.065,.19,4.98,shade)
         part(0,.88,3.28,1.29,.38,.08,0x303c41)
         part(0,.72,-3.28,.48,.14,.06,0xd7d7ca)
-        for(const end of [-2.93,1.81])part(4.22,1.13,end,.074,2.85,.074,0xe1e2db)
+        const localGround=(offset,forward)=>{
+          const [horizontal,,vertical]=point(offset,0,forward)
+          return land.groundAt(horizontal,vertical)-base
+        }
+        for(const end of [-2.93,1.81]){
+          const [legEast,top,legSouth]=point(4.22,2.55,end)
+          const footing=base+localGround(4.22,end)
+          if(footing>=top)continue
+          block(legEast,(footing+top)*.5,legSouth,.074,top-footing,.074,0xe1e2db,rotation)
+          block(legEast,footing+.05,legSouth,.21,.13,.21,0x3d4341,rotation)
+        }
+        if(land.clearance(center,depth)<205**2){
+          const table=localGround(2.84,-.54)+.76
+          part(2.84,table,-.54,1.42,.078,.76,0xd7d4bb)
+          for(const edge of [-1,1]){
+            const offset=2.84+.55*edge
+            for(const forward of [-.8,-.28]){
+              const ground=localGround(offset,forward)
+              part(offset,(table+ground)*.5,forward,.053,Math.max(.06,table-ground),.053,0x716d62)
+            }
+            const center=-.54+edge*.83,seat=localGround(2.8,center)+.43
+            part(2.8,seat,center,.59,.08,.51,shade)
+            part(2.8,seat+.27,center+edge*.24,.59,.52,.054,shade)
+            for(const leg of [2.57,3.03])part(leg,seat-.23,center,.045,.49,.44,0x464b4b)
+          }
+          const cooler=localGround(2.05,-2.5)
+          part(2.05,cooler+.205,-2.5,.69,.42,.42,0x325776)
+          part(2.05,cooler+.44,-2.5,.72,.065,.45,0xe3e3d8)
+          const [tableEast,,tableSouth]=point(2.84,0,-.54)
+          land.shadows?.shade(tableEast,tableSouth,rotation,1.51,2.12,.44,null,.22)
+        }
       }
       continue
     }
@@ -3271,14 +3380,15 @@ export function cityscape(scene,land,path,settings){
   const random=generator(8916),batches=new Map(),palette=new Map(),matrix=new T.Object3D()
   function block(east,up,south,width,height,depth,tint,angle=0,finish='solid'){
     matrix.position.set(east,up,south);matrix.rotation.y=angle;matrix.scale.set(width,height,depth);matrix.updateMatrix()
-    const zone=track.id==='CA'||track.id==='AZ'||track.id==='GB'||track.id==='FR'||track.id==='FR2'||track.id==='US7'||land.camps?land.group(east,south):scene
+    const zone=track.id==='CA'||track.id==='AZ'||track.id==='GB'||track.id==='FR'||track.id==='FR2'||track.id==='US7'||track.id==='US5'||land.camps?land.group(east,south):scene
     if(!batches.has(finish))batches.set(finish,new Map())
     const groups=batches.get(finish)
     if(!groups.has(zone))groups.set(zone,[])
     if(!palette.has(tint))palette.set(tint,new T.Color(tint))
     groups.get(zone).push([matrix.matrix.clone(),palette.get(tint)])
   }
-  if((track.id==='FR'||track.id==='FR2'||track.id==='US7'||land.camps)&&settings.quality>.8)land.shadows=siteShadows(land,scene.userData.sunOffset,settings)
+  if((track.id==='FR'||track.id==='FR2'||track.id==='US7'||track.id==='US5'||land.camps)&&settings.quality>.8)land.shadows=siteShadows(land,scene.userData.sunOffset,settings)
+  if(track.id==='US5')watkinsOutbuildings(land,block,settings)
   if(track.id==='FR2')castelletAirport(scene,land,block,settings)
   if(track.id==='GB')silverstoneAirfield(scene,land,block,settings)
   if(land.camps)for(const camp of land.camps)campsite(land,block,settings,camp)

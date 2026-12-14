@@ -948,6 +948,64 @@ for(const car of cars)for(const wet of [false,true])for(const frequency of [60,1
   assert.equal(wheel.spinBrakeHeat,0)
 }
 console.log(`${cars.length*12} braked wheel releases balanced road impulse, rotor heat, tyre slip and regeneration`)
+let lockCases=0
+for(const car of cars)for(const frequency of [60,120,240])for(const wet of [false,true])for(const direction of [-1,1]){
+  const sim=new Drive(path,car,{wet,stability:false,wear:false})
+  sim.speed=direction*17
+  const dt=1/frequency
+  const wheel=sim.wheels[2]
+  const mass=wheel.staticLoad/9.81*0.046+6
+  contactPatch(sim,dt,point(0),0,0)
+  const energy=0.5*mass*(wheel.radius*wheel.rotationRate)**2
+  assert(energy>0)
+  contactPatch(sim,dt,point(0),0,0,1)
+  assert(wheel.handLocked&&wheel.rimSpeed===0&&wheel.recoveryForce===0)
+  assert(Math.abs(wheel.brakeHeat*dt-energy)<1e-7)
+  contactPatch(sim,dt,point(0),0,0,1)
+  assert(wheel.rotorLoss===0&&wheel.brakeHeat===0&&wheel.tyreHeat>0)
+  let speed=0,heat=0
+  for(let frame=0;frame<frequency;frame++){
+    contactPatch(sim,dt,point(0),0,0,0)
+    assert(!wheel.handLocked&&wheel.brakeHeat===0&&wheel.recoveryForce===0)
+    assert(direction*wheel.rimSpeed>speed-1e-9&&direction*wheel.rimSpeed<=17+1e-9)
+    speed=direction*wheel.rimSpeed
+    if(!frame)assert(speed>0&&speed<17)
+    heat+=wheel.landingHeat*dt
+    if(!wheel.landingSlip)break
+  }
+  assert(Math.abs(speed-17)<1e-8&&Math.abs(energy-heat)<1e-7,car.name)
+  sim.reset(true)
+  assert(!wheel.releaseDirection&&!wheel.handLocked&&!wheel.rotorLoss)
+  lockCases++
+}
+console.log(`${lockCases} grounded handbrake locks and releases balanced rotor heat and tyre slip in both directions`)
+if(process.argv.includes('--handbrake-cycles')){
+  let cycles=0,maximumError=0
+  for(const car of cars)for(const wet of [false,true])for(const frequency of [60,120,240])for(const speed of [17,45]){
+    const sim=new Drive(path,car,{wet,stability:false,wear:false})
+    sim.speed=speed
+    const dt=1/frequency
+    contactPatch(sim,dt,point(0),0,0,0)
+    const wheels=sim.wheels.slice(2)
+    const kinetic=wheel=>0.5*(wheel.staticLoad/9.81*0.046+6)*(wheel.radius*wheel.rotationRate)**2
+    const balance=wheels.map(kinetic)
+    for(let frame=0;frame<frequency*1.5;frame++){
+      const locked=frame<frequency&&(frame*5)%frequency<frequency*0.3
+      contactPatch(sim,dt,point(0),0,0,Number(locked))
+      for(const [index,wheel] of wheels.entries()){
+        const traction=wheel.forceLong+wheel.load*rollingResistance(sim,wheel)
+        const roadWork=locked?0:-traction*speed
+        balance[index]+=(roadWork-wheel.landingHeat-wheel.rotorLoss)*dt
+        maximumError=Math.max(maximumError,Math.abs(balance[index]-kinetic(wheel)))
+        assert(wheel.recoveryForce===0&&wheel.rimSpeed>=0)
+      }
+    }
+    cycles++
+  }
+  assert(maximumError<0.003)
+  console.log(`${cycles} five-pulse handbrake cycles, peak per-wheel residual ${maximumError.toFixed(6)} J`)
+  process.exit()
+}
 if(process.argv.includes('--combined'))process.exit()
 
 const {pedalDemand}=runtime.exports

@@ -706,6 +706,8 @@ function scuffs(material,panels,composite,rubs,donor,moisture){
     shader.uniforms.transferAxes={value:donor.axes}
     shader.uniforms.tyrePrints={value:donor.rubber}
     shader.uniforms.tyreSlopes={value:donor.slopes}
+    shader.uniforms.tyreLayers=donor.layers
+    shader.uniforms.tyreDepth={value:donor.depth}
     shader.uniforms.transferPasses=donor.passes
     const substrate=carbon?'panelCarbon':aramid?'panelAramid':null
     const weight=carbon?'carbonWeight':'aramidWeight'
@@ -726,13 +728,20 @@ function scuffs(material,panels,composite,rubs,donor,moisture){
       uniform vec4 transferStreaks[8];
       uniform vec3 transferPigments[8];
       uniform vec2 transferAxes[8];
-      uniform vec4 tyrePrints[2];
-      uniform vec3 tyreSlopes[2];
+      uniform vec4 tyrePrints[4];
+      uniform vec4 tyreSlopes[4];
+      uniform int tyreLayers;
+      uniform vec4 tyreDepth;
       uniform int transferPasses;
       float scuffHash(vec2 cell){
         vec3 mixed=fract(cell.xyx*vec3(.1031,.103,.0973));
         mixed+=dot(mixed,mixed.yzx+33.33);
         return fract((mixed.x+mixed.y)*mixed.z);
+      }
+      float rubberArc(float turns,float segments,float seed){
+        float phase=turns*segments+seed;
+        vec2 joints=mod(floor(phase)+vec2(0.,1.),segments);
+        return mix(scuffHash(vec2(joints.x,seed)),scuffHash(vec2(joints.y,seed)),smoothstep(.03,.97,fract(phase)));
       }
       float foldDepth(float run,float height,float radius,float pressure){
         if(pressure<.32)return 0.;
@@ -930,25 +939,44 @@ function scuffs(material,panels,composite,rubs,donor,moisture){
         metalnessFactor=mix(metalnessFactor,.15,coverageRatio);
       }
       int wheelSide=panelPoint.x<0.?0:1;
-      vec4 imprint=tyrePrints[wheelSide];
+      vec2 rubberAcross=dFdx(panelPoint.zy),rubberUp=dFdy(panelPoint.zy);
       float rubberCoverage=0.;
-      if(imprint.w>0.&&transferEdge.y>0.){
-        vec3 slope=tyreSlopes[wheelSide];
+      for(int pass=0;pass<2;pass++){
+        if(pass>=tyreLayers||transferEdge.y<=0.)break;
+        int slot=wheelSide+2*(tyreLayers-1-pass);
+        vec4 imprint=tyrePrints[slot];
+        if(imprint.w<=0.)continue;
+        vec4 slope=tyreSlopes[slot];
         vec2 wheel=panelPoint.zy-imprint.xy;
-        wheel.x=(wheel.x-.5*slope.z)*imprint.z/(imprint.z+.5*abs(slope.z));
+        float stretch=imprint.z/(imprint.z+.5*abs(slope.z));
+        wheel.x=(wheel.x-.5*slope.z)*stretch;
         float radial=length(wheel)/imprint.z;
         if(radial>.58&&radial<1.05){
-          float tread=scuffHash(vec2(floor(radial*94.),imprint.x));
-          vec2 sector=wheel/imprint.z;
-          float trail=scuffHash(floor(sector*4.+floor(radial*26.)));
-          float contactDepth=dot(wheel,slope.xy)+.018*imprint.w;
-          float pressure=smoothstep(-.011,.023,contactDepth+.011*strandDetail*(trail-.5));
+          float turns=atan(wheel.y,wheel.x)*.159154943;
+          vec2 normalArc=normalize(wheel)*vec2(stretch,1.);
+          float bandSpan=length(vec2(dot(normalArc,rubberAcross),dot(normalArc,rubberUp)))/imprint.z;
+          float arcDetail=1.-smoothstep(.38,1.2,bandSpan*25.);
+          float detailLevel=1.-smoothstep(.2,.86,bandSpan*67.);
+          float band=radial*25.+imprint.x;
+          float trail=mix(rubberArc(turns,23.,floor(band)),rubberArc(turns,23.,floor(band)+1.),smoothstep(.03,.97,fract(band)));
+          float strand=radial*67.+.42*(trail-.5);
+          float tread=scuffHash(vec2(floor(strand),imprint.x));
+          float ridge=1.-smoothstep(.24,.5,abs(fract(strand)-.5));
+          float breaks=rubberArc(turns,39.,floor(strand)+imprint.x);
+          float bias=dot(wheel,slope.xy);
+          float contactDepth=bias+.018*imprint.w;
+          float pressure=smoothstep(-.011,.023,contactDepth+.015*arcDetail*(trail-.5));
+          float recess=panelSize.x-abs(panelPoint.x);
+          pressure*=smoothstep(-.018,.031,tyreDepth[slot]+bias-recess);
           float tyreEdge=smoothstep(.59,.8,radial)*(1.-smoothstep(.9,1.04,radial));
-          float grain=mix(.61,min(1.,.08+.58*tread+.52*trail),strandDetail)*pressure;
-          rubberCoverage=transferEdge.y*imprint.w*tyreEdge*grain*(1.-.32*chips);
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.012,.011,.01),rubberCoverage);
-          metalnessFactor=mix(metalnessFactor,.02,rubberCoverage);
-          roughnessFactor=mix(roughnessFactor,.83,rubberCoverage);
+          float grain=.61+.58*arcDetail*(trail-.5)+detailLevel*(ridge*(.46*tread+.56*breaks)-.39);
+          grain=clamp(grain,.03,1.)*pressure;
+          float coating=transferEdge.y*imprint.w*tyreEdge*grain*(1.-.32*chips);
+          rubberCoverage+=(1.-rubberCoverage)*coating;
+          vec3 residue=mix(vec3(.012,.011,.01),vec3(.118,.076,.04),slope.w*(.81+.38*arcDetail*(trail-.5)));
+          diffuseColor.rgb=mix(diffuseColor.rgb,residue,coating);
+          metalnessFactor=mix(metalnessFactor,.02,coating);
+          roughnessFactor=mix(roughnessFactor,.83,coating);
         }
       }
       float grooveWater=localWater(scuffMoisture,panelPoint);
@@ -1213,9 +1241,9 @@ export function deformation(body,car){
   const streaks=Array.from({length:8},()=>new T.Vector4(0,0,0,0))
   const pigments=Array.from({length:8},()=>new T.Color())
   const axes=Array.from({length:8},()=>new T.Vector2())
-  const rubber=[new T.Vector4(0,0,0,0),new T.Vector4(0,0,0,0)]
-  const slopes=[new T.Vector3(),new T.Vector3()]
-  const donor={streaks,pigments,axes,rubber,slopes,passes:{value:0}}
+  const rubber=Array.from({length:4},()=>new T.Vector4(0,0,0,0))
+  const slopes=Array.from({length:4},()=>new T.Vector4(0,0,0,0))
+  const donor={streaks,pigments,axes,rubber,slopes,depth:new T.Vector4(0,0,0,0),passes:{value:0},layers:{value:0}}
   const slidingMarks=new Map()
   let projectedDamage,screenProject
   function reportWindshield(damage){
@@ -1314,11 +1342,12 @@ export function deformation(body,car){
     rubs.rise.fill(0);rubs.solid.value=false;rubs.passes.value=0
     lastContact=null
     slidingMarks.clear()
-    donor.passes.value=0
+    donor.passes.value=donor.layers.value=0
+    donor.depth.set(0,0,0,0)
     for(const streak of streaks)streak.w=0
     for(const axis of axes)axis.set(0,0)
     for(const print of rubber)print.set(0,0,0,0)
-    for(const slope of slopes)slope.set(0,0,0)
+    for(const slope of slopes)slope.set(0,0,0,0)
     intensity.set(0,0,0,0);extra.set(0,0,0,0)
   }
   function extendMark(streak,movement,clock){
@@ -1346,6 +1375,23 @@ export function deformation(body,car){
     }
     return T.MathUtils.lerp(filmSample.value,1,sprayAt(moisture.spray?.value,right,forward))
   }
+  function imprintTyre(tyre,index,film){
+    const strength=tyre.pressure*(1-.46*film)*(1-.28*(tyre.water??0))
+    const latest=rubber[index],older=rubber[index+2]
+    const separation=print=>print.w?Math.hypot(print.x+tyre.forward,print.y-tyre.height):Infinity
+    const recentGap=separation(latest),olderGap=separation(older)
+    const near=Math.min(recentGap,olderGap)<tyre.radius*.37
+    const replaceLatest=near?recentGap<=olderGap:latest.w<older.w
+    if(strength<(replaceLatest?latest.w:older.w))return
+    if(!replaceLatest&&latest.w){
+      older.copy(latest);slopes[index+2].copy(slopes[index])
+      donor.depth.setComponent(index+2,donor.depth.getComponent(index))
+      donor.layers.value=2
+    }else if(!donor.layers.value)donor.layers.value=1
+    latest.set(-tyre.forward,tyre.height,tyre.radius,strength)
+    donor.depth.setComponent(index,tyre.depth??.23)
+    slopes[index].set(-(tyre.foreBias??0),tyre.upBias??0,-(tyre.sweep??0),tyre.dirt??0)
+  }
   function transfer(contact,sim,rival){
     if(!contact||contact===lastContact)return
     lastContact=contact
@@ -1353,13 +1399,9 @@ export function deformation(body,car){
     if(wall||!Number.isFinite(slideRight+slideForward+right+forward+speed))return
     const clock=contact.clock<sim?.clock?contact.clock:sim?.clock
     if(contact.rubber){
-      const tyre=contact.rubber,index=right<0?0:1,print=rubber[index]
+      const tyre=contact.rubber,index=right<0?0:1
       const film=surfaceFilm(sim,rival,clock,right,tyre.forward,contact.pose)
-      const strength=tyre.pressure*(1-.46*film)
-      if(strength>=print.w){
-        print.set(-tyre.forward,tyre.height,tyre.radius,strength)
-        slopes[index].set(-(tyre.foreBias??0),tyre.upBias??0,-(tyre.sweep??0))
-      }
+      imprintTyre(tyre,index,film)
     }
     if(!Number.isInteger(paintColor))return
     if(slidingMarks.size)advancePaint(clock)
@@ -1476,8 +1518,10 @@ export function deformation(body,car){
     if(Math.abs(right)>half*.5)addRub(right<0?2:3,-forward,-slide*normalRight,exposure*normalRight**2,-pitch,heave+right*roll,adhesion)
     if(Math.abs(forward)>car.length*.25)addRub(forward>0?0:1,right,-slide*normalForward,exposure*normalForward**2,roll,heave+forward*pitch,adhesion)
   }
-  function washWall(sim,rival,elapsed){
-    if(!rubs.passes.value||!sim.settings?.wet||!(elapsed>0&&Number.isFinite(elapsed)))return
+  function washResidue(sim,rival,elapsed){
+    if(!sim.settings?.wet||!(elapsed>0&&Number.isFinite(elapsed)))return
+    const mud=slopes[0].w>0||slopes[1].w>0||slopes[2].w>0||slopes[3].w>0
+    if(!rubs.passes.value&&!mud)return
     const vehicle=rival||sim,track=sim.path?.track
     const station=rival?rival.distance:sim.progress
     const heading=(rival?rival.heading:sim.yaw-sim.road?.yaw)||0
@@ -1489,6 +1533,17 @@ export function deformation(body,car){
     const speed=vehicle.speed||0,lateral=rival?.sideSpeed||0,turn=vehicle.yawRate||0
     const pace=rival?speed*cosine+lateral*sine:speed
     const drift=rival?lateral*cosine-speed*sine:sim.lat||0
+    function exposure(face,right,forward){
+      const along=station+forward*cosine-right*sine
+      const side=(vehicle.side||0)+forward*sine+right*cosine
+      const rain=track&&Number.isFinite(along)?1-shelter(track,along,side):1
+      const spray=moisture.spray?.value
+      const mist=sprayAt(spray,right,forward)*(face<2?1:.4)
+      const lengthwise=pace-turn*right+breeze*rain
+      const sideways=drift+turn*forward-crosswind*rain
+      const wind=face<2?(face===0?lengthwise:-lengthwise):Math.abs(lengthwise)*.52+(face===2?-sideways:sideways)
+      return rain*(.32+T.MathUtils.clamp(wind/55,0,1.5))+mist*.85
+    }
     const floor=rubs.solid.value?.047:.32
     for(let slot=0;slot<2*rubs.passes.value;slot++){
       const pigment=rubs.pigments[slot]
@@ -1498,16 +1553,18 @@ export function deformation(body,car){
       const center=T.MathUtils.clamp((mark.x+mark.y)*.5,-span,span)
       const forward=face===0?car.length*.46:face===1?-car.length*.46:-center
       const right=face===2?-half:face===3?half:center
-      const along=station+forward*cosine-right*sine
-      const side=(vehicle.side||0)+forward*sine+right*cosine
-      const rain=track&&Number.isFinite(along)?1-shelter(track,along,side):1
-      const spray=moisture.spray?.value
-      const mist=sprayAt(spray,right,forward)*(face<2?1:.4)
-      const lengthwise=pace-turn*right+breeze*rain
-      const sideways=drift+turn*forward-crosswind*rain
-      const wind=face<2?(face===0?lengthwise:-lengthwise):Math.abs(lengthwise)*.52+(face===2?-sideways:sideways)
-      const rinse=rain*(.32+T.MathUtils.clamp(wind/55,0,1.5))+mist*.85
+      const rinse=exposure(face,right,forward)
       if(rinse>0)pigment.w=floor+(pigment.w-floor)*Math.exp(-elapsed*rinse/(rubs.solid.value?12:43))
+    }
+    if(mud)for(let index=0;index<2*donor.layers.value;index++){
+      const dirt=slopes[index].w,print=rubber[index]
+      if(!dirt)continue
+      const side=index%2
+      const rinse=exposure(side+2,side?half:-half,-print.x)
+      if(!(rinse>0))continue
+      const retained=dirt*Math.exp(-elapsed*rinse/8)
+      slopes[index].w=retained<.0001?0:retained
+      print.w*=(1-.65*dirt)/(1-.65*slopes[index].w)
     }
   }
   function wallMarks(sim,rival,hit){
@@ -1516,7 +1573,7 @@ export function deformation(body,car){
     const clock=fresh&&Number.isFinite(hit.clock)?Math.min(sim.clock,Math.max(rubbedAt,hit.clock)):sim.clock
     const elapsed=clock-rubbedAt
     rubbedAt=clock
-    washWall(sim,rival,elapsed)
+    washResidue(sim,rival,elapsed)
     if(fresh&&hit.wall&&hit.speed>1.85){
       const {forward,right,normalForward,normalRight,slideForward,slideRight}=hit
       const slide=slideForward*normalRight-slideRight*normalForward

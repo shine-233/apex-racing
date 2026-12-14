@@ -6,6 +6,7 @@ import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
 const white=0xe7e8df,steel=0x65727a,rust=0x704834,slate=0x293137,stone=0xb7afa0,red=0xc02722
 const italian=[0x00885b,white,red],belgian=[0x141919,0xf6c427,0xce1b29]
 const sides=[-1,1]
+export const monzaTower={station:-231,offset:8.89,mast:1.42,forward:1.39,socket:14.31,height:7.85}
 
 export function sakhirTower(track){
   return {station:track.landmarks[0].entry-63,edge:54,mast:39.54}
@@ -90,7 +91,8 @@ export function landmarks(scene,path,settings={}){
     box(edge,up+2.4,forward,0.08,4.8,0.08,white)
     palette.forEach((paint,index)=>box(edge+0.42+index*0.83,up+3.93,forward-index*0.16,0.866,1.47,0.03,paint,-0.04,index===1?-0.54:-0.1))
   }
-  const monzaCrossings=[],monzaBases=[]
+  const monzaCrossings=[],monzaBases=[],bankingPiers=[]
+  let bankingFrame,bankingDeck
   function monzaPost(support,level,base,foot){
     const top=level+.665
     box(support,(top+base)*.5,0,.246,top-base,.251,steel)
@@ -214,6 +216,7 @@ export function landmarks(scene,path,settings={}){
     sign(0,7.81,-1.49,2*span+1.48,1.9,title,'#202c37')
     if(track.id==='IT'){
       monzaCrossings.push({station,span,frame:frame.clone()})
+      bridgeShade(`monza-shade-${station}`,station,6,1.75,1.59,.61,3)
       const stripe=(span*2+1.65)/3
       for(const [index,tint] of italian.entries())box((index-1)*stripe,6.707,-1.594,stripe,.19,.126,tint)
       if(detail){
@@ -377,8 +380,154 @@ export function landmarks(scene,path,settings={}){
       delete scene.userData.fitLagunaCrossings
     }
   }
+  function bankingPier(support,foot,level,base){
+    const [east,,along]=foot
+    beam(support,[east,level-.049,along],.87,0x938f7e)
+    box(east,(level+base)*.5,along,1.472,level-base,1.519,0x918e7f)
+    box(east,level-.045,along,1.516,.152,1.563,0xaaa897)
+  }
+  function fitBankingPiers(surface){
+    frame.copy(bankingFrame)
+    for(const {support,foot,first} of bankingPiers){
+      const heights=[]
+      for(const across of [-.736,0,.736])for(const along of [-.7595,0,.7595]){
+        position.set(foot[0]+across,0,-foot[2]+along).applyMatrix4(frame)
+        heights.push(surface(position.x,position.z)-position.y)
+      }
+      bankingPier(support,foot,Math.max(...heights)+.29,Math.min(...heights)-.42)
+      transforms.forEach((matrix,index)=>bankingDeck.setMatrixAt(first+index,matrix))
+      transforms.length=paints.length=0
+    }
+    bankingDeck.instanceMatrix.needsUpdate=true
+    bankingDeck.computeBoundingSphere()
+  }
+  function bankingConcrete(){
+    const width=512,height=128,buffer=new Uint8Array(width*height*4),noise=generator(1948)
+    const drips=new Float32Array(width)
+    for(let stain=0;stain<86;stain++){
+      const center=Math.floor(noise()*width),size=1+Math.floor(noise()*6),opacity=noise()*.41
+      for(let offset=-size;offset<=size;offset++)drips[(center+offset+width)%width]+=opacity*(1-Math.abs(offset)/size)
+    }
+    for(let row=0;row<height;row++)for(let col=0;col<width;col++){
+      const start=(row*width+col)*4,drop=1-row/(height-1)
+      const stain=drips[col]*Math.exp(-drop*3.48),joint=col%128===0?.19:col%128===1?-.049:0
+      const salt=.026*Math.sin(col*.294+drop*2.47)+.033*Math.cos(col*.049-.73*drop)
+      const chip=noise()<.014?.156:0
+      const tone=237+noise()*18-217*(stain+joint+chip+salt)
+      buffer[start]=T.MathUtils.clamp(tone-21*stain,24,255)
+      buffer[start+1]=T.MathUtils.clamp(tone-7*stain,24,255)
+      buffer[start+2]=T.MathUtils.clamp(tone-26*stain,24,255)
+      buffer[start+3]=255
+    }
+    const map=new T.DataTexture(buffer,width,height)
+    map.wrapS=T.RepeatWrapping;map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter
+    map.generateMipmaps=true;map.anisotropy=4;map.needsUpdate=true
+    const cleanup=scene.userData.dispose
+    scene.userData.dispose=()=>{map.dispose();cleanup?.()}
+    return new T.MeshStandardMaterial({vertexColors:true,map,roughness:settings.wet?.62:.93,bumpMap:map,bumpScale:.016,envMapIntensity:settings.wet?.46:.16})
+  }
+  function bankingWings(span){
+    bankingFrame=frame.clone()
+    const positions=[],colors=[],indices=[],uv=[],steps=detail?24:12,radius=69
+    const section=(side,portion,across,lift=0)=>{
+      const angle=portion*34.8/radius,bank=.046+.211*portion
+      const reach=radius-across*Math.cos(bank)
+      return [side*(span+.17+reach*Math.sin(angle)),7.18+portion*.3+across*Math.sin(bank)+lift,radius-reach*Math.cos(angle)]
+    }
+    function panel(first,next,end,last,tone,side,from=0,to=.0625){
+      const color=new T.Color(tone),start=positions.length/3
+      for(const [east,up,along] of [first,next,end,last]){
+        position.set(east,up,-along).applyMatrix4(frame)
+        positions.push(position.x,position.y,position.z)
+        colors.push(color.r,color.g,color.b)
+      }
+      if(side<0)indices.push(start,start+1,start+2,start+2,start+3,start)
+      else indices.push(start,start+2,start+1,start+2,start,start+3)
+      if(detail){
+        const bottom=first[1]<next[1]?0:1
+        uv.push(from,bottom,from,1-bottom,to,1-bottom,to,bottom)
+      }
+    }
+    const contour=[[-7.25,-.465],[-7.25,1.34],[-6.99,1.34],[-6.99,.465],[6.99,.465],[6.99,1.34],[7.25,1.34],[7.25,-.465]]
+    const tones=[stone,0x827f72,0x9c9585,0xa39d8d,0x9c9585,0x827f72,stone,0x918d80]
+    const crossSection=(side,portion)=>contour.map(([across,lift])=>section(side,portion,across,lift))
+    function join(previous,cross,side,from,to){
+      for(let index=0;index<contour.length;index++){
+        const next=(index+1)%contour.length
+        panel(previous[index],previous[next],cross[next],cross[index],tones[index],side,from,to)
+      }
+    }
+    for(const side of sides){
+      let previous
+      for(let row=0;row<=steps;row++){
+        const portion=row/steps,cross=crossSection(side,portion)
+        if(previous)join(previous,cross,side,(row-1)*1.5/steps,row*1.5/steps)
+        if(row===steps){
+          panel(cross[0],cross[3],cross[4],cross[7],0x8d897e,side)
+          panel(cross[0],cross[1],cross[2],cross[3],stone,side)
+          panel(cross[4],cross[5],cross[6],cross[7],stone,side)
+        }
+        previous=cross
+        if(!row||row%(steps/6))continue
+        for(const wing of sides){
+          const support=section(side,portion,wing*6.63,-.375),foot=section(side,portion,wing*4.2)
+          bankingPiers.push({support,foot,first:transforms.length})
+          bankingPier(support,foot,-.38,-3.8)
+        }
+      }
+    }
+    join(crossSection(-1,0),crossSection(1,0),1,-Math.round((span+.17)/2.9)*.25,0)
+    const surface=new T.BufferGeometry()
+    surface.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+    surface.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    if(detail)surface.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+    surface.setIndex(indices);surface.computeVertexNormals()
+    const wings=new T.Mesh(surface,detail?bankingConcrete():new T.MeshLambertMaterial({vertexColors:true}))
+    wings.name='serraglio-wings';wings.castShadow=detail;wings.receiveShadow=true
+    scene.add(wings)
+    return section
+  }
+  function bridgeShade(name,station,reach,radius,softness,strength,subdivisions=1){
+    const start=Math.floor((station-reach)/step),finish=Math.ceil((station+reach)/step),columns=13
+    const positions=[],colors=[],indices=[],local=frame.clone().invert(),next=new T.Vector3()
+    function road(target,point,ratio){
+      const offset=((point.width??track.width)+5.52)*ratio
+      target.set(point.x+point.rx*offset,point.y-offset*point.bank+.017,point.z+point.rz*offset)
+    }
+    for(let row=start;row<=finish;row++){
+      const point=get(row),end=get(row+1)
+      for(let part=0;part<(row===finish?1:subdivisions);part++)for(let column=0;column<columns;column++){
+        const ratio=column/6-1
+        road(position,point,ratio)
+        if(part){
+          road(next,end,ratio)
+          position.lerp(next,part/subdivisions)
+        }
+        positions.push(position.x,position.y,position.z)
+        const gap=Math.abs(position.applyMatrix4(local).z)
+        const shade=1-T.MathUtils.smoothstep(gap,radius-softness,radius+softness)
+        const contact=T.MathUtils.smoothstep(Math.abs(ratio),.61,1)
+        const opacity=strength*((detail?.176:.286)+(settings.wet?.046:0)+contact*.138)
+        colors.push(.018,.025,.032,shade*opacity)
+        if((row===start&&!part)||!column)continue
+        const vertex=positions.length/3-1,previous=vertex-columns
+        indices.push(previous-1,previous,vertex-1,vertex-1,previous,vertex)
+      }
+    }
+    const shadow=new T.BufferGeometry()
+    shadow.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+    shadow.setAttribute('color',new T.Float32BufferAttribute(colors,4))
+    shadow.setIndex(indices)
+    const shade=new T.Mesh(shadow,new T.MeshBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,
+      blending:T.CustomBlending,blendSrc:T.SrcAlphaFactor,blendDst:T.OneMinusSrcAlphaFactor,
+      blendSrcAlpha:T.ZeroFactor,blendDstAlpha:T.OneFactor}))
+    shade.name=name;shade.renderOrder=-1
+    scene.add(shade)
+  }
   function banking(){
     const span=site(3027,0,0.19)+2.65
+    bridgeShade('serraglio-shade',3027,18,7.28,3.93,1)
+    const section=bankingWings(span)
     for(const side of sides){
       const edge=side*span
       box(edge,2.51,0,1.97,8.92,14.27,0x898677)
@@ -388,23 +537,15 @@ export function landmarks(scene,path,settings={}){
         box(edge,2.9,forward,2.38,8.36,0.34,stone)
         beam([edge,3.18,forward],[edge-side*3.66,6.43,forward],0.61,stone)
       }
-      for(let bay=0;bay<6;bay++){
-        const start=span+bay*5.8,end=start+5.8,rise=bay*0.05,curve=bay**2*0.257
-        box(side*(start+2.9),7.06+rise,curve,6.1,1.07,14.42,stone,0,side*bay*0.084,0.047+bay*0.035)
-        for(const wing of sides){
-          const up=7.4+rise+wing*(0.39+bay*0.25)
-          box(side*(start+2.9),up+0.34,curve+wing*7.1,6.2,0.82,0.34,0xb0ae98,0,side*bay*0.084)
-          beam([side*end,up,curve+wing*6.7],[side*end,-3.8,curve+wing*4.2],0.87,0x938f7e)
-        }
-      }
     }
-    box(0,7.18,0,span*2+0.4,0.93,14.51,0xb8b4a9,0,0,0.046)
-    for(let index=0;index<9;index++)box(0,6.46,-6.64+index*1.66,span*2+1.3,0.65,0.67,index%2?0x77766c:0x88877e)
+    for(let index=0;index<9;index++){
+      const across=-6.64+index*1.66,height=.625+across*Math.tan(.046)
+      box(0,6.135+height/2,across,span*2+1.3,height,.67,index%2?0x77766c:0x88877e)
+    }
     for(const side of sides){
-      const up=7.62+side*0.34
-      box(0,up,side*7.17,span*2+2.24,1.38,0.32,stone)
-      box(0,up+0.67,side*7.17,span*2+2.36,0.14,0.54,0x817e75)
-      fence(-span-1,span+1,up+0.66,side*7.2,1.92,rust)
+      const up=7.18+1.34+side*7.12*Math.sin(.046)
+      box(0,up+.046,side*7.12,span*2+.34,.14,.482,0x817e75)
+      fence(-span-.12,span+.12,up+.102,side*7.12,1.92,rust)
     }
     for(const side of sides){
       const drain=side*(span+.39)
@@ -413,10 +554,20 @@ export function landmarks(scene,path,settings={}){
       box(side*span,6.17,-7.38,2.62,.158,.229,0x615e57)
       box(side*span,2.48,-7.154,1.99,5.65,.061,0x9c9789)
       box(side*(span-1.09),2.62,-7.08,.19,6.08,.322,stone)
-      box(side*7.98,7.72,-7.35,5.33,.046,.033,0x706e61)
+      box(side*7.98,7.72,-7.25,5.33,.046,.033,0x706e61)
+      for(const edge of [1.38,4.87])box(side*edge,7.26,-7.295,.144,.92,.126,steel)
     }
     const silhouette=transforms.length
     if(detail)for(const side of sides){
+      for(let bay=1;bay<=6;bay++){
+        const portion=bay/6
+        beam(section(side,portion,-6.947,.473),section(side,portion,6.947,.473),.037,0x726c61)
+        for(const wing of sides){
+          const across=wing*7.267
+          beam(section(side,portion,across,-.452),section(side,portion,across,1.323),.042,0x716f65)
+          for(const level of [.39,1.087])box(...section(side,portion,across,level),.092,.091,.094,0x666358)
+        }
+      }
       const drain=side*(span+.39)
       for(let ring=0;ring<6;ring++){
         const up=.23+ring*1.24
@@ -436,10 +587,11 @@ export function landmarks(scene,path,settings={}){
     }
     if(detail)for(let index=0;index<51;index++){
       const edge=span*2*(index/50-0.5),length=0.08+0.67*Math.sin(index*3.78)**2
-      box(edge,7.88-length/2,-7.337,0.026+0.1*Math.cos(index*2)**2,length,0.012,0x969184)
+      box(edge,7.88-length/2,-7.246,0.026+0.1*Math.cos(index*2)**2,length,0.012,0x969184)
     }
     sign(0,7.26,-7.357,10.5,1.08,'MONZA    •    1922','#234137','#efede6')
     const deck=flush()
+    bankingDeck=deck
     deck.name='serraglio-banking'
     if(detail){
       const update=scene.userData.update,origin=sample(3027),total=deck.count
@@ -452,7 +604,8 @@ export function landmarks(scene,path,settings={}){
     }
   }
   function clock(){
-    const edge=-site(-231)-3.37
+    site(monzaTower.station)
+    const edge=-(sample(monzaTower.station).width??track.width)-monzaTower.offset
     box(edge,5.82,0,3.32,15.43,3.39,slate)
     box(edge,-.93,0,4.38,2.46,4.45,stone)
     box(edge,.39,0,3.96,.18,3.98,steel)
@@ -489,7 +642,13 @@ export function landmarks(scene,path,settings={}){
       for(const height of [15.11,15.85,16.61])box(mast,height,side*.667,.59,.064,.067,white)
     }
     sign(edge,13.5,-2.23,4.25,0.95,'MONZA','#9a261a')
-    flag(edge-1.42,14,0,italian)
+    const pole=edge-monzaTower.mast
+    box(pole,14.18,monzaTower.forward,.431,.26,.431,steel)
+    box(pole,14.598,monzaTower.forward,.183,.576,.183,slate)
+    if(detail){
+      for(const across of sides)for(const along of sides)box(pole+across*.154,14.342,monzaTower.forward+along*.154,.047,.064,.047,slate)
+      for(const height of [14.465,14.816])box(pole,height,monzaTower.forward,.222,.056,.22,white)
+    }
     for(let index=0;index<3;index++)box(edge+1.86,8.2,-1+index,0.09,10.93,1.02,italian[index])
   }
   function chalet(){
@@ -2582,6 +2741,7 @@ export function landmarks(scene,path,settings={}){
     panels.name='monza-cantilevers'
     scene.userData.fitMonzaStairs=surface=>{
       fitMonzaPanels(surface,panels)
+      fitBankingPiers(surface)
       monzaStairs(surface)
     }
   }else if(track.id==='IT2'){
@@ -2668,6 +2828,48 @@ export function landmarks(scene,path,settings={}){
   atlas.width=1024
   atlas.height=rowHeight*boards.length
   const context=atlas.getContext('2d'),vertices=[],uv=[],indices=[]
+  const enamel=track.id==='IT'&&detail
+  function enamelTrim(top,width,height,index){
+    const random=generator(1922+index*173),panes=Math.max(1,Math.round(width/2.71))
+    const horizontal=atlas.width/width,vertical=(rowHeight-8)/height
+    const margin=.084*horizontal
+    context.save()
+    context.translate(0,top+4)
+    const sheen=context.createLinearGradient(0,0,0,rowHeight-8)
+    sheen.addColorStop(0,'rgba(0,0,0,.21)')
+    sheen.addColorStop(.12,'rgba(211,242,255,.083)')
+    sheen.addColorStop(.61,'rgba(255,255,255,.012)')
+    sheen.addColorStop(.97,'rgba(5,10,21,.12)')
+    sheen.addColorStop(1,'rgba(255,255,255,.22)')
+    context.fillStyle=sheen
+    context.fillRect(0,0,atlas.width,rowHeight-8)
+    for(let panel=0;panel<panes;panel++){
+      const start=atlas.width*panel/panes,end=atlas.width*(panel+1)/panes
+      if(panel){
+        context.fillStyle='rgba(0,0,0,.32)'
+        context.fillRect(start-.009*horizontal,0,.009*horizontal,rowHeight-8)
+        context.fillStyle='rgba(255,255,255,.2)'
+        context.fillRect(start,0,.009*horizontal,rowHeight-8)
+      }
+      for(const across of [start+margin,end-margin]){
+        const length=vertical*(.19+random()*.38)
+        const drip=context.createLinearGradient(0,0,0,length)
+        drip.addColorStop(0,settings.wet?'rgba(0,6,14,.26)':'rgba(16,9,3,.15)')
+        drip.addColorStop(1,'rgba(0,0,0,0)')
+        context.fillStyle=drip
+        context.fillRect(across-.027*horizontal,0,.048*horizontal,length)
+        for(const up of [.071*vertical,rowHeight-8-.071*vertical]){
+          for(const [shift,radius,color] of [[.009,.028,'#142228'],[-.005,.021,'#a6ada8'],[0,.009,'#394347']]){
+            context.fillStyle=color
+            context.beginPath()
+            context.ellipse(across,up+shift*vertical,radius*horizontal,radius*vertical,0,0,2*Math.PI)
+            context.fill()
+          }
+        }
+      }
+    }
+    context.restore()
+  }
   boards.forEach(({matrix,title,width,height,base,color,station},index)=>{
     const top=rowHeight*index
     context.fillStyle=base
@@ -2682,6 +2884,7 @@ export function landmarks(scene,path,settings={}){
     context.scale(stretch,1)
     context.fillText(title,0,0)
     context.restore()
+    if(enamel)enamelTrim(top,width,height,index)
     const first=vertices.length/3
     if(station!==undefined){
       const start=station-width/2,end=station+width/2,rows=[start]
@@ -2716,7 +2919,15 @@ export function landmarks(scene,path,settings={}){
   panels.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
   panels.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
   panels.setIndex(indices)
-  scene.add(new T.Mesh(panels,new T.MeshBasicMaterial({map})))
+  const finish=enamel?new T.MeshStandardMaterial({map,roughness:settings.wet?.38:.61,metalness:.045,
+    emissive:0xffffff,emissiveMap:map,emissiveIntensity:.27,envMapIntensity:settings.wet?.47:.31}):new T.MeshBasicMaterial({map})
+  if(enamel)panels.computeVertexNormals()
+  const signs=new T.Mesh(panels,finish)
+  if(track.id==='IT'){
+    signs.name='monza-signs'
+    signs.receiveShadow=enamel
+  }
+  scene.add(signs)
   const cleanup=scene.userData.dispose
   scene.userData.dispose=()=>{map.dispose();cleanup?.()}
 }

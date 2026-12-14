@@ -331,7 +331,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
   const fittings=material.userData.fittings,witness=tread.userData.witness
   const carbonCover=material.name==='wheel-cover'
   if(witness)material.userData.witness=witness
-  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v2':fittings?'wheel-fittings-v4':'wheel-finish-v14'
+  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v3':fittings?'wheel-fittings-v5':'wheel-finish-v14'
   material.onBeforeRender=(renderer,scene,camera,geometry,mesh)=>{
     if(disc.userData.caliperShade)disc.onBeforeRender(renderer,scene,camera,geometry,mesh)
   }
@@ -395,7 +395,10 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
         float exposed=smoothstep(0.62,0.98,abs(alloySample.z));
         float cut=exposed*mix(wheelFinish.z*0.8,1.,lipFinish);
         ${fittings?`float weave=0.;
-        if(fittingType>4.5){
+        if(fittingType>6.5){
+          cut=0.;
+          diffuseColor.rgb=vec3(0.946,0.583,0.009);
+        }else if(fittingType>4.5){
           cut=0.;
           vec2 fabric=vec2(alloySample.x+alloySample.y,alloySample.x-alloySample.y)*1060.;
           float detail=1.-smoothstep(0.0002,0.00115,length(fwidth(alloySample.xy)));
@@ -451,7 +454,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
           scrape=clamp(abrasion*scrapeArc*scrapeFace*outerLip*smoothstep(0.,0.25,rimDamage),0.,1.);
           ${fittings?'if(fittingType>0.5&&fittingType<1.5)scrape=0.;':''}
           vec3 substrate=vec3(0.55,0.52,0.47);
-          ${fittings?'if(fittingType>4.5)substrate=vec3(0.082,0.087,0.094)*(1.-0.43*weave);':''}
+          ${fittings?'if(fittingType>4.5&&fittingType<6.5)substrate=vec3(0.082,0.087,0.094)*(1.-0.43*weave);':''}
           diffuseColor.rgb=mix(diffuseColor.rgb,substrate,scrape);
         }
         float rimMud=0.;
@@ -807,6 +810,19 @@ function patchDepth(radius,contactLength){
   return chord?radius-Math.sqrt(radius*radius-chord*chord*0.25):0
 }
 
+const shoulderGradient=`uniform vec4 tyreShoulders;
+  vec2 shoulderState(float width){
+    return mix(tyreShoulders.xz,tyreShoulders.yw,smoothstep(-0.85,0.85,width));
+  }\n`
+
+function tyreState(condition,shoulders,state,moisture,wear){
+  const temperature=state?.temperature??0
+  condition.set(moisture,wear,T.MathUtils.smoothstep(temperature,85,139))
+  shoulders.set(state?.innerWear??wear,state?.outerWear??wear,
+    T.MathUtils.smoothstep(state?.innerTemp??temperature,85,139),
+    T.MathUtils.smoothstep(state?.outerTemp??temperature,85,139))
+}
+
 export function distantTyre(material,radius,rim,half,channels,id){
   shadowProfile(material)
   const ground=new T.Vector3(0,1,0)
@@ -815,6 +831,7 @@ export function distantTyre(material,radius,rim,half,channels,id){
   const {userData}=material
   userData.channels=channels
   const condition=userData.condition={value:new T.Vector3()}
+  const shoulders=userData.shoulders={value:new T.Vector4(0,0,0,0)}
   const dirt=userData.dirt={value:0}
   const drainage=userData.drainage={value:new T.Vector3()}
   const footprint=userData.footprint={value:new T.Vector4()}
@@ -826,13 +843,14 @@ export function distantTyre(material,radius,rim,half,channels,id){
   const spans=new T.Vector4().setScalar(channels?.halfGap??0)
   channels?.halfGaps?.forEach((span,index)=>spans.setComponent(index,span))
   const layout=new T.Vector2(channels?.depth??0,channels?.crown?1:0)
-  material.customProgramCacheKey=()=> 'distant-tyre-v5'
+  material.customProgramCacheKey=()=> 'distant-tyre-v6'
   material.onBeforeCompile=shader=>{
     shader.uniforms.patchGround={value:ground}
     shader.uniforms.patchProfile={value:profile}
     shader.uniforms.patchShape={value:patch}
     shader.uniforms.tyreDirt=dirt
     shader.uniforms.tyreCondition=condition
+    shader.uniforms.tyreShoulders=shoulders
     shader.uniforms.tyreRain=drainage
     shader.uniforms.tyreGrooves={value:grooves}
     shader.uniforms.tyreSpans={value:spans}
@@ -851,7 +869,7 @@ export function distantTyre(material,radius,rim,half,channels,id){
       transformed.x+=sign(position.x)*patchShape.z*blend*smoothstep(0.,0.37,height)*(1.-smoothstep(0.59,1.,height));
       float floorGap=dot(transformed,up)+patchProfile.x-patchShape.y;
       if(patchShape.x>0.)transformed-=up*min(floorGap,blend*patchShape.x);`)
-    shader.fragmentShader=`uniform float tyreDirt;
+    shader.fragmentShader=shoulderGradient+`uniform float tyreDirt;
       uniform vec3 tyreCondition;
       uniform vec3 tyreRain;
       uniform vec4 tyreGrooves;
@@ -863,6 +881,9 @@ export function distantTyre(material,radius,rim,half,channels,id){
       varying vec3 tyrePoint;\n`+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
       float tread=smoothstep(0.71,0.94,tyrePoint.y);
       float wet=tyreCondition.x;
+      vec2 shoulder=shoulderState(tyrePoint.x);
+      float wear=mix(tyreCondition.y,shoulder.x,tread);
+      float heatTint=shoulder.y*wear*tread;
       float dirt=tyreDirt*(1.-0.7*tread)*(1.-wet*0.68);
       float across=abs(tyrePoint.x);
       float footprint=max(fwidth(tyrePoint.x),0.001);
@@ -876,13 +897,14 @@ export function distantTyre(material,radius,rim,half,channels,id){
       if(tyreLayout.x>0.&&(tyreLayout.y<0.5||tyreRain.x>0.)){
         vec4 gap=abs(vec4(mix(tyrePoint.x,across,tyreLayout.y))-tyreGrooves);
         vec4 cover=clamp((tyreSpans+footprint*0.5-gap)/footprint,vec4(0.),min(vec4(1.),2.*tyreSpans/footprint));
-        float depth=mix(tyreLayout.x,0.0016,tyreCondition.y);
+        float depth=mix(tyreLayout.x,0.0016,wear);
         diffuseColor.rgb*=1.-min(1.,dot(cover,vec4(1.)))*tread*(0.19+0.54*smoothstep(0.001,0.006,depth));
       }
-      diffuseColor.rgb*=1.-wet*0.2+tyreCondition.y*0.23;
+      diffuseColor.rgb*=1.-wet*0.2+wear*0.23;
+      diffuseColor.rgb*=mix(vec3(1.),vec3(0.78,0.84,1.1),heatTint);
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.118,0.076,0.04),dirt)*(1.-0.56*tyrePoint.z);`)
       .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
-        roughnessFactor=clamp(roughnessFactor-wet*(0.23+tread*0.22)+dirt*0.11,0.25,0.95);`)
+        roughnessFactor=clamp(roughnessFactor-wet*(0.23+tread*0.22)+dirt*0.11+heatTint*0.095-wear*tread*0.11,0.25,0.95);`)
   }
   return (state,root)=>{
     ground.set(0,1,0)
@@ -893,7 +915,7 @@ export function distantTyre(material,radius,rim,half,channels,id){
     const sag=state?.rollingRadius>0?Math.max(0,radius-state.rollingRadius):0
     const flatten=load>0?patchDepth(radius,state?.contactLength)||Math.min(0.014,(radius-rim)*0.136)*load:0
     patch.set(flatten,sag,Math.min(0.018,half*0.12)*(0.3+0.7*loss)*Math.min(1,load))
-    condition.value.set(T.MathUtils.clamp((state?.water??0)*1.4,0,1),state?.wear??0,T.MathUtils.smoothstep(state?.temperature??0,85,139))
+    tyreState(condition.value,shoulders.value,state,T.MathUtils.clamp((state?.water??0)*1.4,0,1),state?.wear??0)
     dirt.value=T.MathUtils.clamp(state?.dirt??0,0,1)
     if(channels?.crown&&state?.wetTyre)drainage.value.set(channels.depth,channels.crown,channels.reach)
     else drainage.value.setScalar(0)
@@ -924,7 +946,7 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
   const dirt=compound.userData.dirt={value:0}
   const drainage=compound.userData.drainage={value:new T.Vector3()}
   const singleChannel=compound.map?.format===T.RedFormat
-  compound.customProgramCacheKey=()=>singleChannel?'contact-patch-r8-v3':compound.userData.raceSlot?'contact-patch-tag-v10':compound.userData.periodInk?'contact-patch-period-v1':compound.userData.wearPits?'contact-patch-slick-v5':'contact-patch-v26'
+  compound.customProgramCacheKey=()=>singleChannel?'contact-patch-r8-v4':compound.userData.raceSlot?'contact-patch-tag-v11':compound.userData.periodInk?'contact-patch-period-v2':compound.userData.wearPits?'contact-patch-slick-v6':'contact-patch-v27'
   compound.onBeforeCompile=shader=>{
     const {raceSlot:slot,periodInk}=compound.userData
     if(periodInk){
@@ -954,11 +976,7 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
     shader.uniforms.tyreSeat={value:new T.Vector4(side*(compound.userData.front?-0.8:0.8),0.6*side,rim,side)}
     shader.uniforms.tyreProfile={value:new T.Vector4(radius,rim,face,edge)}
     shader.uniforms.wallEdge={value:radius-0.029}
-    const gradient=`uniform vec4 tyreShoulders;
-      vec2 shoulderState(float width){
-        return mix(tyreShoulders.xz,tyreShoulders.yw,smoothstep(-0.85,0.85,width));
-      }\n`
-    const patch=gradient+`uniform float tyreLoad;
+    const patch=shoulderGradient+`uniform float tyreLoad;
       uniform vec4 footprint;
       uniform float wallFlex;
       varying vec3 sidewallCoords;
@@ -1018,7 +1036,20 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
         objectNormal.xz-=drift.yz*objectNormal.y;
         objectNormal=normalize(objectNormal);
       }
-      float wearDepth=max(max(grooveDepth,rainChannels.x)-0.0016,0.)*shoulderState(treadProfile.x).x;
+      float channelHeight=max(grooveDepth,rainChannels.x);
+      float wearDepth=max(channelHeight-0.0016,0.)*shoulderState(treadProfile.x).x;
+      if(wearDepth>0.&&abs(treadProfile.x)<(rainChannels.x>0.?0.79:0.67)&&depth<channelHeight+0.002){
+        float slope=0.;
+        if(rainChannels.x>0.){
+          slope=2.*rainChannels.y*position.y/(rainChannels.z*rainChannels.z);
+        }else{
+          float station=abs(fract(8.*uv.x)-0.5)*tyreProfile.x*0.78539816;
+          if(station<0.0048)channelHeight-=0.0016;
+        }
+        float radialNormal=dot(position.xz,objectNormal.xz)/radial;
+        objectNormal.y=mix(objectNormal.y,radialNormal*slope,clamp(wearDepth/channelHeight,0.,1.));
+        objectNormal=normalize(objectNormal);
+      }
       float skidFacing=dot(position.xz,lockWear.xy)/radial;
       float flatCut=max(0.,0.0036*lockWear.z-(1.-skidFacing)*tyreProfile.x);
       float flatBlend=1.-smoothstep(0.72,0.94,abs(treadProfile.x));
@@ -1042,7 +1073,7 @@ export function contactPatch(compound,radius,rim,face,side,edge=rim,grooveDepth=
       .replace('#include <begin_vertex>',`#include <begin_vertex>
         transformed=treadPoint;
         tyreOcclusion=contactShade(tyreProfile.x-footprint.w+dot(ground,treadPoint),tyreLoad);`)
-    shader.fragmentShader=groundShade+sidewallSoil+gradient+(slot?pitMarks:'')+`
+    shader.fragmentShader=groundShade+sidewallSoil+shoulderGradient+(slot?pitMarks:'')+`
       ${periodInk?'uniform sampler2D periodInk; uniform float periodSweep;':''}
       uniform vec4 tyreProfile;
       uniform float treadExposure;
@@ -1245,10 +1276,7 @@ export function wheelSurface(pivot,tread,rotor,damage){
     else lockWear.value.setScalar(0)
     if(deformation){
       roadNormal.value.set(0,1,0).applyQuaternion(pivot.parent.quaternion)
-      condition.value.set(moisture,wear,T.MathUtils.smoothstep(state?.temperature??0,85,139))
-      shoulders.value.set(state?.innerWear??wear,state?.outerWear??wear,
-        T.MathUtils.smoothstep(state?.innerTemp??state?.temperature??0,85,139),
-        T.MathUtils.smoothstep(state?.outerTemp??state?.temperature??0,85,139))
+      tyreState(condition.value,shoulders.value,state,moisture,wear)
       dirt.value=T.MathUtils.clamp(state?.dirt??0,0,1)
       const staticLoad=Math.max(state?.staticLoad??1,1)
       const unloaded=state?.contactArea===0||state?.contactLength===0

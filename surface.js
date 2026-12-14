@@ -67,6 +67,28 @@ export function glenBootClearance(station){
   return station>=3750&&station<=4485
 }
 
+export const glenTurnIn={station:4257,edge:6.5,width:8.4}
+export const glenTies=Array.from({length:6},(_,index)=>1.1+index*.48)
+
+const crownRadius=(.41**2+.77**2)/.82
+const crownArc=2*Math.atan2(.41,.77)
+export const glenCrown=Array.from({length:5},(_,index)=>{
+  const angle=index*crownArc/4
+  return {height:3.75+crownRadius*Math.sin(angle),inset:crownRadius*(1-Math.cos(angle)),length:crownRadius*angle}
+})
+
+export function glenPost(path,index,side){
+  const {get,step,track}=path
+  const before=hasCatchFence(track.id,(index-.5)*step,side),after=hasCatchFence(track.id,(index+.5)*step,side)
+  if(!before&&!after)return null
+  const point=get(index),from=before?get(index-1):point,to=after?get(index+1):point
+  const margin=row=>side*(row.width+5.52-railInset(row,side))
+  const edge=margin(point),start=margin(from),end=margin(to)
+  const east=to.x+to.rx*end-from.x-from.rx*start,south=to.z+to.rz*end-from.z-from.rz*start
+  const heading=-Math.atan2(east,-south)-side*Math.PI/2
+  return {east:point.x+edge*point.rx,south:point.z+edge*point.rz,up:roadHeight(point,edge,track.width+5.52),heading,before,after}
+}
+
 export const glenPaint={
   origin:1979,slope:.259,inner:3,outer:11,
   bands:[[0,7.35],[8.4,11.93],[13.07,16.55],[17.7,20.69],[21.71,24.7]],

@@ -744,34 +744,97 @@ function harborStone(positions,colors,uv,indices){
   return shape
 }
 
-function harborGlass(settings){
+function harborGlass(settings,shop=false){
   const surface={vertexColors:true,side:T.DoubleSide}
   if(settings.quality<=.8)return new T.MeshLambertMaterial(surface)
   const finish=new T.MeshStandardMaterial({...surface,roughness:settings.wet?.57:.78,metalness:.04})
+  if(settings.quality>=2)finish.defines.PORT_INTERIOR=1
   finish.customProgramCacheKey=()=>'monaco-glazing'
   finish.onBeforeCompile=shader=>{
+    shader.uniforms.interiorLight={value:settings.wet?.71:.43}
+    if(settings.quality>=2)shader.uniforms.paneScale={value:shop?new T.Vector2(1/.99,1/2.17):new T.Vector2(1/2.18,1/2.93)}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       attribute float glazing;
+      attribute float blind;
+      varying vec3 room;
+      #ifdef PORT_INTERIOR
+        uniform vec2 paneScale;
+        varying vec3 paneRay;
+      #endif
       varying float windowPanel;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      float corner=mod(blind,4.);
+      room=vec3(step(.5,corner)-step(2.5,corner),step(1.5,corner),floor(blind*.25)/63.);
+      #ifdef PORT_INTERIOR
+        vec3 paneAxis=vec3(normal.z,0.,-normal.x);
+        paneAxis/=max(.001,length(paneAxis));
+        vec3 fromEye=position-cameraPosition;
+        paneRay=vec3(dot(fromEye,paneAxis)*paneScale.x,dot(fromEye,cross(normal,paneAxis))*paneScale.y,abs(dot(fromEye,normal)));
+      #endif
       windowPanel=glazing;`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec3 room;
+      uniform float interiorLight;
+      #ifdef PORT_INTERIOR
+        varying vec3 paneRay;
+      #endif
       varying float windowPanel;`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,.29*roughnessFactor,windowPanel);`)
       .replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
       metalnessFactor=mix(metalnessFactor,.36,windowPanel);`)
+      .replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+      vec2 pixel=max(fwidth(room.xy),vec2(.001));
+      if(room.z>0.){
+        float edge=min(room.x,1.-room.x);
+        float frame=1.-smoothstep(.009,.018+pixel.x*.42,edge);
+        frame*=1.-smoothstep(.021,.16,pixel.x);
+        float shadeLine=.19+.85*fract(14.37*room.z);
+        float screen=smoothstep(shadeLine-pixel.y*.39,shadeLine+pixel.y*.39,room.y);
+        float stripe=cos(room.y*169.65)*(1.-smoothstep(.009,.055,pixel.y));
+        vec3 shades=vec3(.27,.242,.186)*(.79+.2*stripe);
+        float transom=1.-smoothstep(.008,.012+pixel.y*.58,abs(room.y-.77));
+        float lamp=smoothstep(.69,.82,room.z)*smoothstep(.59,.83,room.y)*(1.-smoothstep(.83,.98,room.y));
+        float interior=(1.-smoothstep(.15,.6,pixel.y))*(1.-frame);
+        #ifdef PORT_INTERIOR
+          float clarity=(1.-smoothstep(.032,.14,max(pixel.x,pixel.y)))*(1.-screen);
+          if(clarity>.001){
+            float depth=.85+1.26*fract(room.z*5.7);
+            vec2 slope=paneRay.xy/max(.001,paneRay.z);
+            vec2 distanceToWall=mix(room.xy,1.-room.xy,step(vec2(0.),slope))/max(abs(slope),vec2(.00001));
+            float travel=min(depth,min(distanceToWall.x,distanceToWall.y));
+            vec2 hit=room.xy+travel*slope;
+            float back=smoothstep(.91,1.,travel/depth);
+            float overhead=smoothstep(.97,1.,hit.y);
+            float shelf=1.-smoothstep(.009,.021+pixel.y,abs(hit.y-.34));
+            float ceilingLight=(1.-smoothstep(.16,.19+pixel.x,abs(hit.x-.5)))*(1.-smoothstep(.08,.13+pixel.y,abs(travel/depth-.53)));
+            vec3 walls=mix(vec3(.064,.075,.079),vec3(.21,.158,.109),back);
+            walls+=vec3(.17,.11,.052)*shelf+vec3(.63,.51,.34)*ceilingLight*overhead;
+            totalEmissiveRadiance+=interiorLight*clarity*interior*walls*(.36+.64*room.z);
+            lamp*=1.-clarity;
+          }
+        #endif
+        totalEmissiveRadiance+=interiorLight*interior*(screen*shades*.49+vec3(.59,.37,.16)*lamp);
+        totalEmissiveRadiance+=vec3(.056,.081,.097)*(.57+.41*room.z)*(1.-.52*screen);
+        totalEmissiveRadiance+=vec3(.21,.24,.25)*max(frame,transom*(1.-smoothstep(.04,.18,pixel.y)));
+      }`)
   }
   return finish
 }
 
 function glassMask(shape,glazing){
-  const mask=new Uint8Array(shape.attributes.position.count)
-  for(const start of glazing)mask.fill(255,start,start+4)
+  const points=shape.attributes.position,mask=new Uint8Array(points.count),blinds=new Uint8Array(points.count)
+  for(const start of glazing){
+    mask.fill(255,start,start+4)
+    if(points.getY(start+2)-points.getY(start)<2)continue
+    const shade=4+4*(siteSeed(points.getX(start),points.getZ(start),Math.round(points.getY(start)*8))%63)
+    blinds.set([shade,shade+1,shade+2,shade+3],start)
+  }
   shape.setAttribute('glazing',new T.BufferAttribute(mask,1,true))
+  shape.setAttribute('blind',new T.BufferAttribute(blinds,1))
 }
 
 function harborResidences(land,block,settings){
   const detail=settings.quality>.8,high=settings.quality>=2
-  const material=harborGlass(settings)
+  const material=harborGlass(settings,true)
   const shade=new T.Color(),sections=new Map()
   const balconyTints=[0x55727d,0x66838b,0x425f69,0x76939a,0x4e6470,0x6e8184]
   const shopTints=[0x325363,0x496873,0x314349,0x414d54]
@@ -1779,11 +1842,19 @@ function tidalStone(scene,level,swell=1){
   return material
 }
 
+export const harborSignal=`
+  vec3 harborSignal(float time,float side){
+    vec3 hue=side<0.?vec3(1.,.038,.011):vec3(.014,.83,.285);
+    float phase=cos(time*2.0943951+side*1.57);
+    return hue*(.06+1.73*smoothstep(.61,.97,phase));
+  }`
+
 function hercules(scene,block,level,random,settings,docks,contact){
   const berths=[],revetment=[],stone=generator(63567),matrix=new T.Object3D()
-  const positions=[],colors=[],indices=[]
+  const positions=[],colors=[],indices=[],signals=[]
   function beacon(east,south,angle,light){
-    const steps=12,shade=new T.Color()
+    const steps=settings.quality>=2?24:12,shade=new T.Color()
+    const side=Math.sign(Math.cos(angle))
     const profile=[[1.66,2.87],[2.25,2.87,0x8c918a],[2.46,2.4,0xc9c5b7],[3.33,2.34,0xd6ceb9],
       [3.51,2.08,0xf2eee0],[5.43,1.78,0xf9f6ec],[6.33,1.64,light],[7.68,1.43,0xf9f6ec],
       [7.97,2.11,0x959997],[8.19,2.11,0xede9df],[8.2,1.19,0xd4cfc2],[8.86,1.19,light],
@@ -1793,17 +1864,25 @@ function hercules(scene,block,level,random,settings,docks,contact){
       for(let band=1;band<profile.length;band++){
         const start=positions.length/3
         shade.setHex(profile[band][2])
+        const tip=profile[band][1]===0
         for(const direction of [phase,nextPhase])for(const [up,radius] of [profile[band-1],profile[band]]){
+          if(direction===nextPhase&&!radius)continue
           positions.push(east+radius*Math.sin(direction),level+up,south+radius*Math.cos(direction))
           colors.push(shade.r,shade.g,shade.b)
+          if(contact)signals.push(band===12?side:0)
         }
-        indices.push(start,start+2,start+1,start+1,start+2,start+3)
+        indices.push(start,start+2,start+1)
+        if(!tip)indices.push(start+1,start+2,start+3)
       }
-      if(settings.quality<=0.8)continue
+      if(!contact||step%(steps/12))continue
       const post=(radius,height,width,span,depth,tint,direction=phase)=>block(east+Math.sin(direction)*radius,level+height,south+Math.cos(direction)*radius,width,span,depth,tint,direction)
       post(1.19,9.51,0.078,1.35,0.091,0x333f45)
       post(2.01,8.68,0.065,1.05,0.075,0x576168)
-      post(1.94,9.17,1.07,0.079,0.075,0xe6e8e3,(phase+nextPhase)/2)
+      post(1.94,9.17,1.07,0.079,0.075,0xe6e8e3,phase+Math.PI/12)
+      if(settings.quality>=2){
+        post(1.94,8.71,1.07,.046,.055,0x98a2a7,phase+Math.PI/12)
+        post(1.18,9.64,.634,.052,.066,0x364046,phase+Math.PI/12)
+      }
     }
     block(east,level+11.75,south,0.08,1.42,0.08,0x475354)
   }
@@ -1878,8 +1957,26 @@ function hercules(scene,block,level,random,settings,docks,contact){
   }
   const lights=new T.BufferGeometry()
   lights.setAttribute('position',new T.Float32BufferAttribute(positions,3));lights.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-  lights.setIndex(indices);lights.computeVertexNormals()
-  scene.add(new T.Mesh(lights,new T.MeshLambertMaterial({vertexColors:true})))
+  lights.setIndex(indices);packHarborNormals(lights)
+  const finish=new T.MeshLambertMaterial({vertexColors:true})
+  if(contact){
+    lights.setAttribute('signalSide',new T.BufferAttribute(new Int8Array(signals),1))
+    finish.customProgramCacheKey=()=>'hercules-lanterns'
+    finish.onBeforeCompile=shader=>{
+      shader.uniforms.signalTime=contact.timer
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute float signalSide;
+        varying vec3 lantern;
+        uniform float signalTime;
+        ${harborSignal}`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        lantern=abs(signalSide)*harborSignal(signalTime,signalSide);`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying vec3 lantern;`).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        totalEmissiveRadiance+=lantern;`)
+    }
+  }
+  const lanterns=new T.Mesh(lights,finish)
+  lanterns.name='hercules-lanterns';scene.add(lanterns)
   return berths
 }
 
@@ -1911,6 +2008,118 @@ function yachtBasins(scene,land,berths,settings,contact){
     region.add(details)
   }
   if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,contact?.timer)
+}
+
+export function linerSite(docks,level,groundAt,waterAt,settings){
+  const quay=docks.find(dock=>!dock.slips&&Math.cos(dock.angle)<0)
+  const east=quay.east-15.78,south=quay.south-91
+  for(let along=-60;along<=60;along+=10)for(const side of [-10,0,10]){
+    if(waterAt(east+side,south+along)<.91||groundAt(east+side,south+along)>level-3.3)return null
+  }
+  return {outline:new T.Vector4(east,south,9.13,57.09),range:settings.wet?345:settings.quality>=2?531:466}
+}
+
+function portLiner(scene,land,settings,contact){
+  const detailed=settings.quality>.8,high=settings.quality>=2
+  if(!land.site.liner)return
+  const {outline,range}=land.site.liner
+  const {x:east,y:south,z:beam,w:reach}=outline,level=land.shoreline
+  const positions=[],colors=[],indices=[],fine=[],hue=new T.Color()
+  function vertex(across,along,rise,tone,shade=1){
+    const slot=positions.length/3
+    hue.setHex(tone).multiplyScalar(shade)
+    positions.push(east+across,level+rise,south+along)
+    colors.push(hue.r,hue.g,hue.b)
+    return slot
+  }
+  function layer(outline,rows,offset=0,target=indices){
+    const count=outline.length
+    for(let row=0;row<rows.length;row++){
+      const [rise,width,length,tone,sheer=0]=rows[row]
+      for(let index=0;index<count;index++){
+        const [across,along]=outline[index]
+        const site=vertex(across*width,offset+along*length,rise+sheer*Math.max(0,-along)**4,tone)
+        if(!row)continue
+        const next=index===count-1?site-count+1:site+1
+        target.push(site-count,next-count,site,site,next-count,next)
+      }
+    }
+    const top=positions.length/3-count,cap=vertex(0,offset,rows.at(-1)[0],rows.at(-1)[3])
+    for(let index=0;index<count;index++)target.push(cap,top+index,top+(index+1)%count)
+  }
+  const bow=[[0,-1],[.22,-.954],[.57,-.87],[.88,-.74],[1,-.56],[1,.62],[.94,.87],[.78,.98],[.52,1]]
+  const decks=[[0,-1],[.52,-.968],[.87,-.895],[1,-.81],[1,.88],[.95,.966],[.81,1]]
+  const mirror=outline=>outline.concat(outline.slice(1).reverse().map(([across,along])=>[-across,along]))
+  const hull=mirror(bow),cabin=mirror(decks)
+  layer(hull,[[-3.12,8.46,54,0x482a24],[0,9.1,57,0x443534],[.27,9.21,57.34,0x1a2733],
+    [5.22,9.62,59.19,0x22394b,1.05],[5.34,9.65,59.31,0xc29867,1.09],
+    [5.52,9.68,59.44,0xe3e0ce,1.13],[7.3,9.72,60,0xe1dfd2,1.78],[7.46,9.76,60,0xc2a988,1.79]])
+  if(contact){
+    const rim=hull.map(([across,along])=>[east+across*beam,south+along*reach])
+    for(let index=0;index<rim.length;index++){
+      const before=rim.at(index-1),after=rim[(index+1)%rim.length]
+      const sideways=after[1]-before[1],forward=before[0]-after[0],scale=1.17/Math.hypot(sideways,forward)
+      rim[index].push(sideways*scale,forward*scale)
+    }
+    contact.strip(rim,201,true)
+  }
+  for(let deck=0;deck<5;deck++){
+    const height=7.44+deck*2.78,width=deck===4?8.83:8.52-deck*.16
+    const length=52-deck*2.74,offset=1.1-deck*1.84
+    layer(cabin,[[height,width,length,0xbab8aa],[height+.69,width,length,0xdcd9cc],
+      [height+.76,width,length,0x203749],[height+2.19,width+.13,length+.31,deck===4?0x283f4a:0x435762],
+      [height+2.25,width+.17,length+.33,0xeee9d8],[height+2.78,width+.17,length+.33,0xe5dbbe]],offset)
+    if(!detailed)continue
+    for(const side of [-1,1])for(let along=-length*.79;along<length*.87;along+=high?2.72:5.44){
+      const lower=height+.72,upper=height+2.21,station=offset+along
+      const start=vertex(side*(width+.04),station,lower,0xc7c9c5)
+      vertex(side*(width+.04),station+.21,lower,0xc7c9c5)
+      vertex(side*(width+.18),station+.21,upper,0xfffaed)
+      vertex(side*(width+.18),station,upper,0xfffaed)
+      fine.push(start,start+1,start+2,start,start+2,start+3)
+    }
+  }
+  layer(cabin,[[21.34,6.73,25,0xe0d8c2],[21.99,6.73,25,0x50636a],[23.64,6.64,24,0x2a4956],[23.94,6.8,24.3,0xf1e8da]],-16)
+  layer(cabin,[[21.34,3.43,6.9,0x445059],[25.9,3.16,5.62,0x276177],[26.34,3.16,5.57,0xf0ece0],[28.67,3.15,5.21,0x293138]],15)
+  for(const station of [-31,-19]){
+    layer(cabin,[[23.94,.41,.5,0x76858a],[25.86,.43,.48,0xd1cbbf],[26.24,1.44,1.53,0xc0c5c1],
+      [27.83,1.64,1.62,0xeeede3],[28.77,.87,.87,0xfff9ed],[28.94,.31,.31,0xf8f4ed]],station)
+  }
+  if(detailed){
+    const mast=-24.86,tip=34.31
+    layer(cabin,[[23.94,.54,.69,0x93978d],[28.62,.36,.4,0xecede5],[29.09,.36,.4,0xd5d6ce],
+      [32.63,.163,.18,0xd2dbdc],[tip,.14,.16,0xe3e5de]],mast)
+    for(const height of [27.26,29.72]){
+      const width=height<29?4.1:2.43
+      layer(cabin,[[height,width,.21,0x7b8e91],[height+.22,width,.22,0xe9e8e0]],mast)
+      for(const side of [-1,1]){
+        const first=positions.length
+        layer(cabin,[[height+.19,.115,.115,0x647173],[height+.6,.083,.083,0xb7b8b3],
+          [height+1.96,.056,.056,0xf2f1ec]],mast)
+        for(let site=first;site<positions.length;site+=3)positions[site]+=side*(width-.28)
+      }
+    }
+    const flag=harborEnsign([east,level+tip-.26,south+mast],contact.timer,settings.wet,2.41)
+    flag.name='hercules-passenger-ensign'
+    scene.add(flag)
+  }
+  if(detailed)for(const side of [-1,1])for(let boat=0;boat<5;boat++){
+    const first=positions.length
+    layer(cabin,[[8.64,.63,3.02,0x784639],[9.43,1.01,3.84,0xc75b27],[9.58,1,3.88,0xfacb93],
+      [10.18,.83,3.47,0xdc5820],[10.63,.54,2.68,0xf89238]],boat*9.82-16,fine)
+    for(let site=first;site<positions.length;site+=3)positions[site]+=side*9.19
+  }
+  const shape=new T.BufferGeometry(),baseCount=indices.length
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shape.setAttribute('color',new T.BufferAttribute(Uint8Array.from(colors,value=>Math.round(value*255)),3,true))
+  shape.setIndex(indices.concat(fine));packHarborNormals(shape)
+  const mesh=new T.Mesh(shape,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+  mesh.name='hercules-passenger-ship'
+  if(detailed)mesh.onBeforeRender=(_renderer,_scene,camera)=>{
+    const view=camera.matrixWorld.elements
+    shape.setDrawRange(0,(view[12]-east)**2+(view[14]-south)**2>range*range?baseCount:shape.index.count)
+  }
+  scene.add(mesh)
 }
 
 function offshoreBoats(land,berths){
@@ -4773,7 +4982,10 @@ export function cityscape(scene,land,path,settings){
   }
   if(land.marina){
     const berths=track.id==='MC'?hercules(scene,block,land.shoreline,random,settings,land.docks,contact):land.berths
-    if(track.id==='MC')offshoreBoats(land,berths)
+    if(track.id==='MC'){
+      offshoreBoats(land,berths)
+      portLiner(scene,land,settings,contact)
+    }
     yachtBasins(scene,land,berths,settings,contact)
     contact?.draw()
   }

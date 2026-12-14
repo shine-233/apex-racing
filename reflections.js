@@ -553,7 +553,8 @@ function trafficPose(){
   return {center:new T.Vector4(0,0,0,0),samplePosition:new T.Vector3(),localFrame:new T.Quaternion(),captured:new T.Quaternion(),
     low:new T.Vector4(),high:new T.Vector4(),sumLow:new T.Vector4(),sumHigh:new T.Vector4(),diffLow:new T.Vector4(),diffHigh:new T.Vector4(),
     hubs:Array.from({length:4},()=>new T.Vector4(0,0,0,0)),axes:Array.from({length:4},()=>new T.Vector4()),wing:new T.Vector4(0,0,0,0),
-    origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4(),rideHeight:new T.Vector4(),discPower:new T.Vector4()}
+    origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4(),rideHeight:new T.Vector4(),discPower:new T.Vector4(),
+    camber:new T.Vector4(),collapse:new T.Vector4(),rimDamage:new T.Vector4(),wheelDirt:new T.Vector4()}
 }
 
 function componentMotion(pose,ahead,end,store=false,across=0){
@@ -569,17 +570,28 @@ function componentMotion(pose,ahead,end,store=false,across=0){
       Math.abs(hinge.rotation.x-pose.wingAngle)>.12||Math.abs(hinge.position.y-pose.wingHeight)>.045))return true
   }
   for(let index=0;index<hull.wheels.length;index++){
-    const {axle,brake,rotor}=hull.wheels[index],pivot=axle.parent
+    const {axle,brake,rotor,tread}=hull.wheels[index],pivot=axle.parent
     const power=rotor&&brake.visible&&brake.material.visible?brake.material.emissive.r:0
+    const collapse=tread?.footprint?.value.z??0
+    const damage=tread?.beadDamage?.value??0,dirt=tread?.dirt?.value??0
     if(store){
       pose.steering.setComponent(index,pivot.rotation.y)
       pose.rideHeight.setComponent(index,pivot.position.y)
       pose.discPower.setComponent(index,power)
+      pose.camber.setComponent(index,pivot.rotation.z)
+      pose.collapse.setComponent(index,collapse)
+      pose.rimDamage.setComponent(index,damage)
+      pose.wheelDirt.setComponent(index,dirt)
     }else if(pivot.position.z<0?ahead<end:ahead>-end){
       const visible=pivot.visible&&axle.visible
       if(visible!==(pose.hubs[index].w>0))return true
-      if(visible&&pivot.position.x*across<0&&Math.abs(across)>Math.abs(pivot.position.x)+.15&&
-        Math.abs(power-pose.discPower.getComponent(index))>.28)return true
+      if(visible&&pivot.position.x*across<0&&Math.abs(across)>Math.abs(pivot.position.x)+.15){
+        if(Math.abs(power-pose.discPower.getComponent(index))>.28||
+          Math.abs(pivot.rotation.z-pose.camber.getComponent(index))>.046||
+          Math.abs(damage-pose.rimDamage.getComponent(index))>.38||
+          Math.abs(dirt-pose.wheelDirt.getComponent(index))>.62||
+          Math.abs(collapse-pose.collapse.getComponent(index))>.55)return true
+      }
       if(visible&&(Math.abs(pivot.rotation.y-pose.steering.getComponent(index))>.15||
         Math.abs(pivot.position.y-pose.rideHeight.getComponent(index))>.019))return true
     }

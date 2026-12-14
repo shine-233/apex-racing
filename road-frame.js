@@ -1,3 +1,14 @@
+export function mountedCamera(view,root,body,high,back){
+  view.position.set(0,high,back)
+  view.quaternion.copy(root.quaternion)
+  if(body){
+    view.position.applyQuaternion(body.quaternion).add(body.position)
+    view.quaternion.multiply(body.quaternion)
+  }
+  view.position.applyQuaternion(root.quaternion).add(root.position)
+  view.rotateX(Math.atan2(.22-high,32+back))
+}
+
 export function fitWheelbase(frame,ground,index,position,yaw,car){
   const forward=Math.sin(yaw),right=Math.cos(yaw)
   const length=car.base/Math.sqrt(1+frame.forward**2)
@@ -43,7 +54,7 @@ export function roadFrame(point,yaw,frame){
   return frame
 }
 
-export function contactPlane(path,car,pose,scale,along,across){
+export function contactPlane(path,car,pose,scale,along,across,slopes){
   const sine=Math.sin(pose.heading),cosine=Math.cos(pose.heading)
   const front=car.wheels?.[0]?.[0]??car.width*.83,rear=car.wheels?.[1]?.[0]??car.width*.83
   function ground(forward,right){
@@ -58,5 +69,9 @@ export function contactPlane(path,car,pose,scale,along,across){
   const height=(leftFront+rightFront+leftRear+rightRear)*.25
   const pitch=(leftFront+rightFront-leftRear-rightRear)/(2*car.base)
   const roll=((rightFront-leftFront)/front+(rightRear-leftRear)/rear)*.5
+  if(slopes){
+    slopes.grade=pitch*cosine-roll*sine
+    slopes.bank=pitch*sine+roll*cosine
+  }
   return height+pitch*(along*cosine+across*sine)+roll*(across*cosine-along*sine)
 }

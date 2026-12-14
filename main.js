@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {cars,tracks,route,wrap,clamp} from './catalog.js'
 import {Drive} from './drive.js'
-import {roadFrame,fitWheelbase,wheelDeckOffsets} from './road-frame.js'
+import {roadFrame,fitWheelbase,wheelDeckOffsets,mountedCamera} from './road-frame.js'
 import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio} from './chase-camera.js'
 import {recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
@@ -13,13 +13,14 @@ import {cockpit} from './cockpit.js'
 import {vehicle,dispose} from './models.js'
 import {hasSpecialBody} from './sculpt.js'
 import {showroom,racetrack} from './world.js'
-import {get,read,save,keys,poll,feedback,padSettings,soundOn,sound} from './controls.js'
+import {get,read,save,keys,poll,sampleRoadFeedback,feedback,padSettings,soundOn,sound} from './controls.js'
 
 const icons={pad:'M6 6h12q3 0 4 10t-6 0H8q-7 10-6 0T6 6M6 11h4M8 9v4M15 12h.2M18 10h.2',sound:'M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8M19 5q7 7 0 14',mute:'M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6',full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',orbit:'M19 8q4 1 4 4t-11 4T1 12q0-3 7-4m-3-3 3 3-3 3',reset:'M4 11a8 8 0 1 1 2 7M4 5v6h6',pause:'M8 5v14M16 5v14',cam:'M3 7h5l2-3h4l2 3h5v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0'}
 const svg=name=>`<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.9"><path d="${icons[name]}"/></svg>`
 document.querySelectorAll('[data-icon]').forEach(node=>node.insertAdjacentHTML('afterbegin',svg(node.dataset.icon)))
 const canvas=get('render'),dialog=get('dialog'),view=new T.PerspectiveCamera(32,1,0.06,2600),studio=showroom()
 const cabinView=new T.PerspectiveCamera(65,1,0.01,4),cabinScene=new T.Scene()
+const reducedMotion=window.matchMedia?.('(prefers-reduced-motion: reduce)')
 let cabin,reflections,damageModel,particles,probe
 const settings={race:false,assist:true,stability:true,line:true,wet:false,sound:true,cam:0,quality:1.35,heat:false,damage:true,wear:true,reflections:true,measured:false,screenHeight:34,eyeDistance:65,...read('settings',{})}
 const planView=new T.OrthographicCamera(-1,1,1,-1,0.01,100)
@@ -443,9 +444,7 @@ function drawRace(elapsed){
   const east=Math.sin(cameraYaw),south=-Math.cos(cameraYaw)
   if(cam>=2){
     chaseBack=Infinity
-    view.position.set(0,high,back).applyQuaternion(rig.root.quaternion).add(rig.root.position)
-    view.quaternion.copy(rig.root.quaternion)
-    view.rotateX(Math.atan2(.22-high,32+back))
+    mountedCamera(view,rig.root,cam===4||reducedMotion?.matches?null:rig.body,high,back)
   }else{
     roadFrame(point,cameraYaw,slopeFrame)
     const limit=chaseLimit(path,index,sim,east,south,back,view)
@@ -453,7 +452,7 @@ function drawRace(elapsed){
     if(elapsed>0)chaseBack=distance
     const ratio=chaseRatio(distance,back)
     const ahead=chaseAim(cam===0?7:9,sim,elapsed)*ratio**3+.05*(1-ratio)
-    chaseFraming(sim,view,slopeFrame,back,distance,high,ahead,east,south,elapsed,rig.body,opponents)
+    chaseFraming(sim,view,slopeFrame,back,distance,high,ahead,east,south,elapsed,rig.body,opponents,particles)
   }
   if(cam===4){
     view.translateX(cabin.eyeOffset)
@@ -522,6 +521,7 @@ function frame(now){
       lag+=elapsed
       while(!paused&&lag+1e-10>=1/120){
         sim.tick(1/120,input)
+        if(lag+1e-10>=2/120)sampleRoadFeedback(sim,lag-1/120)
         keys.consumeHandbrake(input)
         if(!settings.race&&sim.started){
           const split=recordTimeSplit(sim)
@@ -595,15 +595,14 @@ function events(){
   canvas.onpointermove=event=>{if(!drag)return;orthographic=false;angle+=(event.clientX-drag[0])*0.009;elevation=clamp(elevation+(event.clientY-drag[1])*0.005,0.04,1.54);drag=[event.clientX,event.clientY];dirty=true}
   canvas.onlostpointercapture=()=>drag=null;canvas.onwheel=event=>{zoom=clamp(zoom+event.deltaY*0.001,inspecting?0.4:0.6,1.65);dirty=true}
   for(const button of document.querySelectorAll('[data-key]')){
-    const code='Touch'+button.dataset.key,pointers=new Set()
+    const code='Touch'+button.dataset.key
     button.onpointerdown=event=>{
       if(!sim||paused||loading||graphicsLost)return
       button.setPointerCapture(event.pointerId)
-      if(!keys.has(code))pointers.clear()
-      pointers.add(event.pointerId);keys.add(code)
+      keys.add(code,event.pointerId,event.timeStamp)
     }
     button.onpointerup=button.onpointercancel=button.onlostpointercapture=event=>{
-      if(pointers.delete(event.pointerId)&&!pointers.size)keys.delete(code,event.type!=='pointerup')
+      keys.delete(code,event.type!=='pointerup',event.pointerId,event.timeStamp)
     }
   }
   window.addEventListener('keydown',event=>{
@@ -613,14 +612,15 @@ function events(){
     const code=event.code
     if(photographing){if(code==='Escape'){event.preventDefault();photoMode(false)}return}
     if(inspecting&&code==='Escape'){inspect(false);return}
-    if(sim&&code==='KeyT'&&!event.repeat)action('heat')
     if(sim||code.startsWith('Arrow'))event.preventDefault()
     if(event.repeat)return
     if(!sim){if(code==='ArrowLeft')showCar(car.id-1);if(code==='ArrowRight')showCar(car.id+1);if(code==='Enter'&&event.target===document.body)start();return}
-    keys.add(code)
+    if(!keys.acceptsDrivingEvent(event.timeStamp))return
+    if(code==='KeyT')action('heat')
+    keys.add(code,undefined,event.timeStamp)
     if(code==='Escape'||code==='KeyP')action('pause');if(code==='KeyR')action('reset');if(code==='KeyC')action('cam')
   })
-  window.addEventListener('keyup',event=>keys.delete(event.code))
+  window.addEventListener('keyup',event=>keys.delete(event.code,false,undefined,event.timeStamp))
   const pauseDriving=()=>{keys.clear();if(sim)pause()}
   window.addEventListener('blur',pauseDriving)
   window.addEventListener('pagehide',pauseDriving)

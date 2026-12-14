@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {beginSteering,coachTools,mirrorMount,revStrip,steel,wave} from './coachkit.js'
+import {beginSteering,coachTools,honeycomb,mirrorMount,revStrip,steel,wave} from './coachkit.js'
 
 export function driverHead(body,center,low,key='helmet'){
   const first=body.children.length
@@ -310,14 +310,15 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
       return value+T.MathUtils.clamp(offset,Math.min(0,span),Math.max(0,span))
     })
   }
-  function loft(material,rows,power=0.7,side=1){
+  function loft(material,rows,power=0.7,side=1,name='',first=0,sections=low?12:40){
     const signed=value=>Math.sign(value)*Math.abs(value)**power
     const profile=(fraction,progress)=>{
       const [south,width,bottom,top,center=0,undercut=0]=section(rows,progress)
       const angle=fraction*Math.PI*2,vertical=signed(Math.sin(angle))
       return [side*(center+width*signed(Math.cos(angle))*(1+vertical*undercut)),bottom+(top-bottom)*(vertical+1)*0.5,south]
     }
-    grid(material,low?12:40,(rows.length-1)*(low?1:4),profile,true)
+    const steps=rows.length-1
+    grid(material,sections,(steps-first)*(low?1:4),(around,along)=>profile(around,T.MathUtils.lerp(first/steps,1,along)),true).name=name
     return profile
   }
   function panel(material,east,contour,thickness=0.012){
@@ -500,35 +501,40 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   body.userData.suspension?.update([])
   const inlet=legacy?-0.315:italia?-0.471:-0.553
   const peak=legacy?0.582:italia?0.563:0.525
+  const netting=low?black:honeycomb(129)
   const rearThroat=(car.wheels[1][0]-car.wheels[1][1])/2-0.038
   for(const side of [-1,1]){
     const firstPod=body.children.length
+    const sections=low?16:64
     const pod=loft(shell,[
       [inlet-0.049,0.147,0.357,0.386,0.479,0], [inlet-0.008,0.218,0.319,peak-0.067,0.486,0.055],
       [inlet+0.07,0.249,0.24,peak,0.48,0.175],[inlet+0.223,0.288,0.142,peak+0.018,0.485,0.203],
       [0.142,0.31,0.111,peak,0.49,0.192],[0.456,0.307,0.095,peak-(italia?0.022:0.056),0.457,0.206],
       [0.705,0.263,0.088,legacy?0.439:0.367,0.421,0.182],[1.005,0.198,0.076,legacy?0.319:0.233,0.348,0.105],
       [1.278,0.134,0.073,0.173,0.274,0.109],[1.485,0.066,0.1,0.133,0.193,0],[1.549,0.003,0.109,0.113,0.177,0]
-    ],italia?0.53:0.62,side)
+    ],italia?0.53:0.62,side,'formula-pod-body',2,sections)
     const intakeHeight=legacy?0.074:bull?0.043:0.054
-    if(low)loft(black,[[inlet-0.045,0.002,peak-0.09,peak-0.08,0.49],[inlet-0.034,0.201,peak-0.084-intakeHeight,peak-0.084+intakeHeight,0.49],[inlet+0.073,0.23,peak-0.177,peak-0.05,0.492]],0.51,side)
-    else{
-      const mouth=(around,reach,scale=1,lift=0)=>{
-        const phase=2*Math.PI*around
-        const across=Math.sign(Math.cos(phase))*Math.abs(Math.cos(phase))**0.47*scale
-        const height=Math.sign(Math.sin(phase))*Math.abs(Math.sin(phase))**0.58*scale
-        const sweep=0.024*across**2+(bull?0.023:0.006)*height
-        const half=0.201+0.009*height-0.023*reach
-        return [side*(0.488+half*across),peak-0.086+intakeHeight*height-0.009*across-0.007*across**2-0.013*reach,inlet-0.119+sweep*(1-reach)+0.066*reach+lift]
-      }
-      grid(carbon,57,11,mouth,true)
-      grid(shell,57,9,(around,reach)=>mouth(around,0,1+reach*0.074,-0.004*Math.sin(Math.PI*reach)),true)
-      grid(shell,57,11,(around,reach)=>mouth(around,0,1.074+0.027*reach,0.133*reach),true)
-      grid(black,57,12,(around,scale)=>mouth(around,1,scale),true)
+    const mouth=(around,reach,scale=1,lift=0)=>{
+      const phase=2*Math.PI*around
+      const across=Math.sign(Math.cos(phase))*Math.abs(Math.cos(phase))**0.47*scale
+      const height=Math.sign(Math.sin(phase))*Math.abs(Math.sin(phase))**0.58*scale
+      const sweep=0.024*across**2+(bull?0.023:0.006)*height
+      const half=0.201+0.009*height-0.023*reach
+      return [side*(0.488+half*across),peak-0.086+intakeHeight*height*(1-.124*reach)-0.009*across-0.007*across**2-0.003*reach,inlet-0.119+sweep*(1-reach)+0.066*reach+lift]
+    }
+    grid(carbon,sections,low?3:11,mouth,true).name='formula-duct-throat'
+    grid(shell,sections,low?3:9,(around,reach)=>mouth(around,0,1+reach*0.074,-0.004*Math.sin(Math.PI*reach)),true).name='formula-duct-rim'
+    grid(shell,sections,low?4:14,(around,reach)=>{
+      const inner=mouth(around,0,1.074+.035*Math.sin(Math.PI*reach))
+      const outer=pod(around,.2)
+      return inner.map((value,axis)=>T.MathUtils.lerp(value,outer[axis],axis===2?reach:reach**1.55))
+    },true).name='formula-duct-cowl'
+    grid(netting,sections,low?3:12,(around,scale)=>mouth(around,1,scale),true).name='formula-duct-screen'
+    if(!low){
       for(let rib=-12;rib<=12;rib++){
-        const shift=rib/13,edge=Math.sqrt(1-shift**8)
-        const at=vertical=>[side*(0.488+0.169*shift),peak-0.099+intakeHeight*vertical*edge-0.009*shift-0.007*shift**2,inlet-0.057]
-        rod(carbon,at(-0.972),at(0.972),0.0014)
+        const shift=rib/13
+        const angle=Math.acos(Math.sign(shift)*Math.abs(shift)**(1/.47))/(2*Math.PI)
+        rod(carbon,mouth(1-angle,.91),mouth(angle,.91),.0014).name='formula-duct-rib'
       }
       for(const marker of [0.236,0.396,0.599,0.762]){
         const point=mouth(marker,0,1.041,-0.004)
@@ -588,7 +594,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     grid(black,low?16:42,3,(angle,ratio)=>outer(angle,edge+(0.848-edge)*ratio,0.061-0.008*ratio),true).name='pod-seal'
     grid(titanium,low?16:42,low?3:8,(angle,ratio)=>outer(angle,0.848*ratio,0.059-0.006*ratio**2,lens[1]+(mirror[1]-lens[1])*ratio**2),true).name='pod-pane'
   }
-  loft(shell,[[0.199,0.138,0.485,0.629],[0.288,0.202,0.41,0.79],[0.39,0.177,0.422,0.938],[0.507,0.169,0.41,0.943],[0.871,0.176,0.391,0.857],[1.23,0.158,0.337,0.73],[1.572,0.127,0.322,0.614],[1.957,0.095,0.323,0.518],[2.176,0.066,0.359,0.489],[2.21,0.004,0.378,0.445]],0.79)
+  loft(shell,[[0.199,0.138,0.485,0.629],[0.288,0.202,0.41,0.742],[0.39,0.177,0.422,0.938],[0.507,0.169,0.41,0.943],[0.871,0.176,0.391,0.857],[1.23,0.158,0.337,0.73],[1.572,0.127,0.322,0.614],[1.957,0.095,0.323,0.518],[2.176,0.066,0.359,0.489],[2.21,0.004,0.378,0.445]],0.79,1,'engine-cowl')
   panel(shell,0,[[0.357,0.809],[0.501,0.96],[0.862,0.92],[1.694,legacy?0.833:0.751],[1.818,0.541],[1.689,0.429],[0.762,0.494]],0.024)
   tube(bull?graphic:accent,0.012,[[0,0.961,0.499],[0,0.922,0.862],[0,legacy?0.835:0.754,1.694]])
   const intakeWidth=italia?.092:legacy?.123:.111,intakeRise=italia?.086:legacy?.071:.079
@@ -610,7 +616,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   },true).name='airbox-cowl'
   const passage=(around,ratio)=>airbox(around,1-.089*ratio,.083*ratio)
   grid(carbon,ringCount,low?3:12,passage,true).name='airbox-throat'
-  grid(black,ringCount,low?2:8,(around,ratio)=>airbox(around,.911*ratio,.083),true).name='airbox-screen'
+  grid(netting,ringCount,low?2:8,(around,ratio)=>airbox(around,.911*ratio,.083),true).name='airbox-screen'
   const vanes=italia?[.25]:legacy?[.163,.337]:[.191,.309]
   for(const station of vanes){
     grid(carbon,low?4:16,low?3:9,(across,along)=>{
@@ -798,7 +804,6 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
   const flap=extent=>[2.522+0.019*extent,rearHeight+0.126+shoulder(extent)*0.44,0.224-0.025*extent+(car.length/2-2.746)*(1-extent**2),0.102-0.028*extent**3,0.014,0.025]
   const mainFoil=extent=>[2.243+0.081*extent**2,rearHeight+shoulder(extent),0.321-0.045*extent,0.098-0.56*shoulder(extent),0.024,0.042]
   wing(shell,rearSpan,mainFoil).name='rear-foil'
-  if(!legacy)for(const level of [0,1])wing(black,0.517,extent=>[2.134+0.079*level,0.293+0.094*level+0.026*extent,0.213,0.076,0.012,0.019])
   for(const side of [-1,1]){
     if(legacy){
       panel(carbon,side*rearSpan,[[2.145,0.321],[2.341,0.321],[2.555,0.653],[2.747,0.678],[2.747,0.979],[2.279,0.979],[2.219,0.769]]).name='rear-endplate'
@@ -815,7 +820,47 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
         const camber=.006*Math.sin(fraction*Math.PI)*Math.max(0,1-progress*7/3)
         return [side*(east+camber),up,start+fraction*(end-start)]
       }
-      grid(shell,low?4:16,low?7:28,edge).name='rear-endplate'
+      const plate=grid(shell,low?4:16,low?7:28,edge)
+      plate.name='rear-endplate'
+      const ray=new T.Raycaster(new T.Vector3(),new T.Vector3(side,0,0))
+      const beamColumns=low?10:28
+      const tipWidth=(up,depth)=>{
+        ray.ray.origin.set(0,up,depth)
+        const hit=ray.intersectObject(plate,false)[0]
+        if(!hit)throw Error(`${car.name} beam tip outside plate at ${up} ${depth}`)
+        return hit.distance
+      }
+      const beam=(level,around,span)=>{
+        const angle=around*Math.PI*2,fraction=.5-.5*Math.cos(angle)
+        const extent=level?.2+.8*span:span
+        const height=.278+.109*level+.026*extent+.015*(1-level)*extent**2
+        const profile=[2.134+.079*level,height,.213,.062+.014*level,.012,.019]
+        const [depth,up]=wingSkin(profile,fraction,angle<Math.PI?1:0)
+        const width=span===1?tipWidth(up,depth):T.MathUtils.lerp(level?.105:0,level?.52:.5,span)
+        return [side*width,up,depth]
+      }
+      for(const level of [0,1]){
+        grid(black,beamColumns,low?6:22,(around,span)=>beam(level,around,span),true).name='formula-beam'
+      }
+      grid(carbon,low?5:14,3,(along,rise)=>{
+        const upper=beam(1,.5*along,0),lower=beam(1,1-.5*along,0)
+        return upper.map((value,axis)=>T.MathUtils.lerp(value,lower[axis],rise))
+      }).name='formula-beam-cap'
+      const bracket=[[2.187,.295],[2.244,.292],[2.386,.435],[2.348,.453],[2.26,.495],[2.197,.43]]
+      panel(carbon,side*.113,bracket,.022).name='formula-beam-mount'
+      if(!low){
+        for(const [depth,height] of [[2.211,.334],[2.26,.41]]){
+          const seat=[side*.113,height,depth]
+          rod(titanium,seat,[side*.126,height,depth],.0055)
+          rod(black,[side*.126,height,depth],[side*.127,height,depth],.0026)
+        }
+        for(const span of [.461,.837]){
+          const start=beam(0,.337,span),end=beam(1,.894,(Math.abs(start[0])-.105)/.415)
+          start[1]-=.002
+          end[1]+=.002
+          rod(carbon,start,end,.003,.008).name='formula-beam-strut'
+        }
+      }
       tube(accent,.007,Array.from({length:15},(_,index)=>edge(1,index/14)))
       if(!low){
         tube(carbon,.0038,Array.from({length:15},(_,index)=>edge(0,index/14)))
@@ -846,10 +891,10 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
     const angle=around*2*Math.PI,vertical=radius*Math.sin(angle)
     return [radius*Math.cos(angle),0.418+0.052*along+vertical,2.108+0.281*along-0.185*vertical]
   }
-  grid(titanium,low?18:56,low?3:18,(around,along)=>exhaust(around,along,0.069+0.002*along),true)
-  grid(black,low?18:56,low?3:13,(around,along)=>exhaust(around,0.48+along*0.52,0.065),true)
-  grid(titanium,low?18:56,3,(around,along)=>exhaust(around,1,0.065+along*0.006),true)
-  grid(black,low?18:56,4,(around,along)=>exhaust(around,0.48,0.065*along),true)
+  grid(titanium,low?18:56,low?3:18,(around,along)=>exhaust(around,along,0.069+0.002*along),true).name='formula-tailpipe'
+  grid(black,low?18:56,low?3:13,(around,along)=>exhaust(around,0.48+along*0.52,0.065),true).name='formula-exhaust-liner'
+  grid(titanium,low?18:56,3,(around,along)=>exhaust(around,1,0.065+along*0.006),true).name='formula-exhaust-rim'
+  grid(black,low?18:56,4,(around,along)=>exhaust(around,0.48,0.065*along),true).name='formula-exhaust-bore'
   if(!low){
     const annealed=color(0x936244,0.818,0.291),oxidized=color(0x47415e,0.79,0.328)
     for(const [station,width,finish] of [[0.558,0.019,annealed],[0.827,0.018,annealed],[0.845,0.03,oxidized],[0.971,0.018,oxidized]]){

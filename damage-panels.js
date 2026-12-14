@@ -514,24 +514,56 @@ function rubberPrints(car){
   const body=new Group(),paint=new MeshPhysicalMaterial(),right=car.width*.5
   const geometry=surface(body,paint,[right,.3,0,right,.48,.05,right,.31,.25])
   const rig=deformation(body,car),sim={settings:{damage:true,wet:false},clock:0}
-  const rubber={height:.36,radius:.35,pressure:.74,forward:.18,foreBias:-.17,upBias:-.034,sweep:.053}
+  const rubber={height:.36,radius:.35,pressure:.74,forward:.18,foreBias:-.17,upBias:-.034,sweep:.053,depth:.128}
   const contact={right,forward:0,speed:8,slideForward:0,slideRight:0,rubber}
   const state={right:.54,total:.54,contact}
   rig.dent(state,sim)
   const shader={uniforms:{},vertexShader:'',fragmentShader:''}
   paint.onBeforeCompile(shader)
-  const [port,starboard]=shader.uniforms.tyrePrints.value
-  const [leftSlope,rightSlope]=shader.uniforms.tyreSlopes.value
+  const [port,starboard,olderPort,olderStarboard]=shader.uniforms.tyrePrints.value
+  const [leftSlope,rightSlope,olderLeft,olderRight]=shader.uniforms.tyreSlopes.value
   if(leftSlope.lengthSq()||rightSlope.x!==.17||rightSlope.y!==-.034||rightSlope.z!==-.053)throw Error('Tyre contact slanted the wrong way')
   if(port.w||starboard.x!==-.18||starboard.y!==.36||starboard.z!==.35||starboard.w!==.74)throw Error('Tyre print misplaced')
   const previous=starboard.clone()
-  state.contact={...contact,rubber:{...rubber,pressure:.21,forward:-.33,sweep:-.072}}
+  state.contact={...contact,rubber:{...rubber,pressure:.21,forward:.12,sweep:-.072}}
   rig.dent(state,sim)
-  if(!previous.equals(starboard)||rightSlope.z!==-.053)throw Error('Light tyre touch erased an earlier print')
+  if(!previous.equals(starboard)||rightSlope.z!==-.053||olderStarboard.w||shader.uniforms.tyreLayers.value!==1)throw Error('Light tyre touch erased an earlier print')
+  state.contact={...contact,rubber:{...rubber,pressure:.21,forward:-.33,sweep:-.072,dirt:.76,depth:.06}}
+  rig.dent(state,sim)
+  if(!previous.equals(olderStarboard)||olderRight.z!==-.053||starboard.x!==.33||rightSlope.z!==.072||shader.uniforms.tyreLayers.value!==2)throw Error('Separated tyre prints merged')
+  state.contact={...contact,rubber:{...rubber,pressure:.13,forward:.59}}
+  rig.dent(state,sim)
+  if(!previous.equals(olderStarboard)||starboard.x!==.33)throw Error('Third light mark displaced stronger tyre marks')
+  state.contact={...contact,rubber:{...rubber}}
+  rig.dent(state,sim)
+  if(!previous.equals(starboard)||olderStarboard.x!==.33||olderRight.w!==.76)throw Error('Updated print did not preserve earlier mud')
+  const depth=shader.uniforms.tyreDepth.value
+  if(depth.x||depth.z||depth.y!==.128||depth.w!==.06)throw Error('Tyre contact depth changed sides or layers')
   sim.settings.wet=true;sim.clock+=.02
   state.contact={...contact,right:-right}
   rig.dent(state,sim)
-  if(!previous.equals(starboard)||!(port.w>0&&port.w<starboard.w))throw Error('Wet tyre print missing or crossed the car')
+  if(!previous.equals(starboard)||!(port.w>0&&port.w<starboard.w)||olderPort.w||olderLeft.w)throw Error('Wet tyre print missing or crossed the car')
+  if(!(olderRight.w<.76&&olderStarboard.w<.21))throw Error('Mud on an older print ignored rain')
+  rig.restore()
+  if(olderStarboard.lengthSq()||olderRight.lengthSq()||depth.lengthSq()||shader.uniforms.tyreLayers.value)throw Error('Second tyre print survived repair')
+  sim.settings.wet=false
+  state.contact={...contact,rubber:{...rubber,dirt:.65,water:.9}}
+  rig.dent(state,sim)
+  paint.onBeforeCompile(shader)
+  if(shader.uniforms.tyreSlopes.value[1].w!==.65||Math.abs(shader.uniforms.tyrePrints.value[1].w-.74*(1-.28*.9))>1e-9)throw Error('Tyre dirt or water lost at transfer')
+  const stained=starboard.w
+  sim.clock+=12;rig.dent(state,sim)
+  if(starboard.w!==stained||rightSlope.w!==.65)throw Error('Dry weather washed tyre residue')
+  sim.settings.wet=true;sim.path={track:{id:'MC',length:3337}};sim.progress=1695
+  sim.clock+=12;rig.dent(state,sim)
+  if(starboard.w!==stained||rightSlope.w!==.65)throw Error('Rain washed a sheltered tyre print')
+  sim.progress=200;sim.clock+=12;rig.dent(state,sim)
+  const faded=starboard.w,remaining=rightSlope.w
+  if(!(faded<stained&&remaining>0&&remaining<.65))throw Error('Rain left tyre mud unchanged')
+  rig.dent(state,sim)
+  if(starboard.w!==faded||remaining!==rightSlope.w)throw Error('Tyre mud changed on pause')
+  sim.clock+=600;rig.dent(state,sim)
+  if(rightSlope.w!==0||Math.abs(starboard.w-stained*(1-.65*.65))>1e-9)throw Error('Rain washed off permanent rubber')
   rig.restore()
   if(port.lengthSq()||starboard.lengthSq()||leftSlope.lengthSq()||rightSlope.lengthSq())throw Error('Rubber print survived repair')
   geometry.dispose();paint.dispose()
@@ -569,6 +601,42 @@ function timedTransfers(car){
   }
   const baseline=replay(4)
   for(const consumed of [0,1,2,3])if(replay(consumed)!==baseline)throw Error('Timed paint transfer diverged after '+consumed+' earlier contacts')
+  geometry.dispose();paint.dispose()
+}
+
+function timedTyreWash(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),right=car.width*.5
+  const geometry=surface(body,paint,[right,.3,0,right,.48,.05,right,.31,.25])
+  const rig=deformation(body,car)
+  const sim={settings:{damage:true,wet:true},speed:34,lat:8,yaw:0,road:{yaw:0},progress:200,path:{track:{id:'MC',length:3337}}}
+  const events=[.8,.25,.14,.88].map((pressure,index)=>{
+    const rubber={height:.36,radius:.35,pressure,forward:.21,dirt:.7}
+    const contact={clock:1+index*.04,serial:index+1,right:index%2?right:-right,forward:0,speed:8,slideForward:0,slideRight:0,rubber}
+    return {total:.8,right:.53,left:.53,contact}
+  })
+  function replay(consumed,steps){
+    for(const event of events.slice(0,consumed)){
+      sim.clock=event.contact.clock
+      rig.dent(event,sim)
+    }
+    const final={...events[3],priorContacts:events.slice(0,3)}
+    for(let tick=1;tick<=steps;tick++){
+      sim.clock=final.contact.clock+8*tick/steps
+      rig.dent(final,sim)
+    }
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    paint.onBeforeCompile(shader)
+    const {tyrePrints,tyreSlopes}=shader.uniforms
+    const levels=[...tyrePrints.value,...tyreSlopes.value].map(vector=>vector.w)
+    if(!(levels[4]<.7&&levels[4]>levels[5]&&levels[5]>0))throw Error('Tyre mud ignored rain direction')
+    rig.restore()
+    return levels
+  }
+  const baseline=replay(4,16)
+  for(const consumed of [0,1,2,3]){
+    const grouped=replay(consumed,1)
+    if(grouped.some((value,index)=>Math.abs(value-baseline[index])>1e-10))throw Error('Tyre wash diverged after '+consumed+' earlier contacts')
+  }
   geometry.dispose();paint.dispose()
 }
 
@@ -792,8 +860,14 @@ function sprayLocation(car){
     }
     const paints=shader.uniforms.wallPigments.value
     if(!paints[0].w||paints[0].w!==paints[4].w)throw Error('Missing symmetric front scrapes')
+    for(const direction of [-1,1]){
+      state.contact={right:direction*car.width*.5,forward:.33,speed:8,slideForward:0,slideRight:0,rubber:{height:.36,radius:.35,pressure:.74,forward:.33,dirt:.6}}
+      damage.dent(state,sim)
+    }
     sim.clock+=12;damage.dent(state,sim)
     if((paints[4].w-paints[0].w)*(left?1:-1)<=0)throw Error('Front scrape ignored the side of incoming spray')
+    const dirt=shader.uniforms.tyreSlopes.value
+    if(!(dirt[1-left].w<.6&&dirt[left].w===.6))throw Error('Tyre print rinsed on the wrong side in spray')
     damage.restore()
     if(glass.onBeforeCompile!==initial)throw Error('Repair left the physical window shader modified')
   }
@@ -1085,7 +1159,9 @@ function meetingHeight(car){
     const along=sign*car.length*.42,across=sign*car.width*.45
     const pose={station:shift-along/scale,side:side-across,heading}
     const expected=3.8+.17*shift/2-.117*side
-    if(Math.abs(contactPlane(path,car,pose,scale,along,across)-expected)>1e-9)throw Error('Uniform grade or bank tilted the common contact point')
+    const slopes={}
+    if(Math.abs(contactPlane(path,car,pose,scale,along,across,slopes)-expected)>1e-9)throw Error('Uniform grade or bank tilted the common contact point')
+    if(Math.abs(slopes.grade-.085/scale)>1e-9||Math.abs(slopes.bank+.117)>1e-9)throw Error('Contact plane changed slope in world coordinates')
   }
   path.get=index=>({y:index>0?index*.22:0,bank:0})
   const crest=contactPlane(path,car,{station:0,side:0,heading:0},1,0,0)
@@ -1275,6 +1351,7 @@ export function checkPanels(car){
   passiveSnapshots(car)
   slidingPaint(car)
   rubberPrints(car)
+  timedTyreWash(car)
   timedTransfers(car)
   timedAdhesion(car)
   timedRinsing(car)

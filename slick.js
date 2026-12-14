@@ -3,6 +3,7 @@ import {mergeGeometries,mergeVertices} from 'three/addons/utils/BufferGeometryUt
 import {TessellateModifier} from 'three/addons/modifiers/TessellateModifier.js'
 import {alloyFinish,compoundColors,contactPatch,formulaCompound,frictionTrack,lockFinish,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
 import {brakeBell,formulaCaliper,formulaShield} from './wheelBrake.js'
+import {tyreShell} from './roadTyre.js'
 
 const turn=Math.PI*2
 const letterFaces=new Map()
@@ -374,12 +375,9 @@ export function slick(pivot,axle,side,depth,radius,front,car){
       }
     }else profile.push([radius-0.0007,shoulder*0.53])
     const section=[...profile.map(([size,offset])=>[size,-offset]),[radius,0],...profile.reverse()]
-    const geometry=new T.LatheGeometry(section.map(([size,offset])=>new T.Vector2(size,offset)),144)
-    geometry.normalizeNormals()
+    const geometry=tyreShell(section,144,{treadWidth:depth})
     shoulderNormals(geometry,section.length,0,-1)
     shoulderNormals(geometry,section.length,section.length-1,1)
-    const {position,uv}=geometry.attributes
-    for(let index=0;index<uv.count;index++)uv.setY(index,0.5+position.getY(index)/depth)
     return geometry
   }
   const surface=mesh(makeTread(false),compound,0,0,0,holder)

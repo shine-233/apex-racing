@@ -1,4 +1,4 @@
-import {at,blend,coachTools,ease,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye} from './coachkit.js'
+import {at,blend,coachTools,ease,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye,socketScrew} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -666,6 +666,7 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
     for(const side of [-1,1])grid(carbon,25,6,(along,ratio)=>blend(roof(side,inletDepth+0.732*along,0.183),snorkel(side===1?0.086:0.414,along),ratio))
   }
   if(!wing)return
+  const fastener=socketScrew(grid,silver,grate,inlet)
   const wingLevel=height-(period?0.073:0.091),wingEnd=rear+(period?0.221:0.044)
   const [chord,sweep,rise,camber,tip]=({
     6:[.321,.036,.048,.031,.007],7:[.293,.019,.052,.027,.009],8:[.328,.042,.056,.034,.005],
@@ -695,15 +696,14 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
     if(!low){
       const bracket=(along,ratio)=>{
         const point=aerofoil(side>0?1:0,.122+.793*along,.432)
-        point[0]+=side*.005
+        point[0]+=side*.008
         point[1]+=.022*(ratio-.5)
         return point
       }
       grid(grate,20,3,bracket)
       for(const station of [.074,.388,.689,.927]){
         const point=bracket(station,.5)
-        oval(silver,point,[.004,.006,.006])
-        oval(inlet,[point[0]+side*.0035,point[1],point[2]],[.001,.0027,.0027])
+        fastener(point,[side,0,0],.006)
       }
     }
     const anchor=(along,offset,lift)=>{
@@ -736,8 +736,8 @@ function tailwork({id,tools,rear,half,axle,header,corner,height,cabinHeight,wing
           grid(carbon,count,3,(axis,ratio)=>base(along?axis:edge,along?edge:axis,mix(.006,-.009,ratio)))
         }
         for(const station of [.124,.876]){
-          oval(silver,shoe(station,.149+.702*edge),[.0045,.004,.005])
-          oval(silver,base(station,.149+.702*edge),[.0045,.004,.005])
+          fastener(shoe(station,.149+.702*edge),[0,-1,0],.005)
+          fastener(base(station,.149+.702*edge),[0,1,0],.005)
         }
       }
     }

@@ -2,7 +2,7 @@ import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {generator} from './materials.js'
 import {texture} from './models.js'
-import {waterfront,cityscape,waterShadows,rahmah,jiadingPlots,caspianTower,crescentSite,siteSeed,helixRoute,outerLoopCamp} from './waterfront.js'
+import {waterfront,cityscape,waterShadows,rahmah,jiadingPlots,caspianTower,crescentSite,siteSeed,helixRoute,outerLoopCamp,harborSignal,linerSite} from './waterfront.js'
 import {rainfallWind} from './weather-cover.js'
 import {roadHeight} from './surface.js'
 
@@ -1255,6 +1255,39 @@ function packGround(tiles){
   }
 }
 
+const toeCenter={east:230,south:1296}
+
+export function toeMeadow(east,south){
+  const across=east-toeCenter.east
+  const depth=south-T.MathUtils.clamp(south,toeCenter.south-74,toeCenter.south)
+  if(Math.abs(across)>115||Math.abs(depth)>115)return Infinity
+  return Math.hypot(across,depth)-65
+}
+
+export function toeMowing(material){
+  const previous=material.onBeforeCompile,key=material.customProgramCacheKey()
+  material.customProgramCacheKey=()=>`${key}-toe-mowing`
+  material.onBeforeCompile=shader=>{
+    previous.call(material,shader)
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec2 toeOffset;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      toeOffset=position.xz-vec2(${toeCenter.east.toFixed(1)},${toeCenter.south.toFixed(1)});`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 toeOffset;`).replace('#include <color_fragment>',`#include <color_fragment>
+      float toeFootprint=max(fwidth(toeOffset.x),fwidth(toeOffset.y));
+      if(abs(toeOffset.x)<72.&&toeOffset.y> -121.&&toeOffset.y<63.){
+        float sweep=min(0.,toeOffset.y);
+        vec2 radial=vec2(toeOffset.x-.14*sweep,max(0.,toeOffset.y)*.92);
+        float arc=length(radial);
+        float cut=smoothstep(12.,21.,arc)*(1.-smoothstep(43.,53.,arc))*smoothstep(-121.,-76.,toeOffset.y);
+        float phase=arc*1.31+.18*sin(.12*toeOffset.y+.067*toeOffset.x);
+        float blade=sin(phase);
+        float contrast=(1.-smoothstep(.34,2.1,toeFootprint))*cut;
+        diffuseColor.rgb*=1.+contrast*(.087*blade-.031*pow(abs(cos(phase)),12.));
+      }`)
+  }
+}
+
 function tiledGround(land,group,track,shoreline,site,settings,castle){
   const byRegion=new Map(),positions=land.attributes.position.array,triangles=land.index.array
   for(let start=0;start<triangles.length;start+=6){
@@ -1287,6 +1320,7 @@ function tiledGround(land,group,track,shoreline,site,settings,castle){
   if(track.id==='GB')silverstoneGround(material)
   if(track.id==='CN')jiadingGround(material)
   if(land.attributes.valleyHaze)rainHaze(material)
+  if(track.id==='US5'&&settings.quality>.8)toeMowing(material)
   const point=new T.Vector3(),tiles=[]
   for(const [region,{indices}] of byRegion){
     const surface=new T.BufferGeometry(),box=new T.Box3()
@@ -1655,23 +1689,36 @@ function palmBreeze(scene,material,settings){
   }
 }
 
-function palmModel(scene,settings,random){
-  const detailed=settings.quality>.8
+function palmModel(scene,settings,random,specimen=false){
+  const detailed=settings.quality>.8,close=detailed&&specimen
   const positions=[],colors=[],indices=[],uv=[],hue=new T.Color()
   function vertex(east,up,south,shade,across=.5,depth=.996){
     if(detailed)uv.push(across,depth)
     positions.push(east,up,south);colors.push(shade.r,shade.g,shade.b)
   }
-  const facets=detailed?7:5
-  for(const [height,radius,shade] of [[-.7,.44,0x4c4336],[6.2,.32,0x887050],[7.5,.62,0x735634]]){
+  const facets=close?14:detailed?7:5
+  const trunk=[[-.7,.44,0x4c4336]]
+  if(close){
+    const bark=generator(4358)
+    for(let ring=0;ring<23;ring++){
+      const ratio=ring/23,height=.265*ring
+      const radius=.309+.105*(1-ratio)**4+.015*Math.cos(ring*.44)
+      trunk.push([height,radius,0x544732],[height+.034,radius+.031,0xb09874],
+        [height+.13+.077*bark(),radius+.017,ring%3?0x88755b:0x746249])
+    }
+    trunk.push([6.17,.36,0x745830],[6.64,.52,0x79633f],[7.09,.61,0x584125])
+  }else trunk.push([6.2,.32,0x887050])
+  trunk.push([7.5,.62,0x735634])
+  for(const [height,radius,shade] of trunk){
     const root=positions.length/3
     for(let index=0;index<facets;index++){
       const angle=index*tau/facets,side=root+index,next=root+(index+1)%facets
-      vertex(Math.cos(angle)*radius,height,Math.sin(angle)*radius,hue.set(shade))
+      const relief=close?.021*Math.sin(3*angle+height*.48):0
+      vertex(Math.cos(angle)*radius,height+relief,Math.sin(angle)*radius,hue.set(shade))
       if(root)indices.push(side,side-facets,next,next,side-facets,next-facets)
     }
   }
-  const count=detailed?17:12,segments=detailed?4:3
+  const count=close?23:detailed?17:12,segments=close?8:detailed?4:3
   for(let index=0;index<count;index++){
     const angle=index*2.39996,cosine=Math.cos(angle),sine=Math.sin(angle),age=index/(count-1)
     const span=1.8+3.3*Math.sin(age*2.14),rise=5.4-3.1*age+random()*.9
@@ -1734,38 +1781,59 @@ function hairpinGarden(scene,path,land,settings){
   const edge=point=>roadHeight(point,-point.width-5.52,path.track.width+5.52)
   const level=edge(apex)+.64,slope=(edge(exit)-edge(entry))/Math.hypot(entry.x-exit.x,entry.z-exit.z)
   const radius=turn.radius-apex.width-6.46,detail=settings.quality>.8,steps=detail?96:48
-  const random=generator(21371),hue=new T.Color(),positions=[],colors=[],indices=[]
-  function vertex(across,along,up,tone,brightness=1){
-    const index=positions.length/3
-    hue.setHex(tone).multiplyScalar(brightness)
-    positions.push(east+across,level+up+slope*(across*apex.rz-along*apex.rx),south+along)
-    colors.push(hue.r,hue.g,hue.b)
-    return index
-  }
+  const random=generator(21371),hue=new T.Color()
   const border=[[0,null,0x635f52],[0,-.22,0xb7a386],[.056,-.18,0x847359],[-.04,-.14,0xd0be9e],
     [-.04,.028,0xe6d3ad],[.18,.028,0xfbe6c4],[.2,-.06,0x4a4127],[.43,.08,0x5a6d35],[1.85,.17,0x405424]]
+  const profile=[[.006,-.22],[-.05,-.18],[.047,-.141],[.047,.035],[-.174,.035],[-.193,-.052]]
+  const seams=detail?24:0,bushes=detail?320:136,leaves=detail?10:6,petals=detail?6:4
+  const sites=1+steps*border.length+seams*profile.length*2+bushes*(3*leaves+(detail?5+4*petals:2+2*petals))
+  const perBush=3*(2*leaves+(detail?2+4*petals:1+petals))
+  const stoneCount=3*(steps*(border.length*2-1)+seams*(profile.length-1)*2)
+  const positions=new Float32Array(sites*3),colors=new Uint8Array(sites*3)
+  const indices=new Uint16Array(stoneCount+perBush*bushes)
+  let active=0,cursor=0
+  function triangle(first,second,third){
+    indices[cursor++]=first;indices[cursor++]=second;indices[cursor++]=third
+  }
+  function vertex(across,along,up,tone,brightness=1){
+    const index=active++,offset=3*index
+    hue.setHex(tone).multiplyScalar(brightness*204)
+    positions[offset]=east+across;positions[offset+2]=south+along
+    positions[offset+1]=level+up+slope*(across*apex.rz-along*apex.rx)
+    colors[offset]=Math.round(hue.r);colors[offset+1]=Math.round(hue.g);colors[offset+2]=Math.round(hue.b)
+    return index
+  }
   const center=vertex(0,0,.17,0x3c3726)
   for(let section=0;section<steps;section++){
     const angle=tau*section/steps,cosine=Math.cos(angle),sine=Math.sin(angle)
     const grade=slope*radius*(cosine*apex.rz-sine*apex.rx)
     const base=land.groundAt(east+cosine*radius,south+sine*radius)-level-grade-.65
-    const tone=section%(steps/24)===0 ? .82 : 1
+    const tone=detail?.97+.03*Math.cos(section*.54):section%2===0?.82:1
     for(const [row,[inset,rise,color]] of border.entries()){
       const reach=radius-inset
       const site=vertex(cosine*reach,sine*reach,rise??base,color,tone)
       const next=1+((section+1)%steps)*border.length+row
-      if(row)indices.push(site,next,site-1,next,next-1,site-1)
-      if(row===border.length-1)indices.push(center,next,site)
+      if(row){triangle(site,next,site-1);triangle(next,next-1,site-1)}
+      if(row===border.length-1)triangle(center,next,site)
+    }
+  }
+  for(let seam=0;seam<seams;seam++){
+    const angle=tau*seam/seams,cosine=Math.cos(angle),sine=Math.sin(angle)
+    for(const [row,[offset,rise]] of profile.entries()){
+      const reach=radius+offset
+      for(const side of [-.009,.009]){
+        const site=vertex(cosine*reach-sine*side,sine*reach+cosine*side,rise,0x796954)
+        if(row&&side>0){triangle(site,site-1,site-2);triangle(site-2,site-1,site-3)}
+      }
     }
   }
   const blooms=[0xb22335,0xcf2940,0xf8ede1,0xfdcabb]
-  const bushes=detail?320:136,stoneCount=indices.length
+  const disk=new Uint16Array(detail?petals:0)
   for(let index=0;index<bushes;index++){
     const angle=index*2.39996,reach=Math.sqrt(((index*73)%bushes+.5)/bushes)*(radius-.51)
     const across=reach*Math.cos(angle),along=reach*Math.sin(angle)
     const peak=.36+random()*.29+.12*Math.sin(3*angle+reach*.9)
     const root=vertex(across,along,-.04,0x33491b)
-    const leaves=detail?10:6
     for(let blade=0;blade<leaves;blade++){
       const yaw=angle+blade*tau/leaves,cosine=Math.cos(yaw),sine=Math.sin(yaw)
       const span=.16+.21*random(),height=peak*(.52+.48*random())
@@ -1773,31 +1841,43 @@ function hairpinGarden(scene,path,land,settings){
       const bladeX=across+.55*span*cosine,bladeZ=along+.55*span*sine
       const left=vertex(bladeX-.09*sine,bladeZ+.09*cosine,height*.83,0x596e30)
       const right=vertex(bladeX+.09*sine,bladeZ-.09*cosine,height*.83,0x496228)
-      indices.push(root,left,tip,root,tip,right)
+      triangle(root,left,tip);triangle(root,tip,right)
     }
     const flower=blooms[Math.floor(reach*1.62+.26*Math.cos(angle*4)+blooms.length)%blooms.length]
     const bud=vertex(across,along,peak+.018,flower,.83)
-    indices.push(root,bud-2,bud)
-    const petals=detail?6:4
+    if(detail){
+      const neck=vertex(across+.008,along,peak+.012,0x60832d)
+      const base=vertex(across+.017,along,-.04,0x415324)
+      triangle(root,bud,neck);triangle(root,neck,base)
+    }else triangle(root,bud-2,bud)
+    const pollen=detail?vertex(across,along,peak+.069,0xffcf57):0
     for(let petal=0;petal<petals;petal++){
       const yaw=angle+petal*tau/petals,cosine=Math.cos(yaw),sine=Math.sin(yaw)
       const reach=.074+.066*random(),rise=peak+.031+.052*random()
       const tipX=across+reach*cosine,tipZ=along+reach*sine
       const left=vertex(tipX+.055*sine,tipZ-.055*cosine,rise,flower)
       const right=vertex(tipX-.055*sine,tipZ+.055*cosine,rise,flower,1.24)
-      indices.push(bud,right,left)
+      if(detail){
+        const fold=vertex(tipX+.022*cosine,tipZ+.022*sine,rise-.02,flower,.84)
+        triangle(bud,right,fold);triangle(bud,fold,left)
+        disk[petal]=vertex(across+.031*cosine,along+.031*sine,peak+.04,0xd77618)
+      }else triangle(bud,right,left)
+    }
+    for(let edge=0;edge<disk.length;edge++){
+      const next=disk[(edge+1)%disk.length]
+      triangle(pollen,next,disk[edge]);triangle(bud,disk[edge],next)
     }
   }
-  const shape=geometry(positions,colors,indices)
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.BufferAttribute(positions,3))
+  shape.setIndex(new T.BufferAttribute(indices,1))
   shape.computeVertexNormals()
   const normals=Int16Array.from(shape.attributes.normal.array,value=>Math.round(value*32767))
-  const pigment=Uint8Array.from(colors,value=>Math.round(value*204))
   shape.setAttribute('normal',new T.BufferAttribute(normals,3,true))
-  shape.setAttribute('color',new T.BufferAttribute(pigment,3,true))
+  shape.setAttribute('color',new T.BufferAttribute(colors,3,true))
   const paint=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
   paint.color.setScalar(1.25)
   const planter=new T.Mesh(shape,paint)
-  const perBush=(indices.length-stoneCount)/bushes
   planter.onBeforeRender=(_renderer,_scene,camera)=>{
     const view=camera.matrixWorld.elements
     const range=(view[12]-east)**2+(view[14]-south)**2+(view[13]-level)**2
@@ -1805,7 +1885,7 @@ function hairpinGarden(scene,path,land,settings){
     shape.setDrawRange(0,stoneCount+Math.round(coverage*bushes)*perBush)
   }
   planter.name='monaco-hairpin-garden';planter.receiveShadow=true
-  const {trees,material}=palmModel(scene,settings,random)
+  const {trees,material}=palmModel(scene,settings,random,true)
   const palm=new T.InstancedMesh(trees,material,1)
   const matrix=new T.Matrix4().makeScale(.75,.81,.75).setPosition(east,level+.16,south)
   palm.setMatrixAt(0,matrix);palm.name='monaco-hairpin-palm'
@@ -3365,7 +3445,8 @@ function hills(scene,path,settings,noise,group){
     }
     const district=reflect&&['SG','SA','MC','CN','AU','AE','AZ','CA','RU','US7'].includes(track.id)?track.id:inland?'inland':null
     let landmark=null
-    if(district==='MC')landmark={docks:harborSite.docks,club:harborSite.site.club}
+    if(monaco)harborSite.site.liner=linerSite(harborSite.docks,shoreline,groundAt,(east,south)=>groundAt(east,south,waterline),settings)
+    if(district==='MC')landmark={docks:harborSite.docks,club:harborSite.site.club,liner:harborSite.site.liner}
     if(district==='SG')landmark=helixRoute(path).getSpacedPoints(10)
     if(district==='AU')landmark=Math.max(shoreline+1.15,groundAt(808,-761)+.36)
     if(district==='AE')landmark=path.get(Math.round(4340/path.step))
@@ -3774,12 +3855,17 @@ function cornicheReflection(){
     }`
 }
 
-function monacoReflection(shader,{docks,club}){
+function monacoReflection(shader,{docks,club,liner}){
   shader.uniforms.clubCenter={value:club.center}
   shader.uniforms.clubTiers={value:club.tiers}
+  shader.uniforms.linerSite={value:liner?.outline??new T.Vector4(0,0,0,0)}
+  shader.uniforms.linerRange={value:liner?.range??0}
   shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
     uniform vec4 clubCenter;
     uniform vec4 clubTiers[5];
+    uniform vec4 linerSite;
+    uniform float linerRange;
+    ${harborSignal}
     float clubWall(vec2 start,vec2 course,float radius,float halfRun,float speedSquared){
       float side=course.x>0.?-radius:radius;
       float reach=(side-start.x)/(abs(course.x)>.0001?course.x:.0001);
@@ -3841,6 +3927,7 @@ function monacoReflection(shader,{docks,club}){
       float glazing=smoothstep(8.76,8.96,height)*(1.-smoothstep(10.06,10.26,height));
       if(approach<dockDistance&&silhouette>.001){
         dockColor=mix(mix(vec3(.67,.71,.67),paint,stripe),vec3(.13,.23,.28),glazing);
+        dockColor+=glazing*harborSignal(harborDrift.z,${Math.cos(angle)<0?'-1.':'1.'});
         dockDistance=approach;
         dockOpacity=silhouette*.46;
       }`}
@@ -3855,6 +3942,41 @@ function monacoReflection(shader,{docks,club}){
       float wallReach=1.84/max(.0001,bayRay.y);
       vec3 dockColor=outgoingLight;
       if(byDocks){${piers}}
+      vec2 shipLocal=bayWorld.xz-linerSite.xy;
+      vec2 shipBand=max(abs(shipLocal)-linerSite.zw,vec2(0.));
+      if(linerSite.z>0.&&dot(shipBand,shipBand)<dockDistance*dockDistance){
+        vec2 shipEdge=vec2(shipLocal.x,max(0.,abs(shipLocal.y)-linerSite.w+linerSite.z));
+        float shipGap=length(shipEdge)-linerSite.z;
+        dockSquared=min(dockSquared,shipGap*shipGap);
+        if(shipGap>0.&&bayRay.y>.0001){
+          float speedSquared=max(.0001,dot(bayRay.xz,bayRay.xz));
+          float travel=clubWall(shipLocal,bayRay.xz,linerSite.z,linerSite.w-linerSite.z,speedSquared);
+          float rise=travel*bayRay.y;
+          if(rise>7.46){
+            float deck=min(4.,floor((rise-7.46)/2.78));
+            float beam=deck>3.5?8.89:8.58-deck*.16;
+            vec2 cabin=shipLocal-vec2(0.,1.1-deck*1.84);
+            travel=clubWall(cabin,bayRay.xz,beam,52.-deck*2.74-beam,speedSquared);
+            rise=travel*bayRay.y;
+          }
+          float tenderWall=(shipLocal.x<0.?-10.04:10.04)-shipLocal.x;
+          float tenderRange=tenderWall/(abs(bayRay.x)>.0001?bayRay.x:.0001);
+          float tenderRise=tenderRange*bayRay.y;
+          float tenderSite=shipLocal.y+tenderRange*bayRay.z+16.;
+          bool tender=length(cameraPosition.xz-linerSite.xy)<=linerRange&&tenderRange<travel&&tenderRise>8.64&&tenderRise<10.63&&tenderSite> -3.6&&tenderSite<42.88
+            &&abs(mod(tenderSite+4.91,9.82)-4.91)<3.6;
+          if(tender){travel=tenderRange;rise=tenderRise;}
+          if(travel<dockDistance&&rise<21.34){
+            float row=mod(max(0.,rise-7.46),2.78);
+            float glass=smoothstep(.64,.88,row)*(1.-smoothstep(2.12,2.33,row));
+            vec3 ivory=vec3(.73,.7,.61);
+            dockColor=mix(vec3(.028,.067,.107),ivory,smoothstep(5.22,5.48,rise));
+            dockColor=tender?vec3(.68,.16,.027):mix(dockColor,vec3(.053,.103,.126),glass);
+            dockOpacity=.51*(1.-smoothstep(17.6,21.34,rise));
+            dockDistance=travel;
+          }
+        }
+      }
       vec2 forward=vec2(clubCenter.w,-clubCenter.z);
       vec2 clubLocal=vec2(-dot(clubOffset,clubCenter.zw),dot(clubOffset,forward));
       vec2 baseDelta=vec2(clubLocal.x,max(0.,abs(clubLocal.y)-clubTiers[0].w));
@@ -4830,13 +4952,15 @@ function watkinsUnderstory(scene,land,settings,noise){
       const incline=land.groundAt(across+4,along)-land.groundAt(across-4,along)
       const slope=Math.hypot(uphill,incline)/8,bank=smooth(.11,.28,slope)*(1-smooth(.39,.68,slope))
       if(random()>smooth(.24,.77,cluster)*(.73*edge+.44*bank)||laneDistance(across,along,watkinsSegments)<8.1)continue
-      const region=land.group(across,along)
-      if(!sections.has(region))sections.set(region,new TerrainBatch())
       const heading=Math.atan2(incline,uphill)+random()*.9-.45,shade=1-.29*cover
       const height=.68+.67*random()+edge*.83+cluster*.32
       tone.copy(moss).lerp(fern,cluster).multiplyScalar(shade*(settings.wet?.72:.97)*(.83+.28*random()))
+      const mown=toeMeadow(across,along)<3
+      const region=land.group(across,along)
+      if(!mown&&!sections.has(region))sections.set(region,new TerrainBatch())
       for(let panel=0;panel<3;panel++){
         const rotation=heading+panel*1.047,span=height*(1.53+.61*random())
+        if(mown)continue
         const deltaEast=Math.cos(rotation)*span*.5,deltaSouth=-Math.sin(rotation)*span*.5
         const left=land.groundAt(across-deltaEast,along-deltaSouth),right=land.groundAt(across+deltaEast,along+deltaSouth)
         frame.rotation.set(0,rotation,0);frame.scale.set(span,height,1)
@@ -5048,7 +5172,7 @@ function woodland(scene,group,land,settings,track){
   const built=new Map(),lot=(east,south)=>Math.floor(east/32)*65536+Math.floor(south/32)
   const buildings=footprints??plots.map(([east,,south])=>[east,south,1,0,19,19])
   const cultivated=track.id==='US5'?landUse(track,'crops'):null
-  const park=track.id==='IT'||track.id==='BE'?scene.userData.woodlandClearance:null
+  const park=track.id==='IT'||track.id==='BE'||track.id==='US9'?scene.userData.woodlandClearance:null
   for(const footprint of buildings){
     const [east,south]=footprint
     for(let across=-32;across<=32;across+=32)for(let along=-32;along<=32;along+=32){
@@ -5785,7 +5909,7 @@ function surveyedHills(scene,land,settings,noise,survey,sun,track){
 
 function ridges(scene,path,settings,noise,land){
   const {track,points}=path
-  if((track.city&&track.id!=='MC'&&track.id!=='RU')||track.id==='CN'||settings.wet)return
+  if((track.city&&track.id!=='MC'&&track.id!=='RU')||track.id==='CN'||(settings.wet&&track.id!=='MC'))return
   const alpine=['AT','A02','IT'].includes(track.id),hilly=track.region==='hill'
   const profiles={
     A01:{height:0.048,direction:-0.62,exposure:0.22,snow:false},
@@ -5848,7 +5972,7 @@ function ridges(scene,path,settings,noise,land){
   const sun=(scene.userData.sunOffset?.clone()??new T.Vector3(75,51,-31)).normalize()
   const terrainDetail=settings.quality>.8&&(alpine||woodland||hilly||monaco||range||survey)
   const color=new T.Color()
-  for(let layer=0;layer<3;layer++){
+  for(let layer=0;layer<(settings.wet?1:3);layer++){
     if((track.id==='US9'||track.id==='US5')&&layer===2){
       surveyedHills(scene,land,settings,noise,survey,sun,track)
       if(track.id==='US9')continue
@@ -5857,7 +5981,8 @@ function ridges(scene,path,settings,noise,land){
     const distance=survey?.ranges[layer]
     const steps=(panorama&&layer===0)||(survey&&terrainDetail&&layer===2)?columns*2:columns
     const count=steps*(rows+1),indices=new Uint16Array(steps*rows*6)
-    const positions=new Float32Array(count*3),colors=new Float32Array(count*3)
+    const channels=settings.wet?4:3
+    const positions=new Float32Array(count*3),colors=new Float32Array(count*channels)
     const offsets=panorama&&layer===0?new Float32Array(count):null
     let cursor=0
     const heights=survey?Float32Array.from({length:steps},(_,index)=>ridgeHeight(survey.contours[layer],index/steps)):null
@@ -5911,12 +6036,17 @@ function ridges(scene,path,settings,noise,land){
           const brightness=1+.078*haze*Math.max(0,light)-shadow*.18
           color.r*=brightness-shadow*.052;color.g*=brightness;color.b*=brightness+shadow*.07
         }
+        if(settings.wet){
+          const mist=smooth(.04,.84,ratio)*(.48+.24*ravine)
+          color.copy(bottom).lerp(crest,mist*.14).multiplyScalar(1.-mist*(.19+.046*fold))
+        }
         const site=column*(rows+1)+row
         positions[site*3]=east*radius
         positions[site*3+1]=(level*ratio-(survey?.14:.049)*(1-ratio))*radius
         positions[site*3+2]=south*radius
         if(offsets)offsets[site]=shift
-        color.toArray(colors,site*3)
+        color.toArray(colors,site*channels)
+        if(settings.wet)colors[site*channels+3]=1-smooth(.46,1,ratio)
         if(row){
           const next=(column+1)%steps*(rows+1)+row
           indices[cursor++]=next;indices[cursor++]=next-1;indices[cursor++]=site
@@ -5926,10 +6056,14 @@ function ridges(scene,path,settings,noise,land){
     }
     const ring=new T.BufferGeometry()
     ring.setAttribute('position',new T.BufferAttribute(positions,3))
-    ring.setAttribute('color',new T.BufferAttribute(colors,3))
+    ring.setAttribute('color',new T.BufferAttribute(colors,channels))
     ring.setIndex(new T.BufferAttribute(indices,1))
     const mesh=new T.Mesh(ring,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false,depthWrite:!survey}))
     mesh.name='terrain-ridgeline'
+    if(settings.wet){
+      mesh.material.transparent=true;mesh.material.depthWrite=false
+      mesh.material.forceSinglePass=true
+    }
     if(survey&&terrainDetail)valleyMist(mesh.material,distance/radius,sun,scene.fog.color,grassland)
     if(offsets){
       ring.setAttribute('mountainParallax',new T.BufferAttribute(offsets,1))

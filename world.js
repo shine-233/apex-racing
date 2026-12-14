@@ -2,11 +2,11 @@ import * as T from 'three'
 import {add,texture} from './models.js'
 import {skyDome,pavement,fenceMap,generator} from './materials.js'
 import {surroundings} from './scenery.js'
-import {terrain} from './terrain.js'
+import {terrain,toeMowing} from './terrain.js'
 import {foliage} from './foliage.js'
 import {landmarks} from './landmarks.js'
 import {trackside} from './trackside.js'
-import {runningSurface,pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roadHeight,concreteWall,guardrailPaint,glenPaint,kerbDivisions,kerbProfile,shoulderLevel,lagunaGravel} from './surface.js'
+import {runningSurface,pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roadHeight,concreteWall,guardrailPaint,glenPaint,glenPost,glenCrown,glenTies,kerbDivisions,kerbProfile,shoulderLevel,lagunaGravel} from './surface.js'
 import {raisedKerb,kerbScale} from './tyres.js'
 import {lagunaKerbColor,lagunaShoulder,lagunaStripe,yellowLip,lipProfile,lipBands} from './laguna.js'
 import {gridPosition} from './grid-position.js'
@@ -238,6 +238,66 @@ function glenApron(asphalt,wet){
       roughnessFactor=mix(roughnessFactor*(1.-.11*repair),${wet?'.31':'.76'},paintCover);`)
   }
   return material
+}
+
+const glenWeave=(glenTies[1]-glenTies[0])*3
+function glenWireMap(){
+  const map=texture(576,576,context=>{
+    for(let across=0;across<576;across+=36){
+      context.fillStyle='#34404ac7';context.fillRect(across+11,0,1.38,576)
+      context.fillStyle='#838889af';context.fillRect(across+12.38,0,.47,576)
+    }
+    for(let along=0;along<576;along+=48){
+      context.fillStyle='#2f363ebb';context.fillRect(0,along+21,576,1.16)
+      context.fillStyle='#8d939797';context.fillRect(0,along+22.16,576,.49)
+    }
+    for(let cable=0;cable<3;cable++){
+      const across=96+cable*192
+      context.fillStyle='#28323e';context.fillRect(across-2.45,0,4.9,576)
+      context.fillStyle='#768591';context.fillRect(across+.74,0,1.03,576)
+      for(let along=21;along<576;along+=48){
+        context.fillStyle='#37414a';context.fillRect(across-3.45,along-2,6.9,6)
+        context.fillStyle='#9aa5a6';context.fillRect(across-3.23,along,6.46,1.22)
+      }
+    }
+  })
+  map.wrapS=map.wrapT=T.RepeatWrapping
+  return map
+}
+
+export function glenFence(scene,path,side,fence,shadow,quality){
+  const arc=quality>.8?glenCrown:glenCrown.filter((_,index)=>index%2===0)
+  const profile=[{height:1.02,inset:0,length:-2.73},...arc]
+  const positions=[],uv=[],indices=[],ropes=[],links=[]
+  const pitch=path.track.length/Math.round(path.track.length/glenWeave)
+  for(let index=0;index<=path.count;index++){
+    const post=glenPost(path,index,side)
+    if(!post)continue
+    const across=Math.sin(post.heading),along=Math.cos(post.heading)
+    for(const [row,{height,inset,length}] of profile.entries()){
+      const vertex=positions.length/3
+      positions.push(post.east+across*inset,post.up+height,post.south+along*inset)
+      uv.push((length+3.75-glenTies[0])/glenWeave+1/6,index*path.step/pitch)
+      if(!row||!index||!post.before)continue
+      const prior=vertex-profile.length
+      indices.push(prior-1,prior,vertex-1,prior,vertex,vertex-1)
+    }
+    for(const point of [arc[0],arc.at(-1)]){
+      const vertex=ropes.length/3
+      for(const rise of [-.023,.023])ropes.push(post.east+across*point.inset,post.up+point.height+rise,post.south+along*point.inset)
+      if(index&&post.before)links.push(vertex-4,vertex-3,vertex,vertex-3,vertex+1,vertex)
+    }
+  }
+  const surface=new T.BufferGeometry(),cables=new T.BufferGeometry()
+  surface.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  surface.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  surface.setIndex(indices);surface.computeVertexNormals()
+  cables.setAttribute('position',new T.Float32BufferAttribute(ropes,3))
+  cables.setIndex(links);cables.computeVertexNormals()
+  const mesh=add(scene,surface,fence),wire=add(scene,cables,shadow)
+  mesh.name=`glen-fence-mesh-${side}`
+  wire.name=`glen-fence-wire-${side}`
+  return mesh
 }
 
 function glenSteel(wet){
@@ -666,7 +726,7 @@ function woodlandFloor(banks,groundAt){
   }
 }
 
-function montereyLipPaint(context,random){
+function montereyLipPaint(context,random,wear){
   context.save();context.translate(256,0)
   context.beginPath();context.rect(0,0,128,768);context.clip()
   const crest=context.createLinearGradient(0,0,128,0)
@@ -675,12 +735,21 @@ function montereyLipPaint(context,random){
   context.fillStyle=crest;context.fillRect(0,0,128,768)
   for(let grain=0;grain<8600;grain++){
     context.fillStyle=grain%3?'#635f4e48':'#ffffff98'
-    context.fillRect(128*random(),768*random(),.5+random()**4*1.21,.6+random()**4*1.73)
+    const across=128*random(),along=768*random()
+    context.fillRect(across,along,.5+random()**4*1.21,.6+random()**4*1.73)
+    const pixel=2*((767-Math.floor(along))*384+256+Math.floor(across))
+    wear[pixel]=grain%3?140:192;wear[pixel+1]=grain%3?218:167
   }
   for(const edge of [bevel,1-bevel])for(let chip=0;chip<235;chip++){
     const start=edge*128+(random()-.5)*13,along=random()*768,width=.7+random()**3*4
     context.fillStyle='#564e3bb3';context.fillRect(start,along,width,width*.63)
     context.fillStyle='#bdb9aacd';context.fillRect(start+.63,along+.49,width*.91,width*.57)
+    for(let row=Math.floor(along);row<Math.min(768,along+width*.63);row++){
+      for(let column=Math.floor(start);column<start+width;column++){
+        const pixel=2*((767-row)*384+256+column)
+        wear[pixel]=74;wear[pixel+1]=247
+      }
+    }
   }
   for(let hit=0;hit<14;hit++){
     const start=random()*102,along=random()*768,drift=(random()-.5)*39
@@ -701,7 +770,9 @@ function montereyLipPaint(context,random){
 function kerbSurface(glen=false,laguna=false){
   const random=generator(64936)
   const pigments=[[242,202,84],[195,54,49],[39,100,166]]
-  const map=texture(glen?512:laguna?384:256,768,context=>{
+  const width=glen?512:laguna?384:256
+  const wear=glen||laguna?new Uint8Array(width*768*2):null
+  const map=texture(width,768,context=>{
     const image=context.createImageData(256,768)
     for(let row=0;row<768;row++)for(let column=0;column<256;column++){
       const crest=Math.exp(-((column-196)**2)/87)
@@ -716,6 +787,12 @@ function kerbSurface(glen=false,laguna=false){
         for(let channel=0;channel<3;channel++)image.data[pixel+channel]=T.MathUtils.lerp(pigment[channel],152,exposed)*value*dust/249
       }else image.data[pixel]=image.data[pixel+1]=image.data[pixel+2]=value
       image.data[pixel+3]=255
+      if(wear){
+        const index=((767-row)*width+column)*2
+        const seam=row%(glen?256:768)<2
+        wear[index]=seam?58:chip?Math.max(48,value*.6):106+value*.29
+        wear[index+1]=seam?255:chip?249:219-worn*42+(value-232)*.46
+      }
     }
     context.putImageData(image,0,0)
     for(let count=0;count<58;count++){
@@ -744,11 +821,40 @@ function kerbSurface(glen=false,laguna=false){
       context.fillStyle='#20242765';context.fillRect(0,row,256,1.5)
       context.fillStyle='#f4f5ec95';context.fillRect(0,row+1.5,256,1.5)
     }
-    if(glen)context.drawImage(context.canvas,0,256,256,512,256,0,256,768)
-    if(laguna)montereyLipPaint(context,random)
+    if(glen){
+      context.drawImage(context.canvas,0,256,256,512,256,0,256,768)
+      for(let row=0;row<768;row++){
+        const begin=Math.floor(row*2/3)*width*2
+        wear.copyWithin((row*width+256)*2,begin,begin+512)
+      }
+    }
+    if(laguna){
+      for(let row=0;row<768;row++)for(let column=0;column<128;column++){
+        const index=(row*width+256+column)*2
+        wear[index]=168;wear[index+1]=158+Math.abs(column-64)*.76
+      }
+      montereyLipPaint(context,random,wear)
+    }
   })
   map.wrapT=T.RepeatWrapping
-  return map
+  if(!wear)return {map}
+  const detail=new T.DataTexture(wear,width,768,T.RGFormat)
+  detail.wrapT=T.RepeatWrapping;detail.magFilter=T.LinearFilter
+  detail.minFilter=T.LinearMipmapLinearFilter;detail.generateMipmaps=true
+  detail.anisotropy=8;detail.needsUpdate=true
+  return {map,detail}
+}
+
+export function kerbMaterial(cache,id,settings){
+  const glen=id==='US5',laguna=id==='US9',wet=settings.wet
+  const key=glen?'glenKerb':laguna?'lagunaKerb':'kerb'
+  const {map,detail}=cache[key]??=kerbSurface(glen,laguna)
+  const paint=new T.MeshStandardMaterial({map,vertexColors:true,roughness:wet?.37:.82,side:T.DoubleSide})
+  if(detail&&settings.quality>.8){
+    paint.bumpMap=detail;paint.bumpScale=wet?.0015:.0034
+    paint.roughnessMap=detail;paint.roughness=wet?.43:.94
+  }
+  return paint
 }
 
 export function kerbMesh(scene,path,offset,side,material,quality,raised,paint,tiles){
@@ -1008,6 +1114,7 @@ export function racetrack(path,settings){
   const turf=track.desert?flat(0xe2ba90):flat(laguna?0xf1c184:0xd8dbd3,grass)
   const white=flat(0xe2e1dc),steel=flat(0x87949a,asphalt),grey=flat(0x686f73),shadow=flat(0x383c42)
   const daytona=track.id==='US7',glen=track.id==='US5',suzuka=track.id==='JP'
+  if(glen&&settings.quality>.8)toeMowing(turf)
   const glenRail=glen&&settings.quality>.8?glenSteel(wet):null
   const railFace=glenRail?.face??(glen||suzuka?flat(guardrailPaint(track.id)):steel)
   const railFold=glenRail?.fold??(glen?flat(0x316398):suzuka?flat(0xb6bdc3):grey)
@@ -1024,12 +1131,10 @@ export function racetrack(path,settings){
   if(!laguna&&!glen)pebbles.color.multiplyScalar(2.92)
   const pavers=track.id==='DE2'?eifelRunoff(wet):null
   const kerbTiles=[]
-  const curb=track.oval?null:new T.MeshStandardMaterial({map:environment.kerb??=kerbSurface(),vertexColors:true,roughness:wet ? .37 : .82,side:T.DoubleSide})
-  const raisedMap=glen?(environment.glenKerb??=kerbSurface(true)):laguna?(environment.lagunaKerb??=kerbSurface(false,true)):null
-  const raisedPaint=raisedMap?new T.MeshStandardMaterial({map:raisedMap,vertexColors:true,roughness:wet?.37:.82,side:T.DoubleSide}):curb
-  if(laguna&&settings.quality>.8){raisedPaint.bumpMap=raisedMap;raisedPaint.bumpScale=.0017}
+  const curb=track.oval?null:kerbMaterial(environment,null,settings)
+  const raisedPaint=glen||laguna?kerbMaterial(environment,track.id,settings):curb
   const guide=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,opacity:0.73,depthWrite:false})
-  const fence=new T.MeshBasicMaterial({map:chain,side:T.DoubleSide,transparent:true,opacity:0.73,depthWrite:false})
+  const fence=new T.MeshBasicMaterial({map:glen?(environment.glenWire??=glenWireMap()):chain,side:T.DoubleSide,transparent:true,opacity:0.73,depthWrite:false})
   const offset=(point,side,up)=>{
     const span=point.width??width
     const delta=Math.abs(side)<=width?side*span/width:side+Math.sign(side)*(span-width)
@@ -1220,10 +1325,20 @@ export function racetrack(path,settings){
         ribbon(railFold,(wall+.143)*side,(wall+.143)*side,1.023,.917,12,open,railColor,1,barrier)
       }
     }
-    ribbon(fence,wall*side,wall*side,1.02,3.75,1.55,highFence,null,1,barrier)
-    ribbon(fence,wall*side,(wall-0.41)*side,3.75,4.52,1.55,highFence,null,1,barrier)
-    ribbon(shadow,wall*side,wall*side,3.71,3.76,12,highFence,null,1,barrier)
-    ribbon(shadow,(wall-0.41)*side,(wall-0.41)*side,4.49,4.54,12,highFence,null,1,barrier)
+    if(glen){
+      glenFence(scene,path,side,fence,shadow,settings.quality)
+      continue
+    }
+    const lower=ribbon(fence,wall*side,wall*side,1.02,3.75,1.55,highFence,null,1,barrier)
+    const upper=ribbon(fence,wall*side,(wall-0.41)*side,3.75,4.52,1.55,highFence,null,1,barrier)
+    const cable=ribbon(shadow,wall*side,wall*side,3.71,3.76,12,highFence,null,1,barrier)
+    const crest=ribbon(shadow,(wall-0.41)*side,(wall-0.41)*side,4.49,4.54,12,highFence,null,1,barrier)
+    if(laguna){
+      lower.name=`monterey-net-lower-${side}`
+      upper.name=`monterey-net-upper-${side}`
+      cable.name=`monterey-cable-lower-${side}`
+      crest.name=`monterey-cable-upper-${side}`
+    }
   }
   function paintGround(row,lateral,forward,length,depth,material){
     const strip=add(scene,new T.PlaneGeometry(length,depth),material,...offset(row,lateral,0.032))

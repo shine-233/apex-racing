@@ -3,10 +3,10 @@ import {pathToFileURL} from 'node:url'
 import {Worker,parentPort,workerData} from 'node:worker_threads'
 import {cars} from './catalog.js'
 import {steeringTravel} from './steering.js'
-import {canReleaseTogether} from './controls.js'
+import {canReleaseTogether,releaseSignalWarning} from './controls.js'
 
 const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice] [--steps]
-按原采样间隔在内存中重放转向轴、左右转向按键、油刹、模拟手刹和手动 DRS 请求，使用当前 controls.js。
+按原采样间隔在内存中重放转向轴、左右转向按键、油刹、手刹、换挡拨片和手动 DRS 请求，使用当前 controls.js。
 zeroed 统计校准值非零但回放输出为零的帧，mismatches 统计其余差异。
 --detail 包含每帧相对报告时刻的毫秒数、校准目标和回放结果。指定方向盘行程后同时列出车型转向角度。
 --advice 给出各通道第一次归零的时间、共用输入能否同时松开和曲线前的残余输入。先回正方向并完全松开踏板，再操作目标输入并立即导出报告。
@@ -39,13 +39,37 @@ function bind(pad,field,code,raw){
     return code[0]+existing.index
   }
   const index=button?pad.buttons.push({value:0,pressed:false})-1:pad.axes.push(0)-1
-  pad.sources.set(key,{button,index,raw})
+  const pressed=button?pad.pressed?.[key]:undefined
+  if(pressed!==undefined)requireData(Array.isArray(pressed)&&pressed.length===raw.length&&pressed.every(value=>typeof value==='boolean'),`${field} 按下状态无效。`)
+  pad.sources.set(key,{button,index,raw,pressed})
   return code[0]+index
+}
+
+function decodeSwitches(report,times,primary){
+  if(!report.switches)return {}
+  const readings={}
+  for(const field of ['shiftUp','shiftDown','hand']){
+    const code=report.bindings?.[field],trace=report.switches[field]
+    if(!trace&&(!code||code==='-'||field==='hand'&&report.inputs?.hand))continue
+    const name=field==='hand'?'开关手刹':'拨片'
+    requireData(field!=='hand'||!report.inputs?.hand,'同一手刹不能同时记录开关和模拟曲线。')
+    requireData(typeof code==='string'&&/^[bpnfr]\d{1,16}$/.test(code)&&Number.isSafeInteger(Number(code.slice(1))),`${name}映射无效。`)
+    const button=code[0]==='b',raw=trace
+    requireData(Array.isArray(raw)&&raw.length===times.length&&raw.every(value=>value===null||within(value,button?0:-1,1)),`${name}曲线无效。`)
+    primary.profile[field]=bind(primary,field,code,raw)
+    readings[field]=raw
+  }
+  if(readings.shiftUp||readings.shiftDown){
+    requireData(Number.isInteger(report.debounceMs)&&within(report.debounceMs,0,200),'拨片防抖时间无效。')
+    primary.profile.debounce=report.debounceMs
+  }
+  return {paddles:readings.shiftUp||readings.shiftDown?readings:null,handSwitch:readings.hand}
 }
 
 function decodeTurnKeys(report,times,primary){
   if(!report.turnKeys)return null
   const buttons=device(0),turns={}
+  buttons.pressed=primary.pressed
   for(const field of ['turnLeft','turnRight']){
     const code=report.bindings?.[field]
     if(!code||code==='-')continue
@@ -73,7 +97,8 @@ function decodeDrs(report,times,primary,turnKeys){
     const projected=raw=>mode==='p'?Math.max(0,raw):mode==='n'?Math.max(0,-raw):mode==='r'?(1-raw)/2:mode==='f'?(1+raw)/2:raw
     requireData(shared.raw.every((raw,index)=>raw===null?values[index]===null:values[index]!==null&&Math.abs(projected(raw)-values[index])<1e-7),'DRS 与共用输入的原始曲线不一致。')
     primary.profile.drs=bind(primary,'drs',code,shared.raw)
-  }else{
+  }else if(mode==='b')primary.profile.drs=bind(primary,'drs',code,values)
+  else{
     const index=primary.buttons.push({value:0,pressed:false})-1
     primary.sources.set('drs',{button:true,index,raw:values})
     primary.profile.drs='b'+index
@@ -87,6 +112,8 @@ function decode(report){
   requireData(Array.isArray(times)&&times.length>0&&times.length<=2048,'无有效采样时间。')
   for(const [sample,time] of times.entries())requireData(within(time,-2000,0)&&(!sample||time>=times[sample-1]),'采样时间超出两秒窗口或顺序颠倒。')
   const primary=device(0),pedals=report.pedals==null?null:device(1),channels=[]
+  primary.pressed=report.pressed
+  if(pedals)pedals.pressed=report.pedals.pressed
   const pedalsDisconnected=report.pedalsDisconnected===true
   let car
   for(const field of fields){
@@ -127,30 +154,31 @@ function decode(report){
     const shared=['throttle','brake'].some(field=>primary.profile[field]!=='-'&&sourceKey(report.bindings[field])===key)
     if(shared)primary.profile.hand=hand[0]+primary.sources.get(key).index
   }
+  const {paddles,handSwitch}=decodeSwitches(report,times,primary)
   const turnKeys=decodeTurnKeys(report,times,primary)
   const drs=decodeDrs(report,times,primary,turnKeys)
-  requireData(channels.length||turnKeys||drs,pedalsDisconnected?'分体踏板已断开，没有其他可重放曲线。请重新配对后导出报告。':'报告没有可重放的驾驶曲线。')
+  requireData(channels.length||turnKeys||drs||paddles||handSwitch,pedalsDisconnected?'分体踏板已断开，没有其他可重放曲线。请重新配对后导出报告。':'报告没有可重放的驾驶曲线。')
   if(!primary.sources.size)primary.axes.push(0)
   const pads=pedals?.sources.size?[primary,pedals]:[primary]
-  return {times,channels,car,pads,pedalsDisconnected,turnKeys,drs}
+  return {times,channels,car,pads,pedalsDisconnected,turnKeys,drs,paddles,handSwitch}
 }
 
 function setSample(pads,sample){
-  for(const pad of pads)for(const {raw,button,index} of pad.sources.values()){
+  for(const pad of pads)for(const {raw,button,index,pressed} of pad.sources.values()){
     const value=raw[sample]??NaN
-    if(button)Object.assign(pad.buttons[index],{value,pressed:value>=0.5})
+    if(button)Object.assign(pad.buttons[index],{value,pressed:pressed?.[sample]??value>=0.5})
     else pad.axes[index]=value
   }
 }
 
-async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,steps},detail){
+async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles,handSwitch,steps},detail){
   const controls=await import(`./controls.js?replay=${++generation}`)
   const storage=new Map()
   for(const pad of pads){
     const {profile}=controls.parsePadBackup(pad.profile)
     storage.set('apex5.pad.'+pad.id,JSON.stringify(profile))
   }
-  let now=0,lag=0
+  let now=0,lag=0,lastPaddle,lastDelivered
   const nodes={device:{},dialog:{open:false}}
   if(steps)nodes.hud={hidden:false}
   const environment={document:{hidden:false,getElementById:id=>nodes[id]??null},performance:{now:()=>now},navigator:{getGamepads:()=>pads},localStorage:{getItem:key=>storage.get(key)??null}}
@@ -159,7 +187,11 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,steps},
   if(car)summary.steering={wheelTravel:pads[0].profile.wheelTravel,vehicleTravel:steeringTravel(car),clippedFrames:0}
   if(turns)summary.turnKeys={left:0,right:0,simultaneous:0,invalid:0,blocked:0}
   if(drs)summary.drs={requested:0,blocked:0,invalid:0,held:0}
+  if(paddles)summary.paddles={up:0,down:0,invalid:0,debounceMs:pads[0].profile.debounce}
+  if(handSwitch)summary.handSwitch={active:0,invalid:0}
   if(steps)summary.steps={hz:120,count:0,withoutStep:0,clamped:0,left:0,right:0,turnTaps:0,drs:0}
+  if(steps&&paddles)summary.steps.paddles={up:0,down:0}
+  if(steps&&handSwitch)summary.steps.handSwitch={active:0,taps:0}
   if(pedalsDisconnected)summary.pedalsDisconnected=true
   if(detail)summary.timeline=[]
   for(const {field} of channels)summary.channels[field]={invalid:0,zeroed:0,mismatches:0,peak:0,firstNonzeroMs:null}
@@ -177,6 +209,20 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,steps},
         requireData(controls.pairPedals(1),'无法配对合成踏板。')
       }
       const result=poll(),row={offsetMs:time}
+      if(handSwitch){
+        const raw=handSwitch[sample]
+        if(raw===null)summary.handSwitch.invalid++
+        if(result.hand)summary.handSwitch.active++
+        if(detail)row.handSwitch={raw,active:!!result.hand}
+      }
+      if(paddles){
+        const up=paddles.shiftUp?.[sample],down=paddles.shiftDown?.[sample]
+        if(up===null||down===null)summary.paddles.invalid++
+        const request=result.paddle&&result.paddle!==lastPaddle?result.paddle.direction:0
+        if(request)summary.paddles[request>0?'up':'down']++
+        lastPaddle=result.paddle
+        if(detail)row.paddles={up,down,request}
+      }
       if(steps){
         const elapsed=sample?time-times[sample-1]:0
         const totals=summary.steps
@@ -189,10 +235,21 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,steps},
           if(result.steer<0)totals.left++
           if(result.steer>0)totals.right++
           if(result.drs)totals.drs++
-          const steer=result.steer
-          if(detail)row.steps.push({...result})
+          const {steer,hand}=result
+          if(handSwitch&&hand)totals.handSwitch.active++
+          const request=result.paddle&&result.paddle!==lastDelivered?result.paddle.direction:0
+          if(request){
+            totals.paddles[request>0?'up':'down']++
+            lastDelivered=result.paddle
+          }
+          if(detail){
+            const snapshot={...result}
+            if(!request)delete snapshot.paddle
+            row.steps.push(snapshot)
+          }
           controls.keys.consumeHandbrake(result)
           if(result.steer!==steer)totals.turnTaps++
+          if(handSwitch&&hand&&!result.hand)totals.handSwitch.taps++
           lag=Math.max(0,lag-1/120)
         }
       }
@@ -250,12 +307,34 @@ let generation=0
 function playerAdvice(summary,{pads,turnKeys}){
   const names={steer:'转向',throttle:'油门',brake:'刹车',hand:'手刹'}
   const tips=[]
+  const signalWarnings=new Set()
+  for(const pad of turnKeys?[...pads,turnKeys.buttons]:pads){
+    for(const [original,source] of pad.sources){
+      if(!source.pressed)continue
+      for(const [field,code] of Object.entries(pad.profile)){
+        if(code!=='b'+source.index)continue
+        const profile={...pad.profile,[field]:original}
+        const mismatch=source.raw.findIndex((raw,index)=>releaseSignalWarning(profile,field,raw,source.pressed[index]))
+        if(mismatch<0)continue
+        const warning=releaseSignalWarning(profile,field,source.raw[mismatch],true)
+        signalWarnings.add((pad.index?'分体':'')+warning)
+      }
+    }
+  }
+  tips.push(...signalWarnings)
   const {duplicates,longGaps,maximumMs,interruptions}=summary.timing
   if(summary.steps?.turnTaps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.turnTaps} 次转向短按在松开后补入一次更新。可用 --steps --detail 对照按键与每步转向。`)
   if(duplicates)tips.push(`有 ${duplicates} 帧与上一帧的采样时间相同，回放会保留读数，这些帧不会增加转向回正的稳定时间。`)
   if(longGaps)tips.push(`采样窗口内有 ${longGaps} 次间隔超过 250 毫秒，最长 ${Number(maximumMs.toFixed(2))} 毫秒。等待转向回正时，稳定时间会重新计算。`)
   else if(interruptions)tips.push(`本轮诊断曾有 ${interruptions} 次采样中断。当前曲线只包含中断后的窗口，无法据此判断手柄是否掉线。`)
   if(summary.pedalsDisconnected)tips.push('分体踏板已断开，未重放主手柄上的油门和刹车。请重新配对后再采样。')
+  if(summary.paddles?.invalid)tips.push(`拨片有 ${summary.paddles.invalid} 帧缺少有效读数。恢复信号后请先松开，再按下。`)
+  if(summary.handSwitch?.invalid)tips.push(`开关手刹有 ${summary.handSwitch.invalid} 帧缺少有效读数。恢复信号后请先松开，再拉起。`)
+  if(summary.steps?.handSwitch?.taps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.handSwitch.taps} 次手刹短按在松开后补入一次更新。`)
+  if(summary.steps?.paddles){
+    const missed=summary.paddles.up+summary.paddles.down-summary.steps.paddles.up-summary.steps.paddles.down
+    if(missed>0)tips.push(`有 ${missed} 次换挡请求在下次物理更新前取消、被替换或超出采样窗口。请用 --steps --detail 对照拨片记录。`)
+  }
   if(summary.drs?.invalid)tips.push(`DRS 有 ${summary.drs.invalid} 帧缺少有效读数。请检查按键或轴信号。`)
   if(summary.drs?.blocked)tips.push(`DRS 有 ${summary.drs.blocked} 帧超过按下阈值但没有发出请求。连接或信号恢复后请先松开至 10% 以下，再按到 50% 以上。`)
   if(summary.drs?.held)tips.push(`DRS 有 ${summary.drs.held} 帧已降至 50% 或以下但仍维持请求。降至 40% 或以下后才解除。`)
@@ -329,7 +408,7 @@ async function replay(report,{detail=false,advice=false,steps=false}={}){
   const {turnKeys,times,channels,pedalsDisconnected}=decoded
   const mixed=!!turnKeys&&channels.some(({field})=>field==='steer')
   const digital=turnKeys&&await run({times,channels:[],pads:[turnKeys.buttons],turns:turnKeys.turns,pedalsDisconnected},detail||advice||mixed)
-  const summary=channels.length||decoded.drs?await run(decoded,detail||advice||mixed):digital
+  const summary=channels.length||decoded.drs||decoded.paddles||decoded.handSwitch?await run(decoded,detail||advice||mixed):digital
   const intervals=times.slice(1).map((time,index)=>time-times[index])
   const interruptions=report.timing?.interruptions
   summary.timing={duplicates:intervals.filter(interval=>interval===0).length,longGaps:intervals.filter(interval=>interval>250).length,

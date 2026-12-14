@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {axisSample,controllerReport,parsePadBackup,recordSensorFrame} from './controls.js'
+import {axisSample,controllerReport,parsePadBackup,recordControllerSignals,recordSensorFrame} from './controls.js'
 import {replayReport} from './pad-report-replay.mjs'
 import {cars} from './catalog.js'
 import {steeringTravel} from './steering.js'
@@ -215,6 +215,37 @@ for(const rate of [24,60,120,144,240,360]){
 }
 console.log('Mixed DRS, turn keys and split pedals retain exactly 120 steps per second at 24–360 Hz')
 
+const paddleProfile=parsePadBackup({steer:'-',throttle:'-',brake:'-',shiftUp:'b0',shiftDown:'n1',debounce:40}).profile
+const paddleUp=[0,1,1,0,1,0,1,0,0,0,1,0,NaN,1,0,1]
+const paddleDown=[0,0,0,0,0,0,0,0,-1,0,-1,0,0,0,0,0]
+const paddleCapture={...stats,now:1150,axes:[0,0],times:paddleUp.map((_,index)=>1000+10*index),pedals:null,
+  switches:{shiftUp:paddleUp,shiftDown:paddleDown},pressed:{b0:paddleUp.map(value=>Number(!!value))}}
+const paddleExport=controllerReport(paddleCapture,paddleProfile,{...wheel,axes:[0,0],buttons:[0]})
+assert.deepEqual(paddleExport.switches.shiftDown,paddleDown)
+assert.equal(paddleExport.switches.shiftUp[12],null)
+assert.equal(paddleExport.pressed.b0[12],false)
+const gearRequests=await replayReport(paddleExport,{detail:true,steps:true,advice:true})
+assert.deepEqual(gearRequests.paddles,{up:3,down:1,invalid:1,debounceMs:40})
+assert.deepEqual(gearRequests.timeline.map(row=>row.paddles.request),[0,1,0,0,0,0,1,0,-1,0,0,0,0,0,0,1])
+assert.deepEqual(gearRequests.steps.paddles,{up:3,down:1})
+assert.deepEqual(gearRequests.timeline.flatMap(row=>row.steps.map(step=>step.paddle?.direction)).filter(Boolean),[1,1,-1,1])
+assert.match(gearRequests.advice.join('\n'),/拨片有 1 帧/)
+const paddleOnly={...report([-20,-18,-16,-14,-12,-10,-8,0],{shiftUp:'b0',shiftDown:'b1'},{},{},{}),debounceMs:0,
+  switches:{shiftUp:[0,1,0,1,0,0,0,0],shiftDown:[0,0,0,0,0,1,0,0]},
+  pressed:{b0:[false,true,false,true,false,false,false,false],b1:[false,false,false,false,false,true,false,false]}}
+const superseded=await replayReport(paddleOnly,{steps:true,advice:true})
+assert.equal(superseded.paddles.up,2)
+assert.deepEqual(superseded.steps.paddles,{up:0,down:1})
+assert.match(superseded.advice.join('\n'),/2 次换挡请求/)
+const heldSwitch=structuredClone(paddleOnly)
+heldSwitch.pressed.b0[2]=true
+assert.equal((await replayReport(heldSwitch)).paddles.up,1)
+await assert.rejects(replayReport({...paddleOnly,debounceMs:201}),/拨片防抖/)
+await assert.rejects(replayReport({...paddleOnly,switches:{shiftUp:[1]}}),/拨片曲线/)
+await assert.rejects(replayReport({...paddleOnly,pressed:{b0:[true]}}),/按下状态/)
+await assert.rejects(replayReport({...paddleOnly,bindings:{shiftUp:'b0',shiftDown:'b00'}}),/共用输入/)
+console.log('Button and axis paddles retain debounce, switch state and unique requests at physics updates')
+
 for(const button of [false,true]){
   const raw=button?[0,0.5,1]:[-1,0,1]
   const shared=report([-80,-40,0],button?{throttle:'b07',brake:'b7'}:{throttle:'f7',brake:'r7'},
@@ -252,6 +283,103 @@ const gatedSwitch=await replayReport(analogueSwitch,{advice:true,detail:true})
 checkFrames(gatedSwitch,'throttle',[0,0,0])
 assert.match(gatedSwitch.advice.join('\n'),/油门、手刹共用同一根轴.*需同时松开/)
 console.log('Digital handbrake guards reuse a shared pedal trace and ignore unrelated inputs')
+
+const handRaw=[0,1,0,0,0,0,0],handPressed=handRaw.map(Boolean)
+const momentary={...report(veryShort.trace.offsetMs,{hand:'b0'},{},{},{}),switches:{hand:handRaw},pressed:{b0:handPressed}}
+const handSteps=await replayReport(momentary,{detail:true,steps:true,advice:true})
+assert.deepEqual(handSteps.handSwitch,{active:1,invalid:0})
+assert.deepEqual(handSteps.steps.handSwitch,{active:1,taps:1})
+assert.deepEqual(handSteps.timeline.map(row=>row.steps.map(input=>input.hand)),[[],[],[],[true],[],[false],[false]])
+assert.match(handSteps.advice.join('\n'),/1 次手刹短按/)
+const switchAxis={...momentary,bindings:{hand:'n8'},switches:{hand:handRaw.map(value=>-value)}}
+const axisSteps=await replayReport(switchAxis,{steps:true})
+assert.deepEqual(axisSteps.handSwitch,{active:1,invalid:0})
+assert.deepEqual(axisSteps.steps.handSwitch,{active:0,taps:0})
+const faultySwitch={...momentary,switches:{hand:[0,1,null,1,1,0,1]}}
+const rejectedTap=await replayReport(faultySwitch,{steps:true,advice:true})
+assert.deepEqual(rejectedTap.handSwitch,{active:2,invalid:1})
+assert.deepEqual(rejectedTap.steps.handSwitch,{active:1,taps:0})
+assert.match(rejectedTap.advice.join('\n'),/开关手刹有 1 帧/)
+await assert.rejects(replayReport({...analog,switches:momentary.switches}),/开关和模拟/)
+console.log('Handbrake button taps survive one physics update while axis switches and interrupted taps do not')
+
+const triggerSignal=[0,0.8,0.8,0,1],switchSignal=[true,true,true,false,true]
+const triggerStats={...stats,times:[100,120,140,160,180],now:180,values:[[],triggerSignal,[]],raw:[NaN,1,NaN],pressed:{b0:switchSignal},pedals:null}
+const triggerProfile=parsePadBackup({steer:'-',throttle:'b0',brake:'-'}).profile
+const triggerReport=controllerReport(triggerStats,triggerProfile,{...wheel,buttons:[1]})
+assert.deepEqual(triggerReport.pressed.b0,switchSignal)
+const blockedSignal=await replayReport(triggerReport,{detail:true,steps:true,advice:true})
+checkFrames(blockedSignal,'throttle',[0,0,0,0,1])
+assert.match(blockedSignal.advice.join('\n'),/油门 B0.*设备仍报告按下/)
+const oldSignal=await replayReport({...triggerReport,pressed:undefined},{detail:true})
+checkFrames(oldSignal,'throttle',triggerSignal)
+const keypadProfile=parsePadBackup({steer:'-',turnLeft:'b0',drs:'b0',throttle:'-',brake:'-'}).profile
+const keypadStats={...triggerStats,drs:triggerSignal,turnKeys:{turnLeft:triggerSignal,turnRight:[]},
+  pedals:{profile:triggerProfile,values:{throttle:triggerSignal,brake:[]},pressed:{b0:[false,true,true,false,true]}}}
+const splitSignals=controllerReport(keypadStats,keypadProfile,{...wheel,buttons:[1]})
+assert.equal(splitSignals.pressed.b0[0],true)
+assert.equal(splitSignals.pedals.pressed.b0[0],false)
+const independentSignals=await replayReport(splitSignals,{detail:true,steps:true,advice:true})
+checkFrames(independentSignals,'throttle',triggerSignal)
+assert.equal(independentSignals.advice.filter(text=>/按键左转 B0.*设备仍报告按下/.test(text)).length,1)
+assert.doesNotMatch(independentSignals.advice.join('\n'),/分体油门/)
+assert.deepEqual(independentSignals.timeline.map(frame=>frame.turnKeys.actual),[0,0,0,0,-1])
+assert.deepEqual(independentSignals.timeline.map(frame=>frame.drs.requested),[false,false,false,false,true])
+assert(independentSignals.timeline[1].steps.every(input=>input.throttle===0.8&&!input.steer&&!input.drs))
+const standaloneDrs=await replayReport({...splitSignals,turnKeys:undefined},{detail:true})
+assert.deepEqual(standaloneDrs.drs,independentSignals.drs)
+console.log('Separate pressed bits prevent false releases across primary and paired devices sharing B0')
+
+for(const interval of [3,5,10,20]){
+  const live=await import(`./controls.js?sampled=${interval}`)
+  const profile=parsePadBackup({steer:'i0',turnLeft:'b1',turnRight:'b2',drs:'b3',shiftUp:'b4',shiftDown:'n1',
+    throttle:'b5',brake:'b6',hand:'b0',debounce:40,throttleExpo:1.4,brakeDead:0.05,cam:'-',pause:'-',reset:'-'}).profile
+  const controller={id:'test controls',connected:true,index:0,mapping:'',axes:[0,0],buttons:Array.from({length:7},()=>({value:0,pressed:false}))}
+  const nodes={device:{},hud:{hidden:false},dialog:{open:false}}
+  const sensors={now:0,cursor:0,interruptions:0,axes:controller.axes,buttons:[],ranges:[],axisInvalid:[],
+    times:new Float64Array(2048),values:Array.from({length:3},()=>new Float64Array(2048))}
+  const expected=[]
+  let time=0,previousPaddle
+  const devices={navigator:{getGamepads:()=>[controller]},performance:{now:()=>time},document:{hidden:false,getElementById:key=>nodes[key]},
+    localStorage:{getItem:key=>key==='apex5.pad.'+controller.id?JSON.stringify(profile):null}}
+  try{
+    for(const [key,value] of Object.entries(devices))Object.defineProperty(globalThis,key,{configurable:true,value})
+    for(let index=0;index<=Math.floor(1800/interval);index++){
+      time=100+index*interval
+      controller.axes[0]=index%29<9?0:Math.sin(index/5)
+      controller.axes[1]=index%21===5?-1:0
+      for(const [channel,button] of controller.buttons.entries()){
+        const phase=(index*(channel+3))%43
+        button.value=phase===42?NaN:phase<22?0:phase<30?(phase-22)/8:1
+        button.pressed=phase>=26||phase===0
+      }
+      sensors.raw=[controller.axes[0],controller.buttons[5].value,controller.buttons[6].value]
+      recordControllerSignals(sensors,profile,controller)
+      recordSensorFrame(sensors,time)
+      const input=live.poll(()=>{}),steps=[]
+      const due=Math.floor(index*interval*120/1000)-Math.floor(Math.max(0,index-1)*interval*120/1000)
+      for(let step=0;step<due;step++){
+        const snapshot={...input}
+        if(input.paddle===previousPaddle)delete snapshot.paddle
+        if(input.paddle)previousPaddle=input.paddle
+        steps.push(snapshot)
+        live.keys.consumeHandbrake(input)
+      }
+      expected.push(steps)
+    }
+  }finally{
+    for(const [index,key] of ['performance','document','navigator','localStorage'].entries()){
+      if(original[index])Object.defineProperty(globalThis,key,original[index])
+      else delete globalThis[key]
+    }
+  }
+  const recorded=JSON.parse(JSON.stringify(controllerReport(sensors,profile,controller)))
+  const replayed=await replayReport(recorded,{steps:true,detail:true,advice:true})
+  assert.equal(replayed.steps.count,216)
+  for(const [index,row] of replayed.timeline.entries())assert.deepEqual(row.steps,expected[index],`sampled ${interval} ms frame ${index}`)
+}
+assert.deepEqual(environment(),original)
+console.log('Live game polling and recorded controls match on all 864 steering, pedal, switch, DRS and paddle steps')
 
 const short=report([-120,-100,-80,-60,-40,-20,0],
   {throttle:'b18',brake:'p18'},

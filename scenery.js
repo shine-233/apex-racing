@@ -2,10 +2,10 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {cityFacade,facade,generator,signMap,spectators} from './materials.js'
 import {garageFacade,paddock} from './paddock.js'
-import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite} from './woodland.js'
+import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks} from './woodland.js'
 import {waterfront} from './waterfront.js'
-import {sakhirTower,foroSolSections} from './landmarks.js'
-import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance} from './surface.js'
+import {sakhirTower,foroSolSections,monzaTower} from './landmarks.js'
+import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance,glenCrown,glenPost} from './surface.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
 
 const white=0xebeef1,concrete=0xb7b8b6,shadow=0x3d454a,steel=0x9ba2a3,red=0xd42b25,grey=0x68717a
@@ -85,15 +85,17 @@ function canopyMetal(wet,release){
 }
 function spectatorRows(track,quality){
   const crowdTime={value:0},raceCar={value:new T.Vector4()}
-  function rowGeometry(segments){
-    const geometry=new T.PlaneGeometry(1,1,segments,1)
+  const relief=track.id==='IT'&&quality>.8
+  function rowGeometry(segments,tiers=1){
+    const geometry=new T.PlaneGeometry(1,1,segments,tiers)
     geometry.setAttribute('rowSpan',new T.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count).fill(1),1))
     return geometry
   }
-  const terrace=rowGeometry(quality>.8?20:5),distant=rowGeometry(2)
+  const terrace=relief?rowGeometry(40,2):rowGeometry(quality>.8?20:5),distant=rowGeometry(2)
   const supporters={value:new T.Color(({IT:0xda3328,NL:0xff8f1f,BR:0xedde48,ES:0xf0ae37,AR:0x83b8df,AU:0xf7bb49,MX:0x68ae83,JP:0xe69d93,CN:0xc86353})[track.id.replace(/\d+$/,'')]??0xb9c6d5)}
   function prepare(map){
     const surface=lit(map,.39)
+    if(relief)surface.defines={...surface.defines,MONZA_ROWS:1}
     surface.onBeforeCompile=shader=>{
       Object.assign(shader.uniforms,{crowdTime,raceCar,supporters})
       shader.vertexShader='attribute float rowSpan; uniform float crowdTime; uniform vec4 raceCar; uniform vec3 supporters; varying vec3 rowColor;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
@@ -116,11 +118,23 @@ function spectatorRows(track,quality){
           float rise=1.0-smoothstep(2.0,24.0,abs(along+reaction*speed));
           rise*=smoothstep(4.0,31.0,speed)*approach;
           float detailWeight=1.0-smoothstep(70.0,94.0,distanceToCar);
+          #ifdef MONZA_ROWS
+            float closeWeight=1.0-smoothstep(42.0,60.0,distanceToCar);
+            float column=uv.x*seats;
+            float stagger=sin(1.83*column+rowHash*53.7);
+            float crown=0.5-0.5*cos(6.2831853*column);
+            float shoulder=1.0-abs(uv.y*2.0-1.0);
+            float movement=sin(crowdTime*1.77+column*2.34+rowHash*17.7);
+            float chest=0.097*crown+0.046*stagger+0.042*shoulder;
+            transformed.z+=closeWeight*(chest+uv.y*(0.031*movement+rise*0.065));
+            transformed.y+=closeWeight*uv.y*(0.032*stagger+0.017*movement);
+            rowColor*=1.0-closeWeight*(0.16*(1.0-crown)+0.21*(1.0-uv.y));
+          #endif
           float cheer=sin(crowdTime*(3.2+pulse*2.3)+seat*2.84+rowHash*6.28);
           transformed.y+=uv.y*((detailWeight*0.018+approach*0.059)*cheer+rise*(0.036+0.056*pulse));
           transformed.z+=uv.y*approach*(0.063*sin(seat*1.326+crowdTime*2.6)+rise*0.041);
           float tint=mix(0.52,smoothstep(0.25,0.72,pulse),detailWeight);
-          rowColor=mix(vec3(1.0),supporters,step(0.53,rowHash)*tint*0.53);
+          rowColor*=mix(vec3(1.0),supporters,step(0.53,rowHash)*tint*0.53);
         #endif`)
       shader.fragmentShader='varying vec3 rowColor;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
         diffuseColor.rgb*=rowColor;`)
@@ -132,7 +146,7 @@ function spectatorRows(track,quality){
     const east=Math.sin(sim.yaw??0),south=Math.cos(sim.yaw??0),speed=sim.speed??0,lateral=sim.lat??0
     raceCar.value.set(sim.x,sim.z,speed*east+lateral*south,lateral*east-speed*south)
   }
-  return {terrace,distant,prepare,update}
+  return {terrace,distant,prepare,update,range:relief?72:106}
 }
 function rainyStand(map,seed){
   const rain=texture(2048,256,ctx=>{
@@ -571,11 +585,12 @@ function innerLoopTower(path,block,piece,decal,structure,screenFace,fine){
   for(let post=-3;post<=3;post++)block(display,post*1.68,3.71,1.53,.062,1.08,.063,grey)
   for(const level of [3.77,4.25])block(display,0,level,1.53,10.24,.056,.064,steel)
 }
-function innerLoopGate(path,station,wall,offset,block,fine){
+function innerLoopGate(path,station,wall,block,fine){
   const first=Math.round(station/path.step),dark=0x46525b
-  const node=(index,height)=>{
-    const point=path.get(index),lean=Math.max(height-3.75,0)*.41/.77
-    return offset(point,wall-railInset(point,1)-lean-.047,height)
+  const crown=fine?glenCrown:glenCrown.filter((_,index)=>index%2===0)
+  const node=(index,height,inset=0)=>{
+    const post=glenPost(path,index,1),reach=inset+.047
+    return [post.east+reach*Math.sin(post.heading),post.up+height,post.south+reach*Math.cos(post.heading)]
   }
   const member=(from,to,size,color)=>{
     const across=to[0]-from[0],rise=to[1]-from[1],forward=to[2]-from[2]
@@ -587,8 +602,14 @@ function innerLoopGate(path,station,wall,offset,block,fine){
   for(let index=first;index<=first+2;index++){
     const middle=index===first+1,point=path.get(index),rail=wall-railInset(point,1)
     member(node(index,1.02),node(index,3.75),middle?.083:.138,dark)
-    member(node(index,3.75),node(index,4.52),middle?.083:.138,dark)
-    if(index<first+2)for(const level of [1.08,2.4,3.68,4.52])member(node(index,level),node(index+1,level),level===2.4?.059:.105,dark)
+    for(let step=1;step<crown.length;step++){
+      const from=crown[step-1],to=crown[step]
+      member(node(index,from.height,from.inset),node(index,to.height,to.inset),middle?.083:.138,dark)
+    }
+    if(index<first+2)for(const level of [1.08,2.4,3.68,4.52]){
+      const inset=level===4.52?.41:0
+      member(node(index,level,inset),node(index+1,level,inset),level===2.4?.059:.105,dark)
+    }
     if(!fine)continue
     if(middle){
       block(point,rail-.103,1.84,0,.098,.248,.291,steel)
@@ -701,7 +722,7 @@ function timingPylon(point,edge,block,decal,release,track,second){
     for(const side of [-1,1])decal(point,edge,10.84,side*0.609,3.9,11.7,face,side===-1?0:2)
     if(second){
       const upright=Object.assign(second.clone(),second,{grade:0,bank:0})
-      for(const side of [-1,1])decal(upright,-track.width-8.89,8.05,side*1.829,3.23,9.69,face,side===-1?0:2)
+      for(const side of [-1,1])decal(upright,-track.width-monzaTower.offset,8.05,side*1.829,3.23,9.69,face,side===-1?0:2)
     }
   }
   const colors=['#ffaf17','#2672df','#c72a19','#dedfed','#39ad82']
@@ -3230,9 +3251,16 @@ export function surroundings(scene,path,offset,wall,settings={}){
       details.flag(point,center+side*6.92,17.29,side*6.84,5.51)
     }
   }
+  if(laguna){
+    for(const oak of corkscrewOaks){
+      const row=get(Math.round(oak.station/step))
+      trees.plant(row,-1,oak.offset+track.width-row.width,oak)
+    }
+    clearance.reserveOaks()
+  }
   if(track.id==='US5'){
     innerLoopTower(path,block,piece,decal,structure,details.screenFace,settings.quality>.8)
-    for(const gate of [1956,2022])innerLoopGate(path,gate,wall,offset,block,settings.quality>.8)
+    for(const gate of [1956,2022])innerLoopGate(path,gate,wall,block,settings.quality>.8)
     outerLoopScaffold(get(Math.round(outerLoopSite/step)),block,settings.quality>.8)
     landmarks.push([innerLoopSite,1,16],[outerLoopSite,-1,12])
     for(const [station,setback,kind,height] of [[4287,11,0,15.2],[4302,14,1,16.9],[4326,17,0,11.8],[4341,16,1,10.6],[4353,18,0,12.4]]){
@@ -3992,7 +4020,9 @@ export function surroundings(scene,path,offset,wall,settings={}){
   }
   const pylonStation=indy?infield*67:istanbul?224:miami?136:zandvoort?159:after+(monza?0:10)
   const pylon=lemans?pitStation(pylonStation,4.51):get(Math.round(pylonStation/step)),pylonEdge=infield*(wall+(indy?9.57:lemans?8.6:3.16))
-  const updatePylon=!martinsville&&!nordschleife&&!laguna&&Math.abs(pylon.curve)<0.004&&clear(pylon,pylonEdge,wall+2.15)?timingPylon(pylon,pylonEdge,block,decal,release,track,monza?get(Math.round(-231/step)):null):null
+  const upstream=monza?get(Math.round(monzaTower.station/step)):null
+  if(upstream)details.flag({...upstream,bank:0,grade:0},-track.width-monzaTower.offset-monzaTower.mast,monzaTower.socket,monzaTower.forward,monzaTower.height)
+  const updatePylon=!martinsville&&!nordschleife&&!laguna&&Math.abs(pylon.curve)<0.004&&clear(pylon,pylonEdge,wall+2.15)?timingPylon(pylon,pylonEdge,block,decal,release,track,upstream):null
   const tower=get(Math.round((after+18)/step))
   if(monza)details.control(tower)
   else if(hasGantry&&!historicSouth&&!glen&&!lemans&&!monaco&&!indy&&!miami&&!pitPlan?.left&&!shanghai&&!istanbul&&!montreal&&!zandvoort&&track.id!=='BH'&&clear(tower,wall+8,wall+5)){
@@ -4194,11 +4224,14 @@ export function surroundings(scene,path,offset,wall,settings={}){
         block(point,side*(wall-0.52),10.25,0,0.62,0.44,1.32,white,side*0.29)
       }
       if(!glenSightline&&serial%47===17&&!straight&&clear(point,side*(wall+3.31),wall+2)){
-        block(point,side*(wall+3.31),1.09,0,2.78,2.46,3.06,concrete)
-        for(const shift of [-1.38,1.38])block(point,side*(wall+2.19),3.15,shift,0.142,2.41,0.153,white)
-        block(point,side*(wall+3.31),4.31,0,3.29,0.25,3.55,red,0,0,true)
-        block(point,side*(wall+3.46),3.17,0,1.94,1.64,2.2,shadow)
-        details.marshals(point,side)
+        if(monza)details.marshals({...point,grade:0},side)
+        else{
+          block(point,side*(wall+3.31),1.09,0,2.78,2.46,3.06,concrete)
+          for(const shift of [-1.38,1.38])block(point,side*(wall+2.19),3.15,shift,0.142,2.41,0.153,white)
+          block(point,side*(wall+3.31),4.31,0,3.29,0.25,3.55,red,0,0,true)
+          block(point,side*(wall+3.46),3.17,0,1.94,1.64,2.2,shadow)
+          details.marshals(point,side)
+        }
       }
       if(track.id==='MC'&&side<0&&distance>=1540&&distance<=3000)continue
       if(track.id==='AZ'&&side>0&&distance>3950)continue
@@ -4253,8 +4286,9 @@ export function surroundings(scene,path,offset,wall,settings={}){
       grandstands.get(grandstand).union(mesh.boundingSphere)
     }
     const {center,radius}=mesh.boundingSphere
-    const near=geo.userData.seats?reach:geo.userData.crew?76:geo===terraces.terrace?106:128
-    distantBatches.push({mesh,geo,mat,grandstand,east:center.x,south:center.z,limit:((geo.userData.seats?425:reach)+radius)**2,detail:(radius+near)**2,
+    const near=geo.userData.middle?(settings.quality>.8?82:65):geo.userData.seats?reach:geo.userData.crew?76:geo===terraces.terrace?terraces.range:128
+    const middleReach=geo.userData.middle?(radius+(settings.quality>.8?156:123))**2:0
+    distantBatches.push({mesh,geo,mat,grandstand,east:center.x,south:center.z,limit:((geo.userData.seats?425:reach)+radius)**2,detail:(radius+near)**2,middleReach,
       fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.length+fine.length,coarse:items.length})
     scene.add(mesh)
   }
@@ -4379,8 +4413,11 @@ export function surroundings(scene,path,offset,wall,settings={}){
         continue
       }
       if(batch.geo.userData.seats){
-        batch.mesh.geometry=distance<batch.detail?batch.geo:batch.geo.userData.proxy??details.fans.proxy
-        batch.mesh.material=distance<batch.detail?details.fans.material:batch.geo.userData.rain?rainMaterial(0):crowd
+        const near=distance<batch.detail||batch.middleReach&&batch.mesh.geometry===batch.geo&&distance<batch.detail*1.13
+        const middle=distance<batch.middleReach||batch.middleReach&&batch.mesh.geometry===batch.geo.userData.middle&&distance<batch.middleReach*1.13
+        const {silhouette,proxy}=batch.geo.userData
+        batch.mesh.geometry=near?batch.geo:middle?batch.geo.userData.middle:silhouette??proxy??details.fans.proxy
+        batch.mesh.material=near||middle?details.fans.material:silhouette?details.fans.distant:batch.geo.userData.rain?rainMaterial(0):crowd
         continue
       }
       if(!batch.geo.userData.near)continue

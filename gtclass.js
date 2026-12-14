@@ -1,5 +1,5 @@
 import {BufferAttribute} from 'three'
-import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -88,6 +88,7 @@ export function gtclass(config){
       :-0.072*hump((level-(back-0.327))/0.189)
   })
   const {carbon,inlet,grate,lens,grid,line,path,trim,oval,block,border,duct,outlet,cap,wall,face,cabin,mirror}=kit
+  const fastener=socketScrew(grid,silver,grate,inlet)
   const projector=(surface,along,ratio,horizontal,vertical,lift=0.004)=>{
     kit.headlamp((around,reach,rise=0)=>{
       const angle=around*Math.PI*2
@@ -155,8 +156,8 @@ export function gtclass(config){
     }
     if(low)return
     for(const corner of [0.042,0.958])for(const row of [0,1]){
-      const pin=opening(corner,row,depth+0.004)
-      oval(silver,pin,[0.0036,0.0036,0.002])
+      const pin=opening(corner,row,depth+0.0056)
+      fastener(pin,[0,0,-1],.0036)
     }
   }
   radiator(intake,44,14,0.014)
@@ -212,14 +213,15 @@ export function gtclass(config){
   }
   if(low)for(let row=0;row<3;row++)line(red,0.006,[-0.032,0.223+row*0.018,tail+0.071],[0.032,0.223+row*0.018,tail+0.071])
   else{
-    block(carbon,[0,0.241,tail+0.026],[0.119,0.092,0.081])
-    block(ruby,[0,0.241,tail+0.068],[0.093,0.073,0.009])
+    const housing=tail+.072
+    block(carbon,[0,0.241,housing-.043],[0.119,0.092,0.086])
+    block(ruby,[0,0.241,housing+.001],[0.093,0.073,0.009])
     for(let row=-1;row<=1;row++)for(let col=-2;col<=2;col++){
       const offset=col*0.017,level=0.241+row*0.021
-      oval(ruby,[offset,level,tail+0.073],[0.0084,0.0097,0.005])
-      oval(red,[offset,level,tail+0.076],[0.0064,0.0078,0.004])
+      oval(ruby,[offset,level,housing+.006],[0.0084,0.0097,0.005])
+      oval(red,[offset,level,housing+.009],[0.0064,0.0078,0.004])
     }
-    for(const side of [-1,1])for(const edge of [-1,1])oval(silver,[side*0.052,0.241+edge*0.036,tail+0.066],[0.003,0.003,0.002])
+    for(const side of [-1,1])for(const edge of [-1,1])fastener([side*.052,.241+edge*.036,housing],[0,0,1],.003)
   }
   parent.userData.hasRearWing=true
   const wingLevel=height-0.089,aero=rearFoils[id]
@@ -409,9 +411,7 @@ export function gtclass(config){
         grid(carbon,8,3,(along,level)=>shoe(edge,along,mix(-0.004,0.009,level))).name='gt-shoe-edge'
       }
       for(const along of [0.111,0.871])for(const ratio of [0.131,0.869]){
-        const center=shoe(along,ratio)
-        oval(silver,center,[0.006,0.004,0.006]);center[1]+=0.003
-        oval(inlet,center,[0.0031,0.0017,0.0031])
+        fastener(shoe(along,ratio),[0,1,0],.006)
       }
       const strip=(along,ratio)=>{
         const point=endplate(0.191+0.714*along,0.594+0.196*ratio-0.111*along)
@@ -422,8 +422,7 @@ export function gtclass(config){
       for(const slot of [0.116,0.312,0.606,0.829]){
         const point=strip(slot,0.5)
         oval(inlet,point,[0.0021,0.008,0.008]);point[0]+=side*0.002
-        oval(silver,point,[0.003,0.0059,0.0059]);point[0]+=side*0.0025
-        oval(carbon,point,[0.002,0.003,0.003])
+        fastener(point,[side,0,0],.0059)
       }
       for(const join of [0.195,0.805]){
         const boss=support(join,1)
@@ -431,7 +430,7 @@ export function gtclass(config){
         for(const edge of [-1,1]){
           const pin=foil(root+edge*0.021/(2*wing),0.215+0.398*join,aero.swan?0:1)
           pin[1]+=aero.swan?0.007:-0.007
-          oval(silver,pin,[0.005,0.0035,0.005])
+          fastener(pin,[0,aero.swan?1:-1,0],.005)
         }
       }
     }

@@ -3,7 +3,7 @@ import {DecalGeometry} from 'three/addons/geometries/DecalGeometry.js'
 import {texture} from './models.js'
 import {generator} from './materials.js'
 import {flags} from './flags.js'
-import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,railInset,roadHeight,concreteWall,speedwayWall,lagunaGravel} from './surface.js'
+import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,glenTurnIn,glenPost,glenCrown,glenTies,railInset,roadHeight,concreteWall,speedwayWall,lagunaGravel} from './surface.js'
 import {kerbZones} from './tyres.js'
 import {drsLines} from './aero.js'
 import {lagunaMarkers,markerInterval,lagunaShoulder} from './laguna.js'
@@ -729,6 +729,75 @@ function driverSignal(sim,lamps,length,time,finishing,blue){
   return blue?'blue':''
 }
 
+function glenTurnBoard(scene,place,driver,add,wet){
+  const {width}=glenTurnIn,height=1.82,mid=6
+  const frame=model(({box,disc})=>{
+    box(0xbabdb6,0,mid,0,width,height,.06)
+    for(const end of [-1,1]){
+      box(steel,end*width/2,mid,0,.038,height+.036,.102)
+      box(0x929fa7,0,mid+end*height/2,0,width+.036,.039,.102)
+    }
+    for(const level of [-.74,0,.74])box(0x68747c,0,mid+level,-.087,width-.06,.084,.114)
+    for(let row=-3;row<=3;row++)box(steel,row*1.05,mid,-.046,.052,height,.03)
+    for(const across of [-3.15,0,3.15]){
+      const rise=mid+.48
+      box(steel,across,(mid-.94)/2,-.222,.146,mid+2.62,.158)
+      box(0x616a71,across,.2+rise/2,-1.177,.088,Math.hypot(rise,1.77),.1,Math.atan2(1.77,rise))
+      for(const depth of [-.222,-2.062]){
+        box(0x948f85,across,-.93,depth,.465,2.15,.464)
+        box(ink,across,.162,depth,.398,.033,.394)
+        for(const side of [-1,1])for(const end of [-1,1])disc(steel,across+side*.138,.2,depth+end*.133,.047,.045,.047)
+      }
+      for(const level of [-.74,0,.74]){
+        box(0x4b525c,across,mid+level,-.236,.271,.101,.204)
+        for(const side of [-1,1])disc(steel,across+side*.096,mid+level,-.35,.037,.033,.037,Math.PI/2)
+      }
+    }
+  })
+  frame.name='glen-turn-in-frame'
+  const angle=Math.atan2(driver.x-place.east,driver.z-place.south)+place.row.yaw
+  const base=add(frame,place,angle)
+  const map=texture(1536,328,ctx=>{
+    const wash=ctx.createLinearGradient(0,0,0,328)
+    wash.addColorStop(0,'#16202d');wash.addColorStop(.47,'#293344');wash.addColorStop(1,'#101b2a')
+    ctx.fillStyle=wash;ctx.fillRect(0,0,1536,328)
+    for(const end of [0,1536]){
+      ctx.save();ctx.translate(end,0);ctx.scale(end?-1:1,1)
+      ctx.fillStyle='#f5bb27';ctx.fillRect(0,0,211,328)
+      for(const [offset,thick] of [[40,61],[119,29],[166,11],[204,37]]){
+        ctx.strokeStyle='#1e293a';ctx.lineWidth=thick;ctx.beginPath()
+        ctx.moveTo(offset+54,-3);ctx.lineTo(offset-57,331);ctx.stroke()
+      }
+      ctx.restore()
+    }
+    ctx.textAlign='center';ctx.fillStyle='#f6f5e7';ctx.font='italic 900 142px Arial'
+    ctx.fillText('FINGER LAKES',768,195,996)
+    ctx.fillStyle='#e3af38';ctx.font='bold 37px Arial';ctx.fillText('N E W   Y O R K',768,262)
+    ctx.fillRect(275,246,313,4);ctx.fillRect(948,246,313,4)
+    const random=generator(4257)
+    for(let stripe=0;stripe<=8;stripe++){
+      const across=T.MathUtils.clamp(stripe*192,6,1530)
+      ctx.fillStyle='#0c12203d';ctx.fillRect(across,0,2,328)
+      ctx.fillStyle='#ffffef26';ctx.fillRect(across+2,0,1,328)
+      for(const top of [8,320]){
+        ctx.fillStyle='#464646';ctx.fillRect(across-2,top,5,5)
+        ctx.fillStyle='#c9c8bd';ctx.fillRect(across-2,top,4,3)
+      }
+    }
+    for(let fleck=0;fleck<3500;fleck++){
+      ctx.fillStyle=fleck%3?'#201b1a1a':'#fffee118'
+      ctx.fillRect(random()*1536,Math.sqrt(random())*328,1+random()*2,random()**4*11)
+    }
+  })
+  const material=new T.MeshStandardMaterial({map,roughness:wet?.37:.76,metalness:.035})
+  material.addEventListener('dispose',()=>map.dispose())
+  const face=new T.Mesh(new T.PlaneGeometry(width-.04,height-.04),material)
+  face.name='glen-turn-in-face'
+  face.matrixAutoUpdate=false;face.receiveShadow=true
+  face.matrix.multiplyMatrices(base,new T.Matrix4().makeTranslation(0,mid,.034))
+  face.matrixWorldNeedsUpdate=true;scene.add(face)
+}
+
 function tertreDirection(scene,place,add){
   const structure=model(({box,disc})=>{
     for(const side of [-1,1]){
@@ -1197,38 +1266,35 @@ function rejoinSignal(scene,length,station,base){
   }
 }
 
+function crownMember(box,color,width,depth,shift,quality){
+  const stride=quality>.8?1:2
+  for(let index=stride;index<glenCrown.length;index+=stride){
+    const from=glenCrown[index-stride],to=glenCrown[index]
+    const rise=to.height-from.height,reach=to.inset-from.inset
+    box(color,0,(from.height+to.height)/2,shift+(from.inset+to.inset)/2,width,Math.hypot(rise,reach)+depth*.27,depth,Math.atan2(reach,rise))
+  }
+}
+
 function glenFencePosts(scene,path,settings){
-  const {get,step,track,points}=path
+  const {step,count}=path
   const anchors=[],posts=[]
   const stride=Math.round(6/step)
-  for(const [index,point] of points.entries())for(const side of [-1,1]){
-    const before=hasCatchFence(track.id,(index-.5)*step,side)
-    const after=hasCatchFence(track.id,(index+.5)*step,side)
-    const regular=before&&after
-    if(!before&&!after||regular&&index%stride)continue
-    const adjacent=get(index+(after?1:-1))
-    const edge=side*(point.width+5.52-railInset(point,side))
-    const neighbor=side*(adjacent.width+5.52-railInset(adjacent,side))
-    const east=point.x+point.rx*edge,south=point.z+point.rz*edge
-    const deltaX=adjacent.x+adjacent.rx*neighbor-east,deltaZ=adjacent.z+adjacent.rz*neighbor-south
-    let heading=Math.atan2(after?deltaX:-deltaX,after?-deltaZ:deltaZ)
-    if(regular){
-      const previous=get(index-1),prior=side*(previous.width+5.52-railInset(previous,side))
-      heading=Math.atan2(east+deltaX-previous.x-previous.rx*prior,previous.z+previous.rz*prior-south-deltaZ)
-    }
-    const pose=new T.Matrix4().makeRotationY(-heading-side*Math.PI/2)
-    pose.setPosition(east,roadHeight(point,edge,track.width+5.52),south)
-    if(regular)posts.push(pose)
+  for(let index=0;index<count;index++)for(const side of [-1,1]){
+    const post=glenPost(path,index,side)
+    if(!post||post.before&&post.after&&index%stride)continue
+    const pose=new T.Matrix4().makeRotationY(post.heading)
+    pose.setPosition(post.east,post.up,post.south)
+    if(post.before&&post.after)posts.push(pose)
     else anchors.push(pose)
   }
   const support=model(({box,disc})=>{
     box(0x6496c4,0,1.761,-.067,.201,4.054,.165)
     box(steel,0,2.367,.022,.154,2.75,.022)
     box(carbon,0,3.728,-.011,.235,.155,.208)
-    box(steel,0,4.135,.204,.201,.881,.104,Math.atan2(.41,.77))
+    crownMember(box,steel,.201,.104,0,settings.quality)
     box(0x537895,0,4.516,.411,.235,.082,.117)
     if(settings.quality<=.8)return
-    for(const height of [1.1,1.58,2.06,2.54,3.02,3.5]){
+    for(const height of glenTies){
       box(ink,0,height,.036,.231,.059,.019)
       for(const side of [-1,1])disc(steel,side*.081,height,.056,.032,.023,.032,Math.PI/2)
     }
@@ -1241,7 +1307,7 @@ function glenFencePosts(scene,path,settings){
   scene.add(mesh)
   const rail=model(({box})=>{
     box(0x515e6c,0,1.785,-.06,.105,3.93,.12)
-    box(0x465564,0,4.135,.156,.099,.985,.097,Math.atan2(.41,.77))
+    crownMember(box,0x465564,.099,.097,-.041,settings.quality)
   })
   const silhouettes=new T.InstancedMesh(rail,new T.MeshLambertMaterial({vertexColors:true}),posts.length)
   silhouettes.name='glen-fence-posts'
@@ -1276,12 +1342,13 @@ function closeRailJoints(scene,path,settings){
     }
     box(tint,0,2.372,.008,.163,2.756,.032)
     box(0x535b5f,0,2.372,.028,.096,2.745,.014)
-    for(const height of [1.215,2.51,3.62]){
+    for(const height of track.id==='US5'?glenTies:[1.215,2.51,3.62]){
       box(steel,0,height,.039,.227,.102,.057)
       for(const offset of [-.076,.076])box(ink,offset,height,.074,.032,.04,.019)
     }
     box(steel,0,3.748,-.032,.202,.193,.162)
-    box(tint,0,4.128,.165,.157,.924,.026,.489)
+    if(track.id==='US5')crownMember(box,tint,.157,.026,.014,settings.quality)
+    else box(tint,0,4.128,.165,.157,.924,.026,.489)
     box(ink,0,4.492,.393,.167,.081,.123,.489)
   }
   const joint=model(parts=>buildJoint(parts,true))
@@ -3406,6 +3473,11 @@ export function trackside(scene,path,settings,boards){
       const place=site(mark.entry+18,1,3.03,2.52,shifts)??site(mark.exit-18,1,3.03,2.52,shifts)
       if(place)addPost(place,1,index===3?'M4':undefined)
     }
+  }
+  if(glen){
+    const {station,edge,width}=glenTurnIn
+    const place=site(station,1,edge,width/2+.3)
+    if(place)glenTurnBoard(scene,place,get(Math.round((station-65)/step)),add,settings.wet)
   }
   let previousPost=-300,previousVan=-1200,lastSign=-250
   for(const [index,mark] of turns.entries()){

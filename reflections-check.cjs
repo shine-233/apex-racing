@@ -286,7 +286,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
   }
   if(surface){
     studio.background=new THREE.Color(0)
-    const layerTarget=new THREE.WebGLRenderTarget(2,7,{depthBuffer:false})
+    const layerTarget=new THREE.WebGLRenderTarget(2,9,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
@@ -302,6 +302,23 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           return gl_FragCoord.y>2.?shade:interval.x-.4;
         }
         void main(){
+          if(gl_FragCoord.y>8.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
+            gl_FragColor=vec4(rainChannels(4.,false,.74*.16*side,.16,.001),
+                              rainChannels(4.,true,.74*.2*side,.2,.001),
+                              rainChannels(5.,false,0.,.145,.29),
+                              rainChannels(6.,true,0.,.18,.36));
+            return;
+          }
+          if(gl_FragCoord.y>7.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
+            float reach=.154/.2667;
+            gl_FragColor=vec4(splitSpoke(0.,5.,.2667,reach,2.,.001,1.),
+                              splitSpoke(side*.338,5.,.2667,reach,2.,.001,1.),
+                              splitSpoke(side*.628,5.,.2667,reach,2.,.001,1.),
+                              splitSpoke(0.,5.,.2667,.083/.2667,2.,.001,1.));
+            return;
+          }
           if(gl_FragCoord.y>6.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             vec4 centers=vec4(-.471,-.153,.158,.425)*.1275;
@@ -371,17 +388,19 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     layerSheet.frustumCulled=false
     layerScene.add(layerSheet)
     try{
-      const data=new Uint8Array(56)
+      const data=new Uint8Array(72)
       renderer.setRenderTarget(layerTarget)
       renderer.render(layerScene,camera)
-      renderer.readRenderTargetPixels(layerTarget,0,0,2,7,data)
+      renderer.readRenderTargetPixels(layerTarget,0,0,2,9,data)
       result.layerOrder=Array.from(data.subarray(0,8))
       result.archDepth=Array.from(data.subarray(8,16))
       result.archEdge=Array.from(data.subarray(16,24))
       result.lampRings=Array.from(data.subarray(24,32))
       result.sweptBeams=Array.from(data.subarray(32,40))
       result.tyreRings=Array.from(data.subarray(40,48))
-      result.roadTread=Array.from(data.subarray(48))
+      result.roadTread=Array.from(data.subarray(48,56))
+      result.splitRim=Array.from(data.subarray(56,64))
+      result.rainGrooves=Array.from(data.subarray(64))
     }finally{
       renderer.setRenderTarget(null)
       layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
@@ -1253,7 +1272,8 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           const rimProfile=hub.z<0?bounds.low.w:bounds.high.w
           const rim=rimProfile<0?-rimProfile%64*.00635:rimProfile
           if(Math.abs(rim-(fit?.rim??hub.w*.54))>.001||rim>=hub.w)throw Error('Incorrect rim radius for '+key)
-          if(bounds.headHeight.w%32!==(fit?.spokes??0))throw Error('Incorrect spoke count for '+key)
+          const shape=bounds.headHeight.w<0||bounds.headHeight.w>=8388608
+          if(Math.abs(bounds.headHeight.w)%(shape?16:32)!==(fit?.spokes??0))throw Error('Incorrect spoke count for '+key)
         }
         result[key]??={}
         result[key][low?'rival':'player']=delta(released,pixels(studio,pass)).red
@@ -1436,6 +1456,26 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     const pressureChange=(baseline,flat)=>Int16Array.from(baseline,(channel,index)=>flat[index]-channel)
     result.contactChange=delta(pressureChange(normal,deflated),pressureChange(normalLean,flatLean))
     rig.body.rotation.z=0
+    const streetTread=wear=>{
+      rig.animate(0,0,false,Array.from({length:4},()=>({water:1,wear})))
+      return pixels(studio,aero)
+    }
+    camera.position.set(.8,.24,3.7);camera.lookAt(.8,0,2.08)
+    camera.fov=11;camera.updateProjectionMatrix()
+    const fresh=streetTread(0)
+    function treadDelta(before,after){
+      let lighter=0,darker=0
+      for(let pixel=0;pixel<before.length;pixel+=4){
+        const gain=after[pixel]+after[pixel+1]+after[pixel+2]-before[pixel]-before[pixel+1]-before[pixel+2]
+        if(gain>0)lighter++
+        if(gain<0)darker++
+      }
+      return {...delta(before,after),lighter,darker}
+    }
+    result.wornTread=treadDelta(fresh,streetTread(1))
+    result.freshTread=treadDelta(fresh,streetTread(0))
+    camera.position.set(.8,1.1,18);camera.lookAt(.8,0,5)
+    result.farTread=treadDelta(streetTread(0),streetTread(1))
     aero.dispose()
     studio.remove(rig.root)
     const prototype=cars.find(entry=>entry.id===6)
@@ -2867,6 +2907,30 @@ async function checkOpenings(){
       }
       assert.equal(brakeView(4181,80,80),0,'Disc cooling must obey the minimum interval')
       assert.equal(brakeView(4182,80,80),6,'The cooled disc should no longer illuminate the reflected wheel')
+      const pressureView=(time,left,right,camber=0)=>{
+        const loaded={load:3000,staticLoad:3000,contactLength:.18}
+        rig.animate(0,0,false,[{...loaded,pressureLoss:left,camber},{...loaded,pressureLoss:right}])
+        return advance(time,0)
+      }
+      assert.equal(pressureView(4422,0,.84),0,'Pressure loss behind a vehicle must not refresh its visible side')
+      assert.equal(pressureView(4423,.25,0),0,'Minor pressure loss should wait for a regular capture')
+      assert.equal(pressureView(4424,.84,0),6,'Visible sidewall collapse should refresh even with no hub travel')
+      assert.equal(pressureView(4663,0,0),0,'Reinflation must obey the minimum interval')
+      assert.equal(pressureView(4664,0,0),6,'The inflated sidewall should replace the flat one')
+      assert.equal(pressureView(4904,0,0,-.022),0,'Small camber changes should wait for the next update')
+      assert.equal(pressureView(4905,0,0,-.055),6,'A visibly tilted wheel should trigger an earlier capture')
+      assert.equal(pressureView(5145,0,0),6,'Repair should restore the original wheel angle')
+      const wheelFinish=(time,left,right={})=>{
+        rig.animate(0,0,false,[left,right])
+        return advance(time,0)
+      }
+      assert.equal(wheelFinish(5385,{},{dirt:1,rimDamage:1}),0,'Hidden side grime should not affect the capture rate')
+      assert.equal(wheelFinish(5386,{dirt:.5,rimDamage:.25}),0,'Light scuffing and soil should wait for the normal capture')
+      assert.equal(wheelFinish(5387,{dirt:.91}),6,'Heavy mud on the visible side should refresh the paint reflection')
+      assert.equal(wheelFinish(5626,{}),0,'Clean tyres must obey the minimum capture interval')
+      assert.equal(wheelFinish(5627,{}),6,'Cleaning should remove the mud from the paint reflection')
+      assert.equal(wheelFinish(5867,{rimDamage:.8}),low?0:6,'Only models showing scraped rims should refresh the reflection')
+      if(!low)assert.equal(wheelFinish(6107,{}),6,'A repaired rim must return to the paint reflection')
     }finally{delete performance.now}
     probe.dispose();paint.dispose()
     const damage=deformation(rig.body,car)
@@ -3151,7 +3215,7 @@ async function checkTail(){
 }
 
 async function checkLamps(){
-  const {PerspectiveCamera,Vector3}=await import('three')
+  const {PerspectiveCamera,Raycaster,Vector3}=await import('three')
   const {wetFinish,updateWetFinish}=await import('./vehicle-finish.js')
   const {cars}=await import('./catalog.js')
   const {deformation}=await import('./crumple.js')
@@ -3159,8 +3223,71 @@ async function checkLamps(){
   const {headLamps,tailLamps,reflectionHulls}=await import('./reflection-hulls.js')
   const {roadPatterns}=await import('./roadTyre.js')
   assert.ok(roadPatterns.length<=16)
+  for(const {ribs,halfGaps,halfGap,depth} of roadPatterns){
+    assert.ok(ribs.length<=4&&ribs.every(value=>Math.abs(value)<1))
+    if(halfGaps)assert.equal(halfGaps.length,ribs.length)
+    assert.ok((halfGaps??[halfGap??.003]).every(width=>width>0&&width<.01))
+    assert.ok(depth>.0016&&depth<.02)
+  }
   const treads=new Set()
-  let treadsChecked=0
+  let treadsChecked=0,rainTyres=0,trenchEdges=0,largestOffset=0,splitRims=0
+  const spokeSamples=[]
+  function inspectSpokes(mount,fit,key){
+    const axle=mount.children[0],wheel=axle.children.find(part=>part.material?.name==='wheel-alloy')
+    const side=Math.sign(mount.position.x),cast=new Raycaster(),hits=[]
+    wheel.updateWorldMatrix(true,false)
+    cast.ray.direction.set(-side,0,0).transformDirection(axle.matrixWorld)
+    function occupied(angle,radius){
+      cast.ray.origin.set(side*.35,radius*Math.cos(angle),radius*Math.sin(angle)).applyMatrix4(axle.matrixWorld)
+      hits.length=0
+      cast.intersectObject(wheel,false,hits)
+      return hits.length>0
+    }
+    const radius=.154,step=.0005/radius
+    const intervals=[]
+    let open=null
+    for(let angle=0;angle<Math.PI/fit.spokes;angle+=step){
+      const hit=occupied(angle,radius)
+      if(hit&&open===null)open=angle
+      if(!hit&&open!==null){
+        intervals.push([open,angle])
+        open=null
+      }
+    }
+    assert.ok(intervals.length>0,key+' missing spoke section')
+    const inner=intervals[0][0],outer=intervals.at(-1)[1]
+    const innerMM=inner*radius*1000,outerMM=outer*radius*1000
+    if(fit.shape==='ultra'){
+      const near=!!mount.userData.getContactShadow
+      const position=near?.342:.277+.06*(radius-.043)/(fit.rim-.055)
+      const width=near?.009:.013*.82
+      assert.ok(Math.abs(innerMM-(position*radius-width)*1000)<1.5,key+' inner spoke edge')
+      assert.ok(Math.abs(outerMM-(position*radius+width)*1000)<1.5,key+' outer spoke edge')
+    }
+    if(fit.shape==='ep9'&&mount.userData.getContactShadow)assert.equal(innerMM,0,key+' missing bridge')
+    else assert.ok(innerMM>0,key+' missing fork')
+    spokeSamples.push({key,shape:fit.shape,spokes:fit.spokes,rim:fit.rim,innerMM:+innerMM.toFixed(2),outerMM:+outerMM.toFixed(2)})
+  }
+  function inspectTread(mount,state,radius,centers,widths,depth,key){
+    let geometry
+    mount.traverse(part=>{if(part.material?.userData===state)geometry=part.geometry})
+    const vertices=geometry.attributes.position
+    const section=vertices.count/(geometry.parameters.segments+1)
+    for(const [index,center] of centers.entries())for(const side of [-1,1]){
+      const target=center+side*widths[index]
+      const drainage=state.drainage.value
+      let gap=Infinity
+      for(let sample=0;sample<section;sample++){
+        const across=vertices.getY(sample)
+        const crown=drainage.z?drainage.y*(across/drainage.z)**2:0
+        if(Math.abs(vertices.getZ(sample)+depth+crown-radius)>.00001)continue
+        gap=Math.min(gap,Math.abs(across-target))
+      }
+      assert.ok(gap<.000125,key+' groove edge offset '+gap)
+      largestOffset=Math.max(largestOffset,gap)
+      trenchEdges++
+    }
+  }
   mockCanvas()
   const {vehicle,dispose}=await import('./models.js')
   const camera=new PerspectiveCamera()
@@ -3169,7 +3296,9 @@ async function checkLamps(){
   for(const low of [true,false])for(const car of cars){
     if(process.argv.includes('--rival')&&!low)continue
     if(process.argv.includes('--bands')&&![1,2,4].includes(car.id))continue
-    if(process.argv.includes('--treads')&&![33,34,36,37,38,51].includes(car.id))continue
+    if(process.argv.includes('--treads')&&![33,34,35,36,37,38,47,51].includes(car.id))continue
+    if(process.argv.includes('--spokes')&&![7,33,34,37,45,47,48,50,60].includes(car.id))continue
+    if(process.argv.includes('--rain-tyres')&&![1,2,4,6,7,8,9,10,11,15,16,17,18,19,20,21,22,50].includes(car.id))continue
     if(process.argv.includes('--sweeps')&&![34,38,48,50].includes(car.id))continue
     if(process.argv.includes('--rings')&&![28,33,34,36].includes(car.id))continue
     const rig=vehicle(car,car.color,low)
@@ -3374,7 +3503,29 @@ async function checkLamps(){
         mount.traverse(part=>{if(part.material?.userData.footprint)state=part.material.userData})
         return state
       })
-      if(footprint.every(state=>Number.isInteger(state?.channels?.pattern))){
+      if(footprint.every(state=>state?.channels?.crown||state?.lettering)){
+        const original=axes.map(axis=>axis.w)
+        rig.animate(0,0,false,Array.from({length:4},()=>({water:1,wetTyre:true})))
+        profile.update(camera)
+        axes.forEach((axis,index)=>{
+          const width=car.wheels[hubs[index].z<0?0:1][1]
+          const code=Math.fround(axis.w)
+          const band=car.type==='F'?4:width>=.32?6:5
+          assert.equal(Math.floor(-code/2097152),band,key+' wet tyre profile')
+          assert.ok(Math.abs(reflectedWidth(code)-width*.5)<.000125,key+' wet racing tyre span')
+          assert.ok(Math.abs(reflectedWidth(original[index])-width*.5)<.000125,key+' slick span')
+          if(!low){
+            const front=hubs[index].z<0
+            const profile=band===4?front?[.17,.52]:[.17,.52,.74]:band===5?[47/215,118/215]:[41/215,104/215,140/215]
+            const centers=profile.flatMap(value=>[-value*reflectedWidth(code),value*reflectedWidth(code)])
+            const widths=centers.map(()=>(band===4?.019:4/215)*reflectedWidth(code))
+            inspectTread(mounts[index],footprint[index],radii[index],centers,widths,band===4?.0065:.006,key)
+          }
+          rainTyres++
+        })
+        rig.animate(0,0,true);profile.update(camera)
+        assert.deepEqual(axes.map(axis=>axis.w),original,key+' slick reset')
+      }else if(footprint.every(state=>Number.isInteger(state?.channels?.pattern))){
         const original=axes.map(axis=>axis.w)
         rig.animate(0,0,false,Array.from({length:4},()=>({water:1,dirt:.5,wear:1})))
         profile.update(camera)
@@ -3387,6 +3538,12 @@ async function checkLamps(){
           assert.equal(Math.floor(code/2097152),7,key+' road tyre wear')
           assert.ok(Math.abs(reflectedWidth(code)-channels.reach)<.000125,key+' road tyre span')
           assert.deepEqual(roadPatterns[pattern].ribs,channels.centers,key+' asymmetric grooves')
+          if(!low){
+            const layout=roadPatterns[pattern]
+            const centers=layout.ribs.map(value=>value*reflectedWidth(code))
+            const widths=layout.halfGaps??centers.map(()=>layout.halfGap??.003)
+            inspectTread(mounts[index],footprint[index],radii[index],centers,widths,layout.depth,key)
+          }
           treads.add(pattern)
           treadsChecked++
         })
@@ -3425,8 +3582,15 @@ async function checkLamps(){
       const pattern=Math.floor(Math.abs(motion)/32768)%4
       assert.equal(motion<0,fit?.machining?.pairedSlots===6,key+' staggered brake slots')
       assert.equal(pattern,fit?.machining?fit.machining.slotted?1:fit.machining.dimpled?3:2:0,key+' reflected disc machining')
-      const appearance=Math.fround(headHeight.w)
-      assert.equal(appearance%32,fit?.spokes??0,key+' reflected spoke count')
+      const raw=Math.fround(headHeight.w),appearance=Math.abs(raw)
+      const style=(raw<0?2:0)+Math.floor(appearance/8388608)
+      const split=style&&appearance%32>=16?style+3:style
+      const expected={fork:1,touring:1,endurance:1,ultra:2,milled:3,avant:3,twin:3,ep9:4}[fit?.shape]??0
+      assert.equal(split,low&&expected?expected===2?5:6:expected,key+' split spoke geometry')
+      if(car.id===47)assert.equal(split,low?5:2,key+' U-shaped arms')
+      if(split)splitRims++
+      if(split&&!index&&process.argv.includes('--spokes'))inspectSpokes(mounts[index],fit,key)
+      assert.equal(appearance%(split?16:32),fit?.spokes??0,key+' reflected spoke count')
       if(fit?.spokes){
         let color
         mounts[index].traverse(part=>{if(part.material?.name==='wheel-alloy')color=part.material.color})
@@ -3502,7 +3666,8 @@ async function checkLamps(){
     if(front)headlights++
   }
   if(beamReport.length)console.table(beamReport)
-  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,treadsChecked,patterns:treads.size})
+  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,splitRims,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
+  if(spokeSamples.length)console.table(spokeSamples)
 }
 
 async function checkOcclusion(){
@@ -3975,7 +4140,7 @@ async function run(){
   if(process.argv.includes('--resources'))return checkResourceLifecycle()
   if(process.argv.includes('--budget'))return checkBudget()
   if(process.argv.includes('--race-recovery'))return checkRaceRecovery()
-  if(['--lamps','--rings','--sweeps','--bands','--treads'].some(mode=>process.argv.includes(mode)))return checkLamps()
+  if(['--lamps','--rings','--sweeps','--bands','--treads','--rain-tyres','--spokes'].some(mode=>process.argv.includes(mode)))return checkLamps()
   if(process.argv.includes('--timing'))return checkTiming()
   const bundle=await build({stdin:{resolveDir:__dirname,contents:`
     import * as THREE from 'three'
@@ -4071,6 +4236,9 @@ async function run(){
       assert.ok(result.turnedLip.bright>30,'The exposed metal should follow the rim when it turns')
       assert.equal(result.intactLip.changed,0,'A repaired rim must lose its scuff mark')
       assert.ok(result.wetChannels.changed>4,'Wet tyres should reveal separate drainage grooves close to the camera')
+      assert.ok(result.wornTread.lighter>100&&result.wornTread.darker===0,'Worn road tyres should reflect shallower grooves')
+      assert.equal(result.freshTread.lighter+result.freshTread.darker,0,'Replacing the tyres should restore the original grooves')
+      assert.equal(result.farTread.lighter+result.farTread.darker,0,'Distant tread wear should not cause flicker')
       assert.ok(result.lowPressure.changed>4,'Reduced pressure should reshape the tyre reflection at the same hub height')
       assert.equal(result.inflated.changed,0,'Restoring pressure must reset the footprint')
       assert.ok(result.lean.changed>4&&result.contactChange.changed<result.lean.changed*.4,'Body roll should preserve most of the tyre contact silhouette')
@@ -4221,6 +4389,8 @@ async function run(){
       assert.deepEqual(result.sweptBeams,[255,0,255,0,255,0,255,0],'Headlamp stripes must rise toward their respective outside edges')
       assert.deepEqual(result.tyreRings,[255,0,255,85,255,0,255,85],'13 and 18 inch sidewall stripes should retain their spacing and subpixel coverage')
       assert.ok(result.roadTread.every((value,index)=>Math.abs(value-[168,47,54,0][index%4])<=1),'Asymmetric road grooves must retain individual widths and fade with tyre wear')
+      assert.deepEqual(result.splitRim,[0,255,0,255,0,255,0,255],'U-shaped spokes should separate above their root and leave the rotor exposed')
+      assert.ok(result.rainGrooves.every((value,index)=>Math.abs(value-[0,186,14,21][index%4])<=1),'Six-channel rain tyres should retain more coverage than four-channel rain tyres')
       assert.ok(result.layerOrder.every((channel,index)=>Math.abs(channel-[64,191,0,128][index%4])<=1),'A partially covered vehicle edge should reveal the next surface without background leakage')
       for(const ratio of [1,1.35,2]){
         const {red,blue}=result['contact'+ratio]

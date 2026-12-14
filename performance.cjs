@@ -324,9 +324,37 @@ function rallyLaunch(id,frequency,wet,gravel){
   return sim.speed*3.6
 }
 
+function rallyHandbrake(id,frequency,wet){
+  const sim=new Drive(path,cars[id],{wet,stability:false})
+  const dt=1/frequency
+  Object.assign(sim,{speed:17,throttle:1,gear:2,boost:1,rev:0.73,manualHold:4})
+  const [front,,rear]=sim.wheels
+  for(let frame=0;frame<frequency/2;frame++)contactPatch(sim,dt,point(0),powertrain(sim,dt,1,false),0,0)
+  let previous=rear.forceLong
+  for(let index=0;index<frequency*2;index++){
+    const travel=1-Math.abs(1-index/frequency)
+    contactPatch(sim,dt,point(0),powertrain(sim,dt,1,false),0,travel)
+    assert(Math.abs(rear.forceLong-previous)<0.2*rear.staticLoad,`${id} ${frequency} Hz handbrake step ${index}, ${rear.forceLong-previous} N`)
+    previous=rear.forceLong
+    assert(front.forceLong>0&&front.rimSpeed>0)
+    if(travel>=0.8&&sim.energy)assert.equal(rear.shaftPower,0)
+    if(travel===1){
+      assert.equal(rear.rimSpeed,0)
+      assert(rear.forceLong<0&&rear.brakeHeat===0&&rear.tyreHeat>0)
+    }
+    if(sim.energy){
+      const motor=sim.wheels.reduce((sum,wheel)=>sum+wheel.shaftPower,0)*sim.energy.share
+      assert(Math.abs(motor-sim.energy.driveKW*1000*0.947*0.93)<1e-6)
+      assert.equal(sim.energy.regenKW,0)
+    }
+  }
+  assert(rear.forceLong>0&&rear.rimSpeed>0)
+}
+
 for(const id of [40,41,42,43]){
   const {launch,slow,fast}=rallyDrive(id)
   const trials=[60,120,240].map(frequency=>{
+    for(const wet of [false,true])rallyHandbrake(id,frequency,wet)
     const tarmac=rallyLaunch(id,frequency,false,false)
     const dry=rallyLaunch(id,frequency,false,true)
     const wet=rallyLaunch(id,frequency,true,true)
@@ -336,6 +364,40 @@ for(const id of [40,41,42,43]){
   assert(Math.max(...trials)-Math.min(...trials)<1)
   console.log(`${cars[id].name} | rear spin front share ${(launch*100).toFixed(1)}% | gravel grip scale ${slow.toFixed(3)} to ${fast.toFixed(3)} | 2 s gravel launch ${trials.map(speed=>speed.toFixed(2)).join('/')} km/h`)
 }
+for(const trackId of ['US9','DE2']){
+  const circuit=route(tracks.find(track=>track.id===trackId))
+  const turns=trackId==='US9'?[[8,1],['8A',-1],[11,1]]:[['Aremberg',-1]]
+  for(const [turn,side] of turns){
+    const bend=circuit.track.landmarks.find(mark=>mark.turn===turn||mark.name===turn)
+    const field=side<0?'wallInsetLeft':'wallInsetRight'
+    const apex=Math.round(bend.distance/circuit.step)
+    let index=apex
+    for(let sample=apex-8;sample<=apex+8;sample++)if(circuit.get(sample)[field]<circuit.get(index)[field])index=sample
+    const station=index*circuit.step,road=circuit.get(index)
+    for(const id of [40,41,42,43])for(const wet of [false,true]){
+      const sim=new Drive(circuit,cars[id],{wet,race:true,stability:true})
+      const speed=18,offset=side*(road.width+3)
+      Object.assign(sim,{index,totalIndex:index,progress:station,side:offset,yaw:road.yaw,speed,throttle:1,gear:3})
+      contactPatch(sim,1/120,road,30000,0,0,road.grade)
+      assert(sim.wheels.every(wheel=>wheel.gravelShare===1))
+      assert(sim.surfaceGrip>0.5&&sim.surfaceGrip<0.75)
+      const rival=sim.rivals[0]
+      sim.rivals.length=1
+      sim.traffic=[rival,sim.player]
+      sim.clock=1
+      sim.speed=0
+      sim.progress=0
+      Object.assign(rival,{distance:station,speed,side:offset,sideSpeed:0})
+      sim.updateOpponents(1/120)
+      for(const wheel of rival.wheels){
+        assert.equal(wheel.gravelShare,1)
+        const expected=wheel.gravelGrip*runtime.exports.groundGrip(sim,wheel,speed)*wheel.load*sim.car.grip
+        assert(Math.abs(wheel.capacity-expected)<0.01)
+      }
+    }
+  }
+}
+console.log('32 wet and dry rally gravel loads matched at Laguna Seca T8, T8A, T11 and Nordschleife Aremberg')
 if(process.argv.includes('--rally-diff'))process.exit()
 
 function sprint(car){

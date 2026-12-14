@@ -172,7 +172,7 @@ const profiles={
   44:{inch:[19,20],breadth:[9.5,10.5],disc:[399,381],spokes:5,shape:'milled',bolts:5,finish:0x34373b,caliper:0xb69351},
   45:{inch:[22,22],disc:[440,370],thick:[40,30],pistons:[10,4],spokes:5,shape:'avant',bolts:5,finish:0x343539,caliper:0xac222a},
   46:{inch:[19,19],breadth:[10,11],disc:[399,371],spokes:10,shape:'solid',bolts:5,finish:0x444549,caliper:0xb89154},
-  47:{inch:[21,21],disc:[430,410],spokes:5,shape:'fork',bolts:5,finish:0x484e54,caliper:0xf6c512},
+  47:{inch:[21,21],disc:[430,410],pistons:[6,4],spokes:5,shape:'ultra',bolts:5,finish:0x333439,caliper:0xf6c512},
   48:{inch:[21,21],breadth:[9.5,11.5],disc:[420,410],thick:[40,32],pistons:[10,4],spokes:5,shape:'milled',bolts:5,finish:0x68696b,caliper:0xcda65e},
   49:{inch:[21,21],disc:[381,365.76],pistons:[4,2],spokes:10,shape:'swept',bolts:5,finish:0x383c42,caliper:0x343638,drilled:false},
   50:{inch:[19,19],breadth:[13,13],supplier:'EP9   SLICK',disc:[408,408],thick:[40,36],pistons:[6,6],spokes:5,shape:'ep9',bolts:0,finish:0x45494e,caliper:0x65e0c0,drilled:false},
@@ -203,7 +203,7 @@ export function brakePackage(id,front){
 const distantSets=new WeakMap()
 
 function distantSpokes(rim,face,spokes,shape){
-  const fork=['fork','twin','blade','ep9','avant','milled','touring','endurance'].includes(shape)
+  const fork=['fork','twin','blade','ep9','avant','milled','touring','endurance','ultra'].includes(shape)
   const sweep=shape==='swept'?0.163:shape==='blade'?0.088:shape==='aero'?0.108:0
   const width=Math.min(fork?0.013:0.021,(fork?0.084:0.142)/spokes)
   const root=shape==='disc'?0.122:0.043,tip=rim-0.012
@@ -213,7 +213,7 @@ function distantSpokes(rim,face,spokes,shape){
     const spread=Math.min(0.225,1.15/spokes)
     for(const step of [0,0.48,1]){
       const radial=T.MathUtils.lerp(root,tip,step)
-      const angle=index*tau/spokes+sweep*step*step+branch*spread*(0.32+0.68*step)
+      const angle=index*tau/spokes+sweep*step*step+branch*(shape==='ultra'?0.277+0.06*step:spread*(0.32+0.68*step))
       const half=width*(step===0?1.37:step===1?1.19:0.82)
       const depth=face-(step===0?0.026:step===1?0.005:0.009)
       const cosine=Math.cos(angle),sine=Math.sin(angle)
@@ -270,7 +270,7 @@ function distantParts(depth,radius,front,id){
   const face=historic?lip*(front?0.74:0.51):lip-0.008,plane=face-0.068
   const spokes=covered?0:id===4?12:spec.spokes
   const machining=options.competition&&!options.carbonVents||options.pairedSlots?{slotted:true,pairedSlots:options.pairedSlots}:!modern&&!drum&&options.drilled?{dimpled:options.dimpled}:null
-  const fit={rotor,thickness,plane,drum,rim,barrel:rim-0.017,spokes,machining}
+  const fit={rotor,thickness,plane,drum,rim,barrel:rim-0.017,spokes,shape:modern?'solid':spec.shape,machining}
   function turn(section,segments=32){
     const shell=new T.LatheGeometry(section.map(([distance,axial])=>new T.Vector2(distance,axial)),segments)
     shell.deleteAttribute('uv')
@@ -381,8 +381,12 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   profile(black,[[rim+0.005,lip-0.008],[rim+0.007,lip-0.003],[rim+0.01,lip-0.004]])
   profile(alloy,[[rim-0.017,-lip],[rim-0.017,lip-0.016],[rim-0.011,lip-0.005],[rim,lip-0.004],[rim+0.002,lip-0.012],[rim,-lip],[rim-0.017,-lip]])
   profile(alloy,[[rim-0.006,lip-0.005],[rim-0.003,lip-0.003],[rim,lip-0.006]])
+  if(shape==='ultra'){
+    const stripe=[[rim-0.009,lip-0.0044],[rim-0.0086,lip-0.0038],[rim-0.006,lip-0.0035],[rim-0.0056,lip-0.0044]]
+    fitting(new T.LatheGeometry(stripe.map(point=>new T.Vector2(...point)),128),7,0).rotation.z=-side*Math.PI/2
+  }
   if(classic||historic)profile(id===3?alloy:silver,[[rim-0.024,face-0.015],[rim-0.022,face-0.006],[rim-0.021,lip-0.019],[rim-0.018,lip-0.01],[rim-0.01,lip-0.005]])
-  pivot.userData.brakeFit={rotor,barrel:rim-0.017,drum,spokes:spec.spokes,rim}
+  pivot.userData.brakeFit={rotor,barrel:rim-0.017,drum,spokes,shape,rim}
   if(!drum)frictionTrack(steel,rotor,rotor*0.47,id,front)
   wheelSurface(pivot,tread,steel,damage)
   if(drum){
@@ -502,6 +506,16 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     }else if(shape==='aero'){
       spoke(angle,[[0.043,0,0.014,0.029],[0.092,0,0.011,0.015],[0.166,-0.003,0.009,0.005],[rim-0.012,-0.009,0.016,0.007]])
       fitting(airBlade(rim,face,side),5,0).rotation.x=angle
+    }else if(shape==='ultra'){
+      const base=front?0.017:0.021
+      spoke(angle,[[0.041,0,0.023,0.03],[0.059,0,0.031,base+0.004],[0.078,0,0.037,base],[0.089,0,0.029,base-0.003],[0.098,0,0.016,base-0.004]])
+      for(const branch of [-1,1]){
+        spoke(angle,[[0.064,branch*0.013,0.019,base+0.004],[0.09,branch*0.024,0.017,base-0.003],
+          [0.1,branch*0.036,0.016,base-0.006],[0.116,branch*0.043,0.012,0.009],
+          [0.15,branch*0.053,0.01,0.004],[0.206,branch*0.071,0.009,0.002],[rim-0.036,branch*0.081,0.011,0.004],[rim-0.026,branch*0.085,0.017,0.007]])
+        spoke(angle,[[0.095,branch*0.041,0.004,base-0.006],[0.117,branch*0.049,0.003,0.008],
+          [0.15,branch*0.058,0.002,0.002],[0.206,branch*0.076,0.002,0.001],[rim-0.037,branch*0.087,0.003,0.003]],alloy,0.005)
+      }
     }else if(shape==='milled'){
       spoke(angle,[[0.041,0,0.025,0.031],[0.083,0,0.024,0.018],[0.115,0,0.018,0.013]])
       for(const fork of [-1,1]){

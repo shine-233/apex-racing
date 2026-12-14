@@ -102,6 +102,7 @@ async function pollDiagnostics(){
     nodes.dialog.open=false;assert.equal(paddle(260,0,1),undefined)
     assert.equal(paddle(280,0,NaN),undefined);assert.equal(paddle(300,0,1),undefined)
     paddle(320,0,0);assert.equal(paddle(340,1,0).direction,1)
+    nodes.hud={hidden:false}
     paddle(360,0,0);keys.add('KeyQ');assert.equal(paddle(490,0,0).direction,-1)
     keys.add('KeyE');assert.equal(paddle(520,0,0),undefined)
     keys.clear();paddle(550,0,0);keys.add('KeyE');assert.equal(paddle(590,0,0).direction,1)
@@ -109,6 +110,9 @@ async function pollDiagnostics(){
     keys.add('KeyE');keys.delete('KeyE');assert.equal(paddle(755,0,0).direction,1)
     paddle(900,0,0);keys.add('KeyQ');keys.delete('KeyQ');assert.equal(paddle(1021,0,0),undefined)
     keys.add('KeyE');keys.delete('KeyE');keys.clear();assert.equal(paddle(1050,0,0),undefined)
+    nodes.hud.hidden=true
+    keys.add('KeyQ');keys.delete('KeyQ');assert.equal(paddle(1060,0,0),undefined)
+    nodes.hud.hidden=false
     console.log('Paddle presses, physical switch bounce, hold, conflicts, pause, invalid signal and Q/E passed')
     assert.equal(trim(),0)
     secondary.buttons[11].value=0;assert.equal(trim(),0)
@@ -125,9 +129,9 @@ async function pollDiagnostics(){
     for(const [value,down] of [[0.5,false],[0.51,true],[0.49,true],[0.51,true],[0.41,true],[0.4,false],[0.49,false],[0.82,true],[NaN,false],[0.9,false],[0,false]]){
       secondary.buttons[11].value=secondary.buttons[15].value=value
       const input=frame()
+      keys.consumeHandbrake(input)
       assert.equal(input.hand,down);assert.equal(input.drs,down)
     }
-    nodes.hud={hidden:false}
     keys.add('Space');secondary.buttons[15].value=0.45;assert(frame().hand)
     keys.clear();assert(!frame().hand)
     console.log('Handbrake and DRS threshold jitter, signal loss and keyboard isolation passed')
@@ -262,7 +266,7 @@ async function pollDiagnostics(){
     console.log('Pause stopped pending motor requests without replaying collisions on resume')
     const steeringRun={speed:9,wheels:[]}
     const turnWheel=async(time,position)=>{
-      clock=time;secondary.axes[0]=position;formulaInput()
+      clock=time;secondary.axes[0]=position;keys.consumeHandbrake(formulaInput())
       feedback(steeringRun);await new Promise(resolve=>setImmediate(resolve))
     }
     await turnWheel(5110,0);await turnWheel(5150,0);await turnWheel(5160,0.75);await turnWheel(5310,0.85)
@@ -3045,7 +3049,6 @@ async function diagnostics(){
     await input({axes:[0,0,0,0],buttons:{9:0}})
     await page.waitForFunction(()=>!document.querySelector('#reconnectStatus').textContent.includes('转向轴回正'))
     const reconnectMessage=await text('#reconnectStatus')
-    console.log('Reconnected',reconnectMessage)
     assert.match(reconnectMessage,/（接口 1，配置 1）。无法唯一匹配已保存的配置。.*请先松开油门。$/)
     await tap(9);await page.waitForSelector('dialog[open]',{state:'detached'})
     assert.equal(await page.locator('#gas').evaluate(node=>parseFloat(node.style.width)),0)

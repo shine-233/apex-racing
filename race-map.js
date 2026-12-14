@@ -23,7 +23,6 @@ function mapDisplay(canvas){
 const playerRadius=15,startRadius=9,trafficRadius=18,rivalRadius=9,minRivalRadius=4
 const arcStep=8,nearbyRange=12**2,nearbyExit=13**2
 const goalRadius=12,goalWeight=1.6,goalTip=7,goalStroke=3,goalRing=5
-const closeVehicles=new WeakMap()
 const highlightedMarkers=new WeakMap()
 const blueFlag='#46adff',yellowFlag='#ffdc37'
 const offsets=Array.from({length:12},(_,index)=>{
@@ -186,7 +185,7 @@ function layout(canvas,track,path,zones,target,timed,inset){
     slow={zones:active.slice(),spans,lines,approaches,finish:wraps||nearEdge(edges,startX,startY),hidden}
     return slow
   }
-  const entry={track,path,width,height,inset,zones,sections,course,deck,mapX,mapY,startX,startY,startAngle,flag,traffic:[[],[],[],[]],placed:[],nearby:[],target,goal,timed,splits,slowOverlay,drsAtFinish}
+  const entry={track,path,width,height,inset,zones,sections,course,deck,mapX,mapY,startX,startY,startAngle,flag,traffic:[[],[],[],[]],placed:[],nearby:[],target,goal,timed,splits,slowOverlay,drsAtFinish,frame:0,crossings:new WeakMap(),closeVehicles:new WeakMap()}
   layouts.set(canvas,entry)
   return entry
 }
@@ -340,6 +339,29 @@ function acrossBarrier(road,east,south){
   return Math.abs(side)>road.width+5.48-(inset??0)
 }
 
+function roadRise(road,east,south){
+  const grade=road.grade??0
+  if(!grade&&!road.bank)return 0
+  const along=east*road.rz-south*road.rx
+  const across=east*road.rx+south*road.rz
+  return along*grade/Math.sqrt(Math.max(1e-8,1-grade*grade))-across*(road.bank??0)
+}
+
+function separateDecks(game,rival,east,south,along){
+  const {road,side}=rival
+  if(!game.road)return false
+  const playerHeight=game.y??game.road.y-(game.road.bank??0)*(game.side??0)
+  const rise=road.y-(road.bank??0)*side-playerHeight
+  const clearance=rise>0?game.car?.height:(rival.car?.height??game.car?.height)
+  if(!(clearance>0&&Math.abs(rise)>=clearance))return false
+  const deltaX=east-game.x,deltaZ=south-game.z
+  const local=Math.abs(along)*(laneScale(game)+laneScale(rival))*.5<Math.sqrt(nearbyExit)
+  const bankChange=local?((game.road.bank??0)-(road.bank??0)):0
+  const playerRise=roadRise(game.road,deltaX,deltaZ)+bankChange*side
+  const rivalRise=roadRise(road,deltaX,deltaZ)+bankChange*(game.side??0)
+  return rise>0?rise>=Math.max(playerRise,rivalRise)+clearance:rise<=Math.min(playerRise,rivalRise)-clearance
+}
+
 function nearbyLane(game,rival,along,limit,east,south){
   const scale=(laneScale(game)+laneScale(rival))*.5
   const across=rival.side-(game.side??0)
@@ -361,13 +383,11 @@ function nearbyLane(game,rival,along,limit,east,south){
 
 function overlappingRoad(game,rival,along,range,east,south){
   if(!game.road)return false
-  const {road,side}=rival
+  const {road}=rival
   if(range<nearbyExit&&along**2>nearbyExit&&acrossBarrier(game.road,east,south)&&acrossBarrier(road,game.x,game.z))return true
   if(!(Math.abs(along)>=35*game.path?.step))return false
   const centerGap=(road.x-game.road.x)**2+(road.z-game.road.z)**2
-  if(centerGap<(road.width+game.road.width)**2)return true
-  const elevation=road.y-(road.bank??0)*side
-  return range<nearbyExit&&Math.abs(elevation-game.y)>=game.car?.height
+  return centerGap<(road.width+game.road.width)**2
 }
 
 function finishBearing(game,rival,east,south,range,crossing){
@@ -383,6 +403,28 @@ function finishBearing(game,rival,east,south,range,crossing){
   if(rival.finishTime<game.clock)return forward
   if(rival.side===game.side)return null
   return forward+(rival.side<game.side?-Math.PI/2:Math.PI/2)
+}
+
+function crossingMarker(map,layer,game,rival,marker,playerX,playerY,deltaX,deltaY,pixels,gap){
+  let state=map.crossings.get(rival)
+  if(!state||state.frame!==map.frame-1||state.serial!==game.resetSerial||game.clock<state.time){
+    const forward=(rival.road.yaw??Math.atan2(rival.road.rz,rival.road.rx))-Math.PI/2
+    state={serial:game.resetSerial,angle:Number.isFinite(forward)?forward:0}
+    map.crossings.set(rival,state)
+  }
+  const clearance=playerRadius+minRivalRadius
+  if(pixels>.1){
+    const direction=Math.atan2(deltaY,deltaX)
+    const turn=Math.atan2(Math.sin(direction-state.angle),Math.cos(direction-state.angle))
+    const elapsed=game.clock-state.time
+    const limit=Number.isFinite(elapsed)?Math.max(0,elapsed)*Math.PI*6:Math.PI
+    state.angle+=Math.max(-limit,Math.min(limit,turn))
+  }
+  state.time=game.clock
+  state.frame=map.frame
+  const left=playerX+Math.cos(state.angle)*clearance
+  const top=playerY+Math.sin(state.angle)*clearance
+  queueRival(layer,left,top,marker,minRivalRadius,gap)
 }
 
 function gridOffset(actual,target,blend){
@@ -533,6 +575,35 @@ function finishLabel(ctx,game,width,rowHeight){
   mapLabel(ctx,left,width-left,status,'#fff',rowHeight)
 }
 
+function courseDirection(ctx,yaw,rowHeight){
+  const center=rowHeight/2,size=rowHeight*.34
+  ctx.fillStyle='#101b2ae6';ctx.fillRect(0,0,rowHeight,rowHeight)
+  ctx.save();ctx.translate(center,center);ctx.rotate(yaw)
+  ctx.strokeStyle='#ffb47d';ctx.lineWidth=rowHeight*.09
+  ctx.beginPath();ctx.moveTo(0,size);ctx.lineTo(0,-size)
+  ctx.moveTo(-size*.72,0);ctx.lineTo(0,-size);ctx.lineTo(size*.72,0)
+  ctx.stroke();ctx.restore()
+}
+
+function practiceDistance(ctx,map,corner,remaining,crossLine,width,fontSize){
+  const prefix=crossLine?'跨线':''
+  const suffix=` ${remaining} m`
+  if(!corner||!ctx.measureText||/^T\d{1,3}[a-z]?$/i.test(corner))return prefix+(corner||'目标')+suffix
+  const digits=Math.max(3,String(remaining).length)
+  const cached=map.cornerName
+  if(cached&&cached.corner===corner&&cached.width===width&&cached.prefix===prefix&&cached.digits===digits&&cached.fontSize===fontSize)return prefix+cached.label+suffix
+  ctx.font=`bold ${fontSize}px Arial, sans-serif`
+  const available=width-18-ctx.measureText(prefix+' '+'0'.repeat(digits)+' m').width
+  let label=corner
+  if(ctx.measureText(label).width>available){
+    const letters=Array.from(corner)
+    while(letters.length>1&&ctx.measureText(letters.join('')+'…').width>available)letters.pop()
+    label=letters.length>1?letters.join('').trimEnd()+'…':'目标'
+  }
+  map.cornerName={corner,width,prefix,digits,fontSize,label}
+  return prefix+label+suffix
+}
+
 function drawDrs(ctx,game,sections,length,reverse,width,rowHeight,manualWing,caution,occupied){
   const {progress,settings,player}=game
   const station=progress-Math.floor(progress/length)*length
@@ -643,7 +714,8 @@ export function drawMap(canvas,track,light=false,game=null){
   const crossLineGoal=showGoal&&game.progress<track.length&&practice.distance>=track.length
   const heading=game.yaw-game.road?.yaw
   const alongSpeed=game.speed*Math.cos(heading)-(game.lat??0)*Math.sin(heading)
-  const reverse=game.reversing||game.speed< -0.5||alongSpeed< -0.5||Math.cos(heading)<-0.38
+  const wrongWay=Math.cos(heading)<-0.38
+  const reverse=game.reversing||game.speed< -0.5||alongSpeed< -0.5||wrongWay
   const toStart=timed&&!showGoal&&(practice&&game.lap===1||game.valid===false)&&game.progress<game.lap*track.length
   const slow=slowOverlay(slowZones)
   const exit=slow&&slowExit(game,slow.spans,track.length,reverse)
@@ -682,33 +754,39 @@ export function drawMap(canvas,track,light=false,game=null){
   const showSplit=next&&!caution&&!showDistance&&!reverse&&splitDistance>0&&splitDistance<=(covered?800:180)
   const wingWidth=fontSize*9+18
   const statusWidth=(wingBar||caution)&&!compactBar?width-wingWidth:width
-  const targetWidth=showDistance||showSplit?Math.min(statusWidth,Math.ceil(fontSize*7.5)+18):0
+  const targetWidth=showDistance&&showGoal?statusWidth:showDistance||showSplit?Math.min(statusWidth,Math.ceil(fontSize*7.5)+18):0
   const warningWidth=stacked?width:width-targetWidth
   const shareFlag=wingBar&&game.settings.race&&width>=wingWidth+fontSize*8.5+18
   const flagLeft=shareFlag?wingWidth:0
+  const arrowWidth=wrongWay&&inset&&!game.finished&&warningWidth>=rowHeight+100?rowHeight:0
+  if(arrowWidth)courseDirection(ctx,game.road.yaw,rowHeight)
   if(game.finished&&game.settings.race){
     finishLabel(ctx,game,width,rowHeight)
   }else if(exit){
     const speeding=Math.abs(game.speed)*3.6>80
     const flag=signal==='doubleYellow'?'双黄旗':yellow?'黄旗':''
     const notice=flag?`${flag} 限速 80`:speeding?'超速 限速 80 km/h':exit
-    mapLabel(ctx,0,warningWidth,notice,speeding?'#ff8661':'#ffcc56',rowHeight)
+    mapLabel(ctx,arrowWidth,warningWidth-arrowWidth,notice,speeding?'#ff8661':'#ffcc56',rowHeight)
   }else if(caution&&inset){
     const advance=approaching&&!reverse?`慢行区 ${Math.ceil(slowDistance/10)*10} m`:reverse?'慢行区预告':'前方慢行区'
     const warning=signal==='doubleYellow'?'双黄旗 准备停车':signal==='yellow'?'黄旗 禁止超车':fallbackSlow&&signal==='slow80'?'慢行 80 km/h':advance
-    mapLabel(ctx,0,warningWidth,warning,yellowFlag,rowHeight)
+    mapLabel(ctx,arrowWidth,warningWidth-arrowWidth,warning,yellowFlag,rowHeight)
+  }else if(arrowWidth){
+    mapLabel(ctx,arrowWidth,width-arrowWidth,'赛道正向','#ffb47d',rowHeight)
   }else if(chequered&&inset){
     mapLabel(ctx,flagLeft,width-flagLeft,`终点 ${Math.ceil(finishDistance)} m`,'#fff',rowHeight)
   }
   if(showDistance){
     const remaining=Math.ceil((toStart?game.lap*track.length:practice.distance)-game.progress)
-    const label=crossLineGoal?'跨线目标 ':!toStart?'目标 ':!practice||game.lap>1||remaining>track.length?'距计时 ':'起点 '
-    mapLabel(ctx,stacked?0:width-targetWidth,targetWidth,label+remaining+' m','#ffdc57',rowHeight,stacked?rowHeight:0)
+    const startLabel=!practice||game.lap>1||remaining>track.length?'距计时':'起点'
+    const label=toStart?`${startLabel} ${remaining} m`:practiceDistance(ctx,map,game.practiceLabel,remaining,crossLineGoal,targetWidth,fontSize)
+    mapLabel(ctx,stacked?0:width-targetWidth,targetWidth,label,'#ffdc57',rowHeight,stacked?rowHeight:0)
   }else if(showSplit){
     const label=next===3?'终点 ':`分段 ${next} `
     mapLabel(ctx,stacked?0:width-targetWidth,targetWidth,label+Math.ceil(splitDistance)+' m','#92d8ff',rowHeight,stacked?rowHeight:0)
   }
   for(const layer of traffic)layer.length=0
+  map.frame++
   let nearCount=0,passingGap=Infinity,passingLabel='快车'
   const room=Math.min(playerX,width-playerX,playerY-inset,height-playerY)
   const gridBlend=game.settings.race&&game.lap===1&&game.resetSerial===1&&!reverse?
@@ -723,22 +801,28 @@ export function drawMap(canvas,track,light=false,game=null){
     const range=(east-game.x)**2+(south-game.z)**2
     const gap=rival.distance-game.progress
     const along=gap-Math.round(gap/track.length)*track.length
-    const persistent=closeVehicles.get(rival)===(game.resetSerial??0)
+    const otherDeck=range<nearbyExit&&separateDecks(game,rival,east,south,along)
+    const previous=map.closeVehicles.get(rival)
+    const persistent=previous?.frame===map.frame-1&&previous.serial===game.resetSerial&&!(game.clock<previous.time)
     const limit=persistent?nearbyExit:nearbyRange
-    const close=game.settings.race&&!game.finished&&range<limit&&nearbyLane(game,rival,along,limit,east,south)
-    if(close&&!persistent)closeVehicles.set(rival,game.resetSerial??0)
-    else if(!close&&persistent)closeVehicles.delete(rival)
-    const onGrid=gridBlend>0&&gap>0&&gap<50&&separation<45**2
-    if(!close&&!onGrid&&separation<(playerRadius+minRivalRadius)**2&&overlappingRoad(game,rival,along,range,east,south))continue
+    const close=game.settings.race&&!game.finished&&!otherDeck&&range<limit&&nearbyLane(game,rival,along,limit,east,south)
+    if(close){
+      const state=previous??{}
+      state.serial=game.resetSerial;state.frame=map.frame;state.time=game.clock
+      if(!previous)map.closeVehicles.set(rival,state)
+    }
+    const onGrid=!otherDeck&&gridBlend>0&&gap>0&&gap<50&&separation<45**2
+    const separate=otherDeck||(!close&&!onGrid&&separation<(playerRadius+minRivalRadius)**2&&overlappingRoad(game,rival,along,range,east,south))
+    const displaced=separate&&separation<(playerRadius+minRivalRadius)**2
     let marker=mapRivalMarker(game,index,track.length)
-    if(passing&&!rival.finished&&gap>0){
+    if(!separate&&passing&&!rival.finished&&gap>0){
       const distance=blueFlagGap(gap,rival.speed,track.length)
       if(Number.isFinite(distance))marker=highlighted(marker,blueFlag)
       if(distance<passingGap){
         passingGap=distance
         passingLabel=close?passingDirection(game,east-game.x,south-game.z):'快车'
       }
-    }else if(caution&&!rival.finished&&Math.abs(side)<(road.width??6)+.72&&Math.hypot(rival.speed,rival.sideSpeed??0)<=1.6){
+    }else if(!separate&&caution&&!rival.finished&&Math.abs(side)<(road.width??6)+.72&&Math.hypot(rival.speed,rival.sideSpeed??0)<=1.6){
       marker=highlighted(marker,yellowFlag)
     }
     const crossing=game.finished&&marker.shape==='ring'&&rival.previousDistance<3*track.length&&rival.distance>=3*track.length
@@ -751,6 +835,8 @@ export function drawMap(canvas,track,light=false,game=null){
       gridMarker(layer,game,rival,marker,playerX,playerY,deltaX,deltaY,gap,blend)
     }else if(separation>=(playerRadius+rivalRadius)**2){
       queueRival(layer,rivalX,rivalY,marker,rivalRadius,priorityGap)
+    }else if(displaced){
+      crossingMarker(map,layer,game,rival,marker,playerX,playerY,deltaX,deltaY,Math.sqrt(separation),priorityGap)
     }else if(game.finished){
       const angle=finishBearing(game,rival,east,south,range,crossing)
       if(angle===null){
@@ -769,7 +855,7 @@ export function drawMap(canvas,track,light=false,game=null){
   }
   if(!game.finished&&(sections?.length||manualWing)){
     const drsWidth=Math.min(warningWidth,wingWidth)
-    drawDrs(ctx,game,sections,track.length,reverse,drsWidth,rowHeight,manualWing,caution,!shareFlag&&(chequered||Number.isFinite(passingGap)))
+    drawDrs(ctx,game,sections,track.length,reverse,drsWidth,rowHeight,manualWing,caution,wrongWay||!shareFlag&&(chequered||Number.isFinite(passingGap)))
   }
   if(slow){
     ctx.lineCap='butt'

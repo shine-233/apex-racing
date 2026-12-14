@@ -733,6 +733,27 @@ export function coachTools({parent,silver,low}){
 }
 const boltProfile=[[1,-0.53],[1,0.06],[0.837,0.38],[0.431,0.38],[0.382,0.04],[0,0.04]]
 
+export function socketScrew(grid,metal,inner,base){
+  return (center,normal,radius)=>{
+    const axis=vector(normal).normalize()
+    const tangent=new T.Vector3(Math.abs(axis.y)>.95?1:0,Math.abs(axis.y)>.95?0:1,0).cross(axis).normalize()
+    const bitangent=new T.Vector3().crossVectors(axis,tangent)
+    const ring=(around,width,rise)=>{
+      const angle=around*2*Math.PI
+      const point=vector(center).addScaledVector(axis,radius*(rise+.36))
+      return point.addScaledVector(tangent,radius*width*Math.cos(angle)).addScaledVector(bitangent,radius*width*Math.sin(angle)).toArray()
+    }
+    const socket=(around,rise)=>{
+      const angle=(around*6%1-.5)*Math.PI/3
+      return ring(around,.374/Math.cos(angle),rise)
+    }
+    grid(metal,18,3,(around,ratio)=>ring(around,1-.16*ratio**3,-.58+1.02*ratio)).name='socket-head'
+    grid(metal,18,1,(around,ratio)=>blend(ring(around,.84,.44),socket(around,.44),ratio)).name='socket-lip'
+    grid(inner,6,1,(around,ratio)=>socket(around,.44-.56*ratio)).name='socket-wall'
+    grid(base,6,1,(around,ratio)=>blend(ring(around,0,-.12),socket(around,-.12),ratio)).name='socket-floor'
+  }
+}
+
 function socketHead(grid,material,center,angle,gauge){
   const normal=Math.sin(angle),vertical=Math.cos(angle)
   return grid(material,6,5,(around,row)=>{

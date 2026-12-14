@@ -73,6 +73,8 @@ async function check(){
     await press(9,0)
     assert.equal(await corner.inputValue(),'2465')
     await click('#resume')
+    await pollFrames()
+    assert.equal(parseFloat(await page.locator('#gas').evaluate(node=>node.style.width)),0)
     await press(7,0.8)
     await page.waitForFunction(()=>parseFloat(document.querySelector('#gas').style.width)>35)
     await connect(false)

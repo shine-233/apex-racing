@@ -57,7 +57,7 @@ export const lipBands=[yellowLip.inner,yellowLip.inner+yellowLip.bevel,yellowLip
 
 export function markLagunaLips(get,step){
   for(const [side,spans] of [
-    [-1,[[449,467],[513,531],[1546,1567],[1946,1961],[2457,2473],[2753,2774]]],
+    [-1,[[449,467],[513,531],[1546,1567],[1946,1961],[2457,2473],[2753,2774],[3279,3294]]],
     [1,[[786,804],[1049,1070],[2999,3017]]]
   ])for(const [start,end] of spans){
     const first=Math.round(start/step),last=Math.round(end/step)

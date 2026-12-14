@@ -1065,8 +1065,14 @@ function racePanel(car){
       line(ctx,[start,162],[start+436,162],'#607488',3)
     }
     label(ctx,`${car.type==='P'?'ENDURANCE':car.type==='R'?'RALLY':'GT'}    LAP ${sim.lap}`,233,129,44,accent,800,true)
-    label(ctx,clock(sim.time),233,225,85,sim.valid?light:red,700)
-    label(ctx,`${Math.round(car.rpm*sim.rev)} RPM`,233,327,58,light,700)
+    if(car.id===40&&sim.energy?.type==='ERS'){
+      label(ctx,clock(sim.time),233,202,65,sim.valid?light:red,700)
+      label(ctx,`${Math.round(car.rpm*sim.rev)} RPM`,233,266,46,light,700)
+      roadEnergy(ctx,sim.energy,233,340,412,accent)
+    }else{
+      label(ctx,clock(sim.time),233,225,85,sim.valid?light:red,700)
+      label(ctx,`${Math.round(car.rpm*sim.rev)} RPM`,233,327,58,light,700)
+    }
     ctx.fillStyle=flashing?'#ff4425':accent;ctx.fillRect(467,93,184,246)
     label(ctx,indicatedGear(sim),555,236,240,'#030a11',900,true)
     label(ctx,speed,811,200,162,light,800,true)
@@ -1107,17 +1113,20 @@ function rallyGauges(car){
     }
     label(ink,legend,east,205+radius*0.34,19,accent)
   }
-  const panel=digitalSurface(1440,416,0.033,(screen,sim,speed)=>{
-    screen.drawImage(face,0,0)
-    const values={SPEED:speed,RPM:car.rpm*sim.rev/1000,BOOST:100*sim.boost,
-      TYRE:Math.max(...sim.wheels.map(wheel=>wheel.temperature)),BRAKE:Math.max(...sim.wheels.map(wheel=>wheel.brakeTemp))}
-    for(const [east,radius,title] of dials){
-      needle(screen,east,208,phase(T.MathUtils.clamp(values[title]/scales[title][0],0,1)),radius-22,'#ff4a1b')
-      if(title==='RPM')label(screen,indicatedGear(sim),east,316,39,accent)
-    }
-    glint(screen,1440,416)
-  })
-  return {...panel,rallyDials:dials}
+  const map=texture(1440,416,()=>{}),screen=map.image.getContext('2d')
+  const tach=dials.find(([, ,title])=>title==='RPM')[0]
+  const read={SPEED:sim=>Math.abs(sim.speed)*3.6,RPM:sim=>car.rpm*sim.rev/1000,BOOST:sim=>100*sim.boost,
+    TYRE:sim=>Math.max(...sim.wheels.map(wheel=>wheel.temperature)),BRAKE:sim=>Math.max(...sim.wheels.map(wheel=>wheel.brakeTemp))}
+  const rallyDials=dials.map(([east,radius,title])=>({east,radius,title,angle:sim=>-phase(T.MathUtils.clamp(read[title](sim)/scales[title][0],0,1))}))
+  let previousGear=null
+  return {map,rallyDials,update(sim){
+    for(const dial of rallyDials)dial.needle.rotation.z=dial.angle(sim)
+    const gear=indicatedGear(sim)
+    if(gear===previousGear)return
+    previousGear=gear;screen.drawImage(face,0,0)
+    label(screen,gear,tach,316,39,accent)
+    glint(screen,1440,416);map.needsUpdate=true
+  }}
 }
 
 function rallyNotes(){

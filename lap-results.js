@@ -332,13 +332,16 @@ const raceMarkers={
   finished:{color:'#aebac9',label:'已冲线',layer:0,shape:'ring'},
   ahead:{color:'#c397ff',label:'领先你至少一圈',layer:1,shape:'up'},
   behind:{color:'#4fcaff',label:'落后你至少一圈',layer:1,shape:'down'},
+  catching:{color:'#c397ff',label:'领先近一圈',layer:1,shape:'up'},
+  caught:{color:'#4fcaff',label:'落后近一圈',layer:1,shape:'down'},
   racing:{color:'#ff9a44',label:'与你相差不到一圈',layer:2,shape:'dot'}
 }
 
-function rivalMarker(finished,gap,length){
+function rivalMarker(finished,gap,length,lapping=false){
   if(finished)return raceMarkers.finished
   if(gap>=length)return raceMarkers.ahead
   if(gap<=-length)return raceMarkers.behind
+  if(lapping)return gap>0?raceMarkers.catching:raceMarkers.caught
   return raceMarkers.racing
 }
 
@@ -348,14 +351,25 @@ export function blueFlagGap(lead,speed,length){
   return laps>0&&speed>=5&&gap>0&&gap<=Math.max(8,speed*1.2)?gap:Infinity
 }
 
+function nearbyLapGap(gap,speed,length){
+  const laps=Math.round(gap/length)
+  if(!laps)return
+  const along=gap-laps*length
+  if(Math.abs(along)<=13||Number.isFinite(blueFlagGap(Math.abs(gap),speed,length)))return along
+}
+
 export function mapRivalMarker(sim,index,length){
   const rival=sim.rivals[index]
-  if(!sim.finished)return rivalMarker(rival.finished,rival.distance-sim.progress,length)
+  if(!sim.finished){
+    const gap=rival.distance-sim.progress
+    const lapping=Math.abs(gap)<length&&nearbyLapGap(gap,gap>0?rival.speed:sim.speed,length)!==undefined
+    return rivalMarker(rival.finished,gap,length,lapping)
+  }
   const last=raceLaps.get(sim)?.[2]
   const recorded=last?.finishers?.find(entry=>entry.driver===index+1)
-  if(recorded?.finished)return raceMarkers.finished
-  const distance=recorded?.distance??last?.distances?.[index]??rival.distance
-  return rivalMarker(recorded?.finished??rival.finished,distance-length*3,length)
+  if(recorded)return rivalMarker(recorded.finished,recorded.distance-length*3,length,recorded.along!==undefined)
+  const distance=last?.distances?.[index]??rival.distance
+  return rivalMarker(rival.finished,distance-length*3,length,nearbyLapGap(distance-length*3,sim.speed,length)!==undefined)
 }
 
 function comparison(entry,player,length,ahead){
@@ -381,7 +395,11 @@ function comparison(entry,player,length,ahead){
   }
   const gap=entry.distance-player.distance
   if(gap===0)return '进度相同'
-  return (gap>0?'领先 ':'落后 ')+distanceGap(Math.abs(gap),length)
+  const status=(gap>0?'领先 ':'落后 ')+distanceGap(Math.abs(gap),length)
+  const along=entry.along
+  if(along===undefined)return status
+  const detail=along===0?'赛道里程点相同':(along>0?'赛道前方 ':'赛道后方 ')+distanceGap(Math.abs(along),length)
+  return `${status}<small class="finish-detail">${detail}</small>`
 }
 
 function rankedDrivers(sim,distances){
@@ -397,7 +415,10 @@ function rankedDrivers(sim,distances){
       entries.push({driver:index+1,finished:true,time:rival.finishTime})
     }else{
       if(rival.finished!==false||!Number.isFinite(rival.distance))return
-      entries.push({driver:index+1,finished:false,distance:distances?.[index]??rival.distance})
+      const distance=distances?.[index]??rival.distance
+      const gap=distance-entries[0].distance
+      const along=nearbyLapGap(gap,gap>0?rival.speed:sim.speed,length)
+      entries.push({driver:index+1,finished:false,distance,along})
     }
   }
   return entries.sort((first,second)=>{
@@ -416,8 +437,12 @@ function standings(sim){
   const rows=entries.map((entry,index)=>{
     const {driver,finished}=entry
     const rank=(finished?'':'暂 ')+(index+1)
-    const marker=rivalMarker(finished,entry.distance-player.distance,length)
-    const label=driver?`<span class="race-marker ${marker.shape}" style="color:${marker.color}" role="img" aria-label="${marker.label}" title="${marker.label}"></span>对手 ${driver}`:'你'
+    const gap=entry.distance-player.distance
+    const marker=rivalMarker(finished,gap,length,entry.along!==undefined)
+    const laps=finished?0:Math.floor(Math.abs(gap)/length)
+    const relationText=laps?`${gap>0?'领先':'落后'} ${laps} 整圈`:marker===raceMarkers.catching||marker===raceMarkers.caught?marker.label:''
+    const relation=relationText?`<small class="finish-detail">${relationText}</small>`:''
+    const label=driver?`<span class="race-marker ${marker.shape}" style="color:${marker.color}" role="img" aria-label="${marker.label}" title="${marker.label}"></span>对手 ${driver}${relation}`:'你'
     const result=comparison(entry,player,length,entries[index-1])
     return `<tr${driver?'':' class="player"'}><td>${rank}</td><th scope="row">${label}</th><td>${result}</td></tr>`
   }).join('')

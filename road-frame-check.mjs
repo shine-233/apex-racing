@@ -1,10 +1,30 @@
 import assert from 'node:assert/strict'
 import {cars,route,tracks} from './catalog.js'
 import {roadContact} from './effects.js'
-import {fitWheelbase,roadFrame,wheelDeckOffsets} from './road-frame.js'
-import {Group,Vector3} from 'three'
+import {fitWheelbase,roadFrame,wheelDeckOffsets,mountedCamera} from './road-frame.js'
+import {Group,Vector3,PerspectiveCamera} from 'three'
 
 const car=cars[34]
+const chassis=new Group(),body=new Group(),camera=new PerspectiveCamera()
+chassis.add(body)
+chassis.position.set(117,41,-793)
+chassis.rotation.set(-.17,1.82,.092,'YXZ')
+for(const vehicle of cars){
+  for(const [high,back] of [[vehicle.height*.68+.33,-1.18],[.59,-vehicle.length/2-.1]]){
+    for(const load of [-1,0,1]){
+      body.rotation.set(load*.048,0,load*.063)
+      body.position.y=load*.052
+      for(const mount of [body,null]){
+        mountedCamera(camera,chassis,mount,high,back)
+        const parent=mount??chassis
+        const local=parent.worldToLocal(camera.position.clone())
+        assert.ok(local.distanceTo(new Vector3(0,high,back))<1e-10)
+        const aim=parent.localToWorld(new Vector3(0,.22,-32)).sub(camera.position).normalize()
+        assert.ok(camera.getWorldDirection(new Vector3()).distanceTo(aim)<1e-10)
+      }
+    }
+  }
+}
 const root=new Group(),offsets=new Float32Array(4)
 const wheels=[0,2,1,3].map(index=>({index,pivot:{position:new Vector3((index%2?1:-1)*car.wheels[index>>1][0]/2,.35,(index<2?-1:1)*car.base/2)}}))
 const contact=new Vector3()

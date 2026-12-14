@@ -491,15 +491,39 @@ function runningGear(config){
       }
     }
     line(carbon,.018,shock(1),[side*.093,.351,axle-.072])
-    const outletCenter=[side*(groundEffect?.193:.247),groundEffect?.402:.282,axle+.311]
-    const collector=[outletCenter[0],outletCenter[1],outletCenter[2]-.122]
-    path(pipe,.041,[[side*.197,.355,1.071],[side*.269,.391,1.237],collector,outletCenter],31)
-    outlet(outletCenter,.042,.042,alloy)
+    const outletCenter=[side*(groundEffect?.176:.32),groundEffect?.534:.524,axle+.311]
+    const collector=[outletCenter[0],outletCenter[1],axle+.069]
+    const ring=(around,radius,depth)=>[
+      collector[0]+side*radius*Math.cos(2*Math.PI*around),collector[1]+radius*Math.sin(2*Math.PI*around),collector[2]+depth
+    ]
+    const count=groundEffect?4:3,portOffset=groundEffect?.027:.024
+    const gauge=low?.042*1.06:.042*1.054
+    const sleeve=low?.16:.242-.069-.042*.082*1.9
+    const span=along=>mix(groundEffect?.053:.051,gauge,ease(along*1.3))
+    grid(pipe,48,16,(around,along)=>ring(around,span(along),along*sleeve)).name='formula-collector'
+    grid(alloy,48,5,(around,ratio)=>ring(around,span(0)*ratio,0))
+    outlet(outletCenter,.042,.042,alloy,[pipe,grate,alloy])
+    if(low)path(pipe,.041,[[side*.17,.455,1.071],[collector[0],collector[1],1.229],collector],21)
     if(!low){
-      const count=groundEffect?4:3
       for(let cylinder=0;cylinder<count;cylinder++){
-        const lead=.932+.073*cylinder
-        path(pipe,.018,[[side*.126,.362,lead],[side*(.213+.017*cylinder),.442,lead+.034],[side*.263,.419,1.303],collector],22)
+        const lead=.929+.073*cylinder,angle=((groundEffect?1.125:.125)-cylinder)/count
+        const start=[side*.126,groundEffect?.47:.45,lead]
+        const elbow=[side*((groundEffect?.243:.31)+(groundEffect?.06:.023)*(count-1-cylinder)),.524+(groundEffect?.053:.027)*Math.sin(2*Math.PI*angle),lead+.027]
+        const port=ring(angle,portOffset,.003)
+        const run=ring(angle,.052,-.178)
+        const runner=path(pipe,.017,[start,elbow,run,ring(angle,portOffset,-.041),port],36)
+        runner.name='formula-runner'
+        trim(alloy,.0024,around=>[port[0]+.017*Math.cos(2*Math.PI*around),port[1]+.017*Math.sin(2*Math.PI*around),collector[2]-.001],23)
+      }
+      for(const distance of [.011,.107,.159]){
+        const gaugeAt=span(distance/sleeve)
+        grid(distance===.107?alloy:grate,48,5,(around,ratio)=>ring(around,gaugeAt+.0018*wave(ratio),distance+.005*ratio))
+      }
+      grid(silver,48,5,(around,ratio)=>ring(around,gauge+.0017,.122+.018*ratio))
+      for(const rise of [-1,1]){
+        const base=ring(0,gauge+.005,.131)
+        block(alloy,[base[0],base[1]+.0038*rise,base[2]],[.016,.004,.018])
+        oval(silver,[base[0],base[1]+.007*rise,base[2]],[.004,.003,.004])
       }
       for(let stud=0;stud<6;stud++)oval(silver,[side*.134,.311+.059*Math.cos(stud*Math.PI/3),axle+.177+.074*Math.sin(stud*Math.PI/3)],[.007,.008,.008])
     }

@@ -1,13 +1,18 @@
 import * as T from 'three'
 import {texture} from './models.js'
 import {generator} from './materials.js'
-import {railInset,roadHeight} from './surface.js'
-import {serviceClearance} from './terrain.js'
+import {glenTurnIn,railInset,roadHeight} from './surface.js'
+import {serviceClearance,toeMeadow} from './terrain.js'
 import {outerLoopCamp} from './waterfront.js'
 
 const tau=2*Math.PI
 export const innerLoopSite=1863
 export const outerLoopSite=2220
+export const corkscrewOaks=[
+  {station:2516,offset:43,height:16.8,kind:0},
+  {station:2531,offset:32,height:19.6,kind:1},
+  {station:2552,offset:31,height:22.8,kind:0}
+]
 let atlas
 let atlasUsers=0
 
@@ -46,7 +51,14 @@ export function woodlandClearance(path){
   }
   const tower=heel.length?path.get(Math.round(innerLoopSite/path.step)):null
   const scaffold=heel.length?path.get(Math.round(outerLoopSite/path.step)):null
+  const turnIn=heel.length?path.get(Math.round(glenTurnIn.station/path.step)):null
+  const turnOffset=turnIn?turnIn.width+5.52-railInset(turnIn,1)+glenTurnIn.edge:0
+  let oakView=false
   function meadow(east,south){
+    if(oakView&&east> -691&&east< -487&&south>147&&south<307){
+      const north=Math.max(193,252-.87*(east+654))
+      return Math.max(-656-east,east+537,north-south,south-264)
+    }
     if(park){
       const zones=clearings.get(key(east,south))
       if(!zones)return Infinity
@@ -60,6 +72,14 @@ export function woodlandClearance(path){
       return gap
     }
     if(!tower)return Infinity
+    const nearTurn=(east-turnIn.x)*turnIn.rz-(south-turnIn.z)*turnIn.rx
+    if(Math.abs(nearTurn)<66){
+      const fromRoad=(east-turnIn.x)*turnIn.rx+(south-turnIn.z)*turnIn.rz
+      if(Math.abs(fromRoad-turnOffset)<32){
+        const boundary=Math.max(5-fromRoad,fromRoad-turnOffset-glenTurnIn.width/2-.6,-47-nearTurn,nearTurn-6)
+        return boundary
+      }
+    }
     if(south>1040&&east>575){
       const gap=Math.max(Math.abs(east-outerLoopCamp.east)-60,Math.abs(south-outerLoopCamp.south)-26)
       const offset=east-scaffold.x+scaffold.rx*29,depth=south-scaffold.z+scaffold.rz*29
@@ -72,7 +92,8 @@ export function woodlandClearance(path){
       const approach=Math.max(7-across,.97*(across-44-along*.21),-185-along,along+22)
       return Math.min(base,approach)
     }
-    if(east<0||east>330||south<620||south>1080)return Infinity
+    if(south>1080)return toeMeadow(east,south)
+    if(east<0||east>330||south<620)return Infinity
     let gap=Infinity
     for(const sample of heel)gap=Math.min(gap,Math.sqrt((east-sample.east)**2+(south-sample.south)**2)-sample.radius)
     return gap
@@ -109,6 +130,10 @@ export function woodlandClearance(path){
     return Math.min(Math.sqrt(nearest)-.46,serviceClearance(track.id,east,south),meadow(east,south))
   }
   if(heel.length||park)clearance.meadow=meadow
+  if(track.id==='US9'){
+    clearance.meadow=meadow
+    clearance.reserveOaks=()=>{oakView=true}
+  }
   if(park)clearance.reserve=reserve
   return clearance
 }

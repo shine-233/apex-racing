@@ -134,6 +134,18 @@ async function runoffContact(glen,laguna){
   const {roadProfile,wheelRoad}=await import('./tyres.js')
   for(const path of [glen,laguna]){
     let gravel=0,pits=0
+    if(path===laguna){
+      let calls=0
+      const route={...path,get(index){calls++;return path.get(index)}}
+      const wheel={side:-1,treadWidth:.31,contactLength:.18}
+      for(const [index,row] of path.points.entries()){
+        const station=(index+.5)*path.step,local=wheelRoad(route,row,station,wheel)
+        roadProfile(wheel,route,local,-local.width+1,station,38,-1,.23)
+        assert.equal(wheel.gravelShare,0)
+      }
+      assert.equal(calls,2*path.count)
+      console.log(`Laguna Seca ${path.count} in-lane wheel contacts, ${calls} path samples`)
+    }
     for(const [index,row] of path.points.entries())for(const side of [-1,1]){
       const station=(index+.5)*path.step,pathSide=side*(row.width+2.21)
       const pit=pitShoulder(path.track,index*path.step,side)
@@ -143,7 +155,11 @@ async function runoffContact(glen,laguna){
         const local=wheelRoad(path,row,progress,wheel)
         roadProfile(wheel,path,local,2.21,progress,24,pathSide,.18)
         if(pit)assert.equal(wheel.looseShare,0)
-        if(path===laguna)assert.equal(wheel.gravelShare,Number(gravelTrap))
+        if(path===laguna){
+          assert.equal(wheel.gravelShare,Number(gravelTrap))
+          roadProfile(wheel,path,local,2.21,progress,0,pathSide,0)
+          assert.equal(wheel.gravelShare,Number(gravelTrap))
+        }
       }
       if(pit)pits++
       if(gravelTrap)gravel++
@@ -210,6 +226,45 @@ async function lagunaBrakes(path){
     }
   }
   assert.equal(count,32)
+}
+
+async function shoulderPaint(path){
+  const {roadHeight}=await import('./surface.js')
+  const {lagunaStripe}=await import('./laguna.js')
+  const {roadContact}=await import('./effects.js')
+  const contact=roadContact(path,2)
+  let flatCount=0,stripeCount=0,gaps=0,worst=0
+  function vertex(point,side,margin){
+    const across=side*(point.width+margin)
+    return {east:point.x+point.rx*across,south:point.z+point.rz*across,height:roadHeight(point,across,path.track.width+5.52)+.003}
+  }
+  for(const [index,point] of path.points.entries())for(const side of [-1,1]){
+    const mask=side<0?1:2,next=path.get(index+1)
+    const flat=!!(point.kerbMask&(mask<<2))
+    if(!flat&&!(path.track.id==='US9'&&point.kerbMask&mask))continue
+    const first=flat?0:lagunaStripe.inner,last=flat?1.05:lagunaStripe.outer
+    const lower=vertex(point,side,first),outer=vertex(point,side,last)
+    const end=vertex(next,side,first),higher=vertex(next,side,last)
+    for(const tip of [lower,higher]){
+      const east=(tip.east+outer.east+end.east)/3,south=(tip.south+outer.south+end.south)/3
+      const height=contact.roadHeight(index,east,south,NaN)
+      worst=Math.max(worst,Math.abs(height-.009-(tip.height+outer.height+end.height)/3))
+      if(flat)flatCount++
+      else stripeCount++
+    }
+    if(!point.lip&&!next.lip)continue
+    for(const margin of [1.0575,1.46,1.60]){
+      const start=vertex(point,side,margin),finish=vertex(next,side,margin)
+      const east=(start.east+finish.east)*.5,south=(start.south+finish.south)*.5
+      const deck=contact.roadHeight(index,east,south,NaN,null,true)
+      const height=contact.roadHeight(index,east,south,NaN)
+      assert.ok(Math.abs(height-deck+.006)<1e-6)
+      gaps++
+    }
+  }
+  console.log(`${path.track.id}: ${flatCount} flat kerb faces, ${stripeCount} stripe faces, ${gaps} gaps, peak ${(worst*1000).toFixed(4)} mm`)
+  assert.ok(flatCount>0&&worst<1e-7)
+  if(path.track.id==='US9')assert.ok(stripeCount>1000&&gaps>100)
 }
 
 async function lagunaLips(path){
@@ -305,8 +360,10 @@ async function lagunaLips(path){
       assert.ok(Math.abs(height-(point.y-point.bank*across-.006+yellowLip.height+.009))<.003)
     }
   }
-  assert.equal(starts,9)
-  assert.equal(ends,9)
+  assert.equal(starts,10)
+  assert.equal(ends,10)
+  const hairpin=path.track.landmarks.find(turn=>turn.turn===11)
+  assert.equal(path.get(Math.round(hairpin.distance/path.step)).lip,-yellowLip.height)
   console.log(`Laguna Seca ${probes} bevel contacts, peak integration error ${(1000*maximum).toFixed(4)} mm`)
   console.log(`Laguna Seca ${overlaps} mixed contact vibration and reverse travel cases`)
   assert.ok(maximum<.00002)
@@ -408,6 +465,51 @@ async function kerbGeometry(path,quality){
   return {triangles,paired,lips,worstCenter,worst}
 }
 
+async function kerbPaintCheck(){
+  const {kerbMaterial}=await import('./world.js')
+  const {RGFormat,RepeatWrapping}=await import('three')
+  const cache={}
+  for(const [id,width] of [[null,256],['US9',384],['US5',512]]){
+    const dry=kerbMaterial(cache,id,{quality:2,wet:false})
+    const wet=kerbMaterial(cache,id,{quality:2,wet:true})
+    const compact=kerbMaterial(cache,id,{quality:.8,wet:true})
+    assert.equal(dry.map.image.width,width)
+    assert.equal(dry.map.image.height,768)
+    assert.equal(dry.map,wet.map)
+    assert.equal(wet.map,compact.map)
+    assert.equal(compact.bumpMap,null)
+    assert.equal(compact.roughnessMap,null)
+    assert.ok(wet.roughness<dry.roughness)
+    if(id){
+      const detail=dry.roughnessMap
+      assert.equal(detail,dry.bumpMap)
+      assert.equal(detail,wet.bumpMap)
+      assert.equal(detail,wet.roughnessMap)
+      assert.ok(wet.bumpScale<dry.bumpScale)
+      assert.equal(detail.format,RGFormat)
+      assert.equal(detail.wrapT,RepeatWrapping)
+      const {data}=detail.image
+      assert.equal(data.length,width*768*2)
+      let chips=0
+      for(let row=0;row<768;row++)for(let col=0;col<width;col++){
+        const pixel=2*(row*width+col)
+        assert.ok(data[pixel]>0&&data[pixel+1]>0)
+        if(col<256)continue
+        if(id==='US5'){
+          const source=2*(Math.floor(row*2/3)*width+col-256)
+          assert.equal(data[pixel],data[source])
+          assert.equal(data[pixel+1],data[source+1])
+        }
+        if(data[pixel]<128&&data[pixel+1]>=247)chips++
+      }
+      assert.ok(chips>400)
+      console.log(`${id} ${width}x768 kerb relief, ${chips} chipped or recessed pixels on secondary paint`)
+      detail.dispose()
+    }else assert.equal(dry.bumpMap,null)
+    dry.map.dispose();dry.dispose();wet.dispose();compact.dispose()
+  }
+}
+
 async function copingCheck(path){
   const {Scene,Vector3}=await import('three')
   const {montereyCoping}=await import('./world.js')
@@ -442,6 +544,66 @@ async function copingCheck(path){
     console.log(`Laguna Seca ${wet?'wet':'dry'} ${path.count*2} coping sections, peak gap ${(1000*maximum).toFixed(3)} mm, lowest normal ${minimum.toFixed(3)}`)
     assert.ok(maximum<.0002&&minimum>.4)
   }
+}
+
+async function glenTurnInCheck(scene,path,wet){
+  const {Matrix4,Vector3,Line3,Raycaster,Mesh}=await import('three')
+  const {glenTurnIn,railInset}=await import('./surface.js')
+  const {station,edge}=glenTurnIn,mark=Math.round(station/path.step)
+  const face=scene.getObjectByName('glen-turn-in-face')
+  const structure=scene.children.find(item=>item.geometry?.name==='glen-turn-in-frame')
+  assert.ok(face&&structure)
+  assert.equal(structure.count,1)
+  assert.equal(face.material.roughness,wet?.37:.76)
+  const rail=index=>{
+    const row=path.get(index),offset=row.width+5.52-railInset(row,1)
+    return new Vector3(row.x+row.rx*offset,0,row.z+row.rz*offset)
+  }
+  const segments=Array.from({length:18},(_,index)=>new Line3(rail(mark-9+index),rail(mark-8+index)))
+  const support=new Matrix4(),vertex=new Vector3(),nearest=new Vector3()
+  structure.getMatrixAt(0,support)
+  const center=new Vector3().setFromMatrixPosition(face.matrix)
+  const origin=new Vector3().setFromMatrixPosition(support)
+  assert.ok(Math.abs(origin.clone().setY(0).distanceTo(rail(mark))-edge)<.001)
+  const points=structure.geometry.getAttribute('position')
+  let gap=Infinity,angle=0,views=0
+  for(let index=0;index<points.count;index++){
+    vertex.fromBufferAttribute(points,index).applyMatrix4(support).setY(0)
+    for(const segment of segments)gap=Math.min(gap,vertex.distanceTo(segment.closestPointToPoint(vertex,true,nearest)))
+  }
+  const normal=new Vector3(0,0,1).transformDirection(face.matrix)
+  const obstacles=[],ray=new Raycaster(),direction=new Vector3()
+  for(const mesh of scene.children){
+    if(!mesh.isInstancedMesh||mesh===structure||!mesh.visible)continue
+    for(let slot=0;slot<mesh.count;slot++){
+      mesh.getMatrixAt(slot,support)
+      if(vertex.setFromMatrixPosition(support).distanceToSquared(origin)>32**2)continue
+      const item=new Mesh(mesh.geometry,mesh.material)
+      item.matrixWorld.copy(support)
+      obstacles.push(item)
+    }
+  }
+  let blocked=0,sights=0
+  for(const distance of [35,50,65,80,95,110])for(const offset of [-3,0,3]){
+    const row=path.get(Math.round((station-distance)/path.step))
+    const eye=new Vector3(row.x+row.rx*offset,row.y+1.05,row.z+row.rz*offset)
+    angle=Math.max(angle,normal.angleTo(direction.subVectors(eye,center))*180/Math.PI)
+    for(const across of [-2.36,0,2.36])for(const height of [-.19,.34]){
+      direction.set(across,height,0).applyMatrix4(face.matrix).sub(eye)
+      ray.far=direction.length()
+      ray.set(eye,direction.normalize())
+      const hit=ray.intersectObjects(obstacles,false)[0]
+      if(hit){
+        blocked++
+        console.log('Occluded',distance,offset,across,height,hit.point.clone().sub(origin).toArray(),hit.object.geometry.name)
+      }
+      sights++
+    }
+    views++
+  }
+  console.log(`Watkins Glen turn-in board, ${gap.toFixed(3)} m rail clearance, ${views} views within ${angle.toFixed(1)}°, ${blocked}/${sights} blocked`)
+  assert.equal(blocked,0)
+  assert.ok(gap>1.5&&angle<22)
 }
 
 async function glenLampDetail(scene,path,quality){
@@ -674,6 +836,68 @@ async function glenTires(scene,path,roadHeight){
   assert.ok(total>700&&maximum<.001&&highest<.005&&lowest>-.05)
 }
 
+async function glenNet(scene,path,quality){
+  const {Matrix4,MeshBasicMaterial,Scene,Vector3}=await import('three')
+  const {glenFence}=await import('./world.js')
+  const {hasCatchFence,glenTies}=await import('./surface.js')
+  const post=scene.getObjectByName('glen-fence-posts'),ends=scene.getObjectByName('glen-fence-ends')
+  const test=new Scene(),material=new MeshBasicMaterial(),base=new Matrix4()
+  const target=new Vector3(),point=new Vector3(),wire=new Vector3()
+  const columns=quality>.8?6:4,segments=new Map()
+  for(const side of [-1,1]){
+    const mesh=glenFence(test,path,side,material,material,quality)
+    const ropes=test.getObjectByName(`glen-fence-wire-${side}`)
+    const {position,uv}=mesh.geometry.attributes
+    const count=path.points.filter((row,index)=>hasCatchFence('US5',(index+.5)*path.step,side)).length
+    assert.equal(mesh.geometry.index.count,count*(columns-1)*6)
+    assert.equal(ropes.geometry.index.count,count*12)
+    const end=position.count-columns
+    for(let col=0;col<columns;col++){
+      assert.ok(point.fromBufferAttribute(position,col).equals(target.fromBufferAttribute(position,end+col)))
+      assert.equal(uv.getX(col),uv.getX(end+col))
+      assert.ok(Number.isInteger(uv.getY(end+col)-uv.getY(col)))
+    }
+    segments.set(side,{position,uv,ropes:ropes.geometry.attributes.position,rows:0})
+  }
+  let regular=0,anchor=0,peak=0,cable=0,ties=0
+  for(let index=0;index<path.count;index++)for(const side of [-1,1]){
+    const before=hasCatchFence('US5',(index-.5)*path.step,side)
+    const after=hasCatchFence('US5',(index+.5)*path.step,side)
+    if(!before&&!after)continue
+    const strip=segments.get(side),row=strip.rows++,first=row*columns
+    if(before&&after&&index%2)continue
+    if(before&&after)post.getMatrixAt(regular++,base)
+    else ends.getMatrixAt(anchor++,base)
+    const lower=strip.uv.getX(first),upper=strip.uv.getX(first+1)
+    for(const height of glenTies){
+      const ratio=(height-1.02)/(3.75-1.02)
+      const offset=3*(lower+(upper-lower)*ratio)-.5
+      assert.ok(Math.abs(offset-Math.round(offset))<1e-6)
+      ties++
+    }
+    for(let step=0;step<columns;step++){
+      const angle=2*Math.atan2(.41,.77)*(step-1)/(columns-2)
+      const radius=(.41**2+.77**2)/.82
+      if(step)target.set(0,3.75+radius*Math.sin(angle),radius*(1-Math.cos(angle)))
+      else target.set(0,1.02,0)
+      target.applyMatrix4(base)
+      point.fromBufferAttribute(strip.position,first+step)
+      peak=Math.max(peak,target.distanceTo(point))
+      if(step)assert.ok(strip.uv.getX(first+step)>strip.uv.getX(first+step-1))
+      if(step!==1&&step!==columns-1)continue
+      const start=row*4+(step===1?0:2)
+      wire.fromBufferAttribute(strip.ropes,start).lerp(target.fromBufferAttribute(strip.ropes,start+1),.5)
+      cable=Math.max(cable,wire.distanceTo(point))
+    }
+  }
+  assert.equal(post.count,regular);assert.equal(ends.count,anchor)
+  assert.equal(ties,7764)
+  assert.ok(peak<.0002&&cable<.00002)
+  console.log(`Watkins Glen ${quality} crown alignment, ${regular+anchor} supports, peak offset ${(peak*1000).toFixed(3)} mm, cables ${(cable*1000).toFixed(3)} mm`)
+  for(const mesh of test.children)mesh.geometry.dispose()
+  material.dispose()
+}
+
 async function glenJoints(scene,path){
   const {Matrix4,Vector3}=await import('three')
   const {railInset,roadHeight,pitBounds,hasCatchFence}=await import('./surface.js')
@@ -738,6 +962,60 @@ async function glenJoints(scene,path){
   assert.ok(boundaries===16&&ends.count===boundaries)
   assert.equal(far.count,regular)
   return far.instanceMatrix.array
+}
+
+async function glenToeLawn(path,quality){
+  const {Scene,Matrix4,Vector3,MeshLambertMaterial,ShaderLib}=await import('three')
+  const {foliage}=await import('./foliage.js')
+  const {woodlandClearance}=await import('./woodland.js')
+  const {toeMowing}=await import('./terrain.js')
+  const {roadContact}=await import('./effects.js')
+  if(quality>.8){
+    const material=new MeshLambertMaterial(),shader={...ShaderLib.lambert}
+    toeMowing(material)
+    material.onBeforeCompile(shader)
+    assert.match(shader.vertexShader,/toeOffset=position.xz-/)
+    assert.match(shader.fragmentShader,/fwidth\(toeOffset.x\)/)
+    assert.match(shader.fragmentShader,/#include <color_fragment>/)
+    material.dispose()
+  }
+  const scene=new Scene(),pose=new Matrix4(),position=new Vector3(),root=new Vector3()
+  const {roadHeight}=roadContact(path,quality)
+  const clearance=scene.userData.woodlandClearance=woodlandClearance(path)
+  for(const south of [1190,1260,1320])for(const east of [190,230,270])assert.ok(clearance(east,south)<0)
+  assert.ok(clearance(230,1420)>0)
+  foliage(scene,path,{quality})
+  scene.userData.update(path.get(Math.round(3297/path.step)))
+  let inside=0,outside=0,deep=0,error=0,highest=-Infinity
+  for(const mesh of scene.children){
+    if(!mesh.name.startsWith('vegetation-lawn-'))continue
+    const start=Number(mesh.name.split('-').at(-1))
+    if(start*path.step>3500)continue
+    const vertices=mesh.geometry.attributes.position
+    for(let slot=0;slot<mesh.count;slot++){
+      mesh.getMatrixAt(slot,pose)
+      position.setFromMatrixPosition(pose)
+      let nearest=start,distance=Infinity
+      for(let index=start;index<=start+Math.round(54/path.step);index++){
+        const gap=position.distanceToSquared(path.get(index))
+        if(gap<distance){nearest=index;distance=gap}
+      }
+      const row=path.get(nearest),across=(position.x-row.x)*row.rx+(position.z-row.z)*row.rz
+      if(across>0)inside++
+      else outside++
+      if(across< -row.width-8)deep++
+      const floor=roadHeight(nearest,position.x,position.z,NaN)-.009
+      error=Math.max(error,Math.abs(position.y+.003-floor))
+      for(let index=0;index<vertices.count;index++){
+        if(vertices.getY(index)>0)continue
+        root.fromBufferAttribute(vertices,index).applyMatrix4(pose)
+        highest=Math.max(highest,root.y+.009-roadHeight(nearest,root.x,root.z,NaN))
+      }
+    }
+  }
+  console.log(`US5 toe lawn ${quality}: ${inside} inside, ${outside} outside, ${deep} beyond 8 m, root error ${(error*1000).toFixed(3)} mm, highest ${(highest*1000).toFixed(3)} mm`)
+  assert.ok(inside>300&&outside>300&&deep>20&&error<.0001&&highest<.0001)
+  scene.userData.dispose()
 }
 
 async function gravelCoverage(scene,path,contact){
@@ -1018,10 +1296,13 @@ async function brakeFrames(glen,laguna){
   const {roadContact}=await import('./effects.js')
   const {railInset,roadHeight:bankHeight}=await import('./surface.js')
   const noop=()=>{},gradient=()=>({addColorStop:noop})
-  const context=new Proxy({createLinearGradient:gradient,createRadialGradient:gradient,measureText:()=>({width:21})},{get:(object,key)=>object[key]??noop})
+  const createImageData=(width,height)=>({data:new Uint8ClampedArray(width*height*4)})
+  const context=new Proxy({createImageData,createLinearGradient:gradient,createRadialGradient:gradient,measureText:()=>({width:21})},{get:(object,key)=>object[key]??noop})
   globalThis.document={createElement:()=>({getContext:()=>context})}
   const {trackside}=await import('./trackside.js')
+  await kerbPaintCheck()
   await copingCheck(laguna)
+  for(const quality of [.8,2])await glenToeLawn(glen,quality)
   for(const path of [glen,laguna])assert.deepEqual(await kerbGeometry(path,.8),await kerbGeometry(path,2))
   let highest=-Infinity,lowest=Infinity,feet=0,impacts=0,anchors=0,gap=0,settled=0
   for(const path of [laguna,glen]){
@@ -1033,6 +1314,8 @@ async function brakeFrames(glen,laguna){
     const posts=path===glen?scene.getObjectByName('glen-fence-posts').instanceMatrix.array:null
     const lamps=path===glen?await glenLampDetail(scene,path,.8):null
     if(path===glen){
+      await glenNet(scene,path,.8)
+      await glenTurnInCheck(scene,path,false)
       await glenTires(scene,path,roadHeight)
       await glenSignals(scene,path,matrix)
       await glenCones(scene,path,roadHeight)
@@ -1126,6 +1409,8 @@ async function brakeFrames(glen,laguna){
       await wetBrakingBoards(detail,path,boards,wet.roadHeight)
       await sidewaysHits(detail,path,boards)
     }else{
+      await glenNet(detail,path,2)
+      await glenTurnInCheck(detail,path,true)
       const lampDetail=await glenLampDetail(detail,path,2)
       assert.equal(lamps.far,lampDetail.far)
       assert.ok(lamps.near<lampDetail.near)
@@ -1173,8 +1458,9 @@ async function test(){
   await kerbTransitions(laguna,52,3)
   await lagunaBrakes(laguna)
   await lagunaLips(laguna)
-  console.log('Laguna Seca kerb ramps, flush paint, 9 yellow lips and 32 braking references passed')
+  console.log('Laguna Seca kerb ramps, flush paint, 10 yellow lips and 32 braking references passed')
   await runoffContact(glen,laguna)
+  for(const course of [glen,laguna])await shoulderPaint(course)
   console.log('Watkins Glen and Laguna Seca pit, apron, gravel and banked runoff contacts passed')
   await brakeFrames(glen,laguna)
 }

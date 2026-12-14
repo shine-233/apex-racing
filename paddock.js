@@ -2,15 +2,50 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {flags} from './flags.js'
 import {generator} from './materials.js'
+import {rainfallWind} from './weather-cover.js'
 
 const nickel=0xb0b6b9,ivory=0xe0e3e4,slate=0x435161,black=0x111922,stone=0x878b8b,rosso=0xb9212b
 const paints=[0x841e32,0xc64717,0x294a7c,0x108b7c,0xa92317,0x23305b,0x565b74,0xb48322,0x0d4353,0xb21924]
 const teamIndex=section=>Math.floor((section+32)/2)%paints.length
 const teams=['CALDERA','ARDENZA','AQUILA','VETTORE','ROSSO 19','NORDWIND','PULSAR','ORBITAL','ATLANTIC','CORSA 24']
 
+function distantSeats(){
+  const positions=[],colors=[],indices=[]
+  function strip(paint,depth,rows,roundness=.78){
+    const tint=new T.Color(paint)
+    for(const [index,[east,height,radius]] of rows.entries()){
+      const start=positions.length/3,shade=.59+.41*index/(rows.length-1)
+      for(const side of [-1,0,1]){
+        positions.push(east+side*radius,height,depth+radius*roundness*(.5-side*side))
+        const value=shade*(side===0?1:side<0?.76:.91)
+        colors.push(tint.r*value,tint.g*value,tint.b*value)
+      }
+      if(index)for(const edge of [start,start+1])indices.push(edge-3,edge-2,edge,edge,edge-2,edge+1)
+    }
+  }
+  function viewer(east,shoulder,face,level,high,denim,cloth,skin,hair,shade,waving){
+    strip(denim,.073,[[east,.017,.134],[east,level,.176]])
+    strip(cloth,.104,[[east,level-.05,.171],[shoulder,high-.067,.244],[shoulder,high+.018,.109]])
+    strip(skin,.126,[[face,high,.065],[face,high+.161,.112]])
+    strip(hair,.127,[[face,high+.152,.114],[face,high+.251,.088]])
+    if(waving)strip(skin,.129,[[shoulder+.194,high-.089,.053],[shoulder+.251,high+.423,.044]])
+    if(shade)strip(shade,.18,[[east+.15,high+.388,.481],[east+.15,high+.562,.324],[east+.15,high+.64,.064]],1)
+  }
+  function geometry(){
+    const mesh=new T.BufferGeometry()
+    mesh.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+    mesh.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    mesh.setIndex(indices);mesh.computeVertexNormals()
+    mesh.name='monza-spectators-far'
+    return mesh
+  }
+  return {strip,viewer,geometry}
+}
+
 function firstRow(variant,track,rain=false,boxSeats=false){
   const monza=track.id==='IT'
   const random=generator(7511+variant*7351+track.index*53),vertices=[],colors=[],indices=[],motion=[]
+  const middle=monza?[]:null,distant=monza?distantSeats():null
   const shirts=monza?[0xb92723,0xce3821,0xbf1619,0xdedfd9,0x242a36,0xc72218,0xe5b443,0x084580]:[0xd4d9df,0x29558a,0x1b2632,0xac2d24,0x1b7a79,0xea8526,0xc3cad5,0x263449]
   if(track.id==='NL')shirts.push(0xf68516,0xe96219,0xf47616,0xf28a30,0xff991c,0xe3660d)
   const country=track.id.replace(/\d+$/,'')
@@ -40,6 +75,15 @@ function firstRow(variant,track,rain=false,boxSeats=false){
       indices.push(here,next,here+1,next,next+1,here+1)
       if(index>0&&index<sides-1)indices.push(base+1,here+1,next+1)
     }
+    if(middle&&(Math.max(waist,radius)>.052||weight||reach)){
+      const count=sides>6?4:3
+      const corner=index=>base+Math.round(index%count*sides/count)*2
+      for(let index=0;index<count;index++){
+        const here=corner(index),next=corner(index+1)
+        middle.push(here,next,here+1,next,next+1,here+1)
+        if(index>0&&index<count-1)middle.push(base+1,here+1,next+1)
+      }
+    }
   }
   function bucket(east,folded){
     const profile=[[-.236,.879,.214],[-.195,.86,.218],[-.142,.727,.224],[-.096,.526,.23],[-.085,.422,.226],[-.146,.411,.223],[-.207,.696,.221],[-.236,.879,.214]]
@@ -61,6 +105,10 @@ function firstRow(variant,track,rain=false,boxSeats=false){
         for(const col of [row,row+1])indices.push(col-3,col-2,col,col-2,col+1,col)
       }
       const rim=shape.length-1
+      if(middle){
+        const last=first+(shape===profile?4:3)*3
+        middle.push(first,first+2,last,first+2,last+2,last)
+      }
       for(const side of [0,2]){
         const cap=vertices.length/3
         for(let index=0;index<rim;index++){
@@ -88,6 +136,7 @@ function firstRow(variant,track,rain=false,boxSeats=false){
     const shade=new T.Color(cloth),trim=new T.Color(ivory).lerp(shade,.33)
     for(let section=0;section<8;section++){
       const first=vertices.length/3
+      if(middle)middle.push(first,first+9,first+7)
       vertices.push(east+.15,top,depth)
       colors.push(shade.r,shade.g,shade.b);motion.push(0,0,0,0)
       for(let band=1;band<=4;band++)for(let fold=0;fold<3;fold++){
@@ -110,13 +159,16 @@ function firstRow(variant,track,rain=false,boxSeats=false){
     const stripes=monza?[0x00754b,ivory,rosso]:[paint,ivory,paint]
     for(let stripe=0;stripe<3;stripe++){
       const tint=new T.Color(stripes[stripe])
+      const start=vertices.length/3
+      if(middle)middle.push(start,start+1,start+8,start+8,start+1,start+9)
       for(let thread=0;thread<=4;thread++){
         const along=(stripe+thread/4)/3,first=vertices.length/3
         const fold=Math.sin(along*10.5+phase),shade=.84+.14*fold
         for(const edge of [0,1]){
-          vertices.push(tip[0]+along*.327-.012*edge,tip[1]-.196*edge-.032*along,tip[2]+along*(.036+fold*.051))
+          const drop=edge*.196/.41
+          vertices.push(tip[0]+along*.327-.032*drop,tip[1]-.196*edge-.032*along,tip[2]-.021*drop+along*(.036+fold*.051))
           colors.push(tint.r*shade,tint.g*shade,tint.b*shade)
-          motion.push(phase,1,edge,-along)
+          motion.push(phase,1,edge,monza?-2-along:-along)
         }
         if(thread)indices.push(first-2,first-1,first,first,first-1,first+1)
       }
@@ -128,7 +180,10 @@ function firstRow(variant,track,rain=false,boxSeats=false){
     if(!boxSeats)limb([east,0,-0.097],[east,0.462,-0.098],0.088,0.084,0x46535d)
     const empty=random()<(boxSeats?.194:.096)
     if(!boxSeats)bucket(east,empty)
-    if(empty)continue
+    if(empty){
+      if(!boxSeats)distant?.strip(seatPaint,-.082,[[east,.39,.222],[east,.874,.215]],.29)
+      continue
+    }
     phase=random()*Math.PI*2
     const hair=choose([0x48342b,0x322526,0x232128,0x855445,0xd6ae73]),skin=choose(skins),cloth=choose(shirts)
     const pose=random(),standing=!boxSeats&&pose>0.54,level=standing?0.91:boxSeats?.57:0.54,high=level+0.51+random()*0.093
@@ -136,12 +191,17 @@ function firstRow(variant,track,rain=false,boxSeats=false){
     const jacket=random()<0.11?0x1d2228:cloth,denim=choose([0x232c37,0x1e3858,0x444f57,0x525865])
     const covered=rain&&seat%5===2
     const face=shoulder+random()*0.06-0.03
+    let canopy
     if(rain){
       limb([east,level-.078,.042],[shoulder,high-.033,.078],.266,.234,jacket,8)
       limb([shoulder,high-.074,.068],[face,high+.15,.086],.179,.144,jacket,8)
       limb([face,high+.148,.086],[face,high+.278,.106],.145,.078,jacket,8)
-      if(covered)umbrella(east,high,choose([0x304669,0x324a4e,0xd1c1aa,0x9e3534,0xecc745]))
+      if(covered){
+        canopy=choose([0x304669,0x324a4e,0xd1c1aa,0x9e3534,0xecc745])
+        umbrella(east,high,canopy)
+      }
     }
+    distant?.viewer(east,shoulder,face,level,high,denim,rain?jacket:cloth,skin,cap?cloth:hair,canopy,!covered&&pose>.81)
     limb([east,level-0.035,0.038],[shoulder,high-0.077,0.108],0.176,0.222,jacket,6)
     limb([shoulder,high-0.077,0.108],[shoulder,high+0.008,0.109],0.222,0.104,cloth,6)
     if(random()<0.29){
@@ -201,6 +261,16 @@ function firstRow(variant,track,rain=false,boxSeats=false){
   geometry.setAttribute('gesture',new T.Float32BufferAttribute(motion,4))
   geometry.setIndex(indices);geometry.computeVertexNormals()
   geometry.userData.drawDistance=103;geometry.userData.seats=true;geometry.userData.rain=rain
+  if(middle){
+    const simpler=new T.BufferGeometry()
+    for(const [key,attribute] of Object.entries(geometry.attributes))simpler.setAttribute(key,attribute)
+    simpler.setIndex(middle)
+    simpler.name='monza-spectators-mid'
+    geometry.userData.middle=simpler
+    const silhouette=distant.geometry()
+    geometry.userData.silhouette=silhouette
+    geometry.addEventListener('dispose',()=>{simpler.dispose();silhouette.dispose()})
+  }
   return geometry
 }
 
@@ -224,17 +294,25 @@ function frontSeats(piece,track){
     piece(row,material,point,edge,up,shift,1,1,1,0xffffff,-side*Math.PI/2)
   }
   const material=new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true})
+  const distant=track.id==='IT'?new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true}):null
   const clock={value:0},target={value:new T.Vector4()},field={value:Array.from({length:5},()=>new T.Vector4())},entries={value:0}
+  const wind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize()}
   material.onBeforeCompile=shader=>{
     shader.uniforms.raceTime=clock
     shader.uniforms.raceDriver=target
     shader.uniforms.raceField=field
     shader.uniforms.raceEntries=entries
-    shader.vertexShader=`attribute vec4 gesture;uniform float raceTime;uniform vec4 raceDriver;uniform vec4 raceField[5];uniform int raceEntries;\n`+shader.vertexShader.replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
+    shader.uniforms.raceWind=wind
+    shader.vertexShader=`attribute vec4 gesture;uniform float raceTime;uniform vec4 raceDriver;uniform vec4 raceField[5];uniform int raceEntries;uniform vec2 raceWind;\n`+shader.vertexShader.replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
       mat2 gaze=mat2(1.0);
       float offset=instanceMatrix[3].x*0.8+instanceMatrix[3].z*0.91;
       float phase=fract(gesture.x*0.718+offset*0.267);
-      if(gesture.w>0.0){
+      mat2 flagDirection=mat2(1.0);
+      if(gesture.w< -1.5){
+        vec2 localWind=vec2(dot(normalize(instanceMatrix[0].xz),raceWind),dot(instanceMatrix[2].xz,raceWind));
+        flagDirection=mat2(localWind,vec2(-localWind.y,localWind.x));
+        objectNormal.xz=flagDirection*objectNormal.xz;
+      }else if(gesture.w>0.0){
         vec2 seat=instanceMatrix[3].xz+instanceMatrix[0].xz*gesture.z;
         float lag=0.036+phase*0.144;
         vec2 toCar=raceDriver.xy-seat-raceDriver.zw*lag;
@@ -259,7 +337,15 @@ function frontSeats(piece,track){
       float support=1.0-smoothstep(23.0,86.0,length(raceDriver.xy-instanceMatrix[3].xz-raceDriver.zw*phase*0.3));
       transformed.x+=gesture.y*(0.071+support*0.066)*sin(gesture.x+offset+raceTime*(2.83+gesture.x*0.35));
       transformed.y+=gesture.y*(0.018+support*0.024)*sin(offset+raceTime*(5.1+phase*2.5));
-      if(gesture.w<0.0){
+      if(gesture.w< -1.5){
+        float along=-gesture.w-2.0;
+        float flutter=gesture.x-along*8.5+offset+raceTime*8.4;
+        vec2 rest=along*vec2(.327,.036+.051*sin(along*10.5+gesture.x));
+        vec2 cloth=rest+along*vec2(-.009,.044*sin(flutter+gesture.z*.47));
+        vec2 shift=flagDirection*cloth;
+        transformed.xz+=vec2(shift.x/length(instanceMatrix[0].xz),shift.y)-rest;
+        transformed.y+=along*.021*cos(flutter*.7);
+      }else if(gesture.w<0.0){
         float flutter=gesture.x+gesture.w*8.5+offset+raceTime*8.4;
         transformed.z-=gesture.w*0.044*sin(flutter+gesture.z*0.47);
         transformed.y-=gesture.w*0.021*cos(flutter*0.7);
@@ -278,7 +364,7 @@ function frontSeats(piece,track){
     for(const row of rainRows)row?.dispose()
     for(const row of boxRows)row.dispose()
     boxProxy?.dispose()
-    material.dispose();proxy.dispose()
+    material.dispose();distant?.dispose();proxy.dispose()
   }
   function animate(sim){
     clock.value=sim.clock??0
@@ -295,7 +381,7 @@ function frontSeats(piece,track){
       if(entries.value===field.value.length)break
     }
   }
-  return {place,boxRow,animate,material,proxy,dispose}
+  return {place,boxRow,animate,material,distant,proxy,dispose}
 }
 
 function timingFeed(release){
@@ -803,12 +889,20 @@ function terraceBanner(cloth,wet){
   const columns=28,rows=6,geometry=new T.PlaneGeometry(1,1.21,columns,rows)
   const {position,normal}=geometry.attributes
   const groups=[]
+  const speed=Math.hypot(rainfallWind.east,rainfallWind.south)||1
+  const windEast=rainfallWind.east/speed,windSouth=rainfallWind.south/speed
   position.setUsage(T.DynamicDrawUsage);normal.setUsage(T.DynamicDrawUsage)
   geometry.userData.terraceBanner=true
   geometry.userData.drawDistance=246
   geometry.userData.bindBanners=mesh=>{
     mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
-    groups.push({mesh,rest:mesh.instanceMatrix.array.slice()})
+    const rest=mesh.instanceMatrix.array.slice(),pressure=new Float32Array(mesh.count)
+    for(let index=0;index<mesh.count;index++){
+      const start=index*16,east=rest[start+8],south=rest[start+10]
+      const exposure=(east*windEast+south*windSouth)/Math.hypot(east,south)
+      pressure[index]=.75+.29*exposure+.09*exposure**2
+    }
+    groups.push({mesh,rest,pressure})
   }
   const updateFlags=cloth.wind
   let previous=-1
@@ -826,12 +920,12 @@ function terraceBanner(cloth,wet){
       position.setXYZ(index,across-.5,.605-1.21*drop-sag+billow*.24,.036*drop*(1+fold)+billow)
     }
     position.needsUpdate=true;geometry.computeVertexNormals()
-    for(const {mesh,rest} of groups){
+    for(const {mesh,rest,pressure} of groups){
       if(!mesh.visible)continue
       const current=mesh.instanceMatrix.array
       for(let start=0;start<rest.length;start+=16){
-        const phase=rest[start+12]*.131+rest[start+14]*.209
-        const angle=breeze*(.036+.033*Math.sin(phase-clock*3.19))
+        const phase=(rest[start+12]*windEast+rest[start+14]*windSouth)*.237
+        const angle=pressure[start/16]*breeze*(.036+.033*Math.sin(phase-clock*3.19))
         const sine=Math.sin(angle),cosine=Math.cos(angle)
         const east=rest[start+8],south=rest[start+10],depth=Math.hypot(east,south)
         current[start+4]=-east*sine/depth
@@ -2654,11 +2748,14 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       block(point,shift(center),platform+.087-rung*.305,entry,.787,.046,.089,rung?nickel:amber)
     }
   }
-  function terrace(point,side,index,count,number,title,rows,bay=terraceSpan){
+  function terraceSupport(){
     if(!support){
       support=new T.BoxGeometry()
       support.userData.terraceSupport=true
     }
+  }
+  function terrace(point,side,index,count,number,title,rows,bay=terraceSpan){
+    terraceSupport()
     const stepped=!point.ramp&&Math.abs(point.grade)*bay>0.19
     if(stepped)point=Object.assign(point.clone(),point,{grade:0})
     const shift=dist=>side*(wall+dist),back=2.97+rows*0.83,highest=2.12+rows*0.46
@@ -2667,6 +2764,8 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     const deck=austin&&(number===12||number===15)&&!accessibleSections.has(number)
     const access=(track.id==='US9'||track.id==='US5'&&number!=='I')&&index===count-1
     const aisle=deck||access||index%4===3&&track.id!=='US9',beamSpan=bay/2
+    const railStart=2.407,railEnd=back-.281
+    const handHeight=across=>3.12+(across-railStart)*(highest+1.02-3.12)/(railEnd-railStart)
     if(deck){
       accessibleSections.add(number)
       viewingDeck(point,shift,back,highest,beamSpan)
@@ -2679,6 +2778,17 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     const groupNumber=number===8?6:number===24?23:number
     const stage=italianEnd&&index===0||mediaDeck?{...point,grade:0,terraceGroup:`monza-terrace-${groupNumber}`}:null
     const floorPoint=mediaDeck?{...point,grade:0}:null
+    const railing=monza?{...point,grade:0}:null
+    if(railing){
+      block(railing,shift(railStart),3.12,0,.078,.085,bay+.013,nickel)
+      block(railing,shift(railStart),2.62,0,.058,.052,bay+.013,nickel)
+      const posts=detail?6:3
+      for(let index=0;index<posts;index++){
+        const along=bay*((index+.5)/posts-.5)
+        block(railing,shift(2.46),2.486,along,.093,1.334,.092,slate)
+        if(detail)block(railing,shift(2.478),1.944,along,.151,.128,.189,nickel)
+      }
+    }
     if(italianEnd){
       const green=0x16483b,scarlet=0xb72a23,face=number===18?0x242f32:number===23?0x9e3028:green
       block(point,shift(2.559),.33,0,.253,3.317,bay+.02,green)
@@ -2851,13 +2961,20 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       const east=shift(2.91+row*0.83),height=2.12+row*0.46
       const landing=deck&&row>=rows-3,span=landing?1.7:bay
       block(point,east,height,(span-bay)/2,0.839,0.136,span,stone)
-      block(point,east+side*0.36,height+0.23,(span-bay)/2,0.091,0.46,span,seat)
       const central=aisle?1.65:0
+      const gap=monza?central:0
+      block(point,east+side*0.36,height+0.23,(span-bay+gap)/2,0.091,0.46,span-gap,seat)
       if(aisle){
         const lane=.85-beamSpan
         block(point,east+side*.177,height+.181,lane,.398,.231,1.43,0xb3b2ab)
         for(const step of [0,1])block(point,east+side*(step*.394-.371),height+.076+step*.23,lane,.067,.014,1.42,0xf4c352)
-        if(row%3===0||row===rows-1)for(const edge of [.143,1.57])block(point,east,height+.638,edge-beamSpan,.059,1.14,.057,nickel)
+        if(row%3===0||row===rows-1)for(const edge of [.143,1.57]){
+          const lane=edge-beamSpan
+          if(railing){
+            const base=height+.046,top=handHeight(2.91+row*.83)-point.grade*lane
+            block(point,east,(base+top)/2,lane,.059,top-base,.057,nickel)
+          }else block(point,east,height+.638,lane,.059,1.14,.057,nickel)
+        }
       }
       if(landing)continue
       if(row===0)fans.place(point,east,height+0.062,bay-central-0.38,side,central/2,exposed)
@@ -2865,7 +2982,8 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     }
     if(aisle)for(const edge of [.143,1.57]){
       const lane=edge-beamSpan
-      beam(point,[shift(2.73),3.18,lane],[shift(back-.38),highest+1.012,lane],.066,ivory)
+      if(railing)beam(railing,[shift(railStart),3.12,lane],[shift(railEnd),highest+1.02,lane],.066,ivory)
+      else beam(point,[shift(2.73),3.18,lane],[shift(back-.38),highest+1.012,lane],.066,ivory)
     }
       if(track.id==='US5'||track.id==='US6'||track.id==='US4'||track.id==='US8'||track.id==='US9'){
         const blue=track.id==='US5'?0x346b9a:0x374965
@@ -2925,24 +3043,59 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         for(const end of [-1,1])block(point,shift(back+.21),highest+2.06+end*.41,0,.035,.15,bay*.83,paint)
       }
     }
+    if(railing){
+      block(railing,shift(back-.047),highest-.465,0,.869,.136,bay,stone)
+      block(railing,shift(back+.327),highest-.288,0,.122,.209,bay,slate)
+      if(index%4===1){
+        const along=.284-beamSpan
+        block(railing,shift(back-.28),highest-.33,along,.361,.134,.424,slate)
+        piece(post,structure,railing,shift(back-.28),highest-.057,along,.163,.431,.163,nickel)
+        if(detail)for(const cross of [-.137,.137])for(const end of [-.16,.16]){
+          block(railing,shift(back-.28+cross),highest-.236,along+end,.047,.059,.046,nickel)
+        }
+      }
+    }
     for(const height of [0,0.52,1.02]){
-      block(point,shift(2.37),height+2.1,0,0.061,0.059,bay,ivory)
+      if(!railing)block(point,shift(2.37),height+2.1,0,0.061,0.059,bay,ivory)
       if(deck){
         for(const end of [-1,1]){
           const span=beamSpan-.96-end*.85
           block(point,shift(back-.281),height+highest,end*(beamSpan-span/2),.053,.071,span,ivory)
         }
-      }else block(point,shift(back-0.281),height+highest,0,0.053,0.071,bay,ivory)
+      }else block(railing??point,shift(back-0.281),height+highest,0,0.053,0.071,bay,ivory)
     }
     for(let upright=-2;upright<2;upright++){
-      block(point,shift(2.37),2.61,upright*bay/4,0.064,1.17,0.064,ivory)
-      if(!deck||upright!==0)block(point,shift(back-0.281),highest+0.51,upright*bay/4,0.067,1.21,0.054,ivory)
+      if(railing)block(railing,shift(back-.281),highest+.343,upright*bay/4,.067,1.497,.054,ivory)
+      else{
+        block(point,shift(2.37),2.61,upright*bay/4,0.064,1.17,0.064,ivory)
+        if(!deck||upright!==0)block(point,shift(back-0.281),highest+0.51,upright*bay/4,0.067,1.21,0.054,ivory)
+      }
     }
     for(const end of [-1,1]){
       if(!stepped&&index!==(end===-1?0:count-1))continue
       const along=end*(beamSpan-0.062)
-      for(const rise of [0.54,1.04])beam(point,[shift(2.37),rise+2.14,along],[shift(back-0.28),rise+highest,along],0.071,nickel)
-      for(let row=0;row<rows;row+=2)block(point,shift(2.71+row*0.83),2.77+0.46*row,along,0.068,1.23,0.063,ivory)
+      if(railing){
+        for(const rise of [0,.5])beam(railing,[shift(railStart),3.12-rise,along],[shift(railEnd),highest+1.02-rise,along],.071,nickel)
+        const span=railEnd-railStart,drop=highest-2.1,length=Math.hypot(span,drop),pitch=side*Math.atan2(drop,span)
+        const center=shift((railStart+railEnd)*.5),level=handHeight((railStart+railEnd)*.5)
+        const facing=along-end*.053,trim=exitStand?number===18?0x2b5348:0x922c2a:slate
+        block(railing,center,level-.787,facing,length,.298,.054,trim,pitch)
+        if(detail){
+          block(railing,center,level-.915,facing,length,.051,.061,nickel,pitch)
+          for(const flank of [-1,1]){
+            const across=(railStart+railEnd)*.5+flank*(span*.5-.124)
+            block(railing,shift(across),handHeight(across)-.513,along,.068,1.035,.063,ivory)
+          }
+        }
+        for(let row=0;row<rows;row+=2){
+          const across=2.71+row*.83,base=2.166+.46*row,top=handHeight(across)-point.grade*along
+          block(point,shift(across),(base+top)/2,along,.068,top-base,.063,ivory)
+          if(detail)block(railing,shift(across),handHeight(across)-.787,along,.102,.109,.217,nickel,pitch)
+        }
+      }else{
+        for(const rise of [0.54,1.04])beam(point,[shift(2.37),rise+2.14,along],[shift(back-0.28),rise+highest,along],0.071,nickel)
+        for(let row=0;row<rows;row+=2)block(point,shift(2.71+row*0.83),2.77+0.46*row,along,0.068,1.23,0.063,ivory)
+      }
       if(stepped){
         block(point,shift((back+2.61)/2),highest/2+0.16,along,inclinedLength,1.32,0.093,slate,side*Math.atan2(highest-2.01,back-2.61))
         for(const offset of [2.74,back]){
@@ -3042,18 +3195,21 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         terraces.set(panelKey,board(label?label+'   '+title:title,subtitle))
       }
       const panelWidth=Math.min(9.44,bay-.21)
-      block(point,shift(2.28),2.51,0,0.127,1.11,panelWidth,slate)
+      block(railing??point,shift(monza?2.33:2.28),2.51,0,monza?.214:.127,1.11,panelWidth,slate)
       decal(point,shift(2.19),2.51,0,panelWidth-.08,1.04,terraces.get(panelKey),side)
       if(italianEnd&&index===0)piece(lampPlane,terraces.get(panelKey),stage,shift(standSignDepth),standSignLevel,-beamSpan-.486,7.97,1.94,1,ivory)
       if(spa&&number===3)decal(point,shift(1.276),highest+5.572,0,panelWidth-.08,.899,terraces.get(panelKey),side)
     }else{
       const width=index%3===0?5.47:3.69
-      if(banner){
-        const rail={...point,grade:0}
-        const tension=.65+.35*Math.abs(Math.sin(number*1.618+index*2.38))
-        piece(banner,cloth.material,rail,shift(2.295),2.515,0,width,1,tension,ivory,-side*Math.PI/2)
-        for(const end of [-1,1])block(rail,shift(2.334),3.12,end*width*.5,.128,.091,.067,black)
-      }else if(monza||imola||spa||lemans||track.id==='IT3'){
+      if(monza){
+        if(banner){
+          const tension=.65+.35*Math.abs(Math.sin(number*1.618+index*2.38))
+          piece(banner,cloth.material,railing,shift(2.295),2.515,0,width,1,tension,ivory,-side*Math.PI/2)
+        }else{
+          for(const [part,tint] of [0x008553,ivory,rosso].entries())block(railing,shift(2.295),2.515,(part-1)*width/3,.075,1.21,width/3,tint)
+        }
+        for(const end of [-1,1])block(railing,shift(2.334),3.12,end*width*.5,.128,.091,.067,black)
+      }else if(imola||spa||lemans||track.id==='IT3'){
         const stripes=spa?[black,0xfcca27,rosso]:[lemans?0x203c82:0x008553,ivory,rosso]
         for(const [part,shade] of stripes.entries())block(point,shift(2.29),2.39,(part-1)*width/3,0.075,1.21,width/3,shade)
       }else if(suzuka){
@@ -3065,7 +3221,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         decal(point,shift(2.29),2.39,0,2.88*1.21/cloth.height,1.21,cloth.material,side)
       }
     }
-    if(index%4===1)flag(point,shift(back-0.28),highest+(covered?4.09:0),-beamSpan,5.63)
+    if(index%4===1)flag(railing??point,shift(back-0.28),highest+(covered?4.09:0),(railing?.284:0)-beamSpan,5.63)
   }
   function auxiliaryRoom(point,front,center,width,office){
     const purpose=garageUse(office)
@@ -3987,6 +4143,47 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     camera(point,center-3.65,25.83,-4.02,-1)
   }
   function marshals(point,side){
+    if(monza){
+      terraceSupport()
+      const edge=distance=>side*(wall+distance)
+      const fixture=(distance,level,along,width,height,span,color,casts=false)=>block(point,edge(distance),level,along,width,height,span,color,0,0,casts)
+      fixture(3.31,2.196,0,2.996,.228,3.324,stone,true)
+      fixture(3.31,4.552,0,3.29,.164,3.659,rosso,true)
+      for(const end of [-1,1])fixture(4.52,3.39,end*1.005,.091,2.16,1.11,slate)
+      fixture(4.52,4.381,0,.091,.178,.908,slate)
+      fixture(1.968,2.796,0,.069,.966,3.122,slate)
+      fixture(1.942,3.31,0,.114,.076,3.218,ivory)
+      for(const end of [-1,1]){
+        const along=end*1.531
+        for(const distance of [1.968,4.52]){
+          piece(support,structure,point,edge(distance),1.231,along,.204,6.478,.209,nickel)
+          fixture(distance,2.008,along,.323,.152,.326,slate)
+        }
+        fixture(3.251,2.61,along,2.546,.59,.07,slate)
+        for(const height of [3.31,4.442])fixture(3.251,height,along,2.547,.091,.123,ivory)
+        if(detail){
+          beam(point,[edge(1.968),.73,along],[edge(4.52),1.998,along],.067,slate)
+          beam(point,[edge(4.52),.73,along],[edge(1.968),1.998,along],.067,slate)
+          fixture(3.251,3.098,along,2.54,.055,.061,nickel)
+          fixture(3.251,2.728,along+end*.051,2.454,.09,.036,rosso)
+        }
+      }
+      for(const [band,paint] of [0x097353,ivory,rosso].entries())fixture(1.923,2.984,(band-1)*.976,.028,.193,.976,paint)
+      if(detail){
+        fixture(3.989,2.729,.819,.752,.838,.902,black)
+        for(const height of [2.35,3.12])fixture(3.989,height,.819,.788,.056,.921,nickel)
+        fixture(4.252,4.986,1.283,.057,.884,.058,slate)
+        fixture(4.252,4.654,1.283,.183,.116,.191,nickel)
+        for(let row=0;row<7;row++)fixture(4.973,2.196-row*.299,0,.113,.042,.619,nickel)
+        for(const end of [-1,1]){
+          fixture(4.973,1.751,.308*end,.061,3.172,.061,ivory)
+          fixture(4.881,2.196,.308*end,.264,.071,.071,slate)
+          fixture(4.741,3.291,.348*end,.533,.071,.224,slate)
+        }
+      }
+      for(const shift of [-.65,.67])person(point,edge(2.576),2.314,shift,-side,0xe86126,shift<0?0:2)
+      return
+    }
     for(const shift of [-0.65,0.67])person(point,side*(wall+2.22),2.31,shift,-side,0xe86126,shift<0?0:2)
   }
   function screen(sim){

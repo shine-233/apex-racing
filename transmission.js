@@ -54,16 +54,23 @@ const eightSpeedGears={
 }
 const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
 const rallyDiffs={
-  40:{nominal:0.5,center:0,front:0.56,rear:0.68,coast:0.34,preload:0.76},
-  41:{nominal:0.5,center:0.21,front:0.66,rear:0.74,coast:0.32,preload:0.84,active:true},
-  42:{nominal:0.5,center:0.12,front:0.34,rear:0.61,coast:0.28,preload:0.48},
-  43:{nominal:0.45,center:0.16,front:0.4,rear:0.9,coast:0.4,preload:0.58}
+  40:{nominal:0.5,center:0,front:0.56,rear:0.68,coast:0.34,preload:0.76,release:0.12},
+  41:{nominal:0.5,center:0.21,front:0.66,rear:0.74,coast:0.32,preload:0.84,active:true,release:0.16},
+  42:{nominal:0.5,center:0.12,front:0.34,rear:0.61,coast:0.28,preload:0.48,release:0.42},
+  43:{nominal:0.45,center:0.16,front:0.4,rear:0.9,coast:0.4,preload:0.58,release:0.36}
 }
 
 export function drivenSlip(wheel){
   const direction=wheel.hubSpeed<0?-1:1
   const excess=Math.max(0,direction*(wheel.slipRatio??0)-0.06)
   return Math.max(0,direction*(wheel.overspeed??0))+excess*6
+}
+
+export function rearCoupling(setup,hand){
+  if(!setup.rallyDiff||!hand)return 1
+  const {release}=setup.rallyDiff
+  const travel=clamp((hand-release)/(0.8-release))
+  return 1-travel*travel*(3-2*travel)
 }
 
 export function prototypeFrontDrive(speed,id){

@@ -8,6 +8,7 @@ async function capture(page,spec,mobile){
   assert.ok(info)
   if(pan==='8')assert.ok(info.contrast>60&&info.changed>.12,JSON.stringify(info))
   if(track==='US9'){
+    assert.equal(info.landmarkOaks,3)
     assert.ok(info.seam<.001,JSON.stringify(info))
     assert.ok(info.trimmed>0,JSON.stringify(info))
   }
@@ -36,6 +37,7 @@ async function withDeadline(page,spec,operation){
 }
 async function run(){
   const entry=fs.readFileSync('main.js','utf8')+`
+  import {corkscrewOaks,woodlandClearance} from './woodland.js'
   window.inspection=(location,distance,pan,wet)=>{
     if(photographing)photoMode(false)
     if(sim)garage()
@@ -145,6 +147,11 @@ async function run(){
       const available=scene.userData.woodlandClearance
       if(available){
         stats.trees=0;stats.minGap=Infinity
+        const openSite=location==='US9'?woodlandClearance(sim.path):null
+        const landmarks=openSite?corkscrewOaks.map(oak=>{
+          const row=sim.path.get(Math.round(oak.station/sim.path.step))
+          return {east:row.x-oak.offset*row.rx,south:row.z-oak.offset*row.rz,found:false}
+        }):[]
         scene.traverse(mesh=>{
           if(!mesh.isInstancedMesh||!mesh.geometry.userData.crownRadius)return
           const matrix=mesh.matrix.clone()
@@ -152,10 +159,13 @@ async function run(){
             mesh.getMatrixAt(index,matrix)
             const frame=matrix.elements,width=Math.hypot(frame[0],frame[1],frame[2])
             const radius=width*mesh.geometry.userData.crownRadius
-            const margin=available(frame[12],frame[14])-radius
+            const target=landmarks.find(oak=>!oak.found&&Math.hypot(oak.east-frame[12],oak.south-frame[14])<.0001)
+            if(target)target.found=true
+            const margin=(target?openSite:available)(frame[12],frame[14])-radius
             stats.minGap=Math.min(stats.minGap,margin);stats.trees++
           }
         })
+        stats.landmarkOaks=landmarks.filter(oak=>oak.found).length
       }
       resolve(stats)
       }catch(error){reject(new Error(location+' '+distance+' view '+pan+': '+error.message))}

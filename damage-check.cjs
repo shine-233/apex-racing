@@ -3,16 +3,27 @@ const assert=require('node:assert/strict')
 async function tyreContacts(cars){
   const {route,tracks}=await import('./catalog.js')
   const {Drive}=await import('./drive.js')
+  const {footprint}=await import('./tyres.js')
   const path=route(tracks.find(track=>track.id==='IT'))
   let tested=0,prints=0
-  function impact(car,side,gap,spin=30,damage=true,rise=0){
+  function impact(car,side,gap,{spin=30,damage=true,rise=0,steer=0,dirty=false,yaw=0,deflate=false,pitch=0,roll=0,bump=0,lat=8}={}){
     const sim=new Drive(path,car,{race:true,wet:false,damage})
     sim.rivals.length=1
     const rival=sim.rivals[0]
     sim.traffic=[rival,sim.player]
     Object.assign(rival,{distance:gap,side:side*(car.width-.04),speed:24,plan:2,target:side*car.width})
-    Object.assign(sim,{clock:1,speed:30,lat:side*8})
-    for(const wheel of sim.wheels){wheel.rimSpeed=spin;wheel.bumpVelocity=rise}
+    Object.assign(sim,{clock:1,speed:30,lat:side*lat,pitch,roll})
+    sim.yaw+=side*yaw
+    for(const wheel of sim.wheels){
+      wheel.rimSpeed=spin;wheel.bumpVelocity=rise;wheel.steer=steer
+      if(wheel.side===side)wheel.bump=bump
+      if(dirty&&wheel.side===side){wheel.dirt=.74;wheel.water=.5}
+      if(deflate&&wheel.side===side){
+        wheel.leakRate=.01
+        wheel.lostCharge=.8*wheel.pressureKPa/(wheel.gasTemp+273.15)
+        footprint(wheel)
+      }
+    }
     sim.updateOpponents(1/120)
     const first=sim.damage.contact,second=rival.damage.contact
     assert(first&&second,car.name+' missing paired side impact')
@@ -38,13 +49,37 @@ async function tyreContacts(cars){
           prints++
         }
       }
-      assert(!impact(car,side,offset,0)[1].rubber,car.name+' locked player wheel marked a rival')
-      assert(!impact(car,side,offset,30,false).some(hit=>hit.rubber),car.name+' tyre mark with damage off')
-      impact(car,side,0,30,true,1.24*side)
+      const straight=impact(car,side,-offset)[1].rubber
+      assert(straight,car.name+' rolling player wheel missed rival door')
+      const gentle=impact(car,side,-offset,{lat:5.2})[1].rubber
+      assert(gentle.depth<straight.depth&&gentle.depth>=-.12&&straight.depth<=.23,car.name+' tyre contact depth ignored impact speed')
+      const dirty=impact(car,side,-offset,{dirty:true})[1].rubber
+      assert(dirty.dirt===.74&&dirty.water===.7&&!straight.water&&!straight.dirt,car.name+' tyre contamination transferred from wrong side')
+      const flat=impact(car,side,-offset,{deflate:true})[1].rubber
+      assert(flat.radius<straight.radius&&flat.height<straight.height,car.name+' tyre print ignored reduced rolling radius')
+      assert(Math.abs((flat.height-straight.height)-(flat.radius-straight.radius))<1e-9,car.name+' tyre print drifted off the road plane')
+      const level=impact(car,side,offset)[0].rubber
+      for(const pitch of [-.025,.025]){
+        const pitched=impact(car,side,offset,{pitch})[0].rubber
+        assert(Math.abs(pitched.height-level.height+pitch*level.forward)<1e-9,car.name+' tyre print pitch used the collision midpoint')
+        const tilted=impact(car,side,offset,{roll:pitch})[0].rubber
+        assert(Math.abs(tilted.height-level.height+pitch*side*car.width*.5)<1e-9,car.name+' tyre print did not follow door roll')
+        assert((tilted.upBias-level.upBias)*side*pitch<0,car.name+' tyre contact arc tilted towards the wrong side')
+        const raised=impact(car,side,-offset,{bump:pitch})[1].rubber
+        assert(Math.abs(raised.height-straight.height-pitch)<1e-9,car.name+' tyre print did not track wheel motion')
+      }
+      assert(!impact(car,side,-offset,{spin:0})[1].rubber,car.name+' locked player wheel marked a rival')
+      assert(!impact(car,side,-offset,{damage:false}).some(hit=>hit.rubber),car.name+' tyre mark with damage off')
+      assert(!impact(car,side,-offset,{yaw:.53}).some(hit=>hit.rubber),car.name+' tyre mark on an oblique collision')
+      impact(car,side,0,{rise:1.24*side})
+      const outward=impact(car,side,-offset,{steer:.12*side})[1].rubber
+      const inward=impact(car,side,-offset,{steer:-.12*side})[1].rubber
+      assert(outward.forward<straight.forward&&straight.forward<inward.forward,car.name+' tyre shoulder projection reversed')
+      assert(outward.foreBias>0&&inward.foreBias<0,car.name+' tyre pressure did not follow steering')
     }
     assert(prints>before,car.name+' rotating wheel produced no tyre marks')
   }
-  console.log('Checked',tested,'side contacts,',prints,'tyre marks, wheel lock, disabled damage and heave for',cars.length,'cars')
+  console.log('Checked',tested,'side contacts,',prints,'tyre marks, steering, contamination, pressure loss, wheel lock, disabled damage and heave for',cars.length,'cars')
 }
 
 async function snapshots(cars){
@@ -1114,7 +1149,8 @@ async function check(){
       scene.remove(rig.root);damage.restore();dispose(rig.root)
       return {count,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
-    window.captureRubber=()=>{
+    window.captureRubber=(mode='rubber')=>{
+      const multiple=mode==='rubber-pair',depth=mode==='rubber-depth'
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
       const sim=new Drive(path,car,{race:true,wet:false})
       sim.rivals.length=1
@@ -1127,20 +1163,26 @@ async function check(){
       if(!contact?.rubber)throw Error('Missing tyre contact on the player door')
       const image=document.createElement('canvas'),context=image.getContext('2d')
       const width=720,height=450
-      image.width=width*2;image.height=height
+      image.width=width*2;image.height=height*2
       renderer.setSize(width,height,false)
       camera.position.set(2.39,.61,-.23);camera.lookAt(.94,.46,-.21)
       scene.add(rig.root)
-      for(let column=0;column<2;column++){
-        const impact={...contact,rubber:column?contact.rubber:null}
-        damage.dent({...sim.damage,contact:impact},sim)
+      const first=contact.rubber,second={...first,forward:first.forward-.47,dirt:.77,foreBias:-.043}
+      const depths=[[null],[{...first,depth:.094}],[first],[{...first,depth:.23}]]
+      const variants=depth?depths:multiple?[[null],[first],[second],[first,second]]:[[null],[first],[{...first,dirt:.94}],[{...first,foreBias:.27}]]
+      for(const [index,marks] of variants.entries()){
+        if(multiple&&index)damage.restore()
+        for(const rubber of marks){
+          const impact={...contact,rubber}
+          damage.dent({...sim.damage,contact:impact},sim)
+        }
         renderer.render(scene,camera)
-        context.drawImage(renderer.domElement,column*width,0)
+        context.drawImage(renderer.domElement,index%2*width,Math.floor(index/2)*height)
       }
-      const pixels=column=>context.getImageData(column*width,0,width,height).data
-      const count=changedPixels(pixels(0),pixels(1))
+      const pixels=index=>context.getImageData(index%2*width,Math.floor(index/2)*height,width,height).data
+      const reference=pixels(depth?0:multiple?3:1),counts=(depth?[1,2,3]:multiple?[0,1,2]:[0,2,3]).map(index=>changedPixels(pixels(index),reference))
       scene.remove(rig.root);damage.restore();dispose(rig.root)
-      return {count,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
+      return {counts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
     window.captureTransfer=(heavy=false,multiple=false)=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
@@ -1460,14 +1502,17 @@ async function check(){
         console.log(mode,'substrate pixels',count)
         assert(count>=100)
       }
-      if(process.argv.includes('--rubber')){
-        const {image,count}=await page.evaluate(()=>window.captureRubber())
+      const tyreModes=['rubber','rubber-pair','rubber-depth'].filter(mode=>process.argv.includes('--'+mode))
+      for(const mode of tyreModes){
+        const {image,counts}=await page.evaluate(mode=>window.captureRubber(mode),mode)
         assert.deepEqual(errors,[])
-        require('node:fs').writeFileSync('damage-rubber.jpg',Buffer.from(image,'base64'))
-        console.log('Tyre imprint pixels',count)
-        assert(count>100)
-        return
+        require('node:fs').writeFileSync('damage-'+mode+'.jpg',Buffer.from(image,'base64'))
+        console.log(mode,'changed tyre print pixels',counts)
+        assert(counts.every(count=>count>100))
+        if(mode==='rubber-pair')assert(counts[0]>Math.max(counts[1],counts[2]))
+        if(mode==='rubber-depth')assert(counts[0]<counts[1]&&counts[1]<counts[2])
       }
+      if(tyreModes.length)return
       if(process.argv.includes('--transfer')||process.argv.includes('--chips')||process.argv.includes('--layers')){
         const heavy=process.argv.includes('--chips'),multiple=process.argv.includes('--layers')
         const image=await page.evaluate(options=>window.captureTransfer(...options),[heavy,multiple])

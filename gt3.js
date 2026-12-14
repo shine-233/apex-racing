@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {beginSteering,carbonPanels,coachTools,mirrorMount,roadScreen,sillTray,windscreenArms} from './coachkit.js'
+import {beginSteering,carbonPanels,coachTools,honeycomb,mirrorMount,roadScreen,sillTray,socketScrew,windscreenArms} from './coachkit.js'
 import {bell,cabinDepth,clamp,ease,hood,mix,rearJoint,rearPost,section,stations,widthAt} from './gt3-profile.js'
 
 const tau=2*Math.PI
@@ -104,9 +104,11 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     return make(new T.TubeGeometry(path,count,size,low?4:size<0.005?5:8,false),material)
   }
   const oval=(material,position,size)=>{
-    const ball=make(new T.SphereGeometry(1,low?10:24,low?6:14),material)
+    const small=Math.max(...size)<=.008
+    const ball=make(new T.SphereGeometry(1,low?10:small?16:24,low?6:small?8:14),material)
     ball.position.set(...position);ball.scale.set(...size);return ball
   }
+  const fastener=socketScrew(patch,aluminum,graphite,black)
   function slab(material,position,size){
     const mesh=make(new T.BoxGeometry(...size),material);mesh.position.set(...position);return mesh
   }
@@ -185,12 +187,13 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     roadScreen(frame,crown,1.546,0.741,true)
   }
   for(const side of [-1,1]){
-    if(low)patch(paint,206,58,(along,across)=>top(side,mix(front,rear,along),1-(1-across)**1.82))
+    if(low)patch(paint,206,58,(along,across)=>top(side,mix(front,rear,along),1-(1-across)**1.82)).name='gt3-deck'
     else for(const [start,end,inside] of [[front,cowl,false],[cowl,shelf,true],[shelf,rear,false]]){
-      patch(paint,Math.ceil(52*(end-start)),inside?28:58,(along,across)=>{
+      const panel=patch(paint,Math.ceil(52*(end-start)),inside?28:58,(along,across)=>{
         const depth=mix(start,end,along),inner=inside?beltWidth(depth)/widthAt(depth):0
         return top(side,depth,mix(inner,1,1-(1-across)**1.82))
       })
+      if(end===rear)panel.name='gt3-deck'
     }
     for(const [start,end] of [[front,-axle-arch],[doorStart,doorEnd],[axle+rearArch,rear]]){
       patch(paint,Math.round((end-start)*48),39,(along,ratio)=>{
@@ -248,7 +251,8 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     }
     const roofAreas=[[-1.041,-0.965,black],[-0.965,-0.213,glass],[-0.213,-0.148,black],[-0.148,0.662,touring?paint:graphite],[0.662,0.741,paint],[0.741,1.546,glass],[1.546,1.956,paint]]
     for(const [start,end,material] of roofAreas){
-      patch(material,Math.max(4,Math.round((end-start)*42)),20,(along,ratio)=>crown(side,mix(start,end,along),ratio))
+      const panel=patch(material,Math.max(4,Math.round((end-start)*42)),20,(along,ratio)=>crown(side,mix(start,end,along),ratio))
+      if(end===1.956)panel.name='gt3-backlight-base'
     }
     const post=rearPost
     const openingRatio=(depth,ratio)=>{
@@ -420,7 +424,6 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       const height=mix(bottom(along),upper(along),ratio)
       return face(end,across,height,relief+push)
     }
-    patch(voidMat,21,8,vertex)
     for(const edge of [0,1]){
       line(outline,steps(13,along=>vertex(along,edge,0.002)),0.012,19)
       line(outline,steps(6,ratio=>vertex(edge,ratio,0.002)),0.011,9)
@@ -428,6 +431,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     return vertex
   }
   const central=vent(-1,ratio=>-0.659+ratio*0.047,ratio=>0.659-ratio*0.047,along=>0.137+0.008*Math.sin(Math.PI*along),along=>0.286+0.011*Math.sin(Math.PI*along),0.013,black)
+  patch(voidMat,21,8,central)
   for(const station of [0.341,0.659])line(graphite,steps(12,ratio=>central(station,ratio,0.006)),0.004,14)
   if(!low){
     const columns=64,rows=9,vertices=[],indices=[]
@@ -459,11 +463,27 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   oval(aluminum,cap(1,-2.089,0,0.009),[0.025,0.008,0.033]).rotation.x=-0.377
   oval(amber,cap(1,-2.089,0,0.013),[0.021,0.007,0.027]).rotation.x=-0.377
   if(!low)for(const offsetX of [-0.01,0.01])for(const depth of [-2.098,-2.078])oval(lipstick,cap(Math.sign(offsetX),depth,Math.abs(offsetX),0.02),[0.006,0.003,0.006])
+  const intakeMesh=low?voidMat:honeycomb(touring?56:71)
+  intakeMesh.userData.panelFollower=true
   for(const side of [-1,1]){
     const mouth=vent(-1,ratio=>side*(0.669-0.051*ratio),ratio=>side*(0.969-0.074*ratio**2),along=>0.128+0.008*along,along=>0.315+0.061*along,0.017,black)
-    const scoop=(along,ratio)=>mouth(along,ratio,0.005+0.035*(1-along)**4+0.023*(1-ratio)**5+0.011*ratio**5)
-    patch(black,25,19,scoop)
-    line(graphite,steps(21,ratio=>scoop(0,ratio)),0.008,24)
+    const scoop=(along,ratio,reach)=>{
+      const inset=.059*(1-reach)**1.32
+      const curve=.013+.024*(1-along)**4+.013*(1-ratio)**5-.005*ratio**5
+      return mouth(mix(inset,1-inset,along),mix(inset,1-inset,ratio),mix(-.006,curve,reach))
+    }
+    patch(intakeMesh,25,19,(along,ratio)=>scoop(along,ratio,0)).name='gt-radiator'
+    for(const edge of [0,1]){
+      patch(black,25,6,(along,reach)=>scoop(along,edge,reach)).name='gt-duct-wall'
+      patch(black,6,19,(reach,ratio)=>scoop(edge,ratio,reach)).name='gt-duct-wall'
+      line(graphite,steps(25,along=>scoop(along,edge,1)),.005,26)
+      line(graphite,steps(19,ratio=>scoop(edge,ratio,1)),edge?.005:.008,20)
+      if(!low){
+        patch(black,25,4,(along,reach)=>interpolate(mouth(along,edge),scoop(along,edge,1),reach))
+        patch(black,4,19,(reach,ratio)=>interpolate(mouth(edge,ratio),scoop(edge,ratio,1),reach))
+        for(const row of [.093,.892])fastener(offset(scoop(edge,row,1),0,0,edge?-.005:-.008),[side*.44,0,-1],.0036)
+      }
+    }
     const blinker=(along,ratio,push=0)=>face(-1,side*(0.572+0.322*along+0.024*ratio),0.342+0.027*along+0.025*ratio,0.033+0.008*Math.sin(Math.PI*along)+push)
     patch(lens,25,7,blinker)
     line(black,steps(19,along=>blinker(along,0.854)),0.011,22)
@@ -493,8 +513,8 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       return cap(side,depth,position,correction+elevation)
     }
     const radial=(angle,distance,extra=0)=>headlight(Math.cos(angle)*distance,Math.sin(angle)*distance,0.005-0.024*ease((1-distance)*4.6)+extra)
-    patch(lens,62,21,(along,ratio)=>radial(tau*along,ratio))
-    patch(clearLens,60,18,(along,ratio)=>headlight(Math.cos(tau*along)*ratio,Math.sin(tau*along)*ratio,0.008+0.013*(1-ratio**2)))
+    patch(lens,62,21,(along,ratio)=>radial(tau*along,ratio)).name='gt3-lamp-bed'
+    patch(clearLens,60,18,(along,ratio)=>headlight(Math.cos(tau*along)*ratio,Math.sin(tau*along)*ratio,0.008+0.013*(1-ratio**2))).name='gt3-lamp-cover'
     for(const [ring,material,gauge] of [[1.026,paint,0.006],[0.989,black,0.004],[0.922,aluminum,0.003],[0.758,silver,0.0025]]){
       if(low&&ring<1)continue
       line(material,steps(42,along=>radial(tau*along,ring,0.003)),gauge,51)
@@ -507,17 +527,24 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
         return headlight(east,rise,-0.008+lift)
       }
       patch(aluminum,29,5,diode)
-      patch(white,29,5,(around,ratio)=>diode(around,ratio*0.723,0.0085))
+      patch(white,29,5,(around,ratio)=>diode(around,ratio*0.723,0.0085)).name='gt3-lamp-led'
       line(black,steps(27,around=>diode(around,1)),0.004,29)
       if(!low){
         line(silver,steps(19,around=>diode(around,0.847,0.004)),0.0017,23)
         for(const split of [-0.066,0.066])line(silver,[diode(0.25+split,0.706,0.007),diode(0.75-split,0.706,0.007)],0.0011)
       }
     }
-    const projector=radial(0,0,0.008)
-    oval(black,projector,[0.049,0.012,0.049]).rotation.x=-0.552
-    oval(aluminum,offset(projector,0,0.004,-0.004),[0.04,0.011,0.041]).rotation.x=-0.552
-    oval(lens,offset(projector,0,0.008,-0.009),[0.03,0.011,0.033]).rotation.x=-0.552
+    const projector=(around,radius,lift)=>{
+      const angle=around*tau,east=radius*Math.cos(angle),rise=radius*Math.sin(angle)
+      return headlight(.352*east-.054*rise,.262*rise-.078*east,lift)
+    }
+    const projectorRing=(material,inner,outer,start,finish,fillet=0)=>{
+      patch(material,48,6,(around,ratio)=>projector(around,mix(inner,outer,ratio),mix(start,finish,ratio)+fillet*Math.sin(Math.PI*ratio))).name='gt3-projector-ring'
+    }
+    projectorRing(black,.923,1,.002,-.018,.002)
+    projectorRing(aluminum,.77,.923,.003,.002,.003)
+    projectorRing(graphite,.648,.77,-.003,.003,-.001)
+    patch(lens,48,15,(around,ratio)=>projector(around,.648*ratio,-.003+.016*(1-ratio**2))).name='gt3-projector-glass'
     if(!low){
       for(const slope of [-1,1]){
         const reflector=(across,level)=>headlight((across-0.5)*(0.551+0.384*level),slope*(0.419+0.261*level),-0.009+0.008*level)
@@ -525,7 +552,19 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
         line(aluminum,steps(18,across=>reflector(across,0.866)),0.0028,20)
         for(let rib=1;rib<14;rib++)line(aluminum,steps(8,level=>reflector(rib/14,level)),0.0012,8)
       }
-      line(black,steps(30,along=>headlight(Math.cos(tau*along)*0.298,Math.sin(tau*along)*0.269,-0.001)),0.004,35)
+      for(const [radius,lift] of [[.65,-.003],[.811,.005],[.919,.002]])line(silver,steps(48,along=>projector(along,radius,lift)),.0009,48)
+      for(let tooth=0;tooth<24;tooth++){
+        const angle=tooth/24
+        patch(black,2,3,(along,ratio)=>projector(angle+.014*along,.834+.053*ratio,.0057-.00073*ratio))
+      }
+      for(const quadrant of [-1,1]){
+        const rib=(along,ratio)=>{
+          const radius=.41+.285*ratio,angle=quadrant*.103*(2*along-1)+(quadrant===1?0:Math.PI)
+          return radial(angle,radius,.008+.003*Math.sin(Math.PI*along))
+        }
+        patch(graphite,10,9,rib)
+        line(aluminum,steps(12,along=>rib(along,.613)),.0013,13)
+      }
     }
     gt3Outlets({side,touring,low,patch,line,black,voidMat,graphite})
     line(black,steps(39,along=>{
@@ -613,18 +652,34 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       for(let part=1;part<points.length;part++)line(aluminum,[points[part-1],points[part]],0.0037)
     }
   }
+  const screen=low?voidMat:honeycomb(93,'xz')
+  screen.userData.panelFollower=true
+  const liner=low?graphite:steel(0xffffff,.66,.34)
+  const oxidation=[0x8d8881,0x795942,0x463540,0x2c3748,0x202123,0x131417,0x08090b].map(color=>new T.Color(color))
+  if(!low)liner.vertexColors=true
   for(const side of [-1,1]){
     const pipeX=side*0.069
     const pipe=(around,radius,depth)=>[pipeX+Math.cos(tau*around)*radius,0.19+Math.sin(tau*around)*radius,depth]
     const coating=car.id===60?silver:graphite
     patch(coating,48,6,(around,ratio)=>pipe(around,0.056+0.0018*Math.sin(Math.PI*ratio),2.315-0.061*ratio))
     patch(car.id===60?silver:aluminum,48,8,(around,ratio)=>pipe(around,0.054+0.002*Math.cos(Math.PI*ratio),2.315+0.0023*Math.sin(Math.PI*ratio))).name='outlet-rim'
-    patch(graphite,48,4,(around,ratio)=>pipe(around,0.052-0.003*ratio,2.315-0.008*ratio))
-    patch(voidMat,48,7,(around,ratio)=>pipe(around,0.049-0.003*ratio,2.307-0.016*ratio))
+    const throat=(around,ratio)=>pipe(around,0.052-0.006*ratio-0.0014*Math.sin(Math.PI*ratio),2.315-0.024*ratio)
+    const wall=patch(liner,48,12,throat)
+    wall.name='gt3-outlet-wall'
     patch(voidMat,48,4,(around,ratio)=>pipe(around,0.046*ratio,2.2898+0.0012*ratio)).name='outlet-bore'
     if(!low){
-      line(aluminum,steps(47,around=>pipe(around,0.0578,2.301)),0.0012,49)
-      line(graphite,steps(47,around=>pipe(around,0.0483,2.304)),0.0009,49)
+      const colors=new T.BufferAttribute(new Float32Array(wall.geometry.attributes.position.count*3),3)
+      const tint=new T.Color()
+      for(let row=0;row<=12;row++)for(let column=0;column<=48;column++){
+        const phase=tau*column/48,variation=.027*Math.sin(phase*3)+.015*Math.cos(phase*5)
+        const stage=clamp(row/12+variation)*(oxidation.length-1),index=Math.min(Math.floor(stage),oxidation.length-2)
+        tint.copy(oxidation[index]).lerp(oxidation[index+1],stage-index)
+        colors.setXYZ(row*49+column,tint.r,tint.g,tint.b)
+      }
+      wall.geometry.setAttribute('color',colors)
+      line(aluminum,steps(48,around=>pipe(around,0.0578,2.301)),0.0012,48)
+      line(graphite,steps(48,around=>throat(around,.46)),0.0009,48)
+      line(graphite,steps(6,ratio=>throat(.69,ratio)),.00062,8)
     }
     const floorPanel=(along,ratio)=>{
       const distance=mix(0.176,0.682,ratio)
@@ -703,31 +758,72 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     }
     patch(lipstick,17,5,reflector)
     line(black,steps(12,along=>reflector(along,0)),0.005,15)
+    const grilleWidth=along=>.504-.039*along-.04*along**7
     const exhaustGrille=(across,along,lift=0)=>{
-      const depth=mix(1.686,1.967,along)
-      const width=0.504-0.039*along-0.04*along**7
-      return crown(side,depth,width*across/section(cabinStations,depth,2),0.005+lift)
+      const depth=mix(1.686,1.956,along),lateral=grilleWidth(along)*across
+      const point=crown(side,depth,lateral/section(cabinStations,depth,2))
+      const deck=cap(side,point[2],lateral)
+      const height=cap(side,2*point[2]-deck[2],lateral)[1]
+      point[1]=.5*(height+point[1]+Math.hypot(height-point[1],.009))+.005+lift
+      return point
     }
-    patch(black,26,17,exhaustGrille)
+    patch(screen,26,17,exhaustGrille).name='gt3-deck-screen'
     for(const edge of [0,1])line(graphite,steps(24,across=>exhaustGrille(across,edge,0.004)),0.005,27)
     line(graphite,steps(18,along=>exhaustGrille(1,along,0.004)),0.005,19)
     patch(lens,5,12,(across,along)=>exhaustGrille(0.102*across,along,0.012))
     line(red,steps(15,along=>exhaustGrille(0.043,0.081+0.842*along,0.023)),0.007,17)
-    if(!low){
-      for(let slat=0;slat<9;slat++){
-        const across=0.114+0.098*slat
-        patch(graphite,6,12,(ratio,along)=>exhaustGrille(across+ratio*0.039,along,0.006+0.013*Math.sin(ratio*Math.PI)))
+    for(let slat=0;slat<9;slat++){
+      const clipped=car.id!==60&&slat>=5&&slat<=7
+      const vane=(ratio,span)=>{
+        const along=mix(clipped?.894:.015,.982,span)
+        const taper=.68+.32*Math.sin(Math.PI*span)
+        const center=.073+.048*slat+.003*slat/8-.012*along-.049*along**7*slat/8
+        const angle=mix(-Math.PI/2,Math.PI/2,ratio)
+        const shift=.011*taper*Math.sin(angle)
+        const lift=(clipped?.014:.024)*taper*Math.cos(angle)-.0018
+        return exhaustGrille((center+shift)/grilleWidth(along),along,lift)
       }
+      patch(graphite,10,clipped?6:18,vane).name='gt3-deck-vane'
+      if(!low)for(const end of [0,1])patch(black,10,2,(ratio,height)=>interpolate(interpolate(vane(0,end),vane(1,end),ratio),vane(ratio,end),height))
+    }
+    if(!low){
       for(let strip=0;strip<9;strip++)line(graphite,steps(12,ratio=>crown(side,0.869+strip*0.067,ratio*0.951,0.002)),0.001,15)
     }
   }
+  let wingSeat
   const wing=(level,chord,slope,base,span,moving=false)=>{
     const sectionPoint=(along,around)=>{
       const across=along*2-1,angle=around*tau,depth=0.5-0.5*Math.cos(angle)
       const camber=-0.017*Math.sin(Math.PI*depth)+0.012*across**2
-      return [across*span,level+slope*depth+camber+0.017*Math.sin(angle)*(1-depth*0.74),base+chord*depth+0.035*across**2]
+      const inset=moving?.053*(1-ease((Math.abs(Math.abs(across*span)-.358)-.038)/.036)):0
+      return [across*span,level+slope*depth+camber+0.017*Math.sin(angle)*(1-depth*0.74),base+chord*depth+0.035*across**2+inset*(1-depth)]
     }
-    patch(graphite,40,28,sectionPoint).name=moving?'rs-flap':'gt3-main-wing'
+    if(moving){
+      const stops=[-span,-.432,-.396,-.32,-.284,.284,.32,.396,.432,span]
+      for(const [index,left] of stops.slice(0,-1).entries()){
+        const right=stops[index+1]
+        const width=right-left,divisions=width<.1?6:Math.ceil(width/.043)
+        patch(graphite,divisions,28,(along,around)=>sectionPoint(.5+.5*mix(left,right,along)/span,around)).name='rs-flap'
+      }
+      for(const side of [-1,1]){
+        const sidePlate=(along,rise,push)=>{
+          const root=[side*(.358+push),1.203+.004*rise,2.035]
+          const tip=sectionPoint(.5+.5*root[0]/span,.098+.05*rise)
+          tip[1]-=.002
+          return interpolate(root,tip,along)
+        }
+        for(const edge of [-1,1]){
+          patch(graphite,11,4,(along,rise)=>sidePlate(along,rise,.007*edge)).name='rs-flap-yoke'
+          patch(graphite,11,4,(along,ratio)=>sidePlate(along,(edge+1)/2,.014*(ratio-.5))).name='rs-flap-yoke'
+        }
+      }
+    }else patch(graphite,40,28,sectionPoint).name='gt3-main-wing'
+    if(!moving)wingSeat=(east,depth,lift=0)=>{
+      const lateral=east/span
+      const station=clamp((depth-base-.035*lateral**2)/chord)
+      const around=Math.acos(1-2*station)/tau
+      return offset(sectionPoint((1+lateral)/2,around),0,lift)
+    }
     if(moving)for(const edge of [0,1]){
       patch(graphite,14,3,(along,ratio)=>interpolate(sectionPoint(edge,.5*along),sectionPoint(edge,1-.5*along),ratio)).name='rs-wing-cap'
     }
@@ -747,7 +843,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
         patch(black,26,2,(along,ratio)=>tip(along,edge,(ratio-.5)*.012))
         patch(black,12,2,(along,ratio)=>tip(edge,along,(ratio-.5)*.012))
       }
-      if(!low)for(const along of [.18,.8])oval(aluminum,tip(along,.37,.006),[.003,.004,.004])
+      if(!low)for(const along of [.18,.8])fastener(tip(along,.37,.006),[side,0,0],.004)
     }
     parent.userData.hasRearWing=true
   }else if(touring){
@@ -773,55 +869,71 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     upperWing=parent.children.slice(upperStart)
   }
   if(car.id!==60)for(const side of [-1,1]){
+    const seatDepth=fixedWing?2.043:1.968
+    const seatPoint=wingSeat(.358*side,seatDepth,.011)
     const support=fixedWing?[
       [0.334*side,0.826,1.757],[0.342*side,0.955,1.824],[0.353*side,1.076,1.868],
-      [0.358*side,1.125,1.912],[0.358*side,1.13,1.974],[0.358*side,1.084,2.043]
+      [0.358*side,1.125,1.912],[0.358*side,1.13,1.974],[0.358*side,1.124,seatDepth-.008],seatPoint
     ]:[
       [0.334*side,0.844,1.757],[0.344*side,1.047,1.803],[0.357*side,1.138,1.767],
-      [0.358*side,1.19,1.786],[0.358*side,1.21,1.844],[0.358*side,1.192,1.977]
+      [0.358*side,1.19,1.786],[0.358*side,1.21,1.844],[0.358*side,1.222,seatDepth-.006],seatPoint
     ]
     const profileLine=new T.CatmullRomCurve3(support.map(vec))
     const wingMount=(along,edge,face)=>{
       const point=profileLine.getPoint(along),direction=profileLine.getTangent(along)
       const width=(edge-0.5)*(0.043+0.096*(1-along)**5)
-      return [point.x+face*0.013,point.y-direction.z*width,point.z+direction.y*width]
+      const depth=point.z+direction.y*width
+      const lower=wingSeat(point.x+face*.013,depth,.008)
+      return [point.x+face*0.013,mix(point.y-direction.z*width,lower[1],ease((along-.934)/.066)),depth]
     }
     for(const face of [-1,1]){
-      patch(graphite,45,2,(along,ratio)=>wingMount(along,ratio,face))
+      patch(graphite,45,2,(along,ratio)=>wingMount(along,ratio,face)).name='gt3-swan-neck'
       patch(black,45,2,(along,ratio)=>wingMount(along,face===1?1:0,2*ratio-1))
     }
-    oval(black,[0.335*side,0.898,1.761],[0.06,0.043,0.146])
+    const foot=(around,scale,rise)=>{
+      const signed=value=>Math.sign(value)*Math.abs(value)**.54
+      const angle=tau*around,east=side*(.358+.031*scale*signed(Math.cos(angle)))
+      const depth=seatDepth+(fixedWing?.069:.052)*scale*signed(Math.sin(angle))
+      return wingSeat(east,depth,rise)
+    }
+    patch(graphite,40,6,(around,height)=>foot(around,1-.073*height,mix(-.003,.012,height))).name='gt3-swan-pad'
+    patch(graphite,40,9,(around,ratio)=>foot(around,.927*ratio,.012+.002*(1-ratio**2))).name='gt3-swan-top'
+    if(!low)for(const along of [-1,1])for(const across of [-1,1]){
+      const anchor=wingSeat(side*(.358+.019*across),seatDepth+.035*along,.013)
+      fastener(anchor,[0,1,-.17],.0045)
+    }
+    oval(black,[0.335*side,0.898,1.761],[0.06,0.043,0.146]).name='gt3-wing-foot'
     if(fixedWing){
-      oval(graphite,[.358*side,1.082,2.049],[.026,.016,.077])
       if(!low){
         for(const along of [.17,.39,.61,.83])oval(black,wingMount(.78+along*.15,.45,side),[.003,.0036,.0036])
-        for(const along of [.28,.78])oval(aluminum,wingMount(along,.5,side),[.003,.005,.005])
+        for(const along of [.28,.78])fastener(wingMount(along,.5,side),[side,0,0],.005)
       }
       continue
     }
     const brace=(along,ratio,push=0)=>{
       const height=1.261+0.024*Math.sin(Math.PI*along)-0.011*along
-      return [side*(0.358+push),height+ratio*(0.026+0.013*along)-0.058*(1-along)**4,1.832+along*0.304]
+      const seat=.032*bell((along-.25)/.15)*(1-ratio)
+      return [side*(0.358+push),height+ratio*(0.026+0.013*along)-0.058*(1-along)**4-seat,1.832+along*0.184]
     }
-    for(const edge of [-1,1]){
-      patch(graphite,27,3,(along,ratio)=>brace(along,ratio,edge*0.012))
-      patch(black,27,3,(along,ratio)=>brace(along,edge>0?1:0,0.012*(2*ratio-1)))
+    for(const center of [-.022,.022]){
+      for(const edge of [-1,1]){
+        patch(graphite,27,3,(along,ratio)=>brace(along,ratio,center+edge*.004)).name='rs-fixed-brace'
+        patch(black,27,3,(along,ratio)=>brace(along,edge>0?1:0,center+.008*(ratio-.5))).name='rs-fixed-brace'
+        patch(black,3,3,(rise,span)=>brace(edge>0?1:0,rise,center+.008*(span-.5))).name='rs-fixed-brace'
+      }
+      if(!low)for(const along of [.081,.282,.513,.836])fastener(brace(along,.562,center+Math.sign(center)*.004),[side*Math.sign(center),0,0],.004)
+      line(graphite,[brace(.9,.25,center),[side*(.358+center),1.203,2.035]],.0055).name='rs-fixed-brace'
     }
-    for(const point of [0.081,0.282,0.513,0.836])oval(aluminum,brace(point,0.562,0.013),[0.003,0.004,0.004])
-    for(const offsetX of [-0.021,0.021]){
-      line(graphite,[brace(0.749,0,offsetX*side),[0.358*side+offsetX,1.203,2.035]],0.006)
-      line(graphite,[brace(0.749,0.301),brace(0.749,0.301,offsetX*side)],0.007)
-    }
+    line(graphite,[brace(.045,.37,-.024),brace(.045,.37,.024)],.008)
     line(aluminum,[[0.327*side,1.203,2.035],[0.389*side,1.203,2.035]],0.008).name='rs-wing-pivot'
     for(const offset of [-.021,.021]){
       const east=side*(.358+offset)
       oval(graphite,[east,1.203,2.035],[.008,.014,.014])
       if(!low){
-        oval(aluminum,[east+side*.008,1.203,2.035],[.003,.008,.008])
-        oval(black,[east+side*.01,1.203,2.035],[.002,.003,.003])
+        fastener([east+side*.008,1.203,2.035],[side,0,0],.007)
       }
     }
-    line(graphite,[[0.358*side,1.206,1.89],brace(0.145,0.048)],0.017)
+    line(graphite,[[0.358*side,1.206,1.89],brace(.045,.37)],.012)
     const plate=(along,ratio,push=0)=>{
       const forward=1.795+0.037*ratio**2+0.031*(1-ratio)**3
       return [side*(0.891+push),1.068+0.063*(1-along)**2+(0.219-0.083*(1-along)**2)*ratio+0.035*along, mix(forward,2.252+0.029*ratio,along)]
@@ -834,7 +946,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     }
     if(!low){
       letterwork(lipstick,plate(0.57,0.55,0.012),0.008,[0,0,-side],[0,1,0],[side,0,0])
-      for(const along of [0.157,0.884])for(const ratio of [0.236,0.817])oval(aluminum,plate(along,ratio,0.01),[0.004,0.006,0.006])
+      for(const along of [0.157,0.884])for(const ratio of [0.236,0.817])fastener(plate(along,ratio,0.008),[side,0,0],.006)
     }
   }
   const fixedEnd=axle+arch+0.05,ends=[],bounds=new T.Box3()
@@ -958,7 +1070,8 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
   }
   const mount=(material,point,group)=>{
     const pin=tube(material,0.017,group)
-    pin.position.copy(point);pin.rotation.z=Math.PI/2;pin.scale.y=0.046
+    pin.position.copy(point);pin.rotation.z=Math.PI/2;pin.scale.y=group===actuators?.055:.03
+    pin.name=group===actuators?'rs-wing-bearing':'rs-wing-axle'
   }
   const controls=[]
   for(const side of [-1,1]){
@@ -970,7 +1083,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     link.quaternion.setFromUnitVectors(axis,leverAxis.normalize())
     mount(aluminum,hinge,actuators);mount(aluminum,lever,flap)
     const barrel=tube(lipstick,0.029),sleeve=tube(graphite,0.031),rod=tube(silver,0.011)
-    link.name='rs-wing-link';barrel.name='rs-wing-cylinder';rod.name='rs-wing-rod'
+    link.name='rs-wing-link';barrel.name='rs-wing-cylinder';rod.name='rs-wing-rod';sleeve.name='rs-wing-sleeve'
     const span=new T.Vector3(),length=0.132
     barrel.scale.y=length;sleeve.scale.y=0.008
     controls.push(angle=>{

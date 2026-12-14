@@ -23,7 +23,7 @@
 
 标识为 ZRF 的轮胎在胎侧使用较小的形变系数，失压时的附加鼓包取普通胎的 58%，附加折痕约为普通胎的 34%。向胎冠平滑恢复普通系数，胎面的横向偏移、滚动半径和离地高度仍由物理状态控制。系数用于模拟增强胎壁的外观，未按真实轮胎压力试验校准。
 
-[Lamborghini Revuelto](https://www.lamborghini.com/en-en/models/revuelto) 的 CCB Plus 碳陶盘前 410 × 38、后 390 × 32 毫米，铝制固定卡钳采用前十后四活塞。[Car and Driver 试车](https://www.caranddriver.com/lamborghini/revuelto)配普利司通 Potenza Sport，前 265/35 ZR20 (99Y)，后 345/30 ZR21 (111Y)。轮圈安装宽度按[配置表](https://www.caranddriver.com/lamborghini/revuelto/specs)取前 9.5、后 12 英寸。胎纹保持通用四条主沟。Huayra BC 根据厂商列举的两种配胎选用倍耐力 P Zero Corsa，纹路同样为通用近似。
+[Lamborghini Revuelto](https://www.lamborghini.com/en-en/models/revuelto) 的 CCB Plus 碳陶盘前 410 × 38、后 390 × 32 毫米，铝制固定卡钳采用前十后四活塞。[Car and Driver 试车](https://www.caranddriver.com/lamborghini/revuelto)配普利司通 Potenza Sport，前 265/35 ZR20 (99Y)，后 345/30 ZR21 (111Y)。轮圈安装宽度按[配置表](https://www.caranddriver.com/lamborghini/revuelto/specs)取前 9.5、后 12 英寸。胎纹参考[普利司通系列展示图](https://www.bridgestonetire.com/content/dam/bridgestone/consumer/bst/tires/models/potenza-sport/PotenzaSport_60_Hr.jpg)，四道主沟由内向外的沟底宽度约为 8、9、9、7.5 毫米。每圈 60 条外肩长槽之间穿插 60 条折角短槽，中央三条胎肋上带有短细槽。照片未注明配套车型，沟宽与槽数均为估算。Huayra BC 根据厂商列举的两种配胎选用倍耐力 P Zero Corsa。
 
 [2024 Porsche 911 GT3 Touring 配置](https://www.caranddriver.com/porsche/911-gt3-gt3-rs/specs/2024/porsche_911-gt3-gt3-rs_porsche-gt3-touring_2024)列出 20 × 9.5 英寸与 21 × 12 英寸锻造铝合金轮圈。[保时捷澳洲 992.1 GT3 技术说明](https://newsroom.porsche.com/en_AU/2021/products/porsche-911-gt3-product-highlights-25719.html)确认前 255/35 ZR20、后 315/30 ZR21，红色卡钳前六后四活塞，前 408、后 380 毫米制动盘，前盘使用锥形凹孔。程序对后盘也沿用锥形凹孔。轮辐分叉位置、锁帽尺寸、制动盘凹孔的位置与 2.8 毫米深度均为程序估算。米其林 Cup 2 配胎选型未核实到特定车架号。
 
@@ -80,7 +80,7 @@ NSX-R 的前 298 × 35 毫米、后 303 × 29 毫米制动盘和前六后四活�
 
 ## 现代方程式轮组
 
-在 `work` 目录运行 `node wheel-check.cjs --formula`，无需浏览器。离线装配十二个轮位，检测现代轮盖紧固件的端面和凹槽、干湿胎反复切换、正反转的模糊参数、字形覆盖表及卸载回收。此模式不验证 WebGL 着色器和画面。
+在 `work` 目录运行 `node wheel-check.cjs --formula`，无需浏览器。离线装配十二个轮位，检测现代轮盖紧固件的端面和凹槽、干湿胎反复切换、正反转的模糊参数、字形覆盖表及卸载回收。胎冠检查将原始旋转体与紧凑网格的每个顶点和索引分别比较，另计法线长度和纹理坐标最大误差。十二条干胎合计节约 261,000 字节，换上雨胎后合计节约 1,096,200 字节。两组数据对应不同的换胎状态。此模式不验证 WebGL 着色器和画面。
 
 三辆方程式赛车十二个轮位的干湿配方凸字保留 29112 个三角面，合并同一字形中法线一致的重复顶点，并省去未使用的纹理坐标。专项脚本测得位置、法线和索引缓冲合计 793584 字节，原先展开的位置、法线和纹理坐标合计 2794752 字节。
 
@@ -194,7 +194,7 @@ Urus 根据厂商公布的 650 马力车型配置选用 21 英寸 Pirelli P Zero
 
 [P Zero 产品说明](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/p-zero)提到三条宽纵沟和 S 形花纹。Urus 据此设计了每圈 54 组 S 形切槽及沟底宽 9 毫米、沟口宽 15 毫米的三条主沟。专项脚本测量主沟底部两侧的间距。Huayra BC 和 Cayenne Turbo GT 则参考[P Zero Corsa](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/p-zero-corsa)的大胎肩及连续中心肋，使用 40 组肩部切槽及三条深 5.3 毫米的纵沟。
 
-Nevera、M3 Competition、CT5-V Blackwing、Model S Plaid 和 Civic Type R 参考[Michelin Pilot Sport 4 S](https://www.michelin.co.uk/auto/tyres/michelin-pilot-sport-4-s)的双配方说明，将外肩和内侧排水区分别着色，采用四条间距不一的主沟和内外错列的切槽。以上沟宽、间距、深度、重复次数及色差均为程序估算，未取得各车的原厂胎模数据。
+Nevera、M3 Competition、CT5-V Blackwing、Model S Plaid 和 Civic Type R 参考[Michelin Pilot Sport 4 S](https://www.michelin.co.uk/auto/tyres/michelin-pilot-sport-4-s)的双配方说明和 255/35 ZR19 96Y XL A 展示图。内外两区分别着色，内肩采用弧形收尖切槽，外肩切槽带有台阶，每圈各 64 条。四条主沟的沟底宽度由内向外取 7.5、8、5.5 和 2.5 毫米。沟宽、间距、深度、重复次数及色差均为程序估算，未取得各车的原厂胎模数据。
 
 GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.co.uk/auto/tyres/michelin-pilot-super-sport)展示的 255/35 ZR19 96(Y) XL A 正视图和胎肩特写。三条宽沟从内向外的沟底宽度按 9、10 和 8 毫米估算，外侧另设 2.5 毫米窄沟。每圈 56 条外肩切槽，窄沟处另有错位短槽。轮胎的星标版本、后轮 275 毫米版本与展示图可能有差异。
 
@@ -205,6 +205,8 @@ GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.
 [保时捷澳洲 659 马力版 Cayenne Turbo GT 的技术说明](https://newsroom.porsche.com/en_AU/2023/products/porsche-cayenne-product-highlights-34078.html)列明 22 英寸轮圈，前 10.5J、后 11.5J，碳陶盘前 441 × 40、后 410 × 32 毫米，黄色卡钳前十后四活塞，前胎 285/40 ZR22 XL、后胎 315/35 ZR22 XL。配胎品牌与轮圈配色参考[首发款](https://newsroom.porsche.com/en/2021/products/porsche-cayenne-turbo-gt-24947.html)的倍耐力 P Zero Corsa 和 Neodyme 色。
 
 [Range Rover Sport SV](https://www.caranddriver.com/land-rover/range-rover-sport-sv) 采用选装碳陶制动盘，前后直径按媒体的 17.3、15.3 英寸取近似值 440、390 毫米。轮胎规格仍为估计值。
+
+[小米 SU7 Ultra](https://www.xiaomiev.com/ultra) 采用赛道套装的 21 英寸 U 形锻造轮圈、倍耐力 P ZERO TROFEO RS 半热熔胎与前六后四活塞制动卡钳。官网说明半热熔胎需另行安装。五组轮辐、深灰色轮圈、黄线和黄色卡钳参考[原厂制动系统展示图](https://s1.xiaomiev.com/activity-outer-assets/0328/images/su7_ultra_20250227/pc/23-1.jpg)。轮辐截面、饰线宽度、前后轮尺寸及制动盘直径沿用程序估算。主沟和切槽与 Taycan 的 Trofeo RS 共享程序轮廓，未取得小米专用版本胎模。
 
 GR Yaris Rally1、Impreza WRC、Quattro S1 和 Delta Integrale 采用 16 或 18 英寸密辐轮圈及铺装路面胎。CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车型资料](https://www.hyundai-n.com/en/models/n/ioniq-5-n.do)列明 IONIQ 5 N 使用 Pirelli P-Zero 275/35R21，[2025 年规格表](https://www.caranddriver.com/hyundai/ioniq-5-n/specs/2025/hyundai_ioniq-5-n_hyundai-ioniq-5-n_2025)给出的前后轮距为 65.6 和 65.8 英寸。
 
@@ -222,7 +224,17 @@ GR Yaris Rally1、Impreza WRC、Quattro S1 和 Delta Integrale 采用 16 或 18 
 
 `node wheel-check.cjs --distant` 在 Node 中逐车检查共享几何、法线、轮位、轮胎着色器参数、离地、干湿换胎、热盘发光及冷却复位。按各轮位 24 条轴向射线抽样检查盘帽外圈的覆盖。四轮去重几何缓冲上限取 48 KiB，不包括材质、对象和渲染器开销。
 
-`node wheel-check.cjs --distant-gl` 用 Edge 执行五款车的 WebGL 专项，比较换胎、沟槽、泥水和深度通道内失压前后发生变化的像素数。它只测远景轮组，可独立运行。
+`node wheel-check.cjs --road-channels` 在 Node 中生成所有公路轮胎的近景几何，与远景着色器的逐槽位置、深度和宽度核对，并检查每条主沟的八个磨耗指示块、贴图坐标次序及左右轮几何和贴图复用。此项不绘制像素，胎肩切槽和胎壁字样由浏览器专项另行采样。
+
+近景轮胎采用 32 位浮点顶点位置。公路胎、比赛胎及现代方程式干湿胎胎冠的法线和纹理坐标分别采用归一化的 16 位有符号和无符号整数。现代方程式独立胎壁保留浮点属性。按每台车单独去重后合计，156 条公路胎的几何属性与索引由 19,392,000 字节降至 14,948,400 字节，周向坐标最大偏差低于 0.016 纹素。统计不含纹理、对象、临时数组和驱动开销。
+
+程序橡胶底纹按每行 16 档颜色查表，保留原来的随机数序列。专项检查将一张 2048 × 512 基础图的 4,194,304 字节与原逐像素计算结果进行比对。
+
+轮胎剖面和圆周采样直接写入最终的几何属性及索引缓冲。`--road-channels` 同时将复古轮胎、GT 和原型车轮胎与相同剖面的旋转曲面对照，核对位置、索引和法线分量。换胎时分别记录雨胎和干胎的更换次数及旧网格释放次数。
+
+`node wheel-check.cjs --distant-gl` 用 Edge 执行五款车的 WebGL 专项，比较换胎、沟槽、泥水和深度通道内失压前后发生变化的像素数。两档轮胎共用内外胎肩温度和磨耗的插值公式。远景主沟深度、磨损颜色和粗糙度按局部磨耗计算，脚本交换内外肩磨耗后检查亮度变化的方向。此项只测远景轮组，可独立运行。
+
+近景公路胎按主沟剩余深度估算沟壁坡度，八处磨耗指示块单独扣除 1.6 毫米高度。比赛雨胎的沟壁坡度随磨耗向胎冠曲面的切线方向过渡。`node wheel-check.cjs --groove-gl` 对八款车分别取新胎、半磨耗、重磨耗和换回新胎四个状态，渲染沟壁法线的横向分量。脚本检查其绝对值之和是否逐次下降及换回新胎后能否复原。此项关注几何反光方向，未模拟真实胎料的磨耗速度。
 
 ## 经典方程式轮组
 
@@ -240,7 +252,13 @@ GR Yaris Rally1、Impreza WRC、Quattro S1 和 Delta Integrale 采用 16 或 18 
 
 上述 Senna 试车用的是 Pirelli P Zero Trofeo R，前后分别是 (93Y) 和 (104Y)。依据本页列出的车型资料，Mercedes-AMG ONE 和 918 Spyder 分别使用 Michelin Pilot Sport Cup 2 R 和 Cup 2。三款车采用宽外肩和三条主沟的程序胎纹，Trofeo R 和 Cup 2 R 沟深暂取 4.5 毫米，Cup 2 取 5.3 毫米，花纹及其尺寸均为视觉估算。
 
+AMG ONE 和 GT3 RS 的 Cup 2 R 另参考[米其林 325/30 ZR21 108Y XL N0 展示图](https://www.michelin.co.uk/auto/tyres/michelin-pilot-sport-cup-2-r)。两条内侧主沟的沟底宽取 7 毫米，靠近外胎肩的窄沟取 2.5 毫米。每圈 72 条内肩切槽、36 条逐渐收尖的外肩切槽。两车的实际配套规格和原图不同，沟宽、节距和位置均为估计值。
+
+米其林 Pilot 系列胎壁参考上述 Cup 2 和 Pilot Sport 4 S 正侧视图的分区布局。品牌字置于深色橡胶底纹上。Cup 2 和 Cup 2 R 的尺寸与型号分置两侧，品牌字两端设棋盘方格。Pilot Super Sport 和 Pilot Sport 4 S 的型号紧接品牌字。图案和文字均由 Canvas 绘制，未导入厂商图片。标记大小、字形、反差和方位为视觉近似。
+
 [《Car and Driver》测试的 2021 Model S Plaid](https://www.caranddriver.com/reviews/a38413754/2021-tesla-model-s-plaid-by-the-numbers/)选装 21 英寸轮圈，前 265/35 R21、后 295/30 R21。前后通风盘直径分别为 15 和 14.4 英寸，换算为 381 和 365.76 毫米。轮辐采用深灰色双支弯曲截面，制动盘保留完整摩擦面。卡钳外形和活塞凸台为近似表现。两款电动轿车均用车身宽度减去胎宽和两侧各 25 毫米余量估计轮距。
+
+MX-5 的 205/45 R17 84W 胎纹参照[普利司通 Potenza S001](https://tires.bridgestone.com/en-us/tires/automotive/potenza/s001)的[正视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-90-full-web-global-consumer?wid=750&fmt=jpg)与[斜视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-60-full-web-global-consumer?wid=750&fmt=jpg)。四道主沟由内向外的沟底宽度取 3、8、8 和 7 毫米。每圈两侧胎肩各 60 条切槽，两条胎肋各有 30 条弧形槽，内侧胎肋另有短细槽。照片未标明轮胎规格，沟宽、沟深、槽数和位置按比例估计。
 
 ## 模型与物理的衔接
 
@@ -262,7 +280,7 @@ Brembo 同一页面的 Ferrari 499P 段落列明六活塞铝合金卡钳、直�
 
 `node wheel-check.cjs --vents` 输出 `wheel-vents.png`。四行分别为 499P、963、GR010 与无尾翼 9X8 的右前制动盘，三列温度及功率与 `--brakes` 相同。该机位隐藏轮圈和卡钳壳体，用于观察盘边、孔壁和孔底。
 
-公路轮组采用旋转曲面生成胎肩、轮圈和胎面主沟。程序绘制侧向排水纹、橡胶颗粒、胎壁规格及加强筋。规格相同的左右轮共享一张 2048 × 512 的程序纹理。Valkyrie 和 Jesko Absolut 参考[米其林 Pilot Sport Cup 2 介绍](https://www.michelin.co.uk/auto/tyres/michelin-pilot-sport-cup-2)中的半热熔胎面与双配方橡胶，采用宽外肩、三条主沟及稀疏的外侧切槽。沟数、深度、间距与颜色差为程序近似，未匹配具体原厂胎模。
+公路轮组采用旋转曲面生成胎肩、轮圈和胎面主沟。程序绘制侧向排水纹、橡胶颗粒、胎壁规格及加强筋。规格相同的左右轮共享一张 2048 × 512 的程序纹理。Valkyrie、Jesko Absolut、Chiron、918 Spyder 及两款 GT3 参考[米其林 Pilot Sport Cup 2 介绍](https://www.michelin.co.uk/auto/tyres/michelin-pilot-sport-cup-2)中的 295/30 ZR19 100Y XL A 正视图和局部特写。由内向外的三条沟底分别宽 5.5、6、5 毫米，内肩每圈 72 条收尖切槽，外肩每圈 44 条。沟宽、深度、节距与颜色差均为估算，未核实各车的原厂胎模。
 
 轮辐截面带倒角，轮圈边缘的细密加工纹随距离淡出。通风盘有双层摩擦面和按盘型选取的叶片。打孔盘的外侧摩擦面有 112 个八边形通孔，孔径约 7 毫米，倒角深度 0.7 毫米，内侧盘保留完整摩擦面。孔数、孔径和排列角度均为设计估值。专项检查通过沿轮轴投射射线，抽查四圈通孔的孔心、倒角与盘面。卡钳固定在转向节上。轮辐、胎面、气门嘴和制动盘随轮轴旋转。
 
@@ -286,7 +304,7 @@ Brembo 同一页面的 Ferrari 499P 段落列明六活塞铝合金卡钳、直�
 
 每个轮位按物理模块的 `wheel.camber` 旋转轮轴、卡钳和轮胎。正值表示轮顶外倾，负值表示轮顶内倾。着色器将倾角造成的胎肩高度差投影到接地平面，在低轮载时减弱修正。接地印迹的法线在车身横坡、纵坡和车轮外倾叠加下采样，采用胎冠中部横向多个采样点的中位值，减小胎沟斜面的干扰。前述轮缘相对车身宽度的估算均以零外倾为基准。
 
-对十三款专属轮圈从轮轴外沿半径 154 毫米的圆每度采样一次，以射线命中状态的变化计数轮辐。另对 Delta Integrale 白色平盘半径 102 毫米处每五度采样，以确认连续覆盖。对十六款已设置孔距的车辆，在紧固件端面取样，按孔距及螺栓数量匹配六角外缘。
+对十五款专属轮圈从轮轴外沿半径 154 毫米的圆每度采样一次，以射线命中状态的变化计数轮辐。另对 Delta Integrale 白色平盘半径 102 毫米处每五度采样，以确认连续覆盖。对已设置孔距的车辆，在紧固件端面取样，按孔距及螺栓数量匹配六角外缘。
 
 多螺栓轮圈按螺栓中心位置增加 24 段环形座口，孔壁沿轴向逐渐减弱环境反射。六角头的侧面、端面和倒角按各自的平面取法向。专项脚本核对座口与螺栓中心是否同轴，并核对六个侧面的法向与角点的径向夹角是否为 30 度。座口高度和倒角采用通用估值。
 
@@ -306,7 +324,7 @@ AMG ONE 与 Jesko Absolut 采用内凹式中央锁止件，分别使用黑色和
 
 `node wheel-check.cjs --shoulders` 输出 `wheel-shoulders.png`。特写展示 RB19、911 GT3 R 和 GT3 RS 在新胎、湿地与高温磨损下的右前轮。前两车的湿地画面使用雨胎。GT3 RS 保留原胎纹。近景中磨耗孔、热态胶粒与低速水珠通过高度变化调整法线，水珠直径约 0.54 至 2.5 毫米。胶粒分布、水滴尺寸与随速度衰减的范围为视觉估算。专项测试读取六款赛车的双侧胎肩磨耗孔和九款车的湿胎局部反光。
 
-`node wheel-check.cjs --race-tyres` 输出 `wheel-race-tyres.png`，并列展示 AMG ONE 的 Cup 2 R、Senna 的 Trofeo R 和 918 Spyder 的 Cup 2 轮组。脚本核对胎壁标签、主沟数、主沟位置和配方标识，并对右前轮胎面纹理采样。程序绘制的三种外胎肩切槽分别为每圈 22、24 和 44 条，数量和尺寸均为估算。
+`node wheel-check.cjs --race-tyres` 输出 `wheel-race-tyres.png`，并列展示 AMG ONE 的 Cup 2 R、Senna 的 Trofeo R 和 918 Spyder 的 Cup 2 轮组。脚本核对胎壁标签、主沟数、主沟位置和配方标识，并对右前轮胎面纹理采样。程序绘制的三种外胎肩切槽分别为每圈 36、24 和 44 条，数量和尺寸均为估算。
 
 公路、历史及耐力车轮胎在车辆存续期间按规格共用程序画布。切换雨胎时保留干胎画布供换回时复用。每辆车最后一个轮胎材质释放时，清空这辆车缓存的全部轮胎画布。专项脚本逐车释放渲染列表，并在卸载车型后核对干胎和雨胎画布尺寸是否归零。
 

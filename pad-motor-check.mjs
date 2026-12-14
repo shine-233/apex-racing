@@ -12,7 +12,7 @@ try{
     descriptors.set(name,Object.getOwnPropertyDescriptor(globalThis,name))
     Object.defineProperty(globalThis,name,{value,configurable:true})
   }
-  const {poll,feedback,drivingPulse,keys}=await import('./controls.js')
+  const {poll,feedback,drivingPulse,sampleRoadFeedback,keys}=await import('./controls.js')
   const drive={speed:20,wheels:[],impact:0,started:true,clock:0}
   async function frame(time,sim=drive){
     now=time;sim.clock=time
@@ -235,6 +235,89 @@ try{
     assert.equal(sent[1].weakMagnitude,sent[0].weakMagnitude)
   }
   console.log('Motor retries preserve held pedals and grips after trigger release or keyboard takeover at 24–240 Hz')
+  for(const rate of [24,60,120,240])for(const primary of [6,7])for(const changed of [false,true]){
+    const sent=[]
+    let rejectPrimary
+    pad.vibrationActuator={effects:['trigger-rumble'],playEffect(type,settings){
+      sent.push(settings)
+      return new Promise(resolve=>{rejectPrimary=resolve})
+    }}
+    pad.hapticActuators=[{effects:['trigger-rumble'],async playEffect(type,settings){
+      sent.push(settings)
+      return 'complete'
+    }}]
+    const reverse={speed:-10,reverseCoast:true,reversing:false,brake:0.9,throttle:0,wheels:[{load:3000,staticLoad:3000,abs:true}]}
+    function press(index){
+      pad.buttons[index].value=0.9
+      pad.buttons[13-index].value=0.1
+    }
+    press(primary)
+    await frame(now+120,reverse)
+    const trigger=primary===6?'leftTrigger':'rightTrigger'
+    assert(sent[0][trigger]>0)
+    if(changed)press(13-primary)
+    await frame(now+1000/rate,reverse)
+    press(primary)
+    await frame(now+1000/rate,reverse)
+    rejectPrimary('not-supported')
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(sent.length,2)
+    assert.equal(sent[1][trigger],changed?0:sent[0][trigger])
+    assert.equal(sent[1][primary===6?'rightTrigger':'leftTrigger'],0)
+    assert.equal(sent[1].strongMagnitude,sent[0].strongMagnitude)
+  }
+  console.log('Reverse-coast motor retries discard old ABS peaks after the dominant pedal changes at 24–240 Hz')
+
+  const roadPulses=[]
+  pad.vibrationActuator={effects:['trigger-rumble','dual-rumble'],async playEffect(type,settings){
+    roadPulses.push({type,...settings})
+    return 'complete'
+  }}
+  pad.hapticActuators=[]
+  pad.buttons[6].value=pad.buttons[7].value=1
+  async function physicsBurst(effect,count,peak,mode){
+    roadPulses.length=0
+    const wheel={load:3000,staticLoad:3000,compression:0.09,velocity:0.4,hubSpeed:25}
+    const sim={started:true,speed:25,brake:1,throttle:1,clock:0,resetSerial:1,wheels:[wheel]}
+    now+=160
+    poll(()=>{});feedback(sim)
+    now+=count*1000/120
+    poll(()=>{})
+    for(let step=1;step<=count;step++){
+      sim.clock=step/120
+      if(step===peak)wheel[effect]=1
+      else if(!['curbPeak','rimStrikePeak'].includes(effect))wheel[effect]=0
+      if(step<count)sampleRoadFeedback(sim,(count-step)/120)
+      assert.equal(roadPulses.length,0)
+    }
+    if(mode==='reset')sim.resetSerial++
+    if(mode==='release')sim.brake=sim.throttle=0
+    if(mode==='airborne')wheel.airborne=true
+    if(mode==='pause')nodes.dialog.open=true
+    feedback(sim)
+    await new Promise(resolve=>setImmediate(resolve))
+    nodes.dialog.open=false
+    if(effect==='rimStrikePeak')assert.equal(wheel.rimSoundPeak,1)
+    for(let frame=1;frame<=12;frame++){
+      now+=1000/60;sim.clock+=1/60;wheel[effect]=0
+      feedback(sim)
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    return roadPulses.slice()
+  }
+  for(const effect of ['abs','tc','slip','stop','curbPeak','rimStrikePeak']){
+    const baseline=await physicsBurst(effect,1,1)
+    assert.equal(baseline.length,1,effect)
+    for(const count of [2,3,4,5,6])for(let peak=1;peak<=count;peak++){
+      assert.deepEqual(await physicsBurst(effect,count,peak),baseline,`${effect} ${120/count} Hz step ${peak}`)
+    }
+  }
+  for(const effect of ['abs','tc','slip','stop']){
+    for(const mode of ['reset','pause','airborne'])assert.deepEqual(await physicsBurst(effect,5,2,mode),[],`${effect} ${mode}`)
+    assert.deepEqual(await physicsBurst(effect,18,1),[],`${effect} expired`)
+  }
+  for(const effect of ['abs','tc'])assert.deepEqual(await physicsBurst(effect,5,2,'release'),[])
+  console.log('Single physics-step road pulses match at all 126 phases across 20–120 Hz without stale or duplicate effects')
 }finally{
   for(const [name,descriptor] of descriptors){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

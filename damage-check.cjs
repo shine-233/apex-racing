@@ -239,10 +239,62 @@ async function snapshots(cars,meshChecks){
   globalThis.document={createElement:()=>({getContext:()=>context})}
   const {vehicle,dispose}=await import('./models.js')
   const {Drive}=await import('./drive.js')
-  const {Mesh,MeshBasicMaterial,DoubleSide,Raycaster}=await import('three')
+  const {Mesh,MeshBasicMaterial,DoubleSide,Raycaster,Euler}=await import('three')
+  const {route,tracks}=await import('./catalog.js')
+  const {wallClearance}=await import('./drive.js')
   const screenMesh=process.argv.includes('--screen-mesh'),screens=[]
   const mirrorMesh=process.argv.includes('--mirror-mesh')
   let mirrors=0,projections=0
+  function mirrorCourses(body,car){
+    let contacts=0,clearances=0,projected=0
+    let projectedCalls=0,projectedReads=0
+    for(const track of tracks){
+      const circuit=route(track),sim=new Drive(circuit,car,{damage:true})
+      deformation(body,car,sim)
+      const samplePoint=circuit.get
+      let reads=0
+      circuit.get=index=>{reads++;return samplePoint(index)}
+      const stations=new Set([0,circuit.count-1])
+      for(const key of ['grade','curve','bank','wallInsetLeft','wallInsetRight']){
+        let peak=0
+        for(const [index,point] of circuit.points.entries())if(Math.abs(point[key]??0)>Math.abs(circuit.get(peak)[key]??0))peak=index
+        stations.add(peak)
+      }
+      for(const sign of [-1,1]){
+        const project=circuit.points.findIndex(row=>row.projectWall===sign)
+        if(project>=0)stations.add(project)
+      }
+      for(const index of stations)for(const sign of [-1,1]){
+        const road=circuit.get(index),hit=wallClearance(circuit,car,index,0,sign,0)
+        const offset=sign*(hit.margin-.055)
+        if(hit.wallOffset!==undefined)projected++
+        const detail=track.id+' at '+index+' side '+sign
+        function sample(lap){
+          const damage={front:0,rear:0,left:0,right:0,total:0}
+          Object.assign(sim,{damage,x:road.x+road.rx*offset,z:road.z+road.rz*offset,yaw:road.yaw,index,totalIndex:index+lap*circuit.count,
+            speed:27,lat:sign*2,clock:.25,roll:0,heave:0,pitch:0,yawRate:0})
+          const before=reads
+          sim.locate()
+          if(hit.wallOffset!==undefined){
+            projectedCalls++
+            projectedReads+=reads-before
+          }
+          assert(!damage.mirrorStrikes?.[-sign],'Wrong mirror on '+detail)
+          const strike=damage.mirrorStrikes?.[sign]
+          if(strike)assert(Number.isFinite(strike.lensEast+strike.lensUp+strike.paintRise+strike.load)&&strike.load>.23&&strike.load<=1,'Invalid mirror strike on '+detail)
+          return strike
+        }
+        const first=sample(0),next=sample(1)
+        assert.deepEqual(first,next,'Mirror contact shifted across lap at '+detail)
+        if(first)contacts++
+        else clearances++
+      }
+    }
+    assert(contacts&&clearances&&projected,'Mirror course sample omitted a wall condition')
+    assert(projectedReads>0&&projectedReads<=80*projectedCalls,'Projected wall lookups scaled with mirror vertices')
+    console.log('Projected wall reads per locate',projectedReads/projectedCalls,'across',projectedCalls,'calls')
+    console.log('Across',tracks.length,'circuits',contacts,'mirror contacts and',clearances,'clearances matched across laps, including',projected,'projected walls')
+  }
   function checkProjection(body,car){
     const driver={car,rivals:[{}]}
     deformation(body,car,driver)
@@ -273,9 +325,51 @@ async function snapshots(cars,meshChecks){
     if(mirrorMesh)mirrors+=checkMirrorDamage(rig.body,car,damage,low)
     if(mirrorMesh&&!low)checkProjection(rig.body,car)
     if(mirrorMesh&&car.id===44&&!low){
+      mirrorCourses(rig.body,car)
       const step=3,count=100,track={length:step*count,width:7,id:'IT'}
       const points=Array.from({length:count},(_,index)=>({x:0,y:0,z:-index*step,rx:1,rz:0,yaw:0,grade:0,bank:0,curve:0}))
       const path={track,count,step,points,get:index=>points[(index%count+count)%count]}
+      let touches=0,cleared=0
+      for(const id of ['US7','US8','US9','IT']){
+        const circuit=route(tracks.find(track=>track.id===id))
+        const bank=circuit.points.reduce((peak,row)=>Math.abs(peak)>Math.abs(row.bank)?peak:row.bank,0)
+        const slope=id==='US9'?-.12:0
+        track.id=id
+        for(const point of points)Object.assign(point,{y:-point.z*slope,bank,grade:slope/Math.hypot(1,slope),width:track.width,wallInsetLeft:0,wallInsetRight:0})
+        const sim=new Drive(path,car,{damage:true})
+        deformation(rig.body,car,sim)
+        for(const sign of [-1,1])for(const yaw of [0,Math.PI])for(const heave of [-.09,0,.13]){
+          const side=yaw?-sign:sign,edge=sign*(track.width+5.48),offset=edge-sign*(car.width*.5+.022)
+          const top=id==='US7'||id==='US8'?sign>0?1.244:.921:1.02
+          const pitch=.012,roll=-.026*sign
+          const travel=yaw?-1:1
+          const surface=new Euler(Math.atan(travel*slope),-yaw,Math.atan2(-travel*bank,Math.hypot(1,slope)),'YXZ')
+          const body=new Euler(pitch,0,roll)
+          let deepest=0,expected
+          for(const tip of sim.mirrorEdges[side]){
+            const point=tip.clone().applyEuler(body)
+            point.y+=heave;point.applyEuler(surface)
+            const rise=point.y+.008+bank*(edge-offset)+slope*point.z
+            const penetration=sign*(point.x+offset-edge)
+            if(rise<0||rise>top||penetration<=deepest)continue
+            deepest=penetration;expected=tip
+          }
+          Object.assign(sim,{damage:{front:0,rear:0,left:0,right:0,total:0},x:offset,z:-30,index:10,totalIndex:10,speed:travel*34,lat:side*3,clock:1,yaw,heave,roll,pitch})
+          sim.locate()
+          const strike=sim.damage.mirrorStrikes?.[side]
+          const detail=[id,sign,yaw,heave].join(' ')
+          assert(!sim.damage.contact&&!sim.damage.mirrorStrikes?.[-side],'Unrelated banked mirror contact '+detail)
+          assert.equal(!!strike,!!expected,'Banked mirror clearance '+detail)
+          if(strike){
+            touches++
+            assert.equal(strike.lensEast,expected.lensEast,'Banked mirror horizontal contact '+detail)
+            assert.equal(strike.lensUp,expected.lensUp,'Banked mirror vertical contact '+detail)
+          }else cleared++
+        }
+      }
+      assert(touches&&cleared,'Banked mirror sweep missed contact transition')
+      console.log('Banked mirror sweep',touches,'contacts and',cleared,'clearances')
+      for(const point of points)Object.assign(point,{y:0,grade:0,bank:0})
       for(const projected of [false,true])for(const side of [-1,1]){
         track.id=projected?'US5':'IT'
         for(const point of points)Object.assign(point,{projectWall:projected?side:0,wallInsetLeft:0,wallInsetRight:0,width:track.width})
@@ -290,8 +384,22 @@ async function snapshots(cars,meshChecks){
         assert(!rig.body.children.some(mesh=>mesh.geometry?.attributes.panelRest),'Isolated mirror contact activated body scuffs')
         const load=sim.damage.mirrorHits[side]
         const pattern=sim.damage.mirrorHits.pattern[side]
+        assert(pattern.localized&&side*pattern.east>0&&pattern.up<0,'Mirror fracture missed low wall contact')
+        assert(Math.hypot(pattern.east,pattern.up)<=.390001,'Fracture outside lens')
         sim.locate();model.dent(sim.damage,sim)
         assert.equal(sim.damage.mirrorHits[side],load,'Repeated mirror pressure')
+        const signal=sim.damage.mirrorStrikes[side]
+        assert(signal.clock===1&&signal.pulse===load,'Mirror feedback missing at first strike')
+        sim.clock=1.09;sim.locate()
+        assert.equal(signal.clock,1,'Continuous mirror pressure repeated feedback')
+        sim.clock=1.23;sim.lat=0;sim.locate()
+        assert(signal.clock===1.23&&signal.pulse<=load&&signal.load===load,'New mirror pulse did not preserve peak damage')
+        sim.reset(true)
+        assert(signal.resetSerial!==sim.resetSerial&&signal.load===load,'Reset inherited mirror vibration or lost damage')
+        Object.assign(sim,{x:center,z:-30,index:10,totalIndex:10,speed:33,lat:side*2,clock:1.25})
+        sim.locate();model.dent(sim.damage,sim)
+        assert(signal.clock===1.25&&signal.resetSerial===sim.resetSerial,'Reset suppressed immediate fresh mirror contact')
+        assert.equal(sim.damage.mirrorHits.pattern[side],pattern,'Reset moved the first mirror fracture')
         sim.damage.front=sim.damage.total=.43;model.dent(sim.damage,sim)
         assert(rig.body.children.some(mesh=>mesh.geometry?.attributes.panelRest),'Body damage missing after mirror contact')
         assert.equal(sim.damage.mirrorHits.pattern[side],pattern,'Body damage reset mirror pattern')
@@ -493,6 +601,7 @@ async function check(){
   const {chromium}=require('playwright-core')
   const {build}=require('esbuild')
   const captureNormals={name:'capture-panel-rotation',setup(builder){
+    builder.onLoad({filter:/[\\/]audio\.js$/},({path})=>({contents:require('node:fs').readFileSync(path,'utf8')+'\nexport {collisionEvents,pausedDamage,RaceAudio}'}))
     builder.onLoad({filter:/[\\/]crumple\.js$/},({path})=>{
       const source=require('node:fs').readFileSync(path,'utf8')
       const marker='function smoothPanel(panel){'
@@ -503,6 +612,7 @@ async function check(){
   const bundle=await build({plugins:[captureNormals],stdin:{resolveDir:__dirname,contents:`
     import {cars,route,tracks} from './catalog.js'
     import {Drive} from './drive.js'
+    import {collisionEvents,pausedDamage,RaceAudio} from './audio.js'
     import {cockpit} from './cockpit.js'
     import {CanvasTexture,EquirectangularReflectionMapping,SRGBColorSpace,BoxGeometry} from 'three'
     import {vehicle,dispose} from './models.js'
@@ -1260,11 +1370,45 @@ async function check(){
       scene.remove(rig.root);dispose(rig.root)
       return {counts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
-    window.captureMirror=()=>{
+    window.captureMirror=async()=>{
       const car=cars[44],rig=vehicle(car,car.color),sim=new Drive(path,car,{damage:true,wet:false,quality:1.5})
       const damage=deformation(rig.body,car,sim),spec=rig.body.userData.bonnet.mirrors[-1]
+      const pans=[]
+      for(const side of [-1,1]){
+        const voice={},strike={clock:.04,pulse:.73}
+        sim.clock=0;sim.damage={front:0,rear:0,left:0,right:0,total:0}
+        collisionEvents(voice,sim,null,true)
+        sim.clock=.05;sim.damage.mirrorStrikes={[side]:strike}
+        const hits=collisionEvents(voice,sim,null,false)
+        if(hits?.length!==1||!hits[0].lensOnly||hits[0].side!==side||side*hits[0].contact.right<=0)throw Error('Missing localized mirror audio')
+        const context=new OfflineAudioContext(2,14400,48000),player=new RaceAudio(context)
+        context.removeEventListener('statechange',player.onStateChange)
+        Object.assign(player,{car,sim,cabin:context.destination})
+        player.collision(hits[0],hits[0].side*.86)
+        if(player.bursts.size!==1)throw Error('Mirror sound used body collision layers')
+        const event=player.bursts.values().next().value.event
+        const {frequency,level,duration,pan}=event
+        if(!(frequency>3200&&level>0&&duration<.25&&side*pan>0))throw Error('Bad mirror audio envelope')
+        if(event.anchor?.right!==hits[0].contact.right||event.anchor.height!==hits[0].height)throw Error('Missing mirror audio position')
+        Object.assign(player.seat,{mounted:true,offset:.4*side,advance:1.1,height:1.6})
+        player.camera=3;player.cameraSerial=2
+        player.resumeBurst({...event,arrival:1},1)
+        const replay=Array.from(player.bursts.values())[1]?.event
+        if(!replay||side*replay.pan<=0||Math.abs(replay.pan-pan)<.05)throw Error('Mirror sound did not follow camera change')
+        Array.from(player.bursts.values())[1].fade(0)
+        const wave=await context.startRendering()
+        const energy=channel=>wave.getChannelData(channel).reduce((total,sample)=>total+sample*sample,0)
+        const near=energy(side>0?1:0),far=energy(side>0?0:1)
+        if(!(near>.0001&&near>4*far))throw Error('Wrong stereo field for mirror sound')
+        pans.push(side*10*Math.log10(near/far))
+        sim.clock=.08
+        if(collisionEvents(voice,sim,null,false)||collisionEvents(pausedDamage(voice),sim,null,true,.07))throw Error('Duplicate mirror sound')
+        sim.clock=.31;strike.clock=.3
+        if(collisionEvents(voice,sim,null,false)?.length!==1)throw Error('Missing second mirror sound')
+      }
+      sim.clock=0
       const image=document.createElement('canvas'),sky=document.createElement('canvas')
-      image.width=1152;image.height=720;sky.width=1024;sky.height=512
+      image.width=1152;image.height=1200;sky.width=1024;sky.height=512
       const sheet=image.getContext('2d'),bands=sky.getContext('2d')
       bands.fillStyle='#bfdbec';bands.fillRect(0,0,1024,512)
       bands.fillStyle='#38434b';bands.fillRect(0,256,1024,256)
@@ -1283,8 +1427,20 @@ async function check(){
       const shade=new Mesh(new BoxGeometry(.05,.05,.05),new MeshStandardMaterial())
       shade.castShadow=true;shade.position.copy(focus).add(new Vector3(-.1,.2,.2))
       const before=render(rig.root);save(0,0)
-      const hit={front:0,rear:0,left:0,right:0,total:0,mirrorStrikes:{[-1]:{load:.86,forward:-focus.z,slideForward:-24}}}
+      const brush=new Drive(path,car,{damage:true,wet:false,quality:1.5})
+      brush.mirrorEdges=sim.mirrorEdges
+      const road=path.get(0),wall=(road.width??path.track.width)+5.48-(road.wallInsetLeft??0)
+      const across=-wall+car.width*.5+.25
+      Object.assign(brush,{x:road.x+road.rx*across,z:road.z+road.rz*across,yaw:road.yaw,speed:24,lat:-2.28,started:true})
+      brush.locate()
+      if(brush.damage.mirrorStrikes)throw Error('Mirror started inside wall')
+      for(let step=0;step<12;step++)brush.tick(1/120,{})
+      const hit=brush.damage
+      if(!hit.mirrorStrikes?.[-1]||hit.total||hit.contact)throw Error('Failed to isolate grazing mirror on track')
+      const strike=hit.mirrorStrikes[-1]
+      if(hit.mirrorStrikes[1]||!strike.pulse||strike.clock<=0||strike.resetSerial!==brush.resetSerial)throw Error('Invalid isolated mirror impulse')
       damage.dent(hit);const pane=rig.body.getObjectByName('exterior-mirror-fracture')
+      if(!hit.mirrorHits.pattern[-1]?.localized||hit.mirrorHits.pattern[-1].up>=0)throw Error('Mirror missed low contact in track view')
       const mirrorHits={[-1]:hit.mirrorHits[-1],1:0,pattern:hit.mirrorHits.pattern}
       const after=render(rig.root);save(1,0)
       const tilt=pane.material.normalScale.clone();pane.material.normalScale.setScalar(0)
@@ -1293,24 +1449,37 @@ async function check(){
       pane.receiveShadow=false
       const unshaded=render(rig.root)
       pane.receiveShadow=true;scene.remove(shade)
+      function outside(age,column){
+        sim.clock=strike.clock+age
+        damage.dent(hit,sim)
+        const pixels=render(rig.root);save(column,4)
+        return pixels
+      }
+      const pushed=outside(.021,0),returning=outside(.069,1),settled=outside(.321,2)
+      if(changedPixels(after,settled))throw Error('Exterior mirror failed to settle to the permanent damage angle')
       damage.restore();const repair=render(rig.root)
       const cabin=cockpit(car,rig.body.userData.bonnet),lens=cabin.root.getObjectByName('door-mirror-lens')
       const rear=new Scene();rear.background=env
       const vehicleView=new PerspectiveCamera(65,1.6,.06,600)
       function seated(time,amount,quality){
-        sim.settings.quality=quality;sim.damage={left:0,right:0,front:0,rear:0,total:0,mirrorHits:amount?mirrorHits:null}
+        sim.settings.quality=quality;sim.damage={left:0,right:0,front:0,rear:0,total:0,mirrorHits:amount?mirrorHits:null,mirrorStrikes:amount?hit.mirrorStrikes:null}
         cabin.update(sim);cabin.renderMirror(renderer,rear,vehicleView,rig.root,time,null,null,sim)
         const unit=lens.parent
         camera.position.copy(unit.position).add(new Vector3(0,0,.42).applyQuaternion(unit.quaternion));camera.lookAt(unit.position)
         return render(cabin.root)
       }
-      const clean=seated(100,0,1.5);save(0,1)
-      const broken=seated(200,.86,1.5);save(1,1)
-      const shared=seated(300,.86,1);save(2,1)
-      const reset=seated(400,0,1.5)
+      const clean=seated(100,false,1.5);save(0,1)
+      sim.clock=strike.clock+.021
+      const flex=seated(200,true,1.5);save(0,3)
+      sim.clock=strike.clock+.069
+      const rebound=seated(248,true,1.5);save(1,3)
+      sim.clock=strike.clock+.321
+      const broken=seated(500,true,1.5);save(1,1);save(2,3)
+      const shared=seated(600,true,1);save(2,1)
+      const reset=seated(700,false,1.5)
       const counts=[changedPixels(before,after),changedPixels(after,flat),changedPixels(after,shadow),changedPixels(clean,broken),changedPixels(shared,broken),changedPixels(shadow,unshaded),changedPixels(before,repair),changedPixels(clean,reset)]
       sim.settings.wet=true;sim.clock=2
-      const wet=seated(500,.86,1.5);save(0,2)
+      const wet=seated(800,true,1.5);save(0,2)
       const drops=lens.getObjectByName('mirror-droplets'),prepare=drops.onBeforeRender
       if(!drops.userData.trapped)throw Error('Missing water in mirror fractures')
       drops.onBeforeRender=()=>{prepare();drops.material.uniforms.lensScale.value.setScalar(0)}
@@ -1320,12 +1489,13 @@ async function check(){
       drops.geometry.setDrawRange(0,total-drops.userData.trapped)
       const clearCracks=render(cabin.root)
       drops.geometry.setDrawRange(0,total)
-      const wetShared=seated(600,.86,1);save(2,2)
+      const wetShared=seated(900,true,1);save(2,2)
       drops.onBeforeRender=()=>{prepare();drops.material.uniforms.lensScale.value.setScalar(0)}
       const stillShared=render(cabin.root)
-      counts.push(changedPixels(wet,still),changedPixels(wet,clearCracks),changedPixels(wetShared,stillShared))
+      counts.push(changedPixels(wet,still),changedPixels(wet,clearCracks),changedPixels(wetShared,stillShared),changedPixels(flex,rebound),changedPixels(rebound,broken))
+      counts.push(changedPixels(pushed,returning),changedPixels(returning,settled))
       dispose(cabin.root);cabin.dispose();dispose(rig.root);dispose(shade);env.dispose()
-      return {counts,image:image.toDataURL('image/jpeg',.96).split(',')[1]}
+      return {counts,pans,image:image.toDataURL('image/jpeg',.96).split(',')[1]}
     }
     window.captureGlass=()=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
@@ -1766,10 +1936,11 @@ async function check(){
       page.on('console',message=>{if(message.type()==='error')errors.push(message.text())})
       await page.addScriptTag({content:bundle.outputFiles[0].text})
       if(process.argv.includes('--mirror-render')){
-        const {counts,image}=await page.evaluate(()=>window.captureMirror())
+        const {counts,pans,image}=await page.evaluate(()=>window.captureMirror())
         assert.deepEqual(errors,[])
         require('node:fs').writeFileSync('damage-mirrors.jpg',Buffer.from(image,'base64'))
-        console.log('Exterior, shard normals, shadow, interior, shared, shard shadow, two repairs, wet refraction, trapped beads, shared refraction',counts)
+        console.log('Exterior, shard normals, shadow, interior, shared, shard shadow, two repairs, wet refraction, trapped beads, shared refraction, interior and exterior flex and recovery',counts)
+        console.log('Mirror stereo balance in dB',pans)
         assert(counts.slice(0,6).every(value=>value>30)&&counts.slice(6,8).every(value=>value===0)&&counts.slice(8).every(value=>value>0))
         return
       }

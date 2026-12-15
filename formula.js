@@ -17,16 +17,42 @@ export function driverHead(body,center,low,key='helmet'){
   }
 }
 
-function gloves({oval,path},shirt,leather,stitch,hand,tilt){
+function gloves({oval,path,grid,trim},shirt,leather,stitch,hand,tilt,side){
   oval(shirt,hand(0.007,0,0.029),[0.036,0.048,0.031]).rotation.x=-Math.atan(tilt)
+  const fingertip=(material,tube)=>{
+    const {parameters,normals,binormals,tangents}=tube.geometry
+    const {path:spine,tubularSegments:end,radialSegments,radius}=parameters
+    const center=spine.getPointAt(1),point=new T.Vector3()
+    grid(material,radialSegments,5,(around,along)=>{
+      const angle=around*2*Math.PI,arc=along*Math.PI/2
+      const edge=radius*Math.cos(arc)
+      return point.copy(center).addScaledVector(normals[end],-edge*Math.cos(angle))
+        .addScaledVector(binormals[end],edge*Math.sin(angle)).addScaledVector(tangents[end],radius*Math.sin(arc)).toArray()
+    }).name='glove-tip'
+  }
   for(let digit=0;digit<4;digit++){
     const up=0.031-digit*0.019
     const finger=(east,south)=>hand(east,up+0.104*east,south)
-    path(shirt,0.011-digit*0.00048,[finger(0.018,0.027),finger(0.03,0.005),finger(0.022,-0.021),finger(-0.003,-0.027),finger(-0.016,-0.017)],12)
-    path(leather,0.0079,[finger(0.024,-0.016),finger(0.012,-0.027),finger(-0.004,-0.032),finger(-0.016,-0.022)],8)
-    path(stitch,0.0013,[finger(0.039,0.006),finger(0.034,-0.014),finger(0.022,-0.03)],5)
+    const radius=0.011-digit*0.00048
+    const knuckle=path(shirt,radius,[finger(0.018,0.027),finger(0.03,0.005),finger(0.022,-0.021),finger(-0.003,-0.027),finger(-0.016,-0.017)],12)
+    fingertip(shirt,knuckle)
+    fingertip(leather,path(leather,0.0079,[finger(0.024,-0.016),finger(0.012,-0.027),finger(-0.004,-0.032),finger(-0.016,-0.022)],8))
+    const spine=knuckle.geometry.parameters.path,point=new T.Vector3(),tangent=new T.Vector3()
+    const outward=new T.Vector3(),across=new T.Vector3(),palmAxis=new T.Vector3(0,1,-tilt).normalize()
+    const pad=(along,ratio,lift=0)=>{
+      const at=.124+.357*along
+      spine.getPointAt(at,point);spine.getTangentAt(at,tangent)
+      outward.crossVectors(tangent,palmAxis).normalize().multiplyScalar(side)
+      across.crossVectors(outward,tangent).normalize().multiplyScalar(side)
+      const angle=(ratio*2-1)*(.42+.39*wave(along))
+      const height=radius-.00055+.00244*wave(along)**.53*(.5+.5*wave(ratio))+lift
+      return point.addScaledVector(outward,height*Math.cos(angle)).addScaledVector(across,height*Math.sin(angle)).toArray()
+    }
+    grid(leather,10,6,pad).name='glove-pad'
+    trim(stitch,.00085,along=>pad(along,.36,.00033),10)
   }
-  path(shirt,0.014,[hand(-0.013,-0.018,0.034),hand(-0.026,0.006,0.017),hand(-0.021,0.037,0.005)],11)
+  fingertip(shirt,path(shirt,0.014,[hand(-0.013,-0.018,0.034),hand(-0.026,0.006,0.017),hand(-0.021,0.037,0.005)],11))
+  path(stitch,.001,[hand(-.025,-.013,.035),hand(-.039,.005,.017),hand(-.037,.025,.007),hand(-.034,.037,.005)],10)
   path(stitch,0.0025,[hand(0.029,0.025,0.047),hand(0.012,0.006,0.06),hand(-0.008,-0.007,0.056)],10)
 }
 
@@ -75,9 +101,9 @@ export function drivingSuit(body,{shoulder,reach,tilt,fabric,stitch,low,road=fal
   for(const side of [-1,1]){
     const hand=(east,up,south)=>[wheel.position.x+side*(reach+east),wheel.position.y+up+south*tilt,wheel.position.z+south-up*tilt]
     const start=body.children.length
-    gloves(tools,shirt,leather,stitch,hand,tilt)
+    gloves(tools,shirt,leather,stitch,hand,tilt,side)
     const wrist=new T.Vector3(...hand(0.003,-0.012,0.044)).sub(wheel.position)
-    if(shift&&side===1){
+    if(shift&&side===shift.side){
       const palm=new T.Group(),rest=new T.Vector3(...hand(0,0,0))
       for(const part of body.children.slice(start)){
         part.position.sub(rest)
@@ -85,12 +111,12 @@ export function drivingSuit(body,{shoulder,reach,tilt,fabric,stitch,low,road=fal
       }
       wheel.add(palm);rest.sub(wheel.position)
       const offset=wrist.clone().sub(rest),target=new T.Vector3()
-      const hold=new T.Quaternion().setFromEuler(new T.Euler(-.46,-.39,.08))
+      const hold=new T.Quaternion().setFromEuler(new T.Euler(-.46,-.39*side,.08*side))
       const inverse=new T.Quaternion()
       shift.palm=palm
       shift.moveWrist=()=>{
         inverse.copy(wheel.quaternion).invert()
-        target.copy(shift.lever.position);target.y+=.103
+        target.copy(shift.knob)
         target.sub(wheel.position).applyQuaternion(inverse)
         palm.position.lerpVectors(rest,target,shift.weight)
         palm.position.z+=.047*4*shift.weight*(1-shift.weight)
@@ -111,13 +137,40 @@ export function drivingSuit(body,{shoulder,reach,tilt,fabric,stitch,low,road=fal
     }
   }
   const upper=reachLimit*0.513,lower=reachLimit-upper
-  const sleeve=forearm=>grid(shirt,19,29,(along,ratio)=>{
-    const angle=along*Math.PI*2
-    const size=forearm?0.045-0.016*ratio:0.05-0.006*ratio
-    const fold=0.003*Math.sin(1.2*Math.cos(angle)+ratio*38)*(forearm?ratio:1-ratio)
-    const radius=(size+fold)*(0.768+0.232*Math.min(1,11*wave(ratio)))
-    return [radius*Math.cos(angle),ratio,radius*Math.sin(angle)]
-  })
+  const fabricCuff=shirt.clone()
+  fabricCuff.vertexColors=true;fabricCuff.color.setHex(0xffffff)
+  const sleeve=forearm=>{
+    const divisions=forearm?48:29
+    const profile=[[.704,.034],[.716,.037],[.726,.038],[.738,.037],[.757,.037],[.787,.036],[.798,.035],[.808,.033],[.818,.033],[.826,.036],[.839,.037],[.847,.037],[.856,.035],[.904,.034],[.918,.035],[.927,.035],[.936,.033],[.957,.032],[.984,.029],[1,.025]]
+    const mesh=grid(forearm?fabricCuff:shirt,24,divisions,(along,ratio)=>{
+      const angle=along*Math.PI*2
+      if(forearm&&ratio>.59){
+        const [up,size]=profile[Math.round(ratio*divisions)-29]
+        const radius=size+.00076*Math.cos(angle*8+up*11)
+        return [radius*Math.cos(angle),up,radius*Math.sin(angle)]
+      }
+      const up=forearm?ratio*1.17:ratio
+      const size=forearm?.045-.016*up:.05-.006*up
+      const fold=.003*Math.sin(1.2*Math.cos(angle)+up*38)*(forearm?up:1-up)
+      const radius=(size+fold)*(.768+.232*Math.min(1,11*wave(up)))
+      return [radius*Math.cos(angle),up,radius*Math.sin(angle)]
+    })
+    if(forearm){
+      const geometry=mesh.geometry
+      const colors=new T.BufferAttribute(new Uint8Array(geometry.attributes.position.count*3),3,true)
+      const stride=geometry.userData.gridColumns
+      const end=colors.count-stride,indices=Array.from(geometry.index.array)
+      for(let column=1;column<stride-2;column++)indices.push(end,end+column+1,end+column)
+      geometry.setIndex(indices)
+      for(let index=0;index<colors.count;index++){
+        const row=Math.floor(index/stride)
+        const color=[31,32,44].includes(row)?stitch.color:row>=38&&row<=45?leather.color:shirt.color
+        colors.setXYZ(index,color.r,color.g,color.b)
+      }
+      geometry.setAttribute('color',colors)
+    }
+    return mesh
+  }
   for(const arm of arms){
     const pieces=[sleeve(false),sleeve(true),oval(shirt,[0,0,0],[0.043,0.044,0.042])]
     const group=new T.Group()

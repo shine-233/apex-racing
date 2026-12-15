@@ -1635,7 +1635,10 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
   const wires=[],clamps=[],ladders=[[],[]],pads=[],size=new Vector3(),gantry=course.get(Math.round(36/course.step))
   const stats={...settings,gutters:0,lights:0,maxGap:0,near:0,far:0}
   const seams=[[],[],[],[]],start=course.get(0),hillWires=[],hillClamps=[]
+  const turnbuckles=[],locknuts=[]
+  const cableBatches=new Map()
   const apronPanels=[],channelEdges=[],channelBars=[]
+  let stripBounds,entryRun
   const bootSoles=[]
   const rooftop=[],awning=[],airUnits=[],feet=[],plinths=[],bases=[],poles=[],tripodPads=[]
   const cabins=[],collars=[],cabinRoofs=[]
@@ -1651,6 +1654,7 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
   const ducts=[],blowerFeet=[],lightFeet=[],lightPosts=[],lightBridges=[]
   const fanLeads=[],fanOutlets=[],fanPlugs=[],fanGlands=[]
   const stackedRubber=[],pallets=[],toolCasters=[],toolChests=[],drawerFronts=[],forks=[]
+  const telemetryPads=[],telemetryKeys=[],telemetryShades=[],telemetryBases=[]
   const overhead=[],arms=[],plates=[],crossbars=[],sockets=[],hoses=[]
   const tyreResources=new Set(),disposedTyres=new Set()
   const pitFeeds=new Map(),releasedFeeds=new Set()
@@ -1661,6 +1665,7 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
   const garageBraces=[],braceEnds=[],braceHeads=[],dividers=[],jambs=[],shutterRails=[],guideStrips=[]
   const handrails=[],walkPosts=[],walkFeet=[],walkFloors=[],walkLids=[],walkLamps=[],walkLights=[]
   const suiteGlass=new Set(),pitMaps=new Set(),panes=[]
+  const telemetryMaps=new Set()
   const mullions=[],fins=[],fasciaRails=[]
   const balconies=[],balustrades=[],balconyPosts=[],balconyPlates=[]
   const endRails=[],endPosts=[],endPlates=[]
@@ -1716,6 +1721,15 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
         drawers.push(matrix.clone())
       }
     }
+    if(mesh.material?.name==='monza-telemetry-keys'){
+      assert.equal(mesh.material.map,mesh.material.bumpMap)
+      assert.deepEqual([mesh.material.map.image.width,mesh.material.map.image.height],[512,192])
+      for(let serial=0;serial<mesh.count;serial++){
+        mesh.getMatrixAt(serial,matrix)
+        telemetryKeys.push(matrix.clone())
+      }
+    }
+    if(mesh.material?.name==='garage-telemetry')telemetryMaps.add(mesh.material.map)
     if(mesh.material?.name==='monza-pit-board'){
       pitBoardMap=mesh.material.map;pitBoardPanel=new Matrix4();mesh.getMatrixAt(0,pitBoardPanel)
     }
@@ -1740,6 +1754,27 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     if(mesh.geometry?.userData.pitTyre){
       tyreResources.add(mesh.geometry)
       tyreResources.add(mesh.geometry.userData.pitTyre)
+      if(settings.quality>.8){
+        assert.equal(mesh.material.name,'monza-pit-rubber')
+        assert.equal(mesh.material.map,mesh.material.bumpMap)
+        assert.deepEqual([mesh.material.map.image.width,mesh.material.map.image.height],[1024,256])
+        assert.equal(mesh.material.roughness,settings.wet?.52:.86)
+        tyreResources.add(mesh.material);tyreResources.add(mesh.material.map)
+        for(const geometry of [mesh.geometry,mesh.geometry.userData.pitTyre]){
+          const {position,uv}=geometry.attributes
+          const profileSize=geometry.parameters.points.length
+          for(let index=0;index<uv.count;index++){
+            const lateral=uv.getY(index)
+            assert.ok(lateral>0&&lateral<1)
+            if(index%profileSize===profileSize-1){
+              assert.equal(lateral,uv.getY(index-1))
+              continue
+            }
+            assert.ok(position.getY(index)*(lateral-.5)>0)
+            if(Math.hypot(position.getX(index),position.getZ(index))>.359)assert.ok(Math.abs(lateral-.5)<.25)
+          }
+        }
+      }
     }
     if(mesh.geometry?.name==='monza-cooling-rotor')coolingFans.push(mesh)
     if(mesh.geometry?.name==='monza-cooling-duct'){
@@ -1797,6 +1832,27 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       }
     }
     if(mesh.isInstancedMesh&&mesh.material.userData.apron&&!spa){
+      const shader={...ShaderLib.standard,uniforms:{}}
+      mesh.material.onBeforeCompile(shader)
+      assert.deepEqual([mesh.material.map.image.width,mesh.material.map.image.height],[1024,1024])
+      assert.equal(mesh.material.bumpMap,mesh.material.map)
+      assert.ok(shader.vertexShader.includes('gl_InstanceID==9?0.0:0.5'))
+      assert.ok(shader.vertexShader.includes('vBumpMapUv.y=vMapUv.y'))
+      assert.equal(Boolean(shader.uniforms.apronClock),settings.wet)
+      assert.equal(Boolean(shader.uniforms.apronWind),settings.wet)
+      if(settings.wet){
+        const speed=Math.hypot(rainfallWind.east,rainfallWind.south)||1
+        assert.deepEqual(shader.uniforms.apronWind.value.toArray(),[rainfallWind.east/speed,rainfallWind.south/speed])
+        assert.ok(shader.fragmentShader.includes('apronWind*life*0.065'))
+      }
+      const mirrors=settings.wet&&settings.quality>.8
+      assert.equal(shader.fragmentShader.includes('(vRoughnessMapUv.y-1.0)'),mirrors)
+      assert.equal(shader.fragmentShader.includes('reflect(-apronEye,filmNormal)'),mirrors)
+      assert.equal(shader.vertexShader.includes('apronFrame[0]'),mirrors)
+      stripBounds=shader.uniforms.entryStrip?.value
+      entryRun=shader.uniforms.entryRun?.value
+      assert.equal(Boolean(entryRun),mirrors)
+      assert.equal(Boolean(stripBounds),mirrors)
       for(let serial=0;serial<mesh.count;serial++){
         mesh.getMatrixAt(serial,matrix)
         apronPanels.push(matrix.clone())
@@ -1827,13 +1883,23 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     if(!mesh.isInstancedMesh||mesh.geometry.type!=='BoxGeometry')return
     if(mesh.name==='monza-pit-entry')pitGroups[0].push(mesh)
     if(mesh.name==='monza-pit-exit')pitGroups[1].push(mesh)
+    const cableParts={wires:[],clamps:[],sleeves:[],nuts:[]}
     for(let serial=0;serial<mesh.count;serial++){
       mesh.getMatrixAt(serial,matrix)
       size.setFromMatrixScale(matrix)
+      if((Math.abs(size.x-.019)<.0001||Math.abs(size.x-.021)<.0001)&&Math.abs(size.y-.022)<.0001&&size.z>2){
+        cableBatches.set(mesh,cableParts)
+        cableParts.wires.push(serial)
+      }
       if(Math.abs(size.x-.019)<.0001&&Math.abs(size.y-.022)<.0001&&size.z>2){
         wires.push({mesh,serial,first:new Vector3(0,0,.5).applyMatrix4(matrix),last:new Vector3(0,0,-.5).applyMatrix4(matrix)})
       }
       if(Math.abs(size.x-.068)<.0001&&Math.abs(size.y-.112)<.0001&&Math.abs(size.z-.232)<.0001)clamps.push(new Vector3().setFromMatrixPosition(matrix))
+      if(Math.abs(size.x-.053)<.0001&&Math.abs(size.y-.058)<.0001&&Math.abs(size.z-.383)<.0001)turnbuckles.push(matrix.clone())
+      if(Math.abs(size.x-.076)<.0001&&Math.abs(size.y-.081)<.0001&&Math.abs(size.z-.057)<.0001)locknuts.push(matrix.clone())
+      if(Math.abs(size.y-.112)<.0001&&Math.abs(size.z-.232)<.0001)cableParts.clamps.push(serial)
+      if(Math.abs(size.y-.058)<.0001&&Math.abs(size.z-.383)<.0001)cableParts.sleeves.push(serial)
+      if(Math.abs(size.y-.081)<.0001&&Math.abs(size.z-.057)<.0001)cableParts.nuts.push(serial)
       if(Math.abs(size.x-.388)<.0001&&Math.abs(size.y-.128)<.0001&&size.z>10)stats.gutters++
       if(Math.abs(size.x-.196)<.0001&&Math.abs(size.y-.036)<.0001&&Math.abs(size.z-1.58)<.0001)stats.lights++
       root.setFromMatrixPosition(matrix)
@@ -1905,6 +1971,9 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       if(Math.abs(size.x-.094)<.0001&&Math.abs(size.y-.083)<.0001)fanGlands.push(matrix.clone())
       if(Math.abs(size.x-.071)<.0001&&Math.abs(size.y-.062)<.0001&&Math.abs(size.z-.857)<.0001)lightBridges.push(matrix.clone())
       if(Math.abs(size.x-.94)<.0001&&Math.abs(size.y-1.205)<.0001&&Math.abs(size.z-1.73)<.0001)toolChests.push(matrix.clone())
+      if(Math.abs(size.x-.216)<.0001&&Math.abs(size.y-.038)<.0001&&Math.abs(size.z-.568)<.0001)telemetryPads.push(matrix.clone())
+      if(Math.abs(size.x-.308)<.0001&&Math.abs(size.y-.035)<.0001&&Math.abs(size.z-1.207)<.0001)telemetryShades.push(matrix.clone())
+      if(Math.abs(size.x-1.05)<.0001&&Math.abs(size.y-.13)<.0001&&Math.abs(size.z-1.86)<.0001)telemetryBases.push(matrix.clone())
       if(Math.abs(size.x-.87)<.0001&&Math.abs(size.y-.094)<.0001&&Math.abs(size.z-.87)<.0001)pallets.push(matrix.clone())
       if(Math.abs(size.x-.024)<.0001&&Math.abs(size.y-.174)<.0001&&Math.abs(size.z-1.611)<.0001)drawerFronts.push(matrix.clone())
       if(Math.abs(size.x-.067)<.0001&&Math.abs(size.y-.134)<.0001&&Math.abs(size.z-.016)<.0001)forks.push(matrix.clone())
@@ -2020,7 +2089,7 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     }
   }
   if(!spa){
-    assert.equal(tyreResources.size,2)
+    assert.equal(tyreResources.size,settings.quality>.8?4:2)
     for(const resource of tyreResources)resource.addEventListener('dispose',()=>disposedTyres.add(resource))
     assert.equal(lenses.length,10)
     assert.equal(visors.reduce((count,mesh)=>count+mesh.count,0),10)
@@ -2066,7 +2135,15 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       for(let index=1;index<layer.length;index++)stats.maxFasciaGap=Math.max(stats.maxFasciaGap,layer[index].rear.distanceTo(layer[index-1].front))
     }
     const order=panel=>station(new Vector3().setFromMatrixPosition(panel))
+    const crossing=apronPanels[9]
+    if(entryRun){
+      assert.equal(Math.round(entryRun.x/(entryRun.z*3)),16)
+      assert.ok(Math.abs(entryRun.x+entryRun.y-246.3)<.00001)
+      assert.equal(Math.round(entryRun.y/(entryRun.w*3)),4)
+      for(let serial=1;serial<apronPanels.length;serial++)assert.ok(order(apronPanels[serial])>order(apronPanels[serial-1]))
+    }
     apronPanels.sort((first,last)=>order(first)-order(last))
+    stats.mirroredLights=0;stats.lampGap=0
     for(const [index,panel] of apronPanels.entries()){
       if(index)for(const edge of [-.5,.5]){
         const previous=new Vector3(-.5,edge,0).applyMatrix4(apronPanels[index-1])
@@ -2074,6 +2151,21 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
         stats.maxApronGap=Math.max(stats.maxApronGap,current.distanceTo(previous))
       }
       if(settings.quality<=.8)continue
+      if(stripBounds){
+        const span=new Vector3().setFromMatrixScale(panel)
+        assert.ok(Math.abs(span.x/3-(index<16?entryRun.z:entryRun.w))<.001)
+        for(const offset of [-1,0,1]){
+          const center=new Vector3(offset/3,.5-stripBounds.x/span.y,stripBounds.y).applyMatrix4(panel)
+          const lamp=gatewayStrips.find(strip=>new Vector3(0,-.5,0).applyMatrix4(strip).distanceTo(center)<.001)
+          assert.ok(lamp)
+          for(const side of [-1,1])for(const end of [-1,1]){
+            const corner=new Vector3(side*.5,-.5,end*.5).applyMatrix4(lamp)
+            const estimate=new Vector3(offset/3+end*(1/6-stripBounds.w/span.x),.5-(stripBounds.x-side*stripBounds.z)/span.y,stripBounds.y).applyMatrix4(panel)
+            stats.lampGap=Math.max(stats.lampGap,corner.distanceTo(estimate))
+          }
+          stats.mirroredLights++
+        }
+      }
       for(let strip=-8;strip<8;strip++){
         const center=new Vector3(strip/16,.5-74.5/512,.003).applyMatrix4(panel)
         stats.maxDrainError=Math.max(stats.maxDrainError,Math.min(...channelBars.map(position=>position.distanceTo(center))))
@@ -2083,6 +2175,8 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
         stats.maxDrainError=Math.max(stats.maxDrainError,Math.min(...channelEdges.map(edge=>root.setFromMatrixPosition(edge).distanceTo(center))))
       }
     }
+    assert.equal(stats.mirroredLights,settings.wet&&settings.quality>.8?60:0)
+    assert.ok(stats.lampGap<.001,JSON.stringify(stats))
     assert.ok(stats.maxFasciaGap<.001&&stats.maxApronGap<.001&&stats.maxDrainError<.001,JSON.stringify(stats))
     const frame=part=>new Vector3().setFromMatrixPosition(part)
     const onTop=(point,part)=>{
@@ -2456,6 +2550,18 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     assert.ok(stats.chests>0)
     assert.equal(toolCasters.length,4*stats.chests)
     assert.equal(drawerFronts.length,settings.quality>.8?5*stats.chests:0)
+    stats.controlPads=telemetryKeys.length
+    for(const parts of [telemetryPads,telemetryKeys,telemetryShades])assert.equal(parts.length,settings.quality>.8?stats.chests:0)
+    for(const pad of telemetryPads){
+      const base=telemetryBases.find(part=>onTop(new Vector3(0,-.5,0).applyMatrix4(pad),part))
+      assert.ok(base)
+      const key=telemetryKeys.find(part=>frame(part).distanceTo(frame(pad))<.03)
+      assert.ok(key)
+      for(const side of [-.5,.5])for(const end of [-.5,.5]){
+        const corner=new Vector3(side,end,0).applyMatrix4(key).applyMatrix4(pad.clone().invert())
+        assert.ok(Math.abs(corner.x)<.5&&Math.abs(corner.z)<.5&&Math.abs((corner.y-.5)*.038-.002)<.0001)
+      }
+    }
     assert.equal(forks.length,settings.quality>.8?8*stats.chests:0)
     assert.equal(pallets.length,3)
     assert.equal(stats.stack,7*stats.chests+11)
@@ -2543,6 +2649,14 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     }
     for(const crossbar of crossbars)assert.ok(overhead.some(girder=>inside(frame(crossbar),girder)))
     const hoseEnds=hoses.flatMap(segment=>[-.5,.5].map(end=>new Vector3(0,end,0).applyMatrix4(segment)))
+    const passage=walkFloors[0],centerLine=station(frame(passage)),halfWidth=size.setFromMatrixScale(passage).z*.5
+    const crosswalkMid=frame(passage).applyMatrix4(crossing.clone().invert()).x
+    assert.ok(Math.abs(crosswalkMid-1/3)<.0001,String(crosswalkMid))
+    assert.ok(Math.abs(size.setFromMatrixScale(crossing).x-196.3/16)<.001)
+    stats.passageHoseGap=Math.min(...hoseEnds.map(point=>Math.abs(station(point)-centerLine)))-halfWidth-.017
+    assert.ok(stats.passageHoseGap>5.5)
+    const garage26=centerLine-halfWidth*4
+    for(const units of [overhead,toolChests])assert.equal(units.filter(part=>Math.abs(station(frame(part))-garage26)<.001).length,1)
     stats.hoseSegments=hoses.length
     assert.equal(hoses.length,24*overhead.length)
     for(const socket of sockets){
@@ -2705,6 +2819,28 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       stats.maxGap=Math.max(stats.maxGap,gap)
     }
   }
+  const axes=wires.map(({first,last})=>new Ray(first,last.clone().sub(first).normalize()))
+  for(let index=0;index<hillWires.length;index+=2){
+    const first=hillWires[index+1]
+    axes.push(new Ray(first,hillWires[index].clone().sub(first).normalize()))
+  }
+  assert.equal(locknuts.length,2*turnbuckles.length)
+  stats.turnbuckles=turnbuckles.length;stats.tensionOffset=0
+  for(const sleeve of turnbuckles){
+    const center=new Vector3().setFromMatrixPosition(sleeve)
+    const axis=axes.find(line=>line.origin.distanceTo(center)<.37)
+    assert.ok(axis)
+    for(const end of [-.5,.5]){
+      const point=new Vector3(0,0,end).applyMatrix4(sleeve)
+      stats.tensionOffset=Math.max(stats.tensionOffset,axis.distanceToPoint(point))
+      const nut=locknuts.find(part=>root.setFromMatrixPosition(part).distanceToSquared(point)<.001)
+      assert.ok(nut)
+      assert.ok(axis.distanceToPoint(root)<.0003)
+      assert.ok(Math.abs(point.applyMatrix4(nut.clone().invert()).z)<.5)
+    }
+  }
+  assert.equal(stats.turnbuckles,settings.quality>.8?(spa?222:108):0)
+  assert.ok(stats.tensionOffset<.0001)
   const sim=new Drive(course,cars[0],settings)
   function visit(station){
     sim.index=sim.totalIndex=Math.round(station/course.step)
@@ -2713,6 +2849,23 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     return wires.filter(({mesh,serial})=>mesh.visible&&serial<mesh.count).length
   }
   stats.near=visit(0);stats.far=visit(course.track.length*.5)
+  assert.equal(cableBatches.size,settings.quality>.8?(spa?2:1):0)
+  for(const [mesh,parts] of cableBatches){
+    assert.equal(parts.clamps.length,parts.wires.length+6)
+    assert.equal(parts.nuts.length,parts.sleeves.length*2)
+    const tiers=new Set()
+    for(let distance=0;distance<course.track.length;distance+=60){
+      visit(distance)
+      const visible=indices=>indices.filter(index=>mesh.visible&&index<mesh.count).length
+      const cables=visible(parts.wires),clips=visible(parts.clamps),extras=visible(parts.sleeves)
+      assert.equal(clips,cables?cables+6:0)
+      assert.equal(visible(parts.nuts),extras*2)
+      assert.ok(!extras||cables)
+      tiers.add(extras?2:cables?1:0)
+    }
+    assert.equal(tiers.size,3)
+  }
+  visit(course.track.length*.5)
   if(!spa){
     const clock=scene.getObjectByName('monza-lap-clock')
     assert.ok(pressSeats.length&&pressSeats.every(mesh=>!mesh.visible))
@@ -2807,30 +2960,64 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     race.last=0;race.lap=1
     readBoard(.65,['TIME','L01','OUT'])
     stats.boardUpdates=8
+    assert.equal(telemetryMaps.size,1)
+    const [telemetry]=telemetryMaps,consolePanel=telemetry.image.getContext('2d')
+    const rpmTexts=[],rpmLights=[]
+    consolePanel.fillText=value=>rpmTexts.push(value)
+    consolePanel.fillRect=(left,top,width,height)=>{
+      if(top===52&&width===8&&height===12)rpmLights.push(consolePanel.fillStyle)
+    }
+    Object.assign(race,{rev:.95,speed:60,gear:4,throttle:.721,brake:.118,clock:.705})
+    scene.userData.update(race)
+    assert.deepEqual(rpmTexts.slice(3),['216 KM/H',Math.round(.95*race.car.rpm)+' RPM','G 4','THROTTLE','72%','BRAKE','12%','SPEED','216'])
+    assert.deepEqual(rpmLights.slice(-3),['#ffbf49','#ff5159','#274555'])
+    stats.rpmLights=rpmLights.length
+    assert.equal(stats.rpmLights,14)
     assert.equal(pitFeeds.size,settings.quality>.8?2:0)
     if(pitFeeds.size){
       assert.equal(stats.monitorCount,10)
       const positions=pitFeeds.get('monza-monitor-positions'),tyres=pitFeeds.get('monza-monitor-tyres')
       const route=positions.image.getContext('2d'),values=tyres.image.getContext('2d')
-      const marks=[],text=[],lines=[]
+      const marks=[],text=[],lines=[],sectors=[],boundaries=[]
+      route.moveTo=(east,south)=>sectors.push([[east,south]])
+      route.lineTo=(east,south)=>sectors.at(-1).push([east,south])
+      route.translate=(east,south)=>boundaries.push([east,south])
       route.arc=(east,south,size)=>marks.push({east,south,size})
       route.fillText=label=>text.push(label)
       values.fillText=label=>lines.push(label)
-      race.settings.race=true;race.clock=.76
+      race.settings.race=true;race.settings.damage=true;race.settings.wear=true;race.clock=.76
       race.rivals.forEach((rival,index)=>{rival.road=course.get(index*50)})
-      Object.assign(race.wheels[0],{pressureKPa:186,temperature:87.1,wear:.117})
+      Object.assign(race.wheels[0],{pressureKPa:186,hotPressureKPa:250,temperature:87.1,wear:.117})
+      Object.assign(race.wheels[1],{pressureLoss:.25,pressureKPa:106})
+      Object.assign(race.wheels[2],{pressureLoss:.03,leakRate:.002})
+      Object.assign(race.wheels[3],{wear:.82,pressureKPa:race.wheels[3].hotPressureKPa})
       scene.userData.update(race)
       assert.deepEqual(text,['MONZA','LAP 1','P3'])
+      stats.mapSectors=sectors.length
+      assert.equal(sectors.length,3)
+      for(const [index,segment] of sectors.entries()){
+        assert.deepEqual(boundaries[index],segment[0])
+        const next=sectors[(index+1)%sectors.length][0],end=segment.at(-1)
+        assert.ok(Math.hypot(next[0]-end[0],next[1]-end[1])<.0001)
+        assert.ok(segment.length>=course.count/24)
+        for(const [east,south] of segment)assert.ok(east>0&&east<205&&south>0&&south<132)
+      }
       assert.equal(marks.length,6)
       assert.equal(marks.at(-1).size,6)
       for(const {east,south} of marks)assert.ok(east>0&&east<205&&south>0&&south<132)
-      assert.equal(lines.length,17)
+      assert.equal(lines.length,21)
       assert.deepEqual(lines.slice(1,5),['FL','87','186','12%'])
+      assert.deepEqual([lines[5],lines[10],lines[15],lines[20]],['TP','LOSS','LEAK','WEAR'])
       assert.ok(!lines.join(' ').includes('NaN'))
       const stamp=positions.version
       race.clock=.89;scene.userData.update(race)
       assert.equal(positions.version,stamp)
+      lines.length=0;race.settings.wear=false;race.settings.damage=false
+      Object.assign(race.wheels[3],{brakeTemp:race.setup.brakes.fade+race.setup.brakes.range})
       race.clock=1.01;scene.userData.update(race)
+      assert.ok(!lines.includes('LOSS')&&!lines.includes('LEAK'))
+      assert.equal(lines.filter(label=>label==='OFF').length,4)
+      assert.equal(lines[20],'FADE')
       assert.equal(positions.version,stamp+1)
       assert.equal(tyres.version,positions.version)
       race.index=Math.floor(course.count*.5);race.clock=2
@@ -2843,12 +3030,12 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     assert.equal(stats.seams[3],12)
     assert.equal(stats.platforms,2)
     assert.equal(stats.posts,3)
-    if(settings.quality>.8)assert.ok(stats.hillWires>400&&stats.hillClamps===stats.hillWires+6&&stats.hillGap<.026)
+    if(settings.quality>.8)assert.ok(stats.hillWires>400&&stats.hillClamps===stats.hillWires+6&&stats.hillGap<.0001)
     else assert.equal(stats.hillWires,0)
   }
   assert.ok(stats.gutters>8&&stats.far===0)
   if(spa)assert.ok(stats.maxSeam<.001&&stats.seams[1]===49&&stats.seams[2]===49)
-  if(settings.quality>.8)assert.ok(stats.lights===(spa?196:32)&&stats.near>200&&stats.maxGap<.026&&clamps.length===wires.length+6)
+  if(settings.quality>.8)assert.ok(stats.lights===(spa?196:32)&&stats.near>200&&stats.maxGap<.0001&&clamps.length===wires.length+6)
   else assert.ok(stats.lights===0&&wires.length===0)
   scene.userData.dispose()
   assert.equal(disposedTyres.size,tyreResources.size)
@@ -3291,18 +3478,31 @@ if(process.argv.includes('--forest')){
     assert.ok(stats.toeTrees>0)
   }
   if(routePath.track.id==='US9'){
-    const {corkscrewOaks}=await import('./woodland.js')
+    const {corkscrewOaks,raineyOaks}=await import('./woodland.js')
     const {roadContact}=await import('./effects.js')
     const contact=roadContact(routePath,quality)
-    const strips=['andretti-paving','monterey-gravel-right'].map(name=>scene.getObjectByName(name))
-    stats.andrettiSamples=0;stats.andrettiError=0;stats.andrettiClearance=Infinity
+    const strips=['monterey-paving','monterey-green','monterey-gravel-right'].map(name=>scene.getObjectByName(name))
+    const green=strips[1].material
+    assert.equal(green.roughness,(wet?.31:.76)*(quality>.8?255/217:1))
+    assert.equal(green.bumpMap,green.roughnessMap)
+    assert.equal(!!green.bumpMap,quality>.8)
+    const greenUv=strips[1].geometry.attributes.uv
+    let minUv=1,maxUv=0
+    for(let vertex=0;vertex<greenUv.count;vertex++){
+      const across=greenUv.getX(vertex)*green.map.repeat.x+green.map.offset.x
+      const along=greenUv.getY(vertex)*green.map.repeat.y+green.map.offset.y
+      assert.ok(across>=-.001&&across<=1.001)
+      minUv=Math.min(minUv,along);maxUv=Math.max(maxUv,along)
+    }
+    assert.ok(Math.abs(minUv)<.01&&Math.abs(1-maxUv)<.01)
+    stats.apronSamples=0;stats.apronError=0;stats.apronClearance=Infinity
     cast.ray.direction.set(0,-1,0)
     for(const [index,row] of routePath.points.entries()){
       const next=routePath.get(index+1)
-      if(!row.andrettiEdge||!next.andrettiEdge)continue
+      if(!row.apronEdge||!next.apronEdge)continue
       const target=new Vector3()
       for(const fraction of [.17,.65,.87])for(const radial of [.03,.37,.68,.97])for(const paved of [true,false]){
-        const lateral=point=>point.width+(paved?1.63+radial*(point.andrettiEdge-1.63):point.andrettiEdge+radial*(5.52-point.railInsetRight-point.andrettiEdge))
+        const lateral=point=>point.width+(paved?1.63+radial*(point.apronEdge-1.63):point.apronEdge+radial*(5.52-point.railInsetRight-point.apronEdge))
         const from=lateral(row),to=lateral(next)
         target.lerpVectors(row,next,fraction)
         target.x+=(1-fraction)*from*row.rx+fraction*to*next.rx
@@ -3310,38 +3510,42 @@ if(process.argv.includes('--forest')){
         cast.ray.origin.copy(target);cast.ray.origin.y+=10
         hits.length=0;cast.intersectObjects(strips,false,hits)
         assert.equal(hits.length,1,`${index} ${fraction} ${radial} ${hits.map(hit=>hit.object.name)}`)
+        assert.equal(hits[0].object.name,paved?row.greenApron?'monterey-green':'monterey-paving':'monterey-gravel-right')
         const height=contact.roadHeight(index,target.x,target.z,NaN)-.009
-        stats.andrettiError=Math.max(stats.andrettiError,Math.abs(height-hits[0].point.y))
+        stats.apronError=Math.max(stats.apronError,Math.abs(height-hits[0].point.y))
         hits.length=0;cast.intersectObjects(surfaces,false,hits)
-        if(hits.length)stats.andrettiClearance=Math.min(stats.andrettiClearance,height-hits[0].point.y)
-        stats.andrettiSamples++
+        if(hits.length)stats.apronClearance=Math.min(stats.apronClearance,height-hits[0].point.y)
+        stats.apronSamples++
       }
     }
-    assert.ok(stats.andrettiSamples===960&&stats.andrettiError<.0002&&stats.andrettiClearance>0,JSON.stringify(stats))
-    const leftGravel=scene.getObjectByName('monterey-gravel-left')
-    stats.leftSamples=0;stats.leftError=0;stats.leftClearance=Infinity
-    for(let index=Math.round(600/routePath.step);index<Math.round(1290/routePath.step);index++){
+    assert.ok(stats.apronSamples===2448&&stats.apronError<.0002&&stats.apronClearance>0,JSON.stringify(stats))
+    const rightGravel=scene.getObjectByName('monterey-gravel-right'),leftGravel=scene.getObjectByName('monterey-gravel-left')
+    stats.trapSamples=0;stats.trapError=0;stats.trapClearance=Infinity
+    for(const [start,end,side] of [[600,1290,-1],[1422,1782,1],[1935,2175,1],[2331,2508,1],[2490,2583,-1],[2619,2949,1],[2880,3207,-1]])for(let index=Math.round(start/routePath.step);index<Math.round(end/routePath.step);index++){
       const row=routePath.get(index),next=routePath.get(index+1)
       for(const fraction of [.17,.65,.87])for(const radial of [.03,.37,.68,.97]){
-        const lateral=point=>point.width+1.63+radial*(3.89-point.railInsetLeft)
+        const lateral=point=>{
+          const start=side>0?point.apronEdge??1.63:1.63
+          return -side*(point.width+start+radial*(5.52-start-railInset(point,side)))
+        }
         const from=lateral(row),to=lateral(next)
         cast.ray.origin.lerpVectors(row,next,fraction)
         cast.ray.origin.x-=(1-fraction)*from*row.rx+fraction*to*next.rx
         cast.ray.origin.z-=(1-fraction)*from*row.rz+fraction*to*next.rz
         cast.ray.origin.y+=10
-        hits.length=0;cast.intersectObject(leftGravel,false,hits)
+        hits.length=0;cast.intersectObject(side<0?leftGravel:rightGravel,false,hits)
         assert.equal(hits.length,1)
         const height=contact.roadHeight(index,cast.ray.origin.x,cast.ray.origin.z,NaN)-.009
-        stats.leftError=Math.max(stats.leftError,Math.abs(height-hits[0].point.y))
+        stats.trapError=Math.max(stats.trapError,Math.abs(height-hits[0].point.y))
         hits.length=0;cast.intersectObjects(surfaces,false,hits)
-        if(hits.length&&height-hits[0].point.y<stats.leftClearance){
-          stats.leftClearance=height-hits[0].point.y
-          stats.closestLeft=[index,fraction,radial,hits[0].object.name,hits[0].faceIndex]
+        if(hits.length&&height-hits[0].point.y<stats.trapClearance){
+          stats.trapClearance=height-hits[0].point.y
+          stats.closestTrap=[index,fraction,radial,hits[0].object.name,hits[0].faceIndex]
         }
-        stats.leftSamples++
+        stats.trapSamples++
       }
     }
-    assert.ok(stats.leftSamples===2760&&stats.leftError<.0002&&stats.leftClearance>0,JSON.stringify(stats))
+    assert.ok(stats.trapSamples===8868&&stats.trapError<.0002&&stats.trapClearance>0,JSON.stringify(stats))
     const nets=scene.children.filter(item=>item.name.startsWith('monterey-net-'))
     const cables=scene.children.filter(item=>item.name.startsWith('monterey-cable-'))
     assert.ok(nets.length===2&&cables.length===2)
@@ -3393,9 +3597,41 @@ if(process.argv.includes('--forest')){
       const point=routePath.get(Math.round(oak.station/routePath.step))
       return {east:point.x-oak.offset*point.rx,south:point.z-oak.offset*point.rz}
     })
+    const ridge=raineyOaks.map(oak=>{
+      const point=routePath.get(Math.round(oak.station/routePath.step))
+      return {east:point.x+oak.offset*point.rx,south:point.z+oak.offset*point.rz,station:oak.station}
+    })
+    const forms=new Set(groves.map(mesh=>mesh.geometry).filter(geometry=>geometry.userData.exitMargin))
+    function leaves(geometry){
+      const {position,uv}=geometry.attributes,keys=new Set()
+      for(let index=0;index<position.count;index++)if(uv.getX(index)>.25){
+        keys.add([position.getX(index),position.getY(index),position.getZ(index),uv.getX(index),uv.getY(index)].join(','))
+      }
+      return keys
+    }
+    assert.equal(forms.size,3)
+    stats.heldLeaves=0
+    for(const form of forms){
+      const near=leaves(form.userData.near),far=leaves(form)
+      assert.ok(far.size>330&&far.size<near.size)
+      for(const vertex of far)assert.ok(near.has(vertex))
+      stats.heldLeaves+=far.size
+    }
+    stats.raineyGap=Infinity;stats.raineyContact=0
     for(const mesh of groves)for(let index=0;index<mesh.count;index++){
       mesh.getMatrixAt(index,matrix)
       root.setFromMatrixPosition(matrix)
+      const mapped=ridge.find(oak=>Math.hypot(oak.east-root.x,oak.south-root.z)<.0001)
+      if(mapped){
+        assert.ok(!mapped.found)
+        mapped.found=true
+        const width=Math.hypot(matrix.elements[0],matrix.elements[2])
+        stats.raineyGap=Math.min(stats.raineyGap,free(root.x,root.z)-width*mesh.geometry.userData.crownRadius)
+        cast.ray.origin.set(root.x,root.y+80,root.z);cast.ray.direction.set(0,-1,0)
+        hits.length=0;cast.intersectObjects(surfaces,false,hits)
+        assert.ok(hits.length>0)
+        stats.raineyContact=Math.max(stats.raineyContact,Math.abs(hits[0].point.y-root.y))
+      }
       const target=targets.find(oak=>Math.hypot(oak.east-root.x,oak.south-root.z)<.0001)
       if(!target){assert.ok(free.meadow(root.x,root.z)>0);continue}
       assert.ok(!target.crown)
@@ -3403,6 +3639,9 @@ if(process.argv.includes('--forest')){
       target.crown.y+=matrix.elements[5]*.87
     }
     stats.oaks=targets.filter(oak=>oak.crown).length
+    stats.raineyOaks=ridge.filter(oak=>oak.found).length
+    assert.deepEqual(ridge.filter(oak=>!oak.found),[])
+    assert.ok(stats.raineyGap>-.001&&stats.raineyContact<.001,JSON.stringify(stats))
     assert.equal(stats.oaks,3)
     stats.oakSpacing=Infinity;stats.oakViews=0;stats.oakBlocked=0;stats.wallGap=Infinity
     for(const station of [2465,2468,2471,2474])for(const lane of [-4,-2,0]){

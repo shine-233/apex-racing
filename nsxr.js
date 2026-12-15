@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadWindow} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct} from './coachkit.js'
 
 const body=[
   [-2.222,0.793,0.453,0.468,0.054],[-2.141,0.813,0.51,0.549,0.055],[-1.93,0.848,0.594,0.664,0.059],
@@ -26,12 +26,13 @@ export function nsxr(config){
   const {carbon,inlet,lens,grate,grid,trim,oval,border,outlet,cap,wall,face,mirror,cabin,nose}=kit
   const mesh=low?inlet:honeycomb(62),reflector=steel(0xabb1b4,0.617,0.147)
   const ruby=steel(0x810416,0.478,0.151),ember=steel(0xde7c12,0.4,0.138)
+  const headGlass=lampGlass(0xbdced8,.216)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.213,-1.094,black],[-1.094,-0.247,glass],[-0.247,0.496,black],[0.496,1.547,glass],[1.547,1.628,paint]],depth=>0.216*hump((depth+1.119)*2.31)-0.12*hump((depth-1.367)*2.146),depth=>0.873-0.095*ease((depth-0.884)/0.745),0.048)
   const frames=roadWindow(config,windowUV,63,26)
   frames.frame(kit,pillar)
-  if(!low)coupeCabin(kit,{roof,pillar,black,white,silver,cowl,divider,seatDepth:0.051,center:0.331,rightHand:true,height:1.031,dashLevel:0.662,frontHeader:-0.213,rearHeader:0.521,rearEnd:1.489,midEngine:true,accent:steel(0xb62329,0.071,0.643)})
+  if(!low)coupeCabin(kit,{config,roof,pillar,black,white,silver,cowl,divider,seatDepth:0.051,center:0.331,rightHand:true,height:1.031,dashLevel:0.662,frontHeader:-0.213,rearHeader:0.521,rearEnd:1.489,midEngine:true,accent:steel(0xb62329,0.071,0.643)})
   const grille=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.504-0.109*ratio-0.022*ratio**5),0.213+0.181*ratio,0.009+push)
-  grid(mesh,48,17,grille);border(grate,0.006,grille,42,16)
+  roadDuct(kit,mesh,grille,48,17,.017,.018,.061,paint,grate)
   trim(carbon,0.009,along=>grille(along,0.539,0.009),42)
   for(const across of [0.161,0.326,0.674,0.839])trim(carbon,0.006,ratio=>grille(across,0.543*ratio,0.009),11)
   if(!low){
@@ -60,6 +61,11 @@ export function nsxr(config){
   grid(carbon,58,5,(along,ratio)=>rear(along,0.873+0.127*ratio,0.002))
   trim(red,0.004,along=>rear(along,0.758,0.007),72)
   trim(black,0.003,along=>rear(along,0.032,0.007),72)
+  if(!low){
+    const cover=(along,ratio)=>rear(along,ratio,.016+.005*wave(ratio)+.003*wave(along))
+    lampHousing(kit,'nsxr-tail',128,14,lampGlass(0xd32028,.192),cover,(along,ratio)=>rear(along,ratio,-.019),{bead:.0028})
+    for(const edge of [.07,.812])grid(ruby,248,4,(along,ratio)=>rear(.017+.966*along,edge+.04*ratio,.004+.003*wave(124*along)**2+.001*wave(ratio)))
+  }
   const wing=(along,ratio)=>{
     const across=2*along-1
     return [0.687*across,0.966-0.036*across**6+0.029*ratio+0.01*wave(ratio),1.938+ratio*0.241-0.061*across**2]
@@ -97,14 +103,25 @@ export function nsxr(config){
     for(const fin of [0.818,0.957])trim(grate,0.004,ratio=>sidevent(fin,ratio,0.006),13)
     trim(black,0.0028,along=>cap(side,mix(nose,-1.078,along),0.389+0.249*along,0.004),42)
     const head=(along,ratio,lift=0)=>cap(side,nose+0.024+0.062*along+ratio*(0.192+0.128*along),0.448+0.487*along+ratio*(0.143-0.111*along),0.007+lift)
-    grid(reflector,37,17,head);border(grate,0.005,head,33,17)
-    for(let lamp=0;lamp<2;lamp++){
-      const ring=(around,ratio,push=0)=>head(0.233+lamp*0.401+Math.cos(2*Math.PI*around)*0.158*ratio,0.452+lamp*0.083+Math.sin(2*Math.PI*around)*0.259*ratio,0.007+push)
-      kit.headlamp(ring,white)
+    grid(reflector,42,24,head).name='covered-head-bed'
+    grid(headGlass,42,24,(along,ratio)=>head(along,ratio,.054*(wave(along)*wave(ratio))**.338)).name='covered-head-cover'
+    border(grate,0.005,head,42,24)
+    const gasket=(along,ratio)=>head(.016+.968*along,.018+.964*ratio,-.002)
+    for(const edge of [0,1]){
+      trim(black,.0035,along=>gasket(along,edge),40).name='nsxr-head-seal'
+      trim(black,.0035,ratio=>gasket(edge,ratio),22).name='nsxr-head-seal'
     }
-    trim(ember,0.008,along=>head(0.895,0.144+0.681*along,0.011),16)
+    for(let lamp=0;lamp<2;lamp++){
+      const ring=(around,ratio,push=0)=>head(0.233+lamp*0.401+Math.cos(2*Math.PI*around)*0.158*ratio,0.452+lamp*0.083+Math.sin(2*Math.PI*around)*0.259*ratio,0.012+push)
+      coveredProjector(config.parent,kit,grate,white,ring,.022)
+    }
+    grid(ember,9,18,(along,ratio)=>head(.859+.072*along,.176+.632*ratio,.007+.006*wave(along))).name='covered-marker'
+    if(!low){
+      grid(ember,7,40,(along,ratio)=>head(.862+.062*along,.18+.624*ratio,.008+.003*wave(ratio*20)**2+.006*wave(along))).name='covered-marker'
+      trim(grate,.002,along=>head(.829,.121+.731*along,.009),24).name='covered-marker'
+    }
     const fog=(along,ratio,push=0)=>face(-1,side*(0.564+0.339*along-0.065*ratio+0.056*along*ratio),0.207+0.098*ratio+0.004*along,0.011+push)
-    grid(mesh,21,9,fog);border(grate,0.006,fog)
+    roadDuct(kit,mesh,fog,21,9,.016,.042,.092,paint,grate)
     for(const along of [0.141,0.303])trim(carbon,0.006,ratio=>fog(along+0.129*ratio,ratio,0.008),9)
     trim(paint,0.006,along=>face(-1,side*(0.451+0.547*along),0.349-0.008*along,0.003),24)
     trim(grate,0.0017,around=>face(-1,side*(0.584+0.035*Math.cos(2*Math.PI*around)),0.408+0.026*Math.sin(2*Math.PI*around),0.004),31)
@@ -121,6 +138,7 @@ export function nsxr(config){
     if(!low)for(let rib=1;rib<14;rib++)trim(ruby,0.0009,ratio=>brake(rib/14,ratio,0.001),9)
     const marker=(around,ratio,push=0)=>rear(0.5+side*(0.438+0.032*ratio*Math.cos(2*Math.PI*around)),0.408+0.358*ratio*Math.sin(2*Math.PI*around),0.008+push)
     grid(ember,39,6,marker);trim(ruby,0.004,around=>marker(around,1,0.003),36)
+    if(!low)grid(ember,84,8,(around,ratio)=>marker(around,.876*ratio,.002+.003*wave(42*around)**2*ratio))
     trim(paint,0.009,along=>face(1,side*along,0.585+0.008*along,0.005),31)
     trim(grate,0.002,along=>face(1,side*along,0.577+0.008*along,0.006),31)
     const diffuser=(along,ratio,push=0)=>face(1,side*(0.7*along),0.143+0.229*ratio-0.069*ratio*along**5,0.009+push)
@@ -130,13 +148,13 @@ export function nsxr(config){
     const surround=(around,ratio)=>face(1,side*(0.694+0.136*ratio*Math.cos(2*Math.PI*around)),0.269+0.114*ratio*Math.sin(2*Math.PI*around),0.017)
     grid(inlet,38,8,surround)
     trim(grate,0.006,around=>surround(around,1),37)
-    outlet(face(1,side*0.694,0.269,0.081),0.062,0.062)
+    outlet(face(1,side*0.694,0.269,0.081),0.062,0.062,silver,[grate,silver],.146)
     trim(black,0.003,along=>cap(side,mix(1.609,2.125,along),0.761,0.004),22)
   }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.526,0.355+ratio*0.131,0.012)
   kit.showPlate(plate,carbon,0.008)
   for(const end of [-1,1]){
-    const badge=(along,ratio,push=0)=>end<0?cap(along<0.5?-1:1,nose+0.074+0.078*ratio,0.101*Math.abs(along-0.5),0.006+push):face(1,0.093*(along-0.5),0.694+0.059*ratio,0.024+push)
+    const badge=(along,ratio,push=0)=>end<0?cap(along<0.5?-1:1,nose+0.074+0.078*ratio,0.101*Math.abs(along-0.5),0.006+push):face(1,0.093*(along-0.5),0.694+0.059*ratio,(low?.024:.036)+push)
     grid(ruby,12,9,badge);border(silver,0.003,badge,11,9)
     for(const across of [0.239,0.761])trim(silver,0.004,ratio=>badge(across,0.123+0.754*ratio,0.003),9)
     trim(silver,0.004,along=>badge(0.239+0.522*along,0.494,0.003),9)

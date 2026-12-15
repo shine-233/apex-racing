@@ -3,6 +3,7 @@ import {texture} from './models.js'
 import {flags} from './flags.js'
 import {generator} from './materials.js'
 import {rainfallWind} from './weather-cover.js'
+import {wheelAlerts} from './dashboard.js'
 
 const nickel=0xb0b6b9,ivory=0xe0e3e4,slate=0x435161,black=0x111922,stone=0x878b8b,rosso=0xb9212b
 const paints=[0x841e32,0xc64717,0x294a7c,0x108b7c,0xa92317,0x23305b,0x565b74,0xb48322,0x0d4353,0xb21924]
@@ -445,17 +446,24 @@ function pitWallData(release){
   }
   const positions=panel('positions'),tyres=panel('tyres')
   const circuit=positions.map.image.getContext('2d'),readings=tyres.map.image.getContext('2d')
+  const tones=['#6cc3fb','#ab9aff','#f4ce71']
   let layout,last=-1
   function project(path){
-    const samples=[]
+    const samples=[[],[],[]]
     let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity
-    for(let index=0;index<path.count;index+=8){
-      const {x,z}=path.get(index)
-      samples.push([x,z]);left=Math.min(x,left);right=Math.max(x,right);top=Math.min(z,top);bottom=Math.max(z,bottom)
+    const span=path.count/3
+    for(const [sector,section] of samples.entries()){
+      const steps=Math.ceil(span/8)
+      for(let sample=0;sample<=steps;sample++){
+        const station=(sector+sample/steps)*span,index=Math.floor(station),fraction=station-index
+        const start=path.get(index),end=path.get(index+1)
+        const east=start.x+(end.x-start.x)*fraction,south=start.z+(end.z-start.z)*fraction
+        section.push([east,south]);left=Math.min(east,left);right=Math.max(east,right);top=Math.min(south,top);bottom=Math.max(south,bottom)
+      }
     }
     const scale=Math.min(179/(right-left),95/(bottom-top))
     const locate=(east,south)=>[102+(east-(left+right)/2)*scale,66+(south-(top+bottom)/2)*scale]
-    return {points:samples.map(([east,south])=>locate(east,south)),locate}
+    return {sections:samples.map(section=>section.map(([east,south])=>locate(east,south))),locate}
   }
   function update(sim){
     const frame=Math.floor((sim.clock??0)*4)
@@ -463,9 +471,25 @@ function pitWallData(release){
     last=frame
     layout??=project(sim.path)
     circuit.fillStyle='#0b1621';circuit.fillRect(0,0,320,132)
-    circuit.strokeStyle='#718fa8';circuit.lineWidth=4;circuit.beginPath()
-    for(const [east,south] of layout.points)circuit.lineTo(east,south)
-    circuit.closePath();circuit.stroke()
+    circuit.lineWidth=4;circuit.lineJoin='round'
+    for(const [sector,section] of layout.sections.entries()){
+      circuit.strokeStyle=tones[sector];circuit.beginPath();circuit.moveTo(...section[0])
+      for(let index=1;index<section.length;index++)circuit.lineTo(...section[index])
+      circuit.stroke()
+    }
+    for(const [sector,section] of layout.sections.entries()){
+      const [[east,south],[nextEast,nextSouth]]=section
+      circuit.save();circuit.translate(east,south);circuit.rotate(Math.atan2(nextSouth-south,nextEast-east))
+      if(sector===0){
+        for(let row=0;row<4;row++)for(let column=0;column<2;column++){
+          circuit.fillStyle=(row+column)%2?'#ffffff':'#12171f'
+          circuit.fillRect(column*3-3,row*3-6,3,3)
+        }
+      }else{
+        circuit.fillStyle='#f2fcff';circuit.fillRect(-1,-5,2,10)
+      }
+      circuit.restore()
+    }
     const mark=(point,radius,color,side=0)=>{
       const [east,south]=layout.locate(point.x+(point.rx??0)*side,point.z+(point.rz??0)*side)
       circuit.fillStyle=color;circuit.beginPath();circuit.arc(east,south,radius,0,Math.PI*2);circuit.fill()
@@ -473,21 +497,37 @@ function pitWallData(release){
     for(const rival of sim.rivals??[])if(rival.road)mark(rival.road,4,'#ffab46',rival.side)
     mark(sim,6,'#61ffe5')
     circuit.fillStyle='#204463';circuit.fillRect(205,0,115,132)
+    const active=Math.floor(3*(sim.index??0)/sim.path.count)
+    for(const [sector,tone] of tones.entries()){
+      circuit.fillStyle=tone;circuit.fillRect(213+sector*34,sector===active?114:118,28,sector===active?9:5)
+    }
     circuit.fillStyle='#f2fcff';circuit.font='bold 20px Consolas';circuit.fillText('MONZA',223,28)
     circuit.fillText('LAP '+sim.lap,223,105)
     circuit.fillStyle='#61ffe5';circuit.font='bold 33px Consolas';circuit.fillText(sim.settings.race?'P'+sim.racePosition:'TT',230,70)
     readings.fillStyle='#111e29';readings.fillRect(0,0,320,132)
-    readings.font='bold 17px Consolas';readings.fillStyle='#e2f4ff';readings.fillText('TYRES    °C    kPa   WEAR',10,20)
+    const warnings=wheelAlerts(sim,true),wearEnabled=sim.settings.wear!==false
+    readings.font='bold 17px Consolas';readings.fillStyle='#e2f4ff';readings.fillText('TYRES  °C   kPa  WEAR  STATUS',10,20,298)
+    const display=value=>Number.isFinite(value)?String(Math.round(value)):'–'
     for(const wheel of sim.wheels??[]){
       const left=wheel.side<0,row=37+(wheel.front?0:48)+(left?0:24)
       const pressure=wheel.pressureKPa,temperature=wheel.temperature
-      readings.fillStyle=pressure<wheel.hotPressureKPa*.8?'#e15a41':temperature>sim.setup.optimum+18?'#c98339':temperature<sim.setup.optimum-18?'#27679a':'#138069'
+      const corner=wheel.corner??((wheel.front?0:2)+(left?0:1))
+      const warning=warnings.find(item=>item.corners[corner])
+      const worn=wearEnabled&&wheel.wear>=.8
+      const hot=temperature>sim.setup.optimum+18,cold=temperature<sim.setup.optimum-18
+      const status=warning?.word??(worn?'WEAR':hot?'HOT':cold?'COLD':'OK')
+      readings.fillStyle=warning?.corners[corner]==='#ff453d'?'#aa3527':warning||worn||hot?'#96561b':cold?'#23547a':'#125b53'
       readings.fillRect(8,row-11,303,21)
       readings.fillStyle='#f1ffff'
-      readings.fillText((wheel.front?'F':'R')+(left?'L':'R'),20,row+6)
-      readings.fillText(String(Math.round(temperature)),97,row+6)
-      readings.fillText(String(Math.round(pressure)),161,row+6)
-      readings.fillText(Math.round(wheel.wear*100)+'%',240,row+6)
+      readings.fillText((wheel.front?'F':'R')+(left?'L':'R'),17,row+6)
+      readings.fillText(display(temperature),76,row+6,44)
+      readings.fillText(display(pressure),125,row+6,44)
+      const percent=wearEnabled?Number.isFinite(wheel.wear)?display(wheel.wear*100)+'%':'–':'OFF'
+      readings.fillText(percent,173,row+6,46)
+      readings.fillText(status,232,row+6,70)
+      if(warning){
+        readings.fillStyle=warning.corners[corner];readings.fillRect(8,row-11,5,21)
+      }
     }
     positions.map.needsUpdate=true;tyres.map.needsUpdate=true
   }
@@ -496,6 +536,8 @@ function pitWallData(release){
 
 function timingFeed(release){
   const map=texture(512,256,()=>{}),ctx=map.image.getContext('2d')
+  const material=new T.MeshBasicMaterial({map,toneMapped:false})
+  material.name='garage-telemetry'
   release.push(map)
   map.generateMipmaps=false;map.minFilter=T.LinearFilter;map.anisotropy=1
   let last=-1
@@ -505,7 +547,8 @@ function timingFeed(release){
     if(frame===last)return
     if(frame<last||frame-last>9)history.length=0
     last=frame
-    const speed=Math.round(Math.abs(sim.speed)*3.6)
+    const speed=Math.round(Math.abs(sim.speed??0)*3.6)
+    const rev=Math.max(0,Math.min(1,sim.rev??0))
     history.push([sim.throttle||0,sim.brake||0,Math.min(1,speed/420)]);if(history.length>79)history.shift()
     ctx.fillStyle='#0c1c2e';ctx.fillRect(0,0,512,256)
     ctx.fillStyle='#267299';ctx.fillRect(0,0,512,37)
@@ -514,23 +557,30 @@ function timingFeed(release){
     const clock=String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(Math.floor(seconds%60)).padStart(2,'0')+'.'+String(Math.floor(seconds*100)%100).padStart(2,'0')
     ctx.fillStyle='#f1faff';ctx.font='bold 24px Arial';ctx.fillText(sim.finished?'FINISH':sim.settings.race?'P'+sim.racePosition:'PIT   /   LIVE',15,27);ctx.fillText('LAP  '+String(sim.lap).padStart(2,'0'),371,27)
     ctx.fillStyle=valid?'#ecf8ff':'#ff9c85';ctx.font='bold 22px Consolas';ctx.fillText((showLast?'LAST ':'TIME ')+clock,176,27,175)
-    ctx.font='bold 42px Consolas';ctx.fillText(String(speed).padStart(3,'0')+' KM/H',17,88)
-    ctx.fillStyle='#efb236';ctx.fillText('G '+(sim.reversing?'R':sim.gear),400,88)
+    ctx.fillStyle='#f1faff';ctx.font='bold 42px Consolas';ctx.fillText(String(speed).padStart(3,'0')+' KM/H',17,88,195)
+    for(let light=0;light<14;light++){
+      ctx.fillStyle=rev*14<light+.5?'#274555':light>=12?'#ff5159':light>=9?'#ffbf49':'#61edb5'
+      ctx.fillRect(228+light*11,52,8,12)
+    }
+    ctx.font='bold 23px Consolas';ctx.fillStyle=rev>.91?'#ff6462':'#b7e9fc'
+    ctx.fillText(Math.round(rev*(sim.car?.rpm??0))+' RPM',228,90,150)
+    ctx.font='bold 42px Consolas';ctx.fillStyle='#efb236';ctx.fillText('G '+(sim.reversing?'R':sim.gear),400,88,96)
     ctx.fillStyle='#2d4554'
     for(let line=0;line<5;line++)ctx.fillRect(13,105+line*26,484,2)
     for(let line=0;line<13;line++)ctx.fillRect(13+line*40,105,2,106)
     for(const [channel,tone] of ['#41ff9c','#ff4951','#1ad2ff'].entries()){
-      ctx.strokeStyle=tone;ctx.lineWidth=3;ctx.beginPath()
+      ctx.strokeStyle=tone;ctx.lineWidth=3;ctx.lineJoin='round';ctx.beginPath()
       history.forEach((item,index)=>ctx.lineTo(493-(history.length-index-1)*6.13,207-98*item[channel]))
       ctx.stroke()
       const left=16+channel*163
       ctx.fillStyle='#213956';ctx.fillRect(left,220,145,12)
       ctx.fillStyle=tone;ctx.fillRect(left,220,145*history.at(-1)[channel],12)
       ctx.font='bold 15px Arial';ctx.fillText(['THROTTLE','BRAKE','SPEED'][channel],left,249)
+      ctx.font='bold 16px Consolas';ctx.fillText(channel===2?String(speed):Math.round(history.at(-1)[channel]*100)+'%',left+99,249)
     }
     map.needsUpdate=true
   }
-  return {material:new T.MeshBasicMaterial({map,toneMapped:false}),update}
+  return {material,update}
 }
 
 function doorDrop(section,opening,serial){
@@ -709,7 +759,10 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
   mesh.receiveShadow=true;scene.add(mesh)
 }
 
-function garageApron(release,doors,wet){
+const entryLamp={inset:.37,height:3.235,depth:.14,trim:.24,thickness:.047}
+const apronSpan=5.86,apronLevel=.011
+
+function garageApron(release,doors,wet,reflectLamps,monza){
   const random=generator(72161)
   const water=wet?texture(512,256,context=>{
     const noise=generator(1984)
@@ -738,12 +791,34 @@ function garageApron(release,doors,wet){
     }
   }):null
   if(water){water.colorSpace=T.NoColorSpace;release.push(water)}
-  const map=texture(1024,512,context=>{
+  function paving(context,crossing){
     context.fillStyle=wet?'#626769':'#85898b';context.fillRect(0,0,1024,512)
     for(let index=0;index<doors;index++){
       const span=1024/doors,seam=index*span
       context.fillStyle='#424952';context.fillRect(seam,0,2,512)
       context.fillStyle='#b4b6b7';context.fillRect(seam+2,0,1,512)
+      if(crossing&&index===doors-1){
+        const scale=512/apronSpan,margin=.74*1024/(196.3/16)
+        context.save();context.translate(seam,0)
+        for(let stripe=0;stripe<7;stripe++){
+          const center=(4.56-.68*stripe)*scale
+          context.fillStyle=wet?'#abb3b8':'#dadbda'
+          context.fillRect(margin,center-.155*scale,span-margin*2,.31*scale)
+          for(let chip=0;chip<222;chip++){
+            const left=margin+random()*(span-margin*2)
+            context.fillStyle=random()>.5?'#343e4847':'#151f2135'
+            context.fillRect(left,center+(random()-.5)*.31*scale,.6+random()*2.5,1+random()*3)
+          }
+        }
+        for(let trace=0;trace<86;trace++){
+          const left=span*(.27+random()*.46),top=random()*512
+          context.save();context.translate(left,top);context.rotate(random()*.42-.21)
+          context.fillStyle='#18202b1c';context.fillRect(-4,-9,8,12);context.fillRect(-3,6,6,5)
+          context.restore()
+        }
+        context.restore()
+        continue
+      }
       for(const side of [-1,1]){
         const mark=seam+span*(.5+side*.182)
         const fade=context.createLinearGradient(mark-21,0,mark+21,0)
@@ -765,6 +840,10 @@ function garageApron(release,doors,wet){
       context.fillStyle=sample%3?'#eff5f614':'#181c2326'
       context.fillRect(random()*1024,random()*512,0.6+random()*1.7,0.5+random()*1.4)
     }
+  }
+  const map=texture(1024,monza?1024:512,context=>{
+    paving(context,false)
+    if(monza){context.translate(0,512);paving(context,true)}
   })
   release.push(map)
   const material=new T.MeshStandardMaterial({map,roughness:wet?.58:.83,roughnessMap:water,bumpMap:map,bumpScale:wet?.011:.018,envMapIntensity:wet?.66:.23})
@@ -772,27 +851,80 @@ function garageApron(release,doors,wet){
   if(wet){
     const clock={value:0}
     material.userData.rainClock=clock
+    const windLength=Math.hypot(rainfallWind.east,rainfallWind.south)||1
+    const wind={value:new T.Vector2(rainfallWind.east/windLength,rainfallWind.south/windLength)}
+    if(reflectLamps)material.userData.entryRun=new T.Vector4(0,0,0,0)
+    material.customProgramCacheKey=()=>reflectLamps?'apron-entry-lamp-v2':'apron-rain-v1'
     material.onBeforeCompile=shader=>{
       shader.uniforms.apronClock=clock
+      shader.uniforms.apronWind=wind
       shader.vertexShader='varying vec2 apronWorld;\n'+shader.vertexShader.replace('#include <project_vertex>',`#include <project_vertex>
         apronWorld=vec2(0.0);
         #ifdef USE_INSTANCING
           apronWorld=(modelMatrix*instanceMatrix*vec4(transformed,1.0)).xz;
         #endif`)
-      shader.fragmentShader='varying vec2 apronWorld; uniform float apronClock;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      shader.fragmentShader='varying vec2 apronWorld; uniform float apronClock; uniform vec2 apronWind;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
         vec2 tile=apronWorld*2.65;
         vec2 seed=fract(floor(tile)*vec2(0.17451,0.85931));
         seed=fract(seed.yx*(seed.xy+vec2(43.7,19.83)));
         float life=fract(apronClock*(1.42+seed.y)+seed.x);
-        vec2 delta=fract(tile)-0.5-(seed-0.5)*0.36;
+        vec2 delta=fract(tile)-0.5-(seed-0.5)*0.28-apronWind*life*0.065;
         float radius=length(delta);
-        float crest=radius-life*0.29;
+        float crest=radius-life*0.245;
         float pond=1.0-smoothstep(0.19,0.39,roughnessFactor);
         diffuseColor.rgb*=1.0-0.19*pond;
         float distanceFade=1.0-smoothstep(9.0,35.0,length(vViewPosition));
         float ring=sin(crest*103.0)*exp(-crest*crest*657.0)*smoothstep(0.0,0.14,life)*(1.0-life);
         vec2 slope=delta/max(0.01,radius)*(0.14*ring*pond*distanceFade);
         normal=normalize(normal+mat3(viewMatrix)*vec3(slope.x,0.0,slope.y));`)
+      if(reflectLamps){
+        shader.uniforms.entryStrip={value:new T.Vector4(entryLamp.inset,entryLamp.height-entryLamp.thickness*.5-apronLevel,entryLamp.depth*.5,entryLamp.trim*.5)}
+        shader.uniforms.entryRun={value:material.userData.entryRun}
+        const basis='uniform vec4 entryRun; varying vec4 apronAlong; varying vec3 apronAcross; varying float entryOrigin;\n'
+        shader.vertexShader=basis+shader.vertexShader.replace('#include <project_vertex>',`#include <project_vertex>
+          apronAlong=vec4(0.0,0.0,1.0,1.0);
+          apronAcross=vec3(1.0,0.0,0.0);
+          entryOrigin=0.0;
+          #ifdef USE_INSTANCING
+            mat3 apronFrame=mat3(modelViewMatrix)*mat3(instanceMatrix);
+            apronAlong=vec4(normalize(apronFrame[0]),length(apronFrame[0]));
+            apronAcross=normalize(apronFrame[1]);
+            float entryCount=round(entryRun.x/(entryRun.z*3.0));
+            float panelEnd=float(gl_InstanceID+1);
+            entryOrigin=3.0*(min(panelEnd,entryCount)*entryRun.z+max(0.0,panelEnd-entryCount)*entryRun.w);
+          #endif`)
+        shader.fragmentShader=basis+'uniform vec4 entryStrip;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+          vec3 apronUp=normalize(cross(apronAlong.xyz,apronAcross));
+          vec3 apronEye=normalize(vViewPosition);
+          vec3 filmNormal=normalize(mix(apronUp,normal,0.27));
+          vec3 lampRay=reflect(-apronEye,filmNormal);
+          float rise=dot(apronUp,lampRay);
+          float rayLength=entryStrip.y/max(0.12,rise);
+          float nearestEdge=(vRoughnessMapUv.y-1.0)*${apronSpan}+entryStrip.x+rayLength*dot(apronAcross,lampRay);
+          float station=entryOrigin-vMapUv.x*apronAlong.w-rayLength*dot(apronAlong.xyz,lampRay);
+          float baySpan=station<entryRun.x?entryRun.z:entryRun.w;
+          float lampEnd=abs(mod(station-entryRun.x,baySpan)-baySpan*0.5);
+          float blur=0.023+rayLength*roughnessFactor*0.13;
+          float strip=1.0-smoothstep(max(0.0,entryStrip.z-blur),entryStrip.z+blur,abs(nearestEdge));
+          float gap=baySpan*0.5-entryStrip.w;
+          strip*=step(0.0,station)*step(station,entryRun.x+entryRun.y)*(1.0-smoothstep(gap-0.12,gap+0.09,lampEnd));
+          strip*=smoothstep(0.12,0.25,rise)*distanceFade*pond/(1.0+blur*4.5);
+          float waterFresnel=0.02+0.98*pow(1.0-clamp(dot(apronEye,filmNormal),0.0,1.0),5.0);
+          totalEmissiveRadiance+=vec3(0.72,0.87,1.0)*strip*(0.24+2.1*waterFresnel);`)
+      }
+    }
+  }
+  if(monza){
+    const compile=material.onBeforeCompile
+    material.customProgramCacheKey=()=>reflectLamps?'entry-apron-crosswalk':'pit-apron-crosswalk'
+    material.onBeforeCompile=shader=>{
+      compile.call(material,shader)
+      shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+        #ifdef USE_INSTANCING
+          float panelRow=gl_InstanceID==9?0.0:0.5;
+          vMapUv.y=panelRow+0.5*uv.y;
+          vBumpMapUv.y=vMapUv.y;
+        #endif`)
     }
   }
   return material
@@ -853,6 +985,33 @@ function toolDrawers(release){
   const material=new T.MeshLambertMaterial({map,emissiveMap:map,emissive:0x6e7174})
   material.name='monza-tool-drawers'
   release.push(map)
+  return material
+}
+
+function telemetryKeyboard(release){
+  const map=texture(512,192,context=>{
+    context.fillStyle='#101820';context.fillRect(0,0,512,192)
+    const labels=['1234567890','QWERTYUIOP','ASDFGHJKL','ZXCVBNM']
+    for(const [row,keys] of labels.entries()){
+      const top=12+row*35,start=13+row*9
+      for(let index=0;index<keys.length;index++){
+        const left=start+index*33
+        context.fillStyle='#8391a1';context.fillRect(left,top,30,30)
+        context.fillStyle='#344052';context.fillRect(left,top+2,30,28)
+        context.fillStyle='#eef1f4';context.font='bold 14px Arial';context.fillText(keys[index],left+5,top+17)
+      }
+    }
+    context.fillStyle='#566273';context.fillRect(88,152,219,26)
+    context.fillStyle='#b2bcc0';context.fillRect(89,152,218,2)
+    for(const [index,label] of ['PIT','LAP','RADIO','RESET'].entries()){
+      const top=12+index*43
+      context.fillStyle=['#327363','#1e5178','#435265','#a12b35'][index];context.fillRect(389,top,109,36)
+      context.fillStyle='#ffffff';context.font='bold 19px Arial';context.fillText(label,398,top+25)
+    }
+  })
+  const material=new T.MeshStandardMaterial({map,bumpMap:map,bumpScale:.001,roughness:.63})
+  material.name='monza-telemetry-keys'
+  release.push(map,material)
   return material
 }
 
@@ -1355,6 +1514,56 @@ function foldedBench(wet,release){
   return {geometry,metal}
 }
 
+function spareTyreFinish(wheel,proxy,release,wet){
+  for(const geometry of [wheel,proxy]){
+    const {position,uv}=geometry.attributes
+    const profileSize=geometry.parameters.points.length
+    for(let index=0;index<position.count;index++){
+      if(index%profileSize===profileSize-1){
+        uv.setY(index,uv.getY(index-1))
+        continue
+      }
+      const radius=Math.hypot(position.getX(index),position.getZ(index)),level=position.getY(index)
+      const shoulder=.486-.128*Math.min(1,(radius-.225)/.121)
+      const lateral=radius<.3461?Math.sign(level)*shoulder:level*2.45
+      uv.setY(index,.5+lateral)
+    }
+  }
+  const random=generator(33109)
+  const map=texture(1024,256,context=>{
+    const shoulder=context.createLinearGradient(0,0,0,256)
+    for(const [offset,tint] of [[0,'#505050'],[.13,'#cfcfcf'],[.23,'#e5e5e5'],[.5,'#bbbbbb'],[.77,'#e5e5e5'],[.87,'#cfcfcf'],[1,'#505050']])shoulder.addColorStop(offset,tint)
+    context.fillStyle=shoulder;context.fillRect(0,0,1024,256)
+    for(let mark=0;mark<1730;mark++){
+      context.fillStyle=random()<.4?'#ffffff36':'#12121242'
+      context.fillRect(random()*1024,46+random()*164,1+random()*15,.4+random()*1.1)
+    }
+    for(const side of [-1,1]){
+      context.save();context.translate(512,128);context.rotate(side<0?Math.PI:0)
+      context.fillStyle='#969696';context.fillRect(-512,84,1024,2)
+      context.fillStyle='#626262';context.fillRect(-512,110,1024,3)
+      for(let stripe=-504;stripe<512;stripe+=128){
+        context.fillStyle='#f6f6f6';context.font='bold 15px Arial';context.fillText(wet?'RAIN':'SLICK',stripe,101,55)
+        context.fillStyle='#838383';context.fillRect(stripe+61,89,46,11)
+        context.fillStyle='#e6e6e6';context.fillRect(stripe+66,92,29,3)
+      }
+      if(wet){
+        context.strokeStyle='#363636';context.lineWidth=4;context.lineCap='round'
+        for(let cut=-564;cut<=540;cut+=32){
+          context.beginPath();context.moveTo(cut,8);context.bezierCurveTo(cut+21,24,cut+25,56,cut+34,76);context.stroke()
+        }
+        context.fillStyle='#2a2a2a';context.fillRect(-512,16,1024,5);context.fillRect(-512,45,1024,4)
+      }
+      context.restore()
+    }
+  })
+  map.wrapS=T.RepeatWrapping
+  const finish=new T.MeshStandardMaterial({map,bumpMap:map,bumpScale:wet?.0031:.0008,roughness:wet?.52:.86,metalness:.013})
+  finish.name='monza-pit-rubber'
+  release.push(map,finish)
+  return finish
+}
+
 export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet,detail,singleBay}){
   const bleacher=detail&&(track.id==='US5'||track.id==='US9')?foldedBench(wet,release):null
   const aimCar={value:new T.Vector3()}
@@ -1363,12 +1572,15 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
   const wheel=new T.LatheGeometry([[.225,-.136],[.236,-.154],[.281,-.167],[.319,-.161],[.346,-.148],[.358,-.131],[.36,-.101],[.36,.101],[.358,.131],[.346,.148],[.319,.161],[.281,.167],[.236,.154],[.225,.136],[.225,-.136]].map(([radius,level])=>new T.Vector2(radius,level)),28)
   const sidewall=new T.RingGeometry(.282,.303,32),tread=new T.CylinderGeometry(.3606,.3606,1,28,1,true)
   const rubber=new T.MeshStandardMaterial({roughness:.83,metalness:.013})
+  let tyreFinish=rubber
+  const wetRubber=monza&&detail&&wet?0x339af0:null
   if(monza){
     const profile=[[.225,-.136],[.299,-.167],[.36,-.101],[.36,.101],[.299,.167],[.225,.136],[.225,-.136]]
     const proxy=new T.LatheGeometry(profile.map(([radius,level])=>new T.Vector2(radius,level)),14)
     proxy.name='monza-tyre-mid'
     wheel.name='monza-tyre-near'
     wheel.userData.pitTyre=proxy
+    if(detail)tyreFinish=spareTyreFinish(wheel,proxy,release,wet)
     release.push(proxy,wheel)
   }
   sidewall.userData.drawDistance=157
@@ -1410,7 +1622,8 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
   const floorLight=floorPool(release)
   const divider=monza&&detail?garageDivider(release):null
   const drawers=monza&&detail?toolDrawers(release):null
-  const apron=monza||detail?garageApron(release,monza||track.id==='MC'?3:singleBay?1:2,wet):null
+  const keyboard=monza&&detail?telemetryKeyboard(release):null
+  const apron=monza||detail?garageApron(release,monza||track.id==='MC'?3:singleBay?1:2,wet,monza&&detail,monza):null
   const lampPlane=new T.PlaneGeometry()
   lampPlane.userData.drawDistance=124
   const contactMap=texture(128,128,context=>{
@@ -1485,7 +1698,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         piece(lampPlane,floorLight,point,across+end*.61,.073,along-side*.19,1.08,2.28,1,new T.Color().setScalar(wet?.64:.39),Math.PI/2,0,-Math.PI/2)
       }
     }
-    for(let stripe=0;stripe<7;stripe++)block(point,front-4.56+.68*stripe,.057,center,.31,.019,reach,ivory)
+    if(!monza)for(let stripe=0;stripe<7;stripe++)block(point,front-4.56+.68*stripe,.057,center,.31,.019,reach,ivory)
     for(const side of [-1,1]){
       const sideEdge=center+side*(width/2-.63)
       for(const postAt of [.62,depth-.62]){
@@ -3758,8 +3971,8 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         }
         for(let index=0;index<count;index++){
           const level=monza?.199+(.167+index*.334)/Math.cos(incline):.37+index*.334
-          piece(wheel,rubber,point,across,level,along,1,1,1,0x232629,0,0,incline)
-          if(index===count-1)piece(sidewall,rubber,point,across,level+.168/Math.cos(incline),along-.168*Math.sin(incline),1,1,1,[ivory,0xe3c64b,rosso][offset+1],0,0,incline-Math.PI/2)
+          piece(wheel,tyreFinish,point,across,level,along,1,1,1,monza&&detail?0x393d42:0x232629,0,0,incline)
+          if(index===count-1)piece(sidewall,rubber,point,across,level+.168/Math.cos(incline),along-.168*Math.sin(incline),1,1,1,wetRubber??[ivory,0xe3c64b,rosso][offset+1],0,0,incline-Math.PI/2)
         }
       }
     }else{
@@ -3819,10 +4032,15 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
   }
   function monzaBox(point,section,front,pitch){
     const depth=12.9,expansion=section>=8,roof=expansion?12.33:11.77
+    const entryRun=apron.userData.entryRun
+    if(entryRun){
+      if(expansion){entryRun.y+=pitch;entryRun.w=pitch/3}
+      else{entryRun.x+=pitch;entryRun.z=pitch/3}
+    }
     const glassAngle=0.201,edge=front-1.72,passage=section===1
     const trim=detail?{...point,closeTrim:true,terraceGroup:section<2?'monza-pit-entry':'monza-pit-exit'}:null
     const spares=detail?{...point,closeTrim:true,terraceGroup:'monza-spares-'+Math.floor((section+8)/5)}:null
-    piece(lampPlane,apron,point,front-2.93,0.011,0,pitch,5.86,1,0xffffff,-Math.PI/2,0,-Math.PI/2)
+    piece(lampPlane,apron,point,front-apronSpan/2,apronLevel,0,pitch,apronSpan,1,0xffffff,-Math.PI/2,0,-Math.PI/2)
     if(detail){
       const channel=front-5.86*74.5/512
       for(const side of [-1,1])block(trim,channel+side*.133,.013,0,.021,.009,pitch,nickel)
@@ -3848,7 +4066,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       block(point,front-0.284,0.47,seam,0.074,0.94,0.192,slate)
       block(point,front-0.295,1.14,seam,0.079,0.122,0.205,rosso)
       block(point,front-.35,3.283,center,.215,.049,pitch/3-.206,slate)
-      block(point,front-.37,3.235,center,.14,.047,pitch/3-.24,ivory,0,0,false,display)
+      block(point,front-entryLamp.inset,entryLamp.height,center,entryLamp.depth,entryLamp.thickness,pitch/3-entryLamp.trim,ivory,0,0,false,display)
       if(ordinal===27){
         block(point,front+9.42,-.042,center,6.93,.121,pitch/3,0x727c81)
         block(point,front+9.45,3.29,center,6.9,.1,pitch/3,black)
@@ -3916,9 +4134,9 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
             }
             for(let tyre=0;tyre<4;tyre++){
               const east=front+4.062+tyre*.385,level=(ordinal%2?.17:1.08)+.4045
-              piece(wheel,rubber,spares,east,level,shelf,1,1,1,black,0,Math.PI/2)
-              piece(sidewall,rubber,spares,east-.169,level,shelf,1,1,1,[ivory,0xe3c64b,rosso][ordinal%3],-Math.PI/2)
-              piece(tread,rubber,spares,east,level,shelf,1,.202,1,slate,0,Math.PI/2)
+              piece(wheel,tyreFinish,spares,east,level,shelf,1,1,1,0x373a3e,0,Math.PI/2)
+              piece(sidewall,rubber,spares,east-.169,level,shelf,1,1,1,wetRubber??[ivory,0xe3c64b,rosso][ordinal%3],-Math.PI/2)
+              piece(tread,rubber,spares,east,level,shelf,1,.009,1,slate,0,Math.PI/2)
             }
             for(const shift of [-.38,.38]){
               const level=(ordinal%2?1.08:.17)+.33
@@ -4465,7 +4683,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       block(point,east,1.19,edge,.689,.059,.062,black)
       block(point,east+along*.271,.389,ahead,.058,.063,1.71,nickel)
       const face=ahead+along*(monza?.722:.719)
-      piece(sidewall,rubber,point,east,level,face,1,1,1,color,along<0?Math.PI:0,0,pitch*along)
+      piece(sidewall,rubber,point,east,level,face,1,1,1,wetRubber??color,along<0?Math.PI:0,0,pitch*along)
       piece(post,structure,point,east,level,face-.054*along,.448,.075,.448,black,0,0,Math.PI/2+pitch)
       for(let spoke=0;spoke<5;spoke++)block(point,east,level,face-.014*along,.446,.029,.03,nickel,spoke*Math.PI/5)
       piece(post,structure,point,east,level,face,.111,.091,.111,paint,0,0,Math.PI/2+pitch)
@@ -4486,7 +4704,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
     for(let tyre=0;tyre<4;tyre++){
       const center=ahead+(tyre-1.5)*.369
-      piece(wheel,rubber,point,east,level,center,1,1,1,0x1c2021,0,0,Math.PI/2+pitch)
+      piece(wheel,tyreFinish,point,east,level,center,1,1,1,monza&&detail?0x393d42:0x1c2021,0,0,Math.PI/2+pitch)
       for(const strip of [-.045,.045])piece(tread,rubber,point,east,level,center+strip,1,.009,1,0x404347,0,0,Math.PI/2+pitch)
     }
     person(point,east-1.46,monza?.011:0,ahead,1,paint,2)
@@ -4635,7 +4853,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     if(track.id==='FR3'&&section%2!==0)return
     if(index%3===1)pitEquipment(point,front,paint,index,span)
     else{
-      const ahead=index%2?-3.32:2.17
+      const ahead=monza&&section===0?0:index%2?-3.32:2.17
       const slope=monza?Math.atan(point.grade):0
       const apronHeight=monza?.011:0
       person(point,front-2.32,apronHeight,ahead,1,paint,1)
@@ -4654,6 +4872,24 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       block(point,front-0.83,2.23,ahead,0.12,1.47,1.74,paint)
       block(point,front-0.93,2.29,ahead,0.12,0.74,1.14,black)
       decal(point,front-1.001,2.29,ahead,1.06,0.63,feed.material,1)
+      if(keyboard){
+        const consolePoint={...point,closeTrim:true}
+        block(consolePoint,front-.949,1.725,ahead,.122,.415,.117,slate)
+        block(consolePoint,front-.973,1.552,ahead,.249,.054,.391,black)
+        block(consolePoint,front-1.314,1.544,ahead,.216,.038,.568,black)
+        piece(lampPlane,keyboard,consolePoint,front-1.314,1.565,ahead,.544,.194,1,0xffffff,-Math.PI/2,0,-Math.PI/2)
+        block(consolePoint,front-1.042,2.677,ahead,.308,.035,1.207,slate)
+        block(consolePoint,front-1.192,2.671,ahead,.026,.049,1.209,black)
+        for(const sign of [-1,1]){
+          const edge=ahead+sign*.582
+          block(consolePoint,front-1.034,2.403,edge,.286,.514,.026,black)
+          block(consolePoint,front-.902,2.216,ahead+sign*.741,.035,1.32,.114,slate)
+          for(let slot=0;slot<9;slot++)block(consolePoint,front-.923,1.731+slot*.119,ahead+sign*.741,.019,.027,.081,black)
+          block(consolePoint,front-1.494,1.548,ahead+sign*.641,.053,.052,.504,slate)
+          block(consolePoint,front-1.279,1.548,ahead+sign*.888,.474,.052,.048,slate)
+        }
+        for(let light=0;light<3;light++)block(consolePoint,front-.996,1.951,ahead+.418+light*.043,.016,.012,.025,light===0?0x77e8b6:slate,0,0,false,light===0?display:structure)
+      }
       for(const fore of [-1,1])for(const end of [-1,1]){
         const wheelAhead=ahead+fore*.727,axle=front-1.09+end*.36
         const level=monza?apronHeight+.0845/Math.cos(slope):.094
@@ -4668,12 +4904,12 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       }
       for(const shift of [-1,1]){
         const stack=ahead+shift*1.42,rows=shift===1?3:4
-        const compound=[ivory,0xe3c64b,rosso][(index+shift+3)%3]
+        const compound=wetRubber??[ivory,0xe3c64b,rosso][(index+shift+3)%3]
         contact(point,front-1.29,0,stack,1.29,1.29)
         for(let row=0;row<rows;row++){
           const level=monza?apronHeight+(.167+row*.334)/Math.cos(slope):.168+row*.334,lateral=front-1.29+.018*Math.cos(row*21+index)
           const center=stack+.023*Math.sin(12*row+index)
-          piece(wheel,rubber,point,lateral,level,center,1,1,1,0x232629,0,0,slope)
+          piece(wheel,tyreFinish,point,lateral,level,center,1,1,1,monza&&detail?0x393d42:0x232629,0,0,slope)
           for(const across of [-.037,.033])piece(tread,rubber,point,lateral,level+across/Math.cos(slope),center-across*Math.sin(slope),1,.004,1,0x3a3b3b,0,0,slope)
           if(row===rows-1)piece(sidewall,rubber,point,lateral,level+.168/Math.cos(slope),center-.168*Math.sin(slope),1,1,1,compound,0,0,slope-Math.PI/2)
         }

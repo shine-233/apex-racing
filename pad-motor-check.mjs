@@ -517,6 +517,30 @@ try{
   const monza=route(tracks.find(track=>track.id==='IT'))
   const roggia=monza.track.landmarks.find(corner=>corner.turn===5)
   const gt3=cars.find(car=>car.id===33)
+  const {powertrain}=await import('./tyres.js')
+  let powerShifts=0,skipShifts=0
+  for(const car of cars){
+    const sim=new Drive(monza,car,{stability:true})
+    if(!['auto8','jesko'].includes(sim.setup.gearbox))continue
+    for(const speed of [80,120,160,220,310])for(const throttle of [0.92,1]){
+      const state={}
+      sim.speed=speed/3.6;sim.gear=sim.setup.gears.length;sim.shift=0;sim.throttle=throttle
+      const initial=sim.gear,label=`${car.name} ${speed} km/h throttle ${throttle}`
+      assert.equal(drivingPulse(sim,state,0,1),null,label)
+      powertrain(sim,1/120,throttle,false)
+      const pulse=drivingPulse(sim,state,1000/120,1)
+      if(sim.gear===initial){assert.equal(pulse,null,label);continue}
+      assert.equal(pulse?.source,'换挡',label)
+      const skipped=initial-sim.gear>1
+      const load=0.34+(skipped?0.36*throttle:0)
+      assert(Math.abs(pulse.strong-0.47*load*(1-sim.setup.shiftTorque))<1e-8,label)
+      assert.equal(drivingPulse(sim,state,100,1),null,label)
+      if(skipped)skipShifts++
+      powerShifts++
+    }
+  }
+  assert(skipShifts>0&&powerShifts>skipShifts)
+  console.log(`${powerShifts} direct gearbox downshifts, including ${skipShifts} multi-gear selections, produced one load-sensitive pulse each`)
   nodes.hud={hidden:false}
   pad.buttons[6].value=pad.buttons[7].value=0
   let reference
@@ -1328,6 +1352,33 @@ try{
     if(!late)assert.deepEqual(sent.at(-1),['pulse',duration])
   }
   console.log('Queued shift and DRS cues share their original time limit across both motor interfaces')
+  for(const count of [2,3,4,5,6,18])for(let peak=1;peak<=count;peak++)for(const mode of ['shift','DRS','mirror']){
+    const sent=[]
+    pad.vibrationActuator={effects:['dual-rumble'],async playEffect(type,command){sent.push(command);return 'complete'}}
+    const sim={speed:38,started:true,clock:0,gear:2,throttle:1,wheels:[],setup:{shiftTime:0.083,shiftTorque:0.48},drsReady:false,drsRequest:false,trim:0,damage:{mirrorStrikes:{}}}
+    now+=160;poll(()=>{});feedback(sim)
+    now+=count*1000/120;poll(()=>{})
+    for(let step=1;step<=count;step++){
+      sim.clock=step/120
+      if(step===peak){
+        if(mode==='DRS')sim.drsReady=true
+        if(mode==='shift')sim.gear=3
+        if(mode==='mirror')sim.damage.mirrorStrikes[-1]={clock:sim.clock,pulse:0.81}
+      }
+      if(step>peak)sim.throttle=0.18
+      if(step<count)sampleRoadFeedback(sim,(count-step)/120)
+      assert.equal(sent.length,0)
+    }
+    feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+    const label=`${mode} ${peak}/${count}`
+    const expired=mode!=='DRS'&&(count-peak)*1000/120>90
+    assert.equal(sent.length,expired?0:1,label)
+    if(!expired){
+      assert.equal(sent[0].duration,mode==='DRS'?33:mode==='shift'?42:29,label)
+      if(mode==='shift')assert(Math.abs(sent[0].strongMagnitude-0.47*0.52*0.75)<1e-8,label)
+    }
+  }
+  console.log('114 shift, DRS and mirror cues use physics-step load and timestamps through 150 ms frames')
 
   for(const side of [-1,1])for(const reverseRoad of [false,true])for(const delay of [0,16,40,90,91]){
     const strike={clock:1,pulse:0.36}
@@ -1366,6 +1417,35 @@ try{
     assert.equal(drivingPulse(sim,state,320,1),null)
   }
   console.log('26 mirror strikes preserve side, peak, cooldown and body impact priority')
+  for(const side of [-1,1])for(const mode of ['deadline','expired','missing','disabled','opposite','collision','newer']){
+    const sent=[]
+    let refuse
+    pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+      sent.push(['dual',settings.duration])
+      if(sent.length===1)return new Promise(resolve=>{refuse=resolve})
+      return Promise.resolve('complete')
+    },async pulse(level,duration){sent.push(['pulse',duration]);return true}}
+    const sim={started:true,speed:35,clock:1,wheels:[],damage:{mirrorStrikes:{[side]:{clock:1,pulse:0.75}}}}
+    now+=160;poll(()=>{});feedback(sim)
+    assert.deepEqual(sent,[['dual',29]])
+    const delay=mode==='deadline'?90:mode==='expired'?91:24
+    now+=delay;sim.clock+=delay/1000
+    if(mode==='missing')sim.damage={}
+    if(mode==='disabled')sim.settings={damage:false}
+    if(mode==='opposite')sim.damage.mirrorStrikes[-side]={clock:sim.clock,pulse:0.55}
+    if(mode==='newer')sim.damage.mirrorStrikes[side]={clock:sim.clock,pulse:0.96}
+    if(mode==='collision')sim.impact=0.9
+    poll(()=>{});feedback(sim)
+    refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(sent.length,mode==='deadline'?2:1,`stale mirror ${side} ${mode}`)
+    if(mode==='deadline')assert.deepEqual(sent[1],['pulse',29+side*10])
+    now+=36;sim.clock+=0.036
+    poll(()=>{});feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+    if(mode==='collision')assert.deepEqual(sent[1],['dual',110])
+    else if(mode==='opposite'||mode==='newer')assert.deepEqual(sent[1],['dual',29])
+    else if(mode!=='deadline')assert.equal(sent.length,1)
+  }
+  console.log('14 mirror retry boundaries discard stale side, damage and impact cues')
 
   for(const tyre of [false,true])for(const side of [-1,1])for(const sign of [-1,1])for(const restore of [false,true]){
     for(const mode of ['steady','airborne','unloaded','reversed','stopped','disabled','repaired','removed','turned','unrelated']){
@@ -1417,6 +1497,35 @@ try{
     const createImageData=(width,height)=>({data:new Uint8ClampedArray(width*height*4)})
     const context=new Proxy({createImageData,createLinearGradient:gradient,createRadialGradient:gradient,measureText:()=>({width:21})},{get:(object,key)=>object[key]??noop})
     document.createElement=()=>({getContext:()=>context})
+    const {vehicle,dispose}=await import('./models.js')
+    const {deformation}=await import('./crumple.js')
+    const mirrorCar=cars.find(car=>car.id===44)
+    const rig=vehicle(mirrorCar,mirrorCar.color,false)
+    for(const projected of [false,true])for(const side of [-1,1]){
+      const count=100,step=3,track={width:7,id:projected?'US5':'IT',length:count*step}
+      const points=Array.from({length:count},(_,index)=>({x:0,y:0,z:-index*step,rx:1,rz:0,yaw:0,grade:0,bank:0,curve:0,width:7,wallInsetLeft:0,wallInsetRight:0,projectWall:projected?side:0}))
+      const path={track,points,count,step,get:index=>points[(index%count+count)%count]}
+      const sim=new Drive(path,mirrorCar,{damage:true})
+      const model=deformation(rig.body,mirrorCar,sim)
+      const state={},center=side*(track.width+5.48-mirrorCar.width/2-0.005)
+      Object.assign(sim,{x:center,z:-30,index:10,totalIndex:10,speed:33,lat:side*4,clock:1})
+      sim.locate()
+      assert.equal(sim.damage.total,0)
+      assert(!sim.damage.contact)
+      const pulse=drivingPulse(sim,state,0,1)
+      assert.equal(pulse.source,side<0?'左后视镜擦碰':'右后视镜擦碰')
+      assert.equal(pulse.strong>pulse.weak,side<0)
+      for(let tick=1;tick<=24;tick++){
+        sim.clock=1+tick/120;sim.locate()
+        assert(!drivingPulse(sim,state,tick*1000/120,1)?.source.includes('后视镜'))
+      }
+      sim.x=0;sim.clock=1.25;sim.locate();drivingPulse(sim,state,250,1)
+      sim.x=center;sim.clock=1.45;sim.locate()
+      assert.equal(drivingPulse(sim,state,450,1)?.source,pulse.source)
+      model.restore()
+    }
+    dispose(rig.root)
+    console.log(`${mirrorCar.name} mirror mesh contacts retriggered only after separation on both wall projections`)
     const {trackside}=await import('./trackside.js')
     for(const id of ['US5','US9']){
       const path=route(tracks.find(track=>track.id===id))

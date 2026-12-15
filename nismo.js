@@ -1,5 +1,5 @@
 import {Vector3} from 'three'
-import {carbonPanels,coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow} from './coachkit.js'
+import {carbonPanels,coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct} from './coachkit.js'
 import {nismoDoor,nismoSill} from './panel-layers.js'
 
 const body=[
@@ -28,6 +28,8 @@ export function nismo(config){
   const mesh=low?inlet:honeycomb(46)
   const crimson=steel(0xf1111d,0.382,0.232),ruby=steel(0x700013,0.45,0.147)
   const titanium=low?null:[0xb99371,0x724d6a,0x434987,0x366aa4,0x79a0ad].map(tint=>steel(tint,0.787,0.219))
+  const tailGlass=low?null:lampGlass(0xb10a15,.214)
+  const frontGlass=low?null:lampGlass(0xc9e4f2,.129)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.032,-0.94,black],[-0.94,-0.127,glass],[-0.127,-0.089,black],[-0.089,0.853,carbon],[0.853,0.907,black],[0.907,1.738,glass],[1.738,1.873,paint]],
     depth=>0.191*hump((depth+0.976)*2.125)-0.128*hump((depth-1.59)*1.853),depth=>0.868-0.085*ease((depth-0.847)/0.885),0.051)
   const frames=roadWindow(config,windowUV,63,23)
@@ -39,9 +41,9 @@ export function nismo(config){
   }
   grid(carbon,72,36,grille);border(grate,0.005,grille,49,28)
   const upper=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.259+0.136*ratio+0.017*ratio**5),0.498+0.121*ratio,0.014+push)
-  grid(mesh,42,9,upper);border(grate,0.007,upper,42,9)
+  roadDuct(kit,mesh,upper,42,9,.014,.019,.051,carbon,grate)
   const lower=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.473-0.086*ratio),0.167+0.198*ratio,0.017+push)
-  grid(mesh,50,19,lower);border(black,0.009,lower,51,18)
+  roadDuct(kit,mesh,lower,50,19,.019,.018,.064,carbon,black)
   trim(black,0.009,ratio=>lower(0.5,ratio,0.005),13)
   if(!low){
     marking(grid,silver,'GT',(along,ratio)=>upper(0.564-0.128*along,0.84-0.217*ratio,0.012),1.413)
@@ -101,7 +103,8 @@ export function nismo(config){
       const point=cap(side,nose+ratio*(0.291+0.069*along),across,0.007*ease(ratio*7)+lift)
       point[2]-=0.007*(1-ratio);return point
     }
-    grid(lens,34,18,head);grid(lens,26,18,brow)
+    grid(lens,34,18,head).name='nismo-head-bed'
+    grid(lens,26,18,brow).name='nismo-brow-bed'
     for(const edge of [0,1]){
       trim(black,0.005,ratio=>head(edge,ratio),18)
       trim(black,0.005,ratio=>brow(edge,ratio),18)
@@ -111,9 +114,39 @@ export function nismo(config){
     trim(white,0.007,along=>head(along,0.759+0.076*along,0.009),37)
     trim(white,0.007,ratio=>head(0.092*(1-ratio),0.179+0.587*ratio,0.009),14)
     trim(silver,0.005,ratio=>brow(0.867,ratio,0.006),17)
-    if(!low)kit.headlamp((around,ratio,push=0)=>brow(0.506+0.186*ratio*Math.cos(around*2*Math.PI),0.261+0.121*ratio*Math.sin(around*2*Math.PI),0.004+push),lens)
+    const projector=(core,ring,axis)=>{
+      const first=config.parent.children.length
+      coveredProjector(config.parent,kit,grate,core,ring,.009)
+      for(const part of config.parent.children.slice(first))part.userData.opticAxis=axis
+    }
+    if(!low){
+      const cover=(along,reach)=>{
+        const radius=.027+.007*wave(along)
+        if(reach<=.4)return head(along,reach/.4,radius-.008*(1-reach/.4)**3)
+        if(reach>=.52){
+          const ratio=(reach-.52)/.48
+          return brow(along,ratio,radius-.022*ease((ratio-.36)/.64))
+        }
+        const angle=Math.PI/2*(reach-.4)/.12
+        const point=head(along,1,radius*Math.cos(angle))
+        point[1]+=radius*Math.sin(angle)
+        return point
+      }
+      const seat=(along,reach)=>{
+        const point=reach<.4?head(along,reach/.4):brow(along,Math.max(0,reach-.52)/.48)
+        point[1]-=.014*ease((reach-.34)/.06)
+        point[2]+=.019*ease((.58-reach)/.06)
+        return point
+      }
+      lampHousing(kit,'nismo-head',48,75,frontGlass,cover,seat,{bead:.003})
+      const ring=(around,ratio,push=0)=>brow(.506+.186*ratio*Math.cos(around*2*Math.PI),.261+.121*ratio*Math.sin(around*2*Math.PI),.007+push)
+      projector(lens,ring,'brow')
+    }
     for(const center of [0.203,0.491,0.794]){
-      kit.headlamp((around,ratio,push=0)=>head(center+Math.cos(around*2*Math.PI)*ratio*0.135,0.381+Math.sin(around*2*Math.PI)*ratio*0.209,0.005+push),center===0.203?lens:white)
+      const ring=(around,ratio,push=0)=>head(center+Math.cos(around*2*Math.PI)*ratio*.135,.381+Math.sin(around*2*Math.PI)*ratio*.209,.006+push)
+      const core=center===.203?lens:white
+      if(low)kit.headlamp(ring,core)
+      else projector(core,ring,'head')
     }
     const intake=(along,ratio,push=0)=>face(-1,side*(0.683+0.265*along-0.018*ratio),0.169+ratio*(0.232+0.024*along),0.01+push)
     grid(carbon,26,18,intake);border(black,0.008,intake)
@@ -134,6 +167,10 @@ export function nismo(config){
         grid(silver,96,5,(around,ratio)=>light(around,0.408*ratio,0.006+0.007*wave(around*32)**2*ratio))
         trim(grate,0.002,around=>light(around,0.273,0.014),36)
         for(let led=0;led<22;led++)oval(red,light(led/22,0.811,0.017),[0.005,0.005,0.004])
+        const cover=(around,ratio)=>light(around,ratio,.021+.016*(1-ratio**2))
+        lampHousing(kit,'nismo-ring',88,14,tailGlass,cover,(around,ratio)=>light(around,ratio,-.025),{round:true,bead:.0032})
+        grid(ruby,176,6,(around,ratio)=>light(around,.539+.041*ratio,.006+.003*wave(88*around)**2+.002*wave(ratio)))
+        trim(grate,.0015,around=>light(around,.948,.013),68)
       }
     }
     const lowerEdge=along=>0.277-0.157*ease((along-0.376)*4.67)
@@ -141,7 +178,7 @@ export function nismo(config){
     grid(carbon,55,17,rear);border(black,0.006,rear,55,17)
     grid(mesh,33,11,(along,ratio)=>face(1,side*along*0.581,mix(0.111,lowerEdge(along*0.581),ratio),0.014))
     for(const level of [0.504,0.742])trim(grate,0.009,along=>rear(0.636+0.361*along,level,0.012),23)
-    for(const across of [0.673,0.878])outlet(face(1,side*across,0.228+0.098*(across-0.673),0.079),0.073,0.073,silver,titanium)
+    for(const across of [0.673,0.878])outlet(face(1,side*across,0.228+0.098*(across-0.673),0.091),0.073,0.073,silver,titanium,.179)
     for(const across of [0.181,0.413])block(carbon,face(1,side*across,0.152,-0.071),[0.014,0.098,0.256]).rotation.x=-0.226
     trim(crimson,0.006,along=>rear(along,0.02,0.014),53)
     const sideVent=(along,ratio,push=0)=>wall(side,1.81+0.517*along,0.121+0.202*ratio,0.009+push)

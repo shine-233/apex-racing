@@ -3978,7 +3978,18 @@ function monacoReflection(shader,{docks,club,liner}){
       float glazing=smoothstep(8.76,8.96,height)*(1.-smoothstep(10.06,10.26,height));
       if(approach<dockDistance&&silhouette>.001){
         dockColor=mix(mix(vec3(.67,.71,.67),paint,stripe),vec3(.13,.23,.28),glazing);
-        dockColor+=glazing*harborSignal(harborDrift.z,${Math.cos(angle)<0?'-1.':'1.'});
+        if(glazing>.001){
+          float eyeDistance=approach+length(cameraPosition-bayWorld);
+          float lensRadius=length(cross(normalize(bayRay),vec3(lamp.x,9.51,lamp.y)));
+          float depth=sqrt(max(0.,1.19*1.19-lateral*lateral)/max(.001,dot(course,course)));
+          vec2 face=bayRay.xz*(approach-depth)-lamp;
+          float angleCos=dot(normalize(face),axis);
+          float third=angleCos*(4.*angleCos*angleCos-3.);
+          float sixth=abs(2.*third*third-1.);
+          float post=smoothstep(.925,.994,sixth)*(1.-smoothstep(12.,53.,eyeDistance));
+          dockColor+=glazing*lanternLens(lensRadius,eyeDistance)*harborSignal(harborDrift.z,${Math.cos(angle)<0?'-1.':'1.'});
+          dockColor=mix(dockColor,vec3(.033,.051,.060),glazing*post*.85);
+        }
         dockDistance=approach;
         dockOpacity=silhouette*.46;
       }`}

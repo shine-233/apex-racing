@@ -238,6 +238,30 @@ try{
     assert.deepEqual(sent,age<110?[110,'stop']:[110],`${type} ${mode} ${age} ms after a fast acknowledgement`)
   }
   console.log('48 pause, car swap, reset and disconnect cases interrupt acknowledged motor pulses only while active')
+  for(const mode of ['pause','blur','disconnect','hidden'])for(const side of [-1,1]){
+    const sent=[]
+    const strike={clock:1,pulse:0.81}
+    const sim={started:true,clock:1,speed:25,wheels:[],damage:{mirrorStrikes:{[side]:strike}}}
+    pinned.vibrationActuator={effects:['dual-rumble'],async reset(){sent.push('stop')},async playEffect(type,{duration}){sent.push(duration);return 'complete'}}
+    readPinned();session.feedback(sim);await tick()
+    assert.deepEqual(sent,[29])
+    if(mode==='pause')session.keys.clearForPause()
+    if(mode==='blur'){
+      events.dispatchEvent(new Event('blur'));events.dispatchEvent(new Event('focus'))
+    }
+    if(mode==='disconnect'){
+      pinned.connected=false;session.poll(()=>{})
+      pinned.connected=true;readPinned()
+    }
+    if(mode==='hidden'){
+      page.hidden=true;session.feedback(sim);page.hidden=false
+    }
+    readPinned();session.feedback(sim);await tick()
+    assert.deepEqual(sent,[29,'stop'],`${mode} repeated ${side} mirror contact`)
+    now+=150;sim.clock=strike.clock=1.15;session.feedback(sim);await tick()
+    assert.deepEqual(sent,[29,'stop',29],`${mode} discarded a fresh ${side} mirror contact`)
+  }
+  console.log('Eight mirror handovers stopped the previous signal and preserved a fresh strike')
 }finally{
   for(const [name,descriptor] of originals){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

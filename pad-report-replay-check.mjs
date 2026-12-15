@@ -76,9 +76,13 @@ assert.doesNotMatch(badStats,/Private ID|接替|拒绝|超时/)
 console.log('Vibration advice distinguishes disabled output, driver failures and successful fallback without device data')
 
 const gripAdvice=lastCommand=>feedbackNotes({lastCommand})
-for(const type of ['trigger-rumble','dual-rumble'])for(const name of ['路肩','轮圈冲击','轮圈受损','轮胎失压','胎面磨平'])for(const left of [true,false]){
+for(const type of ['trigger-rumble','dual-rumble'])for(const name of ['路肩','轮圈冲击','轮圈受损','轮胎失压','胎面磨平','后视镜擦碰','侧碰撞'])for(const left of [true,false]){
   const source=(left?'左':'右')+name
   const sample={type,source,strongMagnitude:left?0.6:0.3,weakMagnitude:left?0.3:0.6}
+  if(name==='后视镜擦碰'||name==='侧碰撞'){
+    for(const preview of [undefined,false,1,'Private ID'])assert.doesNotMatch(await gripAdvice({...sample,reverseRoad:true,preview}),/通道比例|Private ID/)
+    sample.preview=true
+  }
   assert.doesNotMatch(await gripAdvice(sample),/通道比例/)
   assert.match(await gripAdvice({...sample,reverseRoad:true}),/通道比例/)
   assert.doesNotMatch(await gripAdvice({...sample,reverseRoad:true,strongMagnitude:sample.weakMagnitude,weakMagnitude:sample.strongMagnitude}),/通道比例/)
@@ -91,6 +95,82 @@ for(const change of [{type:'pulse'},{source:'右侧碰撞'},{source:'右路肩 P
   assert.doesNotMatch(await gripAdvice({type:'dual-rumble',source:'右路肩',strongMagnitude:0.7,weakMagnitude:0.2,...change}),/通道比例|Private ID/)
 }
 console.log('Directional preview advice identifies equal or inverted grip requests on both interfaces')
+
+const idleTimes=Array.from({length:26},(_,index)=>(index-25)*60)
+const restAxis=idleTimes.map((_,index)=>index%2?0.218:0.206)
+const restPedal=idleTimes.map((_,index)=>index%2?0.904:0.92)
+const restReport=report(idleTimes,{steer:'i0',brake:'b1'},
+  {steer:{...steer,suggestedDead:'Private ID'},brake:{...inverted,advice:'Private ID'}},
+  {steer:restAxis,brake:restPedal},{steer:restAxis.map(value=>(0.2-value)/0.6),brake:restPedal.map(value=>(0.92-value)/0.84)})
+const idleAdvice=async data=>(await replayReport(data,{advice:true})).advice.join('\n')
+const steady=await idleAdvice(restReport)
+assert.match(steady,/中心死区.*4%/)
+assert.match(steady,/刹车死区可尝试 3%/)
+assert.doesNotMatch(steady,/Private ID/)
+for(const field of ['steer','brake']){
+  const stale=structuredClone(restReport)
+  stale.trace.output[field][8]=0.9
+  const advice=await idleAdvice(stale)
+  const steering=/中心死区.*4%/,braking=/刹车死区可尝试 3%/
+  assert.doesNotMatch(advice,field==='steer'?steering:braking)
+  assert.match(advice,field==='steer'?braking:steering)
+}
+for(const mode of ['short','gap','duplicate','old','invalid','moving','covered']){
+  const test=structuredClone(restReport)
+  if(mode==='short')test.trace.offsetMs=test.trace.offsetMs.map(value=>value/2)
+  if(mode==='gap')test.trace.offsetMs[0]=-2000
+  if(mode==='duplicate')test.trace.offsetMs[2]=test.trace.offsetMs[1]
+  if(mode==='old')test.trace.offsetMs=test.trace.offsetMs.map(value=>value-300)
+  if(mode==='covered')test.inputs.steer.dead=test.inputs.brake.dead=0.08
+  if(mode==='invalid'||mode==='moving')for(const field of ['brake','steer']){
+    test.trace.raw[field][5]=test.trace.output[field][5]=mode==='invalid'?null:1
+  }
+  assert.doesNotMatch(await idleAdvice(test),/中心死区|刹车死区可尝试|Private ID/,mode)
+}
+console.log('Resting steering and pedal advice recalculates calibrated noise only from stable recent raw samples')
+
+for(const source of ['primary','paired'])for(const status of ['sparse','unavailable','stale','nonmonotonic']){
+  const paired=structuredClone(restReport)
+  paired.pedals={bindings:{brake:paired.bindings.brake},inputs:{brake:paired.inputs.brake},
+    raw:{brake:paired.trace.raw.brake},output:{brake:paired.trace.output.brake}}
+  delete paired.bindings.brake
+  delete paired.inputs.brake
+  delete paired.trace.raw.brake
+  delete paired.trace.output.brake
+  const timestamp={source:'Gamepad.timestamp',status,stale:Number(status==='stale'),backwards:Number(status==='nonmonotonic')}
+  if(source==='primary')paired.timing={timestamp}
+  else paired.pedals.timestamp=timestamp
+  const advice=await idleAdvice(paired),exclude=status==='stale'||status==='nonmonotonic'
+  assert.equal((advice.match(/静置死区建议/g)??[]).length,Number(exclude))
+  if(exclude){
+    assert.match(advice,source==='primary'?/主手柄时间戳/:/分体踏板时间戳/)
+    assert.match(advice,status==='nonmonotonic'?/出现倒退/:/已超过两秒/)
+  }
+  assert.equal(/中心死区.*4%/.test(advice),!exclude||source==='paired',`${source} ${status} steering`)
+  assert.equal(/刹车死区可尝试 3%/.test(advice),!exclude||source==='primary',`${source} ${status} brake`)
+}
+for(const timestamp of [undefined,{source:'other',status:'stale'},{source:'Gamepad.timestamp',status:'unknown'}]){
+  const missingClock=structuredClone(restReport)
+  if(timestamp===undefined)delete missingClock.timing
+  else missingClock.timing={timestamp}
+  assert.match(await idleAdvice(missingClock),/中心死区.*4%/)
+}
+console.log('Independent gamepad timestamps isolate stale or nonmonotonic resting calibration advice')
+
+for(const direction of [-1,1])for(const mode of ['a','i']){
+  const turn=direction*(mode==='i'?-1:1)
+  const held=report(idleTimes,{steer:mode+'0',brake:'b1'},
+    {steer,brake:inverted},{steer:idleTimes.map(()=>direction*.95),brake:idleTimes.map(()=>.01)},
+    {steer:idleTimes.map(()=>turn),brake:idleTimes.map(()=>1)})
+  const advice=await idleAdvice(held)
+  assert.match(advice,turn<0?/重新记录最左/:/重新记录最右/)
+  assert.match(advice,/满行程 8.3%，刹车已提前达到 100%/)
+  assert.doesNotMatch(advice,/死区可尝试|中心死区/)
+  held.trace.raw.steer[5]=direction>0?.81:-.61
+  held.trace.raw.brake[5]=.075
+  assert.doesNotMatch(await idleAdvice(held),/提前达到 100%/)
+}
+console.log('Steering endpoints and inverted brake overtravel match the live diagnostic thresholds')
 
 const leftTrace=[1,0,1,0.44,0.4,1,0,null,1,0,0]
 const rightTrace=[0,0,0,0,0,1,1,0,0,0,1]
@@ -621,7 +701,7 @@ assert.deepEqual(environment(),original)
 console.log('A compact 270 degree wheel spans the full 900 degree travel without a false clipping warning')
 
 const steeringRuns=new Map()
-let geometryChecks=0,rearSteeringChecks=0
+let geometryChecks=0,rearSteeringChecks=0,limitedRearTurns=0
 for(const car of cars)for(const wheelTravel of [270,900,2160]){
   const travel=steeringTravel(car),key=`${travel}/${wheelTravel}`
   if(!steeringRuns.has(key)){
@@ -657,8 +737,20 @@ for(const car of cars)for(const wheelTravel of [270,900,2160]){
       const bySide=(front,sign)=>sim.wheels.find(wheel=>wheel.front===front&&wheel.side===sign)
       const inner=bySide(true,side).steer,outer=bySide(true,-side).steer
       assert(inner*side>outer*side&&outer*side>0,label)
-      const rearRatio=car.rearSteer?.[Number(speed>0)]??0
-      const radius=car.base/((1-rearRatio)*Math.tan(sim.steer))
+      const frontTangent=Math.tan(sim.steer)
+      let rearRatio=car.rearSteer?.[Number(speed>0)]??0
+      let radius=car.base/((1-rearRatio)*frontTangent)
+      if(car.rearLock){
+        const inside=bySide(false,side)
+        const requested=rearRatio*frontTangent*radius/(radius-inside.offset)
+        if(Math.abs(Math.atan(requested))>car.rearLock){
+          const limited=Math.sign(requested)*Math.tan(car.rearLock)
+          radius=(car.base-limited*inside.offset)/(frontTangent-limited)
+          rearRatio=limited*(radius-inside.offset)/(frontTangent*radius)
+          assert(Math.abs(Math.abs(inside.steer)-car.rearLock)<1e-8,label)
+          limitedRearTurns++
+        }
+      }
       for(const sign of [-1,1]){
         const rear=bySide(false,sign),front=bySide(true,sign)
         const frontAxis=Math.tan(front.steer)*(radius-front.offset)
@@ -666,6 +758,7 @@ for(const car of cars)for(const wheelTravel of [270,900,2160]){
         assert(Math.abs(frontAxis-rearAxis-car.base)<1e-8,label)
         if(!car.rearSteer)assert.equal(Math.abs(rear.steer),0,label)
         else{
+          if(car.rearLock)assert(Math.abs(rear.steer)<=car.rearLock+1e-8,label)
           assert(Math.abs(rearAxis/frontAxis-rearRatio)<1e-8,label)
           rearSteeringChecks++
         }
@@ -674,7 +767,8 @@ for(const car of cars)for(const wheelTravel of [270,900,2160]){
     }
   }
 }
-console.log(`Cockpit angle and inside wheel geometry passed ${geometryChecks} turns, including ${rearSteeringChecks} rear steer angle checks`)
+assert(limitedRearTurns>0)
+console.log(`Cockpit angle and inside wheel geometry passed ${geometryChecks} turns, including ${rearSteeringChecks} rear steer angle checks and ${limitedRearTurns} limited turns`)
 
 const stale=report([-120,-80,-80,-40],{brake:'b9'},{brake:inverted},
   {brake:[0.08,0.92,0.5,0.08]},{brake:[1,0,0.6,1]})

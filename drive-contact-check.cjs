@@ -191,6 +191,41 @@ if(process.argv.includes('--hybrid-axles')){
   console.log(`${trials} AMG ONE and Revuelto split-grip trials, ${limited} loaded front motor samples, peak energy error ${peakError.toExponential(3)} J`)
   process.exit()
 }
+if(process.argv.includes('--amg-gears')){
+  const car=cars[24],limits=[485000,620000,635000,655000,675000,700000,782000]
+  let trials=0,peakError=0,limited=0,depleted=0
+  for(const frequency of [60,120,240])for(const wet of [false,true])for(const [index,limit] of limits.entries()){
+    for(const rpm of [7200,9000,10000])for(const [soc,temperature] of [[0.95,39],[0.01,39],[0,39],[0.95,81]]){
+      const sim=new Drive(runway,car,{race:true,wet}),rival=sim.rivals[0],dt=1/frequency
+      sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+      sim.limits.fill(150)
+      const rev=rpm/car.rpm,speed=rev*sim.setup.gears[index]*car.limit/3.6
+      Object.assign(rival,{distance:90,side:0,target:0,plan:90,pace:1})
+      for(const driver of [sim,rival]){
+        Object.assign(driver,{gear:index+1,speed,rev,manualHold:2,boost:1})
+        Object.assign(driver.energy,{soc,temperature})
+      }
+      sim.tick(dt,{throttle:1})
+      for(const driver of [sim,rival]){
+        const {energy,wheels}=driver
+        assert.equal(driver.gear,index+1)
+        const engine=(wheels[2].shaftForce+wheels[3].shaftForce)*(1-energy.share)*speed/sim.setup.efficiency
+        const electric=energy.driveKW*930
+        assert(engine>0&&engine<=422000.001)
+        assert(engine+electric<=limit+0.001,`${index+1} gear: ${engine+electric} W > ${limit} W`)
+        if(!soc){near(electric,0);near(energy.frontSplit,0);depleted++}
+        else assert(electric>0&&electric<=360000*energy.derate*Math.min(1,soc/0.07)+0.001)
+        if(Math.abs(engine+electric-limit)<0.001)limited++
+        peakError=Math.max(peakError,Math.abs((soc-energy.soc)*energy.capacity-energy.driveKW*1000*dt))
+        trials++
+      }
+      near(sim.energy.motorBudget,rival.energy.motorBudget)
+    }
+  }
+  assert(peakError<1e-6&&limited>0&&depleted===trials/4)
+  console.log(`${trials} AMG driver and rival samples, ${limited} power-limited and ${depleted} engine-only, peak energy error ${peakError.toExponential(3)} J`)
+  process.exit()
+}
 if(process.argv.includes('--hybrid-drive')){
   let vehicles=0,frames=0,shifts=0,peakError=0,peakPowerError=0,boosted=0,recovered=0
   for(const car of cars){
@@ -1053,12 +1088,20 @@ for(const [circuit,turn,sign] of [[laguna,2,1],[laguna,3,-1],[laguna,8,1],[lagun
   for(const car of cars)for(const wet of [false,true]){
     const sim=new Drive(circuit,car,{wet,race:true})
     const wheel=sim.wheels[0],local=wheelRoad(circuit,point,station,wheel)
-    roadProfile(wheel,circuit,local,2.5,station,18,-sign*10,0.15)
+    const verge=turn==='8A'?Math.round(2565/circuit.step):index
+    const grassRoad=wheelRoad(circuit,circuit.get(verge),verge*circuit.step,wheel)
+    roadProfile(wheel,circuit,grassRoad,2.5,verge*circuit.step,18,-sign*10,0.15)
     assert.equal(wheel.gravelShare,0)
     const grass=rollingResistance(sim,wheel)
-    const boundary=point.andrettiEdge??1.63
+    if(turn===8){
+      roadProfile(wheel,circuit,local,2.5,station,18,10,0.15)
+      assert.equal(wheel.gravelShare,0)
+      assert.equal(wheel.paintShare,1)
+      assert.equal(wheel.road,'paint')
+    }
+    const boundary=sign>0?point.apronEdge??1.63:1.63
     const middle=station+circuit.step*.5,transition=wheelRoad(circuit,point,middle,wheel)
-    roadProfile(wheel,circuit,transition,transition.andrettiEdge??1.63,middle,18,sign*10,0.15)
+    roadProfile(wheel,circuit,transition,sign>0?transition.apronEdge??1.63:1.63,middle,18,sign*10,0.15)
     near(wheel.gravelShare,0.5)
     wheelRoad(circuit,point,station,wheel)
     const rise=roadProfile(wheel,circuit,local,boundary+.87,station,18,sign*10,0.15)

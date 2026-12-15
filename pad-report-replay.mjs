@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url'
 import {Worker,parentPort,workerData} from 'node:worker_threads'
 import {cars} from './catalog.js'
 import {steeringTravel} from './steering.js'
-import {canReleaseTogether,releaseSignalWarning} from './controls.js'
+import {calibratedInput,canReleaseTogether,pedalNoiseAssessment,releaseSignalWarning,steeringNoise,steeringOvertravel,windowStats} from './controls.js'
 
 const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice] [--steps]
 按原采样间隔在内存中重放转向轴、左右转向按键、油刹、手刹、换挡拨片和手动 DRS 请求，使用当前 controls.js。
@@ -151,7 +151,9 @@ function decode(report){
       if(hand)profile.analogHand=true
       else profile[field+'Expo']=input.expo??1
     }
-    channels.push({field,output,angles:steer?trace.targetDegrees:undefined})
+    const timestamp=paired?source.timestamp:report.timing?.timestamp
+    if(timestamp?.source==='Gamepad.timestamp'&&['nonmonotonic','stale'].includes(timestamp.status))pad.clockIssue=timestamp.status
+    channels.push({field,raw,output,profile,angles:steer?trace.targetDegrees:undefined})
   }
   const hand=report.bindings?.hand
   if(!report.inputs?.hand&&typeof hand==='string'&&/^[bpnfr]\d{1,16}$/.test(hand)){
@@ -338,8 +340,9 @@ function vibrationAdvice(vibration){
     tips.push('浏览器未报告可用的振动接口。请核对当前手柄、驱动和浏览器支持。')
   }
   const labels={'trigger-rumble':'扳机接口','dual-rumble':'握把双马达',pulse:'单马达'}
-  const {source,type,strongMagnitude,weakMagnitude}=vibration.lastCommand??{}
-  if((type==='dual-rumble'||type==='trigger-rumble')&&typeof source==='string'&&/^[左右](路肩|轮圈冲击|轮圈受损|轮胎失压|胎面磨平)$/.test(source)&&within(strongMagnitude,0,1)&&within(weakMagnitude,0,1)){
+  const {source,type,strongMagnitude,weakMagnitude,preview}=vibration.lastCommand??{}
+  const directional=typeof source==='string'&&(/^[左右](路肩|轮圈冲击|轮圈受损|轮胎失压|胎面磨平)$/.test(source)||preview===true&&/^[左右](后视镜擦碰|侧碰撞)$/.test(source))
+  if((type==='dual-rumble'||type==='trigger-rumble')&&directional&&within(strongMagnitude,0,1)&&within(weakMagnitude,0,1)){
     const expectStrong=(source[0]==='左')!==(vibration.lastCommand.reverseRoad===true)
     if(expectStrong?strongMagnitude<=weakMagnitude:weakMagnitude<=strongMagnitude){
       tips.push(`最近一次「${source}」试振中，握把${expectStrong?'强':'弱'}通道请求的振幅没有高于另一侧。请核对两路握把通道比例，分别试振后再比较实体手感。`)
@@ -366,7 +369,34 @@ function vibrationAdvice(vibration){
   }
   return tips
 }
-function playerAdvice(summary,{pads,turnKeys},vibration){
+function calibrationAdvice({times,channels,pads}){
+  const tips=[]
+  const samples=times.map(time=>time+2001)
+  const excluded=new Set()
+  for(const pad of pads){
+    if(!pad.clockIssue)continue
+    const reason=pad.clockIssue==='nonmonotonic'?'出现倒退':'更新时已超过两秒'
+    tips.push(`${pad.index?'分体踏板':'主手柄'}时间戳${reason}，已跳过该设备的静置死区建议。请重新操作后静置两秒，再导出报告。`)
+    excluded.add(pad.profile)
+  }
+  for(const {field,raw,profile,output} of channels){
+    if(excluded.has(profile))continue
+    const reading=windowStats(raw,samples,2001)
+    if(raw.some((value,index)=>value!==null&&Math.abs(calibratedInput(profile,field,value)-output[index])>1e-7))continue
+    if(field==='steer'){
+      const overtravel=steeringOvertravel(reading,profile)
+      if(overtravel)tips.push(overtravel)
+      const noise=steeringNoise(reading,profile)
+      if(noise&&noise.peak>profile.dead)tips.push(`若方向盘或摇杆已回正，最大偏移占单侧行程 ${(noise.peak*100).toFixed(1)}%。请先复测中点，再考虑将中心死区调至 ${Math.round(noise.dead*100)}%。`)
+    }else{
+      const assessment=pedalNoiseAssessment(reading,profile,field)
+      if(assessment?.overtravel||assessment?.dead&&reading.spread<0.025)tips.push(assessment.advice)
+    }
+  }
+  return tips
+}
+function playerAdvice(summary,decoded,vibration){
+  const {pads,turnKeys}=decoded
   const names={steer:'转向',throttle:'油门',brake:'刹车',hand:'手刹'}
   const tips=[]
   const signalWarnings=new Set()
@@ -385,6 +415,7 @@ function playerAdvice(summary,{pads,turnKeys},vibration){
   }
   tips.push(...signalWarnings)
   const {duplicates,longGaps,maximumMs,interruptions}=summary.timing
+  if(!duplicates&&!longGaps)tips.push(...calibrationAdvice(decoded))
   if(summary.steps?.turnTaps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.turnTaps} 次转向短按在松开后补入一次更新。可用 --steps --detail 对照按键与每步转向。`)
   if(summary.steps?.axisTaps)tips.push(`按 120 Hz 重放时，转向轴有 ${summary.steps.axisTaps} 次短暂偏转在回正后补入一次更新。可用 --steps --detail 对照轴读数与每步转向。`)
   if(duplicates)tips.push(`有 ${duplicates} 帧与上一帧的采样时间相同，回放会保留读数，这些帧不会增加转向回正的稳定时间。`)

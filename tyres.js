@@ -6,7 +6,7 @@ import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
 import {shelter} from './weather-cover.js'
 import {glenPaint,lagunaGravel,pitShoulder,kerbProfile,railInset} from './surface.js'
 import {lagunaShoulder,lagunaStripe,lagunaGravelEdge,lipCoverage,lipBands,yellowLip} from './laguna.js'
-import {steeringTravel,steeringLock,rearSteerRatio} from './steering.js'
+import {steeringTravel,steeringLock,rearSteerRatio,rearTangent} from './steering.js'
 import {rallyTreads} from './wheelFitment.js'
 
 const gravity=9.81
@@ -25,7 +25,7 @@ const axleLoads=[
   43.3,45.4,45.7,43.8,45.2,42.5,46.2,46.9,47.1,47.7,
   46.8,43.6,42.1,41.7,42.2,39.8,48.3,49.2,43.1,42.5,
   52.4,43.5,51.2,42.4,44.7,42.1,44.3,44.9,41.0,43.2,
-  43.7,42.1,48.4,39.8,42,44.2,53.8,51.2,41.7,52,
+  43.7,42.1,48.4,39.8,42,43,53.8,51.2,41.7,52,
   56.4,57.5,59.2,60.2,52.7,55.8,53.1,50.4,48.2,48.1,
   46.3,49.2,56.1,54.8,53.2,61.2,60.7,62.1,61.7,60.6,
   39.4
@@ -52,13 +52,16 @@ const engines={
   20:[0.903,1,[[0,177],[1500,322],[2400,506],[3300,593],[4050,624],[5000,638],[5700,634],[6100,621],[6500,595.38],[7200,517]]],
   21:[0.913,1,[[0,207],[1600,362],[3000,452],[4100,491],[5200,534],[6100,554],[6700,546],[7300,520],[7800,495.25],[8400,443]]],
   22:[0.907,1,[[0,205],[1500,352],[2800,444],[3900,514],[5000,566],[5800,593],[6400,588],[6850,575],[7200,560.91],[7850,491]]],
+  24:[0.865,0.862,[[0,96],[1500,173],[2800,245],[4100,308],[5300,371],[6600,418],[7800,444],[8700,450],[9000,447.75],[9750,409],[10500,367],[11000,337]]],
   25:[0.892,1.08,[[0,138],[1300,293],[2450,451],[3100,567],[4200,744],[5500,800],[6500,796],[7000,787],[7250,775.01],[7800,712],[8500,634]]],
   26:[0.887,1,[[0,223],[1300,462],[2050,743],[2700,1000],[3500,1260],[4400,1430],[5100,1500],[6170,1490],[7250,1476],[7800,1460.7],[8200,1375],[8500,1294]]],
   27:[0.836,1,[[0,460],[1050,842],[1700,1240],[2250,1600],[5500,1600],[6500,1595],[7000,1600],[7100,1582]]],
+  29:[0.786,0.917,[[0,151],[1500,323],[3000,380],[4000,434],[5000,488],[6000,525],[6700,540],[7400,527],[8100,509],[8500,499],[8700,490.65],[9150,446]]],
   30:[0.89,1,[[0,251],[1200,444],[2100,716],[2900,917],[3500,978],[4000,1000],[4900,992],[5400,955],[5900,899],[6200,865.48],[6500,814],[6800,751]]],
   31:[0.919,1,f1Torque],
   33:[0.823,1,gtTorque],
   34:[0.783,1.094,italiaTorque],
+  35:[0.804,0.969,[[0,171],[1300,354],[2600,491],[3900,596],[5000,669],[6100,701],[6750,725],[7500,712],[8300,681],[8900,643],[9250,626.65],[9500,587]]],
   36:[0.891,1.173,[[0,198],[1300,303],[2150,451],[3000,580],[3600,652],[5600,652],[6100,642],[6800,619.3],[7100,574]]],
   37:[0.865,1.114,[[0,186],[950,285],[1520,432],[1800,499],[5000,499],[5500,489],[5800,469],[6000,453.4],[6250,435.2],[6500,418.5],[7000,375]]],
   38:[0.868,1.013,[[0,99],[1700,181],[2600,223],[3900,258],[5300,304],[6100,292],[6600,286],[7300,269.5],[8000,239],[8450,207]]],
@@ -244,12 +247,14 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   const floor=car.cyl?0.114+(clutch?throttle*(torque?0.414:0.319):0):0
   const motorFraction=car.finalDrive?speed*car.finalDrive*30/(Math.PI*car.wheels[0][2]*car.rpm):0
   const shaftSpeed=setup.axleDiff&&!reverse&&sim.speed>=0?speed+drivenSpin(sim):speed
-  const desired=car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse&&!setup.variator?speed/14:shaftSpeed/topSpeed))
+  const electricReverse=reverse&&sim.energy?.road?.electricReverse
+  const desired=electricReverse?0.114:car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse&&!setup.variator?speed/14:shaftSpeed/topSpeed))
   sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
   const shift=sim.shift>0?setup.shiftTorque:1
   if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)*shift
   if(sim.energy){sim.energy.share=0;sim.energy.frontSplit=sim.energy.road?.shared?setup.drivenFront:0}
   if(reverse){
+    if(electricReverse)return hybridDemand(sim,dt,throttle,0,1,throttle*(1-driveLoss),true)
     if(setup.turbo)boostFactor(sim,dt,0)
     return -car.mass*4.2*throttle*clamp((12-speed)/2)*(1-driveLoss)
   }
@@ -377,7 +382,8 @@ export function wheelRoad(path,point,position,wheel){
   }
   if(path.track.id==='US9'){
     local.lip=(first.lip??0)*(1-ratio)+(next.lip??0)*ratio
-    local.andrettiEdge=lagunaGravelEdge(first,1)*(1-ratio)+lagunaGravelEdge(next,1)*ratio
+    local.greenApron=first.greenApron&&next.greenApron
+    local.apronEdge=lagunaGravelEdge(first,1)*(1-ratio)+lagunaGravelEdge(next,1)*ratio
   }
   return local
 }
@@ -621,21 +627,33 @@ function innerLoopFootprint(path,index,east,south,cosine,sine,halfWidth,halfLeng
 }
 
 export function runoffFootprint(path,wheel,body,station,heading,distance,edge){
-  if(path.track.id==='US5')return glenFootprint(path,wheel,body,station,heading,distance)
-  if(path.track.id!=='US9'||edge<lagunaShoulder-.45-Math.abs(distance)*.5)return
-  const side=Math.sign(body.side),index=Math.floor(station/path.step),road=body.road
+  if(path.track.id!=='US5'&&(path.track.id!=='US9'||edge<lagunaShoulder-.45-Math.abs(distance)*.5))return
+  const road=body.road
   const yaw=road.yaw+heading,axle=(wheel.front?1:-1)*body.car.base*.5
   const east=(body.x??road.x+body.side*road.rx)+axle*Math.sin(yaw)+wheel.offset*Math.cos(yaw)
   const south=(body.z??road.z+body.side*road.rz)-axle*Math.cos(yaw)+wheel.offset*Math.sin(yaw)
   const cosine=Math.cos(yaw+wheel.steer),sine=Math.sin(yaw+wheel.steer)
+  return worldFootprint(path,wheel,station,body.side,road.width,east,south,cosine,sine,distance)
+}
+
+export function worldFootprint(path,wheel,station,across,width,east,south,cosine,sine,distance=0){
+  if(path.track.id==='US5')return glenFootprint(path,wheel,station,across,width,east,south,cosine,sine,distance)
+  if(path.track.id!=='US9')return
+  const side=Math.sign(across),index=Math.floor(station/path.step)
   const halfWidth=wheel.treadWidth*.5,halfLength=Math.max(.01,wheel.contactLength??0,Math.abs(distance))*.5
-  let area=0,loose=0,innerX,innerZ,outerX,outerZ
+  let area=0,loose=0,paint=0,innerX,innerZ,outerX,outerZ,paintX,paintZ
   for(let row=index-3;row<=index+4;row++){
     const point=path.get(row),deltaX=point.x-east,deltaZ=point.z-south
     const across=deltaX*cosine+deltaZ*sine,along=deltaZ*cosine-deltaX*sine
     const axisX=point.rx*cosine+point.rz*sine,axisZ=point.rz*cosine-point.rx*sine
     const inner=side*(point.width+lagunaGravelEdge(point,side)),outer=side*(point.width+5.52-railInset(point,side))
     const nearX=across+inner*axisX,nearZ=along+inner*axisZ,farX=across+outer*axisX,farZ=along+outer*axisZ
+    if(side>0&&point.greenApron){
+      const margin=point.width+lagunaShoulder
+      const startX=across+margin*axisX,startZ=along+margin*axisZ
+      if(paintX!==undefined)paint+=treadStrip(paintX,paintZ,innerX,innerZ,startX,startZ,nearX,nearZ,halfWidth,halfLength)
+      paintX=startX;paintZ=startZ
+    }else paintX=undefined
     if(innerX!==undefined&&!pitShoulder(path.track,wrap(row-1,path.count)*path.step,side)){
       const covered=treadStrip(innerX,innerZ,outerX,outerZ,nearX,nearZ,farX,farZ,halfWidth,halfLength)
       loose+=covered
@@ -645,21 +663,17 @@ export function runoffFootprint(path,wheel,body,station,heading,distance,edge){
   }
   const share=coveredShare(loose,halfWidth,halfLength)
   wheel.trapShare=Math.min(share,coveredShare(area,halfWidth,halfLength))
+  wheel.stripeShare=Math.min(1-share,coveredShare(paint,halfWidth,halfLength))
   return share
 }
 
-export function glenFootprint(path,wheel,body,station,heading,distance){
-  const side=Math.sign(body.side),index=Math.floor(station/path.step)
-  const road=body.road
+function glenFootprint(path,wheel,station,across,width,east,south,cosine,sine,distance){
+  const side=Math.sign(across),index=Math.floor(station/path.step)
   const {branch,origin,inner,outer,slope,bands}=glenPaint,location=wrap(station,path.track.length)
   const stripe=side>0&&location>=branch.start&&location<branch.end
-  const innerLoop=body.side>road.width+1.56&&location>=origin-(outer-inner)*slope-6&&location<origin+bands.at(-1)[1]+6
+  const innerLoop=across>width+1.56&&location>=origin-(outer-inner)*slope-6&&location<origin+bands.at(-1)[1]+6
   const outerLoop=side<0&&location>=2214&&location<=2370
-  if(!stripe&&!innerLoop&&(Math.abs(body.side)<road.width+1.56||!outerLoop&&path.get(index).gravelSide!==side&&path.get(index+1).gravelSide!==side))return
-  const yaw=road.yaw+heading,axle=(wheel.front?1:-1)*body.car.base*.5
-  const east=(body.x??road.x+body.side*road.rx)+axle*Math.sin(yaw)+wheel.offset*Math.cos(yaw)
-  const south=(body.z??road.z+body.side*road.rz)-axle*Math.cos(yaw)+wheel.offset*Math.sin(yaw)
-  const cosine=Math.cos(yaw+wheel.steer),sine=Math.sin(yaw+wheel.steer)
+  if(!stripe&&!innerLoop&&(Math.abs(across)<width+1.56||!outerLoop&&path.get(index).gravelSide!==side&&path.get(index+1).gravelSide!==side))return
   const halfWidth=wheel.treadWidth*.5,halfLength=Math.max(.01,wheel.contactLength??0,Math.abs(distance))*.5
   if(stripe||innerLoop){
     wheel.stripeShare=stripe?stripeFootprint(east-branch.east,south-branch.south,cosine,sine,halfWidth,halfLength):
@@ -828,6 +842,8 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
     if(outside)wheel.paintShare+=footprintShare===undefined?glenPaintShare(path,wrap(position,path.track.length),across,edge,width,travel):wheel.stripeShare
   }else if(laguna){
     let paint=flatShare*overlap
+    if(footprintShare!==undefined)paint+=wheel.stripeShare??0
+    else if(across>0&&point.greenApron)paint+=Math.max(0,clamp((edge-lagunaShoulder)/width+.5)-grass)
     if(raisedShare&&outside)paint+=raisedShare*(clamp((edge-lagunaStripe.inner)/width+.5)-clamp((edge-lagunaStripe.outer)/width+.5))
     if(lift){
       const yellow=clamp((edge-yellowLip.inner)/width+.5)-clamp((edge-yellowLip.outer)/width+.5)
@@ -835,7 +851,7 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
       paint+=contact-lift/yellowLip.height
       lipVibration=Math.min(contact,lift/.057)
     }
-    wheel.paintShare=clamp(paint)
+    wheel.paintShare=clamp(paint,0,Math.max(0,1-grass-wheel.curbShare))
   }else wheel.paintShare=outside-wheel.curbShare-grass-paver-wheel.runoffShare
   if(paver){
     const frequency=2*Math.PI*16/4.12
@@ -1166,7 +1182,7 @@ function relaxationLength(wheel,setup){
 
 export function steerWheels(sim){
   const tangent=Math.tan(sim.steer)
-  const rear=tangent*rearSteerRatio(sim.car,sim.speed)
+  const rear=rearTangent(sim.car,tangent,rearSteerRatio(sim.car,sim.speed))
   const curvature=(tangent-rear)/sim.car.base
   for(const wheel of sim.wheels){
     wheel.steer=Math.atan((wheel.front?tangent:rear)/(1-wheel.offset*curvature))+wheel.toeDamage
@@ -1382,7 +1398,8 @@ function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare,
   const lateral=clamp(support-lateralSlip,-1,1)
   const driveLimit=settings.stability?Math.sqrt(Math.max(0.046,1-lateral*lateral*0.952)):0.994
   const electric=sim.energy?.type==='EV'
-  const availablePower=sim.energy&&(drive>0||electric&&drive<0)?motorWheelPower(sim,wheel,axleShare):Infinity
+  const poweredReverse=electric||sim.reversing&&sim.energy?.road?.electricReverse
+  const availablePower=sim.energy&&(drive>0||poweredReverse&&drive<0)?motorWheelPower(sim,wheel,axleShare):Infinity
   if(availablePower<Infinity){
     const direction=Math.sign(drive)
     const limit=availablePower/Math.max(1,direction*rolling,direction*wheel.rimSpeed)

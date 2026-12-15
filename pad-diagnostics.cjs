@@ -2647,6 +2647,8 @@ async function diagnostics(){
     const switched=(await saveReport()).vibration
     assert.equal(switched.reverseRoad,true)
     assert.equal(switched.lastCommand.reverseRoad,true)
+    assert.equal(switched.lastCommand.preview,true)
+    assert.equal(switched.lastCommand.source,'右后视镜擦碰')
     await page.uncheck('#adjustreverseRoad')
     const restored=(await saveReport()).vibration
     assert.equal(restored.reverseRoad,false)

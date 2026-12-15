@@ -73,6 +73,26 @@ function arcSection(inner,outer,angle,sweep,depth,bevel,center=0.182){
   return geometry.rotateY(Math.PI/2).rotateX(Math.PI/2)
 }
 
+function porscheLetters(){
+  const shapes=[]
+  function glyph(origin,vertices,counter){
+    const points=edges=>edges.map(([level,reach])=>new T.Vector2(origin+level,reach))
+    const shape=new T.Shape(points(vertices))
+    if(counter)shape.holes.push(new T.Path(points(counter)))
+    shapes.push(shape)
+  }
+  const bowl=[[2.1,2.7],[8.9,2.7],[9.5,2.4],[9.5,1.1],[8.9,0.8],[2.1,0.8]]
+  glyph(-50,[[0,-4.6],[0,4.6],[9.6,4.6],[10.9,4.2],[11.6,3.3],[11.6,0.4],[10.9,-0.6],[9.6,-1.1],[2.1,-1.1],[2.1,-4.6]],bowl)
+  glyph(-36.6,[[0,-2.7],[0,2.7],[0.6,4],[1.9,4.6],[9.8,4.6],[11.1,4],[11.7,2.7],[11.7,-2.7],[11.1,-4],[9.8,-4.6],[1.9,-4.6],[0.6,-4]],
+    [[2.1,2.2],[2.6,2.7],[9.1,2.7],[9.6,2.2],[9.6,-2.2],[9.1,-2.7],[2.6,-2.7],[2.1,-2.2]])
+  glyph(-22.9,[[0,-4.6],[0,4.6],[9.6,4.6],[11,4.1],[11.6,3.2],[11.6,0.2],[10.6,-0.7],[11.6,-1.7],[11.6,-4.6],[9.5,-4.6],[9.5,-1.9],[8.9,-1.1],[2.1,-1.1],[2.1,-4.6]],bowl)
+  glyph(-9.2,[[0,-4.6],[0,-2.7],[9,-2.7],[9.6,-2.2],[9.6,-1.4],[9,-0.9],[1.8,-0.9],[0.5,-0.4],[0,0.5],[0,3.2],[0.5,4.1],[1.8,4.6],[11.6,4.6],[11.6,2.7],[2.6,2.7],[2,2.2],[2,1.4],[2.6,0.9],[9.8,0.9],[11.1,0.4],[11.6,-0.5],[11.6,-3.2],[11.1,-4.1],[9.8,-4.6]])
+  glyph(4.4,[[11.4,2.7],[2.7,2.7],[2.1,2.1],[2.1,-2.1],[2.7,-2.7],[11.4,-2.7],[11.4,-4.6],[1.9,-4.6],[0.6,-4],[0,-2.7],[0,2.7],[0.6,4],[1.9,4.6],[11.4,4.6]])
+  glyph(17.9,[[0,-4.6],[0,4.6],[2.1,4.6],[2.1,1],[9.5,1],[9.5,4.6],[11.6,4.6],[11.6,-4.6],[9.5,-4.6],[9.5,-1],[2.1,-1],[2.1,-4.6]])
+  glyph(31.8,[[0,-4.6],[0,4.6],[11.5,4.6],[11.5,2.7],[2.1,2.7],[2.1,0.9],[11.1,0.9],[11.1,-0.9],[2.1,-0.9],[2.1,-2.7],[11.5,-2.7],[11.5,-4.6]])
+  return curvedLetters(shapes)
+}
+
 function bugattiLetters(){
   const shapes=[]
   function outline(offset,points,holes=[]){
@@ -88,6 +108,41 @@ function bugattiLetters(){
   outline(-4,[[0,-8],[4,8],[8,8],[12,-8],[9,-8],[8,-4],[4,-4],[3,-8]],[[[4.6,-1],[6,5],[7.4,-1]]])
   for(const origin of [11,25])outline(origin,[[0,8],[11,8],[11,5],[7,5],[7,-8],[4,-8],[4,5],[0,5]])
   outline(41,[[0,8],[3,8],[3,-8],[0,-8]])
+  return curvedLetters(shapes)
+}
+
+function lamborghiniLetters(){
+  const shapes=[]
+  function pen(offset,points,width=1.25){
+    const path=points.map(([level,reach])=>new T.Vector2(offset+level+reach*0.29,reach))
+    const left=[],right=[]
+    for(const [index,point] of path.entries()){
+      const tangent=path[Math.min(path.length-1,index+1)].clone().sub(path[Math.max(0,index-1)]).normalize()
+      const normal=new T.Vector2(-tangent.y,tangent.x).multiplyScalar(width/2)
+      left.push(point.clone().add(normal));right.push(point.clone().sub(normal))
+    }
+    shapes.push(new T.Shape([...left,...right.reverse()]))
+  }
+  function loop(offset){
+    pen(offset,[[6,2],[4,3],[2,2.6],[0,0.3],[0,-2.7],[1.4,-4.7],[3.6,-4.6],[5.5,-2.6],[6,0.2],[5.8,2.4]])
+  }
+  function arch(offset){
+    pen(offset,[[0,-4.7],[0.3,3],[0.4,-0.8],[2.2,1.7],[4.4,3],[5.7,2.3],[5.7,-3.4],[6.6,-4.5],[8,-3.8]])
+  }
+  function dot(offset){
+    pen(offset,[[0,3],[0,-3.6],[1.4,-4.6],[3.4,-3.1]])
+    pen(offset,[[0,5],[0,6.8]],1.6)
+  }
+  pen(-50,[[-0.5,3],[1,6.5],[4.6,8.3],[6.6,7],[6.7,4],[5,0.5],[0,-4.9],[5,-3.9],[12,-5.7],[18,-6.3]],1.55)
+  loop(-39);pen(-33,[[0,3],[0,-4],[1.4,-4.5],[3,-3.6]])
+  arch(-30);arch(-24)
+  loop(-15);pen(-15,[[0,-2],[0,7.8],[0.9,8.9],[2.3,8.4],[2.3,6.2],[0,2.3]])
+  loop(-7);pen(-1,[[0,2],[1.8,1],[4,1.5]])
+  pen(3,[[0,-4.7],[0,3],[0,-0.5],[2,2.2],[4,2.8],[5,2]])
+  loop(9);pen(15,[[0,3],[0,-7.6],[-1.2,-10],[-3.3,-10.2],[-4.4,-8.7],[-3,-6.7],[2.4,-4.2]])
+  arch(18);pen(18,[[0,1],[0.7,8.6],[1.9,9],[2.7,7.7],[1.8,4],[0,1]])
+  dot(26);arch(30);dot(38)
+  pen(40,[[0,-3.9],[3,-4.6],[6,-3.1],[8,-1]])
   return curvedLetters(shapes)
 }
 
@@ -572,7 +627,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   if(castBridge){
     const bridge=arcSection(0.154,0.194,0,0.91,0.005,0.0035)
     fixed(bridge,accent,0.032,0,0)
-    letters=castBridge==='bugatti'?bugattiLetters():castLettering()
+    letters=castBridge.startsWith('porsche')?porscheLetters():castBridge==='bugatti'?bugattiLetters():castBridge==='lamborghini'?lamborghiniLetters():castLettering()
     fixed(letters,accent,0.04072,0,0)
   }else if(compact){
     const spring=[[-0.059,-0.022],[-0.056,-0.011],[-0.049,0.004],[-0.032,0.004],[0,-0.011],[0.032,0.004],[0.049,0.004],[0.056,-0.011],[0.059,-0.022]]
@@ -604,7 +659,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
       const light=castBridge!=='brembo'
       const pigment=light?material.color.clone():new T.Color(1,1,1)
       if(light)material.color.setHex(0xffffff)
-      const ink=castBridge==='bugatti'?[194,201,212]:light?[247,247,239]:[250,8,6]
+      const ink=castBridge==='bugatti'?[194,201,212]:castBridge==='lamborghini'||castBridge==='porsche-black'?[3,4,5]:light?[247,247,239]:[250,8,6]
       for(const part of parts){
         const colors=new Uint8Array(part.attributes.position.count*3)
         const tone=part===letters?ink:pigment.toArray().map(channel=>Math.round(channel*255))

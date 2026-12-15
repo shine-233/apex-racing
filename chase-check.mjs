@@ -27,6 +27,24 @@ for(const side of [-1,1]){
   assert.ok(photo.position.equals(clear))
   assert.equal(photo.fov,32)
 }
+const ridge={step:1,track:{id:'US8',length:800,width:6},get:index=>({x:0,y:Math.max(0,1.25-Math.abs(Math.abs(index)-6)*.25),z:-index,rx:1,rz:0,bank:0,width:6})}
+const ridgeSim={index:0,progress:0,path:ridge,road:ridge.get(0),x:0,y:0,z:0,side:0}
+const subject=new Vector3(0,.65,0)
+for(const direction of [-1,1]){
+  for(const rise of [0,.2]){
+    photo.position.set(0,.95,12*direction)
+    const arm=photo.position.distanceTo(subject)
+    photoClearance(ridgeSim,photo,subject,{surfaceHeight:(row,east,south,base)=>base+rise})
+    const slope=(photo.position.y-subject.y)/Math.abs(photo.position.z)
+    assert.ok(subject.y+6*slope>=1.25+rise+.05)
+    assert.ok(Math.abs(photo.position.distanceTo(subject)-arm)<1e-8)
+    assert.equal(photo.fov,32)
+  }
+  const clear=new Vector3(0,3,12*direction)
+  photo.position.copy(clear)
+  photoClearance(ridgeSim,photo,subject)
+  assert.ok(photo.position.equals(clear))
+}
 const tunnel=route(tracks.find(track=>track.id==='MC'))
 const station=Math.round(1695/tunnel.step),road=tunnel.get(station)
 const center=new Vector3(road.x,road.y+.7,road.z)

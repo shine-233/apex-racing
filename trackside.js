@@ -15,6 +15,7 @@ const ink=0x232933,steel=0x8997a0,white=0xf1f1e8,orange=0xf5601d,carbon=0x191d20
 const wallInset=.85
 const compressionPivot=.307
 const glenTireWalls={1:[339,432],5:[2256,2376],6:[2754,2862],7:[3255,3333],8:[3978,4053],9:[4284,4359],10:[4716,4800],11:[5016,5046]}
+const corkscrewWalls={8:[2448,2493],'8A':[2511,2544]}
 const concreteRail=track=>concreteWall(track.id)
 const circuitLamps={
   US5:[[305,-1],[640,1],[930,-1],[1212,1],[1510,-1],[1871,-1,.42],[2167,1],[2514,-1],[2751,1],[3151,-1,.29],[3426,-1],[3901,-1],[4241,1,.29],[4630,1],[4983,-1]],
@@ -674,8 +675,21 @@ function signalZone(posts,{incident,clear,blocked},length,approachLimit,exitLimi
 }
 
 function blueFlags(posts,lamps,length){
-  const active=[]
+  const active=[],approaches=[]
   const state={player:false,visible:false}
+  function approaching(sim,rival,lead){
+    const speed=lead>0?rival.speed:sim.speed
+    const remaining=3*length-Math.max(sim.progress,rival.distance)
+    return Number.isFinite(blueFlagGap(Math.abs(lead),speed,length,remaining))
+  }
+  function expired(sim){
+    if(sim.finished||!sim.rivals?.length)return true
+    for(const index of approaches){
+      const rival=sim.rivals[index]
+      if(!rival||rival.finished||!approaching(sim,rival,rival.distance-sim.progress))return true
+    }
+    return false
+  }
   function display(group,distance){
     let nearest,range=235
     for(const post of group){
@@ -686,17 +700,17 @@ function blueFlags(posts,lamps,length){
     nearest.blue=true
     active.push(nearest)
   }
-  return sim=>{
+  function update(sim){
     state.player=state.visible=false
     for(const post of active)post.blue=false
-    active.length=0
+    active.length=approaches.length=0
     if(sim.finished||!sim.rivals?.length)return state
-    for(const rival of sim.rivals){
-      if(rival.finished)continue
+    for(let index=0;index<sim.rivals.length;index++){
+      const rival=sim.rivals[index]
+      if(!rival||rival.finished)continue
       const lead=rival.distance-sim.progress
-      const speed=lead>0?rival.speed:sim.speed
-      const remaining=3*length-Math.max(sim.progress,rival.distance)
-      if(!Number.isFinite(blueFlagGap(Math.abs(lead),speed,length,remaining)))continue
+      if(!approaching(sim,rival,lead))continue
+      approaches.push(index)
       const distance=lead>0?sim.progress:rival.distance
       if(lead>0)state.player=true
       display(posts,distance)
@@ -705,6 +719,7 @@ function blueFlags(posts,lamps,length){
     state.visible=state.player||active.length>0
     return state
   }
+  return {update,expired}
 }
 
 function driverSignal(sim,lamps,length,time,finishing,blue){
@@ -1823,7 +1838,7 @@ function incidentSignals(scene,stations,posts,lamps,length,scuffs,finish,beacons
     }
     previous=time;impact=force
     const tick=Math.floor(time*8)
-    if(reset||incidents.length||frame!==tick||until>=0&&time>=until){
+    if(reset||incidents.length||frame!==tick||until>=0&&time>=until||blue&&passing.expired(sim)){
       frame=tick
       if(finish&&!finishing){
         const approach=length*3-100
@@ -1834,7 +1849,7 @@ function incidentSignals(scene,stations,posts,lamps,length,scuffs,finish,beacons
         for(const rival of sim.rivals??[])observe(rival,time,rival.distance)
       }
       const wasBlue=blue
-      const passingState=passing(sim)
+      const passingState=passing.update(sim)
       blue=passingState.visible
       if(!beacons&&!reset&&until<0&&!blue&&!wasBlue&&!finishing&&!slowZones?.releasing){sim.trackSignal='';wave?.(sim,false,false);return}
       if(until>=0&&time>=until){until=-1;restart=time+2}
@@ -3745,7 +3760,7 @@ export function trackside(scene,path,settings,boards){
   const blocked=new Set()
   const tireGrade=new T.Vector2(),tireBank=new T.Matrix4()
   function tireOffset(station,side){
-    if(!glen&&!(laguna&&station*step<1120))return 1
+    if(!glen&&!(laguna&&(station*step<2010||station*step>2440&&station*step<2550||station*step>2650&&station*step<3072)))return 1
     const center=position(station*step,side,0)
     let alignment=1
     for(const shift of [-1,1]){
@@ -3776,7 +3791,8 @@ export function trackside(scene,path,settings,boards){
     const {side,distance,entry,exit}=mark
     const field=side<0?'wallInsetLeft':'wallInsetRight'
     if(stockOval(track)||(mark.radius??0)>220||eifelProtection&&!eifelProtection.has(mark.name))continue
-    const tireWall=glen&&glenTireWalls[mark.turn]
+    const steepWall=laguna&&corkscrewWalls[mark.turn]
+    const tireWall=steepWall||glen&&glenTireWalls[mark.turn]
     if(glen&&!tireWall)continue
     const first=monza&&index===0
     const start=Math.round((tireWall?tireWall[0]:Math.max(entry-(first?52:18),distance-76,ahead))/step)
@@ -3788,12 +3804,12 @@ export function trackside(scene,path,settings,boards){
       if(blocked.has(key)||tunnel(station*step))continue
       blocked.add(key)
       const firstOffset=tireOffset(station,side),lastOffset=tireOffset(station+1,side)
-      const angled=glen&&(mark.turn===1||mark.turn===5||mark.turn===8||mark.turn===9)||laguna&&mark.turn<=4
+      const angled=steepWall||glen&&(mark.turn===1||mark.turn===5||mark.turn===8||mark.turn===9)||laguna&&(mark.turn<=6||mark.turn===9||mark.turn===10)
       const from=angled?angledStack(station,side,firstOffset):position(station*step,side,-.572*firstOffset)
       const to=angled?angledStack(station+1,side,lastOffset):position((station+1)*step,side,-.572*lastOffset)
       if(!glen&&!angled&&(railInset(from.row,side)||railInset(to.row,side)))continue
       const across=to.east-from.east,along=to.south-from.south,span=Math.hypot(across,along)
-      if(span<1.33||span>(angled?11.8:glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>0.63)continue
+      if(span<1.33||span>(steepWall?14:angled?11.8:glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>(steepWall?.3*span:.63))continue
       const rubber=glen||angled||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
       const units=Math.round(span/(rubber?0.681:1.374)),width=span/units
       const angle=-Math.atan2(across,-along)+from.row.yaw-side*Math.PI/2
@@ -3812,6 +3828,11 @@ export function trackside(scene,path,settings,boards){
           place.up=contact.roadHeight(station,place.east,place.south,place.up,tireGrade)-.009
           const rise=tireGrade.x*cosine-tireGrade.y*sine,bank=tireGrade.x*sine+tireGrade.y*cosine
           const pitch=-Math.atan(bank),roll=Math.atan2(rise,Math.hypot(1,bank))
+          if(steepWall){
+            const setback=.278*(1-Math.cos(pitch))-.42*Math.sin(pitch)*Math.cos(roll)
+            place.east+=setback*sine;place.south+=setback*cosine
+            place.up=contact.roadHeight(station,place.east,place.south,place.up+.009)-.009
+          }
           add(rubber?tires:buffer,place,angle,color,1,pitch).multiply(tireBank.makeRotationZ(roll)).scale(scale.set(width/(rubber?.67:1.37),1,1))
         }else add(rubber?tires:buffer,place,angle,color,width/(rubber?0.67:1.37))
         placed=true

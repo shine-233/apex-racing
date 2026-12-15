@@ -42,6 +42,109 @@ function measure(car,wet=false,frequency=120){
   return results
 }
 
+if(process.argv.includes('--amg-one')){
+  const car=cars[24]
+  const limits=[485000,620000,635000,655000,675000,700000,782000]
+  for(const frequency of [60,120,240]){
+    const sim=new Drive(path,car,{stability:true}),dt=1/frequency
+    const {energy,wheels,setup}=sim
+    assert.equal(setup.gears.length,7)
+    assert.deepEqual(energy.road.gearLimits,limits)
+    assert.equal(energy.capacity,8.4*3.6e6)
+    assert(setup.torque.some(([rpm,value])=>rpm===9000&&Math.abs(rpm*value*Math.PI/30-422000)<50))
+    const times=[],peaks=limits.map(()=>0)
+    let peak=0,maximum=0,shiftFrames=0,peakError=0
+    for(let frame=0;frame<frequency*60;frame++){
+      const before=sim.speed*3.6,initial=energy.soc
+      sim.tick(dt,full)
+      const after=sim.speed*3.6
+      peak=Math.max(peak,after)
+      const front=wheels[0].shaftPower+wheels[1].shaftPower
+      const rear=(wheels[2].shaftPower+wheels[3].shaftPower)*energy.share
+      const combustion=(wheels[2].shaftForce+wheels[3].shaftForce)*(1-energy.share)*before/3.6/setup.efficiency
+      const total=combustion+energy.driveKW*930
+      peaks[sim.gear-1]=Math.max(peaks[sim.gear-1],total)
+      maximum=Math.max(maximum,total)
+      assert(combustion<=422000.001&&energy.driveKW<=390.000001)
+      assert(total<=limits[sim.gear-1]+0.001,`${sim.gear}: ${total} W at ${before} km/h`)
+      for(const power of [wheels[0].shaftPower,wheels[1].shaftPower,rear])assert(power<=120000*0.947+1e-5)
+      assert(Math.abs(front+rear-energy.driveKW*947*0.93)<1e-6)
+      peakError=Math.max(peakError,Math.abs((initial-energy.soc)*energy.capacity-energy.driveKW*1000*dt))
+      if(sim.shift&&after<340){
+        assert(front>50000&&rear<8000)
+        shiftFrames++
+      }
+      for(const threshold of [100,200,300])if(before<threshold&&after>=threshold&&!times[threshold])times[threshold]=(frame+(threshold-before)/(after-before))*dt
+    }
+    console.log(`AMG ONE ${frequency} Hz | 0-100 ${times[100].toFixed(3)} s | 0-200 ${times[200].toFixed(3)} s | 0-300 ${times[300].toFixed(3)} s | peak ${peak.toFixed(2)} km/h | ${(maximum*0.001).toFixed(1)} kW | ${shiftFrames} shift frames | ${peakError.toExponential(3)} J`)
+    assert(shiftFrames>frequency*0.55&&peakError<1e-6)
+    console.log(`Gear peaks: ${peaks.map(value=>(value/1000).toFixed(2)).join(', ')} kW`)
+    assert(peaks.every((value,index)=>value>limits[index]*(index===0?0.90:0.99)))
+    assert(Math.abs(times[100]-2.9)<0.06&&Math.abs(times[200]-7)<0.1&&Math.abs(times[300]-15.6)<0.15)
+    assert(Math.abs(peak-352)<1&&maximum>780000)
+  }
+  process.exit()
+}
+
+if(process.argv.includes('--revuelto')){
+  const car=cars[35]
+  for(const frequency of [60,120,240]){
+    const sim=new Drive(path,car,{stability:true}),dt=1/frequency
+    const {gears,torque,frontShare,efficiency}=sim.setup
+    assert.equal(gears.length,8);assert.equal(frontShare,0.43)
+    assert.equal(sim.setup.trackFront,1.72);assert.equal(sim.setup.trackRear,1.701)
+    assert(torque.some(([rpm,value])=>rpm===6750&&value===725))
+    assert(torque.some(([rpm,value])=>rpm===9250&&Math.abs(rpm*value*Math.PI/30-607000)<50))
+    assert.equal(sim.energy.capacity,397.4*9.5*3600)
+    let peak=0,maximum=0
+    const times=[]
+    for(let frame=0;frame<frequency*90;frame++){
+      const before=sim.speed*3.6
+      sim.tick(dt,full)
+      const after=sim.speed*3.6
+      peak=Math.max(peak,after)
+      const {energy,wheels}=sim
+      const combustion=(wheels[2].shaftForce+wheels[3].shaftForce)*(1-energy.share)*before/3.6/efficiency
+      const total=combustion+energy.driveKW*930
+      maximum=Math.max(maximum,total)
+      assert(total<747000.001,`System power ${total} W at ${before} km/h`)
+      assert(energy.driveKW<=250.000001)
+      assert(wheels[0].shaftPower<=110000*0.947+1e-5&&wheels[1].shaftPower<=110000*0.947+1e-5)
+      for(const threshold of [100,200,300])if(before<threshold&&after>=threshold&&!times[threshold])times[threshold]=(frame+(threshold-before)/(after-before))*dt
+    }
+    console.log(`Revuelto ${frequency} Hz | 0-100 ${times[100].toFixed(3)} s | 0-200 ${times[200].toFixed(3)} s | 0-300 ${times[300].toFixed(3)} s | peak ${peak.toFixed(2)} km/h | ${(maximum*0.001).toFixed(1)} kW`)
+    assert(Math.abs(times[100]-2.5)<0.12&&Math.abs(times[200]-7)<0.35&&peak>346&&maximum>700000)
+  }
+  process.exit()
+}
+
+if(process.argv.includes('--spyder')){
+  const car=cars[29],ratios=[3.91,2.29,1.58,1.19,0.97,0.83,0.67]
+  for(const frequency of [60,120,240]){
+    const sim=new Drive(path,car,{stability:true}),dt=1/frequency
+    const {gears,torque}=sim.setup
+    assert.equal(gears.length,7)
+    assert(torque.some(([rpm,value])=>rpm===6700&&value===540))
+    assert(torque.some(([rpm,value])=>rpm===8700&&Math.abs(rpm*value*Math.PI/30-447000)<50))
+    for(const [index,ratio] of ratios.entries()){
+      const rpm=gears[index]*car.limit/3.6*ratio*3.09*30/(Math.PI*0.354)
+      assert(Math.abs(rpm-9150)<1e-7)
+    }
+    let peak=0
+    const times=[]
+    for(let frame=0;frame<frequency*90;frame++){
+      const before=sim.speed*3.6
+      sim.tick(dt,full)
+      const after=sim.speed*3.6
+      peak=Math.max(peak,after)
+      for(const threshold of [100,200,300])if(before<threshold&&after>=threshold&&!times[threshold])times[threshold]=(frame+(threshold-before)/(after-before))*dt
+    }
+    console.log(`918 Spyder ${frequency} Hz | 0-100 ${times[100].toFixed(3)} s | 0-200 ${times[200].toFixed(3)} s | 0-300 ${times[300].toFixed(3)} s | peak ${peak.toFixed(2)} km/h`)
+    assert(Math.abs(times[100]-2.6)<0.1&&Math.abs(times[200]-7.3)<0.22&&Math.abs(times[300]-20.9)<0.9&&Math.abs(peak-345)<3)
+  }
+  process.exit()
+}
+
 const targets=[{id:33,reference:[3.2,10.6,29,296]},{id:34,reference:[3.4,10.4,32.5,325]}]
 function checkRatedPower(car,curve,torque){
   assert.equal(Math.max(...curve.map(point=>point[1])),torque)
@@ -1133,7 +1236,7 @@ for(const trackId of ['US9','DE2']){
     const station=index*circuit.step,road=circuit.get(index)
     for(const id of [40,41,42,43])for(const wet of [false,true]){
       const sim=new Drive(circuit,cars[id],{wet,race:true,stability:true})
-      const speed=18,offset=side*(road.width+3)
+      const speed=18,offset=side*(road.width+(side>0?road.apronEdge??1.63:1.63)+1.37)
       Object.assign(sim,{index,totalIndex:index,progress:station,side:offset,yaw:road.yaw,speed,throttle:1,gear:3,
         x:road.x+road.rx*offset,z:road.z+road.rz*offset})
       Object.assign(sim.road,road)
@@ -1320,10 +1423,15 @@ for(const car of cars){
     assert(curve.every(([rpm,torque],index)=>torque>0&&(!index||rpm>curve[index-1][0])))
     assert.equal(curve.at(-1)[0],car.rpm)
     const engine=Math.max(...curve.map(([rpm,torque])=>rpm*torque*Math.PI/30))
-    const electric=sim.energy?.road?.shared?sim.energy.peak:0
-    if(electric)assert(Math.abs(engine-sim.energy.road.enginePeak)<100)
-    const peak=(engine+electric)/735.5
-    assert(Math.abs(peak/car.hp-1)<0.025,`${car.name} peak torque curve outside nominal power ${peak}`)
+    const road=sim.energy?.road
+    if(road){
+      assert(Math.abs(engine-road.enginePeak)<100)
+      assert(engine<car.hp*735.5&&car.hp*735.5<=engine+sim.energy.peak+100)
+    }
+    if(!road||road.shared){
+      const peak=(engine+(road?sim.energy.peak:0))/735.5
+      assert(Math.abs(peak/car.hp-1)<0.025,`${car.name} peak torque curve outside nominal power ${peak}`)
+    }
   }
   transmissions.add(gearbox)
   assert(gears.every((ratio,index)=>index===0?ratio>0:ratio>gears[index-1]))

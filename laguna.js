@@ -38,11 +38,18 @@ function adjustStart(nodes){
 }
 
 export const lagunaShoulder=1.63
-export const andrettiApron=[[390,lagunaShoulder],[402,3.6],[414,4.7],[426,5.8],[438,7.9],[444,10.3],[450,10.4],
-  [462,9.6],[474,11.1],[486,12.3],[492,12.3],[498,11.1],[504,6.8],[510,lagunaShoulder]]
+export const corkscrewPaint=[[2400,lagunaShoulder],[2424,2.35],[2442,2.8],[2460,2.95],[2475,3.2],[2490,3.55],
+  [2505,3.3],[2520,2.65],[2532,2.3],[2544,lagunaShoulder]]
+export const lagunaAprons=[
+  [[390,lagunaShoulder],[402,3.6],[414,4.7],[426,5.8],[438,7.9],[444,10.3],[450,10.4],
+    [462,9.6],[474,11.1],[486,12.3],[492,12.3],[498,11.1],[504,6.8],[510,lagunaShoulder]],
+  corkscrewPaint,
+  [[3273,lagunaShoulder],[3276,2.4],[3279,4.8],[3282,8.8],[3285,9.2],[3288,10.8],[3291,10.8],
+    [3294,10.4],[3297,9.2],[3300,8.3],[3303,5.8],[3306,4.2],[3309,3.2],[3312,2.2],[3315,lagunaShoulder]]
+]
 
 export function lagunaGravelEdge(row,side){
-  return side>0?row.andrettiEdge??lagunaShoulder:lagunaShoulder
+  return side>0?row.apronEdge??lagunaShoulder:lagunaShoulder
 }
 
 export const lagunaStripe={inner:1.49,outer:1.57}

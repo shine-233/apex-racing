@@ -8,7 +8,7 @@ import {landmarks} from './landmarks.js'
 import {trackside} from './trackside.js'
 import {runningSurface,pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roadHeight,concreteWall,guardrailPaint,glenPaint,glenPost,glenCrown,glenTies,kerbDivisions,kerbProfile,shoulderLevel,lagunaGravel} from './surface.js'
 import {raisedKerb,kerbScale} from './tyres.js'
-import {lagunaKerbColor,lagunaGravelEdge,lagunaShoulder,lagunaStripe,yellowLip,lipProfile,lipBands} from './laguna.js'
+import {corkscrewPaint,lagunaKerbColor,lagunaGravelEdge,lagunaShoulder,lagunaStripe,yellowLip,lipProfile,lipBands} from './laguna.js'
 import {gridPosition} from './grid-position.js'
 import {roadWater} from './reflections.js'
 import {Reflector} from 'three/addons/objects/Reflector.js'
@@ -129,7 +129,7 @@ function generateEnvironment(){
       ctx.fillRect(random()*384,240-110*random()**3,size,size*0.72)
     }
   })
-  return {sky:skyDome(),asphalt:pavement(),grass:pavement(true),chain:fenceMap(),grid,boards:[50,100,150].map(value=>boardFace(value)),boardFace}
+  return {asphalt:pavement(),grass:pavement(true),chain:fenceMap(),grid,boards:[50,100,150].map(value=>boardFace(value)),boardFace}
 }
 let environment
 const flat=(color,map=null)=>new T.MeshLambertMaterial({color,map,side:T.DoubleSide})
@@ -482,6 +482,64 @@ function glenSteel(wet){
   const face=material(guardrailPaint('US5')),fold=material(0x316398)
   face.addEventListener('dispose',()=>map.dispose())
   return {face,fold}
+}
+
+export function corkscrewMaterial(settings){
+  const {wet,quality}=settings,random=generator(24652511)
+  const width=128,height=2048
+  const paint=new Uint8Array(width*height*4)
+  const relief=quality>.8?new Uint8Array(width*height*2):null
+  const start=corkscrewPaint[0][0],extent=corkscrewPaint.at(-1)[0]-start
+  const arcs=[[39,.49,.0017,.087,.28],[54,.89,.0024,.108,.39],[58,.55,.0021,.097,.3],
+    [69,1.26,.0036,.109,.56],[71,1.51,.0032,.098,.3],[77,.67,.0026,.13,.28],
+    [88,1.18,.0031,.115,.17],[97,.56,.0036,.11,.48],[112,.38,.0029,.105,.21]]
+  const centers=new Float32Array(arcs.length)
+  let section=1
+  for(let row=0;row<height;row++){
+    const along=(row+.5)/height*extent
+    while(corkscrewPaint[section][0]<start+along)section++
+    const [from,inner]=corkscrewPaint[section-1],[to,outer]=corkscrewPaint[section]
+    const boundary=inner+(outer-inner)*(start+along-from)/(to-from)-lagunaShoulder
+    for(let index=0;index<arcs.length;index++){
+      const arc=arcs[index]
+      centers[index]=arc[1]-arc[2]*(along-arc[0])**2+.013*Math.sin(along*1.2+index)
+    }
+    const wash=4*Math.sin(.42*along)+3*Math.sin(.83*along)
+    for(let column=0;column<width;column++){
+      const across=(column+.5)*2/width,pixel=row*width+column
+      const grain=random()-random(),noise=random(),dust=Math.max(0,Math.min(1,1-(boundary-across)*6))
+      let rubber=0
+      for(let index=0;index<centers.length;index++){
+        const distance=Math.abs(across-centers[index]),half=arcs[index][3]
+        if(distance>half+.025)continue
+        const groove=Math.abs(distance-half*.56)<.011?.42:1
+        rubber+=arcs[index][4]*groove*Math.min(1,(half+.025-distance)*20)
+      }
+      const chipped=noise<.009+.074*dust+.043*Math.max(0,1-across*8)+rubber*.12
+      const tone=grain*31+wash,fade=1-Math.min(.73,rubber*(.88+grain*.34))
+      paint[pixel*4]=(chipped?145+tone:58+tone+dust*38)*fade
+      paint[pixel*4+1]=(chipped?140+tone:161+tone-dust*14)*fade
+      paint[pixel*4+2]=(chipped?131+tone:135+tone-dust*19)*fade
+      paint[pixel*4+3]=255
+      if(relief){
+        relief[pixel*2]=(chipped?87:158)+grain*48
+        relief[pixel*2+1]=chipped?254:217+grain*17-rubber*19
+      }
+    }
+  }
+  function layer(data,format){
+    const map=new T.DataTexture(data,width,height,format)
+    map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter
+    map.generateMipmaps=true;map.anisotropy=8;map.needsUpdate=true
+    map.repeat.set(extent*.5,1);map.offset.set(-lagunaShoulder*.5,-start/extent)
+    return map
+  }
+  const map=layer(paint,T.RGBAFormat),detail=relief?layer(relief,T.RGFormat):null
+  map.colorSpace=T.SRGBColorSpace
+  const material=new T.MeshStandardMaterial({map,bumpMap:detail,bumpScale:wet?.0016:.003,roughnessMap:detail,
+    roughness:(wet?.31:.76)*(detail?255/217:1),side:T.DoubleSide,color:wet?0xbac7c6:0xffffff})
+  material.addEventListener('dispose',()=>{map.dispose();detail?.dispose()})
+  return material
 }
 
 function montereyGravel(wet){
@@ -1243,11 +1301,13 @@ export function racetrack(path,settings){
   environment??=generateEnvironment()
   const {asphalt,grass,chain,grid,boards}=environment
   const enamel=environment.enamel??=stripeEnamel()
-  const sky=path.track.id==='US7'?(environment.lowland??=skyDome(true)):environment.sky
   const {get,points,count,step,track}=path,scene=new T.Scene(),width=track.width,wall=width+5.52
   const {wet}=settings
+  const lowland=track.id==='US7'
+  const skyKey=wet?'rainSky':lowland?'lowland':'sky'
+  const sky=environment[skyKey]??=skyDome(lowland&&!wet,wet)
   scene.environment=sky;scene.background=sky;scene.backgroundIntensity=wet?0.43:0.86
-  scene.environmentIntensity=wet?0.44:0.69;scene.backgroundBlurriness=wet?0.11:0
+  scene.environmentIntensity=wet?0.44:0.69;scene.backgroundBlurriness=wet?0.035:0
   scene.fog=new T.FogExp2(wet?0x899ca9:0x9bb0c2,wet?0.0041:0.00217)
   const sun=new T.DirectionalLight(0xffedcf,wet?0.52:2.54)
   const start=get(0),sunOffset=new T.Vector3(75*start.rx+31*start.rz,51,75*start.rz-31*start.rx)
@@ -1543,7 +1603,9 @@ export function racetrack(path,settings){
       const margin=(point,across)=>across===wall?lagunaGravelEdge(point,side):lagunaShoulder
       const apronEdge=(point,across,height)=>offset(point,edge(margin(point,across)),height)
       apronEdge.margin=margin
-      ribbon(paving,edge(shoulderWidth),wall,-.006,-.008,6.7,(point,index)=>point.andrettiEdge&&get(index+1).andrettiEdge,null,1,apronEdge).name='andretti-paving'
+      ribbon(paving,edge(shoulderWidth),wall,-.006,-.008,6.7,(point,index)=>point.apronEdge&&!point.greenApron&&get(index+1).apronEdge,null,1,apronEdge).name='monterey-paving'
+      const green=corkscrewMaterial(settings),extent=corkscrewPaint.at(-1)[0]-corkscrewPaint[0][0]
+      ribbon(green,edge(shoulderWidth),wall,-.006,-.008,extent,(point,index)=>point.greenApron&&get(index+1).greenApron,null,1,apronEdge).name='monterey-green'
       const trap=(point,across,height)=>across===wall?barrier(point,across,height):offset(point,edge(lagunaGravelEdge(point,side)),height)
       trap.margin=(point,across)=>across===wall?5.52-railInset(point,side):lagunaGravelEdge(point,side)
       ribbon(pebbles,edge(shoulderWidth),wall,-.008,-.016,2.65,gravel,null,1,trap).name='monterey-gravel-right'

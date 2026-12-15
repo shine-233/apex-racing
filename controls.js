@@ -948,8 +948,9 @@ async function stopMotor(clearFeedback=true){
   previewOwner=null
   cancelVibration?.();cancelVibration=null
   if(clearFeedback){
-    const {impact,resetSerial}=feedbackState
-    feedbackState={impact,resetSerial}
+    const {impact,resetSerial,mirror}=feedbackState
+    if(mirror)mirror.until=0
+    feedbackState={impact,resetSerial,mirror}
   }
   activeMotor=null
   if(!motor)return
@@ -978,9 +979,10 @@ function releaseInput(){
 }
 function pauseFeedback(){
   if(feedbackState.lastFrame===undefined&&feedbackState.roadSample===undefined)return
-  const {impact,resetSerial,retryAt,failures,wetBrakeSent,physicsClock}=feedbackState
+  const {impact,resetSerial,retryAt,failures,wetBrakeSent,physicsClock,mirror}=feedbackState
+  if(mirror)mirror.until=0
   stopMotor(false)
-  feedbackState={impact,resetSerial,retryAt,failures,wetBrakeSent,physicsClock}
+  feedbackState={impact,resetSerial,retryAt,failures,wetBrakeSent,physicsClock,mirror}
 }
 let blurred=false,pageHidden=false
 function syncFocus(){
@@ -1053,7 +1055,7 @@ function stableCenter(reading){
 function fitsSteeringRange(center){
   return center-config.steerLow>=minimumTravel&&config.steerHigh-center>=minimumTravel
 }
-function steeringOvertravel(reading,profile){
+export function steeringOvertravel(reading,profile){
   if(!reading.ready||reading.invalid||reading.spread>0.1)return null
   const low=reading.mean<profile.center
   const distance=low?profile.steerLow-reading.maximum:reading.minimum-profile.steerHigh
@@ -1077,7 +1079,7 @@ export function pedalNoise(reading,profile,field){
   const result=pedalNoiseAssessment(reading,profile,field)
   return result?.advice??null
 }
-function pedalNoiseAssessment(reading,profile,field){
+export function pedalNoiseAssessment(reading,profile,field){
   if(reading.invalid||reading.count<24||reading.span<1500||reading.spread>0.1)return null
   const mode=profile[field][0],range=profile[field+'Range'],dead=profile[field+'Dead']
   if(mode==='-')return null
@@ -1085,7 +1087,7 @@ function pedalNoiseAssessment(reading,profile,field){
   if(range){
     const travel=range.full-range.rest
     const excess=Math.min((low-range.full)/travel,(high-range.full)/travel)
-    if(excess>0.05&&excess*Math.abs(travel)>0.008)return {advice:`读数超过已校准满行程 ${(excess*100).toFixed(1)}%，${labels[field]}已提前达到 100%。如需用完整行程，请重新校准。`}
+    if(excess>0.05&&excess*Math.abs(travel)>0.008)return {overtravel:true,advice:`读数超过已校准满行程 ${(excess*100).toFixed(1)}%，${labels[field]}已提前达到 100%。如需用完整行程，请重新校准。`}
   }
   const first=pedalPosition(low,range)
   const second=pedalPosition(high,range)
@@ -1810,7 +1812,7 @@ function mappedPedal(field){
   const code=config[field]
   return axisValue(code[0],rawInput(code))
 }
-function calibratedInput(profile,field,raw,linear=false){
+export function calibratedInput(profile,field,raw,linear=false){
   const mode=profile[field][0]
   if(!Number.isFinite(raw)||mode==='-')return 0
   if(field==='steer'){
@@ -4312,6 +4314,7 @@ async function sendPulse(pulse,sequence,status){
         if(simple)lastMotorCommand.strength=Math.max(settings.strongMagnitude,settings.weakMagnitude)
         else{
           Object.assign(lastMotorCommand,settings)
+          if(status?.owner&&/^([左右]后视镜擦碰|[左右]侧碰撞)$/.test(source))lastMotorCommand.preview=true
           if(pulse.reverseRoad)lastMotorCommand.reverseRoad=true
           if(type==='trigger-rumble')Object.assign(lastMotorCommand,triggers)
         }
@@ -4615,6 +4618,20 @@ function drsReminderAvailable(sim){
 function movingForward(sim){
   return sim.speed>4&&!(sim.reversing??(sim.reverseTime>0.42))
 }
+function sampleDriverCues(sim,state,now){
+  const continuous=now-state.lastFrame<=sampleGap&&!(now<state.retryAt)
+  if(!continuous||!drsReminderAvailable(sim))state.drsUntil=0
+  else if(state.drsReady===false&&!(now<state.nextDrs))state.drsUntil=now+200
+  state.drsReady=sim.drsReady
+  const previous=state.gear,gear=sim.gear
+  state.gear=gear
+  if(!continuous||!movingForward(sim)||now>state.shiftUntil||gear!==previous)state.shiftLevel=0
+  if(!continuous||gear===previous||!Number.isInteger(gear)||!Number.isInteger(previous)||!movingForward(sim)||!(sim.setup?.shiftTime>0))return
+  const kickdown=(sim.setup.gearbox==='auto8'||sim.setup.gearbox==='jesko')&&sim.shift>0&&previous-gear>1&&gear>0
+  if(Math.abs(gear-previous)!==1&&!kickdown)return
+  const load=gear>previous?clamp(sim.throttle||0):0.34+0.36*clamp((kickdown?sim.throttle:sim.brake)||0)
+  state.shiftLevel=load*(1-clamp(sim.setup.shiftTorque));state.shiftUntil=now+90
+}
 function releaseWheelStop(state){
   const {wheelTarget,steeringLimit,pendingPulse}=state
   if(state.limitUntil&&!(wheelTarget*steeringLimit>=0.94))state.limitUntil=0
@@ -4623,7 +4640,11 @@ function releaseWheelStop(state){
 function staleDriverCue(sim,pulse,now){
   if(pulse.cueUntil===undefined)return false
   if(!pulse.cueUntil||now>pulse.cueUntil)return true
-  if(pulse.mirrorClock!==undefined)return sim.settings?.damage===false||sim.clock-pulse.mirrorClock>0.09000001
+  if(pulse.mirrorClock!==undefined){
+    const strikes=sim.damage?.mirrorStrikes
+    const latest=Math.max(strikes?.[-1]?.clock??-Infinity,strikes?.[1]?.clock??-Infinity)
+    return sim.settings?.damage===false||latest!==pulse.mirrorClock||!valid(sim.clock-latest,0,0.09000001)
+  }
   if(pulse.wheelStop)return !(Math.abs(sim.speed)>1)
   return pulse.source==='换挡'?sim.gear!==pulse.cueGear||!movingForward(sim):!drsReminderAvailable(sim)
 }
@@ -4632,8 +4653,7 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   const pending=state?.pendingPulse
   if(pending&&staleDriverCue(sim,pending,now))pending.cueUntil=0
   if(state?.limitUntil&&!(Math.abs(sim.speed)>1))state.limitUntil=0
-  if(state?.drsUntil&&!drsReminderAvailable(sim))state.drsUntil=0
-  if(state?.shiftLevel&&(state.gear!==sim.gear||!movingForward(sim)))state.shiftLevel=0
+  if(state)sampleDriverCues(sim,state,now)
   if(state&&intermediate&&sim.damage?.mirrorStrikes)mirrorFeedback(sim,state,now)
   if(pending?.steeringCue&&!pending.steeringExpired&&steeringCue(sim,speed)!==pending.steeringCue)pending.steeringExpired=true
   if(pending?.rimContacts&&!pending.rimExpired&&!rimContactsCurrent(sim,pending))pending.rimExpired=true
@@ -4815,7 +4835,7 @@ function sampleScrape(sim,state,now){
     return
   }
   const hit=scrapeContact(sim)
-  const sliding=Math.abs(hit?.sliding||0)
+  const sliding=hit?.surfaceSpeed??Math.abs(hit?.sliding||0)
   const pressure=sliding>1.2?hit.pressure*clamp((sliding-1.2)/1.2):0
   if(!pressure&&!state.scrape)return
   if(hit&&state.scrape?.side!==hit.sign)state.scrape={side:hit.sign}
@@ -4895,21 +4915,7 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     }
     state.steeringLimit=target
   }
-  if(!drsReminderAvailable(sim)||now<state.retryAt)state.drsUntil=0
-  else if(state.drsReady===false&&now-state.lastFrame<=sampleGap&&!(now<state.nextDrs)){
-    state.drsUntil=now+200
-  }
-  state.drsReady=sim.drsReady
-  const gear=sim.gear,previous=state.gear
-  const kickdown=sim.setup?.gearbox==='auto8'&&sim.shift>0&&previous-gear>1&&gear>0
-  const shift=Number.isInteger(gear)&&Number.isInteger(previous)&&(Math.abs(gear-previous)===1||kickdown)&&now-state.lastFrame<=sampleGap
-  state.gear=gear;state.lastFrame=now
-  if(now>state.shiftUntil)state.shiftLevel=0
-  if(shift&&movingForward(sim)&&sim.setup?.shiftTime>0){
-    const load=gear>previous?clamp(sim.throttle||0):kickdown?0.34+0.36*clamp(sim.throttle||0):0.34+0.36*clamp(sim.brake||0)
-    const level=load*(1-clamp(sim.setup.shiftTorque))
-    if(level>=(state.shiftLevel||0)){state.shiftLevel=level;state.shiftUntil=now+90}
-  }
+  state.lastFrame=now
   if(now<state.retryAt){state.shiftLevel=0;return null}
   if(now>state.impactUntil)state.queuedImpact=0
   const cooling=now<state.nextImpact

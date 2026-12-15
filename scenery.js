@@ -2,7 +2,7 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {cityFacade,facade,generator,signMap,spectators} from './materials.js'
 import {garageFacade,paddock} from './paddock.js'
-import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks} from './woodland.js'
+import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,raineyOaks} from './woodland.js'
 import {waterfront} from './waterfront.js'
 import {sakhirTower,foroSolSections,monzaTower} from './landmarks.js'
 import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance,glenCrown,glenPost} from './surface.js'
@@ -3405,6 +3405,10 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       trees.plant(row,-1,oak.offset+track.width-row.width,oak)
     }
     clearance.reserveOaks()
+    for(const oak of raineyOaks){
+      const row=get(Math.round(oak.station/step))
+      trees.plant(row,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-row.width,oak)
+    }
   }
   if(track.id==='US5'){
     innerLoopTower(path,block,piece,decal,structure,details.screenFace,settings.quality>.8)
@@ -4326,26 +4330,33 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const climbFence=distance=>francorchamps&&distance>=750&&distance<1260
   function fenceCables(index,point,side,edge,climb){
     const nextIndex=index+postStep>=count?0:index+postStep,next=get(nextIndex)
-    const [east,base,south]=offset(point,edge-side*.114,0)
-    const [last,end,far]=offset(next,side*(wall-railInset(next,side)-.054),0)
+    const [east,base,south]=offset(point,edge-side*.092,0)
+    const [last,end,far]=offset(next,side*(wall-railInset(next,side)-.032),0)
     const forward=(last-east)*point.rz-(far-south)*point.rx
     const lateral=(last-east)*point.rx+(far-south)*point.rz
     const length=Math.hypot(forward,lateral),pitch=Math.atan2(end-base,length)
+    const reach=Math.hypot(length,end-base),yaw=-Math.atan2(lateral,forward)
     const frame={...point,x:east,y:base,z:south,bank:0,grade:0,width:track.width}
+    function sleeve(height,at,width,depth,span,paint){
+      const fraction=at/reach
+      piece(box,structure,frame,lateral*fraction,height+(end-base)*fraction,forward*fraction,width,depth,span,paint,yaw,0,pitch)
+    }
     for(const height of [1.23,2.51,3.63]){
-      piece(box,structure,frame,lateral/2,height+(end-base)/2,forward/2,climb?.021:.019,.022,Math.hypot(length,end-base),grey,-Math.atan2(lateral,forward),0,pitch)
+      sleeve(height,reach*.5,climb?.021:.019,.022,reach,grey)
       if(!climbFence(nextIndex*step)&&nextIndex*step>=after+29&&nextIndex*step<=count*step-before-11){
         const endEdge=side*(wall-railInset(next,side))
-        block(next,endEdge-.032*side,height,0,climb?.076:.068,.112,.232,0x9ca7af)
-        for(const shift of [-.076,.076])block(next,endEdge-.071*side,height,shift,.031,.048,.047,shadow)
+        const terminal={...next,terraceGroup:point.terraceGroup}
+        block(terminal,endEdge-.032*side,height,0,climb?.076:.068,.112,.232,0x9ca7af)
+        for(const shift of [-.076,.076])block(terminal,endEdge-.071*side,height,shift,.031,.048,.047,shadow)
       }
     }
     if(index/postStep%4!==0)return
     block(point,edge-side*.199,3.936,0,.062,Math.hypot(.398,.875),.087,steel,side*Math.atan2(.398,.875))
     block(point,edge,3.498,0,.192,.107,.103,grey)
+    frame.closeTrim=true
     for(const height of [1.23,2.51,3.63]){
-      block(point,edge-side*.114,height,.36,.053,.058,.383,steel)
-      for(const tip of [.157,.561])block(point,edge-side*.114,height,tip,.076,.081,.057,shadow)
+      sleeve(height,.36,.053,.058,.383,steel)
+      for(const tip of [.157,.561])sleeve(height,tip,.076,.081,.057,shadow)
     }
     if(side===1)return
     block(point,edge+side*.391,1.952,0,.078,Math.hypot(1.74,.782),.091,steel,side*Math.atan2(.782,1.74))
@@ -4376,14 +4387,15 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         const module=track.length/32
         const clearance=Math.abs((distance+module/2-14)%module-module/2)
         if(track.id!=='US6'||clearance>1.83){
-          if(monza||francorchamps)fenceCables(index,point,side,edge,climb)
-          for(const flange of [-1,1])block(point,edge+side*flange*.068,2.33,0,.022,2.72,.154,steel)
-          if(!monza)block(point,edge,3.72,0,.186,.22,.204,grey)
-          block(point,edge,1.11,0,.245,.173,.266,tint)
-          if(!monza)block(point,edge-side*.476,4.51,0,.145,.091,.171,tint,side*.52)
+          const support=monza||francorchamps?{...point,terraceGroup:climb?'catch-fence-hill':'catch-fence-straight'}:point
+          if(monza||francorchamps)fenceCables(index,support,side,edge,climb)
+          for(const flange of [-1,1])block(support,edge+side*flange*.068,2.33,0,.022,2.72,.154,steel)
+          if(!monza)block(support,edge,3.72,0,.186,.22,.204,grey)
+          block(support,edge,1.11,0,.245,.173,.266,tint)
+          if(!monza)block(support,edge-side*.476,4.51,0,.145,.091,.171,tint,side*.52)
           for(const height of [1.23,2.51,3.63]){
-            block(point,edge-side*.092,height,0,climb?.076:.068,.112,.232,tint)
-            for(const offset of [-.076,.076])block(point,edge-side*.131,height,offset,.031,.048,.047,shadow)
+            block(support,edge-side*.092,height,0,climb?.076:.068,.112,.232,tint)
+            for(const offset of [-.076,.076])block(support,edge-side*.131,height,offset,.031,.048,.047,shadow)
           }
           if(!concreteWall(track.id))for(const height of [.148,.442,.736]){
             block(point,edge-side*.181,height,0,.038,.092,.138,tint)
@@ -4540,7 +4552,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         const {center,radius}=mesh.boundingSphere
         batch.east=center.x;batch.south=center.z
         batch.limit=((geo.userData.drawDistance??758)+radius)**2
-        batch.detail=(radius+128)**2
+        batch.detail=(radius+(geo.userData.detailDistance??128))**2
       }
     }
     delete scene.userData.fitWoodlandRoots
@@ -4574,6 +4586,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     batch.limit=(reach+radius)**2
     batch.fineLimit=(radius+229)**2
     batch.fastenerLimit=(radius+103)**2
+    if(batch.grandstand==='catch-fence-hill'||batch.grandstand==='catch-fence-straight')batch.limit=batch.fineLimit
     if(monza&&batch.grandstand.startsWith('monza-spares-')){
       batch.detail=(radius+27)**2
       batch.fastenerLimit=(radius+76)**2
@@ -4635,7 +4648,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         continue
       }
       if(!batch.geo.userData.near)continue
-      const detailed=distance<batch.detail
+      const extra=batch.geo.userData.exitMargin
+      const detailed=distance<batch.detail||!!extra&&batch.mesh.receiveShadow&&distance<(Math.sqrt(batch.detail)+extra)**2
       if(detailed===batch.mesh.receiveShadow)continue
       batch.mesh.geometry=detailed?batch.geo.userData.near:batch.geo
       batch.mesh.material=detailed?trees.lit:trees.flat

@@ -7,10 +7,15 @@ async function capture(page,spec,mobile){
   const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet'])
   await page.screenshot({path:'wood-'+spec+(mobile?'-mobile':'')+'.jpg',quality:94})
   assert.ok(info)
+  if(weather==='wet'){
+    assert.equal(info.rainSky.width,2048)
+    assert.ok(info.rainSky.contrast>25&&info.rainSky.seam<14,JSON.stringify(info.rainSky))
+  }
   if(pan==='8')assert.ok(info.contrast>60&&info.changed>.12,JSON.stringify(info))
   if(pan==='13')assert.ok(info.reflectedPixels>40,JSON.stringify(info))
   if(track==='US9'){
     assert.equal(info.landmarkOaks,3)
+    assert.equal(info.raineyOaks,28)
     assert.ok(info.seam<.001,JSON.stringify(info))
     assert.ok(info.trimmed>0,JSON.stringify(info))
   }
@@ -38,7 +43,7 @@ async function withDeadline(page,spec,operation){
 }
 async function run(){
   const entry=fs.readFileSync('main.js','utf8')+`
-  import {corkscrewOaks,woodlandClearance} from './woodland.js'
+  import {corkscrewOaks,raineyOaks,woodlandClearance} from './woodland.js'
   window.inspection=(location,distance,pan,wet)=>{
     renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
       const details=[vertex,fragment].map(shader=>{
@@ -123,6 +128,24 @@ async function run(){
         renderer.render(scene,view)
       }
       const stats={...renderer.info.render}
+      if(wet){
+        if(scene.background!==scene.environment)throw Error('Rain environment and background differ')
+        const source=scene.background.image
+        if(source?.getContext){
+          const {width,height}=source
+          const data=source.getContext('2d').getImageData(0,0,width,height/2).data
+          let seam=0,low=255,high=0
+          for(let row=0;row<height/2;row++){
+            const first=row*width*4+1
+            seam=Math.max(seam,Math.abs(data[first]-data[first+(width-1)*4]))
+            for(let col=0;col<width;col+=8){
+              const level=data[first+col*4]
+              low=Math.min(low,level);high=Math.max(high,level)
+            }
+          }
+          stats.rainSky={width,seam,contrast:high-low}
+        }else stats.rainSky={filtered:true}
+      }
       if(pan===13){
         const boats=scene.getObjectByName('yacht-reflections')
         if(!boats?.count||boats.geometry.attributes.cabinReduction?.count!==boats.count)throw Error('Missing cabin sections')
@@ -211,9 +234,10 @@ async function run(){
       if(available){
         stats.trees=0;stats.minGap=Infinity
         const openSite=location==='US9'?woodlandClearance(sim.path):null
-        const landmarks=openSite?corkscrewOaks.map(oak=>{
+        const landmarks=openSite?[...corkscrewOaks,...raineyOaks].map(oak=>{
           const row=sim.path.get(Math.round(oak.station/sim.path.step))
-          return {east:row.x-oak.offset*row.rx,south:row.z-oak.offset*row.rz,found:false}
+          const corkscrew=corkscrewOaks.includes(oak),edge=corkscrew?-oak.offset:oak.offset
+          return {east:row.x+edge*row.rx,south:row.z+edge*row.rz,corkscrew,found:false}
         }):[]
         scene.traverse(mesh=>{
           if(!mesh.isInstancedMesh||!mesh.geometry.userData.crownRadius)return
@@ -224,11 +248,12 @@ async function run(){
             const radius=width*mesh.geometry.userData.crownRadius
             const target=landmarks.find(oak=>!oak.found&&Math.hypot(oak.east-frame[12],oak.south-frame[14])<.0001)
             if(target)target.found=true
-            const margin=(target?openSite:available)(frame[12],frame[14])-radius
+            const margin=(target?.corkscrew?openSite:available)(frame[12],frame[14])-radius
             stats.minGap=Math.min(stats.minGap,margin);stats.trees++
           }
         })
-        stats.landmarkOaks=landmarks.filter(oak=>oak.found).length
+        stats.landmarkOaks=landmarks.filter(oak=>oak.corkscrew&&oak.found).length
+        stats.raineyOaks=landmarks.filter(oak=>!oak.corkscrew&&oak.found).length
       }
       resolve(stats)
       }catch(error){reject(new Error(location+' '+distance+' view '+pan+': '+error.message))}

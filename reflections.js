@@ -2108,7 +2108,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       }
       renderer.setRenderTarget(previous,face,level)
     }
-    if(hullEnabled)hulls.update(camera,clock)
+    if(hullEnabled)hulls.update(camera,clock,renderer)
     material.uniforms.projection.value.copy(camera.projectionMatrix)
     const inverse=camera.projectionMatrixInverse.elements
     material.uniforms.inverseScreen.value.set(inverse[0],inverse[5],inverse[12],inverse[13])

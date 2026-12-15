@@ -11,7 +11,7 @@ import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
 import {effects} from './effects.js'
 import {cockpit} from './cockpit.js'
-import {assistedBraking,batteryTemperature,brakeHeatLevel,brakeRequest,brakeTemperature,chargeText,driveRequest,drsStatus,gearProgress,indicatedGear,manualGear,powerText,pressureBar,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftCaption,speedReading,throttleLimited,wheelAlerts} from './dashboard.js'
+import {assistedBraking,batteryTemperature,brakeBlend,brakeHeatLevel,brakeRequest,brakeTemperature,chargeText,driveRequest,drsStatus,gearProgress,hydroLevel,hydroText,indicatedGear,manualGear,netBatteryPower,powerText,pressureBar,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftCaption,speedReading,throttleLimited,wheelAlerts} from './dashboard.js'
 import {brakeCapacity} from './brakes.js'
 import {vehicle,dispose} from './models.js'
 import {hasSpecialBody} from './sculpt.js'
@@ -528,16 +528,21 @@ function pedalHint(){
   return '辅助已开'
 }
 function affectedWheels(corners){
-  const names=wheelNames.filter((name,index)=>corners[index])
-  if(names.length===4)return '四轮'
-  return names.join('、').replace('左前、右前','前轮').replace('左后、右后','后轮')
+  const front=corners[0]&&corners[1],rear=corners[2]&&corners[3]
+  if(front&&rear)return '四轮'
+  const names=[]
+  if(front)names.push('前轮')
+  else if(corners[0]||corners[1])names.push(wheelNames[corners[0]?0:1])
+  if(rear)names.push('后轮')
+  else if(corners[2]||corners[3])names.push(wheelNames[corners[2]?2:3])
+  return names.join('、')
 }
 function pressureWarning(alerts,corner){
   return alerts.find(alert=>(alert.word==='LOSS'||alert.word==='LEAK')&&alert.corners[corner])
 }
 function wheelReview(){
   const alerts=wheelAlerts(sim,true)
-  if(!alerts.length)return
+  if(!alerts.length&&!sim.wheels.some(wheel=>hydroLevel(sim,wheel)))return
   const details=document.createElement('details'),summary=document.createElement('summary')
   details.append(summary)
   let count=0
@@ -555,6 +560,8 @@ function wheelReview(){
       const remaining=efficiency>=.995?'<100':Math.round(efficiency*100)
       readings.push(`${brakeWarnings[level]} ${brakeTemperature(sim,wheel.brakeTemp)} °C　当前制动效能 ${remaining}%`)
     }
+    const water=hydroLevel(sim,wheel)
+    if(water)readings.push(`${water===2?'明显水滑':'水滑'}　湿地抓地力额外下降 ${hydroText(wheel)}`)
     if(!readings.length)continue
     const row=document.createElement('p')
     row.textContent=name+'　'+readings.join('　·　')
@@ -565,10 +572,11 @@ function wheelReview(){
 }
 function telemetry(){
   const damage=settings.damage&&sim.damage
-  const alerts=wheelAlerts(sim,true)
+  const alerts=wheelAlerts(sim,true,true)
   const warnings=[]
   for(const {word,corners,severe,tint} of alerts){
     if(word==='LOSS'||word==='LEAK')warnings.push(affectedWheels(corners)+(word==='LOSS'?'失压':'漏气'))
+    if(word==='AQUA')warnings.push(affectedWheels(corners)+'水滑')
     if(word==='FADE'){
       if(severe)warnings.push(affectedWheels(corners.map(color=>color===tint))+'制动热衰减加重')
       else if(!settings.heat||!warnings.length)warnings.push(affectedWheels(corners)+'制动热衰减')
@@ -695,9 +703,10 @@ function drawRace(elapsed){
   const standing=rank==null?'名次待确认':`P${rank}/${sim.rivals.length+1}`
   text('lap',launching?'弯道练习':(settings.race?`${standing}　${sim.lap}/3`:`第 ${sim.lap} 圈`)+(lapValid?'':' 无效'))
   text('velocity',speedReading(sim))
-  text('gear',indicatedGear(sim,car.cyl||sim.setup.gears.length>1?sim.gear:'D'))
+  const gearLabel=indicatedGear(sim,car.cyl||sim.setup.gears.length>1?sim.gear:'D')
   const gear=get('gear')
   const progress=manualGear(sim)?gearProgress(sim):null
+  text('gear',progress!==null&&gearLabel===`M${sim.gear}`?sim.gear:gearLabel)
   gear.classList.toggle('manual',progress!==null)
   if(progress!==null)gear.style.setProperty('--hold',progress*100+'%')
   const drs=sim.setup.gt3||sim.setup.formula&&sim.setup.active?drsLabels[drsStatus(sim)]:''
@@ -706,11 +715,15 @@ function drawRace(elapsed){
   const condition=shift||(settings.wet?'湿地':'干地')
   text('revs',`${Math.round(rev*car.rpm)} RPM　/　${condition}${hint?'　'+hint:''}${sim.setup.formula&&drs?'　'+drs:''}`)
   const energy=sim.energy
-  const netKW=energy?energy.driveKW-energy.regenKW:0
+  const netKW=energy?netBatteryPower(sim):null
   const wing=sim.setup.gt3?`${sim.airbrake>0.1?'空气制动':drs||'下压力'}　${Math.round((sim.downforce||0)/9.81)} kgf`:''
-  text('energy',energy?`${energy.type}　${chargeText(energy.soc,energy)}　${batteryTemperature(energy)}°C　${netKW<0?'回收 ':''}${powerText(Math.abs(netKW))}`:wing)
+  text('energy',energy?`${energy.type}　${chargeText(energy.soc,energy)}　${batteryTemperature(energy)}°C　${netKW<0?'回收 ':''}${powerText(netKW===null?null:Math.abs(netKW))}`:wing)
   const tach=get('tach').firstElementChild;tach.style.width=rev*100+'%';tach.style.background=rev>0.91?'#ff552b':'#4ee7ff'
-  get('brake').style.width=brakeRequest(sim)*49+'%';get('gas').style.width=driveRequest(sim)*49+'%'
+  const brakeMeter=get('brake'),blend=brakeBlend(sim)
+  brakeMeter.style.width=brakeRequest(sim)*49+'%'
+  brakeMeter.classList.toggle('blended',blend!==null)
+  if(blend!==null)brakeMeter.style.setProperty('--recovery',Math.round(blend*100)+'%')
+  get('gas').style.width=driveRequest(sim)*49+'%'
   if(touchScreen.matches){
     const brake=sim.reversing?'倒车':'刹车',gas=sim.reversing||sim.reverseCoast&&sim.speed<0?'制动':'油门'
     if(touchBrake.textContent!==brake)touchBrake.textContent=brake

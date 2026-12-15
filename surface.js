@@ -128,7 +128,7 @@ export function lagunaGravel(path,index,side){
   const station=wrap(index,path.count)
   if(pitShoulder(path.track,station*path.step,side))return false
   const row=path.get(station)
-  return row.curve*side<-.004||railInset(row,side)<0||railInset(path.get(station+1),side)<0
+  return side>0&&row.greenApron&&path.get(station+1).greenApron||row.curve*side<-.004||railInset(row,side)<0||railInset(path.get(station+1),side)<0
 }
 
 export function kerbDivisions(track,quality){

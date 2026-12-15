@@ -1,4 +1,5 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking,roadWindow,honeycomb,lampHousing,hingedWing,coveredProjector} from './coachkit.js'
+import {Vector3} from 'three'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking,roadWindow,honeycomb,lampHousing,hingedWing,coveredProjector,roadShifter} from './coachkit.js'
 
 const body=[
   [-2.138,0.741,0.377,0.414,0.043],[-2.052,0.795,0.443,0.516,0.058],[-1.853,0.849,0.565,0.679,0.067],
@@ -317,10 +318,10 @@ export function mclaren(config){
       grid(carbon,31,7,blade);trim(carbon,0.005,along=>blade(along,1),27)
     }
   }
-  if(!low)f1Cabin(kit,{black,white,foil,silver,roof,pillar})
+  if(!low)f1Cabin(kit,{config,black,white,foil,silver,roof,pillar})
 }
 
-function f1Cabin(kit,{black,white,foil,silver,roof,pillar}){
+function f1Cabin(kit,{config,black,white,foil,silver,roof,pillar}){
   const {grid,trim,path,block,line,oval,grate,carbon,lens,inlet,border}=kit
   const suede=steel(0x252528,0.039,0.789),leather=steel(0x74221b,0.066,0.594),seam=steel(0xab9381,0.121,0.58)
   const stations=[
@@ -425,5 +426,6 @@ function f1Cabin(kit,{black,white,foil,silver,roof,pillar}){
     oval(black,[side*0.333,0.962,-0.378],[0.083,0.031,0.019]);oval(silver,[side*0.333,0.962,-0.367],[0.078,0.026,0.011])
     oval(lens,[side*0.557,0.612,-0.512],[0.067,0.027,0.014])
   }
-  line(silver,0.011,[0.263,0.369,-0.141],[0.251,0.511,-0.154]);oval(grate,[0.251,0.519,-0.155],[0.029,0.035,0.026])
+  block(carbon,[.263,.376,-.125],[.161,.068,.183])
+  roadShifter(config,kit,{base:new Vector3(.263,.411,-.125),leather:suede,seam,finish:silver})
 }

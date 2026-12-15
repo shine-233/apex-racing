@@ -46,6 +46,11 @@ async function checkVanes(){
         assert.equal(rotor,physics.discs[end]/2000)
         assert.equal(thickness,physics.thickness[end]/1000)
       }
+      if(id===24||id===28){
+        assert.equal(rotor,front?0.199:0.19)
+        assert.equal(thickness,front?(id===24?0.038:0.036):0.034)
+      }
+      if(id===29||id===33||id===60||id===61)assert.equal(options.castBridge,id<60?'porsche-black':'porsche-white')
       if(id===27){
         assert.equal(rotor,front?0.21:0.2)
         assert.equal(thickness,front?0.044:0.033)
@@ -55,6 +60,12 @@ async function checkVanes(){
         assert.equal(car.wheels[front?0:1][0],front?1.664:1.612)
         assert.equal(rotor,front?0.205:0.195)
         assert.equal(thickness,front?0.036:0.032)
+      }
+      if(id===35){
+        assert.deepEqual(car.wheels[front?0:1],front?[1.72,0.265,0.34675]:[1.701,0.345,0.3702])
+        assert.equal(rotor,front?0.205:0.195)
+        assert.equal(thickness,front?0.038:0.032)
+        assert.equal(options.pistonCount,front?10:4)
       }
       if(id>=40&&id<=43){
         const [diameter,breadth,frontDisc,rearDisc,frontCount,rearCount]=[[18,null,370,330,4,4],[18,8,368,310,6,4],[16,9,310,290,4,4],[17,9,355,313,4,2]][id-40]
@@ -102,13 +113,13 @@ async function checkVanes(){
       }
       assert.equal(heads.size,options.bellBolts)
     }
-    if(id===31||id===27||id===55&&options.front){
+    if(options.castBridge){
       const casting=pivot.children.find(part=>part.material===accent)
       assert(accent.vertexColors)
       const {position,normal,color}=casting.geometry.attributes
       let letters=0
       for(let index=0;index<position.count;index++){
-        if(id===31?color.getY(index)>0.1:color.getY(index)<0.5)continue
+        if(id===31||id===35||options.castBridge==='porsche-black'?color.getY(index)>0.1:color.getY(index)<0.5)continue
         origin.fromBufferAttribute(position,index)
         assert(normal.getX(index)*side>0.999)
         assert(Math.abs(origin.x*side-plane-0.04072)<1e-6)
@@ -459,6 +470,8 @@ async function checkRoadChannels(){
         materials.add(casing)
         patterns.add(casing.userData.channels.pattern)
         assert.equal(depth,casing.userData.deflection.grooveDepth)
+        assert.equal(casing.userData.wallFlex.value,car.id===35||car.id===36?0.58:1)
+        if(car.id===35)assert.equal(casing.map.name,end?'345/30  ZRF21  (111Y) XL':'265/35  ZRF20  (99Y) XL')
         const service={23:[99,108],26:[99,108],28:[93,106],29:[95,104]}[car.id]
         if(service)assert.ok(casing.map.name.endsWith('ZR'+inch+'  ('+service[end]+'Y)'))
         if(car.id===29){
@@ -862,7 +875,7 @@ async function checkDistant(){
 }
 
 function rimMeasurements({Vector3,Raycaster}){
-  const spokes={7:16,23:7,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,34:5,35:10,36:9,37:10,38:7,40:15,41:10,42:12,43:16,44:10,45:10,47:10,55:10,60:20,61:20}
+  const spokes={7:16,23:7,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,33:14,34:5,35:10,36:9,37:10,38:7,39:16,40:15,41:10,42:12,43:16,44:10,45:10,47:10,55:10,60:20,61:20}
   function measureSpokes(axle,id,side,name){
     const arms=spokes[id]
     if(!arms)return
@@ -886,6 +899,21 @@ function rimMeasurements({Vector3,Raycaster}){
       if(id===43&&index%5===0&&!sample(index*arc,0.102))throw Error(name+' missing central rally disc')
     }
     if(count!==arms)throw Error(name+' expected '+arms+' distinct spokes but measured '+count)
+    if(id===39)for(let group=0;group<8;group++){
+      const center=(group+0.5)*Math.PI/4
+      if(!sample(center,0.069)||sample(center,0.098))throw Error(name+' obstructed MX-5 fork')
+      for(const flank of [-1,1])for(const radius of [0.116,0.146,0.193,0.205]){
+        if(!sample(center+flank*Math.PI/24,radius))throw Error(name+' misplaced MX-5 fork tip')
+      }
+    }
+    if(id===33)for(let group=0;group<7;group++){
+      const center=group*2*Math.PI/7
+      if(!sample(center,0.103)||sample(center,0.145))throw Error(name+' incorrect GT3 RS fork junction')
+      for(const [radius,offset] of [[0.064,0.014],[0.153,0.021],[0.198,0.037]]){
+        for(const flank of [-1,1])if(!sample(center+Math.atan2(flank*offset,radius),Math.hypot(radius,offset)))throw Error(name+' misplaced GT3 RS fork branch')
+      }
+      if(sample(center,0.068))throw Error(name+' missing GT3 RS triangular relief')
+    }
     if(id===44){
       for(let segment=0;segment<5;segment++){
         const angle=segment*2*Math.PI/5
@@ -911,6 +939,9 @@ function rimMeasurements({Vector3,Raycaster}){
           if(!sample(angle,radius)||sample(angle+0.18,radius)||sample(angle-0.18,radius))throw Error(name+' incorrect FL5 spoke taper')
         }
       }
+    }
+    if(id===35)for(const height of [0.001,0.0085,0.01325]){
+      if(!sample(0,height)||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==7)throw Error(name+' missing Revuelto centre crest')
     }
     if(id===35)for(let arm=0;arm<5;arm++){
       const angle=arm*2*Math.PI/5
@@ -989,6 +1020,10 @@ function rimMeasurements({Vector3,Raycaster}){
         const scale=new Vector3().setFromMatrixScale(axle.matrixWorld).x
         if(!Number.isFinite(distances[2])||Math.abs((distances[1]-distances[0])/scale-0.00015)>1e-5||Math.abs((distances[2]-distances[1])/scale-0.0003)>1e-5)throw Error(name+' missing LaFerrari centre trim fastener')
       }
+    }
+    if(id===29)for(const [horizontal,vertical,finish] of [[0,9,7],[5,5.6,10],[-5,-5.6,10],[5,3.7,1],[5,-3.7,7]]){
+      const angle=Math.atan2(-side*horizontal,vertical),distance=Math.hypot(horizontal,vertical)/1000
+      if(!sample(angle,distance)||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==finish)throw Error(name+' incorrect 918 shield color '+[side,horizontal,vertical,finish])
     }
     if(id===29)for(let arm=0;arm<10;arm++){
       const angle=arm*2*Math.PI/10
@@ -1122,7 +1157,7 @@ async function check(){
  import {brakeSystem} from './brakes.js'
  import {forgedWheel,lowWheel,mergeWheel} from './rims.js'
  import {slick,formulaChannels} from './slick.js'
- import {vehicle,dispose} from './models.js'
+ import {vehicle,dispose,metal} from './models.js'
  import {Box3,Vector3,Raycaster,Group,MeshStandardMaterial,WebGLRenderer,Scene,OrthographicCamera,AmbientLight,DirectionalLight,HemisphereLight,PMREMGenerator,DataUtils} from 'three'
  import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js'
  window.validate=async preview=>{
@@ -1138,7 +1173,7 @@ async function check(){
      const environment=new RoomEnvironment(),pmrem=new PMREMGenerator(renderer),map=pmrem.fromScene(environment)
      scene.environment=map.texture
      const paint=()=>new MeshStandardMaterial()
-     for(const id of [24,26,27,30,44,55])for(const front of [true,false]){
+     for(const id of [24,26,27,29,30,33,35,39,44,55])for(const front of [true,false]){
        const car=cars[id],pivot=new Group(),axle=new Group(),side=front?-1:1
        const [,width,radius]=car.wheels[front?0:1]
        pivot.add(axle);scene.add(pivot)
@@ -1171,14 +1206,14 @@ async function check(){
        if(changes<area/4)throw Error(car.name+' insufficient wheel finish response')
        if(id===26&&!front&&area<results.at(-1).area*1.35)throw Error(car.name+' missing rear panel coverage')
        let badge=0,bell=0
-       if(id===44||id===55){
+       if(id===29||id===35||id===44||id===55){
          pivot.userData.updateWheel({water:0,rimDamage:0,dirt:0})
          camera.zoom=22;camera.updateProjectionMatrix()
          const badgePixels=sample()
          for(let offset=0;offset<badgePixels.length;offset+=4){
            if(!badgePixels[offset+3])continue
            const red=badgePixels[offset],green=badgePixels[offset+1],blue=badgePixels[offset+2]
-           if(id===44?blue>red*1.25&&blue>green*1.1:red>green*1.5&&red>blue*1.5)badge++
+           if(id===44?blue>red*1.25&&blue>green*1.1:id===29||id===35?red>blue*1.4&&green>blue*1.25:red>green*1.5&&red>blue*1.5)badge++
          }
          if(badge<180)throw Error(car.name+' missing centre cap color '+badge)
          pivot.traverse(mesh=>{if(mesh.isMesh)mesh.visible=mesh.material.name==='wheel-bell'})
@@ -1333,7 +1368,10 @@ async function check(){
    const conditions=preview==='conditions',pressureView=preview==='pressure',brakes=preview==='brakes'||vents,dust=preview==='dust'||calipers
    const shouldersView=preview==='shoulders'
    const raceTyres=preview==='race-tyres'
+   const roadWheels=preview==='road-wheels'||preview==='performance-wheels'
    const views={
+     'road-wheels':[39,44,55,25,27,29,31,32,35],
+     'performance-wheels':[33,60,61,24,26,28,30,36,47],
      vents:[6,7,8,9],calipers:[4,25,48],'race-tyres':[24,25,29],shoulders:[1,15,33],hubs:[4,14,15,33,34,36,39,45,61],
      dust:[15,38,60],brakes:[4,15,36],pressure:[4,15,48],conditions:[1,36,61],details:[23,34,37,38,40,41,42,43,60]
    }[preview]??[1,4,8,12,14,17,33,34,47]
@@ -1357,6 +1395,17 @@ async function check(){
      studio.add(new HemisphereLight(0xffffff,0xa6a4a9,1))
      const key=new DirectionalLight(0xfff8ef,3.7)
      key.position.set(2,3,1);studio.add(key)
+     if(roadWheels){
+       key.position.set(1,1.5,-0.52)
+       key.castShadow=true
+       key.shadow.mapSize.set(1024,1024)
+       Object.assign(key.shadow.camera,{left:-0.5,right:0.5,top:0.5,bottom:-0.5,near:0.2,far:3})
+       key.shadow.camera.updateProjectionMatrix()
+       key.shadow.normalBias=0.00035
+       renderer.shadowMap.enabled=true
+       const rimLight=new DirectionalLight(0xd3e3ff,2.2)
+       rimLight.position.set(-0.44,0.6,0.7);studio.add(rimLight)
+     }
      window.renderWheel=(pivot,car,column=0)=>{
        const index=raceTyres?views.indexOf(car.id)+column*3:conditions||pressureView||brakes||dust||shouldersView?views.indexOf(car.id)*3+column:views.indexOf(car.id),left=index%3*480,top=Math.floor(index/3)*480
        renderer.setSize(720,720)
@@ -1364,7 +1413,13 @@ async function check(){
        if(pressureView)wheel.position.y=pivot.position.y-car.wheels[0][2]
        if(conditions)camera.position.set(1.32,0.45,1.12)
        else camera.position.set(1.5,0.23,-0.72)
-       if(raceTyres){
+       if(roadWheels){
+         wheel.traverse(mesh=>{if(mesh.isMesh)mesh.castShadow=mesh.receiveShadow=true})
+         const backdrop=context.createRadialGradient(left+230,top+178,38,left+230,top+234,316)
+         backdrop.addColorStop(0,'#565a61');backdrop.addColorStop(1,'#14171b')
+         context.fillStyle=backdrop;context.fillRect(left,top,480,480)
+         camera.position.set(1.5,0.18,-0.5);camera.lookAt(0,0,0);camera.zoom=0.418/car.wheels[0][2]
+       }else if(raceTyres){
          const [,depth,radius]=car.wheels[0]
          const target=new Vector3(column===2?depth*0.357:0,0,column?radius:0)
          if(!column)camera.position.set(1.5,0.37,0.84)
@@ -1409,12 +1464,28 @@ async function check(){
        renderer.render(studio,camera)
        gl.readPixels(0,352,720,16,gl.RGBA,gl.UNSIGNED_BYTE,strip)
        if(!strip.some((value,index)=>index%4===3&&value))throw Error(car.name+' empty preview '+preview+' '+column)
-       context.drawImage(renderer.domElement,left,top,460,460)
+       context.drawImage(renderer.domElement,left+(roadWheels?10:0),top,460,460)
        const label=raceTyres?'   /   '+['Cup 2 R','Trofeo R','Cup 2'][views.indexOf(car.id)]:shouldersView?'   /   '+['New','Wet','Hot + worn'][column]:dust?'   /   '+['Clean','Brake dust','Rinsed'][column]:brakes?'   /   '+['Cold','780 °C','940 °C'][column]:pressureView?'   /   '+['Full pressure','45% loss','84% loss'][column]:conditions?'   /   '+['Dry',car.id===1?'Full wet':'Wet','Wear + heat'][column]:''
        if(vents||calipers||raceTyres&&column){context.fillStyle='#15181bdd';context.fillRect(left,top+425,460,35)}
-       context.fillStyle='#f1f1f1';context.textAlign='center';context.font='bold 17px Arial';context.fillText(car.brand+' '+car.name+label,left+230,top+450)
+       context.fillStyle='#f1f1f1';context.textAlign='center';context.font='bold 17px Arial';context.fillText(car.brand+' '+car.name+label,left+(roadWheels?240:230),top+450)
        camera.zoom=1;camera.updateProjectionMatrix()
        studio.remove(wheel);renderer.setSize(96,96)
+     }
+     if(roadWheels){
+       const results=[]
+       const {measureSpokes}=(${rimMeasurements.toString()})({Vector3,Raycaster})
+       for(const id of views){
+         const car=cars[id],pivot=new Group(),axle=new Group(),[,depth,radius]=car.wheels[0]
+         pivot.add(axle)
+         forgedWheel(pivot,axle,1,depth,radius,true,id,{rubber:metal(0x171719,0,0.84),silver:metal(0xafbac4,0.76,0.231),black:metal(0x11131a,0.22,0.48)})
+         mergeWheel(axle);pivot.updateMatrixWorld(true)
+         measureSpokes(axle,id,1,car.name)
+         window.renderWheel(pivot,car)
+         results.push({model:car.name,frontDiscMM:pivot.userData.brakeFit.rotor*2000})
+         dispose(pivot)
+       }
+       key.shadow.dispose();lighting.dispose();renderer.dispose()
+       return {results,preview:sheet.toDataURL('image/png')}
      }
    }
    function renderTyre(mesh,side,name,sampleDirt,radius){
@@ -2207,8 +2278,8 @@ async function check(){
          if(inset<0.02999||inset>0.04201||radial<rim-0.02061||radial>rim-0.01749)throw Error(name+' displaced balance weight')
          weights++
        }
-       if(kind===1&&inset<0.025)rubber++
-       if(kind===7){
+       if(kind===1&&inset<0.025&&radial>rim-0.034)rubber++
+       if(kind===7&&id!==29&&id!==35){
          if(inset<0.00349||inset>0.00441||radial<rim-0.00901||radial>rim-0.00559)throw Error(name+' displaced lip stripe')
          stripe++
        }
@@ -2544,7 +2615,7 @@ async function check(){
          }
          const trackDay=[23,24,25,26,27,28,29,30,33,42,43,47,48,53,60,61].includes(id)
          const broadChannels=[34,38,52].includes(id)
-         if(tyreMeshes[0].material.userData.wallFlex.value!==(id===36?0.58:1))throw Error(car.name+' incorrect run-flat casing')
+         if(tyreMeshes[0].material.userData.wallFlex.value!==(id===35||id===36?0.58:1))throw Error(car.name+' incorrect run-flat casing')
          const asphaltRA=id===40||id===41
          const expectedDepth=[24,25,33,47,48].includes(id)?0.0045:trackDay||asphaltRA?0.0053:id===58?0.007144:0.007
          if(grooveEdges.length!==(id===31?10:asphaltRA?4:trackDay||broadChannels||id===36&&front?6:8)||grooveDepth!==expectedDepth)throw Error(car.name+' incorrect tread pattern')
@@ -2560,7 +2631,7 @@ async function check(){
            28:['265/30 ZR19 (93Y)','345/30 ZR20 (106Y)'],29:['265/35 ZR20 (95Y)','325/30 ZR21 (104Y)'],
            30:['255/30 ZR20 (92Y)','355/25 ZR21 (107Y)'],
            31:['P235/45 ZR17','P315/45 ZR17'],33:['275/35 ZR20 (102Y)','335/30 ZR21 (109Y)'],34:['235/35 ZR20 (88Y)','295/35 ZR20 (105Y) XL F'],
-           35:['265/35 ZR20 (99Y)','345/30 ZR21 (111Y)'],
+           35:['265/35 ZRF20 (99Y) XL','345/30 ZRF21 (111Y) XL'],
            36:['255/40 ZRF20 101Y','285/35 ZRF20 104Y'],
            37:['255/35 ZR19 (96Y) ★','275/35 ZR19 (100Y) ★'],38:['215/40 R17 83Y','255/40 R17 94Y'],39:['205/45 R17 84W'],
            40:['235/40 R18'],44:['275/35 R19 (100Y) ★','285/30 R20 (99Y) ★'],45:['285/30 ZR22 (101Y) XL AO'],
@@ -3121,7 +3192,7 @@ async function check(){
    const page=await browser.newPage()
    page.on('pageerror',error=>console.error(error))
    await page.addScriptTag({content:bundle})
-   const mode=['alloy-gl','disc-gl','groove-gl','distant-gl','brakes','pressure','conditions','details','preview','dust','hubs','shoulders','race-tyres','calipers','vents'].find(option=>process.argv.includes('--'+option))
+   const mode=['alloy-gl','disc-gl','groove-gl','distant-gl','brakes','pressure','conditions','details','preview','dust','hubs','shoulders','race-tyres','road-wheels','performance-wheels','calipers','vents'].find(option=>process.argv.includes('--'+option))
    const {results,caliperBuffers,expandedBuffers,reflections,rotating,profiles,preview}=await page.evaluate(enabled=>window.validate(enabled),mode)
    if(mode==='alloy-gl'||mode==='disc-gl'||mode==='distant-gl'||mode==='groove-gl'){
      console.log(mode==='alloy-gl'?'Wheel finishes WebGL':mode==='disc-gl'?'Brake machining WebGL':mode==='distant-gl'?'Distant wheel WebGL pixel changes':'Near tyre WebGL groove wall slopes')
@@ -3129,6 +3200,7 @@ async function check(){
      return
    }
    if(preview)require('node:fs').writeFileSync('wheel-'+mode+'.png',Buffer.from(preview.split(',')[1],'base64'))
+   if(mode==='road-wheels'||mode==='performance-wheels')return console.table(results)
    console.log('Wheel geometry: fitted tyres, axle spin, steering, fixed calipers and load states')
    console.table(results)
    console.log('Rotating axle geometry across catalogue',rotating,'saved',(100*(1-rotating.bytes/rotating.expanded)).toFixed(1)+'%')

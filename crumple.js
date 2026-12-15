@@ -1,6 +1,6 @@
 import * as T from 'three'
-import {lampPower,glassStrain,glassThreshold,panelComposite,panelPulse,scrapeContact,suspensionStrike} from './scrape.js'
-import {coveredSection,damagedFlow,kerbPeak,rainfallWind,rainShelter,shelter} from './weather-cover.js'
+import {lampPower,glassStrain,glassThreshold,panelComposite,panelPulse,scrapeContact,suspensionStrike as panelStrike} from './scrape.js'
+import {coveredSection,damagedFlow,rainfallWind,rainShelter,shelter} from './weather-cover.js'
 import {finishMoisture,updateSurfaceWater,windshieldProjector} from './vehicle-finish.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {concreteWall,speedwayWall,guardrailPaint} from './surface.js'
@@ -21,14 +21,6 @@ const sliceSize=blockSize/8
 const sliceMask=index=>1<<(Math.floor(index/sliceSize)&7)
 const fixedVertex=65535
 const slotFor=key=>Math.imul(Math.floor(key*16777216),0x9e3779b1)>>>16
-
-function panelStrike(wheel,clock){
-  if(wheel.airborne||!(wheel.load>0))return 0
-  const contact=Math.min(1,wheel.load/wheel.staticLoad)
-  const kerb=Math.max(kerbPeak(wheel,clock),contact*(wheel.curb||0))
-  const rim=Math.max(wheel.rimStrikePeak||0,wheel.rimStrike||0,wheel.rimSoundClock===clock?wheel.rimSoundPeak||0:0)
-  return Math.max(suspensionStrike(wheel),kerb*.67,rim)
-}
 
 function resetMaterial(material,compile,cache){
   material.onBeforeCompile=compile
@@ -1051,6 +1043,12 @@ function preservePanel(panel){
 export const mirrorSeverity=damage=>edge(damage,mirrorThreshold,.81)
 export const mirrorTurn=(angles,side,scale)=>angles.set(.023*scale,-side*.047*scale,0,'YXZ')
 
+export function mirrorVibration(sim,strike){
+  if(!strike?.pulse||!sim||strike.resetSerial!==sim.resetSerial)return 0
+  const age=sim.clock-strike.clock
+  return age>=0&&age<.32?.32*strike.pulse*Math.exp(-13*age)*Math.sin(65*age):0
+}
+
 const trafficProfiles=new WeakMap()
 
 function trafficProfile(body,car){
@@ -1090,6 +1088,21 @@ function trafficProfile(body,car){
   return profile
 }
 
+function mirrorFrame(position,part){
+  if(part.frame)return part.frame
+  const normal=new T.Vector3(),east=new T.Vector3(),up=new T.Vector3(),start=new T.Vector3()
+  for(let index=3*part.offset;index<3*(part.offset+part.count);index+=9){
+    start.fromArray(position,index)
+    east.fromArray(position,index+3).sub(start)
+    up.fromArray(position,index+6).sub(start)
+    normal.add(east.cross(up))
+  }
+  normal.normalize()
+  if(normal.z<0)normal.negate()
+  part.frame=new T.Quaternion().setFromUnitVectors(up.set(0,0,1),normal)
+  return part.frame
+}
+
 function mountedMirrors(body,driver){
   const stations={}
   const edges={threshold:mirrorThreshold}
@@ -1104,7 +1117,18 @@ function mountedMirrors(body,driver){
       const band=Math.floor(position.getY(index)*500),prior=bands.get(band)
       if(prior===undefined||side*position.getX(index)>side*position.getX(prior))bands.set(band,index)
     }
-    edges[side]=Array.from(bands.values(),index=>new T.Vector3().fromBufferAttribute(position,index))
+    const origin=new T.Vector3().fromBufferAttribute(position,part.offset)
+    const local=mirrorFrame(position.array,part).clone().invert(),east=new T.Vector3()
+    const spec=body.userData.bonnet?.mirrors?.[side]
+    edges[side]=Array.from(bands.values(),index=>{
+      const point=new T.Vector3().fromBufferAttribute(position,index)
+      if(spec?.radiusX&&spec?.radiusY){
+        east.copy(point).sub(origin).applyQuaternion(local)
+        point.lensEast=east.x/(2*spec.radiusX)
+        point.lensUp=east.y/(2*spec.radiusY)
+      }
+      return point
+    })
     edges[side].bounds=new T.Box3().setFromPoints(edges[side]).getBoundingSphere(new T.Sphere())
   }
   if(driver){
@@ -1129,6 +1153,10 @@ function mirrorPattern(station,side,contact,amount){
   const slide=Math.tanh((contact?.slideForward??0)/14)
   const rise=Math.tanh((contact?.paintRise??0)*7+(contact?.slideUp??0)*.09)
   const seed=Math.round((2+offset)*17389+(1+slide)*701+(1+rise)*491+amount*883)
+  if(Number.isFinite(contact?.lensEast+contact?.lensUp)){
+    const inset=.39/Math.max(.5,Math.hypot(contact.lensEast,contact.lensUp))
+    return {seed,east:contact.lensEast*inset,up:contact.lensUp*inset,angle:side*slide*.48,localized:true}
+  }
   return {seed,east:side*(.251+.068*offset+.038*slide),up:rise*.098,angle:side*slide*.48}
 }
 
@@ -1148,7 +1176,7 @@ export function mirrorCracks(side,aspect,uv,pattern,shardCanvas){
     uv.setXY(vertex,.5+(uv.getX(vertex)-.5)*width/canvas.width,.5+(uv.getY(vertex)-.5)*height/canvas.height)
   }
   const ctx=canvas.getContext('2d')
-  const centerX=canvas.width*.5+width*(pattern?.east??.27*side),centerY=canvas.height*.5-height*(pattern?.up??0)+22*(random()-.5)
+  const centerX=canvas.width*.5+width*(pattern?.east??.27*side),centerY=canvas.height*.5-height*(pattern?.up??0)+(pattern?.localized?0:22)*(random()-.5)
   ctx.translate(centerX,centerY)
   let shards
   if(shardCanvas){
@@ -1240,33 +1268,24 @@ function exteriorCracks(panel,part,side,origin,frame,spec,pattern){
 function deflectMirrors(originals,hits,body,fractures){
   for(const mesh of fractures.values())mesh.visible=false
   if(!mirrorSeverity(Math.max(hits[-1],hits[1])))return
-  const point=new T.Vector3(),offset=new T.Vector3(),vertical=new T.Vector3()
+  const point=new T.Vector3(),offset=new T.Vector3()
   const mirrors=new Map()
   for(const panel of originals)for(const part of panel.geometry.userData.mirrorParts??[]){
     if(part.flex||part.trim)continue
     const {position}=panel
-    const start=3*part.offset,end=start+3*part.count
+    const start=3*part.offset
     const origin=new T.Vector3().fromArray(position,start),side=Math.sign(origin.x)
     const scale=mirrorSeverity(hits[side])
     if(!scale)continue
-    const normal=new T.Vector3()
-    for(let index=start;index<end;index+=9){
-      point.fromArray(position,index)
-      offset.fromArray(position,index+3).sub(point)
-      vertical.fromArray(position,index+6).sub(point)
-      normal.add(offset.cross(vertical))
-    }
-    normal.normalize()
-    if(normal.z<0)normal.negate()
-    const frame=new T.Quaternion().setFromUnitVectors(vertical.set(0,0,1),normal)
+    const frame=mirrorFrame(position,part),local=frame.clone().invert()
     const turn=new T.Quaternion().setFromEuler(mirrorTurn(new T.Euler(),side,scale))
-    turn.premultiply(frame).multiply(frame.invert())
-    mirrors.set(side,{origin,turn})
+    turn.premultiply(frame).multiply(local)
+    mirrors.set(side,{origin,turn,scale,frame})
     const spec=body.userData.bonnet?.mirrors?.[side]
     if(body.userData.lowDetail||!spec||spec.electronic||typeof document==='undefined')continue
     let mesh=fractures.get(side)
     if(!mesh){
-      mesh=exteriorCracks(panel,part,side,origin,frame,spec,hits.pattern[side])
+      mesh=exteriorCracks(panel,part,side,origin,local,spec,hits.pattern[side])
       fractures.set(side,mesh);body.add(mesh)
     }
     mesh.material.opacity=Math.sqrt(scale)
@@ -1304,6 +1323,50 @@ function orientMirrors(panel,mirrors){
     if(!mirror)continue
     for(let index=start;index<end;index+=3)vector.fromArray(panel.normal,index).applyQuaternion(mirror.turn).toArray(normals,index)
   }
+}
+
+function vibrateMirror(mirror,side,vibration,originals,fracture){
+  if(!mirror||vibration===(mirror.vibration??0))return
+  mirror.vibration=vibration
+  const {origin,frame,turn,scale}=mirror
+  if(!mirror.sections){
+    mirror.sections=[]
+    for(const {geometry,position} of originals)for(const part of geometry.userData.mirrorParts??[]){
+      const start=part.offset*3,end=start+part.count*3
+      if(Math.sign(position[start])!==side)continue
+      const attributes=geometry.attributes
+      const rest=attributes.position.array.slice(start,end),normal=attributes.normal.array.slice(start,end)
+      mirror.sections.push({attributes,start,rest,normal,flex:part.flex})
+    }
+  }
+  const point=new T.Vector3(),moved=new T.Vector3(),normal=new T.Vector3()
+  const rotation=new T.Quaternion().setFromEuler(mirrorTurn(new T.Euler(),side,scale+vibration))
+  rotation.premultiply(frame).multiply(frame.clone().invert()).multiply(turn.clone().invert())
+  for(const section of mirror.sections){
+    const {attributes,start,rest,flex}=section
+    const positions=attributes.position.array,normals=attributes.normal.array
+    if(!vibration){
+      positions.set(rest,start);normals.set(section.normal,start)
+    }else for(let index=0;index<rest.length;index+=3){
+      const weight=flex?.[index/3]??1
+      if(!weight)continue
+      point.fromArray(rest,index)
+      moved.copy(point).sub(origin).applyQuaternion(rotation).add(origin)
+      point.lerp(moved,weight).toArray(positions,start+index)
+      normal.fromArray(section.normal,index)
+      normal.lerp(moved.copy(normal).applyQuaternion(rotation),weight).normalize().toArray(normals,start+index)
+    }
+    for(const attribute of [attributes.position,attributes.normal]){
+      if(!attribute.updateRanges.some(range=>range.start<=start&&range.start+range.count>=start+rest.length))attribute.addUpdateRange(start,rest.length)
+      attribute.needsUpdate=true
+    }
+  }
+  if(fracture){
+    fracture.geometry.attributes.position.needsUpdate=true
+    fracture.geometry.attributes.normal.needsUpdate=true
+    fracture.geometry.boundingSphere=null
+  }
+  if(!vibration)mirror.sections=null
 }
 
 function bracePanels(originals,ceiling,cache){
@@ -1529,7 +1592,11 @@ export function deformation(body,car,driver){
   const originals=[],finishes=new Map(),intensity=new T.Vector4(0,0,0,0)
   const fractures=new Map()
   const stations=mountedMirrors(body,driver),mirrorHits={[-1]:0,1:0,pattern:{}}
-  let mirrorSource
+  let mirrorSource,mirrors
+  function mirrorMotion(sim,strikes){
+    if(!mirrors)return
+    for(const [side,mirror] of mirrors)vibrateMirror(mirror,side,mirrorVibration(sim,strikes?.[side]),originals,fractures.get(side))
+  }
   const centers=new T.Vector4(),secondary=new T.Vector4(),extra=new T.Vector4(0,0,0,0)
   const rise=new T.Vector4(0,0,0,0),nextRise=new T.Vector4(0,0,0,0)
   const locations={centers,secondary,extra,rise,nextRise}
@@ -1637,7 +1704,7 @@ export function deformation(body,car,driver){
     mirrorHits[-1]=mirrorHits[1]=0
     mirrorHits.pattern={}
     if(mirrorSource)delete mirrorSource.mirrorHits
-    mirrorSource=null
+    mirrorSource=null;mirrors=null
     glazing?.restore();glazing=null
     tail?.restore();tail=null
     head?.restore();head=null
@@ -1987,8 +2054,8 @@ export function deformation(body,car,driver){
     else if(elapsed>0)rebound.multiplyScalar(Math.exp(-elapsed*(10.8+composite*3.1)))
     shakenAt=sim.clock;shakeSerial=body.resetSerial
     if(elapsed>0&&body.wheels&&damage.total>.16&&Math.abs(body.speed)>7){
-      const frontLeft=panelStrike(body.wheels[0],sim.clock),frontRight=panelStrike(body.wheels[1],sim.clock)
-      const rearLeft=panelStrike(body.wheels[2],sim.clock),rearRight=panelStrike(body.wheels[3],sim.clock)
+      const frontLeft=panelStrike(body.wheels[0],sim.clock,body),frontRight=panelStrike(body.wheels[1],sim.clock,body)
+      const rearLeft=panelStrike(body.wheels[2],sim.clock,body),rearRight=panelStrike(body.wheels[3],sim.clock,body)
       shocks.set(Math.max(frontLeft,frontRight),Math.max(rearLeft,rearRight),Math.max(frontLeft,rearLeft),Math.max(frontRight,rearRight))
       for(let face=0;face<4;face++){
         const strike=edge(shocks.getComponent(face),.14,.9)
@@ -2245,7 +2312,7 @@ export function deformation(body,car,driver){
     if(mirrorOnly){
       advanceFilm(sim,rival,sim?.clock)
       intactLights(sim,rival)
-      if(signature===0&&!locationChanged)return
+      if(signature===0&&!locationChanged){mirrorMotion(sim,strikes);return}
       signature=0;locationChanged=false
       for(const panel of originals){
         const {geometry,position,normal}=panel
@@ -2256,10 +2323,11 @@ export function deformation(body,car,driver){
           geometry.attributes.normal.array.set(normal.subarray(start,end),start)
         }
       }
-      const mirrors=deflectMirrors(originals,mirrorHits,body,fractures)
+      mirrors=deflectMirrors(originals,mirrorHits,body,fractures)
       for(const panel of originals){
         reorient(panel);orientMirrors(panel,mirrors);updateBuffers(panel)
       }
+      mirrorMotion(sim,strikes)
       return
     }
     loosenedPanels(sim,rival,damage)
@@ -2268,6 +2336,7 @@ export function deformation(body,car,driver){
     updateLights(damage)
     intactLights(sim,rival)
     if(key===signature&&!locationChanged){
+      mirrorMotion(sim,strikes)
       if(!rival&&glazing&&(glassChanged||projectedDamage!==damage))reportWindshield(damage)
       head?.bindFresh(body,originals,contact);tail?.bindFresh(body,originals,contact)
       head?.shake(motion,sim,rival);tail?.shake(motion,sim,rival)
@@ -2353,7 +2422,7 @@ export function deformation(body,car,driver){
         if(coordinates[index]!==east||coordinates[index+1]!==up||coordinates[index+2]!==south)changed[Math.floor(index/blockSize)]|=sliceMask(index)
       }
     }
-    const mirrors=deflectMirrors(originals,mirrorHits,body,fractures)
+    mirrors=deflectMirrors(originals,mirrorHits,body,fractures)
     repairCache=bracePanels(originals,car.height*0.696,repairCache)
     compression.set(0,0,0,0)
     for(const panel of originals){
@@ -2375,6 +2444,7 @@ export function deformation(body,car,driver){
       orientMirrors(panel,mirrors)
       updateBuffers(panel)
     }
+    mirrorMotion(sim,strikes)
     body.userData.endCompression=compression
     head?.locate(body,originals,contact);tail?.locate(body,originals,contact)
     head?.shake(motion,sim,rival);tail?.shake(motion,sim,rival)

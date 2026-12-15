@@ -1002,6 +1002,22 @@ export function sideDuct(tools,prefix,cols,rows,screen,mouth,shoulder,finish,bea
   }
 }
 
+export function roadDuct(kit,screen,profile,cols,rows,depth,width,height,paint,bead){
+  screen.userData.panelFollower=true
+  const mouth=(along,ratio,reach)=>{
+    const taper=1-ease(reach)
+    return profile(.5+(along-.5)*(1-width*taper),.5+(ratio-.5)*(1-height*taper),depth*reach)
+  }
+  const shoulder=(lip,edge,vertical,along,reach)=>{
+    const across=vertical?edge:along,up=vertical?along:edge
+    const base=profile(.5+(across-.5)*(1+1.33*width),.5+(up-.5)*(1+1.33*height),-.025)
+    const point=blend(lip,base,reach)
+    point[2]-=.005*wave(reach)
+    return point
+  }
+  sideDuct(kit,'road-duct-',cols,rows,screen,mouth,shoulder,()=>paint,bead)
+}
+
 export function honeycomb(scale=51,projection='xy'){
   const netting=steel(0x3c4147,0.422,0.451)
   netting.customProgramCacheKey=()=>`hexagonal-grille-${projection}-${scale}`
@@ -1179,7 +1195,9 @@ export function coachTools({parent,silver,low}){
     const update=(rev,speed,sim)=>{
       if(gauge){
         const panel=sim?.car?.id===gauge.carId?classicGauges.get(sim)?.[gauge.index]:null
-        const value=panel?panel.read(sim)/panel.max:gauge.index===0?rev*gauge.redline:maxKph?Math.abs(speed)*3.6/maxKph:0
+        const value=panel
+          ?panel.sampleClock===sim.clock&&Number.isFinite(panel.fraction)?panel.fraction:panel.read(sim)/panel.max
+          :gauge.index===0?rev*gauge.redline:maxKph?Math.abs(speed)*3.6/maxKph:0
         pivot.rotation.z=-gauge.angle(clamp(value))
         return
       }
@@ -1672,7 +1690,7 @@ export function gateGeometry(count){
 
 function classicShift({parent,car,silver,black},kit,skin,depth){
   const {grid,block,grate,inlet}=kit
-  const {gears,shiftTime}=transmission(car),count=gears.length
+  const count=transmission(car).gears.length
   const base=new T.Vector3(.514,.372,depth)
   block(skin,[base.x,.279,depth],[.122,.18,.352])
   block(inlet,[base.x,.3705,depth],[.115,.003,.13])
@@ -1702,29 +1720,113 @@ function classicShift({parent,car,silver,black},kit,skin,depth){
     part(new T.CylinderGeometry(.009,.009,.0025,32),silver,.123)
     part(new T.CylinderGeometry(.007,.007,.001,32),black,.124)
   }
+  manualLever(parent,car,lever,base)
+}
+
+export function roadShifter({parent,car,silver},kit,{base,leather,seam,finish,side=1}){
+  const {grid,trim,inlet,oval,line}=kit
+  const sequential=car.id===40||car.id===41
+  const first=parent.children.length
+  const knob=base.clone();knob.y+=.103
+  line(silver,.009,base.toArray(),knob.toArray())
+  oval(finish,knob.toArray(),sequential?[.017,.043,.017]:[.025,.026,.025])
+  if(sequential){
+    trim(seam,.002,around=>[knob.x+.015*Math.cos(around*2*Math.PI),knob.y+.022,knob.z+.015*Math.sin(around*2*Math.PI)],24)
+  }else if(car.id===31||car.id===11){
+    oval(silver,[knob.x,knob.y-.027,knob.z],[.012,.014,.012])
+    trim(inlet,.0013,around=>[knob.x+.011*Math.cos(around*2*Math.PI),knob.y-.033,knob.z+.011*Math.sin(around*2*Math.PI)],24)
+  }else{
+    const detail=(east,south)=>[knob.x+east,knob.y+.024+.003*Math.sqrt(1-(east**2+south**2)/.017**2),knob.z+south]
+    oval(silver,[knob.x,knob.y+.024,knob.z],[.017,.003,.017])
+    for(let slot=-1;slot<=1;slot++)trim(inlet,.00065,along=>detail(slot*.008,.018*along-.009),8)
+    trim(inlet,.00065,along=>detail(.016*along-.008,0),8)
+  }
+  const lever=new T.Group()
+  lever.position.copy(base)
+  for(const part of parent.children.slice(first)){
+    part.position.sub(base);lever.add(part)
+  }
+  parent.add(lever)
+  if(sequential){
+    kit.block(kit.grate,base.toArray(),[.083,.009,.127])
+    kit.block(inlet,[base.x,base.y+.004,base.z],[.026,.005,.094])
+    manualLever(parent,car,lever,base,side,null,true)
+    return
+  }
+  const boot=(around,ratio)=>{
+    const angle=around*2*Math.PI,radius=.012+.063*ratio+.006*Math.cos(6*angle)*wave(ratio)
+    return [base.x+radius*Math.cos(angle),base.y+.065*(1-ratio),base.z+1.12*radius*Math.sin(angle)]
+  }
+  trim(silver,.004,around=>boot(around,1),38)
+  const gaiter=new T.Group(),layers=[grid(leather,42,12,boot)]
+  for(let index=0;index<3;index++)layers.push(trim(seam,.0012,ratio=>boot(index/3,ratio),12))
+  gaiter.add(...layers);parent.add(gaiter)
+  const rest=layers.map(part=>part.geometry.attributes.position.clone()),offset=new T.Vector3(),previous=new T.Vector3()
+  const flex=()=>{
+    offset.set(0,.065,0).applyQuaternion(lever.quaternion).add(lever.position).sub(base);offset.y-=.065
+    if(previous.distanceToSquared(offset)<1e-13)return
+    previous.copy(offset)
+    for(const [layer,mesh] of layers.entries()){
+      const original=rest[layer],position=mesh.geometry.attributes.position
+      for(let index=0;index<position.count;index++){
+        const up=original.getY(index),weight=ease((up-base.y)/.065)
+        position.setXYZ(index,original.getX(index)+offset.x*weight,up+offset.y*weight,original.getZ(index)+offset.z*weight)
+      }
+      position.needsUpdate=true
+      mesh.geometry.computeVertexNormals()
+    }
+  }
+  manualLever(parent,car,lever,base,side,flex)
+  parent.userData.shiftLever.boot=layers[0]
+}
+
+export function manualLever(parent,car,lever,base,side=1,flex,sequential=false){
+  const {gears,shiftTime}=transmission(car),count=gears.length,press=car.id===39
   let gear=null,prior=0,start=0,fromEast=0,fromSouth=0,reachStart=0,fromGrip=0
-  const shift=parent.userData.shiftLever={lever,update,weight:0}
+  let east=0,south=0,pressure=0,fromPressure=0
+  let pull=0,direction=0,priorPull=0
+  let resetSerial,player
+  const shift=parent.userData.shiftLever={lever,update,weight:0,side,knob:new T.Vector3()}
+  function pose(){
+    lever.position.copy(base)
+    if(sequential)lever.rotation.x=pull
+    else if(flex||car.type==='F'){
+      lever.rotation.set(south*5,0,-east*5)
+      lever.position.addScaledVector(lever.up,-.008*pressure)
+      flex?.()
+    }else{
+      lever.position.x+=east;lever.position.z+=south
+    }
+    shift.knob.set(0,.103,0).applyQuaternion(lever.quaternion).add(lever.position)
+  }
+  pose()
   function update(sim){
     if(!Number.isFinite(sim?.clock)||!Number.isFinite(sim?.gear)){
-      lever.position.copy(base);gear=null;shift.weight=0
+      gear=null;player=undefined;shift.weight=0;east=south=pressure=pull=0;pose()
       return
     }
     const next=sim.reversing?0:T.MathUtils.clamp(sim.gear,1,count)
-    if(gear===null||sim.clock<prior){
+    if(gear===null||sim.clock<prior||resetSerial!==sim.resetSerial||player!==sim.player){
       start=sim.clock-shiftTime-.15;reachStart=start;fromGrip=0
+      direction=priorPull=0
+      fromPressure=fromSouth=fromEast=0
     }else if(next!==gear){
       fromGrip=shift.weight;reachStart=sim.clock
       start=reachStart+.105*(1-fromGrip)
-      fromEast=lever.position.x-base.x;fromSouth=lever.position.z-base.z
+      fromEast=east;fromSouth=south;fromPressure=pressure
+      direction=Math.sign(next-gear);priorPull=pull
     }
-    prior=sim.clock;gear=next
+    prior=sim.clock;gear=next;resetSerial=sim.resetSerial;player=sim.player
     const grip=sim.clock>=start?1:mix(fromGrip,1,T.MathUtils.smoothstep(sim.clock,reachStart,start))
     shift.weight=grip*(1-T.MathUtils.smoothstep(sim.clock,start+shiftTime,start+shiftTime+.14))
     const phase=(sim.clock-start)/shiftTime
     const across=T.MathUtils.smoothstep(phase,.31,.69)
     const out=1-T.MathUtils.smoothstep(phase,0,.31),into=T.MathUtils.smoothstep(phase,.69,1)
-    lever.position.x=base.x+mix(fromEast,gateSlot(gear,count),across)
-    lever.position.z=depth+fromSouth*out+(gear%2?-.034:.034)*into
+    if(sequential)pull=mix(direction*.235*wave(clamp(phase)),priorPull,out)
+    east=mix(fromEast,gateSlot(gear,count,press),across)
+    south=fromSouth*out+(gear%2||gear===0&&press?-.034:.034)*into
+    if(press)pressure=gear===0?mix(fromPressure,1,T.MathUtils.smoothstep(phase,.08,.31)):fromPressure*(1-T.MathUtils.smoothstep(phase,.31,.59))
+    pose()
   }
 }
 
@@ -1948,7 +2050,7 @@ export function roadInterior(config,windowUV,columns,rows){
     const height=Math.min(car.height-0.131,roof(1,seatDepth+0.327,0.697)[1]-0.078)
     const accent=steel(highlight,0.173,0.488),digital=![57,58,59].includes(id)
     const instrument=[47,49,50].includes(id)?'wide':id===57?'round':[44,51].includes(id)?'joined':[45,48,52].includes(id)?'stack':digital?'panel':'classic'
-    coupeCabin(kit,{roof,pillar,black,silver,white,cowl,divider,seatDepth,center,height,dashLevel,frontHeader,rearHeader,rearEnd,rearSeats:id!==50,digital,midEngine:false,accent,road:id,instrument})
+    coupeCabin(kit,{config,roof,pillar,black,silver,white,cowl,divider,seatDepth,center,height,dashLevel,frontHeader,rearHeader,rearEnd,rearSeats:id!==50,digital,midEngine:false,accent,road:id,instrument})
   }
   return {opening,glazing,fit,post}
 }
@@ -2177,9 +2279,11 @@ export function coupeCabin(kit,options){
       oval(inlet,[0,baseLevel+0.143,dashDepth+depth],[0.049,0.005,0.049])
       trim(silver,0.003,angle=>[0.05*Math.sin(2*Math.PI*angle),baseLevel+0.145,dashDepth+depth+0.05*Math.cos(2*Math.PI*angle)],23)
     }
+  }else if(midEngine||road===46||road===55){
+    roadShifter(options.config,kit,{base:new T.Vector3(0,baseLevel+.143,dashDepth+.226),leather,seam:accent,finish:road===46?leather:silver,side:midEngine?-1:1})
   }else{
     line(grate,0.013,[0,baseLevel+0.131,dashDepth+0.239],[0,baseLevel+0.246,dashDepth+0.216])
-    oval(midEngine||road===55?silver:leather,[0,baseLevel+0.254,dashDepth+0.216],[0.031,0.036,0.031])
+    oval(leather,[0,baseLevel+0.254,dashDepth+0.216],[0.031,0.036,0.031])
   }
   const anchor=roof(1,frontHeader,0,-0.011),mirror=[0,anchor[1]-0.079,anchor[2]-0.057]
   line(black,0.008,anchor,mirror);oval(black,mirror,[0.121,0.035,0.014]);oval(silver,[0,mirror[1],mirror[2]+0.009],[0.113,0.029,0.009])

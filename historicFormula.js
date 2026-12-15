@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {at,blend,coachTools,ease,hump,marking,mix,ovalMirror,steel,wave,wingLettering} from './coachkit.js'
+import {at,blend,coachTools,ease,hump,marking,mix,ovalMirror,steel,wave,wingLettering,manualLever} from './coachkit.js'
 import {articulatedSuspension,driverHead,drivingSuit} from './formula.js'
 
 const mclaren={
@@ -339,8 +339,17 @@ function cockpit({parent,car,tools,profile,groundEffect,silver,black,accent,low}
     if(offset)line(accent,.002,dial(0,0),dial(1.53,.693))
     else tools.pointer(accent,dial(0,0),size*.791,.8)
   }
-  line(silver,.006,[.163,.273,-.344],[.174,.475,-.312])
-  oval(groundEffect?steel(0x75452b,.14,.256):silver,[.174,.475,-.312],[.019,.026,.019])
+  const base=new T.Vector3(groundEffect?.148:.131,.373,-.324)
+  block(grate,[base.x,.332,base.z],[.091,.076,.115])
+  block(black,[base.x,.371,base.z],[.076,.004,.099])
+  for(const side of [-1,1])for(const end of [-1,1])oval(silver,[base.x+.033*side,.373,base.z+.043*end],[.0032,.002,.0032])
+  const lever=new T.Group(),first=parent.children.length
+  line(silver,.0056,[0,0,0],[0,.096,0])
+  oval(grate,[0,.003,0],[.013,.012,.013])
+  oval(groundEffect?steel(0x75452b,.14,.256):silver,[0,.103,0],[.017,.023,.017])
+  trim(black,.0015,around=>[.013*Math.cos(2*Math.PI*around),.089,.013*Math.sin(2*Math.PI*around)],24)
+  lever.add(...parent.children.slice(first));parent.add(lever)
+  manualLever(parent,car,lever,base)
 }
 
 function rainLamp({tools,groundEffect,silver,black,red,low},axle){

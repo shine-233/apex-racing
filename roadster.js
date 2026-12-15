@@ -1,4 +1,5 @@
-import {at,coachkit,coachTools,steel,mix,hump,wave,ease,blend,roadEye,roadHandle,roadScreen,windscreenArms,marking} from './coachkit.js'
+import {Vector3,Shape,Path,Mesh,ExtrudeGeometry} from 'three'
+import {at,coachkit,coachTools,steel,mix,hump,wave,ease,blend,roadEye,roadHandle,roadScreen,windscreenArms,marking,roadShifter,socketScrew,sideDuct,lampGlass,lampHousing} from './coachkit.js'
 import {driverHead,drivingSuit} from './formula.js'
 
 const body=[
@@ -18,6 +19,8 @@ export function roadster(config){
   })
   const {carbon,inlet,lens,grate,grid,trim,line,oval,block,border,outlet,cap,wall,face,mirror,nose}=kit
   const ruby=steel(0x790717,0.442,0.172)
+  const tailGlass=low?null:lampGlass(0xb62837,.237)
+  const headGlass=low?null:lampGlass(0x96b4d0,.183)
   const leather=steel(0x202025,0.014,0.639),padding=steel(0x33282d,0.01,0.745),seam=steel(0x8d1b27,0.041,0.47)
   const windscreen=config.glass
   windscreen.color.set(0x4c6774)
@@ -69,7 +72,9 @@ export function roadster(config){
   grid(leather,58,25,dash);trim(carbon,0.024,along=>dash(along,1),47)
   block(black,[0,0.443,-0.196],[1.294,0.401,0.113]);block(leather,[0,0.423,0.387],[0.223,0.297,0.913])
   oval(leather,[0,0.572,0.631],[0.119,0.047,0.247]);oval(carbon,[0,0.576,0.219],[0.097,0.022,0.113])
-  line(silver,0.013,[0,0.584,0.228],[0,0.678,0.246]);oval(leather,[0,0.677,0.246],[0.04,0.04,0.039])
+  if(low){
+    line(silver,0.013,[0,0.584,0.228],[0,0.678,0.246]);oval(leather,[0,0.677,0.246],[0.04,0.04,0.039])
+  }else roadShifter(config,kit,{base:new Vector3(0,.586,.233),leather,seam,finish:leather})
   block(black,[0,0.817,-0.275],[0.217,0.124,0.034]).rotation.x=-0.117
   block(lens,[0,0.817,-0.254],[0.194,0.102,0.008]).rotation.x=-0.117
   const driver=roadEye(config.car.id)
@@ -83,18 +88,15 @@ export function roadster(config){
   oval(silver,[driver,0.719,0.132],[0.019,0.013,0.004])
   finishWheel()
   oval(leather,[driver,0.769,-0.208],[0.181,0.081,0.144])
-  if(!low)roadsterControls(kit,{black,silver,white,leather,seam,wheel,glass})
+  if(!low)roadsterControls(kit,{black,silver,white,leather,seam,wheel})
   touringDriver(kit,config,driver,seam)
+  foldedRoof(kit,config,leather)
   const intake=(along,ratio,push=0)=>{
     const across=along*2-1
     return face(-1,across*(0.493+0.163*ratio+0.016*wave(ratio)),0.184+0.038*across**6+ratio*(0.251-0.077*across**6),0.011+push)
   }
-  grid(inlet,54,24,intake);border(black,0.007,intake,49,18)
-  for(const level of [0.226,0.463,0.723])trim(carbon,0.008,along=>intake(along,level,0.012),51)
+  roadsterGrille(kit,config,intake)
   if(!low){
-    for(let fin=1;fin<10;fin++)trim(carbon,0.003,ratio=>intake(fin/10,ratio,0.006),19)
-    const plate=(along,ratio)=>face(-1,(0.5-along)*0.653,0.289+ratio*0.12,0.039)
-    grid(black,23,8,plate);border(grate,0.003,plate)
     marking(grid,kit.plateInk(),'MX-5',(along,ratio)=>face(-1,(0.5-along)*0.284,0.374-0.051*ratio,0.045))
     marking(grid,silver,'MX-5',(along,ratio)=>face(1,-0.373+0.148*along,0.64-0.024*ratio,0.013))
     marking(grid,silver,'SKYACTIV',(along,ratio)=>face(1,0.197+0.163*along,0.64-0.014*ratio,0.013))
@@ -102,9 +104,7 @@ export function roadster(config){
     oval(black,aerial,[0.022,0.027,0.036])
     line(black,0.003,aerial,[aerial[0],aerial[1]+0.327,aerial[2]+0.039])
     trim(grate,0.002,around=>cap(-1,1.244+0.081*Math.cos(2*Math.PI*around),0.879+0.091*Math.sin(2*Math.PI*around),0.005),37)
-    const windBlock=(along,ratio)=>[0.313*(along-0.5),0.812+0.14*ratio,0.986+0.017*ratio]
-    grid(windscreen,17,8,windBlock);border(carbon,0.008,windBlock)
-    for(let slot=1;slot<15;slot++)trim(grate,0.002,ratio=>windBlock(slot/15,ratio),5)
+    windDeflector(kit,config)
   }
   for(const end of [-1,1]){
     const height=end<0?0.497:0.743
@@ -157,10 +157,7 @@ export function roadster(config){
         line(grate,0.0018,speaker(offset,0.946,0.004),speaker(0.5-offset,0.946,0.004))
       }
     }
-    const hoop=along=>[east+0.194*Math.cos(Math.PI*along),0.782+0.279*wave(along)**0.687,0.902+0.057*wave(along)]
-    trim(black,0.043,hoop,46)
-    trim(grate,0.021,along=>{const point=hoop(along);point[2]+=0.027;return point},41)
-    oval(black,[east,0.793,0.913],[0.324,0.041,0.135])
+    seatFairing(kit,config,east)
     mirror(side,wall(side,-0.204,0.706),[0.903*side,0.856,-0.219],0.904,black)
     const front=-0.579,rear=0.665,hinge=-0.439
     for(const edge of [front,rear]){
@@ -207,15 +204,16 @@ export function roadster(config){
     trim(black,0.0028,along=>cap(side,mix(nose,-0.522,along),0.49+0.29*along,0.003),46)
     trim(black,0.0024,along=>face(-1,side*0.49*along,0.536+0.058*along**4,0.004),29)
     const head=(along,ratio,lift=0)=>{
-      const across=0.491+0.422*along+0.071*ratio*along**4
+      const across=0.491+0.422*along+0.051*ratio*along**4
       const bottom=0.508+0.039*along**6-0.02*wave(along)
       return face(-1,side*across,bottom+ratio*(0.012+0.094*ease(along*1.314)-0.048*along**7),0.009+lift)
     }
     grid(lens,43,18,head);border(black,0.005,head,42,16)
     const jewel=(around,ratio,push=0)=>head(0.621+Math.cos(2*Math.PI*around)*ratio*0.131,0.507+Math.sin(2*Math.PI*around)*ratio*0.392,0.006+push)
-    kit.headlamp(jewel,white)
+    kit.headlamp(jewel,white,false,low?0:.007)
     trim(white,0.006,along=>head(0.032+along*0.406,0.335+0.214*along-0.29*along**8,0.009),24)
     grid(white,9,12,(along,ratio)=>head(0.796+0.123*along+0.024*ratio,0.173+0.561*ratio,0.006))
+    if(!low)roadsterHead(kit,head,headGlass,silver)
     const fog=(along,ratio,push=0)=>face(-1,side*(0.667+0.256*along+0.092*ratio),0.321-0.159*along**1.6+ratio*(0.019+0.034*wave(along)),0.008+push)
     grid(inlet,25,9,fog);trim(grate,0.004,along=>fog(along,0.81,0.003),18)
     grid(paint,41,7,(along,ratio)=>{
@@ -232,6 +230,7 @@ export function roadster(config){
     grid(ruby,52,6,ring);trim(black,0.006,around=>ring(around,1),52);trim(red,0.007,around=>ring(around,0.802,0.011),52)
     for(let sector=0;sector<8;sector++)grid(red,9,4,(along,ratio)=>ring((sector+0.096+0.808*along)/8,0.416+0.254*ratio,0.009))
     trim(grate,0.004,around=>ring(around,0.342,0.009),37);grid(lens,38,4,(around,ratio)=>ring(around,0.314*ratio,0.007+0.008*(1-ratio**2)))
+    if(!low)roadsterTail(kit,tail,ring,tailGlass,ruby,silver)
     trim(black,0.0025,along=>face(1,side*0.406*along,0.679,0.005),23)
     const cut=(along,ratio)=>face(1,side*(0.713+0.191*along+0.034*ratio),0.286-0.085*along+ratio*0.061*wave(along),0.009)
     grid(carbon,23,7,cut);trim(ruby,0.009,along=>cut(0.147+0.626*along,0.513),18)
@@ -239,7 +238,20 @@ export function roadster(config){
     trim(black,0.0032,along=>cap(side,1.272+0.452*along,0.684-0.058*along,0.003),23)
     trim(black,0.0032,along=>cap(side,1.271,0.684*along,0.003),24)
   }
-  for(const across of [0.397,0.535])outlet(face(1,across,0.157,0.069),0.042,0.042)
+  const chrome=steel(0xc2c4c7,.853,.188)
+  for(const across of [.397,.535]){
+    const center=face(1,across,.189,.084)
+    outlet(center,.04,.04,chrome,low?null:[grate,silver,chrome],.147)
+    if(!low){
+      const surround=(around,ratio)=>{
+        const angle=2*Math.PI*around,radius=.045+.0068*ratio
+        const level=.189+radius*Math.sin(angle),east=center[0]+radius*Math.cos(angle)
+        return face(1,east/face(1,1,level)[0],level,.011+.006*(1-ratio)+.002*wave(ratio))
+      }
+      grid(carbon,64,5,surround).name='mx5-pipe-surround'
+      trim(grate,.0015,around=>surround(around,.08),50)
+    }
+  }
   trim(red,0.009,along=>cap(1,1.195,0.236*(2*along-1),0.01),27)
   const plate=(along,ratio)=>face(1,(along-0.5)*0.666,0.253+ratio*0.125,0.015)
   kit.showPlate(plate,carbon,0.008)
@@ -324,8 +336,191 @@ export function touringHelmet(kit,{parent,low,silver,black},driver,seam,depth,le
   return finish()
 }
 
-function roadsterControls(kit,{black,silver,white,leather,seam,wheel,glass}){
-  const {line,path,trim,grid,border,oval,block,inlet,grate,carbon,lens}=kit
+function roadsterHead(kit,head,glass,silver){
+  const {grid,trim,grate}=kit
+  const cover=(along,ratio)=>head(along,ratio,.017+.017*wave(along)*wave(ratio))
+  lampHousing(kit,'mx5-head',64,18,glass,cover,(along,ratio)=>head(along,ratio,-.015),{bead:.0028})
+  const eyebrow=(along,ratio)=>head(.067+.877*along,.827+.084*ratio-.153*wave(1.022*along),.002+.0014*wave(ratio))
+  for(const [start,span] of [[0,.406],[.806,.194]]){
+    grid(grate,19,6,(along,ratio)=>eyebrow(start+along*span,ratio))
+    trim(silver,.0012,along=>eyebrow(start+along*span,0),18)
+  }
+  for(let index=0;index<5;index++){
+    const prism=(along,ratio)=>head(.793+.027*index+.026*along+.003*ratio,.036+.112*ratio,.004+.0026*wave(along))
+    grid(silver,6,8,prism).name='mx5-head-prism'
+  }
+}
+
+function roadsterTail(kit,tail,ring,glass,ruby,silver){
+  const {grid,trim,grate}=kit
+  const cover=(around,ratio)=>ring(around,ratio,.019+.014*(1-ratio**2))
+  const strip=(along,ratio)=>tail(along,ratio,.015+.005*wave(ratio)*wave(along))
+  lampHousing(kit,'mx5-ring',80,12,glass,cover,(around,ratio)=>ring(around,ratio,-.034),{round:true,bead:.0038})
+  lampHousing(kit,'mx5-strip',48,8,glass,strip,(along,ratio)=>tail(along,ratio,-.018),{joined:true,bead:.0025})
+  for(const edge of [.376,.697,.921]){
+    trim(grate,.0017,around=>ring(around,edge,.006),66)
+    grid(ruby,128,3,(around,ratio)=>ring(around,edge+.033*ratio,.004+.0024*wave(64*around)**2+.001*ratio))
+  }
+  const optic=(around,ratio)=>{
+    const ripple=wave(24*around)**2
+    return ring(around,.097+.194*ratio,.015+.002*ratio+.002*wave(ratio)*ripple)
+  }
+  grid(silver,96,6,optic).name='mx5-central-reflector'
+  grid(grate,48,4,(around,ratio)=>ring(around,.097*ratio,.015+.005*(1-ratio**2)))
+  trim(silver,.0016,around=>optic(around,1),48)
+  grid(silver,84,6,(along,ratio)=>tail(.278+.557*along,.375+.211*ratio,.006+.0018*wave(along*42)**2+.0007*wave(ratio)))
+  for(const edge of [.266,.664])grid(ruby,72,4,(along,ratio)=>tail(.25+.639*along,edge+.055*ratio,.006+.0027*wave(36*along)**2))
+}
+
+function roadsterGrille(kit,{low,black,paint,silver},intake){
+  const {face,grid,trim,border,grate,carbon,inlet}=kit
+  const mouth=(along,ratio,reach)=>{
+    const taper=ease(2*reach)
+    return intake(.5+(along-.5)*(.974+.026*taper),.5+(ratio-.5)*(.919+.081*taper),.019*reach)
+  }
+  const shoulder=(lip,edge,vertical,along,ratio)=>{
+    const across=vertical?edge:along,up=vertical?along:edge
+    const base=intake(.5+(across-.5)*1.067,.5+(up-.5)*1.155,-.016)
+    const point=blend(lip,base,ratio)
+    point[2]-=.004*wave(ratio)
+    return point
+  }
+  sideDuct(kit,'mx5-duct-',48,16,inlet,mouth,shoulder,()=>paint,black)
+  const columns=low?10:24,rows=low?4:8
+  for(const vertical of [false,true]){
+    const count=vertical?columns:rows
+    for(let index=1;index<count;index++){
+      const rib=(along,across,reach)=>{
+        const offset=(index+across*(vertical?.041:.066))/count
+        return vertical?mouth(offset,along,reach):mouth(along,offset,reach)
+      }
+      const tip=vertical?.504:.674
+      if(low){
+        trim(carbon,vertical?.003:.005,along=>rib(along,0,tip),vertical?16:48)
+        continue
+      }
+      const profile=[[-1,0],[-1,tip-.09],[-.75,tip],[.75,tip],[1,tip-.09],[1,0]]
+      grid(carbon,vertical?16:48,5,(along,ratio)=>rib(along,...profile[Math.round(5*ratio)])).name=vertical?'mx5-upright':'mx5-rail'
+    }
+  }
+  if(low)return
+  const plate=(along,ratio,lift=0)=>face(-1,(.5-along)*.653,.289+ratio*.12,.039+lift)
+  grid(black,32,12,plate).name='mx5-plate'
+  border(grate,.003,plate,32,12)
+  const screw=socketScrew(grid,silver,inlet,grate)
+  for(const edge of [0,1]){
+    const base=.103+.794*edge
+    for(const row of [.121,.879])screw(plate(base,row),[0,0,-1],.0054)
+    const bracket=(along,ratio)=>plate(base+.018*(2*along-1),.021+.958*ratio,-.023)
+    grid(carbon,4,12,bracket).name='mx5-bracket'
+    for(const side of [0,1])grid(carbon,4,12,(along,ratio)=>blend(bracket(side,ratio),plate(base+.018*(2*side-1),.021+.958*ratio),along)).name='mx5-plate-web'
+  }
+}
+
+function foldedRoof({grid,trim,cap,carbon,grate},{black,low},leather){
+  const cloth=steel(0x1a1b20,.019,.904)
+  const deck=(along,ratio)=>{
+    const across=along*2-1
+    const depth=.806+.159*ratio
+    const edge=cap(1,depth,opening(depth))
+    return [across*edge[0],mix(.805+.011*ratio,edge[1],across**4),depth]
+  }
+  grid(leather,72,13,deck).name='mx5-shelf'
+  grid(black,72,6,(along,ratio)=>{
+    const point=deck(along,0)
+    point[1]-=ratio*.551
+    return point
+  })
+  const fold=(along,ratio)=>{
+    const across=along*2-1,depth=.965+ratio*.157
+    const edge=cap(1,depth,opening(depth))
+    const crease=(1-across**4)*wave(ratio)
+    const up=mix(.816,edge[1],ratio)
+    const ripple=.0065*Math.sin(7*Math.PI*ratio+.9*Math.cos(across*11))+.002*Math.cos(across*27)
+    return [across*edge[0],up+crease*(.022+ripple)+(edge[1]-up)*across**4,depth]
+  }
+  grid(cloth,72,38,fold).name='mx5-roof-fold'
+  trim(carbon,.007,along=>fold(along,0),61)
+  if(low)return
+  for(const side of [0,1]){
+    trim(black,.005,ratio=>fold(side,ratio),32)
+    trim(grate,.0015,ratio=>fold(.027+.946*side,ratio),32)
+  }
+  for(const pleat of [.213,.482,.792]){
+    const edge=along=>fold(.031+.938*along,pleat-.038*Math.cos((along*2-1)*11))
+    trim(carbon,.0034,edge,54)
+    trim(grate,.001,along=>{
+      const point=edge(along)
+      point[1]+=.003
+      return point
+    },54)
+  }
+}
+
+function seatFairing({grid,trim,carbon,grate},{low,black},east){
+  const center=along=>{
+    const angle=Math.PI*along
+    return [east+Math.sign(east)*.028+.161*Math.cos(angle),.789+.257*wave(along)**.688,.887+.047*wave(along)]
+  }
+  const section=(around,along,rise=0)=>{
+    const point=center(along),before=center(Math.max(0,along-.001)),after=center(Math.min(1,along+.001))
+    const tangent=Math.atan2(after[1]-before[1],after[0]-before[0])
+    const curve=value=>Math.sign(value)*Math.abs(value)**.64
+    const angle=Math.PI*2*around,depth=curve(Math.sin(angle)),width=curve(Math.cos(angle))
+    const radius=.053-.018*wave(along)+rise
+    point[0]+=radius*width*Math.sin(tangent)
+    point[1]-=radius*width*Math.cos(tangent)
+    point[2]+=depth*(.068-.024*wave(along)+rise)
+    return point
+  }
+  grid(black,32,58,section).name='mx5-seat-fairing'
+  if(low)return
+  const inset=(along,ratio)=>section(.068+.364*along,ratio,.0006+.0027*wave(along))
+  grid(carbon,18,58,inset).name='mx5-fairing-inset'
+  for(const edge of [0,1]){
+    trim(grate,.0014,ratio=>inset(edge,ratio),56)
+    grid(carbon,36,6,(around,ratio)=>section(around,edge?1-.036*ratio:.036*ratio,.005*wave(ratio*.75))).name='mx5-fairing-foot'
+  }
+}
+
+function windDeflector({grid,trim,block,inlet,grate,carbon},{parent,black,silver}){
+  const frame=new Shape()
+  frame.moveTo(-.15,0)
+  frame.lineTo(.15,0)
+  frame.lineTo(.14,.125)
+  frame.quadraticCurveTo(.139,.142,.12,.145)
+  frame.quadraticCurveTo(0,.163,-.12,.145)
+  frame.quadraticCurveTo(-.139,.142,-.14,.125)
+  frame.closePath()
+  for(let index=-7;index<=7;index++){
+    const east=.017*index,up=.127-.011*(index/7)**2
+    const slot=new Path()
+    slot.absarc(east,.031,.0048,Math.PI,2*Math.PI)
+    slot.absarc(east,up,.0048,0,Math.PI)
+    slot.closePath()
+    frame.holes.push(slot)
+  }
+  const deflector=new Mesh(new ExtrudeGeometry(frame,{depth:.006,bevelSize:.0012,bevelThickness:.0012,bevelSegments:2,curveSegments:6}),black)
+  deflector.name='mx5-deflector'
+  deflector.position.set(0,.811,.932)
+  deflector.rotation.x=.129
+  deflector.updateMatrix()
+  parent.add(deflector)
+  trim(carbon,.0034,along=>{
+    const point=frame.curves[3].getPoint(along)
+    return new Vector3(point.x,point.y,.003).applyMatrix4(deflector.matrix).toArray()
+  },27)
+  const screw=socketScrew(grid,silver,inlet,grate)
+  for(const side of [-1,1]){
+    const east=side*.142
+    block(grate,[east,.824,.936],[.042,.028,.025]).name='mx5-deflector-clip'
+    block(carbon,[east,.811,.936],[.071,.023,.052])
+    for(const face of [-1,1])screw([east,.828,.936+face*.0125],[0,0,face],.0053)
+  }
+}
+
+function roadsterControls(kit,{black,silver,white,leather,seam,wheel}){
+  const {line,path,trim,oval,block,inlet,grate,carbon}=kit
   const driver=wheel(0,0)[0]
   line(black,0.038,wheel(0,0),[driver,0.652,-0.121])
   const finishWheel=kit.steering(wheel(0,0),0.349)
@@ -360,19 +555,7 @@ function roadsterControls(kit,{black,silver,white,leather,seam,wheel,glass}){
     oval(silver,[knob*0.074,0.601,-0.063],[0.031,0.031,0.019]);oval(black,[knob*0.074,0.601,-0.052],[0.026,0.026,0.014])
     block(white,[knob*0.074,0.62,-0.04],[0.003,0.009,0.004])
   }
-  const boot=(around,ratio)=>{
-    const angle=around*2*Math.PI,radius=0.017+0.065*ratio+0.005*Math.cos(6*angle)*wave(ratio)
-    return [radius*Math.cos(angle),0.654-0.069*ratio,0.24+1.12*radius*Math.sin(angle)]
-  }
-  grid(leather,38,11,boot);trim(silver,0.004,around=>boot(around,1),34)
-  for(let seamIndex=0;seamIndex<3;seamIndex++)trim(seam,0.0016,ratio=>boot(seamIndex/3,ratio),11)
-  oval(silver,[0,0.71,0.246],[0.023,0.009,0.024])
-  for(let slot=-1;slot<=1;slot++)line(inlet,0.001,[slot*0.011,0.719,0.236],[slot*0.011,0.719,0.256])
-  line(inlet,0.001,[-0.011,0.719,0.246],[0.011,0.719,0.246])
   path(black,0.015,[[-0.096,0.57,0.498],[-0.093,0.604,0.415],[-0.082,0.634,0.276]],14)
   line(leather,0.019,[-0.093,0.606,0.399],[-0.082,0.634,0.276])
   oval(silver,[-0.081,0.636,0.27],[0.009,0.009,0.014])
-  const screen=(along,ratio)=>[(2*along-1)*(0.133-0.017*ratio),0.808+0.164*ratio,0.92+0.023*ratio]
-  grid(lens,21,11,screen);border(carbon,0.007,screen,17,11)
-  for(let rib=1;rib<14;rib++)trim(grate,0.002,ratio=>screen(rib/14,ratio),6)
 }

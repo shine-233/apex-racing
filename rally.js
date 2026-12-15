@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,wave,hump,ease,at,blend,marking,wingLettering,wingEndplate,hoodCatch,hoodLouvers,towEye,honeycomb,roadWindow,roadHandle,roofDuct,lampHousing,sideDuct,socketScrew} from './coachkit.js'
+import {coachkit,steel,mix,wave,hump,ease,at,blend,marking,wingLettering,wingEndplate,hoodCatch,hoodLouvers,towEye,honeycomb,roadWindow,roadHandle,roofDuct,lampHousing,sideDuct,socketScrew,roadShifter} from './coachkit.js'
 import {articulatedSuspension} from './formula.js'
 import {touringDriver,touringHelmet,shoulderHarness} from './roadster.js'
 import {Group,Vector3} from 'three'
@@ -83,7 +83,7 @@ export function rally(config){
  const {roof,pillar,doorJoints}=cabin(profile.roof,bands,depth=>(classic?.092:.177)*hump((depth-screen)/.52)-.061*hump((depth-hatch)/.37),depth=>.882-.046*ease((depth-corner)/.68),classic?.029:.046)
  const frames=roadWindow(config,windowUV,68,21)
  frames.frame(kit,pillar)
- if(!low)rallyCabin(kit,{parent,id,classic,cowl,bulkhead,roof,pillar,black,white,silver,stripe,profile,header,corner,hatch})
+ if(!low)rallyCabin(kit,{config,parent,id,classic,cowl,bulkhead,roof,pillar,black,white,silver,stripe,profile,header,corner,hatch})
  if(!low){
    const plate=(along,ratio,lift=0)=>roof(along<.5?-1:1,(classic?.016:.254)+.591*ratio,Math.abs(2*along-1)*.616,.0011+lift)
    grid(ivory,38,30,plate).name='rally-roof-field'
@@ -790,7 +790,7 @@ function rallySuspension({parent,car,black,silver},kit,floor){
  parent.userData.suspension.update([])
 }
 
-function rallyCabin(kit,{parent,id,classic,cowl,bulkhead,roof,pillar,black,white,silver,stripe,profile,header,corner,hatch}){
+function rallyCabin(kit,{config,parent,id,classic,cowl,bulkhead,roof,pillar,black,white,silver,stripe,profile,header,corner,hatch}){
  const {carbon,grate,lens,inlet,grid,border,trim,line,path,oval,block}=kit
  const cage=steel([0xdddddd,0x3852a2,0xb7b5ab,0xe7e2da][id-40],.349,.383)
  const suede=steel(0x29282e,.044,.817),fabric=steel([0xc22725,0x304293,0xc7321c,0x262c79][id-40],.039,.759)
@@ -875,6 +875,9 @@ function rallyCabin(kit,{parent,id,classic,cowl,bulkhead,roof,pillar,black,white
  trim(suede,.017,wheel,54);trim(stripe,.018,along=>wheel(-.01+.02*along),5)
  for(const angle of [.252,.5,.748])line(grate,.014,hub,wheel(angle))
  finishWheel()
+ const base=new Vector3(0,classic?.531:.658,seatDepth-.291)
+ block(carbon,[0,(base.y+.46)/2,base.z],[.161,base.y-.46,.189])
+ roadShifter(config,kit,{base,leather:suede,seam:stripe,finish:id===42?silver:black})
  touringDriver(kit,{parent,black,silver,low:false},-center,stripe,{depth:driverDepth-.013,level:shoulder+.188,reach:.163,tilt:.042/.158,lap:.439})
  if(classic||id===41){
   for(const offset of [-1,0,1]){
@@ -912,10 +915,8 @@ function rallyCabin(kit,{parent,id,classic,cowl,bulkhead,roof,pillar,black,white
  }
  navigator(kit,{parent,center,shoulder,driverDepth,board,black,silver,stripe,paper,suede})
  block(carbon,[0,.354,seatDepth-.184],[.147,.218,.674])
- for(const side of [-1,1]){
-  const start=[side*.039,.461,seatDepth-.267],end=[side*.049,dashLevel-(classic?.159:.022),seatDepth-.317-.048*side]
-  line(silver,.011,start,end);oval(grate,end,[.024,.041,.024])
- }
+ const handbrake=[.054,dashLevel-(classic?.159:.022),seatDepth-.164]
+ line(silver,.011,[.039,.461,seatDepth-.109],handbrake);oval(grate,handbrake,[.024,.041,.024])
 }
 
 function navigator(kit,{parent,center,shoulder,driverDepth,board,black,silver,stripe,paper,suede}){

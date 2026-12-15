@@ -120,6 +120,31 @@ export function checkMirrorDamage(body,car,damage,low){
     if(!low&&body.getObjectByName('exterior-mirror-fracture').material.map.userData.pattern!==pattern)throw Error(car.name+' inconsistent inside and outside mirror pattern')
     damage.dent(direct)
     if(direct.mirrorHits[side]!==deflection)throw Error(car.name+' duplicate mirror strike')
+    const settled=parts.map(({positions,normals})=>[positions.slice(),normals.slice()])
+    const strike={load:.55,pulse:.75,clock:.08,resetSerial:1,after:2,peakAfter:2}
+    direct.mirrorStrikes={[side]:strike}
+    const sim={settings:{damage:true},damage:direct,clock:.101,resetSerial:1,car}
+    const matches=(part,index)=>part.positions.every((value,item)=>value===settled[index][0][item]&&part.normals[item]===settled[index][1][item])
+    damage.dent(direct,sim)
+    if(!parts.every((part,index)=>part.side===side||matches(part,index)))throw Error(car.name+' vibration crossed to opposite mirror')
+    if(pane.positions.every((value,index)=>value===moved[index]))throw Error(car.name+' missing exterior vibration')
+    for(const part of assembly){
+      const rest=settled[parts.indexOf(part)][0]
+      if(part.flex&&part.positions.some((value,index)=>!part.flex[Math.floor(index/3)]&&value!==rest[index]))throw Error(car.name+' exterior vibration detached outer seal')
+    }
+    const oscillating=pane.positions.slice()
+    damage.dent(direct,sim)
+    if(pane.positions.some((value,index)=>value!==oscillating[index]))throw Error(car.name+' exterior vibration drift at rest')
+    sim.resetSerial++
+    damage.dent(direct,sim)
+    if(!parts.every(matches))throw Error(car.name+' reset did not settle exterior mirror')
+    strike.resetSerial=sim.resetSerial;strike.clock=.1;sim.clock=.169
+    damage.dent(direct,sim)
+    if(pane.positions.every((value,index)=>value===moved[index]))throw Error(car.name+' missing fresh exterior vibration')
+    sim.clock=.421
+    damage.dent(direct,sim)
+    if(!parts.every(matches))throw Error(car.name+' exterior mirror did not return to stable angle')
+    delete direct.mirrorStrikes
     const repeated=impact(3,-origin.z+.25)
     repeated.contact.slideForward=-18
     damage.dent(repeated)

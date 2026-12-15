@@ -1,4 +1,5 @@
-import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,wingEndplate,marking,mirrorMount,roadEye,socketScrew,sideDuct,lampHousing} from './coachkit.js'
+import {Vector3} from 'three'
+import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,wingEndplate,marking,mirrorMount,roadEye,socketScrew,sideDuct,lampHousing,roadShifter} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -188,7 +189,7 @@ export function prototypes(config){
   if(!low){
     Object.assign(glass,{transparent:true,depthWrite:false,forceSinglePass:true,opacity:period?0.334:0.392,metalness:0.331,roughness:0.089})
     glass.color.set(period?0x284349:0x1d3241)
-    prototypeCabin({parent,tools,center,roof,period,id,cabinHeight,cowl,firewall,header,windshield,corner,black,silver,stripe,pearl})
+    prototypeCabin({config,parent,tools,center,roof,period,id,cabinHeight,cowl,firewall,header,windshield,corner,black,silver,stripe,pearl})
     windscreenArms(parent,car,roof,windshield,header)
     const number=raceNumbers[id-6]
     const plate=(along,ratio,lift=0)=>{
@@ -307,7 +308,7 @@ export function prototypes(config){
   tailwork({id,tools,rear,half,axle,tyre:car.wheels[1],header,corner,height,cabinHeight,wing,leg,intake,period,roof,crown,center,paint,red,stripe,pearl,silver,low})
 }
 
-function prototypeCabin({parent,tools,center,roof,period,id,cabinHeight,cowl,firewall,header,windshield,corner,black,silver,stripe,pearl}){
+function prototypeCabin({config,parent,tools,center,roof,period,id,cabinHeight,cowl,firewall,header,windshield,corner,black,silver,stripe,pearl}){
   const {carbon,inlet,grate,lens,block,grid,trim,line,path,border,oval}=tools
   const cloth=steel(0x292c31,0.031,0.779),fabric=steel(period?0x135cbe:0xca1c23,0.073,0.561)
   const warning=steel(0xf5ab22,0.274,0.194),driver=[0.05,-0.049,0.063,-0.051,0.042,0.107][id-6]
@@ -374,8 +375,9 @@ function prototypeCabin({parent,tools,center,roof,period,id,cabinHeight,cowl,fir
       if(offset)line(warning,0.0017,gauge(0,0,0.029),gauge(-0.217+0.082*offset,0.764,0.029))
       else tools.pointer(warning,gauge(0,0,0.029),radius*0.764,16/22)
     }
-    const knob=[-0.197,dash-0.132,seatDepth-0.232]
-    line(silver,0.009,[-0.219,0.287,seatDepth-0.149],knob);oval(black,knob,[0.025,0.029,0.025])
+    const base=new Vector3(.337,dash-.235,seatDepth-.232)
+    block(carbon,[base.x,(base.y+.173)/2,base.z],[.162,base.y-.173,.188])
+    roadShifter(config,tools,{base,leather:cloth,seam:stripe,finish:black})
   }else{
     block(carbon,hub,[0.229,0.133,0.029]);block(lens,[driver,hub[1]+0.013,hub[2]+0.017],[0.138,0.074,0.012])
     for(const side of [-1,1]){

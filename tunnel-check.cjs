@@ -968,6 +968,77 @@ function prepare(){
       return {quiet,hits}
     }finally{original.burst=emit;sound(null,false)}
   }
+  function baySound(){
+    const path=route(tracks.find(track=>track.id==='SG'))
+    const driver=new Drive(path,sim.car,{...settings,wet:true})
+    function frame(progress,side=0,turn=0){
+      const index=Math.round(progress/path.step),point=path.get(index)
+      Object.assign(driver.road,point)
+      Object.assign(driver,{index,progress,side,yaw:point.yaw+turn,clock:driver.clock+.1})
+      sound(driver,true)
+      const quay=original.quay
+      return quay&&{level:original.targets.get(quay.water.gain),foam:original.targets.get(quay.foam.gain),
+        pan:original.targets.get(quay.water.balance),rain:quay.rain?original.targets.get(quay.rain.gain):0}
+    }
+    try{
+      const outside=!!frame(3360)
+      let audible=0,stereo=0,reversal=0,maximum=0
+      for(let station=3500;station<=4493;station+=20){
+        const center=frame(station)
+        if(!center||center.level<=.001)continue
+        audible++
+        const reverse=frame(station,0,Math.PI),left=frame(station,-5),right=frame(station,5)
+        reversal=Math.max(reversal,Math.abs(center.pan+reverse.pan))
+        if(right.pan-left.pan>.12)stereo++
+        maximum=Math.max(maximum,center.level)
+      }
+      driver.clock+=.5
+      const released=!frame(4600)
+      return {outside,audible,stereo,reversal,maximum,released}
+    }finally{sound(null,false)}
+  }
+  function quaySound(){
+    const path=route(tracks.find(track=>track.id==='MC'))
+    const driver=new Drive(path,sim.car,{...settings,wet:false})
+    function frame(progress,clock,turn=0,cam=0){
+      const index=Math.round(progress/path.step),point=path.get(index)
+      Object.assign(driver.road,point)
+      driver.settings.cam=cam
+      Object.assign(driver,{index,progress,side:0,yaw:point.yaw+turn,clock})
+      sound(driver,true)
+      const quay=original.quay
+      return quay&&{level:original.targets.get(quay.water.gain),foam:original.targets.get(quay.foam.gain),rain:quay.rain?original.targets.get(quay.rain.gain):0,
+        rollTone:original.targets.get(quay.water.cutoff),rainTone:quay.rain?original.targets.get(quay.rain.cutoff):0,
+        patter:!!quay.rain,foamPan:original.targets.get(quay.foam.balance),rainPan:quay.rain?original.targets.get(quay.rain.balance):0,
+        pan:original.targets.get(quay.water.balance),frequency:original.targets.get(quay.foam.cutoff)}
+    }
+    try{
+      const outside=frame(1695,1),first=frame(2320,1.1),reverse=frame(2320,1.1,Math.PI)
+      const cabin=frame(2320,1.1,0,1),later=frame(2320,2.3)
+      driver.settings.wet=true
+      const rainfall=frame(2320,2.4),oblique=frame(2320,2.4,Math.PI/3),opposite=frame(2320,2.4,Math.PI*4/3)
+      driver.speed=36
+      const approaching=frame(2320,2.4,-Math.PI/2),receding=frame(2320,2.4,Math.PI/2)
+      driver.speed=0
+      const {rainfallWind}=window.modules
+      const east=rainfallWind.east,south=rainfallWind.south
+      let reversedWind
+      try{
+        rainfallWind.east=-east;rainfallWind.south=-south
+        reversedWind=frame(2320,2.4)
+      }finally{
+        rainfallWind.east=east;rainfallWind.south=south
+      }
+      driver.settings.wet=false
+      const dryAgain=frame(2320,2.5)
+      const dried=frame(2320,2.91)
+      const silent=frame(1695,3),released=!frame(1695,3.4)
+      driver.settings.wet=true
+      frame(2320,3.5)
+      sound(null,false)
+      return {outside:!!outside,first,reverse,cabin,later,rainfall,oblique,opposite,approaching,receding,reversedWind,dryAgain,dried,silent,released,clean:!original.quay}
+    }finally{sound(null,false)}
+  }
   function impactReflections(){
     const path=route(tracks.find(track=>track.id==='MC'))
     const driver=new Drive(path,sim.car,{...settings,wet:false})
@@ -1904,6 +1975,7 @@ function prepare(){
   window.addEventListener('pageshow',event=>{if(event.isTrusted)show=event.persisted})
   document.querySelector('button').onclick=start
   window.race={status,place,dry,passage,gallery,rainMask,brakeMist,slopeRain,passBy,shiftVoice,flatSix,turboVent,brakeAudio,insetWall,soundShadow,crash,rivalCrash,plankSparks,springStops,damagedPanel,impactReflections,batteredAirflow,collisionLayers,scrapeWall,rivalSpray,wetWake,lingeringMist,bankedMist,steeredDrops,partialContact,looseSurfaces,slopeMarks,slide,dryShadows,tyreHeat,wheelResidue,rimPulses,fastMarks,sprayCycle,puddleEntry,wetCabin,mute:()=>sound(sim,false),pause:()=>sound(null,false),resume:()=>{soundOn();sound(sim,true)},audioFrame:()=>sound(sim,true),
+    quaySound,baySound,
     impact:()=>{sim.impact=0.9;sound(sim,true);sim.impact=0},
     advanceAudio:seconds=>{sim.clock+=seconds;sound(sim,true)},
     pageHide:persisted=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted})),
@@ -2114,6 +2186,25 @@ async function check(){
     const panel=await page.evaluate(()=>race.damagedPanel())
     assert.ok(panel.quiet&&panel.hits.length===2&&panel.hits.every(hit=>hit[4]>0))
     assert.ok(panel.hits[1][3]>0.02&&panel.hits[1][1]<panel.hits[0][1])
+    const bay=await page.evaluate(()=>race.baySound())
+    console.log('Singapore Marina Bay audio',bay)
+    assert.ok(!bay.outside&&bay.released&&bay.audible>10&&bay.stereo>6&&bay.maximum<.1&&bay.reversal<.0001)
+    const quay=await page.evaluate(()=>race.quaySound())
+    assert.ok(!quay.outside&&quay.first.level>0&&quay.first.foam>0)
+    assert.ok(quay.first.pan<-.4&&quay.reverse.pan>.4&&Math.abs(quay.first.pan+quay.reverse.pan)<.0001)
+    assert.ok(quay.cabin.level<quay.first.level*.5&&quay.cabin.frequency<quay.first.frequency)
+    assert.ok(Math.abs(quay.later.foam-quay.first.foam)>.00001)
+    assert.ok(quay.rainfall.rain>0&&quay.dryAgain.rain===0&&quay.rainfall.level>quay.first.level)
+    assert.ok(!quay.first.patter&&quay.rainfall.patter&&quay.dryAgain.patter&&!quay.dried.patter)
+    assert.ok(Math.abs(quay.oblique.foamPan-quay.oblique.pan)>.001)
+    for(const tone of ['rollTone','frequency','rainTone']){
+      assert.ok(quay.approaching[tone]>quay.rainfall[tone]*1.06&&quay.receding[tone]<quay.rainfall[tone]*.94)
+      assert.ok(Math.abs(quay.approaching[tone]+quay.receding[tone]-2*quay.rainfall[tone])<.001)
+    }
+    assert.ok(quay.reversedWind.foam>quay.rainfall.foam&&quay.reversedWind.rain<quay.rainfall.rain)
+    for(const channel of ['foamPan','rainPan'])assert.ok(Math.abs(quay.oblique[channel]+quay.opposite[channel])<.0001)
+    assert.ok(!quay.silent.level&&!quay.silent.foam&&quay.released&&quay.clean)
+    console.log('Monaco quayside audio passed',quay.first,quay.cabin,quay.rainfall)
     const reflections=await page.evaluate(()=>race.impactReflections())
     assert.ok(!reflections.outside&&reflections.echoes.length===2)
     const [port,starboard]=reflections.echoes

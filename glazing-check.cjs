@@ -310,6 +310,31 @@ async function check(){
     if(rear)summary.rearWipers+=hinges.length
     else summary.wipers+=hinges.length
   }
+  function gloveFit(parent,car){
+    const finger=new Vector3(),tip=new Vector3()
+    let count=0,pads=0
+    parent.userData.grip.traverse(part=>{
+      if(part.name==='glove-pad')pads++
+      if(part.name!=='glove-tip')return
+      const {children}=part.parent
+      const tube=children[children.indexOf(part)-1]
+      const stride=part.geometry.userData.gridColumns
+      const cap=part.geometry.attributes.position,knuckle=tube.geometry.attributes.position
+      assert.equal(tube.geometry.parameters.radialSegments+1,stride)
+      for(let col=0;col<stride;col++){
+        finger.fromBufferAttribute(knuckle,knuckle.count-stride+col).add(tube.position)
+        tip.fromBufferAttribute(cap,col).add(part.position)
+        assert.ok(finger.distanceTo(tip)<1e-6,`${car.name} finger joint`)
+        finger.fromBufferAttribute(cap,cap.count-1)
+        tip.fromBufferAttribute(cap,cap.count-1-col)
+        assert.ok(finger.distanceTo(tip)<1e-6,`${car.name} fingertip`)
+        summary.fingerJoints=(summary.fingerJoints??0)+1
+      }
+      count++
+    })
+    assert.equal(count,18)
+    assert.equal(pads,8)
+  }
   function driverTravel(parent,car){
     const {steeringWheel,driverArms,helmet,grip,driver,driverTorso}=parent.userData
     assert.ok(helmet.parent===driver&&grip.parent===driver&&driverTorso.parent===driver,`${car.name} driver grouping`)
@@ -322,6 +347,20 @@ async function check(){
     for(const {anchor,elbow,wrist,pieces} of driverArms.arms){
       const hand=wrist.clone().applyQuaternion(grip.quaternion).add(grip.position)
       assert.equal(pieces[0].parent.parent,driver)
+      const sleeve=pieces[1].geometry,stride=sleeve.userData.gridColumns
+      const {position,color}=sleeve.attributes
+      assert.ok(pieces[1].material.vertexColors&&color?.count===position.count,`${car.name} cuff trim`)
+      assert.equal(sleeve.index.count,(position.count/stride-1)*(stride-1)*6+(stride-3)*3,`${car.name} cuff closure`)
+      let prior=-1
+      const seam=new Vector3(),edge=new Vector3()
+      for(let vertex=0;vertex<position.count;vertex+=stride){
+        seam.fromBufferAttribute(position,vertex)
+        edge.fromBufferAttribute(position,vertex+stride-1)
+        assert.ok(seam.y>prior&&seam.distanceTo(edge)<1e-6,`${car.name} sleeve seam`)
+        prior=seam.y
+      }
+      assert.equal(prior,1,`${car.name} sleeve wrist`)
+      summary.cuffs=(summary.cuffs??0)+1
       for(const [index,base,end] of [[0,anchor,elbow],[1,elbow,hand]]){
         const sleeve=pieces[index]
         if(car.type!=='F'){
@@ -389,6 +428,13 @@ async function check(){
           const fraction=Math.max(0,Math.min(1,value/100))
           assert.ok(Math.abs(start-pivot.rotation.z-sweep*fraction*Math.PI/180)<1e-6,`${car.name} instrument ${gauge.index} sweep`)
         }
+        sample.clock=1;sample.value=80
+        Object.assign(readings[gauge.index],{sampleClock:1,fraction:.37})
+        update(0,0,sample)
+        assert.ok(Math.abs(start-pivot.rotation.z-sweep*.37*Math.PI/180)<1e-6,`${car.name} damped instrument`)
+        sample.clock=1.1;update(0,0,sample)
+        assert.ok(Math.abs(start-pivot.rotation.z-sweep*.8*Math.PI/180)<1e-6,`${car.name} stale instrument`)
+        summary.dampedPointers=(summary.dampedPointers??0)+1
         sample.car={id:-1};update(0,0,sample)
         assert.equal(pivot.rotation.z,start,`${car.name} mismatched instrument`)
         summary.pointers++
@@ -618,6 +664,7 @@ async function check(){
     assert.ok(Math.abs(steeringWheel.position.x-roadEye(car.id))<0.001,`${car.name} wheel offset ${steeringWheel.position.x}`)
     const envelope=new Box3().setFromObject(steeringWheel,true).getSize(new Vector3())
     assert.ok(envelope.x>0.24&&envelope.x<0.42&&envelope.z<0.2,`${car.name} steering geometry ${envelope.toArray()}`)
+    gloveFit(parent,car)
     for(const input of [-0.2,0.2,0]){
       const angle=steeringAngle(car,input)
       setSteering(angle)

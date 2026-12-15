@@ -282,6 +282,47 @@ function harborView(wet){
   }
   const detailed=frame(2),moved=frame(2.25),repeat=frame(2)
   const finish=water.material,compile=finish.onBeforeCompile,key=finish.customProgramCacheKey()
+  const lanterns=scene.getObjectByName('hercules-lanterns')
+  const {signalSide,position}=lanterns.geometry.attributes
+  const signalSamples=[]
+  for(const direction of [-1,1]){
+    const center=new Vector3(),point=new Vector3()
+    let count=0
+    for(let site=0;site<position.count;site++)if(signalSide.getX(site)===direction){
+      center.add(point.fromBufferAttribute(position,site));count++
+    }
+    center.divideScalar(count)
+    const time=direction<0?.75:2.25,channel=direction<0?0:1
+    water.visible=false;lanterns.visible=true
+    camera.position.copy(center).add(new Vector3(-7.6,.31,2.7))
+    camera.lookAt(center)
+    const flash=frame(time),dark=frame(3-time),replay=frame(time)
+    let bright=0,drift=0
+    for(let offset=channel;offset<flash.length;offset+=4){
+      if(flash[offset]-dark[offset]>24)bright++
+      if(flash[offset]!==replay[offset])drift++
+    }
+    lanterns.visible=false;water.visible=true
+    const target=center.clone().setY(2*level-center.y)
+    const eye=center.clone().setY(level+5.5).add(new Vector3(-24,0,direction<0?-10:12))
+    camera.position.copy(eye);camera.lookAt(target)
+    signalSamples.push({bright,drift,eye,target,time,channel,lit:frame(time)})
+  }
+  finish.customProgramCacheKey=()=>`${key}-unlit`
+  finish.onBeforeCompile=shader=>{
+    compile.call(finish,shader)
+    shader.fragmentShader=shader.fragmentShader.replaceAll('harborSignal(harborDrift.z,','harborSignal(0.,')
+  }
+  finish.needsUpdate=true
+  const lamps=signalSamples.map(({bright,drift,eye,target,time,channel,lit})=>{
+    camera.position.copy(eye);camera.lookAt(target)
+    const unlit=frame(time)
+    let reflected=0
+    for(let offset=channel;offset<lit.length;offset+=4)if(lit[offset]-unlit[offset]>4)reflected++
+    return {bright,drift,reflected}
+  })
+  camera.position.set(352,level+4.6,103)
+  camera.lookAt(367,level,107)
   finish.customProgramCacheKey=()=>`${key}-flat`
   finish.onBeforeCompile=shader=>{
     compile.call(finish,shader)
@@ -297,6 +338,131 @@ function harborView(wet){
     if(detailed[offset]!==repeat[offset])drift++
   }
   water.visible=false
+  const hull=scene.getObjectByName('yacht-hulls')
+  hull.visible=true
+  const points=hull.geometry.attributes.position
+  const beam=new Vector3().fromBufferAttribute(points,17)
+  const across=beam.clone().sub(new Vector3().fromBufferAttribute(points,49)).normalize()
+  beam.y=level+.18
+  camera.position.copy(beam).addScaledVector(across,2.6)
+  camera.lookAt(beam)
+  const wash=frame(2),rising=frame(2.57),returned=frame(2)
+  let washMotion=0,washDrift=0
+  for(let offset=1;offset<wash.length;offset+=4){
+    if(Math.abs(wash[offset]-rising[offset])>1)washMotion++
+    if(wash[offset]!==returned[offset])washDrift++
+  }
+  const portlight=hull.geometry.attributes.coating.array.indexOf(252)
+  const pane=new Vector3(),corner=new Vector3()
+  for(let index=0;index<4;index++)pane.add(corner.fromBufferAttribute(points,portlight+index))
+  pane.multiplyScalar(.25)
+  const windowNormal=new Vector3().fromBufferAttribute(hull.geometry.attributes.normal,portlight)
+  const boatCenter=corner.fromBufferAttribute(points,17).lerp(new Vector3().fromBufferAttribute(points,49),.5)
+  if(windowNormal.dot(boatCenter.sub(pane))>0)windowNormal.negate()
+  windowNormal.y=0;windowNormal.normalize()
+  camera.position.copy(pane).addScaledVector(windowNormal,1.12);camera.position.y+=.61
+  camera.lookAt(pane)
+  const reflection=frame(2),ripple=frame(2.57),returnedGlare=frame(2)
+  let glareMotion=0,glareDrift=0
+  for(let row=height/2-6;row<height/2+6;row++)for(let column=width/2-16;column<width/2+16;column++){
+    const offset=(row*width+column)*4+1
+    if(Math.abs(reflection[offset]-ripple[offset])>1)glareMotion++
+    if(reflection[offset]!==returnedGlare[offset])glareDrift++
+  }
+  const windows=hull.geometry.attributes.coating.array.indexOf(0)+16
+  const glass=new Vector3().fromBufferAttribute(points,windows).lerp(corner.fromBufferAttribute(points,windows+1),.5)
+  const paneNormal=new Vector3().fromBufferAttribute(hull.geometry.attributes.normal,windows)
+  const tangent=new Vector3(-paneNormal.z,0,paneNormal.x).normalize()
+  const cabinFrame=distance=>{
+    camera.position.copy(glass).addScaledVector(paneNormal,2.35).addScaledVector(tangent,distance)
+    camera.lookAt(glass)
+    return frame(2)
+  }
+  const viewing=[-1.18,1.18],parallax=viewing.map(cabinFrame)
+  const coating=hull.material,prepare=coating.onBeforeCompile,glassKey=coating.customProgramCacheKey()
+  coating.customProgramCacheKey=()=>`${glassKey}-no-parallax`
+  coating.onBeforeCompile=shader=>{
+    prepare.call(coating,shader)
+    shader.fragmentShader=shader.fragmentShader.replace('vec3 offset=-cabinEye*(.57/max(.32,incidence));','vec3 offset=vec3(0.);')
+  }
+  coating.needsUpdate=true
+  const cabinPixels=viewing.map((distance,index)=>{
+    const planar=cabinFrame(distance)
+    let affected=0
+    for(let offset=1;offset<planar.length;offset+=4)if(Math.abs(planar[offset]-parallax[index][offset])>1)affected++
+    return affected
+  })
+  hull.visible=false
+  const foam=[]
+  scene.traverse(mesh=>{if(mesh.name==='hercules-water-contact'){foam.push(mesh);mesh.visible=true}})
+  const foamSite=foam.find(mesh=>mesh.geometry.attributes.uv.array.includes(210)).geometry.attributes
+  const firstFoam=(foamSite.uv.array.indexOf(210)-1)/2
+  const froth=new Vector3().fromBufferAttribute(foamSite.position,firstFoam)
+  camera.position.copy(froth).add(new Vector3(1,3.6,1))
+  camera.lookAt(froth)
+  const tide=frame(2),wave=frame(2.57),stillTide=frame(2)
+  let foamMotion=0,foamDrift=0
+  for(let offset=1;offset<tide.length;offset+=4){
+    if(Math.abs(tide[offset]-wave[offset])>1)foamMotion++
+    if(tide[offset]!==stillTide[offset])foamDrift++
+  }
+  for(const mesh of foam)mesh.visible=false
+  const quay=scene.getObjectByName('hercules-quay')
+  quay.visible=true
+  const section=32*Math.floor((2270-1880)/path.step)+24
+  const edge=quay.geometry.attributes.position
+  const wall=new Vector3().fromBufferAttribute(edge,section)
+  const face=wall.clone().sub(new Vector3().fromBufferAttribute(edge,section-8)).normalize()
+  wall.y=level+.32
+  camera.position.copy(wall).addScaledVector(face,3.6)
+  camera.position.y+=.35
+  camera.lookAt(wall)
+  const lowWater=frame(2),highWater=frame(2.57),restoredWater=frame(2)
+  let quayMotion=0,quayDrift=0
+  for(let offset=1;offset<lowWater.length;offset+=4){
+    if(Math.abs(lowWater[offset]-highWater[offset])>1)quayMotion++
+    if(lowWater[offset]!==restoredWater[offset])quayDrift++
+  }
+  quay.visible=false
+  const stones=scene.getObjectByName('hercules-breakwater-stone')
+  stones.visible=true
+  const rockFace=new Vector3().fromArray(stones.instanceMatrix.array,12)
+  rockFace.y=level+.27
+  camera.position.copy(rockFace).add(new Vector3(3.6,1.2,2.8))
+  camera.lookAt(rockFace)
+  const shore=frame(2),shoreWave=frame(2.57),shoreStill=frame(2)
+  let stoneMotion=0,stoneDrift=0
+  for(let offset=1;offset<shore.length;offset+=4){
+    if(Math.abs(shore[offset]-shoreWave[offset])>1)stoneMotion++
+    if(shore[offset]!==shoreStill[offset])stoneDrift++
+  }
+  stones.visible=false
+  const masts=scene.getObjectByName('sailboat-mast-reflections')
+  masts.visible=true
+  const anchor=new Vector3().fromArray(masts.instanceMatrix.array,12)
+  const mastHeight=masts.instanceMatrix.array[5]
+  camera.position.copy(anchor).add(new Vector3(-5,mastHeight*.5,28))
+  camera.lookAt(anchor.clone().lerp(camera.position,.55).setY(anchor.y))
+  const mastStart=frame(.75),mastFollow=frame(1.41),mastReturn=frame(.75)
+  let mastPixels=0,mastMotion=0,mastDrift=0
+  for(let offset=1;offset<mastStart.length;offset+=4){
+    if(mastStart[offset])mastPixels++
+    if(Math.abs(mastStart[offset]-mastFollow[offset])>1)mastMotion++
+    if(mastStart[offset]!==mastReturn[offset])mastDrift++
+  }
+  masts.visible=false
+  const reflections=scene.getObjectByName('yacht-reflections')
+  reflections.visible=true
+  const reflectionCenter=new Vector3().fromArray(reflections.instanceMatrix.array,12)
+  camera.position.copy(reflectionCenter).add(new Vector3(-38,6.7,70))
+  camera.lookAt(reflectionCenter.clone().lerp(camera.position,.27).setY(reflectionCenter.y))
+  const near=frame(.75),later=frame(1.41),paused=frame(.75)
+  let reflectionMotion=0,reflectionDrift=0
+  for(let offset=1;offset<near.length;offset+=4){
+    if(Math.abs(near[offset]-later[offset])>1)reflectionMotion++
+    if(near[offset]!==paused[offset])reflectionDrift++
+  }
+  reflections.visible=false
   const balconies=scene.getObjectByName('monaco-balconies')
   const lining=scene.getObjectByName('monaco-balcony-lining')
   balconies.visible=true;lining.visible=true
@@ -322,7 +488,8 @@ function harborView(wet){
     if(still[offset]!==rewind[offset])potDrift++
   }
   scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
-  return {wet,visible,motion,affected,drift,panels,active,triangles,flutter,potDrift,pixels:width*height}
+  return {wet,visible,motion,affected,drift,washMotion,washDrift,foamMotion,foamDrift,quayMotion,quayDrift,mastPixels,mastMotion,mastDrift,reflectionMotion,reflectionDrift,
+    stoneMotion,stoneDrift,glareMotion,glareDrift,cabinPixels,lamps,panels,active,triangles,flutter,potDrift,pixels:width*height}
 }
 
 function reliefView(sample){
@@ -864,6 +1031,14 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
   assert(grain.isDataTexture&&grain.generateMipmaps&&grain.image.data.byteLength===65536)
   assert(grain.image.data.some(pixel=>pixel>185)&&grain.image.data.some(pixel=>pixel<67))
   assert.equal(stone.uniforms.pavingRain.value,Number(wet))
+  assert(stone.vertexShader.includes('stoneLocation=position.xz'))
+  assert(stone.fragmentShader.includes('wash-=(.86+.30*pavingRain)*(.034*surge+.066*swell)'))
+  const rocks={...ShaderLib.standard,uniforms:{}}
+  const tidal=scene.getObjectByName('hercules-breakwater-stone').material
+  tidal.onBeforeCompile(rocks)
+  assert.equal(tidal.defines.HARBOR_STONE,1)
+  assert.equal(rocks.uniforms.washClock,shader.uniforms.waveTime)
+  assert.equal(rocks.uniforms.waveStrength.value,wet?1.16:.86)
   assert(stone.fragmentShader.includes('mix(blocks,aggregate,isWalk)')&&stone.fragmentShader.includes('slabSlope'))
   assert.equal(stone.uniforms.washClock,shader.uniforms.waveTime)
   assert(stone.vertexShader.includes('paving=quaySite;')&&stone.fragmentShader.includes('float damp='))
@@ -881,6 +1056,8 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
   if(reflectionShader){
     assert.equal(shader.uniforms.waveTime,reflectionShader.uniforms.waveTime)
     assert.equal(shader.uniforms.coastMask.value,reflectionShader.uniforms.coastMask.value)
+    const flow=shader.fragmentShader.match(/vec2 drift=sin[\s\S]*?waveTime\*\.92;/)
+    assert(flow&&reflectionShader.fragmentShader.includes(flow[0]))
   }
   assert.equal(shader.uniforms.washReach.value,wet?137:205)
   assert(shader.fragmentShader.includes('fwidth(band)')&&shader.vertexShader.includes('washFade='))
@@ -953,6 +1130,8 @@ function checkHullProjection(scene,reflection,shader){
   assert(shader.fragmentShader.includes('upperContour.zw,smoothstep(5.56,6.2,level)'))
   assert(shader.fragmentShader.includes('float crossWave=sin(crossPhase)'))
   assert(shader.fragmentShader.includes('pixelHeight*vesselHeight*3.08'))
+  assert(shader.fragmentShader.includes('dot(footprint,vec2(22.8,44.3))'))
+  assert(shader.fragmentShader.includes('smoothstep(-.018-penumbra,.028+penumbra,inset)'))
   assert(!shader.fragmentShader.includes('fwidth(phase)'))
   const hulls=[]
   scene.traverse(mesh=>{
@@ -960,7 +1139,7 @@ function checkHullProjection(scene,reflection,shader){
     const {position}=mesh.geometry.attributes
     for(let site=0;site<position.count;site++){
       if(position.getY(site)>=poses[13])continue
-      hulls.push({position,site,coating:mesh.geometry.attributes.coating})
+      hulls.push({position,site,coating:mesh.geometry.attributes.coating,cabinStation:mesh.geometry.attributes.cabinStation})
       site+=63
     }
   })
@@ -973,7 +1152,7 @@ function checkHullProjection(scene,reflection,shader){
     const boat=hulls.find(({position,site})=>Math.hypot(position.getX(site)-bowEast,position.getZ(site)-bowSouth)<.001)
     assert(boat&&!matched.has(boat))
     matched.add(boat)
-    const {position,site,coating}=boat
+    const {position,site,coating,cabinStation}=boat
     const scale=Math.hypot(poses[base+8],poses[base+10]),width=Math.hypot(poses[base],poses[base+2])
     if(coating){
       const heading=(coating.getX(site+256)-3)*Math.PI/248
@@ -997,6 +1176,21 @@ function checkHullProjection(scene,reflection,shader){
     const cabinBase=site+4*64+33+4*portlights
     if(coating)for(let corner=site+4*64+33;corner<cabinBase;corner++){
       assert.equal(coating.getX(corner),252+(corner-site-4*64-33)%4)
+    }
+    if(coating)for(let layer=0;layer<layers;layer++){
+      const band=cabinBase+layer*(3*64+33+8*4)+64
+      let length=0
+      const stops=[]
+      for(let station=0;station<32;station++){
+        const current=band+station*2,next=band+(station+1)%32*2
+        assert.equal(cabinStation.getX(current),cabinStation.getX(current+1))
+        stops.push(length)
+        length+=Math.hypot(position.getX(next)-position.getX(current),position.getZ(next)-position.getZ(current))
+      }
+      for(let station=0;station<32;station++){
+        const phase=stops[station]*256/length
+        assert(Math.abs(cabinStation.getX(band+station*2)-phase)<.51)
+      }
     }
     for(let station=0;station<32;station++){
       const bottom=site+station*2,top=bottom+1
@@ -1309,8 +1503,13 @@ function checkEntranceLanterns(scene,water,quality,ShaderLib){
   for(const side of [-1,1])assert.equal(signalSide.array.filter(value=>value===side).length,steps*4)
   const {vertexShader,fragmentShader}=ShaderLib.lambert,shader={vertexShader,fragmentShader,uniforms:{}}
   lamps.material.onBeforeCompile(shader)
-  assert(shader.fragmentShader.includes('totalEmissiveRadiance+=lantern;'))
+  assert(shader.fragmentShader.includes('totalEmissiveRadiance+=lantern*lens'))
   assert(shader.vertexShader.includes('harborSignal(signalTime,signalSide)'))
+  for(let site=0;site<position.count;site++)if(signalSide.getX(site)){
+    const center=signalSide.getX(site)<0?shader.uniforms.redCenter.value:shader.uniforms.greenCenter.value
+    assert(Math.abs(center.y-level-9.51)<.0001)
+    assert(Math.abs(Math.hypot(center.x-position.getX(site),center.z-position.getZ(site))-1.19)<.0001)
+  }
   if(water.uniforms.clubTiers){
     assert.equal(water.fragmentShader.match(/harborSignal\(harborDrift.z,/g)?.length,2)
     for(const clock of [.75,2.25,0]){
@@ -2181,9 +2380,11 @@ function harborGeometry(environment,wet,quality,reflections,layout){
     }
     if(mesh.name==='yacht-hulls'){
       const {attributes,index}=mesh.geometry,{position,color,normal}=attributes
-      const {coating}=attributes
+      const {coating,cabinStation}=attributes
       assert.equal(!!coating,quality>=2)
+      assert.equal(!!cabinStation,quality>=2)
       if(coating){
+        assert.equal(cabinStation.count,position.count)
         assert.equal(coating.count,position.count)
         assert(coating.array.includes(0)&&coating.array.includes(1)&&coating.array.includes(2)&&coating.array.some(value=>value>=3))
         for(let triangle=0;triangle<index.count;triangle+=3){
@@ -2203,13 +2404,14 @@ function harborGeometry(environment,wet,quality,reflections,layout){
         assert(shader.vertexShader.includes('vec3 ray=reflect(normalize(position-cameraPosition),normal)'))
         assert(shader.fragmentShader.includes('float skyline=smoothstep(.11-boardWidth.x'))
         assert(shader.fragmentShader.includes('vec3 cabinNormal=inverseTransformDirection(vNormal,viewMatrix)'))
-        assert(shader.fragmentShader.includes('behind=splashSite.xzy-cabinEye*(.57/max(.32,incidence))'))
+        assert(shader.fragmentShader.includes('offset=-cabinEye*(.57/max(.32,incidence))'))
+        assert(shader.fragmentShader.includes('atan(cabinPhase.y,cabinPhase.x)'))
         assert(shader.fragmentShader.includes('sin(shadeHeight*64.)')&&!mesh.material.flatShading)
         assert(shader.fragmentShader.includes('boardWidth=fwidth(teakBoards)'))
         assert(shader.fragmentShader.includes('abs(rimDistance+.042)')&&shader.fragmentShader.includes('.79,portTrim)'))
         assert(shader.fragmentShader.includes('roughnessFactor,.156,yachtSurface.x)'))
         assert(shader.fragmentShader.includes('metalnessFactor,.41,yachtSurface.x)'))
-        hulls.bytes+=coating.array.byteLength
+        hulls.bytes+=coating.array.byteLength+cabinStation.array.byteLength
       }
       assert(color.normalized&&normal.normalized)
       assert.equal(position.count,normal.count)
@@ -2426,10 +2628,30 @@ function harborGeometry(environment,wet,quality,reflections,layout){
     assert(projected.vertexShader.includes('mastPoint=')&&projected.fragmentShader.includes('mastFade*stroke'))
     const ripples=projected.fragmentShader.match(/vec2 drift=sin[\s\S]*?fwidth\(crossPhase\)\)\);/)
     assert(ripples&&shader.fragmentShader.includes(ripples[0]))
-    assert(projected.vertexShader.includes('ensignReach=dot(right,ensignWind)'))
-    assert(projected.fragmentShader.includes('shifted.x-.81*ensignReach'))
+    assert(projected.vertexShader.includes('dot(right,pennantTip.xz)'))
+    assert(projected.fragmentShader.includes('shifted.x-.5*ensignReach.x'))
     assert(projected.fragmentShader.includes('length(vec2(.145,.225)*mastView.xy)*taper'))
-    assert(Math.abs(projected.uniforms.ensignWind.value.length()-1)<.000001)
+    const tips=mastReflection.geometry.attributes.pennantTip,flags=[]
+    scene.traverse(mesh=>{if(mesh.name==='hercules-sail-ensign')flags.push(mesh)})
+    assert.equal(tips.count,flags.length)
+    const sample=time=>{
+      scene.userData.update({clock:time,x:0,y:0,z:0})
+      for(let index=0;index<tips.count;index++){
+        const start=index*16
+        const flag=flags.find(mesh=>Math.hypot(mesh.position.x-columns[start+12],mesh.position.z-columns[start+14])<.001)
+        assert(flag)
+        const cloth=flag.geometry.attributes.position
+        const edge=scene.position.clone().fromBufferAttribute(cloth,cloth.count/2-1)
+        const tip=scene.position.clone().fromBufferAttribute(tips,index)
+        assert(edge.applyQuaternion(flag.quaternion).multiplyScalar(.62).distanceTo(tip)<.000001)
+      }
+      return tips.array.slice()
+    }
+    const first=sample(1.25),version=tips.version
+    assert.deepEqual(first,sample(1.26))
+    assert.equal(tips.version,version)
+    assert.notDeepEqual(first,sample(1.89))
+    assert.deepEqual(first,sample(1.25))
   }
   const contact=contactGeometry(scene,boats,quality,wet,ShaderLib,mirrored?shader:null)
   const flag=scene.getObjectByName('hercules-club-ensign')
@@ -2483,7 +2705,17 @@ function checkHullWash(scene,ShaderLib,clock){
   assert(Math.abs(shader.uniforms.hullLevel.value-water)<.0001)
   if(clock)assert.equal(shader.uniforms.waveTime,clock)
   assert(shader.vertexShader.includes('position.y-hullLevel'))
-  assert(shader.fragmentShader.includes('dot(splashSite.xy,vec2(2.17,4.13))+waveTime*1.1'))
+  assert(shader.fragmentShader.includes('vec2 samplePos=splashSite.xy;'))
+  assert(shader.fragmentShader.includes('dot(localFlow,vec2(2.17,4.13))+waveTime*1.1'))
+  assert(shader.fragmentShader.includes('sin(crest+surge*.62)'))
+  assert(shader.fragmentShader.includes('dot(hullPixel,vec2(2.17,4.13))'))
+  const reflection=scene.getObjectByName('yacht-reflections')
+  if(reflection){
+    const mirror={...ShaderLib.basic,uniforms:{}}
+    reflection.material.onBeforeCompile(mirror)
+    const flow=shader.fragmentShader.slice(shader.fragmentShader.indexOf('vec2 drift='),shader.fragmentShader.indexOf('float surge=')).trim()
+    assert(flow.length>150&&mirror.fragmentShader.includes(flow))
+  }
   assert(shader.fragmentShader.includes('roughnessFactor,.12,splash)'))
   for(const tick of [1.25,3.68,0]){
     scene.userData.update({x:0,y:0,z:0,clock:tick})
@@ -2607,6 +2839,25 @@ async function run(){
         assert.deepEqual(errors,[])
         assert(sample.visible>sample.pixels*.5&&sample.affected>sample.visible*.02&&sample.motion>sample.visible*.05)
         assert.equal(sample.drift,0)
+        assert(sample.washMotion>sample.pixels*.001)
+        assert.equal(sample.washDrift,0)
+        assert(sample.glareMotion>4)
+        assert.equal(sample.glareDrift,0)
+        assert(sample.cabinPixels.every(count=>count>60))
+        assert(sample.foamMotion>30)
+        assert.equal(sample.foamDrift,0)
+        assert(sample.quayMotion>40)
+        assert.equal(sample.quayDrift,0)
+        assert(sample.stoneMotion>40)
+        assert.equal(sample.stoneDrift,0)
+        for(const lamp of sample.lamps){
+          assert(lamp.bright>80&&lamp.reflected>10)
+          assert.equal(lamp.drift,0)
+        }
+        assert(sample.mastPixels>80&&sample.mastMotion>40)
+        assert.equal(sample.mastDrift,0)
+        assert(sample.reflectionMotion>30)
+        assert.equal(sample.reflectionDrift,0)
         assert(sample.panels>sample.pixels*.04)
         assert(sample.active>0&&sample.active<742)
         assert(sample.flutter>sample.pixels*.001)

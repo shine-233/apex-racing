@@ -24,9 +24,11 @@
 
 标识为 ZRF 的轮胎在胎侧使用较小的形变系数，失压时的附加鼓包取普通胎的 58%，附加折痕约为普通胎的 34%。向胎冠平滑恢复普通系数，胎面的横向偏移、滚动半径和离地高度仍由物理状态控制。系数用于模拟增强胎壁的外观，未按真实轮胎压力试验校准。
 
-[Lamborghini Revuelto](https://www.lamborghini.com/en-en/models/revuelto) 的 CCB Plus 碳陶盘前 410 × 38、后 390 × 32 毫米，铝制固定卡钳采用前十后四活塞。[Car and Driver 试车](https://www.caranddriver.com/lamborghini/revuelto)配普利司通 Potenza Sport，前 265/35 ZR20 (99Y)，后 345/30 ZR21 (111Y)。轮圈安装宽度按[配置表](https://www.caranddriver.com/lamborghini/revuelto/specs)取前 9.5、后 12 英寸。胎纹参考[普利司通系列展示图](https://www.bridgestonetire.com/content/dam/bridgestone/consumer/bst/tires/models/potenza-sport/PotenzaSport_60_Hr.jpg)，四道主沟由内向外的沟底宽度约为 8、9、9、7.5 毫米。每圈 60 条外肩长槽之间穿插 60 条折角短槽，中央三条胎肋上带有短细槽。照片未注明配套车型，沟宽与槽数均为估算。Huayra BC 根据厂商列举的两种配胎选用倍耐力 P Zero Corsa。
+[Lamborghini Revuelto 原厂规格](https://www.lamborghini.com/en-en/models/revuelto-models/revuelto)列出前后轮距分别为 1720 和 1701 毫米，CCB Plus 碳陶盘前 410 × 38、后 390 × 32 毫米，铝制固定卡钳采用前十后四活塞。按标准配置采用普利司通 Potenza Sport RFT，前 265/35 ZRF20 (99Y) XL、后 345/30 ZRF21 (111Y) XL。轮圈安装宽度前 9.5、后 12 英寸。胎纹参考[普利司通系列展示图](https://www.bridgestonetire.com/content/dam/bridgestone/consumer/bst/tires/models/potenza-sport/PotenzaSport_60_Hr.jpg)，四道主沟由内向外的沟底宽度约为 8、9、9、7.5 毫米。每圈 60 条外肩长槽之间穿插 60 条折角短槽，中央三条胎肋上带有短细槽。照片未注明配套车型，沟宽与槽数均为估算。Huayra BC 根据厂商列举的两种配胎选用倍耐力 P Zero Corsa。
 
 Revuelto 的轮辐参考厂商[侧面图](https://www.lamborghini.com/sites/it-en/files/DAM/lamborghini/face_react/history/masterpieces/2025/04_11/masterpiece_2023_revuelto.png)和[车头三分之四视图](https://www.lamborghini.com/sites/it-en/files/DAM/lamborghini/0_facelift_2025/model_details_new/revuelto_2/27_03_2026/Revuelto_02-Exterior-H_Chapter-Main_Still-B_Config-Alt-A-last-optim.jpg)。深色五根主辐约在半径 148 毫米处分叉，轮缘形成十处支承，两侧设凸棱。分叉半径、棱高和浅色卡钳均为视觉估计。
+
+这款外观的黑色轮心使用金色盾框和简化的牛形剪影，紧固件用深色表面。前轮卡钳外侧的浅色弧面带有手写体深色铭文，后轮沿用相同风格。盾标大小、铸件弧度和字形根据照片估算。字面距离铸件 0.22 毫米，以免在渲染时闪烁。
 
 [2024 Porsche 911 GT3 Touring 配置](https://www.caranddriver.com/porsche/911-gt3-gt3-rs/specs/2024/porsche_911-gt3-gt3-rs_porsche-gt3-touring_2024)列出 20 × 9.5 英寸与 21 × 12 英寸锻造铝合金轮圈。[保时捷澳洲 992.1 GT3 技术说明](https://newsroom.porsche.com/en_AU/2021/products/porsche-911-gt3-product-highlights-25719.html)确认前 255/35 ZR20、后 315/30 ZR21，红色卡钳前六后四活塞，前 408、后 380 毫米制动盘，前盘使用锥形凹孔。程序对后盘也沿用锥形凹孔。轮辐分叉位置、锁帽尺寸、制动盘凹孔的位置与 2.8 毫米深度均为程序估算。米其林 Cup 2 配胎选型未核实到特定车架号。
 
@@ -283,11 +285,15 @@ CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车
 
 [《Car and Driver》的 McLaren Senna 测试数据](https://www.caranddriver.com/reviews/a25293693/2019-mclaren-senna-supercar-drive/)标注前 245/35 ZR20、后 315/30 ZR20。前后通风盘均列为 15.4 英寸，换算约 391 毫米。盘厚暂估前 35、后 29 毫米。该组数值仅对应文章列出的规格。轮距依据车身宽度、胎宽和每侧 25 毫米内缩量估算。
 
-Senna、Jesko Absolut、Chiron Super Sport、918 Spyder 和 Huayra BC 的轮组与制动热模型共用 `brakes.js` 内的 `hyperDiscs`。`node wheel-check.cjs --vanes-all` 按前后轴核对模型盘径和厚度。
+AMG ONE、Senna、Jesko Absolut、Chiron Super Sport、LaFerrari、918 Spyder、Huayra BC 和 Revuelto 的轮组与制动热模型共用 `brakes.js` 内的 `hyperDiscs`。`node wheel-check.cjs --vanes-all` 按前后轴核对模型盘径和厚度。AMG ONE 和 LaFerrari 的前、后盘均为 398、380 毫米；前盘厚度分别为 38 和 36 毫米，后盘厚度都是 34 毫米。
 
 轮圈参考 [Gooding 的 2019 款 Senna 图录](https://www.goodingco.com/lot/2019-mclaren-senna/)正侧面与中央锁止件特写。九根细辐在轮心处分叉，配石墨色轮圈、黑色中锁与银色嵌饰。图录确认使用 Brembo CCM-R 钻孔碳陶盘。模型保留原先的橙色卡钳，图中拍卖车使用紫色卡钳。开孔宽度、中锁轮廓和轮圈深度为目测估计。
 
-[2015 Porsche 918 Spyder 图录](https://www.goodingco.com/lot/2015-porsche-918-spyder-1/)中的深蓝色展车采用黑色轮圈、银色切削面和酸绿色卡钳。程序按照片绘制十组双辐，接近轮缘处分开，在外端以银色圆弧过渡。中央锁止件沿用现有保时捷车型的结构估算。每组双辐的收放角度、切削面宽度和金属色泽都由照片估算。
+[2015 Porsche 918 Spyder 图录](https://www.goodingco.com/lot/2015-porsche-918-spyder-1/)中的深蓝色展车采用黑色轮圈、银色切削面和酸绿色卡钳。程序按照片绘制十组双辐，接近轮缘处分开，在外端以银色圆弧过渡。中央锁止件沿用现有保时捷车型的结构估算，银色环内加入金底、红黑条纹与深色轮廓的简化盾形标记。每组双辐的收放角度、切削面宽度和金属色泽都由照片估算。
+
+[保时捷 GT3 RS 原厂轮圈 56P 展示图](https://images.cloud.porsche.digital/option/2025/992850/M/56P/0?crop=16%3A9%2Csmart&format=jpg&w=960)是银色轮圈配红色卡钳。模型参考其七组 Y 形分叉、十四条外辐、根部的七个三角形减重孔和中锁盖的 RS 字样，配色仍用车型页的红色轮圈和黄色 PCCB 卡钳。辐条分叉曲线、锁止件高度和开口轮廓为按照片比例估算的程序几何，不代表所有选装轮圈。
+
+GT3 Touring 与 GT3 PDK 红色卡钳使用浅色 PORSCHE 字样，918 Spyder 酸绿色卡钳及 GT3 RS 黄色卡钳用深色字样。字形由多边形近似，按卡钳尺寸等比缩放，参考半径 205 毫米时约宽 106 毫米。字面相对桥面抬高 0.22 毫米是为避免重叠闪烁，不对应印刷工艺的厚度。
 
 上述 Senna 试车用的是 Pirelli P Zero Trofeo R，前后分别是 (93Y) 和 (104Y)。依据本页列出的车型资料，Mercedes-AMG ONE 和 918 Spyder 分别使用 Michelin Pilot Sport Cup 2 R 和 Cup 2。三款车采用宽外肩和三条主沟的程序胎纹，Trofeo R 和 Cup 2 R 沟深暂取 4.5 毫米，Cup 2 取 5.3 毫米，花纹及其尺寸均为视觉估算。
 
@@ -403,11 +409,17 @@ FL5 的轮圈样式参考[本田选装件展示照](https://automobiles.honda.co
 
 G80 M3 轮圈参考[宝马北美官方图片](https://bmw.scene7.com/is/image/BMW/BMW-MY27-M3-DI24_000224697-retouched?cropN=0.543,0.49,0.128,0.14&qlt=90&wid=620&fmt=jpg)的十根轮辐、五组镂空桥及蓝白轮心。分叉、倒角与桥宽根据透视图估计。保留原有金色碳陶瓷制动器配置，照片中的卡钳配色与此不同。
 
+MX-5 选用马自达美国站的 [Club 原装轮圈](https://www.mazdausa.com/content/dam/musa/vehicle-assets/siteassets/vehicles/2027/mx-5-st/04-btv/001-trims/wheels/my26-MX5_Club-wheel.png)。八组深色双辐从轮毂附近分开，轮缘共十六个辐端，轮心为银色翼形标志。轮圈半径、四孔位置取规格表，辐条根部宽度、分叉角度、标记和气门嘴位置由图片估算。
+
+在 `work` 目录运行 `node wheel-check.cjs --road-wheels` 可生成 `wheel-road-wheels.png`。画面是公路车九款前轮在独立灯光下的 WebGL 实时模型，便于比较轮辐形状、轮心、制动器和胎壁，未包含整车遮挡或赛道照明。
+
 `node wheel-check.cjs --brakes` 输出 `wheel-brakes.png`。每一行以相同照明呈现右前轮在 80、780 和 940 摄氏度下的制动盘、盘帽和卡钳。功率分别指定为 0、76 和 152 千瓦，方便对比各档热斑。
 
 Chiron 的卡钳外面采用深灰色弧形铸件和浅色 BUGATTI 字样，参考原厂风洞照片。字面与卡钳共享一次绘制，几何间距取 0.22 毫米。[2022 Super Sport 试车规格](https://www.caranddriver.com/reviews/a39979902/2022-bugatti-chiron-super-sport-by-the-numbers/)给出前后 16.5 和 15.7 英寸通风钻孔碳陶盘。按[普通 Chiron 数据](https://www.supercars.net/blog/2016-bugatti-chiron/)取前 420 × 44、后 400 × 33 毫米制动盘。普通款与 [300+](https://www.supercars.net/blog/bugatti-chiron-super-sport/)均列出前八后六活塞。盘厚与活塞数沿用同系资料估计，尚未找到该参数对应普通 Super Sport 的原厂数据。
 
-`node wheel-check.cjs --alloy-gl` 用 WebGL 渲染 AMG ONE、Jesko Absolut、Chiron Super Sport 和 Huayra BC 前后轮圈，检查湿润、污泥和碰撞共同引起的像素变化。另测量 Jesko 橙色轮心和前后轮可见面积差异。
+`node wheel-check.cjs --alloy-gl` 用 WebGL 渲染 AMG ONE、Jesko Absolut、Chiron Super Sport、918 Spyder、Huayra BC、911 GT3 RS、Revuelto、MX-5、M3 Competition 和 Civic Type R 前后轮圈，检查湿润、污泥和碰撞共同引起的像素变化。另测量 Jesko 橙色轮心和前后轮可见面积差异。
+
+`node wheel-check.cjs --performance-wheels` 以统一的独立摄影棚灯光渲染 911 GT3 RS、911 GT3 Touring、911 GT3 PDK、AMG ONE、Jesko Absolut、LaFerrari、Huayra BC、GT-R Nismo 与 SU7 Ultra 的右前轮，输出 `wheel-performance-wheels.png`。该预览复用游戏轮组，不代表赛道内环境光。
 
 `node wheel-check.cjs --disc-gl` 用 WebGL 检查 911 GT3 R、LaFerrari、NSX-R、911 GT3 Touring 左右前盘的冷态与红热状态。射线沿轴向检查划槽、贯通孔、沉孔和倒角。每个贯通孔在内外摩擦面使用对称倒角，同一车辆相同尺寸的轮盘在组装时复用一次三角剖分结果。
 

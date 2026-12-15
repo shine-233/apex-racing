@@ -16,10 +16,12 @@ const deckFrames=new WeakMap()
 const pathFrames=new WeakMap()
 const waterClouds=new WeakMap()
 const screenRain=new WeakMap()
+const rainSamples=new WeakMap()
 const sprayIdentities=new WeakMap()
 const windowShapes=new WeakMap()
 const tyreWater=new WeakMap()
 const mistLifetime=.47+.39
+const mistAxisBound=(1+Math.SQRT2)*.5
 const maxScreenInterval=18/120+1e-8
 const kerbPeaks=new WeakMap()
 
@@ -90,6 +92,15 @@ function rememberSpray(state,wheel,clock,speed,reset){
   const samples=state.spray??=new Float64Array(data.length/2).fill(NaN)
   samples[index*2]=clock
   samples[index*2+1]=wheel.load>0?displacedWater(wheel,undefined,clock,speed):0
+  const throwProfile=state.throwProfile??=new Float32Array(data.length/2)
+  const rolling=wheel.hubSpeed??speed,rim=wheel.rimSpeed??rolling
+  const slide=Math.abs(rolling)*Math.tan(wheel.slipAngle||0)
+  const squeeze=clamp(1-Math.abs(rim)/Math.max(speed,1.9))
+  const drift=.82*clamp((Math.abs(slide)-.8)/(5+.18*Math.abs(rolling)))
+  const face=(1-drift)*(1-squeeze)*Math.sign(wheel.offset||0)-drift*Math.sign(slide)
+  const pool=clamp((wheel.water-.84)/1.45)
+  throwProfile[index*2]=face*.34*(wheel.treadWidth??.27)
+  throwProfile[index*2+1]=face*(1.005+1.05*pool)
   if(state.retained>wheel.water||state.carried){
     const carried=state.carried??=new Float64Array(data.length/4)
     carried[index]=state.retained>wheel.water&&wheel.load>0?displacedWater(wheel,undefined,clock,speed,0):0
@@ -113,11 +124,18 @@ function trailSpray(track,state,data,slot,station=data[slot*4],side=data[slot*4+
   return Math.sqrt(carried*carried+(amount*amount-carried*carried)*exposure)
 }
 
-function passingSpray(track,wheel,state,data,slot){
+function passingSpray(track,wheel,state,data,slot,first,last,offset,since,profile){
   const base=slot*4
-  if(state?.spray?.[slot*2]===data[base+3]||!Number.isFinite(wheel.water)||!Number.isFinite(wheel.hydro)){
+  profile.offset=profile.speed=0
+  if(state?.spray?.[slot*2]===data[base+3]){
+    profile.offset=state.throwProfile[slot*2];profile.speed=state.throwProfile[slot*2+1]
     return trailSpray(track,state,data,slot)
   }
+  if(state?.spray){
+    const recorded=priorSpray(wheel,last-offset-1,first,last,1,since,track,profile)
+    if(recorded!==undefined)return recorded
+  }
+  if(!Number.isFinite(wheel.water)||!Number.isFinite(wheel.hydro))return trailSpray(track,state,data,slot)
   const coverage=data[base+2]
   if(!(coverage>0))return 0
   const contact=Math.sqrt(clamp(coverage/Math.max(.001,1-wheel.hydro)))
@@ -125,7 +143,7 @@ function passingSpray(track,wheel,state,data,slot){
   return displacedWater(wheel,contact,null,undefined,exposure)
 }
 
-function priorSpray(wheel,lower,first,last,ratio,since,track){
+function priorSpray(wheel,lower,first,last,ratio,since,track,profile){
   const state=tyreWater.get(wheel),samples=state?.spray
   if(!samples||state.trail!==wheel.waterTrail)return undefined
   const {data}=state.trail,capacity=data.length/4
@@ -152,6 +170,11 @@ function priorSpray(wheel,lower,first,last,ratio,since,track){
     const elapsed=samples[after]-samples[before]
     if(elapsed>0&&elapsed<=.18){
       const phase=clamp((clock-samples[before])/elapsed)
+      if(profile){
+        const launch=state.throwProfile
+        profile.offset=launch[before]+phase*(launch[after]-launch[before])
+        profile.speed=launch[before+1]+phase*(launch[after+1]-launch[before+1])
+      }
       const firstWater=trailSpray(track,state,data,before/2,station,side)
       return firstWater+phase*(trailSpray(track,state,data,after/2,station,side)-firstWater)
     }
@@ -219,6 +242,17 @@ export function wakeSpread(sim,rival,flow,side,reverse=false){
   return flow*(0.58*(reverse?damage.front:damage.rear)+0.32*(side>0?damage.right:damage.left)+0.1*(reverse?damage.rear:damage.front))
 }
 
+function mistFootprint(shape,horizontal,vertical,radius,life){
+  const rate=Math.sqrt(horizontal**2+vertical**2),inverse=1/Math.max(.001,rate)
+  const axisX=shape.axisX=horizontal*inverse,axisY=shape.axisY=vertical*inverse
+  const elongation=shape.elongation=Math.min(.71,rate*.13)*(1-life),extra=radius*elongation
+  const spread=shape.spread=radius+.64
+  shape.stretch=extra/(spread+extra)
+  const diagonal=extra*(Math.abs(axisX)+Math.abs(axisY))
+  shape.width=spread+diagonal*Math.abs(axisX)
+  shape.height=spread+diagonal*Math.abs(axisY)
+}
+
 function mistOverlap(across,rise,span,axisX,axisY,stretch){
   const shift=(across*axisX+rise*axisY)*stretch
   return clamp(1-((across-shift*axisX)/span)**2)*clamp(1-((rise-shift*axisY)/span)**2)
@@ -246,9 +280,15 @@ function driftRate(entrance,exit,east,south,eastRate,southRate,age,life){
   return .67*life*(2*windExposure(distance)+age*.63*phase*(1-phase)*speed)
 }
 
+function pairedPanels(first,second){
+  return {panels:[first,second],minimum:Math.min(first.minimum,second.minimum),maximum:Math.max(first.maximum,second.maximum),
+    left:Math.min(first.left,second.left),right:Math.max(first.right,second.right),near:Math.min(first.near,second.near),far:Math.max(first.far,second.far)}
+}
+
 function groupPanels(panels){
   if(panels.length===1){
     const panel=panels[0],{x,z,rx,rz,grade}=panel.crossing
+    if(panel.wall)return panel
     const horizontal=panel.halfDepth*Math.abs(rz)+panel.halfWidth*Math.abs(rx)
     const depth=panel.halfDepth*Math.abs(rx)+panel.halfWidth*Math.abs(rz)
     const east=x+rz*panel.shift,south=z-rx*panel.shift
@@ -259,15 +299,41 @@ function groupPanels(panels){
     return panel
   }
   const middle=panels.length>>1
-  const first=groupPanels(panels.slice(0,middle)),second=groupPanels(panels.slice(middle))
-  return {panels:[first,second],minimum:Math.min(first.minimum,second.minimum),maximum:Math.max(first.maximum,second.maximum),
-    left:Math.min(first.left,second.left),right:Math.max(first.right,second.right),near:Math.min(first.near,second.near),far:Math.max(first.far,second.far)}
+  return pairedPanels(groupPanels(panels.slice(0,middle)),groupPanels(panels.slice(middle)))
 }
 
 function outsidePanel(deck,east,height,south,targetX,targetY,targetZ,driftX,driftZ){
   return Math.max(height,targetY)<deck.minimum||Math.min(height,targetY)>deck.maximum||
     Math.max(east,targetX)+driftX<deck.left||Math.min(east,targetX)-driftX>deck.right||
     Math.max(south,targetZ)+driftZ<deck.near||Math.min(south,targetZ)-driftZ>deck.far
+}
+
+function outsideTunnel(deck,east,height,south,targetX,targetY,targetZ,driftX,driftZ){
+  if(outsidePanel(deck,east,height,south,targetX,targetY,targetZ,driftX,driftZ))return true
+  if(!deck.panels)return false
+  return outsideTunnel(deck.panels[0],east,height,south,targetX,targetY,targetZ,driftX,driftZ)&&
+    outsideTunnel(deck.panels[1],east,height,south,targetX,targetY,targetZ,driftX,driftZ)
+}
+
+function wallCrossing(panel,east,height,south,targetX,targetY,targetZ){
+  const {x,z,rx,rz}=panel.crossing
+  const along=(east-x)*rz-(south-z)*rx,rise=height-panel.height
+  const dx=targetX-east,dz=targetZ-south,travel=dx*rz-dz*rx,lift=targetY-height
+  const {cosine,sine}=panel
+  let entry=0,exit=1
+  for(let axis=0;axis<3;axis++){
+    const start=axis===0?(east-x)*rx+(south-z)*rz:axis===1?along*cosine+rise*sine:rise*cosine-along*sine
+    const rate=axis===0?dx*rx+dz*rz:axis===1?travel*cosine+lift*sine:lift*cosine-travel*sine
+    const extent=axis===0?panel.halfWidth:axis===1?panel.halfDepth:panel.halfHeight
+    if(Math.abs(rate)<1e-10){
+      if(Math.abs(start)>extent)return false
+      continue
+    }
+    const first=(-extent-start)/rate,last=(extent-start)/rate
+    entry=Math.max(entry,Math.min(first,last));exit=Math.min(exit,Math.max(first,last))
+    if(entry>exit)return false
+  }
+  return true
 }
 
 function slabCrossing(panel,east,height,south,targetX,targetY,targetZ){
@@ -315,15 +381,21 @@ function panelScreened(deck,east,height,south,targetX,targetY,targetZ){
   }
   if(deck.panels)return panelScreened(deck.panels[0],east,height,south,targetX,targetY,targetZ)||
     panelScreened(deck.panels[1],east,height,south,targetX,targetY,targetZ)
+  if(deck.wall)return wallCrossing(deck,east,height,south,targetX,targetY,targetZ)
   return slabCrossing(deck,east,height,south,targetX,targetY,targetZ)
 }
 
 function sprayBlocked(deck,entrance,exit,origin,speed,index,travel,duration){
-  const east=origin.getX(index),height=origin.getY(index),south=origin.getZ(index)
-  const targetX=east+speed.getX(index)*travel,targetY=height+speed.getY(index)*travel,targetZ=south+speed.getZ(index)*travel
+  return mistBlocked(deck,entrance,exit,origin.getX(index),origin.getY(index),origin.getZ(index),
+    speed.getX(index),speed.getY(index),speed.getZ(index),travel,duration)
+}
+
+function mistBlocked(deck,entrance,exit,east,height,south,rateX,rateY,rateZ,travel,duration){
+  const targetX=east+rateX*travel,targetY=height+rateY*travel,targetZ=south+rateZ*travel
   const age=2*travel/(1+Math.sqrt(1-1.64*travel/duration))
   const wind=age*age/duration*.67
-  if(outsidePanel(deck,east,height,south,targetX,targetY,targetZ,wind*Math.abs(rainfallWind.east),wind*Math.abs(rainfallWind.south)))return false
+  const outside=deck.tunnel?outsideTunnel:outsidePanel
+  if(outside(deck,east,height,south,targetX,targetY,targetZ,wind*Math.abs(rainfallWind.east),wind*Math.abs(rainfallWind.south)))return false
   const driftRange=wind*Math.hypot(rainfallWind.east,rainfallWind.south)
   if(driftRange<.001)return panelScreened(deck,east,height,south,targetX,targetY,targetZ)
   const reach=entrance?Math.max(Math.abs((targetX-east)*entrance.z+(targetZ-south)*entrance.w),Math.abs((targetX-east)*exit.z+(targetZ-south)*exit.w)):0
@@ -333,10 +405,10 @@ function sprayBlocked(deck,entrance,exit,origin,speed,index,travel,duration){
   for(let step=1;step<=steps;step++){
     const elapsed=age*step/steps
     const distance=elapsed*(1-.41*elapsed/duration)
-    const horizontal=east+speed.getX(index)*distance,depth=south+speed.getZ(index)*distance
+    const horizontal=east+rateX*distance,depth=south+rateZ*distance
     const windFactor=entrance?windExposure(portalDistance(entrance,exit,horizontal,depth)):1
     const drift=elapsed*elapsed/duration*.67*windFactor
-    const nextX=horizontal+rainfallWind.east*drift,nextY=height+speed.getY(index)*distance,nextZ=depth+rainfallWind.south*drift
+    const nextX=horizontal+rainfallWind.east*drift,nextY=height+rateY*distance,nextZ=depth+rainfallWind.south*drift
     if(panelScreened(deck,previousX,previousY,previousZ,nextX,nextY,nextZ))return true
     previousX=nextX;previousY=nextY;previousZ=nextZ
   }
@@ -472,10 +544,11 @@ function estimatedScreen(car){
   const points=[],reach=car.base*.28,width=car.width*.31
   const tilt=1/Math.hypot(.47,1),normal={x:0,y:.47*tilt,z:-tilt}
   for(const level of [.61,.5,.83])for(const side of [-1,1]){
-    const center={x:side*(level>.7?car.width*.26:width),y:level*car.height,z:-reach}
+    const depth=-reach+.47*(level-.61)*car.height
+    const center={x:side*(level>.7?car.width*.26:width),y:level*car.height,z:depth}
     points.push({center,normal})
   }
-  screen={points,left:-width,right:width,low:car.height*.5,high:car.height*.83,near:reach,far:reach}
+  screen={points,left:-width,right:width,low:car.height*.5,high:car.height*.83,near:-points[4].center.z,far:-points[2].center.z,estimated:true}
   windowShapes.set(car,screen)
   return screen
 }
@@ -493,55 +566,102 @@ function contactScreen(cloud,sim){
   const lift=sim.seat?.lift??0,reach=sim.seat?.reach??0,tilt=sim.seat?.tilt??0,eye=sim.eyeOffset??0
   const mount=Math.atan2(.22-car.height*.801,32-.24),angle=mount+tilt*Math.PI/180
   const cosine=Math.cos(angle),sine=Math.sin(angle)
-  const height=car.height*.801+.008+(lift*Math.cos(mount)-reach*Math.sin(mount))/100
+  const height=car.height*.801+(lift*Math.cos(mount)-reach*Math.sin(mount))/100
   const depth=-.24+(reach*Math.cos(mount)+lift*Math.sin(mount))/100
-  const points=[]
-  let left=Infinity,right=-Infinity,low=Infinity,high=-Infinity,near=Infinity,far=-Infinity
-  for(const level of [.61,.5,.83])for(const side of [-1,1]){
-    const lateral=(side*car.width*(level>.7?.26:.31)-eye)/.971
-    const vertical=clamp((level-.801)*car.height,-.243,.693)/.971
+  function visorPoint(east,up){
+    const lateral=east/.971,vertical=up/.971
     const radius=.187/Math.sqrt(1+.88*lateral*lateral+.34*vertical*vertical)
     const center={x:eye+lateral*radius,y:height+(vertical*cosine+sine)*radius,z:depth+(vertical*sine-cosine)*radius}
     const scale=1/Math.hypot(.88*lateral,.34*vertical,1)
     const normal={x:.88*lateral*scale,y:(.34*vertical*cosine+sine)*scale,z:(.34*vertical*sine-cosine)*scale}
-    points.push({center,normal})
+    return {center,normal}
+  }
+  const points=[]
+  let left=Infinity,right=-Infinity,low=Infinity,high=-Infinity,near=Infinity,far=-Infinity
+  for(const level of [.61,.5,.83])for(const side of [-1,1]){
+    const point=visorPoint(side*car.width*(level>.7?.26:.31)-eye,clamp((level-.801)*car.height,-.243,.693))
+    const {center}=point
+    points.push(point)
     left=Math.min(left,center.x);right=Math.max(right,center.x)
     low=Math.min(low,center.y);high=Math.max(high,center.y)
     near=Math.min(near,-center.z);far=Math.max(far,-center.z)
   }
-  return cloud.visor={car:cloud.car,lift,reach,tilt,eye,points,left,right,low,high,near,far,visor:true}
+  return cloud.visor={car:cloud.car,lift,reach,tilt,eye,points,left,right,low,high,near,far,visor:true,visorPoint}
 }
 
 function screenPose(sim,cloud,screen,east,west){
   const pose=cloud.screenPose??={points:new Float64Array(18)}
   if(pose.screen===screen&&pose.deck===cloud.deck)return pose
   if(positionScreen(sim,pose,screen,east,west)||pose.deck!==cloud.deck)cloud.screenRevision=(cloud.screenRevision??0)+1
+  pose.horizontal=null
   pose.screen=screen;pose.deck=cloud.deck
   return pose
 }
 
-function positionScreen(sim,pose,screen,east,west,first=0){
+function horizontalScreen(sim,cloud,screen,east,west){
+  const pose=screenPose(sim,cloud,screen,east,west)
+  if(pose.horizontal)return pose.horizontal
+  const {right,up,forward,points}=pose
+  const horizontal=pose.horizontalStorage??={across:new Float64Array(6),facing:new Float64Array(6)}
+  const lateral=right.x*west+right.z*east,rise=up.x*west+up.z*east,along=forward.x*west+forward.z*east
+  let left=Infinity,outer=-Infinity
+  for(let slot=0;slot<6;slot++){
+    const base=slot*3,deltaX=points[base]-sim.x,deltaZ=points[base+1]-sim.z
+    const {normal}=screen.points[slot]
+    const side=horizontal.across[slot]=deltaX*west+deltaZ*east
+    horizontal.facing[slot]=normal.x*lateral+normal.y*rise-normal.z*along
+    left=Math.min(left,side);outer=Math.max(outer,side)
+  }
+  horizontal.left=left;horizontal.right=outer
+  return pose.horizontal=horizontal
+}
+
+function screenAxis(axis,side,up,forward,east,west,roadCos,roadSin,bankCos,bankSin){
+  const right=side*bankCos-up*bankSin,vertical=side*bankSin+up*bankCos
+  const along=forward*roadCos-vertical*roadSin
+  axis.x=along*east+right*west
+  axis.z=right*east-along*west
+  axis.y=vertical*roadCos+forward*roadSin
+  return axis
+}
+
+function projectScreen(axis,east,rise,south){
+  return axis.x*east+axis.y*rise+axis.z*south
+}
+
+function positionScreen(sim,pose,screen,east,west){
   const {road}=sim,{points}=pose
   const oriented=Number.isFinite(road?.rz)&&Number.isFinite(road?.rx)
   const cosine=oriented?east*road.rz+west*road.rx:1,sine=oriented?east*road.rx-west*road.rz:0
-  const grade=road?.grade??0,bank=road?.bank??0
-  const slope=pose.slope=grade*cosine-bank*sine,crossSlope=pose.crossSlope=-grade*sine-bank*cosine
+  const incline=road?.grade??0,bank=road?.bank??0
+  const grade=incline/Math.sqrt(Math.max(1e-8,1-incline*incline))
+  const slope=grade*cosine-bank*sine,crossSlope=-grade*sine-bank*cosine
+  const roadCos=1/Math.hypot(1,slope),roadSin=slope*roadCos
+  const bankCos=1/Math.hypot(1,crossSlope*roadCos),bankSin=crossSlope*roadCos*bankCos
   const pitch=screen.visor?0:sim.pitch||0,roll=screen.visor?0:sim.roll||0
   const pitchSin=pose.pitchSin=Math.sin(pitch),pitchCos=pose.pitchCos=Math.cos(pitch)
   const rollSin=pose.rollSin=Math.sin(roll),rollCos=pose.rollCos=Math.cos(roll)
-  const height=pose.chassisHeight=sim.y+(screen.visor?0:sim.heave||0)
+  const right=screenAxis(pose.right??={},rollCos,rollSin*pitchCos,-rollSin*pitchSin,east,west,roadCos,roadSin,bankCos,bankSin)
+  const up=screenAxis(pose.up??={},-rollSin,rollCos*pitchCos,-rollCos*pitchSin,east,west,roadCos,roadSin,bankCos,bankSin)
+  const forward=screenAxis(pose.forward??={},0,pitchSin,pitchCos,east,west,roadCos,roadSin,bankCos,bankSin)
+  const heave=screen.visor?0:sim.heave||0
+  const originX=pose.originX=sim.x-heave*(bankSin*west+bankCos*roadSin*east)
+  const originZ=pose.originZ=sim.z-heave*(bankSin*east-bankCos*roadSin*west)
+  const originY=pose.originY=sim.y+.008+heave*bankCos*roadCos
   let changed=false
-  for(let slot=first;slot<screen.points.length&&slot<points.length/3;slot++){
+  for(let slot=0;slot<screen.points.length&&slot<points.length/3;slot++){
     const {center}=screen.points[slot],base=slot*3
-    const side=center.x*rollCos-center.y*rollSin
-    const vertical=center.x*rollSin+center.y*rollCos
-    const forward=-center.z*pitchCos-vertical*pitchSin
-    const horizontal=sim.x+forward*east+side*west,depth=sim.z-forward*west+side*east
-    const rise=height+vertical*pitchCos-center.z*pitchSin+forward*slope+side*crossSlope
+    const horizontal=originX+center.x*right.x+center.y*up.x-center.z*forward.x
+    const depth=originZ+center.x*right.z+center.y*up.z-center.z*forward.z
+    const rise=originY+center.x*right.y+center.y*up.y-center.z*forward.y
     if(points[base]!==horizontal||points[base+1]!==depth||points[base+2]!==rise)changed=true
     points[base]=horizontal;points[base+1]=depth;points[base+2]=rise
   }
   return changed
+}
+
+function screenSpeed(sim){
+  return Math.hypot(sim.speed,sim.lat||0)
 }
 
 function screenInterval(prior,sim,time,points){
@@ -553,7 +673,7 @@ function screenInterval(prior,sim,time,points){
   const drift=time-prior.time-elapsed
   if(Math.abs(drift)>.0001&&Math.abs(drift+512)>.0001)return 0
   const east=sim.x-prior.x,south=sim.z-prior.z,rise=sim.y-prior.y
-  if(Math.hypot(east,south)>Math.max(Math.abs(sim.speed),Math.abs(prior.speed))*elapsed+1.5)return 0
+  if(Math.hypot(east,south)>Math.max(screenSpeed(sim),prior.speed)*elapsed+1.5)return 0
   if(prior.pending){
     prior.points??=new Float64Array(18)
     positionScreen(prior,prior,prior.screen,Math.sin(prior.yaw),Math.cos(prior.yaw))
@@ -582,7 +702,7 @@ function rememberMist(cloud,sim,screen,timing,time,points){
   }
   const last=cloud.lastMist??={}
   last.screen=screen;last.timing=sprayIdentity(timing);last.time=time;last.clock=sim.clock
-  last.x=sim.x;last.y=sim.y;last.z=sim.z;last.yaw=sim.yaw;last.speed=sim.speed;last.turn=sim.yawRate||0
+  last.x=sim.x;last.y=sim.y;last.z=sim.z;last.yaw=sim.yaw;last.speed=screenSpeed(sim);last.turn=sim.yawRate||0
   last.pending=!points
   if(points){
     last.points??=new Float64Array(18)
@@ -665,9 +785,8 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
   const densityAt=screen.density??=new Float64Array(6)
   densityAt.fill(0)
   const east=Math.sin(sim.yaw),west=Math.cos(sim.yaw)
-  const {points,slope,crossSlope,pitchSin,pitchCos,rollSin,rollCos,chassisHeight}=screenPose(sim,cloud,screen,east,west)
-  const windAlong=rainfallWind.east*east-rainfallWind.south*west
-  const windAcross=rainfallWind.east*west+rainfallWind.south*east
+  const pose=screenPose(sim,cloud,screen,east,west)
+  const {points,forward,right,up,pitchSin,pitchCos,rollSin,rollCos,originX,originY,originZ}=pose
   const turning=sim.yawRate||0,slide=sim.lat||0
   const forwardRate=sim.speed*pitchCos
   const sideRate=slide*rollCos-sim.speed*pitchSin*rollSin
@@ -676,16 +795,28 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
   const deck=hasPortal?sprayDecks.get(entrance):cloud.upperDeck?cloud.deck:null
   const prior=cloud.lastMist?.clock===sim.clock?cloud.previousMist:cloud.lastMist
   const elapsed=screenInterval(prior,sim,time,points)
-  let advance=0
+  let advance=0,slideReach=0
   const motions=cloud.screenMotion??=new Float64Array(6)
-  if(elapsed)for(let slot=0;slot<6;slot++){
+  const slides=cloud.screenSlide??=new Float64Array(6)
+  const normalRates=cloud.screenRates??=new Float64Array(6)
+  const footprint=cloud.footprint??={}
+  for(let slot=0;slot<6;slot++){
+    const {center,normal}=screen.points[slot]
+    if(!elapsed){
+      normalRates[slot]=(sideRate-turning*center.z)*normal.x+riseRate*normal.y-(forwardRate-turning*center.x)*normal.z
+      continue
+    }
     const base=slot*3
-    const shiftX=prior.points[base]-points[base],shiftZ=prior.points[base+1]-points[base+1]
-    const alongShift=shiftX*east-shiftZ*west,sideShift=shiftX*west+shiftZ*east
-    motions[slot]=alongShift*pitchCos+(prior.points[base+2]-points[base+2]-alongShift*slope-sideShift*crossSlope)*pitchSin
+    const shiftX=prior.points[base]-points[base],shiftZ=prior.points[base+1]-points[base+1],shiftY=prior.points[base+2]-points[base+2]
+    motions[slot]=projectScreen(forward,shiftX,shiftY,shiftZ)
+    slides[slot]=projectScreen(right,shiftX,shiftY,shiftZ)
+    const rise=projectScreen(up,shiftX,shiftY,shiftZ)
+    normalRates[slot]=(motions[slot]*normal.z-slides[slot]*normal.x-rise*normal.y)/elapsed
     advance=Math.max(advance,-motions[slot])
+    slideReach=Math.max(slideReach,Math.abs(slides[slot]))
   }
-  const windForward=windAlong*pitchCos-(windAlong*slope+windAcross*crossSlope)*pitchSin
+  const windForward=projectScreen(forward,rainfallWind.east,0,rainfallWind.south)
+  const windAcross=projectScreen(right,rainfallWind.east,0,rainfallWind.south)
   let firstBirth=-Infinity
   if(sinceReset<mistLifetime){
     firstBirth=cloud.mistStart??=Math.fround(time-sinceReset)
@@ -701,66 +832,90 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
     const southward=origin.getZ(index)+speed.getZ(index)*travel
     let wind=age*life*.67
     if(hasPortal)wind*=windExposure(portalDistance(entrance,exit,eastward,southward))
-    const deltaX=eastward-sim.x+rainfallWind.east*wind
-    const deltaZ=southward-sim.z+rainfallWind.south*wind
-    const forward=deltaX*east-deltaZ*west,side=deltaX*west+deltaZ*east
-    const lift=origin.getY(index)+speed.getY(index)*travel-chassisHeight-forward*slope-side*crossSlope
-    const ahead=forward*pitchCos+lift*pitchSin
+    const deltaX=eastward-originX+rainfallWind.east*wind
+    const deltaZ=southward-originZ+rainfallWind.south*wind
+    const lift=origin.getY(index)+speed.getY(index)*travel-originY
+    const ahead=projectScreen(forward,deltaX,lift,deltaZ)
     if(ahead>screen.far+4.8)continue
-    const swept=ahead<screen.near-1.8
-    if(swept&&!elapsed)continue
-    const maxBack=swept?Math.min(1,age/elapsed):0
+    const current=ahead>=screen.near-1.8
+    const history=elapsed?Math.min(1,age/elapsed):0
+    const maxBack=ahead<screen.far-1.8?history:0
+    if(!current&&!maxBack)continue
     let curvature=0,retreat=0
-    if(swept){
-      const parallel=speed.getX(index)*east-speed.getZ(index)*west
-      const transverse=speed.getX(index)*west+speed.getZ(index)*east
-      const velocity=parallel*pitchCos+(speed.getY(index)-parallel*slope-transverse*crossSlope)*pitchSin
+    if(maxBack){
+      const velocity=projectScreen(forward,speed.getX(index),speed.getY(index),speed.getZ(index))
       const interval=elapsed*maxBack
       const drift=windForward<0?-windForward*wind:hasPortal?windForward*age*life*.67:0
-      if(ahead+advance*maxBack+Math.max(0,-velocity)*interval+drift<screen.near)continue
+      if(!current&&ahead+advance*maxBack+Math.max(0,-velocity)*interval+drift<screen.near)continue
       curvature=(.67*windForward-.41*velocity)*elapsed*elapsed/duration
       retreat=-(velocity*(1-.82*life)+windForward*1.34*life)*elapsed
     }
-    const vertical=lift*pitchCos-forward*pitchSin
-    const across=side*rollCos+vertical*rollSin
-    const rise=vertical*rollCos-side*rollSin
+    const across=projectScreen(right,deltaX,lift,deltaZ)
+    const rise=projectScreen(up,deltaX,lift,deltaZ)
     const size=Math.abs(timing.getZ(index))
-    let radius=0
-    if(!swept){
-      radius=size*(.26+1.37*Math.sqrt(life))
-      const limit=radius+.64+radius*.71*(1-life)
-      if(across>screen.right+limit||across<screen.left-limit||rise>=limit+screen.high||rise<=screen.low-limit)continue
-      if(deck&&sprayBlocked(deck,hasPortal?entrance:null,exit,origin,speed,index,travel,duration))continue
+    const currentRadius=current?size*(.26+1.37*Math.sqrt(life)):0
+    let currentBlocked=!current,sideReach=0,sideRetreat=0,sideCurve=0,sideLimit=0
+    if(current){
+      const limit=currentRadius+.64+currentRadius*.71*(1-life)*mistAxisBound
+      sideLimit=currentRadius+.64
+      if(history&&rise<limit+screen.high&&rise>screen.low-limit){
+        const velocity=projectScreen(right,speed.getX(index),speed.getY(index),speed.getZ(index))
+        const reach=(slideReach+Math.abs(velocity)*elapsed)*history+Math.abs(windAcross)*(hasPortal?age*life*.67:1.34*life*elapsed*history)
+        if(reach>sideLimit&&across<=screen.right+reach&&across>=screen.left-reach){
+          const drag=1-.82*life
+          const windRate=hasPortal?driftRate(entrance,exit,eastward,southward,speed.getX(index)*drag,speed.getZ(index)*drag,age,life):1.34*life
+          const lateral=velocity*drag+windAcross*windRate
+          const vertical=projectScreen(up,speed.getX(index)*drag+rainfallWind.east*windRate,
+            speed.getY(index)*drag,speed.getZ(index)*drag+rainfallWind.south*windRate)
+          mistFootprint(footprint,lateral,vertical,currentRadius,life)
+          sideLimit=footprint.width
+          sideReach=reach
+          sideRetreat=-(velocity*(1-.82*life)+windAcross*1.34*life)*elapsed
+          sideCurve=(.67*windAcross-.41*velocity)*elapsed*elapsed/duration
+        }
+      }
+      currentBlocked=across>screen.right+limit||across<screen.left-limit||rise>=limit+screen.high||rise<=screen.low-limit||
+        !!deck&&sprayBlocked(deck,hasPortal?entrance:null,exit,origin,speed,index,travel,duration)
+      if(currentBlocked&&!maxBack&&!sideReach)continue
     }
-    let previousReach=Infinity,previousMotion=Infinity,blocked=false,contactBack=0
-    let contactX,contactY,contactZ,contactDensity,contactSpread,contactStretch
-    let contactHorizontal,contactVertical,contactClosing,contactAxisX,contactAxisY
+    let previousReach=Infinity,previousMotion=Infinity,previousSwept,blocked=false,contactBack=0
+    let contactX,contactY,contactZ,contactDensity,contactSpread,contactStretch,contactGrowth,acrossLimit,riseLimit
+    let contactHorizontal,contactVertical,contactForward,contactAxisX,contactAxisY
     for(let slot=0;slot<6;slot++){
       const {center,normal}=screen.points[slot]
       let distance=ahead+center.z
-      const motion=motions[slot]
-      if(!slot||swept&&(previousReach!==center.z||Math.abs(previousMotion-motion)>.0001)){
+      const sideOffset=across-center.x
+      const lateralSweep=distance>=-1.8&&distance<=4.8&&Math.abs(sideOffset)>sideLimit&&Math.abs(sideOffset)<=sideReach
+      const swept=lateralSweep?2:distance< -1.8?1:0
+      if(!lateralSweep&&(swept?!maxBack:currentBlocked||distance>4.8))continue
+      const motion=lateralSweep?slides[slot]:motions[slot]
+      const reachAt=lateralSweep?center.x:center.z
+      if(previousSwept!==swept||swept&&(previousReach!==reachAt||Math.abs(previousMotion-motion)>.0001)){
+        previousSwept=swept
+        contactBack=0
         if(swept){
-          previousReach=center.z;previousMotion=motion
+          previousReach=reachAt;previousMotion=motion
+          const direction=lateralSweep?-Math.sign(sideOffset):1
+          const separation=lateralSweep?-Math.abs(sideOffset):distance
+          const extent=lateralSweep?history:maxBack
           if(!hasPortal){
-            const linear=retreat-motion
-            blocked=distance+(linear+curvature*maxBack)*maxBack<0
+            const linear=((lateralSweep?sideRetreat:retreat)-motion)*direction
+            const curve=lateralSweep?sideCurve*direction:curvature
+            blocked=separation+(linear+curve*extent)*extent<0
             if(blocked)continue
-            const root=Math.sqrt(Math.max(0,linear*linear-4*curvature*distance))
-            contactBack=linear>=0?-2*distance/(linear+root):(root-linear)/(2*curvature)
+            const root=Math.sqrt(Math.max(0,linear*linear-4*curve*separation))
+            contactBack=linear>=0?-2*separation/(linear+root):(root-linear)/(2*curve)
           }else{
-            let low=0,high=maxBack
+            let low=0,high=extent
             blocked=true
             for(let pass=0;pass<10;pass++){
-              const fraction=pass?(low+high)*.5:maxBack
+              const fraction=pass?(low+high)*.5:extent
               const moment=age-elapsed*fraction,run=moment*(1-.41*moment/duration)
               const horizontal=origin.getX(index)+speed.getX(index)*run,depth=origin.getZ(index)+speed.getZ(index)*run
               const trailWind=moment*moment/duration*.67*windExposure(portalDistance(entrance,exit,horizontal,depth))
-              const gapX=horizontal+rainfallWind.east*trailWind-sim.x-deltaX
-              const gapZ=depth+rainfallWind.south*trailWind-sim.z-deltaZ
-              const longitudinal=gapX*east-gapZ*west,lateral=gapX*west+gapZ*east
-              const vertical=speed.getY(index)*(run-travel)-longitudinal*slope-lateral*crossSlope
-              const gap=distance+longitudinal*pitchCos+vertical*pitchSin-motion*fraction
+              const gapX=horizontal+rainfallWind.east*trailWind-originX-deltaX
+              const gapZ=depth+rainfallWind.south*trailWind-originZ-deltaZ
+              const gap=separation+direction*(projectScreen(lateralSweep?right:forward,gapX,speed.getY(index)*(run-travel),gapZ)-motion*fraction)
               if(!pass&&gap<0)break
               blocked=false
               if(gap>=0)high=fraction
@@ -779,21 +934,17 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
         const drag=1-.82*contactLife
         const eastRate=speed.getX(index)*drag,southRate=speed.getZ(index)*drag
         const drift=hasPortal?driftRate(entrance,exit,horizontal,depth,eastRate,southRate,at,contactLife):1.34*contactLife
-        const along=eastRate*east-southRate*west+windAlong*drift
-        const sideways=eastRate*west+southRate*east+windAcross*drift
-        const up=speed.getY(index)*drag-along*slope-sideways*crossSlope
-        const verticalRate=up*pitchCos-along*pitchSin
-        contactHorizontal=sideways*rollCos+verticalRate*rollSin
-        contactVertical=verticalRate*rollCos-sideways*rollSin
-        contactClosing=forwardRate-along*pitchCos-up*pitchSin
-        const rate=Math.sqrt(contactHorizontal**2+contactVertical**2)
-        const inverse=1/Math.max(.001,rate)
-        contactAxisX=contactHorizontal*inverse;contactAxisY=contactVertical*inverse
-        if(swept)radius=size*(.26+1.37*Math.sqrt(contactLife))
-        const elongation=Math.min(.71,rate*.13)*(1-contactLife),extra=radius*elongation
-        contactSpread=radius+.64
-        contactStretch=extra/(contactSpread+extra)
-        contactDensity=volume[index]*clamp(contactLife/.11)*(1-contactLife)**2/Math.sqrt(1+elongation)
+        const rateX=eastRate+rainfallWind.east*drift,rateZ=southRate+rainfallWind.south*drift,rateY=speed.getY(index)*drag
+        contactHorizontal=projectScreen(right,rateX,rateY,rateZ)
+        contactVertical=projectScreen(up,rateX,rateY,rateZ)
+        contactForward=projectScreen(forward,rateX,rateY,rateZ)
+        const radius=swept?size*(.26+1.37*Math.sqrt(contactLife)):currentRadius
+        mistFootprint(footprint,contactHorizontal,contactVertical,radius,contactLife)
+        contactAxisX=footprint.axisX;contactAxisY=footprint.axisY
+        contactSpread=footprint.spread;contactStretch=footprint.stretch
+        contactGrowth=.685*size/Math.sqrt(Math.max(1e-8,at*duration))
+        acrossLimit=footprint.width;riseLimit=footprint.height
+        contactDensity=volume[index]*clamp(contactLife/.11)*(1-contactLife)**2/Math.sqrt(1+footprint.elongation)
         if(swept||deck){
           const driftAt=swept?at*contactLife*.67*(hasPortal?windExposure(portalDistance(entrance,exit,horizontal,depth)):1):wind
           contactX=horizontal+rainfallWind.east*driftAt;contactZ=depth+rainfallWind.south*driftAt
@@ -802,34 +953,30 @@ export function sampleSpray(sim,geometry,volume,time,entrance,exit,screen){
       }
       if(blocked)continue
       const back=contactBack
-      if(swept)distance=0
-      const arrival=clamp(1-(distance/(distance<0?1.8:4.8))**2)
-      if(!arrival)continue
-      let offset=across-center.x,elevation=rise-center.y
+      let offset=sideOffset,elevation=rise-center.y
       if(deck||swept){
         const base=slot*3
         const targetX=points[base]+(swept?(prior.points[base]-points[base])*back:0)
         const targetZ=points[base+1]+(swept?(prior.points[base+1]-points[base+1])*back:0)
         const target=points[base+2]+(swept?(prior.points[base+2]-points[base+2])*back:0)
         if(swept){
-          const alongGap=(contactX-targetX)*east-(contactZ-targetZ)*west
-          const lateralGap=(contactX-targetX)*west+(contactZ-targetZ)*east
-          const liftGap=contactY-target-alongGap*slope-lateralGap*crossSlope
-          const verticalGap=liftGap*pitchCos-alongGap*pitchSin
-          offset=lateralGap*rollCos+verticalGap*rollSin
-          elevation=verticalGap*rollCos-lateralGap*rollSin
-          if(Math.max(Math.abs(offset),Math.abs(elevation))>contactSpread*1.71)continue
+          distance=lateralSweep?projectScreen(forward,contactX-targetX,contactY-target,contactZ-targetZ):0
+          offset=projectScreen(right,contactX-targetX,contactY-target,contactZ-targetZ)
+          elevation=projectScreen(up,contactX-targetX,contactY-target,contactZ-targetZ)
         }
+        if(Math.abs(offset)>=acrossLimit||Math.abs(elevation)>=riseLimit)continue
         if(deck&&panelScreened(deck,contactX,contactY,contactZ,targetX,target,targetZ))continue
-      }
-      const lateral=sideRate-contactHorizontal-turning*center.z
-      const incoming=-(contactClosing-turning*center.x)*normal.z+(riseRate-contactVertical)*normal.y+lateral*normal.x
+      }else if(Math.abs(offset)>=acrossLimit||Math.abs(elevation)>=riseLimit)continue
+      const arrival=clamp(1-(distance/(distance<0?1.8:4.8))**2)
+      if(!arrival)continue
+      const incoming=normalRates[slot]+contactForward*normal.z-contactVertical*normal.y-contactHorizontal*normal.x
       const facing=offset*normal.x+elevation*normal.y-distance*normal.z
       const projected=contactAxisX*normal.x+contactAxisY*normal.y
       const reach=contactSpread*Math.sqrt(1+projected*projected*(1/(1-contactStretch)**2-1))
       const overlap=clamp(1+Math.min(0,facing)/reach)
       if(!overlap)continue
-      const pressure=contactDensity*arrival*overlap*(.31+.94*clamp(incoming/59))*(swept?clamp(1-back):1)
+      const impact=incoming<0 ? .31*contactGrowth/(contactGrowth-incoming):.31+.94*clamp(incoming/59)
+      const pressure=contactDensity*arrival*overlap*impact*(swept?clamp(1-back):1)
       densityAt[slot]+=pressure*mistOverlap(offset,elevation,contactSpread,contactAxisX,contactAxisY,contactStretch)
     }
   }
@@ -952,21 +1099,35 @@ function trackPosition(path,station,side,target){
   target.rz=start.rz+(end.rz-start.rz)*part
   target.x=start.x+(end.x-start.x)*part+side*target.rx
   target.z=start.z+(end.z-start.z)*part+side*target.rz
-  target.y=start.y+(end.y-start.y)*part-side*((start.bank??0)*(1-part)+(end.bank??0)*part)
+  target.bank=(start.bank??0)*(1-part)+(end.bank??0)*part
+  target.grade=(end.y-start.y-side*((end.bank??0)-(start.bank??0)))/path.step
+  target.y=start.y+(end.y-start.y)*part-side*target.bank
   return target
 }
 
-function blockedWindows(cloud,source,driver,points){
+function blockedWindows(cloud,source,driver,points,longitudinal,transverse,flight,wind,duration){
   const shadows=cloud.shadows??=[]
   shadows.length=cloud.sources.length
   const record=shadows[driver]??={}
-  if(record.revision===cloud.screenRevision&&record.x===source.x&&record.y===source.y&&record.z===source.z)return record.mask
+  const rateX=-.0485*longitudinal*source.rz-.047*transverse*source.rx
+  const rateZ=.0485*longitudinal*source.rx-.047*transverse*source.rz
+  const lift=.915+.98*clamp((Math.hypot(longitudinal,transverse)-8)/57)-.0485*longitudinal*source.grade+.047*transverse*source.bank
+  if(record.revision===cloud.screenRevision&&record.x===source.x&&record.y===source.y&&record.z===source.z&&
+    record.rateX===rateX&&record.rateZ===rateZ&&record.lift===lift&&record.flight===flight&&record.wind===wind&&record.duration===duration&&
+    record.east===rainfallWind.east&&record.south===rainfallWind.south)return record.mask
   record.revision=cloud.screenRevision
   record.x=source.x;record.y=source.y;record.z=source.z
+  record.rateX=rateX;record.rateZ=rateZ;record.lift=lift;record.flight=flight;record.wind=wind;record.duration=duration
+  record.east=rainfallWind.east;record.south=rainfallWind.south
+  if(mistBlocked(cloud.deck,cloud.upperDeck?null:cloud.entrance,cloud.exit,
+    source.x,source.y+.058,source.z,rateX,lift,rateZ,flight,duration))return record.mask=63
+  const east=source.x+rateX*flight+rainfallWind.east*wind
+  const south=source.z+rateZ*flight+rainfallWind.south*wind
+  const level=source.y+.058+lift*flight
   let mask=0
   for(let slot=0;slot<6;slot++){
     const base=slot*3
-    if(panelScreened(cloud.deck,source.x,source.y,source.z,points[base],points[base+2],points[base+1]))mask|=1<<slot
+    if(panelScreened(cloud.deck,east,level,south,points[base],points[base+2],points[base+1]))mask|=1<<slot
   }
   record.mask=mask
   return mask
@@ -978,60 +1139,102 @@ function wakeWind(cloud,source,east,west,drag,drift){
   return windExposure(portalDistance(cloud.entrance,cloud.exit,horizontal,depth))
 }
 
+function passingTrail(wheel){
+  const trail=wheel.waterTrail
+  return wheel.front&&(trail?.count>=2||trail?.history?.length)
+}
+
 function passingWash(sim,rival,cloud,screen,samples,east,west,since){
   if(!sim.path.get||!sim.path.step)return
   let source=cloud.passingSource??={}
   let previous=cloud.passingPrevious??={}
-  let points
-  const duration=(.47+mistLifetime)*.5
-  const windAlong=rainfallWind.east*east-rainfallWind.south*west,windAcross=rainfallWind.east*west+rainfallWind.south*east
-  const step=clamp((rival.distance-rival.previousDistance)*(rival.scale||1)/rival.speed,0,maxScreenInterval)||0
+  const profile=cloud.passingProfile??={}
+  const {points,originX,originY,originZ,forward,right,up}=screenPose(sim,cloud,screen,east,west)
+  const tailwind=Math.max(0,projectScreen(forward,rainfallWind.east,0,rainfallWind.south))
+  const pace=rival.nextSpeed??rival.speed
+  const step=pace>0?clamp((rival.distance-rival.previousDistance)*(rival.scale||1)/pace,0,maxScreenInterval)||0:0
   for(const wheel of rival.wheels){
+    if(!passingTrail(wheel))continue
     const trail=wheel.waterTrail
-    if(!wheel.front||!(trail?.count>=2))continue
-    const {data,index,count}=trail,capacity=data.length/4
+    const segments=trail.history?.length??0
+    for(let segment=segments;segment>=0;segment--){
+      const active=segment===segments
+      const part=active?trail:trail.history[segment]
+      if(part.count<2)continue
+      const latest=trail.data[part.index*4+3]
+      if(latest<since||sim.clock-latest>=mistLifetime)break
+      passingSegment(wheel,trail,part,active?step:0)
+    }
+  }
+  function passingSegment(wheel,trail,{index,count},lag){
+    const {data}=trail,capacity=data.length/4
+    const last=capacity+index,first=last-count+1
     const water=tyreWater.get(wheel)
     let cached=-1
     for(let offset=0;offset<count-1;offset++){
       const slot=(capacity+index-offset)%capacity,base=slot*4
-      const age=sim.clock-data[base+3]+step
-      if(age>=duration||sim.clock-age<since)break
+      const age=sim.clock-data[base+3]+lag
+      if(age>=mistLifetime||sim.clock-age<since)break
       if(age<=0)continue
       const before=(slot+capacity-1)%capacity*4,interval=data[base+3]-data[before+3]
       if(!(interval>0&&interval<=maxScreenInterval&&data[before+3]>=since))continue
       if(cached===base){
         const swap=source;source=previous;previous=swap
       }else trackPosition(sim.path,data[base],data[base+1],source)
-      const along=(source.x-sim.x)*east-(source.z-sim.z)*west
-      if(along<screen.near-1.8)break
       trackPosition(sim.path,data[before],data[before+1],previous)
       cached=before
       const eastRate=(source.x-previous.x)/interval,southRate=(source.z-previous.z)/interval
-      const pace=eastRate*east-southRate*west,slide=eastRate*west+southRate*east
-      if(!(pace>15))continue
+      const pace=eastRate*source.rz-southRate*source.rx,slide=eastRate*source.rx+southRate*source.rz
+      const wheelSpeed=Math.hypot(pace,slide)
+      if(!(wheelSpeed>15))continue
+      const shortest=Math.max(age,.47),duration=(shortest+mistLifetime)*.5
+      const surviving=(mistLifetime-shortest)/.39
       const life=age/duration,travel=age*(1-.41*life)
-      const radius=.67*(.26+1.37*Math.sqrt(life))+.64
-      const drag=.0485*pace*travel,drift=.047*slide*travel
-      const wind=.67*life*age*wakeWind(cloud,source,east,west,drag,drift)
-      const depth=along-drag+windAlong*wind
-      const side=(source.x-sim.x)*west+(source.z-sim.z)*east-drift+windAcross*wind
-      if(depth<screen.near-1.8||depth>screen.far+1.8||side<screen.left-radius||side>screen.right+radius)continue
-      const recorded=passingSpray(sim.path.track,wheel,water?.trail===trail?water:null,data,slot)
+      const radius=.68*(.26+1.37*Math.sqrt(life))+.64
+      const along=projectScreen(forward,source.x-originX,source.y+.058-originY,source.z-originZ)
+      const throwRange=water?.throwProfile ? .34*(wheel.treadWidth??.27)+2.055*travel:0
+      const spread=throwRange+.047*Math.abs(slide)*travel
+      const drag=.0485*pace*travel
+      const liftRange=1.895*travel+Math.abs(drag*source.grade)+spread*Math.abs(source.bank)
+      const advance=along-drag*(forward.x*source.rz-forward.z*source.rx)
+      const margin=spread*Math.abs(forward.x*source.rx+forward.z*source.rz)+liftRange*Math.abs(forward.y)
+      if(advance+margin+tailwind*.67*life*age<screen.near-1.8)continue
+      const recorded=passingSpray(sim.path.track,wheel,water?.trail===trail?water:null,data,slot,first,last,offset,since,profile)
       if(!(recorded>0))continue
-      points??=screenPose(sim,cloud,screen,east,west).points
-      const height=source.y+.058+(.915+.98*clamp(pace/84)-.0485*(source.y-previous.y)/interval)*travel
-      const strength=clamp(recorded)*clamp((pace-15)/32)*clamp(life/.11)*(1-life)**2
+      const startOffset=profile.offset,throwSpeed=profile.speed
+      const sprayOffset=startOffset+throwSpeed*travel
+      const drift=.047*slide*travel-sprayOffset
+      const wind=.67*life*age*wakeWind(cloud,source,source.rz,source.rx,drag,drift)
+      const deltaX=source.x-originX-drag*source.rz-drift*source.rx+rainfallWind.east*wind
+      const deltaZ=source.z-originZ+drag*source.rx-drift*source.rz+rainfallWind.south*wind
+      const lift=.915+.98*clamp((wheelSpeed-8)/57)-.0485*pace*source.grade+(.047*slide-throwSpeed)*source.bank
+      const startHeight=source.y+.058-startOffset*source.bank
+      const deltaY=startHeight-originY+lift*travel
+      const depth=projectScreen(forward,deltaX,deltaY,deltaZ),side=projectScreen(right,deltaX,deltaY,deltaZ)
+      if(depth<screen.near-1.8||depth>screen.far+1.8||side<screen.left-radius||side>screen.right+radius)continue
+      const height=projectScreen(up,deltaX,deltaY,deltaZ)
+      const strength=clamp(recorded)*clamp((wheelSpeed-15)/32)*clamp(life/.11)*(1-life)**2*surviving
+      let traced=false
       for(let sample=0;sample<6;sample++){
         const {center,normal}=screen.points[sample]
         const distance=depth+center.z,across=side-center.x
         if(Math.abs(across)>=radius||Math.abs(distance)>=1.8)continue
-        const rise=height-points[sample*3+2]
+        const rise=height-center.y
         if(Math.abs(rise)>=radius)continue
         const facing=clamp(1+(across*normal.x+rise*normal.y-distance*normal.z)/radius)
         const wash=strength*facing*(1-(distance/1.8)**2)*(1-(across/radius)**2)*(1-(rise/radius)**2)
         if(wash<=samples[sample])continue
-        const target=sample*3
-        if(cloud.deck&&panelScreened(cloud.deck,source.x,source.y,source.z,points[target],points[target+2],points[target+1]))continue
+        if(cloud.deck){
+          if(!traced){
+            const rateX=-.0485*pace*source.rz+(throwSpeed-.047*slide)*source.rx
+            const rateZ=.0485*pace*source.rx+(throwSpeed-.047*slide)*source.rz
+            if(mistBlocked(cloud.deck,cloud.upperDeck?null:cloud.entrance,cloud.exit,
+              source.x+startOffset*source.rx,startHeight,source.z+startOffset*source.rz,rateX,lift,rateZ,travel,duration))break
+            traced=true
+          }
+          const target=sample*3
+          if(panelScreened(cloud.deck,originX+deltaX,originY+deltaY,originZ+deltaZ,points[target],points[target+2],points[target+1]))continue
+        }
         samples[sample]=wash
       }
     }
@@ -1050,7 +1253,7 @@ export function sprayWash(sim){
   if(cloud.estimate)return cloud.estimate
   const {car,path,progress}=sim,{length}=path.track
   const tunnel=path.track.id==='MC'
-  let east,west,crosswind,deck,screen,points,samples
+  let east,west,crosswind,deck,screen,horizontal,samples
   for(let driver=0;driver<sim.rivals.length;driver++){
     const rival=sim.rivals[driver]
     let gap=Math.abs(rival.distance-progress)
@@ -1070,7 +1273,7 @@ export function sprayWash(sim){
     const lateral=deltaX*west+deltaZ*east
     const passing=ahead<=car.length*.64
     if(passing&&(Math.abs(lateral)<car.width*.5||Math.abs(lateral)>car.width+2||Math.cos(road.yaw-sim.yaw)<.8||
-      !(rival.speed>15)||!rival.wheels?.some(wheel=>wheel.front&&wheel.waterTrail?.count>=2)))continue
+      !rival.wheels?.some(passingTrail)))continue
     if(!samples){
       deck=fallbackDeck(cloud,sim)
       screen=contactScreen(cloud,sim)
@@ -1106,17 +1309,20 @@ export function sprayWash(sim){
     const sourceStation=rival.distance-stationChange
     const sourceSide=rival.side-sideChange
     const sourcePoint=path.get&&path.step?trackPosition(path,sourceStation,sourceSide,cloud.sourcePosition??={}):null
-    const flight=age*(1-.41*age/mistLifetime)
-    const wind=sourcePoint?wakeWind(cloud,sourcePoint,sourcePoint.rz,sourcePoint.rx,.0485*longitudinal*flight,.047*transverse*flight):1
+    const duration=(Math.max(age,.47)+mistLifetime)*.5
+    const flight=age*(1-.41*age/duration)
+    const wind=.67*age*(age/duration)*(sourcePoint?wakeWind(cloud,sourcePoint,sourcePoint.rz,sourcePoint.rx,.0485*longitudinal*flight,.047*transverse*flight):1)
     const slip=travel-(rival.heading??0),forward=Math.cos(slip),across=Math.sin(slip)
     const reverse=forward<0,hand=reverse?-1:1
     const yawRate=rival.yawRate??0
     const flow=damagedFlow(sim,rival)*Math.abs(forward)
     const port=wakeSpread(sim,rival,flow,-hand,reverse),starboard=wakeSpread(sim,rival,flow,hand,reverse)
     const sourceAcross=sourcePoint?(sourcePoint.x-sim.x)*west+(sourcePoint.z-sim.z)*east:lateral-stationChange*scale*sine-sideChange*cosine
-    const center=sourceAcross+crosswind*wind*.67*age*(age/mistLifetime)+ahead*.026*(starboard-port)
+    const drift=sourcePoint ? .0485*longitudinal*(sourcePoint.rx*east-sourcePoint.rz*west)-.047*transverse*(sourcePoint.rx*west+sourcePoint.rz*east):0
+    const center=sourceAcross+drift*flight+crosswind*wind+ahead*.026*(starboard-port)
     const spread=car.width*0.52+ahead*(0.078+0.026*(port+starboard))
-    if(center>screen.right+spread||center<screen.left-spread)continue
+    horizontal??=horizontalScreen(sim,cloud,screen,east,west)
+    if(center>horizontal.right+spread||center<horizontal.left-spread)continue
     const recorded=tunnel&&motion?.water!==undefined&&coveredSection(path.track,sourceStation)?motion.water:undefined
     let water=recorded??0
     if(recorded===undefined)for(const wheel of rival.wheels){
@@ -1139,12 +1345,10 @@ export function sprayWash(sim){
     if(!water&&motion?.water)water=motion.water
     const veil=clamp(water)*clamp((speed-15)/32)*clamp(1-(ahead/46)**1.4)*alignment*fade*(car.width*0.52+ahead*0.078)/spread
     if(!veil)continue
-    if(deck)points??=screenPose(sim,cloud,screen,east,west).points
-    const blocked=deck?blockedWindows(cloud,sourcePoint,driver,points):0
+    const blocked=deck?blockedWindows(cloud,sourcePoint,driver,cloud.screenPose.points,longitudinal,transverse,flight,wind,duration):0
     for(let slot=0;slot<6;slot++){
-      const {center:sample,normal}=screen.points[slot]
-      const offset=center-sample.x
-      const wash=veil*clamp(1-(offset/spread)**2)*clamp(1+offset*normal.x/spread)
+      const offset=center-horizontal.across[slot]
+      const wash=veil*clamp(1-(offset/spread)**2)*clamp(1+offset*horizontal.facing[slot]/spread)
       if(wash>samples[slot]&&!(blocked&(1<<slot)))samples[slot]=wash
     }
   }
@@ -1220,8 +1424,18 @@ function elevation(path,station){
   return path.get(base).y*(1-part)+path.get(base+1).y*part
 }
 
-function tunnelPanels(path,span){
-  const panels=[]
+function tunnelBlock(crossing,ground,edge,up,width,height,depth,grade){
+  const {rx,rz}=crossing,scale=Math.hypot(1,grade),cosine=1/scale,sine=grade/scale
+  const halfWidth=width*.5,halfHeight=height*.5,halfDepth=depth*scale*.5
+  const along=halfDepth*cosine+halfHeight*Math.abs(sine),rise=halfHeight*cosine+halfDepth*Math.abs(sine)
+  const east=halfWidth*Math.abs(rx)+along*Math.abs(rz),south=halfWidth*Math.abs(rz)+along*Math.abs(rx)
+  const horizontal=crossing.x+rx*edge,vertical=ground+up,longitudinal=crossing.z+rz*edge
+  return {wall:true,crossing:{x:horizontal,z:longitudinal,rx,rz},height:vertical,cosine,sine,halfWidth,halfHeight,halfDepth,
+    left:horizontal-east,right:horizontal+east,near:longitudinal-south,far:longitudinal+south,minimum:vertical-rise,maximum:vertical+rise}
+}
+
+function tunnelPanels(path,span,frame){
+  const panels=[],roof=[],openSide=[],closedSide=[]
   const first=span[0]-span[1]*.5
   for(let offset=3;offset<span[1];offset+=6){
     const station=first+offset,phase=station/path.step,index=Math.floor(phase),part=phase-index
@@ -1236,8 +1450,27 @@ function tunnelPanels(path,span){
     const height=(entry+exit)*.5+7.74*scale,shift=-7.74*grade/scale
     const bottom=height+grade*shift-3.225*Math.abs(grade)
     panels.push({crossing,height,shift,halfWidth:width+5.76,halfDepth:3.225,minimum:bottom,thickness:1.34*scale})
+    const wall=width+4.6,ground=(entry+exit)*.5
+    if(offset===3){
+      const portal={...crossing,x:point.x-3.4*crossing.rz,z:point.z+3.4*crossing.rx}
+      roof.push(tunnelBlock(portal,ground,0,8.1,wall*2+2.42,2.51,.57,0))
+    }
+    roof.push(tunnelBlock(crossing,ground,0,8.41,wall*2+2.32,1.34,6.45,grade),
+      tunnelBlock(crossing,ground,0,9.17,wall*2+2.47,.21,6.44,grade))
+    closedSide.push(tunnelBlock(crossing,ground,wall,3.31,1.11,9.25,6.48,grade))
+    openSide.push(tunnelBlock(crossing,ground,-wall,3.57,1.18,9.09,1.15,0))
+    for(const side of [-1,1]){
+      const barriers=side<0?openSide:closedSide
+      barriers.push(tunnelBlock(crossing,ground,side*wall,1.22,1.29,.56,6.54,grade),
+        tunnelBlock(crossing,ground,side*wall,6.7,1.31,2.23,6.49,grade),
+        tunnelBlock(crossing,ground,side*(wall-.72),2.15,.13,.23,6.49,grade))
+    }
   }
-  return groupPanels(panels)
+  frame.tunnel=groupPanels(panels)
+  frame.rainTunnel=groupPanels(roof)
+  frame.walls=pairedPanels(groupPanels(openSide),groupPanels(closedSide))
+  frame.tunnelSpray=pairedPanels(frame.rainTunnel,frame.walls)
+  frame.tunnelSpray.tunnel=true
 }
 
 function archBounds(path,span){
@@ -1412,7 +1645,7 @@ export function deckPlanes(path,span,entrance,exit){
     entrance.set(start.x,start.y,start.z,start.w)
     exit.set(end.x,end.y,end.z,end.w)
     activateDeck(span,known.reference)
-    const layers=known.layers??known.tunnel
+    const layers=known.layers??known.tunnelSpray
     if(layers)sprayDecks.set(entrance,layers)
     else sprayDecks.delete(entrance)
     return known.height
@@ -1434,7 +1667,7 @@ export function deckPlanes(path,span,entrance,exit){
     else sprayDecks.delete(entrance)
     return height
   }
-  if(path.track.id==='MC')sprayDecks.set(entrance,pathFrames.get(path).get(span).tunnel)
+  if(path.track.id==='MC')sprayDecks.set(entrance,pathFrames.get(path).get(span).tunnelSpray)
   else sprayDecks.delete(entrance)
 }
 
@@ -1481,7 +1714,7 @@ function placeDeck(path,span,entrance,exit){
     if(frame){
       frame.entrance={...entrance};frame.exit={...exit}
       frame.planes={start:frame.entrance,end:frame.exit}
-      frame.tunnel=tunnelPanels(path,span)
+      tunnelPanels(path,span,frame)
     }
     return
   }
@@ -1691,30 +1924,34 @@ function projectedPanel(panel,east,south,lowest,scratch){
   const {points,corners,hull,stations}=scratch
   points.length=hull.length=0
   let left=Infinity,right=-Infinity,near=Infinity,far=-Infinity
-  stations.length=2
-  stations[0]=shift-halfDepth;stations[1]=shift+halfDepth
-  if(lowest>panel.minimum){
-    for(const [surface,slope] of [[height,grade],[height+thickness,topGrade]]){
-      if(!slope)continue
-      const cut=(lowest-surface)/slope
-      if(cut>stations[0]&&cut<stations[1])stations.push(cut)
+  for(let index=0;index<4;index++){
+    const along=index===1||index===2?halfDepth:-halfDepth
+    if(panel.wall){
+      const offset=index<2?-panel.halfHeight:panel.halfHeight
+      stations[2*index]=along*panel.cosine-offset*panel.sine
+      stations[2*index+1]=height+along*panel.sine+offset*panel.cosine
+    }else{
+      stations[2*index]=shift+along
+      stations[2*index+1]=index<2?height+grade*(shift+along):height+thickness+topGrade*(shift+along)
     }
   }
-  for(const along of stations)for(let sign=-1;sign<=1;sign+=2){
-    const side=sign*halfWidth
-    const base=height+grade*along,top=height+thickness+topGrade*along
-    if(top<lowest-1e-9)continue
-    const bottom=Math.max(base,lowest)
-    const surfaces=top>bottom+1e-9?2:1
-    for(let surface=0;surface<surfaces;surface++){
-      const level=surface?top:bottom
-      const horizontal=x+rz*along+rx*side+east*level
-      const depth=z-rx*along+rz*side+south*level
-      const point=corners[points.length]??={}
-      point.x=horizontal;point.z=depth
-      points.push(point)
-      left=Math.min(left,horizontal);right=Math.max(right,horizontal)
-      near=Math.min(near,depth);far=Math.max(far,depth)
+  for(let index=0;index<8;index+=2){
+    const next=(index+2)%8
+    const start=stations[index+1],end=stations[next+1]
+    const cut=(start<lowest)!==(end<lowest)
+    for(let part=start<lowest?1:0;part<=(cut?1:0);part++){
+      const level=part?lowest:start
+      const along=stations[index]+(part?(stations[next]-stations[index])*(lowest-start)/(end-start):0)
+      for(let sign=-1;sign<=1;sign+=2){
+        const side=sign*halfWidth
+        const horizontal=x+rz*along+rx*side+east*level
+        const depth=z-rx*along+rz*side+south*level
+        const point=corners[points.length]??={}
+        point.x=horizontal;point.z=depth
+        points.push(point)
+        left=Math.min(left,horizontal);right=Math.max(right,horizontal)
+        near=Math.min(near,depth);far=Math.max(far,depth)
+      }
     }
   }
   points.sort((first,second)=>first.x-second.x||first.z-second.z)
@@ -1793,6 +2030,44 @@ function rainFrame(route,span){
   return frame
 }
 
+function wallRainMask(deck,east,level,south,rays,mask){
+  const height=deck.maximum-level
+  if(height<=0||east<deck.left-rays.right*height||east>deck.right-rays.left*height||
+    south<deck.near-rays.far*height||south>deck.far-rays.near*height)return mask
+  if(deck.panels){
+    mask=wallRainMask(deck.panels[0],east,level,south,rays,mask)
+    return mask===255?mask:wallRainMask(deck.panels[1],east,level,south,rays,mask)
+  }
+  for(let index=0;index<8;index++){
+    const bit=1<<index
+    if(mask&bit)continue
+    if(wallCrossing(deck,east,level,south,east+rays.dx[index]*height,deck.maximum,south+rays.dz[index]*height))mask|=bit
+  }
+  return mask
+}
+
+function wallRainCover(frame,east,level,south){
+  const {walls}=frame
+  if(level>=walls.maximum)return 0
+  const rays=frame.wallRays??={dx:new Float64Array(8),dz:new Float64Array(8)}
+  if(rays.east!==rainfallWind.east||rays.south!==rainfallWind.south){
+    rays.east=rainfallWind.east;rays.south=rainfallWind.south
+    rays.left=rays.right=rays.near=rays.far=0
+    for(let index=0;index<8;index++){
+      const band=(index*16+7.5)/127
+      const fall=-1/(6.5+2.31*band)
+      const dx=rays.dx[index]=fall*(rays.east+.63*(band-.5)),dz=rays.dz[index]=fall*rays.south
+      rays.left=Math.min(rays.left,dx);rays.right=Math.max(rays.right,dx)
+      rays.near=Math.min(rays.near,dz);rays.far=Math.max(rays.far,dz)
+    }
+  }
+  let mask=wallRainMask(walls,east,level,south,rays,0)
+  if(!mask||mask===255)return mask?1:0
+  let covered=0
+  while(mask){mask&=mask-1;covered++}
+  return covered/8
+}
+
 function projectedCover(track,frame,deck,east,level,south){
   if(level>=deck.maximum)return 0
   const fall=(deck.maximum-level)/rainFallSpeed
@@ -1806,14 +2081,15 @@ function projectedCover(track,frame,deck,east,level,south){
   const shadow=cache.shadow,point=frame.point
   point.x=east+shadow.east*level
   point.z=south+shadow.south*level
-  return shelterAmount(track,roofDistance(shadowAtHeight(cache,deck,point,level),point))
+  const cover=shelterAmount(track,roofDistance(shadowAtHeight(cache,deck,point,level),point))
+  return cover<1&&frame.walls?cover+(1-cover)*wallRainCover(frame,east,level,south):cover
 }
 
 export function rainShelter(route,progress,side=0,height=0){
   const track=route.track??route
   const span=coveredSection(track,progress)
   if(!span)return 0
-  const frame=rainFrame(route,span),deck=frame?.layers??frame?.tunnel
+  const frame=rainFrame(route,span),deck=frame?.layers??frame?.rainTunnel
   if(!deck)return shelter(track,progress,side)
   const point=trackPosition(frame.path,progress,side,frame.point)
   return projectedCover(track,frame,deck,point.x,point.y+height,point.z)
@@ -1822,71 +2098,132 @@ export function rainShelter(route,progress,side=0,height=0){
 function screenRainSteps(state,sim){
   const elapsed=sim.clock-state.clock
   if(!(elapsed>0&&elapsed<=maxScreenInterval)||sim.started===false||state.started===false)return 1
-  if(!Number.isFinite(state.speed+sim.speed))return 1
+  const speed=screenSpeed(sim)
+  if(!Number.isFinite(state.speed+speed))return 1
   const distance=Math.hypot(sim.x-state.x,sim.z-state.z)
-  if(distance<=1.6||distance>Math.max(Math.abs(state.speed),Math.abs(sim.speed))*elapsed+1.5||
+  if(distance<=1.6||distance>Math.max(state.speed,speed)*elapsed+1.5||
     Math.abs(sim.y-state.y)>distance*.4+.5||Math.cos(sim.yaw-state.yaw)<.97)return 1
   return Math.min(16,Math.ceil(distance/.94))
 }
 
-function rainSurface(screen){
-  const {profile}=screen
-  if(profile?.length!==5)return screen
-  const points=screen.points.slice(0,6)
-  for(const level of [.48,.16,.84]){
-    const row=Math.floor(level*4),fraction=level*4-row
-    const first=profile[row],second=profile[row+1]
-    const height=first.x+(second.x-first.x)*fraction
-    const depth=first.y+(second.y-first.y)*fraction
-    if(!Number.isFinite(height+depth))return screen
-    points.push({center:{x:0,y:height,z:depth}})
+function rainSurface(screen,sample){
+  const points=[],{profile,visorPoint}=screen
+  if(sample||visorPoint||profile?.length===5){
+    for(let row=0;row<5;row++)for(let column=0;column<5;column++){
+      const across=column*.5-1,level=row*.25
+      if(visorPoint){points.push(visorPoint(across*1.13,level*.936-.243));continue}
+      if(sample){
+        const [east,height,depth]=sample(across,level)
+        points.push({center:{x:east,y:height,z:depth}})
+      }else{
+        const section=profile[row],east=section.z*across
+        points.push({center:{x:east,y:section.x+east*east*(screen.camber?.[row]??0),z:section.y+section.w*across*across}})
+      }
+    }
+    if(points.every(({center})=>Number.isFinite(center.x+center.y+center.z)))return {points,visor:!!visorPoint,size:5}
+    points.length=0
   }
-  return {points}
+  if(screen.estimated){
+    const {center,normal}=screen.points[0]
+    const incline=-normal.y/normal.z
+    for(const index of [2,0,4]){
+      const height=index?screen.points[index].center.y:(screen.low+screen.high)*.5
+      const depth=center.z+(height-center.y)*incline
+      const width=screen.points[index+1].center.x
+      for(const across of [-width,0,width])points.push({center:{x:across,y:height,z:depth}})
+    }
+    return {points,size:3}
+  }
+  for(const index of [2,0,4]){
+    const left=screen.points[index],right=screen.points[index+1]
+    points.push(left,{center:{x:(left.center.x+right.center.x)*.5,y:(left.center.y+right.center.y)*.5,z:(left.center.z+right.center.z)*.5}},right)
+  }
+  return {points,size:3}
 }
 
-export function windscreenExposure(sim){
+function uniformRain(mean){
+  return {mean,peak:mean,at(){return mean}}
+}
+
+const openRain=uniformRain(1)
+
+function sampledRainSurface(car,sample){
+  let surface=rainSamples.get(sample)
+  if(!surface){
+    surface=rainSurface(estimatedScreen(car),sample)
+    rainSamples.set(sample,surface)
+  }
+  return surface
+}
+
+function rainField(size){
+  const levels=new Float64Array(size*size),last=size-1
+  return {levels,mean:0,peak:0,at(across,level){
+    const horizontal=clamp(.5+across*.5)*last,vertical=clamp(level)*last
+    const column=Math.min(last-1,Math.floor(horizontal)),row=Math.min(last-1,Math.floor(vertical))
+    const lower=row*size+column,upper=lower+size,fraction=horizontal-column
+    const bottom=levels[lower]+(levels[lower+1]-levels[lower])*fraction
+    const top=levels[upper]+(levels[upper+1]-levels[upper])*fraction
+    return bottom+(top-bottom)*(vertical-row)
+  }}
+}
+
+export function windscreenRain(sim,sample){
   const {path,car,progress,side}=sim,track=path?.track
-  if(!track||!Number.isFinite(progress))return 1
+  if(!track||!Number.isFinite(progress))return openRain
   const span=coveredSection(track,progress)
-  if(!span)return 1
-  if(!car||!Number.isFinite(sim.x+sim.y+sim.z+sim.yaw))return 1-shelter(track,progress,side)
-  const frame=rainFrame(path,span),deck=frame?.layers??frame?.tunnel
-  if(!deck)return 1-shelter(track,progress,side)
+  if(!span)return openRain
+  if(!car||!Number.isFinite(sim.x+sim.y+sim.z+sim.yaw))return uniformRain(1-shelter(track,progress,side))
+  const frame=rainFrame(path,span),deck=frame?.layers??frame?.rainTunnel
+  if(!deck)return uniformRain(1-shelter(track,progress,side))
   const state=rainState(sim)
-  if(!state.glass&&(!(car.width>0)||!(car.height>0)||car.type!=='F'&&!(car.base>0)))return 1-shelter(track,progress,side)
-  const screen=contactScreen(state,sim)
-  const continuous=state.screen===screen&&state.frame===frame.reference&&
+  if(!state.glass&&(!(car.width>0)||!(car.height>0)||car.type!=='F'&&!(car.base>0)))return uniformRain(1-shelter(track,progress,side))
+  const screen=sample?sampledRainSurface(car,sample):contactScreen(state,sim)
+  const changed=state.screen!==screen
+  const continuous=!changed&&state.frame===frame.reference&&
     state.windEast===rainfallWind.east&&state.windSouth===rainfallWind.south
   if(continuous&&samePose(state,sim)&&(state.clock===sim.clock||state.steps===1)){
-    state.clock=sim.clock;state.speed=sim.speed;state.started=sim.started
-    return state.exposure
+    state.clock=sim.clock;state.speed=screenSpeed(sim);state.started=sim.started
+    return state.field
   }
   const steps=continuous?screenRainSteps(state,sim):1
-  const cloud=waterClouds.get(sim)
-  if(state.screen!==screen)state.surface=rainSurface(screen)
-  const surface=state.surface,count=surface===screen?6:9
-  if(state.points?.length!==count*3)state.points=new Float64Array(count*3)
-  const points=state.points
-  const reuse=cloud?.screenPose?.screen===screen&&samePose(cloud,sim)
-  if(reuse)points.set(cloud.screenPose.points)
-  if(!reuse||count>6)positionScreen(sim,state,surface,Math.sin(sim.yaw),Math.cos(sim.yaw),reuse?6:0)
-  let cover=0
+  if(changed){
+    state.surface=sample?screen:rainSurface(screen)
+    state.field=rainField(state.surface.size)
+    state.points=new Float64Array(state.surface.points.length*3)
+  }
+  const {points,field,surface}=state,{size}=surface
+  positionScreen(sim,state,surface,Math.sin(sim.yaw),Math.cos(sim.yaw))
+  let total=0,peak=0
   for(let base=0;base<points.length;base+=3){
     const east=points[base],south=points[base+1],level=points[base+2]
-    if(!Number.isFinite(east+south+level))return 1-shelter(track,progress,side)
-    if(steps===1){cover+=projectedCover(track,frame,deck,east,level,south);continue}
+    if(!Number.isFinite(east+south+level)){
+      state.screen=null
+      return uniformRain(1-shelter(track,progress,side))
+    }
     const prior=state.previous
-    for(let sample=0;sample<steps;sample++){
-      const back=(sample+.5)/steps
+    let cover=0
+    if(steps===1)cover=projectedCover(track,frame,deck,east,level,south)
+    else for(let index=0;index<steps;index++){
+      const back=(index+.5)/steps
       cover+=projectedCover(track,frame,deck,east+(prior[base]-east)*back,
         level+(prior[base+2]-level)*back,south+(prior[base+1]-south)*back)
     }
+    const slot=base/3,column=slot%size,row=Math.floor(slot/size)
+    const local=field.levels[slot]=clamp(1-cover/steps)
+    peak=Math.max(peak,local)
+    total+=local*(column===0||column===size-1 ? .5:1)*(row===0||row===size-1 ? .5:1)
   }
   recordPose(state,sim)
   if(state.previous?.length!==points.length)state.previous=new Float64Array(points.length)
   state.previous.set(points)
-  state.clock=sim.clock;state.speed=sim.speed;state.started=sim.started;state.steps=steps
+  state.clock=sim.clock;state.speed=screenSpeed(sim);state.started=sim.started;state.steps=steps
   state.screen=screen;state.frame=frame.reference
   state.windEast=rainfallWind.east;state.windSouth=rainfallWind.south
-  return state.exposure=clamp(1-cover/(count*steps))
+  field.mean=clamp(total/(size-1)**2);field.peak=peak
+  return field
+}
+
+export function windscreenExposure(sim){
+  return windscreenRain(sim).mean
 }

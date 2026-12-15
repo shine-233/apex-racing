@@ -1,7 +1,7 @@
 import {clamp,wrap,speeds} from './catalog.js'
 import {chassis,powertrain,engineResistance,contactPatch,canHoldSlope,normalGravity,loadCurve,slopeAt,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,runoffFootprint,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation,steerWheels,impactWheels,driveSplit} from './tyres.js'
 import {drsZones,drsAllowed,aeroLoads,gt3Wing,speedWing,dragArea} from './aero.js'
-import {steeringLock,rearSteerRatio} from './steering.js'
+import {steeringLock,rearSteerRatio,rearTangent,frontTangent} from './steering.js'
 import {frontDrive} from './transmission.js'
 import {brakingEfficiency} from './brakes.js'
 import {powerStorage,resetPower,powerLap,accountPower} from './energy.js'
@@ -127,14 +127,15 @@ export function wallClearance(path,car,index,ratio,sign,yaw){
   return {margin,taper,station:contactStation,projection:contactProjection}
 }
 
-function strikeMirror(sim,damage,side,depth,closing,slide,along,slideForward,paintRise){
+function strikeMirror(sim,damage,side,depth,closing,slide,along,slideForward,paintRise,point){
   const load=clamp(clamp(depth/.09)*.62+clamp(closing/5)*.52+clamp(Math.abs(slide)/35)*.29)
   if(load<=sim.mirrorEdges.threshold)return
   if(!damage.mirrorStrikes)Object.defineProperty(damage,'mirrorStrikes',{value:{}})
-  const strike=damage.mirrorStrikes[side]??={firstLoad:load,after:damage.contact?.serial??0,forward:along,slideForward,paintRise}
+  const strike=damage.mirrorStrikes[side]??={firstLoad:load,after:damage.contact?.serial??0,forward:along,slideForward,paintRise,
+    lensEast:point.lensEast,lensUp:point.lensUp}
   const {clock}=sim
-  if(strike.lastTouch===undefined||clock<strike.lastTouch||clock-strike.lastTouch>=.12){
-    strike.clock=clock;strike.pulse=load
+  if(strike.lastTouch===undefined||clock<strike.lastTouch||clock-strike.lastTouch>=.12||strike.resetSerial!==sim.resetSerial){
+    strike.clock=clock;strike.pulse=load;strike.resetSerial=sim.resetSerial
   }else if(clock-strike.clock<=.04)strike.pulse=Math.max(load,strike.pulse)
   strike.lastTouch=clock
   if(load<=strike.load)return
@@ -144,40 +145,79 @@ function strikeMirror(sim,damage,side,depth,closing,slide,along,slideForward,pai
 
 function mirrorBarrier(sim,sign,hit,ratio,body=sim,index=sim.index){
   const player=body===sim,offset=player?sim.side:body.nextSide
-  if(Math.abs(offset)<hit.margin-.5)return
+  if(Math.abs(offset)<hit.margin-1.1)return
   const heading=player?sim.yaw-sim.road.yaw:body.nextHeading,cosine=Math.cos(heading),sine=Math.sin(heading)
   const side=cosine>0?sign:-sign,edgePoints=sim.mirrorEdges[side]
   if(!edgePoints)return
   const {path}=sim
   const top=speedwayWall(path.track.id)?sign>0?1.244:.921:1.02
   const rollCos=Math.cos(body.roll),rollSin=Math.sin(body.roll),pitchCos=Math.cos(body.pitch),pitchSin=Math.sin(body.pitch)
-  let tip,height,reach=-Infinity
+  const pose={station:(index+ratio)*path.step,side:offset,heading}
+  const scale=laneScale(path.get(index).curve??0,offset)
+  const floor=contactPlane(path,sim.car,pose,scale,0,0,pose)+.008
+  const grade=pose.grade*cosine+pose.bank*sine,bank=pose.bank*cosine-pose.grade*sine
+  const pitchLevel=1/Math.hypot(1,grade),pitchRise=grade*pitchLevel
+  const rollLevel=1/Math.hypot(1,bank*pitchLevel),rollRise=bank*pitchLevel*rollLevel
+  const field=sign<0?'wallInsetLeft':'wallInsetRight'
+  const width=point=>(point.width??path.track.width)+5.48-(point[field]??0)
+  let wallSegments
+  if(hit.wallOffset!==undefined){
+    const road=sampleRoad(path,index,ratio,{})
+    wallSegments=[]
+    let previous,priorMargin
+    for(let segment=-3;segment<=3;segment++){
+      const row=path.get(index+segment),edge=sign*width(row)
+      const east=row.x+row.rx*edge-road.x,south=row.z+row.rz*edge-road.z
+      const next=east*road.rz-south*road.rx,outer=sign*(east*road.rx+south*road.rz)
+      if(next>previous+1e-6)wallSegments.push({previous,next,priorMargin,segment,slope:(outer-priorMargin)/(next-previous)})
+      previous=next;priorMargin=outer
+    }
+  }
+  let lastKnot,from,to,baseFrom,baseTo
+  function sampleWall(knot){
+    if(knot===lastKnot)return
+    lastKnot=knot
+    const first=path.get(knot),next=path.get(knot+1)
+    from=width(first);to=width(next)
+    baseFrom=first.y-sign*from*first.bank
+    baseTo=next.y-sign*to*next.bank
+  }
+  let tip,height,along,across,taper,depth=0
   for(const point of edgePoints){
-    const rise=.008+body.heave+(point.x*rollSin+point.y*rollCos)*pitchCos-point.z*pitchSin
-    if(rise>top||rise<0)continue
-    const lateral=side*(point.x*rollCos-point.y*rollSin)
-    if(lateral>reach){reach=lateral;tip=point;height=rise}
+    const local=point.x*rollSin+point.y*rollCos,lateral=point.x*rollCos-point.y*rollSin
+    const up=body.heave+local*pitchCos-point.z*pitchSin,reach=-point.z*pitchCos-local*pitchSin
+    const elevation=up*rollLevel+lateral*rollRise,right=lateral*rollLevel-up*rollRise
+    const forward=reach*pitchLevel-elevation*pitchRise
+    const station=forward*cosine-right*sine,projection=right*cosine+forward*sine
+    let margin=Infinity,slope=0,wallOffset=station
+    if(wallSegments){
+      for(const segment of wallSegments){
+        if(station<segment.previous||station>segment.next)continue
+        const limit=segment.priorMargin+segment.slope*(station-segment.previous)-sign*projection
+        if(limit>=margin)continue
+        margin=limit;slope=-segment.slope
+        wallOffset=(segment.segment-1+(station-segment.previous)/(segment.next-segment.previous)-ratio)*path.step
+      }
+    }
+    const location=index+ratio+wallOffset/path.step,knot=Math.floor(location),fraction=location-knot
+    sampleWall(knot)
+    if(margin===Infinity){
+      margin=from+(to-from)*fraction-sign*projection
+      slope=(from-to)/path.step
+    }
+    const intrusion=Math.abs(offset)-margin
+    if(intrusion<=depth)continue
+    const base=baseFrom*(1-fraction)+baseTo*fraction
+    const rise=floor+elevation*pitchLevel+reach*pitchRise-base
+    if(rise<0||rise>top)continue
+    depth=intrusion;tip=point;height=rise;along=forward;across=right
+    taper=slope
   }
   if(!tip)return
-  const across=side*reach,along=-tip.z*pitchCos-(tip.x*rollSin+tip.y*rollCos)*pitchSin
-  const station=along*cosine-across*sine,projection=across*cosine+along*sine
-  const field=sign<0?'wallInsetLeft':'wallInsetRight'
-  const projected=hit.wallOffset!==undefined&&projectedClearance(path,index,ratio,sign,field,station,projection)
-  let margin,taper
-  if(projected){margin=projected.margin;taper=projected.taper}
-  else{
-    const location=index+ratio+station/path.step,knot=Math.floor(location)
-    const width=point=>(point.width??path.track.width)+5.48-(point[field]??0)
-    const from=width(path.get(knot)),to=width(path.get(knot+1))
-    margin=from+(to-from)*(location-knot)-sign*projection
-    taper=(from-to)/path.step
-  }
-  const depth=Math.abs(offset)-margin
-  if(depth<=0)return
   const pace=(player?sim.speed:body.nextSpeed*cosine+body.sideSpeed*sine)-body.yawRate*across
   const drift=(player?sim.lat:body.sideSpeed*cosine-body.nextSpeed*sine)+body.yawRate*along
   const slide=pace*cosine-drift*sine,closing=sign*(pace*sine+drift*cosine)+slide*taper
-  strikeMirror(sim,body.damage,side,depth,closing,slide,along,-pace,height-tip.y)
+  strikeMirror(sim,body.damage,side,depth,closing,slide,along,-pace,height-tip.y,tip)
 }
 
 function mirrorTraffic(sim,rival,vehicle,scale,gap,offset,firstCos,firstSin,nextCos,nextSin,elapsed){
@@ -226,14 +266,14 @@ function mirrorTraffic(sim,rival,vehicle,scale,gap,offset,firstCos,firstSin,next
     const penetration=Math.min(end,flank)
     if(penetration<=depth)continue
     depth=penetration
-    touch={forward,right,along,rise:rise-point.y,normal:end<flank?Math.sign(station):0,side:end<flank?0:Math.sign(lateral)}
+    touch={point,forward,right,along,rise:rise-point.y,normal:end<flank?Math.sign(station):0,side:end<flank?0:Math.sign(lateral)}
   }
   if(!touch)return
   const pace=rival.speed-vehicle.speed+body.yawRate*touch.right-other.yawRate*(touch.right+offset)
   const drift=rival.sideSpeed-vehicle.sideSpeed-body.yawRate*touch.forward+other.yawRate*(touch.forward+gap)
   const localPace=pace*firstCos+drift*firstSin,localDrift=drift*firstCos-pace*firstSin
   const closing=localPace*touch.normal+localDrift*touch.side,slide=localPace*touch.side-localDrift*touch.normal
-  strikeMirror(sim,vehicle.damage,side,depth,closing,slide,touch.along,pace*nextCos+drift*nextSin,touch.rise)
+  strikeMirror(sim,vehicle.damage,side,depth,closing,slide,touch.along,pace*nextCos+drift*nextSin,touch.rise,touch.point)
 }
 
 function rivalWall(sim,rival,moved,dt){
@@ -443,7 +483,7 @@ function panelRise(path,car,point,scale,along,across){
   return contactPlane(path,car,pose,scale,along,across,pose)+pose.heave+pose.pitch*forward+pose.roll*right
 }
 
-function panelSpeed({car,setup},{wheels},{forward,right}){
+export function panelSpeed({car,setup},{wheels},{forward,right}){
   const leftFront=wheels[0].bumpVelocity-wheels[0].velocity
   const rightFront=wheels[1].bumpVelocity-wheels[1].velocity
   const leftRear=wheels[2].bumpVelocity-wheels[2].velocity
@@ -955,11 +995,11 @@ function opponentWheels(sim,rival,dt){
   const intended=rival.road.curve/rival.scale+rival.laneAccel/Math.max(64,speed*speed)
   const lock=steeringLock(car)
   const rearRatio=rearSteerRatio(car,speed)
-  const target=clamp(Math.atan(intended*car.base/(1-rearRatio)),-lock,lock)
+  const target=clamp(Math.atan(frontTangent(car,intended,rearRatio)),-lock,lock)
   const change=(target-rival.steer)*(1-Math.exp(-dt*14))
   const limit=dt*Math.min(2.65,1.07+18/Math.max(6,speed))
   rival.steer+=clamp(change,-limit,limit)
-  const frontTurn=Math.tan(rival.steer),rearTurn=frontTurn*rearRatio
+  const frontTurn=Math.tan(rival.steer),rearTurn=rearTangent(car,frontTurn,rearRatio)
   const curve=(frontTurn-rearTurn)/car.base
   const rearWidth=curve*setup.trackRear/2
   const travelScale=rearTurn?(Math.hypot(1+rearWidth,rearTurn)+Math.hypot(1-rearWidth,rearTurn))/2:1
@@ -1127,6 +1167,7 @@ export class Drive {
     const {side}=pose
     this.launchTime=this.path.track.oval&&this.settings.stability?4.5:0
     this.launchSide=side
+    this.steerTarget=0;this.steerAssist=0
     Object.assign(this,{x:point.x+side*point.rx,z:point.z+side*point.rz,y:point.y-point.bank*side,yaw:point.yaw,side,yawRate:0,speed:0,lat:0,gear:1,shift:0,rev:this.car.cyl?0.114:0,steer:0,accel:0,lateral:0,spin:0,impact:0,slip:0,reverseTime:0,throttle:0,brake:0,curb:0,roll:0,pitch:0,heave:0,sideTransfer:0,longTransfer:0,abs:false,tc:false})
     for(const wheel of this.wheels)Object.assign(wheel,{
       flatAngle:(wheel.flatAngle-wheel.spin)%(2*Math.PI),flatDepth:0,lockWork:0,crossLoad:0,rimStrike:0,rimStrikePeak:0,
@@ -1176,7 +1217,10 @@ export class Drive {
     const {path,car,settings,road:point,progress:start}=this
     this.handTravel=input.hand?1:Number.isFinite(input.handTravel)?clamp(input.handTravel):0
     const waiting=!this.started&&!input.throttle&&!input.brake
-    if(waiting&&!input.steer&&!this.steer)return
+    if(waiting&&!input.steer&&!this.steer){
+      this.steerTarget=0;this.steerAssist=0
+      return
+    }
     const speed=Math.abs(this.speed)
     const off=Math.abs(this.side)>(point.width??path.track.width)
     const mu=car.grip*(settings.wet?0.73:1)*this.surfaceGrip
@@ -1187,7 +1231,10 @@ export class Drive {
     const lock=steeringLock(car)
     const steerMax=direct?lock:Math.min(lock,0.032+car.base*mu*normal/(speed*speed+12)*1.48)
     const assist=waiting?0:launchSteer(this,input,steerMax,dt)
-    const target=clamp((input.steer||0)*steerMax+assist,-steerMax,steerMax)
+    const requested=(input.steer||0)*steerMax
+    const target=clamp(requested+assist,-steerMax,steerMax)
+    this.steerTarget=target
+    this.steerAssist=target-clamp(requested,-steerMax,steerMax)
     const steeringRate=direct?2.65:Math.min(2.65,1.07+18/Math.max(6,speed))
     this.steer=steeringResponse(this.steer,target,dt,steeringRate,1-0.19*speedBlend)
     if(waiting){

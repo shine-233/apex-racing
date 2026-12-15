@@ -33,6 +33,7 @@ const profiles={
   rallyOld:[0.186,0.02,redlineSpeeds([3.18,2.46,1.875,1.473,1.238,1.043],3.75,0.303,7800,220)],
   street:[0.168,0.31,[0.246,0.362,0.501,0.635,0.779,0.94,1.147]],
   pdk:[0.083,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.54,0.353,9000,296)],
+  spyder:[0.081,0.54,redlineSpeeds([3.91,2.29,1.58,1.19,0.97,0.83,0.67],3.09,0.354,9150,345)],
   touringPDK:[0.092,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.19,0.35,9000,318)],
   italia:[0.117,0.41,redlineSpeeds([3.077,2.185,1.626,1.286,1.028,0.839,0.693],5.143,0.345,9000,325)],
   electric:[0,1,[1]],
@@ -42,7 +43,7 @@ const profiles={
 
 const specials={
   0:'volt',3:'mp4',5:'lotus',11:'rotary',12:'classic4',13:'classic4',14:'classic5',
-  23:'single',24:'single',26:'jesko',27:'chiron',30:'single',31:'f1road',33:'pdk',34:'italia',35:'hyper8',
+  23:'single',24:'single',26:'jesko',27:'chiron',29:'spyder',30:'single',31:'f1road',33:'pdk',34:'italia',35:'hyper8',
   36:'double6',37:'auto8',38:'nsxr',39:'mx5',40:'rally5',41:'rally6',42:'quattro',43:'rallyOld',
   46:'blackwing',48:'taycan',55:'civicFL5',57:'street',58:'cvt',59:'cvt',60:'touringPDK',61:'touringPDK'
 }

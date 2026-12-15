@@ -288,9 +288,8 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     studio.background=new THREE.Color(0)
     const {roadPatterns}=window.modules
     const rimModels=[30,30,26,27,29,47].map((id,index)=>vehicle(cars.find(car=>car.id===id),'#303030',index===1))
-    const rimAtlas=window.modules.reflectionHulls(rimModels).uniforms.rimAtlas
-    for(const model of rimModels)dispose(model.root)
-    const rows=16+roadPatterns.length
+    const rimHulls=window.modules.reflectionHulls(rimModels),{rimAtlas}=rimHulls.uniforms
+    const rows=18+roadPatterns.length
     const layerTarget=new THREE.WebGLRenderTarget(2,rows,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
@@ -339,6 +338,22 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
         }
         void main(){
           float wheel=gl_FragCoord.x<1.?0.:2.;
+          if(gl_FragCoord.y>${rows-8}.&&gl_FragCoord.y<${rows-7}.){
+            vec2 tile=vec2(2.+wheel*.5,3.),grid=vec2(4.,6.),radii=vec2(.144,.048);
+            vec2 pixel=wheel==0.?vec2(2.5,32.):vec2(14.5,0.);
+            vec2 offset=(pixel-vec2(48.,16.))*.003;
+            gl_FragColor=vec4(lensCoverage(rimAtlas,tile,grid,offset,radii,.002997),lensCoverage(rimAtlas,tile,grid,offset,radii,.003003),
+                              lensCoverage(rimAtlas,tile,grid,offset,radii,.005997),lensCoverage(rimAtlas,tile,grid,offset,radii,.006003));
+            return;
+          }
+          if(gl_FragCoord.y>${rows-7}.&&gl_FragCoord.y<${rows-6}.){
+            vec2 tile=vec2(.5*wheel,3.),grid=vec2(4.,6.),radii=vec2(.378,.025);
+            float mirror=gl_FragCoord.x<1.?1.:-1.;
+            vec2 strip=vec2(.5*mirror,-.5)*radii,gap=vec2(.5*mirror,.5)*radii;
+            gl_FragColor=vec4(lensCoverage(rimAtlas,tile,grid,strip,radii,.001),lensCoverage(rimAtlas,tile,grid,gap,radii,.001),
+                              lensCoverage(rimAtlas,tile,grid,gap,radii,.0385),lensCoverage(rimAtlas,tile,grid,gap,radii,.08));
+            return;
+          }
           if(gl_FragCoord.y>${rows-1}.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             vec3 axis=vec3(1.,0.,0.),ray=vec3(-side*.8,.6,0.);
@@ -501,13 +516,42 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       result.rainGrooves=Array.from(data.subarray(64,72))
       result.sweptRim=Array.from(data.subarray(72,80))
       result.patterns=roadPatterns.map((layout,index)=>({layout,pixels:Array.from(data.subarray(80+index*8,88+index*8))}))
+      result.lensMip=Array.from(data.subarray(-64,-56))
+      result.tailStrips=Array.from(data.subarray(-56,-48))
       result.loadedTire=Array.from(data.subarray(-48,-40))
       result.floorThickness=Array.from(data.subarray(-40,-32))
       result.forkRim=Array.from(data.subarray(-32,-24))
       result.absolutRim=Array.from(data.subarray(-24,-16))
       result.huayraRim=Array.from(data.subarray(-16,-8))
       result.discDepth=Array.from(data.subarray(-8))
+      const repair=deformation(rimModels[3].body,cars.find(car=>car.id===27))
+      layerTarget.setSize(384,32)
+      layerSheet.material.fragmentShader=`uniform sampler2D rimAtlas;
+        void main(){gl_FragColor=texelFetch(rimAtlas,ivec2(gl_FragCoord.xy)+ivec2(0,992),0).gggg;}`
+      layerSheet.material.needsUpdate=true
+      const readMask=()=>{
+        rimHulls.update(camera,0,renderer)
+        renderer.setRenderTarget(layerTarget)
+        renderer.render(layerScene,camera)
+        const pixels=new Uint8Array(384*32*4),mask=new Uint8Array(384*32)
+        renderer.readRenderTargetPixels(layerTarget,0,0,384,32,pixels)
+        const {data,width}=rimAtlas.value.image
+        for(let index=0;index<mask.length;index++){
+          mask[index]=pixels[index*4]
+          const source=2*((992+Math.floor(index/384))*width+index%384)+1
+          if(mask[index]!==data[source])throw new Error('Stale lens pixel '+index)
+        }
+        return mask
+      }
+      const original=readMask(),version=rimAtlas.value.version
+      const compare=(pixels,front)=>pixels.reduce((count,value,index)=>count+(value!==original[index]&&(index%384>=192)===front),0)
+      repair.dent({total:1,front:.72,left:1,right:0,rear:.72})
+      const bent=readMask()
+      repair.restore()
+      const repaired=readMask()
+      result.lensDamage={tail:compare(bent,false),head:compare(bent,true),restored:compare(repaired,false)+compare(repaired,true),uploads:rimAtlas.value.version-version}
     }finally{
+      for(const model of rimModels)dispose(model.root)
       renderer.setRenderTarget(null)
       layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
       rimAtlas.value.dispose()
@@ -2926,6 +2970,23 @@ async function checkTiming(){
   const curved=Math.fround(front[1].w)
   assert.ok(curved%4096>=2048,'The center of a bowed lens should split the two reflecting planes')
   assert.equal(Math.floor(curved/4096)%64,9,'The inner edge should now be recessed by 45 mm')
+  const insetLens=new THREE.BufferGeometry()
+  insetLens.setAttribute('position',new THREE.Float32BufferAttribute([
+    .53,.60,-2, .83,.60,-2, .83,.68,-2, .53,.68,-2, .68,.64,-.6
+  ],3))
+  insetLens.setIndex([0,1,4, 1,2,4, 2,3,4, 3,0,4])
+  headMesh.geometry=insetLens
+  reflected.update(camera,2)
+  const lensMap=reflected.uniforms.rimAtlas.value.image
+  const occlusion=(column,row)=>lensMap.data[2*((lensMap.height-32+row)*lensMap.width+288+column)+1]
+  for(const row of [8,16,23]){
+    for(const column of [2,23,72,92])assert.equal(occlusion(column,row),0,'Retain the visible edges of a recessed lamp')
+    for(const column of [24,48,71])assert.equal(occlusion(column,row),255,'Clip the center of the lamp at the front depth plane')
+  }
+  headMesh.geometry=headlamp
+  insetLens.dispose()
+  reflected.update(camera,2)
+  assert.equal(Math.fround(front[1].w),curved,'Restore the original bowed headlamp profile after a lens change')
   const tray=reflected.uniforms.vehicleHulls.value[0].floorBox
   assert.equal(tray.w,600+4096*400,'The 40 mm floor must start 60 mm above ground')
   const pristine=tray.clone(),points=underside.attributes.position,original=points.array.slice()
@@ -3648,6 +3709,33 @@ async function checkLamps(){
   const sampleCars=new Set(treadExamples.values())
   let treadsChecked=0,rainTyres=0,trenchEdges=0,largestOffset=0,rimTiles=0,rimRays=0,rimErrors=0
   const spokeSamples=[]
+  let tailMasks=0,tailGaps=0,headMasks=0,headGaps=0
+  function inspectLenses(group,atlas,key,front){
+    const {width,height,data}=atlas.image
+    for(const slot of front?[0,1]:[0,2]){
+      const lamp=group.profiles[slot]
+      const offset=(front?slot+2:slot/2)*96
+      let lit=0,gaps=0
+      for(let row=height-32;row<height;row++)for(let column=0;column<96;column++){
+        const mask=data[2*(row*width+offset+column)+1]
+        if(mask===0)lit++
+        if(mask>127)gaps++
+      }
+      if(lamp.w<=0){
+        assert.equal(lit,96*32,key+' no wheel data should leak into a missing or circular lamp')
+        continue
+      }
+      assert.ok(lit>0,key+' a lens should not be fully masked')
+      if(front){
+        headMasks++
+        if(gaps>0)headGaps++
+      }else{
+        tailMasks++
+        if(gaps>0)tailGaps++
+        if(/Chiron Super Sport|M4 GT3|Jesko Absolut|M3 Competition/.test(key))assert.ok(gaps>100,key+' segmented rear lens should include unlit areas')
+      }
+    }
+  }
   function inspectSpokes(mount,fit,key,atlas,index){
     const axle=mount.children[0],wheel=axle.children.find(part=>part.material?.name==='wheel-alloy')
     const side=Math.sign(mount.position.x),cast=new Raycaster(),hits=[]
@@ -3803,6 +3891,11 @@ async function checkLamps(){
     const sample=()=>[...headLamps(rig.body).lamps,...tailLamps(rig.body).lamps].map(lamp=>lamp.clone())
     rig.root.updateMatrixWorld();rig.animate(0,0,true)
     const pristine=sample(),profile=reflectionHulls([rig])
+    inspectLenses(tailLamps(rig.body),profile.uniforms.rimAtlas.value,key,false)
+    inspectLenses(headLamps(rig.body),profile.uniforms.rimAtlas.value,key,true)
+    const lampAtlas=profile.uniforms.rimAtlas.value.image
+    const lampBytes=lampAtlas.data.subarray(2*lampAtlas.width*(lampAtlas.height-32))
+    const unbent=lampBytes.slice()
     const {headlamps,lamps,headHeight,color,lampHeight}=profile.uniforms.vehicleHulls.value[0]
     const front=car.type!=='F'
     const lampOutput=value=>color.w>1?Math.fround(value)%256/255:value
@@ -4225,6 +4318,7 @@ async function checkLamps(){
       damage.dent(impact)
       const shifted=sample()
       verify(shifted,impact)
+      if(/Chiron Super Sport|M4 GT3|Jesko Absolut|M3 Competition/.test(key))assert.ok(lampBytes.some((value,index)=>index%2048<384&&value!==unbent[index]),key+' bent rear lamp shape')
       if(car.id===45){
         const limit=(Math.floor(Math.fround(lampHeight.y)/256)%2048-128)/512
         assert.notEqual(lampHeight.y,originalRoof,key+' roof profile must respond to deck deformation')
@@ -4240,6 +4334,7 @@ async function checkLamps(){
       if(front)assert.notDeepEqual(shifted.slice(0,2),pristine.slice(0,2),key+' front damage')
       assert.notDeepEqual(shifted.slice(2),pristine.slice(2),key+' rear damage')
       damage.restore();verify(pristine)
+      assert.deepEqual(lampBytes,unbent,key+' repaired lamp shape')
       assert.equal(lampHeight.y,originalRoof,key+' restored center light profile')
       impacts++
     }
@@ -4259,7 +4354,7 @@ async function checkLamps(){
   assert.equal(floorMeshes,models,'Every model should use the floor mesh')
   if(process.argv.includes('--treads'))assert.deepEqual(treads,new Set(treadExamples.keys()),'Every fitted road tread should be sampled')
   if(beamReport.length)console.table(beamReport)
-  console.log({models,headlights,impacts,floorMeshes,floorChecks,roofRays,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,rimTiles,rimRays,rimErrors,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
+  console.log({models,headlights,impacts,floorMeshes,floorChecks,roofRays,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,rimTiles,rimRays,rimErrors,tailMasks,tailGaps,headMasks,headGaps,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
   if(spokeSamples.length)console.table(spokeSamples)
 }
 
@@ -5026,6 +5121,13 @@ async function run(){
       assert.ok(result.archDepth.every((channel,index)=>Math.abs(channel/255-[.325,.375,.436,.375][index%4])<=1/255),'The wheel opening must clip both sides at the inner liner, sill edge and curved crown')
       assert.ok(result.archEdge.every((channel,index)=>Math.abs(channel-[255,255,248,0][index%4])<=1),'Grazing the sill must not open a bright seam inside the wheel arch')
       assert.deepEqual(result.lampRings,[0,255,0,255,0,255,0,255],'Both sides must retain the unlit lamp cores and the gap between rings')
+      assert.ok(result.tailStrips.every((value,index)=>Math.abs(value-[255,36,145,255][index%4])<=1),'Both sides of the Chiron strip should fade from distinct to diffuse')
+      for(const offset of [0,4]){
+        const [fineLow,fineHigh,coarseLow,coarseHigh]=result.lensMip.slice(offset,offset+4)
+        assert.ok(fineLow<40&&coarseLow>fineLow+20,'The Chiron lens edge must span lit and unlit texels')
+        assert.ok(Math.abs(fineLow-fineHigh)<=1&&Math.abs(coarseLow-coarseHigh)<=1,'The reflected headlamp edge should remain continuous across mip levels')
+      }
+      assert.ok(result.lensDamage.tail>50&&result.lensDamage.head>50&&result.lensDamage.restored===0&&result.lensDamage.uploads===0,'Deformed lenses should refresh in place and restore cleanly')
       assert.deepEqual(result.sweptBeams,[255,0,255,0,255,0,255,0],'Headlamp stripes must rise toward their respective outside edges')
       assert.deepEqual(result.tyreRings,[255,0,255,85,255,0,255,85],'13 and 18 inch sidewall stripes should retain their spacing and subpixel coverage')
       assert.ok(result.roadTread.every((value,index)=>Math.abs(value-[168,47,54,0][index%4])<=1),'Asymmetric road grooves must retain individual widths and fade with tyre wear')

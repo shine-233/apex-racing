@@ -17,14 +17,103 @@ function field(seed){
   }
 }
 
-export function skyDome(lowland=false){
-  const noise=field(829),width=3072,height=1536
+function rainClouds(image,width,height,elevation){
+  const noise=field(5207),size=512,mask=size-1
+  const bank=new Float32Array(size*size)
+  for(let row=0;row<size;row++)for(let col=0;col<size;col++){
+    const across=col/size,along=row/size
+    const east=across+.064*noise(across,along,5)
+    const south=along+.051*noise(across,along,7)
+    bank[row*size+col]=.46*noise(east,south,6)+.25*noise(east,south,13)+.145*noise(east,south,27)+
+      .085*noise(east,south,57)+.04*noise(east,south,113)+.02*noise(east,south,231)
+  }
+  function sample(east,south){
+    const col=Math.floor(east),row=Math.floor(south)
+    const left=col&mask,right=(col+1)&mask,top=(row&mask)*size,bottom=((row+1)&mask)*size
+    const horizontal=east-col,vertical=south-row
+    return (bank[top+left]*(1-horizontal)+bank[top+right]*horizontal)*(1-vertical)+
+      (bank[bottom+left]*(1-horizontal)+bank[bottom+right]*horizontal)*vertical
+  }
+  const sunHeight=Math.sin(elevation),sunEast=Math.cos(elevation)
+  const east=new Float32Array(width),south=new Float32Array(width)
+  for(let col=0;col<width;col++){
+    const yaw=((col+.5)/width-.5)*Math.PI*2
+    east[col]=Math.cos(yaw);south[col]=Math.sin(yaw)
+  }
+  const pixels=image.data
+  for(let row=0;row<height/2;row++){
+    const zenith=Math.PI*(row+.5)/height,up=Math.cos(zenith),flat=Math.sin(zenith)
+    const reach=flat/Math.sqrt(up*up+.0016),haze=Math.exp(-up*12)
+    const extinction=.87/(up+.26)
+    for(let col=0;col<width;col++){
+      const across=reach*east[col],along=reach*south[col]
+      const alignment=Math.max(0,sunHeight*up+sunEast*flat*east[col])
+      const glow=alignment**6
+      let transmission=1,light=0
+      for(let layer=0;layer<7;layer++){
+        const distance=18+layer*1.65
+        const cloudEast=188+across*distance+layer*.93,cloudSouth=281+along*distance*.78-layer*.75
+        const density=sample(cloudEast,cloudSouth)-.341-.013*(layer-3)**2
+        if(density<=0)continue
+        const shade=Math.max(0,sample(cloudEast+9,cloudSouth-1)-.36)
+        const illumination=112+layer*12+glow*33-135*shade
+        const absorbed=transmission*(1-Math.exp(-density*extinction))
+        light+=absorbed*illumination
+        transmission-=absorbed
+      }
+      const veil=sample(112+across*7,25+along*6)
+      const horizon=198+13*glow-38*Math.max(0,veil-.51)
+      const luminance=light+transmission*(197+27*glow+40*alignment**92)
+      const value=luminance+(horizon-luminance)*haze
+      const index=(row*width+col)*4
+      pixels[index]=value-12+glow*9
+      pixels[index+1]=value+1
+      pixels[index+2]=value+13-glow*8
+    }
+  }
+}
+
+export function skyDome(lowland=false,wet=false){
+  const width=wet?2048:3072,height=width/2
+  const noise=field(829)
   const elevation=Math.atan2(51,Math.hypot(75,31)),center=Math.round(height*(0.5-elevation/Math.PI))
   const map=texture(width,height,ctx=>{
     const sky=ctx.createLinearGradient(0,0,0,height)
     for(const [position,color] of [[0,'#1c446a'],[0.25,'#47789f'],[0.403,'#7ea7c6'],[0.5,'#c4d0d6'],[0.53,'#697872'],[0.74,'#69695e'],[1,'#323338']])sky.addColorStop(position,color)
     ctx.fillStyle=sky;ctx.fillRect(0,0,width,height)
     const image=ctx.getImageData(0,0,width,height/2)
+    if(wet)rainClouds(image,width,height,elevation)
+    else fairClouds(image,width,height,noise)
+    ctx.putImageData(image,0,0)
+    if(!wet){
+      const glow=ctx.createRadialGradient(width/2,center,2,width/2,center,456)
+      glow.addColorStop(0,'#fffdf1');glow.addColorStop(0.012,'#fffcee');glow.addColorStop(0.073,'#fff6d69b');glow.addColorStop(0.41,'#ffefcb44');glow.addColorStop(1,'#fff8ee00')
+      ctx.fillStyle=glow;ctx.fillRect(width/2-456,center-456,912,912)
+    }
+    const horizon=height/2,top=horizon-16,veil=ctx.getImageData(0,top,width,80)
+    const crests=new Float64Array(width)
+    for(let col=0;col<width;col++){
+      const across=col/width,profile=noise(across,.34,17)*6+noise(across,.19,61)*3+noise(across,.41,171)*1.5
+      crests[col]=horizon-profile*(lowland?.12:1)
+    }
+    for(let row=0;row<veil.height;row++){
+      const level=top+row-horizon,fade=1-T.MathUtils.smoothstep(level,5,60)
+      if(!fade)break
+      for(let col=0;col<width;col++){
+        const index=(row*width+col)*4,crest=crests[col]
+        const opacity=T.MathUtils.smoothstep(row+top,crest-4,crest+7)*fade
+        veil.data[index]+=(161-veil.data[index])*opacity
+        veil.data[index+1]+=(180-veil.data[index+1])*opacity
+        veil.data[index+2]+=(192-veil.data[index+2])*opacity
+      }
+    }
+    ctx.putImageData(veil,0,top)
+  })
+  map.mapping=T.EquirectangularReflectionMapping
+  return map
+}
+
+function fairClouds(image,width,height,noise){
     const horizontal=new Float32Array(width),vertical=new Float32Array(width)
     for(let col=0;col<width;col++){
       const yaw=(col/width-0.5)*Math.PI*2
@@ -54,31 +143,6 @@ export function skyDome(lowland=false){
         image.data[index+2]+=(highlight+9-image.data[index+2])*opacity
       }
     }
-    ctx.putImageData(image,0,0)
-    const glow=ctx.createRadialGradient(width/2,center,2,width/2,center,456)
-    glow.addColorStop(0,'#fffdf1');glow.addColorStop(0.012,'#fffcee');glow.addColorStop(0.073,'#fff6d69b');glow.addColorStop(0.41,'#ffefcb44');glow.addColorStop(1,'#fff8ee00')
-    ctx.fillStyle=glow;ctx.fillRect(width/2-456,center-456,912,912)
-    const horizon=height/2,top=horizon-16,veil=ctx.getImageData(0,top,width,80)
-    const crests=new Float64Array(width)
-    for(let col=0;col<width;col++){
-      const across=col/width,profile=noise(across,.34,17)*6+noise(across,.19,61)*3+noise(across,.41,171)*1.5
-      crests[col]=horizon-profile*(lowland?.12:1)
-    }
-    for(let row=0;row<veil.height;row++){
-      const level=top+row-horizon,fade=1-T.MathUtils.smoothstep(level,5,60)
-      if(!fade)break
-      for(let col=0;col<width;col++){
-        const index=(row*width+col)*4,crest=crests[col]
-        const opacity=T.MathUtils.smoothstep(row+top,crest-4,crest+7)*fade
-        veil.data[index]+=(161-veil.data[index])*opacity
-        veil.data[index+1]+=(180-veil.data[index+1])*opacity
-        veil.data[index+2]+=(192-veil.data[index+2])*opacity
-      }
-    }
-    ctx.putImageData(veil,0,top)
-  })
-  map.mapping=T.EquirectangularReflectionMapping
-  return map
 }
 
 function repeat(map){

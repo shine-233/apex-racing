@@ -5,8 +5,17 @@ import {clamp} from './catalog.js'
 import {abrasiveContact,brakeSteam,coveredSection,damagedFlow,deckPlanes,gravelContact,kerbContact,paverContact,rainfallWind,releaseWater,sampleKerb,sampleSpray,shelter,unpaved,wakeSpread,waterFlux,wheelspin} from './weather-cover.js'
 import {exposedTyre,lampPower,parallelTyre,plankContact,plankCooling,plankSparkOffset,scrapeContact} from './scrape.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
-import {kerbScale,raisedKerb,roadProfile,wheelRoad} from './tyres.js'
+import {kerbScale,raisedKerb,roadProfile,wheelRoad,worldFootprint} from './tyres.js'
 import {roadHeight as surfaceHeight,kerbDivisions,kerbProfile,shoulderLevel,railInset,paddedSpan,pitShoulder,concreteWall,speedwayWall} from './surface.js'
+
+export function effectProfile(probe,path,road,edge,station,across,east,south,axisX,axisZ){
+  let share
+  if(edge>0&&(path.track.id==='US5'||path.track.id==='US9')){
+    const length=Math.hypot(axisX,axisZ)
+    if(length>.0001)share=worldFootprint(path,probe,station,across,road.width,east,south,axisX/length,axisZ/length)
+  }
+  roadProfile(probe,path,road,edge,station,0,across,0,share)
+}
 
 function dynamic(geometry,name,size,count){
   const Attribute=geometry.isInstancedBufferGeometry?T.InstancedBufferAttribute:T.BufferAttribute
@@ -62,9 +71,9 @@ export function roadContact(path,quality){
     }
     const margin=5.52-railInset(point,side)
     const contacts={grass:vertex(shoulderWidth,-.008),outer:vertex(margin,-.016)}
-    if(laguna&&side>0&&point.andrettiEdge){
+    if(laguna&&side>0&&point.apronEdge){
       contacts.apron=vertex(shoulderWidth,-.006)
-      contacts.trap=vertex(point.andrettiEdge,-.008)
+      contacts.trap=vertex(point.apronEdge,-.008)
       contacts.stones=contacts.outer
     }
     if(glen){
@@ -155,7 +164,8 @@ export function roadContact(path,quality){
       const inner=edgeAt(segment)[slot],end=edgeAt((segment+1)%edges.length)[slot]
       const pit=ramped&&pitShoulder(path.track,segment*path.step,side)
       const outer=shoulder(point,inner,side,pit),finish=shoulder(next,end,side,pit)
-      const bankHeight=sample(east,south,inner,outer,end,normal)??sample(east,south,outer,finish,end,normal)
+      const tolerance=laguna&&side>0&&point.apronEdge&&next.apronEdge?1e-6:.001
+      const bankHeight=sample(east,south,inner,outer,end,normal,tolerance)??sample(east,south,outer,finish,end,normal,tolerance)
       if(bankHeight===undefined){
         if(!ramped||pit)continue
         const first=runoff(point,inner,side),last=runoff(next,end,side)
@@ -1848,7 +1858,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     const edge=Math.abs(across)-(road.width??path.track.width)
     if(edge<-wheel.treadWidth*.5){point.trim=0;point.coverage=1;return band==='road'}
     treadProbe.treadWidth=wheel.treadWidth;treadProbe.contactLength=wheel.contactLength
-    roadProfile(treadProbe,path,road,edge,station,0,across)
+    effectProfile(treadProbe,path,road,edge,station,across,point.x,point.z,point.axisX,point.axisZ)
     const coverage=treadCoverage(treadProbe)
     if(!coverage||treadBand(treadProbe)!==band)return false
     point.coverage=coverage
@@ -1861,6 +1871,8 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     point.z=previous.z+(current.z-previous.z)*phase
     point.dx=previous.dx+(current.dx-previous.dx)*phase
     point.dz=previous.dz+(current.dz-previous.dz)*phase
+    point.axisX=previous.axisX+(current.axisX-previous.axisX)*phase
+    point.axisZ=previous.axisZ+(current.axisZ-previous.axisZ)*phase
     point.station=previous.station+(current.station-previous.station)*phase
     point.index=Math.floor(point.station/path.step)
     return treadSurface(point,point.station,wheel,band)
@@ -1925,6 +1937,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     if(distance<.015||distance>=limit||Math.abs(station-inside.station)>=limit*1.6||!Number.isFinite(spin))return
     boundary.x=outside.x;boundary.z=outside.z;boundary.y=outside.y
     boundary.dx=inside.dx;boundary.dy=inside.dy;boundary.dz=inside.dz
+    boundary.axisX=inside.axisX;boundary.axisZ=inside.axisZ
     boundary.grooves=inside.grooves;boundary.grooveBias=inside.grooveBias
     boundary.pressureBias=inside.pressureBias;boundary.strength=inside.strength
     boundary.persistence=inside.persistence;boundary.dirt=inside.dirt
@@ -2228,13 +2241,15 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     const along=state.station+(station-state.station)*progress
     const phase=along/path.step,index=Math.floor(phase),part=phase-index
     const first=path.get(index),next=path.get(index+1)
-    const east=state.contact.x+(position.x-state.contact.x)*progress-first.x-(next.x-first.x)*part
-    const south=state.contact.z+(position.z-state.contact.z)*progress-first.z-(next.z-first.z)*part
-    const across=east*(first.rx+(next.rx-first.rx)*part)+south*(first.rz+(next.rz-first.rz)*part)
+    const east=state.contact.x+(position.x-state.contact.x)*progress
+    const south=state.contact.z+(position.z-state.contact.z)*progress
+    const across=(east-first.x-(next.x-first.x)*part)*(first.rx+(next.rx-first.rx)*part)
+      +(south-first.z-(next.z-first.z)*part)*(first.rz+(next.rz-first.rz)*part)
     const road=wheelRoad(path,first,along,carryProbe)
     const edge=Math.abs(across)-(road.width??path.track.width)
     if(edge<-carryProbe.treadWidth*.5){carryProbe.paverShare=carryProbe.gravelShare=0;return 1}
-    roadProfile(carryProbe,path,road,edge,along,0,across)
+    const axisX=state.patch.x+(patch.x-state.patch.x)*progress,axisZ=state.patch.z+(patch.z-state.patch.z)*progress
+    effectProfile(carryProbe,path,road,edge,along,across,east,south,axisX,axisZ)
     return clamp(1-(carryProbe.looseShare||0))
   }
   function carrySurface(position,state,station,wheel,hardShare,gravelShare){
@@ -2315,7 +2330,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       const road=wheelRoad(path,first,nextStation,carryProbe)
       const distance=Math.abs(across)-(road.width??path.track.width)
       if(distance>0){
-        roadProfile(carryProbe,path,road,distance,nextStation,0,across)
+        effectProfile(carryProbe,path,road,distance,nextStation,across,source.x,source.z,sample.axisX,sample.axisZ)
         if(carryProbe.looseShare>=.5)return false
       }
     }
@@ -2417,7 +2432,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       const surface=wheelRoad(path,first,local,smokeProbe)
       const distance=Math.abs(across)-(surface.width??path.track.width)
       smokeProbe.treadWidth=wheel.treadWidth;smokeProbe.contactLength=sample.contactLength
-      roadProfile(smokeProbe,path,surface,distance,local,0,across)
+      effectProfile(smokeProbe,path,surface,distance,local,across,source.x,source.z,sample.axisX,sample.axisZ)
       if(smokeProbe.looseShare+smokeProbe.paverShare>=.5)return null
     }
     source.y=roadHeight(index,source.x,source.z,source.y+reach*sample.grade)
@@ -2809,28 +2824,36 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if(chipped){state.bursts[paintSlot]=birth;state.strength[paintSlot]=impact}
       }
       state.damageSerial=state.serial;state.panelDamage=body.damage.total
-      if(rub&&Math.abs(rub.sliding)>6){
+      const wallTyreSpeed=rub?Math.max(rub.surfaceSpeed??Math.abs(rub.sliding),rub.frontSurfaceSpeed??0,rub.rearSurfaceSpeed??0):0
+      const wallForward=rub?rub.station*forwardCos+rub.projection*forwardSin:0
+      const wallLateral=rub?rub.projection*forwardCos-rub.station*forwardSin:0
+      const wallTyre=rub&&(rub.frontOffset!==undefined||rub.rearOffset!==undefined||parallelTyre(car,body,wallForward,wallLateral,true)||parallelTyre(car,body,wallForward,wallLateral,false)||exposedTyre(car,body,wallForward,wallLateral))
+      const wallGrindSpeed=wallTyre?wallTyreSpeed:Math.abs(rub?.sliding??0)
+      if(rub&&wallGrindSpeed>6){
         const {sign,projection,station:offset,sliding,pressure}=rub
         const reach=offset*forwardCos+projection*forwardSin,lateral=projection*forwardCos-offset*forwardSin
         const front=parallelTyre(car,body,reach,lateral,true),rear=parallelTyre(car,body,reach,lateral,false)
         const tyre=front||rear||exposedTyre(car,body,reach,lateral)
         const height=tyre?hubHeight(tyre):panelHeight(car,body,reach,lateral,true)
         const location=rub.wallStation??station+offset
-        const frontStation=front?location+wheelStation(car,front,forwardCos):location
-        const rearStation=rear?location+wheelStation(car,rear,forwardCos):location
+        const frontStation=front?(rub.frontOffset!==undefined?station+rub.frontOffset:location+wheelStation(car,front,forwardCos)):location
+        const rearStation=rear?(rub.rearOffset!==undefined?station+rub.rearOffset:location+wheelStation(car,rear,forwardCos)):location
         const rearHeight=rear?hubHeight(rear):height
-        const sameContact=!interrupted&&state.wallSide===sign&&state.tyre===tyre&&state.rear===rear&&state.sliding*sliding>0&&Math.abs(state.wallReach-reach)<.85&&Math.abs(state.wallStation-location)<Math.max(Math.abs(sliding),Math.abs(state.sliding))*dt*1.7+.65
+        const sameDirection=state.sliding*sliding>0||wallTyre&&Math.abs(sliding)<1.2&&Math.abs(state.sliding)<1.2
+        const sameContact=!interrupted&&state.wallSide===sign&&state.tyre===tyre&&state.rear===rear&&sameDirection&&Math.abs(state.wallReach-reach)<.85&&Math.abs(state.wallStation-location)<Math.max(Math.abs(sliding),Math.abs(state.sliding),Math.abs(centerSpeed))*dt*1.7+.65
         const continuous=sameContact&&sinceImpact>=dt
         const softContact=tyre||wallSource(location,sign,height,wallSegment(location,sliding))
         const quench=wet&&!softContact?sparkCooling(body,car,reach,lateral,height,speed):0
-        const rate=clamp((Math.abs(sliding)-6)/38)*pressure*scale*(rival?26:53)*(softContact?.36:1)*(1-.44*quench)
+        const rate=clamp((wallGrindSpeed-6)/38)*pressure*scale*(rival?26:53)*(softContact?.36:1)*(1-.44*quench)
         const amount=continuous?(state.wallRate+rate)*.5*dt:rate*Math.min(dt,sinceImpact,1/120)
         state.grind=(sameContact?state.grind:Math.random())+amount
         while(state.grind>=1){
           state.grind--
           const lag=continuous?waterLag(state.grind/amount,state.wallRate,rate):0
           const cooling=lag?quench+(state.wallCooling-quench)*lag:quench
-          const atRear=rear&&(!front||Math.random()<.5)
+          const frontShare=front?(rub.frontSurfaceSpeed??wallTyreSpeed):0
+          const rearShare=rear?(rub.rearSurfaceSpeed??wallTyreSpeed):0
+          const atRear=rear&&(!front||Math.random()<rearShare/(frontShare+rearShare||1))
           const currentStation=atRear?rearStation:frontStation,currentHeight=atRear?rearHeight:height
           const contactStation=lag?currentStation+((atRear?state.rearStation:state.frontStation)-currentStation)*lag:currentStation
           const sourceHeight=lag?currentHeight+((atRear?state.rearHeight:state.wallHeight)-currentHeight)*lag:currentHeight
@@ -3038,6 +3061,8 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const contact=Math.sqrt(clamp(wheel.load/wheel.staticLoad,0,1.44))
         const forward=(wheel.front?1:-1)*car.base/2
         const position=state.next,previous=state.previous
+        const headingEast=east*steerCos+west*steerSin,headingWest=west*steerCos-east*steerSin
+        position.axisX=headingWest;position.axisZ=headingEast
         const deltaX=forward*east+offset*west,deltaZ=-forward*west+offset*east
         const across=forward*forwardSin+offset*forwardCos
         const contactStation=station+forward*forwardCos-offset*forwardSin
@@ -3171,7 +3196,6 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           state.rolling=false;state.vapor=state.mud=state.grit=0
           continue
         }
-        const headingEast=east*steerCos+west*steerSin,headingWest=west*steerCos-east*steerSin
         const rollingSlope=forwardSlope*steerCos+sideSlope*steerSin
         const crossSlope=sideSlope*steerCos-forwardSlope*steerSin
         const rimSpeed=wheel.rimSpeed??rollingSpeed,hubSpeed=wheel.hubSpeed??rollingSpeed

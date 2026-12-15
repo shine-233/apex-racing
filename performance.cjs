@@ -202,6 +202,54 @@ for(const id of [3,5]){
 }
 if(process.argv.includes('--classic-formula'))process.exit()
 
+let rallyBoostSamples=0
+for(const frequency of [60,120,240])for(const [gear,speed] of [[1,0],[1,6],[2,15],[3,19],[3,28],[4,34],[5,48]]){
+  const dt=1/frequency
+  const demand=(soc,boost)=>{
+    const sim=new Drive(path,cars[40],{stability:true})
+    Object.assign(sim,{speed,gear,throttle:1,rev:Math.max(0.528,speed*3.6/(sim.setup.gears[gear-1]*sim.car.limit)),boost,manualHold:1})
+    const {energy}=sim
+    energy.soc=soc
+    const force=powertrain(sim,dt,1,false)
+    const motor=force*energy.share
+    const expected=soc?0.947*Math.min(180*9/0.325,100000/speed):0
+    assert(Math.abs(motor-expected)<1e-6)
+    contactPatch(sim,dt,point(0),force,0)
+    assert(Math.abs(energy.motorTorque[0])<=180*9*0.947+1e-6)
+    assert(Math.abs((soc-energy.soc)*energy.capacity-energy.driveKW*1000*dt)<1e-6)
+    rallyBoostSamples++
+    return force
+  }
+  const cold=demand(0.7,0),spooled=demand(0.7,1)
+  const empty=demand(0,0),engine=demand(0,1)
+  assert(cold>empty&&spooled>cold&&engine>empty)
+  assert(Math.abs((spooled-engine)-(cold-empty))<1e-6)
+}
+console.log(`GR Yaris Rally1 ${rallyBoostSamples} samples kept motor torque independent of turbo pressure and capped at 180 Nm / 100 kW`)
+
+let shiftSamples=0
+for(const frequency of [60,120,240])for(const wet of [false,true])for(const stability of [false,true]){
+  const sim=new Drive(path,cars[40],{wet,stability})
+  const {energy,setup}=sim
+  const shifts=new Set()
+  for(let frame=0;frame<frequency*12;frame++){
+    const before=energy.soc
+    sim.tick(1/frequency,full)
+    const limit=sim.shift>0?setup.shiftTorque:1
+    const motor=energy.driveKW*1000*0.947*0.93
+    assert(motor<=94700*limit+1e-6)
+    assert(energy.motorTorque[0]<=180*9*0.947*limit+1e-6)
+    assert(Math.abs((before-energy.soc)*energy.capacity-energy.driveKW*1000/frequency)<1e-6)
+    if(sim.shift>0){
+      assert(motor>0)
+      shifts.add(sim.gear)
+      shiftSamples++
+    }
+  }
+  assert.deepEqual([...shifts],[2,3,4,5])
+}
+console.log(`GR Yaris Rally1 ${shiftSamples} upshift frames respected motor torque and power limits including wet wheelspin`)
+
 for(const frequency of [60,120,240])for(const wet of [false,true]){
   const dt=1/frequency
   const sim=new Drive(path,cars[40],{stability:true,wet})
@@ -350,6 +398,92 @@ for(const car of cars){
   }
 }
 console.log(`${motorTrials} motor isolation trials kept independent regeneration and friction heat at unloaded motors`)
+let dragSamples=0
+for(const car of cars)for(const frequency of [60,120,240]){
+  const sim=new Drive(path,car,{stability:true})
+  const {energy,wheels}=sim
+  if(energy?.type!=='ERS')continue
+  const dt=1/frequency
+  for(const speed of [18,38,55])for(const charge of [0,0.5,1]){
+    let coast=false,drive=false
+    for(let step=0;step<=80;step++){
+      const throttle=step/200
+      Object.assign(sim,{speed,gear:sim.setup.gears.length,throttle,rev:0.6,boost:1,manualHold:1})
+      energy.soc=charge
+      const force=powertrain(sim,dt,throttle,false)
+      contactPatch(sim,dt,point(0),force,0)
+      assert.equal(energy.regenKW,0)
+      assert(energy.motorTorque.every(value=>value>=0))
+      if(force<=0){
+        assert.equal(energy.share,0)
+        assert.equal(energy.frontSplit,energy.road?.shared?0.5:0)
+        assert.equal(energy.driveKW,0)
+        assert(energy.motorTorque.every(value=>value===0))
+        if(!energy.road?.shared)assert(wheels.slice(0,2).every(wheel=>wheel.shaftForce===0))
+        coast=true
+      }else drive=true
+      dragSamples++
+    }
+    assert(coast&&drive,`${car.name} ${speed} m/s ${charge} SOC coast transition`)
+  }
+}
+console.log(`${dragSamples} hybrid pedal samples isolated engine drag from motor torque and electrical recovery`)
+let coastFrames=0
+for(const id of [32,47,48,49,50,51])for(const frequency of [60,120,240])for(const wet of [false,true]){
+  const sim=new Drive(path,cars[id],{wet,stability:true})
+  Object.assign(sim,{speed:24,gear:1,rev:0.73})
+  const {energy,wheels}=sim
+  energy.soc=0.5
+  const dt=1/frequency
+  let previous=-Infinity,previousPower=-Infinity
+  for(let step=0;step<=300;step++){
+    sim.throttle=step/1000
+    const charge=energy.soc
+    const drive=powertrain(sim,dt,sim.throttle,false)
+    const net=drive-energy.coast
+    contactPatch(sim,dt,point(0),drive,0)
+    const battery=energy.driveKW-energy.regenKW
+    assert(Math.abs((charge-energy.soc)*energy.capacity-battery*1000*dt)<1e-6)
+    assert(net<0?energy.driveKW===0&&energy.regenKW>0:energy.regenKW===0&&energy.driveKW>0)
+    assert(sim.accel>previous&&battery>previousPower,`${sim.car.name} pedal ${step} ${sim.accel} ${battery}`)
+    previous=sim.accel;previousPower=battery
+    if(net>=0)assert(wheels.every(wheel=>wheel.brakeHeat===0))
+    coastFrames++
+  }
+}
+console.log(`${coastFrames} dry and wet electric pedal samples passed continuous transition from lift regeneration to drive`)
+let blendFrames=0
+for(const id of [32,47,48,49,50,51])for(const frequency of [60,120,240])for(const speed of [0.2,1.1,3,24,-12]){
+  const dt=1/frequency
+  const sample=(charge,temperature,rotor,brake=0)=>{
+    const sim=new Drive(path,cars[id],{stability:true})
+    sim.speed=speed
+    const {energy,wheels}=sim
+    Object.assign(energy,{soc:charge,temperature})
+    for(const wheel of wheels)if(wheel.side<0)Object.assign(wheel,rotor)
+    contactPatch(sim,dt,point(0),powertrain(sim,dt,0,false),brake)
+    const heat=wheels.reduce((sum,wheel)=>sum+wheel.brakeHeat,0)
+    const mechanical=wheels.reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0)
+    assert.equal(energy.driveKW,0)
+    assert(Math.abs((energy.soc-charge)*energy.capacity-energy.regenKW*1000*dt)<1e-6)
+    assert(Math.abs(mechanical*0.81-energy.regenKW*1000)<1e-6)
+    assert.equal(mechanical>0,charge<1&&temperature<62&&Math.abs(speed)>1.1)
+    assert(speed*sim.accel<0)
+    blendFrames++
+    return {accel:sim.accel,yaw:sim.yawRate,heat,work:heat+mechanical}
+  }
+  const baseline=sample(0.5,32,{})
+  for(const rotor of [{brakeTemp:1000},{rotorFilm:0.8}]){
+    for(const [charge,temperature] of [[0.5,32],[0.999,32],[1,32],[0.5,61.9],[0.5,62]]){
+      const coast=sample(charge,temperature,rotor)
+      assert(Math.abs(coast.yaw)<1e-10&&Math.abs(coast.accel-baseline.accel)<1e-10)
+      assert(Math.abs(coast.work-baseline.work)<1e-6&&coast.heat>=baseline.heat-1e-6)
+    }
+    const pedal=sample(1,32,rotor,0.15)
+    assert(Math.abs(pedal.yaw)>1e-9&&Math.abs(pedal.accel)>Math.abs(baseline.accel))
+  }
+}
+console.log(`${blendFrames} electric lift and brake trials covered reverse, low speed, full charge, battery heat, disc fade and water film`)
 if(process.argv.includes('--motor-isolation'))process.exit()
 
 function rallyDrive(id){
@@ -358,6 +492,19 @@ function rallyDrive(id){
   const {setup,wheels}=sim
   const nominal=id===43?0.45:0.5
   assert.equal(setup.gears.length,id===40?5:6)
+  const [section,tread,radius,track]={
+    40:[0.225,0.21,0.325,1.59],
+    41:[0.225,0.21,0.325,sim.car.width-0.275],
+    42:[0.256,0.225,0.3305,1.554],
+    43:[0.25,0.23,0.31,1.47]
+  }[id]
+  for(const wheel of wheels){
+    assert.equal(wheel.tyreWidth,section)
+    assert.equal(wheel.treadWidth,tread)
+    assert.equal(wheel.radius,radius)
+    assert.equal(Math.abs(wheel.offset)*2,track)
+    assert(Math.abs(wheel.contactLength*tread*0.84-wheel.contactArea)<1e-10)
+  }
   assert.equal(frontDrive(sim),nominal)
   const [frontLeft,frontRight,rearLeft,rearRight]=wheels
   sim.speed=4
@@ -383,6 +530,14 @@ function rallyDrive(id){
     assert(driveSplit(setup,{...left,capacity:0},right)<0.5)
     assert(driveSplit(setup,{...left,capacity:0},{...right,overspeed:9})<0.5)
     assert.equal(driveSplit(setup,{...left,capacity:0},{...right,capacity:0}),0.5)
+    for(const state of [{load:0},{handLocked:true},{capacity:0}]){
+      const free={...left,...state,overspeed:0,slipRatio:0}
+      const stale={...free,overspeed:8,slipRatio:0.65}
+      assert.equal(driveSplit(setup,free,right),driveSplit(setup,stale,right))
+      const baseline={...sim,wheels:wheels.map(wheel=>wheel===left?free:wheel)}
+      const transient={...sim,wheels:wheels.map(wheel=>wheel===left?stale:wheel)}
+      assert.equal(frontDrive(baseline),frontDrive(transient))
+    }
   }
   rearLeft.overspeed=rearRight.overspeed=5
   const launch=frontDrive(sim)
@@ -447,9 +602,18 @@ function rallyWheelSpeed(id,frequency){
 
 function rallyPower(frequency){
   const retained=[]
-  for(const [id,peakRpm,torque,powerRpm] of [[41,4000,520,5500],[42,5500,535,8000],[43,3500,450,5500]]){
+  for(const [id,mass,peakRpm,torque,powerRpm,kw] of [[41,1230,4000,520,5500,224],[42,1090,5500,535,8000,375],[43,1100,4000,535,7000,246]]){
     const car=cars[id],sim=new Drive(path,car,{stability:false})
-    const {gears,efficiency}=sim.setup
+    const {gears,efficiency,torque:curve}=sim.setup
+    assert.equal(car.mass,mass)
+    assert.equal(Math.max(...curve.map(point=>point[1])),torque)
+    for(let index=1;index<curve.length;index++){
+      const [start,low]=curve[index-1],[end,high]=curve[index]
+      const slope=(high-low)/(end-start)
+      const peak=slope<0?Math.min(end,Math.max(start,(start-low/slope)/2)):end
+      const watts=peak*(low+(peak-start)*slope)*Math.PI/30
+      assert(watts<=(car.hp+0.2)*735.5,`${car.name} exceeds rated power at ${peak} rpm`)
+    }
     if(id===43){
       const ratios=[3.18,2.46,1.875,1.473,1.238,1.043]
       gears.forEach((gear,index)=>assert(Math.abs(gear*ratios[index]-gears[0]*ratios[0])<1e-10))
@@ -469,6 +633,7 @@ function rallyPower(frequency){
     assert(Math.abs(measured-torque)<0.2)
     const power=steady(powerRpm)*sim.speed
     assert(Math.abs(power/735.5-car.hp)<0.2)
+    assert.equal(Math.round(power/1000),kw)
     for(let frame=0;frame<frequency;frame++)powertrain(sim,1/frequency,0,false)
     retained.push(sim.boost)
   }
@@ -596,7 +761,7 @@ for(const trackId of ['US9','DE2']){
   }
 }
 console.log('32 wet and dry rally gravel loads matched at Laguna Seca T8, T8A, T11 and Nordschleife Aremberg')
-for(const [id,front,rear] of [[40,370,330],[41,368,310],[42,310,290],[43,332,282]]){
+for(const [id,front,rear] of [[40,370,330],[41,368,310],[42,310,290],[43,355,313]]){
   const temperatures=[]
   for(const frequency of [60,120,240]){
     const sim=new Drive(path,cars[id],{wet:false,stability:true})
@@ -747,7 +912,10 @@ for(const car of cars){
     const curve=sim.setup.torque
     assert(curve.every(([rpm,torque],index)=>torque>0&&(!index||rpm>curve[index-1][0])))
     assert.equal(curve.at(-1)[0],car.rpm)
-    const peak=Math.max(...curve.map(([rpm,torque])=>rpm*torque*Math.PI/30/735.5))
+    const engine=Math.max(...curve.map(([rpm,torque])=>rpm*torque*Math.PI/30))
+    const electric=sim.energy?.road?.shared?sim.energy.peak:0
+    if(electric)assert(Math.abs(engine-sim.energy.road.enginePeak)<100)
+    const peak=(engine+electric)/735.5
     assert(Math.abs(peak/car.hp-1)<0.025,`${car.name} peak torque curve outside nominal power ${peak}`)
   }
   transmissions.add(gearbox)

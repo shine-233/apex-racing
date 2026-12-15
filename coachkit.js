@@ -573,12 +573,14 @@ export function roadHandle(config,{grid,trim,grate,inlet},wall,side,start,level,
   for(let ridge=0;ridge<3;ridge++)trim(grate,0.00068,along=>grip(0.697+0.017*ridge,0.924+0.155*along),7)
 }
 export const steel=(color,metalness=0.45,roughness=0.275)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
-export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,paint,accent,ribs}){
+export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,paint,accent,ribs,bonnet=false}){
   const {grid,trim,inlet,carbon,grate}=kit
-  const surface=(across,along,lift)=>roof(across<0?-1:1,start+length*along,Math.abs(across)*width*(1-taper*along),lift)
+  const name=bonnet?'hood-scoop':'roof-scoop'
+  const surface=(across,along,lift)=>roof(across<0?-1:1,start+length*along+(bonnet?.019*across**6:0),Math.abs(across)*width*(1-taper*along),lift)
   const cover=(across,along)=>{
     const dome=Math.sqrt(Math.max(0,1-.971*Math.abs(across)**power))
-    return surface(across,along,(.004+height*dome)*(1-along**1.45)**1.31-.002*along)
+    const taper=bonnet?(1-along)**1.21:(1-along**1.45)**1.31
+    return surface(across,along,(.004+height*dome)*taper-.002*along)
   }
   const mouth=(across,rise)=>blend(surface(across,0,-.003),cover(across,0),rise)
   const port=(along,up,reach)=>{
@@ -590,12 +592,15 @@ export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,pai
   }
   const piece=(label,material,columns,rows,sample)=>{
     const mesh=grid(material,columns,rows,sample)
-    mesh.name='roof-scoop'
+    if(!mesh)return
+    mesh.name=name
     mesh.userData.part=label
   }
   const cols=48,rows=12,depth=27
   piece('cover',paint,cols,depth,(along,ratio)=>cover(2*along-1,ratio))
-  piece('screen',low?inlet:honeycomb(116),cols,rows,(along,ratio)=>port(along,ratio,1))
+  const screen=low?inlet:honeycomb(bonnet?81:116)
+  if(bonnet)screen.userData.panelFollower=true
+  piece('screen',screen,cols,rows,(along,ratio)=>port(along,ratio,1))
   for(const edge of [0,1]){
     const side=2*edge-1
     piece('cheek',paint,depth,rows,(along,ratio)=>{
@@ -617,12 +622,42 @@ export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,pai
       }
       panel('lip',accent,lip)
       panel('wall',carbon,inner)
-      if(!low)trim(grate,.0013,along=>inner(along,.025),vertical?rows:cols).name='roof-scoop'
+      if(!low)trim(grate,.0013,along=>inner(along,.025),vertical?rows:cols).name=name
     }
   }
   if(!low)for(const rib of ribs){
     piece('rib',grate,6,rows,(along,ratio)=>port(rib,ratio,along))
-    trim(carbon,.0018,ratio=>port(rib,ratio,0),rows).name='roof-scoop'
+    trim(carbon,.0018,ratio=>port(rib,ratio,0),rows).name=name
+  }
+}
+
+export function lampHousing(tools,name,cols,rows,material,lamp,seat,{round=false,joined=false,bead=.004,frame=tools.carbon}={}){
+  const {grid,carbon,trim}=tools
+  grid(material,cols,rows,lamp).name=name+'-lens'
+  for(const edge of [0,1])for(const vertical of [false,true]){
+    if(round&&(!edge||vertical)||joined&&vertical&&!edge)continue
+    const enclosure=(along,reach)=>{
+      const across=vertical?edge:along,up=vertical?along:edge
+      return blend(seat(across,up),lamp(across,up),reach)
+    }
+    const wall=vertical?grid(carbon,4,rows,(reach,along)=>enclosure(along,reach)):grid(carbon,cols,4,enclosure)
+    wall.name=name+'-wall'
+    trim(frame,bead,along=>enclosure(along,1),vertical?rows:cols)
+  }
+}
+
+export function sideDuct(tools,prefix,cols,rows,screen,mouth,shoulder,finish){
+  const {grid,trim,carbon}=tools
+  grid(screen,cols,rows,(along,ratio)=>mouth(along,ratio,0)).name=prefix+'screen'
+  for(const edge of [0,1])for(const vertical of [false,true]){
+    const lining=(along,ratio)=>vertical?mouth(edge,along,ratio):mouth(along,edge,ratio)
+    const panel=(name,material,shape)=>{
+      const part=vertical?grid(material,5,rows,(ratio,along)=>shape(along,ratio)):grid(material,cols,5,shape)
+      part.name=prefix+name
+    }
+    panel('lining',carbon,lining)
+    panel('flare',finish(edge,vertical),(along,ratio)=>shoulder(lining(along,1),edge,vertical,along,ratio))
+    trim(carbon,.005,along=>lining(along,1),vertical?rows:cols).name=prefix+'bead'
   }
 }
 
@@ -710,9 +745,10 @@ export function coachTools({parent,silver,low}){
     for(let col=1;col<cols;col++)trim(grate,0.0017,ratio=>project(col/cols,ratio,0.002),6)
     for(let row=1;row<rows;row++)trim(grate,0.0018,along=>project(along,row/rows,0.002),12)
   }
-  function headlamp(project,light,period=false){
+  function headlamp(project,light,period=false,depth=0){
     const rim=period?0.007:0.004
     grid(inlet,38,5,project)
+    if(depth)grid(carbon,38,3,(around,ratio)=>project(around,1,-depth*ratio)).name='headlamp-collar'
     trim(silver,rim,around=>project(around,1),39)
     if(low){
       grid(light,24,4,(around,ratio)=>project(around,ratio*0.718,rim))
@@ -884,7 +920,7 @@ export function coachkit(config,options){
   const {nose,tail,axle,widthAt,sweep,deck,cap}=coachCap(car,options,radius)
   if(!config.low)parent.userData.bonnet={nose,cap,opening}
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>2.5)
-  const frontInside=car.id===14?0.437:0.456
+  const frontInside=car.id===14||car.id===43?0.437:0.456
   if(chassis){chassis.scale.z=0.906;chassis.scale.x=2*frontInside/chassis.geometry.parameters.width;chassis.position.y=floor+0.015}
   const tools=coachTools(config),{carbon,inlet,grid,trim,path,oval}=tools
   const wallWidth=(depth,level)=>{
@@ -906,7 +942,9 @@ export function coachkit(config,options){
   }
   for(const end of [-1,1]){
     const depth=end<0?nose:tail
-    grid(paint,102,42,(along,ratio)=>face(end,along*2-1,mix(floor,deck(depth,Math.abs(2*along-1)),ratio)))
+    const panel=grid(paint,102,42,(along,ratio)=>face(end,along*2-1,mix(floor,deck(depth,Math.abs(2*along-1)),ratio)))
+    if(end===1&&car.type==='G')panel.name='gt-valance'
+    if(car.type==='R')panel.name=end===1?'rally-valance':'rally-nose'
     const lip=(along,ratio)=>{
       const across=along*2-1,point=face(end,across,floor,0.042-0.152*ratio)
       point[0]+=0.054*across;point[1]+=0.015*ratio-0.015;return point
@@ -914,7 +952,7 @@ export function coachkit(config,options){
     grid(carbon,74,4,lip);trim(carbon,0.017,along=>lip(along,0),62)
   }
   const shoulderRise={
-    0:[9,22],12:[9],24:[18],25:[18],26:[18],27:[29],30:[14],37:[22],39:[12],40:[33],41:[18],42:[28,5],
+    0:[9,22],12:[9],24:[18],25:[18],26:[18],27:[29],30:[14],37:[22],39:[12],40:[33],41:[18],42:[35,5],
     43:[9,6],46:[22],48:[15],50:[45,10],51:[31],52:[43],53:[34],54:[19],55:[34,5],58:[11],59:[6]
   }[car.id]
   const arches=[-1,1].map((end,index)=>{
@@ -937,10 +975,11 @@ export function coachkit(config,options){
         options.doorPanel({side,start,end,deck,wall,floor,grid})
         continue
       }
-      grid(paint,Math.ceil((end-start)*48),30,(along,ratio)=>{
+      const panel=grid(paint,Math.ceil((end-start)*48),30,(along,ratio)=>{
         const depth=mix(start,end,along)
         return wall(side,depth,mix(deck(depth,1),floor,ratio))
       })
+      if(start===nose&&car.type==='G')panel.name='gt-dive-mount'
     }
     for(const {center,level,size,relief,spread} of arches){
       const inside=center<0?frontInside:0.456

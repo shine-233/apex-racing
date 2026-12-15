@@ -7,7 +7,7 @@ import {brakingEfficiency} from './brakes.js'
 import {powerStorage,resetPower,powerLap,accountPower,rivalPower} from './energy.js'
 import {gridPosition} from './grid-position.js'
 import {contactPlane} from './road-frame.js'
-import {exposedTyre,wallTyre} from './wheel-contact.js'
+import {exposedTyre,wallTyre,tyreProjection} from './wheel-contact.js'
 
 const gapOnTrack=(distance,length)=>distance-Math.round(distance/length)*length
 const laneScale=(curve,side)=>clamp(1-curve*side,0.55,1.45)
@@ -306,12 +306,8 @@ function tyreContact(car,hit,opposite,wheels,alignment,gap,across){
   const side=opposite.right<0?0:1,axle=car.base*.5
   const pose=opposite.pose,heading=pose.heading-hit.pose.heading
   const skew=Math.sin(heading)
-  const grade=pose.grade-hit.pose.grade,bank=pose.bank-hit.pose.bank
   const cosine=Math.cos(hit.pose.heading),sine=Math.sin(hit.pose.heading)
-  const slope=grade*cosine+bank*sine-hit.pose.pitch
-  const tilt=bank*cosine-grade*sine-hit.pose.roll
-  const along=gap*cosine+across*sine
-  const lateralGap=across*cosine-gap*sine-hit.right
+  const project=tyreProjection(opposite,hit,gap*cosine+across*sine,across*cosine-gap*sine)
   let strongest=0
   for(const index of [side,side+2]){
     const wheel=wheels[index],radius=wheel.radius
@@ -319,28 +315,26 @@ function tyreContact(car,hit,opposite,wheels,alignment,gap,across){
     if(!radius||!wheel.rollingRadius||spin<2&&car.type!=='F')continue
     const offset=wheel.front?axle:-axle
     const steer=heading+wheel.steer
-    const foreBias=wheel.side*Math.sin(steer),camber=Math.sin(wheel.camber)
-    const upBias=clamp(camber-wheel.side*tilt*Math.cos(steer),-1,1)
+    const forwardAxis=wheel.side*Math.sin(steer)
     const shoulder=wheel.tyreWidth*.5*Math.cos(wheel.camber)
-    const center=along+offset*alignment-wheel.offset*skew-shoulder*foreBias
+    const deck=clamp(pose.deckTwist*wheel.offset*(wheel.front?1:-1),-.085,.085)
+    const {axis,hub}=project(wheel,offset,wheel.rollingRadius+wheel.bump+deck)
+    const foreBias=-axis.forward,upBias=-axis.up
+    const center=hub.forward+axis.forward*wheel.tyreWidth*.5
     const clearance=car.length*.5-Math.abs(center)
     if(clearance<radius*.5)continue
-    const deck=clamp(pose.deckTwist*wheel.offset*(wheel.front?1:-1),-.085,.085)
-    const shoulderHeight=wheel.rollingRadius+wheel.bump+deck-wheel.tyreWidth*.5*camber
-    const lateral=lateralGap+wheel.offset*alignment+offset*skew-shoulderHeight*tilt
-    const reach=shoulder*Math.cos(steer)+.88*radius*Math.hypot(foreBias,upBias)
-    const inset=-wheel.side*lateral-reach
+    const contactDepth=wheel.side*(hub.right+axis.right*wheel.tyreWidth*.5-hit.right)
+    const inset=-contactDepth-.88*radius*Math.hypot(foreBias,upBias)
     const travel=center-hit.forward
-    const arm=(offset-opposite.forward)*alignment-(wheel.offset-opposite.right)*skew-shoulder*foreBias
+    const arm=(offset-opposite.forward)*alignment-(wheel.offset-opposite.right)*skew-shoulder*forwardAxis
     const closing=wheel.side*(hit.slideRight+pose.yawRate*arm-hit.pose.yawRate*travel)
     if(car.type==='F'&&inset<.09&&closing>0)hit.tyreFirst=opposite.tyreFirst=true
     if(spin<2||Math.abs(Math.abs(center)-axle)<radius*1.24)continue
     const pressure=clamp((closing-1.85)/6)*clamp((.09-inset)/.065)*clamp((spin-2)/17)
     const coverage=pressure*clamp(clearance/radius)
     if(coverage<=strongest)continue
-    const depth=clamp(.045+clamp((closing-1.85)*.019,0,.138)+wheel.side*lateral+shoulder*Math.cos(steer),-.12,.23)
-    const lift=pose.heave+pose.pitch*opposite.forward+pose.roll*opposite.right
-    const height=shoulderHeight-lift+2*hit.paintRise+travel*slope
+    const depth=clamp(.045+clamp((closing-1.85)*.019,0,.138)+contactDepth,-.12,.23)
+    const height=hub.up+axis.up*wheel.tyreWidth*.5
     const lateralArm=(offset-opposite.forward)*skew+(wheel.offset-opposite.right)*alignment+wheel.side*shoulder*Math.cos(steer)
     const sweep=clamp((hit.slideForward-pose.yawRate*lateralArm)*.012,-.085,.085)
     const dirt=clamp(wheel.dirt),water=clamp(wheel.water*1.4)

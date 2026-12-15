@@ -27,6 +27,18 @@ function survey(path,spacing,reach){
   const near=new PointIndex(total).fill(-1),ceiling=new Float32Array(total).fill(Infinity),distances=new Float32Array(total).fill(Infinity)
   for(let index=0;index<points.length;index++){
     const point=points[index],col=Math.round((point.x-left)/spacing),row=Math.round((point.z-top)/spacing)
+    if(path.track.id==='US5'&&point.railInsetLeft< -21){
+      const edge=point.width+5.52-point.railInsetLeft
+      const floor=Math.min(point.y,roadHeight(point,-edge,path.track.width+5.52))-2.2
+      for(let offset=30;offset<=edge+spacing;offset+=spacing){
+        const across=Math.round((point.x-point.rx*offset-left)/spacing)
+        const down=Math.round((point.z-point.rz*offset-top)/spacing)
+        for(let column=across-1;column<=across+1;column++)for(let line=down-1;line<=down+1;line++){
+          const site=line*width+column
+          ceiling[site]=Math.min(ceiling[site],floor)
+        }
+      }
+    }
     const lowEdge=point.y-Math.abs(point.bank??0)*((point.width??path.track.width)+5.52)-3.5
     const radius=Math.ceil(48/spacing)+1
     for(let down=row-radius;down<=row+radius;down++)for(let across=col-radius;across<=col+radius;across++){
@@ -3472,7 +3484,7 @@ function hills(scene,path,settings,noise,group){
       sea.material.addEventListener('dispose',()=>field.dispose())
       terrainField={field,shoreline,wetland:!!ponds,projection:new T.Vector4(basin.left-basin.spacing*.5,basin.top-basin.spacing*.5,1/(basin.spacing*basin.width),1/(basin.spacing*basin.height))}
     }
-    const crossFlow=settings.quality>0.8?crossRipples(sea.material,district,!!harborSite.shoals,settings.wet,landmark,terrainField):null
+    const crossFlow=settings.quality>0.8?crossRipples(sea.material,district,!!harborSite.shoals,settings.wet,landmark,terrainField,monaco):null
     scene.add(sea)
     const wind=Math.max(.01,Math.hypot(rainfallWind.east,rainfallWind.south))
     const windEast=rainfallWind.east/wind,windSouth=rainfallWind.south/wind
@@ -4593,12 +4605,12 @@ function shoreBreak(shader){
     #include <opaque_fragment>`)
 }
 
-function waterDrops(){
-  return `
-    vec2 rainCoords=harborPosition*1.63;
+function waterDrops(monaco){
+  const drops=coords=>`{
+    vec2 rainCoords=${coords};
+    ${monaco?'rainCoords+=.23*sin(rainCoords.yx*vec2(.54,.81)+vec2(.47,-.22));':''}
     vec2 rainFootprint=fwidth(rainCoords);
-    float detail=1.-smoothstep(.061,.36,max(rainFootprint.x,rainFootprint.y));
-    float ringHeight=0.;
+    float detail=1.-smoothstep(${monaco?'.018,.096':'.061,.36'},max(rainFootprint.x,rainFootprint.y));
     if(detail>.002){
       vec2 cell=floor(rainCoords);
       vec3 seed=fract(cell.xyx*vec3(.1031,.11369,.13787));
@@ -4606,39 +4618,77 @@ function waterDrops(){
       vec3 phase=fract((seed.xxy+seed.yzz)*seed.zyx);
       float cycle=harborDrift.z*(1.32+.68*phase.x)+phase.z;
       float age=fract(cycle);
-      vec2 center=.34+.32*fract(phase.xy+floor(cycle)*vec2(.61803,.41421));
+      vec2 center=${monaco?'.245+.51':'.34+.32'}*fract(phase.xy+floor(cycle)*vec2(.61803,.41421));
       vec2 offset=fract(rainCoords)-center;
       vec2 windDrift=vec2(${rainfallWind.east.toFixed(5)},${rainfallWind.south.toFixed(5)})*age*.029;
       float radius=length(offset-windDrift);
-      float shift=radius-age*.285;
+      float shift=radius-age*${monaco?'(.139+.074*phase.y)':'.285'};
       float strength=smoothstep(0.,.12,age)*(1.-smoothstep(.44,1.,age));
       float envelope=1.-smoothstep(.013,.079,abs(shift));
       float inner=1.-smoothstep(.014,.052,abs(shift+.078));
       float ring=cos(shift*94.)*envelope+cos((shift+.078)*86.)*inner*.43*smoothstep(.27,.48,age);
-      ringHeight=ring*strength*.0031*detail;
+      float drop=ring*strength*.0031*detail;
+      ${monaco?`float intensity=fract(phase.y*11.63+.618*floor(cycle));
+      float radialPixel=dot(rainFootprint,abs(offset-windDrift))/max(.001,radius);
+      float resolved=1.-smoothstep(.012,.044,radialPixel);
+      drop*=resolved*smoothstep(.42,.91,intensity)*(1.-smoothstep(.21,.24,radius));`:''}
+      ringHeight+=drop;
     }
+  }`
+  return `
+    float ringHeight=0.;
+    ${monaco?drops('mat2(1.39,.94,-.94,1.39)*harborPosition')+drops('mat2(.39,-1.23,1.23,.39)*harborPosition+vec2(37.36,-17.12)'):drops('harborPosition*1.63')}
     crossHeight+=ringHeight;`
 }
 
-function crossRipples(material,district,surf,wet,landmark,terrainField){
+function harborSwell(shader,wet){
+  shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+    vec3 inletView=inverseTransformDirection(vViewPosition,viewMatrix);
+    vec3 inletNormal=inverseTransformDirection(normal,viewMatrix);
+    float harborRange=length(vViewPosition);
+    float waveClarity=1.-smoothstep(52.,226.,harborRange);
+    float incidence=clamp(dot(inletView,inletNormal),0.,1.);
+    float horizon=pow(1.-incidence,4.);
+    float slope=dot(inletNormal.xz,inletView.xz);
+    float facet=smoothstep(.043,.177,abs(slope));
+    vec2 shear=sin(harborPosition*vec2(.28,.65)+harborDrift.z*vec2(.14,-.31));
+    vec2 patchFlow=harborPosition+shear.yx*.38;
+    float gust=texture2D(bumpMap,harborPosition*.012+shear*.026+harborDrift.z*vec2(-.002,.0026)).r-.5;
+    float textureWave=texture2D(bumpMap,crossFlowUv*3.+shear*.021).r-.5;
+    float swellPhase=dot(patchFlow,vec2(.74,-.81))-harborDrift.z*.92+gust*6.1;
+    float crestPhase=dot(patchFlow,vec2(2.17,4.13))+harborDrift.z*1.1+textureWave*4.3;
+    float windWave=sin(crestPhase)*(1.-smoothstep(1.2,4.7,fwidth(crestPhase)));
+    float swell=sin(swellPhase+windWave*.62)*(1.-smoothstep(1.2,4.7,fwidth(swellPhase)));
+    vec3 skyTint=${wet?'vec3(.23,.292,.346)':'vec3(.34,.49,.61)'};
+    float skyWeight=${wet?'.127+.21*horizon':'.037+.106*horizon'};
+    float glimmer=smoothstep(.04,.22,slope+.032*swell+.018*windWave+.39*textureWave);
+    outgoingLight*=1.+waveClarity*(.026*swell+.017*windWave-.19*facet+.18*textureWave+.076*gust);
+    outgoingLight=mix(outgoingLight,skyTint,skyWeight+.087*waveClarity*glimmer);
+    ${wet?`float ringGlint=smoothstep(.00041,.0027,abs(ringHeight));
+    outgoingLight+=vec3(.034,.038,.041)*ringGlint*waveClarity;`:''}
+    #include <opaque_fragment>`)
+}
+
+function crossRipples(material,district,surf,wet,landmark,terrainField,monaco){
   const drift=new T.Vector3()
-  material.customProgramCacheKey=()=>`harbor-cross-flow-${district}-${surf}-${!!wet}-${!!terrainField?.wetland}`
+  material.customProgramCacheKey=()=>`harbor-cross-flow-${district}-${surf}-${!!wet}-${!!terrainField?.wetland}-${monaco}`
   material.onBeforeCompile=shader=>{
     shader.uniforms.harborDrift={value:drift}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       varying vec2 crossFlowUv;
       uniform vec3 harborDrift;
-      ${wet?'varying vec2 harborPosition;':''}`).replace('#include <uv_vertex>',`#include <uv_vertex>
-      ${wet?'harborPosition=position.xz;':''}
+      ${wet||monaco?'varying vec2 harborPosition;':''}`).replace('#include <uv_vertex>',`#include <uv_vertex>
+      ${wet||monaco?'harborPosition=position.xz;':''}
       crossFlowUv=mat2(1.63,1.28,-1.28,1.63)*uv+harborDrift.xy;`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       uniform vec3 harborDrift;
-      ${wet?'varying vec2 harborPosition;':''}
+      ${wet||monaco?'varying vec2 harborPosition;':''}
       varying vec2 crossFlowUv;`).replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
       float crossHeight=texture2D(bumpMap,crossFlowUv).r*bumpScale*.56;
-      ${wet?waterDrops():''}
+      ${wet?waterDrops(monaco):''}
       vec2 crossSlope=vec2(dFdx(crossHeight),dFdy(crossHeight));
       normal=perturbNormalArb(-vViewPosition,normal,crossSlope,faceDirection);`)
+    if(monaco)harborSwell(shader,wet)
     if(district)shoreReflection(shader,district,landmark,terrainField,wet)
     if(surf)shoreBreak(shader)
   }
@@ -5500,6 +5550,17 @@ function mountainSurvey(track){
 }
 
 const ridgeSurveys={
+  MC:{origin:[300,-350,7],ranges:[3600,2700,1600],contours:[
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      19,59,65,125,253,396,602,646,696,867,910,1064,1116,1016,845,766,723,570,513,480,424,430,411,366,
+      383,352,394,427,467,551,535,384,228,144,126,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,37,37,38,
+      38,70,145,234,305,442,401,485,653,701,711,720,768,802,784,806,775,684,620,534,518,501,574,552,
+      551,511,444,466,473,414,382,281,264,313,340,231,130,95,56,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,9,26,72,131,136,203,255,264,335,390,392,427,463,462,470,475,459,430,410,387,346,373,
+      369,363,358,361,351,411,437,461,461,414,400,317,232,178,130,77,35,4,0,5,0,0,0,0]
+  ]},
   US9:{origin:[-355,-25,234.5],ranges:[12400,4600,1950],contours:[
     [8,4,0,1,0,0,4,31,39,45,40,29,30,33,20,-9,-9,-9,-9,-9,-9,-9,31,114,
       143,160,234,254,316,214,204,257,306,329,352,425,499,604,629,636,661,608,618,634,470,369,322,506,
@@ -5991,13 +6052,17 @@ function ridges(scene,path,settings,noise,land){
     }
     const radius=(survey?1770:1890)-410*layer
     const distance=survey?.ranges[layer]
-    const steps=(panorama&&layer===0)||(survey&&terrainDetail&&layer===2)?columns*2:columns
+    const steps=(panorama&&layer===0)||(survey&&terrainDetail&&layer===2&&!monaco)?columns*2:columns
     const count=steps*(rows+1),indices=new Uint16Array(steps*rows*6)
     const channels=settings.wet?4:3
     const positions=new Float32Array(count*3),colors=new Float32Array(count*channels)
     const offsets=panorama&&layer===0?new Float32Array(count):null
     let cursor=0
-    const heights=survey?Float32Array.from({length:steps},(_,index)=>ridgeHeight(survey.contours[layer],index/steps)):null
+    const heights=survey?Float32Array.from({length:steps},(_,index)=>{
+      const phase=index/steps,crest=ridgeHeight(survey.contours[layer],phase)
+      if(!monaco||!settings.wet)return crest
+      return Math.max(crest,...survey.contours.slice(1).map((samples,ring)=>ridgeHeight(samples,phase)*distance/survey.ranges[ring+1]))
+    }):null
     const bottom=new T.Color(scene.fog.color),crest=tint(0xb1c1ca,tone,layer*0.47)
     const snow=new T.Color(0xe0e4e4)
     for(let column=0;column<steps;column++){
@@ -6015,9 +6080,10 @@ function ridges(scene,path,settings,noise,land){
       const skyline=panorama&&layer===0?panorama(east,south):null
       const summit=skyline?.height??0
       const shift=skyline?(radius/skyline.distance-radius/range)*smooth(.009,.025,summit):0
-      const crestLevel=survey?(heights[column]-survey.origin[2]+(fold-.5)*13+(ridge(5)-.5)*8)/distance:
+      const reliefScale=monaco?smooth(15,85,heights[column]):1
+      const crestLevel=survey?(heights[column]-survey.origin[2]+((fold-.5)*13+(ridge(5)-.5)*8)*reliefScale)/distance:
         Math.max(altitude*shape*(1-layer*0.22)*exposure,summit*(.978+.042*fold))
-      const level=settings.wet?Math.max(crestLevel,.052+.156*smooth(-.52,.14,facing)):crestLevel
+      const level=settings.wet?Math.max(crestLevel,.009):crestLevel
       const lateral=south*sun.x-east*sun.z,front=-east*sun.x-south*sun.z
       const grade=survey&&terrainDetail?(heights[(column+3)%steps]-heights[(column-3+steps)%steps])*steps/(6*tau*distance):0
       const slope=terrainDetail?(ridge(47)-.5)*1.34+(broad-.5)*.68-T.MathUtils.clamp(grade*1.5,-.95,.95):0
@@ -6051,6 +6117,7 @@ function ridges(scene,path,settings,noise,land){
         }
         const site=column*(rows+1)+row
         const elevation=level*ratio-(survey?.14:.049)*(1-ratio)
+        if(monaco&&!settings.wet)color.lerp(bottom,1.-.64*smooth(.026,.229,elevation))
         if(settings.wet){
           const mist=smooth(.041,.174,elevation)*(.48+.24*ravine)
           color.copy(bottom).lerp(crest,mist*.14).multiplyScalar(1.-mist*(.19+.046*fold))
@@ -6079,7 +6146,7 @@ function ridges(scene,path,settings,noise,land){
       mesh.material.transparent=true;mesh.material.depthWrite=false
       mesh.material.forceSinglePass=true
     }
-    if(survey&&terrainDetail)valleyMist(mesh.material,distance/radius,sun,scene.fog.color,grassland)
+    if(survey&&terrainDetail&&!settings.wet)valleyMist(mesh.material,distance/radius,sun,scene.fog.color,grassland)
     if(offsets){
       ring.setAttribute('mountainParallax',new T.BufferAttribute(offsets,1))
       mesh.material.customProgramCacheKey=()=>'mountain-parallax'
@@ -6097,10 +6164,12 @@ function ridges(scene,path,settings,noise,land){
   const update=scene.userData.update
   scene.userData.update=sim=>{
     update?.(sim)
-    panoramaShift?.set(center.x-sim.x,center.y-sim.y,center.z-sim.z)
+    const eyeHeight=sim.y??center.y
+    panoramaShift?.set(center.x-sim.x,center.y-eyeHeight,center.z-sim.z)
     for(const [layer,parallax,vertical] of layers){
-      const elevation=survey?(center.y-sim.y)*vertical:T.MathUtils.clamp((center.y-sim.y)*vertical,-29,29)
-      layer.position.set(sim.x+(center.x-sim.x)*parallax,sim.y+elevation,sim.z+(center.z-sim.z)*parallax)
+      const shift=(center.y-eyeHeight)*vertical
+      const elevation=survey?shift:T.MathUtils.clamp(shift,-29,29)
+      layer.position.set(sim.x+(center.x-sim.x)*parallax,eyeHeight+elevation,sim.z+(center.z-sim.z)*parallax)
     }
   }
 }

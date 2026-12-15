@@ -1,6 +1,6 @@
 import {clamp} from './catalog.js'
 
-export const rallyDiscs={40:[370,330],41:[368,310],42:[310,290],43:[332,282]}
+export const rallyDiscs={40:[370,330],41:[368,310],42:[310,290],43:[355,313]}
 
 const rotor={
   carbon:{material:'carbon',capacity:3260,fade:856,range:246,loss:0.294,cooling:2.43},

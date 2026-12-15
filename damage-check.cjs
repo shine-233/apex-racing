@@ -35,9 +35,34 @@ async function tyreContacts(cars){
   const {route,tracks}=await import('./catalog.js')
   const {Drive}=await import('./drive.js')
   const {footprint}=await import('./tyres.js')
+  const {Euler,Quaternion,Vector3}=await import('three')
   const path=route(tracks.find(track=>track.id==='IT'))
+  const step=3,count=120,track={length:count*step,width:7}
+  const points=Array.from({length:count},(_,index)=>({x:0,y:0,z:-index*step,rx:1,rz:0,yaw:0,grade:0,bank:0,curve:0}))
+  const flatPath={track,points,count,step,get:index=>points[(index%count+count)%count]}
   wheelBarriers(Drive,cars)
-  let tested=0,prints=0
+  let tested=0,prints=0,axes=0,maxError=0,maxCenter=0,clear=0
+  function roadRotation(pose){
+    const sine=Math.sin(pose.heading),cosine=Math.cos(pose.heading)
+    const along=pose.grade*cosine+pose.bank*sine
+    const across=pose.bank*cosine-pose.grade*sine
+    return new Quaternion().setFromEuler(new Euler(Math.atan(along),-pose.heading,Math.atan2(across,Math.hypot(1,along)),'YXZ'))
+  }
+  function shoulderPoint(car,hit,source,wheel,spacing,rotation,inverse,outward){
+    const center=new Vector3(source.pose.side-hit.pose.side,0,-spacing)
+    const axes=[hit,source].map(({pose})=>new Vector3(Math.cos(pose.heading),0,Math.sin(pose.heading)))
+    const extent=car.width*.5*(1+Math.abs(axes[0].dot(axes[1])))+car.length*.5*axes[0].clone().cross(axes[1]).length()
+    const closest=axes.reduce((first,next)=>Math.abs(center.dot(first))>=Math.abs(center.dot(next))?first:next)
+    const distance=center.dot(closest)
+    center.addScaledVector(closest,Math.sign(distance)*extent-distance)
+    const origin=new Vector3(source.right,0,-source.forward).applyEuler(new Euler(0,-source.pose.heading,0))
+    origin.add(center).applyEuler(new Euler(0,hit.pose.heading,0))
+    const lift=point=>point.pose.heave+point.pose.pitch*point.forward+point.pose.roll*point.right
+    origin.y=2*hit.paintRise-lift(source)+lift(hit)-hit.pose.heave
+    const deck=Math.max(-.085,Math.min(.085,source.pose.deckTwist*wheel.offset*(wheel.front?1:-1)))
+    const shoulder=new Vector3(wheel.offset-source.right,wheel.rollingRadius+wheel.bump+deck,source.forward+(wheel.front?-1:1)*car.base*.5)
+    return shoulder.applyQuaternion(rotation).add(origin).applyQuaternion(inverse).addScaledVector(outward,wheel.tyreWidth*.5)
+  }
   function impact(car,side,gap,{spin=30,damage=true,rise=0,steer=0,dirty=false,yaw=0,deflate=false,pitch=0,roll=0,bump=0,lat=8,yawRate=0,axleOnly=false,circuit=path,lap=0}={}){
     const sim=new Drive(circuit,car,{race:true,wet:false,damage})
     sim.rivals.length=1
@@ -62,6 +87,35 @@ async function tyreContacts(cars){
     assert(first&&second,car.name+' missing paired side impact')
     assert(Math.abs(first.pose.pace-30)<1e-8&&Math.abs(first.pose.drift-side*lat)<1e-8,car.name+' collision overwrote pre-impact velocity')
     assert.equal(first.slideUp,-second.slideUp,car.name+' mismatched vertical slip')
+    if(gap&&Math.abs(yaw)<.01){
+      for(const [hit,source,wheels] of [[first,second,rival.wheels],[second,first,sim.wheels]]){
+        const tyre=hit.rubber
+        if(!tyre&&circuit!==flatPath)continue
+        const difference=source.pose.station-hit.pose.station,length=circuit.track.length
+        const spacing=(difference-Math.round(difference/length)*length)*(rival.scale+sim.player.scale)*.5
+        const separation=spacing*Math.cos(hit.pose.heading)+(source.pose.side-hit.pose.side)*Math.sin(hit.pose.heading)
+        const front=tyre?tyre.forward>separation:separation<0
+        const wheel=wheels.find(candidate=>candidate.front===front&&candidate.side===Math.sign(source.right))
+        const outward=new Vector3(wheel.side,0,0).applyEuler(new Euler(0,-wheel.steer,-wheel.side*wheel.camber))
+        const rotation=roadRotation(hit.pose).invert().multiply(roadRotation(source.pose))
+        const inverse=new Quaternion().setFromEuler(new Euler(hit.pose.pitch,0,hit.pose.roll)).invert()
+        outward.applyQuaternion(rotation).applyQuaternion(inverse)
+        const shoulder=shoulderPoint(car,hit,source,wheel,spacing,rotation,inverse,outward)
+        if(!tyre){
+          const reach=wheel.side*(shoulder.x-hit.right)+.88*wheel.radius*Math.hypot(outward.y,outward.z)
+          assert(reach<=-.09,car.name+' missed exposed tyre')
+          clear++
+          continue
+        }
+        const error=Math.hypot(tyre.upBias+outward.y,tyre.foreBias-outward.z)
+        maxError=Math.max(maxError,error)
+        assert(error<1e-12,car.name+' wheel contact pressure disagrees with the rendered wheel axis by '+error)
+        const offset=Math.hypot(tyre.height-shoulder.y,tyre.forward+shoulder.z)
+        maxCenter=Math.max(maxCenter,offset)
+        assert(offset<1e-8,car.name+' shoulder projection moved by '+offset+' m')
+        axes++
+      }
+    }
     if(axleOnly&&second.rubber){
       const wheel=sim.wheels.find(candidate=>candidate.front===(gap>0)&&candidate.side===side)
       const angle=first.pose.heading-second.pose.heading
@@ -77,6 +131,10 @@ async function tyreContacts(cars){
     const before=prints
     for(const side of [-1,1]){
       const offset=car.base*.45
+      for(const sign of [-1,1]){
+        impact(car,side,offset*sign,{circuit:flatPath,pitch:sign*.032,roll:-side*.027,steer:side*.16,yaw:sign*.003})
+        impact(car,side,offset*sign,{circuit:flatPath,pitch:-sign*.083,roll:side*.071,steer:-side*.34,yaw:sign*.009})
+      }
       for(const gap of [0,offset,-offset]){
         const contacts=impact(car,side,gap)
         for(const hit of contacts){
@@ -116,20 +174,27 @@ async function tyreContacts(cars){
       const flat=impact(car,side,-offset,{deflate:true})[1].rubber
       assert(flat.radius===straight.radius&&flat.height<straight.height,car.name+' tyre print ignored sidewall height after pressure loss')
       const sag=straight.radius*.075*.8**2
-      assert(Math.abs(flat.height-straight.height+sag)<1e-9,car.name+' tyre mark drifted off the deflated hub')
+      const [driver,donor]=impact(car,side,-offset)
+      const vertical=new Vector3(0,1,0).applyQuaternion(roadRotation(driver.pose)).applyQuaternion(roadRotation(donor.pose).invert())
+      vertical.applyQuaternion(new Quaternion().setFromEuler(new Euler(donor.pose.pitch,0,donor.pose.roll)).invert())
+      assert(Math.abs(flat.height-straight.height+sag*vertical.y)<1e-9,car.name+' tyre mark drifted off the deflated hub')
       const level=impact(car,side,offset)[0].rubber
       for(const pitch of [-.025,.025]){
         const pitched=impact(car,side,offset,{pitch})[0].rubber
-        assert(Math.abs(pitched.height-level.height+pitch*level.forward)<1e-9,car.name+' tyre print pitch used the collision midpoint')
+        const pitchedCenter=new Vector3(0,level.height,-level.forward).applyEuler(new Euler(-pitch,0,0))
+        assert(Math.abs(pitched.forward+pitchedCenter.z)<1e-9,car.name+' tyre print did not shift along the pitching door')
+        assert(Math.abs(pitched.height-pitchedCenter.y)<1e-9,car.name+' tyre print pitch used the collision midpoint')
+        assert(Math.abs(pitched.foreBias-level.foreBias*Math.cos(pitch)-level.upBias*Math.sin(pitch))<1e-9,car.name+' tyre contact arc ignored pitch')
         const tilted=impact(car,side,offset,{roll:pitch})[0].rubber
-        assert(Math.abs(tilted.height-level.height+pitch*side*car.width*.5)<1e-9,car.name+' tyre print did not follow door roll')
         assert((tilted.upBias-level.upBias)*side*pitch<0,car.name+' tyre contact arc tilted towards the wrong side')
         if(level.depth>-.1&&level.depth<.21){
-          const shoulderHeight=(tilted.depth-level.depth)/(-side*pitch)
-          assert(shoulderHeight>level.radius*.75&&shoulderHeight<level.radius*1.25,car.name+' tyre depth did not follow the rolling door')
+          const lateral=(level.height*Math.cos(pitch)-tilted.height)/Math.sin(pitch)
+          const expected=new Vector3(lateral,level.height,-level.forward).applyEuler(new Euler(0,0,-pitch))
+          assert(Math.abs(tilted.depth-level.depth+side*(expected.x-lateral))<1e-9,car.name+' tyre depth did not follow the rolling door')
+          assert(Math.abs(lateral-side*car.width*.5)<.12,car.name+' tyre print did not follow door roll')
         }
         const raised=impact(car,side,-offset,{bump:pitch})[1].rubber
-        assert(Math.abs(raised.height-straight.height-pitch)<1e-9,car.name+' tyre print did not track wheel motion')
+        assert(Math.abs(raised.height-straight.height-pitch*vertical.y)<1e-9,car.name+' tyre print did not track wheel motion')
       }
       const locked=impact(car,side,-offset,{spin:0})
       assert(!locked[1].rubber,car.name+' locked player wheel marked a rival')
@@ -146,9 +211,8 @@ async function tyreContacts(cars){
   }
   console.log('Checked',tested,'side contacts,',prints,'tyre marks, steering, contamination, pressure loss, wheel lock, disabled damage and heave for',cars.length,'cars')
   const reference=cars.find(car=>car.id===33)
-  if(!reference)return
   let crossed=0
-  for(const track of tracks){
+  if(reference)for(const track of tracks){
     const circuit=route(track)
     for(const side of [-1,1])for(const gap of [-.45*reference.base,.45*reference.base]){
       const baseline=impact(reference,side,gap,{circuit})
@@ -162,7 +226,8 @@ async function tyreContacts(cars){
       }
     }
   }
-  console.log('Checked',crossed,'tyre prints and paint heights across the lap boundary for',tracks.length,'circuits')
+  if(crossed)console.log('Checked',crossed,'tyre prints and paint heights across the lap boundary for',tracks.length,'circuits')
+  console.log('Compared',axes,'contact pressure axes to 3D rotations, maximum vector error',maxError,'max center error (m)',maxCenter,'clear shoulders',clear)
 }
 
 async function snapshots(cars,meshChecks){
@@ -245,7 +310,7 @@ async function snapshots(cars,meshChecks){
   }
   const screensOnly=screenMesh&&meshChecks.length===1
   for(const low of screensOnly?[false]:[false,true]){
-    let original=0,savings=0,impacts=0,triangles=0,minimum=1,samples=0,maximum=0
+    let original=0,savings=0,impacts=0,triangles=0,minimum=1,samples=0,maximum=0,replayed=0
     let same=0,cross=0,paint=0,glass=0,followers=0,restBytes=0,largest=0,model
     for(const car of cars){
       const {total,saved,angles,lamps,joints,materials}=probe(car,low)
@@ -256,7 +321,7 @@ async function snapshots(cars,meshChecks){
       }
       original+=total;savings+=saved
       if(joints){same+=joints.same;cross+=joints.cross}
-      if(lamps){samples+=lamps.samples;maximum=Math.max(maximum,lamps.error)}
+      if(lamps){samples+=lamps.samples;replayed+=lamps.replayed;maximum=Math.max(maximum,lamps.error)}
       if(angles){
         impacts+=angles.impacts;triangles+=angles.triangles
         minimum=Math.min(minimum,angles.minimum)
@@ -266,7 +331,7 @@ async function snapshots(cars,meshChecks){
     if(paint)console.log(low?'Rivals':'Players',paint,'scuffed finishes,',glass,'glazing materials and',followers,'moving liners')
     if(paint)console.log('Additional scuff vertex buffer bytes per model, mean',Math.round(restBytes/cars.length),'peak',largest,model)
     if(same||cross)console.log(low?'Rivals':'Players',same,'same-material joints and',cross,'cross-material joints stayed closed')
-    if(samples)console.log(low?'Rivals':'Players',samples,'lamp anchors, maximum projection error (mm)',maximum*1000)
+    if(samples)console.log(low?'Rivals':'Players',samples,'lamp anchors,',replayed,'replayed in batches, maximum projection error (mm)',maximum*1000)
     if(impacts)console.log(cars.length,low?'rivals':'players',impacts,'offset impacts',triangles,'deformed triangles, minimum projection ratio',minimum.toFixed(5))
     if(original)console.log(cars.length,low?'rivals':'players','restored, first-hit snapshot savings',savings,'of',original,'bytes',(savings/original*100).toFixed(2)+'%')
   }

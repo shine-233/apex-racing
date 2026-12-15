@@ -127,10 +127,12 @@ function tyreProfile(wheel){
   const water=Math.round(T.MathUtils.clamp(tread?.condition?.value.x??0,0,1)*31)
   const soil=Math.round(T.MathUtils.clamp(tread?.dirt?.value??0,0,1)*31)
   const pattern=tread?.channels?.pattern
-  const width=Math.round(halfWidth*400)
-  if(Number.isInteger(pattern)&&pattern>=0&&pattern<32&&width>=32&&width<=93&&Math.abs(width*.0025-halfWidth)<.000125){
+  const width=Math.round(halfWidth*400)-30
+  const widthCode=pattern>0&&Math.abs(halfWidth-.128)<.000125?0:
+    width>=2&&width<=63&&Math.abs((width+30)*.0025-halfWidth)<.000125?width:-1
+  if(Number.isInteger(pattern)&&pattern>=0&&pattern<32&&widthCode>=0){
     const wear=Math.round(T.MathUtils.clamp(tread.condition?.value.y??0,0,1)*7)
-    return width-30+64*pattern+2048*(water+32*(soil+32*wear))
+    return widthCode+64*pattern+2048*(water+32*(soil+32*wear))
   }
   let band=tread?.compound?.value??0
   if(compound){
@@ -201,15 +203,84 @@ function projectedBounds(mesh,region,wing){
   region.version=vertices.version
 }
 
+function sideWindows(mesh,region){
+  const {min,max}=region.box
+  const {position,normal}=mesh.geometry.attributes
+  const limits=region.limits??=new T.Vector4()
+  limits.set(Infinity,-Infinity,Infinity,-Infinity)
+  if(!normal||max.y-min.y<.1)return
+  for(let index=0;index<position.count;index++){
+    if(Math.abs(normal.getX(index))<.68)continue
+    const point=localPoint.fromBufferAttribute(position,index).applyMatrix4(mesh.matrix)
+    if(Math.abs(point.x)<max.x*.5)continue
+    const level=(point.y-min.y)/(max.y-min.y)
+    if(level<.15||level>.85)continue
+    if(level<.5){
+      limits.x=Math.min(limits.x,point.z);limits.y=Math.max(limits.y,point.z)
+    }else{
+      limits.z=Math.min(limits.z,point.z);limits.w=Math.max(limits.w,point.z)
+    }
+  }
+}
+
+function windowDividers(hull){
+  const glass=hull.glass
+  if(!glass)return
+  glass.middle=glass.quarter=0
+  const centerY=(glass.box.min.y+glass.box.max.y)*.5
+  for(const mesh of hull.postPanels){
+    const {position}=mesh.geometry.attributes
+    for(const {offset,count} of mesh.geometry.userData.windowPosts){
+      if(!count||position.getX(offset)<0)continue
+      let bottom=Infinity,top=-Infinity
+      for(let index=offset;index<offset+count;index++){
+        const height=position.getY(index)
+        bottom=Math.min(bottom,height);top=Math.max(top,height)
+      }
+      if(top-bottom<.08)continue
+      const step=(top-bottom)*.15,center=(bottom+top)*.5
+      let depth=0,width=0,cross=0
+      for(let band=-2;band<=2;band++){
+        const height=center+band*step
+        let front=Infinity,rear=-Infinity
+        for(let index=offset;index<offset+count;index++){
+          const next=(index-offset)%3===2?index-2:index+1
+          const from=position.getY(index),to=position.getY(next)
+          if((from>height)===(to>height))continue
+          const station=T.MathUtils.lerp(position.getZ(index),position.getZ(next),(height-from)/(to-from))
+          front=Math.min(front,station);rear=Math.max(rear,station)
+        }
+        depth+=(front+rear)*.5;cross+=band*(front+rear)*.5;width+=rear-front
+      }
+      if(!Number.isFinite(depth))continue
+      const rake=T.MathUtils.clamp(Math.round(-14*cross/(10*step))+6,0,31)
+      const station=depth/5+(rake-6)/14*(center-centerY)
+      if(station<.04||station>1.55)continue
+      const breadth=T.MathUtils.clamp(Math.round(width*25),1,15)
+      const post=Math.round(station*80)+128*rake+4096*breadth
+      if(!glass.middle||station*80<glass.middle%128){
+        glass.quarter=glass.middle;glass.middle=post
+      }else glass.quarter=post
+    }
+  }
+}
+
 function vehicleBounds(hull){
   const {meshes,regions,box,sum,difference,sphere}=hull
+  hull.roofLamp=null
+  hull.glass=null
   box.makeEmpty();sum.makeEmpty();difference.makeEmpty()
   if(hull.wing)hull.wing.lid=0
   let hood=-Infinity,deck=-Infinity,port=-Infinity,starboard=-Infinity
   for(let part=0;part<meshes.length;part++){
     const mesh=meshes[part]
     const region=regions[part]??={box:new T.Box3(),sum:new T.Box3(),difference:new T.Box3()}
-    if(region.version!==mesh.geometry.attributes.position.version)projectedBounds(mesh,region,hull.wing)
+    const glass=mesh.material===hull.rig.body.userData.glazing
+    if(region.version!==mesh.geometry.attributes.position.version){
+      projectedBounds(mesh,region,hull.wing)
+      if(glass)sideWindows(mesh,region)
+    }
+    if(glass)hull.glass=region
     if(hull.wing)hull.wing.lid=Math.max(hull.wing.lid,region.lid)
     box.union(region.box);sum.union(region.sum);difference.union(region.difference)
     hood=Math.max(hood,region.hood);deck=Math.max(deck,region.deck)
@@ -222,6 +293,7 @@ function vehicleBounds(hull){
   hull.sumHigh.set(sum.max.x,sum.max.y,sum.max.z,deck)
   hull.diffHigh.set(difference.max.x,difference.max.y,difference.max.z,hood)
   box.getBoundingSphere(sphere)
+  windowDividers(hull)
 }
 
 function undertray(rig,box,wheels){
@@ -715,6 +787,7 @@ function encloseVehicle(rig){
   const hull={rig,meshes,regions:[],sphere:new T.Sphere(),box:new T.Box3(),sum:new T.Box3(),difference:new T.Box3(),
     low:new T.Vector4(),high:new T.Vector4(),sumLow:new T.Vector4(),diffLow:new T.Vector4(),sumHigh:new T.Vector4(),diffHigh:new T.Vector4()}
   hull.wing=wingProfile(rig.body)
+  hull.postPanels=rig.body.children.filter(mesh=>mesh.geometry?.userData.windowPosts)
   vehicleBounds(hull)
   if(hull.box.isEmpty())return null
   hull.wheels=wheelGeometry(rig)
@@ -763,6 +836,34 @@ function lampProfile(height,tilt,side){
   return -(Math.round(height*8192)+1024*(horizontal+64)+131072*(vertical+64))
 }
 
+function roofProfile(hull,height){
+  const lamp=hull.rear.lamps[1]
+  if(!hull.roofLamp?.equals(lamp)){
+    let slope=4,shoulder=Infinity
+    for(const mesh of hull.meshes){
+      const vertices=mesh.geometry.attributes.position
+      for(let index=0;index<vertices.count;index++){
+        const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+        const distance=point.z-lamp.z
+        if(distance<=.08)continue
+        const offset=Math.abs(point.x-lamp.x)
+        if(offset<=lamp.w)slope=Math.min(slope,(lamp.y-point.y)/distance)
+        else if(offset>=.6&&offset<.66)shoulder=Math.min(shoulder,(lamp.y-point.y)/distance)
+      }
+    }
+    hull.roofLamp=lamp.clone()
+    const center=T.MathUtils.clamp(Math.round(slope*512)+128,1,2047)
+    const curve=Number.isFinite(shoulder)?T.MathUtils.clamp(Math.round((shoulder-slope)*100),-16,15):0
+    hull.deckLimit=center+2048*(curve+16)
+  }
+  return Math.round(height*3000)+256*hull.deckLimit
+}
+
+function finishCode(value,lower,upper){
+  const shade=Math.round(Math.sqrt(T.MathUtils.clamp(value,0,1))*255)
+  return shade+256*T.MathUtils.clamp(Math.round(lower),0,255)+65536*T.MathUtils.clamp(Math.round(upper),0,255)
+}
+
 export function reflectionHulls(vehicles){
   const hulls=vehicles.slice(0,limit).sort((first,second)=>first.root.id-second.root.id).map(encloseVehicle).filter(Boolean)
   const shape=hulls.map(({low,high,sumLow,diffLow,sumHigh,diffHigh,tray,rear,front})=>({
@@ -791,6 +892,7 @@ export function reflectionHulls(vehicles){
       const {lens,heights:tailSize}=tailLamps(rig.body)
       const {lens:head,heights:headSize}=headLamps(rig.body)
       current.lampHeight.copy(tailSize)
+      if(hull.rear.upperCut)current.lampHeight.y=roofProfile(hull,tailSize.y)
       current.headHeight.copy(headSize)
       for(let side=0;side<2;side++){
         current.lampHeight.setComponent(side*2,lampProfile(tailSize.getComponent(side*2),lens?.material.userData.beamTilt,side))
@@ -857,6 +959,19 @@ export function reflectionHulls(vehicles){
       const loss=lens?.material.userData.tailLight
       current.color.set(color.r,color.g,color.b,power*(loss?.x??1))
       current.lampHeight.w=power*(loss?.y??1)
+      if(hull.glass&&!hull.glass.box.isEmpty()){
+        const {box:{min,max},limits}=hull.glass
+        const sides=limits.y-limits.x>.38&&limits.w-limits.z>.3
+        const nose=sides?T.MathUtils.clamp(Math.round((limits.z-limits.x)*32),0,15):0
+        const rear=sides?T.MathUtils.clamp(Math.round((limits.w-limits.y)*24)+8,0,15):0
+        current.color.x=finishCode(color.r,min.y*125,max.y*125)
+        current.color.y=finishCode(color.g,sides?64-limits.x*128:0,sides?limits.y*100:0)
+        current.color.z=finishCode(color.b,(max.x-min.x)*100,nose+16*rear)
+        if(sides&&hull.glass.middle){
+          current.color.w=256*hull.glass.middle+Math.round(current.color.w*255)
+          current.lampHeight.w=256*hull.glass.quarter+Math.round(current.lampHeight.w*255)
+        }
+      }
     }
   }
   return {uniforms,update,count:hulls.length}
@@ -955,7 +1070,8 @@ export const hullPlanes=`
 const roadLayout=roadPatterns.map(({ribs,halfGap,halfGaps,depth},index)=>{
   const offsets=Array.from({length:4},(_,slot)=>(ribs[slot]??2).toFixed(5))
   const widths=Array.from({length:4},(_,slot)=>(slot<ribs.length?halfGaps?.[slot]??halfGap??.003:0).toFixed(6))
-  return `case ${index}: centers=vec4(${offsets}); widths=vec4(${widths}); depth=${depth}; break;`
+  const last=ribs.length>4?`extra=vec2(${ribs[4].toFixed(5)},${(halfGaps?.[4]??halfGap??.003).toFixed(6)});`:''
+  return `case ${index}: centers=vec4(${offsets}); widths=vec4(${widths}); ${last} depth=${depth}; break;`
 }).join('\n')
 
 const lensAndLayers=`
@@ -1030,6 +1146,7 @@ const lensAndLayers=`
     }
     float roadTread(float code,float offset,float halfWidth,float footprint,float wear){
       vec4 centers,widths;
+      vec2 extra=vec2(0.);
       float depth;
       switch(int(mod(floor(code/64.),32.))){
         ${roadLayout}
@@ -1037,8 +1154,13 @@ const lensAndLayers=`
       }
       vec4 gap=abs(offset-halfWidth*centers);
       vec4 cover=clamp((widths+.5*footprint-gap)/footprint,vec4(0.),min(vec4(1.),2.*widths/footprint));
+      float coverage=dot(cover,vec4(1.));
+      if(extra.y>0.){
+        float distanceToGroove=abs(offset-halfWidth*extra.x);
+        coverage+=clamp((extra.y+.5*footprint-distanceToGroove)/footprint,0.,min(1.,2.*extra.y/footprint));
+      }
       float trench=mix(depth,.0016,wear);
-      return min(1.,dot(cover,vec4(1.)))*(.19+.54*smoothstep(.001,.006,trench));
+      return min(1.,coverage)*(.19+.54*smoothstep(.001,.006,trench));
     }
     float compoundBand(float radial,float radius,float rimRadius,float footprint){
       float offset=(rimRadius<.2?.055:.043)*.56;
@@ -1104,10 +1226,14 @@ const lensAndLayers=`
 `
 
 export const archGeometry=`
+    float roadTyreSpan(float code){
+      float width=mod(code,64.);
+      return width==0.?.128:(width+30.)*.0025;
+    }
     vec4 axleSize(vec4 axis){
       if(axis.x>1.)axis.x=sqrt(max(0.,1.-dot(axis.yz,axis.yz)));
       if(axis.w<0.)axis.w=mod(-axis.w,2048.)/4096.;
-      else if(axis.w>1.)axis.w=(mod(axis.w,64.)+30.)*.0025;
+      else if(axis.w>1.)axis.w=roadTyreSpan(axis.w);
       return axis;
     }
     float fixedArch(vec3 start,vec3 dir,vec4 hub,float code,inout vec2 interval){
@@ -1186,7 +1312,7 @@ export const hullIntersection=`
         if((tread>1.||band>=4.)&&cap<1.&&distanceToEye<12.){
           float groove;
           if(tread>1.){
-            groove=roadTread(tread,depth*side,(mod(tread,64.)+30.)*.0025,footprint,floor(code/1024.)/7.);
+            groove=roadTread(tread,depth*side,roadTyreSpan(tread),footprint,floor(code/1024.)/7.);
           }else{
             groove=rainChannels(band,rear,depth,axis.w,footprint);
           }
@@ -1309,12 +1435,61 @@ export const hullIntersection=`
       axis.x+=clamp(slope/lamp.w,-1.4,1.4);
       return normalize(axis);
     }
+    float windowPost(float code,float depth,float height,float softness){
+      float center=mod(code,128.)*.0125-(mod(floor(code/128.),32.)-6.)*height/14.;
+      float halfWidth=floor(code/4096.)*.004;
+      return clamp(.5+.5*(halfWidth-abs(depth-center))/softness,0.,min(1.,halfWidth/softness));
+    }
+    vec3 bodyFinish(vec3 code,vec3 hit,vec3 dir,float height,float softness,vec2 posts){
+      vec3 tint=vec3(.033,.05,.068);
+      if(code.r<1.1)return mix(code*.42+vec3(.009),tint,smoothstep(.52,.69,height));
+      vec3 pigment=mod(code,256.)/255.;
+      vec3 paint=pigment*pigment*.42+vec3(.009);
+      vec3 low=mod(floor(code/256.),256.),high=floor(code/65536.);
+      vec2 levels=vec2(low.x,high.x)*.008;
+      if(levels.y-levels.x<.11)return paint;
+      float rise=(hit.y-levels.x)/(levels.y-levels.x);
+      vec2 tilt=vec2(mod(high.z,16.)/32.,(floor(high.z/16.)-8.)/24.);
+      vec2 edges=vec2((64.-low.y)/128.,high.y*.01)+tilt*clamp((rise-.15)/.35,-.25,1.6);
+      float side=smoothstep(.38,.76,abs(dir.x));
+      float span=mix(low.z*.005-abs(hit.x),min(hit.z-edges.x,edges.y-hit.z),side);
+      if(high.y==0.&&(dir.z<0.||side>.5))return paint;
+      float glass=smoothstep(-softness,softness,min(span,min(hit.y-levels.x,levels.y-hit.y)));
+      if(posts.x>0.&&side*glass>0.){
+        float offset=hit.y-.5*(levels.x+levels.y);
+        float divider=windowPost(posts.x,hit.z,offset,softness);
+        divider=max(divider,windowPost(posts.y,hit.z,offset,softness));
+        tint=mix(tint,vec3(.006,.008,.011),side*divider);
+      }
+      return mix(paint,tint,glass);
+    }
+    vec2 roofGlow(VehicleHull hull,vec3 start,vec3 dir,float cone){
+      vec4 lamp=hull.lamps[1];
+      float code=hull.lampHeight.y;
+      float slope=(mod(floor(code/256.),2048.)-128.)/512.;
+      float thickness=mod(code,256.)/3000.;
+      float travel=(lamp.z-start.z)/dir.z;
+      if(travel<=.025||travel>=18.)return vec2(0.);
+      vec2 hit=start.xy+travel*dir.xy-lamp.xy;
+      float depth=max(.08,hull.high.z-lamp.z);
+      float offset=abs(hit.x+dir.x/dir.z*depth);
+      float curve=clamp((offset-.26)/.34,0.,1.);
+      slope+=(floor(code/524288.)-16.)*.01*curve*curve;
+      float diffusion=min(.09,travel*cone);
+      float softness=.014+.004*travel+diffusion;
+      float clearance=(slope+dir.y/dir.z)*depth+clamp(hit.y,-thickness,thickness);
+      if(clearance<=-.01)return vec2(0.);
+      vec2 excess=abs(hit)-vec2(lamp.w,thickness);
+      float gap=length(max(excess,vec2(0.)))+min(max(excess.x,excess.y),0.);
+      float mask=smoothstep(-.01,.01,clearance)*(1.-smoothstep(-.009-.38*diffusion,softness,gap));
+      return vec2(travel,mask*thickness/(thickness+.6*diffusion)*smoothstep(.35,.76,-dir.z));
+    }
     vec3 tailGlow(VehicleHull hull,vec3 start,vec3 dir,float nearest,vec3 finish,float cone){
       if(dir.z>-.25||max(hull.color.w,hull.lampHeight.w)<=0.)return finish;
       float light=0.,emission=0.;
       for(int index=0;index<3;index++){
         vec4 lamp=hull.lamps[index];
-        if(lamp.w==0.)continue;
+        if(lamp.w==0.||hull.lampHeight[index]>=1.)continue;
         bool circular=lamp.w<0.;
         vec4 rings=vec4(0.);
         if(circular)rings=lampRings(lamp);
@@ -1380,6 +1555,11 @@ export const hullIntersection=`
         vec3 miss=delta-along*ray;
         if(dot(miss,miss)>sphere.w)continue;
         VehicleHull hull=vehicleHulls[index];
+        vec2 posts=floor(vec2(hull.color.w,hull.lampHeight.w)/256.);
+        if(posts.x>0.){
+          hull.color.w=mod(hull.color.w,256.)/255.;
+          hull.lampHeight.w=mod(hull.lampHeight.w,256.)/255.;
+        }
         vec3 start=turnVector(hull.rotation,origin)+hull.translation.xyz;
         vec3 dir=turnVector(hull.rotation,ray);
         float visibility=1.-smoothstep(28.,36.,length(sphere.xyz));
@@ -1463,7 +1643,17 @@ export const hullIntersection=`
           }
         }
         vec2 interval=vec2(0.,18.);
-        if(!clipBody(start,dir,hull.low,hull.high,hull.sumLow,hull.sumHigh,hull.diffLow,hull.diffHigh,interval))continue;
+        bool bodyHit=clipBody(start,dir,hull.low,hull.high,hull.sumLow,hull.sumHigh,hull.diffLow,hull.diffHigh,interval);
+        if(hull.lampHeight.y>=1.&&hull.lamps[1].w>0.&&dir.z<-.35&&max(hull.color.w,hull.lampHeight.w)>0.){
+          vec2 strip=roofGlow(hull,start,dir,cone);
+          if(strip.y>0.&&strip.x<cutoff){
+            float power=mix(hull.color.w,hull.lampHeight.w,smoothstep(-.12,.12,start.x+strip.x*dir.x));
+            float weight=strip.y*visibility*(1.-smoothstep(11.,18.,strip.x));
+            float depth=bodyHit?min(strip.x,interval.x-.0001):strip.x;
+            vehicleLayer(depth,mix(base,vec3(1.,.031,.009)*power,strength*.7),weight,front,behind,first,cutoff);
+          }
+        }
+        if(!bodyHit)continue;
         if(interval.x<.025||!openDeck(start,dir,hull.wing,hull.high,interval)||interval.x>=cutoff)continue;
         float wheelWell=0.;
         for(int wheel=0;wheel<4;wheel++){
@@ -1478,7 +1668,7 @@ export const hullIntersection=`
         if(interval.x>=cutoff||interval.x>=interval.y)continue;
         float nearest=interval.x;
         float height=clamp((start.y+nearest*dir.y-hull.low.y)/max(hull.high.y-hull.low.y,.01),0.,1.);
-        vec3 finish=mix(hull.color.rgb*.42+vec3(.009),vec3(.033,.05,.068),smoothstep(.52,.69,height));
+        vec3 finish=bodyFinish(hull.color.rgb,start+nearest*dir,dir,height,.027+nearest*(.004+cone),posts);
         finish*=.12+.88*smoothstep(.04,.21,height);
         if(wheelWell<1.)finish=dir.z<0.?tailGlow(hull,start,dir,nearest,finish,cone):headGlow(hull,start,dir,nearest,finish,cone);
         finish=mix(finish,vec3(.006,.007,.009),wheelWell);

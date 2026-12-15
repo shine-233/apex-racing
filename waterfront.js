@@ -2199,7 +2199,20 @@ function yachtBasins(scene,land,berths,settings,contact){
     })
     region.add(details)
   }
-  if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,timer)
+  const masts=shadows.map(shadow=>shadow[8]).filter(Boolean)
+  if(masts.length&&settings.quality>.8){
+    const pole=new T.CylinderGeometry(.26,.5,1,settings.quality>=2?16:10)
+    const surface=new T.MeshStandardMaterial({color:0x36404b,roughness:settings.wet?.21:.39,metalness:.42})
+    const columns=new T.InstancedMesh(pole,surface,masts.length)
+    masts.forEach(([east,level,south,foot,tip,scale,angle],index)=>{
+      matrix.position.set(east,level-.065+(foot+tip)*.5,south)
+      matrix.rotation.y=angle;matrix.scale.set(.29*scale,tip-foot,.45*scale)
+      matrix.updateMatrix();columns.setMatrixAt(index,matrix.matrix)
+    })
+    columns.name='sailboat-masts';scene.add(columns)
+  }
+  if(settings.quality>=2)bowHardware(scene,shadows,settings.wet)
+  if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,timer,masts)
 }
 
 export function linerSite(docks,level,groundAt,waterAt,settings){
@@ -2356,6 +2369,126 @@ function yachtOutlines(sections){
 }
 const fineHull=yachtOutlines(32),coarseHull=yachtOutlines(20)
 const sheer=along=>.62*((12.9-along)/27.7)**5
+
+function deckHeight(outline,across,along){
+  const slope=Math.abs(across/-along)
+  for(let station=0;station<outline.length/2;station++){
+    const [left,near]=outline[station],[right,far]=outline[station+1]
+    const forward=-14.8+27.7*near,aft=-14.8+27.7*far
+    const start=left*3.7+forward*slope,end=right*3.7+aft*slope
+    if(end<0)continue
+    const ratio=-start/(end-start),depth=1.02*T.MathUtils.lerp(forward,aft,ratio)
+    const height=T.MathUtils.lerp(sheer(1.02*forward),sheer(1.02*aft),ratio)
+    return 1.83+T.MathUtils.lerp(sheer(0),height,along/depth)
+  }
+}
+
+function furledMainsail(point,positions,indices,shade,top,seed){
+  const steps=96,sides=12,first=positions.length/3
+  for(let row=0;row<=steps;row++){
+    const along=-1.96+10.62*row/steps
+    const left=1-smooth(0,5,row),right=smooth(89,96,row)
+    const taper=(1-left*.46)*(1-right*.52)*(1-.39*row/steps)
+    const fastener=Math.min(row%16,16-row%16),cinch=1-.12*(1-smooth(0,3,fastener))
+    const fold=.018*Math.sin(.58*row+seed)+.014*Math.cos(1.26*row)
+    const rise=taper*(.31+fold)*cinch,width=taper*(.321-fold)*cinch
+    const center=top+.89+rise
+    for(let side=0;side<sides;side++){
+      const phase=side*Math.PI*2/sides,cosine=Math.cos(phase),sine=Math.sin(phase)
+      const pleat=1+.031*Math.sin(phase*5+row*.16+seed)
+      const index=first+row*sides+side,next=first+row*sides+(side+1)%sides
+      const binding=fastener===0||side===0||side===6
+      shade.setHex(binding?0xb2c1cb:0x354967).multiplyScalar(.89+.13*sine+.044*Math.sin(row*.72+side))
+      point(positions,cosine*width*pleat,center+sine*rise*pleat-sheer(along),along)
+      if(row)indices.push(index-sides,next-sides,index,next-sides,next,index)
+    }
+  }
+  for(const end of [0,steps]){
+    const base=first+end*sides
+    for(let side=1;side<sides-1;side++){
+      if(end)indices.push(base,base+side,base+side+1)
+      else indices.push(base,base+side+1,base+side)
+    }
+  }
+}
+
+function bowHardware(scene,shadows,wet){
+  const positions=[],colors=[],indices=[],shade=new T.Color()
+  const profile=[[-.035,.275,0x39434b],[.036,.275,0x65727b],[.052,.236,0xe9edf1],
+    [.096,.221,0xc3cbd2],[.12,.151,0x617583],[.273,.143,0x98a8ac],[.318,.193,0xbfc8cf],
+    [.345,.193,0x71828e],[.362,.167,0xe9edf1],[.367,.045,0x74828b],[.39,.041,0x1d3140]]
+  const segments=12
+  for(const [ring,[height,radius,tone]] of profile.entries()){
+    shade.setHex(tone)
+    for(let section=0;section<segments;section++){
+      const angle=section*2*Math.PI/segments,slot=ring*segments+section,next=ring*segments+(section+1)%segments
+      positions.push(radius*Math.cos(angle),height,radius*Math.sin(angle))
+      colors.push(shade.r,shade.g,shade.b)
+      if(ring)indices.push(slot-segments,slot,next-segments,next-segments,slot,next)
+    }
+  }
+  const center=positions.length/3
+  positions.push(0,.39,0);colors.push(shade.r,shade.g,shade.b)
+  for(let section=0;section<segments;section++)indices.push(center,center-segments+(section+1)%segments,center-segments+section)
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shape.setAttribute('color',new T.Uint8BufferAttribute(colors.map(value=>Math.round(value*255)),3,true))
+  shape.setIndex(indices);packHarborNormals(shape)
+  const full=indices.length,rows=[0,2,4,5,8]
+  for(let section=0;section<segments;section+=2){
+    const next=(section+2)%segments
+    for(let ring=1;ring<rows.length;ring++){
+      const lower=rows[ring-1]*segments,upper=rows[ring]*segments
+      indices.push(lower+section,upper+section,lower+next,lower+next,upper+section,upper+next)
+    }
+    const cap=rows.at(-1)*segments
+    indices.push(center,cap+next,cap+section)
+  }
+  shape.setIndex(indices);shape.setDrawRange(0,full)
+  const material=new T.MeshStandardMaterial({vertexColors:true,metalness:.66,roughness:wet?.21:.33})
+  const mesh=new T.InstancedMesh(shape,material,shadows.length*3),matrix=new T.Matrix4()
+  let count=0
+  for(const [east,level,south,angle,scale,,,beam,,cabin] of shadows){
+    const outline=cabin[3]?fineHull.cruiser:fineHull.standard,cosine=Math.cos(angle),sine=Math.sin(angle)
+    for(const side of [-1,0,1]){
+      const across=side*.92,along=side?-10.32:-12.15
+      const height=deckHeight(outline,across,along),size=scale*(side?.69:1.16)
+      matrix.makeScale(size,size,size).setPosition(east+scale*(across*beam*cosine+along*sine),
+        level-.042+height*scale,south+scale*(along*cosine-across*beam*sine))
+      mesh.setMatrixAt(count++,matrix)
+    }
+  }
+  const range=(wet?72:112)**2,near=(wet?29:43)**2
+  mesh.name='yacht-capstans';mesh.receiveShadow=true
+  mesh.computeBoundingSphere()
+  const positionsByBoat=mesh.instanceMatrix.array.slice(),lastEye=new T.Vector3(Infinity,0,0)
+  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  const before=scene.onBeforeRender
+  scene.onBeforeRender=function(renderer,world,camera,target){
+    before.call(this,renderer,world,camera,target)
+    const view=camera.matrixWorld.elements
+    if((view[12]-lastEye.x)**2+(view[13]-lastEye.y)**2+(view[14]-lastEye.z)**2<4)return
+    lastEye.set(view[12],view[13],view[14])
+    let distance=Infinity,active=0
+    const poses=mesh.instanceMatrix.array
+    for(let start=0;start<positionsByBoat.length;start+=48){
+      const slot=start+28
+      const squared=(view[12]-positionsByBoat[slot])**2+(view[13]-positionsByBoat[slot+1])**2+(view[14]-positionsByBoat[slot+2])**2
+      if(squared>=range)continue
+      distance=Math.min(distance,squared)
+      for(let offset=0;offset<48;offset++)poses[active++]=positionsByBoat[start+offset]
+    }
+    mesh.count=active/16
+    if(active){
+      mesh.instanceMatrix.clearUpdateRanges()
+      mesh.instanceMatrix.addUpdateRange(0,active)
+      mesh.instanceMatrix.needsUpdate=true
+    }
+    if(distance<near)shape.setDrawRange(0,full)
+    else shape.setDrawRange(full,indices.length-full)
+  }
+  scene.add(mesh)
+}
 
 function yachtFinish(settings,level,timer){
   const surface={vertexColors:true,side:T.DoubleSide}
@@ -2628,9 +2761,25 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     if(sailing){
       const height=30+design()*3.1,mast=-2.16,carbon=0x36404b
       reflection[8]=[east+sin*mast*scale,level+.065,south+cos*mast*scale,scale*top,scale*height,scale,angle]
-      part(0,(top+height)*.5,mast,.29,height-top,.45,carbon)
+      if(settings.quality<=.8)part(0,(top+height)*.5,mast,.29,height-top,.45,carbon)
       part(0,top+.79,3.23,.28,.38,11.14,0x88939a)
-      part(0,top+1.14,3.23,.49,.46,10.77,0x354967)
+      if(settings.quality>=2){
+        furledMainsail(point,positions,indices,shade,top,seed%37)
+        for(const ratio of [.21,.48,.75,1]){
+          const along=-1.94+10.62*ratio
+          part(0,top+.78,along,.32,.43,.092,carbon)
+          if(ratio===1){
+            point(ropes,0,top+.78-sheer(along),along)
+            point(ropes,0,height-.52-sheer(mast),mast)
+          }
+        }
+        for(const side of [-1,1]){
+          point(ropes,side*.135,top+.72,.44)
+          point(ropes,side*.135,top+.05,mast)
+          point(ropes,side*.135,top+.79,6.64)
+          point(ropes,side*1.42,1.83,9.8)
+        }
+      }else part(0,top+1.14,3.23,.49,.46,10.77,0x354967)
       for(const ratio of [.42,.68,.84]){
         const rise=height*ratio,reach=3.64-ratio*2.1
         part(0,rise,mast,reach*2,.116,.19,0xd4d7d7)
@@ -2811,7 +2960,8 @@ function mastReflections(scene,masts,timer,wet,coastMask){
       float glint=sin(ripple)*(1.-smoothstep(1.2,4.3,fwidth(ripple)));
       vec2 blur=max(vec2(.025),.62*fwidth(shape));
       vec2 shifted=shape+vec2(.37*wave+.19*glint,.32*glint+.13*wave);
-      float width=.145*abs(mastView.x)+.225*abs(mastView.y);
+      float taper=1.-.48*clamp((shifted.y-3.81)/(mastView.z-3.81),0.,1.);
+      float width=length(vec2(.145,.225)*mastView.xy)*taper;
       float stroke=(1.-smoothstep(width-blur.x,width+blur.x,abs(shifted.x)))*min(1.,width/blur.x);
       vec3 braces=vec3(.42,.68,.84);
       vec3 halfSpan=(3.64-2.1*braces)*abs(mastView.x)+.095*abs(mastView.y);
@@ -2846,7 +2996,7 @@ function reflectionSections(outline){
   })
 }
 
-function waterReflection(scene,shadows,wet,coastMask,timer){
+function waterReflection(scene,shadows,wet,coastMask,timer,masts){
   const material=new T.MeshBasicMaterial({color:0xc4d9db,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true,polygonOffset:true,polygonOffsetFactor:-1})
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
@@ -2974,7 +3124,6 @@ function waterReflection(scene,shadows,wet,coastMask,timer){
   })
   mesh.name='yacht-reflections'
   mesh.renderOrder=-2;mesh.frustumCulled=false;scene.add(mesh)
-  const masts=shadows.map(shadow=>shadow[8]).filter(Boolean)
   if(masts.length)mastReflections(scene,masts,timer,wet,coastMask)
 }
 

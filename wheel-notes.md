@@ -43,6 +43,8 @@ Valkyrie 的七辐带双侧加强筋，458 Italia 的五角星轮辐带一条浅
 
 根据[法拉利官网](https://www.ferrari.com/en-EN/auto/458-italia)和 [Car and Driver 的 458 配置表](https://www.caranddriver.com/ferrari/458/specs)，458 Italia 轮圈安装宽度前 8.5 英寸、后 10.5 英寸，轮胎分别为 235/35 ZR20、295/35 ZR20。McLaren F1 采用前 9、后 11.5 英寸宽的 17 英寸五辐轮圈，选取车型资料中列出的 Goodyear 作为胎侧标记，胎冠仍用通用公路胎花纹。
 
+McLaren F1 的轮圈曲面参照 Gooding 图录中 1995 年[底盘 031](https://www.goodingco.com/lot/1995-mclaren-f1-2/)和[底盘 062](https://www.goodingco.com/lot/1995-mclaren-f1/)的两侧照片。五个辐条的中槽从轮心向外加深，在距轴心约 158–190 毫米处开孔，轮毂采用金属六角中锁和内嵌黑盖。开孔尺寸、辐条横截面和后轮凹面深度依照片估计。图录确认使用四轮钻孔通风制动盘。照片仅用于比对，游戏不读取这些图片。
+
 458 Italia 按[米其林 2014 年款配套表](https://www.michelin.co.uk/auto/manufacturers/ferrari/458/458-italia/2014/4.5-v8-570)中一组载荷与速度等级选用倍耐力 P ZERO，[前胎](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/p-zero/235_35-r20)为 (88Y)，[后胎](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/p-zero/295_35-r20)为 (105Y) XL F。三条纵沟及 54 条外肩切槽沿用程序生成的 P ZERO 花纹，未核实具体车辆的出厂胎模。
 
 [本田 2002 年 NSX-R 发布资料](https://global.honda/jp/news/2002/4020523-nsx.html)指定 Bridgestone Potenza RE070。[本田日本规格表](https://www.honda.co.jp/auto-archive/nsx/2005/grade-data/index.html)列出前 215/40 R17 83Y、后 255/40 R17 94Y，前后轮距 1510 和 1540 毫米。轮圈安装宽度暂用[同代 2005 Acura NSX](https://www.caranddriver.com/acura/nsx/specs/2005/acura_nsx_acura-nsx_2005)的前 7 英寸、后 9 英寸。
@@ -211,7 +213,11 @@ GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.
 
 [小米 SU7 Ultra](https://www.xiaomiev.com/ultra) 采用赛道套装的 21 英寸 U 形锻造轮圈、倍耐力 P ZERO TROFEO RS 半热熔胎与前六后四活塞制动卡钳。官网说明半热熔胎需另行安装。五组轮辐、深灰色轮圈、黄线和黄色卡钳参考[原厂制动系统展示图](https://s1.xiaomiev.com/activity-outer-assets/0328/images/su7_ultra_20250227/pc/23-1.jpg)。轮辐截面、饰线宽度、前后轮尺寸及制动盘直径沿用程序估算。主沟和切槽与 Taycan 的 Trofeo RS 共享程序轮廓，未取得小米专用版本胎模。
 
-四辆拉力车模型和制动热模型共用 `brakes.js` 的盘径。[2001 Impreza WRC 铺装版](https://rallycars.com/cars/subaru-impreza-wrx-turbo-competition-version-2001-tarmac-spec-wrc-car/myspecs/)使用 8 × 18 英寸轮圈、前 368 后 310 毫米通风盘，卡钳前六后四活塞。[1990 Delta Integrale 16V 铺装版](https://rallycars.com/cars/lancia-delta-integrale-car/lancia-delta-integrale-16v-competition-version-tarmac-spec-1990/myspecs/)使用 9 × 17 英寸轮圈、常用前 332 后 282 毫米通风盘，卡钳前四后两活塞。两车胎规分别按 225/40 R18 和 235/40 R17 估算。[1985 Quattro S1 资料](https://www.supercars.net/blog/1985-audi-sport-quattro-s1/)列出 9 × 16 英寸轮圈及前后四活塞卡钳，游戏沿用估算的 235/45 R16 铺装胎和前 310 后 290 毫米通风盘。盘厚按前 35 后 29 毫米估算。
+四辆拉力车模型和制动热模型共用 `brakes.js` 的盘径。Impreza WRC 的外观以 2005 年塞浦路斯站 5 号车为参照，轮组为现代铺装复赛配置。[2001 Impreza WRC 铺装版](https://rallycars.com/cars/subaru-impreza-wrx-turbo-competition-version-2001-tarmac-spec-wrc-car/myspecs/)列出 8 × 18 英寸轮圈、前 368 后 310 毫米通风盘，卡钳前六后四活塞。轮胎选用与 GR Yaris 共用的倍耐力 P Zero RA，实际断面宽 225、胎面宽 210、外径 650 毫米。尚未核实 2005 年分站原车的轮组规格。
+
+[1985 Quattro S1 资料](https://www.supercars.net/blog/1985-audi-sport-quattro-s1/)列出 9 × 16 英寸轮圈及前后四活塞卡钳，游戏选用适配 8.5 到 9.5 英寸安装宽度的 [P7 Corsa Classic D5 255/50 R16 89W](https://www.longstonetyres.co.uk/255-50wr16-pirelli-p7-corsa-classic-d5.html)。按产品表设置断面宽 256、胎面宽 225、外径 661 毫米，按两侧余量各 25 毫米估算轮距 1554 毫米。此为现代铺装复赛配置，1985 年资料列出的 18/68-16 和 1465、1502 毫米前后轮距未用于这套轮组。通风盘直径按前 310 后 290 毫米估算，盘厚按前 35 后 29 毫米估算。四款拉力车的胎面宽度统一存放于 `wheelFitment.js` 的 `rallyTreads`。
+
+[1992 Delta HF Integrale Evoluzione Group A](https://www.ultimatecarpage.com/spec/7317/Lancia-Delta-HF-Integrale-Evoluzione-Group-A.html)采用前 355 后 313 毫米通风盘，卡钳前四后两活塞。轮圈参考[1990 Delta Integrale 16V 铺装版](https://rallycars.com/cars/lancia-delta-integrale-car/lancia-delta-integrale-16v-competition-version-tarmac-spec-1990/myspecs/)的 9 × 17 英寸规格。游戏选配适用于经典拉力赛的 [P7 Corsa Classic D5](https://www.longstonetyres.co.uk/235-40r17-pirelli-p7-corsa-classic-d5.html)，未核实 1992 年分站实车胎模。该胎标称 235/40 R17 80W，规格表列出实际断面宽 250、胎面宽 230、外径 620 毫米。1992 年的前后轮距 1575、1565 毫米配上这款轮胎会超出 1770 毫米车宽，游戏按两侧余量各 25 毫米估算轮距为 1470 毫米。根据同系列 15 英寸产品图近似绘制三道主沟、内侧折线斜槽及外侧三排短槽，沟深 5.3 毫米、沟底宽 8.5、4.5、3.5 毫米和每周 48 组切槽均为估算。
 
 CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车型资料](https://www.hyundai-n.com/en/models/n/ioniq-5-n.do)列明 IONIQ 5 N 使用 Pirelli P-Zero 275/35R21，[2025 年规格表](https://www.caranddriver.com/hyundai/ioniq-5-n/specs/2025/hyundai_ioniq-5-n_hyundai-ioniq-5-n_2025)给出的前后轮距为 65.6 和 65.8 英寸。
 

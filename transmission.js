@@ -61,6 +61,7 @@ const rallyDiffs={
 }
 
 export function drivenSlip(wheel){
+  if(!wheel.load||!wheel.capacity||wheel.handLocked)return 0
   const direction=(wheel.hubSpeed||wheel.overspeed)<0?-1:1
   const excess=Math.max(0,direction*(wheel.slipRatio??0)-0.06)
   return Math.max(0,direction*(wheel.overspeed??0))+excess*6

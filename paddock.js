@@ -132,19 +132,32 @@ function firstRow(variant,track,rain=false,boxSeats=false){
   }
   function umbrella(east,height,cloth){
     const top=height+.64,depth=.18
+    const firstShaft=vertices.length/3
     limb([east+.15,height-.18,depth],[east+.15,top+.038,depth],.013,.011,nickel)
+    const pivotData=monza?[phase,east+.15,height-.11,-4]:[0,0,0,0]
+    if(monza){
+      for(let index=firstShaft;index<vertices.length/3;index++){
+        for(let slot=0;slot<4;slot++)motion[index*4+slot]=pivotData[slot]
+      }
+      for(let edge=0;edge<4;edge++){
+        const current=firstShaft+edge*2,next=firstShaft+(edge+1)%4*2
+        middle.push(current,next,current+1,next,next+1,current+1)
+      }
+    }
     const shade=new T.Color(cloth),trim=new T.Color(ivory).lerp(shade,.33)
     for(let section=0;section<8;section++){
       const first=vertices.length/3
       if(middle)middle.push(first,first+9,first+7)
       vertices.push(east+.15,top,depth)
-      colors.push(shade.r,shade.g,shade.b);motion.push(0,0,0,0)
+      colors.push(shade.r,shade.g,shade.b)
+      motion.push(...pivotData)
       for(let band=1;band<=4;band++)for(let fold=0;fold<3;fold++){
         const angle=(section+fold*.5)*Math.PI/4,progress=Math.min(band/3,1)
         const radius=progress*(fold===1?.453:.489),up=top-.221*progress**1.72-.042*progress*(fold%2)-(band===4?.028:0)
         vertices.push(east+.15+radius*Math.cos(angle),up,depth+radius*Math.sin(angle))
         const value=(fold===1?.81:1.09)*(1-progress*.37),dye=band===4?trim:shade
-        colors.push(dye.r*value,dye.g*value,dye.b*value);motion.push(0,0,0,0)
+        colors.push(dye.r*value,dye.g*value,dye.b*value)
+        motion.push(...pivotData)
         if(fold){
           const vertex=first+1+(band-1)*3+fold
           if(band===1)indices.push(first,vertex,vertex-1)
@@ -274,7 +287,7 @@ function firstRow(variant,track,rain=false,boxSeats=false){
   return geometry
 }
 
-function frontSeats(piece,track){
+function frontSeats(piece,track,wet){
   const rows=[0,1,2].map(variant=>firstRow(variant,track))
   const rainRows=[]
   const proxy=new T.PlaneGeometry(11.25,1.61,4,1)
@@ -297,6 +310,7 @@ function frontSeats(piece,track){
   const distant=track.id==='IT'?new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true}):null
   const clock={value:0},target={value:new T.Vector4()},field={value:Array.from({length:5},()=>new T.Vector4())},entries={value:0}
   const wind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize()}
+  if(track.id==='IT'&&wet)material.defines={MONZA_UMBRELLAS:1}
   material.onBeforeCompile=shader=>{
     shader.uniforms.raceTime=clock
     shader.uniforms.raceDriver=target
@@ -308,6 +322,18 @@ function frontSeats(piece,track){
       float offset=instanceMatrix[3].x*0.8+instanceMatrix[3].z*0.91;
       float phase=fract(gesture.x*0.718+offset*0.267);
       mat2 flagDirection=mat2(1.0);
+      #ifdef MONZA_UMBRELLAS
+      vec3 awningAxis=vec3(0.0);
+      float awningSine=0.0,awningCosine=1.0;
+      if(gesture.w< -3.5){
+        vec2 localWind=vec2(dot(normalize(instanceMatrix[0].xz),raceWind),dot(instanceMatrix[2].xz,raceWind));
+        awningAxis=vec3(localWind.y,0.0,-localWind.x);
+        float gust=0.057+0.033*sin(1.75*raceTime+offset*.24)+0.013*sin(3.97*raceTime+gesture.x);
+        awningSine=sin(gust);
+        awningCosine=cos(gust);
+        objectNormal=objectNormal*awningCosine+cross(awningAxis,objectNormal)*awningSine+awningAxis*dot(awningAxis,objectNormal)*(1.0-awningCosine);
+      }else
+      #endif
       if(gesture.w< -1.5){
         vec2 localWind=vec2(dot(normalize(instanceMatrix[0].xz),raceWind),dot(instanceMatrix[2].xz,raceWind));
         flagDirection=mat2(localWind,vec2(-localWind.y,localWind.x));
@@ -332,6 +358,13 @@ function frontSeats(piece,track){
         gaze=mat2(cos(turn),-sin(turn),sin(turn),cos(turn));
         objectNormal.xz=gaze*objectNormal.xz;
       }`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      #ifdef MONZA_UMBRELLAS
+      if(gesture.w< -3.5){
+        vec3 grip=vec3(gesture.y,gesture.z,0.18);
+        vec3 local=transformed-grip;
+        transformed=grip+local*awningCosine+cross(awningAxis,local)*awningSine+awningAxis*dot(awningAxis,local)*(1.0-awningCosine);
+      }else{
+      #endif
       vec2 pivot=vec2(gesture.z,0.127);
       transformed.xz=pivot+gaze*(transformed.xz-pivot);
       float support=1.0-smoothstep(23.0,86.0,length(raceDriver.xy-instanceMatrix[3].xz-raceDriver.zw*phase*0.3));
@@ -349,7 +382,10 @@ function frontSeats(piece,track){
         float flutter=gesture.x+gesture.w*8.5+offset+raceTime*8.4;
         transformed.z-=gesture.w*0.044*sin(flutter+gesture.z*0.47);
         transformed.y-=gesture.w*0.021*cos(flutter*0.7);
-      }`)
+      }
+      #ifdef MONZA_UMBRELLAS
+      }
+      #endif`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <lights_fragment_end>',`#include <lights_fragment_end>
       reflectedLight.indirectDiffuse+=diffuseColor.rgb*0.12;`)
   }
@@ -750,7 +786,7 @@ function broadcasterAim(material,driver,axle){
         float focus=smoothstep(-1.0,4.0,ahead)*(1.0-smoothstep(56.0,133.0,reach));
         float pan=focus*clamp(atan(lateral,max(ahead,2.0)),-1.26,1.26);
         float sightline=atan(delta.y,max(reach,3.0))-asin(cameraAxle/max(3.0,length(delta)));
-        float tilt=mix(-.083,clamp(sightline,-.48,.19),focus);
+        float tilt=mix(-.083,clamp(sightline,cameraAxle>0.0?-.51:-.48,.19),focus);
         mat2 pitchLens=mat2(cos(tilt),sin(tilt),-sin(tilt),cos(tilt));
         mat2 panLens=mat2(cos(pan),sin(pan),-sin(pan),cos(pan));
         objectNormal.xy=pitchLens*objectNormal.xy;
@@ -817,6 +853,13 @@ function broadcastRig(driver,monza){
   geometry.userData.drawDistance=251
   geometry.userData.broadcastCamera=true
   geometry.userData.axle=axle
+  const pivot=new T.Vector3(0,-axle,0)
+  let extent=0
+  for(let index=0;index<geometry.attributes.position.count;index++){
+    vertex.fromBufferAttribute(geometry.attributes.position,index)
+    extent=Math.max(extent,vertex.distanceToSquared(pivot))
+  }
+  geometry.boundingSphere=new T.Sphere(pivot,Math.sqrt(extent)+.001)
   broadcasterAim(material,driver,axle)
   return {geometry,material}
 }
@@ -990,7 +1033,7 @@ function foldedBench(wet,release){
   return {geometry,metal}
 }
 
-export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet,detail,singleBay}){
+export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet,detail,singleBay}){
   const bleacher=detail&&(track.id==='US5'||track.id==='US9')?foldedBench(wet,release):null
   const crew=detail?headsetCrew():null
   const aimCar={value:new T.Vector3()}
@@ -1051,7 +1094,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
   function contact(point,east,base,ahead,width,length){
     piece(lampPlane,contactMaterial,point,east,base+.015,ahead,width,length,1,0xffffff,0,0,-Math.PI/2)
   }
-  const fans=frontSeats(piece,track)
+  const fans=frontSeats(piece,track,wet)
   function walkway(point,front,width,depth,center=0){
     const places={
       JP:['27','通路    WALKWAY','#173957','#e2b44a'],
@@ -1127,9 +1170,10 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
   }
   const terraces=new Map()
   function beam(point,first,last,diameter,color=nickel){
-    const [east,up,ahead]=first,dx=last[0]-east,dy=last[1]-up,dz=last[2]-ahead
+    const [east,up,ahead]=first,dx=last[0]-east,dz=last[2]-ahead
+    const dy=last[1]-up+(monza&&point.ramp?point.grade*dz:0)
     const span=Math.hypot(dx,dz)
-    piece(cable,structure,point,east+dx/2,up+dy/2,ahead+dz/2,diameter,Math.hypot(span,dy),diameter,color,Math.atan2(dz,dx),-Math.atan2(span,dy))
+    piece(cable,structure,point,east+dx/2,(up+last[1])/2,ahead+dz/2,diameter,Math.hypot(span,dy),diameter,color,Math.atan2(dz,dx),-Math.atan2(span,dy))
   }
   function sakhirSuites(point,section,side,floor){
     const edge=distance=>side*(wall+distance),half=bay/2,claret=0xa42232
@@ -2457,23 +2501,57 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
   }
   function stairs(point,section){
     const edge=-wall-3.26
+    const stairRun=.465,stairRise=.235
     for(let rise=0;rise<26;rise++){
-      const height=2.21+rise*0.235,distance=rise*0.465
+      const height=2.148+rise*stairRise,distance=rise*stairRun
       block(point,edge-distance,height,0,0.483,0.254,2.71,stone)
       block(point,edge-distance+0.21,height+0.13,0,0.068,0.012,2.71,0xddbf71)
-      if(rise%4===0)for(const side of [-1,1])block(point,edge-distance,height+0.68,1.21*side,0.061,1.16,0.061,nickel)
+      if(rise%4===0||rise===25)for(const side of [-1,1])block(point,edge-distance,height+0.68,1.21*side,0.061,1.16,0.061,nickel)
     }
-    for(const side of [-1,1])for(const height of [2.94,3.39])beam(point,[edge,height,1.21*side],[edge-11.78,height+5.95,1.21*side],0.076,ivory)
+    for(const side of [-1,1])for(const height of [2.878,3.328])beam(point,[edge,height,1.21*side],[edge-25*stairRun,height+25*stairRise,1.21*side],0.076,ivory)
     block(point,edge-2.18,1.02,0,4.58,2.07,3.22,stone)
     block(point,edge+0.15,0.96,0,0.14,1.93,2.31,black)
+    const depth=bay/2-1.355,shift=1.355+depth/2,landing=3.685
+    const rear=edge-12.49
+    block(point,rear,3.78,0,.373,8.871,bay,stone)
+    for(const height of [8.61,9.17])block(point,rear,height,0,.059,.068,bay,ivory)
+    for(const along of [-.45,-.24,0,.24,.45])block(point,rear,8.71,along*bay,.062,1.09,.062,nickel)
     for(const side of [-1,1]){
-      const lateral=edge-7.81
-      block(point,lateral,4.01,side*3.65,11.83,0.48,4.55,stone,-0.439,0,true)
-      for(let tier=0;tier<9;tier++)decal(point,edge-2.16-tier,4.22+tier*0.47,side*3.65,4.27,1.41,crowd,-1,0xc5c3b9)
-    }
-    if(section===4){
-      block(point,edge-0.36,2.36,0,3.4,0.25,3.54,slate,0,0,true)
-      camera(point,edge+0.29,2.52,0,1)
+      const lateral=edge-7.76,along=side*shift,front=edge+.325
+      block(point,lateral,5.41,along,10.257,.481,depth,stone,-Math.atan2(stairRise,stairRun),0,true)
+      block(point,edge-1.53,1.373,along,3.697,3.918,depth,stone,0,0,true)
+      block(point,edge-1.53,landing-.19,along,3.717,.38,depth,slate)
+      for(const level of [.31,.92])block(point,front,landing+level,along,.062,.057,depth,ivory)
+      for(const offset of [-.48,0,.48])block(point,front,landing+.455,along+offset*depth,.074,.992,.068,nickel)
+      if(section===4&&side===1){
+        const platform=landing+2.19,center=edge-.77
+        block(point,center,platform-.109,along,1.966,.218,2.768,slate)
+        for(const across of [-.864,.864])for(const end of [-1,1]){
+          const support=center+across,forward=along+1.272*end
+          block(point,support,landing+1.039,forward,.134,2.078,.139,nickel)
+          block(point,support,platform+.391,forward,.062,.879,.067,ivory)
+          if(detail)beam(point,[support,landing+.11,forward],[support,platform-.25,along-1.272*end],.065,slate)
+        }
+        for(const level of [.4,.804]){
+          block(point,center+.864,platform+level,along,.058,.054,2.573,ivory)
+          for(const end of [-1,1])block(point,center,platform+level,along+1.272*end,1.738,.054,.058,ivory)
+          for(const end of [-1,1])block(point,center-.864,platform+level,along+.833*end,.059,.051,.906,ivory)
+        }
+        for(const end of [-1,1]){
+          const sideRail=along+.356*end
+          block(point,center-1.083,landing+1.489,sideRail,.068,3.006,.072,nickel)
+          for(const rise of [.19,2.074,2.994])block(point,center-.968,landing+rise,sideRail,.289,.049,.071,nickel)
+        }
+        for(let step=1;step<=7;step++)block(point,center-1.097,landing+.284*step,along,.088,.043,.762,ivory)
+        block(point,center,platform+.074,along,1.262,.148,1.318,nickel)
+        camera(point,center,platform+.148,along,1)
+      }
+      for(let tier=4;tier<13;tier++){
+        const across=edge-.14-tier*.93,level=2.275+tier*.47
+        block(point,across,level-.265,along,.942,.53,depth,stone)
+        if(detail)block(point,across+.031,level+.036,along,.363,.072,depth-.17,0x597289)
+        decal(point,across,level+.705+(detail?.072:0),along,depth-.243,1.41,wet?rainy:crowd,-1,0xc5c3b9)
+      }
     }
   }
   function commentaryDesk(point,east,ahead,span,serial){
@@ -2542,19 +2620,29 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       }
       for(const level of [9.91,10.37])block(point,back+5.6,level,0,0.081,0.079,bay,ivory)
       for(let postIndex=-2;postIndex<2;postIndex++)block(point,back+5.6,9.91,postIndex*bay/4,0.076,1.11,0.084,nickel)
-      if(section===0||section===2)camera(point,back+4.74,9.31,0,1)
+      if(section===0||section===2){
+        block(point,back+4.74,9.463,0,1.314,.376,1.452,slate)
+        block(point,back+4.74,9.686,0,1.375,.07,1.511,nickel)
+        camera(point,back+4.74,9.721,0,1)
+      }
       else if(section===-4||section===3)decal(point,back+3.84,10.14,0,bay-1.51,1.68,crowd,-1,0x939da5)
       if(section===1||section===-3)decal(point,back+5.99,9.12,0,10.89,1.21,nameplate,-1)
     }
+    const chord=span/5
+    const panel=segment=>{
+      const start=roofBack+segment*chord,low=roofHeight(start),rise=roofHeight(start+chord)-low
+      return {start,low,rise,angle:Math.atan2(rise,chord)}
+    }
     for(let segment=0;segment<5;segment++){
-      const across=roofBack+span*(segment+0.5)/5,angle=0.094+0.008*(across-front)
-      block(point,across,roofHeight(across),0,span/5+0.04,0.21,bay+0.12,0xe0e1da,angle,0,true,roofMetal)
-      block(point,across,roofHeight(across)-0.19,0,0.12,0.19,bay,slate)
+      const {start,low,rise,angle}=panel(segment),across=start+chord/2,level=low+rise/2
+      block(point,across,level,0,Math.hypot(chord,rise)+.012,.21,bay,0xe0e1da,angle,0,true,roofMetal)
+      block(point,across,level-.19,0,.12,.19,bay,slate)
+      if(detail&&segment)block(point,start,low+.109,0,.137,.063,bay,slate,angle)
     }
     block(point,front,ridge-0.36,0,0.27,0.89,bay+0.07,center?0x294357:0xb6bebe)
     block(point,front+0.12,ridge-0.75,0,0.17,0.14,bay,center?rosso:slate)
     const valley=Math.max(roofBack,front-11.75),level=roofHeight(valley)
-    block(point,valley,level-.314,0,.388,.128,bay+.04,slate)
+    block(point,valley,level-.314,0,.388,.128,bay,slate)
     block(point,front+.163,ridge+.047,0,.082,.092,bay+.041,ivory)
     if(detail){
       block(point,front-.327,ridge-.673,0,.528,.061,bay,nickel)
@@ -2564,6 +2652,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         block(point,front+.147,ridge-.402,along,.043,.528,.242,nickel)
         for(const rise of [-.571,-.228])block(point,front+.178,ridge+rise,along,.041,.055,.061,slate)
         block(point,valley,level-.412,along,.413,.084,.273,nickel)
+        for(const shift of [-.178,.178])block(point,valley+shift,level-.231,along,.043,.307,.084,nickel)
       }
       if(center){
         for(const offset of [1.39,3.91]){
@@ -2589,16 +2678,16 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     if(section%2===0){
       const apex=[back-1.6,ridge+6.1,0]
       beam(point,[back,6.83,0],apex,0.38,ivory)
+      block(point,apex[0],apex[1],0,.522,.389,.517,slate)
       for(const shift of [-4.93,4.93]){
-        beam(point,apex,[front-1.27,ridge,shift],0.075,slate)
-        beam(point,apex,[roofBack,roofHeight(roofBack),shift],0.074,slate)
-        if(detail){
-          for(const anchor of [front-1.27,roofBack]){
-            const height=roofHeight(anchor)
-            block(point,anchor,height+.117,shift,.47,.089,.394,slate)
-            block(point,anchor,height+.244,shift,.198,.263,.089,nickel)
-            for(const face of [-1,1])block(point,anchor,height+.278,shift+face*.066,.091,.093,.052,slate)
-          }
+        for(const anchor of [front-1.27,roofBack+.38]){
+          const {start,low,rise,angle}=panel(Math.floor((anchor-roofBack)/chord))
+          const height=low+(anchor-start)*rise/chord+.1495/Math.cos(angle)
+          const target=[anchor,height+.173,shift]
+          beam(point,apex,target,.075,slate)
+          block(point,anchor,height,shift,.47,.089,.394,slate,angle)
+          block(point,anchor,height+.156,shift,.198,.263,.089,nickel)
+          if(detail)for(const face of [-1,1])block(point,anchor,target[1],shift+face*.066,.091,.093,.052,slate)
         }
       }
     }
@@ -2834,7 +2923,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         block(point,edge,highest+.461,0,.161,1.127,bay+.014,shade)
         block(point,edge-side*.098,highest+.941,0,.066,.117,bay,ivory)
         if(mediaDeck){
-          const platform=highest+1.14,outer=back+3.55
+          const platform=highest+(index===1?1.92:1.14),outer=back+3.55
           block(stage,shift(back+1.917),platform,0,3.764,.233,4.418,slate,0,0,true)
           mediaRails(stage,shift,platform,back+.27,outer,2.071)
           for(const end of [-1,1]){
@@ -2855,7 +2944,7 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       }
     }
     if(mediaDeck&&number===10){
-      const platform=highest+1.64
+      const platform=highest+2.42
       block(stage,shift(back+1.91),platform,0,3.652,.236,4.786,slate,0,0,true)
       mediaRails(stage,shift,platform,back+.24,back+3.58,2.27)
       for(const end of [-1,1]){
@@ -4129,13 +4218,14 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     }
   }
   function podium(point){
-    const front=wall+8.17,balcony=wall-1.87,floor=8.12
+    const front=wall+8.17,balcony=wall-1.87,floor=8.12,radius=2.81
     const curve=new T.CylinderGeometry(2.86,2.86,1,40,1,false,Math.PI,Math.PI)
     const deck=new T.CylinderGeometry(2.9,2.86,1,40,1,true,Math.PI,Math.PI)
-    const windscreen=new T.MeshPhysicalMaterial({color:0xb6d5dc,roughness:.115,metalness:.096,transparent:true,opacity:.24,side:T.DoubleSide,depthWrite:false})
+    const windscreen=new T.MeshPhysicalMaterial({color:0xb6d5dc,roughness:wet?.165:.115,metalness:.096,transparent:true,opacity:wet?.31:.24,side:T.DoubleSide,depthWrite:false})
+    windscreen.name='monza-podium-glass'
     windscreen.forceSinglePass=true
     block(point,(front+balcony)/2,floor,0,front-balcony,0.42,5.73,ivory,0,0,true)
-    piece(curve,structure,point,balcony,floor,0,1,0.421,1,ivory,0,0,0,true)
+    piece(curve,structure,point,balcony,floor,0,1,.42,1,ivory,0,0,0,true)
     piece(deck,structure,point,balcony,floor-0.32,0,1,0.31,1,rosso)
     for(const offset of [-2.28,-.76,.76,2.28]){
       const span=front-balcony+Math.sqrt(2.8**2-offset**2),center=front-span/2
@@ -4149,11 +4239,16 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       block(point,beamCenter-.17,floor-.237,0,.134,.066,3.31,ivory,0,0,false,display)
     }
     for(const side of [-1,1]){
-      const rail=side*2.81
+      const rail=side*radius
       block(point,(front+balcony)/2,floor-0.3,rail,front-balcony,0.31,0.13,rosso)
       block(point,(front+balcony)/2,floor+0.78,rail,front-balcony,1.08,0.036,0xb2d4df,0,0,false,windscreen)
       block(point,(front+balcony)/2,floor+1.34,rail,front-balcony,0.081,0.1,ivory)
-      for(let rung=0;rung<8;rung++)block(point,balcony+rung*1.38,floor+0.8,rail,0.074,1.13,0.081,slate)
+      for(let rung=0;rung<8;rung++){
+        const across=balcony+rung*(front-balcony)/7
+        block(point,across,floor+.777,rail,.074,1.147,.081,slate)
+        block(point,across,floor+.251,rail,.169,.087,.136,nickel)
+        if(detail)for(const level of [.339,1.193])block(point,across,floor+level,rail,.167,.072,.099,ivory)
+      }
       const tie=[front+1.47,floor+6.66,rail]
       beam(point,[front+1.47,floor+0.17,rail],tie,0.29,ivory)
       for(const anchor of [balcony+0.61,balcony+4.1]){
@@ -4165,14 +4260,19 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       }
       beam(point,[front+1.47,floor+1.67,rail],[balcony+2.2,floor+0.12,rail],0.123,ivory)
     }
-    const rim=(angle,level)=>[balcony-2.79*Math.cos(angle),floor+level,2.79*Math.sin(angle)]
+    const rim=(angle,level,reach=radius)=>[balcony-reach*Math.cos(angle),floor+level,reach*Math.sin(angle)]
+    const interval=Math.PI/18,reach=radius*Math.cos(interval/2),chord=2*radius*Math.sin(interval/2)
     for(let section=0;section<18;section++){
-      const angle=(section-9)*Math.PI/18,next=angle+Math.PI/18
+      const angle=(section-9)*interval,next=angle+interval
       const center=(angle+next)/2
-      piece(lampPlane,windscreen,point,...rim(center,.776),.477,1.064,1,0xb6dce4,-Math.PI/2-center)
-      if(section%2===0){
+      piece(lampPlane,windscreen,point,...rim(center,.78,reach),chord-.006,1.08,1,0xb6dce4,-Math.PI/2-center)
+      if(section&&section%2===0){
         beam(point,rim(angle,0.15),rim(angle,1.34),0.054,nickel)
         block(point,...rim(angle,.273),.098,.221,.097,ivory)
+      }
+      if(detail&&section)for(const level of [.32,1.222]){
+        piece(box,structure,point,...rim(angle,level),.127,.057,.048,slate,-Math.PI/2-angle)
+        for(const shift of [-.014,.014])piece(post,structure,point,...rim(angle+shift,level,radius+.029),.032,.021,.032,nickel,-Math.PI/2-angle,0,Math.PI/2)
       }
       beam(point,rim(angle,.242),rim(next,.242),.062,slate)
       for(const height of [0.72,1.34])beam(point,rim(angle,height),rim(next,height),0.059,ivory)
@@ -4180,10 +4280,14 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
     block(point,balcony+3.78,floor+1.64,0,0.144,2.93,5.21,slate)
     decal(point,balcony+3.69,floor+2.08,0,5.18,1.11,nameplate,1)
     for(const [step,height] of [[-1.4,0.43],[0,0.72],[1.4,0.28]]){
-      block(point,balcony+2.54,floor+0.22+height/2,step,1.27,height,1.352,slate)
+      block(point,balcony+2.54,floor+.21+height/2,step,1.27,height,1.352,slate)
       block(point,balcony+2.54,floor+0.232+height,step,1.27,0.084,1.352,rosso)
     }
-    for(const sign of [-1,1])camera(point,balcony-0.27,floor+0.21,sign*1.91,sign)
+    for(const sign of [-1,1]){
+      const depth=sign*1.52
+      block(point,balcony-.37,floor+.318,depth,1.247,.216,1.255,slate)
+      camera(point,balcony-.37,floor+.426,depth,sign)
+    }
   }
   function control(point){
     const center=wall+8.44
@@ -4194,9 +4298,9 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       block(point,center+3.52*Math.cos(phase),8.61,3.52*Math.sin(phase),0.43,17.69,0.43,ivory)
       beam(point,radial(3.51,phase,11.89),radial(5.81,phase,14.82),.28,slate)
       if(flute%2===0){
-        beam(point,radial(3.51,phase,12.08),radial(5.56,phase+.47,14.61),.12,nickel)
-        beam(point,radial(3.51,phase,12.08),radial(5.56,phase-.47,14.61),.12,nickel)
+        for(const side of [-1,1])beam(point,radial(3.51,phase,12.08),radial(5.81,phase+side*Math.PI/6,14.82),.12,nickel)
       }
+      block(point,...radial(5.81,phase,14.729),.373,.116,.372,slate)
     }
     for(let floor=0;floor<3;floor++){
       const width=11.33+floor*1.56,up=16.63+floor*3.51
@@ -4208,10 +4312,11 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
         if(!detail)continue
         const end=phase+Math.PI/6,mid=phase+Math.PI/12
         const edge=width*.5+.491
-        block(point,...radial(width*.483,mid,up),.075,3.26,.071,nickel)
+        block(point,...radial((width*.5+.052)*Math.cos(Math.PI/12),mid,up),.087,3.26,.089,nickel)
         for(const level of [-.91,.78])beam(point,radial(width*.5+.052,phase,up+level),radial(width*.5+.052,end,up+level),.075,ivory)
         beam(point,radial(edge,phase,up-1.42),radial(edge,end,up-1.42),.093,rosso)
         beam(point,radial(edge,phase,up-1.26),radial(edge,end,up-1.26),.062,ivory)
+        block(point,...radial(edge,phase,up-1.333),.094,.218,.092,nickel)
       }
     }
     piece(post,structure,point,center,25.47,0,16.12,0.62,16.12,ivory,0,0,0,true)
@@ -4222,20 +4327,38 @@ export function paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy
       for(const level of [26.31,26.95])beam(point,radial(7.48,phase,level),radial(7.48,next,level),.072,ivory)
     }
     for(const offset of [-1.36,1.36]){
-      block(point,center+offset,26.36,3.18,2.17,1.19,1.91,nickel,0,0,true)
-      block(point,center+offset,26.99,3.18,1.87,.097,1.68,slate)
-      if(detail)for(let vent=-5;vent<=5;vent++)block(point,center+offset+vent*.164,27.06,3.18,.074,.061,1.72,ivory)
+      for(const end of [-1,1])block(point,center+offset,25.841,3.18+end*.764,2.258,.122,.139,slate)
+      block(point,center+offset,26.497,3.18,2.17,1.19,1.91,nickel,0,0,true)
+      block(point,center+offset,27.135,3.18,1.87,.097,1.68,slate)
+      if(detail)for(let vent=-5;vent<=5;vent++)block(point,center+offset+vent*.164,27.204,3.18,.074,.061,1.72,ivory)
     }
     block(point,center,14.78,-6.52,10.11,1.35,0.55,slate)
     decal(point,center,14.78,-6.82,10.11,1.35,timer,0)
     for(const shift of [-2.5,0,2.5]){
       const mast=shift===0?11:6.3
-      piece(post,structure,point,center+shift,25.75+mast/2,0,0.182,mast,0.182,ivory)
-      for(const direction of [-1,1])beam(point,[center+shift,25.45+mast,0],[center+shift,25.78,5.87*direction],0.051,slate)
+      const axis=center+shift
+      piece(post,structure,point,axis,25.75+mast/2,0,0.182,mast,0.182,ivory)
+      block(point,axis,25.872,0,.659,.184,.653,slate)
+      piece(post,structure,point,axis,26.106,0,.293,.31,.293,nickel)
+      piece(post,structure,point,axis,25.45+mast,0,.268,.157,.268,nickel)
+      for(const direction of [-1,1]){
+        const shift=5.87*direction
+        block(point,axis,25.846,shift,.391,.132,.389,slate)
+        block(point,axis,25.978,shift,.112,.192,.177,nickel)
+        const first=[axis,25.45+mast,0],last=[axis,25.996,shift]
+        beam(point,first,last,.051,slate)
+        if(detail){
+          const position=ratio=>[axis,last[1]+(first[1]-last[1])*ratio,shift*(1-ratio)]
+          beam(point,position(.054),position(.098),.085,nickel)
+          for(const fraction of [.054,.098])beam(point,position(fraction-.003),position(fraction+.003),.107,slate)
+        }
+      }
       block(point,center+shift,25.75+mast,0,0.28,0.35,0.28,rosso)
     }
-    flag(point,center-4.53,25.79,2.61,5.23)
-    camera(point,center-3.65,25.83,-4.02,-1)
+    block(point,center-4.53,25.873,2.61,.457,.186,.452,nickel)
+    flag(point,center-4.53,25.966,2.61,5.23)
+    block(point,center-3.65,25.872,-4.02,1.27,.184,1.317,nickel)
+    camera(point,center-3.65,25.964,-4.02,-1)
   }
   function parkLamp(point,side){
     const mast=side*(wall+.78),lamp=side*(wall-.52),pitch=side*.29

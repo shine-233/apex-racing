@@ -7,6 +7,7 @@ import {shelter} from './weather-cover.js'
 import {glenPaint,lagunaGravel,pitShoulder,kerbProfile} from './surface.js'
 import {lagunaShoulder,lagunaStripe,lipCoverage,lipBands,yellowLip} from './laguna.js'
 import {steeringTravel,steeringLock,rearSteerRatio} from './steering.js'
+import {rallyTreads} from './wheelFitment.js'
 
 const gravity=9.81
 const degrees=Math.PI/180
@@ -47,9 +48,10 @@ const engines={
   37:[0.865,1.114,[[0,186],[950,285],[1520,432],[1800,499],[5000,499],[5500,489],[5800,469],[6000,453.4],[6250,435.2],[6500,418.5],[7000,375]]],
   38:[0.868,1.013,[[0,99],[1700,181],[2600,223],[3900,258],[5300,304],[6100,292],[6600,286],[7300,269.5],[8000,239],[8450,207]]],
   39:[0.799,0.971,[[0,81],[1200,133],[2400,171],[3400,193],[4000,205],[5100,199],[6200,191],[7000,184],[7500,166]]],
-  41:[0.863,1,[[0,100],[1800,251],[2800,396],[3600,505],[4000,520],[4500,478],[5000,433],[5500,395.87],[6000,355],[6900,298],[7900,234]]],
+  40:[0.897,1,[[0,90],[1600,190],[2800,330],[3900,401],[4600,420],[5500,413],[6200,400],[6800,376],[7400,340],[8500,253]]],
+  41:[0.863,1,[[0,100],[1800,251],[2800,396],[3600,505],[4000,520],[4500,470],[5000,424],[5500,389.49],[6000,350],[6900,298],[7900,234]]],
   42:[0.857,0.93,[[0,94],[2500,236],[3700,382],[4800,503],[5500,535],[6400,523],[7300,481],[8000,447.75],[8500,398]]],
-  43:[0.872,1,[[0,88],[1800,219],[2800,388],[3500,450],[4200,444],[5000,410],[5500,376.72],[6200,329],[7000,276],[7800,227]]],
+  43:[0.872,1,[[0,88],[1800,219],[2800,388],[3500,485],[4000,535],[4400,514],[5000,461],[5500,421],[6200,373],[7000,335.12],[7800,274]]],
   44:[0.86,1.28,[[0,185],[1200,329],[1900,490],[2750,650],[5400,650],[6250,573],[6900,505],[7200,461]]],
   45:[0.77,1.17,[[0,208],[1100,465],[1900,752],[2300,850],[4500,850],[5250,823],[6000,737],[6500,671],[6800,614]]],
   46:[0.75,1.26,[[0,382],[1200,634],[2400,803],[3600,893.5],[4800,868],[5600,824],[6500,731.8],[6600,699]]],
@@ -130,7 +132,7 @@ export function chassis(car,wet,trackId){
     const arm=car.base*(front?1-frontShare:-frontShare)
     const radius=car.wheels?.[front?0:1][2]??car.wheelRadius??(formula?0.36:car.type==='U'?0.404:car.type==='B'?0.312:0.35)
     const tyreWidth=car.wheels?.[front?0:1][1]??(formula?(front?0.32:0.4):0.262)
-    const treadWidth=[1,2,4].includes(car.id)?(front?0.305:0.405):tyreWidth
+    const treadWidth=[1,2,4].includes(car.id)?(front?0.305:0.405):rallyTreads[car.id]??tyreWidth
     const workLife=(formula?6.9:competition?9.1:gt3?13.8:18.4)*1e6*treadWidth/0.262
     const staticCamber=(front?frontCamber:rearCamber)*degrees
     wheels.push({front,side,offset,arm,radius,tyreWidth,treadWidth,staticLoad:load,load,temperature:optimum-15,brakeTemp:80,brakeDust:0,rotorFilm:0,
@@ -216,9 +218,15 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   const force=torque?torqueAt(torque,sim.rev*car.rpm)*(car.rpm*Math.PI/30)*setup.efficiency/topSpeed
     :car.cyl?power*(0.745+0.306*Math.sin(Math.PI*sim.rev*0.837))/topSpeed
     :power/Math.max(speed,topSpeed*0.244)
-  const requested=force*throttle*limiter*shift*(1-driveLoss)*boostFactor(sim,dt,throttle)
-  const traction=sim.energy?hybridDemand(sim,dt,throttle,requested,frontDrive(sim)):requested
-  return traction-coast*Math.sign(sim.speed)
+  const driveInput=throttle*limiter*shift*(1-driveLoss)
+  const requested=force*driveInput*boostFactor(sim,dt,throttle)
+  const traction=sim.energy?hybridDemand(sim,dt,throttle,requested,frontDrive(sim),driveInput):requested
+  const output=traction-coast*Math.sign(sim.speed)
+  if(sim.energy&&output<=0){
+    sim.energy.share=0
+    if(!sim.energy.road?.shared)sim.energy.frontSplit=0
+  }
+  return output
 }
 
 export function suspension(wheel,setup,dt,rise,cornerLoad){
@@ -1079,6 +1087,10 @@ export function canHoldSlope(sim,slope,handOnly){
   return support>0&&support>=gravity*sim.car.mass*1.034*slope
 }
 
+function blendedBrake(request,serviceShare,efficiency){
+  return request*(1-serviceShare*(1-efficiency))
+}
+
 function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare,axleShare){
   const {setup,settings}=sim
   const {steer,arm,offset}=wheel
@@ -1108,7 +1120,8 @@ function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare,
   const driveForce=clamp(drive,-capacity*driveLimit,capacity*driveLimit)
   const brakeLimit=capacity*Math.sqrt(Math.max(0.1,0.987-lateral*lateral*0.78))
   wheel.brakeEfficiency=brakeCapacity(setup.brakes,wheel)
-  brake*=wheel.brakeEfficiency
+  const pedalBrake=brake*serviceShare*wheel.brakeEfficiency
+  brake=blendedBrake(brake,serviceShare,wheel.brakeEfficiency)
   const coast=Math.max(0,-driveForce*Math.sign(rolling))
   const parking=wheel.front?0:parkingForce(sim,wheel,hand)
   const locked=!wheel.front&&(hand>=1||(parking>0&&parking-driveForce*Math.sign(rolling)>=capacity*0.976))
@@ -1116,7 +1129,7 @@ function wheelForces(sim,dt,wheel,drive,brake,hand,pressureRelease,serviceShare,
   wheel.stabilityRelease=wheel.load&&brake&&hydraulicLimit?pressureRelease:0
   const service=Math.min(brake,hydraulicLimit)*(1-pressureRelease)
   const brakeSpeedFactor=Math.tanh(rolling*3.6)
-  const holdLimit=service*serviceShare
+  const holdLimit=brake?service*(pedalBrake/brake):0
   const staticBrake=driveForce*rolling>=0?clamp(driveForce,-holdLimit,holdLimit):0
   const brakeForce=(service+parking)*brakeSpeedFactor+staticBrake*(1-Math.abs(brakeSpeedFactor))
   const opposed=setup.rallyDiff&&parking&&(drive-driveForce)*brakeForce>0?
@@ -1262,14 +1275,14 @@ function rearBrakeRelief(sim,brake,hand){
   return 0.32*authority*support*imbalance*imbalance*(3-2*imbalance)
 }
 
-function brakeImbalance(sim,left,right,pressure){
+function brakeImbalance(sim,left,right,pressure,serviceShare){
   const support=clamp((Math.min(left.load/left.staticLoad,right.load/right.staticLoad)-0.15)/0.2)
   if(!support)return 0
   const {brakes}=sim.setup
   const leftLimit=left.capacity*brakeGrip(sim,left,pressure)*Math.sqrt(0.987)
   const rightLimit=right.capacity*brakeGrip(sim,right,pressure)*Math.sqrt(0.987)
-  const leftBrake=Math.min(leftLimit,pressure*brakeCapacity(brakes,left))
-  const rightBrake=Math.min(rightLimit,pressure*brakeCapacity(brakes,right))
+  const leftBrake=Math.min(leftLimit,blendedBrake(pressure,serviceShare,brakeCapacity(brakes,left)))
+  const rightBrake=Math.min(rightLimit,blendedBrake(pressure,serviceShare,brakeCapacity(brakes,right)))
   const resistance=right.load*rollingResistance(sim,right)-left.load*rollingResistance(sim,left)
   const difference=rightBrake-leftBrake+resistance
   return support*support*(3-2*support)*clamp(difference/Math.max(1,difference>0?rightBrake:leftBrake),-1,1)
@@ -1382,14 +1395,16 @@ export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slop
   const frontShare=support?(wheels[0].load+wheels[1].load)/support:setup.frontShare
   const bias=clamp(frontShare+0.015,0.362,0.782)
   const serviceDemand=normal*car.grip*setup.longitudinalGrip*setup.brakingGrip*brake*1.09
-  const braking=serviceDemand+(sim.energy?.coast??0)*(1-brake)
+  const lift=(sim.energy?.coast??0)*(1-brake)
+  const overlap=sim.speed>0?Math.min(lift,Math.max(0,force)):0
+  const braking=serviceDemand+(lift-overlap)
   const serviceShare=braking?serviceDemand/braking:0
   const drag=pressure*area*(1-0.28*sim.draft)
   sim.airDamageDrag=drag*dragPenalty(damage)
   let forward=-(drag+sim.airDamageDrag)*Math.sign(sim.speed),right=0,moment=0
   sim.slip=0;sim.abs=false;sim.tc=false
   sim.steeringTorque=0;sim.steeringPull=0
-  if(sim.energy?.type==='EV')distributePower(sim,force)
+  if(sim.energy?.type==='EV')distributePower(sim,force-overlap)
   const sideslip=Math.atan2(sim.lat,Math.max(5,Math.abs(sim.speed)))
   const yawError=sim.yawRate-sim.speed*sim.steerCurve-1.6*sideslip
   const authority=sim.settings.stability&&!hand?clamp(1-Math.abs(sim.steer)*30)*clamp((brake-0.2)*2)*clamp(sim.speed/3):0
@@ -1403,7 +1418,7 @@ export function contactPatch(sim,dt,point,force,brake,hand=0,grade=sim.side?slop
     const requested=force*(axle?(1-drivenFront)*rearEngagement:drivenFront)
     const split=driveSplit(setup,leftWheel,rightWheel,requested*sim.speed<0)
     const brakeLoad=braking*(axle?1-bias:bias)*0.5
-    const imbalance=anticipation?brakeImbalance(sim,leftWheel,rightWheel,brakeLoad):0
+    const imbalance=anticipation?brakeImbalance(sim,leftWheel,rightWheel,brakeLoad,serviceShare):0
     const release=clamp(correction*(axle?0.47:0.16)+anticipation*imbalance,-0.72,0.72)
     const relief=axle?rearRelief:0
     wheelForces(sim,dt,leftWheel,sim.energy?.traction?.[2*axle]??requested*split,brakeLoad,hand,relief+(1-relief)*Math.max(0,-release),serviceShare,split)

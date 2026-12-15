@@ -1,5 +1,5 @@
 import {BufferAttribute} from 'three'
-import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew,diffuserBlade,roofDuct} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew,diffuserBlade,roofDuct,sideDuct,lampHousing} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -32,6 +32,39 @@ const fasciaProfiles={
   20:{chin:0.172,outer:0.911,splitter:0.103,corner:0.114},
   21:{chin:0.119,outer:0.968,splitter:0.171,corner:0.147},
   22:{chin:0.194,outer:0.897,splitter:0.117,corner:0.164}
+}
+
+const divePlanes={
+  15:{start:.022,end:.037,rise:.089,base:.146,span:.068,step:.092,sweep:.048,camber:.014,tip:.019},
+  16:{start:.046,end:.011,rise:.106,base:.181,span:.079,step:.105,sweep:.069,camber:.023,tip:.013},
+  17:{start:.018,end:.008,rise:.117,base:.161,span:.072,step:.091,sweep:.046,camber:.017,tip:.028},
+  18:{start:.029,end:.016,rise:.082,base:.148,span:.087,step:.071,sweep:.064,camber:.021,tip:.017},
+  19:{start:.046,end:.009,rise:.079,base:.132,span:.083,step:.083,sweep:.071,camber:.013,tip:.032},
+  20:{start:.037,end:.021,rise:.119,base:.174,span:.077,step:.119,sweep:.061,camber:.016,tip:.023},
+  21:{start:.026,end:.034,rise:.093,base:.144,span:.067,step:.079,sweep:.051,camber:.024,tip:.026},
+  22:{start:.058,end:.014,rise:.124,base:.187,span:.079,step:.116,sweep:.043,camber:.027,tip:.031}
+}
+
+function frontCanards(kit,id,axle,side,low){
+  const {nose,wall,grid,carbon,grate}=kit
+  const {start,end,rise,base,span,step,sweep,camber,tip}=divePlanes[id]
+  for(const layer of [0,1]){
+    const lead=nose+start+layer*.054,trail=-axle-.439-end-layer*.018
+    const section=(along,across,under)=>{
+      const width=span*(1-layer*.143)*(.522+.386*wave(along)+.272*along)
+      const lift=rise*along-camber*wave(along)+tip*across**2*(.48+.52*along)
+      const thickness=.0035+.007*wave(along)*(1-.71*across)
+      const point=wall(side,mix(lead,trail,along),base+layer*step+lift-under*thickness,-.012+(.012+width)*across)
+      point[2]+=across*(.018*along**4-sweep*(1-along)**2)
+      return point
+    }
+    for(const edge of [0,1]){
+      grid(carbon,24,8,(along,across)=>section(along,across,edge)).name=edge?'gt-dive-bottom':'gt-dive-top'
+      grid(carbon,3,8,(under,across)=>section(edge,across,under)).name='gt-dive-end'
+    }
+    grid(grate,24,3,(along,under)=>section(along,1,under)).name='gt-dive-tip'
+    if(!low)grid(grate,24,3,(along,under)=>section(along,0,under)).name='gt-dive-root'
+  }
 }
 
 const rearFoils={
@@ -140,25 +173,15 @@ export function gtclass(config){
       const mesh=grid(...args)
       mesh.name='gt-vent-'+name
     }
-    patch('screen',sideNet,cols,rows,(along,ratio)=>mouth(along,ratio,0))
-    for(const edge of [0,1])for(const vertical of [false,true]){
-      const lining=(along,ratio)=>vertical?mouth(edge,along,ratio):mouth(along,edge,ratio)
-      const shoulder=(along,ratio)=>{
-        const lip=lining(along,1),reach=rear&&vertical&&edge?.015+.053*wave(along):.015
-        const taper=.015*(along**12-(1-along)**12)
-        const base=wall(side,lip[2]+(vertical?reach*(2*edge-1):taper),lip[1]+(vertical?taper:reach*(2*edge-1)),-.004)
-        const point=blend(lip,base,ease(ratio))
-        point[0]+=side*.003*wave(ratio)
-        return point
-      }
-      const piece=(name,material,shape)=>{
-        if(vertical)patch(name,material,5,rows,(ratio,along)=>shape(along,ratio))
-        else patch(name,material,cols,5,shape)
-      }
-      piece('lining',carbon,lining)
-      piece('flare',rear&&id!==19&&edge?paint:carbon,shoulder)
-      trim(carbon,.005,along=>lining(along,1),vertical?rows:cols).name='gt-vent-bead'
+    const shoulder=(lip,edge,vertical,along,ratio)=>{
+      const reach=rear&&vertical&&edge?.015+.053*wave(along):.015
+      const taper=.015*(along**12-(1-along)**12)
+      const base=wall(side,lip[2]+(vertical?reach*(2*edge-1):taper),lip[1]+(vertical?taper:reach*(2*edge-1)),-.004)
+      const point=blend(lip,base,ease(ratio))
+      point[0]+=side*.003*wave(ratio)
+      return point
     }
+    sideDuct(kit,'gt-vent-',cols,rows,sideNet,mouth,shoulder,edge=>rear&&id!==19&&edge?paint:carbon)
     for(const [index,level] of blades.entries()){
       const foil=(along,ratio,face=0)=>{
         const center=level+tilt*along
@@ -358,10 +381,7 @@ export function gtclass(config){
       for(const center of [0.206,0.512,0.806])projector(drivingLight,center,0.507,0.119,0.29)
     }
     gtBonnet(kit,{id,side,axle,black,steelBlue,silver,low})
-    for(const layer of [0,1]){
-      const dive=(along,ratio)=>{const point=wall(side,mix(nose,-axle-0.439,along),0.158+0.096*layer+0.109*along+0.022*ratio,0.007+0.069*ratio);point[2]-=0.078*ratio*(1-along);return point}
-      grid(carbon,24,8,dive);border(carbon,0.006,dive,21,7)
-    }
+    frontCanards(kit,id,axle,side,low)
     if(id===15){
       const eye=(around,reach,lift=0)=>{const angle=2*Math.PI*around;return cap(side,nose+0.291+reach*0.222*Math.sin(angle),0.747+reach*0.139*Math.cos(angle),0.015+0.021*(1-reach**2)+lift)}
       grid(lens,41,12,eye);trim(white,0.008,around=>eye(around,0.932,0.005),47)
@@ -481,7 +501,7 @@ export function gtclass(config){
     if(id===20){
       for(const [center,size] of [[0.421,0.081],[0.742,0.102]]){
         const ring=(around,reach,push=0)=>face(1,side*(center+size*reach*Math.cos(around*2*Math.PI)),back-0.157+size*reach*Math.sin(around*2*Math.PI),0.042+push)
-        grid(ruby,38,9,ring);trim(carbon,0.008,around=>ring(around,1),36)
+        lampHousing(kit,'gt-tail',38,9,ruby,ring,(around,reach)=>ring(around,reach,low?-.056:-.049),{round:true,bead:.008})
         trim(red,0.014,around=>ring(around,0.738,0.008),48).name='gt-lamp-guide'
         if(!low){
           grid(inlet,40,6,(around,reach)=>ring(around,reach*0.461,0.003))
@@ -490,7 +510,7 @@ export function gtclass(config){
         }
       }
     }else{
-      grid(lens,36,9,tailLamp);border(carbon,0.008,tailLamp,29,8)
+      lampHousing(kit,'gt-tail',36,9,lens,tailLamp,(along,ratio)=>tailLamp(along,ratio,low?-.048:-.041),{joined:id===15,bead:.008})
       const guide=(project,gauge=.009,count=22)=>{
         trim(ruby,gauge*1.37,along=>{
           const point=project(along)

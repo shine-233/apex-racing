@@ -79,9 +79,9 @@ async function check(){
     }
     for(const mesh of parent.children){
       const sidePipe=[16,17,20,22].includes(car.id)&&mesh.name.startsWith('outlet-')
-      const prototype=car.type==='P'&&mesh.name==='coach-deck'
-      const gt=mesh.name.startsWith('gt-louver-')||mesh.name.startsWith('gt-vent-')
-      const aero=prototype||gt||mesh.name.startsWith('diffuser-')||formula&&(mesh.name.startsWith('formula-')||['front-foil','front-endplate','front-foil-link'].includes(mesh.name))
+      const deck=mesh.name==='coach-deck'||mesh.name==='gt3-deck'
+      const vents=mesh.name.startsWith('gt-louver-')||mesh.name.startsWith('gt-vent-')||mesh.name.startsWith('prototype-vent-')||mesh.name.startsWith('gt-dive-')
+      const aero=deck||vents||mesh.name.startsWith('diffuser-')||mesh.name.startsWith('rally-mud-')||formula&&(mesh.name.startsWith('formula-')||['front-foil','front-endplate','front-foil-link'].includes(mesh.name))
       if(!aero&&!sidePipe&&!['wheel-liner','wheel-lip','wheel-throat','wheel-back','wheel-fender','wheel-rib','wheel-bolt','sill-tray','sill-flange','sill-bolt'].includes(mesh.name))continue
       const {index,attributes:{position}}=mesh.geometry
       const indices=index?.count??position.count
@@ -119,6 +119,7 @@ async function check(){
         continue
       }
       for(const name of ['liner','lip','fender','throat'])assert.ok(corner.some(panel=>panel.part===name),`${car.name} missing ${name}`)
+      assert.ok(corner.some(panel=>panel.part.endsWith('-deck')),`${car.name} missing upper surface`)
       const lip=corner.find(panel=>panel.part==='lip'),liner=corner.find(panel=>panel.part==='liner')
       const fender=corner.find(panel=>panel.part==='fender')
       assert.equal(liner.stride,lip.stride)

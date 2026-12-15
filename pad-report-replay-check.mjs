@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import {axisSample,controllerReport,parsePadBackup,recordControllerSignals,recordSensorFrame} from './controls.js'
 import {replayReport} from './pad-report-replay.mjs'
-import {cars} from './catalog.js'
-import {steeringTravel} from './steering.js'
+import {cars,route,tracks} from './catalog.js'
+import {Drive} from './drive.js'
+import {steeringAngle,steeringTravel} from './steering.js'
 
 const environment=()=>['performance','document','navigator','localStorage'].map(name=>Object.getOwnPropertyDescriptor(globalThis,name))
 const original=environment()
@@ -270,13 +271,36 @@ assert.match(gearRequests.advice.join('\n'),/拨片有 1 帧/)
 const paddleOnly={...report([-20,-18,-16,-14,-12,-10,-8,0],{shiftUp:'b0',shiftDown:'b1'},{},{},{}),debounceMs:0,
   switches:{shiftUp:[0,1,0,1,0,0,0,0],shiftDown:[0,0,0,0,0,1,0,0]},
   pressed:{b0:[false,true,false,true,false,false,false,false],b1:[false,false,false,false,false,true,false,false]}}
-const superseded=await replayReport(paddleOnly,{steps:true,advice:true})
-assert.equal(superseded.paddles.up,2)
-assert.deepEqual(superseded.steps.paddles,{up:0,down:1})
-assert.match(superseded.advice.join('\n'),/2 次换挡请求/)
+const queuedPaddles=await replayReport(paddleOnly,{steps:true,advice:true})
+assert.equal(queuedPaddles.paddles.up,2)
+assert.equal(queuedPaddles.paddles.down,1)
+assert.deepEqual(queuedPaddles.steps.paddles,{up:2,down:0})
+assert.match(queuedPaddles.advice.join('\n'),/1 次换挡请求/)
+const drained=await replayReport({...paddleOnly,trace:{...paddleOnly.trace,offsetMs:[-30,-28,-26,-24,-22,-20,-18,0]}},{steps:true,detail:true,advice:true})
+assert.deepEqual(drained.steps.paddles,{up:2,down:1})
+assert.deepEqual(drained.timeline.flatMap(frame=>frame.steps.map(step=>step.paddle?.direction)),[1,1,-1])
+assert.doesNotMatch(drained.advice.join('\n'),/次换挡请求/)
 const heldSwitch=structuredClone(paddleOnly)
 heldSwitch.pressed.b0[2]=true
 assert.equal((await replayReport(heldSwitch)).paddles.up,1)
+for(const code of ['b1','n1']){
+  const queue=(up,down,delay=30)=>({...report([0,1,2,3,4,5,6,7,delay].map(time=>time-delay),{shiftUp:'b0',shiftDown:code},{},{},{}),
+    debounceMs:0,switches:{shiftUp:up,shiftDown:down.map(value=>value===null?null:code==='n1'?-value:value)}})
+  const up=[0,1,0,0,0,1,0,0,0],down=[0,0,0,1,0,0,0,0,0]
+  for(const [source,expected] of [
+    [queue(up,down),[1,-1,1]],
+    [queue(up,down,121),[-1,1]],
+    [queue(up,down,123),[1]],
+    [queue(up,down,125),[]],
+    [queue(up,[0,0,0,1,0,1,0,0,0]),[]],
+    [queue(up,[0,0,0,1,0,0,null,0,0]),[1,1]],
+    [queue([0,1,0,0,0,1,null,0,0],down),[-1]]
+  ]){
+    const replayed=await replayReport(source,{steps:true,detail:true})
+    const delivered=replayed.timeline.flatMap(row=>row.steps.map(input=>input.paddle?.direction)).filter(Boolean)
+    assert.deepEqual(delivered,expected,`${code} ${JSON.stringify(source.switches)} delay ${-source.trace.offsetMs[0]}`)
+  }
+}
 await assert.rejects(replayReport({...paddleOnly,debounceMs:201}),/拨片防抖/)
 await assert.rejects(replayReport({...paddleOnly,switches:{shiftUp:[1]}}),/拨片曲线/)
 await assert.rejects(replayReport({...paddleOnly,pressed:{b0:[true]}}),/按下状态/)
@@ -328,17 +352,55 @@ assert.deepEqual(handSteps.handSwitch,{active:1,invalid:0})
 assert.deepEqual(handSteps.steps.handSwitch,{active:1,taps:1})
 assert.deepEqual(handSteps.timeline.map(row=>row.steps.map(input=>input.hand)),[[],[],[],[true],[],[false],[false]])
 assert.match(handSteps.advice.join('\n'),/1 次手刹短按/)
-const switchAxis={...momentary,bindings:{hand:'n8'},switches:{hand:handRaw.map(value=>-value)}}
-const axisSteps=await replayReport(switchAxis,{steps:true})
-assert.deepEqual(axisSteps.handSwitch,{active:1,invalid:0})
-assert.deepEqual(axisSteps.steps.handSwitch,{active:0,taps:0})
 const faultySwitch={...momentary,switches:{hand:[0,1,null,1,1,0,1]}}
 const rejectedTap=await replayReport(faultySwitch,{steps:true,advice:true})
 assert.deepEqual(rejectedTap.handSwitch,{active:2,invalid:1})
 assert.deepEqual(rejectedTap.steps.handSwitch,{active:1,taps:0})
 assert.match(rejectedTap.advice.join('\n'),/开关手刹有 1 帧/)
+for(const [binding,rest,full] of [['n8',0,-1],['p8',0,1],['f8',-1,1],['r8',1,-1]]){
+  const axis=raw=>({...momentary,bindings:{hand:binding},pressed:undefined,switches:{hand:raw.map(value=>value===null?null:value?full:rest)}})
+  const axisSteps=await replayReport(axis(handRaw),{steps:true,detail:true,advice:true})
+  assert.deepEqual(axisSteps.handSwitch,handSteps.handSwitch,binding)
+  assert.deepEqual(axisSteps.steps.handSwitch,handSteps.steps.handSwitch,binding)
+  assert.deepEqual(axisSteps.timeline.map(row=>row.steps),handSteps.timeline.map(row=>row.steps),binding)
+  const invalid=await replayReport(axis(faultySwitch.switches.hand),{steps:true})
+  assert.deepEqual(invalid.handSwitch,rejectedTap.handSwitch,binding)
+  assert.deepEqual(invalid.steps.handSwitch,rejectedTap.steps.handSwitch,binding)
+  const travel=handRaw.map(value=>value*0.625)
+  const continuous=report(momentary.trace.offsetMs,{hand:binding},{hand:pedal},
+    {hand:travel.map(value=>rest+(full-rest)*value)},{hand:travel})
+  const analogSteps=await replayReport(continuous,{steps:true,detail:true,advice:true})
+  checkFrames(analogSteps,'hand',travel)
+  assert.deepEqual(analogSteps.steps.handTravel,{active:1,taps:1,peak:0.625},binding)
+  assert.deepEqual(analogSteps.timeline.flatMap(row=>row.steps.map(input=>input.handTravel)),[0.625,0,0],binding)
+  assert.match(analogSteps.advice.join('\n'),/模拟手刹有 1 次短拉/)
+}
 await assert.rejects(replayReport({...analog,switches:momentary.switches}),/开关和模拟/)
-console.log('Handbrake button taps survive one physics update while axis switches and interrupted taps do not')
+console.log('Handbrake button and axis taps match one physics step, preserve analog travel and discard interrupted signals')
+
+for(const delay of [119,120,121]){
+  const offsets=[-delay-4,-delay,-delay+1,0]
+  const samples=[0,0.75,0,0]
+  const analogGrip=report(offsets,{hand:'p0'},{hand:pedal},{hand:samples},{hand:samples})
+  const buttonGrip={...report(offsets,{hand:'b0'},{},{},{}),switches:{hand:samples}}
+  const active=delay<120?1:0
+  const toggle=await replayReport(buttonGrip,{steps:true,detail:true})
+  const pressure=await replayReport(analogGrip,{steps:true,detail:true})
+  assert.deepEqual(toggle.steps.handSwitch,{active,taps:active})
+  assert.deepEqual(pressure.steps.handTravel,{active,taps:active,peak:active*0.75})
+  assert(toggle.timeline.at(-1).steps.slice(1).every(input=>!input.hand))
+  assert(pressure.timeline.at(-1).steps.slice(1).every(input=>!input.handTravel))
+}
+for(const release of [0,null,1]){
+  const values=[0,-0.6,-0.38,release,0]
+  const shared=report([-35,-33,-32,-30,0],{throttle:'p3',hand:'n3'},{throttle:pedal,hand:pedal},
+    {hand:values,throttle:values},{hand:[0,0.6,0.38,release===null?null:0,0],throttle:[0,0,0,release,0]})
+  const replay=await replayReport(shared,{steps:true,detail:true})
+  const active=release===0?1:0
+  assert.deepEqual(replay.steps.handTravel,{active,taps:active,peak:active*0.38})
+  assert.deepEqual(replay.timeline.at(-1).steps.map(input=>input.handTravel),[active*0.38,0,0,0])
+}
+console.log('Handbrake short pulls expire at 120 ms and cancel on missing data or shared throttle movement')
 
 const triggerSignal=[0,0.8,0.8,0,1],switchSignal=[true,true,true,false,true]
 const triggerStats={...stats,times:[100,120,140,160,180],now:180,values:[[],triggerSignal,[]],raw:[NaN,1,NaN],pressed:{b0:switchSignal},pedals:null}
@@ -367,16 +429,29 @@ const standaloneDrs=await replayReport({...splitSignals,turnKeys:undefined},{det
 assert.deepEqual(standaloneDrs.drs,independentSignals.drs)
 console.log('Separate pressed bits prevent false releases across primary and paired devices sharing B0')
 
-for(const interval of [3,5,10,20]){
-  const live=await import(`./controls.js?sampled=${interval}`)
+const testCar=cars.find(car=>car.id===33),circuit=route(tracks.find(track=>track.id==='IT'))
+function carRun(wet){
+  const sim=new Drive(circuit,testCar,{assist:false,stability:true,wet})
+  sim.started=true;sim.speed=24
+  return sim
+}
+function physicsSample(sim){
+  const values=[sim.x,sim.z,sim.speed,sim.yaw,sim.gear,sim.handTravel,...sim.wheels.map(wheel=>wheel.rimSpeed)]
+  assert(values.every(Number.isFinite))
+  return values
+}
+for(const interval of [3,5,10,20])for(const handMode of ['button','switch','analog']){
+  const live=await import(`./controls.js?sampled=${interval}-${handMode}`)
+  const wet=interval===3||interval===10,simulation=carRun(wet)
+  const analogHand=handMode==='analog'
   const profile=parsePadBackup({steer:'i0',turnLeft:'b1',turnRight:'b2',drs:'b3',shiftUp:'b4',shiftDown:'n1',
-    throttle:'b5',brake:'b6',hand:'b0',debounce:40,throttleExpo:1.4,brakeDead:0.05,cam:'-',pause:'-',reset:'-'}).profile
-  const controller={id:'test controls',connected:true,index:0,mapping:'',axes:[0,0],buttons:Array.from({length:7},()=>({value:0,pressed:false}))}
+    throttle:'b5',brake:'b6',hand:handMode==='button'?'b0':'n2',analogHand,debounce:40,throttleExpo:1.4,brakeDead:0.05,cam:'-',pause:'-',reset:'-'}).profile
+  const controller={id:'test controls',connected:true,index:0,mapping:'',axes:[0,0,0],buttons:Array.from({length:7},()=>({value:0,pressed:false}))}
   const nodes={device:{},hud:{hidden:false},dialog:{open:false}}
   const sensors={now:0,cursor:0,interruptions:0,axes:controller.axes,buttons:[],ranges:[],axisInvalid:[],
-    times:new Float64Array(2048),values:Array.from({length:3},()=>new Float64Array(2048))}
-  const expected=[]
-  let time=0,previousPaddle
+    times:new Float64Array(2048),values:Array.from({length:analogHand?4:3},()=>new Float64Array(2048))}
+  const expected=[],physics=[]
+  let time=0
   const devices={navigator:{getGamepads:()=>[controller]},performance:{now:()=>time},document:{hidden:false,getElementById:key=>nodes[key]},
     localStorage:{getItem:key=>key==='apex5.pad.'+controller.id?JSON.stringify(profile):null}}
   try{
@@ -391,16 +466,17 @@ for(const interval of [3,5,10,20]){
         button.pressed=phase>=26||phase===0
       }
       sensors.raw=[controller.axes[0],controller.buttons[5].value,controller.buttons[6].value]
+      controller.axes[2]=-controller.buttons[0].value
+      if(analogHand)sensors.raw.push(controller.axes[2])
       recordControllerSignals(sensors,profile,controller)
       recordSensorFrame(sensors,time)
-      const input=live.poll(()=>{}),steps=[]
       const due=Math.floor(index*interval*120/1000)-Math.floor(Math.max(0,index-1)*interval*120/1000)
+      const input=live.poll(()=>{},testCar,due),steps=[]
       for(let step=0;step<due;step++){
-        const snapshot={...input}
-        if(input.paddle===previousPaddle)delete snapshot.paddle
-        if(input.paddle)previousPaddle=input.paddle
-        steps.push(snapshot)
-        live.keys.consumeHandbrake(input)
+        steps.push({...input})
+        simulation.tick(1/120,input)
+        physics.push(physicsSample(simulation))
+        live.keys.consumeHandbrake(input,simulation.lastPaddle)
       }
       expected.push(steps)
     }
@@ -413,10 +489,20 @@ for(const interval of [3,5,10,20]){
   const recorded=JSON.parse(JSON.stringify(controllerReport(sensors,profile,controller)))
   const replayed=await replayReport(recorded,{steps:true,detail:true,advice:true})
   assert.equal(replayed.steps.count,216)
-  for(const [index,row] of replayed.timeline.entries())assert.deepEqual(row.steps,expected[index],`sampled ${interval} ms frame ${index}`)
+  const replaySim=carRun(wet)
+  let stepIndex=0
+  for(const [index,row] of replayed.timeline.entries()){
+    const label=`${handMode} sampled ${interval} ms frame ${index}`
+    assert.deepEqual(row.steps,expected[index],label)
+    for(const input of row.steps){
+      replaySim.tick(1/120,input)
+      assert.deepEqual(physicsSample(replaySim),physics[stepIndex++],label)
+    }
+  }
+  assert(physics.some(values=>values[5]>0))
 }
 assert.deepEqual(environment(),original)
-console.log('Live game polling and recorded controls match on all 864 steering, pedal, switch, DRS and paddle steps')
+console.log('Live and replayed GT3 RS inputs, trajectory, wheel speeds, gear and handbrake match on 2592 dry and wet steps')
 
 const short=report([-120,-100,-80,-60,-40,-20,0],
   {throttle:'b18',brake:'p18'},
@@ -494,6 +580,62 @@ assert.equal(expanded.timeline[11].steer.appliedDegrees,225)
 assert.match(expanded.advice.join('\n'),/270°.*900°.*135°.*450°/)
 assert.deepEqual(environment(),original)
 console.log('A compact 270 degree wheel spans the full 900 degree travel without a false clipping warning')
+
+const steeringRuns=new Map()
+let geometryChecks=0,rearSteeringChecks=0
+for(const car of cars)for(const wheelTravel of [270,900,2160]){
+  const travel=steeringTravel(car),key=`${travel}/${wheelTravel}`
+  if(!steeringRuns.has(key)){
+    const positions=[0,0,...Array(7).fill(-1),...Array(10).fill(1),...Array(7).fill(0)]
+    const times=positions.map((_,index)=>100+index*80)
+    const capture=controllerReport({...wheelStats,car,times,now:times.at(-1),raw:[0,NaN,NaN],values:[positions]},
+      {...fixed,wheelTravel},wheel)
+    const replay=await replayReport(capture,{steps:true,detail:true})
+    assert.equal(replay.steps.count,240,key)
+    assert.equal(replay.steps.axisTaps,0,key)
+    assert.equal(replay.steering.clippedFrames,wheelTravel>travel?17:0,key)
+    steeringRuns.set(key,replay.timeline)
+  }
+  const sample=steeringRuns.get(key)
+  for(const speed of car.rearSteer?[0,55]:[0]){
+    const sim=new Drive(circuit,car,{assist:false,stability:false,wet:false})
+    sim.speed=speed
+    for(const [frame,row] of sample.entries()){
+      for(const input of row.steps){
+        const previous=sim.steer
+        sim.tick(1/120,input)
+        assert(Math.abs(sim.steer-previous)<=2.65/120+1e-8,car.name)
+      }
+      if(![8,18,25].includes(frame))continue
+      const label=`${car.name} ${key} ${speed} m/s frame ${frame}`
+      const angle=-steeringAngle(car,sim.steer)*180/Math.PI
+      assert(Math.abs(angle-row.steer.appliedDegrees)<travel*0.005,label)
+      if(frame===25){
+        assert(sim.wheels.every(wheel=>Math.abs(wheel.steer)<0.001),label)
+        continue
+      }
+      const side=Math.sign(row.steer.appliedDegrees)
+      const bySide=(front,sign)=>sim.wheels.find(wheel=>wheel.front===front&&wheel.side===sign)
+      const inner=bySide(true,side).steer,outer=bySide(true,-side).steer
+      assert(inner*side>outer*side&&outer*side>0,label)
+      const rearRatio=car.rearSteer?.[Number(speed>0)]??0
+      const radius=car.base/((1-rearRatio)*Math.tan(sim.steer))
+      for(const sign of [-1,1]){
+        const rear=bySide(false,sign),front=bySide(true,sign)
+        const frontAxis=Math.tan(front.steer)*(radius-front.offset)
+        const rearAxis=Math.tan(rear.steer)*(radius-rear.offset)
+        assert(Math.abs(frontAxis-rearAxis-car.base)<1e-8,label)
+        if(!car.rearSteer)assert.equal(Math.abs(rear.steer),0,label)
+        else{
+          assert(Math.abs(rearAxis/frontAxis-rearRatio)<1e-8,label)
+          rearSteeringChecks++
+        }
+      }
+      geometryChecks++
+    }
+  }
+}
+console.log(`Cockpit angle and inside wheel geometry passed ${geometryChecks} turns, including ${rearSteeringChecks} rear steer angle checks`)
 
 const stale=report([-120,-80,-80,-40],{brake:'b9'},{brake:inverted},
   {brake:[0.08,0.92,0.5,0.08]},{brake:[1,0,0.6,1]})

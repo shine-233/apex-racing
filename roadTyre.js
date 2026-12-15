@@ -1,5 +1,6 @@
 import * as T from 'three'
 import {contactPatch} from './wheelSurface.js'
+import {rallyTreads} from './wheelFitment.js'
 
 const markings=new WeakMap()
 const users=new WeakMap()
@@ -27,9 +28,12 @@ const s001={ribs:[-0.508,-0.211,0.093,0.394],halfGaps:[0.0015,0.004,0.004,0.0035
 const s005={ribs:[-0.443,-0.152,0.14,0.445],halfGaps:[0.0045,0.0045,0.004,0.0045],depth:0.007}
 const p7={ribs:[-0.515,-0.191,0.155,0.468],halfGaps:[0.0025,0.004,0.0045,0.002],depth:0.007}
 const sp5000={ribs:[-0.469,-0.121,0.121,0.469],halfGaps:[0.0025,0.00275,0.00275,0.0025],depth:0.007}
-const asphaltRA={ribs:[-0.476,0.041],halfGaps:[0.00275,0.00275],depth:0.0053,tread:0.21,label:'235/40  R18'}
+const asphaltRA={ribs:[-0.476,0.041],halfGaps:[0.00275,0.00275],depth:0.0053}
+const p7Corsa={ribs:[-0.555,-0.026,0.502],halfGaps:[0.00425,0.00225,0.00175],depth:0.0053}
+const rallyLabels={40:'235/40  R18',41:'235/40  R18',42:'255/50  R16  89W',43:'235/40  R17  80W'}
 const allSeason4={ribs:[-0.439,-0.133,0.164,0.45],halfGaps:[0.005,0.00475,0.00425,0.00375],depth:0.007}
 const fr740={ribs:[-0.473,-0.149,0.149,0.473],halfGaps:[0.00275,0.00225,0.00225,0.00275],depth:0.007144}
+const eagleF1={ribs:[-0.39,-0.215,-0.046,0.125,0.495],halfGaps:[0.0035,0.003,0.003,0.00275,0.00225],depth:0.007}
 const potenzaSport={ribs:[-0.528,-0.203,0.128,0.436],halfGaps:[0.004,0.0045,0.0045,0.00375],depth:0.007}
 const nismoFront={ribs:[-0.54,-0.183,0.158],depth:0.007}
 const nismoRear={ribs:[-0.556,-0.228,0.072,0.347],depth:0.007}
@@ -55,7 +59,8 @@ const patterns=new Map([
   ['PIRELLI   P ZERO TROFEO RS ELECT',trofeo],['PIRELLI   P ZERO TROFEO RS',trofeo],['PIRELLI   P ZERO TROFEO R',trofeoR],[pilot4s,biCompound],
   ['PIRELLI   P ZERO PZ4 ELECT',pz4Elect],['BRIDGESTONE   POTENZA SPORT',potenzaSport],['BRIDGESTONE   POTENZA S001',s001],
   ['BRIDGESTONE   POTENZA S005',s005],['PIRELLI   CINTURATO P7',p7],['DUNLOP   SP SPORT 5000',sp5000],['PIRELLI   P ZERO RA',asphaltRA],
-  ['MICHELIN   PILOT SPORT ALL SEASON 4',allSeason4],['FIRESTONE   FR740',fr740]
+  ['MICHELIN   PILOT SPORT ALL SEASON 4',allSeason4],['FIRESTONE   FR740',fr740],['PIRELLI   P7 CORSA CLASSIC D5',p7Corsa],
+  ['GOODYEAR   EAGLE F1',eagleF1]
 ])
 export const roadPatterns=[radial,nismoFront,nismoRear,...new Set(patterns.values())]
 const roadMarkings={
@@ -67,7 +72,7 @@ const roadMarkings={
   28:['PIRELLI   P ZERO CORSA','R'],
   29:['MICHELIN   PILOT SPORT CUP 2','R'],
   30:['PIRELLI   P ZERO CORSA','ZR'],
-  31:['GOODYEAR','ZR'],
+  31:['GOODYEAR   EAGLE F1','ZR'],
   32:[pilot4s,'R'],
   33:['MICHELIN   PILOT SPORT CUP 2 R','ZR','(102Y)','(109Y)'],
   34:['PIRELLI   P ZERO','ZR','(88Y)','(105Y) XL F'],
@@ -77,6 +82,9 @@ const roadMarkings={
   38:['BRIDGESTONE   POTENZA RE070','R','83Y','94Y'],
   39:['BRIDGESTONE   POTENZA S001','R','84W'],
   40:['PIRELLI   P ZERO RA','R'],
+  41:['PIRELLI   P ZERO RA','R'],
+  42:['PIRELLI   P7 CORSA CLASSIC D5','R'],
+  43:['PIRELLI   P7 CORSA CLASSIC D5','R'],
   44:[pilot4s,'R','(100Y) ★','(99Y) ★'],
   45:['CONTINENTAL   SPORTCONTACT 7','ZR','(101Y) XL AO'],
   46:[pilot4s,'ZR','(100Y) TPC','(102Y) TPC'],
@@ -154,6 +162,22 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
     line([start+18,423],[start+20,390],[start+44,rowAt(ribs[3])],4.6)
     line([start+44,rowAt(ribs[3])],[start+57,331],[start+73,315],2.7)
     if(!(index%2))line([start,rowAt(ribs[1])],[start+8,218],[start+26,242],1.9)
+  }
+  if(kind==='road'&&pattern===eagleF1){
+    const [inside,inner,center,outer,outside]=ribs.map(rowAt)
+    for(let index=-1;index<=52;index++){
+      const start=(index+0.065*Math.sin(index*Math.PI/2))*width/52
+      line([start,47],[start+1,103],[start+18,inside],4.5)
+      line([start+19,61],[start+18,88],[start+25,127],2.3)
+      for(const row of [inside,inner,center]){
+        line([start+18,row],[start+21,row+8],[start+26,row+14],2.2)
+        line([start+4,row+36],[start+1,row+29],[start-1,row+24],2)
+      }
+      line([start+10,outer],[start+17,303],[start+19,outside],3.5)
+      line([start+26,outer+13],[start+31,305],[start+33,outside-12],1.8)
+      line([start+20,outside],[start+24,376],[start+15,426],4.4)
+      line([start+37,outside+8],[start+43,370],[start+31,418],2.3)
+    }
   }
   if(kind==='road'&&pattern===sportContact){
     const [inside,inner,outer,outside]=ribs.map(rowAt)
@@ -316,6 +340,24 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
       line([start+3,outside],[start+10,377],[start+12,428],4.5)
       taper(start+13,outside,start+17,371,start+21,411,2.25)
       lock(start+20,outside,411)
+    }
+  }
+  if(kind==='road'&&pattern===p7Corsa){
+    const [inside,center,outside]=ribs.map(rowAt)
+    for(let index=-2;index<=48;index++){
+      const start=(index+Math.sin(index*Math.PI/3)*0.065)*width/48
+      line([start+12,44],[start+15,65],[start+12,76],4.1)
+      line([start+12,76],[start+9,91],[start,inside],4.1)
+      line([start,inside],[start-4,inside+19],[start-18,inside+41],4.5)
+      line([start+15,center],[start+6,center-25],[start-4,center-38],4.1)
+      for(const [row,offset] of [[center+29,0],[outside-29,25],[outside+33,18]]){
+        const cut=start+offset
+        line([cut,row-9],[cut+1.6,row],[cut+3.3,row+9],4.65)
+        brush.fillStyle='#101114';brush.fillRect(cut+1,row-6,1.1,12)
+      }
+      for(const row of [92,165,204,248,291,387]){
+        brush.fillStyle='#121215';brush.fillRect(start+17,row,1.7,1.7)
+      }
     }
   }
   if(kind==='road'&&pattern===asphaltRA){
@@ -569,6 +611,13 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
     brush.fillText('RADIAL       TUBELESS',center,484,190)
   }
   for(const interval of [0,width/2]){
+    if(kind==='road'&&pattern===eagleF1){
+      brush.save();brush.translate(interval+483,0);brush.scale(1.85,1)
+      stamp(interval?'EAGLE F1':'GOODYEAR',0,42,295)
+      brush.restore()
+      stamp(interval?'RADIAL   TUBELESS':label,interval+873,22,207)
+      continue
+    }
     if(kind==='historic'&&supplier){
       const [maker,compound=maker]=supplier.split('   ')
       brush.save()
@@ -672,7 +721,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const service=rating?`  ${rating}`:''
   const nominalTread=id===3?(end?16.3:11.75):0
   const racingSize=`${widthMM/scale}/${Math.round(radius*2000/scale)}${id===50?' R':'-'}${inches}`
-  const label=nominalTread?`${nominalTread} - ${inches}`:kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?racingSize:pattern.label??`${widthMM}/${aspect}  ${speed}${inches}${service}`
+  const label=nominalTread?`${nominalTread} - ${inches}`:kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?racingSize:rallyLabels[id]??`${pattern===eagleF1?'P':''}${widthMM}/${aspect}  ${speed}${inches}${service}`
   if(!markings.has(rubber))markings.set(rubber,{maps:new Map(),profiles:new Map(),count:0})
   const set=markings.get(rubber)
   const map=mould(set.maps,label,kind,supplier,pattern)
@@ -731,8 +780,9 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
     section[1]=[rim+0.009,-bead-bulge*0.51,8]
     section.push([rim+0.017,-bead-bulge*0.77,15],[rim+(middle-rim)*0.72,-face+bulge*0.066,20],[middle,-face,26])
   }else if(flare)section.push([rim+0.033,-face-flare*0.47,19],[middle,-face,26])
-  const shoulderInset=pattern.tread?face-pattern.tread/2:0.026
-  const bend=pattern.tread?shoulderInset*0.75:0.014
+  const tread=rallyTreads[id]
+  const shoulderInset=tread?face-tread/2:0.026
+  const bend=tread?shoulderInset*0.75:0.014
   section.push([radius-0.036,-face,33],
     [radius-0.021,-face+0.004,44],[radius-0.006,-face+bend,52],[radius-0.001,-face+shoulderInset,62])
   if(kind==='road')for(const [index,band] of pattern.ribs.entries()){

@@ -278,7 +278,7 @@ try{
   async function physicsBurst(effect,count,peak,mode){
     roadPulses.length=0
     const wheel={load:3000,staticLoad:3000,compression:0.09,velocity:0.4,hubSpeed:25}
-    const sim={started:true,speed:25,brake:1,throttle:1,clock:0,resetSerial:1,wheels:[wheel]}
+    const sim={started:true,speed:25,brake:1,throttle:1,clock:0,resetSerial:1,wheels:[wheel],settings:{wet:true}}
     now+=160
     poll(()=>{});feedback(sim)
     now+=count*1000/120
@@ -294,6 +294,7 @@ try{
     if(mode==='release')sim.brake=sim.throttle=0
     if(mode==='airborne')wheel.airborne=true
     if(mode==='pause')nodes.dialog.open=true
+    if(mode==='dry')sim.settings.wet=false
     feedback(sim)
     await new Promise(resolve=>setImmediate(resolve))
     nodes.dialog.open=false
@@ -305,19 +306,84 @@ try{
     }
     return roadPulses.slice()
   }
-  for(const effect of ['abs','tc','slip','stop','curbPeak','rimStrikePeak']){
+  for(const effect of ['abs','tc','slip','stop','curbPeak','rimStrikePeak','hydro']){
     const baseline=await physicsBurst(effect,1,1)
     assert.equal(baseline.length,1,effect)
     for(const count of [2,3,4,5,6])for(let peak=1;peak<=count;peak++){
       assert.deepEqual(await physicsBurst(effect,count,peak),baseline,`${effect} ${120/count} Hz step ${peak}`)
     }
   }
-  for(const effect of ['abs','tc','slip','stop']){
+  for(const effect of ['abs','tc','slip','stop','hydro']){
     for(const mode of ['reset','pause','airborne'])assert.deepEqual(await physicsBurst(effect,5,2,mode),[],`${effect} ${mode}`)
     assert.deepEqual(await physicsBurst(effect,18,1),[],`${effect} expired`)
   }
   for(const effect of ['abs','tc'])assert.deepEqual(await physicsBurst(effect,5,2,'release'),[])
-  console.log('Single physics-step road pulses match at all 126 phases across 20–120 Hz without stale or duplicate effects')
+  assert.deepEqual(await physicsBurst('hydro',5,2,'dry'),[])
+  for(const effect of ['curbPeak','rimStrikePeak']){
+    const baseline=await physicsBurst(effect,1,1)
+    for(const mode of ['reset','pause','airborne'])assert.deepEqual(await physicsBurst(effect,5,2,mode),[],`${effect} ${mode}`)
+    for(const step of [1,9,10,11,17,18]){
+      const expected=(18-step)*1000/120<=65?baseline:[]
+      assert.deepEqual(await physicsBurst(effect,18,step),expected,`${effect} after ${(18-step)*1000/120} ms`)
+    }
+  }
+  console.log('Single physics-step road pulses match at all 147 phases across 20–120 Hz without stale or duplicate effects')
+  for(const effect of ['curb','rimStrike'])for(const second of [0,1])for(const level of [0.36,1]){
+    const wheels=[-1,1].map(side=>({side,load:3000,staticLoad:3000,hubSpeed:25,curbShare:0}))
+    const sim={started:true,speed:25,clock:0,resetSerial:1,wheels}
+    now+=160;poll(()=>{});feedback(sim)
+    const reference=[]
+    for(const early of [0,1,1,8,10]){
+      roadPulses.length=0
+      now+=150;poll(()=>{})
+      for(let step=1;step<=18;step++){
+        sim.clock+=1/120
+        for(const [index,wheel] of wheels.entries()){
+          wheel[effect]=step===early&&index===0?1:step===12&&index===second?level:0
+          wheel.curbShare=Number(wheel.curb>0)
+          wheel[effect+'Peak']=Math.max(wheel[effect+'Peak']||0,wheel[effect])
+        }
+        if(step<18)sampleRoadFeedback(sim,(18-step)/120)
+      }
+      feedback(sim)
+      await new Promise(resolve=>setImmediate(resolve))
+      const label=`${effect} wheel ${second} level ${level} after stale contact ${early}`
+      assert.equal(roadPulses.length,1,label)
+      if(!early)reference.push(...roadPulses)
+      else assert.deepEqual(roadPulses,reference,label)
+      for(const [index,wheel] of wheels.entries()){
+        assert.equal(wheel[effect+'Peak'],0,label)
+        const sound=effect==='rimStrike'?(early&&index===0?1:index===second?level:0):0
+        assert.equal(wheel.rimSoundPeak,sound,label)
+        assert.equal(wheel.rimSoundClock,sim.clock,label)
+      }
+    }
+  }
+  console.log('150 ms frames retain fresh kerb and rim contacts on either wheel without replaying old peaks or changing audio')
+
+  for(const effect of ['abs','tc','slip','front','rear','curb','rimStrike']){
+    const lifetime=effect==='abs'||effect==='tc'?55:effect==='curb'||effect==='rimStrike'?65:60
+    const sample=(state,time,level,angle=0.18)=>{
+      const wheel=state.testWheel??={load:3000,staticLoad:3000,hubSpeed:24}
+      if(effect==='abs')Object.assign(wheel,{abs:level>0,absRelease:level*level/2})
+      else if(effect==='tc')Object.assign(wheel,{tc:level>0,tcRelease:level*level})
+      else if(effect==='curb'||effect==='rimStrike')wheel[effect+'Peak']=level
+      else Object.assign(wheel,{slip:level,slipAngle:angle,front:effect==='slip'?undefined:effect==='front'})
+      const other={front:!wheel.front,load:3000,staticLoad:3000,slipAngle:0.01}
+      return drivingPulse({speed:24,brake:1,throttle:1,wheels:[wheel,other]},state,time,1)
+    }
+    for(const elapsed of [lifetime,lifetime+1,lifetime+10,lifetime+11,lifetime+20,lifetime+21]){
+      const state={pending:true}
+      assert.equal(sample(state,0,1,0.3),null)
+      assert.equal(sample(state,10,0.46),null)
+      assert.equal(sample(state,20,0.25,0.15),null)
+      state.pending=false
+      const expected=elapsed<=lifetime?sample({},elapsed,1,0.3):elapsed<=lifetime+10?sample({},elapsed,0.46):elapsed<=lifetime+20?sample({},elapsed,0.25,0.15):null
+      assert.deepEqual(sample(state,elapsed,0,0.01),expected,`${effect} peak at ${elapsed} ms`)
+      assert.equal(sample(state,elapsed+200,0,0.01),null)
+    }
+  }
+  console.log('Busy motors recover the strongest fresh sample across three successive contacts and 42 expiry boundaries')
 
   const {Drive,wallClearance}=await import('./drive.js')
   const {route,tracks,cars}=await import('./catalog.js')
@@ -358,6 +424,89 @@ try{
     assert(pulse.weakMagnitude>0.4&&Math.abs(pulse.weakMagnitude-reference.weakMagnitude)<0.01,label)
   }
   console.log('Monza Roggia GT3 RS kerb triggered one consistent motor pulse across 192 render phases at 20–360 Hz')
+
+  const {contactPatch,wetGrip}=await import('./tyres.js')
+  for(const track of tracks){
+    const path=route(track),sim=new Drive(path,gt3,{wet:true})
+    sim.started=true;sim.speed=60
+    for(const wheel of sim.wheels.slice(0,2)){
+      const gripAt=station=>wetGrip(sim,wheel,path.get(Math.floor(station/path.step)),0,wheel.offset,station,sim.speed,0)
+      let maximum=0,location=0
+      for(let station=0;station<track.length;station+=2){
+        gripAt(station)
+        if(wheel.hydro>maximum){maximum=wheel.hydro;location=station}
+      }
+      const label=`${track.id} side ${wheel.side} water lift ${maximum}`
+      assert(maximum>0.1,label)
+      const road={settings:sim.settings,wheels:[wheel],speed:sim.speed,path}
+      gripAt(location)
+      const signal=drivingPulse(road,{},0,1)
+      assert.equal(signal?.source,'水膜',label)
+      assert.equal(signal.duration,94,label)
+      for(const wait of [60,61]){
+        const state={pending:true}
+        gripAt(location)
+        assert.equal(drivingPulse(road,state,0,1),null,label)
+        state.pending=false;wheel.hydro=0
+        assert.deepEqual(drivingPulse(road,state,wait,1),wait===60?signal:null,label)
+      }
+      for(const mode of ['dry','airborne','surface','invalid']){
+        const state={pending:true}
+        gripAt(location)
+        assert.equal(drivingPulse(road,state,0,1),null,label)
+        state.pending=false
+        if(mode==='dry')sim.settings.wet=false
+        if(mode==='airborne')wheel.airborne=true
+        if(mode==='surface')wheel.looseShare=1
+        if(mode==='invalid')wheel.hydro=NaN
+        const pulse=drivingPulse(road,state,25,1)
+        if(mode!=='surface'||!track.city)assert.notEqual(pulse?.source,'水膜',`${label} ${mode}`)
+        sim.settings.wet=true;wheel.airborne=false;wheel.looseShare=0
+      }
+      wheel.hydro=0
+    }
+  }
+  console.log(`Peak water lift retention, timing and cancellation passed on ${tracks.length} tracks for both GT3 RS front wheels`)
+  const bend={...monza.get(0),width:7,curve:0.003}
+  const kerbPath={...monza,track:{...monza.track,width:7},get:()=>bend}
+  for(const count of [1,6,18])for(const car of cars)for(const index of [0,1,2,3])for(const wet of [false,true]){
+    const sim=new Drive(kerbPath,car,{damage:true,wet}),wheel=sim.wheels[index]
+    sim.damage.corners=[0,0,0,0];sim.damage.corners[index]=1
+    wheel.lostCharge=0.8*wheel.pressureKPa/(wheel.gasTemp+273.15)
+    sim.reset(true);sim.speed=21;sim.side=wheel.side*7.73-wheel.offset;sim.started=true
+    roadPulses.length=0;now+=160;poll(()=>{},car);feedback(sim)
+    now+=count*1000/120;poll(()=>{},car)
+    let peak=0
+    for(let step=1;step<=count;step++){
+      sim.clock=step/120
+      contactPatch(sim,1/120,bend,0,0)
+      peak=Math.max(peak,wheel.rimStrike)
+      if(step<count)sampleRoadFeedback(sim,(count-step)/120)
+    }
+    feedback(sim)
+    await new Promise(resolve=>setImmediate(resolve))
+    const label=`${car.name} wheel ${index} wet ${wet} ${count} steps`
+    assert(peak>0.6,label)
+    assert.equal(wheel.rimSoundPeak,peak,label)
+    assert.equal(wheel.rimSoundClock,sim.clock,label)
+    assert.equal(roadPulses.length,1,label)
+    const pulse=roadPulses[0]
+    if(count===18)assert.notEqual(pulse.duration,34,label)
+    else{
+      assert.equal(pulse.duration,34,label)
+      assert((pulse.weakMagnitude-pulse.strongMagnitude)*wheel.side>0,label)
+    }
+  }
+  console.log(`Deflated wheel kerb checks passed for ${cars.length*24} dry and wet impacts including 150 ms frames`)
+  for(const side of [-1,1])for(let ratio=0;ratio<=10;ratio++){
+    const wheels=[{side,rimStrikePeak:1},{side:-side,rimStrikePeak:ratio/10}]
+    const pulse=drivingPulse({speed:25,wheels},{},0,1)
+    const bias=side*(1-ratio/10)
+    assert.equal(pulse.source,'轮圈冲击')
+    assert.equal(pulse.simpleDuration??pulse.duration,Math.round(34+12*bias))
+    if(!bias){assert.equal(pulse.strong,0.94);assert.equal(pulse.weak,0.51)}
+    if(Math.abs(bias)===1)assert((pulse.weak-pulse.strong)*side>0)
+  }
 
   for(const side of [-1,1])for(const closing of [1.5,3.2,11])for(let count=1;count<=6;count++){
     const sim=new Drive(monza,gt3,{assist:false,stability:true,wet:false,damage:true})
@@ -446,6 +595,16 @@ try{
 
   const singleMotor=[]
   pad.vibrationActuator={async pulse(level,duration){singleMotor.push({level,duration});return true}}
+  for(const side of [-1,1])for(const wheelLoad of [1,0.25])for(const opposing of [0,0.5,1]){
+    const wheels=[{side,load:3000*wheelLoad,staticLoad:3000,rimStrikePeak:1},{side:-side,rimStrikePeak:opposing*wheelLoad}]
+    const sim={started:true,speed:21,clock:1,wheels}
+    singleMotor.length=0;now+=160;poll(()=>{});feedback(sim)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(singleMotor.length,1)
+    assert.equal(singleMotor[0].duration,Math.round(34+12*side*(1-opposing)))
+    if(opposing===0)assert.equal(singleMotor[0].level,0.75*0.94*Math.sqrt(wheelLoad))
+  }
+  console.log('Single motor rim strikes follow the loaded side from 22 to 46 ms')
   for(const car of cars)for(const side of [-1,1])for(const damage of [false,true]){
     const sim=new Drive(monza,car,{race:true,wet:false,damage})
     sim.rivals.length=1
@@ -625,29 +784,42 @@ try{
       }
       assert(soft>0&&hard>0,id)
       console.log(`${id} physical contact checks: ${soft} padded, ${hard} rigid, ${light} below threshold, ${clear} clear`)
-      let scrapes=0,reverse=0,softScrapes=0
+      let scrapes=0,reverse=0,softScrapes=0,silent=0
       for(const sign of [-1,1])for(let index=0;index<path.count;index+=11)for(const heading of [-0.25,0,0.25,Math.PI])for(const speed of [28,-9]){
         const road=path.get(index),progress=index*path.step
-        const {margin}=wallClearance(path,gt3,index,0,sign,heading)
+        const {margin,taper}=wallClearance(path,gt3,index,0,sign,heading)
         const sim={speed,reversing:speed<0,side:sign*(margin-0.003),road,yaw:road.yaw+heading,yawRate:0,lat:0,progress,path,car:gt3}
         const hit=scrapeContact(sim)
         const label=`${id} scrape ${index} heading ${heading} flank ${sign} speed ${speed}`
         assert(hit,label)
-        const dry=drivingPulse(sim,{},0,1),wet=drivingPulse({...sim,settings:{wet:true}},{},0,1)
-        assert.equal(dry?.source,'擦墙',label)
-        assert.equal(wet?.source,'擦墙',label)
-        assert((dry.weak-dry.strong)*hit.pan>0,label)
-        assert((dry.simpleDuration-61)*hit.pan>0,label)
-        assert(Math.abs(wet.weak-dry.weak*0.64)<1e-6,label)
+        const tangent=speed*Math.cos(heading+Math.atan(sign*taper))
+        assert(Math.abs(hit.sliding-tangent)<1e-6,label)
+        assert.equal(hit.pressure,1,label)
+        const sliding=Math.abs(tangent)
+        const onset=Math.max(0,Math.min(1,(sliding-1.2)/1.2))
         const padded=paddedBarrier(path,progress+hit.station,sign)
-        const expected=1.13*Math.sqrt(Math.min(1,Math.abs(hit.sliding)/47))*(padded?0.68:1)
-        assert(Math.abs(dry.weak+dry.strong-expected)<1e-6,label)
+        const level=onset*Math.sqrt(Math.min(1,sliding/47))*(padded?0.68:1)
+        const bias=Math.max(-1,Math.min(1,hit.pan/0.87))
+        for(const wet of [false,true]){
+          const pulse=drivingPulse({...sim,settings:{wet}},{},0,1)
+          const gain=level*(wet?0.64:1)
+          const strong=(0.565-0.145*bias)*gain,weak=(0.565+0.145*bias)*gain
+          if(Math.max(strong,weak)<0.045){
+            assert.equal(pulse,null,label)
+            silent++
+          }else{
+            assert.equal(pulse?.source,'擦墙',label)
+            assert(Math.abs(pulse.strong-strong)<1e-6,label)
+            assert(Math.abs(pulse.weak-weak)<1e-6,label)
+            assert.equal(pulse.simpleDuration??pulse.duration,Math.round(61+18*bias),label)
+          }
+        }
         if(padded)softScrapes++
         if(sign*hit.pan<0)reverse++
         scrapes++
       }
       assert(softScrapes>0&&reverse>0,id)
-      console.log(`${id} ${scrapes} dry/wet scrape pairs, ${softScrapes} padded and ${reverse} facing backwards`)
+      console.log(`${id} ${scrapes} dry/wet scrape pairs, ${softScrapes} padded, ${reverse} facing backwards, ${silent} silent pulses`)
     }
   }
 }finally{

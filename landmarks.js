@@ -162,16 +162,16 @@ export function landmarks(scene,path,settings={}){
       }
       const mesh=flush()
       mesh.name=`monza-stairs-${station}`
-      if(detail)stairMeshes.push({mesh,origin:sample(station),silhouette,total:mesh.count})
+      if(detail)stairMeshes.push({mesh,origin:sample(station),silhouette,total:mesh.count,bridge:crossing.mesh,trim:crossing.trim})
     }
     if(detail){
       const update=scene.userData.update
       scene.userData.update=sim=>{
         update?.(sim)
-        for(const {mesh,origin,silhouette,total} of stairMeshes){
+        for(const {mesh,origin,silhouette,total,bridge,trim} of stairMeshes){
           const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
-          if(distance<138**2)mesh.count=total
-          else if(distance>153**2)mesh.count=silhouette
+          if(distance<138**2){mesh.count=total;bridge.count=bridge.instanceMatrix.count}
+          else if(distance>153**2){mesh.count=silhouette;bridge.count=trim}
         }
       }
     }
@@ -187,15 +187,31 @@ export function landmarks(scene,path,settings={}){
         box(edge,8.886,along,.227,.226,.201,slate)
         box(edge,2.881,along,.124,6.062,.128,steel)
         box(edge,7.677,along,.124,2.242,.128,steel)
+        box(edge,6.227,along,.161,.711,.167,steel)
         for(const up of [1.31,3.94,6.617,8.89])box(edge,up,face*1.743,.168,.081,.351,slate)
       }
     }
+    box(0,6.034,.861,span+1.51,.087,.099,slate)
     for(const index of [-4,-2,0,2,4]){
       const edge=index*span/8
       box(edge,6.004,0,.279,.069,1.549,slate)
       box(edge,5.964,0,.209,.031,1.417,0xf5f6e1)
       for(const end of sides)box(edge,5.957,end*.718,.294,.049,.097,steel)
     }
+    const trim=transforms.length
+    for(const face of sides)for(let bracket=-8;bracket<=8;bracket++){
+      const edge=bracket*span/8
+      box(edge,8.988,face*1.797,.083,.059,.329,steel)
+      box(edge,9.086,face*1.948,.087,.219,.049,slate)
+      box(edge,9.132,face*1.972,.047,.049,.026,0xabab9c)
+    }
+    for(const index of [-4,-2,0,2,4]){
+      const edge=index*span/8
+      box(edge,6.007,.813,.122,.087,.157,steel)
+      for(const end of sides)box(edge+end*.118,5.951,0,.028,.072,1.382,steel)
+      for(let bar=-3;bar<=3;bar++)box(edge,5.938,bar*.183,.239,.029,.025,0xb7b9af)
+    }
+    return trim
   }
   function footbridge(station,title){
     const span=site(station)+2.25
@@ -217,20 +233,22 @@ export function landmarks(scene,path,settings={}){
     box(0,7.81,-1.38,2*span+1.6,1.95,0.18,slate)
     sign(0,7.81,-1.49,2*span+1.48,1.9,title,'#202c37')
     if(track.id==='IT'){
-      monzaCrossings.push({station,span,frame:frame.clone()})
+      const crossing={station,span,frame:frame.clone()}
+      monzaCrossings.push(crossing)
       bridgeShade(`monza-shade-${station}`,station,6,1.75,1.59,.61,3)
       const stripe=(span*2+1.65)/3
       for(const [index,tint] of italian.entries())box((index-1)*stripe,6.707,-1.594,stripe,.19,.126,tint)
       if(detail){
-        monzaBridgeFixtures(span)
         for(let rib=-7;rib<=7;rib++)box(rib*span/8,6.108,0,.133,.184,3.046,steel)
         for(const side of sides){
           box(0,5.986,side*1.197,span*2-.46,.139,.291,slate)
           box(side*span,2.174,0,1.22,.292,3.447,red)
           for(const joint of [-1.035,1.035])box(side*span,5.843,joint,1.47,.218,.738,slate)
         }
+        crossing.trim=monzaBridgeFixtures(span)
       }
-      flush().name=`monza-bridge-${station}`
+      crossing.mesh=flush()
+      crossing.mesh.name=`monza-bridge-${station}`
     }
   }
   function montereyCrossings(){
@@ -405,6 +423,7 @@ export function landmarks(scene,path,settings={}){
   }
   function bankingConcrete(){
     const width=512,height=128,buffer=new Uint8Array(width*height*4),noise=generator(1948)
+    const film=settings.wet?new Uint8Array(width*height*2):null
     const drips=new Float32Array(width)
     for(let stain=0;stain<86;stain++){
       const center=Math.floor(noise()*width),size=1+Math.floor(noise()*6),opacity=noise()*.41
@@ -412,7 +431,12 @@ export function landmarks(scene,path,settings={}){
     }
     for(let row=0;row<height;row++)for(let col=0;col<width;col++){
       const start=(row*width+col)*4,drop=1-row/(height-1)
-      const stain=drips[col]*Math.exp(-drop*3.48),joint=col%128===0?.19:col%128===1?-.049:0
+      const phase=2*Math.PI*col/width
+      const warp=Math.round(drop*(Math.sin(phase*21+drop*7)*1.27+Math.cos(phase*13-drop*11)))
+      const streak=drips[(col+warp+width)%width],run=streak*Math.exp(-drop*3.48)
+      const joint=col%128===0?.19:col%128===1?-.049:0
+      const moisture=film?Math.min(1,.73*streak*Math.exp(-drop*1.27)+Math.max(0,joint)*1.81+.07*(Math.sin(phase*8)+1)):0
+      const stain=run+moisture*.33
       const salt=.026*Math.sin(col*.294+drop*2.47)+.033*Math.cos(col*.049-.73*drop)
       const chip=noise()<.014?.156:0
       const tone=237+noise()*18-217*(stain+joint+chip+salt)
@@ -420,13 +444,21 @@ export function landmarks(scene,path,settings={}){
       buffer[start+1]=T.MathUtils.clamp(tone-7*stain,24,255)
       buffer[start+2]=T.MathUtils.clamp(tone-26*stain,24,255)
       buffer[start+3]=255
+      if(film){
+        film[start/2]=255
+        film[start/2+1]=T.MathUtils.clamp(253-157*moisture+chip*81,95,255)
+      }
     }
-    const map=new T.DataTexture(buffer,width,height)
-    map.wrapS=T.RepeatWrapping;map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter
-    map.generateMipmaps=true;map.anisotropy=4;map.needsUpdate=true
+    function coating(data,format){
+      const map=new T.DataTexture(data,width,height,format)
+      map.wrapS=T.RepeatWrapping;map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter
+      map.generateMipmaps=true;map.anisotropy=4;map.needsUpdate=true
+      return map
+    }
+    const map=coating(buffer,T.RGBAFormat),roughnessMap=film?coating(film,T.RGFormat):null
     const cleanup=scene.userData.dispose
-    scene.userData.dispose=()=>{map.dispose();cleanup?.()}
-    return new T.MeshStandardMaterial({vertexColors:true,map,roughness:settings.wet?.62:.93,bumpMap:map,bumpScale:.016,envMapIntensity:settings.wet?.46:.16})
+    scene.userData.dispose=()=>{map.dispose();roughnessMap?.dispose();cleanup?.()}
+    return new T.MeshStandardMaterial({vertexColors:true,map,roughnessMap,roughness:settings.wet?.62:.93,bumpMap:map,bumpScale:.016,envMapIntensity:settings.wet?.46:.16})
   }
   function bankingWings(span){
     bankingFrame=frame.clone()
@@ -526,10 +558,41 @@ export function landmarks(scene,path,settings={}){
     shade.name=name;shade.renderOrder=-1
     scene.add(shade)
   }
+  function bridgeDrain(span){
+    const vertices=[],normals=[],colors=[],indices=[],slices=18,noise=generator(2209)
+    const profiles=[[-1.055,.095],[.32,.095],[2.15,.095],[4.61,.095],[6.67,.095],[6.82,.119],[6.98,.119]]
+    const color=new T.Color(),normal=new T.Vector3()
+    for(const side of sides){
+      const drain=side*(span+.39),start=vertices.length/3
+      const seams=Array.from({length:slices},()=>noise()*.16)
+      for(const [row,[up,radius]] of profiles.entries())for(let slice=0;slice<slices;slice++){
+        const angle=slice*2*Math.PI/slices,east=Math.cos(angle),south=Math.sin(angle)
+        position.set(drain+radius*east,up,7.42+radius*south).applyMatrix4(frame)
+        vertices.push(position.x,position.y,position.z)
+        normal.set(east,row===4||row===5?-.083:0,south).transformDirection(frame)
+        normals.push(normal.x,normal.y,normal.z)
+        color.set(row<2?0x665f55:row>=5?0x736e64:0x817c70)
+        color.multiplyScalar(.93+seams[slice]-.11*noise())
+        colors.push(color.r,color.g,color.b)
+        if(!row)continue
+        const first=start+(row-1)*slices+slice,second=start+(row-1)*slices+(slice+1)%slices
+        indices.push(first,first+slices,second,second,first+slices,second+slices)
+      }
+    }
+    const pipe=new T.BufferGeometry()
+    pipe.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+    pipe.setAttribute('normal',new T.Float32BufferAttribute(normals,3))
+    pipe.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    pipe.setIndex(indices)
+    const mesh=new T.Mesh(pipe,new T.MeshStandardMaterial({vertexColors:true,roughness:settings.wet?.37:.76,metalness:.49}))
+    mesh.name='serraglio-drains';mesh.receiveShadow=true
+    scene.add(mesh)
+  }
   function banking(){
     const span=site(3027,0,0.19)+2.65
     bridgeShade('serraglio-shade',3027,18,7.28,3.93,1)
     const section=bankingWings(span)
+    if(detail)bridgeDrain(span)
     for(const side of sides){
       const edge=side*span
       box(edge,2.51,0,1.97,8.92,14.27,0x898677)
@@ -546,21 +609,47 @@ export function landmarks(scene,path,settings={}){
     }
     for(const side of sides){
       const up=7.18+1.34+side*7.12*Math.sin(.046)
-      box(0,up+.046,side*7.12,span*2+.34,.14,.482,0x817e75)
-      fence(-span-.12,span+.12,up+.102,side*7.12,1.92,rust)
+      const across=side*7.12,along=across*Math.cos(.046)
+      box(0,up+.046,along,span*2+.34,.14,.482,0x817e75)
+      fence(-span-.17,span+.17,up+.102,along,1.92,rust)
+      for(const wing of sides){
+        const bays=detail?18:12
+        const at=(station,lift)=>section(wing,station/bays,across,1.34+lift)
+        for(let bay=1;bay<=bays;bay++){
+          const first=wing===1?bay-1:bay,last=wing===1?bay:bay-1
+          beam(at(first,.046),at(last,.046),.14,0x817e75,.482)
+          box(...at(bay,.702),.068,1.35,.068,rust)
+          for(const lift of [.482,.872,1.322])beam(at(first,lift),at(last,lift),.058,rust,.05)
+        }
+      }
     }
     for(const side of sides){
       const drain=side*(span+.39)
-      box(drain,3.08,-7.42,.189,8.27,.182,0x777367)
+      if(!detail)box(drain,3.08,-7.42,.189,8.27,.182,0x777367)
       box(drain,7.09,-7.398,.42,.359,.313,0x8e8a7f)
+      box(drain,7.277,-7.366,.472,.074,.387,0x615f5a)
       box(side*span,6.17,-7.38,2.62,.158,.229,0x615e57)
       box(side*span,2.48,-7.154,1.99,5.65,.061,0x9c9789)
       box(side*(span-1.09),2.62,-7.08,.19,6.08,.322,stone)
-      box(side*7.98,7.72,-7.25,5.33,.046,.033,0x706e61)
-      for(const edge of [1.38,4.87])box(side*edge,7.26,-7.295,.144,.92,.126,steel)
+      const start=[side*5.29,7.514,-7.396],end=[drain,7.307,-7.396]
+      beam(start,end,.047,0x706e61,.243)
+      for(const depth of [-7.504,-7.288])beam([start[0],start[1]+.056,depth],[end[0],end[1]+.056,depth],.103,0x64645d,.036)
+      for(const edge of [1.38,4.87])box(side*edge,7.26,-7.277,.144,.92,.126,steel)
+      box(side*5.282,7.26,-7.34,.063,1.158,.093,slate)
+      box(0,7.26+side*.56,-7.34,10.523,.043,.093,slate)
     }
+    box(0,7.26,-7.32,10.51,1.082,.059,0x313b35)
     const silhouette=transforms.length
     if(detail)for(const side of sides){
+      for(const wing of sides)for(let bay=1;bay<=18;bay++){
+        const across=wing*7.12,portion=bay/18
+        box(...section(side,portion,across,1.493),.217,.098,.213,0x48453f,0,side*portion*34.8/69)
+        if(bay%3===0){
+          const beginning=section(side,portion,across,2.155)
+          const ending=section(side,(bay-1)/18,across,1.484)
+          beam(beginning,ending,.036,0x5d4232)
+        }
+      }
       for(let bay=1;bay<=6;bay++){
         const portion=bay/6
         beam(section(side,portion,-6.947,.473),section(side,portion,6.947,.473),.037,0x726c61)
@@ -571,10 +660,24 @@ export function landmarks(scene,path,settings={}){
         }
       }
       const drain=side*(span+.39)
+      for(let clamp=0;clamp<6;clamp++){
+        const phase=(clamp+.36)/6,east=side*5.29*(1-phase)+drain*phase,up=7.514-.207*phase
+        box(east,up-.041,-7.391,.073,.052,.328,steel)
+        box(east,up+.019,-7.257,.097,.197,.091,rust)
+        box(east,up+.033,-7.535,.069,.181,.046,steel)
+      }
+      for(const edge of [1.38,4.87])for(const height of [6.849,7.671]){
+        box(side*edge,height,-7.373,.093,.093,.043,0x39483e)
+        box(side*edge,height,-7.399,.053,.053,.024,0xb7b7ac)
+      }
       for(let ring=0;ring<6;ring++){
         const up=.23+ring*1.24
-        box(drain,up,-7.38,.287,.076,.324,0x4f534f)
-        for(const end of sides)box(drain+end*.157,up,-7.253,.072,.102,.123,rust)
+        box(drain,up,-7.42,.275,.076,.254,0x4f534f)
+        box(drain,up,-7.192,.439,.137,.153,0x645d51)
+        for(const end of sides){
+          box(drain+end*.138,up,-7.302,.072,.102,.173,rust)
+          box(drain+end*.179,up,-7.278,.043,.052,.055,0xada58c)
+        }
       }
       for(let index=0;index<7;index++){
         const up=.26+index*.729

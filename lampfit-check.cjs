@@ -82,19 +82,19 @@ async function check(){
     if([1,2,4].includes(car.id))formulaCar(parent,car,material(),material(),material(),material(),red,low)
     else sculpt({car,parent,red,paint:material(),glass:material(),black:material(),silver:material(),white,radius:car.wheelRadius??0.35,low})
     parent.updateMatrixWorld(true)
-    if(car.type==='G'&&!front){
-      const guides=parent.children.filter(mesh=>mesh.name==='gt-lamp-guide')
-      const perSide=[1,3,3,1,6,2,12,3][car.id-15]
+    if(['P','R','G'].includes(car.type)&&!front){
+      const [family,perSide]={P:['prototype',[1,2,3,3,4,2][car.id-6]],R:['rally',[3,4,2,2][car.id-40]],G:['gt',[1,3,3,1,6,2,12,3][car.id-15]]}[car.type]
+      const guides=parent.children.filter(mesh=>mesh.name===family+'-lamp-guide')
       const counts=[0,0]
       for(const guide of guides){
-        assert.equal(guide.material,red,`${car.name} unlit guide`)
-        const curve=guide.geometry.parameters.path
-        const point=curve.getPoint(.5)
-        counts[Number(point.x>0)]++
-        assert.ok(point.z>car.length*.5-.39,`${car.name} guide outside rear panel`)
+        assert.equal(guide.material,red,`${car.name} unlit tail segment`)
+        guide.geometry.computeBoundingBox()
+        const {min,max}=guide.geometry.boundingBox
+        counts[Number(min.x+max.x>0)]++
+        assert.ok(min.z>car.length*.5-.39,`${car.name} light outside rear panel`)
       }
-      assert.deepEqual(counts,[perSide,perSide],`${car.name} guide layout`)
-      report.gtGuides=(report.gtGuides??0)+guides.length
+      assert.deepEqual(counts,[perSide,perSide],`${car.name} tail layout`)
+      report[family+'Guides']=(report[family+'Guides']??0)+guides.length
     }
     if([44,45,48,49,51,52,53,54,55,56,57,58,59].includes(car.id)){
       const panels=parent.children.filter(mesh=>mesh.name==='bumper-reflector')

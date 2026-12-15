@@ -124,7 +124,7 @@ export function ultra(config){
     grid(paint,192,49,(along,amount)=>{
       const depth=mix(nose,tail,along)
       return cap(side,depth,mix(interior.opening(depth),1,1-(1-amount)**1.56))
-    })
+    }).name='coach-deck'
     for(const [start,end] of [[nose,-axle-arches[0].size],[-axle+arches[0].size,axle-arches[1].size],[axle+arches[1].size,tail]]){
       grid(paint,Math.ceil((end-start)*45),31,(along,ratio)=>{
         const depth=mix(start,end,along)

@@ -193,7 +193,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
         const depth=mix(start,end,along),inner=inside?beltWidth(depth)/widthAt(depth):0
         return top(side,depth,mix(inner,1,1-(1-across)**1.82))
       })
-      if(end===rear)panel.name='gt3-deck'
+      panel.name=end===rear?'gt3-deck':'coach-deck'
     }
     for(const [start,end] of [[front,-axle-arch],[doorStart,doorEnd],[axle+rearArch,rear]]){
       patch(paint,Math.round((end-start)*48),39,(along,ratio)=>{

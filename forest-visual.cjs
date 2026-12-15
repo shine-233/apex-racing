@@ -68,9 +68,14 @@ async function run(){
         chaseBack=Infinity
       }
       drawRace(.016)
+      const shadow=scene.userData.sun.shadow
+      if(shadow.camera.zoom!==1||!shadow.map)throw Error('Missing driving shadow map')
       if(pan===12){
-        const tilt=driverPitch(sim)
-        if(!Number.isFinite(tilt)||Math.abs(cabinView.rotation.x-seat.tilt*Math.PI/180-tilt)>1e-8)throw Error('Cabin pitch mismatch')
+        const tilt=reducedMotion?.matches?0:driverPitch(sim,rig.root.rotation.x)
+        const expected=seat.tilt*Math.PI/180+tilt
+        const exterior=view.quaternion.clone().premultiply(rig.root.quaternion.clone().invert())
+        const eyePitch=new T.Euler().setFromQuaternion(exterior).x-Math.atan2(.22-car.height*.801,32-.24)
+        if(!Number.isFinite(tilt)||Math.abs(cabinView.rotation.x-expected)>1e-8||Math.abs(eyePitch-expected)>1e-8)throw Error('Cabin pitch mismatch '+JSON.stringify({expected,eyePitch,inside:cabinView.rotation.x}))
         console.log('Driving gaze in degrees',tilt*180/Math.PI)
       }
       if(pan===6||pan===7){
@@ -83,7 +88,9 @@ async function run(){
         }
       }
       if([14,24,35,55].includes(pan)){
+        const raceMap=shadow.map
         photoMode(true);get('photoLens').value=String(pan===14?55:pan);angle=pan===14?Math.PI/2:-2.33;drawPhoto()
+        if(shadow.camera.zoom!==3||shadow.map!==raceMap)throw Error('Photo shadow map scale or allocation changed')
         if(pan===14){
           const point=sim.path.get(sim.index)
           const side=(view.position.x-point.x)*point.rx+(view.position.z-point.z)*point.rz

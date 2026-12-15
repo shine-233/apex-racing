@@ -22,7 +22,7 @@ function drivingEventTime(timeStamp){
   return time>=0&&time<=performance.now()?time:undefined
 }
 class DrivingKeys extends Set{
-  taps=new Map()
+  paddles=[]
   pointers=new Map()
   pressedAt=new Map()
   acceptFrom=0
@@ -158,33 +158,32 @@ class DrivingKeys extends Set{
     return super.add(code)
   }
   paddleKey(code,released,timeStamp){
-    if(this.has('KeyR')||previous.resetActive||previous.pauseActive||!acceptsDrivingTap())return
-    const opposite=code==='KeyE'?'KeyQ':'KeyE'
-    const field=code==='KeyE'?'shiftUp':'shiftDown'
-    const other=code==='KeyE'?'shiftDown':'shiftUp'
+    if(this.has('KeyR')||!acceptsDrivingTap())return
     const controller=paddleSnapshot()
-    const sameHeld=paddleHeld(field,controller),otherHeld=paddleHeld(other,controller)
-    if(this.has(opposite)||otherHeld){
-      this.cancelPaddles()
-      if(sameHeld)releaseRequired.add(field)
-      if(otherHeld)releaseRequired.add(other)
-      return
+    if(previous.resetActive||previous.pauseActive){
+      if(controller)syncShortcutRelease(controller)
+      if(previous.resetActive||previous.pauseActive)return
     }
-    if(released){
-      if(sameHeld&&!this.taps.has(code))previous[field]=true
-      return
-    }
-    if(previous[field]&&sameHeld)return
-    const time=timeStamp??performance.now(),queued=this.taps.get(code)
-    const next=previous[field+'Next']
-    if(time<(next??0)||queued!==undefined&&time-queued<config.debounce)return
-    this.taps.delete(opposite)
-    this.taps.set(code,time)
+    samplePaddles(controller,timeStamp??performance.now(),code,released)
   }
-  takePaddle(code){
-    const time=this.taps.get(code)
-    this.taps.delete(code)
-    return time
+  queuePaddle(field,time,physical){
+    const next=field+'Next'
+    if(time<(previous[next]??0))return
+    previous[next]=time+config.debounce
+    const direction=field==='shiftUp'?1:-1
+    this.paddles.push({time,physical:physical?field:null,heldKey:physical?null:direction===1?'KeyE':'KeyQ',paddle:{direction}})
+    while(this.paddles.length>Math.ceil(tapWindow*120/1000))this.paddles.shift()
+  }
+  nextPaddle(now){
+    for(let index=this.paddles.length-1;index>=0;index--){
+      const pending=this.paddles[index]
+      if(now-pending.time>=tapWindow){
+        if(pending.heldKey&&this.has(pending.heldKey))pending.time=now
+        else this.paddles.splice(index,1)
+      }
+      pending.heldKey=null
+    }
+    return this.paddles[0]?.paddle
   }
   delete(code,cancelled=false,pointer,timeStamp){
     timeStamp=drivingEventTime(timeStamp)
@@ -401,8 +400,31 @@ class DrivingKeys extends Set{
     if(tap.conflict)delete tap.sequence
     else this[group]=null
   }
+  sampleHandbrake(hand,analog,now,blocked){
+    if(blocked||releaseRequired.has('hand')||this.has('KeyR')||previous.resetActive||previous.pauseActive||!acceptsDrivingTap()){
+      this.handSample=null
+      this.handActive=false
+      return
+    }
+    const active=analog?hand>=travelRestLimit:!!hand
+    if(active){
+      if(!this.handActive||this.handSample)this.handSample={start:now,analog,value:hand}
+    }else if(this.handSample){
+      if(this.handSample.analog!==analog||now-this.handSample.start>=tapWindow)this.handSample=null
+      else this.handSample.released=true
+    }
+    this.handActive=active
+  }
   applyHandbrake(input,now){
-    if(!this.has('Space'))return this.applyTap('handTap',input,now)
+    if(!this.has('Space'))this.applyTap('handTap',input,now)
+    const sample=this.handSample
+    if(sample?.released&&!this.has('Space')&&!this.handTap){
+      sample.input=input
+      sample.fallback=input.handTravel
+      if(sample.analog)input.handTravel=sample.value
+      else input.hand=true
+    }
+    if(!this.has('Space'))return
     if(!acceptsDrivingTap()){
       this.handTap=null
       super.delete('Space')
@@ -411,7 +433,23 @@ class DrivingKeys extends Set{
     input.hand=true
     delete input.handTravel
   }
-  consumeHandbrake(input){
+  consumeHandbrake(input,lastPaddle){
+    if(lastPaddle&&input.paddle===lastPaddle){
+      delete input.paddle
+      if(this.paddles[0]?.paddle===lastPaddle){
+        this.paddles.shift()
+        if(this.paddles.length)input.paddle=this.paddles[0].paddle
+      }
+    }
+    if(previous.driving){
+      previous.driving.handCovered=this.has('Space')||this.handTap?.input===input
+      previous.driving.hand=Number(input.handTravel??input.hand)
+    }
+    if(this.handSample?.input===input){
+      if(this.handSample.analog)input.handTravel=this.handSample.fallback
+      else input.hand=false
+    }
+    this.handSample=null
     if(this.axisTap?.input===input)input.steer=0
     this.axisTap=null
     this.consumePedals(input)
@@ -419,13 +457,11 @@ class DrivingKeys extends Set{
     this.consumeTap('handTap',input)
   }
   cancelPaddles(){
-    this.taps.clear()
-    previous.paddle=null
-    previous.paddleField=null
-    previous.paddleUntil=0
+    this.paddles.length=0
   }
   clearPaddles(){
     this.cancelPaddles()
+    previous.paddleConflict=false
     previous.shiftUpNext=previous.shiftDownNext=undefined
   }
   resetDriving(){
@@ -436,6 +472,8 @@ class DrivingKeys extends Set{
     this.axisTap=null
     this.axisDirection=0
     this.handTap=null
+    this.handSample=null
+    this.handActive=false
     if(!pad)return
     for(const field of ['shiftUp','shiftDown','drs'])if(config[field]!=='-')releaseRequired.add(field)
   }
@@ -448,6 +486,7 @@ class DrivingKeys extends Set{
   clearForPause(){
     if(pad)previous.pauseReleased??=releasedBeforePause()
     this.clear()
+    previous.resumeSampled=false
     previous.guardShortcuts=true
   }
   pauseChangedThisFrame(){
@@ -456,9 +495,23 @@ class DrivingKeys extends Set{
   resumeDriving(car){
     this.acceptFrom=performance.now()
     previous.guardShortcuts=true
-    if(!pad||recoveringInputs||suspended||!activeDeviceReady())return
-    guardPausedInputs(car,false,rawInput(config.steer))
-    previous.resumePending=true
+    this.clearPaddles()
+    if(previous.pollingPause||suspended||!activeDeviceReady())return
+    const reported=controllerSnapshot()
+    const primary=matchingSnapshot(reported,device,activeIndex,pad,activeLayout)
+    if(!primary)return
+    const pedals=pedalSource?.primary===device&&!pedalSource.disconnected?matchingSnapshot(reported,pedalSource.key,pedalSource.index,pedalSource.pad,pedalSource.layout):null
+    const steeringRaw=rawInput(config.steer,primary)
+    guardPausedInputs(car,recoveringInputs,steeringRaw,{primary,pedals})
+    const ready=steeringReady(steeringRaw,this.acceptFrom,car)
+    this.axisDirection=ready?Math.sign(calibratedInput(config,'steer',steeringRaw)):0
+    const hand=calibratedInput(config,'hand',rawInput(config.hand,primary))
+    this.handActive=!releaseRequired.has('hand')&&(usesHandAxis(config)?hand>=travelRestLimit:!!previous.hand)
+    syncShortcutRelease(primary)
+    previous.resumeSampled=true
+    previous.shiftUp=previous.shiftDown=false
+    previous.pauseReleased=null
+    recoveringInputs=false
   }
 }
 export const keys=new DrivingKeys()
@@ -2122,15 +2175,19 @@ function inputChannel(code){
   if(code==='-')return null
   return code[0]==='b'?code:code.slice(1)
 }
-function sharedTravelGuard(){
+function sharedTravelFields(){
   const profile=pedalSource?.profile??config
   const throttle=inputChannel(profile.throttle),brake=inputChannel(profile.brake)
   const hand=pedalSource?null:inputChannel(config.hand)
-  let fields
-  if(throttle&&throttle===brake)fields=hand===throttle?travelFields:pedalFields
-  else if(hand&&hand===throttle)fields=throttleHand
-  else if(hand&&hand===brake)fields=brakeHand
-  else return null
+  if(throttle&&throttle===brake)return hand===throttle?travelFields:pedalFields
+  if(hand&&hand===throttle)return throttleHand
+  if(hand&&hand===brake)return brakeHand
+  return null
+}
+function sharedTravelGuard(){
+  const fields=sharedTravelFields()
+  if(!fields)return null
+  const profile=pedalSource?.profile??config
   const raw=rawInput(profile[fields[0]],pedalSource?pedalSource.pad:pad)
   if(Number.isFinite(raw)&&!fields.some(field=>releaseRequired.has(field)))return null
   const released=fields.every(field=>releasedInput(profile,field,raw))
@@ -2194,6 +2251,15 @@ function steeringReady(raw,now,car){
   previous.steerReady=now-previous.steerSince>=35
   return previous.steerReady
 }
+function pausedSteeringHint(axisReady,raw,centered){
+  if(axisReady||config.steer==='-')return ''
+  if(missingInput(config.steer,activeLayout)){
+    if(config.turnLeft!=='-'&&config.turnRight!=='-'&&!missingInput(config.turnLeft,activeLayout)&&!missingInput(config.turnRight,activeLayout))return ''
+    return '当前手柄缺少转向轴，请重新分配转向输入或用键盘转向。'
+  }
+  if(!Number.isFinite(raw))return '转向轴读数不可用，信号恢复后请先回正。'
+  return centered?'请保持转向轴回正，等待信号稳定。':'请先将转向轴回正。'
+}
 function releasedBeforePause(){
   const released=new Set(),state=previous.driving
   if(!state)return new Set(['steer',...gatedInputs])
@@ -2209,17 +2275,46 @@ function releasedBeforePause(){
   if(state.handCovered||keys.has('Space')||keys.handTap?.applied||state.hand<travelRestLimit)released.add('hand')
   return released
 }
-function splitPedalWarning(){
-  if(!pedalSource?.pad)return ''
-  const unavailable=pedalFields.filter(field=>{
-    const code=pedalSource.profile[field]
-    return code!=='-'&&!Number.isFinite(rawInput(code,pedalSource.pad))
-  })
-  return unavailable.length?`分体踏板的${unavailable.map(field=>labels[field]).join('、')}读数不可用，信号恢复后请先松开。`:''
+function pausedInputStatus(reconnecting){
+  const waiting=[],messages=[]
+  const pairedTurns=config.turnLeft!=='-'&&config.turnRight!=='-'
+  const duplicateTurns=pairedTurns&&config.turnLeft===config.turnRight
+  if(duplicateTurns)messages.push(`左右转向都分配给了 ${config.turnLeft.toUpperCase()}，按下时会回正。请为左右转向分配不同的按键。`)
+  else if(pairedTurns&&turnButtons.some(field=>!Number.isFinite(rawInput(config[field]))))messages.push('一侧转向按键不可用，左右按键转向均已暂停。可用键盘转向。')
+  const shared=sharedTravelFields()
+  const conflict=shared&&shared.some(field=>releaseRequired.has(field))&&!canReleaseTogether(pedalSource?.profile??config,shared)
+  if(conflict&&(!pedalSource||pedalSource.pad)){
+    const fields=shared.map(field=>labels[field]).join('、')
+    messages.push(`${pedalSource?'分体踏板':'手柄'}的${fields}共用同一输入，当前配置无法同时松开。请重新校准松开位置或分配到独立输入。`)
+  }
+  for(const source of pedalSource?.pad?[null,pedalSource]:[null]){
+    const name=source?'分体踏板':'手柄',profile=source?.profile??config
+    const controller=source?.pad??pad,layout=source?.layout??activeLayout
+    const missing=[],unavailable=[],stuck=[]
+    for(const field of source?pedalFields:gatedInputs){
+      if(!source&&pedalSource&&pedalFields.includes(field))continue
+      if(duplicateTurns&&turnButtons.includes(field))continue
+      const code=profile[field]
+      if(code==='-')continue
+      if(missingInput(code,layout)){
+        if(reconnecting||source||pairedTurns&&turnButtons.includes(field))missing.push(labels[field])
+        continue
+      }
+      const raw=rawInput(code,controller)
+      if(!Number.isFinite(raw))unavailable.push(labels[field])
+      else if(conflict&&shared.includes(field))continue
+      else if(releaseSignalWarning(profile,field,raw,buttonPressed(code,controller)))stuck.push(labels[field])
+      else if(awaitingRelease(field,profile,raw))waiting.push(field)
+    }
+    if(missing.length)messages.push(`${name}缺少${missing.join('、')}对应的输入，请在手柄设置中重新分配。`)
+    if(unavailable.length)messages.push(`${name}的${unavailable.join('、')}读数不可用，信号恢复后请先松开。`)
+    if(stuck.length)messages.push(`${stuck.join('、')}行程已低于松开阈值，${name}仍报告按下，请检查按键松开信号。`)
+  }
+  return {waiting,warning:messages.join('')}
 }
-function guardPausedInputs(car,recovering,steeringRaw){
+function guardPausedInputs(car,recovering,steeringRaw,snapshot){
   const released=previous.pauseReleased??=releasedBeforePause()
-  const waiting=[]
+  const confirmed=snapshot?new Set():null
   const minimum=previous.driving??={}
   const target=wheelTarget(config,car,calibratedInput(config,'steer',steeringRaw))
   const centered=steeringCentered(steeringRaw,car,target)
@@ -2233,7 +2328,8 @@ function guardPausedInputs(car,recovering,steeringRaw){
   for(const field of gatedInputs){
     const source=pedalFields.includes(field)?pedalSource:null
     const profile=source?.profile??config
-    const raw=rawInput(profile[field],source?source.pad:pad)
+    const controller=snapshot?(source?snapshot.pedals:snapshot.primary):(source?source.pad:pad)
+    const raw=rawInput(profile[field],controller)
     if(!Number.isFinite(raw)){
       if(profile[field]!=='-')releaseRequired.add(field)
       continue
@@ -2245,32 +2341,45 @@ function guardPausedInputs(car,recovering,steeringRaw){
     }else if((field==='hand'||turnButtons.includes(field))&&position<=holdRelease){
       released.add(field)
     }
-    if(releasedInput(profile,field,raw))released.add(field)
-    else{
-      if(recovering||released.has(field)||field==='drs')releaseRequired.add(field)
-      if(releaseRequired.has(field))waiting.push(labels[field])
+    if(releasedInput(profile,field,raw,buttonPressed(profile[field],controller))){
+      released.add(field)
+      confirmed?.add(field)
     }
+    else{
+      if(recovering||released.has(field)||field==='drs'||field==='shiftUp'||field==='shiftDown')releaseRequired.add(field)
+    }
+  }
+  if(confirmed){
+    const pairedTurns=config.turnLeft!=='-'&&config.turnRight!=='-'?turnButtons:null
+    for(const group of [pairedTurns,sharedTravelFields()]){
+      if(!group||group.every(field=>confirmed.has(field)))continue
+      for(const field of group)confirmed.delete(field)
+    }
+    for(const field of confirmed){
+      releaseRequired.delete(field)
+      if(!pedalFields.includes(field))previous[field]=false
+    }
+    return
   }
   const resume=get('resume')
   let note=get('pausedInputNotice')
   if(recovering||!resume||get('reconnectStatus')){note?.remove();return}
-  const warning=splitPedalWarning()
-  if(!recenter&&!waiting.length&&!warning){note?.remove();return}
+  const {warning,waiting}=pausedInputStatus(false)
+  const steering=pausedSteeringHint(previous.steerReady,steeringRaw,centered)
+  if(!steering&&!waiting.length&&!warning){note?.remove();return}
   if(!note){
     note=document.createElement('p');note.id='pausedInputNotice';note.setAttribute('role','status')
     resume.parentElement.before(note)
   }
-  const instructions=[]
-  if(recenter)instructions.push('回正转向轴')
-  if(waiting.length)instructions.push('松开'+waiting.join('、'))
-  const text=warning+(instructions.length?`请先${instructions.join('并')}，继续驾驶后再操作。`:'')
+  const text=steering+warning+(waiting.length?`请先松开${waiting.map(field=>labels[field]).join('、')}，继续驾驶后再操作。`:'')
   if(note.textContent!==text)note.textContent=text
 }
-function showReconnectStatus(axisReady,connectionLost){
+function showReconnectStatus(axisReady,connectionLost,car){
   const resume=get('resume')
   if(!resume)return
   let status=get('reconnectStatus')
   if(!status&&!connectionLost&&!recoveringInputs)return
+  get('pausedInputNotice')?.remove()
   if(!status){
     status=document.createElement('p')
     status.id='reconnectStatus';status.setAttribute('role','status')
@@ -2281,21 +2390,25 @@ function showReconnectStatus(axisReady,connectionLost){
   if(connectionLost)status.dataset.disconnect='true'
   if(status.dataset.disconnect&&get('title').textContent!==title)get('title').textContent=title
   const issues=[]
-  if(missing)issues.push(pendingDevice?`接口 ${pendingDevice.index+1}。${scanNote}可用键盘继续驾驶。`:'可重新连接手柄，或用键盘继续驾驶。')
+  if(missing){
+    issues.push(pendingDevice?`接口 ${pendingDevice.index+1}。${scanNote}可用键盘继续驾驶。`:'可重新连接手柄，或用键盘继续驾驶。')
+    if(pedalSource)issues.push('主手柄重连后，请返回车库重新配对分体踏板。')
+  }
+  else if(suspended){
+    if(pedalSource&&!pedalSource.pad)issues.push('分体踏板已断开，请返回车库重新配对。')
+    issues.push('手柄采样已暂停，请返回游戏窗口确认转向和踏板状态。')
+  }
   else{
     const active=devices.find(entry=>entry.key===device&&entry.index===activeIndex)
     if(active)issues.push(`${selected?'当前使用':'自动选择了'} ${active.id||'未命名手柄'}（接口 ${active.index+1}，配置 ${active.slot}）。`)
     if(active?.ambiguousProfile)issues.push('无法唯一匹配已保存的配置。请在手柄设置里核对接口、配置编号和实时读数。')
     else if(active&&sameModelConnected(active))issues.push('有多台同名同布局设备，接口可能已交换。请在手柄设置里用「操作选择手柄」确认。')
-    if(config.steer!=='-'&&!axisReady&&(!missingInput(config.steer,activeLayout)||config.turnLeft==='-'&&config.turnRight==='-'))issues.push(Number.isFinite(rawInput(config.steer))?'请先将转向轴回正。':'转向轴读数不可用。')
+    const raw=rawInput(config.steer)
+    const steering=pausedSteeringHint(axisReady,raw,steeringCentered(raw,car))
+    if(steering)issues.push(steering)
     if(pedalSource&&!pedalSource.pad)issues.push('分体踏板已断开，请返回车库重新配对。')
-    const warning=splitPedalWarning()
+    const {warning,waiting}=pausedInputStatus(true)
     if(warning)issues.push(warning)
-    const waiting=gatedInputs.filter(field=>{
-      const source=pedalFields.includes(field)?pedalSource:null
-      const profile=source?.profile??config
-      return awaitingRelease(field,profile,rawInput(profile[field],source?source.pad:pad))
-    })
     for(const field of shortcutPriority)if(shortcutHeldOnRecovery(field))waiting.push(field)
     if(waiting.length)issues.push(`请先松开${waiting.map(field=>labels[field]).join('、')}。`)
     if(active&&issues.length===1)issues.push('请核对当前手柄，确认后继续驾驶。')
@@ -2744,36 +2857,86 @@ export function shortcutEdge(state,field,down,now,delay){
   state[key]=now+delay
   return true
 }
-function paddleSnapshot(){
-  if(recoveringInputs||!activeDeviceReady())return null
-  try{
-    const controller=Array.from(navigator.getGamepads()).find(item=>item?.index===activeIndex)
-    if(controller&&controller.connected!==false&&controller.id===pad.id&&unpluggedPorts.get(activeIndex)!==controller&&matchesLayout(activeLayout,controller))return controller
-  }catch{}
-  return null
+function controllerSnapshot(){
+  try{return Array.from(navigator.getGamepads())}catch{return []}
 }
-function paddleHeld(field,controller){
-  const raw=rawInput(config[field],controller)
-  if(!Number.isFinite(raw))return false
-  if(previous[field]||releaseRequired.has(field)){
-    if(!releasedInput(config,field,raw,buttonPressed(config[field],controller)))return true
+function matchingSnapshot(reported,key,index,current,layout){
+  if(!current||current.connected===false||current.index!==index||!matchesLayout(layout,current))return null
+  const entry=devices.find(item=>item.key===key&&item.index===index)
+  if(!entry||entry.id!==current.id)return null
+  const controller=reported.find(item=>item?.index===index)
+  if(!controller||controller.connected===false||controller.id!==entry.id||unpluggedPorts.get(index)===controller)return null
+  return matchesLayout(layout,controller)?controller:null
+}
+function syncShortcutRelease(controller){
+  for(const field of ['pause','reset']){
+    const code=config[field]
+    if(code!=='-'&&!releasedInput(config,field,rawInput(code,controller),buttonPressed(code,controller)))continue
     previous[field]=false
-    releaseRequired.delete(field)
+    previous[field+'Active']=false
+    if(field==='pause')previous.pauseRecovering=false
+  }
+}
+function paddleSnapshot(){
+  if(config.shiftUp==='-'&&config.shiftDown==='-'&&!previous.pauseActive&&!previous.resetActive)return null
+  if(recoveringInputs||!activeDeviceReady())return null
+  return matchingSnapshot(controllerSnapshot(),device,activeIndex,pad,activeLayout)
+}
+function samplePaddle(field,controller){
+  if(config[field]==='-'){
+    previous[field]=false
     return false
   }
-  return calibratedInput(config,field,raw)>holdPress
+  const raw=rawInput(config[field],controller)
+  if(!Number.isFinite(raw)){
+    previous[field]=false
+    releaseRequired.add(field)
+    if(keys.paddles.length)keys.paddles=keys.paddles.filter(entry=>entry.physical!==field)
+    return false
+  }
+  if(releaseRequired.has(field)||previous[field]){
+    const released=releasedInput(config,field,raw,buttonPressed(config[field],controller))
+    if(released)releaseRequired.delete(field)
+    previous[field]=!released&&!releaseRequired.has(field)
+    return !released
+  }
+  previous[field]=calibratedInput(config,field,raw)>holdPress
+  return previous[field]
 }
-function paddlePress(field,code,now){
-  const wasHeld=previous[field],time=keys.takePaddle(code)
-  const value=config[field]==='-'?0:drivingValue(field)
-  previous[field]=wasHeld?value>=buttonRestLimit||buttonPressed(config[field]):value>holdPress
-  if(wasHeld&&previous[field])return
-  if(time!==undefined&&now-time<tapWindow)return {time}
-  if(time!==undefined&&keys.has(code))return {time:now}
-  if(previous[field]&&!keys.has(code))return {time:now,field}
+function samplePaddles(controller,time,code,released){
+  const wasUp=previous.shiftUp,wasDown=previous.shiftDown
+  const physicalUp=samplePaddle('shiftUp',controller),physicalDown=samplePaddle('shiftDown',controller)
+  const keyUp=keys.has('KeyE'),keyDown=keys.has('KeyQ')
+  const eventUp=code==='KeyE',eventDown=code==='KeyQ'
+  if(released){
+    const pending=keys.paddles.at(-1)
+    if(pending?.heldKey===code)pending.heldKey=null
+  }
+  const overlap=(physicalUp||keyUp||eventUp)&&(physicalDown||keyDown||eventDown)
+  if(overlap||previous.paddleConflict){
+    if(!overlap&&!physicalUp&&!physicalDown&&!keyUp&&!keyDown){
+      previous.paddleConflict=false
+      if(!code||released)return
+    }else{
+      previous.paddleConflict=true
+      keys.cancelPaddles()
+      if(physicalUp)releaseRequired.add('shiftUp')
+      if(physicalDown)releaseRequired.add('shiftDown')
+      return
+    }
+  }
+  if(released)return
+  if(eventUp&&physicalUp&&wasUp||eventDown&&physicalDown&&wasDown){
+    const pending=keys.paddles.at(-1)
+    if(pending?.physical===(eventUp?'shiftUp':'shiftDown'))pending.physical=null
+    return
+  }
+  if(!keyUp&&(eventUp||previous.shiftUp&&!wasUp))keys.queuePaddle('shiftUp',time,!eventUp)
+  if(!keyDown&&(eventDown||previous.shiftDown&&!wasDown))keys.queuePaddle('shiftDown',time,!eventDown)
 }
 function paddleRequest(now,blocked,recovering){
   if(recovering||blocked||get('dialog').open||get('hud')?.hidden||previous.pauseActive||previous.resetActive||keys.has('KeyR')){
+    previous.paddleConflict=false
     keys.cancelPaddles()
     for(const field of ['shiftUp','shiftDown']){
       previous[field]=false
@@ -2784,27 +2947,8 @@ function paddleRequest(now,blocked,recovering){
     }
     return
   }
-  const rise=paddlePress('shiftUp','KeyE',now),fall=paddlePress('shiftDown','KeyQ',now)
-  const up=previous.shiftUp||keys.has('KeyE')||rise!==undefined||awaitingRelease('shiftUp',config,rawInput(config.shiftUp))
-  const down=previous.shiftDown||keys.has('KeyQ')||fall!==undefined||awaitingRelease('shiftDown',config,rawInput(config.shiftDown))
-  if(up&&down){
-    keys.cancelPaddles()
-    return
-  }
-  const request=rise??fall
-  if(request){
-    const {time}=request
-    const direction=rise!==undefined?1:-1
-    const field=direction===1?'shiftUp':'shiftDown',next=field+'Next'
-    if(time>=(previous[next]??0)){
-      previous[next]=time+config.debounce
-      previous.paddle={direction}
-      previous.paddleField=request.field??null
-      previous.paddleUntil=time+tapWindow
-    }
-  }
-  if(now>=previous.paddleUntil||releaseRequired.has(previous.paddleField))previous.paddle=null
-  return previous.paddle
+  samplePaddles(pad,now)
+  return keys.nextPaddle(now)
 }
 export function wheelTarget(profile,car,position){
   if(!car||!profile.wheelSteer||!profile.wheelTravel)return position
@@ -2836,8 +2980,8 @@ export function poll(action,car,availableSteps=0){
     if(lostPedals||disconnected&&get('resume')&&!get('reconnectStatus')?.dataset.disconnect){
       recoveringInputs=true
       action('lost')
-      if(get('resume'))showReconnectStatus(false,true)
     }
+    if(get('resume')&&(recoveringInputs||get('reconnectStatus')))showReconnectStatus(false,!!lostPedals||disconnected,car)
     const neutral={steer:0,throttle:0,brake:0,hand:false}
     if(config.drs!=='-'||manualDrsDevice)neutral.drs=false
     return neutral
@@ -2895,7 +3039,7 @@ export function poll(action,car,availableSteps=0){
   if(connectionLost){
     recoveringInputs=true
     action('lost')
-    if(get('resume'))showReconnectStatus(false,true)
+    if(get('resume'))showReconnectStatus(false,true,car)
   }
   const now=performance.now(),steeringRaw=rawInput(config.steer)
   const recovering=recoveringInputs
@@ -2906,7 +3050,6 @@ export function poll(action,car,availableSteps=0){
   const loading=get('loading')?.hidden===false
   if(garageOpen||loading){
     previous.pauseReleased=null
-    previous.resumePending=false
     previous.driving=null
   }
   const starting=previous.loading&&!loading&&get('hud')?.hidden===false
@@ -2918,13 +3061,12 @@ export function poll(action,car,availableSteps=0){
     }
   }
   const paused=(inDialog||photographing)&&!!get('resume')
-  const leavingPause=!paused&&!!previous.pauseReleased&&!previous.resumePending
-  if(pad&&(paused||recovering||leavingPause||previous.resumePending))guardPausedInputs(car,recovering,steeringRaw)
-  previous.resumePending=false
+  const leavingPause=!paused&&!!previous.pauseReleased
+  if(pad&&(paused||recovering||leavingPause))guardPausedInputs(car,recovering,steeringRaw)
   if(!paused)previous.pauseReleased=null
   recoveringInputs=recovering&&paused
   const axisReady=steeringReady(steeringRaw,now,car)
-  if(get('dialog').open&&!connectionLost)showReconnectStatus(axisReady,false)
+  if(get('dialog').open&&!connectionLost)showReconnectStatus(axisReady,false,car)
   const configuring=inDialog&&get('live')
   if(configuring){
     if(result){
@@ -2980,7 +3122,10 @@ export function poll(action,car,availableSteps=0){
         if(inputChannel(config[control])===channel)guardPrimaryInput(control)
       }
     }
-    action(field)
+    if(field==='pause'){
+      previous.pollingPause=true
+      try{action(field)}finally{previous.pollingPause=false}
+    }else action(field)
   }
   if(previous.pause===false||config.pause==='-')previous.pauseActive=false
   if(previous.reset===false||config.reset==='-')previous.resetActive=false
@@ -3013,18 +3158,18 @@ export function poll(action,car,availableSteps=0){
   const resumedByPad=paused&&inDialog&&!get('dialog').open&&!get('hud')?.hidden
   if(resumedByPad){
     previous.pauseReleased=null
-    previous.resumePending=false
     recoveringInputs=false
   }
   if(get('dialog').open)pauseFeedback()
   const driving=pad&&(resumedByPad||!inDialog&&!photographing&&!get('dialog').open&&!get('hud')?.hidden)
+  const sampleDriving=driving&&!recovering&&!leavingPause&&(!guardShortcuts||previous.resumeSampled&&!resumedByPad)
+  previous.resumeSampled=false
   const travel=driving?(previous.driving??={}):null
   if(travel)travel.throttle=travel.brake=0
   else if(!paused&&!get('resume'))previous.driving=null
   const analog=usesHandAxis(config),blocked=sharedTravelGuard()
   const throttle=blocked?.includes('throttle')?0:drivingValue('throttle',travel)
   const brake=blocked?.includes('brake')?0:drivingValue('brake',travel)
-  const lastHand=previous.hand
   const hand=blocked?.includes('hand')?0:analog?drivingValue('hand'):heldControl('hand')
   const keyLeft=keys.held('turnLeft'),keyRight=keys.held('turnRight')
   const keySteering=keyLeft||keyRight
@@ -3032,11 +3177,13 @@ export function poll(action,car,availableSteps=0){
   const turnsReady=turnKeysReady()
   const left=turnsReady&&heldControl('turnLeft'),right=turnsReady&&heldControl('turnRight')
   if(pad){
-    const blockedButtons=!driving||guardShortcuts||recovering||leavingPause
+    const blockedButtons=!sampleDriving
     const pressedTurn=left&&right?'turnNeutral':left?'turnLeft':right?'turnRight':null
     const heldTurn=left===lastLeft&&right===lastRight
     keys.sampleButton('turnTap',pressedTurn,heldTurn,now,blockedButtons||keySteering||!turnsReady)
-    keys.sampleButton('handTap',hand?'hand':null,lastHand,now,blockedButtons||analog||keys.has('Space'))
+    const channel=pedalSource?null:inputChannel(config.hand)
+    const sharedPedal=channel&&(throttle>0&&channel===inputChannel(config.throttle)||brake>0&&channel===inputChannel(config.brake))
+    keys.sampleHandbrake(hand,analog,now,blockedButtons||blocked?.includes('hand')||sharedPedal)
   }
   const axisSteering=axisReady&&!keySteering&&!left&&!right
   const axisPosition=axisSteering?calibratedInput(config,'steer',steeringRaw):0
@@ -3048,8 +3195,8 @@ export function poll(action,car,availableSteps=0){
     travel.turnRight=!keySteering&&right&&!left
     travel.throttleCovered=keyThrottle
     travel.brakeCovered=keyBrake
-    travel.handCovered=keys.has('Space')
-    travel.hand=Number(hand)
+    if(keys.has('Space'))travel.handCovered=true
+    travel.hand=Math.min(travel.hand??0,Number(hand))
   }
   const steer=keySteering?keyRight-keyLeft:left||right?Number(right)-Number(left):axisPosition
   const input={steer,throttle:keyThrottle?1:throttle,brake:keyBrake?1:brake,hand:!analog&&hand}
@@ -3061,7 +3208,7 @@ export function poll(action,car,availableSteps=0){
     input.wheelSteer=true
     input.steer=wheelTarget(config,car,input.steer)
   }
-  keys.sampleSteering(input,now,axisSteering&&driving&&!guardShortcuts&&!recovering&&!leavingPause)
+  keys.sampleSteering(input,now,axisSteering&&sampleDriving)
   keys.applyTap('turnTap',input,now,availableSteps)
   feedbackState.wheelTarget=input.wheelSteer&&car&&config.wheelTravel>steeringTravel(car)?input.steer:null
   if(feedbackState.pendingPulse){
@@ -3881,6 +4028,8 @@ export function padSettings(){
   samples['胎面泥沙']={road:'asphalt',dirt:0.81,rimSpeed:30}
   samples['轮胎失压']={leakRate:0.036,pressureLoss:0.65,rimSpeed:24,radius:0.35}
   samples['轮圈冲击']={rimStrikePeak:0.68}
+  samples['左轮圈冲击']={rimStrikePeak:0.68,side:-1}
+  samples['右轮圈冲击']={rimStrikePeak:0.68,side:1}
   samples['制动盘水膜']={brakeEfficiency:0.92,rotorFilm:0.5}
   samples['制动热衰减']={brakeEfficiency:0.72,rotorFilm:0}
   samples['倒车牵引力控制']={tc:true,tcRelease:0.6}
@@ -4008,6 +4157,7 @@ export function padSettings(){
     if(wheel.flatSpot){drivingPulse(demo,state,0,config.strength);wheel.spin=-0.5}
     if(wheel.steeringTorque||wheel.steeringPull)Object.assign(demo,{steeringTorque:wheel.steeringTorque,steeringPull:wheel.steeringPull})
     const pulse=types.value==='擦墙'?mixPulse({擦墙:0.8},{},0,30,config.strength):drivingPulse(demo,state,16,config.strength,config.steeringGain)
+    if(pulse?.source==='轮圈冲击'&&wheel.side)pulse.source=types.value
     if(pulse)tryPulse(tuneGrip(pulse,config))
   }
   test.onclick=()=>tryPulse({strong:0.48,weak:0.6,duration:250,leftTrigger:0.25,rightTrigger:0.25},'设备已确认试振请求。')
@@ -4263,14 +4413,23 @@ function roadContact(wheel){
 function groundSpeed(sim){
   return Math.hypot(sim.speed||0,sim.lat||0)
 }
-function holdRoadPeak(peaks,field,level,now,duration){
+function holdRoadPeak(peaks,field,level,now,duration,angle=NaN){
   if(!level&&!peaks[field])return 0
-  const until=field+'Until'
-  if(!(now<=peaks[until]))peaks[field]=0
-  if(level>0&&level>=(peaks[field]||0)){
-    peaks[field]=level;peaks[until]=now+duration
+  const queue=peaks[field+'Samples']??=[]
+  if(!peaks[field]||level>=peaks[field])queue.length=0
+  let expired=0
+  while(expired<queue.length&&now>queue[expired+1])expired+=3
+  if(expired){
+    queue.copyWithin(0,expired)
+    queue.length-=expired
   }
-  return peaks[field]||0
+  if(level>0){
+    while(queue.length&&level>=queue[queue.length-3])queue.length-=3
+    if(!queue.length||queue[queue.length-2]<now+duration)queue.push(level,now+duration,angle)
+  }
+  if(field==='slip')peaks.angle=queue[2]
+  peaks[field]=queue[0]||0
+  return peaks[field]
 }
 function landingLevel(wheel,peaks,contact,now){
   if(peaks.lifted!==undefined){
@@ -4339,6 +4498,7 @@ function impactPulse(level,{bias=0,padded=false}={},expiresAt){
   pulse.simpleDuration=Math.round(pulse.duration+26*bias)
   return pulse
 }
+const sampledWheelPeaks=new WeakMap()
 function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   const moving=state&&speed>1&&!(now<state.retryAt)
   const reverse=sim.reversing??(sim.reverseTime>0.42)
@@ -4352,14 +4512,23 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   const continuous=moving&&reverse===state.reversePulse&&now>=previous&&now-previous<=sampleGap&&clock>=state.roadClock&&clock-state.roadClock<=sampleGap
   if(state&&!continuous){state.roadPeaks=null;state.suspensionPeaks=null}
   if(moving&&state.suspensionPeaks?.length!==sim.wheels?.length)state.suspensionPeaks=sim.wheels?.map(()=>({}))
-  let curb=0,left=0,right=0,strike=0,abs=0,traction=0,landing=0,stop=0,grip=0,grounded=false
+  let curb=0,left=0,right=0,strike=0,leftHit=0,rightHit=0,abs=0,traction=0,landing=0,stop=0,grip=0,grounded=false
   for(const [index,wheel] of (sim.wheels||[]).entries()){
-    const crest=intermediate?0:wheel.curbPeak||0,hit=intermediate?0:wheel.rimStrikePeak||0
+    const rawCurb=wheel.curbPeak||0,rawHit=wheel.rimStrikePeak||0
+    const sampled=sampledWheelPeaks.get(wheel)
+    const crest=rawCurb>0&&rawCurb!==sampled?.curb?rawCurb:0
+    const hit=rawHit>0&&rawHit===sampled?.strike?wheel.rimStrike||0:rawHit
     if(!intermediate){
-      if(crest>0)wheel.curbPeak=0
-      wheel.rimSoundPeak=hit
+      if(rawCurb>0)wheel.curbPeak=0
+      wheel.rimSoundPeak=rawHit
       wheel.rimSoundClock=sim.clock
-      if(hit>0)wheel.rimStrikePeak=0
+      if(rawHit>0)wheel.rimStrikePeak=0
+    }
+    if(sampled||intermediate&&(rawCurb||rawHit)){
+      const frame=sampled||{}
+      if(!sampled)sampledWheelPeaks.set(wheel,frame)
+      frame.curb=intermediate?rawCurb:0
+      frame.strike=intermediate?rawHit:0
     }
     if(!moving)continue
     const contact=roadContact(wheel)
@@ -4395,14 +4564,14 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
     }
     stop=Math.max(stop,suspensionPeak(wheel,suspension,state.suspensionPeaks[index^1],contact,now,speed,continuous))
     grip=Math.max(grip,spinRecovery(wheel,peaks,contact,now))
-    if(sim.settings?.wet===false||!(wheel.hydro>0))peaks.hydro=0
+    if(sim.settings?.wet===false||!Number.isFinite(wheel.hydro)||wheel.looseShare===1&&!sim.path?.track?.city)peaks.hydro=0
     else holdRoadPeak(peaks,'hydro',clamp((wheel.hydro-0.025)/0.42)*contact,now,60)
     const sideways=clamp((Math.abs(sim.lat||0)-3)/7)*clamp((Math.abs(wheel.slipAngle||0)-0.083)*5.5)
     const locking=wheelLock(wheel,sim.speed)
     peaks.handLock=wheel.front===false&&locking>0&&(sim.handTravel>0||peaks.handLock===true)
     if(peaks.handLock&&!wheel.abs)peaks.abs=0
     const slip=Math.max(sideways,wheel.slip||0)*contact*(1-locking)
-    if(holdRoadPeak(peaks,'slip',slip,now,60)===slip)peaks.angle=wheel.slipAngle
+    holdRoadPeak(peaks,'slip',slip,now,60,wheel.slipAngle)
     const share=wheel.curbShare??Number(wheel.road==='curb')
     const profile=wheel.curb??(sim.curb||0)*share
     const bump=share*clamp(Math.abs(wheel.bumpVelocity||0)/1.4)
@@ -4412,7 +4581,12 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
     if(wheel.side<0)left=Math.max(left,edge)
     if(wheel.side>0)right=Math.max(right,edge)
     if(speed<=4||sim.settings?.damage===false)peaks.strike=0
-    else strike=Math.max(strike,holdRoadPeak(peaks,'strike',hit>0.08?clamp(hit)*contact:0,now,65))
+    else{
+      const impact=holdRoadPeak(peaks,'strike',hit>0.08?clamp(hit)*contact:0,now,65)
+      strike=Math.max(strike,impact)
+      if(wheel.side<0)leftHit=Math.max(leftHit,impact)
+      if(wheel.side>0)rightHit=Math.max(rightHit,impact)
+    }
     let braking=0,driving=0
     if(wheel.abs){
       const intervention=Math.sqrt(clamp((wheel.absRelease??1)*2))
@@ -4442,6 +4616,7 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   state.pedalRoute=route
   state.absLevel=abs;state.tractionLevel=traction
   state.curbLevel=clamp(curb);state.curbBias=curb?(right-left)/curb:0
+  state.strikeBias=strike?(rightHit-leftHit)/strike:0
   state.strikeLevel=strike;state.landingLevel=landing;state.stopLevel=stop;state.gripLevel=grip
 }
 function rimPulseReady(sim,state,now){
@@ -4737,6 +4912,14 @@ function mixPulse(levels,state,now,speed,strength,slideBlend=0){
     const slide=pattern.source==='前轮侧滑'||pattern.source==='后轮侧滑'
     if(slide&&!slideBlend)continue
     let heavy=pattern.strong*level,light=pattern.weak*level
+    if(pattern.source==='轮圈冲击'&&state.strikeBias){
+      const bias=state.strikeBias
+      if(bias<0)light+=(pattern.weak-0.28)*bias*level
+      else{
+        heavy+=(0.28-pattern.strong)*bias*level
+        light+=(pattern.strong-pattern.weak)*bias*level
+      }
+    }
     if(pattern.source==='擦墙'&&state.scrapeBias!==undefined){
       const transfer=(light-heavy)*(1-state.scrapeBias)*0.5
       heavy+=transfer;light-=transfer
@@ -4768,6 +4951,7 @@ function mixPulse(levels,state,now,speed,strength,slideBlend=0){
   state.nextPulse=now+gap-shorten*clamp(speed/50)
   const pulse={source,strong:strong*strength,weak:weak*strength,duration}
   if(source==='路肩'&&state.curbBias)pulse.simpleDuration=Math.round(duration+19*state.curbBias)
+  if(source==='轮圈冲击'&&state.strikeBias)pulse.simpleDuration=Math.round(duration+12*state.strikeBias)
   if(source==='擦墙'&&state.scrapeBias)pulse.simpleDuration=Math.round(duration+18*state.scrapeBias)
   if(dominant.simpleDuration)pulse.simpleDuration=dominant.simpleDuration
   return pulse

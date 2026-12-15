@@ -7,7 +7,8 @@ import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,glenTurnIn
 import {kerbZones} from './tyres.js'
 import {drsLines} from './aero.js'
 import {lagunaMarkers,markerInterval,lagunaShoulder} from './laguna.js'
-import {roadContact} from './effects.js'
+import {roadContact,barrierContactHeight,hubHeight} from './effects.js'
+import {wallTyre} from './wheel-contact.js'
 import {blueFlagGap} from './lap-results.js'
 
 const ink=0x232933,steel=0x8997a0,white=0xf1f1e8,orange=0xf5601d,carbon=0x191d20,red=0xcb2725,navy=0x21394c
@@ -16,7 +17,7 @@ const compressionPivot=.307
 const glenTireWalls={1:[339,432],5:[2256,2376],6:[2754,2862],7:[3255,3333],8:[3978,4053],9:[4284,4359],10:[4716,4800],11:[5016,5046]}
 const concreteRail=track=>concreteWall(track.id)
 const circuitLamps={
-  US5:[[305,-1],[640,1],[930,-1],[1212,1],[1510,-1],[1871,-1],[2167,1],[2514,-1],[2751,1],[3151,-1],[3426,-1],[3901,-1],[4241,1],[4630,1],[4983,-1]],
+  US5:[[305,-1],[640,1],[930,-1],[1212,1],[1510,-1],[1871,-1,.42],[2167,1],[2514,-1],[2751,1],[3151,-1,.29],[3426,-1],[3901,-1],[4241,1,.29],[4630,1],[4983,-1]],
   DE:[[5,-1],[278,-1],[474,-1],[556,-1],[741,1],[806,1],[1006,-1],[1286,1],[1608,-1],[1978,-1],[2422,-1],[2795,-1],[3109,1],[3369,-1],[3604,-1],[4218,1],[4587,-1],[4713,-1]],
   DE3:[[10,-1],[235,-1],[488,1],[659,-1],[1127,-1],[1468,1],[1875,-1],[2139,-1],[2547,1],[2968,-1],[3307,-1],[3625,1],[3826,-1],[4036,-1],[4421,-1]],
   TR:[[-37,-1],[249,1],[582,-1],[978,1],[1361,1],[1611,1],[1838,1],[2113,-1],[2413,1],[2628,-1],[2781,1],[2984,1],[3331,-1],[3672,-1],[3942,-1],[4172,1],[4356,1],[4625,1],[4927,1],[5045,1]],
@@ -694,7 +695,8 @@ function blueFlags(posts,lamps,length){
       if(rival.finished)continue
       const lead=rival.distance-sim.progress
       const speed=lead>0?rival.speed:sim.speed
-      if(!Number.isFinite(blueFlagGap(Math.abs(lead),speed,length)))continue
+      const remaining=3*length-Math.max(sim.progress,rival.distance)
+      if(!Number.isFinite(blueFlagGap(Math.abs(lead),speed,length,remaining)))continue
       const distance=lead>0?sim.progress:rival.distance
       if(lead>0)state.player=true
       display(posts,distance)
@@ -707,7 +709,8 @@ function blueFlags(posts,lamps,length){
 
 function driverSignal(sim,lamps,length,time,finishing,blue){
   const location=((sim.progress%length)+length)%length
-  const lookAhead=T.MathUtils.clamp(Math.max(0,sim.speed)*1.65,42,175)
+  const remaining=sim.settings?.race?length*3-sim.progress:Infinity
+  const lookAhead=Math.min(remaining,T.MathUtils.clamp(Math.max(0,sim.speed)*1.65,42,175))
   let closest,passed=Infinity,warning=''
   for(const lamp of lamps){
     const gap=(location-lamp.position+length)%length
@@ -1101,7 +1104,7 @@ function glenCautionLights(stations,position,add,obstacles,markers,path,distant,
       box(steel,0,3.323,-.158,.24,.067,.144)
     }
   })
-  function standalone(distance,side){
+  function standalone(distance,side,lift){
     const index=Math.floor(distance/step),ratio=distance/step-index
     const high=hasCatchFence('US5',distance,side),edge=high?0:.33
     const place=position(index*step,side,edge),next=position((index+1)*step,side,edge)
@@ -1118,13 +1121,19 @@ function glenCautionLights(stations,position,add,obstacles,markers,path,distant,
       const pole=new T.Vector3(0,0,extension).applyMatrix4(beam)
       place.east=pole.x+.158*Math.sin(angle-place.row.yaw)
       place.south=pole.z+.158*Math.cos(angle-place.row.yaw)
-    }else add(bracket,place,angle)
+    }else{
+      const support=add(bracket,place,angle)
+      if(lift){
+        support.scale(new T.Vector3(1,1+lift/3.41,1))
+        place.up+=lift
+      }
+    }
     return {place,angle}
   }
   const lamps=[]
-  for(const [distance,side] of stations){
+  for(const [distance,side,lift] of stations){
     const marker=markers.find(item=>item.side===side&&Math.abs(item.station-distance)<1)
-    const {place,angle}=marker??standalone(distance,side)
+    const {place,angle}=marker??standalone(distance,side,lift)
     let base
     if(marker){
       const fixture=add(mounted,place,angle)
@@ -1140,7 +1149,36 @@ function glenCautionLights(stations,position,add,obstacles,markers,path,distant,
   return lamps
 }
 
-function hazardPanels(scene,posts,lamps,length,slowZones){
+function amberSpill(scene,panels,wet){
+  const points=[],colors=[],faces=[],slices=32
+  function strip(radius,depth,start,span,energy,first){
+    const tint=new T.Color(0xffae39).multiplyScalar(energy)
+    for(let slice=0;slice<=slices;slice++){
+      const angle=start+span*slice/slices,index=points.length/3
+      points.push(Math.sin(angle)*radius,Math.cos(angle)*radius,depth)
+      colors.push(tint.r,tint.g,tint.b)
+      if(first||!slice)continue
+      const prior=index-slices-1
+      faces.push(prior-1,prior,index,index,index-1,prior-1)
+    }
+  }
+  for(const [depth,energy] of [[0,.64],[.075,.27],[.212,.044]])strip(.164,depth,-Math.PI*.58,Math.PI*1.16,energy,!depth)
+  const reach=wet?.53:.31
+  for(const [radius,energy] of [[.14,.19],[.17,.12],[reach*.72,.024],[reach,0]])strip(radius,.218,0,Math.PI*2,energy,radius===.14)
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(points,3))
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(faces)
+  const material=new T.MeshBasicMaterial({transparent:true,blending:T.AdditiveBlending,depthWrite:false,vertexColors:true,toneMapped:false})
+  const halo=new T.InstancedMesh(geometry,material,panels.instanceMatrix.count)
+  halo.name='glen-lens-spill'
+  halo.instanceMatrix=panels.instanceMatrix
+  halo.visible=false;halo.frustumCulled=false
+  scene.add(halo)
+  return halo
+}
+
+function hazardPanels(scene,posts,lamps,length,slowZones,settings){
   if(!lamps.length)return
   const ordinary=slowZones?posts.map(({position})=>({position,clear:-1,blockedUntil:-1})):posts
   const square=lamps[0].square,columns=square?24:32,width=square ? .508 : .954,height=square ? .508 : .715
@@ -1182,6 +1220,7 @@ function hazardPanels(scene,posts,lamps,length,slowZones){
   const panels=twin?new T.InstancedMesh(new T.CircleGeometry(.145,24),amberLens(),lamps.length*2):
     new T.InstancedMesh(new T.PlaneGeometry(width,height),ledMaterial(false),lamps.length)
   if(twin)panels.name='glen-caution-lenses'
+  const spill=twin&&settings.quality>.8?amberSpill(scene,panels,settings.wet):null
   const doubleYellow=[-1,1].map(side=>new T.Matrix4().makeScale(.49,1,1).setPosition(side*width*.255,0,0))
   const transform=new T.Matrix4()
   panels.instanceMatrix.setUsage(T.DynamicDrawUsage)
@@ -1237,6 +1276,7 @@ function hazardPanels(scene,posts,lamps,length,slowZones){
       panels.setColorAt(count++,warning?(post.caution?amber:green):blue)
     }
     panels.count=count;panels.visible=count>0
+    if(spill){spill.count=count;spill.visible=panels.visible}
     if(count)panels.instanceMatrix.needsUpdate=true
     if(count&&!twin)panels.instanceColor.needsUpdate=true
   }
@@ -1738,8 +1778,8 @@ function rescueSignals(scene,stations,length){
   }
 }
 
-function incidentSignals(scene,stations,posts,lamps,length,scuffs,finish,beacons,slowZones){
-  const rescue=rescueSignals(scene,stations,length),caution=beacons?null:hazardPanels(scene,posts,lamps,length,slowZones)
+function incidentSignals(scene,stations,posts,lamps,length,scuffs,finish,beacons,slowZones,settings){
+  const rescue=rescueSignals(scene,stations,length),caution=beacons?null:hazardPanels(scene,posts,lamps,length,slowZones,settings)
   const wave=marshalFlags(scene,posts,finish,beacons),passing=blueFlags(posts,lamps,length)
   const incidents=[],status=new Map()
   let previous=-1,impact=0,until=-1,frame=-1,blue=false,finishing=false,restart=-1
@@ -1823,11 +1863,81 @@ function incidentSignals(scene,stations,posts,lamps,length,scuffs,finish,beacons
   }
 }
 
-function railMark(path,station,side,projector,angles,size){
+function glenDents(path,rails){
+  const dents=new Map(),point=new T.Vector3(),normal=new T.Vector3()
+  function refresh(attribute,first){
+    if(attribute.updateRanges.length<48)attribute.addUpdateRange(first*3,24)
+    else{attribute.clearUpdateRanges();attribute.addUpdateRange(0,attribute.array.length)}
+    attribute.needsUpdate=true
+  }
+  function apply(dent,depth,height){
+    const {first,row,side,bands}=dent
+    for(const [index,band] of bands.entries()){
+      const {position,normal:light}=band.geometry.attributes
+      if(depth===0){
+        position.array.set(band.start,first*3);light.array.set(band.lighting,first*3)
+      }else{
+        const rise=.148+Math.floor(index/2)*.294
+        const pressure=depth*Math.exp(-((rise-height)**2)*8)
+        band.crush=Math.min(.091,band.crush+pressure*(1-band.crush/.091))
+        const face=index%2===1,shift=side*band.crush
+        for(const slot of face?[2,4]:[3,5]){
+          point.fromArray(band.start,slot*3)
+          position.setXYZ(first+slot,point.x+shift*row.rx,point.y,point.z+shift*row.rz)
+        }
+        const scale=(.115-band.crush)/.115
+        for(const slot of [2,3,4,5]){
+          normal.fromArray(band.lighting,slot*3)
+          const projection=(normal.x*row.rx+normal.z*row.rz)*(1/scale-1)
+          normal.x+=projection*row.rx;normal.z+=projection*row.rz;normal.normalize()
+          light.setXYZ(first+slot,normal.x,normal.y,normal.z)
+        }
+      }
+      refresh(position,first);refresh(light,first)
+    }
+  }
+  function strike(position,side,speed,height){
+    if(speed<3)return false
+    const station=Math.floor(position/2)*2+1
+    const reach=1-Math.abs(position-station)
+    if(reach<.05)return false
+    const index=((station%path.count)+path.count)%path.count
+    const key=side*index
+    let dent=dents.get(key)
+    if(!dent){
+      const first=(index-1)*4
+      const bands=rails[side].map(geometry=>{
+        const {position,normal}=geometry.attributes
+        return {geometry,start:position.array.slice(first*3,first*3+24),lighting:normal.array.slice(first*3,first*3+24),crush:0}
+      })
+      dent={side,row:path.get(index),first,bands}
+      dents.set(key,dent)
+    }
+    apply(dent,Math.min(.088,(speed-3)*.008)*reach,height)
+    return true
+  }
+  function reset(){
+    for(const dent of dents.values())apply(dent,0,0)
+    dents.clear()
+  }
+  return {strike,reset}
+}
+
+function railMark(path,station,side,projector,angles,size,rails){
   const vertices=[],indices=[],wall=path.track.width+5.52
   const stock=stockOval(path.track)
   const reach=Math.max(2,Math.ceil(size.x/path.step))
   for(let index=station-reach;index<=station+reach;index++){
+    if(rails){
+      if(index===station+reach)break
+      const first=((index%path.count)+path.count)%path.count*4
+      for(const geometry of rails[side]){
+        const start=vertices.length/3,source=geometry.attributes.position.array
+        vertices.push(...source.subarray(first*3,first*3+12))
+        indices.push(start,start+1,start+2,start+1,start+3,start+2)
+      }
+      continue
+    }
     const point=path.get(index)
     if(stock||concreteRail(path.track)){
       const edge=side*(point.width+(stock?5.445:5.506-railInset(point,side))),first=vertices.length/3
@@ -1853,7 +1963,8 @@ function railMark(path,station,side,projector,angles,size){
   return decal
 }
 
-function wallScuffs(scene,tiles,tires,buffer){
+function wallScuffs(scene,tiles,tires,buffer,path){
+  const rails=scene.userData.glenRails,dents=rails?glenDents(path,rails):null
   const walls=tiles.filter(tile=>tile.geometry===tires||tile.geometry===buffer)
   const map=texture(256,64,ctx=>{
     const random=generator(93431)
@@ -1870,8 +1981,23 @@ function wallScuffs(scene,tiles,tires,buffer){
   const history=[],projector=new T.Vector3(),size=new T.Vector3(),instance=new T.Matrix4(),angles=new T.Euler()
   const active=new Map(),compression=new T.Matrix4(),motion=new T.Matrix4(),contacts=new Map()
   function discard(){
-    const {mark}=history.shift()
-    mark.removeFromParent();mark.geometry.dispose()
+    const {mark,projections}=history.shift()
+    mark.removeFromParent()
+    if(projections)for(const decal of projections.values())decal.dispose()
+    else mark.geometry.dispose()
+  }
+  function showImpact(entry){
+    const {tile,mark,projections}=entry
+    if(!tile)return
+    const geometry=tile.mesh.geometry
+    mark.visible=tile.mesh.visible&&(geometry===tile.geometry||!!projections)
+    if(!projections||!mark.visible)return
+    if(!projections.has(geometry)){
+      const {base,at,rotation,extent}=entry
+      projections.set(geometry,new DecalGeometry({geometry,matrixWorld:base},at,rotation,extent))
+    }
+    mark.geometry=projections.get(geometry)
+    mark.visible=mark.geometry.attributes.position.count>0
   }
   function displaced(hit,phase){
     if(phase<0||phase>=7)return 0
@@ -1905,12 +2031,13 @@ function wallScuffs(scene,tiles,tires,buffer){
   }
   function reset(sim){
     while(history.length)discard()
+    dents?.reset()
     contacts.clear()
     for(const vehicle of [sim,...(sim.rivals??[])])contacts.set(vehicle,{hit:vehicle.damage?.contact,time:-Infinity})
     rebound(Infinity)
   }
   const release=scene.userData.dispose
-  scene.userData.dispose=()=>{map.dispose();material.dispose();release?.()}
+  scene.userData.dispose=()=>{while(history.length)discard();map.dispose();material.dispose();release?.()}
   function stamp(sim,vehicle,hit,record){
     const time=hit.clock??sim.clock
     const progress=vehicle===sim?sim.progress:vehicle.distance
@@ -1918,7 +2045,8 @@ function wallScuffs(scene,tiles,tires,buffer){
     const yaw=vehicle===sim?sim.yaw-road.yaw:vehicle.heading
     const sine=Math.sin(yaw),cosine=Math.cos(yaw),{car}=sim
     const force=Math.min(1,Math.max(hit.speed/10,vehicle.impact??0))
-    const travel=Math.abs(vehicle.speed*cosine-(vehicle.lat??vehicle.sideSpeed??0)*sine)
+    const slide=hit.slideRight*hit.normalForward-hit.slideForward*hit.normalRight
+    const travel=Math.abs(Number.isFinite(slide)?slide:vehicle.speed*cosine-(vehicle.lat??vehicle.sideSpeed??0)*sine)
     const streak=.48+Math.min(2.4,travel*.053)
     const continuing=side===record.side&&time-record.time<.18&&travel>4
     const location=hit.pose?.wallStation??progress+hit.forward*cosine-hit.right*sine
@@ -1933,11 +2061,13 @@ function wallScuffs(scene,tiles,tires,buffer){
     const rail=railInset(contact,side)
     const guarded=paddedBarrier(sim.path,location,side)
     const lateral=side*(contact.width+5.52-rail-(guarded?wallInset:concrete?0:.075))
-    projector.set(contact.x+contact.rx*lateral,contact.y-contact.bank*lateral+Math.min(.61,car.height*.31),contact.z+contact.rz*lateral)
+    const wheel=wallTyre(car,vehicle,hit.forward,hit.right)
+    const height=wheel?hubHeight(wheel):barrierContactHeight(car,hit.pose??vehicle,hit.forward,hit.right,concrete?.469:.442)
+    projector.set(contact.x+contact.rx*lateral,contact.y-contact.bank*lateral+height,contact.z+contact.rz*lateral)
     const gap=location-station*sim.path.step
     projector.x+=gap*contact.rz;projector.z-=gap*contact.rx;projector.y+=gap*contact.grade
     size.set(streak,.18+.26*force,.48)
-    angles.set(0,-contact.yaw-side*Math.PI/2,side*contact.grade,'YXZ')
+    angles.set(0,-contact.yaw-side*Math.PI/2,-side*contact.grade,'YXZ')
     if(sim.path.track.id==='US5'||sim.path.track.id==='US9'||concrete&&!guarded){
       const segment=Math.floor(position),ratio=position-segment
       const start=sim.path.get(segment),end=sim.path.get(segment+1)
@@ -1947,15 +2077,24 @@ function wallScuffs(scene,tiles,tires,buffer){
       const to=side*(end.width+face-(guarded?end[field]:railInset(end,side)))
       const east=start.x+start.rx*from,south=start.z+start.rz*from,up=start.y-start.bank*from
       const across=end.x+end.rx*to-east,along=end.z+end.rz*to-south,rise=end.y-end.bank*to-up
-      projector.set(east+across*ratio,up+rise*ratio+Math.min(.61,car.height*.31),south+along*ratio)
-      angles.set(0,-Math.atan2(across,-along)-side*Math.PI/2,side*Math.atan2(rise,Math.hypot(across,along)),'YXZ')
+      projector.set(east+across*ratio,up+rise*ratio+height,south+along*ratio)
+      angles.set(0,-Math.atan2(across,-along)-side*Math.PI/2,-side*Math.atan2(rise,Math.hypot(across,along)),'YXZ')
     }
     if(!guarded){
-      const decal=railMark(sim.path,station,side,projector,angles,size)
+      if(dents?.strike(position,side,hit.speed,height)){
+        for(const old of history){
+          if(old.side!==side)continue
+          const distance=Math.abs(station-old.station)%path.count
+          if(Math.min(distance,path.count-distance)>3)continue
+          old.mark.geometry.dispose()
+          old.mark.geometry=railMark(path,old.station,side,old.at,old.rotation,old.extent,rails)
+        }
+      }
+      const decal=railMark(sim.path,station,side,projector,angles,size,rails)
       if(!decal.attributes.position.count){decal.dispose();return}
       const mark=new T.Mesh(decal,material)
       mark.receiveShadow=true
-      scene.add(mark);history.push({mark})
+      scene.add(mark);history.push(rails?{mark,station,side,at:projector.clone(),rotation:angles.clone(),extent:size.clone()}:{mark})
       if(history.length>24)discard()
       return
     }
@@ -1972,17 +2111,23 @@ function wallScuffs(scene,tiles,tires,buffer){
         if(!decal.attributes.position.count){decal.dispose();continue}
         const mark=new T.Mesh(decal,material)
         mark.receiveShadow=true;mark.matrixAutoUpdate=false
-        mark.visible=tile.mesh.visible&&tile.mesh.geometry===tile.geometry
-        scene.add(mark);history.push({tile,mark,key})
-        if(history.length>24)discard()
         const rubber=tile.geometry===tires
         const depth=(rubber ? .39 : .225)*Math.min(1,force)*Math.exp(-delta*.44)
         strike(key,previous,tile,index,rubber,depth,time)
+        const entry={tile,mark,key}
+        if(sim.path.track.id==='US5'||sim.path.track.id==='US9'){
+          entry.projections=new Map([[tile.geometry,decal]])
+          entry.base=active.get(key).base
+          entry.at=projector.clone();entry.rotation=angles.clone();entry.extent=size.clone()
+        }
+        showImpact(entry)
+        scene.add(mark);history.push(entry)
+        if(history.length>24)discard()
       }
     }
   }
   function update(){
-    for(const {tile,mark} of history)if(tile)mark.visible=tile.mesh.visible&&tile.mesh.geometry===tile.geometry
+    for(const entry of history)showImpact(entry)
   }
   const impacts=[]
   function collect(vehicle){
@@ -3608,7 +3753,7 @@ export function trackside(scene,path,settings,boards){
       const east=adjacent.east-center.east,south=adjacent.south-center.south
       alignment=Math.min(alignment,Math.abs(east*center.row.rz-south*center.row.rx)/Math.hypot(east,south))
     }
-    return 1/Math.max(.5,alignment)
+    return 1/Math.max(.42,alignment)
   }
   const eifelProtection=track.id==='DE2'?new Set(['Schwedenkreuz','Aremberg','Adenauer Forst','Wehrseifen','Breidscheid','Bergwerk','Brünnchen','Pflanzgarten I','Hohenrain']):null
   for(const point of points){point.wallInsetLeft=railInset(point,-1);point.wallInsetRight=railInset(point,1)}
@@ -3631,7 +3776,7 @@ export function trackside(scene,path,settings,boards){
       const from=position(station*step,side,-.572*firstOffset),to=position((station+1)*step,side,-.572*lastOffset)
       if(!glen&&(railInset(from.row,side)||railInset(to.row,side)))continue
       const across=to.east-from.east,along=to.south-from.south,span=Math.hypot(across,along)
-      if(span<1.33||span>(glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>0.63)continue
+      if(span<1.33||span>(glen&&mark.turn===8?11.8:glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>0.63)continue
       const rubber=glen||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
       const units=Math.round(span/(rubber?0.681:1.374)),width=span/units
       const angle=-Math.atan2(across,-along)+from.row.yaw-side*Math.PI/2
@@ -3757,10 +3902,10 @@ export function trackside(scene,path,settings,boards){
   }
   atlas.finish(scene)
   const topple=boards&&brakeMarkers(scene,boards,Array.from(boardSites.values()),settings,atlas,contact)
-  const scuffs=settings.quality>.8&&settings.damage!==false?wallScuffs(scene,tiles,tires,buffer):null
+  const scuffs=settings.quality>.8&&settings.damage!==false?wallScuffs(scene,tiles,tires,buffer,path):null
   const platform=settings.race?finishStand(scene,path):null
   const slowZones=sarthe?sartheSlowZones(scene,posts,track.length,pitExit):null
-  const signals=incidentSignals(scene,rescueStations,posts,lamps,track.length,scuffs,platform,beacons,slowZones),wind=postFlags(scene,track,posts,settings)
+  const signals=incidentSignals(scene,rescueStations,posts,lamps,track.length,scuffs,platform,beacons,slowZones,settings),wind=postFlags(scene,track,posts,settings)
   const follow=photographers(scene,tiles,photo,tower,settings.quality),traffic=trackTraffic()
   const joints=closeRailJoints(scene,path,settings)
   const stones=gravelFringe(scene,path,settings,contact)

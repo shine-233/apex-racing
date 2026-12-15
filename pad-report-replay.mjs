@@ -193,6 +193,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
   if(steps&&pads[0].profile.steer!=='-')summary.steps.axisTaps=0
   if(steps&&paddles)summary.steps.paddles={up:0,down:0}
   if(steps&&handSwitch)summary.steps.handSwitch={active:0,taps:0}
+  if(steps&&pads[0].profile.analogHand)summary.steps.handTravel={active:0,taps:0,peak:0}
   if(pedalsDisconnected)summary.pedalsDisconnected=true
   if(detail)summary.timeline=[]
   for(const {field} of channels)summary.channels[field]={invalid:0,zeroed:0,mismatches:0,peak:0,firstNonzeroMs:null}
@@ -201,7 +202,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
       originals.set(key,Object.getOwnPropertyDescriptor(globalThis,key))
       Object.defineProperty(globalThis,key,{configurable:true,value})
     }
-    const poll=()=>controls.poll(()=>{},car)
+    const poll=availableSteps=>controls.poll(()=>{},car,availableSteps)
     for(const [sample,time] of times.entries()){
       now=time-times[0]
       setSample(pads,sample)
@@ -209,7 +210,9 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
         poll()
         requireData(controls.pairPedals(1),'无法配对合成踏板。')
       }
-      const result=poll(),row={offsetMs:time}
+      const elapsed=sample?time-times[sample-1]:0
+      if(steps)lag+=Math.min(elapsed/1000,0.15)
+      const result=poll(steps?Math.floor((lag+1e-10)*120):0),row={offsetMs:time}
       if(handSwitch){
         const raw=handSwitch[sample]
         if(raw===null)summary.handSwitch.invalid++
@@ -223,12 +226,11 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
         if(request)summary.paddles[request>0?'up':'down']++
         lastPaddle=result.paddle
         if(detail)row.paddles={up,down,request}
+        if(!steps&&lastPaddle)controls.keys.consumeHandbrake(result,lastPaddle)
       }
       if(steps){
-        const elapsed=sample?time-times[sample-1]:0
         const totals=summary.steps
         if(elapsed>150)totals.clamped++
-        lag+=Math.min(elapsed/1000,0.15)
         if(sample&&lag+1e-10<1/120)totals.withoutStep++
         if(detail)row.steps=[]
         while(lag+1e-10>=1/120){
@@ -239,6 +241,11 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
           const {steer,steerNeutral,hand}=result
           const axisTap=controls.keys.axisTap?.input===result
           if(handSwitch&&hand)totals.handSwitch.active++
+          if(totals.handTravel&&result.handTravel>0){
+            totals.handTravel.active++
+            if(controls.keys.handSample?.input===result)totals.handTravel.taps++
+            totals.handTravel.peak=Math.max(totals.handTravel.peak,result.handTravel)
+          }
           const request=result.paddle&&result.paddle!==lastDelivered?result.paddle.direction:0
           if(request){
             totals.paddles[request>0?'up':'down']++
@@ -249,7 +256,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
             if(!request)delete snapshot.paddle
             row.steps.push(snapshot)
           }
-          controls.keys.consumeHandbrake(result)
+          controls.keys.consumeHandbrake(result,lastDelivered)
           if(axisTap)totals.axisTaps++
           else if(result.steer!==steer||result.steerNeutral!==steerNeutral)totals.turnTaps++
           if(handSwitch&&hand&&!result.hand)totals.handSwitch.taps++
@@ -365,9 +372,10 @@ function playerAdvice(summary,{pads,turnKeys},vibration){
   if(summary.paddles?.invalid)tips.push(`拨片有 ${summary.paddles.invalid} 帧缺少有效读数。恢复信号后请先松开，再按下。`)
   if(summary.handSwitch?.invalid)tips.push(`开关手刹有 ${summary.handSwitch.invalid} 帧缺少有效读数。恢复信号后请先松开，再拉起。`)
   if(summary.steps?.handSwitch?.taps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.handSwitch.taps} 次手刹短按在松开后补入一次更新。`)
+  if(summary.steps?.handTravel?.taps)tips.push(`按 120 Hz 重放时，模拟手刹有 ${summary.steps.handTravel.taps} 次短拉在松开后补入一次更新。可用 --steps --detail 对照每步的 handTravel 行程。`)
   if(summary.steps?.paddles){
     const missed=summary.paddles.up+summary.paddles.down-summary.steps.paddles.up-summary.steps.paddles.down
-    if(missed>0)tips.push(`有 ${missed} 次换挡请求在下次物理更新前取消、被替换或超出采样窗口。请用 --steps --detail 对照拨片记录。`)
+    if(missed>0)tips.push(`有 ${missed} 次换挡请求在送达前取消、过期或超出采样窗口。请用 --steps --detail 对照拨片记录。`)
   }
   if(summary.drs?.invalid)tips.push(`DRS 有 ${summary.drs.invalid} 帧缺少有效读数。请检查按键或轴信号。`)
   if(summary.drs?.blocked)tips.push(`DRS 有 ${summary.drs.blocked} 帧超过按下阈值但没有发出请求。连接或信号恢复后请先松开至 10% 以下，再按到 50% 以上。`)

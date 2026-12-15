@@ -851,11 +851,11 @@ export function distantTyre(material,radius,rim,half,channels,id){
   const dry=formulaCompound(id),compound=userData.compound={value:dry}
   const ink=new T.Color(compoundColors[dry])
   const grooves=new T.Vector4(2,2,2,2)
-  channels?.centers.forEach((position,index)=>grooves.setComponent(index,position))
+  channels?.centers.slice(0,4).forEach((position,index)=>grooves.setComponent(index,position))
   const spans=new T.Vector4().setScalar(channels?.halfGap??0)
-  channels?.halfGaps?.forEach((span,index)=>spans.setComponent(index,span))
-  const layout=new T.Vector2(channels?.depth??0,channels?.crown?1:0)
-  material.customProgramCacheKey=()=> 'distant-tyre-v6'
+  channels?.halfGaps?.slice(0,4).forEach((span,index)=>spans.setComponent(index,span))
+  const layout=new T.Vector4(channels?.depth??0,channels?.crown?1:0,channels?.centers[4]??2,channels?.halfGaps?.[4]??0)
+  material.customProgramCacheKey=()=> 'distant-tyre-v7'
   material.onBeforeCompile=shader=>{
     shader.uniforms.patchGround={value:ground}
     shader.uniforms.patchProfile={value:profile}
@@ -886,7 +886,7 @@ export function distantTyre(material,radius,rim,half,channels,id){
       uniform vec3 tyreRain;
       uniform vec4 tyreGrooves;
       uniform vec4 tyreSpans;
-      uniform vec2 tyreLayout;
+      uniform vec4 tyreLayout;
       uniform vec3 tyreInk;
       uniform vec3 patchProfile;
       uniform float tyreBand;
@@ -909,8 +909,10 @@ export function distantTyre(material,radius,rim,half,channels,id){
       if(tyreLayout.x>0.&&(tyreLayout.y<0.5||tyreRain.x>0.)){
         vec4 gap=abs(vec4(mix(tyrePoint.x,across,tyreLayout.y))-tyreGrooves);
         vec4 cover=clamp((tyreSpans+footprint*0.5-gap)/footprint,vec4(0.),min(vec4(1.),2.*tyreSpans/footprint));
+        float lastGap=abs(tyrePoint.x-tyreLayout.z);
+        float lastCover=clamp((tyreLayout.w+footprint*0.5-lastGap)/footprint,0.,min(1.,2.*tyreLayout.w/footprint));
         float depth=mix(tyreLayout.x,0.0016,wear);
-        diffuseColor.rgb*=1.-min(1.,dot(cover,vec4(1.)))*tread*(0.19+0.54*smoothstep(0.001,0.006,depth));
+        diffuseColor.rgb*=1.-min(1.,dot(cover,vec4(1.))+lastCover)*tread*(0.19+0.54*smoothstep(0.001,0.006,depth));
       }
       diffuseColor.rgb*=1.-wet*0.2+wear*0.23;
       diffuseColor.rgb*=mix(vec3(1.),vec3(0.78,0.84,1.1),heatTint);

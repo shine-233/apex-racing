@@ -2,9 +2,16 @@ import assert from 'node:assert/strict'
 import {cars,route,tracks} from './catalog.js'
 import {roadContact} from './effects.js'
 import {fitWheelbase,roadFrame,wheelDeckOffsets,mountedCamera,driverPitch} from './road-frame.js'
-import {Group,Vector3,PerspectiveCamera} from 'three'
+import {Group,Vector3,PerspectiveCamera,DirectionalLight} from 'three'
+import {positionSun} from './sun-shadow.js'
 
 const car=cars[34]
+const sun=new DirectionalLight(),sunOffset=new Vector3()
+const scene={userData:{sun,sunOffset}}
+sun.shadow.mapSize.set(2048,2048)
+Object.assign(sun.shadow.camera,{left:-60,right:60,top:60,bottom:-60,near:.5,far:220})
+sun.shadow.camera.updateProjectionMatrix()
+let shadowSamples=0,maxSlip=0
 for(const grade of [-.16,0,.16]){
   const path={step:3,get:index=>({grade:index<=0?0:grade})}
   const sim={path,progress:0,road:{grade:0,yaw:0},yaw:0,speed:60}
@@ -18,6 +25,26 @@ for(const grade of [-.16,0,.16]){
 }
 for(const track of tracks){
   const path=route(track)
+  const start=path.get(0)
+  sunOffset.set(75*start.rx+31*start.rz,51,75*start.rz-31*start.rx)
+  for(const photo of [false,true,false]){
+    for(let index=0;index<path.count;index+=17){
+      const road=path.get(index),focus=new Vector3(road.x,road.y,road.z)
+      for(const advance of [0,.013,.26]){
+        const aim=focus.clone().addScaledVector(new Vector3(road.rz,road.grade,-road.rx),advance)
+        positionSun(scene,aim.x,aim.y,aim.z,photo)
+        sun.updateMatrixWorld()
+        sun.shadow.updateMatrices(sun)
+        assert.equal(sun.shadow.camera.zoom,photo?3:1)
+        const pitch=120/(2048*sun.shadow.camera.zoom)
+        assert.ok(sun.target.position.distanceTo(aim)<=pitch*Math.SQRT1_2+1e-9)
+        assert.ok(sun.position.clone().sub(sun.target.position).distanceTo(sunOffset)<1e-9)
+        const fixed=new Vector3().applyMatrix4(sun.shadow.matrix).multiplyScalar(2048)
+        maxSlip=Math.max(maxSlip,Math.abs(fixed.x-Math.round(fixed.x)),Math.abs(fixed.y-Math.round(fixed.y)))
+        shadowSamples++
+      }
+    }
+  }
   for(let index=0;index<path.count;index++){
     const road=path.get(index),progress=index*path.step
     const sim={path,progress,road,yaw:road.yaw,speed:55}
@@ -26,6 +53,8 @@ for(const track of tracks){
     assert.ok(Math.abs(tilt-driverPitch({...sim,progress:progress-track.length}))<1e-9,track.id)
   }
 }
+assert.ok(maxSlip<1e-6,`Shadow grid drifted ${maxSlip} texels`)
+console.log({shadowSamples,maxSlip})
 const chassis=new Group(),body=new Group(),camera=new PerspectiveCamera()
 chassis.add(body)
 chassis.position.set(117,41,-793)

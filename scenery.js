@@ -502,10 +502,11 @@ function sectionTiming(track){
     return results
   }
 }
-function pitBoard(point,side,wall,block,piece,box,structure,quad,release){
+function pitBoard(point,side,wall,block,piece,box,structure,quad,release,monza=false){
   const map=texture(384,448,()=>{}),context=map.image.getContext('2d')
   release.push(map)
   const display=lit(map),yaw=-side*.34,edge=side*(wall-1.12),lift=1.04
+  if(monza)display.name='monza-pit-board'
   const panel=(across,up,forward,width,height,depth,color,geometry=box,material=structure)=>{
     const east=edge+across*Math.cos(yaw)-forward*Math.sin(yaw)
     const along=across*Math.sin(yaw)+forward*Math.cos(yaw)
@@ -523,6 +524,12 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release){
       panel(end*.723,up,-.055,.031,.031,.019,0xc0c6c7,bolt)
     }
     panel(side*1.012,2.125+end*.59,.072,.83,.058,.071,grey)
+    if(monza){
+      panel(side*1.289,2.125+end*.59,.072,.112,.173,.148,steel)
+      panel(side*1.289,2.125+end*.59,-.036,.063,.063,.127,shadow,bolt)
+      panel(end*.644,2.125,.054,.076,1.63,.071,grey)
+      for(const rise of [-.61,.61])panel(end*.644,2.125+rise,.102,.121,.091,.053,steel)
+    }
   }
   for(const up of [1.842,2.41])panel(0,up,-.047,1.41,.026,.031,grey)
   const anchor=side*(wall+.135)
@@ -531,13 +538,32 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release){
     block(point,anchor,up+lift,-.37,.25,.129,.22,steel)
     for(const offset of [-.087,.087])piece(bolt,structure,point,anchor+offset,up+lift,-.49,.045,.045,.028,shadow)
   }
-  let previous=''
+  const raceGap=sim=>{
+    if(sim.finished)return 'FIN'
+    if(!monza||!sim.started||!sim.rivals?.length)return 'RACE'
+    let ahead=Infinity,behind=Infinity
+    for(const rival of sim.rivals){
+      const gap=rival.distance-sim.progress
+      if(gap>0)ahead=Math.min(ahead,gap)
+      else behind=Math.min(behind,-gap)
+    }
+    const leading=ahead===Infinity,distance=Math.round(leading?behind:ahead)
+    if(!Number.isFinite(distance))return 'RACE'
+    if(!distance)return '0M'
+    return (leading?'+':'-')+distance+'M'
+  }
+  let previous='',sample=-1
   return sim=>{
     if((sim.x-point.x)**2+(sim.z-point.z)**2>220**2)return
+    if(monza&&sim.settings.race){
+      const frame=sim.finished?Infinity:sim.started?Math.floor(sim.clock*4):-2
+      if(frame===sample)return
+      sample=frame
+    }else sample=-1
     const lap='L'+String(sim.lap).padStart(2,'0')
     const tenths=Math.floor(sim.last*10)
     const last=sim.last>0?sim.lastValid?Math.floor(tenths/600)+':'+(tenths%600/10).toFixed(1).padStart(4,'0'):'VOID':'OUT'
-    const lines=sim.settings.race?[`P${sim.racePosition}`,lap,sim.finished?'FIN':'RACE']:['TIME',lap,last]
+    const lines=sim.settings.race?[`P${sim.racePosition}`,lap,raceGap(sim)]:['TIME',lap,last]
     const key=lines.join('|')
     if(key===previous)return
     previous=key
@@ -554,7 +580,7 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release){
         context.fillStyle=plate;context.fillRect(left+2,height-61,slot-4,122)
         context.fillStyle='#646e6a';context.fillRect(left+2,height-61,slot-4,1.6)
         context.fillStyle='#ffffff25';context.fillRect(left+2,height-60,1.5,118)
-        context.fillStyle=row===1?'#f0f2e9':text==='VOID'?'#f54e29':'#f7fa30'
+        context.fillStyle=row===1?'#f0f2e9':text==='VOID'?'#f54e29':text[0]==='+'?'#8bf28e':'#f7fa30'
         context.font='900 139px Arial, sans-serif';context.fillText(text[letter],left+slot/2,height+6,slot-10)
         context.fillStyle='#9ea6a4';context.fillRect(left+slot/2-6,height-64,12,8)
         context.fillStyle='#313535';context.fillRect(left+slot/2-3,height-63,6,4)
@@ -1609,7 +1635,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const gantry=laguna?{...pitStation(27.9,4),rx:get(0).rx,rz:get(0).rz,yaw:get(0).yaw,grade:0}:get(Math.round(36/step))
   const updateTiming=hasGantry||laguna?timingPanels(gantry,block,piece,release):null
   const boardPoint=get(Math.round(57/step))
-  const updateBoard=hasGantry&&Math.abs(boardPoint.curve)<.002?pitBoard(boardPoint,infield,wall-railInset(boardPoint,infield),block,piece,box,structure,quad,release):null
+  const updateBoard=hasGantry&&Math.abs(boardPoint.curve)<.002?pitBoard(boardPoint,infield,wall-railInset(boardPoint,infield),block,piece,box,structure,quad,release,monza):null
   const updateHands=['IT','BE','GB','IT2','FR3','DE','DE3'].includes(track.id)?lapChronograph(scene,gantry,wall,block,release,monza,settings.quality>.8):null
   const updateClock=track.id==='FR'?enduranceClock(get(0),wall+13.56,block,decal,release):null
   const startSign=gantryFace(track,release,bridgeSign)
@@ -1798,7 +1824,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   }
   const moduleStep=Math.max(1,Math.round(12/step)),bay=moduleStep*step
   const galleries=shanghai?[-9.5*bay,10.5*bay]:[]
-  const details=paddock({block,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet:settings.wet,detail:settings.quality>.8,singleBay:miami||laguna||track.id==='CA'||track.id==='ZA'||!!pitPlan})
+  const details=paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet:settings.wet,detail:settings.quality>.8,singleBay:miami||laguna||track.id==='CA'||track.id==='ZA'||!!pitPlan})
   terraces.bind(details.fans)
   let exitSign
   const suzuka=track.id==='JP',zandvoort=track.id==='NL'
@@ -2489,7 +2515,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       continue
     }
     if((!zandvoort||Math.abs(section)<=5)&&clear(point,-wall-8,wall+6)){
-      const row=francorchamps?{...pitStation(section*bay,bay),width:get(0).width}:point
+      const row=francorchamps||monza?{...pitStation(section*bay,bay),width:get(0).width}:point
       stand(row,-1,section,shanghai?'shanghai':'cantilever')
     }
     if(!historicSouth&&!lemans&&!kyalami&&!magny&&!ricard&&!estoril&&!lusail&&!montreal&&!pitPlan&&clear(point,wall+18,wall+9))garages(portimao?pitStation(section*bay,bay):point,section,bay)
@@ -3065,7 +3091,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       details.monzaBox(point,section,front,pitch)
       start+=pitch
     }
-    details.podium(get(Math.round(81/step)))
+    details.podium({...pitStation(81,5.73),grade:0})
   }
   garageFacade(scene,garageSites,offset,bay,release,settings.quality)
   const reserved=[]
@@ -4069,7 +4095,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   if(upstream)details.flag({...upstream,bank:0,grade:0},-track.width-monzaTower.offset-monzaTower.mast,monzaTower.socket,monzaTower.forward,monzaTower.height)
   const updatePylon=!martinsville&&!nordschleife&&!laguna&&Math.abs(pylon.curve)<0.004&&clear(pylon,pylonEdge,wall+2.15)?timingPylon(pylon,pylonEdge,block,decal,release,track,upstream):null
   const tower=get(Math.round((after+18)/step))
-  if(monza)details.control(tower)
+  if(monza)details.control({...tower,grade:0,bank:0})
   else if(hasGantry&&!historicSouth&&!glen&&!lemans&&!monaco&&!indy&&!miami&&!pitPlan?.left&&!shanghai&&!istanbul&&!montreal&&!zandvoort&&track.id!=='BH'&&clear(tower,wall+8,wall+5)){
     block(tower,wall+8,7.92,0,5.55,16.76,7.5,concrete,0,0,true)
     for(const level of [14.81,18.03,21.25]){
@@ -4173,6 +4199,19 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     if(random()>0.64)block(point,edge,roof+6.9,1.9,0.15,8,0.15,steel)
   }
   function fencePost(point,side,rail){
+    if(monza){
+      const [,base]=offset(point,side*rail,0),[,tip]=offset(point,side*(rail-.41),0)
+      const rise=.77+tip-base,tilt=side*Math.atan2(.41,rise)
+      const frame={...point,y:base,bank:0}
+      block(frame,side*(rail+.06),1.88,0,.12,3.86,.087,shadow)
+      block(frame,side*(rail-.159),3.75+rise*.5,0,.094,Math.hypot(.41,rise),.082,shadow,tilt)
+      if(settings.quality>.8){
+        frame.closeTrim=true
+        block(frame,side*(rail+.042),3.75,0,.177,.143,.149,grey)
+        block(frame,side*(rail-.364),3.75+rise,0,.147,.086,.153,0x9ca7af,tilt)
+      }
+      return
+    }
     block(point,side*(rail+.06),1.88,0,.12,3.86,.087,shadow)
     block(point,side*(rail-.18),4.13,0,.092,.97,.081,shadow,side*.52)
   }
@@ -4262,9 +4301,9 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         if(track.id!=='US6'||clearance>1.83){
           if(monza||francorchamps)fenceCables(index,point,side,edge,climb)
           for(const flange of [-1,1])block(point,edge+side*flange*.068,2.33,0,.022,2.72,.154,steel)
-          block(point,edge,3.72,0,.186,.22,.204,grey)
+          if(!monza)block(point,edge,3.72,0,.186,.22,.204,grey)
           block(point,edge,1.11,0,.245,.173,.266,tint)
-          block(point,edge-side*.476,4.51,0,.145,.091,.171,tint,side*.52)
+          if(!monza)block(point,edge-side*.476,4.51,0,.145,.091,.171,tint,side*.52)
           for(const height of [1.23,2.51,3.63]){
             block(point,edge-side*.092,height,0,climb?.076:.068,.112,.232,tint)
             for(const offset of [-.076,.076])block(point,edge-side*.131,height,offset,.031,.048,.047,shadow)

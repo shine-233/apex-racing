@@ -135,7 +135,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
       const depth=mix(nose,tail,along)
       const opening=low?0:0.828*ease((depth-cowl+0.091)/0.091)*(1-ease((depth-firewall)/0.081))
       return top(side,depth,mix(opening,1,1-(1-ratio)**1.62))
-    })
+    }).name='coach-deck'
     for(const [start,end] of [[nose,-axle-0.375],[-axle+0.375,axle-0.393],[axle+0.393,tail]]){
       loft(paint,Math.ceil((end-start)*48),25,(along,ratio)=>{
         const depth=mix(start,end,along)

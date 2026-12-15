@@ -2,7 +2,7 @@ const assert=require('node:assert/strict')
 const {build}=require('esbuild')
 const {chromium}=require('playwright-core')
 
-async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights,restore,showroom}){
+async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights,roofPixels,restore,showroom}){
   const {THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater}=window.modules
   const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true})
   function useByteTargets(){
@@ -292,9 +292,13 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
-      uniforms:{samples:{value:roadPatterns.map(({ribs})=>new THREE.Vector4(...Array.from({length:4},(_,index)=>ribs[index]??2)))}},
+      uniforms:{
+        samples:{value:roadPatterns.map(({ribs})=>new THREE.Vector4(...Array.from({length:4},(_,index)=>ribs[index]??2)))},
+        outerSample:{value:roadPatterns.map(({ribs})=>ribs[4]??2)}
+      },
       fragmentShader:`${window.modules.vehicleLayers}
         uniform vec4 samples[${roadPatterns.length}];
+        uniform float outerSample[${roadPatterns.length}];
         float archSample(vec2 point,vec3 ray){
           float side=gl_FragCoord.x<1.?-1.:1.;
           vec4 hub=vec4(side*.78,.336,-1.325,.336);
@@ -312,7 +316,8 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
             float halfWidth=axleSize(vec4(1.,0.,0.,code)).w;
             vec4 probe=samples[index]*.1275;
             if(gl_FragCoord.x>1.){
-              gl_FragColor=vec4(roadTread(code,0.,halfWidth,.6,0.),halfWidth*4.,0.,1.);
+              float fifth=roadTread(code,outerSample[index]*.1275,halfWidth,.012,0.);
+              gl_FragColor=vec4(roadTread(code,0.,halfWidth,.6,0.),halfWidth*4.,fifth,1.);
               return;
             }
             gl_FragColor=vec4(roadTread(code,probe.x,halfWidth,.012,0.),roadTread(code,probe.y,halfWidth,.012,0.),
@@ -749,6 +754,84 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     }
     meter.dispose();sample.dispose()
     pass.dispose();renderer.dispose()
+    return result
+  }
+  if(roofPixels){
+    const utility=cars.find(entry=>entry.id===52)
+    const sport=vehicle(utility,utility.color,false)
+    sport.root.traverse(part=>part.layers.set(1))
+    sport.animate(0,0,true)
+    studio.add(sport.root)
+    const roofRain=rainReflections(renderer,[sport])
+    const strip=window.modules.tailLamps(sport.body).profiles[1]
+    camera.fov=11;camera.updateProjectionMatrix()
+    function roofDelta(slope,lateral=0){
+      camera.position.set(lateral*(strip.y+.55)/slope,.55,strip.z+(strip.y+.55)/slope)
+      camera.lookAt(lateral*strip.y/slope,0,strip.z+strip.y/slope)
+      const initial=pixels(studio,roofRain),width=strip.w
+      strip.w=0
+      const disabled=pixels(studio,roofRain)
+      strip.w=width
+      return delta(disabled,initial)
+    }
+    result.visibleRoof=roofDelta(.245)
+    result.hiddenRoof=roofDelta(.46)
+    result.portRoof=roofDelta(.39,-.52)
+    result.starboardRoof=roofDelta(.39,.52)
+    const paint=sport.finish.find(material=>material.isMeshPhysicalMaterial)
+    function coatDelta(height,depth=0){
+      camera.position.set(6,.58,depth)
+      camera.lookAt(1,-height,depth)
+      const rows=frame=>{
+        const center=new Uint8Array(56*10*4)
+        for(let row=0;row<10;row++){
+          const offset=((135+row)*480+212)*4
+          center.set(frame.subarray(offset,offset+56*4),row*56*4)
+        }
+        return center
+      }
+      paint.color.setHex(0x142ce0)
+      const blue=rows(pixels(studio,roofRain))
+      paint.color.setHex(0xfa2807)
+      return delta(blue,rows(pixels(studio,roofRain)))
+    }
+    result.paintedDoor=coatDelta(.91)
+    result.sideGlass=coatDelta(1.29)
+    result.lowerCorner=coatDelta(1.15,-.465)
+    result.upperPillar=coatDelta(1.34,-.465)
+    for(const mesh of sport.body.children)if(mesh.geometry?.userData.windowPosts)delete mesh.geometry.userData.windowPosts
+    const plain=rainReflections(renderer,[sport])
+    function dividerDelta(depth){
+      camera.position.set(6,.58,depth)
+      camera.lookAt(1,-1.29,depth)
+      const middle=frame=>frame.subarray(480*135*4,480*145*4)
+      return delta(middle(pixels(studio,roofRain)),middle(pixels(studio,plain)))
+    }
+    result.dividedWindows=dividerDelta(.35)
+    result.quarterWindows=dividerDelta(1.22)
+    plain.dispose();roofRain.dispose();dispose(sport.root)
+    studio.remove(sport.root)
+    const coupe=cars.find(entry=>entry.id===33),porsche=vehicle(coupe,coupe.color,false)
+    porsche.root.traverse(part=>part.layers.set(1))
+    studio.add(porsche.root)
+    const withPost=rainReflections(renderer,[porsche])
+    for(const mesh of porsche.body.children)if(mesh.geometry?.userData.windowPosts)delete mesh.geometry.userData.windowPosts
+    const withoutPost=rainReflections(renderer,[porsche])
+    function postLocation(height){
+      camera.position.set(6,.58,.575)
+      camera.lookAt(.85,-height,.575)
+      const before=pixels(studio,withPost),after=pixels(studio,withoutPost)
+      let count=0,center=0
+      for(let index=480*135;index<480*145;index++){
+        if(after[index*4+2]-before[index*4+2]<4)continue
+        center+=index%480;count++
+      }
+      return {count,center:count?center/count:0}
+    }
+    result.lowerPost=postLocation(.92)
+    result.upperPost=postLocation(1.065)
+    withPost.dispose();withoutPost.dispose();dispose(porsche.root)
+    renderer.dispose()
     return result
   }
   const car=cars.find(entry=>entry.id===33)
@@ -2611,7 +2694,7 @@ async function checkTiming(){
   reflected.update(camera,0)
   const wheel=reflected.uniforms.vehicleHulls.value[0]
   assert.ok(Math.abs(wheel.hubs[0].w-.31)<1e-6&&Math.abs(wheel.axes[0].w-.115)<1e-6,'Nested tyre geometry should enclose the rim')
-  for(const [reach,pattern,level,expected] of [[.08,0,0,2],[.2325,31,1,16777215]]){
+  for(const [reach,pattern,level,expected] of [[.08,0,0,2],[.128,22,0,1408],[.128,22,1,16776576],[.2325,31,1,16777215]]){
     const channels={reach,pattern}
     const state={channels,condition:{value:{x:level,y:level}},dirt:{value:level},drainage:{value:{x:0}}}
     const original=tyre.material
@@ -2818,7 +2901,7 @@ function unpackAxle(Vector3,packed){
 }
 
 function reflectedWidth(code){
-  if(code>1)return (Math.fround(code)%64+30)*.0025
+  if(code>1)return Math.fround(code)%64===0?.128:(Math.fround(code)%64+30)*.0025
   return code<0?-Math.fround(code)%2048/4096:code
 }
 
@@ -3314,12 +3397,12 @@ async function checkLamps(){
   const {cars}=await import('./catalog.js')
   const {deformation}=await import('./crumple.js')
   const {lampPower}=await import('./scrape.js')
-  const {headLamps,tailLamps,reflectionHulls}=await import('./reflection-hulls.js')
+  const {headLamps,tailLamps,reflectionHulls,trafficEnvelope}=await import('./reflection-hulls.js')
   const {roadPatterns,roadChannels}=await import('./roadTyre.js')
   const {brakePackage}=await import('./rims.js')
   assert.ok(roadPatterns.length<=32)
   for(const {ribs,halfGaps,halfGap,depth} of roadPatterns){
-    assert.ok(ribs.length<=4&&ribs.every(value=>Math.abs(value)<1))
+    assert.ok(ribs.length<=5&&ribs.every(value=>Math.abs(value)<1))
     if(halfGaps)assert.equal(halfGaps.length,ribs.length)
     assert.ok((halfGaps??[halfGap??.003]).every(width=>width>0&&width<.01))
     assert.ok(depth>.0016&&depth<.02)
@@ -3399,7 +3482,7 @@ async function checkLamps(){
   const {vehicle,dispose}=await import('./models.js')
   const camera=new PerspectiveCamera()
   const beamReport=[]
-  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,openings=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0,rings=0,swept=0,tyreRings=0
+  let models=0,headlights=0,impacts=0,discs=0,wheelChecks=0,openings=0,screens=0,screenVertices=0,rearScreens=0,rearVertices=0,wings=0,rings=0,swept=0,tyreRings=0,roofRays=0
   for(const low of [true,false])for(const car of cars){
     if(process.argv.includes('--rival')&&!low)continue
     if(process.argv.includes('--bands')&&![1,2,4].includes(car.id))continue
@@ -3460,6 +3543,7 @@ async function checkLamps(){
     const pristine=sample(),profile=reflectionHulls([rig])
     const {headlamps,lamps,headHeight,color,lampHeight}=profile.uniforms.vehicleHulls.value[0]
     const front=car.type!=='F'
+    const lampOutput=value=>color.w>1?Math.fround(value)%256/255:value
     function verify(expected,impact){
       profile.update(camera)
       assert.deepEqual(sample(),expected,key+' lamp positions depend on lookup order')
@@ -3517,7 +3601,10 @@ async function checkLamps(){
       }
       const packed=Math.fround(headHeight.z)
       assert.deepEqual([packed%4096,Math.floor(packed/4096)],[-1,1].map(side=>front?Math.round(lampPower(impact,side,true)*4095):0),key+' headlamp power')
-      assert.deepEqual([color.w,lampHeight.w],[-1,1].map(side=>front?lampPower(impact,side):rig.body.userData.stopLens.color.r),key+' tail lamp power')
+      for(const [index,value] of [color.w,lampHeight.w].entries()){
+        const power=front?lampPower(impact,index*2-1):rig.body.userData.stopLens.color.r
+        assert.ok(Math.abs(lampOutput(value)-power)<.001961,key+' tail lamp power')
+      }
       for(const [source,heights,spacing] of [[headLamps(rig.body),headHeight,1],[tailLamps(rig.body),lampHeight,2]]){
         for(let side=0;side<2;side++){
           const code=-Math.fround(heights.getComponent(spacing*side)),height=source.heights.getComponent(spacing*side)
@@ -3532,6 +3619,66 @@ async function checkLamps(){
       }
     }
     verify(pristine)
+    const glazing=rig.body.children.find(part=>part.isMesh&&part.material===rig.body.userData.glazing)
+    if(glazing){
+      glazing.geometry.computeBoundingBox()
+      const {min,max}=glazing.geometry.boundingBox.clone().applyMatrix4(glazing.matrix)
+      const encoded=[color.x,color.y,color.z].map(Math.fround)
+      const envelope=trafficEnvelope(rig)
+      const paint=envelope.paint?.color??rig.finish[0].color
+      const source=paint.toArray()
+      for(const [index,value] of encoded.entries())assert.ok(Math.abs((value%256/255)**2-source[index])<.004,key+' reflected coat tint')
+      const lower=encoded.map(value=>Math.floor(value/256)%256),upper=encoded.map(value=>Math.floor(value/65536))
+      assert.ok(Math.abs(lower[0]/125-min.y)<=.00401,key+' lower glazing height')
+      assert.ok(Math.abs(upper[0]/125-max.y)<=.00401,key+' upper glazing height')
+      assert.ok(Math.abs(lower[2]/100-(max.x-min.x))<=.00501,key+' windscreen width')
+      if(car.type==='F'||car.id===39){
+        assert.deepEqual([lower[1],upper[1],upper[2]],[0,0,0],key+' open cockpit')
+      }else{
+        const limits=envelope.glass.limits
+        const front=(64-lower[1])/128,rear=upper[1]/100
+        const frontRise=(upper[2]%16)/32,rearRise=(Math.floor(upper[2]/16)-8)/24
+        assert.ok(Math.abs(front-limits.x)<.00391,key+' lower front window edge')
+        assert.ok(Math.abs(rear-limits.y)<.00501,key+' lower rear window edge')
+        assert.ok(Math.abs(frontRise-(limits.z-limits.x))<.01563,key+' front window rake')
+        assert.ok(Math.abs(rearRise-(limits.w-limits.y))<.02084,key+' rear window rake')
+        assert.ok(Math.abs(front+frontRise-limits.z)<.01954,key+' upper front window edge')
+        assert.ok(Math.abs(rear+rearRise-limits.w)<.02585,key+' upper rear window edge')
+        const posts=[color.w,lampHeight.w].map(value=>Math.floor(Math.fround(value)/256))
+        const panels=rig.body.children.filter(mesh=>mesh.geometry?.userData.windowPosts)
+        assert.equal(posts[0]>0,panels.length>0,key+' center post')
+        if(car.id===52){
+          for(const [index,code] of posts.entries()){
+            assert.ok(Math.abs(code%128/80-[.35,1.225][index])<.02,key+' post depth')
+            assert.ok(Math.abs((Math.floor(code/128)%32-6)/14-[.19,1.19][index])<.08,key+' post rake')
+            assert.ok(Math.abs(Math.floor(code/4096)*.008-[.118,.076][index])<.009,key+' post width')
+          }
+        }
+        if([33,60,61].includes(car.id)){
+          const center=posts[0]%128/80,rake=(Math.floor(posts[0]/128)%32-6)/14
+          assert.ok(Math.abs(center-.572)<.014&&Math.abs(rake+.37)<.05,key+' rearward post slope')
+        }
+        if(car.id===47)assert.ok(Math.floor(posts[1]/4096)*.008<.045,key+' narrow curved quarter glass post')
+      }
+    }
+    const originalRoof=lampHeight.y
+    if([39,45,52].includes(car.id)){
+      const code=Math.fround(lampHeight.y),center=(Math.floor(code/256)%2048-128)/512
+      const curvature=(Math.floor(code/524288)-16)*.01
+      assert.ok(code>1&&Math.abs(code%256/3000-tailLamps(rig.body).heights.y)<.000167,key+' roof lens size')
+      const ray=new Raycaster(),strip=lamps[1]
+      const shell=rig.body.children.filter(part=>rig.finish.includes(part.material))
+      for(const lateral of [0,-.45,.45])for(const offset of [0,.36,.9])for(let step=1;step<=20;step++){
+        const pitch=step*.025
+        const across=Math.abs(strip.w*offset+lateral*(profile.uniforms.vehicleHulls.value[0].high.z-strip.z))
+        const limit=center+curvature*Math.min(1,Math.max(0,(across-.26)/.34))**2
+        ray.ray.origin.set(strip.x+offset*strip.w,strip.y,strip.z).applyMatrix4(rig.body.matrixWorld)
+        ray.ray.direction.set(lateral,-pitch,1).transformDirection(rig.body.matrixWorld)
+        const occluded=ray.intersectObjects(shell,false).length>0
+        assert.equal(pitch>limit,occluded,key+' deck visibility at '+offset+' / '+pitch+' / '+lateral)
+        roofRays++
+      }
+    }
     if([34,38,48,50].includes(car.id))assert.ok(headlamps.every(lamp=>lamp.y<0),key+' swept headlight shape')
     if(process.argv.includes('--sweeps')){
       const {lens,lamps,heights}=headLamps(rig.body),point=new Vector3()
@@ -3769,18 +3916,31 @@ async function checkLamps(){
       damage.dent(impact)
       const shifted=sample()
       verify(shifted,impact)
+      if(car.id===45){
+        const limit=(Math.floor(Math.fround(lampHeight.y)/256)%2048-128)/512
+        assert.notEqual(lampHeight.y,originalRoof,key+' roof profile must respond to deck deformation')
+        const ray=new Raycaster(),strip=lamps[1]
+        const shell=rig.body.children.filter(part=>rig.finish.includes(part.material))
+        ray.ray.origin.set(strip.x,strip.y,strip.z).applyMatrix4(rig.body.matrixWorld)
+        for(const offset of [-.005,.005]){
+          ray.ray.direction.set(0,-limit-offset,1).transformDirection(rig.body.matrixWorld)
+          assert.equal(ray.intersectObjects(shell,false).length>0,offset>0,key+' damaged roof cutoff '+limit)
+          roofRays++
+        }
+      }
       if(front)assert.notDeepEqual(shifted.slice(0,2),pristine.slice(0,2),key+' front damage')
       assert.notDeepEqual(shifted.slice(2),pristine.slice(2),key+' rear damage')
       damage.restore();verify(pristine)
+      assert.equal(lampHeight.y,originalRoof,key+' restored center light profile')
       impacts++
     }
     if(front){
       const impact={total:1,front:.52,left:.68,right:.68,rear:.52,corners:[1,0,0,1]}
       damage.dent(impact);verify(sample(),impact)
-      assert.ok(color.w>.99&&lampHeight.w<.2,key+' left rear lens must survive front left impact')
+      assert.ok(lampOutput(color.w)>.99&&lampOutput(lampHeight.w)<.2,key+' left rear lens must survive front left impact')
       impact.corners=[0,1,1,0]
       damage.dent(impact);verify(sample(),impact)
-      assert.ok(color.w<.2&&lampHeight.w>.99,key+' right rear lens must survive front right impact')
+      assert.ok(lampOutput(color.w)<.2&&lampOutput(lampHeight.w)>.99,key+' right rear lens must survive front right impact')
       damage.restore();verify(pristine)
       impacts+=2
     }
@@ -3789,7 +3949,7 @@ async function checkLamps(){
   }
   if(process.argv.includes('--treads'))assert.deepEqual(treads,new Set(treadExamples.keys()),'Every fitted road tread should be sampled')
   if(beamReport.length)console.table(beamReport)
-  console.log({models,headlights,impacts,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,splitRims,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
+  console.log({models,headlights,impacts,roofRays,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,splitRims,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
   if(spokeSamples.length)console.table(spokeSamples)
 }
 
@@ -4273,10 +4433,10 @@ async function run(){
     import {deformation} from './crumple.js'
     import {rainReflections,paintProbe,roadWater} from './reflections.js'
     import {releaseContextResources,configureShowroomMirror,configureEnvironment} from './graphics-recovery.js'
-    import {reflectionHulls,vehicleLayers} from './reflection-hulls.js'
+    import {reflectionHulls,vehicleLayers,tailLamps} from './reflection-hulls.js'
     import {roadChannels,roadPatterns} from './roadTyre.js'
     import {wetGrip} from './tyres.js'
-    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,roadChannels,roadPatterns,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
+    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,tailLamps,roadChannels,roadPatterns,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
   `},bundle:true,write:false,target:'es2022'})
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
@@ -4289,8 +4449,8 @@ async function run(){
     const surface=process.argv.includes('--surface'),probeCost=process.argv.includes('--probe-cost')
     const finish=process.argv.includes('--finish'),barrier=process.argv.includes('--barrier')
     const headlights=process.argv.includes('--headlights'),restore=process.argv.includes('--restore')
-    const showroom=process.argv.includes('--showroom')
-    const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
+    const showroom=process.argv.includes('--showroom'),roofPixels=process.argv.includes('--roof-pixels')
+    const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights,roofPixels,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
     console.table(surface?{...result,patterns:{count:result.patterns.length}}:result)
     assert.deepEqual(errors,[])
     if(showroom){
@@ -4326,6 +4486,20 @@ async function run(){
       assert.equal(result.cleanup.error,0,'Released GT3 and ground should not refer to lost WebGL handles')
       assert.equal(result.inUse.textures,result.before.textures+3,'One cube map, colour and depth should be allocated')
       assert.equal(result.disposed.textures,result.before.textures,'The restored context leaked reflection textures')
+      return
+    }
+    if(roofPixels){
+      assert.ok(result.visibleRoof.red>5,'The roof lamp should reflect over the rear deck at shallow angles')
+      assert.equal(result.hiddenRoof.changed,0,'A steep reflected ray should hit the rear deck before the roof lamp')
+      for(const sample of [result.portRoof,result.starboardRoof])assert.ok(sample.red>5&&sample.red<result.visibleRoof.red,'The curved rear deck should expose one edge of the lamp from either side')
+      assert.ok(result.paintedDoor.red>500,'The reflected doors should follow the paint below the glazing')
+      assert.ok(result.sideGlass.changed<result.paintedDoor.changed*.05,'Repainting the doors must leave the side glass intact')
+      assert.ok(result.upperPillar.red>300,'The painted pillar should enter the reflection above the lower corner')
+      assert.ok(result.lowerCorner.changed<result.upperPillar.changed*.2,'The lower corner should retain its glass tint')
+      assert.ok(result.dividedWindows.changed>80,'The B pillar must interrupt the side glass')
+      assert.ok(result.quarterWindows.changed>60,'The rear post must separate the quarter window')
+      assert.ok(result.lowerPost.count>50&&result.upperPost.count>50,'The 911 window post must cross both heights')
+      assert.ok(result.lowerPost.center>result.upperPost.center+5,'The 911 post should slope towards the rear')
       return
     }
     if(headlights){
@@ -4521,7 +4695,7 @@ async function run(){
         const fraction=Math.min(1,(depth-.001)/.005)
         const intensity=255*(.19+.54*fraction**2*(3-2*fraction))
         const expected=Array.from({length:4},(_,slot)=>intensity*Math.min(1,(widths[slot]??0)/.012))
-        expected.push(intensity*widths.reduce((sum,width)=>sum+width,0)/.6,255*.1275*4,0,255)
+        expected.push(intensity*widths.reduce((sum,width)=>sum+width,0)/.6,255*.1275*4,intensity*Math.min(1,(widths[4]??0)/.012),255)
         assert.equal(rendered.length,8)
         assert.ok(rendered.every((value,slot)=>Math.abs(value-expected[slot])<=1),'Tread '+index+' near and far coverage '+rendered+' expected '+expected)
       })

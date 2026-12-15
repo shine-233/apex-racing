@@ -347,6 +347,23 @@ export function montereyFence(scene,side,rows,fence,shadow){
   return fenceMeshes(scene,fence,shadow,positions,uv,indices,ropes,links,`monterey-net-${side}`,`monterey-cable-${side}`)
 }
 
+function steelReflections(geometry){
+  const {position,normal}=geometry.attributes
+  const start=new T.Vector3(),end=new T.Vector3()
+  for(let first=0;first<position.count;first+=4){
+    const next=(first+4)%position.count
+    for(let side=0;side<2;side++){
+      const left=first+2+side,right=next+side
+      if(!start.fromBufferAttribute(position,left).equals(end.fromBufferAttribute(position,right)))continue
+      start.fromBufferAttribute(normal,left);end.fromBufferAttribute(normal,right)
+      if(start.dot(end)<.95)continue
+      start.add(end).normalize()
+      normal.setXYZ(left,start.x,start.y,start.z)
+      normal.setXYZ(right,start.x,start.y,start.z)
+    }
+  }
+}
+
 function glenSteel(wet){
   const random=generator(52819)
   const map=texture(192,2048,context=>{
@@ -386,11 +403,14 @@ function glenSteel(wet){
         varying float spliceDistance;`).replace('#include <begin_vertex>',`#include <begin_vertex>
         spliceDistance=splice;`)
       shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
-        varying float spliceDistance;`).replace('#include <color_fragment>',`#include <color_fragment>
+        varying float spliceDistance;`).replace('#include <map_fragment>',`#include <map_fragment>
         float footprint=max(.0004,fwidth(spliceDistance));
         float jointShade=1.-smoothstep(.005-footprint,.005+footprint,abs(spliceDistance));
         float jointLip=1.-smoothstep(.002-footprint,.002+footprint,abs(spliceDistance-.008));
-        diffuseColor.rgb*=1.+(.26*jointLip-.41*jointShade)*(1.-smoothstep(.008,.045,footprint));`)
+        float jointDetail=1.-smoothstep(.008,.045,footprint);
+        float steelScuff=clamp(1.-diffuseColor.g/max(.001,diffuse.g),0.,1.);
+        diffuseColor.rgb*=1.+(.26*jointLip-.41*jointShade)*jointDetail;`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+        roughnessFactor=clamp(roughnessFactor+.31*steelScuff+jointDetail*(.19*jointShade-.065*jointLip),.15,.97);`)
     }
     return paint
   }
@@ -720,7 +740,7 @@ function fitHillsideBanks(path,banks,groundAt){
     const {position,uv}=mesh.geometry.attributes
     const {count,get,step}=path
     for(let index=0;index<count;index++){
-      if(glen&&(index*step<3204||index*step>3350))continue
+      if(glen&&(index*step<3204||index*step>3350)&&(index*step<3960||index*step>4080))continue
       const point=get(index),outer=index*4+1,previous=((index+count-1)%count)*4+3
       const start=outer-1
       let radius=44
@@ -1175,6 +1195,7 @@ export function racetrack(path,settings){
   const daytona=track.id==='US7',glen=track.id==='US5',suzuka=track.id==='JP'
   if(glen&&settings.quality>.8)toeMowing(turf)
   const glenRail=glen&&settings.quality>.8?glenSteel(wet):null
+  const impactRails=glenRail&&settings.damage!==false?scene.userData.glenRails={}:null
   const walls=laguna||glen?barrierRows(path):null
   const railFace=glenRail?.face??(glen||suzuka?flat(guardrailPaint(track.id)):steel)
   const railFold=glenRail?.fold??(glen?flat(0x316398):suzuka?flat(0xb6bdc3):grey)
@@ -1254,6 +1275,7 @@ export function racetrack(path,settings){
     if(mat===falloff)geo.setAttribute('color',new T.Float32BufferAttribute(colors,4))
     else if(tint)geo.setAttribute('color',new T.Float32BufferAttribute(colors,3))
     geo.setIndex(indices);geo.computeVertexNormals()
+    if(splices)steelReflections(geo)
     const mesh=add(scene,geo,mat);mesh.receiveShadow=mat!==fence&&mat!==guide
     return mesh
   }
@@ -1384,9 +1406,11 @@ export function racetrack(path,settings){
         return paint===guardrailPaint(track.id)?railTint(index):paint
       }:railTint
       ribbon(shadow,wall*side,wall*side,-0.12,0.94,12,null,null,1,barrier)
+      if(impactRails)impactRails[side]=[]
       for(const up of [0.135,0.429,0.723]){
-        ribbon(railFold,wall*side,(wall-0.115)*side,up-0.091,up+0.013,12,null,railColor,1,barrier)
-        ribbon(railFace,(wall-0.115)*side,wall*side,up+0.013,up+0.159,12,null,railColor,1,barrier)
+        const fold=ribbon(railFold,wall*side,(wall-0.115)*side,up-0.091,up+0.013,12,null,railColor,1,barrier)
+        const face=ribbon(railFace,(wall-0.115)*side,wall*side,up+0.013,up+0.159,12,null,railColor,1,barrier)
+        if(impactRails)impactRails[side].push(fold.geometry,face.geometry)
       }
       ribbon(railFace,wall*side,wall*side,0.9,1.02,12,null,railColor,1,barrier)
       if(glen){

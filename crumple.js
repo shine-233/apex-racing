@@ -1,6 +1,6 @@
 import * as T from 'three'
 import {lampPower,glassStrain,glassThreshold,panelComposite,panelPulse,scrapeContact,suspensionStrike} from './scrape.js'
-import {damagedFlow,rainfallWind,shelter} from './weather-cover.js'
+import {coveredSection,damagedFlow,kerbPeak,rainfallWind,shelter} from './weather-cover.js'
 import {finishMoisture,updateSurfaceWater,windshieldProjector} from './vehicle-finish.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {concreteWall,speedwayWall,guardrailPaint} from './surface.js'
@@ -20,11 +20,11 @@ const sliceMask=index=>1<<(Math.floor(index/sliceSize)&7)
 const fixedVertex=65535
 const slotFor=key=>Math.imul(Math.floor(key*16777216),0x9e3779b1)>>>16
 
-function panelStrike(wheel){
+function panelStrike(wheel,clock){
   if(!(wheel.load>0))return 0
   const contact=Math.min(1,wheel.load/wheel.staticLoad)
-  const kerb=Math.max(wheel.curbPeak||0,contact*(wheel.curb||0))
-  const rim=Math.max(wheel.rimStrikePeak||0,wheel.rimStrike||0)
+  const kerb=Math.max(kerbPeak(wheel,clock),contact*(wheel.curb||0))
+  const rim=Math.max(wheel.rimStrikePeak||0,wheel.rimStrike||0,wheel.rimSoundClock===clock?wheel.rimSoundPeak||0:0)
   return Math.max(suspensionStrike(wheel),kerb*.67,rim)
 }
 
@@ -63,7 +63,7 @@ function lampSlope(panels,material,lamp,front,side,tilt,center=lamp.y){
   tilt.setComponent(side*2+1,T.MathUtils.clamp((height*eastSq-width*cross)/area,-.105,.105))
 }
 
-function lensAnchor(panels,material,lamp,contact,front,solid=false,expanded=false){
+function lensAnchor(panels,material,lamp,contact,front,solid,angles,slot,expanded=false){
   const target=new T.Vector3(lamp.x,lamp.y,lamp.z)
   if(Number.isFinite(contact?.right)){
     target.x+=T.MathUtils.clamp(contact.right-lamp.x,-lamp.w*.68,lamp.w*.68)
@@ -82,7 +82,7 @@ function lensAnchor(panels,material,lamp,contact,front,solid=false,expanded=fals
   let source,offset,nearest=Infinity
   for(const panel of panels){
     if(panel.material!==material)continue
-    const vertices=panel.geometry.attributes.position.array
+    const vertices=panel.position
     for(let index=0;index<vertices.length;index+=9){
       triangle.a.fromArray(vertices,index)
       triangle.b.fromArray(vertices,index+3)
@@ -94,31 +94,32 @@ function lensAnchor(panels,material,lamp,contact,front,solid=false,expanded=fals
       if(point.x*lamp.x<=0||point.z*lamp.z<=0)continue
       const distance=point.distanceToSquared(target)
       if(distance>=nearest||!bounds.containsPoint(point)||!triangle.getBarycoord(point,weights))continue
-      source=vertices;offset=index;nearest=distance
+      source=panel;offset=index;nearest=distance
     }
   }
-  if(!source)return expanded?undefined:lensAnchor(panels,material,lamp,contact,front,solid,true)
+  if(!source)return expanded?undefined:lensAnchor(panels,material,lamp,contact,front,solid,angles,slot,true)
   const first=new T.Vector3(),second=new T.Vector3()
-  let firstEast,secondEast,firstUp,secondUp,upright
+  function sample(vertices){
+    triangle.a.fromArray(vertices,offset)
+    triangle.b.fromArray(vertices,offset+3)
+    triangle.c.fromArray(vertices,offset+6)
+    first.subVectors(triangle.b,triangle.a)
+    second.subVectors(triangle.c,triangle.a)
+    point.copy(triangle.a).addScaledVector(first,weights.y).addScaledVector(second,weights.z)
+  }
+  sample(source.position)
+  angles.setComponent(slot,point.x*3.19+point.y*2.57+point.z*4.11)
+  triangle.getNormal(point)
+  const east=Math.abs(point.x)>.95?new T.Vector3(0,0,front?1:-1):new T.Vector3(1,0,0)
+  east.addScaledVector(point,-east.dot(point)).normalize()
+  const up=new T.Vector3().crossVectors(point,east)
+  const firstEast=east.dot(first),secondEast=east.dot(second)
+  const firstUp=up.dot(first),secondUp=up.dot(second),upright=up.y<0?-1:1
   return (anchor,across,rise)=>{
-    triangle.a.fromArray(source,offset)
-    triangle.b.fromArray(source,offset+3)
-    triangle.c.fromArray(source,offset+6)
-    point.copy(triangle.a).multiplyScalar(weights.x).addScaledVector(triangle.b,weights.y).addScaledVector(triangle.c,weights.z)
+    sample(source.geometry.attributes.position.array)
     anchor.set(point.x,point.y,point.z,anchor.w)
     triangle.getNormal(point)
     if(point.lengthSq()<.5)return
-    first.subVectors(triangle.b,triangle.a)
-    second.subVectors(triangle.c,triangle.a)
-    if(upright===undefined){
-      across.set(1,0,0)
-      if(Math.abs(point.x)>.95)across.set(0,0,front?1:-1)
-      across.addScaledVector(point,-across.dot(point)).normalize()
-      rise.crossVectors(point,across)
-      firstEast=across.dot(first);secondEast=across.dot(second)
-      firstUp=rise.dot(first);secondUp=rise.dot(second)
-      upright=rise.y<0?-1:1
-    }
     across.copy(first).multiplyScalar(secondUp).addScaledVector(second,-firstUp)
     rise.copy(second).multiplyScalar(firstEast).addScaledVector(first,-secondEast)
     across.add(rise.cross(point)).normalize()
@@ -272,7 +273,7 @@ function lampWater(car,front,moisture){
 
 function lampDamage(material,car,panels,water,front=false){
   const compile=material.onBeforeCompile,cache=material.customProgramCacheKey
-  const barrier=panels.barrier
+  const barrier=panels.barrier,reference=panels.lamps
   const key=cache.call(material),light=new T.Vector3(1,1,car.length)
   const anchors=[new T.Vector4(),new T.Vector4()]
   const bindings=[],strikes=[],across=anchors.map(()=>new T.Vector3(1,0,0)),rise=anchors.map(()=>new T.Vector3(0,1,0))
@@ -345,20 +346,20 @@ function lampDamage(material,car,panels,water,front=false){
   function locate(body,panels,contact){
     needsLocation=false
     const {lamps}=front?headLamps(body):tailLamps(body)
+    const intact=front?reference.head:reference.tail
     rest.set(0,0,0,0)
     for(let index=0;index<2;index++){
-      const lamp=lamps[index?(front?1:2):0]
-      const extent=lamp.w?T.MathUtils.clamp(lamp.w*1.36,.067,.24):0
+      const slot=index?(front?1:2):0,lamp=lamps[slot],initial=intact[slot]
+      const extent=initial.w?T.MathUtils.clamp(initial.w*1.36,.067,.24):0
       const anchor=anchors[index]
       if(!bindings[index])anchor.set(lamp.x,lamp.y,lamp.z,extent)
       if(!extent||!panels.length)continue
       lampSlope(panels,material,lamp,front,index,rest)
       if(light.getComponent(index)>.93)continue
       if(!bindings[index]){
-        bindings[index]=lensAnchor(panels,cover?.material??material,lamp,strikes[index]??contact,front,barrier.value)
-        bindings[index]?.(anchor,across[index],rise[index])
-        angles.setComponent(index,anchor.x*3.19+anchor.y*2.57+anchor.z*4.11)
-      }else bindings[index](anchor,across[index],rise[index])
+        bindings[index]=lensAnchor(panels,cover?.material??material,initial,strikes[index]??contact,front,barrier.value,angles,index)
+      }
+      bindings[index]?.(anchor,across[index],rise[index])
     }
     tilt.copy(rest)
   }
@@ -1280,6 +1281,8 @@ export function deformation(body,car){
   let lastContact
   const rubs={marks:Array.from({length:8},()=>new T.Vector4(0,0,0,0)),rise:new Float32Array(8),solid:{value:false},passes:{value:0},
     pigments:Array.from({length:8},()=>new T.Vector4(0,0,0,0)),sample:new T.Color()}
+  const pendingRubs=Array(4).fill(null)
+  const strikes=Array(4).fill(null)
   let rubbedAt=-Infinity
   const rebound=new T.Vector4(0,0,0,0),shocks=new T.Vector4(0,0,0,0)
   let shakenAt=-Infinity,shakeSerial
@@ -1349,10 +1352,13 @@ export function deformation(body,car){
     if(projectedDamage)delete projectedDamage.windshieldHits
     projectedDamage=null
     shakenAt=-Infinity;rebound.set(0,0,0,0);motion.set(0,0,0,0)
+    sampleClock=null
     if(!finish){moisture.clock=null;moisture.value=moisture.mist.value=0}
     rubbedAt=-Infinity
     for(const rub of rubs.marks)rub.set(0,0,0,0)
     for(const pigment of rubs.pigments)pigment.set(0,0,0,0)
+    pendingRubs.fill(null)
+    strikes.fill(null)
     rubs.rise.fill(0);rubs.solid.value=false;rubs.passes.value=0
     lastContact=null
     slidingMarks.clear()
@@ -1374,20 +1380,45 @@ export function deformation(body,car){
   function advancePaint(clock){
     for(const [streak,movement] of slidingMarks)extendMark(streak,movement,clock)
   }
-  const filmSample={value:1}
+  const filmCorners=Array.from({length:4},()=>({value:1}))
   let sampleClock=null
-  function surfaceFilm(sim,rival,clock,right,forward,pose){
-    if(!sim?.settings?.wet)return 0
-    if(!Number.isFinite(sampleClock))return 1
-    const elapsed=clock-sampleClock
-    if(elapsed>0&&sim.path?.track){
-      const station=pose?.station??(rival?rival.distance:sim.progress)
-      const side=pose?.centerSide??pose?.side??(rival||sim).side
-      const cover=Number.isFinite(station)?shelter(sim.path.track,station,side):0
-      updateSurfaceWater(filmSample,elapsed,cover,0)
-      sampleClock=clock
+  function advanceFilm(sim,rival,clock,pose){
+    if(!sim?.settings?.wet||!Number.isFinite(clock)){sampleClock=null;return}
+    if(sampleClock===null){
+      const known=Number.isFinite(moisture.clock)&&moisture.clock<=clock
+      for(const corner of filmCorners)corner.value=known?moisture.value:1
+      sampleClock=known?moisture.clock:clock
     }
-    return T.MathUtils.lerp(filmSample.value,1,sprayAt(moisture.spray?.value,right,forward))
+    if(clock<=sampleClock)return
+    const elapsed=clock-sampleClock,track=sim.path?.track
+    sampleClock=clock
+    const station=pose?.station??(rival?rival.distance:sim.progress)
+    if(!track||!Number.isFinite(station))return
+    if(!coveredSection(track,station)){
+      for(const corner of filmCorners){
+        if(corner.value===1)continue
+        updateSurfaceWater(corner,elapsed,0,0)
+        if(corner.value>.99999999)corner.value=1
+      }
+      return
+    }
+    const side=pose?.centerSide??pose?.side??(rival||sim).side??0
+    const heading=pose?.heading??((rival?rival.heading:sim.yaw-sim.road?.yaw)||0)
+    const cosine=Math.cos(heading),sine=Math.sin(heading)
+    for(let index=0;index<4;index++){
+      const right=index%2?half:-half,forward=index<2?dimensions.y:-dimensions.y
+      const cover=shelter(track,station+forward*cosine-right*sine,side+forward*sine+right*cosine)
+      updateSurfaceWater(filmCorners[index],elapsed,cover,0)
+    }
+  }
+  function surfaceFilm(sim,right,forward){
+    if(!sim?.settings?.wet)return 0
+    if(sampleClock===null)return 1
+    const width=T.MathUtils.clamp(.5+right/car.width,0,1)
+    const length=T.MathUtils.clamp(.5+forward/car.length,0,1)
+    const front=T.MathUtils.lerp(filmCorners[0].value,filmCorners[1].value,width)
+    const rear=T.MathUtils.lerp(filmCorners[2].value,filmCorners[3].value,width)
+    return T.MathUtils.lerp(T.MathUtils.lerp(rear,front,length),1,sprayAt(moisture.spray?.value,right,forward))
   }
   function imprintTyre(tyre,index,film){
     const strength=tyre.pressure*(1-.46*film)*(1-.28*(tyre.water??0))
@@ -1406,7 +1437,7 @@ export function deformation(body,car){
     donor.depth.setComponent(index,tyre.depth??.23)
     slopes[index].set(-(tyre.foreBias??0),tyre.upBias??0,-(tyre.sweep??0),tyre.dirt??0)
   }
-  function transfer(contact,sim,rival){
+  function transfer(contact,sim){
     if(!contact||contact===lastContact)return
     lastContact=contact
     const {wall,paintColor,right,forward,speed,slideRight,slideForward}=contact
@@ -1414,7 +1445,7 @@ export function deformation(body,car){
     const clock=contact.clock<sim?.clock?contact.clock:sim?.clock
     if(contact.rubber){
       const tyre=contact.rubber,index=right<0?0:1
-      const film=surfaceFilm(sim,rival,clock,right,tyre.forward,contact.pose)
+      const film=surfaceFilm(sim,right,tyre.forward)
       imprintTyre(tyre,index,film)
     }
     if(contact.tyreFirst||!Number.isInteger(paintColor))return
@@ -1422,7 +1453,7 @@ export function deformation(body,car){
     const side=Math.abs(right)>=half-.002&&(Math.abs(forward)<car.length*.5-.002||Math.abs(slideForward)>Math.abs(slideRight))
     const face=side?(right<0?2:3):(forward>0?0:1)
     const slide=side?-slideForward:slideRight
-    const adhesion=T.MathUtils.lerp(.94,.56,surfaceFilm(sim,rival,clock,right,forward,contact.pose))
+    const adhesion=T.MathUtils.lerp(.94,.56,surfaceFilm(sim,right,forward))
     const amount=edge(speed,.8,6)*edge(Math.abs(slide),.35,3.6)*adhesion
     if(amount<=0)return
     const size=side?car.length*.5:half
@@ -1437,8 +1468,12 @@ export function deformation(body,car){
     const continues=index=>{
       const mark=streaks[index],axis=axes[index]
       if(!mark.w||pigments[index].getHex()!==paintColor)return false
-      const lift=T.MathUtils.clamp((at-axis.x)*axis.y,-.14,.14)
-      if(Math.abs(height-mark.z-lift)>=.061||Math.abs(slope-axis.y)*extent>.061)return false
+      const separated=point=>{
+        const lift=T.MathUtils.clamp((point-axis.x)*axis.y,-.14,.14)
+        const next=T.MathUtils.clamp((point-at)*slope,-.14,.14)
+        return Math.abs(height+next-mark.z-lift)>=.061
+      }
+      if(separated(at)||separated(end-extent*.8)||separated(end+extent*.8))return false
       if(Math.abs(origin-mark.x)<=mark.y+radius)return true
       const motion=slidingMarks.get(mark)
       return motion&&Math.abs(origin-motion.origin-motion.shift)<=motion.end+radius
@@ -1488,14 +1523,29 @@ export function deformation(body,car){
   function addRub(face,center,velocity,exposure,angle,rise,adhesion){
     if(!(Math.abs(velocity)>1.2&&exposure>0))return
     const primary=rubs.marks[face],second=rubs.marks[face+4],size=face<2?car.width:car.length
-    const blend=-Math.expm1(-Math.abs(velocity)*exposure*.28)
+    let blend=-Math.expm1(-Math.abs(velocity)*exposure*.28)
     const radius=.09+size*.23*blend,point=center+radius*.65*Math.sign(velocity)
     angle=T.MathUtils.clamp(angle,-.09,.09)
     const gap=primary.z?rubGap(face,point,radius,angle,rise):0
-    const split=second.z?rubGap(face+4,point,radius,angle,rise)<gap:gap>1
+    const secondGap=second.z?rubGap(face+4,point,radius,angle,rise):Infinity
+    const replace=gap>1&&secondGap>1
+    const split=replace?second.z<=primary.z:secondGap<gap
     const slot=split?face+4:face
-    rubs.passes.value=Math.max(rubs.passes.value,1+(slot>>1))
     const rub=rubs.marks[slot]
+    if(replace&&rub.z){
+      const prior=pendingRubs[face]
+      const lift=rise+angle*center
+      if(prior&&rubbedAt>=prior.clock&&rubbedAt-prior.clock<=.18&&Math.abs(center-prior.center)<.19&&Math.abs(lift-prior.lift)<.061){
+        blend+=(1-blend)*prior.blend
+      }
+      if(blend<rub.z*.45){
+        pendingRubs[face]={clock:rubbedAt,center,lift,blend}
+        return
+      }
+      rub.z=0
+    }
+    pendingRubs[face]=null
+    rubs.passes.value=Math.max(rubs.passes.value,1+(slot>>1))
     const accumulated=rub.z+(1-rub.z)*blend
     const extent=.09+size*.23*accumulated
     const shift=extent*.65*Math.sign(velocity)
@@ -1512,7 +1562,7 @@ export function deformation(body,car){
     rub.w+=(angle-rub.w)*influence
     rubs.rise[slot]+=(rise-rubs.rise[slot])*influence
   }
-  function markWall(sim,rival,vehicle,forward,right,normalForward,normalRight,slide,exposure){
+  function markWall(sim,vehicle,forward,right,normalForward,normalRight,slide,exposure){
     const track=sim.path?.track,id=track?.id
     rubs.solid.value=solidBarrier(id)
     if(!(Math.abs(slide)>1.2))return
@@ -1527,7 +1577,7 @@ export function deformation(body,car){
       station=(Math.floor(T.MathUtils.euclideanModulo(point,track.length)/sim.path.step)+.5)*sim.path.step
     }
     rubs.sample.setHex(rubs.solid.value?0xf2f3ef:guardrailPaint(id,vehicle.side,station))
-    const adhesion=T.MathUtils.lerp(1,rubs.solid.value?.36:.64,surfaceFilm(sim,rival,rubbedAt,right,forward,vehicle))
+    const adhesion=T.MathUtils.lerp(1,rubs.solid.value?.36:.64,surfaceFilm(sim,right,forward))
     const heave=.008+(vehicle.heave||0),roll=vehicle.roll||0,pitch=vehicle.pitch||0
     if(Math.abs(right)>half*.5)addRub(right<0?2:3,-forward,-slide*normalRight,exposure*normalRight**2,-pitch,heave+right*roll,adhesion)
     if(Math.abs(forward)>car.length*.25)addRub(forward>0?0:1,right,-slide*normalForward,exposure*normalForward**2,roll,heave+forward*pitch,adhesion)
@@ -1588,13 +1638,14 @@ export function deformation(body,car){
     const clock=fresh&&Number.isFinite(hit.clock)?Math.min(sim.clock,Math.max(rubbedAt,hit.clock)):sim.clock
     const elapsed=clock-rubbedAt
     rubbedAt=clock
+    advanceFilm(sim,rival,clock,fresh?hit.pose:null)
     washResidue(sim,rival,elapsed,fresh?hit.pose:null)
     if(fresh&&hit.wall&&hit.speed>1.85){
       const {forward,right,normalForward,normalRight,slideForward,slideRight}=hit
       if(hit.tyreFirst??wallTyre(car,vehicle,forward,right))return
       const slide=slideForward*normalRight-slideRight*normalForward
       const exposure=.072*edge(hit.speed,1.85,8)
-      markWall(sim,rival,hit.pose??vehicle,forward,right,normalForward,normalRight,slide,exposure)
+      markWall(sim,hit.pose??vehicle,forward,right,normalForward,normalRight,slide,exposure)
       return
     }
     if(!(elapsed>0&&elapsed<=.18)||!vehicle.road||!sim.path)return
@@ -1607,7 +1658,27 @@ export function deformation(body,car){
     if(wallTyre(car,vehicle,forward,right))return
     const normalForward=(sine+contact.slope*cosine)/contact.normal
     const normalRight=(cosine-contact.slope*sine)/contact.normal
-    markWall(sim,rival,vehicle,forward,right,normalForward,normalRight,-contact.sliding,elapsed*contact.pressure)
+    markWall(sim,vehicle,forward,right,normalForward,normalRight,-contact.sliding,elapsed*contact.pressure)
+  }
+  function collisionPulse(face,clock){
+    const strike=strikes[face]
+    if(!strike)return 0
+    const age=clock-strike.clock
+    if(age<0||age>.44){strikes[face]=null;return 0}
+    const frequency=53+composite*18+face*3.41
+    return strike.strength*Math.sin(age*frequency)*Math.exp(-age*(11.3+composite*3.4))
+  }
+  function registerStrike(sim,contact,front,rear,left,right){
+    if(!sim||!Number.isFinite(contact?.clock)||contact.clock>sim.clock||sim.clock-contact.clock>.44||!(contact.speed>1.85))return
+    const speed=edge(contact.speed,1.85,14)
+    const changes=[front-intensity.x,rear-intensity.y,left-intensity.z,right-intensity.w]
+    for(let face=0;face<4;face++){
+      if(changes[face]<=0)continue
+      const strength=speed*Math.sqrt(Math.min(1,changes[face]*8))
+      const earlier=strikes[face]
+      if(earlier&&strength<earlier.strength*Math.exp((earlier.clock-contact.clock)*(11.3+composite*3.4)))continue
+      strikes[face]={clock:contact.clock,strength}
+    }
   }
   function loosenedPanels(sim,rival,damage){
     if(!sim||sim.settings?.damage===false){
@@ -1619,18 +1690,19 @@ export function deformation(body,car){
     else if(elapsed>0)rebound.multiplyScalar(Math.exp(-elapsed*(10.8+composite*3.1)))
     shakenAt=sim.clock;shakeSerial=body.resetSerial
     if(elapsed>0&&body.wheels&&damage.total>.16&&Math.abs(body.speed)>7){
-      const frontLeft=panelStrike(body.wheels[0]),frontRight=panelStrike(body.wheels[1])
-      const rearLeft=panelStrike(body.wheels[2]),rearRight=panelStrike(body.wheels[3])
+      const frontLeft=panelStrike(body.wheels[0],sim.clock),frontRight=panelStrike(body.wheels[1],sim.clock)
+      const rearLeft=panelStrike(body.wheels[2],sim.clock),rearRight=panelStrike(body.wheels[3],sim.clock)
       shocks.set(Math.max(frontLeft,frontRight),Math.max(rearLeft,rearRight),Math.max(frontLeft,rearLeft),Math.max(frontRight,rearRight))
       for(let face=0;face<4;face++){
         const strike=edge(shocks.getComponent(face),.14,.9)
         if(strike>rebound.getComponent(face))rebound.setComponent(face,strike)
       }
     }
-    if(!flow&&rebound.lengthSq()<.00001){motion.set(0,0,0,0);return}
+    if(!flow&&rebound.lengthSq()<.00001&&!strikes.some(Boolean)){motion.set(0,0,0,0);return}
     for(let face=0;face<4;face++){
-      const travel=(flow+.87*rebound.getComponent(face))*(.006-.002*composite)
-      motion.setComponent(face,travel*panelPulse(sim.clock,composite,face))
+      const pulse=(flow+.87*rebound.getComponent(face))*panelPulse(sim.clock,composite,face)
+      const travel=(pulse+1.72*collisionPulse(face,sim.clock))*(.006-.002*composite)
+      motion.setComponent(face,T.MathUtils.clamp(travel,-.015,.015))
     }
   }
   function record(face,current,location,scale,height){
@@ -1694,7 +1766,8 @@ export function deformation(body,car){
   }
   function rememberContact(sim,rival,contact,front,rear,left,right){
     if(sim)wallMarks(sim,rival,contact)
-    transfer(contact,sim,rival)
+    if(contact!==lastContact)registerStrike(sim,contact,front,rear,left,right)
+    transfer(contact,sim)
     if(front!==intensity.x||rear!==intensity.y||left!==intensity.z||right!==intensity.w){
       if(contact&&Number.isFinite(contact.right)&&Number.isFinite(contact.forward)){
         const lateral=T.MathUtils.clamp(contact.right,-0.76*half,0.76*half)
@@ -1708,7 +1781,10 @@ export function deformation(body,car){
         estimate('z',left,impactZ);estimate('w',right,impactZ)
       }
       intensity.set(front,rear,left,right)
+      updateGlazing()
+      return !!glazing
     }
+    return false
   }
   function updateGlazing(){
     if(!body.userData.glazing||car.type==='F')return
@@ -1771,18 +1847,21 @@ export function deformation(body,car){
     panel.mapped=true
   }
   function dent(damage,sim,rival){
-    sampleClock=moisture.clock;filmSample.value=moisture.value
-    if(!finish&&rival&&(sim?.settings?.wet||moisture.clock!==null))rivalWater(sim,rival)
     if(sampleClock>sim?.clock)sampleClock=null
+    if(!finish&&rival&&(sim?.settings?.wet||moisture.clock!==null))rivalWater(sim,rival)
     if(!damage?.total||sim?.settings?.damage===false){
       if(originals.length)restore()
+      advanceFilm(sim,rival,sim?.clock)
       intactLights(sim?.settings?.damage===false?null:sim,rival)
       return
     }
-    loosenedPanels(sim,rival,damage)
+    if(sim&&(sim.clock<shakenAt||shakeSerial!==(rival||sim).resetSerial))strikes.fill(null)
     const front=severity(damage.front),rear=severity(damage.rear),left=severity(damage.left),right=severity(damage.right)
     const key=damageBand(front)|(damageBand(rear)<<8)|(damageBand(left)<<16)|(damageBand(right)<<24)
-    if(!key){if(originals.length)restore();intactLights(sim,rival);return}
+    if(!key){if(originals.length)restore();advanceFilm(sim,rival,sim?.clock);intactLights(sim,rival);return}
+    if(!panels.lamps&&body.userData.stopLens&&car.type!=='F'){
+      panels.lamps={head:headLamps(body).lamps.map(lamp=>lamp.clone()),tail:tailLamps(body).lamps.map(lamp=>lamp.clone())}
+    }
     let shared
     if(!originals.length)for(const mesh of body.children){
       if(!mesh.isMesh)continue
@@ -1809,26 +1888,26 @@ export function deformation(body,car){
       originals.push({geometry,material,position,normal,box,sphere,changed:new Uint8Array(blocks),previous:new Uint8Array(blocks),zones:new Uint8Array(blocks),aliases:null,mapped:false})
     }
     const {contact,priorContacts}=damage
+    let glassChanged=false
     if(priorContacts&&contact?.serial>(lastContact?.serial??0)+1){
       for(const previous of priorContacts){
         if(!previous.total||previous.contact.serial<=(lastContact?.serial??0)||previous.contact.serial>=contact.serial)continue
-        rememberContact(sim,rival,previous.contact,previous.front,previous.rear,previous.left,previous.right)
-        if(key!==signature)updateGlazing()
+        if(rememberContact(sim,rival,previous.contact,previous.front,previous.rear,previous.left,previous.right))glassChanged=true
       }
     }
-    rememberContact(sim,rival,contact,front,rear,left,right)
+    if(rememberContact(sim,rival,contact,front,rear,left,right))glassChanged=true
+    loosenedPanels(sim,rival,damage)
     if(sim&&rubbedAt<sim.clock)wallMarks(sim,rival,contact)
     if(slidingMarks.size)advancePaint(sim?.clock)
     updateLights(damage)
     intactLights(sim,rival)
     if(key===signature){
-      if(!rival&&glazing&&projectedDamage!==damage)reportWindshield(damage)
+      if(!rival&&glazing&&(glassChanged||projectedDamage!==damage))reportWindshield(damage)
       head?.bindFresh(body,originals,contact);tail?.bindFresh(body,originals,contact)
       head?.shake(motion,sim,rival);tail?.shake(motion,sim,rival)
       return
     }
     signature=key
-    updateGlazing()
     if(!rival)reportWindshield(damage)
     const affected=(front?1:0)|(rear?2:0)|(left?4:0)|(right?8:0)
     const frontSpread=.08+.30*edge(front,.12,.87),rearSpread=.08+.30*edge(rear,.12,.87)

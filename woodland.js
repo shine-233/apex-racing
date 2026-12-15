@@ -49,6 +49,11 @@ export function woodlandClearance(path){
     const bend=T.MathUtils.smoothstep(station,3860,3960)*(1-T.MathUtils.smoothstep(station,4050,4130))
     heel.push({east:point.x,south:point.z,radius:39+8*bend+2.6*Math.sin(station*.052)})
   }
+  if(track.id==='US5')for(let station=3981;station<=4032;station+=3){
+    const row=path.get(Math.round(station/path.step))
+    const edge=row.width+5.52-railInset(row,-1)
+    heel.push({east:row.x-row.rx*edge*.7,south:row.z-row.rz*edge*.7,radius:edge*.3+14})
+  }
   const tower=heel.length?path.get(Math.round(innerLoopSite/path.step)):null
   const scaffold=heel.length?path.get(Math.round(outerLoopSite/path.step)):null
   const turnIn=heel.length?path.get(Math.round(glenTurnIn.station/path.step)):null

@@ -1350,27 +1350,48 @@ function headingVelocity(sim,yaw){
 
 export function chaseYaw(previous,sim,elapsed){
   let state=headingHistory.get(sim)
-  const reset=state&&(state.reset!==sim.resetSerial||state.camera!==sim.cameraSerial||state.view!==sim.settings?.cam)
-  const starting=reset||!Number.isFinite(previous)||!state&&previous===sim.yaw
-  if(starting){
-    previous=sim.yaw
-    if((sim.reversing||sim.reverseCoast)&&sim.speed<-.035)previous+=headingOffset(sim,sim.speed,sim.lat??0)
+  const speed=sim.speed??0
+  const view=sim.settings?.cam
+  if(state&&sim.cameraSerial>state.camera&&Number.isFinite(sim.clock)&&(view===0||view===2)&&(state.view===0||state.view===2)&&
+    cameraHistory({...state,camera:sim.cameraSerial,view},sim,'heading')&&
+    (elapsed>0||sim.clock===state.clock)&&(state.speed*speed>0||Math.max(Math.abs(state.speed),Math.abs(speed))<=.035)&&
+    Math.abs(state.target-state.angle)<=.2&&Math.abs(yawGap(state.angle,sim))<=.2){
+    const interval=sim.clock-state.clock
+    const skipped=interval>elapsed+1/120+1e-10
+    const focus=backing.get(sim)
+    if(!skipped&&focus?.blend!=null&&focus.mode===(state.view===0?7:9)&&focus.camera===state.camera&&
+      focus.view===state.view&&focus.reset===state.reset&&focus.clock===state.clock&&focus.progress===state.progress){
+      backing.set(sim,{...focus,camera:sim.cameraSerial,view,mode:view===0?7:9})
+    }
+    state.camera=sim.cameraSerial
+    state.view=view
+    previous=state.angle
+    if(skipped)elapsed=interval
   }
-  if(!(elapsed>0))return previous
-  const gap=yawGap(previous,sim)
+  const continuous=cameraHistory(state,sim,'heading')
+  const starting=!Number.isFinite(previous)||!continuous&&(state!=null||sim.cameraSerial!=null||previous===sim.yaw)
+  if(!starting&&!(elapsed>0))return previous
+  if(starting)previous=sim.yaw+headingOffset(sim,speed,sim.lat??0)
+  const gap=starting?0:yawGap(previous,sim)
+  const settled=Math.abs(speed)<=.3&&Math.abs(sim.lat??0)+Math.abs(sim.yawRate??0)*(sim.wallReach??2)<.45
   let step
-  if(cameraHistory(state,sim,'heading')&&Math.abs(previous-state.angle)<1e-6){
-    const change=previous+gap-state.target
-    const turn=Math.atan2(Math.sin(change),Math.cos(change))
-    const original=state.target-previous
-    const start=Math.abs(original-gap)<Math.PI?original:gap-turn
-    step=yawStep(start,elapsed,turn/elapsed,state.velocity)
+  if(starting)step=0
+  else if(continuous&&Math.abs(previous-state.angle)<1e-6){
+    if(settled&&state.speed!==0&&speed*state.speed<=0)step=yawStep(gap,elapsed,0,state.velocity)
+    else{
+      const change=previous+gap-state.target
+      const turn=Math.atan2(Math.sin(change),Math.cos(change))
+      const original=state.target-previous
+      const start=Math.abs(original-gap)<Math.PI?original:gap-turn
+      step=yawStep(start,elapsed,turn/elapsed,state.velocity)
+    }
   }else step=yawStep(gap,elapsed)
   if(!state){state={};headingHistory.set(sim,state)}
   rememberCamera(state,sim,'heading')
+  state.speed=speed
   state.target=previous+gap
   state.step=step
-  state.velocity=step/elapsed
+  state.velocity=starting?0:step/elapsed
   state.angle=previous+step
   return state.angle
 }
@@ -1381,8 +1402,25 @@ function reverseBlend(speed){
 
 function backingFocus(sim){
   const speed=sim.speed??0
-  if(!sim.reversing&&!sim.reverseCoast)return 0
-  const engaged=sim.reversing?smoothBlend(((sim.reverseTime??0)-.42)/.24):0
+  if(!sim.reversing&&!sim.reverseCoast){
+    if(speed>=-.035||sim.hillHold>0||sim.impact>0||!sim.road)return 0
+    const across=Math.abs(sim.lat??0)+Math.abs(sim.yawRate??0)*(sim.wallReach??2)
+    if(across>=.45)return 0
+    const tilt=sim.yaw-sim.road.yaw
+    let slope=sim.road.grade*Math.cos(tilt)-sim.road.bank*Math.sin(tilt)
+    const {path,car,x,z}=sim
+    if(car?.base>0&&path?.track?.width>0&&path.step>0&&path.get&&Number.isFinite(sim.progress)&&
+      Number.isFinite(x)&&Number.isFinite(z)&&Number.isFinite(sim.road.rx)&&Number.isFinite(sim.road.rz)){
+      const east=Math.sin(sim.yaw)*car.base*.5,south=-Math.cos(sim.yaw)*car.base*.5
+      const wall=path.track.width+5.52
+      const front=projectedHeight(path,x+east,z+south,projectedStation(sim,x+east,z+south),wall)
+      const rear=projectedHeight(path,x-east,z-south,projectedStation(sim,x-east,z-south),wall)
+      if(Number.isFinite(front-rear))slope=(front-rear)/Math.hypot(car.base,front-rear)
+    }
+    if(!(slope>=.017))return 0
+    return .36*smoothBlend((-speed-.035)/.85)*smoothBlend((slope-.017)/.017)*smoothBlend(1-across/.45)
+  }
+  const engaged=sim.reversing?smoothBlend(((sim.reverseTime??0)-.42)/.24)*smoothBlend(1-speed/.25):0
   const creeping=smoothBlend((-speed-.035)/.85)
   const close=.36*Math.max(engaged,creeping)
   return close+(1-close)*reverseBlend(speed)
@@ -1431,14 +1469,15 @@ function reverseFloor(sim,east,south,distance,tail,contact,height,down,aspect,fo
         const limit=visibleAhead(sim,across/span,along/span,span,sim.x+axleX,sim.z+axleZ,false)
         const margin=.35*smoothBlend((span-limit)/.35)
         let blend=Math.max(0,limit-margin)/span
-        const edge=Math.sign(dz*east-dx*south)
         const axleFloor=carPlane.height-rear*grade+side*halfTrack*bank
         const endFloor=carPlane.height-rearward*grade+lateral*bank
         const startDepth=(distance+axleX*east+axleZ*south)*pitch+(height-axleFloor)*tilt
         const endDepth=(distance+dx*east+dz*south)*pitch+(height-endFloor)*tilt
-        const startRoom=startDepth*width-edge*(axleZ*east-axleX*south)
-        const endRoom=endDepth*width-edge*(dz*east-dx*south)
-        if(endRoom<0&&startRoom>0)blend=Math.min(blend,startRoom/(startRoom-endRoom))
+        const startOffset=axleZ*east-axleX*south
+        const offset=startOffset+(along*east-across*south)*blend
+        const startRoom=startDepth*width-Math.sign(offset)*startOffset
+        const endRoom=(startDepth+(endDepth-startDepth)*blend)*width-Math.abs(offset)
+        if(endRoom<0&&startRoom>0)blend*=startRoom/(startRoom-endRoom)
         dx=axleX+across*blend;dz=axleZ+along*blend
       }
     }
@@ -1447,16 +1486,19 @@ function reverseFloor(sim,east,south,distance,tail,contact,height,down,aspect,fo
     const station=projectedStation(sim,x,z)
     const row=Math.floor(station),fraction=station-row
     const room=railRoom(path.get(row),x,z,wall)*(1-fraction)+railRoom(path.get(row+1),x,z,wall)*fraction
-    const blend=smoothBlend(room/.55)*smoothBlend((depth-cameraSurface.near)/.8)
     reverseSamples[index+2]=0
-    if(!blend)continue
+    if(room<=0)continue
     const baseline=projectedHeight(path,x,z,station,wall)
     const groundHeight=contactHeight(contact,station,x,z,baseline,true)-sim.y
     if(!Number.isFinite(groundHeight))continue
+    const viewDepth=depth*pitch+(height-groundHeight)*tilt
+    const offset=Math.abs(dz*east-dx*south)
+    const edgeRoom=viewDepth*width-offset
+    const visible=side?smoothBlend(1+edgeRoom/.25):1
     reverseSamples[index]=depth
     reverseSamples[index+1]=groundHeight
-    reverseSamples[index+2]=blend
-    reverseSamples[index+3]=Math.abs(dz*east-dx*south)
+    reverseSamples[index+2]=visible*smoothBlend(room/.55)*smoothBlend((viewDepth-cameraSurface.near)/.8)
+    reverseSamples[index+3]=offset
   }
   return weight
 }
@@ -1484,9 +1526,13 @@ function reverseFov(fov,down,height,aspect,weight,previous,delta){
   for(let index=0;weight&&index<reverseSamples.length;index+=4){
     const blend=reverseSamples[index+2]
     if(!blend)continue
-    const depth=reverseSamples[index]*cosine+(height-reverseSamples[index+1])*sine
-    const required=Math.atan2(reverseSamples[index+3],depth*aspect*.94)*360/Math.PI
-    extra=Math.max(extra,blend*Math.min(8,required-fov))
+    const drop=height-reverseSamples[index+1]
+    const depth=reverseSamples[index]*cosine+drop*sine
+    const vertical=drop*cosine-reverseSamples[index]*sine
+    const extent=Math.max(Math.abs(vertical),reverseSamples[index+3]/aspect)
+    const required=Math.atan2(extent,depth*.94)*360/Math.PI
+    const visible=Math.min(blend,smoothBlend((depth-cameraSurface.near)/.8))
+    extra=Math.max(extra,visible*Math.min(8,required-fov))
   }
   const desired=weight*extra
   const retained=previous==null?desired:Math.max(previous-18*delta,Math.min(previous+32*delta,desired))
@@ -1498,15 +1544,24 @@ export function chaseAim(ahead,sim,elapsed){
   if(sim.reverseCoast!=null){
     let blend=backingFocus(sim)
     if(!Number.isFinite(sim.clock))return ahead*(1-.8*blend)
+    const speed=sim.speed??0
+    const stable=speed<=.035&&!(sim.impact>0)&&Math.abs(sim.lat??0)+Math.abs(sim.yawRate??0)*(sim.wallReach??2)<.45
+    const backingNow=stable&&(sim.reversing||sim.reverseCoast&&speed<-.035)
+    let stoppedFor=backingNow?0:Infinity
     if(state?.blend!=null&&cameraHistory(state,sim,ahead)){
       const delta=elapsed??(sim.clock-state.clock)
-      const stopped=Math.abs(sim.speed)<.3&&!sim.reversing
-      const release=stopped?1.8:4
+      if(stable&&!(sim.throttle>0&&!sim.reversing)&&Number.isFinite(state.stoppedFor)){
+        if(!backingNow)stoppedFor=state.stoppedFor+delta
+        if(stoppedFor>.2+Math.min(.42,sim.reverseTime??0))stoppedFor=Infinity
+        if(Number.isFinite(stoppedFor)&&speed>=-.3)blend=Math.max(blend,Math.min(.36,state.blend))
+      }
+      const release=sim.reversing?4:1.8+2.2*smoothBlend((Math.abs(speed)-.035)/.265)
       blend=Math.max(state.blend-release*delta,Math.min(state.blend+5*delta,blend))
     }
     if(elapsed===0)return ahead*(1-.8*blend)
     if(!state){state={};backing.set(sim,state)}
     state.blend=blend
+    state.stoppedFor=stoppedFor
     rememberCamera(state,sim,ahead)
     return ahead*(1-.8*blend)
   }

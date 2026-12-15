@@ -1,4 +1,4 @@
-import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye,socketScrew} from './coachkit.js'
+import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye,socketScrew,sideDuct,lampHousing} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -138,6 +138,8 @@ export function prototypes(config){
   const {front,rear,deck,half,axle,period,center,crown,archShape,accent,mirrorAt}=prototypeBody(car,radius)
   const tools=coachTools(config),{carbon,inlet,trim,grid,oval,border,duct}=tools
   const stripe=steel(accent,0.278,0.235),pearl=steel(0xf5f6fa,0.34,0.27)
+  const sideNet=low?inlet:honeycomb([73,68,64,81,75,51][id-6],'zy')
+  sideNet.userData.panelFollower=true
   const mirrorGlass=low?silver:steel(0xb3c6d6,0.95,0.071)
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>2.5)
   if(chassis){chassis.scale.set(0.513,0.458,0.91);chassis.position.y=0.084}
@@ -203,10 +205,12 @@ export function prototypes(config){
     marking(grid,inlet,number,(along,ratio)=>plate(0.11+0.721*along+0.054*(1-ratio),(period?0.149:0.307)+(period?0.693:0.577)*ratio,0.004),1.393)
   }
   for(const side of [-1,1]){
-    grid(paint,208,18,(along,ratio)=>{
+    const spine=grid(paint,208,18,(along,ratio)=>{
       const depth=mix(front,rear,along)
       return center(side,depth,mix(cutout(depth),1,ratio))
-    }).name='coach-deck'
+    })
+    spine.name='coach-deck'
+    spine.userData.midDeck=true
     grid(paint,208,44,(along,ratio)=>crown(side,mix(front,rear,along),ratio)).name='coach-deck'
     grid(paint,27,12,(along,ratio)=>tip(side,along,ratio))
     for(const [start,end] of [[front,-axle-frontWheel.size],[-axle+frontWheel.size,axle-rearWheel.size],[axle+rearWheel.size,rear]]){
@@ -296,7 +300,7 @@ export function prototypes(config){
       return point
     }
     grid(carbon,44,9,skirt);border(carbon,0.008,skirt,38,9)
-    sidework({id,side,axle,tools,frontWheel,rearWheel,flank,crown,skirt,window,stripe,pearl,paint,silver,low})
+    sidework({id,side,axle,tools,frontWheel,rearWheel,flank,sideAt,sideNet,crown,skirt,window,stripe,pearl,paint,silver,low})
     fenderMirror(config,tools,mirrorAt(side),side,id===10?stripe:paint,mirrorGlass)
     optics({id,side,front,axle,period,tools,crown,podFace,center,white,silver,stripe,pearl,paint,low})
   }
@@ -392,7 +396,7 @@ function prototypeCabin({parent,tools,center,roof,period,id,cabinHeight,cowl,fir
   }
 }
 
-function sidework({id,side,axle,tools,frontWheel,rearWheel,flank,crown,skirt,window,stripe,pearl,paint,silver,low}){
+function sidework({id,side,axle,tools,frontWheel,rearWheel,flank,sideAt,sideNet,crown,skirt,window,stripe,pearl,paint,silver,low}){
   const {grid,border,trim,oval,inlet,grate,carbon}=tools
   const start=-axle+frontWheel.size+.053,end=axle-rearWheel.size-.062
   const opening=(ratio)=>{
@@ -403,20 +407,28 @@ function sidework({id,side,axle,tools,frontWheel,rearWheel,flank,crown,skirt,win
     if(id===10)return [start+.022,.917-.355*ratio**2]
     return [.298+.083*ratio,end-.076]
   }
-  const scoop=(along,ratio,push=0)=>{
+  const scoop=(along,ratio,push=0,reach=1)=>{
     const [lead,trail]=opening(ratio)
     const top=id===7?.347-.262*along:id===9?.129+.139*wave(along):id===11?.193:.139+.056*along
     const base=id===6?.852-.278*along:id===8?.889-.224*along**2:id===11?.763:.812-.069*wave(along)
-    return flank(side,mix(lead,trail,along),mix(top,base,ratio),.012+push)
+    const flare=(id===11?.012:.024)*along**2*(.25+.75*wave(ratio))
+    return flank(side,mix(lead,trail,along),mix(top,base,ratio),.015+(.012+flare)*reach+push)
   }
-  grid(inlet,49,18,scoop);border(carbon,.009,scoop,42,15)
-  const lip=(along,ratio)=>{
-    const point=scoop(1,ratio),target=flank(side,Math.min(end,point[2]+.161),.143+.586*ratio,.006)
-    const section=blend(point,target,along)
-    section[0]+=side*.041*wave(along)*(.35+.65*wave(ratio))
+  const mouth=(along,ratio,reach)=>{
+    const inset=.027*(1-reach)
+    return scoop(mix(inset,1-inset,along),mix(inset,1-inset,ratio),.002*wave(reach),reach)
+  }
+  const shoulder=(lip,edge,vertical,along,ratio)=>{
+    const run=vertical&&edge?Math.min(end-lip[2]-.013,.143):0
+    const taper=.013*(along**10-(1-along)**10),span=.013*(edge*2-1)
+    const depth=lip[2]+(vertical?span+run*wave(along):taper)
+    const target=sideAt(side,depth,lip[1]-(vertical?taper:span),-.004)
+    const section=blend(lip,target,ease(ratio))
+    section[0]+=side*wave(ratio)*(.003+run*.138*wave(along))
     return section
   }
-  grid(id===10?carbon:paint,14,18,lip);trim(id===6?stripe:carbon,.009,ratio=>lip(0,ratio),17)
+  sideDuct(tools,'prototype-vent-',id===11?21:49,18,sideNet,mouth,shoulder,(edge,vertical)=>edge&&vertical&&id!==10?paint:carbon)
+  if(id===6)trim(stripe,.006,ratio=>scoop(1,ratio,.001),18).name='prototype-vent-bead'
   const edge=(along,ratio)=>{
     const point=skirt(along,.897+.079*ratio)
     point[1]+=.008+.019*ratio
@@ -430,22 +442,22 @@ function sidework({id,side,axle,tools,frontWheel,rearWheel,flank,crown,skirt,win
       point[0]+=side*.045*wave(ratio)*wave(along)
       return point
     }
-    grid(id===6?paint:id===8?pearl:carbon,42,9,bridge)
-    trim(id===8?carbon:stripe,.006,along=>bridge(along,1),41)
-    if(id===10)for(const station of [.233,.422,.609,.783])trim(grate,.005,ratio=>scoop(station+.059*ratio,.546+.389*ratio,.009),12)
+    grid(id===6?paint:id===8?pearl:carbon,42,9,bridge).name='prototype-vent-fin'
+    trim(id===8?carbon:stripe,.006,along=>bridge(along,1),41).name='prototype-vent-bead'
+    if(id===10)for(const station of [.233,.422,.609,.783])trim(grate,.005,ratio=>scoop(station+.059*ratio,.546+.389*ratio,.009),12).name='prototype-vent-fin'
   }else if(id===7){
     const arrow=(along,ratio)=>scoop(along,.991-.535*along-(.031+.221*along)*ratio,.014)
-    grid(stripe,42,9,arrow);trim(pearl,.006,along=>arrow(along,1),38)
+    grid(stripe,42,9,arrow).name='prototype-vent-fin';trim(pearl,.006,along=>arrow(along,1),38).name='prototype-vent-bead'
   }else if(id===9){
     for(const mark of [.278,.438,.598]){
       const claw=(along,ratio)=>scoop(mark+.225*along+.056*ratio*(1-.78*along),.081+.851*along,.016)
-      grid(stripe,24,5,claw)
+      grid(stripe,24,5,claw).name='prototype-vent-fin'
     }
   }else{
     const panel=(along,ratio)=>flank(side,mix(start,.276,along),.142+.683*ratio,.007)
     grid(stripe,44,13,(along,ratio)=>panel(along,ratio*Math.abs(2*along-1)))
     trim(pearl,.009,along=>panel(along,Math.abs(2*along-1)),42)
-    for(let slat=1;slat<6;slat++)trim(grate,.006,ratio=>scoop(slat/6,ratio,.008),15)
+    for(let slat=1;slat<6;slat++)trim(grate,.006,ratio=>scoop(slat/6,ratio,.008),15).name='prototype-vent-fin'
   }
   const extractor=(along,ratio,lift=0)=>{
     const depth=mix(end-.365,end+.031,along),across=id===11?.588:id===7?.187:.335
@@ -548,12 +560,34 @@ function optics({id,side,front,axle,period,tools,crown,podFace,center,white,silv
   prototypeTrim({id,side,front,axle,period,tools,crown,center,stripe,pearl,paint,low})
 }
 
-export function prototypeTrim({id,side,front,axle,period,tools,crown,center,stripe,pearl,paint,low,frontOnly}){
+export function prototypeTrim({id,side,front,axle,period,tools,crown,center,stripe,pearl,paint,low,frontOnly,frontEdge}){
   const {trim,grid,border,carbon,inlet,grate}=tools
+  function wingBand(start,end,across,lift){
+    const limits=new Map()
+    return (along,ratio)=>{
+      if(frontEdge){
+        if(!limits.has(ratio)){
+          let limit=1
+          if(end>frontEdge(across(1,ratio))){
+            let upper=1
+            limit=0
+            for(let step=0;step<18;step++){
+              const mid=(limit+upper)/2
+              if(mix(start,end,mid)>frontEdge(across(mid,ratio)))upper=mid
+              else limit=mid
+            }
+          }
+          limits.set(ratio,limit)
+        }
+        along*=limits.get(ratio)
+      }
+      return crown(side,mix(start,end,along),across(along,ratio),lift)
+    }
+  }
   if(period){
     const bands=[[front,-axle-0.336,false],[-axle-0.336,-axle+0.404,true],[-axle+0.416,0.53,false],[0.536,1.17,true]]
     for(const [start,end,reverse] of frontOnly?bands.slice(0,2):bands){
-      const panel=(along,ratio)=>crown(side,mix(start,end,along),mix(reverse?0.984:0.114,reverse?0.114:0.984,along)*ratio,0.007)
+      const panel=wingBand(start,end,(along,ratio)=>mix(reverse?0.984:0.114,reverse?0.114:0.984,along)*ratio,0.007)
       grid(stripe,39,19,panel);trim(pearl,0.008,along=>panel(along,1),32)
     }
   }else{
@@ -563,9 +597,10 @@ export function prototypeTrim({id,side,front,axle,period,tools,crown,center,stri
       const point=vent((slot+0.838*along)/(low?3:6),ratio);point[1]+=0.023*(1-along);return point
     })
     const stripeStart=id===6?0.036:id===8?0.429:0.261
-    grid(stripe,54,6,(along,ratio)=>center(side,mix(front+0.061,-1.121,along),stripeStart+ratio*(id===7?0.306:0.114),0.007))
-    if(id===7)grid(stripe,51,9,(along,ratio)=>crown(side,mix(front+0.118,-axle+0.44,along),0.272+0.072*along+0.208*ratio,0.006))
-    if(id===8)grid(pearl,48,18,(along,ratio)=>crown(side,mix(front+0.026,-axle+0.438,along),0.452*ratio,0.006))
+    const stripeEnd=frontEdge?Math.min(-1.121,frontEdge(0)):-1.121
+    grid(stripe,54,6,(along,ratio)=>center(side,mix(front+0.061,stripeEnd,along),stripeStart+ratio*(id===7?0.306:0.114),0.007))
+    if(id===7)grid(stripe,51,9,wingBand(front+0.118,-axle+0.44,(along,ratio)=>0.272+0.072*along+0.208*ratio,0.006))
+    if(id===8)grid(pearl,48,18,wingBand(front+0.026,-axle+0.438,(along,ratio)=>0.452*ratio,0.006))
     if(id===6)grid(stripe,29,8,(along,ratio)=>center(side,mix(front+0.099,-axle,along),0.663+0.163*ratio,0.006))
     if(id===8||id===10){
       const vane=(along,ratio)=>crown(side,mix(front+0.079,-axle+0.164,along),0.104+0.124*ratio,0.012+0.079*wave(along))
@@ -617,18 +652,48 @@ function tailwork({id,tools,rear,half,axle,tyre,header,corner,height,cabinHeight
       }
       diffuserBlade(tools,blade,period?.008:id===9?.009:.006,low,tray)
     }
-    const lamp=(along,ratio,push=0)=>{
+    const lampFoot=(along,ratio)=>{
       const bend=id===6?.053*along**6:id===7?-.114*along**7:id===10?.043*along:0
-      const point=rearFace(side,mix(lampStart,.964,along),.9-lampHeight*(1-ratio)+bend,.021+push)
-      if(id===6||id===7)point[1]=mix(id===6?.424:.451,id===6?.481:.518,ratio)+bend*.52
-      if(id===9||period)point[1]=mix(id===9?.44:.454,id===9?.593:.589,ratio)
+      const across=mix(lampStart,.964,along)
+      const roof=rearFace(side,across,1)[1]
+      const height=id===6||id===7?mix(id===6?.424:.451,id===6?.481:.518,ratio)+bend*.52:
+        id===9||period?mix(id===9?.44:.454,id===9?.593:.589,ratio):mix(.074,roof,.9-lampHeight*(1-ratio)+bend)
+      const joint=rearFace(side,across,Math.min(.976,Math.max(throat+.023,(height-.074)/(roof-.074))),-.006)
+      return {joint,height}
+    }
+    const lamp=(along,ratio,push=0)=>{
+      const {joint:point,height}=lampFoot(along,ratio)
+      point[1]=height
+      point[2]+=.029+push+.003*wave(ratio)
       return point
     }
-    grid(lens,42,8,lamp);border(carbon,0.006,lamp,32,8)
+    const seat=(across,up)=>{
+      const {joint}=lampFoot(across,up)
+      if(low)joint[2]-=.006
+      return joint
+    }
+    lampHousing(tools,'prototype-tail',42,8,lens,lamp,seat,{joined:id===6})
+    const guide=(gauge,project,count)=>{
+      trim(ruby,gauge*1.29,along=>{
+        const point=project(along)
+        point[2]-=gauge*.831
+        return point
+      },count)
+      trim(red,gauge,project,count).name='prototype-lamp-guide'
+    }
+    const panel=(cols,rows,shape)=>{
+      grid(red,cols,rows,shape).name='prototype-lamp-guide'
+      for(const edge of [0,1])for(const vertical of [false,true]){
+        const frame=(along,reach)=>vertical?shape(edge,along,-.012*reach):shape(along,edge,-.012*reach)
+        if(vertical)grid(ruby,2,rows,(reach,along)=>frame(along,reach))
+        else grid(ruby,cols,2,frame)
+      }
+    }
     if(id===9){
       for(const nib of [.134,.422,.716]){
         const claw=(along,ratio,push=0)=>lamp(nib+.114*ratio+(.098-.064*ratio)*along,.076+.847*ratio,.011+push)
-        grid(red,6,13,claw);border(ruby,.0022,(along,ratio)=>claw(along,ratio,-.002),6,11)
+        panel(6,13,claw)
+        border(ruby,.0022,(along,ratio)=>claw(along,ratio,-.002),6,11)
       }
       const fin=(along,ratio)=>{
         const point=crown(side,mix(axle-0.276,rear,along),0.655-0.177*along)
@@ -639,21 +704,27 @@ function tailwork({id,tools,rear,half,axle,tyre,header,corner,height,cabinHeight
       for(const cell of [.261,.714]){
         const point=lamp(cell,.527,.016)
         oval(ruby,point,[.054,.051,.019])
-        trim(red,.009,angle=>[point[0]+.038*Math.cos(2*Math.PI*angle),point[1]+.038*Math.sin(2*Math.PI*angle),point[2]+.014],32)
+        const ring=(angle,reach,push)=>[point[0]+reach*Math.cos(2*Math.PI*angle),point[1]+reach*Math.sin(2*Math.PI*angle),point[2]+push]
+        guide(.009,angle=>ring(angle,.038,.014),32)
+        if(!low){
+          trim(grate,.0024,angle=>ring(angle,.056,0),38)
+          for(let rib=0;rib<18;rib++)grid(ruby,2,5,(along,ratio)=>ring((rib+.11*along)/18,.03+.016*ratio,.018+.005*wave(ratio)))
+        }
       }
       const rearBand=(along,ratio)=>rearFace(side,.467*along,.684+.231*ratio,.015)
       grid(stripe,21,6,rearBand);trim(pearl,.007,along=>rearBand(along,1),21)
     }else if(id===8){
-      for(const row of [.243,.709])trim(red,.009,along=>lamp(.106+.791*along,row,.012),25)
-      trim(red,.011,ratio=>lamp(.901,.244+.467*ratio,.012),13)
+      for(const row of [.243,.709])guide(.009,along=>lamp(.106+.791*along,row,.012),25)
+      guide(.011,ratio=>lamp(.901,.244+.467*ratio,.012),13)
     }else if(id===10){
       for(let bar=0;bar<4;bar++){
-        const segment=(along,ratio)=>lamp(.064+.208*bar+.154*along+.051*ratio,.143+.684*ratio,.009)
-        grid(red,7,9,segment)
+        const segment=(along,ratio,push=0)=>lamp(.064+.208*bar+.154*along+.051*ratio,.143+.684*ratio,.009+push)
+        panel(7,9,segment)
       }
     }else{
-      trim(red,0.012,along=>lamp(along,0.593,0.012),34)
-      if(id===7)trim(red,.008,ratio=>lamp(.947,.098+.497*ratio,.012),11)
+      if(!low)for(let cell=0;cell<36;cell++)grid(grate,3,7,(along,ratio)=>lamp((cell+.151+.687*along)/36,.241+.579*ratio,.002+.003*wave(ratio)))
+      guide(.012,along=>lamp(along,.593,.012),34)
+      if(id===7)guide(.008,ratio=>lamp(.947,.098+.497*ratio,.012),11)
       if(id===6)trim(stripe,.007,along=>lamp(along,.148,.008),36)
     }
     if(!period){

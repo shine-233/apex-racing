@@ -149,7 +149,7 @@ export function valkyrie(config){
     grid(paint,184,48,(along,ratio)=>{
       const depth=mix(nose,tail,along)
       return sheet(side,depth,mix(cutout(depth),1,ratio))
-    })
+    }).name='coach-deck'
     grid(carbon,106,15,(along,ratio)=>tub(side,mix(nose,tail,along),ratio))
     grid(black,72,7,(along,ratio)=>{
       const point=tub(side,mix(nose,tail,along),0);point[0]*=ratio;return point

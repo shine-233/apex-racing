@@ -66,8 +66,9 @@ function merge(parent){
     }
     const channels=Object.entries(merged.attributes)
     let offset=0
-    for(const {geometry,matrix} of parts){
+    for(const {geometry,matrix,name:partName} of parts){
       const {index,attributes}=geometry,length=index?.count??attributes.position.count
+      if(partName==='window-post')(merged.userData.windowPosts??=[]).push({offset,count:length})
       for(const [name,target] of channels){
         const source=attributes[name],size=target.itemSize
         const span=target.array.subarray(offset*size,(offset+length)*size)

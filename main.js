@@ -1,15 +1,17 @@
 import * as T from 'three'
 import {cars,tracks,route,wrap,clamp} from './catalog.js'
 import {Drive} from './drive.js'
+import {positionSun} from './sun-shadow.js'
 import {roadFrame,fitWheelbase,wheelDeckOffsets,mountedCamera,driverPitch} from './road-frame.js'
 import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio,photoClearance} from './chase-camera.js'
-import {recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
+import {drivingBackwards,raceFinishPosition,recordRaceLap,recordTimeSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
 import {drawMap,practiceGoal} from './race-map.js'
 import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
 import {effects} from './effects.js'
 import {cockpit} from './cockpit.js'
+import {indicatedGear} from './dashboard.js'
 import {vehicle,dispose} from './models.js'
 import {hasSpecialBody} from './sculpt.js'
 import {showroom,racetrack} from './world.js'
@@ -21,6 +23,12 @@ document.querySelectorAll('[data-icon]').forEach(node=>node.insertAdjacentHTML('
 const canvas=get('render'),dialog=get('dialog'),view=new T.PerspectiveCamera(32,1,0.06,2600),studio=showroom()
 const cabinView=new T.PerspectiveCamera(65,1,0.01,4),cabinScene=new T.Scene()
 const reducedMotion=window.matchMedia?.('(prefers-reduced-motion: reduce)')
+const touchScreen=window.matchMedia('(pointer:coarse)')
+const touchButtons=document.querySelectorAll('#hud .touch [data-key]')
+const touchBrake=document.querySelector('#hud [data-key="KeyS"]'),touchGas=document.querySelector('#hud [data-key="KeyW"]')
+function syncTouchButtons(){
+  for(const button of touchButtons)button.setAttribute('aria-pressed',keys.has('Touch'+button.dataset.key))
+}
 let cabin,reflections,damageModel,particles,probe
 const settings={race:false,assist:true,stability:true,line:true,wet:false,sound:true,cam:0,quality:1.35,heat:false,damage:true,wear:true,reflections:true,measured:false,screenHeight:34,eyeDistance:65,...read('settings',{})}
 const planView=new T.OrthographicCamera(-1,1,1,-1,0.01,100)
@@ -195,7 +203,7 @@ function garage(){
   studio.add(rig.root);rig.root.position.set(0,0,0);rig.root.rotation.set(0,0,0);rig.body.rotation.set(0,0,0);rig.body.position.y=0;rig.animate(0,0,false)
   dirty=true;view.clearViewOffset();resize()
 }
-function position(){return sim.racePosition}
+function position(){return sim.finished?raceFinishPosition(sim):sim.racePosition}
 function resetCamera(){
   sim.cameraSerial=(sim.cameraSerial??0)+1
   cameraYaw=sim.yaw;chaseBack=Infinity
@@ -224,7 +232,7 @@ function adjustSeat(){
 }
 function pause(finish=false){
   if(!sim||paused)return
-  paused=true;keys.clearForPause();sound(null,false)
+  paused=true;keys.clearForPause();syncTouchButtons();sound(null,false)
   open(finish?'冲线 · 第 '+position()+' 名':disconnected?'手柄已断开':'比赛暂停',`<p>${track.title}　/　${car.brand} ${car.name}</p><p>${finish?'总用时 '+format(sim.clock):'本圈 '+format(sim.time)}　 最佳 ${format(best)}</p><div class="buttons">${finish?'':'<button id="resume" class="primary">继续驾驶</button>'}<button id="snapshot">绕车拍照</button><button id="restart">重新开始</button><button id="back">返回车库</button><button id="volume">${settings.sound?'关闭':'开启'}声音</button></div><p>W / S 加速与刹车，按住刹车可倒车。A / D 转向，空格手刹，E 升挡，Q 降挡，C 切换视角，R 复位，Esc 暂停。复位保留车损与胎耗，重新开赛后清零。</p>`,true)
   click('snapshot',()=>photoMode(true))
   get('restart').parentElement.insertAdjacentHTML('beforebegin',raceReview(sim))
@@ -234,7 +242,12 @@ function pause(finish=false){
     get('snapshot').before(button)
     practiceMenu(get('restart').parentElement)
   }
-  click('restart',()=>{garage();start()});click('back',garage);click('volume',()=>{settings.sound=!settings.sound;refresh();text('volume',settings.sound?'关闭声音':'开启声音')})
+  click('restart',()=>{garage();start()});click('back',garage)
+  click('volume',()=>{
+    settings.sound=!settings.sound
+    if(!settings.sound)sound(sim,false)
+    refresh();text('volume',settings.sound?'关闭声音':'开启声音')
+  })
 }
 function photoMode(active){
   photographing=active;get('hud').hidden=active;get('photo').hidden=!active;drag=null
@@ -261,6 +274,7 @@ function drawPhoto(){
   photoClearance(sim,view,center,particles)
   view.updateProjectionMatrix()
   view.lookAt(center)
+  positionSun(scene,center.x,center.y,center.z,true)
   if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
   else renderer.render(scene,view)
 }
@@ -414,10 +428,16 @@ function telemetry(){
     })
   }else text('heat','胎压与温度　T')
   const station=wrap(sim.progress,track.length),marks=track.landmarks
-  if(!marks?.length){text('corner','');return}
+  if(!marks?.length||sim.finished||drivingBackwards(sim)||sim.reverseCoast&&sim.speed<-.035){text('corner','');return}
   const next=marks.find(mark=>mark.distance>station)??marks[0]
   const distance=wrap(next.distance-station,track.length)
-  text('corner',`${next.turn?'T'+next.turn+'　':''}${next.name}　${next.direction==='R'?'↱':'↰'}　${Math.round(distance)} m`)
+  if(settings.race&&sim.progress+distance>=3*track.length){
+    const remaining=Math.ceil(3*track.length-sim.progress)
+    text('corner',remaining>0&&remaining<=100?`终点　${remaining} m`:'')
+    return
+  }
+  const arrow=next.direction==='R'?'↱　':next.direction==='L'?'↰　':''
+  text('corner',`${next.turn?'T'+next.turn+'　':''}${next.name}　${arrow}${Math.ceil(distance)} m`)
 }
 const slopeFrame={}
 let chaseBack=Infinity
@@ -450,7 +470,7 @@ function drawRace(elapsed){
   const east=Math.sin(cameraYaw),south=-Math.cos(cameraYaw)
   if(cam>=2){
     chaseBack=Infinity
-    mountedCamera(view,rig.root,cam===4||reducedMotion?.matches?null:rig.body,high,back)
+    mountedCamera(view,rig.root,cam===4?null:rig.body,high,back,cam===4?null:particles,index,!!reducedMotion?.matches)
   }else{
     roadFrame(point,cameraYaw,slopeFrame)
     const limit=chaseLimit(path,index,sim,east,south,back,view)
@@ -461,7 +481,7 @@ function drawRace(elapsed){
     chaseFraming(sim,view,slopeFrame,back,distance,high,ahead,east,south,elapsed,rig.body,opponents,particles)
   }
   if(cam===4){
-    const tilt=seat.tilt*Math.PI/180+(measured||reducedMotion?.matches?0:driverPitch(sim))
+    const tilt=seat.tilt*Math.PI/180+(measured||reducedMotion?.matches?0:driverPitch(sim,rig.root.rotation.x))
     view.translateX(cabin.eyeOffset)
     view.translateY(seat.lift/100);view.translateZ(seat.reach/100);view.rotateX(tilt)
     cabinView.position.set(0,seat.lift/100,seat.reach/100);cabinView.rotation.x=tilt
@@ -470,11 +490,7 @@ function drawRace(elapsed){
   scene.userData.update?.(sim)
   displaySignal(sim.finished?'':sim.trackSignal||'')
   particles.update(sim,view,elapsed)
-  const {sun,sunOffset}=scene.userData
-  if(sun&&sunOffset){
-    sun.target.position.set(x+east*15,y,z+south*15)
-    sun.position.copy(sun.target.position).add(sunOffset);sun.target.updateMatrixWorld()
-  }
+  positionSun(scene,x+east*15,y,z+south*15)
   if(cam===4)cabin.renderMirror?.(renderer,scene,view,rig.root,performance.now(),cabinView.position,cabinView)
   if(cam<3&&settings.quality>=2){
     probe??=paintProbe(renderer,rig,settings.quality,opponents)
@@ -488,23 +504,33 @@ function drawRace(elapsed){
     cabin.update(sim)
     renderer.autoClear=false;renderer.clearDepth();renderer.render(cabinScene,cabinView);renderer.autoClear=true
   }
-  text('timer',format(sim.time||0.0001));text('lap',sim.practiceTarget!=null&&sim.lap===1?'弯道练习':(settings.race?`P${position()} / 6　${sim.lap}/3`:`第 ${sim.lap} 圈`)+(sim.valid?'':' · 无效'))
+  const lapValid=sim.finished?sim.lastValid:sim.valid
+  text('timer',format(sim.finished?sim.last:sim.time||0.0001))
+  text('lap',sim.practiceTarget!=null&&sim.lap===1?'弯道练习':(settings.race?`P${position()}/${sim.rivals.length+1}　${sim.lap}/3`:`第 ${sim.lap} 圈`)+(lapValid?'':' 无效'))
   text('velocity',Math.round(Math.abs(speed)*3.6))
-  text('gear',sim.reversing?'R':car.cyl||sim.setup.gears.length>1?sim.gear:'D')
+  text('gear',indicatedGear(sim,car.cyl||sim.setup.gears.length>1?sim.gear:'D'))
   const gear=get('gear')
-  gear.classList.toggle('manual',sim.manualHold>0)
-  if(sim.manualHold>0)gear.style.setProperty('--hold',sim.manualHold*40+'%')
+  const manual=sim.manualHold>0&&!sim.reversing
+  gear.classList.toggle('manual',manual)
+  if(manual)gear.style.setProperty('--hold',sim.manualHold*40+'%')
   text('revs',`${Math.round(rev*car.rpm)} RPM　/　${settings.wet?'湿地':'干地'}　${settings.assist?'辅助制动':''}`)
   const energy=sim.energy
+  const netKW=energy?energy.driveKW-energy.regenKW:0,powerKW=Math.round(Math.abs(netKW))
   const wing=car.id===33?`${sim.airbrake>0.1?'空气制动':sim.trim>0.1?'DRS 减阻':'下压力'}　${Math.round((sim.downforce||0)/9.81)} kgf`:''
-  text('energy',energy?`${energy.type}　${Math.round(energy.soc*100)}%　${Math.round(energy.temperature)}°C　${energy.regenKW>0?'回收 '+Math.round(energy.regenKW):Math.round(energy.driveKW)} kW`:wing)
+  text('energy',energy?`${energy.type}　${Math.round(energy.soc*100)}%　${Math.round(energy.temperature)}°C　${netKW<0&&powerKW?'回收 ':''}${powerKW} kW`:wing)
   const tach=get('tach').firstElementChild;tach.style.width=rev*100+'%';tach.style.background=rev>0.91?'#ff552b':'#4ee7ff'
   get('brake').style.width=(sim.brake||0)*49+'%';get('gas').style.width=(sim.throttle||0)*49+'%'
+  if(touchScreen.matches){
+    const brake=sim.reversing?'倒车':'刹车',gas=sim.reverseCoast||sim.reversing?'制动':'油门'
+    if(touchBrake.textContent!==brake)touchBrake.textContent=brake
+    if(touchGas.textContent!==gas)touchGas.textContent=gas
+  }
   if(!sim.started){
     const goal=practiceGoal(sim,track.length)
     const target=goal&&!goal.passed?`${sim.progress<track.length&&goal.distance>=track.length?'跨线目标':'目标'} ${sim.practiceLabel} · ${Math.ceil(goal.distance-sim.progress)} m`:''
-    text('hint',target?`${target}　·　按 W 或 RT 起步`:'按 W 或 RT 起步　·　A / D 转向　·　Esc 暂停')
-  }else text('hint',Math.cos(yaw-point.yaw)<-0.38?'逆向行驶　·　R 复位':'')
+    const launch=touchScreen.matches?'按住油门起步':'按 W 或 RT 起步'
+    text('hint',target?`${target}　·　${launch}`:touchScreen.matches?`${launch}　·　长按刹车倒车`:`${launch}　·　A / D 转向　·　Esc 暂停`)
+  }else text('hint',!sim.finished&&Math.cos(yaw-point.yaw)<-0.38?'逆向行驶　·　R 复位':'')
   if(performance.now()>alertUntil||splitAlertLap&&(!sim.valid||sim.lap!==splitAlertLap))text('toast','')
   telemetry();drawMap(get('map'),track,true,sim)
 }
@@ -530,7 +556,7 @@ function frame(now){
       while(!paused&&lag+1e-10>=1/120){
         sim.tick(1/120,input)
         if(lag+1e-10>=2/120)sampleRoadFeedback(sim,lag-1/120)
-        keys.consumeHandbrake(input)
+        keys.consumeHandbrake(input,sim.lastPaddle)
         if(!settings.race&&sim.started){
           const split=recordTimeSplit(sim)
           if(split)toast(split,2200,sim.lap)
@@ -602,15 +628,19 @@ function events(){
   canvas.onpointerdown=event=>{if(!sim||photographing){drag=[event.clientX,event.clientY];canvas.setPointerCapture(event.pointerId)}}
   canvas.onpointermove=event=>{if(!drag)return;orthographic=false;angle+=(event.clientX-drag[0])*0.009;elevation=clamp(elevation+(event.clientY-drag[1])*0.005,0.04,1.54);drag=[event.clientX,event.clientY];dirty=true}
   canvas.onlostpointercapture=()=>drag=null;canvas.onwheel=event=>{zoom=clamp(zoom+event.deltaY*0.001,inspecting?0.4:0.6,1.65);dirty=true}
-  for(const button of document.querySelectorAll('[data-key]')){
+  syncTouchButtons()
+  for(const button of touchButtons){
     const code='Touch'+button.dataset.key
+    if(code==='TouchKeyA'||code==='TouchKeyD')button.setAttribute('aria-label',code==='TouchKeyA'?'左转':'右转')
     button.onpointerdown=event=>{
       if(!sim||paused||loading||graphicsLost)return
       button.setPointerCapture(event.pointerId)
       keys.add(code,event.pointerId,event.timeStamp)
+      syncTouchButtons()
     }
     button.onpointerup=button.onpointercancel=button.onlostpointercapture=event=>{
       keys.delete(code,event.type!=='pointerup',event.pointerId,event.timeStamp)
+      syncTouchButtons()
     }
   }
   window.addEventListener('keydown',event=>{

@@ -86,11 +86,11 @@ async function glenSurface(path){
       assert.equal(wheel.paintShare,0)
     }
   }
-  for(const station of [3951,4095,4692,4875]){
+  for(const station of [3984,4089,4692,4875]){
     const point=path.get(station/path.step)
     assert.equal(point.gravelEdge,5.52-railInset(point,point.gravelSide))
   }
-  for(const [station,side,portion] of [[3978,-1,.18],[4014,-1,.61],[4053,-1,.48],[4716,1,.12],[4782,1,.55],[4842,1,.55]]){
+  for(const [station,side,portion] of [[3987,-1,.29],[4014,-1,.65],[4053,-1,.53],[4716,1,.12],[4782,1,.55],[4842,1,.55]]){
     const row=path.get(station/path.step),rail=5.52-railInset(row,side)
     assert.ok(Math.abs((rail-row.gravelEdge)/(rail-1.56)-portion)<1e-8)
     const next=path.get(station/path.step+1),center=(row.gravelEdge+next.gravelEdge)/2
@@ -586,8 +586,25 @@ async function copingCheck(path){
   }
 }
 
+async function tracksideObstacles(scene,origin,reach,...excluded){
+  const {Mesh,Vector3,Matrix4}=await import('three')
+  const obstacles=[],support=new Matrix4(),vertex=new Vector3()
+  for(const mesh of scene.children){
+    if(!mesh.isInstancedMesh||excluded.includes(mesh)||!mesh.visible)continue
+    for(let slot=0;slot<mesh.count;slot++){
+      mesh.getMatrixAt(slot,support)
+      if(vertex.setFromMatrixPosition(support).distanceToSquared(origin)>reach**2)continue
+      const item=new Mesh(mesh.geometry,mesh.material)
+      item.name=mesh.name||mesh.geometry.name
+      item.matrixWorld.copy(support)
+      obstacles.push(item)
+    }
+  }
+  return obstacles
+}
+
 async function glenTurnInCheck(scene,path,wet){
-  const {Matrix4,Vector3,Line3,Raycaster,Mesh}=await import('three')
+  const {Matrix4,Vector3,Line3,Raycaster}=await import('three')
   const {glenTurnIn,railInset}=await import('./surface.js')
   const {station,edge}=glenTurnIn,mark=Math.round(station/path.step)
   const face=scene.getObjectByName('glen-turn-in-face')
@@ -612,17 +629,7 @@ async function glenTurnInCheck(scene,path,wet){
     for(const segment of segments)gap=Math.min(gap,vertex.distanceTo(segment.closestPointToPoint(vertex,true,nearest)))
   }
   const normal=new Vector3(0,0,1).transformDirection(face.matrix)
-  const obstacles=[],ray=new Raycaster(),direction=new Vector3()
-  for(const mesh of scene.children){
-    if(!mesh.isInstancedMesh||mesh===structure||!mesh.visible)continue
-    for(let slot=0;slot<mesh.count;slot++){
-      mesh.getMatrixAt(slot,support)
-      if(vertex.setFromMatrixPosition(support).distanceToSquared(origin)>32**2)continue
-      const item=new Mesh(mesh.geometry,mesh.material)
-      item.matrixWorld.copy(support)
-      obstacles.push(item)
-    }
-  }
+  const obstacles=await tracksideObstacles(scene,origin,32,structure),ray=new Raycaster(),direction=new Vector3()
   let blocked=0,sights=0
   for(const distance of [35,50,65,80,95,110])for(const offset of [-3,0,3]){
     const row=path.get(Math.round((station-distance)/path.step))
@@ -676,21 +683,42 @@ async function glenLampDetail(scene,path,quality){
   return {near,far}
 }
 
-async function glenSignals(scene,path,matrix){
+async function glenSignals(scene,path,matrix,wet=false){
   const {hasCatchFence,railInset}=await import('./surface.js')
-  const {Color,Vector3}=await import('three')
+  const {Color,Vector3,Raycaster}=await import('three')
   const lamps=scene.getObjectByName('glen-caution-lenses')
+  const spill=scene.getObjectByName('glen-lens-spill')
+  assert.equal(!!spill,wet)
+  if(spill){
+    assert.equal(spill.instanceMatrix,lamps.instanceMatrix)
+    const {position,color}=spill.geometry.attributes
+    assert.equal(position.count,color.count)
+    assert.equal(spill.material.depthWrite,false)
+    const point=new Vector3(),along=new Vector3(),across=new Vector3(),normal=new Vector3()
+    for(let index=0;index<spill.geometry.index.count;index+=3){
+      const vertices=spill.geometry.index.array
+      point.fromBufferAttribute(position,vertices[index])
+      along.fromBufferAttribute(position,vertices[index+1]).sub(point)
+      across.fromBufferAttribute(position,vertices[index+2]).sub(point)
+      normal.crossVectors(along,across).normalize()
+      if(point.z<.215)assert.ok(normal.dot(point)<-.15)
+      else assert.ok(normal.z>.999)
+    }
+  }
   const flags=scene.getObjectByName('marshal-signal-flags'),tint=new Color()
   assert.ok(lamps)
   const stations=[305,640,930,1212,1510,1871,2167,2514,2751,3151,3426,3901,4241,4630,4983]
   const sim={path,car:{width:1.92,length:4.48},side:0}
   let clearance=Infinity,shielded=0,synced=0,angle=0,views=0,hoodGap=Infinity
   const normal=new Vector3(),sight=new Vector3()
+  const source=new Vector3(),destination=new Vector3(),ray=new Raycaster()
+  let blocked=0,rays=0
   const advance=(clock,speed,impact,count,signal)=>{
     Object.assign(sim,{clock,speed,impact})
     scene.userData.update(sim)
     assert.equal(lamps.count,count)
     assert.equal(lamps.visible,count>0)
+    if(spill){assert.equal(spill.visible,count>0);assert.equal(spill.count,count)}
     assert.equal(sim.trackSignal,signal)
   }
   const lens=slot=>{
@@ -711,14 +739,28 @@ async function glenSignals(scene,path,matrix){
       synced++
     }
     const lower=lens(0)
+    const obstacles=await tracksideObstacles(scene,destination.fromArray(lower),75,lamps,spill)
     normal.set(0,0,1).transformDirection(matrix)
-    for(const lead of [25,40,65])for(const lateral of [-3,0,3]){
+    for(const lead of [25,40,65])for(const lateral of [-3,0,3])for(const height of [.72,1.05,1.29]){
       const eye=path.get(Math.round((station-lead)/path.step))
-      sight.set(eye.x+lateral*eye.rx-lower[0],eye.y-eye.bank*lateral+1.05-lower[1],eye.z+lateral*eye.rz-lower[2])
+      sight.set(eye.x+lateral*eye.rx-lower[0],eye.y-eye.bank*lateral+height-lower[1],eye.z+lateral*eye.rz-lower[2])
       angle=Math.max(angle,sight.angleTo(normal)*180/Math.PI)
       const along=sight.dot(normal)
       const horizontal=Math.sqrt(Math.max(0,sight.lengthSq()-along*along))
       hoodGap=Math.min(hoodGap,.167-.215*horizontal/along)
+      source.fromArray(lower).add(sight)
+      for(const level of [0,.359]){
+        destination.fromArray(lower).y+=level
+        sight.subVectors(destination,source)
+        ray.far=sight.length()-.001
+        ray.set(source,sight.normalize())
+        const hit=ray.intersectObjects(obstacles,false)[0]
+        if(hit){
+          blocked++
+          if(blocked<=4)console.log(`Lamp ${station}, height ${level}, at ${lead}, ${lateral} blocked by ${hit.object.name||hit.object.geometry.type} at ${hit.distance.toFixed(2)} m`,hit.object.matrixWorld.elements.slice(12,15),hit.point,hit.object.geometry.attributes.position.count)
+        }
+        rays++
+      }
       views++
     }
     const target=path.get(Math.round(station/path.step))
@@ -756,6 +798,8 @@ async function glenSignals(scene,path,matrix){
   }
   assert.ok(shielded>5&&clearance>.15&&synced>=8)
   console.log(`Watkins Glen ${views} lamp views, peak angle ${angle.toFixed(1)}°, hood clearance ${(1000*hoodGap).toFixed(1)} mm`)
+  console.log(`Watkins Glen ${wet?'wet':'dry'}: ${blocked}/${rays} lens centres occluded`)
+  assert.equal(blocked,0)
   assert.ok(angle<20&&hoodGap>.08)
   console.log(`Watkins Glen ${synced} paired yellow and double-yellow flag stations`)
   console.log(`Watkins Glen ${stations.length} lamp stations: alternating, blocked, wraparound and reset passed, ${shielded} fenced lenses clear by ${clearance.toFixed(3)} m`)
@@ -982,7 +1026,7 @@ async function paddedHits(scene,path){
       }
     }
   }else for(const station of [3259,3268,3277,3282,3298,3304])locations.push([station,-1])
-  let tests=0,patched=0,peak=0,followUps=0,pads=0
+  let tests=0,patched=0,peak=0,followUps=0,pads=0,swaps=0
   for(const [station,flank] of locations)for(const direction of [-1,1]){
     const yaw=flank*.41*direction,forward=direction*car.length/2,right=flank*car.width/2
     const progress=station-forward*Math.cos(yaw)+right*Math.sin(yaw)
@@ -1042,12 +1086,27 @@ async function paddedHits(scene,path){
     followUps++;sim.rivals=[]
     sim.clock+=.85;scene.userData.update(sim)
     for(const {mesh,slot,base} of moving){mesh.getMatrixAt(slot,matrix);assert.ok(matrix.equals(base))}
+    const close=marks.map(mark=>mark.geometry),seen=new Set(close)
+    for(const offset of [145,350,145,0]){
+      scene.userData.update({...sim,x:sim.x+offset})
+      assert.ok(marks.some(mark=>mark.visible))
+      for(const [index,mark] of marks.entries()){
+        if(mark.geometry!==close[index]&&mark.visible)swaps++
+        if(!offset)assert.equal(mark.geometry,close[index])
+        seen.add(mark.geometry)
+      }
+    }
+    let released=0
+    for(const geometry of seen)geometry.addEventListener('dispose',()=>released++)
     sim.clock=0;sim.damage.contact=null;scene.userData.update(sim)
+    assert.equal(released,seen.size)
     assert.ok(marks.every(mark=>!mark.parent))
     patched+=marks.length;tests++
   }
   console.log(`${path.track.id} ${tests} oblique impacts, ${followUps} follow-ups, ${patched-pads} scuffed stacks and ${pads} scuffed pads, peak initial rebound travel ${(peak*1000).toFixed(1)} mm`)
   console.log(`${path.track.id} weathered wall texture anchor drift ${(drift*1000).toFixed(3)} mm`)
+  console.log(`${path.track.id} ${swaps} projected marks visible on simplified walls`)
+  assert.ok(swaps>0)
   assert.ok(drift<.0001)
   for(const offset of [130,260,0]){
     const index=Math.round((sim.progress-offset)/path.step),road=path.get(index)
@@ -1676,6 +1735,7 @@ async function brakeFrames(glen,laguna){
       await glenNet(detail,path,2)
       await glenTurnInCheck(detail,path,true)
       const lampDetail=await glenLampDetail(detail,path,2)
+      await glenSignals(detail,path,matrix,true)
       assert.equal(lamps.far,lampDetail.far)
       assert.ok(lamps.near<lampDetail.near)
       assert.deepEqual(await glenJoints(detail,path),posts)

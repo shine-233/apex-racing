@@ -66,7 +66,8 @@ export function sculpt({parent,car,paint,black,glass,silver,red,white,radius,low
   const builder=hasSpecialBody(car.id)?specialist[car.id]:coachwork
   builder(config)
   if(!low&&parent.userData.steeringWheel&&!parent.userData.helmet)streetDriver(config)
-  if(builder===gt3||builder===historicFormula)return
+  if(builder===gt3)return fitFenders(parent,car)
+  if(builder===historicFormula)return
   const fixed=car.base/2+(car.wheels?.[1]?.[2]??radius)+0.089
   const ends=[],bounds=new T.Box3(),box=new T.Box3()
   for(const mesh of parent.children.slice(first)){
@@ -85,10 +86,109 @@ export function sculpt({parent,car,paint,black,glass,silver,red,white,radius,low
   parent.userData.bonnet={...parent.userData.bonnet,fixed,forward,rear}
   parent.userData.rearWiper?.fit()
   fitOverhang(ends,fixed,forward,rear)
+  fitFenders(parent,car)
   parent.userData.cornerAero?.mount(parent.userData.bonnet)
   parent.userData.mountWing?.(fixed,rear)
   parent.userData.activeWing?.update(0,0)
 }
+
+function deckEdges(parent){
+  const shoulders=[[],[]],point=new T.Vector3()
+  for(const mesh of parent.children){
+    if(mesh.name!=='coach-deck'&&mesh.name!=='gt3-deck')continue
+    const {index,attributes:{position,normal}}=mesh.geometry,stride=index.array[2]-1
+    for(let col=0;col<stride;col++){
+      if(position.getX(col)!==0||Math.abs(normal.getX(col))>.36)continue
+      point.set(0,normal.getY(col),normal.getZ(col)).normalize()
+      normal.setXYZ(col,0,point.y,point.z)
+    }
+    mesh.updateMatrix()
+    if(mesh.userData.midDeck)continue
+    const matrix=new T.Matrix3().getNormalMatrix(mesh.matrix)
+    const inverse=matrix.clone().invert()
+    for(let col=position.count-stride;col<position.count;col++){
+      point.fromBufferAttribute(position,col).applyMatrix4(mesh.matrix)
+      const direction=new T.Vector3().fromBufferAttribute(normal,col).applyNormalMatrix(matrix)
+      shoulders[Number(point.x>0)].push({point:point.clone(),direction,normal,col,inverse})
+    }
+  }
+  for(const [side,points] of shoulders.entries()){
+    points.sort((left,right)=>left.point.z-right.point.z)
+    shoulders[side]=points.filter((entry,index)=>!index||entry.point.z>points[index-1].point.z)
+  }
+  return shoulders
+}
+
+function fitFenders(parent,car){
+  const shoulders=deckEdges(parent),reversed=[33,34,60,61].includes(car.id)
+  const point=new T.Vector3(),target=new T.Vector3(),back=new T.Matrix4()
+  for(const mesh of parent.children){
+    if(mesh.name!=='wheel-fender')continue
+    const {index,attributes:{position}}=mesh.geometry,stride=index.array[2]-1
+    const rim=reversed?0:position.count-stride,rows=position.count/stride-1
+    mesh.updateMatrix()
+    back.copy(mesh.matrix).invert()
+    const top=Array.from({length:stride},(_,col)=>new T.Vector3().fromBufferAttribute(position,rim+col).applyMatrix4(mesh.matrix))
+    const edge=shoulders[Number(top[0].x>0)]
+    const knots=edge.filter(({point})=>point.z>top[0].z&&point.z<top.at(-1).z)
+    const depths=[top[0].z]
+    const joints=[]
+    let cursor=1,previous=0
+    const anchor=(column,depth)=>{
+      for(let index=previous+1;index<column;index++){
+        const progress=(top[index].z-top[previous].z)/(top[column].z-top[previous].z)
+        depths[index]=depths[previous]+(depth-depths[previous])*progress
+      }
+      depths[column]=depth
+      previous=column
+    }
+    for(const [index,entry] of knots.entries()){
+      const knot=entry.point
+      const last=stride-1-(knots.length-index)
+      while(cursor<last&&top[cursor].z+top[cursor+1].z<2*knot.z)cursor++
+      joints.push({entry,index:rim+cursor})
+      anchor(cursor++,knot.z)
+    }
+    anchor(stride-1,top.at(-1).z)
+    const sections=[]
+    let segment=1
+    for(const [col,depth] of depths.entries()){
+      while(segment<edge.length-1&&edge[segment].point.z<depth)segment++
+      const start=edge[segment-1],end=edge[segment]
+      const ratio=(depth-start.point.z)/(end.point.z-start.point.z)
+      if(ratio!==0&&ratio!==1)sections.push({start,end,ratio,col})
+      target.lerpVectors(start.point,end.point,ratio).applyMatrix4(back)
+      target.sub(point.fromBufferAttribute(position,rim+col))
+      for(let row=0;row<rows*.44;row++){
+        const vertex=rim+col+(reversed?1:-1)*row*stride
+        point.fromBufferAttribute(position,vertex).addScaledVector(target,1-smooth(row/(rows*.44)))
+        position.setXYZ(vertex,point.x,point.y,point.z)
+      }
+    }
+    mesh.geometry.computeVertexNormals()
+    mesh.geometry.computeBoundingBox()
+    const normal=mesh.geometry.attributes.normal,matrix=new T.Matrix3().getNormalMatrix(mesh.matrix)
+    const inverse=matrix.clone().invert(),sign=reversed?1:-1
+    for(const {entry,index} of joints){
+      point.fromBufferAttribute(normal,index).applyNormalMatrix(matrix).multiplyScalar(sign)
+      const weight=smooth((point.dot(entry.direction)-.52)/.168)*.5
+      if(!weight)continue
+      target.lerpVectors(entry.direction,point,weight).normalize()
+      point.lerp(entry.direction,weight).applyNormalMatrix(inverse).multiplyScalar(sign)
+      normal.setXYZ(index,point.x,point.y,point.z)
+      entry.direction.copy(target)
+      target.applyNormalMatrix(entry.inverse)
+      entry.normal.setXYZ(entry.col,target.x,target.y,target.z)
+    }
+    for(const {start,end,ratio,col} of sections){
+      target.lerpVectors(start.direction,end.direction,ratio).applyNormalMatrix(inverse).multiplyScalar(sign)
+      point.fromBufferAttribute(normal,rim+col)
+      point.lerp(target,smooth((point.dot(target)-.623)/.169)).normalize()
+      normal.setXYZ(rim+col,point.x,point.y,point.z)
+    }
+  }
+}
+
 export function fitOverhang(geometries,fixed,forward,rear=1){
   const normal=new T.Vector3()
   for(const geometry of geometries){

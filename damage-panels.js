@@ -1,7 +1,7 @@
 import {Group,Mesh,MeshBasicMaterial,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,ShaderLib,Vector3,Color,Triangle} from 'three'
 import {deformation} from './crumple.js'
 import {vehicleFinish,finishMoisture,wetFinish,updateWetFinish} from './vehicle-finish.js'
-import {shelter} from './weather-cover.js'
+import {sampleKerb,shelter} from './weather-cover.js'
 import {gt3} from './gt3.js'
 import {nismo} from './nismo.js'
 import {collisionComposite,panelComposite} from './scrape.js'
@@ -318,12 +318,17 @@ export function checkScreenMesh(body,car,damage,renderer,firstOffset=-.46,second
 }
 
 export function checkLampSurface(body,car,low,damage,renderer){
-  const result={samples:0,misses:[],error:0}
+  const result={samples:0,misses:[],error:0,replayed:0}
   const point=new Vector3(),closest=new Vector3(),triangle=new Triangle()
   const normal=new Vector3(),basis=new Vector3(),phases=new Map()
-  const state={total:.95,front:.81,rear:.83,left:.57,right:.64,corners:[.9,.89,.87,.91],contact:{right:.28,forward:car.length*.38,paintRise:.035}}
+  const state={total:.95,front:.81,rear:.83,left:.57,right:.64,corners:[.9,.89,.87,.91],contact:{serial:1,right:.28,forward:car.length*.38,paintRise:.035}}
+  const initial={...state},frames=new Map()
+  function frame(shader){
+    const {uniforms}=shader
+    return JSON.stringify([uniforms.lampHits??uniforms.coverHits,uniforms.lampAcross??uniforms.coverAcross,uniforms.lampRise??uniforms.coverRise,uniforms.lampAngles??uniforms.coverAngles])
+  }
   for(const repeat of [false,true]){
-    if(repeat)Object.assign(state,{front:1,rear:1,left:.99,right:1,contact:{right:-.71,forward:-car.length*.41,paintRise:-.025}})
+    if(repeat)Object.assign(state,{front:1,rear:1,left:.99,right:1,contact:{serial:2,right:-.71,forward:-car.length*.41,paintRise:-.025}})
     damage.dent(state)
     const materials=new Set(body.children.map(mesh=>mesh.material).filter(material=>material&&(material.userData.lampCover||material.userData.headLight||material.userData.tailLight)))
     for(const material of materials){
@@ -344,6 +349,7 @@ export function checkLampSurface(body,car,low,damage,renderer){
       const angles=shader.uniforms.lampAngles?.value??shader.uniforms.coverAngles.value
       if(!repeat)phases.set(material,angles.clone())
       else if(!angles.equals(phases.get(material)))throw Error(car.name+' lamp crack rotated within the surface after a second impact')
+      if(repeat)frames.set(material,frame(shader))
       hits.forEach((hit,slot)=>{
         if(!hit.w)return
         result.samples++
@@ -371,7 +377,16 @@ export function checkLampSurface(body,car,low,damage,renderer){
     }
   }
   damage.restore()
+  damage.dent({...state,priorContacts:[initial]})
+  for(const [material,reference] of frames){
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader,renderer)
+    if(frame(shader)!==reference)throw Error(car.name+' lamp crack changed while processing impacts in a batch')
+    result.replayed+=(shader.uniforms.lampHits??shader.uniforms.coverHits).value.filter(anchor=>anchor.w).length
+  }
+  damage.restore()
   if(result.samples!==8)result.misses.push({low,samples:result.samples})
+  if(result.replayed!==4)result.misses.push({low,replayed:result.replayed})
   return result
 }
 
@@ -476,9 +491,48 @@ function panelRebound(car){
     if(!motion.y||!motion.z||motion.x||motion.w||rear.rimStrikePeak!==.94)throw Error('Rear left rim peak missing or reset retained rebound')
     rear.rimStrikePeak=0
   }
+  sim.clock=1;sim.resetSerial++
+  front.curbPeak=.91
+  sampleKerb(front,sim.clock)
+  front.curbPeak=0
+  rear.rimSoundClock=sim.clock;rear.rimSoundPeak=.94
+  rig.dent(damage,sim)
+  if(!motion.x||!motion.w||!motion.y||!motion.z)throw Error('Panel missed a frame peak already read by feedback')
+  sim.clock=1.01;sim.resetSerial++
+  rig.dent(damage,sim)
+  if(motion.lengthSq())throw Error('Frame peak survived a reset')
   if(position.version!==versions[0]||normal.version!==versions[1])throw Error('Panel motion reuploaded body geometry')
   rig.restore()
   if(motion.lengthSq())throw Error('Repaired panel retained vibration')
+  const first={front:.58,rear:0,left:0,right:0,total:.58,contact:{clock:1,serial:1,speed:13,forward:-depth,right:0}}
+  const second={...first,right:.64,total:.86,contact:{clock:1.01,serial:2,speed:10,forward:0,right:car.width*.5}}
+  const grouped={...second,priorContacts:[first]}
+  sim.speed=0
+  let baseline
+  for(const frequency of [60,120,240])for(const batch of [false,true]){
+    sim.clock=1
+    if(!batch)rig.dent(first,sim)
+    for(let tick=1;tick<=frequency/10;tick++){
+      sim.clock=1+tick/frequency
+      if(sim.clock<second.contact.clock)continue
+      rig.dent(batch?grouped:second,sim)
+    }
+    if(!motion.x||!motion.w||motion.y||motion.z)throw Error('Collision rebound affected the wrong panels')
+    if(baseline&&!motion.equals(baseline))throw Error('Collision rebound changed with frame rate or grouped contacts')
+    baseline=motion.clone()
+    rig.dent(grouped,sim)
+    if(!motion.equals(baseline))throw Error('Collision motion advanced on pause')
+    sim.clock+=.36
+    rig.dent(grouped,sim)
+    if(motion.lengthSq())throw Error('Collision motion did not settle')
+    rig.restore()
+  }
+  sim.clock=1.05
+  rig.dent(first,sim)
+  sim.resetSerial++;sim.clock=1.06
+  rig.dent(first,sim)
+  if(motion.lengthSq())throw Error('Collision vibration survived reset')
+  rig.restore()
   geometry.dispose();paint.dispose()
 }
 
@@ -580,6 +634,15 @@ function slidingPaint(car){
   if(axes[1].y!==-.26)throw Error('Rear scrape exceeded its slope limit')
   damage.restore()
   if(axes.some(axis=>axis.lengthSq()))throw Error('Paint directions survived repair')
+  for(const sign of [-1,1]){
+    state.contact={...contact,slideForward:12*sign}
+    damage.dent(state,sim)
+    const original=marks[3]
+    state.contact={...state.contact,slideUp:1.44}
+    damage.dent(state,sim)
+    if(marks[7]!==original||axes[7].y||Math.abs(axes[3].y+.12*sign)>1e-9)throw Error('Divergent paint transfers merged at their common origin')
+    damage.restore()
+  }
   geometry.dispose();material.dispose()
 }
 
@@ -858,6 +921,43 @@ function wallShelter(car){
   geometry.dispose();material.dispose()
 }
 
+function cornerAdhesion(car){
+  const body=new Group(),paint=new MeshPhysicalMaterial(),half=car.width*.5,front=car.length*.5
+  const geometry=surface(body,paint,[half,.3,0,half,.48,.05,half,.31,.25])
+  const sim={settings:{damage:true,wet:true},progress:1575,road:{yaw:0},path:{track:{id:'MC',length:3337}},speed:0}
+  const damage=deformation(body,car)
+  for(const heading of [0,Math.PI])for(const rival of [null,{distance:1575,side:0,heading,speed:0}]){
+    sim.yaw=heading;sim.clock=0
+    damage.dent({total:0},sim,rival)
+    sim.clock=3.8
+    for(const side of [-1,1]){
+      const rubber={pressure:1,radius:.35,height:.36,forward:front*.43*side}
+      const contact={right:half*side,forward:front*side,speed:8,slideForward:0,slideRight:9,paintColor:0x1548ff,rubber}
+      damage.dent({total:.81,rear:.6,front:.6,contact},sim,rival)
+    }
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    paint.onBeforeCompile(shader)
+    const marks=shader.uniforms.transferStreaks.value,prints=shader.uniforms.tyrePrints.value
+    if(!marks[0].w||!marks[1].w||(marks[0].w-marks[1].w)*Math.cos(heading)<=0)throw Error('Paint adhesion ignored corner shelter')
+    if(!prints[0].w||!prints[1].w||(prints[1].w-prints[0].w)*Math.cos(heading)<=0)throw Error('Rubber adhesion ignored corner shelter')
+    const contact={right:half,forward:front,speed:8,slideForward:0,slideRight:9,paintColor:0x1548ff}
+    const state={total:.6,front:.6,contact}
+    sim.settings.damage=false
+    damage.dent(state,sim,rival)
+    if(marks[0].w||marks[1].w||prints[0].w||prints[1].w)throw Error('Disabling damage left wet transfer marks')
+    sim.clock=0;sim.settings.damage=true
+    damage.dent(state,sim,rival)
+    if(Math.abs(marks[0].w-.56)>1e-9)throw Error('New session retained dry patches from the previous run')
+    sim.settings.wet=false
+    state.contact={...contact}
+    damage.dent(state,sim,rival)
+    if(Math.abs(marks[0].w-.94)>1e-9)throw Error('Dry session retained a rain film')
+    sim.settings.wet=true
+    damage.restore()
+  }
+  geometry.dispose();paint.dispose()
+}
+
 function washDirection(car){
   const body=new Group(),material=new MeshPhysicalMaterial(),side=car.width*.5
   const geometry=surface(body,material,[side,.3,0,side,.48,.05,side,.31,.25])
@@ -1084,7 +1184,7 @@ function lampSpray(car){
       const finalCorners=firstCorners.slice()
       finalCorners[end+1-first]=.97
       const initial={...amount,contact:contact(first),corners:firstCorners}
-      const final={...amount,contact:contact(1-first),corners:finalCorners}
+      const final={...amount,front:.79,rear:.69,total:.96,contact:contact(1-first),corners:finalCorners}
       function impacts(grouped){
         if(!grouped)damage.dent(initial)
         damage.dent(grouped?{...final,priorContacts:[initial]}:final)
@@ -1094,11 +1194,16 @@ function lampSpray(car){
         const uniform=shader.uniforms.coverHits??shader.uniforms.lampHits
         const start=covered?end:0
         const results=uniform.value.slice(start,start+2).map(value=>value.clone())
+        const axes=shader.uniforms.coverAcross??shader.uniforms.lampAcross
+        const phases=shader.uniforms.coverAngles??shader.uniforms.lampAngles
+        const basis=axes.value.slice(start,start+2).map(value=>value.clone())
+        const angles=phases.value.toArray().slice(start,start+2)
         damage.restore()
-        return results
+        return {results,basis,angles}
       }
       const single=impacts(false),grouped=impacts(true)
-      if(single.some((point,index)=>!point.w||!point.equals(grouped[index])))throw Error('Lamp fracture bound to the wrong impact in a batch')
+      if(single.results.some((point,index)=>!point.w||!point.equals(grouped.results[index])))throw Error('Lamp fracture bound to the wrong impact in a batch')
+      if(single.basis.some((vector,index)=>!vector.equals(grouped.basis[index])||single.angles[index]!==grouped.angles[index]))throw Error('Lamp fracture rotated in a batch')
     }
     for(const end of [0,2])for(const side of [-1,1]){
       const forward=end?-front:front,right=.65*side
@@ -1130,13 +1235,14 @@ function lampSpray(car){
 function groupedGlazing(car){
   if(car.type==='F')return
   const body=new Group(),material=new MeshStandardMaterial(),points=[]
-  const height=car.height*.72,offset=car.width*.12
+  const height=car.height*.72,offset=car.width*.16
   for(const sign of [-1,1])for(const side of [-1,0,1]){
     const east=offset*side*.78,depth=car.length*.18*sign
     points.push(east,height,depth,east+.012,height,depth,east,height+.013,depth+.019)
   }
   const geometry=surface(body,material,points),damage=deformation(body,car)
   body.userData.glazing=material
+  body.userData.wipers={sample:(target,across,rise)=>target.set(across*car.width*.32,height+(rise-.5)*.26,-car.length*.18+(rise-.5)*.38)}
   for(const direction of [-1,1])for(const side of [-1,1]){
     const face=direction>0?'front':'rear',slot=direction>0?0:1
     const event=(total,serial)=>({front:0,rear:0,left:0,right:0,[face]:total,total,contact:{serial,forward:direction*car.length*.5,right:offset*side*(serial===1?1:-1)}})
@@ -1153,6 +1259,33 @@ function groupedGlazing(car){
     const point=fracture(false)
     if(point.x*side<offset*.7||!point.w||!point.equals(fracture(true)))throw Error('Grouped contact moved the first glass crack')
     if(Math.abs(point.w-(car.id===15?.42:1))>1e-8)throw Error('Window damage ignored hard-coated polycarbonate')
+    const second=event(.609,2),third=event(.612,3)
+    third.contact.right=second.contact.right
+    damage.dent(initial)
+    damage.dent(second)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const fracturePoints=shader.uniforms.glassBreaks.value
+    if(fracturePoints[slot+4].w)throw Error('Secondary fracture appeared before the second dent reached threshold')
+    const version=geometry.attributes.position.version
+    damage.dent(third)
+    if(!(fracturePoints[slot+4].w>0&&fracturePoints[slot+4].x*side<0))throw Error('Secondary fracture missed a sub-percent impact')
+    if(version!==geometry.attributes.position.version)throw Error('Sub-percent secondary fracture reuploaded the pane')
+    if(!slot){
+      const projected=third.windshieldHits
+      if(projected?.length!==2||projected[1].strain!==fracturePoints[4].w||projected[1].across*side>=0)throw Error('Delayed cockpit fracture after a sub-percent impact')
+      if(initial.windshieldHits||second.windshieldHits)throw Error('Stale projection retained by a past contact')
+      const baseline=JSON.stringify(projected)
+      for(const consumed of [0,1,2]){
+        damage.restore()
+        const grouped={...third,priorContacts:[initial,second]}
+        if(consumed>0)damage.dent(initial)
+        if(consumed>1)damage.dent(second)
+        damage.dent(grouped)
+        if(JSON.stringify(grouped.windshieldHits)!==baseline)throw Error('Grouped contacts changed the cockpit fracture after '+consumed+' earlier hits')
+      }
+    }
+    damage.restore()
   }
   geometry.dispose();material.dispose()
 }
@@ -1274,6 +1407,25 @@ function meetingHeight(car){
   path.get=index=>({y:index>0?index*.22:0,bank:0})
   const crest=contactPlane(path,car,{station:0,side:0,heading:0},1,0,0)
   if(Math.abs(crest-.11*car.base*.25)>1e-9)throw Error('Contact point missed a change of grade between axles')
+  for(const sign of [-1,1])for(const heading of [-2.79,-.16,0,.37,1.51]){
+    const height=station=>3.8+.034*station+sign*.063*Math.abs(station)
+    const bank=station=>sign*.14-.008*station
+    path.get=index=>({y:height(index*path.step),bank:bank(index*path.step)})
+    const pose={station:shift,side,heading},slopes={}
+    const center=contactPlane(path,car,pose,scale,0,0,slopes)
+    const normal=Math.hypot(1,slopes.grade,slopes.bank)
+    for(const axle of [-1,1])for(const wheel of [-1,1]){
+      const front=axle>0,forward=axle*car.base*.5
+      const offset=wheel*(car.wheels?.[front?0:1]?.[0]??car.width*.83)*.5
+      const along=forward*Math.cos(heading)-offset*Math.sin(heading)
+      const across=forward*Math.sin(heading)+offset*Math.cos(heading)
+      const station=pose.station+along/scale
+      const road=height(station)-(pose.side+across)*bank(station)
+      const plane=center+along*slopes.grade+across*slopes.bank
+      const corrected=plane+normal*slopes.deckTwist*offset*axle
+      if(Math.abs(corrected-road)>1e-9)throw Error('Wheel deck correction diverged at a banked crest')
+    }
+  }
 }
 
 function stackedContacts(car){
@@ -1412,6 +1564,32 @@ function barrierLayers(car){
     strike(offset-.005,840)
     if(primary.z!==previous||secondary.z<=previous||!(lower.w<upper.w))throw Error('Fresh impact changed the older wall scrape')
     damage.restore()
+    const span=face<2?half:depth
+    const scrape=(fraction,speed)=>{
+      const pose={heave:0,wallStation:fraction===0?2568:840,side:1}
+      state.contact={wall:true,right:face<2?span*fraction:right,forward:face<2?forward:-span*fraction,pose,speed,slideForward:5,slideRight:5,normalForward,normalRight}
+      damage.dent(state,sim)
+    }
+    scrape(-.82,9);scrape(.82,7)
+    const first=primary.clone(),second=secondary.clone()
+    if(!first.z||!second.z||first.y>=second.x)throw Error('Separated scrapes joined prematurely')
+    scrape(0,2.2)
+    if(!primary.equals(first)||!secondary.equals(second))throw Error('Weak third scrape displaced a strong trace')
+    scrape(0,10)
+    if(!primary.equals(first)||secondary.x>=0||secondary.y<=0||secondary.y>=second.x)throw Error('Third scrape joined isolated wall marks')
+    damage.restore()
+    scrape(-.82,9);scrape(.82,7)
+    for(let step=0;step<5;step++){
+      sim.clock+=.25
+      scrape(0,4)
+    }
+    if(!secondary.equals(second))throw Error('Isolated light touches accumulated into a new wall scrape')
+    for(let step=0;step<4;step++){
+      sim.clock+=1/120
+      scrape(0,4)
+    }
+    if(!primary.equals(first)||secondary.x>=0||secondary.y<=0||secondary.y>=second.x)throw Error('Repeated light contacts failed to form a new wall scrape')
+    damage.restore()
   }
   geometry.dispose();paint.dispose()
 }
@@ -1520,6 +1698,7 @@ export function checkPanels(car){
   timedAdhesion(car)
   timedRinsing(car)
   wallShelter(car)
+  cornerAdhesion(car)
   washDirection(car)
   rivalFinish(car)
   sprayLocation(car)

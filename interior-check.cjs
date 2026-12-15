@@ -216,6 +216,19 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       if(copied!==2)throw Error('Refraction copies during resize')
       renderer.render(scene,view)
       if(uniforms.backgroundFrame.value?.image.width!==innerWidth)throw Error('Refraction did not return after resize')
+      const previousFrame=uniforms.backgroundFrame.value
+      let disposed=0
+      previousFrame.addEventListener('dispose',()=>disposed++)
+      sampleSize.set(900,508);cabin.update(sim);film.onBeforeRender(resize,scene,view)
+      if(disposed!==1||uniforms.backgroundFrame.value||uniforms.refraction.value||copied!==2)throw Error('Duplicate update retained stale refraction')
+      sampleSize.set(844,390);cabin.update(sim,undefined,true);film.onBeforeRender(resize,scene,view)
+      const pausedFrame=uniforms.backgroundFrame.value
+      if(pausedFrame?.image.width!==844||pausedFrame.image.height!==390||!uniforms.refraction.value||copied!==3)throw Error('No refraction on paused resize')
+      pausedFrame.addEventListener('dispose',()=>disposed++)
+      sampleSize.set(640,360);film.onBeforeRender(resize,scene,view)
+      if(disposed!==2||uniforms.backgroundFrame.value?.image.width!==640||copied!==4)throw Error('Paused resize retained old frame')
+      cabin.update(sim);sampleSize.set(720,405);film.onBeforeRender(resize,scene,view)
+      if(uniforms.backgroundFrame.value||uniforms.refraction.value||copied!==4)throw Error('Resize debounce lost after resume')
       sim.settings.wet=false;cabin.update(sim)
       if(film.visible||uniforms.backgroundFrame.value)throw Error('Spray film reset')
       sim.settings.wet=true;sim.rivals=[]
@@ -1292,10 +1305,14 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
       const single=['P','C'].includes(sim.car.type)||[0,23].includes(sim.car.id)
       const hasFrit=!'PGCR'.includes(sim.car.type)
+      cabin.updateWipers(sim,true)
+      const shape=cabin.root.getObjectByName('windshield-droplets').userData.screenShape
+      if(sim.windscreenShape!==shape)throw Error('Detached wet audio shape on '+sim.car.name)
       if(sim.car.type==='F'||!bonnet?.screenSample)return
       const pane=cabin.root.getObjectByName('windscreen-plane')
       const lower=bonnet.screenSample(0.68,0.16),upper=bonnet.screenSample(0.68,0.84)
       const angle=Math.atan2(upper[2]-lower[2],upper[1]-lower[1])
+      if(!shape?.normal||shape.normal.x!==0||Math.abs(shape.normal.y-Math.sin(angle))>1e-6||Math.abs(shape.normal.z+Math.cos(angle))>1e-6)throw Error('Wrong exterior windscreen normal on '+sim.car.name)
       if(!pane||Math.abs(pane.rotation.x-angle)>1e-6||angle<=0||angle>=Math.PI/2)throw Error('Windscreen inclination on '+sim.car.name)
       const band=pane.getObjectByName('windscreen-frit'),drops=pane.getObjectByName('windshield-droplets'),sheet=pane.getObjectByName('windshield-spray')
       if(!drops||!sheet||hasFrit&&band?.material.map.image.height!==224||!pane.getObjectByName('wiper-0')||Boolean(pane.getObjectByName('wiper-1'))===single)throw Error('Separated glass layers on '+sim.car.name)
@@ -1757,6 +1774,11 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           if(!(sample(0.01)<0.036&&sample(-0.01)<0.036))throw Error('GT40 split spoke frame')
         }
         if(!(depth(0,0)<0.016&&depth(0.055,0)<0.019&&depth(0.055,0)>depth(0,0)))throw Error('GT40 hub padding')
+        for(let sample=0;sample<12;sample++){
+          const angle=Math.PI*(sample*7+0.5)/42
+          const inset=radius=>depth(radius*Math.cos(angle),radius*Math.sin(angle))
+          if(!(inset(0.06)>inset(0.0589)+0.0004&&inset(0.06)>inset(0.0612)+0.00025))throw Error('GT40 steering pad channel '+sample)
+        }
         const fuseboard=steering.parent.getObjectByName('gt40-fuseboard')
         const outlet=steering.parent.getObjectByName('gt40-vent')
         if(!outlet||outlet.children.length!==4||outlet.rotation.y>=0)throw Error('GT40 side vent')
@@ -2025,7 +2047,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const pointer=cluster.getObjectByName('gauge-0').children[0].material
       const shader={...T.ShaderLib.basic,uniforms:{}}
       dial.material.onBeforeCompile(shader)
-      const {dialShadow,dialAxes,tachProfile}=shader.uniforms
+      const {dialShadow,dialAxes,tachProfile,dialLamps}=shader.uniforms
       const tach=cluster.getObjectByName('gauge-0'),peak=cluster.getObjectByName('peak-rpm')
       const blade=tach.children[0].geometry,profile=tachProfile.value
       blade.computeBoundingBox()
@@ -2055,6 +2077,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         Object.assign(street,{clock:sim.clock+1,rev:0.28,speed:35,rivals:[]})
         aim(3,4,5)
         const day=advance(1300,0),needle=pointer.color.clone(),shadow=dialShadow.value
+        const dayLamp=car.type==='C'&&street.settings.wet?0.12:0
+        if(Math.abs(dialLamps.value-dayLamp)>1e-7)throw Error('Daylight instrument lamps on '+car.name)
         const sky=screenSky.value.b
         if(!(screenSun.value.w>0&&sky>0))throw Error('Unlit dial cover on '+car.name)
         if(shadow.w!==count||Math.abs(shadow.x+0.00138)>1e-7||Math.abs(shadow.y+0.00184)>1e-7||Math.abs(shadow.z-(sim.settings.wet?0.0784:0.49))>1e-6)throw Error('Dial shadow offset on '+car.name)
@@ -2066,12 +2090,17 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           if(peak.rotation.z!==retained||Math.abs(peak.rotation.z-tach.rotation.z)<0.6)throw Error('917 retained needle shadow during lift')
         }
         const entry=advance(1695,1/30)
+        const lit=dialLamps.value
+        if(car.type==='C'&&!(lit>dayLamp&&lit<1))throw Error('Instrument lamp transition on '+car.name)
         if(screenSun.value.w!==0||screenSky.value.b>=sky*0.15)throw Error('Exterior dial glare inside tunnel on '+car.name)
         if(shadow.z!==0||entry.r>=day.r*0.75||!entry.equals(advance(1695,0)))throw Error('Tunnel dial entry on '+car.name)
+        if(lit!==dialLamps.value)throw Error('Instrument lights changed on pause on '+car.name)
         let inside
         for(let step=0;step<12;step++)inside=advance(1695,0.2)
+        if(Math.abs(dialLamps.value-Number(car.type==='C'))>1e-6)throw Error('Tunnel instrument lamp level on '+car.name)
         if(inside.r<entry.r+0.09||inside.b>inside.r*0.8||Math.abs(pointer.color.r/needle.r-inside.r/day.r)>1e-7)throw Error('Tunnel dial adaptation on '+car.name)
         for(let step=0;step<8;step++)advance(1840,0.2)
+        if(Math.abs(dialLamps.value-dayLamp)>1e-6)throw Error('Instrument lamp recovery on '+car.name)
         if(Math.abs(dial.material.color.b-day.b)>0.001||Math.abs(pointer.color.r-needle.r)>0.001||shadow.z<=0)throw Error('Tunnel dial exit on '+car.name)
         aim(3,4,-5);advance(1910,1/30)
         if(shadow.z!==0)throw Error('Backlit dial shadow on '+car.name)
@@ -2082,6 +2111,13 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
     }
     function checkClassicSwitches(cabin,sim,car,model){
+      cabin.root.updateWorldMatrix(true,true)
+      const trim=cabin.root.children.filter(mesh=>mesh.isMesh&&!mesh.material.transparent)
+      const normal=new T.Vector3(0,1,0).transformDirection(cabin.root.matrixWorld)
+      for(const depth of [-0.53,-0.425,-0.28,-0.12])for(let column=0;column<=16;column++){
+        const origin=cabin.root.localToWorld(new T.Vector3(-0.54+column*0.054,0.07,depth))
+        if(!new T.Raycaster(origin,normal,0.05,0.25).intersectObjects(trim).length)throw Error('Missing headliner on '+car.name+' at '+depth+' column '+column)
+      }
       const street=new Drive(route(tracks.find(track=>track.id==='MC')),car,{assist:true,wet:false})
       const pointers=model?.body.userData.pointers
       if(model&&pointers?.length!==classicGaugeLayout[car.id].length)throw Error('Exterior dial count on '+car.name)
@@ -2805,15 +2841,20 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         renderer.readRenderTargetPixels(frame,0,0,128,54,pixels)
         return pixels
       }
-      const originalSteer=sim.steer
+      const originalSteer=sim.steer,wheel=cabin.root.getObjectByName('steering-wheel')
+      const initialAngle=wheel.rotation.z
       renderer.setRenderTarget(frame)
       const straight=drawCockpit()
       sim.steer=originalSteer+(originalSteer>0?-0.063:0.063);cabin.update(sim,opponents)
+      const change=Math.abs(initialAngle-wheel.rotation.z)
       const turned=drawCockpit()
       sim.steer=originalSteer;cabin.update(sim,opponents)
       renderer.setRenderTarget(null);frame.dispose()
+      if(!(change>0.01)||Math.abs(wheel.rotation.z-initialAngle)>1e-7)throw Error('Steering angle did not respond and reset on '+car.name)
       let movement=0
-      for(let index=0;index<straight.length;index+=4)if(Math.abs(straight[index]-turned[index])>15)movement++
+      for(let index=0;index<straight.length;index+=4){
+        for(let channel=index;channel<index+3;channel++)if(Math.abs(straight[channel]-turned[channel])>15){movement++;break}
+      }
       if(movement<24)throw Error('Steering did not move cockpit pixels on '+car.name)
       const display=cabin.root.getObjectByName('rear-traffic')
       if(display&&!rolling&&!display.visible)throw Error('No rivals shown at the start')

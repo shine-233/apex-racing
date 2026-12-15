@@ -57,7 +57,7 @@ function mapDescription(canvas,map,game,finishStatus,next,reference,interrupted,
   map.movement=movement
   map.field=field
   const rank=uncertain?'，已完赛，名次待确认':position?`，完赛第 ${position} 名，共 ${game.rivals.length+1} 辆车`:''
-  const counts=field?'，'+field:pending?`，${pending} 人未冲线`:''
+  const counts=field?'，'+field:pending?`，${pending} 名对手未冲线`:''
   const result=rank+(movement?'，'+movement:'')+(first?'，'+first:'')+(decision?`，${decision}`:'')+counts+(groups?'，'+groups:'')+(leaders?'，'+leaders:'')
   const sampling=reference?`分段参考第 ${reference} 圈`:'正在采集分段用时，整圈有效且三段齐全后建立参考'
   const restart=reference?`下圈沿用第 ${reference} 圈分段参考`:'下圈重新采集三段用时'
@@ -482,9 +482,14 @@ function finishRoad(path,distance,road){
   const start=path.get(index),end=path.get(index+1)
   if(!start||!end)return road
   const east=end.x-start.x,south=end.z-start.z
+  const acrossX=start.rx+(end.rx-start.rx)*fraction,acrossZ=start.rz+(end.rz-start.rz)*fraction
+  const across=Math.hypot(acrossX,acrossZ)
+  const x=start.x+east*fraction,z=start.z+south*fraction
+  if(!Number.isFinite(x)||!Number.isFinite(z))return road
+  if(Number.isFinite(across)&&across>1e-6)return {x,z,rx:acrossX/across,rz:acrossZ/across}
   const norm=Math.hypot(east,south)
   if(!norm)return road
-  return {x:start.x+east*fraction,z:start.z+south*fraction,rx:-south/norm,rz:east/norm}
+  return {x,z,rx:-south/norm,rz:east/norm}
 }
 
 function finishBearing(game,player,rival,east,south,crossing,time,finish,gap){
@@ -992,9 +997,10 @@ export function drawMap(canvas,track,light=false,game=null){
   const speeds=feedback&&!(splitDistance>0&&splitDistance<=180)&&(practiceStatus||!interrupted)?feedback:''
   const finished=game.finished&&game.settings.race
   const playerPose=finished?raceFinishPose(game,-1):game
-  const finish=finished&&Number.isFinite(playerPose.side)?finishRoad(game.path,3*track.length):null
-  const playerEast=finish?finish.x+finish.rx*playerPose.side:game.x
-  const playerSouth=finish?finish.z+finish.rz*playerPose.side:game.z
+  const finish=finished?finishRoad(game.path,3*track.length):null
+  const playerSide=Number.isFinite(playerPose.side)?playerPose.side:0
+  const playerEast=finish?finish.x+finish.rx*playerSide:game.x
+  const playerSouth=finish?finish.z+finish.rz*playerSide:game.z
   const playerX=mapX(playerEast),playerY=mapY(playerSouth)
   const separation=(playerX-startX)**2+(playerY-startY)**2
   if(showGoal)prepareGoal(goal,playerX,playerY,displayScale)
@@ -1057,6 +1063,12 @@ export function drawMap(canvas,track,light=false,game=null){
       if(marker.uncertain)unconfirmed=true
     }
     const pose=finished?raceFinishPose(game,index):rival
+    const time=marker.shape==='ring'?raceFinishTime(game,index):undefined
+    if(finished&&time!=null&&time===game.clock&&(!Number.isFinite(pose?.side)||!Number.isFinite(playerPose.side))){
+      tiedMarker=marker
+      tiedCount++
+      continue
+    }
     if(!Number.isFinite(pose?.side))continue
     const road=rival?.road,{side}=pose
     const distance=finished?raceFinishDistance(game,index):rival.distance
@@ -1105,7 +1117,6 @@ export function drawMap(canvas,track,light=false,game=null){
     }else if(!separate&&caution&&stalled&&!marker.uncertain){
       marker=highlighted(marker,yellowFlag)
     }
-    const time=marker.shape==='ring'?raceFinishTime(game,index):undefined
     const crossing=game.finished&&time!=null&&(pose.crossing??(rival.previousDistance<3*track.length&&rival.distance>=3*track.length))
     if(direct&&!marker.outline)marker=directMarker(marker)
     const layer=traffic[crossing||marker.outline?4:direct?3:separate?0:marker.layer]
@@ -1173,7 +1184,7 @@ export function drawMap(canvas,track,light=false,game=null){
   const cluster=crowded?`近车 ${nearCount} 辆`:''
   const nearbyLabel=cluster+(cluster&&nearestDirection!=='近车'?` · 最近在${nearestDirection}`:'')
   if(cluster&&nearCount>leftCount+rightCount)hazardLabel=hazardLabel?`${hazardLabel} · ${cluster}`:nearbyLabel
-  const leaders=completed?`${completed} 人已冲线`+(unconfirmed?' · 部分成绩待确认':''):unconfirmed?'部分成绩待确认':''
+  const leaders=completed?`${completed} 名对手已冲线`+(unconfirmed?' · 部分成绩待确认':''):unconfirmed?'部分成绩待确认':''
   const remainingRace=completed&&!finished?raceDistanceLeft(game):''
   const raceProgress=remainingRace?`${leaders} · ${remainingRace}`:leaders
   const passing=passingDriver>0
@@ -1234,7 +1245,7 @@ export function drawMap(canvas,track,light=false,game=null){
   if(game.finished&&game.settings.race){
     const {position:rank,pending,groups,pursuit,compactPursuit,lapPursuit,uncertain,unknown,decision,compactDecision,first,movement}=finishStatus
     const status=uncertain?'已完赛 · 名次待确认':Number.isSafeInteger(rank)&&rank>0&&rank<=game.rivals.length+1?`完赛 P${rank} / ${game.rivals.length+1}`:'已完赛'
-    const remaining=pending?` · ${pending} 人未冲线`:''
+    const remaining=pending?` · ${pending} 名对手未冲线`:''
     const room=width-rowHeight-12
     const combinedGap=decision&&first?`${decision} · ${first}`:''
     const extra=combinedGap&&labelFits(ctx,stacked?combinedGap:status+' · '+combinedGap,stacked?width:room,rowHeight)?combinedGap:decision||first||movement||(unknown?`${unknown} 人记录待确认`:'')
@@ -1265,12 +1276,12 @@ export function drawMap(canvas,track,light=false,game=null){
       }else mapLabel(ctx,0,width,place,'#fff',rowHeight)
     }else flagLabel(ctx,0,width,line,rowHeight)
     if(stacked&&(extra||pending&&!count||breakdown)){
-      const summary=extra||(!count?`${pending} 人未冲线`:'')
-      const detail=[summary,unknown&&pending&&!count&&`${pending} 人未冲线`,traffic,pending>1&&pursuit&&`你冲线时${pursuit}`].filter(Boolean).join(' · ')
+      const summary=extra||(!count?`${pending} 名对手未冲线`:'')
+      const detail=[summary,unknown&&pending&&!count&&`${pending} 名对手未冲线`,traffic,pending>1&&pursuit&&`你冲线时${pursuit}`].filter(Boolean).join(' · ')
       const concise=compactDecision&&!labelFits(ctx,summary,width,rowHeight)?compactDecision:summary
       const laps=lapPursuit&&concise?`${concise} · ${lapPursuit}`:lapPursuit
       const gap=compactPursuit&&concise?`${concise} · ${compactPursuit}`:compactPursuit
-      const short=laps&&labelFits(ctx,laps,width,rowHeight)?laps:gap&&labelFits(ctx,gap,width,rowHeight)?gap:concise||breakdown||`${pending} 人未冲线`
+      const short=laps&&labelFits(ctx,laps,width,rowHeight)?laps:gap&&labelFits(ctx,gap,width,rowHeight)?gap:concise||breakdown||`${pending} 名对手未冲线`
       mapLabel(ctx,0,width,detail,'#fff',rowHeight,rowHeight,short)
     }
   }else if(exit){

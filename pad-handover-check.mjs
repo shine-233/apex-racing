@@ -21,7 +21,7 @@ const environment={window:events,document:page,navigator:{getGamepads:()=>pads},
   localStorage:{getItem:key=>key==='apex5.pad.slot2.Custom racer'?JSON.stringify({steer:'i0'}):null}}
 const originals=new Map()
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
-const disconnect=gamepad=>events.dispatchEvent(Object.assign(new Event('gamepaddisconnected'),{gamepad}))
+const disconnect=gamepad=>window.dispatchEvent(Object.assign(new Event('gamepaddisconnected'),{gamepad}))
 const neutral={steer:0,throttle:0,brake:0,hand:false}
 function hold(pad,held){
   pad.axes[0]=Number(held)
@@ -262,6 +262,96 @@ try{
     assert.deepEqual(sent,[29,'stop',29],`${mode} discarded a fresh ${side} mirror contact`)
   }
   console.log('Eight mirror handovers stopped the previous signal and preserved a fresh strike')
+  nodes.hud={hidden:false}
+  pads.splice(0,pads.length,controller(0,'main'),controller(1,'pedals'))
+  const racing=await import('./controls.js?pedalHandover')
+  const sample=(field,steps)=>{
+    now+=2
+    const input=racing.poll(()=>{},undefined,steps)
+    const value=input[field]
+    if(steps)racing.keys.consumeHandbrake(input)
+    return value
+  }
+  sample('throttle',1)
+  for(const [field,index] of [['throttle',7],['brake',6]])for(const paired of [false,true]){
+    assert(racing.pairPedals(paired?1:-1))
+    const pedal=pads[Number(paired)].buttons[index]
+    assert.equal(sample(field,1),0)
+    pedal.value=0.61
+    assert.equal(sample(field,0),0.61)
+    assert.equal(racing.keys.pedalSample?.value,0.61)
+    assert(racing.pairPedals(paired?-1:1))
+    assert(racing.pairPedals(paired?1:-1))
+    pedal.value=0
+    assert.equal(sample(field,1),0,`${field} stale after re-pairing`)
+    pedal.value=0.76
+    assert.equal(sample(field,1),0.76)
+    racing.keys.clearForPause();racing.keys.resumeDriving()
+    assert.equal(sample(field,0),0.76)
+    pedal.value=0
+    assert.equal(sample(field,1),0,`${field} held across pause was counted twice`)
+    racing.keys.clearForPause();racing.keys.resumeDriving()
+    pedal.value=0.58
+    assert.equal(sample(field,0),0.58)
+    pedal.value=0
+    assert.equal(sample(field,1),0.58,`${field} new tap after resume was ignored`)
+    assert.equal(sample(field,1),0)
+  }
+  console.log('Pending pedal taps do not cross pairing changes or repeat held inputs after resume')
+  for(const [field,index] of [['throttle',7],['brake',6]])for(const paired of [false,true]){
+    for(const [rest,full] of [[0,1],[0.92,0.08]])for(const expo of [1,2]){
+      const label=`${field} ${paired?'paired':'main'} ${rest} to ${full} exponent ${expo}`
+      const source=Number(paired),dead=0.1
+      const profile={[field]:'b'+index,[field+'Range']:{rest,full},[field+'Dead']:dead,[field+'Expo']:expo}
+      const raw=position=>rest+(full-rest)*(dead+(1-dead)*position)
+      const create=()=>{
+        const device=controller(source,'trigger')
+        device.id='Calibrated trigger'
+        device.buttons[index].value=rest
+        return device
+      }
+      pads.length=0
+      if(paired)pads.push(controller(0,'wheel'))
+      pads[source]=create()
+      localStorage.getItem=key=>key==='apex5.pad.Calibrated trigger'?JSON.stringify(profile):null
+      Object.defineProperty(globalThis,'window',{value:new EventTarget(),configurable:true})
+      Object.defineProperty(globalThis,'document',{value:Object.assign(new EventTarget(),{hidden:false,getElementById:page.getElementById}),configurable:true})
+      const session=await import(`./controls.js?reconnect=${encodeURIComponent(label)}`)
+      const actions=[]
+      const read=(value,steps=1)=>{
+        now+=2
+        if(pads[source])pads[source].buttons[index].value=value
+        const input=session.poll(action=>actions.push(action),undefined,steps)
+        const result=input[field]
+        if(steps)session.keys.consumeHandbrake(input)
+        return result
+      }
+      read(rest)
+      if(paired)assert(session.pairPedals(source),label)
+      read(rest)
+      assert.equal(read(full,0),1,label)
+      assert.equal(session.keys.pedalSample?.value,1,label)
+      pads[source].connected=false
+      disconnect(pads[source]);pads[source]=null
+      assert.equal(read(),0,label)
+      assert.equal(session.keys.pedalSample,null,label)
+      assert.deepEqual(actions,['lost'],label)
+      pads[source]=create()
+      assert.equal(read(full),0,label)
+      if(paired)assert(session.pairPedals(source),label)
+      assert.equal(read(raw(0.03)),0,label)
+      assert.equal(read(full),0,`${label} unlocked at exactly 3%`)
+      assert.equal(read(raw(0.029999)),0,label)
+      assert.equal(read(full),1,label)
+      assert.equal(read(raw(0)),0,`${label} dead zone`)
+      read(raw(0.03**(1/expo)),0)
+      assert.equal(read(rest),0.03,`${label} tap at exactly 3%`)
+      assert.equal(read(rest),0,label)
+      read(raw(0.029999**(1/expo)),0)
+      assert.equal(read(rest),0,`${label} tap below 3%`)
+    }
+  }
+  console.log('16 primary and split trigger reconnects discard taps, enforce strict 3% release and preserve calibrated thresholds')
 }finally{
   for(const [name,descriptor] of originals){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

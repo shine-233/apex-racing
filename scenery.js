@@ -2,7 +2,7 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {cityFacade,facade,generator,signMap,spectators} from './materials.js'
 import {garageFacade,paddock} from './paddock.js'
-import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,raineyOaks} from './woodland.js'
+import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,crestOaks,raineyOaks,tenthOak} from './woodland.js'
 import {waterfront} from './waterfront.js'
 import {sakhirTower,foroSolSections,monzaTower} from './landmarks.js'
 import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance,glenCrown,glenPost} from './surface.js'
@@ -1653,6 +1653,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   if(clearance)scene.userData.woodlandClearance=clearance
   const zero=new T.Vector3(),axis=new T.Vector3(0,1,0),scale=new T.Vector3()
   const matrix=new T.Matrix4(),qWorld=new T.Quaternion(),qLocal=new T.Quaternion()
+  let canopyShadeCount=0
   function piece(geo,mat,point,east,height,forward,width,up,depth,color,rotY=0,rotZ=0,rotX=0,casts=false){
     const [worldX,worldY,worldZ]=offset(point,east,height)
     const pos=zero.set(worldX+point.rz*forward,worldY+point.grade*forward,worldZ-point.rx*forward)
@@ -3405,10 +3406,14 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       trees.plant(row,-1,oak.offset+track.width-row.width,oak)
     }
     clearance.reserveOaks()
+    for(const oak of crestOaks(path))trees.plant(oak.point,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-oak.point.width,oak)
     for(const oak of raineyOaks){
       const row=get(Math.round(oak.station/step))
       trees.plant(row,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-row.width,oak)
     }
+    const tenth=get(Math.round(tenthOak.station/step))
+    trees.plant(tenth,1,tenthOak.offset+track.width-tenth.width,tenthOak)
+    clearance.reserveTenth()
   }
   if(track.id==='US5'){
     innerLoopTower(path,block,piece,decal,structure,details.screenFace,settings.quality>.8)
@@ -4507,7 +4512,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.length+fine.length,coarse:items.length})
     scene.add(mesh)
   }
-  if(laguna||glen||monza||track.id==='BE')scene.userData.fitWoodlandRoots=groundAt=>{
+  if(laguna||glen||monza||track.id==='BE')scene.userData.fitWoodlandRoots=(groundAt,shadeGrove)=>{
+    const shade=new T.Color()
     for(const batch of distantBatches){
       const {geo,mesh}=batch
       const pillars=geo.userData.platformSupport
@@ -4541,6 +4547,12 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         mesh.getMatrixAt(index,matrix)
         const transform=matrix.elements,ground=groundAt(transform[12],transform[14])
         if(!Number.isFinite(ground))continue
+        if(geo.userData.canopyShade&&shadeGrove){
+          mesh.getColorAt(index,shade)
+          const span=2*Math.hypot(transform[0],transform[2])*geo.userData.crownRadius
+          shadeGrove(transform[12],transform[14],span,transform[5],shade)
+          canopyShadeCount++
+        }
         if(Math.abs(transform[13]-ground)<.00005)continue
         transform[13]=ground
         mesh.setMatrixAt(index,matrix)
@@ -4555,6 +4567,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         batch.detail=(radius+(geo.userData.detailDistance??128))**2
       }
     }
+    scene.userData.canopyShadeCount=canopyShadeCount
     delete scene.userData.fitWoodlandRoots
   }
   if(supports.length)scene.userData.fitTerraceSupports=groundAt=>{

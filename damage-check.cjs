@@ -295,10 +295,16 @@ async function snapshots(cars,meshChecks){
     console.log('Projected wall reads per locate',projectedReads/projectedCalls,'across',projectedCalls,'calls')
     console.log('Across',tracks.length,'circuits',contacts,'mirror contacts and',clearances,'clearances matched across laps, including',projected,'projected walls')
   }
-  function checkProjection(body,car){
-    const driver={car,rivals:[{}]}
+  function checkProjection(body,car,low){
+    const driver={car,rivals:low?[]:[{}]}
     deformation(body,car,driver)
     const {traffic}=driver.mirrorEdges
+    for(const side of [-1,1]){
+      const edge=driver.mirrorEdges[side]
+      if(!edge?.length)continue
+      assert(edge.rim?.length>=4&&edge.rim[0]===edge.rim.at(-1),car.name+' mirror rim is open')
+      if(!low)assert(edge.rim.every(tip=>Number.isFinite(tip.lensEast+tip.lensUp)),car.name+' missing mirror rim coordinates')
+    }
     if(!traffic)return
     const material=new MeshBasicMaterial({side:DoubleSide})
     const shell=body.children.filter(mesh=>mesh.material?.isMeshStandardMaterial&&!mesh.geometry.index).map(mesh=>new Mesh(mesh.geometry,material))
@@ -323,13 +329,81 @@ async function snapshots(cars,meshChecks){
     const rig=vehicle(car,car.color,low),damage=deformation(rig.body,car)
     checkPanelLayout(rig.body,car,low)
     if(mirrorMesh)mirrors+=checkMirrorDamage(rig.body,car,damage,low)
-    if(mirrorMesh&&!low)checkProjection(rig.body,car)
+    if(mirrorMesh)checkProjection(rig.body,car,low)
     if(mirrorMesh&&car.id===44&&!low){
       mirrorCourses(rig.body,car)
+      for(const [id,index,side,depth] of [['US9',310,-1,.015],['US5',886,1,.006]]){
+        const path=route(tracks.find(track=>track.id===id)),sim=new Drive(path,car,{damage:true})
+        deformation(rig.body,car,sim)
+        const road=path.get(index),tip=sim.mirrorEdges[side].rim.reduce((best,point)=>side*(point.x-best.x)>0?point:best)
+        const width=road.width+5.48-road[side<0?'wallInsetLeft':'wallInsetRight']
+        function sample(speed,delta,elapsed){
+          const offset=side*(width+depth)-tip.x,along=tip.z+delta
+          Object.assign(sim,{damage:{front:0,rear:0,left:0,right:0,total:0},x:road.x+road.rx*offset+road.rz*along,
+            z:road.z+road.rz*offset-road.rx*along,index,totalIndex:index,speed,lat:0,yaw:road.yaw,roll:0,pitch:0,heave:0,yawRate:0})
+          sim.locate(elapsed)
+          assert(!sim.damage.contact&&!sim.damage.mirrorStrikes?.[-side],id+' wrong swept contact')
+          return sim.damage.mirrorStrikes?.[side]
+        }
+        for(const speed of [-60,60]){
+          const end=speed/240
+          assert(!sample(speed,-end,0)&&!sample(speed,end,0),id+' endpoints not clear')
+          assert(sample(speed,0,0),id+' missing reference contact')
+          assert(!sample(speed,end,1/600),id+' exceeded real step')
+          const strike=sample(speed,end,1/120)
+          assert(strike&&Number.isFinite(strike.lensEast+strike.lensUp),id+' skipped swept corner at '+speed)
+          sim.reset(true)
+          assert(!sample(0,end,1/120)&&!sample(speed,end,0),id+' reset or stopped replayed crossing')
+        }
+        console.log(id,index,'mirror swept wall corner at ±60 m/s, clear endpoints, static and reset controls')
+      }
       const step=3,count=100,track={length:step*count,width:7,id:'IT'}
       const points=Array.from({length:count},(_,index)=>({x:0,y:0,z:-index*step,rx:1,rz:0,yaw:0,grade:0,bank:0,curve:0}))
       const path={track,count,step,points,get:index=>points[(index%count+count)%count]}
-      let touches=0,cleared=0
+      for(const side of [-1,1])for(const delta of [-.0001,.0001]){
+        const sim=new Drive(path,car,{damage:true})
+        const lower={x:side*(car.width*.5+.04),y:.992,z:-.4,lensEast:side*.27,lensUp:-.4}
+        const upper={x:side*(car.width*.5+.08),y:1.032,z:-.44,lensEast:side*.47,lensUp:.2}
+        const rim=[lower,upper,lower]
+        sim.mirrorEdges={threshold:.23,[side]:Object.assign([lower,upper],{rim})}
+        Object.assign(sim,{x:side*(track.width+5.48-car.width*.5-.06+delta),z:-30,index:10,totalIndex:10,speed:33,lat:side*4,clock:1})
+        sim.locate()
+        const strike=sim.damage.mirrorStrikes?.[side]
+        assert.equal(Boolean(strike),delta>0,'Wall top contact boundary')
+        if(strike)assert(Math.abs(strike.lensEast-side*.37)+Math.abs(strike.lensUp+.1)+Math.abs(strike.forward-.42)<1e-8,'Wall top interpolated strike moved')
+        assert(!sim.damage.contact&&!sim.damage.total,'Wall top contact damaged chassis')
+      }
+      for(const point of points)Object.assign(point,{width:track.width,wallInsetLeft:0,wallInsetRight:0})
+      points[11].wallInsetLeft=points[11].wallInsetRight=.3
+      let corners=0
+      for(const projected of [false,true])for(const side of [-1,1])for(const flip of [false,true]){
+        track.id=projected?'US9':'IT'
+        for(const crest of [.4,.415,.42,.425])for(const delta of [-.0001,.0001])for(const speed of [-33,33]){
+          const sim=new Drive(path,car,{damage:true})
+          const reach=car.width*.5+.06
+          const lower={x:side*reach,y:.992,z:-.4,lensEast:side*.27,lensUp:-.4}
+          const upper={x:side*reach,y:1.032,z:-.44,lensEast:side*.47,lensUp:.2}
+          const rim=flip?[upper,lower,upper]:[lower,upper,lower]
+          sim.mirrorEdges={threshold:.23,[side]:Object.assign([lower,upper],{rim})}
+          const station=Math.min(.42,crest),margin=track.width+5.48-.3+(crest-station)*.3/step
+          Object.assign(sim,{x:side*(margin-reach+delta),z:-33+crest,index:10,totalIndex:10,speed,lat:side*4,clock:1})
+          sim.locate()
+          const strike=sim.damage.mirrorStrikes?.[side],part=(station-.4)/.04
+          const detail=[track.id,side,flip,crest,delta,speed].join(' ')
+          assert.equal(Boolean(strike),delta>0,'Folded wall contact boundary '+detail)
+          if(strike){
+            const closing=4+(crest===station?Math.abs(speed):speed)*.3/step
+            const expected=.62*delta/.09+.52*Math.min(1,closing/5)+.29*Math.abs(speed)/35
+            assert(Math.abs(strike.load-expected)<1e-8,'Folded wall load '+detail)
+            assert(Math.abs(strike.forward-station)<1e-8,'Folded wall station '+detail)
+            assert(Math.abs(strike.lensEast-side*(.27+.2*part))+Math.abs(strike.lensUp+.4-.6*part)<1e-8,'Folded wall coordinates '+detail)
+          }
+          assert(!sim.damage.contact&&!sim.damage.total,'Folded wall contact damaged chassis '+detail)
+          corners++
+        }
+      }
+      console.log('Folded mirror wall boundaries and top intersections',corners)
+      let touches=0,cleared=0,clipped=0
       for(const id of ['US7','US8','US9','IT']){
         const circuit=route(tracks.find(track=>track.id===id))
         const bank=circuit.points.reduce((peak,row)=>Math.abs(peak)>Math.abs(row.bank)?peak:row.bank,0)
@@ -345,12 +419,21 @@ async function snapshots(cars,meshChecks){
           const travel=yaw?-1:1
           const surface=new Euler(Math.atan(travel*slope),-yaw,Math.atan2(-travel*bank,Math.hypot(1,slope)),'YXZ')
           const body=new Euler(pitch,0,roll)
-          let deepest=0,expected
-          for(const tip of sim.mirrorEdges[side]){
+          let deepest=0,expected,previous
+          for(const tip of sim.mirrorEdges[side].rim){
             const point=tip.clone().applyEuler(body)
             point.y+=heave;point.applyEuler(surface)
             const rise=point.y+.008+bank*(edge-offset)+slope*point.z
             const penetration=sign*(point.x+offset-edge)
+            if(previous&&(rise>top)!==(previous.rise>top)){
+              const part=(top-rise)/(previous.rise-rise)
+              const depth=penetration*(1-part)+previous.penetration*part
+              if(depth>deepest){
+                deepest=depth
+                expected={lensEast:tip.lensEast*(1-part)+previous.tip.lensEast*part,lensUp:tip.lensUp*(1-part)+previous.tip.lensUp*part,clipped:true}
+              }
+            }
+            previous={tip,penetration,rise}
             if(rise<0||rise>top||penetration<=deepest)continue
             deepest=penetration;expected=tip
           }
@@ -362,13 +445,14 @@ async function snapshots(cars,meshChecks){
           assert.equal(!!strike,!!expected,'Banked mirror clearance '+detail)
           if(strike){
             touches++
-            assert.equal(strike.lensEast,expected.lensEast,'Banked mirror horizontal contact '+detail)
-            assert.equal(strike.lensUp,expected.lensUp,'Banked mirror vertical contact '+detail)
+            if(expected.clipped)clipped++
+            assert(Math.abs(strike.lensEast-expected.lensEast)<1e-8,'Banked mirror horizontal contact '+detail)
+            assert(Math.abs(strike.lensUp-expected.lensUp)<1e-8,'Banked mirror vertical contact '+detail)
           }else cleared++
         }
       }
-      assert(touches&&cleared,'Banked mirror sweep missed contact transition')
-      console.log('Banked mirror sweep',touches,'contacts and',cleared,'clearances')
+      assert(touches&&cleared&&clipped,'Banked mirror sweep missed contact transition')
+      console.log('Banked mirror sweep',touches,'contacts and',cleared,'clearances, including',clipped,'wall top intersections')
       for(const point of points)Object.assign(point,{y:0,grade:0,bank:0})
       for(const projected of [false,true])for(const side of [-1,1]){
         track.id=projected?'US5':'IT'

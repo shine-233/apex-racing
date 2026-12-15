@@ -331,7 +331,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
   const fittings=material.userData.fittings,witness=tread.userData.witness
   const carbonCover=material.name==='wheel-cover'
   if(witness)material.userData.witness=witness
-  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v4':fittings?'wheel-fittings-v8':'wheel-finish-v14'
+  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v4':fittings?'wheel-fittings-v9':'wheel-finish-v14'
   material.onBeforeRender=(renderer,scene,camera,geometry,mesh)=>{
     if(disc.userData.caliperShade)disc.onBeforeRender(renderer,scene,camera,geometry,mesh)
   }
@@ -397,7 +397,8 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
         ${fittings?`float weave=0.;
         if(fittingType>8.5){
           cut=0.;
-          if(fittingType>10.5)diffuseColor.rgb=fittingType>11.5?vec3(0.89,0.9,0.92):vec3(0.009,0.16,0.52);
+          if(fittingType>12.5)diffuseColor.rgb=vec3(0.0,0.464,0.603);
+          else if(fittingType>10.5)diffuseColor.rgb=fittingType>11.5?vec3(0.89,0.9,0.92):vec3(0.009,0.16,0.52);
           else diffuseColor.rgb=fittingType>9.5?vec3(0.77,0.012,0.018):vec3(0.982,0.203,0.005);
         }else if(fittingType>6.5&&fittingType<7.5){
           cut=0.;

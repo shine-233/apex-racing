@@ -143,7 +143,7 @@ function strikeMirror(sim,damage,side,depth,closing,slide,along,slideForward,pai
   strike.peakAfter=damage.contact?.serial??0
 }
 
-function mirrorBarrier(sim,sign,hit,ratio,body=sim,index=sim.index){
+function mirrorBarrier(sim,sign,hit,ratio,elapsed,body=sim,index=sim.index){
   const player=body===sim,offset=player?sim.side:body.nextSide
   if(Math.abs(offset)<hit.margin-1.1)return
   const heading=player?sim.yaw-sim.road.yaw:body.nextHeading,cosine=Math.cos(heading),sine=Math.sin(heading)
@@ -164,60 +164,118 @@ function mirrorBarrier(sim,sign,hit,ratio,body=sim,index=sim.index){
   if(hit.wallOffset!==undefined){
     const road=sampleRoad(path,index,ratio,{})
     wallSegments=[]
-    let previous,priorMargin
+    let previous,priorMargin,priorBase
     for(let segment=-3;segment<=3;segment++){
       const row=path.get(index+segment),edge=sign*width(row)
       const east=row.x+row.rx*edge-road.x,south=row.z+row.rz*edge-road.z
-      const next=east*road.rz-south*road.rx,outer=sign*(east*road.rx+south*road.rz)
-      if(next>previous+1e-6)wallSegments.push({previous,next,priorMargin,segment,slope:(outer-priorMargin)/(next-previous)})
-      previous=next;priorMargin=outer
+      const next=east*road.rz-south*road.rx,outer=sign*(east*road.rx+south*road.rz),base=row.y-edge*row.bank
+      if(next>previous+1e-6)wallSegments.push({start:previous,end:next,margin:priorMargin,base:priorBase,
+        slope:(outer-priorMargin)/(next-previous),grade:(base-priorBase)/(next-previous)})
+      previous=next;priorMargin=outer;priorBase=base
     }
   }
-  let lastKnot,from,to,baseFrom,baseTo
-  function sampleWall(knot){
-    if(knot===lastKnot)return
-    lastKnot=knot
-    const first=path.get(knot),next=path.get(knot+1)
-    from=width(first);to=width(next)
-    baseFrom=first.y-sign*from*first.bank
-    baseTo=next.y-sign*to*next.bank
-  }
-  let tip,height,along,across,taper,depth=0
-  for(const point of edgePoints){
+  function transform(point,result){
     const local=point.x*rollSin+point.y*rollCos,lateral=point.x*rollCos-point.y*rollSin
     const up=body.heave+local*pitchCos-point.z*pitchSin,reach=-point.z*pitchCos-local*pitchSin
     const elevation=up*rollLevel+lateral*rollRise,right=lateral*rollLevel-up*rollRise
     const forward=reach*pitchLevel-elevation*pitchRise
-    const station=forward*cosine-right*sine,projection=right*cosine+forward*sine
-    let margin=Infinity,slope=0,wallOffset=station
+    result.tip=point;result.forward=forward;result.right=right
+    result.station=forward*cosine-right*sine
+    result.outer=Math.abs(offset)+sign*(right*cosine+forward*sine)
+    result.height=floor+elevation*pitchLevel+reach*pitchRise
+  }
+  const pace=player?sim.speed:body.nextSpeed*cosine+body.sideSpeed*sine
+  const drift=player?sim.lat:body.sideSpeed*cosine-body.nextSpeed*sine
+  let tip,height,along,impactPace,closing,slide,depth=0
+  let first={},last={}
+  const tolerance=1e-10
+  function accept(wall,intrusion,rise,forward,right,start,end,part){
+    if(intrusion<=0||intrusion<depth-tolerance)return
+    const speed=pace-body.yawRate*right,lateral=drift+body.yawRate*forward
+    const travel=speed*cosine-lateral*sine,approach=sign*(speed*sine+lateral*cosine)-travel*wall.slope
+    if(tip&&intrusion<=depth+tolerance&&approach<=closing)return
+    depth=intrusion;height=rise;along=forward
+    impactPace=speed;closing=approach;slide=travel
+    tip=part<=0?start:part>=1?end:{y:start.y+(end.y-start.y)*part,lensEast:start.lensEast+(end.lensEast-start.lensEast)*part,
+      lensUp:start.lensUp+(end.lensUp-start.lensUp)*part}
+  }
+  function clip(wall){
+    const span=last.station-first.station,position=first.station-wall.start
+    let enter=0,exit=1
+    if(Math.abs(span)>1e-12){
+      const start=-position/span,end=(wall.end-first.station)/span
+      enter=Math.max(0,Math.min(start,end));exit=Math.min(1,Math.max(start,end))
+    }
+    const rise=first.height-wall.base-wall.grade*position,change=last.height-first.height-wall.grade*span
+    if(Math.abs(change)>1e-12){
+      const lower=-rise/change,upper=(top-rise)/change
+      enter=Math.max(enter,Math.min(lower,upper));exit=Math.min(exit,Math.max(lower,upper))
+    }else if(rise<0||rise>top)return
+    if(enter>exit&&(enter-exit)*Math.max(Math.abs(span),Math.abs(change))>tolerance)return
+    const rate=last.outer-first.outer-wall.slope*span,part=clamp(rate>0?exit:enter)
+    const intrusion=first.outer-wall.margin-wall.slope*position+rate*part
+    if(intrusion<=0||intrusion<depth-tolerance)return
+    const forward=first.forward+(last.forward-first.forward)*part,right=first.right+(last.right-first.right)*part
+    accept(wall,intrusion,rise+change*part,forward,right,first.tip,last.tip,part)
+  }
+  const rim=edgePoints.rim??edgePoints,face={}
+  const turn=body.yawRate,climb=pace*grade+drift*bank
+  function crossCorner(wall,travel,lateral){
+    const station=travel>0?wall.end:wall.start
+    const rewind=(last.station-station)/travel
+    if(rewind<=0||rewind>=elapsed)return
+    const span=station-wall.start
+    const intrusion=last.outer-rewind*sign*lateral-wall.margin-wall.slope*span
+    if(intrusion<=0||intrusion<depth-tolerance)return
+    const rise=last.height-rewind*climb-wall.base-wall.grade*span
+    if(rise>=0&&rise<=top)accept(wall,intrusion,rise,last.forward,last.right,last.tip,last.tip,0)
+  }
+  function sweep(){
+    const speed=pace-turn*last.right,driftAtTip=drift+turn*last.forward
+    const travel=speed*cosine-driftAtTip*sine,lateral=speed*sine+driftAtTip*cosine
+    if(Math.abs(travel)<1e-8)return
     if(wallSegments){
-      for(const segment of wallSegments){
-        if(station<segment.previous||station>segment.next)continue
-        const limit=segment.priorMargin+segment.slope*(station-segment.previous)-sign*projection
-        if(limit>=margin)continue
-        margin=limit;slope=-segment.slope
-        wallOffset=(segment.segment-1+(station-segment.previous)/(segment.next-segment.previous)-ratio)*path.step
+      for(const wall of wallSegments)crossCorner(wall,travel,lateral)
+      return
+    }
+    const current=ratio+last.station/path.step,prior=current-travel*elapsed/path.step
+    const lower=Math.floor(Math.min(current,prior))+1,upper=Math.max(current,prior)
+    for(let knot=lower;knot<upper;knot++){
+      const segment=travel>0?knot-1:knot
+      if(swept.knot!==segment)sampleFace(swept,segment)
+      crossCorner(swept,travel,lateral)
+    }
+  }
+  function sampleFace(target,knot){
+    const row=path.get(index+knot),next=path.get(index+knot+1)
+    const margin=width(row),limit=width(next),base=row.y-sign*margin*row.bank
+    target.knot=knot;target.start=(knot-ratio)*path.step;target.end=target.start+path.step
+    target.margin=margin;target.base=base;target.slope=(limit-margin)/path.step
+    target.grade=(next.y-sign*limit*next.bank-base)/path.step
+  }
+  const swept={}
+  if(edgePoints.rim)transform(rim[0],first)
+  for(let vertex=edgePoints.rim?1:0;vertex<rim.length;vertex++){
+    transform(rim[vertex],last)
+    if(elapsed>0)sweep()
+    if(!edgePoints.rim)first=last
+    const lower=Math.min(first.station,last.station)-tolerance,upper=Math.max(first.station,last.station)+tolerance
+    let projected=false
+    if(wallSegments)for(const wall of wallSegments){
+      if(lower>wall.end||upper<wall.start)continue
+      clip(wall);projected=true
+    }
+    if(!projected){
+      const final=Math.floor(ratio+upper/path.step)
+      for(let knot=Math.floor(ratio+lower/path.step);knot<=final;knot++){
+        if(face.knot!==knot)sampleFace(face,knot)
+        clip(face)
       }
     }
-    const location=index+ratio+wallOffset/path.step,knot=Math.floor(location),fraction=location-knot
-    sampleWall(knot)
-    if(margin===Infinity){
-      margin=from+(to-from)*fraction-sign*projection
-      slope=(from-to)/path.step
-    }
-    const intrusion=Math.abs(offset)-margin
-    if(intrusion<=depth)continue
-    const base=baseFrom*(1-fraction)+baseTo*fraction
-    const rise=floor+elevation*pitchLevel+reach*pitchRise-base
-    if(rise<0||rise>top)continue
-    depth=intrusion;tip=point;height=rise;along=forward;across=right
-    taper=slope
+    const reuse=first;first=last;last=reuse
   }
   if(!tip)return
-  const pace=(player?sim.speed:body.nextSpeed*cosine+body.sideSpeed*sine)-body.yawRate*across
-  const drift=(player?sim.lat:body.sideSpeed*cosine-body.nextSpeed*sine)+body.yawRate*along
-  const slide=pace*cosine-drift*sine,closing=sign*(pace*sine+drift*cosine)+slide*taper
-  strikeMirror(sim,body.damage,side,depth,closing,slide,along,-pace,height-tip.y,tip)
+  strikeMirror(sim,body.damage,side,depth,closing,slide,along,-impactPace,height-tip.y,tip)
 }
 
 function mirrorTraffic(sim,rival,vehicle,scale,gap,offset,firstCos,firstSin,nextCos,nextSin,elapsed){
@@ -282,7 +340,7 @@ function rivalWall(sim,rival,moved,dt){
   const station=(rival.distance+rival.nextSpeed*dt/rival.scale)/path.step
   const index=Math.floor(station),heading=rival.nextHeading
   const hit=wallClearance(path,car,index,station-index,sign,heading)
-  if(settings.damage!==false&&sim.mirrorEdges)mirrorBarrier(sim,sign,hit,station-index,rival,index)
+  if(settings.damage!==false&&sim.mirrorEdges)mirrorBarrier(sim,sign,hit,station-index,dt,rival,index)
   const {margin,taper}=hit
   if(Math.abs(moved)<=margin+1e-8)return
   rival.nextSide=sign*margin
@@ -1178,7 +1236,7 @@ export class Drive {
     for(const wheel of this.wheels)footprint(wheel)
     if(!first)this.valid=false
   }
-  locate(){
+  locate(elapsed=0){
     const {get,count,step}=this.path
     let best=Infinity,move=0,ratio=0
     for(let offset=-5;offset<=5;offset++){
@@ -1199,7 +1257,7 @@ export class Drive {
     if(Math.abs(this.side)+this.wallReach>width){
       const sign=Math.sign(this.side)
       const hit=wallClearance(this.path,this.car,this.index,ratio,sign,this.yaw-point.yaw)
-      if(this.settings.damage!==false&&this.mirrorEdges)mirrorBarrier(this,sign,hit,ratio)
+      if(this.settings.damage!==false&&this.mirrorEdges)mirrorBarrier(this,sign,hit,ratio,elapsed)
       const {margin,taper}=hit
       const over=Math.abs(this.side)-margin
       if(over>1e-8){
@@ -1294,7 +1352,7 @@ export class Drive {
     this.z+=(-this.speed*Math.cos(this.yaw)+this.lat*Math.sin(this.yaw))*dt
     this.impact=Math.max(0,this.impact-dt*3)
     this.brake=reverse?0:Math.max(service,this.assistBrake)
-    this.locate()
+    this.locate(dt)
     this.updateOpponents(dt)
     const line=path.track.length*this.lap
     if(this.progress>=line){

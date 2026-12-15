@@ -6,7 +6,7 @@
 
 - [Porsche 911 GT3 RS 首发资料](https://newsroom.porsche.com/en/2022/products/porsche-911-gt3-rs-world-premiere-29177.html)列出前 275/35 R20 和后 335/30 R21，采用中央锁止。参考[车型页](https://www.porsche.com/international/models/911/911-gt3-rs/911-gt3-rs/)中红色轮圈、黄色卡钳的展示车，选用 PCCB 的前 410 毫米、后 390 毫米盘径。近景和远景胎冠按轮胎标称尺寸计算，无载半径分别为 350.25 和 367.2 毫米。PDK 齿比计算沿用 353 毫米等效滚动半径。
 - [Koenigsegg Jesko Absolut 技术参数](https://www.koenigsegg.com/technical-specifications-jesko-absolut)给出前 265/35 R20 和后 325/30 R21，中央锁止、前六后四活塞。程序采用厂商公布的前 410 × 38 毫米、后 395 × 32 毫米通风盘。
-- [Aston Martin Valkyrie](https://www.astonmartin.com/en/models/valkyrie)采用前 265/35 ZR20、后 325/30 ZR21，通风盘直径分别为 420 和 385 毫米。轮圈参考官网所列七辐哑黑镁合金选装样式，配黑色卡钳。
+- [Aston Martin Valkyrie](https://www.astonmartin.com/en/models/valkyrie)采用前 265/35 ZR20、后 325/30 ZR21，CCM-R 通风盘直径分别为 420 和 385 毫米，前后均为六活塞卡钳。轮圈参考官网所列七辐哑黑镁合金选装样式，配黑色卡钳。
 - [保时捷 Taycan Turbo GT](https://newsroom.porsche.com/en_AU/2024/products/porsche-taycan-turbo-gt-product-highlights-37958.html)配 21 英寸轮圈，前 9.5J 配 265/35 ZR21 XL、后 11.5J 配 305/30 ZR21 XL，PCCB 碳陶盘前 420 × 40、后 410 × 32 毫米。轮圈采用深银色漆，卡钳采用胜利金色。外侧可见的五个前凸台和两个后凸台分别对应前十和后四活塞的对向布局。背铣轮辐用分叉和后退的窄肋模拟。
 - [Rimac Nevera](https://www.rimac-automobili.com/nevera/)前 275/35 R20、后 315/35 R20，前后均为 390 毫米制动盘和六活塞卡钳。按[厂家侧面照](https://cloudfront.rimac-automobili.com/wp-content/uploads/2021/05/31101409/intro_slider_08_optimised-1600x900.jpg)设计五组弯曲主辐，各有两根细支撑在外缘形成不对称开口。轮辐角度、截面、盾形轮心、古铜色和卡钳漆色为目测估计。`node wheel-check.cjs --spokes 32` 核对每轮十根主辐、外侧二十处支撑和盾形轮心上的字母。
 - [Pagani Huayra BC](https://www.pagani.com/huayra-bc/)公路版前 20 英寸、后 21 英寸锻造轮圈。前后制动盘均为 380 × 34 毫米，卡钳前六后四活塞。[米其林 Huayra BC 适配表](https://www.michelin.co.uk/auto/manufacturers/pagani/huayra/huayra-bc)列出前 255/30 R20 92(Y)、后 355/25 R21 107(Y)，对应名义半径 330.5 毫米和 355.45 毫米。外观采用 Pagani 列出的 P Zero Corsa，速度和负载标记依据适配表，未核实原厂倍耐力轮胎的认证标记。
@@ -285,11 +285,15 @@ CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车
 
 [《Car and Driver》的 McLaren Senna 测试数据](https://www.caranddriver.com/reviews/a25293693/2019-mclaren-senna-supercar-drive/)标注前 245/35 ZR20、后 315/30 ZR20。前后通风盘均列为 15.4 英寸，换算约 391 毫米。盘厚暂估前 35、后 29 毫米。该组数值仅对应文章列出的规格。轮距依据车身宽度、胎宽和每侧 25 毫米内缩量估算。
 
-AMG ONE、Senna、Jesko Absolut、Chiron Super Sport、LaFerrari、918 Spyder、Huayra BC 和 Revuelto 的轮组与制动热模型共用 `brakes.js` 内的 `hyperDiscs`。`node wheel-check.cjs --vanes-all` 按前后轴核对模型盘径和厚度。AMG ONE 和 LaFerrari 的前、后盘均为 398、380 毫米；前盘厚度分别为 38 和 36 毫米，后盘厚度都是 34 毫米。
+Valkyrie、AMG ONE、Senna、Jesko Absolut、Chiron Super Sport、LaFerrari、918 Spyder、Huayra BC 和 Revuelto 的轮组与制动热模型共用 `brakes.js` 内的 `hyperDiscs`。`node wheel-check.cjs --vanes-all` 按前后轴核对模型盘径和厚度。Valkyrie 前、后盘厚暂估为 35、29 毫米。AMG ONE 和 LaFerrari 的前、后盘均为 398、380 毫米；前盘厚度分别为 38 和 36 毫米，后盘厚度都是 34 毫米。
 
 轮圈参考 [Gooding 的 2019 款 Senna 图录](https://www.goodingco.com/lot/2019-mclaren-senna/)正侧面与中央锁止件特写。九根细辐在轮心处分叉，配石墨色轮圈、黑色中锁与银色嵌饰。图录确认使用 Brembo CCM-R 钻孔碳陶盘。模型保留原先的橙色卡钳，图中拍卖车使用紫色卡钳。开孔宽度、中锁轮廓和轮圈深度为目测估计。
 
 [2015 Porsche 918 Spyder 图录](https://www.goodingco.com/lot/2015-porsche-918-spyder-1/)中的深蓝色展车采用黑色轮圈、银色切削面和酸绿色卡钳。程序按照片绘制十组双辐，接近轮缘处分开，在外端以银色圆弧过渡。中央锁止件沿用现有保时捷车型的结构估算，银色环内加入金底、红黑条纹与深色轮廓的简化盾形标记。每组双辐的收放角度、切削面宽度和金属色泽都由照片估算。
+
+918 Spyder 车宽为 1940 毫米。原厂轮距加上标称胎宽，前后轮胎每侧分别留出 5.5 和 1.5 毫米。在零外倾、安装宽度两侧各加 10 毫米轮缘的简化模型中，前轮缘内缩 7.35 毫米，后轮缘外伸 4.75 毫米。这是名义车宽包络，不是轮拱间隙。照片无法确定轮圈断面尺寸，程序沿用估算轮缘；前后外倾取 `tyres.js` 中 H 类静态值 −1.5°、−1.7°，未取得保时捷原厂四轮定位数据。
+
+`node wheel-check.cjs --hubs` 在四个轮心的纵向位置（前后各距车身原点 1365 毫米）从车漆网格取轮拱顶部开口，再将每个胎面、胎侧和轮缘顶点旋至最高点，施加相应静态外倾后计算横向内缩及胎冠上方净空。仅代表此模型直行、静态、不变形时的顶部截面，不是实际车辆的全轮拱动态间隙。中锁、气门和轮辐中心没有计入轮缘截面。
 
 [保时捷 GT3 RS 原厂轮圈 56P 展示图](https://images.cloud.porsche.digital/option/2025/992850/M/56P/0?crop=16%3A9%2Csmart&format=jpg&w=960)是银色轮圈配红色卡钳。模型参考其七组 Y 形分叉、十四条外辐、根部的七个三角形减重孔和中锁盖的 RS 字样，配色仍用车型页的红色轮圈和黄色 PCCB 卡钳。辐条分叉曲线、锁止件高度和开口轮廓为按照片比例估算的程序几何，不代表所有选装轮圈。
 
@@ -367,7 +371,7 @@ Brembo 同一页面的 Ferrari 499P 段落列明六活塞铝合金卡钳、直�
 
 GT3 RS、GT3 PDK 和 GT3 Touring 的黑色中央锁止件有十二个齿、两级倒角和一道深 0.44 毫米的环槽。截面由 96 个周向采样点组成，在倒角处断开法线。多螺栓轮圈的中心盖采用分段弧面和独立金属饰圈。齿形、槽深和端盖轮廓是程序估算。`node wheel-check.cjs --hubs` 对上述三款车逐轮核对齿数、槽底法向和套环半径，并输出 `wheel-hubs.png`，显示九款车的轮心近景。
 
-AMG ONE 与 Jesko Absolut 采用内凹式中央锁止件和黑色锁环。两车按已知的中央锁止形式，暂用十二齿锁环、斜肩座、内套和弧形端盖模拟外观。锁环齿数、颜色和内凹深度没有对应原厂测量数据。专项脚本核对每轮的齿数、槽底法向和内套半径。
+AMG ONE 的轮组参考[2022 古德伍德速度节实车](https://commons.wikimedia.org/wiki/File:Mercedes-AMG_One_at_the_2022_Goodwood_Festival_of_Speed.jpg)。银色中锁套内有黑底三叉星，十根石墨灰轮辐内侧带青色饰边。十片碳纤维导流片沿外圈两条支承环排列，在轮缘旁留出狭长开口。Jesko Absolut 采用黑色锁环。两车的十二齿锁环、斜肩座、内套和弧形端盖为外观估算，没有原厂 CAD 数据。专项脚本核对齿数、槽底法向和内套半径。
 
 Jesko Absolut 参考[厂商车型页](https://www.koenigsegg.com/model/jesko-absolut)的[侧面照](https://koenigsegg-cdn-g7eehhd6f0ewcaff.z02.azurefd.net/drupal/styles/autox720/azure/2022-04/Koenigsegg%20Jesko%20Absolut%20-%20Side%202_0.JPG)，采用深色五辐轮圈和橙色轮心。前轮露出制动盘，后轮加入五片带编织纹的弧形气动盖。辐宽、盖片曲率、厚度和气门嘴开口均属估算。远景将五片盖面合并为旋转曲面。`node wheel-check.cjs --spokes 26` 核对轮心、五辐、气门嘴缺口、前后轮开口和盖面朝向。
 

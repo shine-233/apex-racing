@@ -90,7 +90,7 @@ export const cars=data.split('\n').map((row,id)=>{
   if(id===25)Object.assign(profile,{down:800*9.81/(0.612*(250/3.6)**2),aeroFront:0.415,drag:1.025,wheels:[[1.663,0.245,0.33975],[1.593,0.315,0.3485]]})
   if(id===26)Object.assign(profile,{turnRadius:(11-0.265)/2,drag:0.278*1.88,down:40*9.81/(0.612*(250/3.6)**2),wheels:[[1.721,0.265,0.34675],[1.666,0.325,0.3642]]})
   if(id===27)profile.wheels=[[1.749,0.285,0.3395],[1.661,0.355,0.35545]]
-  if(id===28)profile.wheels=[[1.677,0.265,0.3208],[1.597,0.345,0.3575]]
+  if(id===28)Object.assign(profile,{drag:0.8,wheels:[[1.677,0.265,0.3208],[1.597,0.345,0.3575]]})
   if(id===29)Object.assign(profile,{drag:0.82,turnRadius:(41.7*0.3048-0.265)/2,rearSteer:[1-2.73/2.48,1-2.73/3.23],rearLock:Math.PI/60,wheels:[[1.664,0.265,0.34675],[1.612,0.325,0.3642]]})
   if(id===30)profile.wheels=[[1.731,0.255,0.3305],[1.631,0.355,0.35545]]
   if(id===31)profile.wheels=[[1.535,0.235,0.32165],[1.455,0.315,0.35765]]

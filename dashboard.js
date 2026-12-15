@@ -768,7 +768,7 @@ function panelRefresh(period,steering=false,tyres=false){
     const thermal=energy&&temperatureBand(energy)
     const reverseTime=status==='R…'?sim.reverseTime:0
     const hold=sim.speed===0?sim.hillHold:0,reverseHint=reverseBrakeHint(sim,status)
-    const battery=energy&&(energy.soc<=0?'empty':energy.soc>=1?'full':chargeTint(energy))
+    const battery=energy&&chargeText(energy.soc,energy)
     const powerLimit=energy&&deploymentLimit(sim),recovery=energy&&recoveryLimit(sim)
     const boost=energy&&(energy.launch?3:energy.attack?2:energy.cooldown?1:boostReady(sim)?4:boostLock(sim))
     const upshift=shiftLightBand(sim)
@@ -1856,7 +1856,7 @@ function spyderPanel(car){
     label(screen,status||title,1118,167,21,status?'#ffbe41':tint,700,false,114)
     label(screen,speed,322,265,47,light,700)
     if(battery){
-      label(screen,chargeText(battery.soc),1118,240,27,chargeTint(battery),700,false,106)
+      label(screen,chargeText(battery.soc,battery),1118,240,27,chargeTint(battery),700,false,106)
       label(screen,powerReading(net)+' kW',1118,271,24,tint,700,false,87)
       screen.fillStyle='#34404e';screen.fillRect(1060,296,116,8)
       screen.fillStyle=chargeTint(battery,'#b9f947');screen.fillRect(1060,296,116*T.MathUtils.clamp(battery.soc,0,1),8)
@@ -2220,7 +2220,7 @@ function electricConsole(car){
       tyreBackground(ctx,sim,wheel,controls,east-96,down-43,192,82,'#223142')
       ctx.fillStyle=color;ctx.fillRect(east-96+(wheel.side<0&&waterLevel(sim,wheel)?6:0),down-43,8,82)
       label(ctx,wheelCodes[wheelCorner(wheel)],east-48,down,29,pressureTint(sim,wheel,subtle))
-      label(ctx,Math.round(wheel.temperature),east+30,down,56,color,700)
+      label(ctx,tyreTemperature(sim,wheel.temperature),east+30,down,56,color,700,false,112)
     }
     const load=Math.hypot(sim.lateral,sim.accel)/9.81
     label(ctx,'加速度',712,458,32,subtle);label(ctx,'最高刹车温度',958,458,30,subtle)
@@ -2284,8 +2284,9 @@ function taycanPanel(car,mode){
       ctx.fillStyle=charge;ctx.fillRect(81+step*20,111,16*T.MathUtils.clamp(soc*32-step,0,1),56)
     }
     const stored=capacity*soc/3.6e6
-    label(ctx,`${stored>0&&stored<0.1?'<0.1':stored.toFixed(1)} kWh`,240,231,54,charge)
-    label(ctx,`${Math.round(temperature)} °C`,595,231,52,electricTempTint(temperature))
+    const storedText=Number.isFinite(stored)?stored>0&&stored<0.1?'<0.1':stored.toFixed(1):'–'
+    label(ctx,`${storedText} kWh`,240,231,54,charge)
+    label(ctx,`${batteryTemperature(sim.energy)} °C`,595,231,52,electricTempTint(temperature))
     for(const [index,[name,value]] of [['DRAW',driveKW],['REGEN',regenKW],['BATTERY LIMIT',soc<=0?0:derate]].entries()){
       const down=326+index*83
       label(ctx,name,224,down,36,subtle,600,false,284)
@@ -2311,8 +2312,8 @@ function taycanPanel(car,mode){
     ring(ctx,430,221,153,phase(0),phase(energy.soc),'#74dbb6',15)
     const status=energyLimit(sim)
     label(ctx,status||(ready?'BOOST READY':'BATTERY'),430,158,28,status?'#ffbe41':ready?'#74dbb6':subtle,600,false,214)
-    label(ctx,chargeText(energy.soc),430,227,64,chargeTint(energy),600,false,214)
-    label(ctx,Math.round(energy.temperature)+' °C',430,295,33,electricTempTint(energy.temperature,subtle))
+    label(ctx,chargeText(energy.soc,energy),430,227,64,chargeTint(energy),600,false,214)
+    label(ctx,batteryTemperature(energy)+' °C',430,295,33,electricTempTint(energy.temperature,subtle))
     const demand=net<0?-net*1000/energy.recovery:net*1000/energy.dischargeLimit
     const tone=net<0?'#74dbb6':active?'#ffb92b':'#d8edff'
     ring(ctx,800,221,203,phase(0),phase(Math.min(1,demand)),tone,15)
@@ -2564,8 +2565,15 @@ function grandPrixPanel(car){
 }
 
 function tyreTint(sim,temperature){
+  if(!Number.isFinite(temperature))return subtle
   const delta=temperature-(sim.setup?.optimum??(sim.settings.wet?57:64))
   return delta< -22?'#449eea':delta< -10?'#8fe3ff':delta<14?'#87f695':delta<28?'#ffbe41':red
+}
+function tyreTemperature(sim,temperature){
+  if(!Number.isFinite(temperature))return '–'
+  const rounded=Math.round(temperature)
+  if(tyreTint(sim,temperature)===tyreTint(sim,rounded))return String(rounded)
+  return (temperature<rounded?'<':'>')+rounded
 }
 function tyreBackground(ctx,sim,wheel,controls,east,down,width,height,background){
   const flags=controls>>(2*wheelCorner(wheel))
@@ -2699,7 +2707,7 @@ function gtDisplay(car){
       tyreBackground(ctx,sim,wheel,controls,center-111,down-57,222,114,'#182b3b')
       treadBand(ctx,sim,wheel,center,down-54)
       const temp=tyreTint(sim,wheel.temperature)
-      label(ctx,Math.round(wheel.temperature),center-54,down-14,52,temp,700,false,96)
+      label(ctx,tyreTemperature(sim,wheel.temperature),center-54,down-14,52,temp,700,false,96)
       label(ctx,brakeTemperature(sim,wheel.brakeTemp),center+53,down-14,44,brakeTint(sim,wheel.brakeTemp),700,false,99)
       const damaged=cornerReadout(ctx,sim,wheel,center,down+32,true)
       const reading=channelValue(wheel)
@@ -2863,7 +2871,7 @@ function racePanel(car){
       treadBand(ctx,sim,wheel,east,down-47)
       const color=tyreTint(sim,wheel.temperature)
       cornerReadout(ctx,sim,wheel,east,down+29)
-      label(ctx,Math.round(wheel.temperature),east-49,down-13,40,color,700,false,88)
+      label(ctx,tyreTemperature(sim,wheel.temperature),east-49,down-13,40,color,700,false,88)
       label(ctx,brakeTemperature(sim,wheel.brakeTemp),east+48,down-13,38,brakeTint(sim,wheel.brakeTemp),700,false,91)
     }
     glint(ctx,1440,416)
@@ -3541,7 +3549,7 @@ function tireMonitor(){
       const water=waterLevel(sim,wheel)
       const both=heat&&water,top=both?down-25:heat||water?down-16:down
       label(ctx,wheelCodes[index],east,top,both?31:39,subtle)
-      label(ctx,Math.round(wheel.temperature),east+98,top,both?35:heat||water?47:56,tint,600,false,119)
+      label(ctx,tyreTemperature(sim,wheel.temperature),east+98,top,both?35:heat||water?47:56,tint,600,false,119)
       if(heat)label(ctx,`BRK FADE ${brakeTemperature(sim,wheel.brakeTemp)}°`,east+50,down+(both?5:22),both?21:23,brakeTint(sim,wheel.brakeTemp),800,false,196)
       if(water)label(ctx,`AQUA ${hydroText(wheel)}`,east+50,down+(both?30:22),both?21:23,waterTint(water),800,false,196)
     }
@@ -3671,8 +3679,8 @@ function flatSixCluster(car){
     }else if(!rs){
       label(ctx,indicatedGear(sim,'D'+sim.gear),134,231,70,light,700)
       for(const wheel of sim.wheels){
-        const temperature=Math.round(wheel.temperature)
-        label(ctx,temperature,1306+wheel.side*43,wheel.front?207:252,35,tyreTint(sim,wheel.temperature),700)
+        const temperature=tyreTemperature(sim,wheel.temperature)
+        label(ctx,temperature,1306+wheel.side*43,wheel.front?207:252,35,tyreTint(sim,wheel.temperature),700,false,80)
       }
     }
     const travel=touring?touringSpoiler(sim.speed):0

@@ -14,12 +14,13 @@ async function fixture(){
       import {powertrain} from './tyres.js'
       import {effects,screenSamples} from './effects.js'
       import {vehicle,dispose} from './models.js'
+      import {cockpit} from './cockpit.js'
       import {deformation} from './crumple.js'
       import {headLamps,tailLamps} from './reflection-hulls.js'
       import {brakeSteam,rainfallWind,releaseWater,sampleSpray,sprayWash} from './weather-cover.js'
       import {sound,soundOn,audioInstance,opponentEngine} from './audio.js'
       window.opponentEngine=opponentEngine
-      window.modules={THREE,cars,tracks,route,Drive,powertrain,effects,screenSamples,sound,soundOn,audioInstance,brakeSteam,rainfallWind,releaseWater,sampleSpray,sprayWash,vehicle,dispose,deformation,headLamps,tailLamps}
+      window.modules={THREE,cars,tracks,route,Drive,powertrain,effects,screenSamples,sound,soundOn,audioInstance,brakeSteam,rainfallWind,releaseWater,sampleSpray,sprayWash,vehicle,dispose,deformation,headLamps,tailLamps,cockpit}
     `},
     plugins:[{name:'audio-observer',setup(builder){
       builder.onLoad({filter:/[\\/]effects\.js$/},async({path})=>({
@@ -968,8 +969,8 @@ function prepare(){
       return {quiet,hits}
     }finally{original.burst=emit;sound(null,false)}
   }
-  function baySound(){
-    const path=route(tracks.find(track=>track.id==='SG'))
+  function baySound(id='SG'){
+    const path=route(tracks.find(track=>track.id===id))
     const driver=new Drive(path,sim.car,{...settings,wet:true})
     function frame(progress,side=0,turn=0){
       const index=Math.round(progress/path.step),point=path.get(index)
@@ -982,19 +983,20 @@ function prepare(){
     }
     try{
       const outside=!!frame(3360)
-      let audible=0,stereo=0,reversal=0,maximum=0
-      for(let station=3500;station<=4493;station+=20){
+      let audible=0,stereo=0,reversal=0,maximum=0,starboard=0
+      for(let station=id==='SG'?3500:3690;station<=(id==='SG'?4493:4240);station+=20){
         const center=frame(station)
         if(!center||center.level<=.001)continue
         audible++
         const reverse=frame(station,0,Math.PI),left=frame(station,-5),right=frame(station,5)
         reversal=Math.max(reversal,Math.abs(center.pan+reverse.pan))
         if(right.pan-left.pan>.12)stereo++
+        if(center.pan>.5&&right.level>left.level)starboard++
         maximum=Math.max(maximum,center.level)
       }
       driver.clock+=.5
       const released=!frame(4600)
-      return {outside,audible,stereo,reversal,maximum,released}
+      return {outside,audible,stereo,starboard,reversal,maximum,released}
     }finally{sound(null,false)}
   }
   function quaySound(){
@@ -1940,6 +1942,84 @@ function prepare(){
       return events
     }finally{original.burst=emit;sound(null,false)}
   }
+  function visorRain(){
+    const path=route(tracks.find(track=>track.id==='MC'))
+    const levels=[]
+    for(const car of cars.filter(vehicle=>vehicle.type==='F')){
+      const driver=new Drive(path,car,{...settings,wet:true,cam:1,race:false})
+      function frame(speed,lat=0,progress=1510,cam=1){
+        const index=Math.round(progress/path.step),point=path.get(index)
+        driver.settings.cam=cam
+        Object.assign(driver.road,point)
+        Object.assign(driver,{speed,lat,progress,index,clock:1,yaw:point.yaw,side:0,wiperPhase:.25})
+        sound(driver,true)
+        if(original.wiper)throw Error('Wiper played on an open cockpit')
+        return original.sides.map(({rain})=>({volume:original.targets.get(rain.gain),tone:original.targets.get(rain.cutoff),pan:original.targets.get(rain.balance)}))
+      }
+      try{
+        const slow=frame(0),fast=frame(75),left=frame(40,-12),right=frame(40,12)
+        const closed=frame(40,0,1695),outside=frame(40,0,1510,0)
+        levels.push({slow,fast,left,right,closed,outside})
+      }finally{sound(null,false)}
+    }
+    return levels
+  }
+  function paneRain(){
+    const {vehicle,dispose,cockpit}=window.modules
+    const path=route(tracks.find(track=>track.id==='MC'))
+    const driver=new Drive(path,sim.car,{...settings,wet:true,cam:1,race:false})
+    const rig=vehicle(driver.car,driver.car.color),cabin=cockpit(driver.car,rig.body.userData.bonnet)
+    const shape={lower:[.59,.67,-1.03],upper:[.52,1.12,-.43],normal:{x:0,y:.8,z:-.6},sweep:.25}
+    driver.windscreenShape=shape
+    function frame(speed,lat=0,progress=1510,clock=1){
+      const index=Math.round(progress/path.step),point=path.get(index)
+      Object.assign(driver.road,point)
+      Object.assign(driver,{progress,index,clock,speed,lat,side:0,yaw:point.yaw})
+      sound(driver,true)
+      return original.sides.map(({glassRain})=>glassRain?{
+        volume:original.targets.get(glassRain.gain),tone:original.targets.get(glassRain.cutoff),pan:original.targets.get(glassRain.balance)
+      }:null)
+    }
+    try{
+      const stopped=frame(0),fast=frame(55),left=frame(38,-15),right=frame(38,15)
+      driver.windscreenShape={...shape,normal:{x:0,y:.6,z:-.8}}
+      const steep=frame(55),steepAtRest=frame(0)
+      driver.windscreenShape=shape
+      driver.wiperWet=1
+      const soaked=frame(55),inside=frame(55,0,1695)
+      driver.settings.cam=0
+      const exterior=frame(55),gone=frame(55,0,1510,1.4)
+      driver.settings.cam=1
+      frame(55,0,1510,1.5)
+      driver.settings.wet=false
+      const dried=frame(55,0,1510,1.9)
+      driver.settings.wet=true
+      driver.eyeOffset=cabin.eyeOffset
+      driver.wiperBlades=cabin.wiperBlades
+      driver.windscreenShape=null
+      cabin.updateWipers(driver,true)
+      const model=frame(55,0,1510,2),tunnel=frame(55,0,1695,2.05)
+      driver.settings.cam=0
+      cabin.updateWipers(driver,false)
+      const trailing=frame(55,0,1510,2.1)
+      return {stopped,fast,left,right,steep,steepAtRest,soaked,inside,exterior,gone,dried,model,tunnel,trailing}
+    }finally{sound(null,false);dispose(cabin.root);cabin.dispose();dispose(rig.root)}
+  }
+  function rainTransition(){
+    const path=route(tracks.find(track=>track.id==='MC'))
+    const driver=new Drive(path,sim.car,{...settings,wet:true,cam:1,race:false})
+    function frame(progress,turn=0){
+      const index=Math.round(progress/path.step),point=path.get(index)
+      Object.assign(driver.road,point)
+      Object.assign(driver,{clock:1,progress,index,speed:0,side:0,yaw:point.yaw+turn})
+      sound(driver,true)
+      return original.sides.map(({rain})=>({volume:original.targets.get(rain.gain),
+        tone:original.targets.get(rain.cutoff),pan:original.targets.get(rain.balance)}))
+    }
+    try{
+      return {open:frame(1500),entry:frame(1575),closed:frame(1695),exit:frame(1815),back:frame(1575,Math.PI)}
+    }finally{sound(null,false)}
+  }
   function wetCabin(){
     const path=route(tracks.find(track=>track.id==='MC'))
     path.spectatorZones=[[1510,-1],[1695,-1]]
@@ -1975,7 +2055,7 @@ function prepare(){
   window.addEventListener('pageshow',event=>{if(event.isTrusted)show=event.persisted})
   document.querySelector('button').onclick=start
   window.race={status,place,dry,passage,gallery,rainMask,brakeMist,slopeRain,passBy,shiftVoice,flatSix,turboVent,brakeAudio,insetWall,soundShadow,crash,rivalCrash,plankSparks,springStops,damagedPanel,impactReflections,batteredAirflow,collisionLayers,scrapeWall,rivalSpray,wetWake,lingeringMist,bankedMist,steeredDrops,partialContact,looseSurfaces,slopeMarks,slide,dryShadows,tyreHeat,wheelResidue,rimPulses,fastMarks,sprayCycle,puddleEntry,wetCabin,mute:()=>sound(sim,false),pause:()=>sound(null,false),resume:()=>{soundOn();sound(sim,true)},audioFrame:()=>sound(sim,true),
-    quaySound,baySound,
+    quaySound,baySound,rainTransition,visorRain,paneRain,
     impact:()=>{sim.impact=0.9;sound(sim,true);sim.impact=0},
     advanceAudio:seconds=>{sim.clock+=seconds;sound(sim,true)},
     pageHide:persisted=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted})),
@@ -2188,7 +2268,10 @@ async function check(){
     assert.ok(panel.hits[1][3]>0.02&&panel.hits[1][1]<panel.hits[0][1])
     const bay=await page.evaluate(()=>race.baySound())
     console.log('Singapore Marina Bay audio',bay)
-    assert.ok(!bay.outside&&bay.released&&bay.audible>10&&bay.stereo>6&&bay.maximum<.1&&bay.reversal<.0001)
+    assert.ok(!bay.outside&&bay.released&&bay.audible===50&&bay.stereo===50&&bay.maximum<.1&&bay.reversal<.0001)
+    const yas=await page.evaluate(()=>race.baySound('AE'))
+    console.log('Yas Marina audio',yas)
+    assert.ok(!yas.outside&&yas.released&&yas.audible===28&&yas.starboard===28&&yas.maximum<.1&&yas.reversal<.0001)
     const quay=await page.evaluate(()=>race.quaySound())
     assert.ok(!quay.outside&&quay.first.level>0&&quay.first.foam>0)
     assert.ok(quay.first.pan<-.4&&quay.reverse.pan>.4&&Math.abs(quay.first.pan+quay.reverse.pan)<.0001)
@@ -2302,6 +2385,41 @@ async function check(){
     assert.ok(entry[0][0]>entry[1][0]&&entry[2][0]>entry[3][0]&&entry[2][3]===entry[3][3])
     assert.ok(entry[4][1]>entry[0][1]&&entry[4][2]>entry[0][2])
     assert.ok(entry[6][1]>entry[5][1]&&entry[6][2]>entry[5][2])
+    const singleSeaters=await page.evaluate(()=>race.visorRain())
+    assert.ok(singleSeaters.length>=5)
+    for(const {slow,fast,left,right,closed,outside} of singleSeaters){
+      assert.ok(slow[0].pan<0&&slow[1].pan>0)
+      assert.ok(left[0].volume>right[0].volume&&left[1].volume<right[1].volume)
+      for(const index of [0,1]){
+        assert.ok(fast[index].tone>slow[index].tone&&fast[index].volume>slow[index].volume)
+        assert.ok(!closed[index].volume&&outside[index].tone>fast[index].tone)
+      }
+    }
+    console.log('Open cockpit rain',singleSeaters.length,singleSeaters[0].slow[0],singleSeaters[0].fast[0])
+    const pane=await page.evaluate(()=>race.paneRain())
+    assert.ok(pane.fast[0].pan<0&&pane.fast[1].pan>0)
+    assert.ok(pane.left[0].volume>pane.right[0].volume&&pane.left[1].volume<pane.right[1].volume)
+    for(const index of [0,1]){
+      assert.ok(pane.stopped[index].volume>0&&pane.fast[index].tone>pane.stopped[index].tone)
+      assert.ok(pane.steep[index].volume>pane.fast[index].volume&&pane.steepAtRest[index].volume<pane.stopped[index].volume)
+      assert.ok(pane.soaked[index].volume<pane.fast[index].volume&&pane.soaked[index].tone<pane.fast[index].tone)
+      assert.ok(!pane.inside[index].volume&&!pane.exterior[index].volume&&!pane.gone[index]&&!pane.dried[index])
+      assert.ok(pane.model[index]?.volume>0&&pane.model[index].tone>1900&&Math.abs(pane.model[index].pan)<=.92)
+      assert.ok(!pane.tunnel[index].volume&&!pane.trailing[index].volume)
+    }
+    assert.ok(pane.model[0].pan<pane.model[1].pan)
+    console.log('911 cabin rain',pane.model)
+    console.log('Windscreen impact rain',pane.stopped[0],pane.fast[0],pane.steep[0])
+    const transition=await page.evaluate(()=>race.rainTransition())
+    for(const index of [0,1]){
+      const {open,entry,closed,exit,back}=transition
+      assert.ok(open[index].volume>entry[index].volume&&entry[index].volume>0&&!closed[index].volume)
+      assert.ok(entry[index].tone<open[index].tone&&exit[index].tone>open[index].tone)
+      assert.ok(Math.abs(entry[index].pan)<Math.abs(open[index].pan)&&Math.abs(exit[index].pan)>Math.abs(open[index].pan))
+      const reversedTone=2*open[index].tone-entry[1-index].tone
+      assert.ok(Math.abs(back[index].tone-reversedTone)<1e-5,`Reversed at the same portal: ${back[index].tone}, expected ${reversedTone}`)
+    }
+    console.log('Monaco roof rain transition',transition.entry[0],transition.exit[0])
     const cabin=await page.evaluate(()=>race.wetCabin())
     assert.ok(cabin.start.roof>0&&!cabin.start.opposite&&cabin.sweep.roof>cabin.flip.roof&&cabin.tunnel.roof===0)
     assert.ok(cabin.sweep.wiper>cabin.flip.wiper&&cabin.sweep.pan<0&&cabin.back.pan>0)

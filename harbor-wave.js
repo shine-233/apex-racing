@@ -1,5 +1,6 @@
 export const quayStart=1880,quayEnd=2950
 export const marinaStart=3500,marinaEnd=4493,marinaWall=32.05
+export const yasStart=3690,yasEnd=4240,yasWall=38
 
 function smooth(start,end,value){
   const fraction=Math.max(0,Math.min(1,(value-start)/(end-start)))
@@ -8,6 +9,16 @@ function smooth(start,end,value){
 
 export function marinaBay(east,south){
   return smooth(-1180,-985,east)*smooth(-79,-37,-east)*smooth(-39,53,south)*smooth(-598,-565,-south)
+}
+
+export function yasBasin(east,south){
+  return smooth(-890,-829,east)*smooth(248,431,south)*smooth(63,187,-east)
+}
+
+export const harborBanks={
+  MC:{first:quayStart,last:quayEnd,sides:[-1]},
+  SG:{first:marinaStart,last:marinaEnd,sides:[-1,1],span:marinaWall,water:marinaBay},
+  AE:{first:yasStart,last:yasEnd,sides:[1],span:yasWall,water:yasBasin}
 }
 
 export function quaySpan(distance){

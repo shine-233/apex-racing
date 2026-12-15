@@ -912,7 +912,7 @@ export function scrapeContact(sim,rival){
     else if(paired)wallOffset=hit.centerOffset
   }
   let motion=hit,sliding
-  let surfaceSpeed,frontSurfaceSpeed,rearSurfaceSpeed,frontOffset,rearOffset
+  let surfaceSpeed,frontSurfaceSpeed,rearSurfaceSpeed,frontOffset,rearOffset,rise
   if(paired){
     function tyreSlide(offset,reach,motion){
       return wallMotion(sim,road,hit,position+offset,direction,slope,along,drift+yawRate*reach,motion)
@@ -967,18 +967,27 @@ export function scrapeContact(sim,rival){
   sliding??=wallMotion(sim,road,hit,wallStation,direction,slope,along,across)
   const right=projection*cosine-station*sine,forward=station*cosine+projection*sine
   const pan=clamp(right/sim.car.width*1.74,-0.92,0.92)
+  const frontTyre=parallel&&(frontOffset!==undefined||station===hit.frontShoulder)?hit.leading:null
+  const rearTyre=parallel&&(rearOffset!==undefined||station===hit.rearShoulder)?hit.trailing:null
   if(surfaceSpeed===undefined){
-    const tyre=exposedTyre(sim.car,body,forward,right)
+    const tyre=frontTyre||rearTyre||exposedTyre(sim.car,body,forward,right)
     if(tyre)surfaceSpeed=shoulderSpeed(sim.car,tyre,forward,right,heading,motion,sliding)
     else if(sim.setup&&body.wheels?.length===4){
-      const vertical=panelSpeed(sim,body,{forward,right})
-      if(vertical)surfaceSpeed=Math.hypot(sliding,vertical)
+      rise=panelSpeed(sim,body,{forward,right})
+      if(rise)surfaceSpeed=Math.hypot(sliding,rise)
     }
+  }
+  if(frontTyre&&!rearTyre){
+    frontOffset=hit.frontOffset
+    frontSurfaceSpeed=surfaceSpeed
+  }else if(rearTyre&&!frontTyre){
+    rearOffset=hit.rearOffset
+    rearSurfaceSpeed=surfaceSpeed
   }
   if(stationary&&Math.max(surfaceSpeed??0,frontSurfaceSpeed??0,rearSurfaceSpeed??0)<1.2){
     pass.separated=true
     pass.beforeFrame=serial
     return null
   }
-  return {station,wallOffset,wallStation,projection,sign,pan,sliding,pressure,surfaceSpeed,frontSurfaceSpeed,rearSurfaceSpeed,frontOffset,rearOffset,slope:motion.tangent,normal:motion.normal}
+  return {station,wallOffset,wallStation,projection,sign,pan,sliding,pressure,surfaceSpeed,rise,frontTyre,rearTyre,frontSurfaceSpeed,rearSurfaceSpeed,frontOffset,rearOffset,slope:motion.tangent,normal:motion.normal}
 }

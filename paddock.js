@@ -9,6 +9,7 @@ const nickel=0xb0b6b9,ivory=0xe0e3e4,slate=0x435161,black=0x111922,stone=0x878b8
 const paints=[0x841e32,0xc64717,0x294a7c,0x108b7c,0xa92317,0x23305b,0x565b74,0xb48322,0x0d4353,0xb21924]
 const teamIndex=section=>Math.floor((section+32)/2)%paints.length
 const teams=['CALDERA','ARDENZA','AQUILA','VETTORE','ROSSO 19','NORDWIND','PULSAR','ORBITAL','ATLANTIC','CORSA 24']
+const monzaSections={6:'ABC',8:'AB',21:'ABCDE',23:'AB'}
 
 function distantSeats(balcony){
   const positions=[],colors=[],indices=[]
@@ -189,6 +190,86 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       }
     }
   }
+  function contour(first,rows,sectors,target){
+    const steps=10
+    for(let column=0;column<sectors.length;column++){
+      const left=sectors[column],right=sectors[(column+1)%sectors.length]
+      for(let row=1;row<rows.length;row++){
+        const below=first+rows[row-1]*steps,above=first+rows[row]*steps
+        target.push(below+left,below+right,above+left,above+left,below+right,above+right)
+      }
+      if(column>0&&column<sectors.length-1){
+        const top=first+rows.at(-1)*steps
+        target.push(top,top+left,top+right)
+      }
+    }
+  }
+  function shirt(east,shoulder,level,high,jacket,cloth){
+    const first=vertices.length/3
+    const body=new T.Color(jacket).multiplyScalar(.79+.33*random())
+    const shoulderTone=new T.Color(cloth).multiplyScalar(.81+.24*random())
+    const profile=[
+      [level-.035,.176,.042,.153,.72],[level+.075,.165,.052,.145,.81],
+      [high-.205,.191,.084,.153,.92],[high-.122,.212,.09,.15,.97],
+      [high-.067,.227,.09,.124,.95],[high-.019,.187,.098,.104,1.08],
+      [high+.012,.09,.119,.089,.78]
+    ]
+    for(const [ring,[height,width,offset,depth,light]] of profile.entries()){
+      const center=east+(shoulder-east)*(height-level)/(high-level)
+      for(let sector=0;sector<10;sector++){
+        const angle=sector*Math.PI*.2,front=Math.cos(angle),side=Math.sin(angle)
+        const shade=light*(.92+.08*front)*(.95+.05*Math.sin(angle*4+phase+ring*.5))
+        const tint=ring>=5?shoulderTone:body
+        vertices.push(center+width*side,height-(ring>=4?.022*side*side:0),offset+depth*front)
+        colors.push(tint.r*shade,tint.g*shade,tint.b*shade)
+        motion.push(phase,0,0,0)
+      }
+    }
+    contour(first,[0,1,2,3,4,5,6],[0,1,2,3,4,5,6,7,8,9],indices)
+    contour(first,[0,4,6],[0,2,5,8],middle)
+  }
+  function portrait(east,high,skin,cover){
+    const first=vertices.length/3,steps=10
+    const complexion=new T.Color(skin).multiplyScalar(.83+.29*random())
+    const breadth=.94+.12*random(),crown=new T.Color(cover).multiplyScalar(.86+.26*random())
+    const profile=[
+      [.021,.043,.163,.063,.47],[.045,.068,.159,.081,.73],
+      [.091,.094,.147,.103,.96],[.129,.098,.142,.108,.87],
+      [.168,.098,.139,.109,1.04],[.183,.104,.136,.111,.91],
+      [.223,.088,.131,.093,1.03],[.247,.053,.129,.055,1.12]
+    ]
+    for(const [ring,[level,width,depth,extent,light]] of profile.entries()){
+      for(let sector=0;sector<steps;sector++){
+        const angle=sector*Math.PI*2/steps,front=Math.cos(angle)
+        const shadow=ring===3&&front>.6?.81:1
+        const tint=ring>=5||front<-.4&&ring>1?crown:complexion
+        const shade=light*shadow*(.88+.12*front)
+        vertices.push(east+breadth*width*Math.sin(angle),high+level,depth+extent*front)
+        colors.push(tint.r*shade,tint.g*shade,tint.b*shade)
+        motion.push(phase,0,pivot,attention)
+      }
+    }
+    contour(first,[0,1,2,3,4,5,6,7],[0,1,2,3,4,5,6,7,8,9],indices)
+    contour(first,[0,3,5,7],[0,2,5,8],middle)
+  }
+  function accessory(east,high,depth,width,height,thickness,frame,face,simplify=false,slope=0,offset=0){
+    const base=vertices.length/3,corner=Math.min(width,height)*.26
+    const profile=[[-width+corner,-height],[width-corner,-height],[width,-height+corner],[width,height-corner],[width-corner,height],[-width+corner,height],[-width,height-corner],[-width,-height+corner]]
+    for(const [edge,scale,tint] of [[-1,1,new T.Color(frame)],[1,.9,new T.Color(face)]]){
+      for(const [across,lift] of profile){
+        vertices.push(east+across*scale+edge*offset,high+lift*scale,depth+edge*thickness*.5+across*scale*slope)
+        const shade=edge>0?.93+.07*lift/height:.8
+        colors.push(tint.r*shade,tint.g*shade,tint.b*shade)
+        motion.push(phase,0,pivot,attention)
+      }
+    }
+    for(let index=0;index<8;index++){
+      const left=base+index,right=base+(index+1)%8
+      indices.push(left,right,left+8,right,right+8,left+8)
+      if(index>0&&index<7)indices.push(base+8,left+8,right+8,base,right,left)
+    }
+    if(simplify&&middle)middle.push(base+8,base+10,base+12,base+8,base+12,base+14)
+  }
   const seats=balcony?14:boxSeats?23:17
   for(let seat=0;seat<seats;seat++){
     const east=(seat+0.5-seats/2)*(balcony?.786:boxSeats?.96:.659)+(balcony?(random()-.5)*.119:0)
@@ -218,24 +299,45 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       }
     }
     distant?.viewer(east,shoulder,face,level,high,denim,rain?jacket:cloth,skin,cap?cloth:hair,canopy,!covered&&pose>.81)
-    limb([east,level-0.035,0.038],[shoulder,high-0.077,0.108],0.176,0.222,jacket,6)
-    limb([shoulder,high-0.077,0.108],[shoulder,high+0.008,0.109],0.222,0.104,cloth,6)
+    if(monza)shirt(east,shoulder,level,high,jacket,cloth)
+    else{
+      limb([east,level-0.035,0.038],[shoulder,high-0.077,0.108],0.176,0.222,jacket,6)
+      limb([shoulder,high-0.077,0.108],[shoulder,high+0.008,0.109],0.222,0.104,cloth,6)
+    }
     if(random()<0.29){
       const scarf=monza?choose([rosso,ivory,0x047849]):choose(shirts)
+      const hanging=monza&&!rain?.23:.288
       limb([shoulder,high-0.026,0.111],[shoulder,high+0.016,0.131],0.144,0.107,scarf,7)
-      limb([shoulder+0.061,high-0.035,0.239],[shoulder+0.051,high-0.247,0.288],0.049,0.043,scarf)
-      limb([shoulder+0.051,high-0.231,0.288],[shoulder+0.051,high-0.261,0.288],0.047,0.047,ivory)
+      limb([shoulder+0.061,high-0.035,0.239],[shoulder+0.051,high-0.247,hanging],0.049,0.043,scarf)
+      limb([shoulder+0.051,high-0.231,hanging],[shoulder+0.051,high-0.261,hanging],0.047,0.047,ivory)
     }
     pivot=face;attention=0.36+random()*0.64
     limb([face,high-0.029,0.119],[face,high+0.062,0.128],0.073,0.069,skin,6)
-    limb([face,high+0.022,0.147],[face,high+0.095,0.154],0.058,0.104,skin,7)
-    limb([face,high+0.093,0.154],[face,high+0.204,0.144],0.104,0.105,skin,7)
-    limb([face,high+0.179,0.131],[face,high+0.255,0.129],0.12,0.079,cap?cloth:hair,7)
+    if(monza)portrait(face,high,skin,cap?cloth:hair)
+    else{
+      limb([face,high+0.022,0.147],[face,high+0.095,0.154],0.058,0.104,skin,7)
+      limb([face,high+0.093,0.154],[face,high+0.204,0.144],0.104,0.105,skin,7)
+      limb([face,high+0.179,0.131],[face,high+0.255,0.129],0.12,0.079,cap?cloth:hair,7)
+    }
     limb([face,high+0.082,0.256],[face,high+0.133,0.247],0.019,0.012,skin)
     limb([face-0.024,high+0.063,0.243],[face+0.024,high+0.063,0.243],0.006,0.008,0x622e29)
-    if(cap)limb([face,high+0.168,0.218],[face,high+0.185,0.223],0.107,0.11,cloth,5)
-    if(random()<0.52)limb([face-0.088,high+0.132,0.25],[face+0.088,high+0.132,0.25],0.029,0.029,black)
-    else for(const sign of [-1,1])limb([face+sign*0.028,high+0.129,0.251],[face+sign*0.064,high+0.132,0.24],0.008,0.009,hair)
+    if(cap)limb([face,high+0.168,0.218],[face,high+0.185,0.223],0.107,0.11,cloth,monza?8:5)
+    if(random()<0.52){
+      if(monza){
+        const tint=random()<.33?0x334958:0x202c35
+        for(const side of [-1,1]){
+          accessory(face+side*.046,high+.132,.246,.035,.022,.012,black,tint,true,-side*.45)
+          accessory(face+side*.091,high+.139,.182,.005,.005,.1,black,0x394047,false,0,-side*.014)
+        }
+        accessory(face,high+.142,.258,.014,.004,.011,black,0x49515b)
+      }else limb([face-.088,high+.132,.25],[face+.088,high+.132,.25],.029,.029,black)
+    }else for(const sign of [-1,1]){
+      if(monza){
+        const color=new T.Color(hair).multiplyScalar(.73+.35*random())
+        accessory(face+sign*.041,high+.142,.234,.021,.004,.008,skin,color,false,-sign*.4)
+        accessory(face+sign*.039,high+.125,.236,.013,.005,.007,skin,0x302523,false,-sign*.4)
+      }else limb([face+sign*0.028,high+0.129,0.251],[face+sign*0.064,high+0.132,0.24],0.008,0.009,hair)
+    }
     const earProtection=random()<0.27,guard=choose([0xc93529,0xe3a717,0x232323])
     for(const sign of [-1,1]){
       if(earProtection){
@@ -256,20 +358,39 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       const waving=!covered&&pose>0.81&&sign===1,filming=!covered&&pose>0.34&&pose<0.62
       const arm=[shoulder+sign*0.169,high-0.067,0.085]
       const elbow=[shoulder+sign*(waving?0.278:0.217),high+(waving?0.113:-0.231),filming?0.316:0.229]
-      const wrist=covered&&sign===1?[east+.15,high-.138,.18]:[shoulder+sign*(waving?0.226:0.097),high+(waving?0.339:filming?0.071:-0.327),filming?0.412:0.353]
-      const end=[wrist[0],wrist[1]+0.103,wrist[2]+0.011]
-      limb(arm,elbow,0.086,0.072,jacket,4,0,waving?0.46:0)
+      const grip=monza&&filming
+      const wrist=covered&&sign===1?[east+.15,high-.138,.18]:[grip?face+sign*.108:shoulder+sign*(waving?0.226:0.097),high+(waving?0.339:filming?0.071:-0.327),filming?0.412:0.353]
+      const end=grip?[wrist[0]+sign*.007,high+.128,.427]:[wrist[0],wrist[1]+0.103,wrist[2]+0.011]
+      const armSides=monza?6:4
+      limb(arm,elbow,0.086,0.072,jacket,armSides,0,waving?0.46:0)
       if(seat%3===variant){
         const cuff=arm.map((source,dimension)=>source*.17+elbow[dimension]*.83)
-        limb(cuff,elbow,.076,.074,ivory,4,waving?.382:0,waving?.46:0)
+        limb(cuff,elbow,.076,.074,ivory,armSides,waving?.382:0,waving?.46:0)
       }
       if(filming)attention=looking*.82
-      limb(elbow,wrist,0.057,0.038,skin,4,waving?0.46:0,waving?0.92:0,0)
-      limb(wrist,end,0.047,0.044,skin,4,waving?0.92:0,waving?1:0)
+      limb(elbow,wrist,0.057,0.038,skin,armSides,waving?0.46:0,waving?0.92:0,0)
+      limb(wrist,end,grip?.026:.047,grip?.023:.044,skin,armSides,waving?0.92:0,waving?1:0)
+      if(grip){
+        const crease=new T.Color(skin).multiplyScalar(.86)
+        const joint=new T.Color(skin).multiplyScalar(1.07)
+        for(let finger=0;finger<4;finger++){
+          const curl=Math.abs(finger-1.5),span=.022-curl*.001
+          accessory(face+sign*(.097+curl*.002),high+.096+finger*.013,.444,span,.007,.019,crease,joint)
+        }
+        accessory(face+sign*.084,high+.099,.408,.021,.012,.023,crease,skin)
+      }
       if(waving&&!rain&&!balcony&&(seat+variant)%3===1)handFlag(end,track.id==='NL'?0xf78013:cloth)
       if(filming&&sign===1){
-        limb([face-.09,high+.112,.427],[face+.09,high+.112,.427],.061,.061,black)
-        limb([face+.031,high+.126,.472],[face+.069,high+.126,.472],.014,.014,0x647b8f)
+        if(monza){
+          const body=random()<.43?0x3b4456:0x20282e
+          const lens=random()<.5?0x293e4b:0x2a3548
+          accessory(face,high+.121,.429,.087,.046,.019,nickel,body,true)
+          accessory(face+.057,high+.139,.441,.019,.019,.009,black,lens)
+          accessory(face+.063,high+.145,.447,.006,.006,.003,black,0x7aa6be)
+        }else{
+          limb([face-.09,high+.112,.427],[face+.09,high+.112,.427],.061,.061,black)
+          limb([face+.031,high+.126,.472],[face+.069,high+.126,.472],.014,.014,0x647b8f)
+        }
       }
       attention=0
     }
@@ -1046,15 +1167,44 @@ function floorPool(release){
   return pool
 }
 
+function paintPanel(ctx,letters,subline,flag){
+  ctx.fillStyle='#182532';ctx.fillRect(0,0,1536,192)
+  const height=Math.min(153,214/flag.aspect),width=height*flag.aspect
+  ctx.save();ctx.transform(1,0,-0.12,1,149-width/2,96-height/2)
+  ctx.drawImage(flag.material.map.image,0,0,width,height)
+  ctx.restore();ctx.fillStyle='#e6e9ef';ctx.font='italic 900 98px Arial';ctx.fillText(letters,281,103,1210)
+  ctx.fillStyle='#a4bac9';ctx.font='600 39px Arial';ctx.fillText(subline,289,162,1180)
+}
+
 function panel(letters,subline,flag){
-  return texture(1536,192,ctx=>{
-    ctx.fillStyle='#182532';ctx.fillRect(0,0,1536,192)
-    const height=Math.min(153,214/flag.aspect),width=height*flag.aspect
-    ctx.save();ctx.transform(1,0,-0.12,1,149-width/2,96-height/2)
-    ctx.drawImage(flag.material.map.image,0,0,width,height)
-    ctx.restore();ctx.fillStyle='#e6e9ef';ctx.font='italic 900 98px Arial';ctx.fillText(letters,281,103,1210)
-    ctx.fillStyle='#a4bac9';ctx.font='600 39px Arial';ctx.fillText(subline,289,162,1180)
+  return texture(1536,192,ctx=>paintPanel(ctx,letters,subline,flag))
+}
+
+function sectionAtlas(number,title,count,flag,release){
+  const sections=monzaSections[number],labels=[]
+  const map=texture(1536,192*count,context=>{
+    for(let row=0;row<count;row++){
+      const start=sections?Math.floor(row*sections.length/count):0
+      const end=sections?Math.floor((row+1)*sections.length/count):0
+      const code=sections?sections.slice(start,Math.max(start+1,end)):''
+      const label=sections?String(number).padStart(2,'0')+code:String(number+row)
+      labels.push(label)
+      paintPanel(context,label+'   '+title,'A U T O D R O M O    /    M O N Z A',flag)
+      context.translate(0,192)
+    }
   })
+  const material=new T.MeshLambertMaterial({map})
+  material.name='monza-stand-'+number
+  material.userData.sections=labels
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.sectionRows={value:count}
+    shader.vertexShader='uniform float sectionRows;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+      #ifdef USE_INSTANCING
+        vMapUv.y=1.0-(float(gl_InstanceID)+mix(0.975,0.025,vMapUv.y))/sectionRows;
+      #endif`)
+  }
+  release.push(map)
+  return material
 }
 
 function tentSurface(bay,detail){
@@ -3879,8 +4029,11 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
     if(index%4===0){
       const panelKey=number||title
+      if(!terraces.has(panelKey)&&monza&&(number===18||monzaSections[number])){
+        terraces.set(panelKey,sectionAtlas(number,title,Math.ceil(count/4),cloth,release))
+      }
       if(!terraces.has(panelKey)){
-        const label=monza?String(number).padStart(2,'0'):typeof number==='string'?number:track.id==='AT'?'T'+number:''
+        const label=monza?String(panelKey).padStart(2,'0'):typeof number==='string'?number:track.id==='AT'?'T'+number:''
         const subtitle=({
           IT:'A U T O D R O M O    /    M O N Z A',BE:'S P A   /   F R A N C O R C H A M P S',JP:'S U Z U K A    /    J A P A N',
           GB:'S I L V E R S T O N E    /    G B',FR:'L E   M A N S    /    S A R T H E',IT2:'I M O L A    /    E M I L I A - R O M A G N A',

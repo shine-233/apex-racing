@@ -42,6 +42,73 @@ function measure(car,wet=false,frequency=120){
   return results
 }
 
+if(process.argv.includes('--laferrari')||process.argv.includes('--valkyrie')){
+  const valkyrie=process.argv.includes('--valkyrie'),car=cars[valkyrie?23:28]
+  const engineLimit=valkyrie?1001*745.7:588400,combinedLimit=car.hp*735.5
+  if(valkyrie){
+    const sim=new Drive(path,car,{stability:true}),{setup,energy}=sim
+    let trials=0
+    for(const gear of [1,2,3,4,5,6,7])for(const soc of [0.95,0])for(const rpm of [5800,6500,7000,7900,8600,9400,10000,10600]){
+      const topSpeed=car.limit*setup.gears[gear-1]/3.6
+      const speed=topSpeed*rpm/car.rpm
+      Object.assign(sim,{gear,speed,shift:0,manualHold:1,rev:rpm/car.rpm})
+      energy.soc=soc
+      const force=powertrain(sim,1/120,1,false)
+      const motor=force*energy.share/0.947
+      const engine=force*(1-energy.share)/setup.efficiency
+      const torque=(engine+motor)*topSpeed*30/(car.rpm*Math.PI)
+      assert(torque<=880.001&&engine*speed<=engineLimit+0.001&&(engine+motor)*speed<=combinedLimit+0.001)
+      if(rpm===7000)assert(Math.abs(torque-(soc?880:780))<0.001)
+      if(rpm===10600){
+        const limiter=Math.min(1,(1.005-speed*3.6/car.limit)*109)
+        assert(Math.abs(engine*speed-engineLimit*limiter)<0.01,`${gear} ${soc} ${engine*speed} ${limiter}`)
+        if(soc&&limiter===1)assert(Math.abs((engine+motor)*speed-combinedLimit)<0.01)
+      }
+      if(!soc)assert.equal(motor,0)
+      trials++
+    }
+    console.log(`${trials} ${car.name} seven-speed V12 engine, combined power and torque samples passed`)
+  }
+  for(const frequency of [60,120,240]){
+    const results=[]
+    for(const soc of [0.95,0]){
+      const sim=new Drive(path,car,{stability:true}),dt=1/frequency
+      const {energy,wheels,setup}=sim
+      energy.soc=soc
+      assert.equal(setup.gears.length,7)
+      assert(setup.torque.some(([rpm,value])=>valkyrie?rpm===7000&&value===780:rpm===6750&&value===700))
+      assert(setup.torque.some(([rpm,value])=>rpm===(valkyrie?10600:9000)&&Math.abs(rpm*value*Math.PI/30-engineLimit)<50))
+      const times=[]
+      let peak=0,enginePeak=0,motorPeak=0,combinedPeak=0,error=0
+      for(let frame=0;frame<frequency*90;frame++){
+        const before=sim.speed*3.6,initial=energy.soc
+        sim.tick(dt,full)
+        const after=sim.speed*3.6
+        const engine=(wheels[2].shaftForce+wheels[3].shaftForce)*(1-energy.share)*before/3.6/setup.efficiency
+        const motor=(wheels[2].shaftPower+wheels[3].shaftPower)*energy.share/0.947
+        assert(!wheels[0].shaftPower&&!wheels[1].shaftPower&&!energy.frontSplit)
+        assert(Math.abs(motor-energy.driveKW*930)<1e-6)
+        assert(engine<=engineLimit+0.001&&motor<=120000.001&&engine+motor<=combinedLimit+0.001)
+        peak=Math.max(peak,after)
+        enginePeak=Math.max(enginePeak,engine);motorPeak=Math.max(motorPeak,motor)
+        combinedPeak=Math.max(combinedPeak,engine+motor)
+        error=Math.max(error,Math.abs((initial-energy.soc)*energy.capacity-energy.driveKW*1000*dt))
+        for(const threshold of [100,200,300])if(before<threshold&&after>=threshold&&!times[threshold])times[threshold]=(frame+(threshold-before)/(after-before))*dt
+      }
+      console.log(`${car.name} ${frequency} Hz ${soc?'hybrid':'V12'} | ${[100,200,300].map(speed=>times[speed].toFixed(3)).join(' / ')} s | ${peak.toFixed(2)} km/h | V12 ${(enginePeak/1000).toFixed(2)} kW | KERS ${(motorPeak/1000).toFixed(2)} kW | total ${(combinedPeak/1000).toFixed(2)} kW | ${error.toExponential(3)} J`)
+      assert(enginePeak>engineLimit-400&&error<1e-6)
+      if(soc){
+        assert(motorPeak>(valkyrie?70000:119000)&&combinedPeak>combinedLimit-300)
+        if(valkyrie)assert(times[100]<3.5&&times[200]<7.5&&times[300]<15&&peak>350)
+        else assert(times[100]<3&&Math.abs(times[200]-6.9)<0.2&&Math.abs(times[300]-15)<0.32&&peak>349)
+      }else assert(motorPeak===0&&energy.soc===0)
+      results.push(times)
+    }
+    assert(results[0][200]<results[1][200]&&results[0][300]<results[1][300])
+  }
+  process.exit()
+}
+
 if(process.argv.includes('--amg-one')){
   const car=cars[24]
   const limits=[485000,620000,635000,655000,675000,700000,782000]

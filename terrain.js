@@ -6269,7 +6269,7 @@ export function terrain(scene,path,settings,fitBanks){
     land.bankToe=scene.userData.bankToe=banks.bankToe
     surface=banks.forestFloor
   }
-  scene.userData.fitWoodlandRoots?.(surface)
+  scene.userData.fitWoodlandRoots?.(surface,land.shadeGrove)
   scene.userData.fitRaidillonFlags?.(surface)
   scene.userData.fitMonzaStairs?.(surface)
   if(path.track.id==='US9')scene.userData.fitLagunaCrossings?.(land.groundAt,surface)

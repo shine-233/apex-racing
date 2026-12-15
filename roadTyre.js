@@ -258,18 +258,18 @@ function mould(maps,label,kind,supplier,pattern,radius,rainSide=0,wide=false){
     for(let index=-2;index<=68;index++){
       const start=(index+Math.sin(index*Math.PI/2)*0.047)*width/68
       line([start,47],[start-1,80],[start+4,inside],4.4)
-      line([start+4,inside-11],[start-11,inside-18],[start-11,inside-26],1.7)
-      line([start-11,inside-26],[start-12,81],[start-13,56],1.7)
+      line([start+4,inside-11],[start-11,inside-18],[start-11,inside-26],2)
+      line([start-11,inside-26],[start-12,81],[start-13,56],2)
       line([start+5,inside],[start+8,inside+26],[start+10,inner],4.6)
-      line([start+6,inside+18],[start-6,inside+19],[start-6,inside+28],1.6)
-      line([start-6,inside+28],[start-4,inner-13],[start-4,inner],1.6)
+      line([start+6,inside+18],[start-6,inside+19],[start-6,inside+28],2)
+      line([start-6,inside+28],[start-4,inner-13],[start-4,inner],2)
       line([start+10,inner],[start+12,inner+24],[start+8,inner+32],1.8)
       line([start+8,inner+32],[start+6,inner+39],[start-9,outer],1.8)
       line([start+15,outer],[start+7,outer+20],[start-2,outside-26],1.8)
       line([start-2,outside-26],[start-6,outside-22],[start-5,outside],1.8)
       line([start+5,outside+15],[start+8,387],[start+23,422],4.8)
-      line([start+5,outside+15],[start+18,outside+25],[start+19,outside+31],1.7)
-      line([start+19,outside+31],[start+23,396],[start+37,422],1.7)
+      line([start+5,outside+15],[start+18,outside+25],[start+19,outside+31],2)
+      line([start+19,outside+31],[start+23,396],[start+37,422],2)
     }
   }
   if(kind==='road'&&pattern===sp5000){

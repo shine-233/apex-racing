@@ -1,5 +1,5 @@
 import {Vector3} from 'three'
-import {carbonPanels,coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct} from './coachkit.js'
+import {carbonPanels,coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct,coupeWing,wingEndplate} from './coachkit.js'
 import {nismoDoor,nismoSill} from './panel-layers.js'
 
 const body=[
@@ -60,11 +60,8 @@ export function nismo(config){
     const across=2*along-1
     return [0.792*across,1.158+0.024*across**4+0.034*ratio+0.012*wave(ratio),1.994+0.282*ratio-0.039*across**2]
   }
-  grid(carbon,72,11,blade);border(carbon,0.014,blade,61,11)
-  grid(carbon,72,11,(along,ratio)=>{
-    const point=blade(along,ratio);point[1]-=0.021*wave(ratio)+0.01;return point
-  })
-  trim(grate,0.004,along=>{const point=blade(along,1);point[2]+=0.014;return point},59)
+  coupeWing(kit,config,blade,{span:.792,tip:.01,camber:.021,post:.288,base:.271,chord:[.211,.827],depth:[2.022,2.273]})
+  trim(grate,0.004,along=>{const point=blade(along,1);point[2]+=.002;return point},80)
   grid(carbon,42,7,(along,ratio)=>[0.558*(along-0.5),1.018+0.026*ratio,2.295-0.034*ratio])
   trim(red,0.006,along=>[0.469*(along-0.5),1.041,2.269],26)
   for(const side of [-1,1]){
@@ -189,10 +186,8 @@ export function nismo(config){
     trim(silver,0.004,ratio=>wall(side,2.091,0.637+0.179*ratio,0.013),11)
     trim(black,0.002,along=>face(1,side*along*0.446,0.787+0.019*along**2,0.004),31)
     trim(black,0.002,ratio=>face(1,side*(0.446-0.081*ratio),0.806+0.212*ratio,0.004),17)
-    const support=(along,ratio)=>[side*(0.271+0.017*ratio),1.01+ratio*0.151+0.014*ratio*along,2.022+0.251*along+0.027*ratio-0.074*ratio*along]
-    grid(carbon,9,6,support);border(carbon,0.013,support,9,6)
-    const endplate=(along,ratio)=>[side*0.792,1.091+0.114*ratio+0.021*along,2.016+along*0.231-0.096*ratio+0.118*ratio*along]
-    grid(carbon,10,6,endplate);border(carbon,0.006,endplate,11,5)
+    const endplate=(along,ratio)=>[side*0.791,1.091+0.114*ratio+0.021*along,1.971+along*.292-.065*ratio+.069*ratio*along]
+    wingEndplate(kit,'nismo',side,endplate,carbon,grate,18,12,.007,low)
     trim(grate,0.004,along=>endplate(along,0.025),12)
   }
   trim(red,0.009,along=>face(1,(along-0.5)*0.246,0.154,0.022),27)

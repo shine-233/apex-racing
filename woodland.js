@@ -25,6 +25,36 @@ export const raineyOaks=[
   [2714,119.3,12.3,1.21],[2720,121.8,8.6,1.25],[2720,135.6,9.5,1.3],
   [2720,149.8,7.7,1.24]
 ].map(([station,offset,height,spread],index)=>({station,offset,height,spread,kind:4+index%3}))
+export const tenthOak={station:2894,offset:36.2,height:7.4,spread:1.16,kind:5}
+const crestCrowns=[
+  [492,830,27],[490,770,28],[494,685,24],[489,669,22],[522,599,30],
+  [539,562,31],[552,527,32],[570,480,29],[590,418,31],[591,372,35],
+  [602,330,31],[635,290,39],[628,246,34],[625,202,40],[578,677,39],
+  [561,774,43],[575,579,36],[605,504,38],[629,409,36],[650,343,44],
+  [137,801,35],[269,799,27],[186,766,37],[278,671,18],[337,678,20],
+  [330,651,26],[335,618,17],[283,612,30],[224,604,32],[212,582,25],
+  [245,565,29],[292,550,34]
+]
+export function crestOaks(path){
+  const origin=path.get(Math.round(2465/path.step)),angle=216.326221*Math.PI/180
+  const cosine=Math.cos(angle),sine=Math.sin(angle)
+  return crestCrowns.map(([column,row,pixels],index)=>{
+    const east=origin.x+((column-448)*cosine+(row-448)*sine)/2.5
+    const south=origin.z+((row-448)*cosine-(column-448)*sine)/2.5
+    let nearest=Infinity,station,offset,point
+    for(let sample=Math.round(2290/path.step);sample<=Math.round(2480/path.step);sample++){
+      const section=path.get(sample),across=east-section.x,along=south-section.z
+      const distance=across*across+along*along
+      if(distance>=nearest)continue
+      nearest=distance;station=Math.round(sample*path.step)
+      offset=across*section.rx+along*section.rz
+      point={...section,x:east-offset*section.rx,z:south-offset*section.rz}
+    }
+    const diameter=pixels/2.5,height=diameter*(.67+.14*Math.sin(index*4.31))
+    return {east,south,point,station,offset,diameter,height,kind:4+index%3}
+  })
+}
+const tenthClearing=[[-365,231],[-357,301],[-332,362],[-206,358],[-102,309],[-83,223],[-99,97],[-318,102],[-350,155]]
 let atlas
 let atlasUsers=0
 
@@ -76,8 +106,19 @@ export function woodlandClearance(path){
   const scaffold=heel.length?path.get(Math.round(outerLoopSite/path.step)):null
   const turnIn=heel.length?path.get(Math.round(glenTurnIn.station/path.step)):null
   const turnOffset=turnIn?turnIn.width+5.52-railInset(turnIn,1)+glenTurnIn.edge:0
-  let oakView=false
+  let oakView=false,tenthView=false
   function meadow(east,south){
+    if(tenthView&&east> -440&&east< -8&&south>22&&south<437){
+      let inside=false,distance=Infinity
+      for(let index=0;index<tenthClearing.length;index++){
+        const [start,top]=tenthClearing[index],[end,bottom]=tenthClearing[(index+1)%tenthClearing.length]
+        const across=end-start,along=bottom-top
+        if((top>south)!==(bottom>south)&&east<start+(south-top)*across/along)inside=!inside
+        const ratio=T.MathUtils.clamp(((east-start)*across+(south-top)*along)/(across**2+along**2),0,1)
+        distance=Math.min(distance,Math.hypot(east-start-ratio*across,south-top-ratio*along))
+      }
+      return inside?-distance:distance
+    }
     if(oakView&&east> -691&&east< -487&&south>147&&south<307){
       const north=Math.max(193,252-.87*(east+654))
       return Math.max(-656-east,east+537,north-south,south-264)
@@ -166,6 +207,7 @@ export function woodlandClearance(path){
   if(track.id==='US9'){
     clearance.meadow=meadow
     clearance.reserveOaks=()=>{oakView=true}
+    clearance.reserveTenth=()=>{tenthView=true}
   }
   if(park)clearance.reserve=reserve
   return clearance
@@ -538,6 +580,7 @@ export function woodland(track,wall,piece,clear){
     if(kind>=4){
       sample.userData.detailDistance=178
       sample.userData.exitMargin=24
+      sample.userData.canopyShade=true
     }
     if(track.id==='US5'||track.id==='US9'||monza||track.id==='BE'){
       sample.userData.crownRadius=Math.max(crownRadius(sample),crownRadius(sample.userData.near))
@@ -555,11 +598,11 @@ export function woodland(track,wall,piece,clear){
     const random=specimen?generator(specimen.offset<0?specimen.station*1000+Math.round(-specimen.offset*10):specimen.station):forestRandom
     const kind=specimen?.kind??(random()<firRate?2:random()<0.45?1:0)
     const height=specimen?.height??((monza?9.2+4.6*density+Math.min(3,margin*.07):alpine?11.9:7.8)+random()*(alpine?11.6:8.9))
-    const yaw=random()*tau,span=height*(specimen?.spread??(kind===1?0.69:0.88)*(0.88+random()*0.34))
+    const yaw=random()*tau,span=specimen?.diameter?specimen.diameter/(2*model(kind).userData.crownRadius):height*(specimen?.spread??(kind===1?0.69:0.88)*(0.88+random()*0.34))
     const shade=new T.Color().setRGB(0.52+0.43*random(),0.68+0.31*random(),0.82+0.53*random())
     if(kind>=4){
       shade.setRGB(.91,.81,.69)
-      if(specimen.station>2600)shade.multiplyScalar(.65+.32*random())
+      if(specimen.station>2600||specimen.diameter)shade.multiplyScalar(.65+.32*random())
     }
     const inset=railInset(point,side),width=point.width??track.width
     if(margin+inset<.5)return
@@ -569,8 +612,8 @@ export function woodland(track,wall,piece,clear){
     let masked=false
     if(track.id==='US9'){
       const east=point.x+point.rx*side*(width+dist-track.width),south=point.z+point.rz*side*(width+dist-track.width)
-      if(kind>=4&&specimen.station>2600)mappedOaks.push({east,south,radius:.46*span})
-      else if(!specimen&&south>240&&south<560&&east> -569&&east< -364){
+      if(kind>=4&&(specimen.station>2600||specimen.diameter))mappedOaks.push({east,south,radius:specimen.diameter?specimen.diameter*.5:.46*span})
+      else if(!specimen&&south>45&&south<560&&east> -810&&east< -364){
         masked=mappedOaks.some(oak=>(oak.east-east)**2+(oak.south-south)**2<(oak.radius+.27*span)**2)
       }
     }

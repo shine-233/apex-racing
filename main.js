@@ -690,7 +690,7 @@ function drawRace(elapsed){
   document.querySelector('.speed').hidden=hideSpeed
   get('hud').classList.toggle('in-cabin',cam===4)
   if(cam===4){
-    cabin.update(sim,opponents)
+    cabin.update(sim,opponents,paused||photographing)
     renderer.autoClear=false;renderer.clearDepth();renderer.render(cabinScene,cabinView);renderer.autoClear=true
   }
   const lapValid=sim.finished?sim.lastValid:sim.valid

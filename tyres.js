@@ -52,10 +52,12 @@ const engines={
   20:[0.903,1,[[0,177],[1500,322],[2400,506],[3300,593],[4050,624],[5000,638],[5700,634],[6100,621],[6500,595.38],[7200,517]]],
   21:[0.913,1,[[0,207],[1600,362],[3000,452],[4100,491],[5200,534],[6100,554],[6700,546],[7300,520],[7800,495.25],[8400,443]]],
   22:[0.907,1,[[0,205],[1500,352],[2800,444],[3900,514],[5000,566],[5800,593],[6400,588],[6850,575],[7200,560.91],[7850,491]]],
+  23:[0.865,1,[[0,172],[1200,298],[2500,438],[3900,549],[5000,622],[6100,722],[7000,780],[8000,772],[9000,749],[9800,716],[10300,689],[10600,672.45579],[11100,621]]],
   24:[0.865,0.862,[[0,96],[1500,173],[2800,245],[4100,308],[5300,371],[6600,418],[7800,444],[8700,450],[9000,447.75],[9750,409],[10500,367],[11000,337]]],
   25:[0.892,1.08,[[0,138],[1300,293],[2450,451],[3100,567],[4200,744],[5500,800],[6500,796],[7000,787],[7250,775.01],[7800,712],[8500,634]]],
   26:[0.887,1,[[0,223],[1300,462],[2050,743],[2700,1000],[3500,1260],[4400,1430],[5100,1500],[6170,1490],[7250,1476],[7800,1460.7],[8200,1375],[8500,1294]]],
   27:[0.836,1,[[0,460],[1050,842],[1700,1240],[2250,1600],[5500,1600],[6500,1595],[7000,1600],[7100,1582]]],
+  28:[0.82,1.045,[[0,170],[1500,358],[2700,474],[4000,565],[5200,632],[6000,672],[6750,700],[7500,689],[8250,658],[8800,637],[9000,624.307],[9250,592]]],
   29:[0.786,0.917,[[0,151],[1500,323],[3000,380],[4000,434],[5000,488],[6000,525],[6700,540],[7400,527],[8100,509],[8500,499],[8700,490.65],[9150,446]]],
   30:[0.89,1,[[0,251],[1200,444],[2100,716],[2900,917],[3500,978],[4000,1000],[4900,992],[5400,955],[5900,899],[6200,865.48],[6500,814],[6800,751]]],
   31:[0.919,1,f1Torque],
@@ -244,11 +246,12 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   }
   const topSpeed=setup.variator?variableDrive(sim,dt,throttle,reverse):gears[sim.gear-1]*car.limit/3.6
   const clutch=sim.gear===1||!(setup.axleDiff||setup.gearbox==='mp4'||setup.gearbox==='lotus')
-  const floor=car.cyl?0.114+(clutch?throttle*(torque?0.414:0.319):0):0
+  const idle=car.id===23?1200/car.rpm:0.114
+  const floor=car.cyl?idle+(clutch?throttle*(torque?0.414:0.319):0):0
   const motorFraction=car.finalDrive?speed*car.finalDrive*30/(Math.PI*car.wheels[0][2]*car.rpm):0
   const shaftSpeed=setup.axleDiff&&!reverse&&sim.speed>=0?speed+drivenSpin(sim):speed
   const electricReverse=reverse&&sim.energy?.road?.electricReverse
-  const desired=electricReverse?0.114:car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse&&!setup.variator?speed/14:shaftSpeed/topSpeed))
+  const desired=electricReverse?idle:car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse&&!setup.variator?speed/14:shaftSpeed/topSpeed))
   sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
   const shift=sim.shift>0?setup.shiftTorque:1
   if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)*shift

@@ -2824,43 +2824,45 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if(chipped){state.bursts[paintSlot]=birth;state.strength[paintSlot]=impact}
       }
       state.damageSerial=state.serial;state.panelDamage=body.damage.total
-      const wallTyreSpeed=rub?Math.max(rub.surfaceSpeed??Math.abs(rub.sliding),rub.frontSurfaceSpeed??0,rub.rearSurfaceSpeed??0):0
       const wallForward=rub?rub.station*forwardCos+rub.projection*forwardSin:0
       const wallLateral=rub?rub.projection*forwardCos-rub.station*forwardSin:0
-      const wallTyre=rub&&(rub.frontOffset!==undefined||rub.rearOffset!==undefined||parallelTyre(car,body,wallForward,wallLateral,true)||parallelTyre(car,body,wallForward,wallLateral,false)||exposedTyre(car,body,wallForward,wallLateral))
-      const wallGrindSpeed=wallTyre?wallTyreSpeed:Math.abs(rub?.sliding??0)
-      if(rub&&wallGrindSpeed>6){
-        const {sign,projection,station:offset,sliding,pressure}=rub
-        const reach=offset*forwardCos+projection*forwardSin,lateral=projection*forwardCos-offset*forwardSin
-        const front=parallelTyre(car,body,reach,lateral,true),rear=parallelTyre(car,body,reach,lateral,false)
-        const tyre=front||rear||exposedTyre(car,body,reach,lateral)
+      const front=rub?.frontTyre,rear=rub?.rearTyre
+      const tyre=front||rear||rub&&exposedTyre(car,body,wallForward,wallLateral)
+      const tyreContact=!!tyre
+      const frontRate=front?clamp((rub.frontSurfaceSpeed-6)/38):0
+      const rearRate=rear?clamp((rub.rearSurfaceSpeed-6)/38):0
+      const wallSpeed=tyreContact?rub.surfaceSpeed??Math.abs(rub.sliding):Math.abs(rub?.sliding??0)
+      const grindRate=front&&rear?(frontRate+rearRate)*.5:clamp((wallSpeed-6)/38)
+      if(rub&&grindRate>0){
+        const {sign,station:offset,sliding,pressure}=rub
+        const reach=wallForward,lateral=wallLateral
         const height=tyre?hubHeight(tyre):panelHeight(car,body,reach,lateral,true)
         const location=rub.wallStation??station+offset
         const frontStation=front?(rub.frontOffset!==undefined?station+rub.frontOffset:location+wheelStation(car,front,forwardCos)):location
         const rearStation=rear?(rub.rearOffset!==undefined?station+rub.rearOffset:location+wheelStation(car,rear,forwardCos)):location
         const rearHeight=rear?hubHeight(rear):height
-        const sameDirection=state.sliding*sliding>0||wallTyre&&Math.abs(sliding)<1.2&&Math.abs(state.sliding)<1.2
+        const sameDirection=state.sliding*sliding>0||tyreContact&&Math.abs(sliding)<1.2&&Math.abs(state.sliding)<1.2
         const sameContact=!interrupted&&state.wallSide===sign&&state.tyre===tyre&&state.rear===rear&&sameDirection&&Math.abs(state.wallReach-reach)<.85&&Math.abs(state.wallStation-location)<Math.max(Math.abs(sliding),Math.abs(state.sliding),Math.abs(centerSpeed))*dt*1.7+.65
         const continuous=sameContact&&sinceImpact>=dt
-        const softContact=tyre||wallSource(location,sign,height,wallSegment(location,sliding))
+        const softContact=tyreContact||wallSource(location,sign,height,wallSegment(location,sliding))
         const quench=wet&&!softContact?sparkCooling(body,car,reach,lateral,height,speed):0
-        const rate=clamp((wallGrindSpeed-6)/38)*pressure*scale*(rival?26:53)*(softContact?.36:1)*(1-.44*quench)
+        const rate=grindRate*pressure*scale*(rival?26:53)*(softContact?.36:1)*(1-.44*quench)
         const amount=continuous?(state.wallRate+rate)*.5*dt:rate*Math.min(dt,sinceImpact,1/120)
         state.grind=(sameContact?state.grind:Math.random())+amount
         while(state.grind>=1){
           state.grind--
           const lag=continuous?waterLag(state.grind/amount,state.wallRate,rate):0
           const cooling=lag?quench+(state.wallCooling-quench)*lag:quench
-          const frontShare=front?(rub.frontSurfaceSpeed??wallTyreSpeed):0
-          const rearShare=rear?(rub.rearSurfaceSpeed??wallTyreSpeed):0
-          const atRear=rear&&(!front||Math.random()<rearShare/(frontShare+rearShare||1))
+          const eventFrontRate=lag?frontRate+((state.frontRate??frontRate)-frontRate)*lag:frontRate
+          const eventRearRate=lag?rearRate+((state.rearRate??rearRate)-rearRate)*lag:rearRate
+          const atRear=rear&&(!front||Math.random()<eventRearRate/(eventFrontRate+eventRearRate||1))
           const currentStation=atRear?rearStation:frontStation,currentHeight=atRear?rearHeight:height
           const contactStation=lag?currentStation+((atRear?state.rearStation:state.frontStation)-currentStation)*lag:currentStation
           const sourceHeight=lag?currentHeight+((atRear?state.rearHeight:state.wallHeight)-currentHeight)*lag:currentHeight
           const localSlide=lag?sliding+(state.sliding-sliding)*lag:sliding
           const hitIndex=wallSegment(contactStation,localSlide),road=path.get(hitIndex)
           const padded=wallSource(contactStation,sign,sourceHeight,hitIndex)
-          const soft=padded||tyre
+          const soft=padded||tyreContact
           const tangent=localSlide*(0.13+Math.random()*0.33),inward=-sign*(0.32+Math.random()*1.75)
           const travel=wallTangent.x*tangent-wallTangent.y*inward,drift=wallTangent.y*tangent+wallTangent.x*inward
           const slope=road.grade*(travel*road.rz-drift*road.rx)-road.bank*(travel*road.rx+drift*road.rz)
@@ -2868,7 +2870,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           debris(hitIndex,spark,time-lag*dt,travel,soft?rise*.48:rise,drift,slope,
             0.012+Math.random()*0.019,soft?rubberChip:Math.random()<0.18?sparkHot:sparkCool,0.93,soft?0:0.014,true,sourceHeight,0.145+Math.random()*0.22,cooling)
         }
-        state.wallCooling=quench;state.wallRate=rate;state.sliding=sliding
+        state.wallCooling=quench;state.wallRate=rate;state.frontRate=frontRate;state.rearRate=rearRate;state.sliding=sliding
         state.wallHeight=height;state.rearHeight=rearHeight;state.rear=rear
         state.frontStation=frontStation;state.rearStation=rearStation
         state.wallSide=sign;state.wallReach=reach;state.wallStation=location;state.tyre=tyre
@@ -3040,7 +3042,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const carrying=state.stoneCarry>0||state.grassCarry>0||wet&&(state.treadFilm>0||landingFilm>0)
         if(resting&&!wet&&!state.active&&!smokePending&&!carrying){disconnect(state);continue}
         const loose=path.track.city?0:wheel.looseShare??unpaved(wheel),curb=kerbContact(wheel),paver=paverContact(wheel)
-        const brakingRim=wheel.landingSlip?Math.abs(wheel.rimSpeed-wheel.landingSlip):rim
+        const brakingRim=wheel.landingSlip&&!wheel.releaseDirection?Math.abs(wheel.rimSpeed-wheel.landingSlip):rim
         const brakingSlip=hub>1.9?clamp(1-brakingRim/hub):0
         const locked=clamp((brakingSlip-.28)/.62)
         const brakePower=(wheel.brakeHeat||0)+(wheel.brakeSlipPower||0)-(wheel.rotorLoss||0)

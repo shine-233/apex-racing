@@ -455,6 +455,64 @@ export function marking(grid,material,text,project,weight=0.942){
   }
 }
 
+export function coupeWing(kit,config,surface,{span,tip,camber,post,base,chord,depth}){
+  const {grid,carbon,grate,cap,widthAt,inlet}=kit
+  const {low,silver}=config
+  const underside=(across,along)=>{
+    const point=surface(across,along)
+    point[1]-=tip+camber*wave(along)
+    return point
+  }
+  grid(carbon,80,18,surface).name='coupe-foil-top'
+  grid(carbon,80,18,underside).name='coupe-foil-bottom'
+  for(const edge of [0,1]){
+    grid(carbon,80,6,(across,reach)=>{
+      const point=blend(surface(across,edge),underside(across,edge),reach)
+      point[2]+=(edge?.003:-.007)*wave(reach)
+      return point
+    }).name='coupe-foil-edge'
+    grid(carbon,6,18,(reach,along)=>blend(surface(edge,along),underside(edge,along),reach)).name='coupe-foil-tip'
+  }
+  const fasten=socketScrew(grid,silver,grate,inlet)
+  for(const side of [-1,1]){
+    const foot=(along,offset,lift)=>{
+      const station=mix(...depth,along)
+      return cap(side,station,(base+offset)/widthAt(station),lift)
+    }
+    const support=(along,ratio,face)=>{
+      const edge=face*2-1,thickness=.011+.009*(1-ratio)**5+.003*wave(along)
+      const start=foot(along,thickness*edge,-.006)
+      const end=underside(.5+side*(post+.01*edge)/(span*2),mix(...chord,along))
+      end[1]+=.004
+      const point=blend(start,end,ratio)
+      point[0]=mix(start[0],end[0],ease(ratio))
+      point[2]+=.012*wave(ratio)*(1-2*along)
+      return point
+    }
+    for(const edge of [0,1]){
+      grid(carbon,22,16,(along,ratio)=>support(along,ratio,edge)).name='coupe-foil-post'
+      grid(carbon,6,16,(reach,ratio)=>{
+        const point=support(edge,ratio,reach)
+        point[2]+=(edge?.005:-.008)*wave(reach)
+        return point
+      }).name='coupe-foil-web'
+    }
+    if(low)continue
+    const pad=(along,ratio,lift=0)=>foot(along,(.04*(ratio*2-1)+Math.min(0,post-base)*.24*(1-ratio))*(.83+.17*wave(along)**.4),.006+lift)
+    grid(carbon,24,8,pad).name='coupe-foil-pad'
+    for(const edge of [0,1]){
+      grid(grate,24,4,(along,reach)=>pad(along,edge,-.011*reach))
+      grid(grate,4,8,(reach,ratio)=>pad(edge,ratio,-.011*reach))
+    }
+    for(const along of [.135,.865])for(const ratio of [.116,.884]){
+      const center=pad(along,ratio)
+      const forward=vector(pad(along+.001,ratio)).sub(vector(center))
+      const east=vector(pad(along,ratio+.001)).sub(vector(center)).multiplyScalar(side)
+      fasten(center,forward.cross(east).normalize().toArray(),.0048)
+    }
+  }
+}
+
 export function wingEndplate({grid,border},name,side,surface,skin,rim,cols,rows,gauge,low){
   const label=name+'-endplate'
   grid(skin,cols,rows,surface).name=label
@@ -892,6 +950,70 @@ export function lampHousing(tools,name,cols,rows,material,lamp,seat,{round=false
     const wall=vertical?grid(carbon,4,rows,(reach,along)=>enclosure(along,reach)):grid(carbon,cols,4,enclosure)
     wall.name=name+'-wall'
     trim(frame,bead,along=>enclosure(along,1),vertical?rows:cols)
+  }
+}
+
+export function roofSpoiler(kit,config,profile,finish,brakeWidth){
+  const {grid,trim,carbon,grate}=kit
+  const lower=(along,chord)=>{
+    const point=profile(along,chord)
+    point[1]-=.021+.01*wave(chord)+.003*wave(along)
+    return point
+  }
+  grid(finish,64,16,profile).name='hatch-spoiler'
+  grid(carbon,64,16,lower).name='hatch-liner'
+  const edge=(along,chord,reach)=>{
+    const point=blend(lower(along,chord),profile(along,chord),reach)
+    point[2]+=.003*wave(reach)*(2*chord-1)
+    point[0]+=.002*wave(reach)*(2*along-1)
+    return point
+  }
+  for(const end of [0,1]){
+    grid(finish,64,7,(along,reach)=>edge(along,end,reach)).name='hatch-edge'
+    grid(finish,16,7,(chord,reach)=>edge(end,chord,reach)).name='hatch-tip'
+  }
+  const stop=(along,ratio,push=0)=>{
+    const point=edge(.5+brakeWidth*(along-.5),1,.16+.68*ratio)
+    point[2]+=.002+push
+    return point
+  }
+  grid(grate,32,7,stop).name='hatch-brake-seat'
+  trim(config.red,.005,along=>stop(.028+.944*along,.5,.003),32).name='hatch-stop'
+  if(config.low)return
+  const cover=lampGlass(0xab132a,.19)
+  grid(cover,88,8,(along,ratio)=>stop(along,ratio,.009+.001*wave(22*along)**2)).name='hatch-stop-lens'
+  for(const end of [0,1]){
+    grid(carbon,32,3,(along,reach)=>stop(along,end,.009*reach))
+    grid(carbon,8,3,(ratio,reach)=>stop(end,ratio,.009*reach))
+  }
+}
+
+export function wrappedTail(kit,{lamp,sideLamp,ruby,red,garnet,frame,inner=.837,outer=.759,start=0}){
+  const {grid,trim}=kit
+  const elbow=(along,ratio,push=0)=>{
+    const start=sideLamp(1,ratio,push),end=lamp(1,ratio,push)
+    const bend=[start[0],start[1],end[2]]
+    return blend(blend(start,bend,along),blend(bend,end,along),along)
+  }
+  grid(ruby,41,16,lamp).name='compact-rear-lamp'
+  grid(ruby,26,16,sideLamp).name='compact-side-lamp'
+  grid(ruby,16,16,elbow).name='compact-elbow-lamp'
+  trim(red,.011,along=>lamp(mix(start,1,along),inner,.009),36).name='compact-rear-guide'
+  trim(red,.009,along=>sideLamp(along,outer,.009),23).name='compact-side-guide'
+  trim(red,.009,along=>elbow(along,mix(outer,inner,along),.009),16).name='compact-elbow-guide'
+  if(!garnet)return
+  const rise=ratio=>.023+.005*wave(ratio)
+  const cover=(along,ratio)=>lamp(along,ratio,rise(ratio)+.008*wave(along))
+  lampHousing(kit,'compact-tail',72,18,garnet,cover,(along,ratio)=>lamp(along,ratio,-.027),{bead:.0027,frame})
+  const sideCover=(along,ratio)=>sideLamp(along,ratio,rise(ratio)+.003*wave(along))
+  const bendCover=(along,ratio)=>elbow(along,ratio,rise(ratio))
+  grid(garnet,36,18,sideCover).name='compact-side-lens'
+  grid(garnet,16,18,bendCover).name='compact-elbow-lens'
+  grid(frame,18,3,(ratio,reach)=>blend(sideLamp(0,ratio),sideCover(0,ratio),reach))
+  trim(frame,.0027,ratio=>sideCover(0,ratio),18)
+  for(const edge of [0,1])for(const [surface,front] of [[sideCover,sideLamp],[bendCover,elbow]]){
+    grid(frame,36,3,(along,reach)=>blend(front(along,edge),surface(along,edge),reach))
+    trim(frame,.0027,along=>surface(along,edge),32)
   }
 }
 
@@ -1338,6 +1460,7 @@ export function coachkit(config,options){
     if(end===1&&[12,13,14].includes(car.id))panel.name='classic-valance'
     if(end===1&&car.type==='G')panel.name='gt-valance'
     if(car.type==='R')panel.name=end===1?'rally-valance':'rally-nose'
+    if(end===1&&car.id===55)continue
     const lip=(along,ratio)=>{
       const across=along*2-1,point=face(end,across,floor,0.042-0.152*ratio)
       point[0]+=0.054*across;point[1]+=0.015*ratio-0.015;return point
@@ -1482,6 +1605,7 @@ export function coachkit(config,options){
       for(const [start,end,material] of bands){
         const panel=grid(material,Math.max(4,Math.ceil((end-start)*46)),26,(along,ratio)=>roof(side,mix(start,end,along),ratio))
         if(car.type==='R'&&material===paint)panel.name='rally-roof'
+        if([56,57,58].includes(car.id)&&start<0&&end>0)panel.name='hatch-roof'
       }
       const boundary=(along,ratio)=>[mix(stations[0][0],stations.at(-1)[0],along),ratio]
       if(glazing){

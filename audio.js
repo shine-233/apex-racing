@@ -4,7 +4,7 @@ import {boostFactor,frontDrive,rearCoupling} from './transmission.js'
 import {pedalDemand,sampleRoad,wallClearance} from './drive.js'
 import {driveSplit,drivetrainLoss} from './tyres.js'
 import {concreteWall,paddedBarrier,speedwayWall} from './surface.js'
-import {quayStart,quayEnd,quaySpan,quayWave,marinaStart,marinaEnd,marinaWall,marinaBay} from './harbor-wave.js'
+import {harborBanks,quaySpan,quayWave} from './harbor-wave.js'
 import {abrasiveContact,brakeSteam,coveredSection,damagedFlow,gravelContact,kerbPeak,paverContact,rainfallWind,retainedWater,shelter,sprayWash,unpaved,waterFlux,wheelspin} from './weather-cover.js'
 import {collisionComposite,exposedTyre,glassStrain,lampPower,panelComposite,panelPulse,panelRattle,parallelTyre,plankContact,plankCooling,scrapeContact} from './scrape.js'
 
@@ -562,21 +562,16 @@ function suspensionLimit(owner,wheel,sim,fresh){
   return impulse*(rebound?.47:.86)*(1+.23*damage)
 }
 
-function tyreFriction(state,sim,wheel,travel,spin,rival=false){
+function tyreFriction(state,sim,wheel,travel,spin,rival=null,pace=sim.speed,drift=sim.lat){
   state.scrub=state.squeal=state.locking=state.spinning=0
   if(wheel.airborne||!(wheel.load>0))return
   const hub=Math.abs(wheel.hubSpeed||0),rim=Math.abs(wheel.rimSpeed||0)
   const angle=Math.abs(wheel.slipAngle||0)
-  let cross,lateral
-  if(rival){
-    cross=hub*Math.tan(angle)
-    lateral=wheel.forceLat||0
-  }else{
-    const forward=sim.speed-wheel.offset*sim.yawRate,right=sim.lat+wheel.arm*sim.yawRate
-    const sine=Math.sin(wheel.steer),cosine=Math.cos(wheel.steer)
-    cross=Math.abs(right*cosine-forward*sine)
-    lateral=(wheel.forceLat||0)*cosine-(wheel.forceLong||0)*sine
-  }
+  const yawRate=(rival||sim).yawRate??0
+  const forward=pace-wheel.offset*yawRate,right=drift+wheel.arm*yawRate
+  const sine=Math.sin(wheel.steer??0),cosine=Math.cos(wheel.steer??0)
+  const cross=Math.abs(right*cosine-forward*sine)
+  const lateral=rival?wheel.forceLat||0:(wheel.forceLat||0)*cosine-(wheel.forceLong||0)*sine
   const capacity=(wheel.capacity??wheel.load)*(sim.setup.lateralGrip??1)
   const stress=clamp(Math.abs(lateral)/Math.max(1,capacity))
   const bend=clamp((stress-.55)/.41)*clamp((angle-.025)/.055)*clamp((cross-.16)/1.8)
@@ -1304,9 +1299,9 @@ function scrapeSound(sim,rival,hit,seat){
   const right=hit.projection*cosine-hit.station*sine
   let forward=hit.station*cosine+hit.projection*sine
   if(seat?.mounted)hit.pan=interiorPan(seat,forward,right)
-  const resolved='frontSurfaceSpeed' in hit||'rearSurfaceSpeed' in hit
-  const front=(!resolved||hit.frontSurfaceSpeed!=null)&&parallelTyre(car,body,forward,right,true)
-  const rear=(!resolved||hit.rearSurfaceSpeed!=null)&&parallelTyre(car,body,forward,right,false)
+  if(!rival)hit={...hit}
+  const front=hit.frontTyre===undefined?parallelTyre(car,body,forward,right,true):hit.frontTyre
+  const rear=hit.rearTyre===undefined?parallelTyre(car,body,forward,right,false):hit.rearTyre
   const tyre=front||rear||exposedTyre(car,body,forward,right)
   const station=rival?rival.distance:sim.progress
   const length=sim.path.track.length
@@ -1358,7 +1353,7 @@ function scrapeSound(sim,rival,hit,seat){
   const water=tyre||material===padSound?0:contactWater(sim,rival,forward,right,hit.height)
   hit.gain=hit.pressure*Math.sqrt(speed)*pulse*(.26-.095*water)*material.volume
   hit.tone=scrapePitch(car,material,hit.composite,pitchSpeed??speed,pulse)
-  if(seat?.mounted)return {...hit,pan:tyrePan??interiorPan(seat,forward,right,hit.height)}
+  if(seat?.mounted)hit.pan=tyrePan??interiorPan(seat,forward,right,hit.height)
   return hit
 }
 
@@ -1665,14 +1660,40 @@ function emissionDelay(forward,right,height,speed,lateral){
   return spread>0?(Math.sqrt(radial**2+spread*squared)-radial)/spread:Math.sqrt(squared)/343
 }
 
-function roofCover(sim,seat,along,across){
-  const forward=along-seat.advance,right=across-seat.offset,height=sim.car.height-seat.height
+function roofCover(sim,seat,along,across,level=sim.car.height){
+  const forward=along-seat.advance,right=across-seat.offset,height=level-seat.height
   const speed=sim.speed-across*sim.yawRate,lateral=sim.lat+along*sim.yawRate
   const delay=emissionDelay(forward,right,height,speed,lateral)
   const sourceAlong=along-delay*speed,sourceAcross=across-delay*lateral
   const station=sim.progress+sourceAlong*seat.roadCos-sourceAcross*seat.roadSin
   const side=sim.side+sourceAlong*seat.roadSin+sourceAcross*seat.roadCos
   return shelter(sim.path.track,station,side)
+}
+
+function windscreenSound(audio,sim,side,shape,headwind,crosswind,mist){
+  if(shape){
+    const {lower,upper,normal,sweep}=shape
+    const forward=-(lower[2]+upper[2])*.5,across=side.sign*(lower[0]+upper[0])*.5,height=(lower[1]+upper[1])*.5
+    const straight=sim.speed+headwind-across*sim.yawRate,lateral=sim.lat-crosswind+forward*sim.yawRate
+    const bend=-side.sign*sweep*normal.z
+    const speed=(-straight*normal.z+7.655*normal.y+lateral*bend)/Math.hypot(1,bend)
+    const impact=clamp(speed/68)
+    const exposure=1-roofCover(sim,audio.seat,forward,across,height)
+    const intensity=exposure*Math.sqrt(impact)
+    if(intensity>0){
+      const voice=side.glassRain??=audio.layer('noise',0,'bandpass',1.67)
+      const thick=clamp((sim.wiperWet||0)*.44+mist*.56)
+      const patter=1+.16*Math.sin(sim.clock*47.65+side.sign)+.12*Math.sin(sim.clock*23.14-side.sign)
+      if(voice.balance)audio.set(voice.balance,interiorPan(audio.seat,forward,across,height),.025)
+      audio.mix(voice,.017*intensity*patter*(1-.25*thick),(1930+1280*impact)*(1-.21*thick),undefined,.022)
+      side.glassUntil=sim.clock+.29
+      return
+    }
+  }
+  if(side.glassRain){
+    audio.set(side.glassRain.gain,0,.022)
+    if(sim.clock>=side.glassUntil){side.glassRain.release();side.glassRain=null}
+  }
 }
 
 function wiperPan(sim,phase){
@@ -1871,19 +1892,19 @@ function tunnelVoice(audio){
 
 const coastalSources=new WeakMap()
 
-function shorelineSources(path,marina){
+function shorelineSources(path,coast){
   const existing=coastalSources.get(path)
   if(existing)return existing
-  const first=marina?marinaStart:quayStart,last=marina?marinaEnd:quayEnd
+  const {first,last,sides,water}=coast
   const stride=Math.max(1,Math.round(12/path.step)),step=stride*path.step
   const offset=Math.ceil(first/step),samples=[]
   for(let index=offset;index*step<=last;index++){
     const road=path.get(index*stride),distance=index*step
-    const span=marina?marinaWall:(road.width??path.track.width)+9.82+quaySpan(distance)
+    const span=coast.span??((road.width??path.track.width)+9.82+quaySpan(distance))
     const banks=[]
-    for(let side=-1;side<=(marina?1:-1);side+=2){
+    for(const side of sides){
       const east=road.x+road.rx*span*side,south=road.z+road.rz*span*side
-      const strength=marina?marinaBay(east,south)*.78:1
+      const strength=water?water(east,south)*.78:1
       if(strength>.001)banks.push({east,south,strength,normalX:-side*road.rx,normalZ:-side*road.rz})
     }
     samples.push(banks)
@@ -1893,10 +1914,10 @@ function shorelineSources(path,marina){
   return shore
 }
 
-function waterfrontSound(audio,sim,station,cover,cabin){
+function waterfrontSound(audio,sim,station,cover,cabin,coast){
   const {clock,path,settings}=sim,{seat}=audio
-  const progress=station+seat.along,marina=path.track.id==='SG'
-  if(progress<(marina?marinaStart:quayStart)-36||progress>(marina?marinaEnd:quayEnd)+36||cover>=1){
+  const progress=station+seat.along
+  if(progress<coast.first-36||progress>coast.last+36||cover>=1){
     if(audio.quay){
       if(clock>=audio.quay.until)audio.releaseQuay()
       else{
@@ -1913,7 +1934,7 @@ function waterfrontSound(audio,sim,station,cover,cabin){
   const east=eye.x+shift*eye.rx+fraction*(next.x-eye.x+shift*(next.rx-eye.rx))
   const south=eye.z+shift*eye.rz+fraction*(next.z-eye.z+shift*(next.rz-eye.rz))
   const rightX=Math.cos(sim.yaw),rightZ=Math.sin(sim.yaw)
-  const {step,offset,samples}=shorelineSources(path,marina)
+  const {step,offset,samples}=shorelineSources(path,coast)
   const first=Math.max(0,Math.ceil((progress-36)/step)-offset)
   const last=Math.min(samples.length-1,Math.floor((progress+36)/step)-offset)
   const forward=sim.speed-seat.offset*(sim.yawRate||0),right=sim.lat+seat.advance*(sim.yawRate||0)
@@ -2610,6 +2631,7 @@ class RaceAudio {
       side.pavers?.release();side.pavers=null
       side.steam?.release();side.steam=null
       side.rain?.release();side.rain=null
+      side.glassRain?.release();side.glassRain=null
       const spectators=side.spectators
       if(spectators?.roof){spectators.roof.release();spectators.roof=null}
     }
@@ -2736,7 +2758,7 @@ class RaceAudio {
     if(strike)this.burst(wheel.front?1480:1110,strike*(cabin?.25:.18),.064,0,this.seat.mounted?this.hubPan[index]:wheel.side*.73,2.3)
   }
   windshield(sim,cabin){
-    if(!cabin||!sim.settings.wet||!Number.isFinite(sim.wiperPhase)){
+    if(!cabin||sim.car.type==='F'||!sim.settings.wet||!Number.isFinite(sim.wiperPhase)){
       this.wiperPhase=null
       if(this.wiper){
         this.set(this.wiper.gain,0,.012)
@@ -3272,7 +3294,7 @@ class RaceAudio {
         const movement=clamp(churnSpeed(wheel,travel,spin)/38)
         const support=load*(sim.settings.wet?1-(wheel.hydro||0):1)
         const friction=voice.friction??={}
-        tyreFriction(friction,sim,wheel,travel,spin,true)
+        tyreFriction(friction,sim,wheel,travel,spin,rival,forward,centerSlide)
         const slip=friction.scrub
         const tread=treadSpeed(wheel,travel),rolling=clamp(tread/20)*support
         treadMotion+=rolling*tread;treadWeight+=rolling
@@ -3775,7 +3797,8 @@ class RaceAudio {
     const {path}=sim,{track}=path
     const station=wrap(sim.progress,track.length),cover=shelter(track,station+this.seat.along,sim.side+this.seat.across)
     const tunnel=track.id==='MC'?cover:0
-    if(track.id==='MC'||track.id==='SG')waterfrontSound(this,sim,station,cover,cabin)
+    const coast=harborBanks[track.id]
+    if(coast)waterfrontSound(this,sim,station,cover,cabin,coast)
     else if(this.quay)this.releaseQuay()
     const openSky=settings.wet?1-cover:0
     const east=settings.wet?Math.cos(sim.yaw):0,south=settings.wet?Math.sin(sim.yaw):0
@@ -3836,18 +3859,39 @@ class RaceAudio {
         }
       }
       let sky=0
+      const pane=settings.wet&&cabin&&car.type!=='F'&&sim.windscreenShape
+      if(pane||side.glassRain)windscreenSound(this,sim,side,pane,headwind,crosswind,index?wash.right:wash.left)
       if(settings.wet){
         side.rain??=this.layer('noise',index?0.92:-0.92,'bandpass',0.27)
         const patter=1+Math.sin(clock*13.7+index*3)*0.12+Math.sin(clock*29.8+index)*0.068
         const mist=index?wash.right:wash.left
-        const offset=(index?1:-1)*car.width*.38
-        if(side.rain.balance)this.set(side.rain.balance,mounted?interiorPan(this.seat,0,offset,car.height):side.sign*.92,.025)
-        const frontShade=roofCover(sim,this.seat,car.base*.5,offset)
-        const rearShade=roofCover(sim,this.seat,-car.base*.5,offset)
+        const visor=cabin&&car.type==='F'
+        const offset=visor?this.seat.offset+side.sign*.102:side.sign*car.width*.38
+        const frontTarget=visor?this.seat.advance+.15:car.base*.5
+        const rearTarget=visor?this.seat.advance-.083:-car.base*.5
+        const frontShade=roofCover(sim,this.seat,frontTarget,offset)
+        const rearShade=roofCover(sim,this.seat,rearTarget,offset)
         const shade=(frontShade+rearShade)*.5
         sky=1-shade
-        const shower=sky*(cabin?0.022:0.014)*(1+0.33*pace)+mist*(cabin?0.096:0.055)
-        this.mix(side.rain,shower*patter,(cabin?1740:5200)*(1-0.32*mist),undefined,0.026)
+        const airflow=visor?clamp((sim.speed+headwind)/68):0
+        const windSide=visor?clamp((sim.lat-crosswind)/11,-1,1)*side.sign:0
+        const roof=sky*(visor?.015*(1+.74*airflow)*(1+.23*windSide):cabin?.022:.014)*(1+.33*pace)
+        const glass=mist*(visor?.113:cabin?.096:.055)
+        const shower=roof+glass
+        const ahead=sky?(.5-.5*frontShade)/sky:.5
+        const frontShare=shower?(roof*ahead+glass)/shower:.5
+        if(side.rain.balance){
+          let pan=side.sign*.92
+          if(mounted){
+            const frontPan=interiorPan(this.seat,frontTarget,offset,visor?this.seat.height+.017:car.height)
+            const rearPan=interiorPan(this.seat,rearTarget,offset,visor?this.seat.height+.114:car.height)
+            pan=rearPan+(frontPan-rearPan)*frontShare
+          }
+          this.set(side.rain.balance,pan,.025)
+        }
+        const brightness=1+(frontShare-.5)*(cabin?.53:.18)
+        const tone=visor?2370+820*airflow+190*windSide:cabin?1740:5200
+        this.mix(side.rain,shower*patter,tone*brightness*(1-0.32*mist),undefined,0.026)
       }else if(side.rain){side.rain.release();side.rain=null}
       const front=wheels[index],rear=wheels[index+2]
       side.interior=mounted

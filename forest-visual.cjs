@@ -9,6 +9,7 @@ async function capture(page,spec,mobile){
   assert.ok(info)
   if(weather==='wet'){
     assert.equal(info.rainSky.width,2048)
+    if(process.argv.includes('--byte'))assert.ok(info.rainSky.filtered)
     assert.ok(info.rainSky.contrast>25&&info.rainSky.seam<14,JSON.stringify(info.rainSky))
   }
   if(pan==='8')assert.ok(info.contrast>60&&info.changed>.12,JSON.stringify(info))
@@ -16,6 +17,8 @@ async function capture(page,spec,mobile){
   if(track==='US9'){
     assert.equal(info.landmarkOaks,3)
     assert.equal(info.raineyOaks,28)
+    assert.equal(info.tenthOak,1)
+    assert.equal(info.crestOaks,32)
     assert.ok(info.seam<.001,JSON.stringify(info))
     assert.ok(info.trimmed>0,JSON.stringify(info))
   }
@@ -43,7 +46,8 @@ async function withDeadline(page,spec,operation){
 }
 async function run(){
   const entry=fs.readFileSync('main.js','utf8')+`
-  import {corkscrewOaks,raineyOaks,woodlandClearance} from './woodland.js'
+  import {environmentSource} from './graphics-recovery.js'
+  import {corkscrewOaks,crestOaks,raineyOaks,tenthOak,woodlandClearance} from './woodland.js'
   window.inspection=(location,distance,pan,wet)=>{
     renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
       const details=[vertex,fragment].map(shader=>{
@@ -130,8 +134,10 @@ async function run(){
       const stats={...renderer.info.render}
       if(wet){
         if(scene.background!==scene.environment)throw Error('Rain environment and background differ')
-        const source=scene.background.image
-        if(source?.getContext){
+        const original=environmentSource(scene.background)
+        const source=original.image
+        if(!source?.getContext)throw Error('Missing rain panorama source')
+        {
           const {width,height}=source
           const data=source.getContext('2d').getImageData(0,0,width,height/2).data
           let seam=0,low=255,high=0
@@ -143,8 +149,8 @@ async function run(){
               low=Math.min(low,level);high=Math.max(high,level)
             }
           }
-          stats.rainSky={width,seam,contrast:high-low}
-        }else stats.rainSky={filtered:true}
+          stats.rainSky={width,seam,contrast:high-low,filtered:original!==scene.background}
+        }
       }
       if(pan===13){
         const boats=scene.getObjectByName('yacht-reflections')
@@ -203,13 +209,53 @@ async function run(){
           shade.visible=true;drawRace(.016)
         }else{
           settings.cam=1;drawRace(.016)
-          const cabin=sample()
+          const cockpitPixels=sample()
           if(innerHeight<=580&&innerWidth>=innerHeight){
-            const map=get('map').getBoundingClientRect(),timing=document.querySelector('.top').getBoundingClientRect()
-            if(map.top<timing.bottom||map.bottom>innerHeight*.45)throw Error('Cockpit map overlaps timing or mirror zone')
+            const canvas=get('map'),map=canvas.getBoundingClientRect()
+            function checkMap(name,rect){
+              if(rect.right<=map.left||rect.left>=map.right||rect.bottom<=map.top||rect.top>=map.bottom)return
+              throw Error('Cockpit map overlaps '+name+': '+JSON.stringify({map,rect}))
+            }
+            for(const selector of ['.top','#corner','#heat','.touch button'])for(const panel of document.querySelectorAll(selector)){
+              const rect=panel.getBoundingClientRect()
+              if(rect.width&&rect.height)checkMap(selector,rect)
+            }
+            const point=new T.Vector3(),layer=document.createElement('canvas')
+            layer.width=canvas.width;layer.height=canvas.height
+            const mirrorMask=layer.getContext('2d',{willReadFrequently:true})
+            stats.mirrors=0
+            cabin.root.traverseVisible(mesh=>{
+              if(!mesh.name.endsWith('-mirror-lens'))return
+              const vertices=mesh.geometry.attributes.position,triangles=mesh.geometry.index,projected=[]
+              const rect={left:Infinity,right:-Infinity,top:Infinity,bottom:-Infinity}
+              for(let index=0;index<vertices.count;index++){
+                point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrixWorld).project(cabinView)
+                if(point.z< -1||point.z>1)continue
+                const across=(1+point.x)*innerWidth/2,down=(1-point.y)*innerHeight/2
+                projected[index]=[(across-map.left)*canvas.width/map.width,(down-map.top)*canvas.height/map.height]
+                rect.left=Math.min(rect.left,across);rect.right=Math.max(rect.right,across)
+                rect.top=Math.min(rect.top,down);rect.bottom=Math.max(rect.bottom,down)
+              }
+              if(rect.right<0||rect.left>innerWidth||rect.bottom<0||rect.top>innerHeight)return
+              stats.mirrors++
+              if(rect.right<=map.left||rect.left>=map.right||rect.bottom<=map.top||rect.top>=map.bottom)return
+              const vertex=index=>projected[triangles?triangles.getX(index):index]
+              for(let index=0;index<(triangles?.count??vertices.count);index+=3){
+                const first=vertex(index),second=vertex(index+1),third=vertex(index+2)
+                if(!first||!second||!third)continue
+                mirrorMask.beginPath();mirrorMask.moveTo(...first);mirrorMask.lineTo(...second);mirrorMask.lineTo(...third);mirrorMask.fill()
+              }
+            })
+            if(!stats.mirrors)throw Error('No visible cockpit mirror')
+            mirrorMask.globalCompositeOperation='source-in'
+            mirrorMask.drawImage(canvas,0,0)
+            const overlap=mirrorMask.getImageData(0,0,canvas.width,canvas.height).data
+            stats.mapOverlap=0
+            for(let index=3;index<overlap.length;index+=4)if(overlap[index])stats.mapOverlap++
+            if(stats.mapOverlap)throw Error('Map covers '+stats.mapOverlap+' mirror pixels')
           }
-          stats.contrast=Math.min(Math.max(...chase)-Math.min(...chase),Math.max(...cabin)-Math.min(...cabin))
-          stats.changed=cabin.filter((value,index)=>Math.abs(value-chase[index])>15).length/cabin.length
+          stats.contrast=Math.min(Math.max(...chase)-Math.min(...chase),Math.max(...cockpitPixels)-Math.min(...cockpitPixels))
+          stats.changed=cockpitPixels.filter((value,index)=>Math.abs(value-chase[index])>15).length/cockpitPixels.length
         }
       }
       if(location==='US9'){
@@ -234,10 +280,11 @@ async function run(){
       if(available){
         stats.trees=0;stats.minGap=Infinity
         const openSite=location==='US9'?woodlandClearance(sim.path):null
-        const landmarks=openSite?[...corkscrewOaks,...raineyOaks].map(oak=>{
+        const approach=openSite?crestOaks(sim.path):[]
+        const landmarks=openSite?[...corkscrewOaks,...raineyOaks,tenthOak].map(oak=>{
           const row=sim.path.get(Math.round(oak.station/sim.path.step))
           const corkscrew=corkscrewOaks.includes(oak),edge=corkscrew?-oak.offset:oak.offset
-          return {east:row.x+edge*row.rx,south:row.z+edge*row.rz,corkscrew,found:false}
+          return {east:row.x+edge*row.rx,south:row.z+edge*row.rz,corkscrew,tenth:oak===tenthOak,found:false}
         }):[]
         scene.traverse(mesh=>{
           if(!mesh.isInstancedMesh||!mesh.geometry.userData.crownRadius)return
@@ -248,12 +295,16 @@ async function run(){
             const radius=width*mesh.geometry.userData.crownRadius
             const target=landmarks.find(oak=>!oak.found&&Math.hypot(oak.east-frame[12],oak.south-frame[14])<.0001)
             if(target)target.found=true
-            const margin=(target?.corkscrew?openSite:available)(frame[12],frame[14])-radius
+            const crest=approach.find(oak=>!oak.found&&Math.hypot(oak.east-frame[12],oak.south-frame[14])<.0001)
+            if(crest)crest.found=true
+            const margin=(target?.corkscrew||target?.tenth?openSite:available)(frame[12],frame[14])-radius
             stats.minGap=Math.min(stats.minGap,margin);stats.trees++
           }
         })
         stats.landmarkOaks=landmarks.filter(oak=>oak.corkscrew&&oak.found).length
-        stats.raineyOaks=landmarks.filter(oak=>!oak.corkscrew&&oak.found).length
+        stats.raineyOaks=landmarks.filter(oak=>!oak.corkscrew&&!oak.tenth&&oak.found).length
+        stats.tenthOak=landmarks.filter(oak=>oak.tenth&&oak.found).length
+        stats.crestOaks=approach.filter(oak=>oak.found).length
       }
       resolve(stats)
       }catch(error){reject(new Error(location+' '+distance+' view '+pan+': '+error.message))}
@@ -269,6 +320,12 @@ async function run(){
     for(const spec of process.argv.slice(2).filter(value=>!value.startsWith('--'))){
       if(!page){
         page=await browser.newPage({viewport:mobile?{width:844,height:390}:{width:1152,height:648},isMobile:mobile,hasTouch:mobile})
+        if(process.argv.includes('--byte'))await page.evaluate(()=>{
+          const prototype=WebGL2RenderingContext.prototype,original=prototype.getExtension
+          prototype.getExtension=function(name){
+            return name==='EXT_color_buffer_float'||name==='EXT_color_buffer_half_float'?null:original.call(this,name)
+          }
+        })
         await withDeadline(page,spec+' startup',async()=>{
           await page.setContent(html);await page.addScriptTag({content:script});await page.waitForSelector('#loading',{state:'hidden'})
         })

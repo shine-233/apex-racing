@@ -2,7 +2,7 @@ const assert=require('node:assert/strict')
 const {build}=require('esbuild')
 const {chromium}=require('playwright-core')
 
-async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights,roofPixels,restore,showroom}){
+async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights,grazingLamps,roofPixels,restore,showroom}){
   const {THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater}=window.modules
   const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true})
   function useByteTargets(){
@@ -284,6 +284,63 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     renderer.dispose()
     return result
   }
+  if(grazingLamps){
+    const target=new THREE.WebGLRenderTarget(8,6,{depthBuffer:false})
+    const scene=new THREE.Scene(),atlas=new THREE.DataTexture(new Uint8Array(4),1,1)
+    atlas.needsUpdate=true
+    const material=new THREE.ShaderMaterial({
+      uniforms:{rimAtlas:{value:atlas}},
+      vertexShader:'void main(){gl_Position=vec4(position,1.);}',
+      fragmentShader:`
+        #define VEHICLE_COUNT 1
+        const vec2 pixelSize=vec2(1./1920.,1./1080.);
+        const mat4 projection=mat4(1.);
+        ${window.modules.hullIntersection.replace('uniform VehicleHull vehicleHulls','VehicleHull vehicleHulls')}
+        void main(){
+          int column=int(gl_FragCoord.x),row=int(gl_FragCoord.y);
+          bool front=row%2==0;
+          float signZ=front?1.:-1.;
+          float edge=front?.28:.25;
+          float facing=row<2?edge+.0002*(float(column)-3.5):.6;
+          float travel=row>=4?float(column)+11.:3.;
+          float limit=row>=2&&row<4?travel+.01*(float(column)-3.):26.;
+          vec3 dir=vec3(-sqrt(1.-facing*facing-.01),.1,signZ*facing);
+          vec3 center=vec3(.68,.56,-2.*signZ);
+          vec3 origin=center-travel*dir;
+          VehicleHull hull;
+          hull.sphere=vec4(0.,0.,0.,9.);
+          hull.rotation=vec4(0.,0.,0.,1.);
+          hull.translation=vec4(0.);
+          hull.low=vec4(-.98,.1,-2.2,0.);
+          hull.high=vec4(.98,1.2,2.2,0.);
+          hull.sumLow=hull.diffLow=vec4(-5.,-5.,-5.,5.);
+          hull.sumHigh=hull.diffHigh=vec4(5.);
+          hull.color=vec4(0.,0.,0.,1.);
+          hull.headHeight=vec4(.05,.05,16777215.,0.);
+          hull.lampHeight=vec4(.05,0.,.05,1.);
+          hull.wing=vec4(0.);
+          for(int wheel=0;wheel<4;wheel++)hull.hubs[wheel]=vec4(0.);
+          hull.lamps[0]=hull.lamps[1]=hull.headlamps[0]=vec4(0.);
+          hull.lamps[2]=hull.headlamps[1]=vec4(center+vec3(0.,0.,-.1*signZ),307.+40.*262144.);
+          vehicleHulls[0]=hull;
+          vec3 color=missingReflection(origin,dir,vec3(0.),1.,limit,vec3(0.),0.);
+          gl_FragColor=vec4(color,1.);
+        }`
+    })
+    const sheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),material)
+    sheet.frustumCulled=false
+    scene.add(sheet)
+    renderer.setRenderTarget(target)
+    renderer.render(scene,camera)
+    const sample=new Uint8Array(8*6*4)
+    renderer.readRenderTargetPixels(target,0,0,8,6,sample)
+    for(const [row,key] of ['frontAngle','rearAngle','frontBlock','rearBlock','frontRange','rearRange'].entries()){
+      result[key]=Array.from({length:8},(_,column)=>sample[(row*8+column)*4+(row%2?0:2)])
+    }
+    renderer.setRenderTarget(null)
+    atlas.dispose();sheet.geometry.dispose();material.dispose();target.dispose();renderer.dispose()
+    return result
+  }
   if(surface){
     studio.background=new THREE.Color(0)
     const {roadPatterns}=window.modules
@@ -525,20 +582,25 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       result.huayraRim=Array.from(data.subarray(-16,-8))
       result.discDepth=Array.from(data.subarray(-8))
       const repair=deformation(rimModels[3].body,cars.find(car=>car.id===27))
-      layerTarget.setSize(384,32)
+      const maskRows=rimModels.length*32
+      layerTarget.setSize(384,maskRows)
       layerSheet.material.fragmentShader=`uniform sampler2D rimAtlas;
-        void main(){gl_FragColor=texelFetch(rimAtlas,ivec2(gl_FragCoord.xy)+ivec2(0,992),0).gggg;}`
+        void main(){
+          ivec2 pixel=ivec2(gl_FragCoord.xy);
+          pixel.y+=224*(1+pixel.y/32);
+          gl_FragColor=texelFetch(rimAtlas,pixel,0).gggg;
+        }`
       layerSheet.material.needsUpdate=true
       const readMask=()=>{
         rimHulls.update(camera,0,renderer)
         renderer.setRenderTarget(layerTarget)
         renderer.render(layerScene,camera)
-        const pixels=new Uint8Array(384*32*4),mask=new Uint8Array(384*32)
-        renderer.readRenderTargetPixels(layerTarget,0,0,384,32,pixels)
+        const pixels=new Uint8Array(384*maskRows*4),mask=new Uint8Array(384*maskRows)
+        renderer.readRenderTargetPixels(layerTarget,0,0,384,maskRows,pixels)
         const {data,width}=rimAtlas.value.image
         for(let index=0;index<mask.length;index++){
           mask[index]=pixels[index*4]
-          const source=2*((992+Math.floor(index/384))*width+index%384)+1
+          const row=Math.floor(index/384),source=2*((224+256*Math.floor(row/32)+row%32)*width+index%384)+1
           if(mask[index]!==data[source])throw new Error('Stale lens pixel '+index)
         }
         return mask
@@ -547,6 +609,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       const compare=(pixels,front)=>pixels.reduce((count,value,index)=>count+(value!==original[index]&&(index%384>=192)===front),0)
       repair.dent({total:1,front:.72,left:1,right:0,rear:.72})
       const bent=readMask()
+      if(bent.some((value,index)=>Math.floor(index/(384*32))!==3&&value!==original[index]))throw new Error('A damaged Chiron changed another car’s lamp texture')
       repair.restore()
       const repaired=readMask()
       result.lensDamage={tail:compare(bent,false),head:compare(bent,true),restored:compare(repaired,false)+compare(repaired,true),uploads:rimAtlas.value.version-version}
@@ -2976,13 +3039,30 @@ async function checkTiming(){
   ],3))
   insetLens.setIndex([0,1,4, 1,2,4, 2,3,4, 3,0,4])
   headMesh.geometry=insetLens
-  reflected.update(camera,2)
+  const patches=[]
+  const patchRenderer={copyTextureToTexture(source,target,region,origin){
+    assert.equal(source,target)
+    assert.deepEqual(region.min,origin)
+    patches.push([...region.min.toArray(),...region.max.toArray()])
+  }}
+  reflected.update(camera,2,patchRenderer)
+  reflected.update(camera,2,patchRenderer)
+  assert.deepEqual(patches,[[288,224,384,256]],'A single right headlight should update once, without its neighbours')
   const lensMap=reflected.uniforms.rimAtlas.value.image
   const occlusion=(column,row)=>lensMap.data[2*((lensMap.height-32+row)*lensMap.width+288+column)+1]
   for(const row of [8,16,23]){
     for(const column of [2,23,72,92])assert.equal(occlusion(column,row),0,'Retain the visible edges of a recessed lamp')
     for(const column of [24,48,71])assert.equal(occlusion(column,row),255,'Clip the center of the lamp at the front depth plane')
   }
+  const insetIndices=insetLens.index.array.slice()
+  insetLens.setIndex([0,1,2, 0,2,3, 0,0,0, 0,0,0])
+  reflected.update(camera,2,patchRenderer)
+  assert.equal(occlusion(48,16),0,'A new index buffer should fill the opening without moving any vertices')
+  insetLens.index.array.set(insetIndices)
+  insetLens.index.needsUpdate=true
+  reflected.update(camera,2,patchRenderer)
+  assert.equal(occlusion(48,16),255,'Reindexing the same buffer should restore the recessed lamp')
+  assert.equal(patches.length,3,'Each topology change should update the right headlamp exactly once')
   headMesh.geometry=headlamp
   insetLens.dispose()
   reflected.update(camera,2)
@@ -3978,7 +4058,25 @@ async function checkLamps(){
         assert.ok(strip.z<Math.max(expected[2].z,expected[4].z)-.55,key+' recessed brake strip depth')
       }
       const packed=Math.fround(headHeight.z)
-      assert.deepEqual([packed%4096,Math.floor(packed/4096)],[-1,1].map(side=>front?Math.round(lampPower(impact,side,true)*4095):0),key+' headlamp power')
+      const simulated=[packed%4096,Math.floor(packed/4096)]
+      if(front&&impact){
+        const group=headLamps(rig.body),mesh=group.lens,vertices=mesh.geometry.attributes.position
+        const point=new Vector3(),nearest=Math.min(...group.lamps.map(lamp=>lamp.z))
+        const sums=[0,0],counts=[0,0]
+        for(let vertex=0;vertex<vertices.count;vertex++){
+          point.fromBufferAttribute(vertices,vertex).applyMatrix4(mesh.matrix)
+          const side=Number(point.x>0)
+          if(Math.abs(point.x)<.18||point.z>nearest*.65||point.y<.16||point.y>1.25)continue
+          if(point.y<group.lamps[side].y-group.heights.getComponent(side)-.02)continue
+          const ratio=Math.min(1,Math.max(0,(-vertices.getZ(vertex)/car.length-.29)/.09))
+          sums[side]+=ratio*ratio*(3-2*ratio)
+          counts[side]++
+        }
+        for(const [side,code] of simulated.entries()){
+          const exposure=sums[side]/counts[side],loss=1-lampPower(impact,side?1:-1,true)
+          assert.ok(Math.abs(code/4095-(1-loss*exposure))<.002,key+' reflected headlamp intensity should follow the damaged lens vertices')
+        }
+      }else assert.deepEqual(simulated,front?[4095,4095]:[0,0],key+' headlamp power')
       for(const [index,value] of [color.w,lampHeight.w].entries()){
         const power=front?lampPower(impact,index*2-1):rig.body.userData.stopLens.color.r
         assert.ok(Math.abs(lampOutput(value)-power)<.001961,key+' tail lamp power')
@@ -4856,10 +4954,10 @@ async function run(){
     import {deformation} from './crumple.js'
     import {rainReflections,paintProbe,roadWater} from './reflections.js'
     import {releaseContextResources,configureShowroomMirror,configureEnvironment} from './graphics-recovery.js'
-    import {reflectionHulls,vehicleLayers,tailLamps,hullPlanes,trafficEnvelope} from './reflection-hulls.js'
+    import {reflectionHulls,vehicleLayers,tailLamps,hullPlanes,hullIntersection,trafficEnvelope} from './reflection-hulls.js'
     import {roadChannels,roadPatterns} from './roadTyre.js'
     import {wetGrip} from './tyres.js'
-    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,tailLamps,hullPlanes,trafficEnvelope,roadChannels,roadPatterns,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
+    window.modules={THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater,reflectionHulls,vehicleLayers,tailLamps,hullPlanes,hullIntersection,trafficEnvelope,roadChannels,roadPatterns,wetGrip,releaseContextResources,showroom,configureShowroomMirror,configureEnvironment}
   `},bundle:true,write:false,target:'es2022'})
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
@@ -4873,7 +4971,8 @@ async function run(){
     const finish=process.argv.includes('--finish'),barrier=process.argv.includes('--barrier')
     const headlights=process.argv.includes('--headlights'),restore=process.argv.includes('--restore')
     const showroom=process.argv.includes('--showroom'),roofPixels=process.argv.includes('--roof-pixels')
-    const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights,roofPixels,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
+    const grazingLamps=process.argv.includes('--grazing-lamps')
+    const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights,grazingLamps,roofPixels,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
     console.table(surface?{...result,patterns:{count:result.patterns.length}}:result)
     assert.deepEqual(errors,[])
     if(showroom){
@@ -4929,6 +5028,15 @@ async function run(){
       assert.ok(result.quarterWindows.changed>60,'The rear post must separate the quarter window')
       assert.ok(result.lowerPost.count>50&&result.upperPost.count>50,'The 911 window post must cross both heights')
       assert.ok(result.lowerPost.center>result.upperPost.center+5,'The 911 post should slope towards the rear')
+      return
+    }
+    if(grazingLamps){
+      for(const side of ['front','rear']){
+        const angle=result[side+'Angle'],block=result[side+'Block'],range=result[side+'Range']
+        assert.ok(Math.min(...angle)>10&&Math.max(...angle)-Math.min(...angle)<=4,side+' lamp should fade continuously across grazing incidence')
+        assert.ok(block[3]<4&&block[7]>50&&block[4]>block[3]&&block[4]<block[7],side+' lamp should fade as an obstruction crosses the lens')
+        assert.ok(range[0]>40&&range.at(-1)<5&&range.every((value,index)=>!index||value<=range[index-1]+1),side+' lamp should fall off with distance')
+      }
       return
     }
     if(headlights){

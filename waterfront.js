@@ -3,7 +3,7 @@ import {texture} from './models.js'
 import {generator,spectators} from './materials.js'
 import {rainfallWind} from './weather-cover.js'
 import {roadHeight} from './surface.js'
-import {harborFlow,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,marinaWall,marinaBay} from './harbor-wave.js'
+import {harborFlow,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,marinaWall,marinaBay,yasStart,yasEnd,yasWall,yasBasin} from './harbor-wave.js'
 
 const smooth=(start,end,value)=>T.MathUtils.smoothstep(value,start,end)
 export function siteSeed(east,south,zone=0){
@@ -373,7 +373,7 @@ const districts={
   SG:{marina:true,shelf:70,tint:0x246e75,basin:marinaBay,
     reserved:(east,south)=>east>-795&&east<44&&south>427&&south<745},
   AU:{shelf:76,tint:0x486c6b,basin:albertLake,reserved:(east,south)=>Math.abs(east-791)<120&&Math.abs(south+722)<113},
-  AE:{marina:true,shelf:72,tint:0x258893,basin:(east,south)=>smooth(-890,-829,east)*smooth(248,431,south)*smooth(63,187,-east),reserved:(east,south)=>Math.hypot(east+429,south-546)<100||(east>-851&&east<-476&&south>487&&south<809)},
+  AE:{marina:true,shelf:72,tint:0x258893,basin:yasBasin,reserved:(east,south)=>Math.hypot(east+429,south-546)<100||(east>-851&&east<-476&&south>487&&south<809)},
   US2:{basin:()=>0,reserved:(east,south)=>east>775&&east<994&&south>-654&&south< -510||Math.abs(east+183)<135&&Math.abs(south-25)<159},
   US3:{basin:()=>0,reserved:(east,south)=>Math.hypot(east+1024,south+773)<116},
   CN:{basin:jiadingLake,shelf:64,tint:0x45756c,waterHeight:-1.92,bank:jiadingBank,
@@ -3721,7 +3721,7 @@ export function waterShadows(scene,shadows,coastMask){
 
 function yasWalk(scene,land,path,block,settings){
   const positions=[],indices=[],colors=[],paint=new T.Color()
-  const first=Math.round(3690/path.step),last=Math.round(4240/path.step),water=land.shoreline
+  const first=Math.round(yasStart/path.step),last=Math.round(yasEnd/path.step),water=land.shoreline
   const tiles=[0xada08c,0xbeb599,0xddd1b8,0xdac8ab,0xd5cabc,0xc4bbb4,0x859599,0x404f56]
   let previous
   for(let index=first;index<=last;index++){
@@ -3729,7 +3729,7 @@ function yasWalk(scene,land,path,block,settings){
     const deck=Math.max(water+1.455,up-1.69)
     const coordinates=(offset,height)=>[point.x+offset*point.rx,height,point.z+offset*point.rz]
     const frame=[coordinates(edge,-0.048+up),coordinates(18,up-0.28),coordinates(22,up-0.32),coordinates(32,deck+.45),
-      coordinates(32.42,deck),coordinates(38,deck),coordinates(38,deck-.26),coordinates(38,water+.24),coordinates(38,water-1.6)]
+      coordinates(32.42,deck),coordinates(yasWall,deck),coordinates(yasWall,deck-.26),coordinates(yasWall,water+.24),coordinates(yasWall,water-1.6)]
     if(previous)for(let strip=0;strip<tiles.length;strip++){
       const start=positions.length/3
       paint.setHex(tiles[strip])

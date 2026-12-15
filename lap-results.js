@@ -157,8 +157,9 @@ export function reverseMotion(game,heading=game.yaw-game.road?.yaw){
   return game.reversing?'已挂倒挡':''
 }
 
-export function drivingBackwards(game,heading){
-  return !!reverseMotion(game,heading)
+export function drivingBackwards(game,heading=game.yaw-game.road?.yaw){
+  const forward=game.speed*Math.cos(heading)-(game.lat??0)*Math.sin(heading)
+  return Number.isFinite(forward)&&forward<-.5
 }
 
 export function practiceGoal(game,length=game?.path?.track?.length){
@@ -1439,7 +1440,12 @@ export function raceFinishDistance(sim,index){
   const entry=last?.finishers?.find(entry=>entry.driver===index+1)
   if(entry&&!entry.finished&&entry.lapsBehind==null)return
   if(last?.finishers&&!entry)return
-  if(!entry&&sim.finished&&raceFinishTime(sim,index)==null)return
+  const time=entry?entry.time:raceFinishTime(sim,index)
+  if(!entry&&sim.finished&&time==null)return
+  if(sim.finished&&time!=null&&time===(last?.crossing??sim.clock)){
+    const line=3*sim.path?.track?.length
+    if(Number.isFinite(line)&&line>0)return line
+  }
   const distance=last?last.distances?.[index]:sim.rivals[index]?.distance
   if(Number.isFinite(distance))return distance
 }
@@ -1493,7 +1499,9 @@ export function raceRunIn(sim,track=sim.path?.track){
 }
 
 export function recordRaceLap(sim,remaining,dt,startProgress){
-  if(!sim?.settings||!Number.isFinite(sim.last)||sim.last<=0||typeof sim.lastValid!=='boolean')return
+  if(!sim?.settings)return
+  const complete=Number.isFinite(sim.last)&&sim.last>0&&typeof sim.lastValid==='boolean'
+  if(!complete&&!(sim.settings.race&&sim.finished&&Number.isFinite(sim.clock)&&sim.clock>0))return
   const number=completedLapNumber(sim)
   if(!Number.isSafeInteger(number)||number<1)return
   if(!sim.settings.race)return recordTimedLap(sim,number,remaining,dt,startProgress)
@@ -1503,7 +1511,14 @@ export function recordRaceLap(sim,remaining,dt,startProgress){
     laps=[]
     raceLaps.set(sim,laps)
   }
-  if(laps[number-1])return
+  const recorded=laps[number-1]
+  if(recorded){
+    if(recorded.valid==null&&complete&&recorded.crossing===sim.clock){
+      recorded.time=sim.last
+      recorded.valid=sim.lastValid
+    }
+    return
+  }
   const distances=crossingDistances(sim,remaining,dt)
   const line=number*sim.path?.track?.length
   const finishers=sim.finished?rankedDrivers(sim,distances,distances?remaining:0):undefined
@@ -1516,7 +1531,8 @@ export function recordRaceLap(sim,remaining,dt,startProgress){
   const movement=positionChange(prior,position,number===1?'发车':'上圈过线')
   const crossing=sim.finished?sim.clock:distances?sim.clock-remaining:undefined
   if(distances)recordRivalCrossings(sim,dt,sim.finished?sim.clock+remaining:sim.clock)
-  laps[number-1]={time:sim.last,valid:sim.lastValid,position,movement,crossing,distances,finishers,poses,serial:sim.resetSerial}
+  const valid=complete?sim.lastValid:null
+  laps[number-1]={time:sim.last,valid,position,movement,crossing,distances,finishers,poses,serial:sim.resetSerial}
 }
 
 function positionChange(prior,position,source){
@@ -1602,7 +1618,7 @@ function lapReview(sim){
   const firstBest=laps.findIndex(lap=>lap?.valid&&lap.time===best)
   const items=laps.map((lap,index)=>{
     const {time,valid,position,movement}=lap
-    const status=!valid?'无效':index===firstBest?'你的本场最佳':time===best?`追平第 ${firstBest+1} 圈最佳`:'较个人本场最佳'+segmentChange(time,best)
+    const status=valid==null?'圈速记录不完整':!valid?'无效':index===firstBest?'你的本场最佳':time===best?`追平第 ${firstBest+1} 圈最佳`:'较个人本场最佳'+segmentChange(time,best)
     const place=Number.isSafeInteger(position)&&position>0?' · P'+position:position===null?' · 名次待确认':''
     const interval=lapLeader(lap,index,sim.path?.track?.length)
     const crossing=lapLeaderTime(sim,lap,index)
@@ -1693,6 +1709,7 @@ export function lapFeedback(sim,personalBest){
     const recorded=raceLaps.get(sim)
     const {position,movement}=recorded?.[number-1]??{}
     const rank=Number.isSafeInteger(position)&&position>0?` · 过线 P${position}${movement?' · '+movement:''}`:position===null?' · 名次待确认':''
+    if(recorded?.[number-1]?.valid===null)return `${completed}圈速记录不完整${rank}`
     if(!sim.lastValid)return `${completed}无效，仍计入总用时${rank}`
     return result+rank+raceLapChange(recorded,number)
   }
@@ -2256,7 +2273,7 @@ function standings(sim,history=''){
   const finishLabel=drivingBackwards(sim)?'沿赛道正向距终点':'距终点'
   const guide=Number.isFinite(runIn)?`${finishLabel} ${Math.ceil(runIn)} m`:finalCornerGuide(sim)
   const finish=guide?' · '+guide:''
-  const leaders=completed?` · ${completed} 人已冲线`:''
+  const leaders=completed?` · ${completed} 名对手已冲线`:''
   if(uncertain)return `<details class="race-order"><summary>部分冲线记录待确认${leaders}${lateral}${finish} · 查看排名</summary>${table}</details>`
   if(ahead?.finished&&!behind){
     const remaining=length*3-sim.progress
@@ -2284,16 +2301,16 @@ export function raceReview(sim){
   if(sim.settings?.race===false)return practiceReview(sim)+timedReview(sim)
   const invalidCurrent=sim.settings?.race&&!sim.finished&&sim.valid===false
   const laps=raceLaps.get(sim)
-  const invalid=laps?.flatMap((lap,index)=>lap.valid?[]:[index+1])??[]
+  const invalid=laps?.flatMap((lap,index)=>lap.valid===false?[index+1]:[])??[]
   if(invalidCurrent)invalid.push(sim.lap)
-  if(sim.finished&&!laps?.[2]&&sim.lastValid===false)invalid.push(3)
+  if(sim.finished&&laps?.[2]?.valid==null&&sim.lastValid===false)invalid.push(3)
   const notice=invalid.length?`<div class="lap-notice">第 ${invalid.join('、')} 圈无效，计入比赛总用时，不参与最佳圈评选。</div>`:''
   const latest=!sim.finished&&laps?.[sim.lap-2]
   const lastTime=latest?`<div class="lap-notice">上圈 · 第 ${sim.lap-1} 圈 <b>${formatRaceTime(latest.time)}</b>${latest.valid?'':'（无效）'}${latest.position?` · 过线 P${latest.position}`:''}${raceLapChange(laps,sim.lap-1)}</div>`:''
   const repeats=returnLineNotice(repeatedStarts(sim))
   const retreat=repeats?`已退回本圈起点之前，${repeats}。沿赛道正向再跑 ${Math.ceil(sim.lap*sim.path.track.length-sim.progress)} m ${sim.lap===3?'才会完赛':'才会进入下一圈'}。`:''
   const motion=!sim.finished&&sim.started?reverseMotion(sim):''
-  const reverseNote=sim.settings?.race&&['沿赛道反向移动','正在倒车','车辆后溜'].includes(motion)?'倒车不会减少已完成圈数，比赛计时仍继续。':''
+  const reverseNote=sim.settings?.race&&drivingBackwards(sim)?'倒车不会减少已完成圈数，比赛计时仍继续。':''
   const direction=motion||retreat?`<div class="lap-notice">${motion?motion+'。':''}${reverseNote}${retreat}</div>`:''
   const results=direction+notice+lastTime+standings(sim,lapReview(sim))
   if(!results)return ''

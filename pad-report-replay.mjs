@@ -247,6 +247,11 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
           if(result.drs)totals.drs++
           const {steer,steerNeutral,hand}=result
           const axisTap=controls.keys.axisTap?.input===result
+          const pedal=controls.keys.pedalSample
+          if(pedal?.input===result){
+            const taps=totals.pedalTaps??={throttle:0,brake:0}
+            taps[pedal.field]++
+          }
           if(handSwitch&&hand)totals.handSwitch.active++
           if(totals.handTravel&&result.handTravel>0){
             totals.handTravel.active++
@@ -418,6 +423,10 @@ function playerAdvice(summary,decoded,vibration){
   if(!duplicates&&!longGaps)tips.push(...calibrationAdvice(decoded))
   if(summary.steps?.turnTaps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.turnTaps} 次转向短按在松开后补入一次更新。可用 --steps --detail 对照按键与每步转向。`)
   if(summary.steps?.axisTaps)tips.push(`按 120 Hz 重放时，转向轴有 ${summary.steps.axisTaps} 次短暂偏转在回正后补入一次更新。可用 --steps --detail 对照轴读数与每步转向。`)
+  for(const field of ['throttle','brake']){
+    const taps=summary.steps?.pedalTaps?.[field]
+    if(taps)tips.push(`按 120 Hz 重放时，${names[field]}有 ${taps} 次短踩在松开后补入一次更新。`)
+  }
   if(duplicates)tips.push(`有 ${duplicates} 帧与上一帧的采样时间相同，回放会保留读数，这些帧不会增加转向回正的稳定时间。`)
   if(longGaps)tips.push(`采样窗口内有 ${longGaps} 次间隔超过 250 毫秒，最长 ${Number(maximumMs.toFixed(2))} 毫秒。等待转向回正时，稳定时间会重新计算。`)
   else if(interruptions)tips.push(`本轮诊断曾有 ${interruptions} 次采样中断。当前曲线只包含中断后的窗口，无法据此判断手柄是否掉线。`)

@@ -34,11 +34,15 @@ function filteredSky(renderer,source){
   }
 }
 
+export function environmentSource(texture){
+  return sources.get(texture)??texture
+}
+
 export function configureEnvironment(renderer,scene){
   if(!scene?.environment)return
-  const source=sources.get(scene.environment)??scene.environment
+  const source=environmentSource(scene.environment)
   if(source.mapping!==EquirectangularReflectionMapping)return
-  const background=sources.get(scene.background)??scene.background
+  const background=environmentSource(scene.background)
   scene.environment=renderer.extensions.has('EXT_color_buffer_float')?source:filteredSky(renderer,source)
   if(background===source)scene.background=scene.backgroundBlurriness>0?scene.environment:source
 }

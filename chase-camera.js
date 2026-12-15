@@ -420,7 +420,8 @@ function underGantry(sim,x,z,height,margin=.15){
   const laguna=id==='US9',station=laguna?27.9:36
   if(!laguna&&!hasGantry(id))return height
   const delta=wrap(progress,length)-station
-  if(Math.abs(delta-Math.round(delta/length)*length)>35)return height
+  const separation=Math.abs(delta-Math.round(delta/length)*length)
+  if(separation>35&&separation>Math.hypot(x-sim.x,z-sim.z)+1.35+Math.max(portalMargin,margin)+18+path.step)return height
   const point=path.get(laguna?0:Math.round(station/path.step))
   const shift=laguna?station:0
   const car=(sim.x-point.x)*point.rz-(sim.z-point.z)*point.rx-shift
@@ -545,9 +546,9 @@ function bridgeGrade(point,plane){
   return (slope*forward-(point.bank??0)*right)/(plane.z*plane.z+plane.w*plane.w)
 }
 
-function underBridge(sim,x,z,height,margin=.15){
+function underBridge(sim,x,z,height,margin=.15,eyeSection){
   const {path,progress}=sim
-  const section=coveredSection(path.track,progress)
+  const section=coveredSection(path.track,progress)??eyeSection
   if(!section)return height
   const {id}=path.track
   const [station,depth]=section
@@ -631,9 +632,9 @@ function underBridge(sim,x,z,height,margin=.15){
   return belowSpan(sim,height,ceiling,Math.max(before,after))
 }
 
-function cameraClearance(sim,x,z,height,margin){
+function cameraClearance(sim,x,z,height,margin,eyeSection){
   if(!sim.path?.track||!sim.path.step||!Number.isFinite(sim.progress))return height
-  return Math.max(cameraSurface.minimum,Math.min(underBridge(sim,x,z,height,margin),underGantry(sim,x,z,height,margin)))
+  return Math.max(cameraSurface.minimum,Math.min(underBridge(sim,x,z,height,margin,eyeSection),underGantry(sim,x,z,height,margin)))
 }
 
 function roadRise(road,forward,lateral){
@@ -2033,7 +2034,6 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
   let zoom=framingZoom.get(sim)
   const preview=pausedFraming.get(sim)
   if(matchingPreview(preview,sim,view,back,elapsed))zoom=preview
-  else if(elapsed>0&&cameraHistory(preview,sim,back))zoom=null
   if(preview&&(elapsed!==0||preview!==zoom))pausedFraming.delete(sim)
   const steady=!!steadyHeading(sim)
   const continuing=cameraHistory(zoom,sim,back)&&zoom.steady===steady
@@ -2338,7 +2338,7 @@ export function chaseLimit(path,index,position,east,south,back,view){
   const wallRadius=Math.max(minimumRadius,corner+(oval ? .081 : .115))
   const splitFence=(id==='JP'||id==='US5')&&wallRadius<fenceRadius
   const reach=Math.ceil((back+fenceRadius)/path.step)+5
-  const tunnel=path.track?.id==='MC'&&coveredSection(path.track,index*path.step)
+  const tunnel=path.track?.id==='MC'&&(coveredSection(path.track,index*path.step)??position.eyeSection)
   const speed=position.speed??0,lateral=position.lat??0
   const motion=Math.hypot(speed,lateral)
   let weight=0,advance=0,slide=0,sine=0,cosine=1
@@ -2435,11 +2435,18 @@ function photoCrest(sim,center,eye,contact){
   eye.set(center.x+east*ratio,center.y+reach*ratio*slope,center.z+south*ratio)
 }
 
+function photoSection(sim,eye){
+  const {path}=sim
+  if(!sim.road||!path?.track||!path.step||!Number.isFinite(sim.progress))return
+  if(Math.hypot(eye.x-sim.x,eye.z-sim.z)<25)return
+  return coveredSection(path.track,projectedStation(sim,eye.x,eye.z)*path.step)
+}
+
 export function photoClearance(sim,view,center,contact){
   const eye=view.position
   const east=eye.x-center.x,south=eye.z-center.z
   const reach=Math.hypot(east,south),arm=eye.distanceTo(center)
-  const origin={x:center.x,z:center.z,settings:sim.settings}
+  const origin={x:center.x,z:center.z,progress:sim.progress,settings:sim.settings,eyeSection:photoSection(sim,eye)}
   const room=reach<1e-6?reach:chaseLimit(sim.path,sim.index,origin,-east/reach,-south/reach,reach,view)
   if(room<reach){
     eye.x=center.x+east*room/reach
@@ -2450,7 +2457,7 @@ export function photoClearance(sim,view,center,contact){
   cameraSurface.corner=nearCorner(view)
   cameraSurface.ground=-Infinity
   cameraSurface.minimum=nearGround(sim,eye.x,eye.z,cameraSurface,contact)
-  eye.y=sim.y+cameraClearance(sim,eye.x,eye.z,eye.y-sim.y,Math.max(.15,cameraSurface.corner+.04))
+  eye.y=sim.y+cameraClearance(sim,eye.x,eye.z,eye.y-sim.y,Math.max(.15,cameraSurface.corner+.04),photoSection(sim,eye))
   const distance=eye.distanceTo(center)
   if(distance<arm-.001){
     const tangent=Math.tan(view.fov*Math.PI/360)*arm/Math.max(.1,distance)
@@ -2462,13 +2469,16 @@ export function chaseDistance(previous,limit,elapsed,sim,view,back){
   if(sim&&view){
     const preview=pausedFraming.get(sim)
     if(cameraHistory(preview,sim,back)){
-      if(matchingPreview(preview,sim,view,back,elapsed))previous=preview.distance
-      else{
+      if(matchingPreview(preview,sim,view,back,elapsed)){
+        previous=preview.distance
+        elapsed=cameraInterval(sim,preview,elapsed)
+        if(elapsed>0&&pausedPose(sim,preview))return Math.min(previous,limit)
+      }else{
         const active=framingZoom.get(sim)
-        previous=cameraHistory(active,sim,back)&&active.steady===!!steadyHeading(sim)?active.distance:Infinity
+        if(!cameraHistory(active,sim,back)||active.steady!==!!steadyHeading(sim))return limit
+        previous=active.distance
+        elapsed=cameraInterval(sim,active,elapsed)
       }
-      elapsed=cameraInterval(sim,preview,elapsed)
-      if(elapsed>0&&pausedPose(sim,preview))return Math.min(previous,limit)
     }
     else{
       const last=framingZoom.get(sim)

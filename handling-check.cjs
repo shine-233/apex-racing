@@ -14,25 +14,29 @@ const point=index=>({x:0,y:0,z:-index*step,yaw:0,rx:1,rz:0,bank:0,grade:0,curve:
 const points=Array.from({length:count},(_,index)=>point(index))
 const path={get:index=>points[index]??point(index),points,track,step,count}
 
-if(process.argv.includes('--revuelto-reverse')){
+if(process.argv.includes('--revuelto-reverse')||process.argv.includes('--valkyrie-reverse')){
+  const front=process.argv.includes('--revuelto-reverse'),car=cars[front?35:23]
+  const idle=front?0.114:1200/car.rpm
   let trials=0,frames=0,peakError=0
   for(const frequency of [60,120,240])for(const wet of [false,true])for(const stability of [false,true]){
     const results=[]
     for(const [soc,temperature] of [[0.65,38],[0.004,38],[0.65,82],[0,38]]){
-      const sim=new Drive(path,cars[35],{wet,stability}),{energy,wheels}=sim
+      const sim=new Drive(path,car,{wet,stability}),{energy,wheels}=sim
+      const driven=wheels.filter(wheel=>wheel.front===front)
       Object.assign(energy,{soc,temperature})
       for(let frame=0;frame<frequency*2;frame++){
         const previous=energy.soc
         sim.tick(1/frequency,{brake:1})
         if(!sim.reversing)continue
-        assert.equal(energy.frontSplit,1);assert.equal(energy.share,0)
-        assert.equal(energy.motorTorque[2],0)
+        assert.equal(energy.frontSplit,Number(front));assert.equal(energy.share,Number(!front))
+        if(front)assert.equal(energy.motorTorque[2],0)
+        else assert.equal(energy.frontBudget,0)
         assert.equal(energy.regenKW,0)
-        assert(Math.abs(sim.rev-0.114)<1e-9)
-        assert(wheels.slice(2).every(wheel=>!wheel.shaftPower&&!wheel.shaftForce))
-        const mechanical=wheels[0].shaftPower+wheels[1].shaftPower
+        assert(Math.abs(sim.rev-idle)<1e-8)
+        assert(wheels.every(wheel=>wheel.front===front||!wheel.shaftPower&&!wheel.shaftForce))
+        const mechanical=driven[0].shaftPower+driven[1].shaftPower
         assert(Math.abs(mechanical-energy.driveKW*947*0.93)<1e-6)
-        for(const wheel of wheels.slice(0,2))assert(wheel.shaftPower<=energy.frontBudget*0.5+1e-7&&wheel.shaftForce<=0)
+        for(const wheel of driven)assert(wheel.shaftPower<=energy.motorBudget*0.5+1e-7&&wheel.shaftForce<=0)
         peakError=Math.max(peakError,Math.abs((previous-energy.soc)*energy.capacity-energy.driveKW*1000/frequency))
         frames++
       }
@@ -41,13 +45,53 @@ if(process.argv.includes('--revuelto-reverse')){
       results.push(-sim.speed)
       sim.reset();energy.soc=0.6;energy.temperature=38
       for(let frame=0;frame<frequency;frame++)sim.tick(1/frequency,{throttle:1})
-      assert(sim.speed>0&&energy.frontSplit>0&&energy.frontSplit<1&&energy.share>0)
+      assert(sim.speed>0&&energy.frontSplit<1&&energy.share>0&&energy.share<1)
+      assert.equal(energy.frontSplit>0,front)
       trials++
     }
     assert(results[0]>results[1]&&results[1]>results[2]&&results[2]>results[3])
   }
   assert(peakError<1e-6)
-  console.log(`${trials} Revuelto electric reverse trials, ${frames} frames, front-only, derating and forward return passed, peak energy error ${peakError.toExponential(3)} J`)
+  console.log(`${trials} ${car.name} electric reverse trials, ${frames} frames, ${front?'front':'rear'}-only, derating and forward return passed, peak energy error ${peakError.toExponential(3)} J`)
+  process.exit()
+}
+
+if(process.argv.includes('--laferrari-regen')){
+  const car=cars[28],sim=new Drive(path,car,{stability:true})
+  const {energy,wheels,setup}=sim
+  let trials=0,peak=0,error=0
+  for(const frequency of [60,120,240])for(const gear of [1,2,3,4,5,6,7])for(const speed of [-20,-3,0,1,3,8,20,40,75]){
+    for(const braking of ['front','rear','both','locked','opposed','light'])for(const [soc,derate] of [[0.65,1],[0.65,0.3],[0.985,1],[1,1]]){
+      sim.reset();sim.gear=gear;sim.speed=speed
+      Object.assign(energy,{soc,derate,lapRecovered:0})
+      const magnitude=Math.abs(speed),topSpeed=setup.gears[gear-1]*car.limit/3.6
+      const torquePower=189*magnitude*car.rpm*Math.PI/30/topSpeed
+      const available=braking==='front'||braking==='locked'||braking==='opposed'?0:braking==='light'?9000:360000
+      const taper=Math.min(1,(1-soc)/0.05)*derate*Math.max(0,Math.min(1,(magnitude-1.1)/4.2))
+      const expected=Math.min(Math.min(available,torquePower,120000)*0.88,105000*taper,(1-soc)*energy.capacity*frequency)
+      for(const wheel of wheels){
+        const demand=braking===(wheel.front?'rear':'front')?0:braking==='light'&&wheel.corner===2?4500:180000
+        Object.assign(wheel,{signedSpeed:speed,recoverable:demand,brakeHeat:demand})
+      }
+      if(braking==='locked')wheels[3].signedSpeed=0
+      if(braking==='opposed')wheels[3].signedSpeed=-speed
+      const demand=wheels.map(wheel=>wheel.brakeHeat)
+      accountPower(sim,1/frequency)
+      assert(Math.abs(expected-energy.regenKW*1000)<1e-6,`${gear} ${speed} ${braking} ${soc} ${derate} ${expected} vs ${energy.regenKW*1000}`)
+      for(const wheel of wheels){
+        const recovered=wheel.front?0:expected/0.88/2
+        if(wheel.front)assert(wheel.recoveryForce===0)
+        assert(Math.abs(wheel.recoveryForce*wheel.signedSpeed-recovered)<1e-6)
+        assert(Math.abs(demand[wheel.corner]-wheel.brakeHeat-recovered)<1e-6)
+      }
+      assert(Math.abs(energy.lapRecovered-expected/frequency)<1e-6)
+      error=Math.max(error,Math.abs((energy.soc-soc)*energy.capacity-expected/frequency))
+      peak=Math.max(peak,energy.regenKW)
+      trials++
+    }
+  }
+  assert(Math.abs(peak-105)<1e-6&&error<1e-6)
+  console.log(`${trials} LaFerrari rear HY-KERS recovery trials, ${peak.toFixed(1)} kW peak, seven gears and disc heat passed, peak energy error ${error.toExponential(3)} J`)
   process.exit()
 }
 
@@ -149,7 +193,7 @@ if(process.argv.includes('--spyder-steer')){
 }
 
 const classicHardware={12:[[300,300],[25,24]],13:[[298,291],[26,24]],14:[[295,280],[24,22]]}
-const hyperHardware={24:[[398,380],[38,34]],25:[[391,391],[35,29]],26:[[410,395],[38,32]],27:[[420,400],[44,33]],
+const hyperHardware={23:[[420,385],[35,29]],24:[[398,380],[38,34]],25:[[391,391],[35,29]],26:[[410,395],[38,32]],27:[[420,400],[44,33]],
   28:[[398,380],[36,34]],29:[[410,390],[36,32]],30:[[380,380],[34,34]],35:[[410,390],[38,32]]}
 const historicHardware={3:[[275,265],[25,24]],5:[[265,255],[24,23]],11:[[355,345],[36,32]]}
 if(process.argv.some(option=>/^--(gt|classic|hyper|historic)-brakes$/.test(option))){

@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct,coupeWing} from './coachkit.js'
 
 const body=[
   [-2.222,0.793,0.453,0.468,0.054],[-2.141,0.813,0.51,0.549,0.055],[-1.93,0.848,0.594,0.664,0.059],
@@ -70,9 +70,8 @@ export function nsxr(config){
     const across=2*along-1
     return [0.687*across,0.966-0.036*across**6+0.029*ratio+0.01*wave(ratio),1.938+ratio*0.241-0.061*across**2]
   }
-  grid(carbon,64,12,wing);border(carbon,0.012,wing,57,12)
-  grid(carbon,64,12,(along,ratio)=>{const point=wing(along,ratio);point[1]-=0.012+0.022*wave(ratio);return point})
-  trim(red,0.007,along=>{const point=wing(0.341+along*0.318,1);point[2]+=0.014;return point},27)
+  coupeWing(kit,config,wing,{span:.687,tip:.012,camber:.022,post:.675,base:.752,chord:[.025,.974],depth:[1.886,2.127]})
+  trim(red,0.007,along=>{const point=wing(0.341+along*0.318,1);point[2]+=.006;point[1]-=.006;return point},27)
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.013:0)
     if(low)grid(black,106,19,(along,ratio)=>pillar(side,mix(-1.09,1.465,along),ratio,0.005))
@@ -125,11 +124,6 @@ export function nsxr(config){
     for(const along of [0.141,0.303])trim(carbon,0.006,ratio=>fog(along+0.129*ratio,ratio,0.008),9)
     trim(paint,0.006,along=>face(-1,side*(0.451+0.547*along),0.349-0.008*along,0.003),24)
     trim(grate,0.0017,around=>face(-1,side*(0.584+0.035*Math.cos(2*Math.PI*around)),0.408+0.026*Math.sin(2*Math.PI*around),0.004),31)
-    const wingEnd=(along,ratio)=>{
-      const point=wing(side<0?0:1,along)
-      point[1]-=0.193*ratio;point[2]+=0.014*ratio;point[0]+=side*0.072*ratio;return point
-    }
-    grid(carbon,11,8,wingEnd);border(carbon,0.013,wingEnd,13,8)
     const signal=(along,ratio,push=0)=>rear(0.5+side*(0.092+0.068*along),0.081+0.709*ratio,0.007+push)
     grid(reflector,15,8,signal);border(ruby,0.005,signal,15,8)
     if(!low)for(let rib=1;rib<9;rib++)trim(silver,0.0012,ratio=>signal(rib/9,ratio,0.003),9)

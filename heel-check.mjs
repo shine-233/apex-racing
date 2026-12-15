@@ -63,6 +63,8 @@ if(process.argv.includes('--lesmo')){
   const fenceArms=[],fenceCollars=[],fenceCaps=[]
   const startRails=[]
   const displayParts=new Map(),decks=[],canopies=[],beams=[],standBatches=[],cameras=[],tripods=[],risers=[],rails=[],handles=[]
+  const ascariBoards=new Map()
+  const sectionBoards=new Set()
   const desks=[],cases=[],legsOfDesks=[],headsets=[]
   const crewMaterials=new Set()
   const crewModels=new Set()
@@ -143,6 +145,24 @@ if(process.argv.includes('--lesmo')){
       }
     }
     if(mesh.name.startsWith('monza-terrace-'))standBatches.push(mesh)
+    if(mesh.material?.name?.startsWith('monza-stand-')){
+      const paint=mesh.material,labels=paint.userData.sections
+      const shader={...ShaderLib.lambert,uniforms:{}}
+      paint.onBeforeCompile(shader)
+      assert.equal(shader.uniforms.sectionRows.value,labels.length)
+      assert.ok(shader.vertexShader.includes('float(gl_InstanceID)'))
+      assert.deepEqual([paint.map.image.width,paint.map.image.height],[1536,labels.length*192])
+      if(mesh.name.startsWith('monza-terrace-'))assert.equal(mesh.count,1)
+      else{
+        assert.equal(mesh.count,labels.length,paint.name)
+        for(const [index,label] of labels.entries()){
+          if(paint.name==='monza-stand-18'){
+            mesh.getMatrixAt(index,matrix)
+            ascariBoards.set(Number(label),matrix.clone())
+          }else for(const letter of label.slice(2))sectionBoards.add(label.slice(0,2)+letter)
+        }
+      }
+    }
     if(mesh.name==='braking-board-frames')frames.push(mesh)
     if(mesh.geometry.userData.woodland)for(let serial=0;serial<mesh.count;serial++){
       mesh.getMatrixAt(serial,matrix)
@@ -1172,6 +1192,15 @@ if(process.argv.includes('--lesmo')){
   assert.equal(stats.desks,settings.quality>.8?2:0)
   assert.equal(risers.length,3)
   stats.batches=standBatches.length
+  stats.ascariBoards=[...ascariBoards.keys()].sort((first,second)=>first-second)
+  stats.sectionBoards=[...sectionBoards].sort()
+  assert.deepEqual(stats.sectionBoards,['06A','06B','06C','08A','08B','21A','21B','21C','21D','21E','23A','23B'])
+  assert.deepEqual(stats.ascariBoards,[18,19,20])
+  for(const number of [19,20]){
+    const current=new Vector3().setFromMatrixPosition(ascariBoards.get(number))
+    const previous=new Vector3().setFromMatrixPosition(ascariBoards.get(number-1))
+    assert.ok(current.distanceTo(previous)>24&&current.distanceTo(previous)<80)
+  }
   stats.visibleBatches=0
   assert.equal(new Set(standBatches.map(mesh=>mesh.name)).size,5)
   assert.ok(standBatches.length<=26)
@@ -3478,7 +3507,7 @@ if(process.argv.includes('--forest')){
     assert.ok(stats.toeTrees>0)
   }
   if(routePath.track.id==='US9'){
-    const {corkscrewOaks,raineyOaks}=await import('./woodland.js')
+    const {corkscrewOaks,crestOaks,raineyOaks,tenthOak}=await import('./woodland.js')
     const {roadContact}=await import('./effects.js')
     const contact=roadContact(routePath,quality)
     const strips=['monterey-paving','monterey-green','monterey-gravel-right'].map(name=>scene.getObjectByName(name))
@@ -3601,6 +3630,11 @@ if(process.argv.includes('--forest')){
       const point=routePath.get(Math.round(oak.station/routePath.step))
       return {east:point.x+oak.offset*point.rx,south:point.z+oak.offset*point.rz,station:oak.station}
     })
+    const tenth=routePath.get(Math.round(tenthOak.station/routePath.step))
+    const tenthEast=tenth.x+tenthOak.offset*tenth.rx,tenthSouth=tenth.z+tenthOak.offset*tenth.rz
+    stats.tenthOak=0
+    const approach=crestOaks(routePath)
+    stats.crestDiameterError=0;stats.crestContact=0;stats.crestGap=Infinity
     const forms=new Set(groves.map(mesh=>mesh.geometry).filter(geometry=>geometry.userData.exitMargin))
     function leaves(geometry){
       const {position,uv}=geometry.attributes,keys=new Set()
@@ -3621,6 +3655,27 @@ if(process.argv.includes('--forest')){
     for(const mesh of groves)for(let index=0;index<mesh.count;index++){
       mesh.getMatrixAt(index,matrix)
       root.setFromMatrixPosition(matrix)
+      if(Math.hypot(root.x-tenthEast,root.z-tenthSouth)<.0001){
+        stats.tenthOak++
+        assert.ok(free.meadow(root.x,root.z)<0)
+        cast.ray.origin.set(root.x,root.y+80,root.z);cast.ray.direction.set(0,-1,0)
+        hits.length=0;cast.intersectObjects(surfaces,false,hits)
+        assert.ok(Math.abs(hits[0]?.point.y-root.y)<.001)
+        continue
+      }
+      const crest=approach.find(oak=>Math.hypot(oak.east-root.x,oak.south-root.z)<.0001)
+      if(crest){
+        assert.ok(!crest.found)
+        crest.found=true
+        const width=Math.hypot(matrix.elements[0],matrix.elements[2])
+        const radius=width*mesh.geometry.userData.crownRadius
+        stats.crestDiameterError=Math.max(stats.crestDiameterError,Math.abs(radius*2-crest.diameter))
+        stats.crestGap=Math.min(stats.crestGap,free(root.x,root.z)-radius)
+        cast.ray.origin.set(root.x,root.y+80,root.z);cast.ray.direction.set(0,-1,0)
+        hits.length=0;cast.intersectObjects(surfaces,false,hits)
+        assert.ok(hits.length>0)
+        stats.crestContact=Math.max(stats.crestContact,Math.abs(hits[0].point.y-root.y))
+      }
       const mapped=ridge.find(oak=>Math.hypot(oak.east-root.x,oak.south-root.z)<.0001)
       if(mapped){
         assert.ok(!mapped.found)
@@ -3642,6 +3697,12 @@ if(process.argv.includes('--forest')){
     stats.raineyOaks=ridge.filter(oak=>oak.found).length
     assert.deepEqual(ridge.filter(oak=>!oak.found),[])
     assert.ok(stats.raineyGap>-.001&&stats.raineyContact<.001,JSON.stringify(stats))
+    stats.canopyShades=scene.userData.canopyShadeCount
+    assert.equal(stats.tenthOak,1)
+    stats.crestOaks=approach.filter(oak=>oak.found).length
+    assert.deepEqual(approach.filter(oak=>!oak.found).map(oak=>[oak.station,oak.offset]),[])
+    assert.ok(stats.crestContact<.001&&stats.crestGap>=-.001&&stats.crestDiameterError<.001,JSON.stringify(stats))
+    assert.equal(stats.canopyShades,corkscrewOaks.length+raineyOaks.length+approach.length+1)
     assert.equal(stats.oaks,3)
     stats.oakSpacing=Infinity;stats.oakViews=0;stats.oakBlocked=0;stats.wallGap=Infinity
     for(const station of [2465,2468,2471,2474])for(const lane of [-4,-2,0]){

@@ -260,6 +260,32 @@ assert.equal(limits.steps.clamped,3)
 assert.deepEqual(limits.timeline.map(frame=>frame.steps.length),[0,17,1,18,18,18,18])
 console.log('Fixed 120 Hz playback consumes short steering taps once and respects active wheels and elapsed caps')
 
+for(const field of ['throttle','brake'])for(const paired of [false,true]){
+  for(const mode of ['short','peak','held','invalid','expired','noise','opposite']){
+    const other=field==='brake'?'throttle':'brake'
+    const times=[0,4,9,10,14,20,26]
+    if(mode==='expired'){times[5]=130;times[6]=140}
+    const values=[0,0,0,mode==='noise'?.02:.7,mode==='peak'?.9:mode==='invalid'?null:mode==='held'?.7:0,mode==='held'?.7:0,0]
+    const opposite=times.map((_,index)=>mode==='opposite'&&index===4?.5:0)
+    const raw=values.map(value=>value===null?null:.92-value*.84)
+    const source=report(times.map(time=>time-times.at(-1)),{[field]:'b1',[other]:'b2'},
+      {[field]:inverted,[other]:pedal},{[field]:raw,[other]:opposite},{[field]:values,[other]:opposite})
+    if(paired){
+      source.pedals={bindings:source.bindings,inputs:source.inputs,raw:source.trace.raw,output:source.trace.output}
+      source.bindings={};source.inputs={};source.trace.raw={};source.trace.output={}
+    }
+    const playback=await replayReport(source,{steps:true,detail:true,advice:true})
+    const applied=playback.timeline.flatMap(row=>row.steps.map(step=>step[field])).filter(value=>value>1e-7)
+    const label=`${field} paired ${paired} ${mode}`
+    const short=mode==='short'||mode==='peak'
+    assert.equal(applied.length,Number(short||mode==='held'),label)
+    if(applied.length)assert(Math.abs(applied[0]-(mode==='peak'?.9:.7))<1e-7,label)
+    assert.equal(playback.steps.pedalTaps?.[field]??0,Number(short),label)
+    if(short)assert.match(playback.advice.join('\n'),/1 次短踩/,label)
+  }
+}
+console.log('Inverted primary and split pedals retain short peaks for one step and cancel stale or conflicting input')
+
 const levels=[1,0.1,0.99,0.09,0.5,0.51,0.49,0.41,0.4,null,1,0,1]
 const drsTimes=levels.map((_,index)=>(index-levels.length+1)*30)
 const drs={pressAbove:0.5,releaseAtOrBelow:0.4,values:levels}
@@ -498,6 +524,33 @@ for(const release of [0,null,1]){
   assert.deepEqual(replay.timeline.at(-1).steps.map(input=>input.handTravel),[active*0.38,0,0,0])
 }
 console.log('Handbrake short pulls expire at 120 ms and cancel on missing data or shared throttle movement')
+
+for(const field of ['throttle','brake'])for(const analog of [true,false])for(const shared of [true,false]){
+  const label=`${field} / ${analog?'analog':'switch'} / ${shared?'shared':'separate'}`
+  const pressure=[0,0.6,0.38,0,0],pull=[0,0,0,0.8,0]
+  const values=shared?[0,0.6,0.38,-0.8,0]:pressure
+  const hand=shared?values:pull.map(value=>-value)
+  const source=report([-35,-33,-32,-30,0],{[field]:'p3',hand:shared?'n3':'n4'},{[field]:pedal},
+    {[field]:values},{[field]:pressure})
+  if(analog){
+    source.inputs.hand=pedal
+    source.trace.raw.hand=hand
+    source.trace.output.hand=pull
+  }else source.switches={hand}
+  const replay=await replayReport(source,{steps:true,detail:true})
+  const steps=replay.timeline.at(-1).steps
+  assert.deepEqual(steps.map(input=>input[field]),[shared?0:0.6,0,0,0],label)
+  assert.deepEqual(steps.map(input=>input.handTravel??input.hand),analog?[0.8,0,0,0]:[true,false,false,false],label)
+  assert.equal(replay.steps.pedalTaps?.[field]??0,Number(!shared),label)
+}
+const sharedButtonValues=[0,0.75,0,0,0]
+const sharedButton={...report([-35,-33,-32,-30,0],{throttle:'b0',hand:'b0'},{throttle:pedal},
+  {throttle:sharedButtonValues},{throttle:sharedButtonValues}),
+  pressed:{b0:[false,true,false,false,false]},switches:{hand:sharedButtonValues}}
+const sharedButtonReplay=await replayReport(sharedButton,{steps:true,detail:true})
+assert.equal(sharedButtonReplay.steps.pedalTaps?.throttle??0,0)
+assert.deepEqual(sharedButtonReplay.steps.handSwitch,{active:0,taps:0})
+console.log('Handbrake direction reversals cancel pending pedal taps only on a shared channel')
 
 const triggerSignal=[0,0.8,0.8,0,1],switchSignal=[true,true,true,false,true]
 const triggerStats={...stats,times:[100,120,140,160,180],now:180,values:[[],triggerSignal,[]],raw:[NaN,1,NaN],pressed:{b0:switchSignal},pedals:null}

@@ -99,24 +99,22 @@ function projectLens(group,slot,scratch,data,stride,origin,front){
 function projectLamps(hull,vehicle,scratch,atlas,renderer){
   const {rear,front}=hull,{width,data}=atlas.image
   const origin=2*rimSize*vehicle*width
-  let tailChanged=false,headChanged=false
-  if(hull.rearRevision!==rear.revision){
-    hull.rearRevision=rear.revision
-    const left=projectLens(rear,0,scratch,data,width,origin,false)
-    const right=projectLens(rear,2,scratch,data,width,origin+2*lampColumns,false)
-    tailChanged=left||right
+  let first=4,last=-1
+  for(let tile=0;tile<4;tile++){
+    const head=tile>=2,group=head?front:rear
+    if((head?hull.frontRevision:hull.rearRevision)===group.revision)continue
+    const slot=head?tile-2:tile*2
+    if(!projectLens(group,slot,scratch,data,width,origin+2*tile*lampColumns,head))continue
+    first=Math.min(first,tile)
+    last=tile
   }
-  if(hull.frontRevision!==front.revision){
-    hull.frontRevision=front.revision
-    const left=projectLens(front,0,scratch,data,width,origin+4*lampColumns,true)
-    const right=projectLens(front,1,scratch,data,width,origin+6*lampColumns,true)
-    headChanged=left||right
-  }
-  if(!tailChanged&&!headChanged)return
+  hull.rearRevision=rear.revision
+  hull.frontRevision=front.revision
+  if(last<0)return
   if(!renderer){atlas.needsUpdate=true;return}
   const row=(vehicle+1)*rimSize-lampRows,region=scratch.region
-  region.min.set(tailChanged?0:2*lampColumns,row)
-  region.max.set(headChanged?4*lampColumns:2*lampColumns,row+lampRows)
+  region.min.set(first*lampColumns,row)
+  region.max.set((last+1)*lampColumns,row+lampRows)
   renderer.copyTextureToTexture(atlas,atlas,region,region.min)
 }
 
@@ -721,6 +719,8 @@ function recordLight(group,mesh){
   source.matrix.copy(mesh.matrix)
   source.vertices=mesh.geometry.attributes.position
   source.version=source.vertices.version
+  source.indices=mesh.geometry.index
+  source.indexVersion=source.indices?.version
   group.parts.push(mesh)
 }
 
@@ -728,6 +728,7 @@ function lightsChanged(group){
   for(let index=0;index<group.parts.length;index++){
     const mesh=group.parts[index],source=group.sources[index]
     if(source.vertices!==mesh.geometry.attributes.position||source.vertices.version!==source.version)return true
+    if(source.indices!==mesh.geometry.index||source.indices?.version!==source.indexVersion)return true
     if(mesh.matrixAutoUpdate)mesh.updateMatrix()
     if(!source.matrix.equals(mesh.matrix))return true
   }
@@ -863,6 +864,7 @@ export function headLamps(body){
   if(!front){
     front={
       lens:body.children.find(part=>part.material?.isMeshBasicMaterial&&part.material.color.getHex()===0xf3feff),
+      exposure:new T.Vector2(1,1),
       ...lensGroup(2)
     }
     headPositions.set(body,front)
@@ -870,12 +872,15 @@ export function headLamps(body){
   const {lens:mesh,lamps,heights:height}=front
   if(!mesh)return front
   const vertices=mesh.geometry.attributes.position,point=localPoint
-  if(front.parts.length&&!lightsChanged(front))return front
+  const length=mesh.material.userData.headLight?.z??0
+  if(front.parts.length&&front.length===length&&!lightsChanged(front))return front
+  front.length=length
   front.revision++
   front.parts.length=0
   recordLight(front,mesh)
   const edge=lampEdge(vertices,mesh.matrix,true)
   const tops=[.16,.16]
+  const counts=[0,0],exposure=[0,0]
   lightBounds[0].makeEmpty();lightBounds[1].makeEmpty()
   for(let pass=0;pass<2;pass++){
     for(let index=0;index<vertices.count;index++){
@@ -883,11 +888,18 @@ export function headLamps(body){
       if(point.z>edge*.65||Math.abs(point.x)<.18||point.y<.16||point.y>1.25)continue
       const side=point.x<0?0:1
       if(!pass)tops[side]=Math.max(tops[side],point.y)
-      else if(point.y>=tops[side]-.175)lightBounds[side].expandByPoint(point)
+      else if(point.y>=tops[side]-.175){
+        lightBounds[side].expandByPoint(point)
+        if(length>0){
+          counts[side]++
+          exposure[side]+=T.MathUtils.smoothstep(-vertices.getZ(index)/length,.29,.38)
+        }
+      }
     }
   }
   for(let side=0;side<2;side++){
     const region=lightBounds[side]
+    front.exposure.setComponent(side,counts[side]?exposure[side]/counts[side]:1)
     if(region.isEmpty()){
       lamps[side].set(0,0,0,0)
       height.setComponent(side,0)
@@ -1091,7 +1103,9 @@ export function reflectionHulls(vehicles){
       current.high.w=rimProfile(hull.rearWheel)
       const output=head?.visible&&head.material.visible?head.material.color.b:0
       const beam=head?.material.userData.headLight
-      current.headHeight.z=Math.round(output*(beam?.x??1)*4095)+4096*Math.round(output*(beam?.y??1)*4095)
+      const leftBeam=beam?T.MathUtils.lerp(1,beam.x,hull.front.exposure.x):1
+      const rightBeam=beam?T.MathUtils.lerp(1,beam.y,hull.front.exposure.y):1
+      current.headHeight.z=Math.round(output*leftBeam*4095)+4096*Math.round(output*rightBeam*4095)
       if(hull.box.isEmpty())continue
       const {center,radius}=sphere
       if(viewCenter.lengthSq()>=36**2)continue

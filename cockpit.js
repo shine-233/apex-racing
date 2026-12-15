@@ -617,6 +617,7 @@ function historicVisor(root,visor,rubber,alloy,bodywork,lotus){
   const glass=grid(pane,78,9,sheet);glass.name='historic-visor-glass'
   let water
   return {
+    advance(sim,rain){water?.update(sim,rain,false)},
     update(sim,rain){
       if(sim.settings.wet&&!water)water=visorRain(glass,rain.mirrorMaterial)
       water?.update(sim,rain)
@@ -644,7 +645,7 @@ function visorRain(glass,material){
     return point
   }
   return {
-    update(sim,rain){
+    update(sim,rain,visible=true){
       if(resetSerial!==sim.resetSerial||previous>sim.clock||wasStarted===true&&sim.started===false){
         resetSerial=sim.resetSerial;wasStarted=sim.started;seed=8147;previous=-1;water=0
         for(const cell of cells)cell.age=-1
@@ -655,11 +656,12 @@ function visorRain(glass,material){
         if(previous>=0){seed=8147;water=0;for(const cell of cells)cell.age=-1}
         drops.visible=false;previous=-1;return
       }
-      if(sim.clock===previous)return
+      if(sim.clock===previous||!visible&&(previous<0||sim.clock-previous<0.1))return
       const fresh=previous<0||sim.clock<previous
       const delta=fresh?0:Math.min(0.12,sim.clock-previous)
       previous=sim.clock
-      const speed=T.MathUtils.clamp(sim.speed/84,-0.25,1),target=Math.min(1,rain.moisture*1.1)
+      const speed=T.MathUtils.clamp(sim.speed/84,-0.25,1),target=Math.min(1,sim.wiperWet*1.1)
+      const active=water*total
       water=fresh?target:water+(target-water)*(1-Math.exp(-delta*(target>water?4:0.6+speed)))
       const cross=(rainfallWind.east*Math.cos(sim.yaw)+rainfallWind.south*Math.sin(sim.yaw))*rain.exposure-sim.lat
       const wind=T.MathUtils.clamp(cross*0.012-sim.lateral*0.006,-0.25,0.25)
@@ -668,7 +670,7 @@ function visorRain(glass,material){
       for(const [index,cell] of cells.entries()){
         const strength=Math.min(1,water*total-index)
         if(strength<=0)break
-        if(fresh||cell.age<0){
+        if(fresh||index>=active||cell.age<0){
           cell.across=0.05+random()*0.9;cell.rise=0.15+random()*0.72
           cell.radius=1.25+random()**3*3;cell.slide=random()**3;cell.age=fresh?random():0
         }
@@ -894,8 +896,15 @@ function gt40Steering(wheel,leather,alloy,rubber){
     add(wheel,new T.CylinderGeometry(0.0033,0.0034,0.0018,16),rubber,0.134*Math.cos(angle),0.134*Math.sin(angle),0.008).rotation.x=Math.PI/2
   }
   wheel.userData.hubRadius=0.068
-  const profile=[[0,-0.012],[0.06,-0.012],[0.066,-0.009],[0.068,-0.004],[0.068,0.009],[0.065,0.015],[0.062,0.017],[0.057,0.018],[0.041,0.0195],[0.022,0.0204],[0,0.021]]
-  add(wheel,new T.LatheGeometry(profile.map(([radius,depth])=>new T.Vector2(radius,depth)),96),leather).rotation.x=Math.PI/2
+  const profile=[[0,-0.012],[0.06,-0.012],[0.066,-0.009],[0.068,-0.004],[0.068,0.009],[0.065,0.015],
+    [0.062,0.017],[0.0612,0.0174],[0.06,0.01685],[0.0589,0.01765],[0.057,0.018],[0.041,0.0195],[0.022,0.0204],[0,0.021]]
+  const cushion=new T.LatheGeometry(profile.map(([radius,depth])=>new T.Vector2(radius,depth)),96)
+  const {position,uv}=cushion.attributes
+  for(let vertex=0;vertex<position.count;vertex++){
+    const depth=position.getY(vertex),scale=(1+Math.max(0,0.014-depth)*13)/0.19
+    uv.setXY(vertex,0.5+position.getX(vertex)*scale,0.5-position.getZ(vertex)*scale)
+  }
+  add(wheel,cushion,leather).rotation.x=Math.PI/2
   add(wheel,new T.TorusGeometry(0.0625,0.001,7,96),rubber,0,0,0.0169)
   const stitch=new RoundedBoxGeometry(0.001,0.0031,0.0008,1,0.0003)
   for(let index=0;index<84;index++){
@@ -1418,10 +1427,13 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance){
       for(let index=0;index<position.count;index++)fade[index]=T.MathUtils.smoothstep(edgeDistance(position.getX(index),position.getY(index)),0,0.09)
       sheet.geometry.setIndex(surface.index).setAttribute('position',position).setAttribute('layer',layer)
     }
-    if(mist<0.012&&(fresh||!sheet.visible)){sheet.visible=false;return}
-    sweeps??=wipers.map(sweepTable)
     const flow=film.uniforms.flow.value
     if(fresh)flow.set(0,0)
+    if(mist<0.012&&(fresh||!sheet.visible)){
+      if(fresh)layer.array.fill(0)
+      sheet.visible=false;return
+    }
+    sweeps??=wipers.map(sweepTable)
     flow.x+=delta*sideFlow*0.086;flow.y+=delta*lift*0.086
     const arrival=1-Math.exp(-delta*5.2),drain=1-Math.exp(-delta*(1.82+2.8*speed))
     let peak=0
@@ -1448,7 +1460,8 @@ function windscreenShape(sample){
   const gravity=T.MathUtils.clamp(rise/length,0.24,1)
   const airflow=T.MathUtils.clamp(run/length,0.2,1)
   const sweep=T.MathUtils.clamp((edge[2]-middle[2])/edge[0],-0.3,0.4)
-  return {lower,upper,gravity,airflow,sweep}
+  const normal={x:0,y:run/length,z:-rise/length}
+  return {lower,upper,gravity,airflow,sweep,normal}
 }
 
 function cabinWindscreen(root,shape){
@@ -1583,7 +1596,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample)
   root.add(cloud);cloud.visible=false;cloud.frustumCulled=false
   const {backgroundFrame,refraction,texel,pixelScale}=material.uniforms,dimensions=new T.Vector2()
   const localLight=new T.Vector3()
-  let highDetail=false,pendingWidth=0,pendingHeight=0
+  let highDetail=false,pendingWidth=0,pendingHeight=0,redraw=false
   function releaseFrame(){
     backgroundFrame.value?.dispose()
     backgroundFrame.value=null;refraction.value=false
@@ -1604,14 +1617,17 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample)
       releaseFrame();return
     }
     if(!geometry.drawRange.count&&!film.sheet.visible)return
-    const image=backgroundFrame.value?.image
+    let image=backgroundFrame.value?.image
     if(image&&(image.width!==width||image.height!==height)){
       releaseFrame()
-      pendingWidth=width;pendingHeight=height
-      return
+      if(!redraw){
+        pendingWidth=width;pendingHeight=height
+        return
+      }
+      image=null
     }
     if(!image){
-      if(pendingWidth&&(pendingWidth!==width||pendingHeight!==height)){
+      if(!redraw&&pendingWidth&&(pendingWidth!==width||pendingHeight!==height)){
         pendingWidth=width;pendingHeight=height
         return
       }
@@ -1730,7 +1746,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample)
         phase+=movingTime*rate
         if(outgoing&&phase>=0.5)highStroke=1
         if(phase>=1){
-          lowStroke=0;highStroke=1
+          lowStroke=0
           const overshoot=(phase-1)/rate
           const pause=Math.max(0.055,1.32-1.67*moisture)
           parkTime=Math.max(0,pause-overshoot)
@@ -1746,7 +1762,8 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample)
     if(!inCabin&&previous>=0&&(sim.clock-previous>=0.1||Math.abs(sky-priorSky)>0.2))advanceWater(sim,false)
     return stroke
   }
-  function update(sim){
+  function update(sim,oneShot){
+    redraw=oneShot
     updateWipers(sim)
     localLight.copy(material.uniforms.lightDirection.value)
     cloud.visible=Boolean(sim.settings.wet)
@@ -1794,7 +1811,8 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample)
     lowStroke=highStroke=stroke
     film.update(fresh,delta,mist,sideFlow,lift,speed)
     if(fresh)for(const ridge of ridges)ridge.life=0
-    const peakRate=rain.peak*(0.36+speed*0.53)+mist*0.84
+    const rainRate=fresh?1:0.36+speed*0.53,sprayRate=fresh?1:0.84
+    const peakRate=rain.peak*rainRate+mist*sprayRate
     const arrival=fresh?Math.min(1,rain.peak+mist):1-Math.exp(-delta*peakRate*5)
     let merges=0
     const mergeDrops=visible&&highDetail
@@ -1807,7 +1825,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample)
       if(fresh||cell.life<=0){
         if(random()>=arrival){cell.life=0;continue}
         drop(cell)
-        if(cover>0&&random()*(rain.peak+mist)>=localRain(cell.east,cell.up)+localWash(cell.east,cell.up)){cell.life=0;continue}
+        if(random()*peakRate>=localRain(cell.east,cell.up)*rainRate+localWash(cell.east,cell.up)*sprayRate){cell.life=0;continue}
         if(fresh)cell.age=random()
       }
       if(cover>0&&cell.age<0&&localRain(cell.east,cell.up)+localWash(cell.east,cell.up)<0.001){cell.life=0;continue}
@@ -1834,7 +1852,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample)
       if(cleared){
         drop(cell)
         const spray=localWash(cell.east,cell.up)
-        if(cover>0&&random()>=localRain(cell.east,cell.up)+spray)cell.life=0
+        if(random()>=localRain(cell.east,cell.up)*rainRate+spray*sprayRate)cell.life=0
         else cell.age=-(0.22+random()*2.16)/(1+spray*3.5)
         continue
       }
@@ -2127,6 +2145,7 @@ function mirrorRain({glass,side,width,height,radius,oval,profile,locateUv,projec
       const delta=fresh?0:Math.min(0.12,sim.clock-previous)
       previous=sim.clock
       const speed=Math.min(1,Math.abs(sim.speed)/77),target=amount*(0.84+0.49*speed)
+      const active=water*total
       water=fresh?target:water+(target-water)*(1-Math.exp(-delta*(target>water?2:0.27+0.29*speed)))
       const east=exposure*Math.cos(sim.yaw),south=exposure*Math.sin(sim.yaw)
       const wind=rainfallWind.south*east-rainfallWind.east*south
@@ -2142,10 +2161,12 @@ function mirrorRain({glass,side,width,height,radius,oval,profile,locateUv,projec
       flow.x+=side*draft*0.64
       let count=0
       for(const [index,cell] of cells.entries()){
-        if(fresh){place(cell);cell.age=random()}
         const strength=Math.min(1,water*total-index)
         if(strength<=0)break
-        if(cell.age===undefined)place(cell)
+        if(fresh||index>=active||cell.age===undefined){
+          place(cell)
+          if(fresh)cell.age=random()
+        }
         cell.age+=delta
         const travel=delta*cell.slide*(cell.radius*0.006+0.001)
         const normalX=radius?cell.east/radius:0,normalY=radius?cell.up/radius:0
@@ -3270,6 +3291,7 @@ function gloves(root,wheel,round,car,rubber,thread,paddles,suit,shiftSide){
 
 function mechanicalLight(gauges,face,needle){
   const axes=Array.from({length:8},()=>new T.Vector4()),shadow=new T.Vector4(0,0,0,gauges.length)
+  const lamps={value:0}
   const tach=gauges[0],profile=new T.Vector4(tach.tail,tach.shoulder,0,0)
   const paint=needle.color.clone(),light=new T.Color(),warm=new T.Color(0xffddaa)
   needle.toneMapped=false
@@ -3277,9 +3299,11 @@ function mechanicalLight(gauges,face,needle){
     shader.uniforms.dialAxes={value:axes}
     shader.uniforms.dialShadow={value:shadow}
     shader.uniforms.tachProfile={value:profile}
+    shader.uniforms.dialLamps=lamps
     shader.fragmentShader=`uniform vec4 dialAxes[8];
     uniform vec4 dialShadow;
     uniform vec4 tachProfile;
+    uniform float dialLamps;
     float bladeMask(vec2 point,vec2 axis,float width,float tail,float shoulder,float blur){
       vec2 local=vec2(dot(point,axis),dot(point,vec2(-axis.y,axis.x)));
       float edge=1.-.71*clamp((local.x-.11)/.80,0.,1.);
@@ -3303,9 +3327,16 @@ function mechanicalLight(gauges,face,needle){
       cover=max(cover,1.-smoothstep(-blur,blur,length(castPoint)-.141));
       float lip=smoothstep(.94,1.01,length(onDial));
       float castLip=smoothstep(.94,1.02,length(onDial-2.*dialShadow.xy/pointerAxis.z));
-      diffuseColor.rgb*=(1.-.39*lip)*(1.-dialShadow.z*max(cover,castLip));`)
+      vec3 paintLight=diffuseColor.rgb;
+      diffuseColor.rgb*=(1.-.39*lip)*(1.-dialShadow.z*max(cover,castLip));
+      if(dialLamps>0.){
+        float rimLight=smoothstep(.26,.93,length(onDial))*(1.-lip);
+        float lettering=smoothstep(.02,.19,max(paintLight.r,paintLight.g));
+        diffuseColor.rgb+=paintLight*vec3(1.,.88,.6)*dialLamps*lettering*(.21+.46*rimLight);
+      }`)
   }
-  return (ray,wet,shade,adaptation)=>{
+  return (ray,wet,shade,adaptation,illumination)=>{
+    lamps.value=illumination
     const offset=-0.0023/Math.max(0.42,ray.z)
     const direct=T.MathUtils.smoothstep(ray.z,0,0.58)*(wet?0.16:1)*(1-shade)
     shadow.set(ray.x*offset,ray.y*offset,0.49*direct,gauges.length)
@@ -3361,7 +3392,7 @@ function cabinLight(root,open){
   const daylight=new T.Color(0xffedcf),overcast=new T.Color(0xdbe6ef),strip=new T.Color(0xffeddb)
   const inverse=new T.Quaternion(),ray=new T.Vector3(-1.4,3,0.56).normalize(),ceiling=new T.Vector3(0,1,0.34).normalize()
   root.add(sky,sun,sun.target)
-  let prior=-1,adaptation=0,dials
+  let prior=-1,adaptation=0,dials,illumination=0,classicSwitch=false
   const instrumentMaterials=new Set(),reflected=new T.Color(0xffffff),warm=new T.Color(0xd3b590),spills=[]
   const source={value:new T.Vector4()},skyLight={value:new T.Color()}
   function diffuseLED(lamps){
@@ -3415,6 +3446,7 @@ function cabinLight(root,open){
   }
   return {
     displays(panel,hud){
+      classicSwitch=!!(panel.lightToggle||panel.lightPull)
       const maps=new Set([panel,panel.slim,panel.console,panel.passenger,panel.lower,panel.tires,panel.wheel,hud].filter(Boolean).map(surface=>surface.map))
       for(const strip of ['shift-lights','marshal-lights','corner-alerts','mechanical-warnings']){
         const lamps=root.getObjectByName(strip)
@@ -3453,6 +3485,11 @@ function cabinLight(root,open){
       const track=sim.path?.track,wet=sim.settings.wet
       const cover=track?shelter(track,sim.progress,sim.side):0,tunnel=track?.id==='MC'?cover:0
       const shade=tunnel||cover**4*0.64,delta=sim.clock-prior
+      const illuminate=wet||tunnel>0.28
+      if(classicSwitch){
+        const target=illuminate?0.12+0.88*tunnel:0
+        illumination=prior<0||delta<0||delta>0.5?target:T.MathUtils.damp(illumination,target,illuminate?13:9,delta)
+      }
       if(prior<0||delta<0||delta>0.5)adaptation=tunnel
       else adaptation+=(tunnel-adaptation)*(1-Math.exp(-delta*(tunnel>adaptation?2.1:5.4)))
       prior=sim.clock
@@ -3468,14 +3505,14 @@ function cabinLight(root,open){
         base.tint.opacity=(0.021+0.054*front)*(wet?0.57:1)*(1-0.92*shade)
       }
       for(const surface of instrumentMaterials)surface.color.setScalar(1-0.28*adaptation)
-      dials?.(ray,wet,shade,adaptation)
+      dials?.(ray,wet,shade,adaptation,illumination)
       source.value.set(ray.x,ray.y,ray.z,(open?5.8:2.6)*(wet?0.07:1)*(1-shade))
       skyLight.value.setRGB(.58,.77,1).lerp(warm,tunnel).multiplyScalar((open?1.15:.84)*(wet?0.72:1)*(1-0.88*shade))
       rainMaterial.uniforms.reflectionTint.value.copy(reflected).lerp(warm,tunnel).multiplyScalar(1-0.26*shade)
       rainMaterial.uniforms.lightDirection.value.copy(sun.position).normalize()
       rainMaterial.uniforms.glintStrength.value=(0.22+0.76*front)*(1-0.86*shade)
       if(root.parent?.isScene)root.parent.environmentIntensity=(wet?0.69:0.93)*(1-0.77*shade)*exposure
-      return wet||tunnel>0.28
+      return illuminate
     }
   }
 }
@@ -4011,7 +4048,24 @@ export function cockpit(car,bonnet){
         tube(root,rubber,seal,0.015)
         tube(root,alloy,seal.map(([across,rise,south])=>[across,rise+0.008,south+0.011]),0.002)
       }
-      pad(root,rubber,0,0.35,-0.543,1.37,0.235,0.136,0.048)
+      const roof=new T.PlaneGeometry(1,1,48,16),{uv,position}=roof.attributes
+      const overhead=(span,depth)=>{
+        const flank=Math.abs(span),bow=depth*(2-depth)
+        const across=span*(span<0?0.563:0.337)*(1+0.066*bow)
+        const edge=0.244-0.009*flank**2-0.064*flank**5
+        return [across,edge+bow*(0.042-0.018*flank),-0.552+0.01*flank**2+depth*0.704]
+      }
+      for(let index=0;index<position.count;index++){
+        const span=uv.getX(index)*2-1,depth=uv.getY(index)
+        position.setXYZ(index,...overhead(span,depth))
+        uv.setXY(index,span*2,depth*3)
+      }
+      roof.computeVertexNormals();add(root,roof,lining)
+      for(const side of [-1,1]){
+        const rail=Array.from({length:9},(_,index)=>overhead(side,index/8))
+        tube(root,rubber,rail,0.019)
+        tube(root,anodized,rail.map(([east,up,south])=>[east-0.012*side,up-0.014,south]),0.0022)
+      }
       const switches=new T.Group();root.add(switches)
       switches.position.set(-0.362,-0.174,-0.525);switches.rotation.y=0.24
       pad(switches,chassis,0,0,-0.016,0.254,0.118,0.039,0.007)
@@ -6144,6 +6198,7 @@ export function cockpit(car,bonnet){
       east:arm.position.x,up:arm.position.y,south:arm.position.z,angle,angleSpan,direction,length
     })),
     updateWipers(sim,inCabin=true){
+      sim.windscreenShape=glassShape
       mirror.quality(sim.settings.quality)
       if(!inCabin)panel.advance?.(sim)
       if(classic&&gaugeOwner!==sim){
@@ -6157,9 +6212,11 @@ export function cockpit(car,bonnet){
           rain.releaseFrame();mirror.releaseMirrorTargets();suspended=true
         }else if(!sim.settings.wet||sim.settings.quality<1.5)rain.releaseFrame()
       }
-      return rain.updateWipers(sim,inCabin)
+      const stroke=rain.updateWipers(sim,inCabin)
+      if(!inCabin)panel.visor?.advance(sim,rain)
+      return stroke
     },
-    update(sim,opponents){
+    update(sim,opponents,oneShot=false){
       moveDriver(sim)
       updateTrim?.(sim.settings.quality)
       marshals.update(sim)
@@ -6218,7 +6275,7 @@ export function cockpit(car,bonnet){
       panel.stopwatch?.update(sim)
       panel.sweep?.(sim)
       panel.bonnet?.damage(sim)
-      rain.update(sim)
+      rain.update(sim,oneShot)
       const sweepMode=sim.wiperWet>0.72?2:sim.wiperWet>0.154||sim.wiperPhase>0?1:0
       if(panel.wiperStalk)panel.wiperStalk.rotation.z=-0.046*sweepMode
       if(panel.wiperToggle)panel.wiperToggle.rotation.x=(1-sweepMode)*0.46

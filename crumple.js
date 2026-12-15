@@ -1120,7 +1120,7 @@ function mountedMirrors(body,driver){
     const origin=new T.Vector3().fromBufferAttribute(position,part.offset)
     const local=mirrorFrame(position.array,part).clone().invert(),east=new T.Vector3()
     const spec=body.userData.bonnet?.mirrors?.[side]
-    edges[side]=Array.from(bands.values(),index=>{
+    function vertex(index){
       const point=new T.Vector3().fromBufferAttribute(position,index)
       if(spec?.radiusX&&spec?.radiusY){
         east.copy(point).sub(origin).applyQuaternion(local)
@@ -1128,7 +1128,33 @@ function mountedMirrors(body,driver){
         point.lensUp=east.y/(2*spec.radiusY)
       }
       return point
-    })
+    }
+    edges[side]=Array.from(bands.values(),vertex)
+    const vertices=new Map(),outline=new Map()
+    function weld(index){
+      const key=Math.round(position.getX(index)*1e6)+','+Math.round(position.getY(index)*1e6)+','+Math.round(position.getZ(index)*1e6)
+      if(!vertices.has(key))vertices.set(key,index)
+      return vertices.get(key)
+    }
+    function boundary(first,next){
+      const key=(Math.min(first,next)-part.offset)*part.count+Math.max(first,next)-part.offset
+      if(!outline.delete(key))outline.set(key,[first,next])
+    }
+    for(let index=part.offset;index<part.offset+part.count;index+=3){
+      const first=weld(index),second=weld(index+1),third=weld(index+2)
+      if(first===second||second===third||third===first)continue
+      boundary(first,second);boundary(second,third);boundary(third,first)
+    }
+    const links=new Map(outline.values()),start=links.keys().next().value,rim=[]
+    let current=start
+    while(links.has(current)){
+      rim.push(vertex(current))
+      const next=links.get(current)
+      links.delete(current);current=next
+    }
+    if(current===start&&rim.length===outline.size&&rim.length>=3){
+      rim.push(rim[0]);edges[side].rim=rim
+    }
     edges[side].bounds=new T.Box3().setFromPoints(edges[side]).getBoundingSphere(new T.Sphere())
   }
   if(driver){

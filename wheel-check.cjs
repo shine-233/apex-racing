@@ -46,6 +46,10 @@ async function checkVanes(){
         assert.equal(rotor,physics.discs[end]/2000)
         assert.equal(thickness,physics.thickness[end]/1000)
       }
+      if(id===23){
+        assert.equal(rotor,front?0.21:0.1925)
+        assert.equal(options.pistonCount,6)
+      }
       if(id===24||id===28){
         assert.equal(rotor,front?0.199:0.19)
         assert.equal(thickness,front?(id===24?0.038:0.036):0.034)
@@ -875,7 +879,7 @@ async function checkDistant(){
 }
 
 function rimMeasurements({Vector3,Raycaster}){
-  const spokes={7:16,23:7,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,33:14,34:5,35:10,36:9,37:10,38:7,39:16,40:15,41:10,42:12,43:16,44:10,45:10,47:10,55:10,60:20,61:20}
+  const spokes={7:16,23:7,24:10,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,33:14,34:5,35:10,36:9,37:10,38:7,39:16,40:15,41:10,42:12,43:16,44:10,45:10,47:10,55:10,60:20,61:20}
   function measureSpokes(axle,id,side,name){
     const arms=spokes[id]
     if(!arms)return
@@ -890,7 +894,7 @@ function rimMeasurements({Vector3,Raycaster}){
       return hits.length>0
     }
     const arc=Math.PI/180
-    const probe=id===26||id===32?0.115:0.154
+    const probe=id===24||id===26||id===32?0.115:0.154
     let prior=sample(-arc,probe),count=0
     for(let index=0;index<360;index++){
       const occupied=sample(index*arc,probe)
@@ -899,6 +903,22 @@ function rimMeasurements({Vector3,Raycaster}){
       if(id===43&&index%5===0&&!sample(index*arc,0.102))throw Error(name+' missing central rally disc')
     }
     if(count!==arms)throw Error(name+' expected '+arms+' distinct spokes but measured '+count)
+    if(id===24){
+      const kind=()=>wheel.geometry.attributes.fitting.getX(hits[0].face.a)
+      for(let arm=0;arm<3;arm++){
+        const angle=arm*2*Math.PI/3
+        if(!sample(angle,0.01)||kind()!==2)throw Error(name+' missing three-pointed star arm '+arm)
+        if(sample(angle+Math.PI/3,0.01)&&kind()===2)throw Error(name+' obstructed three-pointed star recess '+arm)
+      }
+      for(let arm=0;arm<10;arm++){
+        const angle=arm*Math.PI/5
+        if(!sample(angle+Math.atan2(0.009,0.092),Math.hypot(0.092,0.009))||kind()!==13)throw Error(name+' missing turquoise inlay')
+        if(!sample(angle+0.36,0.178)||kind()!==5)throw Error(name+' missing carbon segment')
+        const rim=axle.parent.userData.brakeFit.rim
+        if(sample(angle+Math.PI/10,rim-0.026))throw Error(name+' obstructed vent '+[arm,kind()])
+        if(!arm&&(!sample(0.65*Math.PI/5,rim-0.022)||kind()!==2))throw Error(name+' missing valve cap')
+      }
+    }
     if(id===39)for(let group=0;group<8;group++){
       const center=(group+0.5)*Math.PI/4
       if(!sample(center,0.069)||sample(center,0.098))throw Error(name+' obstructed MX-5 fork')
@@ -1155,6 +1175,7 @@ async function check(){
  const bundle=esbuild.buildSync({stdin:{resolveDir:__dirname,contents:`
  import {cars} from './catalog.js'
  import {brakeSystem} from './brakes.js'
+ import {chassis} from './tyres.js'
  import {forgedWheel,lowWheel,mergeWheel} from './rims.js'
  import {slick,formulaChannels} from './slick.js'
  import {vehicle,dispose,metal} from './models.js'
@@ -2521,6 +2542,47 @@ async function check(){
        if(Math.abs(hit(0.005))>0.00005)throw Error(name+' missing rotor face')
      }
    }
+   const archSections=[]
+   function measureCrown(rig,pivot,axle,tyreMeshes,wheel,rim,seatWidth){
+     const {side,front,staticCamber,radius}=wheel
+     const origin=pivot.position,local=new Vector3()
+     let opening=Infinity,lip=-Infinity
+     for(const mesh of rig.body.children){
+       if(mesh.material!==rig.finish[1])continue
+       const position=mesh.geometry.attributes.position
+       for(let index=0;index<position.count;index++){
+         local.fromBufferAttribute(position,index).applyMatrix4(mesh.matrixWorld).sub(origin)
+         if(Math.abs(local.z)>0.001||local.y<=0||local.x*side<=0)continue
+         if(local.y<opening-0.00001){opening=local.y;lip=-Infinity}
+         if(Math.abs(local.y-opening)<0.00001)lip=Math.max(lip,side*local.x)
+       }
+     }
+     if(!Number.isFinite(lip)||Math.abs(opening-radius-0.037)>0.001)throw Error('918 missing arch section '+[side,front,opening,lip])
+     const sine=Math.sin(staticCamber),cosine=Math.cos(staticCamber)
+     let alloy=-Infinity,tyre=-Infinity,flange=-Infinity,top=-Infinity
+     const alloyMeshes=axle.children.filter(mesh=>mesh.material?.name==='wheel-alloy')
+     for(const mesh of [...tyreMeshes,...alloyMeshes]){
+       const rubber=tyreMeshes.includes(mesh)
+       const intoAxle=axle.matrixWorld.clone().invert().multiply(mesh.matrixWorld)
+       const position=mesh.geometry.attributes.position
+       for(let index=0;index<position.count;index++){
+         local.fromBufferAttribute(position,index).applyMatrix4(intoAxle)
+         const east=side*local.x,distance=Math.hypot(local.y,local.z)
+         const out=east*cosine+distance*sine
+         if(rubber){
+           top=Math.max(top,distance*cosine-east*sine)
+           tyre=Math.max(tyre,out)
+         }else if(distance>=rim-0.017){
+           flange=Math.max(flange,east-seatWidth/2)
+           alloy=Math.max(alloy,out)
+         }
+       }
+     }
+     const mm=value=>+(value*1000).toFixed(2)
+     const section={front,side,staticDeg:+(staticCamber*180/Math.PI).toFixed(2),flangeMM:mm(flange),lipMM:mm(lip),rimInsetMM:mm(lip-alloy),tyreInsetMM:mm(lip-tyre),verticalMM:mm(opening-top)}
+     if(!(flange>0&&flange<=0.012&&alloy<lip&&tyre<lip&&top<opening&&top>=radius-0.001))throw Error('918 arch clearance '+JSON.stringify(section))
+     archSections.push(section)
+   }
    const results=[]
    const rotating={bytes:0,expanded:0,triangles:0}
    const profiles={unique:0,duplicated:0,vehicles:0}
@@ -2530,6 +2592,7 @@ async function check(){
      const rainCanvases=new Set()
      if(!car.wheels)throw Error('Missing wheel fitment for '+id)
      const rig=vehicle(car,car.color)
+     const setup=id===29?chassis(car,false):null
      rig.root.updateMatrixWorld(true)
      const pivots=[]
      rig.root.traverse(node=>{if(node.userData.updateWheel)pivots.push(node)})
@@ -2738,6 +2801,10 @@ async function check(){
          }else if(id===20){
            if(track!==(front?1.69:1.7)||radius!==0.355||depth!==0.33||Math.abs(pivot.position.z)!==2.817/2)throw Error(car.name+' incorrect GT-R GT3 2018 tyre placement')
            if(Math.abs(extension-(front?0.0021:0.0071))>0.0001)throw Error(car.name+' unexpected rim extension')
+         }else if(id===29){
+           const sidewall=(car.width-track-depth)/2
+           if(track!==(front?1.664:1.612)||Math.abs(sidewall-(front?0.0055:0.0015))>0.0001)throw Error(car.name+' incorrect tyre clearance')
+           measureCrown(rig,pivot,axle,tyreMeshes,setup.wheels[wheelIndex],rim,seatWidth)
          }else if(id===60||id===61){
            if(Math.abs(extension-(front?0.00515:0.0129))>0.0001)throw Error(car.name+' unexpected rim extension')
          }else if(extension>0)throw Error(car.name+' rim exceeds body width')
@@ -3096,9 +3163,9 @@ async function check(){
      rig.root.rotation.set(-0.17,-0.92,0.28,'YXZ')
      rig.animate(0,0,false,loadedStates)
      rig.root.updateMatrixWorld(true)
-     records.forEach(({pivot,axle,fixed,tyreMeshes,wheelIndex,side,rotor,roughness,damage},index)=>{
+     records.forEach(({pivot,axle,fixed,tyreMeshes,wheelIndex,side,rotor,roughness,damage,drum},index)=>{
        const stateIndex=wheelIndex
-       const dustLevel=records[index].drum?0:loadedStates[stateIndex].brakeDust
+       const dustLevel=drum?0:loadedStates[stateIndex].brakeDust
        if(tyreMeshes[0].material.userData.brakeDust.value!==dustLevel)throw Error(car.name+' incorrect brake dust input')
        if(damage.value!==loadedStates[stateIndex].rimDamage)throw Error(car.name+' incorrect per-wheel rim damage')
        if(tyreMeshes[0].material.userData.dirt.value!==loadedStates[stateIndex].dirt)throw Error(car.name+' incorrect per-wheel dirt')
@@ -3119,7 +3186,8 @@ async function check(){
        const expectedShear=0.006*side*Math.tanh((-750*Math.cos(steer[stateIndex])+2500*Math.sin(steer[stateIndex]))/3000)
        if(Math.abs(tyreMeshes[0].material.userData.shear.value-expectedShear)>1e-7)throw Error(car.name+' longitudinal tyre shear mismatch')
        if(Math.abs(shift.y-(grooved?0.2*(grooveDepth-0.0016):0))>1e-6)throw Error(car.name+' tread depth mismatch')
-       if(!(rotor.emissive.r>0&&tyreMeshes[0].material.roughness<roughness))throw Error(car.name+' missing wet tyre or hot rotor response')
+       if(!(tyreMeshes[0].material.roughness<roughness))throw Error(car.name+' missing wet tyre response')
+       if(drum?rotor.emissive.r!==0:!(rotor.emissive.r>0))throw Error(car.name+' incorrect brake glow')
        const heat=rotor.userData.heating?.value
        if(heat&&((heat.x>0)!==(stateIndex>0)||(heat.y>0)!==(stateIndex===3)))throw Error(car.name+' incorrect per-wheel rotor heat or speed')
        if(Math.abs(axle.rotation.x-spin[stateIndex])>1e-5)throw Error(car.name+' axle rotation mismatch')
@@ -3185,7 +3253,8 @@ async function check(){
    if(reflections.samples!==8||reflections.rolling>=reflections.stationary)throw Error('spoke reflections '+JSON.stringify(reflections))
    lighting?.dispose()
    renderer.dispose()
-   return {results,caliperBuffers,expandedBuffers,reflections,rotating,profiles,preview:preview?sheet.toDataURL('image/png'):null}
+   if(archSections.length!==4)throw Error('918 arch section count '+archSections.length)
+   return {results,caliperBuffers,expandedBuffers,reflections,rotating,profiles,archSections,preview:preview?sheet.toDataURL('image/png'):null}
  }`},bundle:true,write:false}).outputFiles[0].text
  const browser=await chromium.launch({channel:'msedge',headless:true})
  try{
@@ -3193,7 +3262,7 @@ async function check(){
    page.on('pageerror',error=>console.error(error))
    await page.addScriptTag({content:bundle})
    const mode=['alloy-gl','disc-gl','groove-gl','distant-gl','brakes','pressure','conditions','details','preview','dust','hubs','shoulders','race-tyres','road-wheels','performance-wheels','calipers','vents'].find(option=>process.argv.includes('--'+option))
-   const {results,caliperBuffers,expandedBuffers,reflections,rotating,profiles,preview}=await page.evaluate(enabled=>window.validate(enabled),mode)
+   const {results,caliperBuffers,expandedBuffers,reflections,rotating,profiles,archSections,preview}=await page.evaluate(enabled=>window.validate(enabled),mode)
    if(mode==='alloy-gl'||mode==='disc-gl'||mode==='distant-gl'||mode==='groove-gl'){
      console.log(mode==='alloy-gl'?'Wheel finishes WebGL':mode==='disc-gl'?'Brake machining WebGL':mode==='distant-gl'?'Distant wheel WebGL pixel changes':'Near tyre WebGL groove wall slopes')
      console.table(results)
@@ -3203,6 +3272,8 @@ async function check(){
    if(mode==='road-wheels'||mode==='performance-wheels')return console.table(results)
    console.log('Wheel geometry: fitted tyres, axle spin, steering, fixed calipers and load states')
    console.table(results)
+   console.log('918 Spyder static camber: rotating wheel envelope below arch crown')
+   console.table(archSections)
    console.log('Rotating axle geometry across catalogue',rotating,'saved',(100*(1-rotating.bytes/rotating.expanded)).toFixed(1)+'%')
    console.log('Static tyre geometry across catalogue',profiles,'saved',(100*(1-profiles.unique/profiles.duplicated)).toFixed(1)+'%')
    console.log('Spoke highlight frame difference (sum of squares)',reflections)

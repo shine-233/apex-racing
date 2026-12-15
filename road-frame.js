@@ -10,48 +10,160 @@ function laneGrade(path,index,grade=0,side){
 
 let sight
 
+function lensBounds(view,bounds){
+  const projection=view.projectionMatrix?.elements
+  const perspective=projection?.[11]===-1&&projection[0]>0&&projection[5]>0
+  bounds.height=perspective?1/projection[5]:Math.tan(view.fov*Math.PI/360)/(view.zoom??1)
+  bounds.width=perspective?1/projection[0]:bounds.height*view.aspect
+  bounds.centerX=perspective?projection[8]:0
+  bounds.centerY=perspective?projection[9]:0
+  bounds.near=view.near??0
+  return bounds
+}
+
 function driverSight(view,offset,lift,reach,tilt){
   if(!view?.position||!view.quaternion||!(view.aspect>0&&view.fov>0))return
-  sight??={point:view.position.clone(),origin:view.position.clone(),inverse:view.quaternion.clone()}
+  sight??={point:view.position.clone(),origin:view.position.clone(),inverse:view.quaternion.clone(),rows:[]}
   sight.origin.set(offset,lift,reach).applyQuaternion(view.quaternion).add(view.position)
   sight.inverse.copy(view.quaternion).invert()
   sight.cosine=Math.cos(tilt);sight.sine=Math.sin(tilt)
-  sight.height=Math.tan(view.fov*Math.PI/360)/(view.zoom??1)
-  sight.width=sight.height*view.aspect
-  return sight
+  return lensBounds(view,sight)
 }
 
-function roadVisibility(frame,first,next,fraction,lane,bank){
+function sightClearance(gap,margin){
+  const weight=Math.max(0,Math.min(1,(gap+margin)/(2*margin)))
+  return weight*weight*(3-2*weight)
+}
+
+function sightRows(path,frame,station){
+  const {origin,rows,base}=frame
+  const count=Math.ceil(station)-base+1
+  while(frame.count<count){
+    const index=frame.count++
+    const row=path.get(base+index)
+    const section=rows[index]??={}
+    const east=row.x-origin.x,south=row.z-origin.z
+    section.east=east;section.south=south
+    section.rx=row.rx;section.rz=row.rz
+    section.forward=east*row.rz-south*row.rx
+    section.side=east*row.rx+south*row.rz
+    section.width=row.width??path.track?.width??Infinity
+    section.bank=row.bank??0
+    section.altitude=row.y-origin.y
+    section.left=(row.wallInsetLeft??row.railInsetLeft??0)-section.width-5.52
+    section.right=section.width+5.52-(row.wallInsetRight??row.railInsetRight??0)
+    section.railMask=0
+  }
+}
+
+function railVisibility(frame,station,dx,dy,dz,side){
+  const {rows,base}=frame
+  const length=dx*dx+dz*dz
+  if(length<1e-6)return 1
+  let previous,previousDepth,previousHeight,visible=1,penetration=0
+  const mask=side<0?1:2
+  const last=Math.ceil(station)-base
+  for(let index=0;index<=last;index++){
+    const row=rows[index]
+    if(!(row.railMask&mask)){
+      const edge=side<0?row.left:row.right
+      if(!Number.isFinite(edge))return 1
+      const rail=row[mask]??={}
+      rail.east=row.east+row.rx*edge
+      rail.south=row.south+row.rz*edge
+      rail.height=row.altitude-row.bank*edge+1.02
+      row.railMask|=mask
+    }
+    const {east:offsetX,south:offsetZ,height}=row[mask]
+    const across=offsetX*dz-offsetZ*dx
+    const depth=(offsetX*dx+offsetZ*dz)/length
+    if(depth>0&&depth<1)penetration=Math.max(penetration,side*across)
+    if(previous*across<=0&&previous!==across){
+      const fraction=previous/(previous-across)
+      const range=previousDepth+(depth-previousDepth)*fraction
+      if(range>0&&range<1){
+        const top=previousHeight+(height-previousHeight)*fraction
+        const gap=dy*range-top
+        visible=Math.min(visible,sightClearance(gap,.12))
+      }
+    }
+    previous=across;previousDepth=depth;previousHeight=height
+  }
+  const overlap=Math.min(1,penetration/(.12*Math.sqrt(length)))
+  return 1-(1-visible)*overlap*overlap*(3-2*overlap)
+}
+
+function crestVisibility(path,frame,station,east,altitude,south){
+  const {origin,start,rows,base}=frame
+  const dx=east-origin.x,dy=altitude-origin.y,dz=south-origin.z
+  if(frame.count<Math.ceil(station)-base+1)sightRows(path,frame,station)
+  let visible=1,checkLeft=false,checkRight=false
+  for(let index=base+1;index<station;index++){
+    const row=rows[index-base]
+    const span=dx*row.rz-dz*row.rx
+    if(!(row.forward>0&&span>row.forward))continue
+    const fraction=row.forward/span
+    const side=(dx*row.rx+dz*row.rz)*fraction-row.side
+    if(side<row.left)checkLeft=true
+    if(side>row.right)checkRight=true
+    if(Math.abs(side)>row.width)continue
+    const gap=dy*fraction-row.altitude+side*row.bank
+    const margin=Math.max(.0001,.12*(1-fraction))
+    if(gap>=margin)continue
+    const coverage=Math.min(1,index-start,station-index)
+    const blend=coverage*coverage*(3-2*coverage)
+    visible=Math.min(visible,1-blend*(1-sightClearance(gap,margin)))
+    if(!visible)break
+  }
+  if(visible&&checkLeft)visible=Math.min(visible,railVisibility(frame,station,dx,dy,dz,-1))
+  if(visible&&checkRight)visible=Math.min(visible,railVisibility(frame,station,dx,dy,dz,1))
+  return visible
+}
+
+function roadVisibility(path,frame,index,first,next,fraction,lane,bank){
   if(!frame)return 1
-  const {point,origin,inverse,cosine,sine,width,height}=frame
-  point.set((first.x+lane*first.rx)*(1-fraction)+(next.x+lane*next.rx)*fraction,
-    first.y*(1-fraction)+next.y*fraction-lane*bank,
-    (first.z+lane*first.rz)*(1-fraction)+(next.z+lane*next.rz)*fraction).sub(origin).applyQuaternion(inverse)
+  const {point,origin,inverse,cosine,sine,width,height,centerX,centerY}=frame
+  const east=(first.x+lane*first.rx)*(1-fraction)+(next.x+lane*next.rx)*fraction
+  const altitude=first.y*(1-fraction)+next.y*fraction-lane*bank
+  const south=(first.z+lane*first.rz)*(1-fraction)+(next.z+lane*next.rz)*fraction
+  point.set(east,altitude,south).sub(origin).applyQuaternion(inverse)
   const depth=point.y*sine-point.z*cosine
   if(!Number.isFinite(depth))return 1
-  if(depth<=0)return 0
-  const edge=Math.max(Math.abs(point.x)/width,Math.abs(point.y*cosine+point.z*sine)/height)/depth
-  const weight=Math.max(0,Math.min(1,(1.1-edge)/.35))
-  return weight*weight*(3-2*weight)
+  if(depth<=frame.near)return 0
+  const edge=Math.max(Math.abs(point.x/(width*depth)-centerX),Math.abs((point.y*cosine+point.z*sine)/(height*depth)-centerY))
+  if(edge>=1)return 0
+  const weight=Math.min(1,(1-edge)/.25)
+  return weight*weight*(3-2*weight)*crestVisibility(path,frame,index+fraction,east,altitude,south)
 }
 
 function pitchAhead(path,station,alignment,across,side,drift,heading,current,frame){
   const index=Math.floor(station),fraction=station-index
   const first=path.get(index),next=path.get(index+1)
+  let forward=alignment,right=across,weight=1
+  if(Number.isFinite(heading)&&Number.isFinite(first.yaw)&&Number.isFinite(next.yaw)){
+    const turn=next.yaw-first.yaw
+    const offset=heading-first.yaw-fraction*Math.atan2(Math.sin(turn),Math.cos(turn))
+    forward=Math.cos(offset)
+    if(forward<=.8)return current
+    right=Math.sin(offset)
+    weight=Math.min(1,(forward-.8)/Math.min(.18,alignment-.8))
+  }
   const width=first.width!=null&&next.width!=null?first.width+(next.width-first.width)*fraction:path.track?.width??Infinity
   const lane=Math.max(Math.min(-width,side),Math.min(Math.max(width,side),side+drift))
   const slope=laneGrade(path,index,first.grade,lane)*(1-fraction)+laneGrade(path,index+1,next.grade,lane)*fraction
   const bank=(first.bank??0)*(1-fraction)+(next.bank??0)*fraction
-  const visible=roadVisibility(frame,first,next,fraction,lane,bank)
-  if(Number.isFinite(heading)&&Number.isFinite(first.yaw)&&Number.isFinite(next.yaw)){
-    const turn=next.yaw-first.yaw
-    const offset=heading-first.yaw-fraction*Math.atan2(Math.sin(turn),Math.cos(turn))
-    const forward=Math.cos(offset)
-    const weight=Math.max(0,Math.min(1,(forward-.8)/Math.min(.18,alignment-.8)))
-    const pitch=Math.atan(slope*forward-bank*Math.sin(offset))
-    return current+(pitch-current)*visible*weight*weight*(3-2*weight)
+  const change=Math.atan(slope*forward-bank*right)-current
+  if(Math.abs(change)<1e-7)return current
+  let visible=roadVisibility(path,frame,index,first,next,fraction,lane,bank)
+  if(frame?.halfTrack){
+    const axle=side+drift-frame.eyeSide
+    const left=Math.max(-width,Math.min(width,axle-frame.halfTrack))
+    const right=Math.max(-width,Math.min(width,axle+frame.halfTrack))
+    const leftWeight=left===lane?visible:roadVisibility(path,frame,index,first,next,fraction,left,bank)
+    const rightWeight=right===lane?visible:right===left?leftWeight:roadVisibility(path,frame,index,first,next,fraction,right,bank)
+    visible=(2*visible+leftWeight+rightWeight)*.25
   }
-  return current+(Math.atan(slope*alignment-bank*across)-current)*visible
+  return current+change*visible*weight*weight*(3-2*weight)
 }
 
 function mountTilt(high,back){
@@ -60,7 +172,7 @@ function mountTilt(high,back){
 
 export function driverPitch(sim,bodyPitch,bodyRoll,view){
   const {speed,path,road,progress,yaw}=sim
-  if(speed<=5||sim.reversing)return 0
+  if(speed<=5||sim.reversing||!(path?.step>0)||!Number.isFinite(progress))return 0
   const alignment=Math.cos(yaw-road.yaw),across=Math.sin(yaw-road.yaw)
   const lateral=sim.lat??0,along=speed*alignment-lateral*across
   const magnitude=Math.hypot(speed,lateral),heading=along/magnitude
@@ -90,14 +202,25 @@ export function driverPitch(sim,bodyPitch,bodyRoll,view){
   const scale=Math.max(.5,1-(road.curve??0)*side)
   const distance=Math.min(32,9+forward*.32),drift=distance*(speed*across+lateral*alignment)/magnitude
   const travel=distance*heading/(path.step*scale),origin=(progress+advance/scale)/path.step
+  if(frame){
+    frame.start=origin
+    frame.base=Math.floor(origin)
+    frame.count=0
+    const track=sim.car?.wheels?.[0]?.[0]??(sim.car?.width??0)-(sim.car?.type==='F'?.32:.324)
+    const lateralScale=Math.cos(roll)*alignment-Math.sin(roll)*Math.sin(current)*across
+    frame.halfTrack=Math.max(0,track*.5*lateralScale)
+    frame.eyeSide=offset*lateralScale
+  }
   const turn=Number.isFinite(sim.yawRate)?Math.max(-Math.PI*.5,Math.min(Math.PI*.5,sim.yawRate*distance/magnitude)):NaN
   const near=pitchAhead(path,origin+travel*.5,alignment,across,side,drift*.5,yaw+turn*.5,current,frame)
   const far=pitchAhead(path,origin+travel,alignment,across,side,drift,yaw+turn,current,frame)
   const change=(2*near+far)/3-current
-  return .045*Math.tanh(change*9)*velocity**2*(3-2*velocity)*direction**2*(3-2*direction)
+  const range=frame?Math.min(.045,Math.atan(.072*frame.height)):.045
+  return range*Math.tanh(change*9)*velocity**2*(3-2*velocity)*direction**2*(3-2*direction)
 }
 
 const hoodPanels=new WeakMap()
+const bumperLens={}
 const hoodBlock=3*128
 const hoodFace=new Float64Array(24),hoodCut=new Float64Array(24)
 let bumperCenter,bumperSide,mountUp
@@ -174,10 +297,12 @@ function panelCeiling(geometry,back,span){
   return ceiling
 }
 
-function hoodHeight(view,body,high,back,steady,halfHeight){
-  const {near,aspect}=view
-  const heightLimit=Math.max(halfHeight,near*Math.tan(73*Math.PI/360)/(view.zoom??1))
-  const halfWidth=heightLimit*aspect
+function hoodHeight(view,body,high,back,steady,lens){
+  const {near}=view
+  const halfHeight=near*lens.height*(1+Math.abs(lens.centerY))
+  const steadyExtent=near*Math.tan(73*Math.PI/360)/(view.zoom??1)
+  const heightLimit=Math.max(halfHeight,steadyExtent)
+  const halfWidth=Math.max(near*lens.width,steadyExtent*lens.width/lens.height)*(1+Math.abs(lens.centerX))
   const sway=steady?(high+.15)*.065:0
   const span=Math.max(.4,Math.ceil((halfWidth+sway)*10)/10)
   let ceiling=-Infinity
@@ -198,7 +323,7 @@ function hoodHeight(view,body,high,back,steady,halfHeight){
   const tilt=mountTilt(stable,back),cosine=Math.cos(tilt),sine=Math.sin(tilt)
   const up=(mountUp??=body.position.clone()).set(0,1,0).applyQuaternion(body.quaternion)
   const level=stable*up.y+back*up.z-up.dot(body.position)
-  const drop=near*(up.z*cosine-up.y*sine)+halfHeight*(aspect*Math.abs(up.x)+Math.abs(up.y*cosine+up.z*sine))
+  const drop=near*(up.z*cosine-up.y*sine)+halfWidth*Math.abs(up.x)+halfHeight*Math.abs(up.y*cosine+up.z*sine)
   return stable+Math.max(0,ceiling+.025+Math.max(0,drop)-level)/Math.max(.5,up.y)
 }
 
@@ -219,19 +344,21 @@ function rowLift(ground,index,position,center,across,divisions,scale=1){
   return lift
 }
 
-function clearRoad(view,ground,index,halfHeight){
-  const {position,quaternion,near,aspect}=view
-  const halfWidth=halfHeight*aspect
-  const divisions=Math.max(1,Math.min(8,Math.ceil(halfWidth/.035)))
+function clearRoad(view,ground,index,lens){
+  const {position,quaternion,near}=view
+  const halfWidth=near*lens.width,halfHeight=near*lens.height
+  const horizontal=halfWidth*lens.centerX,vertical=halfHeight*lens.centerY
+  const divisions=Math.max(1,Math.min(16,Math.ceil(halfWidth/.035)))
   const across=(bumperSide??=position.clone()).set(halfWidth,0,0).applyQuaternion(quaternion)
-  const center=(bumperCenter??=position.clone()).set(0,-halfHeight,-near).applyQuaternion(quaternion)
-  let lift=roadLift(ground,index,position.x,position.y,position.z)
-  lift=Math.max(lift,rowLift(ground,index,position,center,across,divisions))
-  if(lift>-.15){
+  const center=(bumperCenter??=position.clone()).set(horizontal,vertical-halfHeight,-near).applyQuaternion(quaternion)
+  const originLift=roadLift(ground,index,position.x,position.y,position.z)
+  let lift=Math.max(originLift,rowLift(ground,index,position,center,across,divisions))
+  const radius=Math.hypot(near,halfWidth+Math.abs(horizontal),halfHeight+Math.abs(vertical))
+  if(lift>-.15||originLift+radius>-.15){
     lift=Math.max(lift,rowLift(ground,index,position,center,across,Math.ceil(divisions/2),.5))
     const rows=Math.max(1,Math.min(8,Math.ceil(halfHeight/.035)))
     for(let row=1-rows;row<=rows;row++){
-      center.set(0,row*halfHeight/rows,-near).applyQuaternion(quaternion)
+      center.set(horizontal,vertical+row*halfHeight/rows,-near).applyQuaternion(quaternion)
       lift=Math.max(lift,rowLift(ground,index,position,center,across,divisions))
     }
   }
@@ -239,8 +366,8 @@ function clearRoad(view,ground,index,halfHeight){
 }
 
 export function mountedCamera(view,root,body,high,back,ground,index,steady=false){
-  const halfHeight=ground?view.near*Math.tan(view.fov*Math.PI/360)/(view.zoom??1):0
-  const height=ground&&body?.children&&root.visible?hoodHeight(view,body,high,back,steady,halfHeight):high
+  const lens=ground?lensBounds(view,bumperLens):null
+  const height=ground&&body?.children&&root.visible?hoodHeight(view,body,high,back,steady,lens):high
   view.position.set(0,height,back)
   view.quaternion.copy(root.quaternion)
   if(body&&!steady){
@@ -249,7 +376,7 @@ export function mountedCamera(view,root,body,high,back,ground,index,steady=false
   }
   view.position.applyQuaternion(root.quaternion).add(root.position)
   view.rotateX(mountTilt(height,back))
-  if(ground)clearRoad(view,ground,index,halfHeight)
+  if(ground)clearRoad(view,ground,index,lens)
 }
 
 export function fitWheelbase(frame,ground,index,position,yaw,car){

@@ -15,6 +15,7 @@ const profiles={
   classic5:[0.221,0.025,[0.328,0.459,0.634,0.82,1.04]],
   gt:[0.073,0.24,[0.307,0.431,0.564,0.706,0.859,1.029]],
   super:[0.078,0.54,[0.265,0.381,0.513,0.652,0.790,0.914,1.033]],
+  volt:[0.081,0.48,redlineSpeeds([3.49,2.47,1.87,1.47,1.21,1.025,0.876],3.71,0.346,8500,328)],
   jesko:[0.031,0.76,[0.224,0.307,0.392,0.477,0.568,0.669,0.785,0.904,1.042]],
   hyper8:[0.064,0.51,[0.255,0.36,0.471,0.587,0.70,0.814,0.935,1.047]],
   single:[0.124,0.04,[0.268,0.368,0.479,0.61,0.742,0.888,1.043]],
@@ -40,7 +41,7 @@ const profiles={
 }
 
 const specials={
-  3:'mp4',5:'lotus',11:'rotary',12:'classic4',13:'classic4',14:'classic5',
+  0:'volt',3:'mp4',5:'lotus',11:'rotary',12:'classic4',13:'classic4',14:'classic5',
   23:'single',24:'single',26:'jesko',27:'chiron',30:'single',31:'f1road',33:'pdk',34:'italia',35:'hyper8',
   36:'double6',37:'auto8',38:'nsxr',39:'mx5',40:'rally5',41:'rally6',42:'quattro',43:'rallyOld',
   46:'blackwing',48:'taycan',55:'civicFL5',57:'street',58:'cvt',59:'cvt',60:'touringPDK',61:'touringPDK'
@@ -53,9 +54,28 @@ const eightSpeedGears={
   45:redlineSpeeds([4.71,3.14,2.11,1.67,1.28,1,0.84,0.67],3.20,0.354,6800,305)
 }
 const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
+const variators={
+  58:{low:2.53,high:0.41,reverse:2.71,finalDrive:4.62,radius:0.294,peak:6600},
+  59:{low:2.48,high:0.40,reverse:2.60,finalDrive:4.76,radius:0.308,peak:6100}
+}
+
+export function variableDrive(sim,dt,throttle,reverse){
+  const {car,setup}=sim,{low,high,finalDrive,radius,peak}=setup.variator
+  const inputSpeed=Math.abs(sim.speed)*finalDrive*30/(Math.PI*radius)
+  const targetRpm=car.rpm*0.24+(peak-car.rpm*0.24)*throttle
+  const target=clamp(targetRpm/Math.max(1,inputSpeed),high,low)
+  const ratio=sim.cvtRatio??target
+  const response=target>ratio?0.156:0.235
+  const requested=target+(ratio-target)*Math.exp(-dt/response)
+  const maximum=clamp(car.rpm*0.99/Math.max(1,inputSpeed),high,low)
+  sim.cvtRatio=reverse?low:Math.min(maximum,requested)
+  const reduction=reverse?setup.variator.reverse:sim.cvtRatio
+  return car.rpm*Math.PI*radius/(30*finalDrive*reduction)
+}
 const gtDiff={front:0,rear:0.55,coast:0.30,preload:0.6}
 const classicDiff={front:0,rear:0.42,coast:0.21,preload:0.47}
 const electronicDiffs={
+  0:{front:0,rear:0.58,coast:0.30,preload:0.52,active:true},
   26:{front:0,rear:0.68,coast:0.27,preload:0.65,active:true},
   30:{front:0,rear:0.57,coast:0.24,preload:0.54,active:true}
 }
@@ -175,5 +195,5 @@ export function transmission(car){
   const rallyDiff=rallyDiffs[car.id]
   const axleDiff=gearbox==='gt'?gtDiff:car.type==='C'?classicDiff:electronicDiffs[car.id]??rallyDiff
   const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45?0.40:rallyDiff?.nominal??0.44
-  return {gearbox,shiftTime,shiftTorque,gears,turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
+  return {gearbox,shiftTime,shiftTorque,gears,variator:variators[car.id],turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
 }

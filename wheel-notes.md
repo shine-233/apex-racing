@@ -8,8 +8,9 @@
 - [Koenigsegg Jesko Absolut 技术参数](https://www.koenigsegg.com/technical-specifications-jesko-absolut)给出前 265/35 R20 和后 325/30 R21，中央锁止、前六后四活塞。程序采用厂商公布的前 410 × 38 毫米、后 395 × 32 毫米通风盘。
 - [Aston Martin Valkyrie](https://www.astonmartin.com/en/models/valkyrie)采用前 265/35 ZR20、后 325/30 ZR21，通风盘直径分别为 420 和 385 毫米。轮圈参考官网所列七辐哑黑镁合金选装样式，配黑色卡钳。
 - [保时捷 Taycan Turbo GT](https://newsroom.porsche.com/en_AU/2024/products/porsche-taycan-turbo-gt-product-highlights-37958.html)配 21 英寸轮圈，前 9.5J 配 265/35 ZR21 XL、后 11.5J 配 305/30 ZR21 XL，PCCB 碳陶盘前 420 × 40、后 410 × 32 毫米。轮圈采用深银色漆，卡钳采用胜利金色。外侧可见的五个前凸台和两个后凸台分别对应前十和后四活塞的对向布局。背铣轮辐用分叉和后退的窄肋模拟。
-- [Rimac Nevera](https://www.rimac-automobili.com/nevera/)前 275/35 R20、后 315/35 R20，前后均为 390 毫米制动盘和六活塞卡钳。五对弯曲轮辐角度和卡钳漆色为目测估计。
-- [Pagani Huayra BC](https://www.pagani.com/huayra-bc/)公路版前 20 英寸、后 21 英寸锻造轮圈。前后制动盘均为 380 × 34 毫米，卡钳前六后四活塞。前胎 255/35、后胎 355/25 为估算，未从该页面取得胎宽或扁平比。
+- [Rimac Nevera](https://www.rimac-automobili.com/nevera/)前 275/35 R20、后 315/35 R20，前后均为 390 毫米制动盘和六活塞卡钳。按[厂家侧面照](https://cloudfront.rimac-automobili.com/wp-content/uploads/2021/05/31101409/intro_slider_08_optimised-1600x900.jpg)设计五组弯曲主辐，各有两根细支撑在外缘形成不对称开口。轮辐角度、截面、盾形轮心、古铜色和卡钳漆色为目测估计。`node wheel-check.cjs --spokes 32` 核对每轮十根主辐、外侧二十处支撑和盾形轮心上的字母。
+- [Pagani Huayra BC](https://www.pagani.com/huayra-bc/)公路版前 20 英寸、后 21 英寸锻造轮圈。前后制动盘均为 380 × 34 毫米，卡钳前六后四活塞。[米其林 Huayra BC 适配表](https://www.michelin.co.uk/auto/manufacturers/pagani/huayra/huayra-bc)列出前 255/30 R20 92(Y)、后 355/25 R21 107(Y)，对应名义半径 330.5 毫米和 355.45 毫米。外观采用 Pagani 列出的 P Zero Corsa，速度和负载标记依据适配表，未核实原厂倍耐力轮胎的认证标记。
+- Huayra BC 的[原厂侧照](https://www.pagani.com/app/uploads/2016/11/PAC0943_Go_Aperta-1-1980x1442.jpg)显示七组平行双辐、银色外缘、深色轮心与红色卡钳。程序按照片比例估算每组辐条中心间隔约 24 毫米，采用内凹银色肩座和深色六角锁。厂商没有在此页给出辐条截面和锁止部件尺寸。`node wheel-check.cjs --spokes 30` 在三处半径检测镜面切削带及双辐间的开口。
 
 ## 公开汇总资料
 
@@ -25,6 +26,8 @@
 
 [Lamborghini Revuelto](https://www.lamborghini.com/en-en/models/revuelto) 的 CCB Plus 碳陶盘前 410 × 38、后 390 × 32 毫米，铝制固定卡钳采用前十后四活塞。[Car and Driver 试车](https://www.caranddriver.com/lamborghini/revuelto)配普利司通 Potenza Sport，前 265/35 ZR20 (99Y)，后 345/30 ZR21 (111Y)。轮圈安装宽度按[配置表](https://www.caranddriver.com/lamborghini/revuelto/specs)取前 9.5、后 12 英寸。胎纹参考[普利司通系列展示图](https://www.bridgestonetire.com/content/dam/bridgestone/consumer/bst/tires/models/potenza-sport/PotenzaSport_60_Hr.jpg)，四道主沟由内向外的沟底宽度约为 8、9、9、7.5 毫米。每圈 60 条外肩长槽之间穿插 60 条折角短槽，中央三条胎肋上带有短细槽。照片未注明配套车型，沟宽与槽数均为估算。Huayra BC 根据厂商列举的两种配胎选用倍耐力 P Zero Corsa。
 
+Revuelto 的轮辐参考厂商[侧面图](https://www.lamborghini.com/sites/it-en/files/DAM/lamborghini/face_react/history/masterpieces/2025/04_11/masterpiece_2023_revuelto.png)和[车头三分之四视图](https://www.lamborghini.com/sites/it-en/files/DAM/lamborghini/0_facelift_2025/model_details_new/revuelto_2/27_03_2026/Revuelto_02-Exterior-H_Chapter-Main_Still-B_Config-Alt-A-last-optim.jpg)。深色五根主辐约在半径 148 毫米处分叉，轮缘形成十处支承，两侧设凸棱。分叉半径、棱高和浅色卡钳均为视觉估计。
+
 [2024 Porsche 911 GT3 Touring 配置](https://www.caranddriver.com/porsche/911-gt3-gt3-rs/specs/2024/porsche_911-gt3-gt3-rs_porsche-gt3-touring_2024)列出 20 × 9.5 英寸与 21 × 12 英寸锻造铝合金轮圈。[保时捷澳洲 992.1 GT3 技术说明](https://newsroom.porsche.com/en_AU/2021/products/porsche-911-gt3-product-highlights-25719.html)确认前 255/35 ZR20、后 315/30 ZR21，红色卡钳前六后四活塞，前 408、后 380 毫米制动盘，前盘使用锥形凹孔。程序对后盘也沿用锥形凹孔。轮辐分叉位置、锁帽尺寸、制动盘凹孔的位置与 2.8 毫米深度均为程序估算。米其林 Cup 2 配胎选型未核实到特定车架号。
 
 Touring 的车宽取 1852 毫米，前后轮距分别为 1601、1553 毫米。轮缘单侧宽度估计为 10 毫米。按零外倾计算，单侧轮缘超过车身标称宽度的量为前 5.15、后 12.9 毫米。轮胎宽度按名义断面计算，后轮单侧超出 8 毫米。这些差值反映模型的简化，实际车辆的翼子板间隙仍待实测。
@@ -39,7 +42,9 @@ Touring 的车宽取 1852 毫米，前后轮距分别为 1601、1553 毫米。�
 
 LaFerrari 的轮圈参考 [Gooding 2015 款拍卖图录](https://www.goodingco.com/lot/2015-ferrari-laferrari/)黄色车的侧面和轮心近照。五根石墨色整辐沿半径逐渐收窄，端部接入轮圈，中央锁环、中心盖与卡钳选深色。辐条断面与前后内凹量、锁环齿数、周边十颗紧固件的直径和间距均为目测估计。远景网格保留五辐轮廓。
 
-[Porsche 918 Spyder](https://www.stuttcars.com/porsche-918-spyder/)前 265/35 R20、后 325/30 R21，采用银色分叉轮辐及亮绿色卡钳。前 410、后 390 毫米的盘径为估算值。918 Spyder 与 Huayra BC 的轮距均为估算。
+[Porsche 918 Spyder](https://www.stuttcars.com/porsche-918-spyder/)前 265/35 R20、后 325/30 R21，轮圈安装宽度为前 9.5、后 12.5 英寸，与 Weissach 套件相同。`node wheel-check.cjs --road-channels` 量取胎圈座之间的距离，前轮为 241.3 毫米，后轮为 317.5 毫米。采用银色分叉轮辐及亮绿色卡钳。前 410、后 390 毫米的盘径为估算值。918 Spyder 与 Huayra BC 的轮距均为估算。
+
+米其林英国站适配表为[Valkyrie](https://www.michelin.co.uk/auto/manufacturers/aston-martin/valkyrie/valkyrie)和[Jesko](https://www.michelin.co.uk/auto/manufacturers/koenigsegg/jesko/jesko)列出前 99(Y)、后 108(Y)，同尺寸的[918 Spyder](https://www.michelin.co.uk/auto/manufacturers/porsche/918-spyder/918-spyder)则为前 95(Y)、后 104(Y)。[LaFerrari](https://www.michelin.co.uk/auto/manufacturers/ferrari/laferrari/laferrari)采用表中前 265/30 R19 93(Y) 和后 345/30 R20 106(Y) 的组合。游戏将高速标记排为 ZR 和带括号的使用说明，例如 `ZR20 (99Y)`。Jesko 的适配页面没有单列 Absolut，LaFerrari 采用的倍耐力轮胎未核实原厂认证印记。
 
 ## 专属轮辐与拉力轮圈
 
@@ -390,6 +395,8 @@ Jesko Absolut 参考[厂商车型页](https://www.koenigsegg.com/model/jesko-abs
 `node wheel-check.cjs --brakes` 输出 `wheel-brakes.png`。每一行以相同照明呈现右前轮在 80、780 和 940 摄氏度下的制动盘、盘帽和卡钳。功率分别指定为 0、76 和 152 千瓦，方便对比各档热斑。
 
 Chiron 的卡钳外面采用深灰色弧形铸件和浅色 BUGATTI 字样，参考原厂风洞照片。字面与卡钳共享一次绘制，几何间距取 0.22 毫米。[2022 Super Sport 试车规格](https://www.caranddriver.com/reviews/a39979902/2022-bugatti-chiron-super-sport-by-the-numbers/)给出前后 16.5 和 15.7 英寸通风钻孔碳陶盘。按[普通 Chiron 数据](https://www.supercars.net/blog/2016-bugatti-chiron/)取前 420 × 44、后 400 × 33 毫米制动盘。普通款与 [300+](https://www.supercars.net/blog/bugatti-chiron-super-sport/)均列出前八后六活塞。盘厚与活塞数沿用同系资料估计，尚未找到该参数对应普通 Super Sport 的原厂数据。
+
+`node wheel-check.cjs --alloy-gl` 用 WebGL 渲染 AMG ONE、Jesko Absolut、Chiron Super Sport 和 Huayra BC 前后轮圈，检查湿润、污泥和碰撞共同引起的像素变化。另测量 Jesko 橙色轮心和前后轮可见面积差异。
 
 `node wheel-check.cjs --disc-gl` 用 WebGL 检查 911 GT3 R、LaFerrari、NSX-R、911 GT3 Touring 左右前盘的冷态与红热状态。射线沿轴向检查划槽、贯通孔、沉孔和倒角。每个贯通孔在内外摩擦面使用对称倒角，同一车辆相同尺寸的轮盘在组装时复用一次三角剖分结果。
 

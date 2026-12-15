@@ -182,8 +182,10 @@ async function glenSurface(path){
     return {east:row.x+row.rx*side,south:row.z+row.rz*side}
   }
   let projected=0,peak=0
-  const stations=[318,354.1,363,428.8,1935,1942.2,1949.5,1953,1954.3,1959.6,1995.2,2028.3,2043.5,
-    2243.2,2268,2292.7,2332.6,3240.1,3282,3296.3,3315.2,3978,3996,4007.2,4045.3,4285.3,4311.2,4332,4345.1,4730.8,4770,4811.4,4881.7]
+  const stations=[318,354.1,363,428.8,559.6,605.3,690,764.7,836.5,918.1,948,1045.1,1138.6,1212,1262.5,1344,
+    1935,1942.2,1949.5,1953,1954.3,1959.6,1995.2,2028.3,2043.5,
+    2243.2,2268,2292.7,2332.6,2663.4,2790,2810.5,2869.5,3240.1,3282,3296.3,3315.2,3978,3996,4007.2,4045.3,4285.3,4311.2,4332,4345.1,
+    4730.8,4770,4811.4,4881.7,5006.5,5013,5025,5061.5]
   for(const car of cars)for(const station of stations){
     const index=Math.floor(station/path.step),fraction=station/path.step-index
     const sign=path.get(index).projectWall
@@ -311,6 +313,78 @@ async function glenSurface(path){
       assert.ok(sample(offset+4347,1,center+.2,distance).paintShare>.15)
     }
   }
+}
+
+async function lagunaFootprints(path){
+  const {cars}=await import('./catalog.js')
+  const {Drive,sampleRoad}=await import('./drive.js')
+  const {lagunaShoulder}=await import('./laguna.js')
+  const {lagunaGravel,pitShoulder}=await import('./surface.js')
+  const {runoffFootprint}=await import('./tyres.js')
+  let attempts=0,spins=0,transitions=0,rivalContacts=0
+  for(const car of cars)for(const wet of [false,true]){
+    const driver=new Drive(path,car,{wet,race:false})
+    const race=new Drive(path,car,{wet,race:true})
+    const rival=race.rivals[0]
+    race.rivals.length=1;race.traffic=[rival,race.player];race.clock=1
+    for(const [mark,side] of [[2450,1],[2500,-1],[3288,1]]){
+      const index=Math.round(mark/path.step),first=path.get(index),next=path.get(index+1)
+      assert.ok(lagunaGravel(path,index,side))
+      const start=side*(first.width+lagunaShoulder),finish=side*(next.width+lagunaShoulder)
+      const east=first.x+first.rx*start,south=first.z+first.rz*start
+      const deltaX=next.x+next.rx*finish-east,deltaZ=next.z+next.rz*finish-south
+      const yaw=Math.atan2(deltaX,-deltaZ),sine=Math.sin(yaw),cosine=Math.cos(yaw)
+      for(const wheel of driver.wheels.filter(tyre=>tyre.side===side)){
+        const arm=(wheel.front?1:-1)*car.base*.5
+        const tyre=rival.wheels[wheel.corner]
+        const ratio=.5-.32*Math.sign(arm),distance=(index+ratio)*path.step
+        const road=sampleRoad(path,index,ratio,rival.road)
+        const depth=(east-road.x)*road.rz-(south-road.z)*road.rx
+        const section=(arm-depth)/(deltaX*road.rz-deltaZ*road.rx)
+        assert.ok(section>.05&&section<.95)
+        const offset=(east+deltaX*section-road.x)*road.rx+(south+deltaZ*section-road.z)*road.rz-tyre.offset
+        Object.assign(rival,{distance,speed:8,side:offset,sideSpeed:0,heading:0})
+        race.updateOpponents(0)
+        assert.ok(!rival.damage.contact&&Math.abs(rival.side-offset)<1e-7)
+        assert.ok(Math.abs(tyre.gravelShare-.5)<1e-7,`${car.id} AI at ${mark} ${tyre.corner} ${tyre.gravelShare}`)
+        assert.ok(Math.abs(tyre.looseShare-.5)<1e-7)
+        rivalContacts++
+        for(const [lap,share] of [[0,.25],[1,.5],[2,.75]]){
+          const lateral=side*(share-.5)*wheel.treadWidth-wheel.offset
+          const x=east+.5*deltaX+lateral*cosine-arm*sine,z=south+.5*deltaZ+lateral*sine+arm*cosine
+          Object.assign(driver,{x,z,yaw,speed:8,lat:0,steer:0,yawRate:0,index,totalIndex:index+lap*path.count,lap:lap+1,started:true})
+          driver.locate()
+          driver.tick(1/120,{steer:0,throttle:0,brake:0})
+          assert.ok(!driver.damage.contact)
+          assert.ok(Math.abs(wheel.gravelShare-share)<1e-7,`${car.id} at ${mark} ${wheel.corner} ${wheel.gravelShare} vs ${share}`)
+          assert.ok(Math.abs(wheel.looseShare-share)<1e-7)
+          attempts++
+          if(share!==.5)continue
+          for(const steer of [-.75,.33,1.24]){
+            const test={...wheel,steer}
+            const loose=runoffFootprint(path,test,{x,z,road:first,side,car},index*path.step,yaw-first.yaw,.38,lagunaShoulder)
+            assert.ok(Math.abs(loose-.5)<1e-7&&Math.abs(test.trapShare-.5)<1e-7)
+            spins++
+          }
+        }
+      }
+    }
+  }
+  for(const [index,road] of path.points.entries())for(const side of [-1,1]){
+    const station=index*path.step,prior=station-path.step
+    const first=lagunaGravel(path,index-1,side),next=lagunaGravel(path,index,side)
+    const pit=pitShoulder(path.track,station,side),before=pitShoulder(path.track,prior,side)
+    if(first===next&&pit===before)continue
+    for(const steer of [-.91,0,.83])for(const lap of [-1,0,1]){
+      const wheel={front:true,offset:0,treadWidth:.35,steer,contactLength:.18}
+      const body={side:side*(road.width+2.5),road,car:{base:0}}
+      const loose=runoffFootprint(path,wheel,body,station+lap*path.track.length,0,-.44,2.5)
+      assert.ok(Math.abs(loose-(pit||before?.5:1))<1e-7)
+      assert.ok(Math.abs(wheel.trapShare-(Number(first)+Number(next))*.5)<1e-7)
+      transitions++
+    }
+  }
+  console.log(`Laguna Seca ${attempts} cross-lap wheel contacts, ${rivalContacts} rival crossings, ${spins} steered crossings, ${transitions} gravel and pit transitions`)
 }
 
 async function runoffContact(glen,laguna){
@@ -1516,7 +1590,7 @@ async function glenToeLawn(path,quality){
   console.log(`US5 toe lawn ${quality}: inside blade to rail clearance ${railGap.toFixed(3)} m`)
   assert.ok(railGap>.04)
   assert.ok(inside>300&&outside>300&&deep>20&&error<.0001&&highest<.0001)
-  for(const [turn,station,begin,end] of [[5,2268,2160,2364],[10,4812,4650,4902]]){
+  for(const [turn,station,begin,end] of [[3,948,810,1062],[5,2268,2160,2364],[6,2790,2592,2910],[10,4812,4650,4902]]){
     scene.userData.update(path.get(station/path.step))
     let tussocks=0,vergePeak=-Infinity,vergeError=0
     for(const mesh of scene.children){
@@ -1533,7 +1607,7 @@ async function glenToeLawn(path,quality){
           if(gap<distance){nearest=index;distance=gap}
         }
         const floor=roadHeight(nearest,position.x,position.z,NaN)-.009
-        vergeError=Math.max(vergeError,Math.abs(position.y+.006-floor))
+        vergeError=Math.max(vergeError,Math.abs(position.y+(turn===6||turn===3?.005:.006)-floor))
         for(let vertex=0;vertex<vertices.count;vertex++){
           if(vertices.getY(vertex)>0)continue
           root.fromBufferAttribute(vertices,vertex).applyMatrix4(pose)
@@ -1995,6 +2069,7 @@ async function test(){
   await kerbTransitions(laguna,52,3)
   await lagunaBrakes(laguna)
   await lagunaLips(laguna)
+  await lagunaFootprints(laguna)
   console.log('Laguna Seca kerb ramps, flush paint, 10 yellow lips and 32 braking references passed')
   await runoffContact(glen,laguna)
   for(const course of [glen,laguna])await shoulderPaint(course)

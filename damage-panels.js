@@ -60,13 +60,19 @@ export function checkMirrorDamage(body,car,damage,low){
         if(cracks.length!==1||mesh.userData.side!==side||layer&&mesh!==layer)throw Error(car.name+' missing or duplicated mirror fracture')
         if(!layer){
           layer=mesh
-          for(const resource of [mesh.geometry,mesh.material,mesh.material.map])resource.addEventListener('dispose',()=>released++)
+          const {material}=mesh,{normalMap,map}=material
+          if(!material.isMeshStandardMaterial||!normalMap||normalMap.image.width!==map.image.width||normalMap.image.height!==map.image.height)throw Error(car.name+' mismatched mirror shard texture')
+          const shader={...ShaderLib.standard}
+          material.onBeforeCompile(shader)
+          if(!shader.fragmentShader.includes('texture2D(normalMap,vNormalMapUv)')||!shader.fragmentShader.includes('normal=normalize(tbn*vec3(tilt,1.))')||!shader.fragmentShader.includes('outgoingLight=mix(outgoingLight,fissure.rgb,'))throw Error(car.name+' missing exterior shard reflections')
+          for(const resource of [mesh.geometry,material,map,normalMap])resource.addEventListener('dispose',()=>released++)
         }
         const {position,normal,uv}=mesh.geometry.attributes
         if(position.array.byteOffset!==pane.positions.byteOffset||position.array.buffer!==pane.positions.buffer||position.count!==pane.positions.length/3)throw Error(car.name+' detached mirror fracture')
         if(normal.array.byteOffset!==pane.normals.byteOffset||normal.array.buffer!==pane.normals.buffer||normal.count!==position.count)throw Error(car.name+' detached mirror fracture normals')
         if(uv.count!==position.count||uv.array.some(value=>!(value>0&&value<1))||uv.getX(0)!==.5||uv.getY(0)!==.5)throw Error(car.name+' invalid mirror fracture mapping')
         if(Math.abs(mesh.material.opacity-Math.sqrt(scale))>1e-6)throw Error(car.name+' incorrect mirror fracture opacity')
+        if(mesh.material.normalScale.toArray().some(value=>Math.abs(value-.048*Math.sqrt(scale))>1e-6))throw Error(car.name+' incorrect mirror fragment tilt')
       }
       for(const {positions,reference,normals,original,side:direction,flex,trim} of parts){
         if(direction!==side||total<=.23){
@@ -97,7 +103,7 @@ export function checkMirrorDamage(body,car,damage,low){
       }
     }
     damage.restore()
-    if(layer&&(released!==3||layer.parent))throw Error(car.name+' retained damaged mirror resources')
+    if(layer&&(released!==4||layer.parent))throw Error(car.name+' retained damaged mirror resources')
     for(const {positions,normals,reference,original} of parts){
       if(positions.some((value,index)=>value!==reference[index]||normals[index]!==original[index]))throw Error(car.name+' mirror repair failed')
     }

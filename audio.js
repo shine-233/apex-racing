@@ -219,7 +219,10 @@ function opponentEngine(voice,rival,sim,fresh,delay){
   if(reset)voice.pops=null
   if(coupled){
     gear=rival.gear-1
-    if(reset||gear!==voice.gear)voice.shiftFrom=reset?gear:voice.gear
+    if(reset||gear!==voice.gear){
+      const midShift=reset&&rival.shift>0&&gears.length===2
+      voice.shiftFrom=midShift?1-gear:reset?gear:voice.gear
+    }
     voice.shiftEnd=clock+Math.max(0,rival.shift)
   }else if(reset){
     gear=0
@@ -910,6 +913,20 @@ function vehicleAxes(axes,road,yaw){
   return orientedAxes(axes,yaw)
 }
 
+function cabinAxes(frame,pitch,roll,yaw){
+  if(!pitch&&!roll)return yaw
+  const sine=Math.sin(pitch),cosine=Math.cos(pitch)
+  const forwardX=frame.forwardX*cosine+frame.upX*sine
+  const forwardY=frame.forwardY*cosine+frame.upY*sine
+  const forwardZ=frame.forwardZ*cosine+frame.upZ*sine
+  const upY=frame.upY*cosine-frame.forwardY*sine
+  frame.pitch=Math.atan2(forwardY,Math.hypot(forwardX,forwardZ))
+  frame.roll=Math.atan2(frame.rightY,upY)+roll
+  const heading=Math.atan2(forwardX,-forwardZ)
+  orientedAxes(frame,heading)
+  return heading
+}
+
 function orientedAxes(axes,yaw){
   const east=Math.sin(yaw),south=-Math.cos(yaw)
   const up=Math.sin(axes.roll),across=Math.cos(axes.roll)
@@ -1034,7 +1051,9 @@ function receiverMotion(listener,time){
 }
 
 function arrivingSound(listener,axes,east,height,south,along=0,across=0,lift=0,age=0){
-  const {deltaX,deltaY,deltaZ}=localPosition(axes,east,height,south,along,across,lift)
+  if(along||across||lift)localPosition(axes,east,height,south,along,across,lift)
+  else{axes.deltaX=east;axes.deltaY=height;axes.deltaZ=south}
+  const {deltaX,deltaY,deltaZ}=axes
   const originX=deltaX+age*listener.velocityX,originY=deltaY+age*listener.velocityY,originZ=deltaZ+age*listener.velocityZ
   const radial=listener.velocityX*originX+listener.velocityY*originY+listener.velocityZ*originZ
   const squared=originX*originX+originY*originY+originZ*originZ
@@ -2813,6 +2832,7 @@ class RaceAudio {
     const east=Math.sin(yaw),west=Math.cos(yaw)
     const road=sim.road
     const frame=vehicleAxes(this.listenerFrame??={},road,yaw)
+    const heading=cabin?cabinAxes(frame,sim.pitch??0,sim.roll??0,yaw):yaw
     const resumed=fresh&&savedListener&&savedListener.camera===sim.settings.cam&&savedListener.cameraSerial===sim.cameraSerial
     if(resumed)Object.assign(frame,savedListener)
     const {rightX:earEast,rightZ:earSouth,rightY:earHeight}=frame
@@ -2842,7 +2862,7 @@ class RaceAudio {
     listenerAxis.worldX=sim.x+frame.deltaX;listenerAxis.worldY=sim.y+frame.deltaY;listenerAxis.worldZ=sim.z+frame.deltaZ
     listenerAxis.progress=sim.progress+this.seat.along;listenerAxis.side=sim.side+this.seat.across
     listenerAxis.velocityX=velocityX;listenerAxis.velocityY=velocityY;listenerAxis.velocityZ=velocityZ
-    listenerAxis.yaw=yaw;listenerAxis.pitch=frame.pitch;listenerAxis.roll=frame.roll
+    listenerAxis.yaw=heading;listenerAxis.pitch=frame.pitch;listenerAxis.roll=frame.roll
     listenerAxis.pitchRate=frame.pitchRate;listenerAxis.rollRate=frame.rollRate
     listenerAxis.turn=sim.yawRate||0;listenerAxis.spread=343**2-velocityX**2-velocityY**2-velocityZ**2
     const margin=Math.hypot(car.length*.5,car.width*.5,car.height)

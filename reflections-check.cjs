@@ -287,12 +287,16 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
   if(surface){
     studio.background=new THREE.Color(0)
     const {roadPatterns}=window.modules
-    const rows=13+roadPatterns.length
+    const rimModels=[30,30,26,27,29,47].map((id,index)=>vehicle(cars.find(car=>car.id===id),'#303030',index===1))
+    const rimAtlas=window.modules.reflectionHulls(rimModels).uniforms.rimAtlas
+    for(const model of rimModels)dispose(model.root)
+    const rows=15+roadPatterns.length
     const layerTarget=new THREE.WebGLRenderTarget(2,rows,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
       uniforms:{
+        rimAtlas,
         samples:{value:roadPatterns.map(({ribs})=>new THREE.Vector4(...Array.from({length:4},(_,index)=>ribs[index]??2)))},
         outerSample:{value:roadPatterns.map(({ribs})=>ribs[4]??2)}
       },
@@ -300,6 +304,10 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
         ${window.modules.vehicleLayers}
         uniform vec4 samples[${roadPatterns.length}];
         uniform float outerSample[${roadPatterns.length}];
+        uniform sampler2D rimAtlas;
+        float testRim(float model,float wheel,float angle,float reach,float detail){
+          return rimCoverage(rimAtlas,vec2(wheel,model),vec2(4.,6.),angle,reach,.003,detail);
+        }
         float archSample(vec2 point,vec3 ray){
           float side=gl_FragCoord.x<1.?-1.:1.;
           vec4 hub=vec4(side*.78,.336,-1.325,.336);
@@ -330,16 +338,27 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           return vec4(32.*(entry.x-.06),32.*(.74-exitSpan.y),32.*(.28-sideSpan.x),clipped?1.:0.);
         }
         void main(){
+          float wheel=gl_FragCoord.x<1.?0.:2.;
           if(gl_FragCoord.y>${rows-1}.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             float reach=.154/.254;
-            gl_FragColor=vec4(splitSpoke(side*.143,5.,.254,reach,12.,.001,1.,side),
-                              splitSpoke(-side*.143,5.,.254,reach,13.,.001,1.,side),
-                              splitSpoke(side*.103,10.,.254,reach,12.,.001,1.,side),
-                              splitSpoke(0.,10.,.254,reach,13.,.001,1.,side));
+            gl_FragColor=vec4(testRim(0.,wheel,side*.078,reach,1.),testRim(0.,wheel,0.,reach,1.),
+                              testRim(1.,wheel,side*.078,reach,1.),testRim(1.,wheel,0.,reach,1.));
             return;
           }
           if(gl_FragCoord.y>${rows-2}.){
+            gl_FragColor=vec4(testRim(2.,wheel,.36,.154/.254,1.),testRim(2.,wheel+1.,.36,.154/.2667,1.),
+                              testRim(2.,wheel+1.,.36,.111/.2667,1.),testRim(2.,wheel+1.,0.,.154/.2667,1.));
+            return;
+          }
+          if(gl_FragCoord.y>${rows-3}.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
+            float reach=.154/.254;
+            gl_FragColor=vec4(testRim(3.,wheel,side*.143,reach,1.),testRim(3.,wheel,-side*.143,reach,1.),
+                              testRim(4.,wheel,side*.103,reach,1.),testRim(4.,wheel,0.,reach,1.));
+            return;
+          }
+          if(gl_FragCoord.y>${rows-4}.){
             float depth=gl_FragCoord.x<1.?230.:850.;
             vec4 plate=vec4(.5,1.,.12,395.+4096.*depth);
             vec2 interval=vec2(0.,1.),side=interval,above=interval;
@@ -349,7 +368,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
             gl_FragColor=vec4(interval.x*10.,(interval.y-interval.x)*10.,lateral?1.:0.,hit&&clear?1.:0.);
             return;
           }
-          if(gl_FragCoord.y>${rows-3}.){
+          if(gl_FragCoord.y>${rows-5}.){
             gl_FragColor=loadedTire(gl_FragCoord.x<1.?-1.:1.);
             return;
           }
@@ -368,12 +387,9 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
             return;
           }
           if(gl_FragCoord.y>9.){
-            float side=gl_FragCoord.x<1.?-1.:1.;
             float reach=.154/.254;
-            gl_FragColor=vec4(splitSpoke(side*.25,5.,.254,reach,7.,.001,1.,side),
-                              splitSpoke(side*.29,5.,.254,reach,9.,.001,1.,side),
-                              splitSpoke(side*.05,5.,.254,reach,10.,.001,1.,side),
-                              splitSpoke(side*.19,5.,.254,reach,8.,.001,1.,side));
+            gl_FragColor=vec4(testRim(0.,wheel,.078,reach,0.),testRim(0.,wheel,0.,reach,0.),
+                              testRim(2.,wheel,.36,reach,0.),testRim(2.,wheel+1.,.36,.154/.2667,0.));
             return;
           }
           if(gl_FragCoord.y>8.){
@@ -387,10 +403,8 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           if(gl_FragCoord.y>7.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             float reach=.154/.2667;
-            gl_FragColor=vec4(splitSpoke(0.,5.,.2667,reach,2.,.001,1.,side),
-                              splitSpoke(side*.338,5.,.2667,reach,2.,.001,1.,side),
-                              splitSpoke(side*.628,5.,.2667,reach,2.,.001,1.,side),
-                              splitSpoke(0.,5.,.2667,.083/.2667,2.,.001,1.,side));
+            gl_FragColor=vec4(testRim(5.,wheel,0.,reach,1.),testRim(5.,wheel,side*.338,reach,1.),
+                              testRim(5.,wheel,side*.628,reach,1.),testRim(5.,wheel,0.,.083/.2667,1.));
             return;
           }
           if(gl_FragCoord.y>6.){
@@ -477,12 +491,15 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       result.rainGrooves=Array.from(data.subarray(64,72))
       result.sweptRim=Array.from(data.subarray(72,80))
       result.patterns=roadPatterns.map((layout,index)=>({layout,pixels:Array.from(data.subarray(80+index*8,88+index*8))}))
-      result.loadedTire=Array.from(data.subarray(-24,-16))
-      result.floorThickness=Array.from(data.subarray(-16,-8))
-      result.forkRim=Array.from(data.subarray(-8))
+      result.loadedTire=Array.from(data.subarray(-40,-32))
+      result.floorThickness=Array.from(data.subarray(-32,-24))
+      result.forkRim=Array.from(data.subarray(-24,-16))
+      result.absolutRim=Array.from(data.subarray(-16,-8))
+      result.huayraRim=Array.from(data.subarray(-8))
     }finally{
       renderer.setRenderTarget(null)
       layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
+      rimAtlas.value.dispose()
     }
     const testCar=vehicle(cars.find(car=>car.id===33),'#d43603',false)
     const shadow=testCar.root.getObjectByName('underbody-occlusion')
@@ -777,6 +794,25 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     result.repeated=delta(measured.subarray(8*480*4),displaced.subarray(8*480*4))
     waterLayer.update(0,wetCar)
     result.refilled=delta(measured,waterPixels())
+    const reliefBand=distance=>{
+      for(let index=0;index<texture.count;index++)texture.setY(index,(distance+sample.attributes.position.getY(index)*.75)/12)
+      texture.needsUpdate=true
+      return waterPixels()
+    }
+    const startBand=reliefBand(0),finishBand=reliefBand(path.track.length)
+    let reliefRange=0,seamError=0
+    for(let row=0;row<280;row++){
+      let darkest=255,lightest=0
+      for(let column=180;column<300;column++){
+        const offset=(row*480+column)*4
+        darkest=Math.min(darkest,startBand[offset])
+        lightest=Math.max(lightest,startBand[offset])
+        seamError=Math.max(seamError,Math.abs(startBand[offset]-finishBand[offset]))
+      }
+      reliefRange+=lightest-darkest
+    }
+    result.roadRelief={meanRange:reliefRange/280,seamError}
+    for(let index=0;index<texture.count;index++)texture.setY(index,(sample.attributes.position.getY(index)+1)*10)
     for(let index=0;index<texture.count;index++)texture.setY(index,(1581+texture.getY(index)*11.4)/12)
     texture.needsUpdate=true
     const exposed=waterPixels()
@@ -1457,9 +1493,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           const rimProfile=hub.z<0?bounds.low.w:bounds.high.w
           const rim=rimProfile<0?-rimProfile%64*.00635:rimProfile
           if(Math.abs(rim-(fit?.rim??hub.w*.54))>.001||rim>=hub.w)throw Error('Incorrect rim radius for '+key)
-          const style=Math.abs(bounds.headHeight.w)%32
-          const split=bounds.headHeight.w<0||bounds.headHeight.w>=8388608||style>=24
-          if((split?style%8+4:style)!==(fit?.spokes??0))throw Error('Incorrect spoke count for '+key)
+          if(bounds.headHeight.w%32!==(fit?.spokes??0))throw Error('Incorrect spoke count for '+key)
         }
         result[key]??={}
         result[key][low?'rival':'player']=delta(released,pixels(studio,pass)).red
@@ -1664,6 +1698,23 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     result.farTread=treadDelta(streetTread(0),streetTread(1))
     aero.dispose()
     studio.remove(rig.root)
+    const absolut=cars.find(entry=>entry.id===26)
+    camera.position.set(5.2,.68,0);camera.lookAt(0,0,0)
+    camera.fov=38;camera.updateProjectionMatrix()
+    for(const low of [false,true]){
+      const model=vehicle(absolut,absolut.color,low),pass=rainReflections(renderer,[model])
+      model.root.traverse(part=>part.layers.set(1))
+      studio.add(model.root)
+      const heat=front=>{
+        model.animate(0,0,false,Array.from({length:4},(_,index)=>({brakeTemp:(index<2)===front?1100:80})))
+        return pixels(studio,pass)
+      }
+      const initial=heat(null),label=low?'rival':'player'
+      result[label+'JeskoFront']=delta(initial,heat(true))
+      result[label+'JeskoRear']=delta(initial,heat(false))
+      result[label+'JeskoCold']=delta(initial,heat(null))
+      pass.dispose();studio.remove(model.root);dispose(model.root)
+    }
     const prototype=cars.find(entry=>entry.id===6)
     const rainCar=vehicle(prototype,prototype.color,false)
     rainCar.root.traverse(part=>part.layers.set(1))
@@ -2218,7 +2269,7 @@ async function checkTiming(){
   const tunnel=rainReflections(tunnelRenderer,Array(6).fill(rig),route(tracks.find(track=>track.id==='MC')))
   tunnel.render(scene,camera,0,1695,0)
   tunnel.dispose()
-  assert.ok(uniformBudget>0&&uniformBudget<=216,'WebGL2 fragment uniform budget exceeded')
+  assert.ok(uniformBudget>0&&uniformBudget<=217,'WebGL2 fragment uniform budget exceeded')
   const screen=new THREE.Vector2(),output=new THREE.Vector2(),capabilities={maxTextureSize:4096}
   let selectedRatio=2,currentTarget,disposals=0
   const limited=rainReflections({...tunnelRenderer,capabilities,getPixelRatio:()=>selectedRatio,getDrawingBufferSize:size=>size.copy(screen),
@@ -2336,7 +2387,7 @@ async function checkTiming(){
     aligned.render(scene,survey,0,station)
     assert.ok(reads<=38,'Known progress should not search other track sections')
   }
-  assert.equal(reads,36,'The bridge should refresh both walls and sample both road decks')
+  assert.equal(reads,34,'Returning to the bridge should refresh both walls and reuse the cached deck planes')
   aligned.dispose()
   const monza=route(tracks.find(track=>track.id==='IT'))
   const crossing=monza.get(Math.round(3027/monza.step))
@@ -3584,9 +3635,9 @@ async function checkLamps(){
     }
   }
   const sampleCars=new Set(treadExamples.values())
-  let treadsChecked=0,rainTyres=0,trenchEdges=0,largestOffset=0,splitRims=0
+  let treadsChecked=0,rainTyres=0,trenchEdges=0,largestOffset=0,rimTiles=0,rimRays=0,rimErrors=0
   const spokeSamples=[]
-  function inspectSpokes(mount,fit,key){
+  function inspectSpokes(mount,fit,key,atlas,index){
     const axle=mount.children[0],wheel=axle.children.find(part=>part.material?.name==='wheel-alloy')
     const side=Math.sign(mount.position.x),cast=new Raycaster(),hits=[]
     wheel.updateWorldMatrix(true,false)
@@ -3598,6 +3649,26 @@ async function checkLamps(){
       return hits.length>0
     }
     const radius=.154,step=.0005/radius
+    const {width,height,data}=atlas.image
+    assert.equal(width,height*4)
+    let errors=0
+    const count=90
+    for(let sample=0;sample<count;sample++){
+      const angle=sample*2.39996323,reach=.27+.64*(sample%17)/16
+      const column=Math.floor(height*(.5+.45*reach*Math.cos(angle)))
+      const row=Math.floor(height*(.5+.45*reach*Math.sin(angle)))
+      const offset=2*(row*width+index*height+column)
+      const vertical=(column+.5-height*.5)*fit.rim/(height*.45),across=(row+.5-height*.5)*fit.rim/(height*.45)
+      if((data[offset]>=128)!==occupied(Math.atan2(across,vertical),Math.hypot(vertical,across)))errors++
+    }
+    rimRays+=count;rimErrors+=errors
+    assert.ok(errors<=5,key+' rim coverage disagreement '+errors+' of '+count)
+    if(!['ultra','chiron','spyder','huayra','absolut','blade','swept','ep9','fork','endurance','avant','milled','touring','twin'].includes(fit.shape))return
+    if(fit.shape==='absolut'){
+      assert.equal(occupied(.36,radius),mount.position.z>0,key+' rear aero panel')
+      assert.ok(occupied(0,radius)&&!occupied(.36,.111),key+' solid spokes and exposed rotor center')
+      if(mount.position.z>0)return
+    }
     const intervals=[]
     let open=null
     for(let angle=0;angle<Math.PI/fit.spokes;angle+=step){
@@ -3625,6 +3696,12 @@ async function checkLamps(){
     }else if(fit.shape==='spyder'){
       const center=mount.userData.getContactShadow?.103:.145
       assert.ok(occupied(center,radius)&&occupied(-center,radius)&&!occupied(0,radius),key+' twin Spyder spokes')
+    }else if(fit.shape==='huayra'){
+      assert.ok(occupied(.012/radius,radius)&&occupied(-.012/radius,radius)&&!occupied(0,radius),key+' Huayra arm spacing')
+      const width=mount.userData.getContactShadow?5.3:7
+      assert.ok(Math.abs(innerMM-12+width)<1&&Math.abs(outerMM-12-width)<1,key+' Huayra arm width')
+    }else if(fit.shape==='absolut'){
+      assert.ok(innerMM===0&&Math.abs(outerMM-(mount.userData.getContactShadow?18:12.25))<1,key+' Absolut front blade width '+innerMM+' to '+outerMM)
     }else if(['blade','swept'].includes(fit.shape)){
       if(mount.userData.getContactShadow)assert.equal(innerMM,0,key+' missing main spoke')
       if(fit.shape==='blade'&&mount.userData.getContactShadow)assert.ok(outerMM>39,key+' missing offset blade')
@@ -3662,7 +3739,6 @@ async function checkLamps(){
     if(process.argv.includes('--rival')&&!low)continue
     if(process.argv.includes('--bands')&&![1,2,4].includes(car.id))continue
     if(process.argv.includes('--treads')&&!sampleCars.has(car.id))continue
-    if(process.argv.includes('--spokes')&&![7,17,27,29,30,32,33,34,37,43,45,47,48,49,50,60].includes(car.id))continue
     if(process.argv.includes('--rain-tyres')&&![1,2,4,6,7,8,9,10,11,15,16,17,18,19,20,21,22,50].includes(car.id))continue
     if(process.argv.includes('--sweeps')&&![34,38,48,50].includes(car.id))continue
     if(process.argv.includes('--rings')&&![28,33,34,36].includes(car.id))continue
@@ -4073,17 +4149,11 @@ async function checkLamps(){
       const pattern=Math.floor(Math.abs(motion)/32768)%4
       assert.equal(motion<0,fit?.machining?.pairedSlots===6,key+' staggered brake slots')
       assert.equal(pattern,fit?.machining?fit.machining.slotted?1:fit.machining.dimpled?3:2:0,key+' reflected disc machining')
-      const raw=Math.fround(headHeight.w),appearance=Math.abs(raw)
-      const style=(raw<0?64:0)+32*Math.floor(appearance/8388608)+appearance%32
-      const split=style>=24?Math.floor(style/8)-2:0
-      const expected={fork:1,touring:1,endurance:1,ultra:2,milled:3,avant:3,twin:9,ep9:4,blade:7,swept:10,spyder:12,chiron:12}[fit?.shape]??0
-      const distant={ultra:5,blade:8,swept:11,spyder:13,chiron:13}[fit?.shape]??6
-      assert.equal(split,low&&expected?distant:expected,key+' split spoke geometry')
-      if(car.id===47)assert.equal(split,low?5:2,key+' U-shaped arms')
-      if(split)splitRims++
-      if(split&&(!index||split>=12)&&process.argv.includes('--spokes'))inspectSpokes(mounts[index],fit,key)
-      assert.equal(split?style%8+4:style,fit?.spokes??0,key+' reflected spoke count')
+      const appearance=Math.fround(headHeight.w)
+      assert.equal(appearance%32,fit?.spokes??0,key+' reflected spoke count')
       if(fit?.spokes){
+        rimTiles++
+        if(process.argv.includes('--spokes'))inspectSpokes(mounts[index],fit,key,profile.uniforms.rimAtlas.value,index)
         let color
         mounts[index].traverse(part=>{if(part.material?.name==='wheel-alloy')color=part.material.color})
         assert.ok(color,key+' missing alloy color')
@@ -4173,7 +4243,7 @@ async function checkLamps(){
   assert.equal(floorMeshes,models,'Every model should use the floor mesh')
   if(process.argv.includes('--treads'))assert.deepEqual(treads,new Set(treadExamples.keys()),'Every fitted road tread should be sampled')
   if(beamReport.length)console.table(beamReport)
-  console.log({models,headlights,impacts,floorMeshes,floorChecks,roofRays,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,splitRims,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
+  console.log({models,headlights,impacts,floorMeshes,floorChecks,roofRays,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,rimTiles,rimRays,rimErrors,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
   if(spokeSamples.length)console.table(spokeSamples)
 }
 
@@ -4575,6 +4645,19 @@ async function checkRaceRecovery(){
       const epochs=new WeakMap()
       let epoch=0
       window.addEventListener('webglcontextrestored',()=>epoch++,true)
+      const link=prototype.linkProgram
+      window.wetPavement=[]
+      prototype.linkProgram=function(program){
+        link.call(this,program)
+        const shaders=this.getAttachedShaders(program)??[]
+        const sources=shaders.map(shader=>this.getShaderSource(shader)??'')
+        if(!sources.some(source=>source.includes('tyreDisplacement')&&source.includes('grooves')))return
+        const linked=this.getProgramParameter(program,this.LINK_STATUS)
+        const lengths=sources.map(source=>source.length)
+        window.wetPavement.push({epoch,linked,lengths})
+        if(!linked)console.error(JSON.stringify({epoch,lengths,lost:this.isContextLost(),error:this.getError(),
+          log:this.getProgramInfoLog(program),stages:shaders.map(shader=>({compiled:this.getShaderParameter(shader,this.COMPILE_STATUS),log:this.getShaderInfoLog(shader)}))}))
+      }
       for(const type of ['Texture','Buffer','VertexArray','Renderbuffer','Framebuffer','Program']){
         const create=prototype['create'+type],remove=prototype['delete'+type]
         prototype['create'+type]=function(...args){
@@ -4595,6 +4678,11 @@ async function checkRaceRecovery(){
       console.log(name,'WebGL',error,clock)
       assert.deepEqual(errors,[])
       assert.equal(error,0)
+      if(name==='wet track'||name==='active'){
+        const stages=await page.evaluate(()=>window.wetPavement)
+        console.log('Wet pavement',stages)
+        assert.ok(stages.some(stage=>stage.epoch===(name==='active'?1:0)&&stage.linked),'The wet asphalt must link in the current graphics context')
+      }
       return clock
     }
     await page.goto('http://localhost/game')
@@ -4708,7 +4796,7 @@ async function run(){
       assert.equal(result.disposeProbe.error,0,'Released paint should not refer to lost WebGL handles')
       assert.equal(result.disposed.error,0,'Released wet roads should not refer to lost WebGL handles')
       assert.equal(result.cleanup.error,0,'Released GT3 and ground should not refer to lost WebGL handles')
-      assert.equal(result.inUse.textures,result.before.textures+3,'One cube map, colour and depth should be allocated')
+      assert.equal(result.inUse.textures,result.before.textures+4,'One cube map, colour, depth and wheel atlas should be allocated')
       assert.equal(result.disposed.textures,result.before.textures,'The restored context leaked reflection textures')
       return
     }
@@ -4758,6 +4846,11 @@ async function run(){
       assert.ok(result.drySoil.changed>300,'Wet mud should darken against dry soil on the reflected wheel')
       assert.ok(result.brakeDust.changed>30&&!result.brakeDust.bright,'Deposits should darken the reflected alloy')
       assert.ok(result.dustHeat.red>30,'A hot disc should still glow behind a dusty rim')
+      for(const label of ['player','rival']){
+        const front=result[label+'JeskoFront'],rear=result[label+'JeskoRear']
+        assert.ok(front.red>20&&rear.red>0&&rear.red<front.red*.65,label+' Jesko rear covers should expose only the inner part of the hot disc')
+        assert.equal(result[label+'JeskoCold'].changed,0,label+' Jesko disc cooling should restore both axles')
+      }
       assert.equal(result.brakeWash.changed,0,'A clean rim should restore its initial finish')
       assert.ok(result.scuffedLip.bright>30,'Scraped alloy should expose the bright outer lip')
       assert.ok(result.turnedLip.bright>30,'The exposed metal should follow the rim when it turns')
@@ -4904,6 +4997,8 @@ async function run(){
       assert.ok(result.displaced.changed>4,'Wet tyres should leave short trails through the starting puddle')
       assert.equal(result.repeated.changed,0,'Tyre wakes should not repeat beyond the moving texture')
       assert.equal(result.refilled.changed,0,'Reset should restore the untouched water film')
+      assert.ok(result.roadRelief.meanRange>2,'A starting puddle should retain local asphalt relief')
+      assert.ok(result.roadRelief.seamError<=1,'Water film texture should be continuous across the lap line')
       assert.ok(result.sheltered.bright>100,'Tunnel protection should lighten the deep puddles')
       assert.ok(result.skyOcclusion.bright>480*270,'A roof should reduce ambient illumination on wet pavement')
       assert.equal(result.directOcclusion.changed,0,'Sky occlusion should not darken direct headlights')
@@ -4919,8 +5014,14 @@ async function run(){
       assert.deepEqual(result.tyreRings,[255,0,255,85,255,0,255,85],'13 and 18 inch sidewall stripes should retain their spacing and subpixel coverage')
       assert.ok(result.roadTread.every((value,index)=>Math.abs(value-[168,47,54,0][index%4])<=1),'Asymmetric road grooves must retain individual widths and fade with tyre wear')
       assert.deepEqual(result.splitRim,[0,255,0,255,0,255,0,255],'U-shaped spokes should separate above their root and leave the rotor exposed')
-      assert.deepEqual(result.forkRim,[255,255,255,0,255,255,255,0],'Chiron arms should mirror across axles and Spyder spokes must leave a gap')
-      assert.deepEqual(result.sweptRim,[0,0,255,255,255,255,255,255],'Asymmetric forged rims and mirrored distant blades should keep their direction')
+      assert.deepEqual(result.forkRim,[255,0,255,0,255,0,255,0],'Chiron arms should mirror across sides and Spyder spokes must leave a gap')
+      assert.deepEqual(result.huayraRim,[255,0,255,0,255,0,255,0],'Huayra spokes must leave a gap on both axles')
+      assert.deepEqual(result.absolutRim,[0,255,0,255,0,255,0,255],'Absolut aero panels should mask only the outer rear rotor')
+      for(const start of [0,4]){
+        const [arm,gap,open,covered]=result.sweptRim.slice(start,start+4)
+        assert.ok(arm>15&&arm<90&&Math.abs(gap-arm)<10,'Spinning arms and gaps should converge to their radial mean')
+        assert.ok(open<90&&covered>210,'The rear wheel cover should remain opaque at speed')
+      }
       assert.ok(result.rainGrooves.every((value,index)=>Math.abs(value-[0,186,14,21][index%4])<=1),'Six-channel rain tyres should retain more coverage than four-channel rain tyres')
       assert.ok(result.loadedTire.every((value,index)=>Math.abs(value/255-[.021*32,.021*32,.0155*32,1][index%4])<=1/255),'Both tilted tyres should flatten by 21 mm, bulge by 15.5 mm and reject rays below the patch')
       assert.ok(result.floorThickness.every((value,index)=>Math.abs(value/255-[.395,.23,0,1,.395,.85,1,1][index])<=1/255),'The horizontal ray at 90 mm must clear the 23 mm floor and strike the 85 mm floor')
@@ -4997,8 +5098,8 @@ async function run(){
     assert.equal(result.reducedStatic.changed,0,'The constrained target should not flicker at a fixed time')
     assert.ok(result.reducedDetail.changed>100,'The smaller texture should affect sampling at native resolution')
     assert.equal(result.restoredTarget.changed,0,'Restoring the texture budget should recover the full framebuffer')
-    assert.ok(result.galleryBudget.vectors<=Math.min(result.galleryBudget.available,216),'Six vehicles plus the bridge must fit the WebGL2 fragment budget')
-    assert.equal(result.galleryBudget.samplers,4,'Detailed wet roads should reuse the two probe maps')
+    assert.ok(result.galleryBudget.vectors<=Math.min(result.galleryBudget.available,217),'Six vehicles plus the bridge must fit the WebGL2 fragment budget')
+    assert.equal(result.galleryBudget.samplers,5,'Detailed wet roads should reuse the two probe maps and share a wheel atlas')
     for(const mode of ['balancedBudget','fastBudget']){
       const budget=result[mode]
       assert.equal(budget.vehicles,0,'Only detailed roads should upload vehicle hulls')

@@ -1,5 +1,6 @@
 import * as T from 'three'
 import {carbonWeight} from './panel-layers.js'
+import {transmission} from './transmission.js'
 export {steeringAngle} from './steering.js'
 
 export function carbonPanels(mesh,point,id){
@@ -229,6 +230,39 @@ export function ovalMirror(tools,config,side,material,anchor,center,lens,housing
     point[0]+=side*0.001
     return point
   },24)
+}
+
+export function classicSpoiler(kit,config,surface,height,cols,rows){
+  const {paint,low}=config
+  const {grid,trim,grate}=kit
+  const panel=(across,along,lower)=>{
+    const point=surface(across,along)
+    point[1]-=lower*(height*along**2+(low?.017:.009))
+    return point
+  }
+  grid(paint,cols,rows,surface).name='classic-spoiler-skin'
+  for(const edge of [0,1]){
+    grid(paint,5,rows,(lower,along)=>panel(edge,along,lower)).name='classic-spoiler-side'
+    grid(paint,cols,5,(across,lower)=>panel(across,edge,lower)).name='classic-spoiler-end'
+  }
+  trim(paint,.008,across=>surface(across,1),cols)
+  if(!low){
+    trim(grate,.0017,across=>surface(across,.039),cols)
+    trim(paint,.004,across=>panel(across,1,.823),cols)
+  }
+}
+
+export function classicLouvers(kit,{car,paint,low},side){
+  const {cap,grate,carbon,trim}=kit
+  const porsche=car.id===12,ford=car.id===13
+  if(!porsche&&!ford&&side<0)return
+  const surface=(along,ratio)=>{
+    if(porsche)return cap(side,-1.583+.27*along,.729+.183*ratio,.006)
+    if(ford)return cap(side,-1.83+.439*along,.023+ratio*(.419-.069*along),.007)
+    return cap(ratio<.5?-1:1,-1.848+.291*along,Math.abs(2*ratio-1)*(.378-.027*along),.007)
+  }
+  hoodLouvers(kit,{name:'classic',low,surface,count:ford?6:5,height:porsche?.016:ford?.021:.018,finish:porsche?paint:grate,frame:paint,rim:carbon,gauge:porsche?.004:.007})
+  if(ford&&side===1)trim(paint,.018,along=>cap(side,-1.83+.439*along,0,.007),23)
 }
 
 export function hoodLouvers(kit,{name,low,surface,count,height,finish,frame,rim,gauge}){
@@ -787,6 +821,24 @@ export function lampHousing(tools,name,cols,rows,material,lamp,seat,{round=false
     wall.name=name+'-wall'
     trim(frame,bead,along=>enclosure(along,1),vertical?rows:cols)
   }
+}
+
+export function classicMarker(kit,config,side,amber,center,height,width,radius){
+  const {silver,low}=config
+  const {trim,oval,face,grate}=kit
+  const profile=(around,reach,push)=>{
+    const angle=around*2*Math.PI
+    return face(-1,side*(center+width*reach*Math.cos(angle)),height+radius*reach*Math.sin(angle),push)
+  }
+  const seat=(around,reach)=>profile(around,reach,low?-.012:-.004)
+  const lens=(around,reach)=>{
+    const ripple=low?0:.0014*wave(reach*5)**2+.0011*reach*wave(around*18)**2
+    return profile(around,reach,.012+.016*(1-reach**2)+ripple)
+  }
+  lampHousing(kit,'classic-marker',54,15,amber,lens,seat,{round:true,bead:.003,frame:silver})
+  if(low)return
+  trim(grate,.0037,around=>profile(around,1.052,.003),54)
+  for(const angle of [0,.5])oval(silver,profile(angle,.864,.016),[.0034,.0034,.003]).name='marker-pin'
 }
 
 export function classicTail(kit,config,lamp,backing,signal,depth,bead){
@@ -1440,6 +1492,127 @@ export function engineBank(kit,surface,{count=6,cover,alloy,wire,lettering,side}
   }
 }
 
+export function gateSlot(gear,count,pushDown=false){
+  if(gear===0)return pushDown?-.045:count===4?.04:count===5?.03:.045
+  return (Math.floor((gear-1)/2)-(Math.ceil(count/2)-1)/2)*.03
+}
+
+export function gateGeometry(count){
+  const body=new T.Shape(),half=.056,depth=.062,corner=.005
+  body.moveTo(-half+corner,depth);body.lineTo(half-corner,depth)
+  body.quadraticCurveTo(half,depth,half,depth-corner);body.lineTo(half,-depth+corner)
+  body.quadraticCurveTo(half,-depth,half-corner,-depth);body.lineTo(-half+corner,-depth)
+  body.quadraticCurveTo(-half,-depth,-half,-depth+corner);body.lineTo(-half,depth-corner)
+  body.quadraticCurveTo(-half,depth,-half+corner,depth)
+  const throat=new T.Path(),radius=.0065,reverse=gateSlot(0,count)
+  throat.moveTo(gateSlot(1,count)-radius,radius)
+  for(let gear=1;gear<=count;gear+=2){
+    const offset=gateSlot(gear,count)
+    throat.lineTo(offset-radius,radius);throat.lineTo(offset-radius,.036)
+    throat.absarc(offset,.036,radius,Math.PI,0,true);throat.lineTo(offset+radius,radius)
+  }
+  throat.lineTo(reverse+radius,radius)
+  const lower=[0]
+  for(let gear=count-count%2;gear>=2;gear-=2)lower.push(gear)
+  for(const gear of lower){
+    const offset=gateSlot(gear,count)
+    if(gear!==0)throat.lineTo(offset+radius,-radius)
+    throat.lineTo(offset+radius,-.036);throat.absarc(offset,-.036,radius,0,-Math.PI,true)
+    throat.lineTo(offset-radius,-radius)
+  }
+  throat.closePath();body.holes.push(throat)
+  return new T.ExtrudeGeometry(body,{depth:.005,curveSegments:10,bevelSize:.00045,bevelThickness:.00045,bevelSegments:2})
+}
+
+function classicShift({parent,car,silver,black},kit,skin,depth){
+  const {grid,block,grate,inlet}=kit
+  const {gears,shiftTime}=transmission(car),count=gears.length
+  const base=new T.Vector3(.514,.372,depth)
+  block(skin,[base.x,.279,depth],[.122,.18,.352])
+  block(inlet,[base.x,.3705,depth],[.115,.003,.13])
+  const plate=new T.Mesh(gateGeometry(count),silver)
+  plate.name='classic-gate'
+  plate.position.copy(base);plate.rotation.x=-Math.PI/2
+  parent.add(plate)
+  const fasten=socketScrew(grid,silver,grate,inlet)
+  for(const east of [-.046,.046])for(const south of [-.052,.052])fasten([base.x+east,base.y+.00545,depth+south],[0,1,0],.0038)
+  const lever=new T.Group()
+  parent.add(lever);lever.position.copy(base)
+  function part(geometry,material,up){
+    const mesh=new T.Mesh(geometry,material)
+    mesh.position.y=up;lever.add(mesh)
+    return mesh
+  }
+  part(new T.CylinderGeometry(.0047,.0047,.097,20),silver,.0485).name='shift-stem'
+  part(new T.CylinderGeometry(.009,.005,.011,32),silver,.081)
+  if(car.id===12){
+    const woods=[steel(0xb37744,.06,.35),steel(0xd29c67,.06,.32)]
+    for(let band=0;band<15;band++){
+      const start=Math.acos(1-2*band/15),end=Math.acos(1-2*(band+1)/15)
+      part(new T.SphereGeometry(.021,32,5,0,2*Math.PI,start,end-start),woods[band%2],.103)
+    }
+  }else{
+    part(new T.SphereGeometry(.021,32,24),car.id===13?black:grate,.103)
+    part(new T.CylinderGeometry(.009,.009,.0025,32),silver,.123)
+    part(new T.CylinderGeometry(.007,.007,.001,32),black,.124)
+  }
+  let gear=null,prior=0,start=0,fromEast=0,fromSouth=0,reachStart=0,fromGrip=0
+  const shift=parent.userData.shiftLever={lever,update,weight:0}
+  function update(sim){
+    if(!Number.isFinite(sim?.clock)||!Number.isFinite(sim?.gear)){
+      lever.position.copy(base);gear=null;shift.weight=0
+      return
+    }
+    const next=sim.reversing?0:T.MathUtils.clamp(sim.gear,1,count)
+    if(gear===null||sim.clock<prior){
+      start=sim.clock-shiftTime-.15;reachStart=start;fromGrip=0
+    }else if(next!==gear){
+      fromGrip=shift.weight;reachStart=sim.clock
+      start=reachStart+.105*(1-fromGrip)
+      fromEast=lever.position.x-base.x;fromSouth=lever.position.z-base.z
+    }
+    prior=sim.clock;gear=next
+    const grip=sim.clock>=start?1:mix(fromGrip,1,T.MathUtils.smoothstep(sim.clock,reachStart,start))
+    shift.weight=grip*(1-T.MathUtils.smoothstep(sim.clock,start+shiftTime,start+shiftTime+.14))
+    const phase=(sim.clock-start)/shiftTime
+    const across=T.MathUtils.smoothstep(phase,.31,.69)
+    const out=1-T.MathUtils.smoothstep(phase,0,.31),into=T.MathUtils.smoothstep(phase,.69,1)
+    lever.position.x=base.x+mix(fromEast,gateSlot(gear,count),across)
+    lever.position.z=depth+fromSouth*out+(gear%2?-.034:.034)*into
+  }
+}
+
+export function gt40Spoke(){
+  const arm=new T.Shape(),slot=new T.Path()
+  arm.moveTo(.02,.022)
+  arm.bezierCurveTo(.063,.018,.128,.011,.167,.013)
+  arm.lineTo(.167,-.013)
+  arm.bezierCurveTo(.128,-.011,.063,-.018,.02,-.022)
+  arm.closePath()
+  slot.absarc(.051,0,.005,Math.PI/2,3*Math.PI/2)
+  slot.absarc(.125,0,.005,-Math.PI/2,Math.PI/2)
+  slot.closePath()
+  arm.holes.push(slot)
+  return new T.ExtrudeGeometry(arm,{curveSegments:12,depth:.004,bevelSize:.0005,bevelThickness:.0005,bevelSegments:2})
+}
+
+function classicSpoke(id){
+  if(id===13)return gt40Spoke().scale(.875,.875,.875)
+  const arm=new T.Shape()
+  arm.moveTo(.021,.019)
+  arm.bezierCurveTo(.045,.015,.091,.011,.146,.014)
+  arm.lineTo(.146,-.014)
+  arm.bezierCurveTo(.091,-.011,.045,-.015,.021,-.019)
+  arm.closePath()
+  const bores=id===12?[[.062,.009],[.092,.008]]:[[.059,.0083],[.084,.0074],[.107,.0062]]
+  for(const [distance,radius] of bores){
+    const bore=new T.Path()
+    bore.absarc(distance,0,radius,0,Math.PI*2,true)
+    arm.holes.push(bore)
+  }
+  return new T.ExtrudeGeometry(arm,{curveSegments:12,depth:.0034,bevelSize:.0005,bevelThickness:.0005,bevelSegments:2})
+}
+
 export function historicInterior(config,windowUV,columns,rows){
   const {car,low,black,white,silver}=config
   const {id}=car
@@ -1489,7 +1662,7 @@ export function historicInterior(config,windowUV,columns,rows){
     if(low)return
     frames.frame(kit,pillar)
     const {grid,trim,line,block,oval,border,grate,inlet}=kit
-    const fabric=steel(id===14?0x8e1816:id===12?0x8d2423:0x1a1b1d,0.04,0.804),wood=steel(0x854828,0.103,0.32),belt=steel(id===13?0x2e4f91:0x24262a,0.077,0.639)
+    const fabric=steel(id===14?0x96201c:id===12?0x8d2423:0x1a1b1d,0.04,0.804),belt=steel(id===13?0x2e4f91:0x24262a,0.077,0.639)
     const skin=steel(0x303131,0.171,0.619),needle=steel(0xe4351d,0.089,0.287)
     block(inlet,[0,0.174,(bulkhead+cowl)/2],[1.046,0.031,bulkhead-cowl+0.049])
     const dashDepth=cowl+0.263
@@ -1514,23 +1687,28 @@ export function historicInterior(config,windowUV,columns,rows){
         return [side*center+across*(0.198-0.087*ease((ratio-0.632)/0.284)),mix(0.207,upper,ratio),seatDepth+0.297*ratio-0.089*across**4*(1-0.76*ratio)-push]
       }
       grid(black,22,27,shell);border(skin,0.009,shell,18,19)
-      const pad=(along,ratio)=>shell(0.04+along*0.92,0.039+0.931*ratio,0.018+0.017*wave(along)*wave(ratio))
-      grid(fabric,23,26,pad);border(fabric,0.009,pad,16,22)
+      const pleat=(along,ratio)=>id===14?.008*wave(7*along)**2*ease(ratio*9)*ease((1-ratio)*9):0
+      const pad=(along,ratio)=>shell(0.04+along*0.92,0.039+0.931*ratio,0.018+0.017*wave(along)*wave(ratio)+pleat(along,ratio))
+      grid(fabric,id===14?56:32,30,pad).name='classic-seat-back';border(fabric,0.009,pad,24,26)
       if(id===13)for(let row=0;row<7;row++)for(let col=0;col<4;col++){
-        const spot=pad(0.169+0.221*col,0.134+0.099*row)
-        spot[2]-=0.009
-        trim(silver,0.002,angle=>[spot[0]+0.013*Math.cos(2*Math.PI*angle),spot[1]+0.013*Math.sin(2*Math.PI*angle),spot[2]],10)
-        grid(inlet,11,2,(angle,ratio)=>[spot[0]+0.013*ratio*Math.cos(2*Math.PI*angle),spot[1]+0.013*ratio*Math.sin(2*Math.PI*angle),spot[2]])
+        const grommet=(around,scale,push)=>{
+          const angle=2*Math.PI*around
+          const point=pad(.169+.221*col+.035*scale*Math.cos(angle),.134+.099*row+.022*scale*Math.sin(angle))
+          point[2]-=push
+          return point
+        }
+        grid(inlet,18,2,(around,ratio)=>grommet(around,.787*ratio,.0015)).name='seat-vent'
+        grid(silver,18,6,(around,ratio)=>grommet(around,.787+.324*ratio,.0015+.0028*wave(ratio)-.0028*ratio**6)).name='seat-rim'
       }
-      else for(let seam=1;seam<7;seam++)trim(fabric,0.005,ratio=>pad(seam/7,ratio*0.727),14)
-      const cushion=(along,ratio)=>[side*center+0.389*(along-0.5),0.229+0.088*ratio+0.067*(2*along-1)**4,seatDepth-0.332*ratio]
-      grid(fabric,25,12,cushion);border(fabric,0.011,cushion,22,11)
+      else for(let seam=1;seam<7;seam++)trim(fabric,id===14?.0013:.005,ratio=>pad(seam/7,ratio*(id===14?.961:.727)),18)
+      const cushion=(along,ratio)=>[side*center+0.389*(along-0.5),0.229+0.088*ratio+0.067*(2*along-1)**4+pleat(along,ratio),seatDepth-0.332*ratio]
+      grid(fabric,id===14?56:25,18,cushion).name='classic-seat-pad';border(fabric,0.011,cushion,22,11)
       for(const edge of [-1,1]){
         const strap=(along,ratio)=>shell(0.5+edge*(0.112+0.143*along),0.768-0.668*ratio,0.053)
         grid(belt,5,20,strap);block(silver,strap(0.5,0.382),[0.047,0.021,0.013])
         grid(belt,4,2,(along,ratio)=>blend(strap(along,0),[side*center+edge*(0.05+0.045*along),dash-0.048,bulkhead],ratio))
       }
-      line(grate,0.018,[side*0.492,0.209,cowl+0.062],[side*0.469,dash-0.039,bulkhead])
+      line(grate,0.018,[side*.608,.209,cowl+.062],[side*.596,dash-.039,bulkhead])
       trim(grate,0.016,ratio=>roof(side,bulkhead-0.093,0.927*ratio,-0.047),23)
     }
     const board=(along,ratio)=>[0.529*(along*2-1),dash-0.14*ratio-0.028*(along*2-1)**4,dashDepth-0.042*ratio]
@@ -1553,23 +1731,30 @@ export function historicInterior(config,windowUV,columns,rows){
     const wheel=angle=>[center+0.146*Math.sin(2*Math.PI*angle),hub[1]+0.144*Math.cos(2*Math.PI*angle),hub[2]-0.037*Math.cos(2*Math.PI*angle)]
     line(black,0.026,hub,[center,dash-0.073,dashDepth-0.052])
     const finishWheel=kit.steering(hub,0.037/0.144)
-    trim(id===14?wood:black,0.013,wheel,57)
-    for(const spoke of [0.245,0.5,0.755]){
-      const end=wheel(spoke)
-      line(id===12?black:silver,0.015,hub,end)
-      for(let hole=1;hole<4;hole++){
-        const point=blend(hub,end,0.18+hole*0.182);point[2]+=0.013
-        oval(inlet,point,[0.007,0.007,0.003])
-      }
+    trim(black,0.013,wheel,57)
+    const armGeometry=classicSpoke(id)
+    const tilt=Math.atan(.037/.144),sin=Math.sin(tilt),cos=Math.cos(tilt)
+    for(const angle of [.079,Math.PI-.079,-Math.PI/2]){
+      const spoke=new T.Mesh(armGeometry,id===12?black:silver)
+      spoke.name='classic-spoke'
+      spoke.rotation.set(-tilt,0,angle)
+      spoke.position.set(...hub)
+      config.parent.add(spoke)
     }
-    oval(black,hub,[0.036,0.036,0.024])
+    const boss=(around,radius,depth)=>{
+      const angle=2*Math.PI*around,up=radius*Math.sin(angle)
+      return [hub[0]+radius*Math.cos(angle),hub[1]+up*cos+depth*sin,hub[2]-up*sin+depth*cos]
+    }
+    const pad=id===13?[[0,-.009],[.054,-.009],[.059,-.004],[.059,.012],[.057,.017],[.053,.021],[.046,.023],[.028,.025],[0,.026]]
+      :[[0,-.009],[.036,-.009],[.038,-.007],[.038,.012],[.036,.014],[.024,.014],[.023,.018],[.016,.018],[.015,.021],[0,.021]]
+    grid(black,56,pad.length-1,(around,ratio)=>boss(around,...pad[Math.round(ratio*(pad.length-1))])).name='classic-steering-pad'
+    if(id!==13){
+      trim(silver,.00048,around=>boss(around,.021,.018),52)
+      const fasten=socketScrew(grid,silver,grate,inlet)
+      for(let bolt=0;bolt<6;bolt++)fasten(boss(bolt/6,.030,.014),[0,sin,cos],.0032)
+    }
     finishWheel()
-    block(skin,[0.514,0.284,seatDepth-0.137],[0.114,0.174,0.352])
-    block(silver,[0.514,0.374,seatDepth-0.137],[0.102,0.009,0.126])
-    for(const slot of [-1,0,1])block(black,[0.514+0.031*slot,0.379,seatDepth-0.137],[0.009,0.003,0.108])
-    block(black,[0.514,0.379,seatDepth-0.137],[0.071,0.003,0.009])
-    const knob=[0.493,0.511,seatDepth-0.172]
-    line(silver,0.009,[0.514,0.373,seatDepth-0.137],knob);oval(id===13?black:wood,knob,[0.023,0.028,0.023])
+    classicShift(config,kit,skin,seatDepth-.137)
   }
   return {opening,glazing,fit,post:frames.post,latch,slider}
 }

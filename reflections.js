@@ -111,10 +111,25 @@ export function roadWater(path,writeMask=true){
   const length=path.track.length
   const wake=tyreWake(path)
   roadWakes.set(path,wake)
+  const heights=new Uint8Array(64*64)
+  let seed=74539
+  for(let index=0;index<heights.length;index++){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0
+    heights[index]=seed>>>24
+  }
+  const relief=new T.DataTexture(heights,64,64,T.RedFormat)
+  relief.wrapS=relief.wrapT=T.RepeatWrapping
+  relief.generateMipmaps=true
+  relief.minFilter=T.LinearMipmapLinearFilter
+  relief.magFilter=T.LinearFilter
+  relief.needsUpdate=true
+  const reliefCycles=new T.Vector3(...[138,35,7.6].map(span=>Math.max(1,Math.round(length/span))))
   const frequency=new T.Vector2(Math.round(length/153),Math.round(length/42)).multiplyScalar(2*Math.PI/length)
   let bound=false
   function applyWater(shader){
     shader.uniforms.tyreDisplacement={value:wake.texture}
+    shader.uniforms.pavementRelief={value:relief}
+    shader.uniforms.reliefCycles={value:reliefCycles}
     shader.uniforms.wakeFrame={value:wake.frame}
     shader.uniforms.poolFrequency={value:frequency}
     shader.uniforms.roadSpan={value:2*path.track.width}
@@ -133,6 +148,7 @@ export function roadWater(path,writeMask=true){
         float slope=abs(along.y)/max(1.e-10,length(along));
         float bank=-orientation*across.y/max(1.e-10,length(across.xz)),exposure=1.;`
     shader.fragmentShader=`${surfaceData} varying vec2 roadPosition; uniform vec2 poolFrequency;
+      uniform sampler2D pavementRelief; uniform vec3 reliefCycles; uniform float roadSpan;
       uniform sampler2D tyreDisplacement; uniform vec4 wakeFrame;\n`+
       shader.fragmentShader.replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
         ${gradient}
@@ -141,6 +157,12 @@ export function roadWater(path,writeMask=true){
         vec2 phase=roadPosition.y*poolFrequency+vec2(1.71,.61);
         float pool=clamp((sin(phase.x)*.54+cos(phase.y)*.46-.49)/.51,0.,1.);
         float film=(.41+.24*shoulder*shoulder+1.9*pool*pool)*drainage*exposure;
+        float lateral=.5*shoulder*roadSpan;
+        vec3 station=reliefCycles*(roadPosition.y/wakeFrame.x);
+        float basin=texture2D(pavementRelief,vec2(lateral/72.,station.x+lateral*.004)+.33).r;
+        float asphaltPatch=texture2D(pavementRelief,vec2(station.y-lateral*.013,lateral/18.)+.71).r;
+        float grain=texture2D(pavementRelief,vec2(lateral/5.,station.z+lateral*.056)+.14).r;
+        float crests=smoothstep(.32,.72,basin*.46+asphaltPatch*.34+grain*.20);
         if(wakeFrame.w>0.){
           float gap=roadPosition.y-wakeFrame.z;
           gap-=wakeFrame.x*floor(gap/wakeFrame.x+.5);
@@ -150,11 +172,13 @@ export function roadWater(path,writeMask=true){
           }
         }
         float standingWater=smoothstep(.24,1.8,film);
+        float exposedStone=crests*(1.-.55*smoothstep(1.6,2.7,film));
         diffuseColor.rgb*=mix(vec3(1.),vec3(.68,.71,.74),standingWater);
-        roughnessFactor=mix(roughnessFactor,.097,standingWater);`)
+        diffuseColor.rgb*=1.+.12*standingWater*exposedStone;
+        roughnessFactor=mix(roughnessFactor,.097+.128*exposedStone,standingWater);`)
         .replace('#include <normal_fragment_maps>',`vec3 drySurfaceNormal=normal;
           #include <normal_fragment_maps>
-          normal=normalize(mix(normal,drySurfaceNormal,.82*standingWater));`)
+          normal=normalize(mix(normal,drySurfaceNormal,.82*standingWater*(1.-exposedStone)));`)
     if(bound)shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',`#include <aomap_fragment>
       reflectedLight.indirectDiffuse*=1.-.68*roadGradient.w;
       reflectedLight.indirectSpecular*=1.-.84*roadGradient.w;`)
@@ -164,6 +188,7 @@ export function roadWater(path,writeMask=true){
   }
   applyWater.bindRoad=geometry=>{
     geometry.addEventListener('dispose',wake.dispose)
+    geometry.addEventListener('dispose',()=>relief.dispose())
     const {uv}=geometry.attributes
     const gradients=new T.BufferAttribute(new Float32Array(uv.count*4),4)
     const obscured=roadOcclusion(path)
@@ -1089,9 +1114,14 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
   const target=new T.WebGLRenderTarget(1,1,{type:reflectionType(renderer),depthTexture:depth})
   const loseContext=()=>{
     plane.geometry.dispose()
+    hulls?.uniforms.rimAtlas.value?.dispose()
     target.dispose()
   }
-  const restoreContext=()=>{target.texture.type=reflectionType(renderer)}
+  const restoreContext=()=>{
+    target.texture.type=reflectionType(renderer)
+    const atlas=hulls?.uniforms.rimAtlas.value
+    if(atlas)atlas.needsUpdate=true
+  }
   renderer.domElement?.addEventListener('webglcontextlost',loseContext)
   renderer.domElement?.addEventListener('webglcontextrestored',restoreContext)
   const scene=new T.Scene(),screen=new T.OrthographicCamera(-1,1,1,-1,0,2)
@@ -1132,6 +1162,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
   }
   const material=new T.ShaderMaterial({depthTest:false,depthWrite:false,defines:defines(),uniforms:{
     vehicleHulls:{value:hulls?.uniforms.vehicleHulls.value??[]},
+    rimAtlas:{value:hulls?.uniforms.rimAtlas.value??null},
     image:{value:target.texture},depth:{value:depth},projection:{value:new T.Matrix4()},toWorld:{value:new T.Matrix4()},
     inverseScreen:{value:new T.Vector4()},inverseDepth:{value:new T.Vector4()},
     rainFrame:{value:new T.Vector4()},wallSegments:{value:wallData},wallFrame:{value:new T.Vector4(0,path?.step??3,0,0)},
@@ -1930,7 +1961,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
         float broadFilm=mix(noise(point*.23),.5,smoothstep(.66,2.5,footprint));
         float localFilm=smoothstep(.28,.78,puddles*.63+textureDetail*.2+broadFilm*.17);
         float pool=clamp((.24-source.a)/.09,0.,1.);
-        float water=mix(.69*localFilm,1.,pool);
+        float water=mix(.69*localFilm,.74+.26*localFilm,pool);
         vec2 ripple=vec2(noise(point*8.3),noise(point.yx*7.7+18.))-.5;
         vec3 perturbation=vec3(ripple.x,0.,ripple.y)*mix(.022,.005,water)*(1.-smoothstep(.025,.105,footprint));
         if(footprint<.028&&water>.24&&strideRatio<1.2)perturbation.xz+=rainRing(point,footprint,worldNormal)*.034*smoothstep(.24,.8,water);
@@ -1959,7 +1990,7 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     if(detailed)hulls??=reflectionHulls(vehicles)
     fastFilter=ratio<=1;hullEnabled=detailed;wallEnabled=walls;wallCursor=wallAnchor=-1
     material.dispose()
-    if(detailed)material.uniforms.vehicleHulls=hulls.uniforms.vehicleHulls
+    if(detailed)Object.assign(material.uniforms,hulls.uniforms)
     material.defines=defines()
     material.needsUpdate=true
   }
@@ -2091,6 +2122,8 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
     renderer.domElement?.removeEventListener('webglcontextlost',loseContext)
     renderer.domElement?.removeEventListener('webglcontextrestored',restoreContext)
     contactMaterials.clear()
+    material.uniforms.rimAtlas.value?.dispose()
+    material.uniforms.rimAtlas.value=null
     hulls=null;vehicles=[];path=null;wallShelter=null;wallData.length=bends.length=0
     material.uniforms.vehicleHulls.value=[]
     material.uniforms.image.value=null

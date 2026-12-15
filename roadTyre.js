@@ -66,14 +66,14 @@ const patterns=new Map([
 ])
 export const roadPatterns=[radial,nismoFront,nismoRear,...new Set(patterns.values())]
 const roadMarkings={
-  23:['MICHELIN   PILOT SPORT CUP 2','ZR'],
+  23:['MICHELIN   PILOT SPORT CUP 2','ZR','(99Y)','(108Y)'],
   24:['MICHELIN   PILOT SPORT CUP 2 R','ZR'],
   25:['PIRELLI   P ZERO TROFEO R','ZR','(93Y)','(104Y)'],
-  26:['MICHELIN   PILOT SPORT CUP 2','ZR'],
+  26:['MICHELIN   PILOT SPORT CUP 2','ZR','(99Y)','(108Y)'],
   27:['MICHELIN   PILOT SPORT CUP 2','ZR','(99Y) BG2','(107Y) BG2'],
-  28:['PIRELLI   P ZERO CORSA','R'],
-  29:['MICHELIN   PILOT SPORT CUP 2','R'],
-  30:['PIRELLI   P ZERO CORSA','ZR'],
+  28:['PIRELLI   P ZERO CORSA','ZR','(93Y)','(106Y)'],
+  29:['MICHELIN   PILOT SPORT CUP 2','ZR','(95Y)','(104Y)'],
+  30:['PIRELLI   P ZERO CORSA','ZR','(92Y)','(107Y)'],
   31:['GOODYEAR   EAGLE F1','ZR'],
   32:[pilot4s,'R'],
   33:['MICHELIN   PILOT SPORT CUP 2 R','ZR','(102Y)','(109Y)'],

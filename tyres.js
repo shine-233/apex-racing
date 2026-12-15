@@ -1,6 +1,6 @@
 import {clamp,wrap} from './catalog.js'
 import {electricDemand,hybridDemand,distributePower,accountPower,motorWheelPower} from './energy.js'
-import {transmission,boostFactor,frontDrive,drivenSlip,rearCoupling,drivenSpin} from './transmission.js'
+import {transmission,variableDrive,boostFactor,frontDrive,drivenSlip,rearCoupling,drivenSpin} from './transmission.js'
 import {brakeSystem,brakeCapacity,brakeCooling} from './brakes.js'
 import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
 import {shelter} from './weather-cover.js'
@@ -37,6 +37,7 @@ const gtTorque=[[0,180],[1500,304],[3200,367],[4600,414],[5700,451],[6300,465],[
 const italiaTorque=[[0,165],[1600,344],[3250,433],[4600,478],[5600,521],[6000,540],[6900,529],[7800,498],[8500,468],[9000,444.8]]
 const f1Torque=[[0,226],[1350,391],[2250,516],[3200,559],[4050,602],[4750,634],[5600,649.4],[6300,639],[6900,621],[7400,595],[7500,583]]
 const engines={
+  0:[0.888,1.061,[[0,176],[1250,319],[2250,427],[3400,493],[4400,535],[5300,557],[6100,572],[6850,569],[7450,556],[8050,540.94],[8500,494]]],
   3:[0.917,1,[[0,96],[2600,204],[4800,303],[6700,368],[8300,414],[9600,437],[10800,428],[11500,418.5],[12000,398],[12300,376]]],
   5:[0.92,1,[[0,92],[2500,190],[4500,241],[6200,295],[7600,333],[8800,349],[9600,343],[10200,327],[10600,308]]],
   11:[0.904,1.016,[[0,126],[1600,277],[2950,387],[4350,479],[5300,543],[6200,590],[6750,608],[7300,606],[7850,597],[8400,579],[9000,546]]],
@@ -75,6 +76,8 @@ const engines={
   55:[0.747,1.327,[[0,105],[1200,196],[1800,275],[2600,420],[4000,420],[5400,395],[6500,357],[7000,324]]],
   56:[0.87,1.10,[[0,123],[1000,209],[1600,370],[4000,370],[5000,336],[5800,295],[6500,265],[6700,244]]],
   57:[0.862,1.125,[[0,111],[1000,214],[1450,300],[4500,300],[5000,286],[5650,253],[6200,231],[6500,207]]],
+  58:[0.853,1,[[0,55],[1000,94],[1800,115],[2800,137],[3750,148],[4600,153.2],[5500,149],[6100,143],[6600,138.1],[6800,131]]],
+  59:[0.857,1,[[0,64],[1000,108],[1900,139],[2800,160],[3900,170.8],[4900,169],[5600,166],[6100,162.26],[6200,158]]],
   60:[0.85,1,[[0,175],[1500,296],[3200,365],[4600,411],[5700,449],[6100,470],[7100,457],[7900,442],[8400,426.3],[9000,384]]]
 }
 
@@ -133,7 +136,7 @@ export function chassis(car,wet,trackId){
   const platform=car.id===61?60:car.id
   const [efficiency,longitudinalGrip,torque]=engines[platform]??[0.897,1,null]
   const transmissionSetup=transmission(car)
-  const rivalEngine=!!torque&&car.id!==40
+  const rivalEngine=!!car.cyl
   const frontShare=(axleLoads[platform]??50)*0.01
   const touring=platform===60
   const cg=gt3?0.468:touring?0.464:car.id===34?0.445:car.height*(cgHeights[car.type]??0.367)
@@ -236,14 +239,12 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
     }
     if(sim.gear!==previous)sim.shift=setup.shiftTime
   }
-  const variable=setup.gearbox==='cvt'
-  const ratio=variable?clamp(fraction/(0.27+0.671*throttle),0.227,1.028):gears[sim.gear-1]
-  const topSpeed=ratio*car.limit/3.6
+  const topSpeed=setup.variator?variableDrive(sim,dt,throttle,reverse):gears[sim.gear-1]*car.limit/3.6
   const clutch=sim.gear===1||!(setup.axleDiff||setup.gearbox==='mp4'||setup.gearbox==='lotus')
   const floor=car.cyl?0.114+(clutch?throttle*(torque?0.414:0.319):0):0
   const motorFraction=car.finalDrive?speed*car.finalDrive*30/(Math.PI*car.wheels[0][2]*car.rpm):0
   const shaftSpeed=setup.axleDiff&&!reverse&&sim.speed>=0?speed+drivenSpin(sim):speed
-  const desired=car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse?speed/14:shaftSpeed/topSpeed))
+  const desired=car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,reverse&&!setup.variator?speed/14:shaftSpeed/topSpeed))
   sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
   const shift=sim.shift>0?setup.shiftTorque:1
   if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)*shift
@@ -542,16 +543,21 @@ function coveredShare(area,width,length){
   return ratio<1e-9?0:ratio>1-1e-9?1:ratio
 }
 
+function treadStrip(innerX,innerZ,outerX,outerZ,nearX,nearZ,farX,farZ,halfWidth,halfLength){
+  return treadIntegral(innerX,outerX,innerZ,outerZ,halfWidth,halfLength)
+    +treadIntegral(outerX,farX,outerZ,farZ,halfWidth,halfLength)
+    +treadIntegral(farX,nearX,farZ,nearZ,halfWidth,halfLength)
+    +treadIntegral(nearX,innerX,nearZ,innerZ,halfWidth,halfLength)
+}
+
 function stripeFootprint(east,south,cosine,sine,halfWidth,halfLength){
   const {eastSpan,southSpan,halfWidth:paint}=glenPaint.branch
   const across=eastSpan*cosine+southSpan*sine,along=southSpan*cosine-eastSpan*sine
   const length=Math.hypot(across,along),normalX=-along*paint/length,normalZ=across*paint/length
   const startX=-east*cosine-south*sine,startZ=east*sine-south*cosine
   const endX=startX+across,endZ=startZ+along
-  const area=treadIntegral(startX-normalX,startX+normalX,startZ-normalZ,startZ+normalZ,halfWidth,halfLength)
-    +treadIntegral(startX+normalX,endX+normalX,startZ+normalZ,endZ+normalZ,halfWidth,halfLength)
-    +treadIntegral(endX+normalX,endX-normalX,endZ+normalZ,endZ-normalZ,halfWidth,halfLength)
-    +treadIntegral(endX-normalX,startX-normalX,endZ-normalZ,startZ-normalZ,halfWidth,halfLength)
+  const area=treadStrip(startX-normalX,startZ-normalZ,startX+normalX,startZ+normalZ,
+    endX-normalX,endZ-normalZ,endX+normalX,endZ+normalZ,halfWidth,halfLength)
   return coveredShare(area,halfWidth,halfLength)
 }
 
@@ -611,6 +617,34 @@ function innerLoopFootprint(path,index,east,south,cosine,sine,halfWidth,halfLeng
   return coveredShare(area,halfWidth,halfLength)
 }
 
+export function runoffFootprint(path,wheel,body,station,heading,distance,edge){
+  if(path.track.id==='US5')return glenFootprint(path,wheel,body,station,heading,distance)
+  if(path.track.id!=='US9'||edge<lagunaShoulder-.45-Math.abs(distance)*.5)return
+  const side=Math.sign(body.side),index=Math.floor(station/path.step),road=body.road
+  const yaw=road.yaw+heading,axle=(wheel.front?1:-1)*body.car.base*.5
+  const east=(body.x??road.x+body.side*road.rx)+axle*Math.sin(yaw)+wheel.offset*Math.cos(yaw)
+  const south=(body.z??road.z+body.side*road.rz)-axle*Math.cos(yaw)+wheel.offset*Math.sin(yaw)
+  const cosine=Math.cos(yaw+wheel.steer),sine=Math.sin(yaw+wheel.steer)
+  const halfWidth=wheel.treadWidth*.5,halfLength=Math.max(.01,wheel.contactLength??0,Math.abs(distance))*.5
+  let area=0,loose=0,innerX,innerZ,outerX,outerZ
+  for(let row=index-3;row<=index+4;row++){
+    const point=path.get(row),deltaX=point.x-east,deltaZ=point.z-south
+    const across=deltaX*cosine+deltaZ*sine,along=deltaZ*cosine-deltaX*sine
+    const axisX=point.rx*cosine+point.rz*sine,axisZ=point.rz*cosine-point.rx*sine
+    const inner=side*(point.width+lagunaShoulder),outer=side*(point.width+5.52-railInset(point,side))
+    const nearX=across+inner*axisX,nearZ=along+inner*axisZ,farX=across+outer*axisX,farZ=along+outer*axisZ
+    if(innerX!==undefined&&!pitShoulder(path.track,wrap(row-1,path.count)*path.step,side)){
+      const covered=treadStrip(innerX,innerZ,outerX,outerZ,nearX,nearZ,farX,farZ,halfWidth,halfLength)
+      loose+=covered
+      if(covered&&lagunaGravel(path,row-1,side))area+=covered
+    }
+    innerX=nearX;innerZ=nearZ;outerX=farX;outerZ=farZ
+  }
+  const share=coveredShare(loose,halfWidth,halfLength)
+  wheel.trapShare=Math.min(share,coveredShare(area,halfWidth,halfLength))
+  return share
+}
+
 export function glenFootprint(path,wheel,body,station,heading,distance){
   const side=Math.sign(body.side),index=Math.floor(station/path.step)
   const road=body.road
@@ -645,27 +679,16 @@ export function glenFootprint(path,wheel,body,station,heading,distance){
     if(outerLoop&&point.accessEdge){
       const start=side*(point.width+point.accessEdge),end=side*(point.width+point.accessOuter)
       const firstX=across+start*axisX,firstZ=along+start*axisZ,lastX=across+end*axisX,lastZ=along+end*axisZ
-      if(accessX!==undefined)area-=treadIntegral(accessX,stripX,accessZ,stripZ,halfWidth,halfLength)
-        +treadIntegral(stripX,lastX,stripZ,lastZ,halfWidth,halfLength)
-        +treadIntegral(lastX,firstX,lastZ,firstZ,halfWidth,halfLength)
-        +treadIntegral(firstX,accessX,firstZ,accessZ,halfWidth,halfLength)
+      if(accessX!==undefined)area-=treadStrip(accessX,accessZ,stripX,stripZ,firstX,firstZ,lastX,lastZ,halfWidth,halfLength)
       accessX=firstX;accessZ=firstZ;stripX=lastX;stripZ=lastZ
     }
     if(side>0){
       const barrier=point.width+5.52-railInset(point,side)
       const endX=across+barrier*axisX,endZ=along+barrier*axisZ
-      if(previous)grass+=treadIntegral(outerX,wallX,outerZ,wallZ,halfWidth,halfLength)
-        +treadIntegral(wallX,endX,wallZ,endZ,halfWidth,halfLength)
-        +treadIntegral(endX,farX,endZ,farZ,halfWidth,halfLength)
-        +treadIntegral(farX,outerX,farZ,outerZ,halfWidth,halfLength)
+      if(previous)grass+=treadStrip(outerX,outerZ,wallX,wallZ,farX,farZ,endX,endZ,halfWidth,halfLength)
       wallX=endX;wallZ=endZ
     }
-    if(previous){
-      area+=treadIntegral(innerX,outerX,innerZ,outerZ,halfWidth,halfLength)
-        +treadIntegral(outerX,farX,outerZ,farZ,halfWidth,halfLength)
-        +treadIntegral(farX,nearX,farZ,nearZ,halfWidth,halfLength)
-        +treadIntegral(nearX,innerX,nearZ,innerZ,halfWidth,halfLength)
-    }
+    if(previous)area+=treadStrip(innerX,innerZ,outerX,outerZ,nearX,nearZ,farX,farZ,halfWidth,halfLength)
     innerX=nearX;innerZ=nearZ;outerX=farX;outerZ=farZ;previous=true
   }
   wheel.trapShare=outerLoop?0:coveredShare(area,halfWidth,halfLength)
@@ -1172,7 +1195,7 @@ function wheelLoads(sim,dt,point,aero,frontAero,grade){
     const across=sim.side+arm*sine+offset*cosine-0.5*point.curve*along*along
     const local=wheelRoad(path,point,sim.progress+along,wheel)
     const edge=Math.abs(across)-(local.width??path.track.width)
-    const runoff=path.track.id==='US5'&&edge>0?glenFootprint(path,wheel,sim,sim.progress,orientation,alongSpeed*dt):undefined
+    const runoff=edge>0?runoffFootprint(path,wheel,sim,sim.progress,orientation,alongSpeed*dt,edge):undefined
     const rise=roadProfile(wheel,path,local,edge,sim.progress+along,sim.speed,across,alongSpeed*dt,runoff)
     wheel.flatDepth=wheel.flatSpot&&settings.wear!==false?flatDrop(wheel,dt):0
     suspension(wheel,setup,dt,rise+wheel.flatDepth,cornerLoad)

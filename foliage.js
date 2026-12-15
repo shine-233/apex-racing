@@ -324,6 +324,9 @@ export function foliage(scene,path,settings){
     for(let index=chunk.index;index<chunk.end;index++){
       const point=get(index),next=get(index+1),distance=index*step
       const toe=track.id==='US5'&&distance>=3140&&distance<=3480
+      const chute=track.id==='US5'&&distance>=2652&&distance<=2910
+      const esses=track.id==='US5'&&distance>=552&&distance<=1368
+      const clipped=toe||chute||esses
       for(const side of [-1,1]){
         const widened=railInset(point,side)<0||railInset(next,side)<0
         if(track.id==='US5'&&(side>0?point.gravelSide===side&&next.gravelSide===side:point.grassEdge&&next.grassEdge)){
@@ -339,7 +342,7 @@ export function foliage(scene,path,settings){
             plant('lawn',.32+random()*.26,height,random()<.45?0xe6d78a:0xdbe5ae)
           }
         }
-        if(widened&&!toe)continue
+        if(widened&&!clipped)continue
         const locate=(along,margin,up)=>{
           if(margin>=5.52)return bankPosition(point,next,side,along,margin,up)
           const lateral=side*(mix(point.width??track.width,next.width??track.width,along)+margin)
@@ -350,24 +353,25 @@ export function foliage(scene,path,settings){
           position.y+=up-bankOffset-descent
         }
         const growth=0.5+0.28*Math.sin(distance*0.085+side)+0.22*Math.cos(distance*0.174-side*1.35)
-        const gravel=toe?point.gravelSide===side:Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004
+        const gravel=clipped?point.gravelSide===side:Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004
         const hardstand=(point.apronMask|next.apronMask|get(index-1).apronMask)&(side<0?1:2)
         const paved=hardstand||point.paverSide===side||next.paverSide===side||get(index-1).paverSide===side||aprons.some(zone=>zone.side===side&&distance+step+.5>=zone.start&&distance-.5<=zone.end)
         if(!gravel&&!paved&&!pitShoulder(track,distance,side)){
-          const mown=toe||track.id==='US5'&&distance>=3750&&distance<=4130
-          const space=toe?Math.max(0,5.52-Math.max(railInset(point,side),railInset(next,side))-(side>0?.46:1.35)-2.06):0
-          const clumps=Math.round((high?11:5)*(0.54+growth)*(toe?Math.sqrt(space/2.11):monza?1.34:1))
+          const mown=clipped||track.id==='US5'&&distance>=3750&&distance<=4130
+          const setback=esses||toe&&side>0||chute&&side<0?.46:1.35
+          const space=clipped?Math.max(0,5.52-Math.max(railInset(point,side),railInset(next,side))-setback-2.06):0
+          const clumps=Math.round((high?11:5)*(0.54+growth)*(clipped?Math.sqrt(space/2.11):monza?1.34:1))
           for(let tuft=0;tuft<clumps;tuft++){
-            const margin=toe?2.06+space*(tuft+random())/clumps:tuft%3===0?4.77+random()*0.4:2.06+random()*2.9
+            const margin=clipped?2.06+space*(tuft+random())/clumps:tuft%3===0?4.77+random()*0.4:2.06+random()*2.9
             if(track.id==='US5'&&margin>5.15-Math.max(railInset(point,side),railInset(next,side)))continue
-            if(mown)bankPosition(point,next,side,random(),margin,toe?-.005:-.003,true)
+            if(mown)bankPosition(point,next,side,random(),margin,clipped?-.005:-.003,true)
             else locate(random(),margin,-.012)
             if(!free(position,0.315,false))continue
             const grassHeight=(mown?.043:margin>4.64?0.21:0.093)*(0.69+growth*0.76)*(0.76+random()*0.67)
             const blooms=!mown&&margin>3.6&&growth>0.61&&random()<0.147
             plant(mown?'lawn':blooms?'flowers':'meadow',0.32+random()*0.37,grassHeight,blooms?0xffffff:random()<0.18?0xe7cd8d:0xecf6c3,point.grade,-point.bank,-point.yaw+random()*0.54)
           }
-          if(!toe&&high&&random()<(monza?0.37:0.12)){
+          if(!clipped&&high&&random()<(monza?0.37:0.12)){
             locate(random(),2.35+random()*2.28,0.008)
             if(free(position,0.62,false))plant('litter',0.84,0.88,0xffecbf,point.grade,-point.bank,-point.yaw)
           }

@@ -248,6 +248,23 @@ function glenApron(asphalt,wet){
         marks+=.09*(1.-smoothstep(.42,2.13+blur,abs(trackout+.4)));
         rubberCover=marks*fade;
       }
+      if(apronRoad.x<0.&&station>4998.&&station<5088.){
+        float run=station-5031.;
+        float entry=across-4.13+.0094*run*run;
+        float exitLap=run-14.5;
+        float drift=across-6.7+.0071*exitLap*exitLap;
+        float blur=max(.045,footprint.x+.0188*abs(run)*footprint.y);
+        float spread=max(.045,footprint.x+.0142*abs(exitLap)*footprint.y);
+        float light=smoothstep(4998.,5010.,station)*(1.-smoothstep(5060.,5088.,station));
+        float marks=.14*glenScrub(entry,1.54,blur)+.09*glenScrub(entry+.82-.071*run,1.47,blur);
+        marks+=.17*glenScrub(drift,1.59,spread)+.11*glenScrub(drift-.57+.044*exitLap,1.63,spread);
+        rubberCover=light*(marks+.069*(1.-smoothstep(.64,2.6+spread,abs(drift+.31))));
+        float patchEdge=across-6.4+.075*run;
+        float line=max(.018,footprint.x+.075*footprint.y);
+        repair=light*smoothstep(-line,line,patchEdge);
+        stripTone*=1.-.105*repair;
+        seamWeight=max(seamWeight,light*clamp((.021-abs(patchEdge))/line+.5,0.,min(1.,.042/line)));
+      }
       diffuseColor.rgb*=stripTone*(1.-rubberCover);
       if(apronRoad.x>0.&&station>1947.&&station<1982.){
         float shift=(across-${inner.toFixed(1)})*${slope};
@@ -782,12 +799,15 @@ function bankLookup(toes){
 function fitHillsideBanks(path,banks,groundAt){
   const toes=new WeakMap()
   const spa=path.track.id==='BE',glen=path.track.id==='US5'
+  const leftBanks=[[330,442],[2220,2364],[3204,3350],[3960,4080],[4992,5088]]
+  const rightBanks=[[1938,2118],[4290,4377],[4704,4908]]
   for(const [side,mesh] of banks){
     mesh.name=`${spa?'spa':glen?'glen':'laguna'}-bank-${side}`
     const {position,uv}=mesh.geometry.attributes
     const {count,get,step}=path
+    const intervals=side<0?leftBanks:rightBanks
     for(let index=0;index<count;index++){
-      if(glen&&(side>0?(index*step<1938||index*step>2118)&&(index*step<4290||index*step>4377)&&(index*step<4704||index*step>4908):(index*step<330||index*step>442)&&(index*step<2220||index*step>2364)&&(index*step<3204||index*step>3350)&&(index*step<3960||index*step>4080)))continue
+      if(glen&&!intervals.some(([start,end])=>index*step>=start&&index*step<=end))continue
       const point=get(index),outer=index*4+1,previous=((index+count-1)%count)*4+3
       const start=outer-1
       let radius=44

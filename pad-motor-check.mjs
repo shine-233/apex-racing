@@ -707,6 +707,26 @@ try{
     }
   }
   console.log('Damaged wheels follow independent rotation angles over 16 forward and reverse sequences')
+  for(const tyre of [false,true])for(const side of [-1,1])for(const direction of [-1,1])for(const unloaded of [false,true])for(const turns of [1,2,3]){
+    const issue=tyre?{pressureLoss:0.84,leakRate:0.03}:{rimDamage:0.85}
+    const wheel={...issue,side,load:3000,staticLoad:3000,radius:0.35,rimSpeed:direction*18,spin:0}
+    const period=1000*2*Math.PI*wheel.radius/Math.abs(wheel.rimSpeed)
+    const sim={speed:wheel.rimSpeed,wheels:[wheel]},state={}
+    const source=tyre?'轮胎失压':'轮圈受损'
+    assert.equal(drivingPulse(sim,state,0,1).source,source)
+    wheel.airborne=!unloaded;wheel.load=unloaded?0:3000
+    for(let turn=1;turn<=turns;turn++){
+      wheel.spin=-direction*(turn+0.01)*2*Math.PI
+      assert.equal(drivingPulse(sim,state,period*(turn+0.01),1),null)
+    }
+    wheel.airborne=false;wheel.load=3000
+    wheel.spin=-direction*(turns+0.1)*2*Math.PI
+    const landing=drivingPulse(sim,state,period*(turns+0.1),1)
+    assert.notEqual(landing?.source,source,`${source} repeated an airborne rotation`)
+    wheel.spin=-direction*(turns+1)*2*Math.PI
+    assert.equal(drivingPulse(sim,state,(turns+1)*period,1)?.source,source)
+  }
+  console.log('48 unloaded or airborne wheel sequences skip missed damage pulses and retain the next full contact')
   for(const side of [-1,1])for(const direction of [-1,1])for(const tyre of [false,true]){
     const issue=tyre?{pressureLoss:0.84,leakRate:0.03}:{rimDamage:0.85}
     const wheel={...issue,side,spin:0,load:3000,staticLoad:3000,radius:0.35,rimSpeed:direction*(tyre?1.6:4)}
@@ -1090,6 +1110,36 @@ try{
   for(const mode of ['reset','pause','disconnect'])assert.deepEqual(await queuedCollision(mode,260),[],mode)
   console.log('Queued collisions expire from their physics step and clear on reset, pause or disconnect')
 
+  for(const first of [-1,1])for(const fast of [false,true])for(const secondAt of [30,108,145])for(const paused of [false,true]){
+    const sent=[]
+    let finish
+    pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+      if(!settings.duration)return Promise.resolve('complete')
+      sent.push(settings)
+      if(!fast&&sent.length===1)return new Promise(resolve=>{finish=resolve})
+      return Promise.resolve('complete')
+    },async reset(){}}
+    const sim={speed:20,clock:0,started:true,impact:0.4,car:{width:2},wheels:[],damage:{contact:{...hit(first,4,true,0),pose:{wallStation:-0.1,side:-1}}},path:paddedMonza}
+    now+=500;poll(()=>{});feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(sent[0].duration,146)
+    now+=secondAt;sim.clock=secondAt/1000;sim.impact=0.9;sim.damage.contact=hit(-first,9,true,sim.clock)
+    poll(()=>{});feedback(sim)
+    if(paused)keys.clearForPause()
+    now+=146-secondAt;sim.clock=0.146;sim.impact=0
+    finish?.('complete');await new Promise(resolve=>setImmediate(resolve))
+    poll(()=>{});feedback(sim)
+    now+=113;sim.clock=0.259;poll(()=>{});feedback(sim)
+    assert.equal(sent.length,1)
+    now++;sim.clock=0.260;poll(()=>{});feedback(sim)
+    assert.equal(sent.length,paused?1:2,`fast ${fast} second collision at ${secondAt} ms paused ${paused}`)
+    if(!paused){
+      assert.equal(sent[1].duration,110)
+      assert((sent[1].strongMagnitude-sent[1].weakMagnitude)*first>0)
+    }
+    await new Promise(resolve=>setImmediate(resolve))
+  }
+  console.log('24 successive wall-hit pairs preserve the second contact independently of motor acknowledgement timing')
+
   for(const mode of ['dual','single','trigger'])for(const delay of [16,60,120,121]){
     const sent=[]
     let decline
@@ -1217,6 +1267,49 @@ try{
     }
   }
   console.log('Directional steering retries discard reversed or interrupted loads across 80 driver delays')
+
+  for(const tyre of [false,true])for(const side of [-1,1])for(const sign of [-1,1])for(const restore of [false,true]){
+    for(const mode of ['steady','airborne','unloaded','reversed','stopped','disabled','repaired','removed','turned','unrelated']){
+      const sent=[]
+      let refuse
+      pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+        sent.push(['dual',settings.duration])
+        if(sent.length===1)return new Promise(resolve=>{refuse=resolve})
+        return Promise.resolve('complete')
+      },async pulse(level,duration){sent.push(['pulse',duration]);return true}}
+      const issue=tyre?{pressureLoss:0.84,leakRate:0.03}:{rimDamage:0.85}
+      const initial={...issue,side,spin:0,airborne:false,load:3000,staticLoad:3000,rimSpeed:sign*21,radius:0.35}
+      const wheel={...initial},wheels=[wheel]
+      if(mode==='unrelated')wheels.push({...initial,side:-side,load:100,rimDamage:0.36,rimSpeed:sign*(tyre?18:2),pressureLoss:tyre?0:0.18,leakRate:0.03})
+      const sim={clock:0,speed:sign*21,started:true,wheels,settings:{damage:true}}
+      now+=160;poll(()=>{});feedback(sim)
+      const duration=tyre?58:36
+      assert.deepEqual(sent,[['dual',duration]])
+      if(mode==='airborne')wheel.airborne=true
+      if(mode==='unloaded')wheel.load=0
+      if(mode==='reversed')wheel.rimSpeed*=-1
+      if(mode==='stopped')wheel.rimSpeed=0
+      if(mode==='disabled')sim.settings.damage=false
+      if(mode==='repaired')wheel.pressureLoss=wheel.rimDamage=0
+      if(mode==='removed')sim.wheels=[]
+      if(mode==='turned')wheel.spin=-sign*2*Math.PI
+      if(mode==='unrelated')wheels[1].airborne=true
+      now+=1000/60;sim.clock+=1/120
+      if(restore){
+        sampleRoadFeedback(sim,1/120)
+        Object.assign(wheel,initial);sim.wheels=wheels;sim.settings.damage=true;sim.clock+=1/120
+        poll(()=>{});feedback(sim)
+      }
+      refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
+      const valid=mode==='steady'||mode==='unrelated'
+      assert.equal(sent.length,valid?2:1,`tyre ${tyre} ${mode} restore ${restore}`)
+      if(valid)assert.deepEqual(sent[1],['pulse',duration+side*(tyre?12:10)])
+      now+=16;sim.clock+=0.016;sim.impact=0.8
+      poll(()=>{});feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+      assert.deepEqual(sent.at(-1),['dual',110])
+    }
+  }
+  console.log('160 damaged rim and deflating tyre retries respect rotation, contact and damage changes')
 
   if(process.argv.includes('--barriers')){
     const {Scene,Texture}=await import('three')

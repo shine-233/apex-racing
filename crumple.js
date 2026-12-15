@@ -1051,13 +1051,23 @@ function preservePanel(panel){
 export const mirrorSeverity=damage=>edge(damage,mirrorThreshold,.81)
 export const mirrorTurn=(angles,side,scale)=>angles.set(.023*scale,-side*.047*scale,0,'YXZ')
 
-function mountedMirrors(body){
+function mountedMirrors(body,driver){
   const stations={}
+  const edges={threshold:mirrorThreshold}
   for(const {geometry} of body.children)for(const part of geometry?.userData.mirrorParts??[]){
     if(part.trim||part.flex)continue
     const position=geometry.attributes.position
-    stations[Math.sign(position.getX(part.offset))]=-position.getZ(part.offset)
+    const side=Math.sign(position.getX(part.offset))
+    stations[side]=-position.getZ(part.offset)
+    if(!driver)continue
+    const bands=new Map()
+    for(let index=part.offset;index<part.offset+part.count;index++){
+      const band=Math.floor(position.getY(index)*500),prior=bands.get(band)
+      if(prior===undefined||side*position.getX(index)>side*position.getX(prior))bands.set(band,index)
+    }
+    edges[side]=Array.from(bands.values(),index=>new T.Vector3().fromBufferAttribute(position,index))
   }
+  if(driver)driver.mirrorEdges=edges
   return stations
 }
 
@@ -1135,7 +1145,7 @@ export function mirrorCracks(side,aspect,uv,pattern,shardCanvas){
     }
     if(shards){
       const angle=index*2.4+step*.77+(pattern?.angle??0),tilt=113-11*step
-      shards.fillStyle=`rgb(${Math.round(128+tilt*Math.cos(angle))},${Math.round(128+tilt*Math.sin(angle))},0)`
+      shards.fillStyle=`rgb(${Math.round(128+tilt*Math.cos(angle))},${Math.round(128+tilt*Math.sin(angle))},255)`
       shards.beginPath();shards.moveTo(...ray[step-1]);shards.lineTo(...point);shards.lineTo(...next)
       shards.lineTo(...rays[(index+1)%rays.length][step-1]);shards.fill()
     }
@@ -1143,6 +1153,10 @@ export function mirrorCracks(side,aspect,uv,pattern,shardCanvas){
   }
   const map=new T.CanvasTexture(canvas)
   map.userData.pattern=pattern
+  if(shards)map.userData.junctions=rays.map((ray,index)=>{
+    const [across,down]=ray[1+index%4]
+    return [(centerX+across-canvas.width*.5)/width,(canvas.height*.5-centerY-down)/height]
+  })
   map.colorSpace=T.SRGBColorSpace;map.anisotropy=8
   return map
 }
@@ -1157,12 +1171,26 @@ function exteriorCracks(panel,part,side,origin,frame,spec,pattern){
     point.fromArray(panel.position,start+vertex*3).sub(origin).applyQuaternion(frame)
     uv.setXY(vertex,.5+point.x/(2*spec.radiusX),.5+point.y/(2*spec.radiusY))
   }
-  const map=mirrorCracks(side,spec.radiusX/spec.radiusY,uv,pattern)
+  const canvas=document.createElement('canvas')
+  const map=mirrorCracks(side,spec.radiusX/spec.radiusY,uv,pattern,canvas)
   map.userData.owned=true
-  const material=new T.MeshBasicMaterial({map,transparent:true,side:T.DoubleSide,depthWrite:false,toneMapped:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
+  const normalMap=new T.CanvasTexture(canvas)
+  const material=new T.MeshStandardMaterial({map,normalMap,color:0xc8d9e4,metalness:.96,roughness:.125,transparent:true,side:T.DoubleSide,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
+  material.addEventListener('dispose',()=>normalMap.dispose())
+  material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+      vec4 fissure=texture2D(map,vMapUv);
+      vec4 shard=texture2D(normalMap,vNormalMapUv);
+      float cover=fissure.a+shard.a*(1.-fissure.a);
+      diffuseColor.a=opacity*cover;`).replace('#include <normal_fragment_maps>',`
+      vec2 tilt=(shard.rg-vec2(.502))*2.*normalScale*shard.a;
+      normal=normalize(tbn*vec3(tilt,1.));`).replace('#include <opaque_fragment>',`
+      outgoingLight=mix(outgoingLight,fissure.rgb,fissure.a/max(.0001,cover));
+      #include <opaque_fragment>`)
+  }
   material.forceSinglePass=true
   const mesh=new T.Mesh(geometry,material)
-  mesh.name='exterior-mirror-fracture';mesh.userData.side=side
+  mesh.name='exterior-mirror-fracture';mesh.userData.side=side;mesh.receiveShadow=true
   return mesh
 }
 
@@ -1199,6 +1227,7 @@ function deflectMirrors(originals,hits,body,fractures){
       fractures.set(side,mesh);body.add(mesh)
     }
     mesh.material.opacity=Math.sqrt(scale)
+    mesh.material.normalScale.setScalar(.048*mesh.material.opacity)
     mesh.visible=true
     mesh.geometry.attributes.position.needsUpdate=true
     mesh.geometry.attributes.normal.needsUpdate=true
@@ -1451,12 +1480,12 @@ function reorient(panel){
   if(panel.material.isMeshStandardMaterial)smoothPanel(panel)
 }
 
-export function deformation(body,car){
+export function deformation(body,car,driver){
   let signature=-1,glazing,tail,head,repairCache
   let locationChanged=false
   const originals=[],finishes=new Map(),intensity=new T.Vector4(0,0,0,0)
   const fractures=new Map()
-  const stations=mountedMirrors(body),mirrorHits={[-1]:0,1:0,pattern:{}}
+  const stations=mountedMirrors(body,driver),mirrorHits={[-1]:0,1:0,pattern:{}}
   let mirrorSource
   const centers=new T.Vector4(),secondary=new T.Vector4(),extra=new T.Vector4(0,0,0,0)
   const rise=new T.Vector4(0,0,0,0),nextRise=new T.Vector4(0,0,0,0)
@@ -2086,6 +2115,18 @@ export function deformation(body,car){
     panel.aliases=aliases
     panel.mapped=true
   }
+  function directMirrors(strikes,before=Infinity){
+    if(!strikes)return
+    for(const side of [-1,1]){
+      const strike=strikes[side]
+      if(!strike||strike.after>=before)continue
+      const load=strike.peakAfter>=before?strike.firstLoad:strike.load
+      if(load<=mirrorHits[side])continue
+      mirrorHits[side]=load
+      mirrorHits.pattern[side]??=mirrorPattern(stations[side],side,strike,strike.firstLoad??load)
+      locationChanged=true
+    }
+  }
   function dent(damage,sim,rival){
     const driver=rival||sim
     const replaced=damageSource&&driver?.damage===damage&&damageSource!==damage
@@ -2094,7 +2135,8 @@ export function deformation(body,car){
     else if(sim&&Number.isFinite(shakenAt)&&(sim.clock<shakenAt||shakeSerial!==driver.resetSerial))interruptContact()
     if(sampleClock>sim?.clock)sampleClock=null
     if(!finish&&rival&&(sim?.settings?.wet||moisture.clock!==null))rivalWater(sim,rival)
-    if(!damage?.total||sim?.settings?.damage===false){
+    const strikes=damage?.mirrorStrikes
+    if(!damage?.total&&!strikes||sim?.settings?.damage===false){
       if(originals.length)restore()
       advanceFilm(sim,rival,sim?.clock)
       intactLights(sim?.settings?.damage===false?null:sim,rival)
@@ -2102,20 +2144,27 @@ export function deformation(body,car){
     }
     const front=severity(damage.front),rear=severity(damage.rear),left=severity(damage.left),right=severity(damage.right)
     const key=damageBand(front)|(damageBand(rear)<<8)|(sideBand(left)<<16)|(sideBand(right)<<24)
-    if(!key){if(originals.length)restore();advanceFilm(sim,rival,sim?.clock);intactLights(sim,rival);return}
+    if(!key&&!strikes){if(originals.length)restore();advanceFilm(sim,rival,sim?.clock);intactLights(sim,rival);return}
+    const mirrorOnly=!key
+    if(originals.length&&(signature===0)!==mirrorOnly){
+      const pattern=mirrorHits.pattern
+      restore()
+      mirrorHits.pattern=pattern
+    }
     if(driver?.damage===damage)damageSource=damage
-    if(!panels.lamps&&body.userData.stopLens&&car.type!=='F'){
+    if(!mirrorOnly&&!panels.lamps&&body.userData.stopLens&&car.type!=='F'){
       panels.lamps={head:headLamps(body).lamps.map(lamp=>lamp.clone()),tail:tailLamps(body).lamps.map(lamp=>lamp.clone())}
     }
     let shared
     if(!originals.length)for(const mesh of body.children){
       if(!mesh.isMesh)continue
       const {geometry,material}=mesh
-      if(paintSurface(material)||material.userData.trimScuffs||material.userData.panelFilm){
+      if(mirrorOnly&&!geometry.userData.mirrorParts)continue
+      if(!mirrorOnly&&(paintSurface(material)||material.userData.trimScuffs||material.userData.panelFilm)){
         geometry.setAttribute('panelRest',geometry.attributes.position)
         if(!finishes.has(material))finishes.set(material,scuffs(material,panels,composite,rubs,donor,moisture))
       }
-      if(material.userData.panelFollower&&!finishes.has(material)){
+      if(!mirrorOnly&&material.userData.panelFollower&&!finishes.has(material)){
         if(!shared){
           shared=new Set()
           const root=body.parent?.isGroup?body.parent:body
@@ -2137,14 +2186,37 @@ export function deformation(body,car){
     if(priorContacts&&contact?.serial>(lastContact?.serial??0)+1){
       for(const previous of priorContacts){
         if(!previous.total||previous.contact.serial<=(lastContact?.serial??0)||previous.contact.serial>=contact.serial)continue
+        directMirrors(strikes,previous.contact.serial)
         if(rememberContact(sim,rival,previous.contact,severity(previous.front),severity(previous.rear),severity(previous.left),severity(previous.right)))glassChanged=true
       }
     }
+    if(contact)directMirrors(strikes,contact.serial)
     if(rememberContact(sim,rival,contact,front,rear,left,right))glassChanged=true
+    directMirrors(strikes)
     if(!rival&&stations[1]!==undefined&&mirrorSource!==damage&&Object.isExtensible(damage)){
       if(mirrorSource)delete mirrorSource.mirrorHits
       Object.defineProperty(damage,'mirrorHits',{value:mirrorHits,configurable:true})
       mirrorSource=damage
+    }
+    if(mirrorOnly){
+      advanceFilm(sim,rival,sim?.clock)
+      intactLights(sim,rival)
+      if(signature===0&&!locationChanged)return
+      signature=0;locationChanged=false
+      for(const panel of originals){
+        const {geometry,position,normal}=panel
+        if(geometry.attributes.position.array===position)continue
+        for(const {offset,count} of geometry.userData.mirrorParts){
+          const start=offset*3,end=start+count*3
+          geometry.attributes.position.array.set(position.subarray(start,end),start)
+          geometry.attributes.normal.array.set(normal.subarray(start,end),start)
+        }
+      }
+      const mirrors=deflectMirrors(originals,mirrorHits,body,fractures)
+      for(const panel of originals){
+        reorient(panel);orientMirrors(panel,mirrors);updateBuffers(panel)
+      }
+      return
     }
     loosenedPanels(sim,rival,damage)
     if(sim&&rubbedAt<sim.clock)wallMarks(sim,rival)

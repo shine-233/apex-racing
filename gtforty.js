@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,lampGlass,coveredProjector,classicTail} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,lampGlass,coveredProjector,classicTail} from './coachkit.js'
 
 const body=[
   [-2.034,0.719,0.396,0.501,0.066],[-1.937,0.778,0.45,0.57,0.08],[-1.761,0.83,0.473,0.663,0.067],
@@ -66,15 +66,12 @@ export function gtforty(config){
   const rear=(along,ratio,push=0)=>face(1,(along*2-1)*0.953,0.298+ratio*0.441,0.011+push)
   duct(rear,47,13,grate,0.012)
   trim(black,0.015,along=>rear(along,0.392,0.014),51)
-  const hood=(along,ratio)=>cap(along<0.5?-1:1,-1.83+ratio*0.439,Math.abs(2*along-1)*(0.442-0.069*ratio),0.007)
-  grid(inlet,47,16,hood);border(paint,0.008,hood,43,15)
-  for(let fin=1;fin<7;fin++)trim(grate,0.008,along=>hood(along,fin/7),34)
-  trim(paint,0.018,ratio=>hood(0.5,ratio),23)
+  for(const side of [-1,1])classicLouvers(kit,config,side)
   const wing=(along,ratio)=>{
     const across=2*along-1,point=cap(across<0?-1:1,tail-0.077+0.077*ratio,Math.abs(across)*0.947,ratio*0.052+0.004)
     return point
   }
-  grid(paint,62,9,wing);trim(paint,0.009,along=>wing(along,1),58)
+  classicSpoiler(kit,config,wing,.052,62,9)
   raceRoundel(kit,config,ivory,gasket)
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.008:0)
@@ -104,14 +101,25 @@ export function gtforty(config){
     }
     if(!low)for(const edge of [0,1])for(let rivet=0;rivet<5;rivet++)oval(silver,lamp(edge,rivet/4,0.008),[0.005,0.005,0.005])
     const fog=(around,ratio,push=0)=>face(-1,side*(0.769+0.11*ratio*Math.cos(around*2*Math.PI)),0.233+0.077*ratio*Math.sin(around*2*Math.PI),0.012+push)
-    kit.headlamp(fog,white,true)
-    oval(amber,face(-1,side*0.811,0.379,0.023),[0.063,0.019,0.017])
+    const first=config.parent.children.length
+    kit.headlamp(fog,white,true,low?.024:.018)
+    const [base,collar,...optics]=config.parent.children.slice(first)
+    base.name='gt40-fog-base'
+    collar.name='gt40-fog-collar'
+    for(const optic of optics)optic.name='gt40-fog-optic'
+    const windowCover=(around,ratio)=>fog(around,ratio*.935,.016+.014*(1-ratio**4))
+    grid(lampPane,54,12,windowCover).name='gt40-fog-pane'
+    grid(silver,54,5,(around,ratio)=>fog(around,.935+.065*ratio,.016*(1-ratio)+.003*wave(ratio))).name='gt40-fog-ring'
+    if(!low){
+      trim(gasket,.0038,around=>fog(around,1.083,-.007),50)
+      for(let bolt=0;bolt<4;bolt++)oval(grate,fog((bolt+.5)/4,.982,.007),[.0032,.0032,.0032])
+    }
+    classicMarker(kit,config,side,amber,.811,.379,.087,.019)
     const taillamp=(around,ratio,push=0)=>face(1,side*(0.772+0.12*ratio*Math.cos(2*Math.PI*around)),0.603+0.099*ratio*Math.sin(2*Math.PI*around),0.043+push)
     classicTail(kit,config,taillamp,black,amber,.043,.007)
     outlet(face(1,side*0.103,0.539,0.104),0.068,0.064,silver,null,.151)
     const deck=(along,ratio)=>cap(side,1.407+along*0.419,0.243+ratio*0.396,0.007)
-    grid(inlet,27,12,deck);border(carbon,0.008,deck)
-    for(let fin=1;fin<10;fin++)trim(grate,0.009,ratio=>deck(fin/10,ratio),19)
+    hoodLouvers(kit,{name:'engine',low,surface:deck,count:9,height:.015,finish:grate,frame:carbon,rim:silver,gauge:.007})
     const stripe=(along,ratio)=>cap(side,mix(nose,-0.964,along),0.024+ratio*0.153,0.003)
     grid(ivory,46,6,stripe)
     grid(ivory,29,5,(along,ratio)=>roof(side,mix(-0.281,0.411,along),0.034+ratio*0.248,0.003))

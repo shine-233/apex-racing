@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,ovalMirror,lampGlass,coveredProjector,classicTail} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,ovalMirror,lampGlass,coveredProjector,classicTail} from './coachkit.js'
 
 const shell=[
   [-2.047,0.654,0.362,0.424,0.092],[-1.981,0.729,0.417,0.514,0.094],[-1.819,0.82,0.452,0.618,0.098],
@@ -75,16 +75,14 @@ export function maranello(config){
     }
   }
   classicGrille(kit,config,grille,paint,16,1,.017,upright)
-  const radiator=(along,ratio)=>cap(along<0.5?-1:1,-1.848+ratio*0.291,Math.abs(2*along-1)*(0.378-0.027*ratio),0.007)
   raceRoundel(kit,config,enamel,gasket)
-  grid(inlet,42,19,radiator);border(paint,0.008,radiator,39,14)
-  for(let bar=1;bar<=5;bar++)trim(grate,0.009,along=>radiator(along,bar/6),37)
+  classicLouvers(kit,config,1)
   const tailMesh=(along,ratio,push=0)=>face(1,(2*along-1)*(0.911+0.037*wave(ratio)),0.292+0.391*ratio+0.024*wave(along),0.012+push)
   duct(tailMesh,48,12,paint,0.014)
   const lip=(along,ratio)=>cap(along<0.5?-1:1,tail-0.122+0.122*ratio,Math.abs(2*along-1)*0.921,0.005+0.046*ratio**2)
-  grid(paint,62,9,lip);trim(paint,0.011,along=>lip(along,1),54)
-  const engine=(along,ratio)=>cap(ratio<0.5?-1:1,1.453+along*0.405,Math.abs(2*ratio-1)*0.367,0.012)
-  grid(inlet,29,21,engine);border(paint,0.009,engine,29,22)
+  classicSpoiler(kit,config,lip,.046,62,9)
+  const engine=(along,ratio)=>cap(along<0.5?-1:1,1.453+ratio*0.405,Math.abs(2*along-1)*0.367,0.008)
+  hoodLouvers(kit,{name:'engine',low,surface:engine,count:18,height:.013,finish:grate,frame:paint,rim:gasket,gauge:.008})
   for(const side of [-1,1]){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.009:0)+push)
     grid(glass,59,28,window);border(gasket,0.01,window,49,24)
@@ -116,7 +114,7 @@ export function maranello(config){
     }
     if(!low)for(let screw=0;screw<11;screw++)oval(silver,light(screw/11,0.958,0.006),[0.006,0.006,0.006])
     trim(black,0.003,along=>cap(side,mix(nose,-1.007,along),0.469+0.044*along,0.003),31)
-    oval(amber,face(-1,side*0.823,0.269,0.024),[0.046,0.028,0.029])
+    classicMarker(kit,config,side,amber,.823,.269,.072,.028)
     const scoop=(along,ratio,push=0)=>wall(side,mix(0.226+0.294*ratio,0.769-0.077*ratio,along),0.183+0.281*ratio+0.042*along,0.011+push)
     grid(inlet,37,18,scoop);border(paint,0.012,scoop,34,18)
     trim(paint,0.023,ratio=>scoop(0.992,ratio,0.013),19)
@@ -132,7 +130,6 @@ export function maranello(config){
         intakeTrumpet(kit,config,trumpet,.767-.012*index,.659)
       }
     }
-    for(let slat=0;slat<9;slat++)trim(grate,0.009,along=>engine(along,0.5+side*(slat+0.5)/18),23)
     for(let row=0;row<3;row++)trim(inlet,0.012,ratio=>cap(side,1.628+0.075*row,0.647+0.252*ratio,0.004),21)
     const lamp=(around,ratio,push=0)=>face(1,side*(0.802+0.093*ratio*Math.cos(2*Math.PI*around)),0.551+0.072*ratio*Math.sin(2*Math.PI*around),0.032+push)
     classicTail(kit,config,lamp,ruby,red,.032,.009)

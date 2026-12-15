@@ -2187,10 +2187,17 @@ async function diagnostics(){
       const fit=await page.evaluate(()=>{
         const panel=document.querySelector('#dialog')
         const choices=[...document.querySelectorAll('#bindings .mappingRow select')]
-        return {overflow:panel.scrollWidth-panel.clientWidth,width:Math.min(...choices.map(item=>item.clientWidth)),height:Math.min(...choices.map(item=>item.offsetHeight))}
+        const pulse=document.querySelector('#pulseType'),preview=document.querySelector('#pulsePreview')
+        const context=document.createElement('canvas').getContext('2d')
+        context.font=getComputedStyle(pulse).font
+        const longest=Math.max(...Array.from(pulse.options,item=>context.measureText(item.textContent).width))
+        return {overflow:panel.scrollWidth-panel.clientWidth,width:Math.min(...choices.map(item=>item.clientWidth)),height:Math.min(...choices.map(item=>item.offsetHeight)),
+          pulseWidth:pulse.clientWidth,longest,pressSize:Math.min(preview.offsetHeight,preview.offsetWidth,pulse.offsetHeight)}
       })
       assert.equal(fit.overflow,0)
       assert(fit.width>=150&&Number.isFinite(fit.width),`${width}px, map width ${fit.width}px`)
+      assert(fit.pulseWidth>=fit.longest+36,`${width}px, preview width ${fit.pulseWidth}px for ${fit.longest}px label`)
+      assert(fit.pressSize>=44,`${width}px, preview target ${fit.pressSize}px`)
       if(width<460)assert(fit.height>=44)
     }
     const gain=page.locator('[aria-label="驾驶振动强度"]')
@@ -2499,11 +2506,16 @@ async function diagnostics(){
       return page.evaluate(()=>window.triggerCommands.at(-1))
     }
     const previews=await page.locator('#pulseType option').evaluateAll(options=>options.map(option=>option.value))
+    assert.deepEqual(await page.locator('#pulseType optgroup').evaluateAll(groups=>groups.map(group=>[group.label,group.children.length])),[
+      ['路面',8],['转向与悬架',8],['加速与制动',10],['抓地与侧滑',5],['轮胎与轮圈',12],['擦碰与撞击',5]
+    ])
     assert.deepEqual(previews,[
-      '路肩','草地','缓冲区','换挡','轮圈受损','悬架触底','ABS','牵引力控制','抱死','滑移','水膜','擦墙','碰撞',
-      '胎面磨平','胎面泥沙','轮胎失压','轮圈冲击',...wheelPulses.map(([name])=>name),'制动盘水膜','制动热衰减','倒车牵引力控制',
-      '坡底增载','坡顶卸载','转向回正','向左跑偏','向右跑偏','左侧碰撞','右侧碰撞','缓冲墙碰撞','DRS 就绪','方向盘打满','植草砖',
-      '砂石','稳定辅助减压','起步空转','恢复抓地','车轮落地','前轮侧滑','后轮侧滑'
+      '路肩','左路肩','右路肩','草地','植草砖','砂石','缓冲区','水膜',
+      '转向回正','方向盘打满','向左跑偏','向右跑偏','悬架触底','车轮落地','坡底增载','坡顶卸载',
+      '换挡','DRS 就绪','起步空转','牵引力控制','倒车牵引力控制','ABS','抱死','稳定辅助减压','制动盘水膜','制动热衰减',
+      '滑移','前轮侧滑','后轮侧滑','恢复抓地','胎面泥沙',
+      ...['轮圈冲击','轮圈受损','轮胎失压','胎面磨平'].flatMap(name=>[name,'左'+name,'右'+name]),
+      '擦墙','碰撞','左侧碰撞','右侧碰撞','缓冲墙碰撞'
     ])
     for(const source of previews){
       const count=await page.evaluate(()=>window.triggerCommands.length)
@@ -2610,11 +2622,15 @@ async function diagnostics(){
     await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('A0 0.400…0.400'))
     await page.evaluate(()=>{window.secondPad.connected=false});await input({})
     assert.equal(await read('输入设备'),'-2');assert.equal(await text('#outsteer'),'0%')
+    assert.equal(await page.inputValue('#pulseType'),'ABS')
+    assert(await page.locator('#pulsePreview').isDisabled())
     assert.match(await text('#live'),/等待所选手柄重连/)
     assert.match(await text('#sensorSnapshot'),/断开前.*接口 2/)
     assert.match(await text('#sensorSnapshot'),/A0 0.400…0.400/)
     await page.evaluate(()=>{window.secondPad.index=3;window.secondPad.axes[0]=-0.2;window.secondPad.connected=true});await input({})
     assert.equal(await read('输入设备'),'3');assert.equal(await read('手刹'),'b11')
+    assert.equal(await page.inputValue('#pulseType'),'ABS')
+    assert(await page.locator('#pulsePreview').isEnabled())
     await page.waitForFunction(()=>document.querySelector('#diagnostics').textContent.includes('A0 -0.200…-0.200'))
     assert.match(await text('#sensorSnapshot'),/A0 0.400…0.400/)
     assert.match(await text('#sensorSnapshot'),/最近完成的振动请求为ABS/)

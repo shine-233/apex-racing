@@ -1647,7 +1647,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     qWorld.setFromAxisAngle(axis,-point.yaw)
     if(rotY||rotZ||rotX)qWorld.multiply(qLocal.setFromEuler(new T.Euler(rotX,rotY,rotZ,'YXZ')))
     matrix.compose(pos,qWorld,scale.set(width,up,depth))
-    if(point.ramp&&(geo===box||geo.type==='PlaneGeometry')){
+    if(point.ramp&&(geo===box||geo.type==='PlaneGeometry'||geo.name==='monza-balcony')){
       const basis=matrix.elements
       for(let column=0;column<12;column+=4)basis[column+1]+=point.grade*(point.rz*basis[column]-point.rx*basis[column+2])
     }
@@ -1817,14 +1817,19 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   }
   light=new T.MeshBasicMaterial({map:lensMap,color:0xff7f61,toneMapped:false})
   halo=new T.MeshBasicMaterial({map:lensBloom,transparent:true,depthWrite:false,blending:T.AdditiveBlending,toneMapped:false})
-  const disc=new T.CircleGeometry(0.225,24),rim=new T.RingGeometry(0.228,0.255,24)
+  const disc=new T.CircleGeometry(0.225,24),rim=new T.RingGeometry(monza?.224:.228,monza?.263:.255,24)
   const visor=new T.CylinderGeometry(0.26,0.26,0.27,18,1,true,Math.PI/2,Math.PI)
-  if(monza){disc.name='monza-start-lights';visor.name='monza-start-visors'}
+  const collar=monza?new T.CylinderGeometry(.26,.26,.022,24,1,true):null
+  if(monza){
+    disc.name='monza-start-lights';visor.name='monza-start-visors'
+    rim.name='monza-start-rims';collar.name='monza-start-collars'
+  }
   const housing=new T.MeshLambertMaterial({side:T.DoubleSide})
   const closeLamps=settings.quality>.8
   const optic=closeLamps?new T.SphereGeometry(1,24,7,0,2*Math.PI,0,Math.PI/2):null
   const polycarbonate=closeLamps?new T.MeshStandardMaterial({transparent:true,opacity:.16,roughness:settings.wet?.13:.22,metalness:.14,envMapIntensity:1.13,depthWrite:false}):null
   const aluminum=closeLamps?new T.MeshStandardMaterial({roughness:.32,metalness:.71,envMapIntensity:.89}):housing
+  const lampMount=monza?{...gantry,grade:0}:gantry
   block(gantry,0,6.19,-0.05,4.91,0.41,0.37,0x20252b)
   for(const side of [-1,1]){
     block(gantry,side*2.34,6.26,-0.024,0.13,1.14,0.35,steel)
@@ -1836,11 +1841,15 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     block(gantry,east,6.06,-0.18,0.733,1.46,0.73,0x111a21,0,0,true)
     block(gantry,east,6.08,-0.556,0.682,1.364,0.05,0x20252a)
     for(const level of [5.73,6.38]){
-      piece(disc,light,gantry,east,level,-0.596,1,1,1,0xffffff)
-      piece(rim,aluminum,gantry,east,level,-0.594,1,1,1,0x65717b)
-      if(closeLamps)piece(optic,polycarbonate,gantry,east,level,-.599,.226,.053,.226,0xd9e4e9,0,0,Math.PI/2)
-      piece(visor,housing,gantry,east,level,-0.723,1,1,1,0x151b22,0,0,Math.PI/2)
-      piece(quad,halo,gantry,east,level,-0.873,1.21,1.21,1,0xffffff)
+      piece(disc,light,lampMount,east,level,-0.596,1,1,1,0xffffff)
+      piece(rim,aluminum,lampMount,east,level,monza?-.597:-.594,1,1,1,0x65717b)
+      if(monza){
+        piece(collar,housing,lampMount,east,level,-.586,1,1,1,0x121922,0,0,Math.PI/2)
+        block(gantry,east,level,.324,.089,.074,.148,steel)
+      }
+      if(closeLamps)piece(optic,polycarbonate,lampMount,east,level,-.599,.226,.053,.226,0xd9e4e9,0,0,Math.PI/2)
+      piece(visor,housing,lampMount,east,level,monza?-.732:-.723,1,1,1,0x151b22,0,0,Math.PI/2)
+      piece(quad,halo,lampMount,east,level,-0.873,1.21,1.21,1,0xffffff)
       for(const side of [-1,1])for(const corner of [-1,1])piece(gantryPipe,structure,gantry,east+side*.287,level+corner*.252,-.579,.042,.062,.042,steel,0,0,Math.PI/2)
       block(gantry,east,level,.224,.53,.45,.105,shadow)
       for(let slot=-3;slot<=3;slot++)block(gantry,east,level+slot*.051,.288,.38,.025,.046,0x151b22)
@@ -1851,7 +1860,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       block(gantry,east,5.78,.442,.18,.114,.122,0x1a2329)
       for(const shift of [-.19,.19]){
         piece(gantryPipe,structure,gantry,east+shift,6.29,.342,.029,.83,.029,0x191b20)
-        for(const clamp of [5.96,6.46])block(gantry,east+shift,clamp,.337,.06,.047,.11,steel)
+        for(const clamp of [5.96,6.46])block(gantry,east+shift,clamp,monza?.298:.337,.06,.047,monza?.102:.11,steel)
       }
     }
     for(const side of [-1,1])block(gantry,east+side*.286,6.52,.27,.073,.64,.105,grey)
@@ -4544,7 +4553,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   for(const batch of distantBatches)if(batch.grandstand!==null){
     const {center,radius}=grandstands.get(batch.grandstand)
     batch.east=center.x;batch.south=center.z
-    const reach=monza?scene.fog.density>.003?483:628:scene.fog.density>.003?587:1050
+    const reach=batch.grandstand==='monza-start-flags'?128:monza?scene.fog.density>.003?483:628:scene.fog.density>.003?587:1050
     batch.limit=(reach+radius)**2
     batch.fineLimit=(radius+229)**2
     batch.fastenerLimit=(radius+103)**2

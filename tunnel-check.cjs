@@ -101,6 +101,24 @@ function prepare(){
     for(let index=0;index<pixels.length;index+=4)if(pixels[index+2])lit++
     return {lit,rain:rain()?.geometry.instanceCount??0,error:context.getError()}
   }
+  function roll(wheel,speed){
+    wheel.hubSpeed=wheel.rimSpeed=wheel.rollingSpeed=speed
+    wheel.rotationRate=speed/wheel.radius
+  }
+  function sparkStats(sparks){
+    const {radiant,tint,timing,speed}=sparks.attributes
+    let count=0,hot=0,rebounds=0,duration=0,brightness=0
+    for(let index=0;index<sparks.instanceCount;index++){
+      if(!radiant.getX(index))continue
+      count++
+      const opacity=tint.getW(index)
+      if(opacity>.8)hot++
+      brightness=Math.max(brightness,opacity)
+      duration=Math.max(duration,timing.getY(index))
+      if(speed.getW(index)<0)rebounds++
+    }
+    return {count,hot,rebounds,duration,brightness}
+  }
   function status(){
     analyser.getFloatTimeDomainData(probe)
     let power=0
@@ -640,9 +658,17 @@ function prepare(){
       original.burst=(...args)=>events.push(args)
       function sample(paddle,speed){
         events.length=0;driver.speed=speed;driver.clock+=.31
+        for(const wheel of driver.wheels)roll(wheel,speed)
         powertrain(driver,.31,driver.throttle,false,paddle)
         sound(driver,true)
-        return {gear:driver.gear,pitch:original.targets.get(original.transmission.frequency),duration:events[0]?.[2],blip:original.blip>driver.clock}
+        const duration=events.find(([frequency])=>frequency>=240&&frequency<=523)?.[2]
+        const blip=original.blip>driver.clock
+        if(driver.shift){
+          driver.clock+=driver.shift
+          powertrain(driver,driver.shift,driver.throttle,false,null)
+          sound(driver,true)
+        }
+        return {gear:driver.gear,pitch:original.targets.get(original.transmission.frequency),duration,blip}
       }
       try{
         const low=sample(null,first*.72),high=sample(1,first*.72)
@@ -688,18 +714,16 @@ function prepare(){
     const driver=new Drive(path,cars.find(car=>car.id===48),{...settings,wet:false})
     Object.assign(driver,{speed:28,started:true,brake:0.6,rev:0.45})
     const brakes=driver.setup.brakes
-    function roll(wheel,speed){
-      wheel.hubSpeed=wheel.rimSpeed=wheel.rollingSpeed=speed
-      wheel.rotationRate=speed/wheel.radius
-    }
     for(const wheel of driver.wheels)roll(wheel,driver.speed)
     function frame(index,hot,regen){
       driver.energy.regenKW=regen
+      driver.energy.driveKW=regen?0:40
       for(const wheel of driver.wheels)wheel.brakeHeat=0
       if(index>=0)Object.assign(driver.wheels[index],{brakeHeat:56000,brakeTemp:hot?brakes.fade+brakes.range:80})
       driver.clock+=0.05;sound(driver,true)
       const target=param=>original.targets.get(param)
-      return {pan:target(original.brakes.balance),noise:target(original.brakes.gain),pitch:target(original.brakes.cutoff),motor:target(original.motor.gain),whine:target(original.inverter.frequency)}
+      const axle=index>=2?original.rearBrakes:original.brakes
+      return {pan:target(axle.balance),noise:target(axle.gain),pitch:target(axle.cutoff),motor:target(original.motor.gain),whine:target(original.inverter.frequency)}
     }
     const charging=frame(-1,false,130),left=frame(0,false,0),right=frame(3,true,0)
     for(const car of cars.filter(car=>!car.cyl)){
@@ -785,7 +809,9 @@ function prepare(){
     driver.locate();driver.clock+=0.02
     camera.position.set(driver.x,driver.y+2,driver.z)
     driver.speed=0;driver.lat=0;driver.yawRate=0
-    particles.update(driver,camera,0.02)
+    if(wet)for(const wheel of driver.wheels)wheel.water=4
+    driver.speed=34;particles.update(driver,camera,0.02);driver.speed=0
+    if(wet)for(const wheel of driver.wheels)wheel.water=0
     const emit=original.burst,pans=[]
     original.burst=function(...args){pans.push(args[4]);return emit.apply(this,args)}
     try{sound(driver,true)}finally{original.burst=emit}
@@ -793,20 +819,22 @@ function prepare(){
     const origin=spark.attributes.origin
     const lateral=(origin.getX(0)-driver.x)*Math.cos(driver.yaw)+(origin.getZ(0)-driver.z)*Math.sin(driver.yaw)
     const forward=(origin.getX(0)-driver.x)*Math.sin(driver.yaw)-(origin.getZ(0)-driver.z)*Math.cos(driver.yaw)
-    const contactError=Math.hypot(forward-driver.damage.contact.forward,lateral-driver.damage.contact.right)
+    const contactError=Math.hypot(forward-driver.damage.contact.forward-.01*side*Math.sin(driver.yaw-road.yaw),lateral-driver.damage.contact.right-.01*side*Math.cos(driver.yaw-road.yaw))
     const count=spark.instanceCount,bursts=original.bursts.size,impact=driver.impact
     let rebounds=0,outward=0
     for(let index=0;index<count;index++){
+      if(wet&&!spark.attributes.radiant.getX(index))continue
       const contact=-spark.attributes.speed.getW(index)
-      if(contact>0&&spark.attributes.timing.getY(index)>contact&&spark.attributes.timing.getZ(index)<0)rebounds++
+      if(contact>0&&spark.attributes.timing.getY(index)>contact)rebounds++
       const normal=spark.attributes.speed.getX(index)*road.rx+spark.attributes.speed.getZ(index)*road.rz
       if(normal*side>0.001)outward++
     }
+    const sparks=sparkStats(spark)
     driver.impact=0;driver.speed=0
-    for(let frame=0;frame<5;frame++){driver.clock+=0.15;particles.update(driver,camera,0.15)}
+    for(let frame=0;frame<12;frame++){driver.clock+=0.15;particles.update(driver,camera,0.15)}
     const expired=spark.instanceCount===0
     particles.dispose();sound(null,false)
-    return {impact,damage:driver.damage.total,lateral,contactError,count,rebounds,outward,expired,pans,bursts,clean:!original.bursts.size&&!testScene.children.length}
+    return {impact,damage:driver.damage.total,lateral,contactError,count,sparks,rebounds,outward,expired,pans,bursts,clean:!original.bursts.size&&!testScene.children.length}
   }
   function rivalCrash(wet,side,damage=true){
     const track=route(tracks.find(track=>track.id==='IT'))
@@ -817,25 +845,31 @@ function prepare(){
     driver.rivals.forEach((car,index)=>Object.assign(car,{distance:122+index*15,side:0}))
     Object.assign(one,{distance:13,speed:34,side:side*3.6})
     Object.assign(two,{distance:13+driver.car.length,speed:4,side:side*3.6})
+    for(const rival of driver.rivals)Object.assign(rival.road,track.get(Math.round(rival.distance/track.step)))
     camera.position.set(driver.x,driver.y+2,driver.z)
     particles.update(driver,camera,0);sound(driver,true)
     driver.updateOpponents(0.02)
     Object.assign(distant.damage,{front:0.8,total:0.8})
     for(const rival of driver.rivals)rival.speed=0
     const emit=original.burst,hits=[]
-    original.burst=function(...args){hits.push([args[3],args[4]]);return emit.apply(this,args)}
+    original.burst=function(...args){if(args[5])hits.push([args[3],args[4]]);return emit.apply(this,args)}
     const spark=testScene.children.find(mesh=>mesh.geometry.attributes.tint).geometry
     function frame(){driver.clock+=0.02;particles.update(driver,camera,0.02);sound(driver,true)}
-    let count,repeated
+    let count,repeated,sparks
     try{
-      frame();count=spark.instanceCount
+      if(wet)for(const rival of [one,two]){
+        rival.speed=36
+        for(const wheel of rival.wheels)wheel.water=4
+      }
+      frame();count=spark.instanceCount;sparks=sparkStats(spark)
       distant.distance=21
       Object.assign(distant.road,track.get(Math.round(distant.distance/track.step)))
-      frame();repeated=spark.instanceCount!==count
+      const layers=hits.length
+      frame();repeated=hits.length!==layers||sparkStats(spark).count!==sparks.count
     }finally{original.burst=emit}
     particles.dispose();sound(null,false)
     return {nose:one.damage.front,tail:two.damage.rear,forward:one.damage.contact?.forward,rearward:two.damage.contact?.forward,
-      count,hits,repeated,clean:!testScene.children.length&&!original.bursts.size}
+      count,sparks,hits,repeated,paired:one.damage.contact?.pairId>0&&one.damage.contact.pairId===two.damage.contact?.pairId,clean:!testScene.children.length&&!original.bursts.size}
   }
   function plankSparks(){
     const path=route(tracks.find(track=>track.id==='IT'))
@@ -844,21 +878,24 @@ function prepare(){
       const driver=new Drive(path,cars.find(car=>car.id===id),options)
       const scene=new THREE.Scene(),particles=effects(scene,path,options)
       const sparks=scene.children.find(mesh=>mesh.geometry.attributes.radiant).geometry
-      Object.assign(driver,{speed,started:true})
+      Object.assign(driver,{speed,started:true,heave:-driver.setup.travel*compression,pitch:.006*compression})
       for(const wheel of driver.wheels){
         wheel.compression=driver.setup.travel*compression
+        if(wet)wheel.water=1.2
         if(airborne&&!wheel.front)wheel.load=0
       }
       camera.position.set(driver.x,driver.y+2,driver.z)
-      driver.clock+=.12;particles.update(driver,camera,.12);sound(driver,true)
+      for(let index=0;index<12;index++){
+        driver.clock+=.01;particles.update(driver,camera,.01);sound(driver,true)
+      }
       const gain=original.plank?original.targets.get(original.plank.gain):0
-      let count=0
-      for(let index=0;index<sparks.instanceCount;index++)count+=sparks.attributes.radiant.getX(index)
+      const stats=sparkStats(sparks)
+      driver.heave=0
       for(const wheel of driver.wheels)wheel.compression=0
       driver.clock+=.26;sound(driver,true)
       const released=!original.plank
       particles.dispose();sound(null,false)
-      return {gain,count,released}
+      return {gain,...stats,released}
     }
     return {hot:frame(1,84,1),wet:frame(1,84,1,true),air:frame(1,84,1,false,true),
       slow:frame(1,38,1),sprung:frame(1,84,.35),classic:frame(5,84,1),road:frame(33,84,1)}
@@ -876,7 +913,7 @@ function prepare(){
       frame()
       const silent=!hits.length
       front.load=front.staticLoad;frame();frame()
-      front.stop=0;frame();front.stop=0.89;frame()
+      front.stop=0;front.compression=0;frame();front.stop=0.89;front.compression=.05;frame()
       const held=hits.length
       Object.assign(rear,{stop:.8,compression:.06,velocity:.64})
       frame();frame();frame()
@@ -1007,19 +1044,22 @@ function prepare(){
     frame(0)
     const idle=!original.body.scrape
     driver.speed=reverse?-38:38
-    frame(0.12)
+    if(wet)for(const wheel of driver.wheels)wheel.water=4
+    for(let index=0;index<12;index++)frame(.01)
     const {origin,speed}=spray.attributes
     const count=spray.instanceCount,voice=original.body.scrape
     const pan=original.targets.get(voice.balance),gain=original.targets.get(voice.gain)
-    const along=speed.getX(0)*wall.rz-speed.getZ(0)*wall.rx
-    const offset=(origin.getX(0)-driver.x)*wall.rx+(origin.getZ(0)-driver.z)*wall.rz
+    const first=spray.attributes.radiant.array.findIndex(value=>value>0)
+    const along=speed.getX(first)*wall.rz-speed.getZ(first)*wall.rx
+    const offset=(origin.getX(first)-driver.x)*wall.rx+(origin.getZ(first)-driver.z)*wall.rz
+    const sparks=sparkStats(spray)
     driver.side=0
     frame(0.02)
     const fading=original.targets.get(voice.gain)===0
     frame(0.3)
     const released=!original.body.scrape
     particles.dispose();sound(null,false)
-    return {idle,count,pan,gain,along,offset,fading,released}
+    return {idle,count,sparks,pan,gain,along,offset,fading,released}
   }
   function rivalSpray(){
     const track=route(tracks.find(track=>track.id==='IT'))
@@ -1039,8 +1079,8 @@ function prepare(){
       for(let frame=0;frame<24;frame++){
         driver.clock+=0.025
         particles.update(driver,camera,0.025)
+        sound(driver,true)
       }
-      sound(driver,true)
       const spray=scene.children.find(mesh=>mesh.geometry.attributes.tint).geometry
       let steam=0,droplets=0
       for(let index=0;index<spray.instanceCount;index++){
@@ -1048,7 +1088,8 @@ function prepare(){
         if(size>0.2&&size<0.4)steam++
         if(size<.05)droplets++
       }
-      results.push({count:spray.instanceCount,steam,droplets,gain:original.targets.get(original.opponents[0].wake.gain)})
+      const voice=original.opponents[0].spray
+      results.push({count:spray.instanceCount,steam,droplets,gain:voice?original.targets.get(voice.gain):0})
       particles.dispose()
     }
     sound(null,false)
@@ -1614,7 +1655,7 @@ function prepare(){
     Object.assign(driver,{started:true,speed:32})
     wheel.rimDamage=.76
     function frame(speed,load=1,hydro=0){
-      Object.assign(wheel,{rimSpeed:speed,load:load*wheel.staticLoad,hydro})
+      Object.assign(wheel,{rimSpeed:speed,rotationRate:speed/wheel.radius,load:load*wheel.staticLoad,hydro})
       driver.clock+=.062;sound(driver,true)
       const voice=original.rims[3],target=param=>original.targets.get(param)
       return voice?{pan:target(voice.balance)??voice.balance?.value,gain:target(voice.gain),pitch:target(voice.frequency)}:null
@@ -1783,6 +1824,7 @@ function prepare(){
       const start=frame(0),sweep=frame(.2,-3),flip=frame(.5,3),back=frame(.62),park=frame(0)
       driver.settings.cam=0
       const exterior=frame(.25),tunnel=frame(.55,0,1695)
+      frame(.66,0,1695)
       return {start,sweep,flip,back,park,exterior,tunnel,events,clean:!original.wiper}
     }finally{original.burst=emit;sound(null,false)}
   }
@@ -1848,11 +1890,13 @@ async function check(){
     const engines=await page.evaluate(()=>{
       const {Drive,cars,tracks,route}=window.modules
       const path=route(tracks.find(track=>track.id==='IT'))
-      const totals={cars:0,samples:0,shifts:0,boosted:0}
+      const totals={cars:0,samples:0,shifts:0,boosted:0,electric:0,hybrid:0,twoSpeed:0}
       for(const car of cars){
         const sim=new Drive(path,car,{race:true,assist:false,stability:true,wet:false})
         const rival=sim.rivals[0],voice={}
-        if(!sim.setup.rivalEngine||rival.energy)continue
+        const electric=rival.energy?.type==='EV'
+        if(electric)totals.electric++
+        else if(rival.energy)totals.hybrid++
         sim.started=true
         let shifts=0
         for(let step=0;step<1200;step++){
@@ -1860,22 +1904,32 @@ async function check(){
           if(step%2)continue
           const previous=voice.rev
           const level=window.opponentEngine(voice,rival,sim,!step,1/60)
+          if(!Number.isFinite(rival.throttle)||voice.opening!==rival.throttle)throw Error(car.name+' throttle at '+step)
           if(!Number.isFinite(level)||voice.gear!==rival.gear-1||voice.rev!==rival.rev||Math.abs(voice.shiftEnd-sim.clock-rival.shift)>1e-8)throw Error(car.name+' drivetrain at '+step)
           if(step&&Math.abs(voice.heardRev-previous)>1e-8)throw Error(car.name+' propagation at '+step)
           if(sim.setup.turbo&&voice.charger.boost!==rival.boost)throw Error(car.name+' boost at '+step)
           if(sim.setup.gearbox==='mp4'&&voice.charger.turbine!==rival.turbine)throw Error(car.name+' turbine at '+step)
+          if(electric){
+            if(!Number.isFinite(voice.frontRotation+voice.rearRotation+voice.meshPitch))throw Error(car.name+' axle audio at '+step)
+            if(rival.shift>0&&sim.setup.gears.length===2){
+              const entering={}
+              window.opponentEngine(entering,rival,sim,true,1/60)
+              if(Math.abs(entering.rearRotation-voice.rearRotation)>1e-7||entering.frontRotation!==voice.frontRotation)throw Error(car.name+' joined during shift at '+step)
+              if(voice.motorRatio>sim.setup.gears[0]&&voice.motorRatio<sim.setup.gears[1])totals.twoSpeed++
+            }
+          }
           if(rival.shift>0)shifts++
           if(rival.boost>.1)totals.boosted++
           totals.samples++
         }
-        if(sim.setup.variator){
-          if(shifts!==0)throw Error(car.name+' CVT registered a stepped shift')
+        if(sim.setup.variator||sim.setup.gears.length===1){
+          if(shifts!==0)throw Error(car.name+' unexpected stepped shift')
         }else if(!shifts)throw Error(car.name+' did not shift')
         totals.shifts+=shifts;totals.cars++
       }
       return totals
     })
-    assert.ok(engines.cars>=26)
+    assert.ok(engines.cars>=62&&engines.electric>=6&&engines.hybrid>=14&&engines.twoSpeed>0,JSON.stringify(engines))
     assert.ok(engines.boosted>0)
     console.log('Opponent audio',engines)
     if(process.argv.includes('--opponent-engine'))return
@@ -1968,22 +2022,27 @@ async function check(){
     assert.ok(shadow.open[0]>shadow.facing[0]*1.2)
     const plank=await page.evaluate(()=>race.plankSparks())
     assert.ok(plank.hot.count>4&&plank.hot.gain>0&&plank.hot.released)
-    assert.ok(!plank.wet.count&&plank.wet.gain>0&&plank.wet.released)
+    assert.ok(!plank.wet.hot&&!plank.wet.rebounds&&plank.wet.gain>0&&plank.wet.released)
+    assert.ok(plank.wet.count>0&&plank.wet.count<plank.hot.count*.5&&plank.wet.gain<plank.hot.gain*.5)
+    assert.ok(plank.wet.duration<=.1481&&plank.wet.brightness<plank.hot.brightness*.52)
     for(const state of [plank.air,plank.slow,plank.sprung,plank.classic,plank.road])assert.ok(!state.count&&!state.gain)
     for(const wet of [true,false])for(const side of [-1,1]){
       const hit=await page.evaluate(([rain,sign])=>race.crash(rain,sign),[wet,side])
       assert.ok(hit.impact>0.2&&hit.damage>0&&hit.bursts===3&&hit.pans.length===3&&hit.pans.every(pan=>pan*side>0))
-      if(wet)assert.equal(hit.count,0)
+      if(wet)assert.ok(hit.sparks.count>0&&!hit.sparks.hot&&!hit.sparks.rebounds&&hit.sparks.duration<=.178&&!hit.outward)
       else assert.ok(hit.count>=5&&hit.lateral*side>0.5&&hit.contactError<0.001&&hit.rebounds>0&&!hit.outward)
       assert.ok(hit.expired&&hit.clean)
       const rivals=await page.evaluate(([rain,sign])=>race.rivalCrash(rain,sign),[wet,side])
       assert.ok(rivals.nose>0.1&&rivals.tail>0.1&&rivals.clean&&!rivals.repeated)
-      assert.ok(wet?rivals.count===0:rivals.count>=10&&rivals.count<=28)
-      assert.equal(rivals.hits.length,6)
+      assert.ok(wet?rivals.sparks.count>0&&!rivals.sparks.hot&&!rivals.sparks.rebounds:rivals.count>=10&&rivals.count<=28)
+      assert.ok(rivals.paired)
+      assert.equal(rivals.hits.length,3)
+      assert.deepEqual(rivals.hits.map(([delay])=>Math.round((delay-rivals.hits[0][0])*1000)),[0,7,22])
       assert.ok(rivals.hits.every(([delay,pan])=>delay>0.02&&delay<0.09&&pan*side>0))
       const rub=await page.evaluate(([rain,sign])=>race.scrapeWall(rain,sign,sign<0),[wet,side])
       assert.ok(rub.idle&&rub.gain>0&&rub.pan*side>0&&rub.fading&&rub.released)
-      assert.ok(wet?rub.count===0:rub.count>0&&rub.along*side>0&&rub.offset*side>0.65)
+      assert.ok(rub.sparks.count>0&&rub.along*side>0&&rub.offset*side>0.65)
+      if(wet)assert.ok(!rub.sparks.hot&&!rub.sparks.rebounds&&rub.sparks.duration<=.136)
     }
     const spring=await page.evaluate(()=>race.springStops())
     assert.ok(spring.silent&&spring.held===1&&spring.hits.length===2)
@@ -2002,13 +2061,16 @@ async function check(){
     assert.ok(airflow.disabled.drag===0&&airflow.disabled.whistle===0&&airflow.disabled.right===airflow.disabled.left)
     const intact=await page.evaluate(()=>race.rivalCrash(false,1,false))
     assert.ok(intact.nose===0&&intact.tail===0&&intact.forward>0&&intact.rearward<0)
-    assert.ok(intact.count>=10&&intact.hits.length===6&&!intact.repeated&&intact.clean)
+    assert.ok(intact.paired&&intact.count===9&&intact.sparks.hot===9&&intact.hits.length===3&&!intact.repeated&&intact.clean)
     const layers=await page.evaluate(()=>race.collisionLayers())
     assert.ok(layers.light.length===2&&layers.front.length===3&&layers.light[0][1]<layers.front[0][1])
     assert.ok(layers.front[2][0]>layers.panel[2][0]&&layers.front[2][5]>layers.panel[2][5])
     assert.ok(layers.front[0][0]>layers.rear[0][0]&&layers.formula[2][0]>layers.classic[2][0])
     assert.ok(layers.formula[1][2]<layers.classic[1][2]&&layers.priority.every(args=>args[4]>0))
     assert.ok(layers.capped===12&&layers.priority.length===3&&layers.throttled===15&&layers.maximum===18&&layers.clean)
+    assert.deepEqual(errors,[])
+    console.log('Passing, transmissions, brakes, suspension, collision, sparks and damage audio passed')
+    if(process.argv.includes('--collisions'))return
     const [shallow,deep,lifted,boiling,farSpray]=await page.evaluate(()=>race.rivalSpray())
     assert.ok(deep.count>shallow.count*2&&shallow.count>0&&lifted.count===0)
     assert.ok(deep.steam===0&&boiling.steam>20&&boiling.count>deep.count)

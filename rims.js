@@ -97,9 +97,12 @@ function hexProfile(profile){
   return head
 }
 
-function centreInscription(side,monogram=false){
+function centreInscription(side,shape='slotted'){
   const vertices=[],indices=[]
-  const outlines=monogram?[
+  const outlines=shape==='nevera'?[
+    [[-13.4,10.2],[-8,11.3],[0,11.8],[8,11.3],[13.4,10.2],[12.7,4.2],[10.8,-1.8],[8.5,-7],[4,-12.8],[0,-15.9],[-4,-12.8],[-8.5,-7],[-10.8,-1.8],[-12.7,4.2]],
+    [[-6.1,6.7],[3.8,6.7],[5.9,5.5],[6.6,3.4],[6.3,1.5],[4.8,0],[1,-0.7],[4.3,-5.5],[3,-7.1],[-2.1,0.6],[3.5,0.9],[4.6,2],[4.5,4],[3.3,4.9],[-3.4,4.9],[-1,-8.7],[-3.5,-5.3]]
+  ]:shape==='chiron'?[
     [[-16,11],[10,11],[13,10],[15,8],[16,5],[15,2],[13,0],[15,-2],[16,-5],[15,-8],[13,-10],[10,-11],[-16,-11],[-16,-8.4],[9,-8.4],[11,-8],[12.5,-6.5],[12.5,-3.5],[11,-2],[9,-1.4],[-13,-1.4],[-13,1.4],[9,1.4],[11,2],[12.5,3.5],[12.5,6.5],[11,8],[9,8.4],[-16,8.4]],
     [[-2,-8.4],[-2,-1.4],[1,-1.4],[1,-8.4]],
     [[-2,1.4],[-2,8.4],[1,8.4],[1,1.4]]
@@ -108,7 +111,7 @@ function centreInscription(side,monogram=false){
     [[6,6],[9,6],[13,-6],[9,-6]]
   ]
   for(const outline of outlines){
-    if(monogram){
+    if(shape==='chiron'||shape==='nevera'&&outline===outlines[1]){
       const shape=outline.map(([horizontal,vertical])=>new T.Vector2(horizontal,vertical))
       const base=vertices.length/3
       for(const point of shape)vertices.push(0,point.y*0.001,-side*point.x*0.001)
@@ -118,7 +121,8 @@ function centreInscription(side,monogram=false){
     for(let edge=0;edge<outline.length;edge++){
       const [left,bottom]=outline[edge],[right,top]=outline[(edge+1)%outline.length]
       const length=Math.hypot(right-left,top-bottom),start=vertices.length/3
-      for(const along of [-0.22,length+0.22])for(const across of [-0.35,0.35]){
+      const stroke=shape==='nevera'?0.66:0.35
+      for(const along of [-0.22,length+0.22])for(const across of [-stroke,stroke]){
         const horizontal=left+((right-left)*along-(top-bottom)*across)/length
         const vertical=bottom+((top-bottom)*along+(right-left)*across)/length
         vertices.push(0,vertical*0.001,-side*horizontal*0.001)
@@ -210,13 +214,13 @@ const profiles={
   26:{...hyperDiscs[26],inch:[20,21],breadth:[9.5,12.5],pistons:[6,4],spokes:5,shape:'absolut',bolts:0,finish:0x232528,caliper:0xc6c9cb},
   27:{...hyperDiscs[27],inch:[20,21],pistons:[8,6],spokes:5,shape:'chiron',bolts:5,finish:0x24272b,caliper:0x202633},
   28:{inch:[19,20],disc:[398,380],thick:[36,34],spokes:5,shape:'laferrari',bolts:0,finish:0x555659,caliper:0x37373a},
-  29:{inch:[20,21],disc:[410,390],spokes:10,shape:'spyder',bolts:0,finish:0x25282b,caliper:0xc7ec28},
-  30:{...hyperDiscs[30],inch:[20,21],spokes:7,shape:'blade',bolts:0,finish:0x7a8086,caliper:0x2b4053},
+  29:{inch:[20,21],breadth:[9.5,12.5],disc:[410,390],spokes:10,shape:'spyder',bolts:0,finish:0x25282b,caliper:0xc7ec28},
+  30:{...hyperDiscs[30],inch:[20,21],pistons:[6,4],spokes:7,shape:'huayra',bolts:0,finish:0x555557,caliper:0xc61c22},
   31:{inch:[17,17],breadth:[9,11.5],disc:[332,305],pistons:[4,4],spokes:5,shape:'slotted',bolts:0,finish:0xc1c2c3,caliper:0xa29067},
-  32:{inch:[20,20],disc:[390,390],pistons:[6,6],spokes:5,shape:'swept',bolts:5,finish:0x636f7a,caliper:0x356282},
+  32:{inch:[20,20],disc:[390,390],pistons:[6,6],spokes:5,shape:'nevera',bolts:5,finish:0xb59775,caliper:0x24282a},
   33:{inch:[20,21],breadth:[10,13],disc:[410,390],spokes:10,shape:'fork',bolts:0,finish:0xc31e28,caliper:0xffc108},
   34:{inch:[20,20],breadth:[8.5,10.5],disc:[398,360],spokes:5,shape:'star',bolts:5,finish:0xc4cbd2,caliper:0xf2ba18},
-  35:{inch:[20,21],breadth:[9.5,12],disc:[410,390],thick:[38,32],pistons:[10,4],spokes:5,shape:'fork',bolts:5,finish:0x31373b,caliper:0xfd9708},
+  35:{inch:[20,21],breadth:[9.5,12],disc:[410,390],thick:[38,32],pistons:[10,4],spokes:5,shape:'revuelto',bolts:5,finish:0x252729,caliper:0xb5b6b9},
   36:{inch:[20,20],breadth:[10,10.5],disc:[410,390],spokes:9,shape:'nismo',bolts:5,finish:0x27282b,caliper:0xeec22b},
   37:{inch:[19,19],breadth:[9,10],disc:[348,345],spokes:5,shape:'twin',bolts:5,finish:0x656975,caliper:0xb01118,drilled:false},
   38:{inch:[17,17],breadth:[7,9],disc:[298,303],spokes:7,shape:'forged',bolts:5,finish:0xe1e3df,caliper:0x55565c,drilled:false,pairedSlots:6},
@@ -330,7 +334,7 @@ function slottedStar(side,face,front){
 }
 
 function distantSpokes(rim,face,spokes,shape){
-  const fork=['fork','twin','blade','ep9','avant','milled','touring','endurance','ultra','spyder','chiron'].includes(shape)
+  const fork=['fork','twin','blade','ep9','avant','milled','touring','endurance','ultra','spyder','chiron','huayra','nevera','revuelto'].includes(shape)
   const sweep=shape==='swept'?0.163:shape==='blade'?0.088:shape==='aero'?0.108:0
   const width=shape==='senna'?0.0085:shape==='laferrari'?0.015:shape==='absolut'?0.014:Math.min(fork?0.013:0.021,(fork?0.084:0.142)/spokes)
   const root=shape==='disc'?0.122:0.043,tip=rim-0.012
@@ -341,8 +345,8 @@ function distantSpokes(rim,face,spokes,shape){
     for(const step of [0,0.48,1]){
       const radial=T.MathUtils.lerp(root,tip,step)
       const offset=shape==='chiron'?(branch<0?step===0?0.63:0.012:-0.022/radial):branch*(shape==='ultra'?0.277+0.06*step:shape==='spyder'?0.103+0.06*step:spread*(0.32+0.68*step))
-      const angle=index*tau/spokes+sweep*step*step+offset
-      const half=shape==='chiron'?(branch<0?0.005:0.011):shape==='slotted'?(step===0?0.042:step===1?0.037:0.025):width*(step===0?1.37:step===1?1.19:0.82)
+      const angle=index*tau/spokes+sweep*step*step+(shape==='huayra'?branch*0.012/radial:shape==='nevera'?branch*0.269-0.105*step:shape==='revuelto'?branch*(step===1?0.372:0.048):offset)
+      const half=shape==='huayra'?(step===0?0.012:0.007):shape==='chiron'?(branch<0?0.005:0.011):shape==='slotted'?(step===0?0.042:step===1?0.037:0.025):width*(step===0?1.37:step===1?1.19:0.82)
       const depth=face-(step===0?0.026:step===1?0.005:0.009)
       const cosine=Math.cos(angle),sine=Math.sin(angle)
       for(const [offset,inset] of [[-half,0],[half,0],[half,0.016],[-half,0.016]]){
@@ -697,6 +701,49 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
         const lipBand=new T.LatheGeometry([[rim+0.002,face-0.005],[rim+0.001,face-0.0032],[rim-0.003,face-0.0028],[rim-0.004,face-0.005]].map(point=>new T.Vector2(...point)),120)
         fitting(lipBand,2,0).rotation.z=-side*Math.PI/2
       }
+    }else if(shape==='revuelto'){
+      const inset=front?0.017:0.022
+      spoke(angle,[[0.03,0,0.014,inset+0.006],[0.052,0,0.019,inset],[0.074,0,0.016,inset-0.004],
+        [0.112,0,0.012,0.008],[0.128,0,0.014,0.006],[0.139,0,0.016,0.005],[0.148,0,0.008,0.005]],alloy,0.019)
+      for(const flank of [-1,1]){
+        const tip=rim-0.028
+        const branch=[[0.055,0.013,0.003,inset-0.002],[0.081,0.011,0.003,inset-0.007],[0.112,0.008,0.003,0.006],
+          [0.129,0.009,0.003,0.004],[0.14,0.013,0.003,0.003],[0.154,0.024,0.003,0.002],[tip-0.018,0.072,0.002,0.001],[tip,0.087,0.002,0.003]]
+        spoke(angle,[[0.124,0.006*flank,0.008,0.007],[0.139,0.009*flank,0.01,0.005],
+          [0.154,0.02*flank,0.009,0.004],[tip-0.018,0.068*flank,0.008,0.003],[tip-0.008,0.076*flank,0.009,0.003],
+          [tip,0.082*flank,0.014,0.005]],alloy,0.017)
+        spoke(angle,branch.map(([radius,offset,width,depth])=>[radius,offset*flank,width,depth]),alloy,0.006)
+      }
+    }else if(shape==='nevera'){
+      const dish=front?0.015:0.019
+      spoke(angle,[[0.038,0,0.016,dish+0.007],[0.052,0,0.022,dish],[0.065,0,0.025,dish-0.003],[0.079,0,0.023,dish-0.005],[0.09,0,0.01,dish-0.006]])
+      for(const flank of [-1,1]){
+        const radial=flank*side
+        spoke(angle,[[0.058,radial*0.012,0.013,dish-0.001],[0.077,radial*0.018,0.012,dish-0.005],
+          [0.097,radial*0.023-side*0.003,0.009,0.009],[0.138,radial*0.034-side*0.009,0.007,0.005],
+          [0.182,radial*0.047-side*0.016,0.006,0.003],[0.213,radial*0.056-side*0.022,0.006,0.002],
+          [0.228,radial*0.06-side*0.024,0.008,0.003],[flank>0?0.24:0.231,radial*0.061-side*0.025,0.009,0.004]],alloy,0.016)
+      }
+      spoke(angle,[[0.129,side*0.018,0.006,0.009],[0.153,side*0.015,0.005,0.007],
+        [0.173,side*0.007,0.004,0.005],[0.197,-side*0.013,0.0035,0.004],
+        [0.226,-side*0.041,0.0035,0.004],[0.241,-side*0.052,0.006,0.006]],alloy,0.012)
+      spoke(angle,[[0.158,-side*0.054,0.005,0.008],[0.18,-side*0.058,0.004,0.006],
+        [0.207,-side*0.046,0.0035,0.005],[0.234,-side*0.024,0.0035,0.004],[0.243,-side*0.015,0.006,0.006]],alloy,0.012)
+    }else if(shape==='huayra'){
+      const dish=front?0.016:0.02
+      const section=[[0.042,0.01,0.01,dish+0.004],[0.055,0.012,0.012,dish],[0.062,0.012,0.011,dish-0.002],
+        [0.066,0.012,0.0085,dish-0.003],[0.073,0.012,0.0068,dish-0.004],[0.107,0.012,0.0056,0.009],
+        [0.157,0.012,0.0053,0.004],[rim-0.048,0.012,0.0054,0.002],[rim-0.031,0.012,0.0059,0.002],
+        [rim-0.023,0.012,0.007,0.0025],[rim-0.017,0.012,0.011,0.003],[rim-0.014,0.012,0.012,0.003],[rim-0.009,0.012,0.012,0.004]]
+      for(const flank of [-1,1]){
+        const points=section.map(([radius,offset,width,depth])=>[radius,offset*flank,width,depth])
+        spoke(angle,points,alloy,0.018)
+        spoke(angle,points.map(([radius,offset,width,depth])=>[radius,offset,width*0.79,depth-0.0004]),alloy,0.001,2)
+      }
+      if(!index){
+        const lipBand=new T.LatheGeometry([[rim,face-0.005],[rim-0.001,face-0.0026],[rim-0.013,face-0.0024],[rim-0.015,face-0.0035],[rim-0.015,face-0.012]].map(point=>new T.Vector2(...point)),112)
+        fitting(lipBand,2,0).rotation.z=-side*Math.PI/2
+      }
     }else if(shape==='absolut'){
       const blade=front?0.019:0.012
       spoke(angle,[[0.045,0,0.032,0.027],[0.071,0,0.026,0.016],[0.099,0,blade+0.003,0.009],
@@ -774,11 +821,18 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
         part(axle,stud,black,face-0.0112,level,south).rotation.z=-side*Math.PI/2
       }
     }
-  }else if((!competition||historic)&&!porscheLock&&!recessedLock&&shape!=='slotted'&&!senna&&!laferrari){
+  }else if((!competition||historic)&&!porscheLock&&!recessedLock&&shape!=='slotted'&&shape!=='huayra'&&!senna&&!laferrari){
     disk(silver,0.035,face-0.013,0.016,12)
     disk(black,0.031,face-0.008,0.011,12)
   }
-  if(shape==='slotted'){
+  if(shape==='huayra'){
+    const seat=[[0.061,face-0.025],[0.061,face-0.018],[0.058,face-0.014],[0.051,face-0.009],
+      [0.046,face-0.007],[0.042,face-0.007],[0.04,face-0.009],[0.037,face-0.016],[0.028,face-0.016]]
+    fitting(new T.LatheGeometry(seat.map(point=>new T.Vector2(...point)),84),2,0).rotation.z=-side*Math.PI/2
+    const hex=hexProfile([[0.034,-0.018],[0.038,-0.014],[0.038,-0.003],[0.035,0.001],[0.029,0.002],[0.027,0.001]])
+    part(axle,hex,black,face).rotation.z=-side*Math.PI/2
+    profile(black,[[0.029,face-0.003],[0.029,face+0.001],[0.027,face+0.002],[0.025,face+0.001],[0.024,face],[0,face+0.001]],56)
+  }else if(shape==='slotted'){
     const nut=metal(0xab9676,0.72,0.32)
     profile(alloy,[[0.036,face-0.031],[0.04,face-0.03],[0.042,face-0.025],[0.043,face-0.022],[0.041,face-0.02],[0.034,face-0.02]])
     const hex=hexProfile([[0.035,-0.021],[0.039,-0.016],[0.039,0.001],[0.036,0.004],[0.028,0.004]])
@@ -839,9 +893,9 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   }else if(bolts){
     profile(black,[[0.026,face-0.017],[0.026,face-0.005],[0.025,face-0.0018],[0.024,face-0.0009],[0.0216,face-0.0009],[0.0216,face-0.006],[0,face-0.006]],48)
     profile(silver,[[0.023,face-0.001],[0.0226,face],[0.0218,face+0.0004],[0.0212,face],[0.0212,face-0.001]],48)
-    if(shape==='chiron'){
+    if(shape==='chiron'||shape==='nevera'){
       profile(black,[[0.0215,face-0.001],[0.0215,face],[0.0208,face+0.0015],[0.02,face+0.002],[0,face+0.002]],48)
-      part(axle,centreInscription(side,true),silver,face+0.00215)
+      part(axle,centreInscription(side,shape),silver,face+0.00215)
     }else profile(italia?metal(spec.caliper,0.21):alloy,[[0.0215,face-0.001],[0.0215,face],[0.0208,face+0.0006],[0.016,face+0.0014],[0.009,face+0.002],[0,face+0.0023]],48)
   }else{
     disk(black,0.026,face-0.006,0.007);disk(alloy,0.017,face-0.001,0.005,24)

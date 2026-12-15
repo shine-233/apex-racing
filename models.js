@@ -252,9 +252,10 @@ export function vehicle(car,color,low=false){
   if(body.userData.activeWing)merge(body.userData.activeWing.hinge)
   if(body.userData.cornerAero)for(const panel of body.userData.cornerAero.panels)merge(panel.hinge)
   if(body.userData.steeringWheel)merge(body.userData.steeringWheel)
+  if(body.userData.shiftLever)merge(body.userData.shiftLever.lever)
   if(body.userData.coolingFan)merge(body.userData.coolingFan.rotor)
-  const {driver,navigator,driverTorso,grip,helmet}=body.userData
-  if(driver)combineCrew([driverTorso,grip,helmet,...(navigator?[navigator.head,navigator.suit,navigator.page]:[])])
+  const {driver,navigator,driverTorso,grip,helmet,shiftLever}=body.userData
+  if(driver)combineCrew([driverTorso,grip,helmet,...(shiftLever?[shiftLever.palm]:[]),...(navigator?[navigator.head,navigator.suit,navigator.page]:[])])
   if(body.userData.suspension)for(const part of body.userData.suspension.frame.children)if(part.isGroup)merge(part)
   merge(body)
   if(driver)driver.visible=false
@@ -268,6 +269,7 @@ export function vehicle(car,color,low=false){
   })
   return {root,body,wheels,deckOffsets,triangles,finish:[glass,paint],paint(value){paint.color.set(value)},animate(spin,steer,brake,states,trim=0,airbrake=0,speed=0,rev=0,clock=0,sweep=0,sim){
     body.userData.setSteering?.(steeringAngle(car,steer))
+    body.userData.shiftLever?.update(sim)
     if(driver)driver.visible=root.visible&&Boolean(states)
     if(driver?.visible){
       body.userData.driverArms.update()

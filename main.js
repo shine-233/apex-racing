@@ -11,7 +11,8 @@ import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
 import {effects} from './effects.js'
 import {cockpit} from './cockpit.js'
-import {assistedBraking,brakeHeatLevel,brakeRequest,chargeText,driveRequest,drsStatus,indicatedGear,powerReading,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftNotice,speedReading,throttleLimited} from './dashboard.js'
+import {assistedBraking,brakeHeatLevel,brakeRequest,chargeText,driveRequest,drsStatus,indicatedGear,powerReading,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftNotice,speedReading,throttleLimited,wheelAlerts} from './dashboard.js'
+import {brakeCapacity} from './brakes.js'
 import {vehicle,dispose} from './models.js'
 import {hasSpecialBody} from './sculpt.js'
 import {showroom,racetrack} from './world.js'
@@ -293,6 +294,8 @@ function pause(finish=false){
   const title=finish?(rank==null?'已冲线 · 名次待确认':`冲线 · 第 ${rank} 名`):disconnected?'手柄已断开':'比赛暂停'
   open(title,`<p>${track.title}　/　${car.brand} ${car.name}</p><p>${finish?'总用时 '+format(sim.clock):timeLabel+' '+lapClock()}　 最佳 ${format(best)}</p><div class="buttons">${finish?'':'<button id="resume" class="primary">继续驾驶</button>'}<button id="snapshot">绕车拍照</button><button id="restart">重新开始</button><button id="back">返回车库</button><button id="volume">${settings.sound?'关闭':'开启'}声音</button></div><p>${instructions}${retained?`复位保留${retained}，重新开赛后清零。`:''}</p>`,true)
   click('snapshot',()=>photoMode(true))
+  const faults=wheelReview()
+  if(faults)get('restart').parentElement.after(faults)
   if(recentSplit?.missed&&splitCurrent()){
     const summary=document.createElement('p')
     summary.id='recentSplit';summary.textContent=recentSplit.message
@@ -410,7 +413,7 @@ function start(practiceTarget){
       renderer.shadowMap.enabled=settings.quality>0.8
       scene=racetrack(path,{...settings,speeds:sim.limits});scene.add(rig.root)
       configureEnvironment(renderer,scene)
-      damageModel=deformation(rig.body,car)
+      damageModel=deformation(rig.body,car,sim)
       cabin=cockpit({...car,color:'#'+rig.finish[1].color.getHexString()},rig.body.userData.bonnet);cabinScene.environment=scene.environment;cabinScene.add(cabin.root)
       sim.eyeOffset=cabin.eyeOffset
       sim.seat=seat
@@ -524,10 +527,53 @@ function pedalHint(){
   if(throttleLimited(sim))return sim.throttle?'辅助限油':'辅助收油'
   return '辅助已开'
 }
+function affectedWheels(corners){
+  const names=wheelNames.filter((name,index)=>corners[index])
+  if(names.length===4)return '四轮'
+  return names.join('、').replace('左前、右前','前轮').replace('左后、右后','后轮')
+}
+function pressureWarning(alerts,corner){
+  return alerts.find(alert=>(alert.word==='LOSS'||alert.word==='LEAK')&&alert.corners[corner])
+}
+function wheelReview(){
+  const alerts=wheelAlerts(sim,true)
+  if(!alerts.length)return
+  const details=document.createElement('details'),summary=document.createElement('summary')
+  details.append(summary)
+  let count=0
+  for(const [corner,name] of wheelNames.entries()){
+    const wheel=sim.wheels.find((wheel,index)=>(wheel.corner??index)===corner)
+    if(!wheel)continue
+    const pressure=pressureWarning(alerts,corner),level=brakeHeatLevel(sim,wheel.brakeTemp)
+    const readings=[]
+    if(pressure||alerts.some(alert=>alert.word==='TP'&&alert.corners[corner])){
+      const reason=pressure?(pressure.word==='LOSS'?'失压':'漏气'):'胎压偏低'
+      readings.push(Number.isFinite(wheel.pressureKPa)?`${reason} ${(wheel.pressureKPa/100).toFixed(2)} bar`:reason)
+    }
+    if(level){
+      const remaining=Math.round(brakeCapacity(sim.setup.brakes,wheel)*100)
+      readings.push(`${brakeWarnings[level]} ${Math.round(wheel.brakeTemp)} °C　当前制动效能 ${remaining}%`)
+    }
+    if(!readings.length)continue
+    const row=document.createElement('p')
+    row.textContent=name+'　'+readings.join('　·　')
+    details.append(row);count++
+  }
+  summary.textContent=`轮胎与制动告警　${count} 个车轮`
+  if(count)return details
+}
 function telemetry(){
-  const damage=sim.damage
-  const leaking=settings.damage&&sim.wheels.filter(wheel=>wheel.leakRate>0)
-  const warning=leaking?.length?leaking.map(wheel=>wheelNames[wheel.corner]+(wheel.pressureLoss>=0.2?'失压':'漏气')).join('　'):''
+  const damage=settings.damage&&sim.damage
+  const alerts=wheelAlerts(sim,true)
+  const warnings=[]
+  for(const {word,corners,severe,tint} of alerts){
+    if(word==='LOSS'||word==='LEAK')warnings.push(affectedWheels(corners)+(word==='LOSS'?'失压':'漏气'))
+    if(word==='FADE'){
+      if(severe)warnings.push(affectedWheels(corners.map(color=>color===tint))+'制动热衰减加重')
+      else if(!settings.heat||!warnings.length)warnings.push(affectedWheels(corners)+'制动热衰减')
+    }
+  }
+  const warning=warnings.join('　')
   const body=damage?.total?`车损 ${Math.ceil(damage.total*100)}%　`+[['front','前'],['rear','后'],['left','左'],['right','右']].filter(([field])=>damage[field]>0).map(([field,name])=>name+Math.round(damage[field]*100)).join('　'):''
   text('damage',warning&&body?warning+'\n'+body:warning||body)
   const heat=get('heat')
@@ -540,7 +586,8 @@ function telemetry(){
     const heading='胎压 bar　·　胎温 / 刹车 °C'+(settings.wear?'　·　磨耗':'')
     if(heat.firstElementChild.textContent!==heading)heat.firstElementChild.textContent=heading
     sim.wheels.forEach((wheel,index)=>{
-      const node=heat.children[index+1],delta=wheel.temperature-sim.setup.optimum
+      const corner=wheel.corner??index
+      const node=heat.children[corner+1],delta=wheel.temperature-sim.setup.optimum
       const pressure=Number.isFinite(wheel.pressureKPa)?(wheel.pressureKPa/100).toFixed(2):'—'
       const readings=node.lastElementChild,brake=readings.firstElementChild
       const tyreText=`${Math.round(wheel.temperature)} / `,brakeText=String(Math.round(wheel.brakeTemp))
@@ -554,7 +601,7 @@ function telemetry(){
         brake.title=brakeWarnings[level]
       }
       if(readings.lastChild.data!==wearText)readings.lastChild.data=wearText
-      node.classList.toggle('leak',settings.damage&&wheel.leakRate>0)
+      node.classList.toggle('leak',!!pressureWarning(alerts,corner))
       node.style.borderColor=delta>18?'#ff603c':delta< -10?'#66c6ff':'#50eba5'
     })
   }else text('heat',touchScreen.matches?'胎压与温度':'胎压与温度　T')

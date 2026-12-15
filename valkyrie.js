@@ -266,7 +266,7 @@ export function valkyrie(config){
     for(let slat=0;slat<3;slat++)grid(acid,5,6,(along,ratio)=>vent(0.146+0.243*slat+along*0.188-0.035*ratio,0.169+0.678*ratio))
     const camera=flank(side,-0.896,0.482,0.018)
     const glassCenter=[camera[0]+side*0.007,camera[1],camera[2]+0.078]
-    oval(black,camera,[0.026,0.023,0.077])
+    oval(black,camera,[0.026,0.023,0.077]).name='camera-shell'
     mirrorMount(parent,side,flank(side,-0.896,0.482),camera,glassCenter,0.011,0.011,{electronic:true})
     if(!low){
       const ring=(around,extent,depth)=>{

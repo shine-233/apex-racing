@@ -54,8 +54,8 @@ export function woodlandClearance(path){
     const edge=row.width+5.52-railInset(row,-1)
     heel.push({east:row.x-row.rx*edge*.7,south:row.z-row.rz*edge*.7,radius:edge*.3+14})
   }
-  const first=[],innerLoop=[],outerLoop=[],ninth=[],tenth=[]
-  if(track.id==='US5')for(const [area,start,end,side] of [[first,330,444,-1],[innerLoop,1944,2112,1],[outerLoop,2220,2364,-1],[ninth,4284,4374,1],[tenth,4716,4908,1]])for(let station=start;station<=end;station+=6){
+  const first=[],innerLoop=[],outerLoop=[],ninth=[],tenth=[],eleventh=[]
+  if(track.id==='US5')for(const [area,start,end,side] of [[first,330,444,-1],[innerLoop,1944,2112,1],[outerLoop,2220,2364,-1],[ninth,4284,4374,1],[tenth,4716,4908,1],[eleventh,4992,5088,-1]])for(let station=start;station<=end;station+=6){
     const row=path.get(Math.round(station/path.step))
     const edge=row.width+5.52-railInset(row,side)
     area.push({east:row.x+side*row.rx*edge*.5,south:row.z+side*row.rz*edge*.5,radius:edge*.5+12})
@@ -106,6 +106,7 @@ export function woodlandClearance(path){
     }
     if(south>1080)return toeMeadow(east,south)
     if(south>750&&south<1040&&east>590&&east<805)return zoneDistance(innerLoop,east,south)
+    if(south>295&&south<465&&east> -60&&east<120)return zoneDistance(eleventh,east,south)
     const clearing=south> -460&&south< -280&&east> -80&&east<155?first:south>320&&south<480&&east>100&&east<390?tenth:south>720&&south<895&&east>338&&east<510?ninth:null
     if(clearing)return zoneDistance(clearing,east,south)
     if(east<0||east>330||south<620)return Infinity

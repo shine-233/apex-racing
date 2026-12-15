@@ -70,11 +70,34 @@ export function drivingSuit(body,{shoulder,reach,tilt,fabric,stitch,low,road=fal
     else wheel.quaternion.copy(steering.quaternion)
   }
   const finishGloves=beginSteering(body,undefined,tilt,wheel)
+  const shift=body.userData.shiftLever
   const arms=[]
   for(const side of [-1,1]){
     const hand=(east,up,south)=>[wheel.position.x+side*(reach+east),wheel.position.y+up+south*tilt,wheel.position.z+south-up*tilt]
+    const start=body.children.length
     gloves(tools,shirt,leather,stitch,hand,tilt)
     const wrist=new T.Vector3(...hand(0.003,-0.012,0.044)).sub(wheel.position)
+    if(shift&&side===1){
+      const palm=new T.Group(),rest=new T.Vector3(...hand(0,0,0))
+      for(const part of body.children.slice(start)){
+        part.position.sub(rest)
+        palm.add(part)
+      }
+      wheel.add(palm);rest.sub(wheel.position)
+      const offset=wrist.clone().sub(rest),target=new T.Vector3()
+      const hold=new T.Quaternion().setFromEuler(new T.Euler(-.46,-.39,.08))
+      const inverse=new T.Quaternion()
+      shift.palm=palm
+      shift.moveWrist=()=>{
+        inverse.copy(wheel.quaternion).invert()
+        target.copy(shift.lever.position);target.y+=.103
+        target.sub(wheel.position).applyQuaternion(inverse)
+        palm.position.lerpVectors(rest,target,shift.weight)
+        palm.position.z+=.047*4*shift.weight*(1-shift.weight)
+        palm.quaternion.identity().slerp(inverse.multiply(hold),shift.weight)
+        wrist.copy(offset).applyQuaternion(palm.quaternion).add(palm.position)
+      }
+    }
     const anchor=new T.Vector3(center+side*0.131,level-0.021,depth)
     arms.push({side,wrist,anchor,elbow:new T.Vector3()})
   }
@@ -109,6 +132,7 @@ export function drivingSuit(body,{shoulder,reach,tilt,fabric,stitch,low,road=fal
     part.quaternion.setFromUnitVectors(up,direction.normalize())
   }
   body.userData.driverArms={arms,update(){
+    shift?.moveWrist()
     for(const {anchor,elbow,side,wrist:local,pieces} of arms){
       wrist.copy(local).applyQuaternion(wheel.quaternion).add(wheel.position)
       if(road){

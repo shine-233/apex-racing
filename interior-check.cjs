@@ -1417,7 +1417,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           }
         }
       }else if(car.id===5||car.id===11||car.type==='C'){
-        const count=car.id===12?3:car.type==='C'?5:car.id===5?4:3
+        const count=car.id===12?3:car.id===13?8:car.type==='C'?5:car.id===5?4:3
         const glass=cluster.children.filter(node=>node.material?.name==='dial-crystal')
         if(glass.length!==1||!glass[0].material.transparent||glass[0].material.depthWrite)throw Error('Crystal material on '+car.name)
         const normals=glass[0].geometry.attributes.normal
@@ -1695,6 +1695,18 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       const depth=(east,up)=>{
         ray.set(steering.localToWorld(new T.Vector3(east,up,0.035)),axial)
         return ray.intersectObject(steering)[0]?.distance/steering.scale.x
+      }
+      if(car.id===13){
+        for(const angle of angles)for(const offset of [0.078,0.097,0.115]){
+          const sample=distance=>depth(offset*Math.cos(angle)-distance*Math.sin(angle),offset*Math.sin(angle)+distance*Math.cos(angle))
+          if(Number.isFinite(sample(0))||Number.isFinite(sample(0.003)))throw Error('GT40 split spoke slot')
+          if(!(sample(0.01)<0.036&&sample(-0.01)<0.036))throw Error('GT40 split spoke frame')
+        }
+        if(!(depth(0,0)<0.016&&depth(0.055,0)<0.019&&depth(0.055,0)>depth(0,0)))throw Error('GT40 hub padding')
+        const fuseboard=steering.parent.getObjectByName('gt40-fuseboard')
+        const cover=fuseboard.children.find(node=>node.material.name==='gt40-fuse-glass')
+        if(!cover?.material.transparent||cover.material.depthWrite)throw Error('GT40 fuse cover')
+        return
       }
       for(const angle of angles)for(const offset of ports){
         const sample=distance=>depth(offset*Math.cos(angle)-distance*Math.sin(angle),offset*Math.sin(angle)+distance*Math.cos(angle))
@@ -1978,13 +1990,15 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       }
     }
     function checkDials(cabin,sim,car){
-      const previous={time:sim.time,speed:sim.speed,rev:sim.rev}
+      const previous={time:sim.time,speed:sim.speed,rev:sim.rev,resetSerial:sim.resetSerial}
+      if(car.id===13)sim.resetSerial=(sim.resetSerial??0)+1
       sim.clock+=0.6;sim.time=65.5;sim.speed=50;sim.rev=0.8;cabin.update(sim)
       const mph=car.id===13,peak=values=>Math.max(...values)
       const fractions=[sim.rev*car.rpm/(1000*(Math.ceil(car.rpm/1000)+1)),mph?sim.speed*2.236936/220:180/(car.id===12?400:360),
         (peak(sim.wheels.map(wheel=>wheel.brakeTemp))*(mph?1.8:1)+(mph?32:0))/(mph?1800:1000),
         (peak(sim.wheels.map(wheel=>wheel.temperature))*(mph?1.8:1)+(mph?32:0))/(mph?320:160),5.5/60]
       fractions.length=car.id===12?1:car.type==='C'?5:car.id===5?4:3
+      if(mph)fractions.push((82*1.8+32)/300,fractions[0]*11.2*14.22334/120,1)
       if(Boolean(cabin.root.getObjectByName('segment-display'))!==(car.id===11))throw Error('Auxiliary LCD on '+car.name)
       if(car.id===5||car.id===11){
         const lamps=cabin.root.getObjectByName('mechanical-warnings'),color=new T.Color()
@@ -2012,6 +2026,23 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
       if(car.id===12){
         const peak=cabin.root.getObjectByName('peak-rpm'),live=cabin.root.getObjectByName('gauge-0')
         if(!(peak.position.z<live.position.z&&cabin.root.getObjectByName('kurzheck-switches')))throw Error('917 controls')
+        const switches=cabin.root.getObjectByName('kurzheck-switches'),eye=cabin.root.getWorldPosition(new T.Vector3())
+        cabin.root.updateWorldMatrix(true,true)
+        const padding=cabin.root.children.filter(child=>child.isMesh&&child.visible&&!child.material.transparent)
+        for(const up of [0.022,-0.019])for(let index=0;index<4;index++){
+          const target=switches.localToWorld(new T.Vector3(-0.096+index*0.036,up,0.012)).sub(eye)
+          const ray=new T.Raycaster(eye,target.clone().normalize(),0.01,target.length()-0.001)
+          if(ray.intersectObjects(padding).length)throw Error('917 blocked switch '+index)
+        }
+        const tag=cabin.root.getObjectByName('kurzheck-key-tag')
+        const motion={started:sim.started,accel:sim.accel,lateral:sim.lateral}
+        sim.started=true;sim.accel=-8;sim.lateral=7;sim.clock+=1;cabin.update(sim)
+        for(let frame=0;frame<12;frame++){sim.clock+=1/60;cabin.update(sim)}
+        const paused=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        if(paused?tag.rotation.x||tag.rotation.z:!(tag.rotation.x>0.2&&tag.rotation.z<-0.32))throw Error('917 key tag motion')
+        sim.clock+=0.4;cabin.update(sim)
+        if(tag.rotation.x||tag.rotation.z)throw Error('917 key tag suspension')
+        Object.assign(sim,motion)
         const cluster=cabin.root.getObjectByName('instrument-cluster')
         cluster.updateWorldMatrix(true,true)
         const direction=new T.Vector3(0,0,-1).transformDirection(cluster.matrixWorld)
@@ -2227,6 +2258,20 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
         }
         const damage=sim.damage,enabled=sim.settings.damage
         const visible=()=>cabin.root.getObjectsByProperty('name','mirror-fracture').filter(glass=>glass.visible)
+        const seals=new Map(cabin.root.getObjectsByProperty('name','mirror-seal').map(seal=>[seal,seal.geometry.attributes.position.array.slice()]))
+        function checkSeal(glass){
+          const seal=glass.parent.getObjectByName('mirror-seal')
+          if(!seal&&!glass.userData.radii&&glass.name!=='fender-mirror-lens')return
+          if(!seal)throw Error('Missing mirror seal on '+car.name)
+          const columns=seal.geometry.userData.gridColumns,edge=seal.geometry.attributes.position
+          const lens=glass.geometry.attributes.position,rim=new T.Vector3(),point=new T.Vector3()
+          for(let index=0;index<columns;index++){
+            rim.fromBufferAttribute(edge,edge.count-columns+index)
+            point.fromBufferAttribute(lens,glass.name==='fender-mirror-lens'?index+1:lens.count-1-index)
+            if(rim.distanceTo(point.applyQuaternion(glass.quaternion).add(glass.position))>0.000002)throw Error('Detached mirror edge on '+car.name)
+          }
+          if(edge.array.subarray(0,3*columns).some((value,index)=>value!==seals.get(seal)[index]))throw Error('Detached mirror housing on '+car.name)
+        }
         sim.settings.damage=true
         if([2,6,44].includes(car.id)){
           const lens=cabin.root.getObjectByName(car.id===2?'formula-mirror-lens':prototype?'fender-mirror-lens':'door-mirror-lens')
@@ -2254,6 +2299,18 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           if(panes.length!==Number(expected)||panes.some(glass=>glass.userData.side!==side))throw Error('Incorrect mirror impact on '+car.name)
           if(panes.some(glass=>Math.abs(glass.parent.rotation.y+side*0.047)>1e-5||Math.abs(glass.parent.rotation.x-0.023)>1e-5))throw Error('Missing mirror deflection on '+car.name)
           for(const pane of panes){
+            checkSeal(pane.parent)
+            const rain=pane.parent.getObjectByName('mirror-droplets')
+            if(pane.position.lengthSq()||!pane.material.polygonOffset||sim.settings.wet&&!(rain?.renderOrder>pane.renderOrder))throw Error('Misaligned mirror overlays on '+car.name)
+            if(sim.settings.wet){
+              const {junctions}=pane.material.map.userData,{trapped}=rain.userData
+              const [halfWidth,halfHeight]=pane.parent.userData.radii??(prototype?[0.064,0.03]:[0.068,0.032])
+              if(!(trapped>0&&trapped<=junctions.length))throw Error('No water trapped on cracked mirror on '+car.name)
+              const drops=rain.geometry.attributes.position
+              for(let index=rain.geometry.drawRange.count-trapped;index<rain.geometry.drawRange.count;index++){
+                if(!junctions.some(([east,up])=>Math.hypot(2*halfWidth*east-drops.getX(index),2*halfHeight*up-drops.getY(index))<1e-6))throw Error('Water detached from mirror cracks on '+car.name)
+              }
+            }
             const shader={...T.ShaderLib.basic,uniforms:{}}
             pane.material.onBeforeCompile(shader);pane.onBeforeRender()
             const {rearImage,shardOffsets}=shader.uniforms,texture=pane.material.map.image
@@ -2277,6 +2334,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
         }
         sim.settings.damage=false;cabin.update(sim)
         if(visible().length)throw Error('Disabled mirror damage on '+car.name)
+        if(cabin.root.getObjectsByProperty('name','mirror-droplets').some(rain=>rain.visible&&rain.userData.trapped))throw Error('Repaired mirror retained trapped water on '+car.name)
+        for(const [seal,rest] of seals)if(rest.some((value,index)=>value!==seal.geometry.attributes.position.array[index]))throw Error('Unrepaired mirror seal on '+car.name)
         for(const pane of cabin.root.getObjectsByProperty('name','mirror-fracture')){
           if(pane.parent.rotation.x||pane.parent.rotation.y)throw Error('Mirror did not realign on '+car.name)
         }
@@ -2311,6 +2370,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           }
           sim.settings.damage=true;sim.damage={left:0.87,right:0.87,front:0,total:0.87};cabin.update(sim)
           if(visible().length!==2||sim.settings.wet&&!passenger.getObjectByName('mirror-droplets')?.visible)throw Error('Passenger glass on '+car.name)
+          checkSeal(lens)
           if(sim.settings.wet){
             const beads=passenger.getObjectByName('mirror-droplets').geometry
             const drops=beads.attributes.position
@@ -2431,7 +2491,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           if(car.id===38)checkNsxDials(cabin,sim)
           if(car.id===39)checkRoadsterDials(cabin,sim)
           checkWheelView(cabin,sim,car)
-          if(mirrorCars.includes(car.id)){checkMirrors(cabin,sim,car,bonnet?.mirrors);mirrors++}
+          if(allCars||mirrorCars.includes(car.id)){checkMirrors(cabin,sim,car,bonnet?.mirrors);mirrors++}
           if(wet){
             if(car.type==='F'){
               const lenses=cabin.root.getObjectsByProperty('name','mirror-droplets')

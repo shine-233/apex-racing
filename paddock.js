@@ -9,7 +9,7 @@ const paints=[0x841e32,0xc64717,0x294a7c,0x108b7c,0xa92317,0x23305b,0x565b74,0xb
 const teamIndex=section=>Math.floor((section+32)/2)%paints.length
 const teams=['CALDERA','ARDENZA','AQUILA','VETTORE','ROSSO 19','NORDWIND','PULSAR','ORBITAL','ATLANTIC','CORSA 24']
 
-function distantSeats(){
+function distantSeats(balcony){
   const positions=[],colors=[],indices=[]
   function strip(paint,depth,rows,roundness=.78){
     const tint=new T.Color(paint)
@@ -25,7 +25,8 @@ function distantSeats(){
   }
   function viewer(east,shoulder,face,level,high,denim,cloth,skin,hair,shade,waving){
     strip(denim,.073,[[east,.017,.134],[east,level,.176]])
-    strip(cloth,.104,[[east,level-.05,.171],[shoulder,high-.067,.244],[shoulder,high+.018,.109]])
+    if(balcony)strip(cloth,.104,[[east,level-.05,.171],[shoulder,high+.008,.226]])
+    else strip(cloth,.104,[[east,level-.05,.171],[shoulder,high-.067,.244],[shoulder,high+.018,.109]])
     strip(skin,.126,[[face,high,.065],[face,high+.161,.112]])
     strip(hair,.127,[[face,high+.152,.114],[face,high+.251,.088]])
     if(waving)strip(skin,.129,[[shoulder+.194,high-.089,.053],[shoulder+.251,high+.423,.044]])
@@ -42,10 +43,10 @@ function distantSeats(){
   return {strip,viewer,geometry}
 }
 
-function firstRow(variant,track,rain=false,boxSeats=false){
+function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
   const monza=track.id==='IT'
   const random=generator(7511+variant*7351+track.index*53),vertices=[],colors=[],indices=[],motion=[]
-  const middle=monza?[]:null,distant=monza?distantSeats():null
+  const middle=monza?[]:null,distant=monza?distantSeats(balcony):null
   const shirts=monza?[0xb92723,0xce3821,0xbf1619,0xdedfd9,0x242a36,0xc72218,0xe5b443,0x084580]:[0xd4d9df,0x29558a,0x1b2632,0xac2d24,0x1b7a79,0xea8526,0xc3cad5,0x263449]
   if(track.id==='NL')shirts.push(0xf68516,0xe96219,0xf47616,0xf28a30,0xff991c,0xe3660d)
   const country=track.id.replace(/\d+$/,'')
@@ -187,19 +188,20 @@ function firstRow(variant,track,rain=false,boxSeats=false){
       }
     }
   }
-  const seats=boxSeats?23:17
+  const seats=balcony?14:boxSeats?23:17
   for(let seat=0;seat<seats;seat++){
-    const east=(seat+0.5-seats/2)*(boxSeats?.96:.659)
-    if(!boxSeats)limb([east,0,-0.097],[east,0.462,-0.098],0.088,0.084,0x46535d)
-    const empty=random()<(boxSeats?.194:.096)
-    if(!boxSeats)bucket(east,empty)
+    const east=(seat+0.5-seats/2)*(balcony?.786:boxSeats?.96:.659)+(balcony?(random()-.5)*.119:0)
+    const chair=!boxSeats&&!balcony
+    if(chair)limb([east,0,-0.097],[east,0.462,-0.098],0.088,0.084,0x46535d)
+    const empty=random()<(balcony?.23:boxSeats?.194:.096)
+    if(chair)bucket(east,empty)
     if(empty){
-      if(!boxSeats)distant?.strip(seatPaint,-.082,[[east,.39,.222],[east,.874,.215]],.29)
+      if(chair)distant?.strip(seatPaint,-.082,[[east,.39,.222],[east,.874,.215]],.29)
       continue
     }
     phase=random()*Math.PI*2
     const hair=choose([0x48342b,0x322526,0x232128,0x855445,0xd6ae73]),skin=choose(skins),cloth=choose(shirts)
-    const pose=random(),standing=!boxSeats&&pose>0.54,level=standing?0.91:boxSeats?.57:0.54,high=level+0.51+random()*0.093
+    const pose=random(),standing=balcony||!boxSeats&&pose>0.54,level=balcony?.83+.16*random():standing?0.91:boxSeats?.57:0.54,high=level+0.51+random()*0.093
     const lean=random()*0.09-0.045,shoulder=east+lean,cap=random()<0.47
     const jacket=random()<0.11?0x1d2228:cloth,denim=choose([0x232c37,0x1e3858,0x444f57,0x525865])
     const covered=rain&&seat%5===2
@@ -244,7 +246,10 @@ function firstRow(variant,track,rain=false,boxSeats=false){
     attention=0
     for(const sign of [-1,1]){
       const shoe=east+sign*0.112,knee=[shoe,0.475,standing?0.075:0.396]
-      limb([shoe,0.045,0.279],[shoe,0.107,0.221],0.114,0.091,0x31313a)
+      if(balcony){
+        limb([shoe,0,.22],[shoe,.052,.22],.101,.096,black,6)
+        limb([shoe,.052,.242],[shoe,.112,.196],.097,.083,0x384150,6)
+      }else limb([shoe,0.045,0.279],[shoe,0.107,0.221],0.114,0.091,0x31313a)
       limb([shoe,0.084,0.226],knee,0.079,0.096,denim)
       limb(knee,[east+sign*0.087,level,0.036],0.097,0.114,denim)
       const waving=!covered&&pose>0.81&&sign===1,filming=!covered&&pose>0.34&&pose<0.62
@@ -260,7 +265,7 @@ function firstRow(variant,track,rain=false,boxSeats=false){
       if(filming)attention=looking*.82
       limb(elbow,wrist,0.057,0.038,skin,4,waving?0.46:0,waving?0.92:0,0)
       limb(wrist,end,0.047,0.044,skin,4,waving?0.92:0,waving?1:0)
-      if(waving&&!rain&&(seat+variant)%3===1)handFlag(end,track.id==='NL'?0xf78013:cloth)
+      if(waving&&!rain&&!balcony&&(seat+variant)%3===1)handFlag(end,track.id==='NL'?0xf78013:cloth)
       if(filming&&sign===1){
         limb([face-.09,high+.112,.427],[face+.09,high+.112,.427],.061,.061,black)
         limb([face+.031,high+.126,.472],[face+.069,high+.126,.472],.014,.014,0x647b8f)
@@ -294,6 +299,14 @@ function frontSeats(piece,track,wet){
   proxy.setAttribute('rowSpan',new T.Float32BufferAttribute(new Float32Array(proxy.attributes.position.count).fill(11.25),1))
   proxy.translate(0,0.82,0)
   const boxRows=[]
+  const balconyRows=[]
+  function guests(point,edge,up,section,upper){
+    const variant=(section+8+Number(upper)*2)%5
+    const row=balconyRows[variant]??=firstRow(variant+9,track,false,false,true)
+    row.name='monza-balcony'
+    const phase=(section+8)*7+Number(upper)*11
+    piece(row,material,point,edge+.105*Math.sin(phase),up,.21*Math.cos(phase),1,.99+.043*Math.sin(phase*.67),1,0xffffff,-Math.PI/2)
+  }
   let boxProxy
   function boxRow(point,edge,up,side,shift,index){
     const row=firstRow(index+3,track,false,true)
@@ -398,6 +411,7 @@ function frontSeats(piece,track,wet){
   function dispose(){
     for(const row of rows)row.dispose()
     for(const row of rainRows)row?.dispose()
+    for(const row of balconyRows)row?.dispose()
     for(const row of boxRows)row.dispose()
     boxProxy?.dispose()
     material.dispose();distant?.dispose();proxy.dispose()
@@ -417,7 +431,7 @@ function frontSeats(piece,track,wet){
       if(entries.value===field.value.length)break
     }
   }
-  return {place,boxRow,animate,material,distant,proxy,dispose,field,entries}
+  return {place,boxRow,guests,animate,material,distant,proxy,dispose,field,entries}
 }
 
 function pitWallData(release){
@@ -2766,6 +2780,13 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     const back=-wall-15.72
     block(point,back,3.8,0,0.38,8.94,bay,stone)
     const seat=-wall-3.19
+    if(banner&&[-8,-4,-1,1,5,8,10,13].includes(section)){
+      const width=2.26+.62*Math.cos(section*3.781),along=bay*.245*Math.sin(section*1.337)
+      const rail={...point,grade:0},up=3.18+point.grade*along
+      const front=-wall-2.854,tension=.62+.31*Math.abs(Math.cos(section*1.61))
+      piece(banner,cloth.material,{...rail,terraceGroup:'monza-start-flags'},front,up-.605,along,width,1,tension,ivory,Math.PI/2)
+      for(const sign of [-1,1])block(rail,front-.034,up,along+sign*width*.5,.128,.091,.067,black)
+    }
     if([-12,-7,-2,2,7,14].includes(section)){
       const marker=center?0:wing?1:section<-9?4:section<0?2:3
       block(point,seat+0.35,1.56,0,0.16,1.13,5.47,slate)
@@ -3724,7 +3745,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       const panel=edge+.59
       const glazingAt=rise=>panel-.555/Math.cos(tilt)-rise*Math.tan(tilt)
       block(point,panel,level,0,1.11,3.19,pitch-.015,0x99b6bf,tilt,0,true,glass)
-      for(let seam=-4;seam<4;seam++){
+      for(let seam=-4;seam<(section===11?5:4);seam++){
         const shift=seam*pitch/8
         block(point,glazingAt(0)-.065,level,shift,.144,3.33,.086,0xb2c0c0,tilt)
         block(point,glazingAt(.28)-.172,level+.28,shift,.081,2.24,.047,slate,tilt)
@@ -3737,7 +3758,21 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         block(point,front-3.93,level-.397,shift,.059,1.026,.064,ivory)
         if(detail)block(point,front-3.93,level-.89,shift,.147,.04,.162,slate)
       }
-      if(section%4!==0)decal(point,front-3.12,level-0.146,0,pitch-1.06,1.64,crowd,1,0xe8e5d9)
+      if(section===-8||section===11){
+        const shift=Math.sign(section)*(pitch/2-.026),outer=front-3.93
+        for(const rise of [-.457,.116]){
+          const inner=glazingAt(rise)-.065
+          block(point,(outer+inner)/2,level+rise,shift,inner-outer,.064,.061,nickel)
+        }
+        for(const across of [outer,outer+1.073]){
+          block(point,across,level-.397,shift,.069,1.026,.053,ivory)
+          if(detail)block(point,across,level-.89,shift,.158,.04,.113,slate)
+        }
+      }
+      if(section%4!==0){
+        if(detail)fans.guests(point,front-3.02,level-.91,section,level>8)
+        else decal(point,front-3.12,level-0.146,0,pitch-1.06,1.64,crowd,1,0xe8e5d9)
+      }
     }
     for(const shift of [-pitch/2,0]){
       beam(point,[front+0.07,3.53,shift],[front-3.81,4.52,shift],0.146,nickel)
@@ -3754,7 +3789,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
     const middle=monzaUnit((section+8)*3+2)
     if(passage||middle.office)pitRoof(point,section,front,roof+.16)
-    else return pit(point,section,front,roof+.16,true,middle.paint)
+    else return pit(point,section,front,roof+.16,true,middle.paint,pitch)
   }
   function classicPits(station,sites,before,after){
     const argentina=track.id==='AR',count=argentina?24:28,pitch=(before+after)/count
@@ -4203,7 +4238,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       objectNormal.yz=rotor*objectNormal.yz;`).replace('#include <begin_vertex>',`#include <begin_vertex>
       transformed.yz=rotor*transformed.yz;`)
   }
-  function pitEquipment(point,front,paint,index){
+  function pitEquipment(point,front,paint,index,span){
     const east=front-1.25,ahead=index%2?-2.45:2.45,level=monza?.597:.603
     const color=wet?0x529bc8:[ivory,0xe3c64b,rosso][index%4%3]
     const trim=curved?{...point,closeTrim:true,terraceGroup:index<34?'monza-trolley-entry':'monza-trolley-exit'}:null
@@ -4292,9 +4327,23 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       }
       piece(lampPlane,floorLight,point,base-2.07,.043,tower,2.42,3.7,1,new T.Color().setScalar(wet?.56:.27),Math.PI/2,0,-Math.PI/2)
     }
-    for(let segment=0;segment<14;segment++){
+    if(monza){
+      const jamb=Math.sign(blower)*span/6
+      block(point,center+.274,.373,blower,.094,.083,.098,black)
+      block(point,front-.293,.321,jamb,.091,.182,.143,slate)
+      block(point,front-.368,.321,jamb,.091,.078,.081,0xd4952b)
+      const wire=step=>{
+        const fraction=step/16,drop=Math.max(0,1-step/5),lift=Math.max(0,(step-11)/5)
+        const across=center+.316+fraction*1.003,channel=front-5.86*74.5/512
+        const drain=curved?.0075*Math.max(0,Math.min(1,(.272-Math.abs(across-channel))/.058)):0
+        const height=.0205+.3525*drop*drop+.3005*lift*lift+drain
+        const curve=.177*Math.sin(fraction*2*Math.PI)*Math.sign(blower)
+        return [across,height,blower+(jamb-blower)*fraction+curve]
+      }
+      for(let segment=0;segment<16;segment++)beam(point,wire(segment),wire(segment+1),.019,black)
+    }else{
       const cablePoint=phase=>[center+.18+phase*1.81,.049+.324*(1-phase)**11,blower+.38*Math.sin(phase*7.7)]
-      beam(point,cablePoint(segment/14),cablePoint((segment+1)/14),.018,black)
+      for(let segment=0;segment<14;segment++)beam(point,cablePoint(segment/14),cablePoint((segment+1)/14),.018,black)
     }
   }
   function montrealPaddock(point,section,front,pitch){
@@ -4377,11 +4426,11 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       if(curved)piece(post,structure,point,from,3.498,ahead+sign*shift,.077,.073,.077,nickel)
     }
   }
-  function pit(point,section,front,top,roofClear=true,paint=paints[teamIndex(section)]){
+  function pit(point,section,front,top,roofClear=true,paint=paints[teamIndex(section)],span){
     const index=section+32
     const lane=wall+1.31
     if(track.id==='FR3'&&section%2!==0)return
-    if(index%3===1)pitEquipment(point,front,paint,index)
+    if(index%3===1)pitEquipment(point,front,paint,index,span)
     else{
       const ahead=index%2?-3.32:2.17
       const slope=monza?Math.atan(point.grade):0

@@ -1,5 +1,4 @@
 import {clamp} from './catalog.js'
-import {prototypeFrontDrive} from './transmission.js'
 
 const packs={
   32:[120,452/1352,4,0.326,300,1.13,1.109],
@@ -68,44 +67,16 @@ function frontCoupling(road,speed){
   return road.disconnect?clamp((road.disconnect-speed*3.6)/8):1
 }
 
-export function rivalPower(driver,requested,dt,maxSlip=0,accelerating=true){
-  const {energy,speed}=driver
-  if(!energy)return requested
-  const charge=energy.soc*energy.capacity
-  const supply=charge/Math.max(dt,1e-6)
-  if(energy.type==='EV'){
-    electricLimit(driver,dt,accelerating?1:0)
-    const torqueLimit=driver.car.wheelTorque?driver.car.wheelTorque*energy.derate*Math.max(speed,6)/driver.car.wheels[0][2]:Infinity
-    return Math.min(requested*energy.derate,energy.motorBudget/(1+maxSlip),torqueLimit)
-  }
-  const {road}=energy
-  const peak=driver.car.hp*735.5
-  const fraction=road?1-road.enginePeak/peak:energy.frontMotor?prototypeFrontDrive(speed,driver.car.id):energy.peak/peak
-  const engine=requested*(1-clamp(fraction))
-  const front=road?road.front*frontCoupling(road,speed):energy.frontMotor?energy.peak:0
-  const rear=road?road.rear:energy.frontMotor?0:energy.peak
-  const available=Math.max(0,energy.lapUseLimit-energy.lapUsed)/Math.max(dt,1e-6)
-  energy.derate=1-0.83*clamp((energy.temperature-64)/19)
-  const deployment=road?1:clamp((speed-14)/15)
-  energy.motorBudget=Math.min((front+rear)*0.947*energy.derate*deployment*clamp(energy.soc/0.07),Math.min(supply,available)*0.947*0.93)
-  const torqueLimit=road?.shared?energy.motorBudget*Math.max(speed,6)/energy.baseSpeed:Infinity
-  const boost=Math.min(requested-engine,energy.motorBudget/(1+maxSlip),torqueLimit)
-  const frontPower=boost*front/(front+rear)
-  const total=energy.prototype?requested:engine+boost
-  energy.frontSplit=road?.shared?0.5:frontPower/(total||1)
-  energy.share=road?.shared?boost/(total||1):energy.frontMotor?energy.frontSplit:(boost-frontPower)/(total-frontPower||1)
-  return total
-}
-
 function roadDemand(sim,dt,force,motorInput){
   const {energy,car}=sim,{road}=energy
   const speed=Math.abs(sim.speed),total=car.hp*735.5
   const front=road.front*frontCoupling(road,speed)
   const reserve=clamp(energy.soc/0.07)
-  const budget=Math.min((front+road.rear)*energy.derate*reserve,energy.capacity*energy.soc*0.93/dt)
+  const budget=Math.min((front+road.rear)*energy.derate*reserve,energy.capacity*energy.soc*0.93/Math.max(dt,1e-6))
+  energy.motorBudget=budget*0.947
   energy.motorAvailability=budget/(front+road.rear)
   if(road.shared){
-    if(sim.shift>0)energy.motorAvailability*=sim.setup.shiftTorque
+    if(sim.shift>0){energy.motorAvailability*=sim.setup.shiftTorque;energy.motorBudget*=sim.setup.shiftTorque}
     const boost=motorInput*budget*0.947/Math.max(energy.baseSpeed,speed)
     energy.frontSplit=0.5
     energy.share=boost/(force+boost||1)
@@ -144,7 +115,7 @@ export function hybridDemand(sim,dt,throttle,force,frontFraction,driveInput){
   const deployment=clamp((speed-14)/15)*clamp((throttle-0.36)/0.53)*(sim.shift?0:1)
   const combustion=force*(1-energy.peak/(car.hp*735.5))
   const available=Math.min(energy.capacity*energy.soc,Math.max(0,energy.lapUseLimit-energy.lapUsed))
-  const budget=Math.min(energy.peak*deployment*thermal,available*0.93/dt)
+  const budget=Math.min(energy.peak*deployment*thermal,available*0.93/Math.max(dt,1e-6))
   energy.motorBudget=budget*0.947
   const limit=budget*0.947/Math.max(1,speed)
   if(energy.prototype){

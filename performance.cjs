@@ -1,7 +1,7 @@
 const esbuild=require('esbuild')
 const assert=require('node:assert/strict')
 const bundle=esbuild.buildSync({
-  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain,driveSplit,groundGrip,footprint} from './tyres.js';export {frontDrive} from './transmission.js';export {accountPower,rivalPower} from './energy.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain,driveSplit,groundGrip,footprint} from './tyres.js';export {frontDrive} from './transmission.js';export {accountPower} from './energy.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -54,6 +54,77 @@ function checkRatedPower(car,curve,torque){
   }
 }
 
+if(process.argv.includes('--volt')){
+  const volt=cars[0],{setup}=new Drive(path,volt,{})
+  assert.equal(volt.name,'VOLT R')
+  assert.equal(setup.gears.length,7)
+  assert(setup.axleDiff.active&&!setup.turbo&&setup.drivenFront===0)
+  checkRatedPower(volt,setup.torque,572)
+  const peak=setup.torque.find(([rpm])=>rpm===8050)[1]*8050*Math.PI/30
+  assert(Math.abs(peak/735.5-volt.hp)<0.2)
+  const trials=[60,120,240].map(frequency=>measure(volt,false,frequency))
+  for(const trial of trials){
+    assert(trial[0]>2.7&&trial[0]<4&&trial[3]>315)
+    assert(Math.abs(trial[0]-trials[2][0])<0.12)
+  }
+  const wet=measure(volt,true)
+  assert(wet[0]>trials[1][0]&&wet[2]>trials[1][2])
+  process.exit()
+}
+
+if(process.argv.includes('--cvt')){
+  for(const id of [58,59])for(const frequency of [60,120,240]){
+    const car=cars[id],sim=new Drive(path,car,{race:true,stability:true})
+    const dt=1/frequency,fit=id===58
+    const {torque,variator,gears}=sim.setup
+    const {low,high,finalDrive,radius,peak,reverse}=variator
+    assert.deepEqual([low,high,finalDrive,peak,reverse],fit?[2.53,0.41,4.62,6600,2.71]:[2.48,0.40,4.76,6100,2.60])
+    assert.equal(gears.length,1)
+    checkRatedPower(car,torque,fit?153.2:170.8)
+    const power=torque.find(([rpm])=>rpm===peak)[1]*peak*Math.PI/30
+    assert(Math.abs(power/735.5-car.hp)<0.3)
+    const hold=(speed,throttle,backwards=false)=>{
+      sim.speed=speed
+      let force=0
+      for(let frame=0;frame<frequency*4;frame++){
+        force=powertrain(sim,dt,throttle,backwards,frame%2?1:-1)
+        assert(sim.gear===1&&sim.shift===0&&sim.manualHold===0)
+        assert(sim.cvtRatio<=low+1e-9&&sim.cvtRatio>=high-1e-9)
+      }
+      return force
+    }
+    assert(hold(4,1)>0&&sim.cvtRatio===low)
+    for(const speed of [22,32,43]){
+      const force=hold(speed,1)
+      assert(Math.abs(sim.rev*car.rpm-peak)<0.01)
+      assert(Math.abs(force*speed-power*sim.setup.efficiency)<0.2)
+    }
+    assert(hold(43,0)<0&&Math.abs(sim.cvtRatio-high)<1e-6)
+    const before=sim.cvtRatio
+    powertrain(sim,dt,1,false)
+    assert(sim.cvtRatio>before&&sim.cvtRatio<before+0.1)
+    assert(hold(-7,0.7,true)<0)
+    assert(Math.abs(sim.rev*car.rpm-7*reverse*finalDrive*30/(Math.PI*radius))<0.01)
+    sim.reset(true)
+    assert.equal(sim.cvtRatio,low)
+    for(const wet of [false,true]){
+      const player=new Drive(path,car,{wet,stability:true})
+      let launch=0
+      for(let frame=0;frame<frequency*50;frame++){
+        player.tick(dt,full)
+        if(!launch&&player.speed*3.6>=100)launch=player.time
+      }
+      assert(launch>6&&launch<15&&player.speed*3.6>car.limit*0.88)
+      const peakSpeed=player.speed*3.6
+      const start=player.progress
+      while(player.speed>0&&player.time<65)player.tick(dt,braking)
+      assert.equal(player.speed,0)
+      console.log(`${car.name} ${frequency} Hz ${wet?'wet':'dry'} CVT launch ${launch.toFixed(2)} s, 50 s speed ${peakSpeed.toFixed(1)} km/h, stop ${(player.progress-start).toFixed(1)} m`)
+    }
+  }
+  process.exit()
+}
+
 if(process.argv.includes('--sport-sv')){
   const sport=cars[54]
   const {torque,gears,turbo}=new Drive(path,sport,{}).setup
@@ -79,6 +150,7 @@ if(process.argv.includes('--huayra')){
   assert.equal(huayra.name,'Huayra BC')
   assert.equal(huayra.mass,1218)
   assert.equal(huayra.hp,764)
+  assert(Math.abs(huayra.wheels[0][2]-(20*0.0127+0.255*0.30))<1e-9)
   for(const frequency of [60,120,240]){
     drivenWheelSpeed(huayra.id,frequency)
     const sim=new Drive(path,huayra,{stability:true})
@@ -295,9 +367,9 @@ for(const [id,peakRpm,torque,powerRpm] of raceEngines){
 }
 if(process.argv.includes('--gt-engines')||process.argv.includes('--classic-engines'))process.exit()
 
-if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally)-circuits$/.test(option))){
+if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cvt|volt)-circuits$/.test(option))){
   const category=process.argv.includes('--classic-circuits')?'C':'G'
-  const fleets={historic:[3,5,11],sports:[27,31,33,34,36,38,39,60,61],hyper:[25,26,30],road:[37,44,45,46,52,53,54,55,56,57],rally:[41,42,43]}
+  const fleets={historic:[3,5,11],sports:[27,31,33,34,36,38,39,60,61],hyper:[25,26,30],road:[37,44,45,46,52,53,54,55,56,57],rally:[41,42,43],cvt:[58,59],volt:[0]}
   const fleetIds=fleets[Object.keys(fleets).find(group=>process.argv.includes(`--${group}-circuits`))]
   const fleet=fleetIds?fleetIds.map(index=>cars[index]):cars.filter(model=>model.type===category)
   for(const [id,wet] of [['IT',false],['BE',true]]){
@@ -308,11 +380,18 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally)-c
       sim.rivals.length=1
       sim.traffic=[rival,sim.player]
       let peakSpeed=0,peakBrake=0,up=0,down=0,priorGear=1
-      for(let frame=0;frame<60*900&&!rival.finished;frame++){
+      const {variator}=sim.setup
+      let shortest=Infinity,longest=0
+      for(let frame=0;frame<60*(variator?1080:900)&&!rival.finished;frame++){
         sim.clock+=dt
         sim.updateOpponents(dt)
         assert(Number.isFinite(rival.speed+rival.distance+rival.rev+rival.boost+rival.shift))
         assert(rival.rev>=0&&rival.rev<=1&&rival.gear>=1&&rival.gear<=sim.setup.gears.length)
+        if(variator){
+          assert(rival.cvtRatio>=variator.high&&rival.cvtRatio<=variator.low&&rival.shift===0)
+          shortest=Math.min(shortest,rival.cvtRatio)
+          longest=Math.max(longest,rival.cvtRatio)
+        }
         up+=Number(rival.gear>priorGear)
         down+=Number(rival.gear<priorGear)
         priorGear=rival.gear
@@ -321,7 +400,9 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally)-c
       }
       const minimumTemp=wet&&car.type==='F'?90:100
       const minimumPace=car.type==='B'&&wet?0.69:0.74
-      assert(rival.finished&&up>10&&down>10&&peakBrake>minimumTemp&&peakSpeed>Math.min(180,car.limit*minimumPace),`${car.name} ${id}`)
+      if(variator)assert(up===0&&down===0&&longest-shortest>1.4)
+      else assert(up>10&&down>10,`${car.name} ${id} shift count`)
+      assert(rival.finished&&peakBrake>minimumTemp&&peakSpeed>Math.min(180,car.limit*minimumPace),`${car.name} ${id}`)
       if(car.id===26)assert(up<120&&down<120,`Jesko ${id} gear hunting`)
       if(['auto8','street'].includes(sim.setup.gearbox)){
         const limit=wet?130:100
@@ -1029,7 +1110,9 @@ for(const trackId of ['US9','DE2']){
     for(const id of [40,41,42,43])for(const wet of [false,true]){
       const sim=new Drive(circuit,cars[id],{wet,race:true,stability:true})
       const speed=18,offset=side*(road.width+3)
-      Object.assign(sim,{index,totalIndex:index,progress:station,side:offset,yaw:road.yaw,speed,throttle:1,gear:3})
+      Object.assign(sim,{index,totalIndex:index,progress:station,side:offset,yaw:road.yaw,speed,throttle:1,gear:3,
+        x:road.x+road.rx*offset,z:road.z+road.rz*offset})
+      Object.assign(sim.road,road)
       contactPatch(sim,1/120,road,30000,0,0,road.grade)
       assert(sim.wheels.every(wheel=>wheel.gravelShare===1))
       assert(sim.surfaceGrip>0.5&&sim.surfaceGrip<0.75)
@@ -1093,10 +1176,16 @@ for(const frequency of [60,120,240]){
   assert(Math.abs(sim.setup.trackRear-65.8*0.0254)<1e-9)
   assert(sim.wheels.every(wheel=>wheel.tyreWidth===0.275&&Math.abs(wheel.radius-0.36295)<1e-9))
   assert(Math.abs((sim.car.turnRadius*2+sim.wheels[0].tyreWidth)/0.3048-40.7)<1e-9)
-  sim.speed=rival.speed=46
+  sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+  sim.limits.fill(120)
+  Object.assign(rival,{side:0,target:0,plan:25})
+  sim.speed=46
   for(let frame=0;frame<=20*frequency;frame++){
+    rival.distance=200;rival.speed=sim.speed
     powertrain(sim,dt,1,false)
-    runtime.exports.rivalPower(rival,500000,dt)
+    sim.updateOpponents(dt)
+    sim.clock+=dt
+    assert.equal(rival.throttle,1)
     const boost=frame<10*frequency||frame===20*frequency
     for(const driver of [sim,rival]){
       assert(Math.abs(driver.energy.motorBudget-(boost?478000:448000))<1e-6)
@@ -1130,12 +1219,17 @@ for(const frequency of [60,120,240]){
   for(const car of cars.filter(car=>!car.cyl)){
     const test=new Drive(path,car,{race:true})
     const opponent=test.rivals[0]
-    test.speed=opponent.speed=67
+    test.rivals.length=1;test.traffic=[opponent,test.player];test.clock=1
+    test.limits.fill(135)
+    Object.assign(opponent,{side:0,target:0,plan:25})
+    test.speed=67
     let last=Infinity
     for(const charge of [0.8,0.1,0.02,0.01,0.001,0]){
       test.energy.soc=opponent.energy.soc=charge
+      opponent.distance=200;opponent.speed=test.speed
       powertrain(test,dt,1,false)
-      runtime.exports.rivalPower(opponent,car.hp*639,dt)
+      test.updateOpponents(dt)
+      assert.equal(opponent.throttle,1)
       const budget=test.energy.motorBudget
       assert.equal(opponent.energy.motorBudget,budget)
       assert(budget<last&&budget>=0)

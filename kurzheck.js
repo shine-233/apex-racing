@@ -1,5 +1,5 @@
 import {Group} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,ovalMirror,lampGlass,coveredProjector,lampHousing} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,ovalMirror,lampGlass,coveredProjector,lampHousing} from './coachkit.js'
 
 const body=[
   [-2.035,0.808,0.315,0.366,0.071],[-1.969,0.881,0.367,0.43,0.072],[-1.817,0.925,0.414,0.536,0.069],
@@ -123,11 +123,11 @@ export function kurzheck(config){
       coveredProjector(config.parent,kit,grate,white,headlamp,.027,true)
     }
     if(!low)for(const edge of [0,1])for(const step of [.16,.5,.84])oval(silver,lensCover(step,edge,.006),[.004,.004,.004])
-    for(let index=0;index<5;index++)trim(gasket,0.012,ratio=>cap(side,-1.558+0.054*index,0.729+0.183*ratio,0.009),14)
+    classicLouvers(kit,config,side)
     trim(black,0.003,along=>cap(side,mix(nose,-1.218,along),0.482,0.003),25)
     const ductSide=(along,ratio,push=0)=>face(-1,side*(0.625+0.276*along),0.134+0.083*ratio+0.024*along,0.013+push)
     classicGrille(kit,config,ductSide,paint,7,4,.014)
-    oval(amber,face(-1,side*0.814,0.282,0.022),[0.045,0.021,0.018])
+    classicMarker(kit,config,side,amber,.814,.282,.056,.021)
     shoulderDuct(kit,config,side)
     const sideVent=(along,ratio)=>wall(side,mix(0.231+0.163*ratio,0.735,along),0.187+0.167*ratio+0.042*along,0.008)
     grid(inlet,25,14,sideVent);border(paint,0.01,sideVent,23,13)
@@ -145,8 +145,8 @@ export function kurzheck(config){
     }
     if(!low)trim(silver,0.006,along=>bay(along,0.957),25)
     const ramp=(along,ratio)=>cap(side,1.689+0.324*along,0.557+0.408*ratio,0.005+0.054*along**2)
-    grid(paint,23,25,ramp);border(paint,0.011,ramp,21,23)
-    for(const edge of [0,1])grid(paint,22,6,(along,ratio)=>{const point=ramp(along,edge);point[1]-=0.054*along**2*ratio;return point})
+    classicSpoiler(kit,config,(across,along)=>ramp(along,across),.054,25,23)
+    for(const edge of [0,1])trim(paint,.008,along=>ramp(along,edge),23)
     for(const diag of [-1,1]){
       const start=face(1,side*0.029,0.338+0.178*diag,0.039),end=face(1,side*0.626,0.386-0.217*diag,0.046)
       if(diag<0)line(grate,0.019,start,end)

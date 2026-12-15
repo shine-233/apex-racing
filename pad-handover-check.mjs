@@ -215,6 +215,29 @@ try{
     assert.equal(sent.length,2,`${type} ${reset} sent an obsolete motor command`)
   }
   console.log('Pausing stops all three motor APIs without reset support and delayed reset failures preserve new requests')
+  for(const type of ['dual-rumble','trigger-rumble','pulse'])for(const age of [0,109,110,200])for(const mode of ['pause','swap','reset','disconnect']){
+    const sent=[]
+    const motor={effects:[type],async reset(){sent.push('stop')}}
+    if(type==='pulse')motor.pulse=async(value,duration)=>{sent.push(duration);return true}
+    else motor.playEffect=async(effect,settings)=>{sent.push(settings.duration);return 'complete'}
+    pinned.vibrationActuator=motor
+    const previousSim={...impact,resetSerial:1}
+    readPinned();session.feedback(previousSim);await tick()
+    now+=age
+    if(mode==='pause')session.keys.clearForPause()
+    if(mode==='swap')session.feedback({speed:0,wheels:[]})
+    if(mode==='reset'){
+      previousSim.resetSerial++;previousSim.impact=0
+      session.feedback(previousSim)
+    }
+    if(mode==='disconnect'){
+      pinned.connected=false;session.poll(()=>{})
+      pinned.connected=true;readPinned();readPinned()
+    }
+    await tick()
+    assert.deepEqual(sent,age<110?[110,'stop']:[110],`${type} ${mode} ${age} ms after a fast acknowledgement`)
+  }
+  console.log('48 pause, car swap, reset and disconnect cases interrupt acknowledged motor pulses only while active')
 }finally{
   for(const [name,descriptor] of originals){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

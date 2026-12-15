@@ -394,7 +394,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
   loft(paint,144,91,(along,ratio)=>{
     const across=2*along-1
     return fascia(halfWidth(tail)*across,mix(floor,deckLevel(tail,Math.abs(across)),ratio))
-  })
+  }).userData.rearPanel=true
   function expandedMesh(){
     const material=dark(0x323336,0.61,0.32)
     material.customProgramCacheKey=()=> 'italia-expanded-mesh'
@@ -478,7 +478,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
   const tempered=dark(0xa18c76,0.791,0.245)
   for(const index of [-1,0,1]){
     const size=index===0?0.044:0.048
-    tools.outlet([index*0.11,0.249,2.137-0.007*Math.abs(index)],size,size,silver,[tempered,silver])
+    tools.outlet([index*.11,.249,2.137-.007*Math.abs(index)],size,size,silver,[tempered,silver],.192)
   }
   block(black,[0,0.477,2.115],[0.462,0.118,0.009])
   block(carbon,[0,0.477,2.121],[0.451,0.107,0.003])
@@ -489,7 +489,7 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
   }
   strip(red,along=>fascia(mix(-0.204,0.204,along),0.853,0.004),0.005,23)
   if(!low){
-    windscreenArms(parent,car,roof,-1.144,-0.208)
+    windscreenArms(parent,car,roof,-1.144,-0.208,0,.635)
     roadScreen(tools,roof,-1.144,-0.208,false,false)
     italiaCabin(tools,{black,silver,yellow,enamel,white,roof,pillar})
   }

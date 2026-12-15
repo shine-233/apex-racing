@@ -1154,6 +1154,7 @@ function mountedMirrors(body,driver){
     }
     if(current===start&&rim.length===outline.size&&rim.length>=3){
       rim.push(rim[0]);edges[side].rim=rim
+      rim.bounds=new T.Box3().setFromPoints(rim).getBoundingSphere(new T.Sphere())
     }
     edges[side].bounds=new T.Box3().setFromPoints(edges[side]).getBoundingSphere(new T.Sphere())
   }

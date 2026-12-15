@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,liftingWing,honeycomb,marking,roadWindow} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,liftingWing,honeycomb,marking,roadWindow,roadDuct,lampHousing,lampGlass,tailVane} from './coachkit.js'
 
 const body=[
   [-2.362,0.846,0.546,0.603,0.08],[-2.254,0.899,0.591,0.674,0.075],[-2.018,0.951,0.634,0.771,0.077],
@@ -24,6 +24,7 @@ export function nevera(config){
     fascia:(end,level,ratio)=>end<0?0.033*hump(ratio*3.414)-0.034*hump((level-0.251)*7.21):-0.049*hump((level-0.463)*6.895)
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,cap,wall,face,cabin,mirror,nose,tail}=kit
+  const clear=low?null:lampGlass(0xd9e8fa,.128),garnet=low?null:lampGlass(0xc02236,.135)
   const midnight=steel(0x162637,0.643,0.164),ruby=steel(0x78071a,0.431,0.191)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.169,-1.071,black],[-1.071,-0.288,glass],[-0.288,-0.235,black],[-0.235,0.611,carbon],[0.611,0.659,black],[0.659,1.627,glass],[1.627,1.77,carbon]],depth=>0.206*hump((depth+1.096)*2.339)-0.11*hump((depth-1.478)*2.05),reach,0.054)
   const frames=roadWindow(config,sideUV,59,22)
@@ -101,12 +102,20 @@ export function nevera(config){
     doorJoints(side,sill,[[-0.792,-0.909,-0.92,-0.004],[0.217,0.488,0.6055,0,perimeter]])
     const lamp=(along,ratio,lift=0)=>cap(side,nose+0.046+0.301*along**1.468+ratio*(0.071+0.104*wave(along)),0.403+0.47*along+0.034*ratio,0.009+lift)
     grid(lens,42,12,lamp);border(black,0.008,lamp,36,11)
+    if(!low){
+      const cover=(along,ratio)=>lamp(along,ratio,.003+.016*ease(ratio/.179)+.005*wave(along)*wave(ratio))
+      lampHousing(kit,'hyper-head',66,23,clear,cover,(along,ratio)=>lamp(along,ratio,-.026),{frame:grate,bead:.002})
+    }
     trim(white,0.007,along=>lamp(0.036+0.938*along,0.771+0.082*wave(along),0.009),41)
     trim(white,0.006,along=>lamp(0.036+0.446*along,0.218,0.009),23)
     trim(white,0.006,ratio=>lamp(0.036-0.016*wave(ratio),0.218+0.551*ratio,0.009),11)
     for(let unit=0;unit<3;unit++){
       const cell=(along,ratio,depth=0)=>lamp(0.104+unit*0.273+0.163*along,0.311+ratio*0.317,0.004+depth)
-      grid(midnight,11,5,cell);border(silver,0.0025,cell,10,5)
+      grid(midnight,11,5,cell).name='nevera-cell';border(silver,0.0025,cell,10,5)
+      if(!low)for(const edge of [0,1]){
+        grid(grate,11,3,(along,reach)=>cell(along,edge,-.008*reach)).name='nevera-cell-wall'
+        grid(carbon,5,3,(along,reach)=>cell(edge,along,-.008*reach)).name='nevera-cell-wall'
+      }
       const count=low?1:4
       for(let diode=0;diode<count;diode++){
         const optic=(along,ratio)=>cell((diode+0.081+0.838*along)/count,0.08+0.84*ratio,0.004+0.004*wave(along)*wave(ratio))
@@ -114,11 +123,19 @@ export function nevera(config){
       }
     }
     const intake=(along,ratio,push=0)=>face(-1,side*mix(0.424+0.159*ratio+0.041*wave(ratio),0.967-0.021*ratio,along),0.131+0.029*along+ratio*(0.254+0.079*along),0.014+push)
-    grid(mesh,34,16,intake);border(carbon,0.012,intake,29,14)
+    roadDuct(kit,mesh,intake,34,16,.021,.033,.045,carbon,grate)
     grid(carbon,23,21,(along,ratio)=>intake(0.548+0.336*along-0.096*ratio,ratio,0.011+0.031*wave(along)))
     trim(paint,0.009,along=>intake(along,1,0.015),34)
-    const light=(along,ratio,push=0)=>face(1,side*(0.411+0.551*along),0.649+0.037*(1-along)**4+0.022*along**6+ratio*(0.093+0.079*along),0.036+push)
+    const light=(along,ratio,push=0)=>{
+      const across=.411+.551*along,base=.649+.037*(1-along)**4+.022*along**6
+      const top=Math.min(base+.093+.079*along,kit.deck(tail,across)-.012)
+      return face(1,side*across,mix(base,top,ratio),.036+push)
+    }
     grid(lens,38,9,light);border(black,0.008,light,34,9)
+    if(!low){
+      const cover=(along,ratio)=>light(along,ratio,.021+.006*wave(along)*wave(ratio))
+      lampHousing(kit,'hyper-tail',60,19,garnet,cover,(along,ratio)=>light(along,ratio,-.049),{frame:grate,bead:.002})
+    }
     trim(red,0.009,along=>light(along*0.839,0.179,0.008),34)
     trim(red,0.009,ratio=>light(0.838+0.132*ratio,0.179+0.764*ratio,0.008),17)
     trim(ruby,0.005,along=>light(0.846*along,0.367,0.008),27)
@@ -147,7 +164,7 @@ function neveraTail({black,silver,low},{grid,trim,border,face,wall,carbon,inlet,
     const across=2*along-1,arch=ease((Math.abs(across)-0.392)/0.217)
     return face(1,across,0.111+ratio*(0.189+0.143*arch+0.06*across**2),0.021+0.024*ratio+push)
   }
-  grid(inlet,77,18,diffuser)
+  grid(inlet,77,18,diffuser).name='tail-vane-bed'
   grid(carbon,89,13,(along,ratio)=>diffuser(along,0.882+0.118*ratio,0.064*wave(ratio)))
   trim(grate,0.005,along=>diffuser(along,0.938,0.067),77)
   grid(carbon,83,12,(along,ratio)=>diffuser(along,0.237*ratio,0.081*(1-ratio)))
@@ -163,8 +180,8 @@ function neveraTail({black,silver,low},{grid,trim,border,face,wall,carbon,inlet,
     grid(carbon,11,19,(along,ratio)=>blend(bumper(0,ratio),diffuser(edge,ratio,0.016*wave(ratio)),along))
     grid(carbon,12,8,(along,ratio)=>blend(cheek(1,ratio),face(1,side*0.839,0.494+0.093*ratio,0.017),along))
     for(const position of [0.211,0.351,0.449]){
-      const vane=(along,ratio)=>diffuser(0.5+side*(position+0.009*ratio),0.047+ratio*(position>0.3?0.641:0.892)-0.031*along,0.012+0.077*along)
-      grid(carbon,16,13,vane);trim(grate,0.004,ratio=>vane(1,ratio),17)
+      const vane=(along,ratio)=>diffuser(.5+side*(position+.009*ratio),.047+ratio*(position>.3?.641:.892)-.031*along,-.012+.101*along+.009*along*wave(ratio))
+      tailVane({grid,carbon,grate},vane,.009)
     }
   }
   if(!low)marking(grid,silver,'RIMAC',(along,ratio)=>rear(0.431+0.138*along,0.623-0.196*ratio,0.006))

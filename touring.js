@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,marking,honeycomb,blend} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,marking,honeycomb,blend,roadDuct,roofSpoiler,lampGlass,lampHousing,diffuserBlade,serviceCover} from './coachkit.js'
 
 const sedan=[
   [-2.396,0.834,0.791,0.778,0.086],[-2.331,0.891,0.814,0.844,0.09],[-2.062,0.936,0.839,0.894,0.069],
@@ -48,9 +48,10 @@ export function touring(config){
       return point
     }
   })
-  const {carbon,inlet,lens,grate,grid,trim,oval,block,border,outlet,cap,wall,face,mirror,cabin,nose,tail}=kit
+  const {carbon,inlet,lens,grate,grid,trim,oval,border,outlet,cap,wall,face,mirror,cabin,nose,tail}=kit
   const shadow=steel(0x65051c,0.541,0.213),smoke=steel(0x454954,0.611,0.165),blue=steel(0x0063cb,0.384,0.221)
   const mesh=config.low?inlet:honeycomb(wagon?33:49)
+  const clear=config.low?null:lampGlass(0xd1eafa,.125),garnet=config.low?null:lampGlass(0x952232,.182)
   const badgeRed=steel(0xcc1326,0.27,0.33),azure=steel(0x349bdc,0.35,0.29)
   const sportBadge=(end,east,level,push)=>{
     const base=(along,ratio,lift=0)=>face(end,east+end*(along-0.5+0.074*(1-ratio))*0.198,level-0.036*ratio,push+lift)
@@ -67,7 +68,7 @@ export function touring(config){
   interior.fit(kit,roof,pillar)
   if(wagon){
     const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.504+Math.min(0.189*ratio/0.667,0.189-0.163*(ratio-0.667)/0.333)),0.167+ratio*0.525,0.018+push)
-    grid(mesh,68,36,grille);border(carbon,0.013,grille,63,36)
+    roadDuct(kit,mesh,grille,68,36,.024,.026,.029,carbon,grate)
     for(const offset of [-0.132,-0.044,0.044,0.132])trim(smoke,0.008,around=>face(-1,offset+0.063*Math.cos(Math.PI*2*around),0.579+0.055*Math.sin(Math.PI*2*around),0.039),33)
     grid(carbon,47,7,(along,ratio)=>grille(along,0.339+ratio*0.098,0.005))
     if(!config.low){
@@ -82,8 +83,7 @@ export function touring(config){
       const across=2*along-1,point=roof(across<0?-1:1,2.014,Math.abs(across),0.013)
       point[1]-=0.01*ratio;point[2]+=0.238*ratio;return point
     }
-    grid(paint,59,11,spoiler);border(carbon,0.015,spoiler,56,12)
-    trim(red,0.008,along=>{const point=spoiler(0.301+0.398*along,1);point[2]+=0.014;return point},24)
+    roofSpoiler(kit,config,spoiler,paint,.398)
     if(config.low)trim(black,0.013,along=>roof(1,2.329-0.016*along,0.022+0.652*along,0.021),24)
     for(const offset of [-0.091,-0.03,0.03,0.091])trim(silver,0.0048,around=>face(1,offset+0.043*Math.cos(Math.PI*2*around),0.879+0.037*Math.sin(Math.PI*2*around),0.017),29)
   }else{
@@ -125,7 +125,7 @@ export function touring(config){
         const bevel=0.037*((1-ratio)**11+ratio**8)
         return face(-1,side*(0.024+bevel+along*(0.418-0.094*ratio+0.021*wave(ratio)-2*bevel)),0.157+ratio*0.548+0.012*wave(along)*(2*ratio-1),0.017+push)
       }
-      grid(mesh,34,39,kidney);border(carbon,0.015,kidney,34,39)
+      roadDuct(kit,mesh,kidney,34,39,.028,.019,.036,carbon,grate)
       for(const height of [0.188,0.371,0.596,0.796]){
         const rail=(along,ratio)=>kidney(along,height+0.034*ratio,0.013+0.009*ratio)
         grid(carbon,25,5,rail);trim(smoke,0.003,along=>rail(along,1),25)
@@ -143,22 +143,33 @@ export function touring(config){
       const east=wagon?0.681+0.242*along+ratio*(0.108*along-0.066):0.412+0.482*along+0.071*ratio*along-0.022*wave(ratio)
       const base=wagon?0.556+0.036*along:0.536+0.113*along-0.034*wave(along)
       const span=wagon?0.113+0.014*along:0.064+0.065*wave(along)+0.012*along
-      return face(-1,side*east,base+ratio*span,0.018+push)
+      const height=mix(base,Math.min(base+span,kit.deck(nose,east)-.012),ratio)
+      return face(-1,side*east,height,0.018+push)
     }
     grid(lens,44,12,head);border(black,0.008,head,38,12)
+    if(!config.low){
+      const cover=(along,ratio)=>head(along,ratio,.023+.008*wave(along)+.005*wave(ratio))
+      lampHousing(kit,'touring-head',56,16,clear,cover,(along,ratio)=>head(along,ratio,-.032),{frame:smoke,bead:.003})
+    }
     if(wagon){
       trim(white,0.005,along=>head(0.085+0.835*along,0.353+0.389*ease((along-0.759)*5.1),0.012),27)
       for(let bar=0;bar<8;bar++)trim(white,0.0047,ratio=>head(0.097+bar*0.089+0.045*ratio,0.459+0.361*ratio,0.013),6)
       if(!config.low)for(let unit=0;unit<4;unit++){
-        const cell=(along,ratio)=>head(0.164+unit*0.148+0.131*along,0.086+0.162*ratio,0.012)
-        grid(unit===2?blue:grate,7,4,cell);border(silver,0.0014,cell,6,4)
+        const cell=(along,ratio,push=0)=>head(0.164+unit*0.148+0.131*along,0.086+0.162*ratio,0.012+push)
+        grid(unit===2?blue:grate,7,4,cell).name='avant-cell'
+        border(silver,0.0014,cell,6,4)
+        for(const edge of [0,1]){
+          grid(smoke,7,3,(along,reach)=>cell(along,edge,-.015*reach)).name='avant-cell-wall'
+          grid(carbon,4,3,(along,reach)=>cell(edge,along,-.015*reach)).name='avant-cell-wall'
+        }
+        grid(clear,12,6,(along,ratio)=>cell(along,ratio,.002+.003*wave(along)*wave(ratio)))
       }
     }else{
       for(const offset of [0.073,0.519]){
         trim(white,0.006,along=>head(offset+0.361*along,0.135+0.133*(1-along)**6+0.526*along**6,0.011),21)
         if(!config.low){
           const optic=(angle,radius,lift=0)=>head(offset+0.166+0.099*radius*Math.cos(2*Math.PI*angle),0.552+0.263*radius*Math.sin(2*Math.PI*angle),0.009+lift)
-          kit.headlamp(optic,white)
+          kit.headlamp(optic,white,false,.013)
           trim(blue,0.002,along=>head(offset+0.044+0.207*along,0.881,0.014),9)
         }
       }
@@ -167,7 +178,7 @@ export function touring(config){
       const start=wagon?0.599+0.269*ratio:0.466+0.094*ratio
       return face(-1,side*mix(start,wagon?0.931-0.027*ratio:0.833-0.112*ratio+0.029*wave(ratio),along),0.167+0.029*(1-along)+ratio*(wagon?0.294:0.178),0.017+push)
     }
-    grid(mesh,29,19,intake);border(carbon,0.008,intake,29,19)
+    roadDuct(kit,mesh,intake,29,19,.018,.031,.046,carbon,grate)
     if(wagon){
       grid(smoke,24,7,(along,ratio)=>intake(1+0.135*ratio,along,0.008+0.018*ratio))
     }else{
@@ -191,6 +202,10 @@ export function touring(config){
       return blend(panel,edge,turn)
     }
     grid(shadow,72,14,tailLight);border(black,0.006,tailLight,72,13)
+    if(!config.low){
+      const cover=(along,ratio)=>tailLight(along,ratio,.024+.004*wave(along)+.004*wave(ratio))
+      lampHousing(kit,'touring-tail',96,18,garnet,cover,(along,ratio)=>tailLight(along,ratio,-.029),{frame:smoke,bead:.003})
+    }
     trim(red,0.011,along=>tailLight(0.042+0.898*along,0.236+0.498*(1-along)**5+0.331*along**7,0.011),68)
     trim(red,0.007,along=>tailLight(0.13+0.758*along,0.815,0.012),59)
     if(wagon)for(let bar=0;bar<12;bar++)trim(red,0.005,ratio=>tailLight(0.149+bar*0.047+0.021*ratio,0.469+0.257*ratio,0.011),6)
@@ -201,13 +216,15 @@ export function touring(config){
       const seam=wagon?0.506:0.414
       trim(black,0.003,ratio=>tailLight(seam+0.023*ratio,ratio,0.018),12)
       trim(grate,0.002,along=>wall(side,tail-(tail-car.base/2-car.wheels[1][2]-0.042)*along,0.526+0.068*along,0.004),29)
-      if(side===1){
-        const door=angle=>wall(side,tail-0.546+0.088*Math.cos(Math.PI*2*angle),0.878+0.064*Math.sin(Math.PI*2*angle),0.003)
-        trim(grate,0.0024,door,44)
-      }
+      if(side===1)serviceCover(kit,paint,side,tail-.546,.878,.088,.064,wagon?.477:.631,-.006)
     }
-    const skirt=(along,ratio,push=0)=>face(1,side*along,0.136+ratio*(0.183+0.095*ease((along-0.282)/0.133)-0.089*along**12),0.017+push)
-    grid(carbon,48,19,skirt);trim(grate,0.006,along=>skirt(along,1,0.005),49)
+    const skirt=(along,ratio,push=0)=>{
+      const start=.136+(wagon?.045:.057)*(1-ease((along-.279)/.127))
+      const finish=.319+.095*ease((along-.282)/.133)-.089*along**12
+      return face(1,side*along,mix(start,finish,ratio),.017+push)
+    }
+    const sections=config.low?41:48
+    grid(carbon,sections,19,skirt).name='road-diffuser-face';trim(grate,0.006,along=>skirt(along,1,0.005),49)
     const reflector=(along,ratio,push=0)=>face(1,side*(0.653+0.267*along-0.012*ratio),0.448+0.013*along+0.033*ratio,0.012+push)
     grid(shadow,19,6,reflector);border(carbon,0.003,reflector)
     kit.reflector(along=>reflector(0.049+along*0.903,0.49,0.004),0.008)
@@ -216,14 +233,32 @@ export function touring(config){
       trim(smoke,0.002,sensor,17)
     }
     if(wagon){
-      outlet(face(1,side*0.722,0.267,0.091),0.144,0.073,smoke)
+      outlet(face(1,side*.661,.267,.112),.137,.071,smoke,null,.262)
       trim(black,0.004,along=>face(1,side*0.744,0.471+along*0.512,0.006),19)
     }else{
-      for(const across of [0.481,0.658])outlet(face(1,side*across,0.227,0.091),0.067,0.067,smoke)
+      for(const across of [0.481,0.658])outlet(face(1,side*across,0.227,0.091),0.067,0.067,smoke,null,.169)
       const spoiler=(along,ratio)=>cap(side,tail-0.117+0.086*ratio,along*0.884,0.009+0.023*ratio)
       grid(carbon,37,7,spoiler);border(carbon,0.009,spoiler,32,8)
     }
-    for(const across of [0.103,0.283])block(grate,face(1,side*across,0.213,-0.073),[0.017,0.168,0.253]).rotation.x=-0.188
+    const start=kit.arches[1].center+kit.arches[1].size+.033
+    const underside=(along,across)=>{
+      const stop=skirt(across,0)
+      return [mix(side*across*.69,stop[0],along),mix(.118,stop[1],along**1.86),mix(start,stop[2],along)]
+    }
+    const floor=grid(carbon,32,sections,underside)
+    floor.name='diffuser-floor'
+    trim(grate,.005,across=>underside(1,across),48)
+    grid(carbon,32,7,(along,reach)=>blend(underside(along,1),wall(side,mix(start,tail,along),.19+.102*along),reach))
+    for(const station of wagon?[.117,.306]:[.103,.283]){
+      const vane=(along,rise)=>{
+        const taper=1-rise
+        const position=underside(along*(1-.069*taper),station)
+        position[0]+=side*.013*taper*along
+        position[1]=mix((wagon?.107:.097)+.019*along**6-.006*wave(along),position[1],rise)
+        return position
+      }
+      diffuserBlade(kit,vane,wagon?.011:.009,config.low,floor)
+    }
   }
   const plate=(along,ratio)=>[(along-0.5)*0.489,0.515+ratio*0.127,tail+0.03-0.025*ratio]
   kit.showPlate(plate,grate,0.007)

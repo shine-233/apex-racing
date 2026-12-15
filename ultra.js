@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {aperture,coachTools,honeycomb,marking,ovalMirror,rearWing,roadDoors,roadHandle,roadInterior,roadScreen,sillTray,windscreenArms} from './coachkit.js'
+import {aperture,coachTools,honeycomb,marking,ovalMirror,rearWing,roadDoors,roadHandle,roadInterior,roadScreen,sillTray,windscreenArms,roadDuct,coupeWing,lampGlass,lampHousing,wrappedTail,serviceCover} from './coachkit.js'
 
 const mix=(start,end,ratio)=>start+(end-start)*ratio
 const ease=value=>{const ratio=Math.max(0,Math.min(1,value));return ratio*ratio*(3-2*ratio)}
@@ -21,7 +21,7 @@ const body=[
 const cabin=[
   [-1.204,0.817,0.704],[-1.002,0.939,0.675],[-0.733,1.113,0.641],
   [-0.477,1.284,0.611],[-0.268,1.378,0.596],[-0.073,1.429,0.581],
-  [0.246,1.460,0.582],[0.527,1.446,0.587],[0.882,1.388,0.581],
+  [0.246,1.4646,0.582],[0.527,1.446,0.587],[0.882,1.388,0.581],
   [1.218,1.297,0.576],[1.547,1.189,0.578],[1.853,1.093,0.605],
   [2.077,1.032,0.626],[2.174,1.006,0.649]
 ]
@@ -45,6 +45,7 @@ export function ultra(config){
   const carbon=steel(0x21242a,0.46,0.259),inlet=steel(0x040508,0.03,0.892),lens=steel(0x263746,0.568,0.135),stripe=steel(0x383d43,0.58,0.241)
   const ruby=steel(0x79091c,0.318,0.166),netting=low?inlet:honeycomb(61)
   const tools=coachTools(config)
+  const clear=low?null:lampGlass(0xe4f1ff,.137),garnet=low?null:lampGlass(0xc41c36,.165)
   const add=(material,geometry)=>{const mesh=new T.Mesh(geometry,material);parent.add(mesh);return mesh}
   const grid=(material,width,height,project)=>{
     const cols=low?Math.max(1,Math.round(width*0.342)):width,rows=low?Math.max(1,Math.round(height*0.329)):height
@@ -118,7 +119,7 @@ export function ultra(config){
     interior.fit(tools,roof,pillar)
     roadScreen(tools,roof,-1.118,-0.268)
     roadScreen(tools,roof,2.022,1.026,true)
-    windscreenArms(parent,car,roof,-1.118,-0.268)
+    windscreenArms(parent,car,roof,-1.118,-0.268,0,1.026)
   }
   for(const side of [-1,1]){
     grid(paint,192,49,(along,amount)=>{
@@ -126,10 +127,11 @@ export function ultra(config){
       return cap(side,depth,mix(interior.opening(depth),1,1-(1-amount)**1.56))
     }).name='coach-deck'
     for(const [start,end] of [[nose,-axle-arches[0].size],[-axle+arches[0].size,axle-arches[1].size],[axle+arches[1].size,tail]]){
-      grid(paint,Math.ceil((end-start)*45),31,(along,ratio)=>{
+      const panel=grid(paint,Math.ceil((end-start)*45),31,(along,ratio)=>{
         const depth=mix(start,end,along)
         return wall(side,depth,mix(deck(depth,1),floor,ratio))
       })
+      if(end===tail)panel.userData.servicePanel=true
     }
     sillTray(tools,carbon,tools.grate,side,wall,floor,-axle+arches[0].size,axle-arches[1].size,low)
     for(const {center,level,size} of arches){
@@ -164,7 +166,8 @@ export function ultra(config){
       }
     }
     for(const [start,end,material] of [[-1.204,-1.118,carbon],[-1.118,-0.268,glass],[-0.268,-0.19,black],[-0.19,0.982,carbon],[0.982,1.026,black],[1.026,2.022,glass],[2.022,2.174,paint]]){
-      grid(material,Math.max(4,Math.ceil((end-start)*41)),23,(along,ratio)=>roof(side,mix(start,end,along),ratio))
+      const panel=grid(material,Math.max(4,Math.ceil((end-start)*41)),23,(along,ratio)=>roof(side,mix(start,end,along),ratio))
+      if(start<-.061&&end>-.349)panel.name='ultra-roof'
     }
     const boundary=(along,ratio)=>[mix(-1.204,2.174,along),ratio]
     if(low)grid(paint,115,18,(along,ratio)=>pillar(side,...boundary(along,ratio)))
@@ -200,10 +203,7 @@ export function ultra(config){
       const sensor=(around,radius,push=0)=>wall(side,-0.816+0.047*radius*Math.cos(2*Math.PI*around),0.798+0.024*radius*Math.sin(2*Math.PI*around),0.006+push)
       grid(carbon,30,6,sensor);trim(black,0.003,around=>sensor(around,1),31)
       oval(lens,sensor(0,0,0.007),[0.006,0.013,0.014])
-      if(side===-1)trim(stripe,0.0025,around=>{
-        const angle=2*Math.PI*around
-        return wall(side,1.984+0.104*Math.sign(Math.cos(angle))*Math.abs(Math.cos(angle))**0.591,0.798+0.071*Math.sign(Math.sin(angle))*Math.abs(Math.sin(angle))**0.591,0.004)
-      },48)
+      if(side===-1)serviceCover({...tools,wall},paint,side,1.984,.798,.104,.071,.591)
     }
   }
   const face=(end,across,level,extension=0)=>{
@@ -214,10 +214,11 @@ export function ultra(config){
   const tunnel=across=>ease((0.661-Math.abs(across))/0.116)
   for(const end of [-1,1]){
     const depth=end<0?nose:tail
-    grid(paint,88,38,(along,ratio)=>{
+    const panel=grid(paint,88,38,(along,ratio)=>{
       const across=2*along-1
       return face(end,across,mix(deck(depth,Math.abs(across)),floor+(end>0?0.132*tunnel(across):0),ratio))
     })
+    panel.userData[end>0?'rearPanel':'frontPanel']=true
     const splitter=(along,ratio)=>{
       const across=2*along-1,point=face(end,across,floor+(end>0?0.132*tunnel(across):0))
       point[0]+=0.064*across*ratio;point[1]-=0.03*ratio;point[2]+=end*ratio*(end<0?0.06:0.059)
@@ -238,11 +239,7 @@ export function ultra(config){
   }
   function opening(end,left,right,bottom,upper){
     const openingPoint=(along,ratio,extra=0)=>face(end,mix(left(ratio),right(ratio),along),mix(bottom(along),upper(along),ratio),0.009+extra)
-    grid(netting,41,15,openingPoint)
-    for(const edge of [0,1]){
-      trim(carbon,0.01,along=>openingPoint(along,edge,0.004),30)
-      trim(carbon,0.009,ratio=>openingPoint(edge,ratio,0.004),19)
-    }
+    roadDuct(tools,netting,openingPoint,41,15,.026,.033,.041,carbon,stripe)
     return openingPoint
   }
   const mouth=opening(-1,ratio=>-0.611+0.147*ratio,ratio=>0.611-0.147*ratio,along=>0.132+0.013*wave(along),along=>0.413-0.042*wave(along))
@@ -266,6 +263,10 @@ export function ultra(config){
       return cap(side,depth,0.741+0.131*along+(2*ratio-1)*width,rise+0.006)
     }
     grid(lens,45,16,lamp)
+    if(!low){
+      const cover=(along,ratio)=>lamp(along,ratio,.003+.029*ease(along/.164)+.006*wave(ratio)*wave(along))
+      lampHousing(tools,'ultra-head',62,26,clear,cover,(along,ratio)=>lamp(along,ratio,-.021),{frame:stripe,bead:.0025})
+    }
     for(const edge of [0,1]){
       trim(black,0.007,along=>lamp(along,edge),39)
       trim(black,0.007,ratio=>lamp(edge,ratio),17)
@@ -276,7 +277,7 @@ export function ultra(config){
     trim(white,0.007,along=>lamp(0.273+0.638*along,0.947-0.047*along,0.012),29)
     for(const offset of [0.31,0.651]){
       const optic=(angle,radius,lift=0)=>lamp(0.637+0.087*radius*Math.cos(angle*2*Math.PI),offset+0.127*radius*Math.sin(angle*2*Math.PI),0.011+lift)
-      tools.headlamp(optic,white)
+      tools.headlamp(optic,white,false,low?0:.014)
     }
     for(const [width,size] of [[0.013,0.076],[0.101,0.012]]){
       grid(stripe,58,4,(along,ratio)=>{
@@ -295,8 +296,40 @@ export function ultra(config){
       oval(carbon,park,[0.016,0.016,0.006])
     }
   }
-  oval(carbon,[0,1.407,-0.226],[0.163,0.047,0.123])
-  oval(lens,[0,1.413,-0.294],[0.136,0.026,0.075])
+  const pod=(angle,rise)=>{
+    const bearing=(angle-.5)*2*Math.PI
+    const east=Math.sin(bearing),forward=Math.cos(bearing)
+    const lateral=Math.sign(east)*Math.abs(east)**.694,front=Math.sign(forward)*Math.abs(forward)**.792
+    const depth=-.208-.145*front
+    const point=roof(east<0?-1:1,depth,.173*Math.abs(lateral)/at(cabin,depth,2),-.006)
+    return blend(point,[.148*lateral,1.451-.006*front-.007*lateral**2,-.211-.115*front],rise)
+  }
+  {
+    tools.grid(carbon,80,12,pod).name='ultra-pod'
+    tools.grid(carbon,80,12,(angle,radius)=>{
+      const crown=blend([0,1.459,-.193],pod(angle,1),radius)
+      crown[1]+=.002*wave(radius)
+      return crown
+    }).name='ultra-crown'
+    const sensor=(along,ratio,push=0)=>{
+      const angle=.5+.304*(along-.5)
+      const point=pod(angle,.458+.438*ratio)
+      point[2]-=.004+push
+      return point
+    }
+    tools.grid(lens,46,9,sensor).name='ultra-window'
+    tools.border(stripe,.0027,sensor,46,9)
+    if(!low){
+      const cover=(along,ratio)=>sensor(along,ratio,.006+.004*wave(along)*wave(ratio))
+      lampHousing(tools,'ultra-pod',46,9,clear,cover,(along,ratio)=>sensor(along,ratio,-.01),{bead:.0015,frame:stripe})
+      for(const station of [.202,.305,.431,.569,.695,.798]){
+        const optic=(angle,ratio,lift=0)=>sensor(station+.02*ratio*Math.cos(2*Math.PI*angle),.483+.249*ratio*Math.sin(2*Math.PI*angle),.002+lift)
+        tools.grid(inlet,20,4,optic)
+        tools.trim(stripe,.0009,angle=>optic(angle,1),22)
+        tools.grid(lens,20,5,(angle,ratio)=>optic(angle,ratio*.846,.002*(1-ratio**2)))
+      }
+    }
+  }
   const crestDepth=-2.393
   const crest=(east,depth,lift)=>cap(east<0?-1:1,crestDepth+depth,Math.abs(east)/widthAt(crestDepth+depth),lift)
   const rim=angle=>{
@@ -308,46 +341,27 @@ export function ultra(config){
   if(!low)marking(grid,silver,'MI',(along,ratio)=>crest((0.5-along)*0.047,(0.5-ratio)*0.031,0.01))
   const tailLamp=(along,ratio,rise=0)=>{
     const across=along*2-1,outer=ease((Math.abs(across)-0.559)/0.422)
-    return face(1,across,0.784-0.059*outer+ratio*(0.061+0.05*outer),0.011+rise)
+    return face(1,across*.986,0.784-0.059*outer+ratio*(0.061+0.05*outer),0.011+rise)
   }
-  grid(ruby,98,12,tailLamp)
   for(const edge of [0,1])trim(carbon,0.004,along=>tailLamp(along,edge),81)
-  for(const ratio of [0.105,0.912])trim(red,0.009,along=>tailLamp(along,ratio,0.007),77)
-  const airfoil=(along,ratio)=>{
-    const across=2*along-1,angle=Math.PI*2*ratio,depth=0.5-0.5*Math.cos(angle)
-    return [0.842*across,1.097+0.054*depth+0.021*across**4-0.014*wave(depth)+0.013*Math.sin(angle),2.216+0.211*depth+0.071*across**2]
+  const airfoil=(along,depth)=>{
+    const across=2*along-1
+    return [.842*across,1.101+.054*depth+.021*across**4-.005*wave(depth),2.216+.211*depth+.071*across**2]
   }
+  coupeWing({...tools,cap,widthAt},config,airfoil,{span:.842,tip:.008,camber:.018,post:.445,base:.402,chord:[.059,.953],depth:[2.179,2.402]})
+  trim(black,.004,along=>airfoil(along,1),52)
   for(const side of [-1,1]){
-    const tip=(along,ratio)=>wall(side,mix(2.201,tail,along),0.792-0.067*along+ratio*(0.011+0.093*along),0.008)
-    grid(ruby,32,7,tip)
-    grid(ruby,5,9,(along,ratio)=>blend(tip(1,ratio),tailLamp(0.5+0.5*side,ratio),along))
-    for(const ratio of [0.109,0.917])line(red,0.008,tip(1,ratio),tailLamp(0.5+0.5*side,ratio,0.006))
-    for(const ratio of [0.112,0.919])trim(red,0.007,along=>tip(along,ratio),25)
-    trim(red,0.008,ratio=>tailLamp(0.5+0.497*side,ratio,0.008),11)
-    const footing=(along,ratio)=>cap(side,2.111+0.291*along,(0.402+0.033*(ratio*2-1))/widthAt(2.111+0.291*along),0.011)
-    const wing=(along,ratio,offset=0)=>{
-      const start=footing(along,0.5+offset/0.066)
-      const upper=airfoil(0.5+side*(0.445+offset)/1.684,0.935-0.371*along)
-      const point=blend(start,upper,ratio)
-      point[2]+=0.021*wave(ratio)*(1-along)
-      return point
-    }
-    for(const offset of [-0.007,0.007])grid(carbon,19,9,(along,ratio)=>wing(along,ratio,offset))
-    for(const boundary of [0,1]){
-      trim(black,0.007,along=>wing(along,boundary),19)
-      trim(carbon,0.007,ratio=>wing(boundary,ratio),12)
-    }
+    const tip=(along,ratio,push=0)=>wall(side,mix(2.201,tail,along),.792-.067*along+ratio*(.022+.082*along),.008+push)
+    const lamp=(along,ratio,push=0)=>tailLamp(.5+side*.5*along,ratio,push)
+    wrappedTail(tools,{lamp,sideLamp:tip,ruby,red,garnet,frame:stripe,inner:.804,outer:.804,secondary:.171})
+    trim(red,.008,ratio=>lamp(.994,.171+.633*ratio,.009),11)
     if(!low){
-      grid(carbon,24,9,footing)
-      for(const edge of [0,1])grid(carbon,23,5,(along,ratio)=>{
-        const point=footing(along,edge)
-        point[1]-=0.013*ratio
-        return point
-      })
-      for(const along of [0.129,0.859])for(const ratio of [0.139,0.861])oval(stripe,footing(along,ratio),[0.007,0.005,0.007])
+      const edge=.5+.5*side
+      trim(stripe,.003,along=>airfoil(edge,along),34)
+      for(const station of [.197,.763])oval(stripe,airfoil(edge,station),[.004,.005,.006])
       for(let index=0;index<21;index++){
         const station=0.059+0.043*index
-        trim(red,0.0014,ratio=>tip(station,0.231+0.503*ratio),6)
+        trim(red,0.0014,ratio=>tip(station,0.231+0.503*ratio,.005),6)
       }
       const tag=(along,ratio)=>face(1,side*0.746+0.178*(along-0.5+0.059*(1-ratio)),0.646-0.038*ratio,0.012)
       if(side>0)marking(grid,carbon,'SU7 ULTRA',tag,1.026)
@@ -355,15 +369,6 @@ export function ultra(config){
     if(!low)for(let segment=0;segment<24;segment++){
       const along=0.5+side*(0.255+segment*0.01)
       trim(red,0.002,ratio=>tailLamp(along,0.185+0.61*ratio,0.007),5)
-    }
-  }
-  grid(carbon,53,28,airfoil)
-  trim(black,0.006,along=>airfoil(along,0.5),45)
-  for(const edge of [0,1]){
-    grid(black,24,3,(along,ratio)=>blend(airfoil(edge,along/2),airfoil(edge,1-along/2),ratio))
-    if(!low){
-      trim(stripe,0.003,along=>airfoil(edge,along),34)
-      for(const station of [0.151,0.341])oval(stripe,airfoil(edge,station),[0.004,0.005,0.006])
     }
   }
   plate(black,[0,0.526,2.544],[0.475,0.156,0.014])
@@ -402,37 +407,40 @@ export function ultra(config){
   grid(inlet,48,4,(along,ratio)=>[0.521*(2*along-1),mix(0.093,0.282,ratio),pivot[2]-0.008])
   grid(black,48,6,(along,ratio)=>blend([0.521*(2*along-1),0.282,pivot[2]-0.008],diffuser(0.169+0.662*along,0),ratio))
   line(stripe,0.012,[-0.491,pivot[1],pivot[2]],[0.491,pivot[1],pivot[2]])
+  const shell=(name,finish,cols,rows,surface)=>{
+    for(const edge of [0,1]){
+      tools.grid(finish,cols,rows,(along,ratio)=>surface(along,ratio,edge)).name=name+'-skin'
+      tools.grid(stripe,cols,4,(along,reach)=>surface(along,edge,reach)).name=name+'-edge'
+      tools.grid(stripe,4,rows,(reach,ratio)=>surface(edge,ratio,reach)).name=name+'-tip'
+    }
+  }
   const moving=rearWing(parent,pivot,0.157)
   moving(()=>{
-    for(const edge of [0,1]){
-      grid(carbon,40,11,(along,ratio)=>ramp(along,ratio,edge))
-      grid(black,13,2,(along,ratio)=>ramp(edge,along,ratio))
-    }
+    shell('ultra-ramp',carbon,48,20,ramp)
     trim(stripe,0.007,along=>ramp(along,1,0.5),42)
     for(const center of [0.158,0.4,0.6,0.842]){
-      const vane=(along,ratio)=>{
-        const point=ramp(center,along)
+      const vane=(along,ratio,reach)=>{
+        const point=ramp(center+(2*reach-1)*(.005+.003*wave(along)),along)
+        point[0]+=.005*ratio*wave(along)*Math.sign(center-.5)
         point[1]+=ratio*(0.021+0.027*along)
         point[2]-=ratio*0.032*along
         return point
       }
-      grid(carbon,13,3,vane)
-      trim(stripe,0.004,ratio=>vane(1,ratio),4)
-      if(!low)trim(black,0.004,along=>vane(along,1),13)
+      shell('ultra-moving-vane',carbon,20,8,vane)
     }
   })
   for(const side of [-1,1]){
     trim(red,0.009,along=>face(1,side*mix(0.719,0.944,along),0.451+0.019*along,0.012),17)
     grid(black,11,9,(along,ratio)=>blend([side*mix(0.39,0.446,along),0.092,mix(pivot[2],2.533,along)],blend([side*0.521,0.282,pivot[2]],diffuser(0.5+side*0.29,0),along),ratio))
     for(const center of [0.674,0.917]){
-      const fin=(along,ratio)=>{
-        const point=diffuser(0.5+side*center*0.5,ratio*0.952)
+      const fin=(along,ratio,reach)=>{
+        const point=diffuser(.5+(side*center+(2*reach-1)*(.008+.003*wave(along)))*.5,ratio*.952)
+        point[0]+=side*.013*wave(along)*ratio
         point[2]+=mix(-0.379,0.009*(1-ratio),along)
         point[1]-=0.024*along*(1-ratio)
         return point
       }
-      grid(black,7,13,fin)
-      trim(stripe,0.009,ratio=>fin(1,ratio),12)
+      shell('ultra-fixed-vane',carbon,17,20,fin)
     }
   }
 }

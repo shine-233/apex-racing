@@ -14,6 +14,85 @@ const point=index=>({x:0,y:0,z:-index*step,yaw:0,rx:1,rz:0,bank:0,grade:0,curve:
 const points=Array.from({length:count},(_,index)=>point(index))
 const path={get:index=>points[index]??point(index),points,track,step,count}
 
+if(process.argv.includes('--altitude')){
+  const baseline={...path,track:{...track,id:'A01'}}
+  const mexico={...path,track:{...track,id:'MX'}}
+  let samples=0
+  for(const car of cars)for(const wet of [false,true])for(const speed of [0,25,50,75]){
+    const sample=route=>{
+      const sim=new Drive(route,car,{race:true,wet,damage:true}),driver=sim.rivals[0]
+      sim.rivals.length=1;sim.traffic=[driver,sim.player];sim.clock=1
+      sim.speed=speed
+      Object.assign(driver,{distance:120,speed,side:0,target:0,plan:2})
+      sim.damage.front=driver.damage.front=0.5
+      sim.damage.rear=driver.damage.rear=0.4
+      contactPatch(sim,1/120,points[0],0,0)
+      sim.updateOpponents(1/120)
+      for(const entry of [sim,driver]){
+        const total=entry.wheels.reduce((sum,wheel)=>sum+wheel.load,0)
+        assert(Math.abs(total-car.mass*9.81-entry.downforce)<1e-6)
+      }
+      return [sim,driver]
+    }
+    const sea=sample(baseline),high=sample(mexico)
+    assert.equal(sea[0].setup.densityRatio,1)
+    const ratio=high[0].setup.densityRatio
+    assert(ratio>0.80&&ratio<0.81)
+    for(const index of [0,1]){
+      for(const field of ['frontAero','downforce','airDamageDrag']){
+        if(speed>0)assert(sea[index][field]>0)
+        assert(Math.abs(high[index][field]-sea[index][field]*ratio)<1e-6)
+      }
+      samples++
+    }
+  }
+  console.log(`${samples} Mexico City dry and wet player and rival samples passed altitude drag, downforce and vertical load`)
+  process.exit()
+}
+
+if(process.argv.includes('--pressure-wear')){
+  let trials=0
+  for(const car of cars)for(const wet of [false,true]){
+    const sim=new Drive(path,car,{wet,race:true})
+    for(const driver of [sim,sim.rivals[0]])for(const wheel of driver.wheels){
+      const measure=(loss,frequency,load=1,speed=25)=>{
+        Object.assign(wheel,{pressureLoss:loss,load:wheel.staticLoad*load,wear:0,innerWear:0,outerWear:0})
+        const drag=rollingResistance(sim,wheel)*speed*wheel.load
+        for(let frame=0;frame<frequency;frame++)tyreWork(sim,wheel,1/frequency,speed,0,drag,0)
+        assert(Math.abs(wheel.innerWear+wheel.outerWear-2*wheel.wear)<1e-12)
+        return wheel.wear
+      }
+      const normal=measure(0,60),mild=measure(0.4,60),severe=measure(0.8,60)
+      assert(normal>0&&mild>normal&&severe>mild)
+      assert(Math.abs((severe-normal)/(mild-normal)-4)<1e-8)
+      for(const frequency of [60,120,240]){
+        assert(Math.abs(measure(0.8,frequency)-severe)<1e-10)
+        assert(Math.abs(measure(0.8,frequency,0.5)*2-severe)<1e-10)
+        assert.equal(measure(0.8,frequency,0),0)
+        assert.equal(measure(0.8,frequency,1,0),0)
+        sim.settings.wear=false
+        assert.equal(measure(0.8,frequency),0)
+        sim.settings.wear=true
+        trials++
+      }
+    }
+    sim.damage.corners=[1,0,0,0]
+    const front=sim.wheels[0]
+    front.lostCharge=0.8*front.pressureKPa/(front.gasTemp+273.15)
+    sim.speed=25
+    contactPatch(sim,1/120,points[0],0,0)
+    assert(front.pressureLoss>0.79)
+    sim.settings.damage=false
+    contactPatch(sim,1/120,points[0],0,0)
+    assert.equal(front.pressureLoss,0)
+    sim.settings.damage=true
+    contactPatch(sim,1/120,points[0],0,0)
+    assert(front.pressureLoss>0.79)
+  }
+  console.log(`${trials} low-pressure wear checks passed for player and rival wheels`)
+  process.exit()
+}
+
 if(process.argv.includes('--revuelto-reverse')||process.argv.includes('--valkyrie-reverse')){
   const front=process.argv.includes('--revuelto-reverse'),car=cars[front?35:23]
   const idle=front?0.114:1200/car.rpm
@@ -1681,19 +1760,48 @@ console.log(`${cars.length*2} inner and outer tread temperatures independently a
 const grandPrix='AU CN JP BH SA US2 IT2 MC ES CA AT GB BE HU NL IT AZ SG US MX BR US3 QA AE'.split(' ')
 const frontPsi=[25.5,26.5,24.5,23,25.5,24.5,24.5,20,26,23.5,22.5,26.5,26.5,22,25,25.5,27,22,24,23.5,25,28,28,23.5]
 const rearPsi=[22,23,23.5,21,21.5,21.5,22.5,19,22,20.5,20,23.5,24.5,20,22.5,23.5,26,20,22,21,23,26,23.5,21.5]
+const redBull2023={
+  BH:[21,18.5,-3.1,-1.8],SA:[22.5,21,-3.1,-1.75],AU:[23,21,-3.1,-1.75],AZ:[25,23,-3.1,-1.75],US2:[24,20.5,-3.1,-1.75],
+  IT2:[24.5,21.5,-3.1,-1.75],MC:[21,19.5,-3.1,-1.8],ES:[23,20,-3.1,-1.75],CA:[22,20.5,-3.1,-1.8],AT:[23,20,-3.1,-1.75],
+  GB:[26.5,23,-2.75,-1.5],HU:[22,19,-3.1,-1.8],BE:[25,23,-2.75,-1.5],NL:[24,21,-3,-1.8],IT:[24.5,22.5,-3,-1.8],
+  SG:[22,19,-3.1,-1.8],JP:[25,23,-2.75,-1.5],QA:[25,21.5,-2.75,-1.5],US:[23,20,-3,-1.75],MX:[23.5,20.5,-3.1,-1.75],
+  BR:[23,21,-3.1,-1.8],US3:[27,24.5,-3,-1.75],AE:[22,20,-3.1,-1.8]
+}
+const ferrari2024={
+  BH:[22,19,-3.1,-1.8],SA:[24,21,-3.1,-1.75],AU:[24,21.5,-3.1,-1.75],JP:[25,23,-2.75,-1.5],CN:[26,22,-3,-1.75],
+  US2:[25,21.5,-3,-1.75],IT2:[25.5,22,-3,-1.75],MC:[20,19,-3.1,-1.8],CA:[23.5,20.5,-3.1,-1.8],ES:[25.5,21,-3,-1.75],
+  AT:[23,20,-3,-1.75],GB:[26.5,23.5,-2.75,-1.5],HU:[22,20,-3.1,-1.8],BE:[26,24.5,-2.75,-1.5],NL:[25,22.5,-3,-1.75],
+  IT:[25.5,23.5,-3,-1.8],AZ:[26.5,25.5,-3,-1.75],SG:[22,20,-3.1,-1.8],US:[23.5,22,-3,-1.75],MX:[23,21,-3,-1.75],
+  BR:[24,22,-3,-1.75],US3:[28,26,-3,-1.75],QA:[26,22.5,-2.75,-1.5],AE:[22.5,21,-3,-1.8]
+}
+const mercedes2020={
+  AU:[22.5,20.5,-3.1,-1.8],AT:[24.5,19,-3.1,-1.8],HU:[20,18,-3.1,-1.8],GB:[25,21,-2.75,-1.75],ES:[23,20.5,-3.1,-1.75],
+  BE:[24.5,21,-2.75,-1.5],IT:[26,21.5,-3,-1.8],IT3:[25,20.5,-3,-1.8],RU:[24,20,-3.1,-1.8],DE:[22.5,19,-3.1,-1.8],
+  PT:[23,19.5,-3.1,-1.8],IT2:[23,20,-3.1,-1.8],TR:[23,20,-3.1,-1.8],BH:[22.5,21,-3.1,-1.8],AE:[23,20,-3.1,-1.8]
+}
+const venues=[...new Set([...grandPrix,...Object.keys(mercedes2020)])]
+const seasonSetups={1:redBull2023,2:ferrari2024,4:mercedes2020}
 for(const id of [1,2,4,33])for(const wet of [false,true]){
   const baseline=new Drive(path,cars[id],{wet})
-  for(const [round,venue] of grandPrix.entries()){
+  for(const [round,venue] of venues.entries()){
     assert(tracks.some(entry=>entry.id===venue))
     const sim=new Drive({...path,track:{...track,id:venue}},cars[id],{wet,race:true})
     for(const wheel of sim.wheels){
-      const reference=wet||id===33?baseline.wheels[wheel.corner].startPressureKPa:(wheel.front?frontPsi:rearPsi)[round]*6.894757293
+      const season=wet?null:seasonSetups[id]?.[venue]
+      const original=baseline.wheels[wheel.corner]
+      const pressure=season?.[wheel.front?0:1]??(wheel.front?frontPsi:rearPsi)[round]
+      const reference=wet||id===33||!pressure?original.startPressureKPa:pressure*6.894757293
       assert(Math.abs(wheel.startPressureKPa-reference)<1e-8,`${venue} start pressure for ${cars[id].name}`)
-      for(const rival of sim.rivals)assert.equal(rival.wheels[wheel.corner].startPressureKPa,wheel.startPressureKPa)
+      const camber=season?season[wheel.front?2:3]*Math.PI/180:original.staticCamber
+      assert(Math.abs(wheel.staticCamber-camber)<1e-10)
+      for(const rival of sim.rivals){
+        assert.equal(rival.wheels[wheel.corner].startPressureKPa,wheel.startPressureKPa)
+        assert.equal(rival.wheels[wheel.corner].staticCamber,wheel.staticCamber)
+      }
     }
   }
 }
-console.log(`${grandPrix.length} 2025 slick starting pressure references, wet and non-Formula overrides passed`)
+console.log(`${venues.length} venues, 62 season-specific slick pressure references, camber limits, wet and non-Formula overrides passed`)
 
 for(const car of cars)for(const wet of [false,true]){
   const sim=new Drive({...path,track:{...track,id:'IT'}},car,{wet,race:true})
@@ -1702,7 +1810,7 @@ for(const car of cars)for(const wet of [false,true]){
     assert(pressureKPa>135&&pressureKPa<hotPressureKPa&&hotPressureKPa<320)
     assert(contactArea>0&&wheel.contactLength<=wheel.radius*0.66+1e-10)
     assert.equal(sim.rivals[0].wheels[wheel.corner].pressureKPa,pressureKPa)
-    if(!wet&&[1,2,4].includes(car.id))assert(Math.abs(pressureKPa/6.894757293-(wheel.front?25.5:23.5))<1e-8)
+    if(!wet&&seasonSetups[car.id])assert(Math.abs(pressureKPa/6.894757293-seasonSetups[car.id].IT[wheel.front?0:1])<1e-8)
     if([33,60,61].includes(car.id))assert(Math.abs(hotPressureKPa-250)<1e-8)
     wheel.temperature=temperature+40
     heat(sim,0.1,wheel)

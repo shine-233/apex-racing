@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {coachkit,steel,mix,hump,wave,ease,at,blend,honeycomb,marking,roadWindow} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,honeycomb,marking,roadWindow,lampGlass,lampHousing,roadDuct,tailVane,roofScoop,flankDuct} from './coachkit.js'
 
 const body=[
   [-2.361,0.859,0.472,0.538,0.074],[-2.239,0.914,0.531,0.598,0.069],[-1.969,0.968,0.596,0.734,0.072],
@@ -48,24 +48,24 @@ export function jesko(config){
     scallop:(depth,level)=>hump(depth/1.023)*(-0.086*hump((level-0.419-0.152*depth)/0.174)+0.025*hump((level-0.254-0.121*depth)/0.058)),
     fascia:(end,level,ratio)=>end<0?0.021*hump(ratio*2.89)-0.039*hump((level-0.277)*6.78):-0.062*hump((level-0.461)*5.412)
   })
-  const {carbon,grate,lens,inlet,grid,trim,oval,border,duct,cap,wall,face,cabin,mirror,nose,tail}=kit
+  const {carbon,grate,lens,inlet,grid,trim,oval,border,cap,wall,face,cabin,mirror,nose,tail}=kit
+  const clear=low?null:lampGlass(0xe6f2fb,.143),garnet=low?null:lampGlass(0xc12235,.172)
   const stripe=steel(0xf47919,0.424,0.261),ruby=steel(0x6a0510,0.516,0.122)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.181,-1.069,black],[-1.069,-0.367,glass],[-0.367,0.55,carbon],[0.55,1.629,glass],[1.629,1.892,carbon]],depth=>0.283*hump((depth+1.059)*2.35)-0.089*hump((depth-1.403)*2.198),cabinWidth,0.062)
   const frames=roadWindow(config,windowUV,63,24)
   frames.frame(kit,pillar)
-  const snorkel=(along,ratio)=>{
+  const snorkel=(along,ratio,rise=1)=>{
     const across=2*along-1,depth=-0.058+ratio*1.355
     const width=0.238+0.085*ratio-0.212*ease((ratio-0.426)/0.529)
-    return roof(across<0?-1:1,depth,Math.abs(across)*width,0.011+0.035*(1-ratio)*Math.sqrt(Math.max(0,1-across**6)))
+    return roof(across<0?-1:1,depth,Math.abs(across)*width,mix(.003,.011+.035*(1-ratio)*Math.sqrt(Math.max(0,1-across**6)),rise))
   }
-  grid(carbon,32,48,snorkel);trim(black,0.004,along=>snorkel(along,0),34)
-  grid(inlet,32,4,(along,ratio)=>{const point=snorkel(along,0);point[1]-=0.051*ratio;return point})
+  roofScoop(kit,snorkel,black,low)
   trim(stripe,0.007,ratio=>snorkel(0.5,ratio),43)
   trim(stripe,0.008,along=>cap(1,mix(nose,-1.135,along),0,0.004),49)
   trim(stripe,0.007,along=>cap(1,mix(1.859,tail,along),0,0.003),29)
-  const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.538+0.076*ratio),0.136+0.251*ratio-0.028*wave(along),0.013+push)
+  const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.538+0.076*ratio),.144+.243*ratio-.028*wave(along),.013+push)
   const wire=low?inlet:honeycomb(69)
-  grid(wire,47,16,grille);border(carbon,0.012,grille,45,16)
+  roadDuct(kit,wire,grille,47,16,.021,.037,.043,carbon,grate)
   trim(grate,0.006,along=>grille(along,0.561,0.013),39)
   trim(stripe,0.004,ratio=>face(-1,0,0.351+0.118*ratio,0.018),16)
   jeskoTail(config,kit,wire,ruby)
@@ -79,7 +79,8 @@ export function jesko(config){
     if(!low)trim(black,0.003,along=>roof(side,0.379-0.046*wave(along),0.264+0.736*along,0.002),27)
     trim(black,0.003,along=>cap(side,mix(nose,-1.121,along),0.357+0.224*along,0.004),42)
     const vent=(along,ratio,push=0)=>wall(side,mix(0.338+0.052*ratio,0.506+0.419*ratio,along),0.318+0.309*ratio+0.074*along,0.011+push)
-    grid(inlet,38,20,vent)
+    const recess=(along,ratio,push)=>vent(.105+.895*along,ratio,push)
+    flankDuct(kit,recess,38,20,.027,paint,low)
     const sweep=(along,ratio,push=0)=>wall(side,mix(-0.541-0.211*ratio,0.338+0.052*ratio,along),0.206+0.112*along**2+ratio*(0.398-0.089*along),0.002+0.011*along**4+0.017*wave(along)*wave(ratio)+push)
     grid(paint,57,32,sweep)
     const sill=depth=>0.199+0.112*((depth+0.541)/0.879)**2
@@ -102,32 +103,50 @@ export function jesko(config){
     const badge=(along,ratio)=>pillar(side,0.706+0.193*(side<0?along:1-along)+0.014*ratio,0.392+0.158*ratio,0.006)
     if(!low)marking(grid,black,'JESKO',badge)
     const corner=(along,ratio,push=0)=>face(-1,side*(0.611+0.338*along+0.061*ratio*(1-along)),0.154+0.094*along+0.157*ratio,0.013+push)
-    duct(corner,12,6,carbon,0.011)
+    roadDuct(kit,wire,corner,24,12,.022,.042,.047,carbon,grate)
     trim(carbon,0.016,along=>corner(along,0.414,0.019),18)
     trim(stripe,0.004,along=>face(-1,side*along,0.122+0.014*along,0.046),38)
     const light=(along,ratio,up=0)=>cap(side,-2.241+along*0.514+0.041*ratio,0.672+0.142*along+(ratio-0.5)*(0.078+0.096*wave(along)**0.541),0.008+up)
     grid(lens,36,16,light);border(black,0.007,light,35,14)
+    if(!low){
+      const cover=(along,ratio)=>light(along,ratio,.003+.023*ease(along/.214)+.005*wave(along)*wave(ratio))
+      lampHousing(kit,'hyper-head',69,24,clear,cover,(along,ratio)=>light(along,ratio,-.021),{frame:grate,bead:.002})
+    }
     trim(white,0.008,along=>light(0.146+0.749*along,0.855,0.011),25)
     trim(white,0.008,along=>light(0.146+0.33*along,0.138,0.011),18)
     trim(white,0.008,ratio=>light(0.146-0.088*wave(ratio),0.138+ratio*0.717,0.011),17)
     for(let unit=0;unit<3;unit++){
       const projector=(around,extent,rise=0)=>light(0.284+0.192*unit+0.061*extent*Math.cos(Math.PI*2*around),0.526+0.189*extent*Math.sin(Math.PI*2*around),0.006+rise)
-      kit.headlamp(projector,white)
+      kit.headlamp(projector,white,false,low?0:.009)
     }
-    const fin=(along,ratio,push=0)=>{
-      const depth=mix(0.747+0.493*ratio,1.557+0.611*ease((ratio-0.252)/0.664)-0.055*ratio**10,along),across=0.441+0.023*along+0.134*ratio
-      const root=cap(side,depth,across,0.003)
-      root[0]+=side*push;root[1]=mix(root[1],1.088-0.022*along+0.014*wave(along),ratio);return root
+    const fin=(along,rise,reach)=>{
+      const bevel=wave(reach)**2
+      const start=.747+.493*rise**1.28-.006*bevel
+      const end=1.557+.611*ease((rise-.252)/.664)-.055*rise**10+.002*bevel
+      const depth=mix(start,end,along)
+      const chord=.003+.012*wave(along)**.61*(1-.553*along)+.003*(1-along)**6
+      const half=chord*(1-.372*rise)+.009*(1-rise)**8
+      const across=.552+.023*along+.041*rise+.015*wave(rise)+(2*reach-1)*half
+      const root=cap(side,depth,across,-.009)
+      root[1]=mix(root[1],1.088-.022*along+.014*wave(along)+.002*bevel,rise)
+      return root
     }
-    for(const offset of [-0.012,0.012])grid(carbon,43,15,(along,ratio)=>fin(along,ratio,offset))
-    for(const edge of [0,1])grid(grate,21,3,(along,ratio)=>fin(edge,along,mix(-0.012,0.012,ratio)))
-    grid(carbon,43,4,(along,ratio)=>fin(along,1,mix(-0.012,0.012,ratio)))
-    trim(grate,0.004,along=>fin(along,1,0.011),35)
+    for(const edge of [0,1]){
+      grid(carbon,43,21,(along,rise)=>fin(along,rise,edge)).name='jesko-fin-skin'
+      grid(grate,6,21,(reach,rise)=>fin(edge,rise,reach)).name='jesko-fin-tip'
+      grid(carbon,43,6,(along,reach)=>fin(along,edge,reach)).name='jesko-fin-edge'
+      if(!low)trim(grate,.0028,along=>fin(along,.079,edge),43)
+    }
+    trim(grate,.0025,along=>fin(along,1,.5),43)
     const mesh=(along,ratio)=>roof(side,0.679+along*1.023,mix(0.501-0.087*along,0.931,ratio),0.009)
     grid(inlet,36,18,mesh);border(carbon,0.007,mesh,32,16)
     for(let vane=0;vane<14;vane++)trim(grate,0.007,ratio=>mesh(0.057+vane*0.067,ratio),17)
     const lamp=(along,ratio,push=0)=>face(1,side*(0.427+0.569*along),0.656+0.034*along+0.008*wave(along)+(0.018+0.092*wave(along)**0.651)*ratio,0.037+push)
     grid(lens,43,12,lamp);border(black,0.006,lamp,41,10)
+    if(!low){
+      const cover=(along,ratio)=>lamp(along,ratio,.023+.005*wave(along)*wave(ratio))
+      lampHousing(kit,'hyper-tail',68,16,garnet,cover,(along,ratio)=>lamp(along,ratio,-.051),{frame:grate,bead:.0018})
+    }
     trim(red,0.009,along=>lamp(along,0.12,0.013),38)
     trim(ruby,0.009,along=>lamp(along,0.816,0.013),38)
     trim(red,0.008,ratio=>lamp(0.978-0.261*ratio**1.286,0.121+0.695*ratio,0.013),22)
@@ -152,7 +171,7 @@ function jeskoTail({black,silver,low},{face,wall,grid,border,trim,oval,showPlate
     const across=2*along-1
     return face(1,across*(0.927-0.052*ratio),0.108+0.393*ratio+0.067*across**4+0.032*wave(along)*ratio,0.017+push)
   }
-  grid(inlet,77,26,rear);border(carbon,0.009,rear,68,25)
+  grid(inlet,77,26,rear).name='tail-vane-bed';border(carbon,0.009,rear,68,25)
   grid(wire,73,13,(along,ratio)=>rear(along,0.573+0.426*ratio,0.006))
   const moulding=(along,ratio)=>face(1,(2*along-1)*(0.176+0.257*ratio**2),0.479+0.227*ratio,0.037+0.017*wave(along))
   grid(carbon,47,24,moulding);border(grate,0.005,moulding,39,21)
@@ -187,8 +206,8 @@ function jeskoTail({black,silver,low},{face,wall,grid,border,trim,oval,showPlate
     grid(grate,17,8,reflector);border(carbon,0.006,reflector,17,8)
     grid(ruby,21,6,(along,ratio)=>reflector(0.201+0.733*along,0.162+0.657*ratio,0.004))
     oval(black,reflector(0.096,0.511,0.005),[0.009,0.009,0.006])
-    const vane=(along,ratio)=>rear(0.5+side*(0.109+0.021*ratio),0.029+0.506*ratio-0.074*along,0.013+0.103*along)
-    grid(carbon,17,9,vane);trim(grate,0.004,ratio=>vane(1,ratio),13)
+    const vane=(along,ratio)=>rear(.5+side*(.109+.021*ratio),.029+.506*ratio-.074*along,-.012+.128*along+.013*along*wave(ratio))
+    tailVane({grid,carbon,grate},vane,.009)
     const lip=(along,ratio)=>blend(lateral(1,ratio),rear(side<0?0:1,0.42*ratio),along)
     grid(carbon,18,15,lip)
     grid(carbon,39,8,(along,ratio)=>blend(rear(0.5+side*0.5*along,0,0.032),face(1,side*along,0.103,0.042),ratio))

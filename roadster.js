@@ -90,7 +90,11 @@ export function roadster(config){
   oval(leather,[driver,0.769,-0.208],[0.181,0.081,0.144])
   if(!low)roadsterControls(kit,{black,silver,white,leather,seam,wheel})
   touringDriver(kit,config,driver,seam)
-  foldedRoof(kit,config,leather)
+  const fold=foldedRoof(kit,config,leather)
+  if(!low){
+    config.parent.userData.bonnet.roofPoints=[.15,.85].map(across=>[glass(across,1),fold(across,.5)])
+    config.parent.userData.bonnet.openTop=true
+  }
   const intake=(along,ratio,push=0)=>{
     const across=along*2-1
     return face(-1,across*(0.493+0.163*ratio+0.016*wave(ratio)),0.184+0.038*across**6+ratio*(0.251-0.077*across**6),0.011+push)
@@ -455,6 +459,7 @@ function foldedRoof({grid,trim,cap,carbon,grate},{black,low},leather){
       return point
     },54)
   }
+  return fold
 }
 
 function seatFairing({grid,trim,carbon,grate},{low,black},east){

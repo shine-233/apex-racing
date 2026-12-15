@@ -667,6 +667,21 @@ assert.equal(nonlinear.channels.throttle.firstNonzeroMs,-60)
 assert.match(nonlinear.advice.join('\n'),/油门曲线输出低于 3%.*仍有 5%/)
 assert.doesNotMatch(nonlinear.advice.join('\n'),/共用同一根轴/)
 
+for(const paired of [false,true])for(const position of [0.03,0.029999,0.08]){
+  const expo=2.5
+  const threshold=report([-20,0],{brake:'b6'},{brake:{...pedal,dead:0.1,expo}},
+    {brake:[0.1+0.9*position,1]},{brake:[0.03**expo,1]})
+  if(paired){
+    threshold.pedals={bindings:threshold.bindings,inputs:threshold.inputs,...threshold.trace}
+    threshold.inputs={};threshold.bindings={}
+  }
+  const playback=await replayReport(threshold,{advice:true})
+  const warning=playback.advice.find(message=>message.startsWith('刹车曲线输出低于'))
+  if(position===0.03)assert.match(warning,/仍有 3%/)
+  else assert.equal(warning,undefined)
+}
+console.log('Nonlinear trigger advice uses measured travel at 3% and ignores inconsistent calibration')
+
 const samples=Array.from({length:2048},(_,index)=>(index-2047)*2000/2047)
 const raw=samples.map((_,index)=>index%2?0.08:0.92)
 const output=samples.map((_,index)=>index%2)
@@ -900,6 +915,7 @@ const blocked=await replayReport(disconnected,{detail:true,advice:true})
 assert.equal(blocked.channels.throttle,undefined)
 assert.equal(blocked.channels.brake,undefined)
 assert.equal(blocked.pedalsDisconnected,true)
+assert.equal(blocked.splitPedals,false)
 assert.match(blocked.advice.join('\n'),/分体踏板.*配对/)
 checkFrames(blocked,'steer',[0,0,0,-1])
 checkFrames(blocked,'hand',[0,0,0,1])
@@ -909,13 +925,41 @@ for(const [brake,status] of [['-','unassigned'],['b2','unavailable']]){
   const solo={...stats.pedals,profile:{...combined,brake},layout:{axes:1,buttons:0}}
   const partial=controllerReport({...stats,pedals:solo},primary,wheel)
   assert.equal(partial.pedals.inputs.brake.status,status)
+  assert.equal(partial.pedals.inputs.brake.output,null)
   assert.equal(partial.pedals.raw.brake,undefined)
   assert.equal(partial.pedals.output.brake,undefined)
-  const playback=await replayReport(partial,{detail:true})
+  const playback=await replayReport(partial,{detail:true,advice:true})
   assert.equal(playback.channels.brake,undefined)
   assert.equal(playback.channels.throttle.peak,0.75)
+  assert.match(playback.advice.join('\n'),status==='unassigned'?/分体踏板的刹车未分配/:/分体踏板的刹车通道缺失/)
+  assert.doesNotMatch(playback.advice.join('\n'),/主手柄的刹车|未检测到输入异常/)
+  const legacy=structuredClone(partial)
+  legacy.pedals.inputs.brake.output=0
+  assert.deepEqual(await replayReport(legacy,{detail:true,advice:true}),playback)
 }
 console.log('Absent pedal channels do not leak stale curves into a split-device report')
+
+const incomplete=structuredClone(analog)
+incomplete.inputs.brake={status:'unavailable',raw:null,output:null}
+incomplete.bindings.brake='Private ID'
+const missingAdvice=await idleAdvice(incomplete)
+assert.match(missingAdvice,/主手柄的刹车通道缺失/)
+assert.doesNotMatch(missingAdvice,/Private ID/)
+const withoutAxis=structuredClone(digital)
+withoutAxis.inputs.steer={status:'unassigned',raw:null,output:null}
+assert.doesNotMatch(await idleAdvice(withoutAxis),/转向未分配/)
+for(const primaryInput of [analog,withoutAxis]){
+  const pedalFault=structuredClone(primaryInput)
+  pedalFault.pedals={inputs:{throttle:{status:'unassigned'},brake:{status:'unavailable'}}}
+  const playback=await replayReport(pedalFault,{advice:true,detail:true,steps:true})
+  assert.equal(playback.splitPedals,true)
+  assert.equal(playback.channels.throttle,undefined)
+  assert.equal(playback.channels.brake,undefined)
+  assert.match(playback.advice.join('\n'),/分体踏板的油门未分配/)
+  assert.match(playback.advice.join('\n'),/分体踏板的刹车通道缺失/)
+  assert(playback.steps.count>0)
+}
+console.log('Replay advice distinguishes unavailable controls from intentional button-only steering')
 
 const queued=structuredClone(drsOnly)
 const pending=[replayReport(digital),replayReport({}),replayReport(queued),replayReport(analog)]

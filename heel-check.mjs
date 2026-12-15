@@ -3,6 +3,7 @@ import {Box3,DoubleSide,FogExp2,Matrix4,Ray,Raycaster,Scene,ShaderLib,Triangle,V
 import {rainfallWind} from './weather-cover.js'
 import {cars,tracks,route} from './catalog.js'
 import {railInset,roadHeight} from './surface.js'
+import {gridPosition as startingSlot} from './grid-position.js'
 
 const skip=()=>{},gradient=()=>({addColorStop:skip})
 const blank=(width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4)})
@@ -947,11 +948,41 @@ if(process.argv.includes('--lesmo')){
   stats.mastMotion=0;stats.mastGround=Infinity;stats.antennaGap=Infinity
   assert.equal(aerials.length,2)
   const timingTower=scene.getObjectByName('monza-clock-tower'),louvers=[],flanges=[]
+  const towerRails=[],towerBases=[],towerColumns=[],towerSkirts=[],towerFloors=[],towerDisplays=[]
+  const towerPart=(width,height,depth)=>Math.abs(size.x-width)<.0001&&Math.abs(size.y-height)<.0001&&Math.abs(size.z-depth)<.0001
   for(let serial=0;serial<timingTower.instanceMatrix.count;serial++){
     timingTower.getMatrixAt(serial,matrix);size.setFromMatrixScale(matrix)
     if(Math.abs(size.x-.136)<.0001&&Math.abs(size.z-1.18)<.0001)louvers.push(matrix.clone())
     if(Math.abs(size.x-.173)<.0001&&Math.abs(size.z-.057)<.0001)flanges.push(matrix.clone().invert())
+    if(towerPart(.07,1.16,.07))towerColumns.push(matrix.clone())
+    if(towerPart(.064,.072,4.796)||towerPart(4.837,.072,.062))towerRails.push(matrix.clone())
+    if(towerPart(.177,.032,.168))towerBases.push(matrix.clone())
+    if(towerPart(.036,.15,4.83)||towerPart(4.831,.15,.039))towerSkirts.push(matrix.clone())
+    if(towerPart(5.02,.196,5.23))towerFloors.push(matrix.clone())
   }
+  assert.deepEqual([towerFloors.length,towerColumns.length,towerRails.length],[1,16,8])
+  assert.deepEqual([towerBases.length,towerSkirts.length],settings.quality>.8?[16,4]:[0,0])
+  const towerFloor=towerFloors[0].clone().invert()
+  const towerBounds=part=>new Box3(new Vector3(-.5,-.5,-.5),new Vector3(.5,.5,.5)).applyMatrix4(part.clone().premultiply(towerFloor))
+  const towerPiers=towerColumns.map(towerBounds)
+  for(const base of [...towerBases,...towerSkirts]){
+    const bounds=towerBounds(base)
+    assert.ok(Math.abs(bounds.min.y-.5)<.001&&Math.min(bounds.min.x,bounds.min.z)>-.5&&Math.max(bounds.max.x,bounds.max.z)<.5)
+    assert.equal(towerPiers.filter(pier=>pier.intersectsBox(bounds)).length,towerBases.includes(base)?1:5)
+  }
+  const towerBarrier=towerRails.map(towerBounds)
+  for(const rail of towerBarrier)assert.equal(towerPiers.filter(pier=>pier.intersectsBox(rail)).length,5)
+  scene.traverse(mesh=>{
+    if(mesh.material?.name!=='timing-pylon')return
+    for(let index=0;index<mesh.count;index++){
+      mesh.getMatrixAt(index,matrix)
+      const bounds=towerBounds(matrix)
+      if(bounds.min.x>-.5&&bounds.max.x<.5)towerDisplays.push(bounds)
+    }
+  })
+  assert.equal(towerDisplays.length,2)
+  stats.towerRailGap=(Math.min(...towerDisplays.map(screen=>screen.min.y))-Math.max(...towerBarrier.map(rail=>rail.max.y)))*.196
+  assert.ok(stats.towerRailGap>.36)
   assert.deepEqual([louvers.length,flanges.length],settings.quality>.8?[80,32]:[0,0])
   for(const vent of louvers)for(const end of [-.5,.5]){
     const anchor=new Vector3(0,0,end).applyMatrix4(vent)
@@ -975,7 +1006,8 @@ if(process.argv.includes('--lesmo')){
       }
     }
   }
-  stats.umbrellas=0;stats.umbrellaSwing=0
+  stats.umbrellas=0;stats.umbrellaSwing=0;stats.umbrellaHands=0
+  let shaftClearance=Infinity,canopyClearance=Infinity
   for(const mesh of fans){
     const {position,gesture}=mesh.geometry.attributes
     const source={...ShaderLib.lambert,uniforms:{}}
@@ -994,14 +1026,43 @@ if(process.argv.includes('--lesmo')){
           tip.addScaledVector(root.fromBufferAttribute(position,index+edge*2+1),.25)
         }
         const mid=mesh.geometry.userData.middle.index.array
-        for(let vertex=0;vertex<112;vertex++){
+        let canopyFloor=Infinity,headTop=-Infinity
+        const maxTilt=.057+.033+.013
+        const frameStart=8+8*13,umbrellaEnd=frameStart+8*4*6
+        for(let vertex=0;vertex<umbrellaEnd;vertex++){
           const slot=index+vertex
           assert.equal(gesture.getW(slot),-4)
           assert.equal(gesture.getX(slot),gesture.getX(index))
           assert.equal(gesture.getY(slot),gesture.getY(index))
           assert.equal(gesture.getZ(slot),gesture.getZ(index))
           if(vertex<8)assert.ok(mid.includes(slot))
+          else{
+            if(vertex>=frameStart)assert.ok(!mid.includes(slot))
+            const rise=position.getY(slot)-grip.y
+            const span=Math.hypot(position.getX(slot)-grip.x,position.getZ(slot)-grip.z)
+            canopyFloor=Math.min(canopyFloor,rise*Math.cos(maxTilt)-span*Math.sin(maxTilt))
+          }
         }
+        let fingerCount=0
+        const handBounds=new Box3()
+        for(let slot=index+umbrellaEnd;slot<gesture.count&&gesture.getX(slot)===gesture.getX(index);slot++){
+          if(gesture.getW(slot)===-5){
+            assert.equal(gesture.getY(slot),grip.x)
+            assert.equal(gesture.getZ(slot),grip.y)
+            handBounds.expandByPoint(root.fromBufferAttribute(position,slot))
+            fingerCount++
+          }
+          if(gesture.getW(slot)<=0)continue
+          const pivot=gesture.getZ(slot),rise=position.getY(slot)-grip.y
+          const radius=Math.hypot(position.getX(slot)-pivot,position.getZ(slot)-.127)
+          const drift=Math.abs(rise)*Math.tan(maxTilt)+.013/Math.cos(maxTilt)
+          shaftClearance=Math.min(shaftClearance,grip.x-pivot-radius-drift)
+          headTop=Math.max(headTop,rise)
+        }
+        assert.ok(fingerCount>0&&handBounds.containsPoint(grip))
+        stats.umbrellaHands+=mesh.count
+        assert.ok(Number.isFinite(headTop))
+        canopyClearance=Math.min(canopyClearance,canopyFloor-headTop)
         const axis=new Vector3(prevailing.z,0,-prevailing.x)
         for(let sample=0;sample<24;sample++){
           const angle=.057+.033*Math.sin(1.75*sample)+.013*Math.sin(3.97*sample+gesture.getX(index))
@@ -1011,7 +1072,7 @@ if(process.argv.includes('--lesmo')){
           assert.ok(lower.lerp(upper,.07/.858).distanceTo(grip)<.0001)
         }
         stats.umbrellas+=mesh.count
-        index+=111
+        index+=umbrellaEnd-1
         continue
       }
       if(gesture.getW(index)!==-2||gesture.getZ(index)!==0)continue
@@ -1031,7 +1092,12 @@ if(process.argv.includes('--lesmo')){
     }
   }
   assert.ok(stats.handFlags>0||settings.wet)
-  if(settings.wet)assert.ok(stats.umbrellas>0&&stats.umbrellaSwing>.061&&stats.umbrellaSwing<.082)
+  if(settings.wet){
+    assert.ok(stats.umbrellas>0&&stats.umbrellaSwing>.061&&stats.umbrellaSwing<.082)
+    assert.equal(stats.umbrellas,stats.umbrellaHands)
+    assert.ok(shaftClearance>0&&canopyClearance>0,JSON.stringify({shaftClearance,canopyClearance}))
+    Object.assign(stats,{shaftClearance,canopyClearance})
+  }
   else assert.equal(stats.umbrellas,0)
   stats.middleFans=0;stats.nearFaces=0;stats.middleFaces=0;stats.distantFaces=0
   stats.distantProfile=Infinity
@@ -1396,13 +1462,40 @@ if(process.argv.includes('--lesmo')){
   assert.ok(stats.visibleBatches<stats.batches)
   visit(course.track.length-231)
   assert.equal(timingTower.count,timingTower.instanceMatrix.count)
+  const towerPanels=scene.getObjectByName('monza-tower-cladding')
+  let releasedCladding=0
+  stats.towerPanels=towerPanels?.count??0
+  assert.equal(stats.towerPanels,settings.quality>.8?42:0)
+  if(towerPanels){
+    const {map,bumpMap,roughness}=towerPanels.material
+    assert.equal(map,bumpMap)
+    assert.equal(roughness,settings.wet?.32:.61)
+    assert.deepEqual([map.image.width,map.image.height],[256,320])
+    map.addEventListener('dispose',()=>releasedCladding++)
+    const panels=[],positions=towerPanels.geometry.attributes.position
+    assert.ok(towerPanels.visible)
+    for(let serial=0;serial<towerPanels.count;serial++){
+      towerPanels.getMatrixAt(serial,matrix);matrix.premultiply(towerFloor)
+      const normal=new Vector3(0,0,1).transformDirection(matrix)
+      assert.ok(normal.dot(root.setFromMatrixPosition(matrix))>.32)
+      const bounds=new Box3()
+      for(let vertex=0;vertex<positions.count;vertex++)bounds.expandByPoint(root.fromBufferAttribute(positions,vertex).applyMatrix4(matrix))
+      assert.ok(!panels.some(other=>other.intersectsBox(bounds)))
+      assert.ok(bounds.min.y>.5||bounds.max.y<-.5)
+      panels.push(bounds)
+    }
+    assert.equal(panels.filter(bounds=>bounds.min.y>.5).length,24)
+  }
   visit(course.track.length-101)
   assert.equal(timingTower.count,timingTower.instanceMatrix.count)
+  if(towerPanels)assert.ok(towerPanels.visible)
   visit(0)
+  if(towerPanels)assert.ok(!towerPanels.visible)
   stats.towerTrim=timingTower.instanceMatrix.count-timingTower.count
-  assert.equal(stats.towerTrim,settings.quality>.8?170:0)
+  assert.equal(stats.towerTrim,settings.quality>.8?248:0)
   visit(course.track.length-101)
   assert.equal(timingTower.instanceMatrix.count-timingTower.count,stats.towerTrim)
+  if(towerPanels)assert.ok(!towerPanels.visible)
   for(const station of [1611,4389]){
     const flights=scene.getObjectByName(`monza-stairs-${station}`),bridge=scene.getObjectByName(`monza-bridge-${station}`)
     visit(station-86)
@@ -1644,6 +1737,7 @@ if(process.argv.includes('--lesmo')){
   assert.equal(stats.near>stats.far,settings.quality>.8)
   scene.userData.dispose()
   assert.equal(releasedPaint,1)
+  assert.equal(releasedCladding,settings.quality>.8?1:0)
   assert.equal(disposed,settings.quality>.8)
   assert.equal(filmReleased,settings.quality>.8&&settings.wet)
   assert.equal(crowdModels.size,releasedModels.size)
@@ -1661,7 +1755,8 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     return [point.x+across*point.rx,roadHeight(point,across,width+5.52)+rise,point.z+across*point.rz]
   }
   surroundings(scene,course,offset,width+5.52,settings)
-  const wires=[],clamps=[],ladders=[[],[]],pads=[],size=new Vector3(),gantry=course.get(Math.round(36/course.step))
+  const gantryStation=spa?36:66,gantry=course.get(Math.round(gantryStation/course.step))
+  const wires=[],clamps=[],ladders=[[],[]],pads=[],size=new Vector3()
   const stats={...settings,gutters:0,lights:0,maxGap:0,near:0,far:0}
   const seams=[[],[],[],[]],start=course.get(0),hillWires=[],hillClamps=[]
   const turnbuckles=[],locknuts=[]
@@ -1709,8 +1804,12 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
   const endWalls=[],portals=[],endWindows=[],endVents=[],shades=[],mainWalls=[],ceiling=[]
   const windows=[],shutters=[],handles=[],rubberSeals=[],thresholds=[]
   const pitGroups=[[],[]]
-  const lenses=[],visors=[],signals=[]
+  const lenses=[],visors=[],signals=[],blooms=[]
   const lampRims=[],lampCollars=[],lampFaces=[],lampStays=[],lampPosts=[],lampSinks=[]
+  const lampStraps=[],lampArms=[],lampCabinets=[],lampDecks=[],lampHinges=[]
+  const sensorBoxes=[],sensorCaps=[],conduits=[],leadClips=[],timingCases=[],timingEdges=[]
+  const timingScreens=[]
+  const towerScreens=[]
   if(spa){stats.posts=0;stats.platforms=0;stats.hillGap=0}
   const station=point=>(point.x-start.x)*start.rz-(point.z-start.z)*start.rx
   const sample=layer=>{
@@ -1735,6 +1834,9 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       }
     }
     if(mesh.geometry?.name==='monza-start-visors')visors.push(mesh)
+    if(mesh.material?.name==='monza-start-glow')blooms.push(mesh)
+    if(mesh.material?.name==='start-timing-panels')timingScreens.push(mesh)
+    if(mesh.material?.name==='timing-pylon')towerScreens.push(mesh)
     if(mesh.geometry?.name==='monza-start-rims'||mesh.geometry?.name==='monza-start-collars'){
       const parts=mesh.geometry.name==='monza-start-rims'?lampRims:lampCollars
       for(let index=0;index<mesh.count;index++){
@@ -2095,11 +2197,22 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       if(Math.abs(size.x-.112)<.0001&&Math.abs(size.y-.173)<.0001&&Math.abs(size.z-.148)<.0001)armClips.push(matrix.clone())
       if(Math.abs(size.x-.83)<.0001&&Math.abs(size.y-.058)<.0001&&Math.abs(size.z-.071)<.0001)armBars.push(matrix.clone())
       if(root.distanceTo(gantry)>20)continue
+      if(Math.abs(size.x-.69)<.0001&&Math.abs(size.y-1.11)<.0001&&Math.abs(size.z-.49)<.0001)sensorBoxes.push(matrix.clone())
+      if(Math.abs(size.x-.737)<.0001&&Math.abs(size.y-.072)<.0001) sensorCaps.push(matrix.clone())
+      if(Math.abs(size.x-5.06)<.0001&&Math.abs(size.y-.036)<.0001)conduits.push(matrix.clone())
+      if(Math.abs(size.x-.036)<.0001&&Math.abs(size.y-.203)<.0001)leadClips.push(matrix.clone())
+      if(Math.abs(size.x-5.44)<.0001&&Math.abs(size.y-1.42)<.0001)timingCases.push(matrix.clone())
+      if(Math.abs(size.x-.092)<.0001&&Math.abs(size.y-1.39)<.0001)timingEdges.push(matrix.clone())
+      if(Math.abs(size.x-.066)<.0001&&Math.abs(size.y-.33)<.0001&&Math.abs(size.z-.072)<.0001)lampStraps.push(matrix.clone())
+      if(Math.abs(size.x-.074)<.0001&&Math.abs(size.y-.053)<.0001&&Math.abs(size.z-.281)<.0001)lampArms.push(matrix.clone())
+      if(Math.abs(size.x-.733)<.0001&&Math.abs(size.y-1.46)<.0001)lampCabinets.push(matrix.clone())
+      if(Math.abs(size.z-1.91)<.0001&&Math.abs(size.y-.074)<.0001)lampDecks.push(matrix.clone())
+      if(Math.abs(size.x-.053)<.0001&&Math.abs(size.y-.171)<.0001&&Math.abs(size.z-.016)<.0001)lampHinges.push(matrix.clone())
       if(Math.abs(size.x-.682)<.0001&&Math.abs(size.y-1.364)<.0001)lampFaces.push(matrix.clone())
       if(Math.abs(size.x-.089)<.0001&&Math.abs(size.y-.074)<.0001&&Math.abs(size.z-.148)<.0001)lampStays.push(matrix.clone())
       if(Math.abs(size.x-.081)<.0001&&Math.abs(size.y-1.4)<.0001)lampPosts.push(matrix.clone())
       if(Math.abs(size.x-.53)<.0001&&Math.abs(size.y-.45)<.0001)lampSinks.push(matrix.clone())
-      if(root.y<5&&Math.abs(station(root)-36)<2&&size.y>.4)bridgeBoxes.push(matrix.clone().invert())
+      if(root.y<5&&Math.abs(station(root)-gantryStation)<2&&size.y>.4)bridgeBoxes.push(matrix.clone().invert())
       const side=Number((root.x-gantry.x)*gantry.rx+(root.z-gantry.z)*gantry.rz>0)
       if(Math.abs(size.x-.56)<.0001&&Math.abs(size.y-.041)<.0001&&Math.abs(size.z-.08)<.0001)ladders[side].push(root.y)
       if(Math.abs(size.x-.984)<.0001&&Math.abs(size.z-.937)<.0001)pads[side]=root.y+size.y/2
@@ -2121,26 +2234,48 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     assert.equal(tyreResources.size,settings.quality>.8?4:2)
     for(const resource of tyreResources)resource.addEventListener('dispose',()=>disposedTyres.add(resource))
     assert.equal(lenses.length,10)
+    assert.equal(signals.length,1)
+    assert.equal(blooms.length,1)
+    assert.equal(blooms[0].count,10)
     assert.equal(visors.reduce((count,mesh)=>count+mesh.count,0),10)
     const cast=new Raycaster()
-    stats.startViews=0
-    for(const point of [-100,-60,-30,0,12])for(const line of [-4,0,4])for(const center of lenses){
-      const sample=course.get(Math.round(point/course.step))
-      const eye=new Vector3(...offset(sample,line,.94))
+    const checkLamp=(center,eye)=>{
       const direction=center.clone().add(new Vector3(.007,.004,0)).sub(eye)
       cast.far=direction.length()+.0001
       cast.set(eye,direction.normalize())
       assert.ok(cast.intersectObjects(signals,false).length>0,`Start disc ${center.toArray()} from ${eye.toArray()}`)
       assert.equal(cast.intersectObjects(visors,false).length,0)
+      return direction
+    }
+    stats.startViews=0
+    for(const point of [-100,-60,-30,0,12])for(const line of [-4,0,4])for(const center of lenses){
+      const sample=course.get(Math.round(point/course.step))
+      checkLamp(center,new Vector3(...offset(sample,line,.94)))
       stats.startViews++
     }
+    const race=new Drive(course,cars[0],{...settings,race:true})
+    stats.gridViews=0;stats.maxLampElevation=0
+    for(const [index,driver] of [race,...race.rivals].entries()){
+      const slot=startingSlot(course,index-1),{road,side}=driver
+      assert.equal(driver===race?driver.progress:driver.distance,slot.distance)
+      assert.equal(side,slot.side)
+      const eye=new Vector3(road.x+side*road.rx,road.y-road.bank*side+.72,road.z+side*road.rz)
+      for(const center of lenses){
+        assert.ok(station(center)-station(eye)>23)
+        const sight=checkLamp(center,eye)
+        stats.maxLampElevation=Math.max(stats.maxLampElevation,Math.asin(sight.y)*180/Math.PI)
+        stats.gridViews++
+      }
+    }
+    assert.equal(stats.gridViews,60)
+    assert.ok(stats.maxLampElevation<15)
     assert.deepEqual(seams.map(layer=>layer.length),[20,20,16,4])
     assert.ok(bridgeBoxes.length>5)
     const unitCube=new Box3(new Vector3(-.5,-.5,-.5),new Vector3(.5,.5,.5))
     const direction=new Vector3(0,0,1).transformDirection(pitBoardPanel)
     stats.boardViews=0;stats.boardAngle=0
     for(const distance of [18,31,50,75,120,178])for(const lane of [-4,0,4]){
-      const sample=course.get(Math.round((57-distance)/course.step))
+      const sample=course.get(Math.round((gantryStation+21-distance)/course.step))
       const eye=new Vector3(...offset(sample,lane,.94))
       for(const across of [-.44,0,.44])for(const row of [-.34,0,.34]){
         const target=new Vector3(across,row,0).applyMatrix4(pitBoardPanel)
@@ -2229,6 +2364,28 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       return Math.max(Math.abs(local.x),Math.abs(local.y),Math.abs(local.z))<.5
     }
     assert.deepEqual([lampRims.length,lampCollars.length,lampFaces.length,lampStays.length,lampPosts.length,lampSinks.length],[10,10,5,10,5,10])
+    assert.deepEqual([lampCabinets.length,lampDecks.length],[5,2])
+    assert.deepEqual([timingCases.length,timingEdges.length],[2,4])
+    assert.equal(timingScreens.length,2)
+    assert.equal(timingScreens[0].material,timingScreens[1].material)
+    assert.equal(towerScreens.reduce((total,screen)=>total+screen.count,0),4)
+    for(const edge of timingEdges)assert.ok(timingCases.some(panel=>inside(new Vector3(0,0,-.49).applyMatrix4(edge),panel)))
+    assert.deepEqual([sensorBoxes.length,sensorCaps.length,conduits.length,leadClips.length],settings.quality>.8?[2,2,4,12]:[0,0,0,0])
+    for(const cap of sensorCaps){
+      assert.ok(sensorBoxes.some(sensor=>inside(new Vector3(0,-.49,0).applyMatrix4(cap),sensor)))
+      assert.ok(lampDecks.some(deck=>inside(new Vector3(0,.49,0).applyMatrix4(cap),deck)))
+    }
+    for(const clip of leadClips){
+      assert.ok(lampDecks.some(deck=>inside(new Vector3(0,.49,0).applyMatrix4(clip),deck)))
+      for(const rise of [6.63,6.71])assert.ok(conduits.some(lead=>inside(new Vector3(0,(rise-6.702)/.203,0).applyMatrix4(clip),lead)))
+    }
+    assert.deepEqual([lampStraps.length,lampArms.length,lampHinges.length],settings.quality>.8?[10,10,10]:[0,0,0])
+    for(const hinge of lampHinges)assert.ok(lampFaces.some(face=>inside(new Vector3(0,0,-.4).applyMatrix4(hinge),face)))
+    for(const strap of lampStraps)assert.ok(lampDecks.some(deck=>inside(new Vector3(0,.5,0).applyMatrix4(strap),deck)))
+    for(const arm of lampArms){
+      assert.ok(lampStraps.some(strap=>inside(new Vector3(0,0,-.5).applyMatrix4(arm),strap)))
+      assert.ok(lampCabinets.some(cabinet=>inside(new Vector3(0,0,.5).applyMatrix4(arm),cabinet)))
+    }
     for(const stay of lampStays){
       assert.ok(lampSinks.some(sink=>inside(new Vector3(0,0,.5).applyMatrix4(stay),sink)))
       assert.ok(lampPosts.some(post=>inside(new Vector3(0,0,-.5).applyMatrix4(stay),post)))
@@ -2913,12 +3070,28 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     assert.ok(pressSeats.every(mesh=>mesh.visible))
     stats.pressTrim=pressSeats.reduce((total,mesh)=>total+mesh.count,0)
     assert.equal(stats.pressTrim,settings.quality>.8?504:144)
-    for(const time of [0,14.25,59.99,60,91.13,120.27]){
+    const unlit=signals[0].material.map
+    for(const time of [0,1/120,14.25,59.99,60,91.13,120.27]){
       sim.started=time>0;sim.time=time
       scene.userData.update(sim)
       assert.ok(Math.abs(hands[0].rotation.z+time*Math.PI/30)<.0001)
       assert.ok(Math.abs(hands[1].rotation.z+time*Math.PI/1800)<.0001)
-      assert.ok(signals.every(mesh=>mesh.material.color.getHex()===(time?0x49191a:0xff7f61)))
+      assert.equal(signals[0].material.color.getHex(),time?0xffffff:0xff7f61)
+      assert.equal(signals[0].material.map===unlit,time>0)
+      assert.equal(blooms[0].material.visible,time===0)
+    }
+    for(const pedal of ['throttle','brake']){
+      const trial=new Drive(course,cars[0],settings)
+      const input={steer:.2,throttle:0,brake:0}
+      trial.tick(1/120,input);scene.userData.update(trial)
+      assert.equal(trial.clock,0)
+      assert.equal(blooms[0].material.visible,true)
+      assert.notEqual(signals[0].material.map,unlit)
+      input[pedal]=.5
+      trial.tick(1/120,input);scene.userData.update(trial)
+      assert.equal(trial.clock,1/120)
+      assert.equal(blooms[0].material.visible,false)
+      assert.equal(signals[0].material.map,unlit)
     }
     assert.deepEqual(pitGroups.map(group=>group.length),settings.quality>.8?[2,2]:[0,0])
     if(settings.quality>.8){
@@ -2962,6 +3135,57 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       assert.ok(visited.every(count=>count>15&&count<22))
     }
     const race=new Drive(course,cars[0],{...settings,race:true})
+    const {recordRaceLap}=await import('./lap-results.js')
+    const finishTest=new Drive(course,cars[0],{...settings,race:true})
+    const endLine=course.track.length*3
+    Object.assign(finishTest,{lap:3,started:true,time:0,clock:274.6903,finished:true,progress:endLine,last:90,lastValid:true})
+    finishTest.rivals.forEach((rival,index)=>Object.assign(rival,{finished:false,distance:endLine-100-index}))
+    Object.assign(finishTest.rivals[0],{finished:true,finishTime:274.69,distance:endLine})
+    Object.assign(finishTest.rivals[1],{finished:true,finishTime:274.6901,distance:endLine})
+    const ticker=towerScreens[0].material.map.image.getContext('2d'),rows=[]
+    ticker.fillText=value=>rows.push(value)
+    finishTest.finished=false;finishTest.started=false;finishTest.clock=0;finishTest.lap=1
+    scene.userData.update(finishTest)
+    assert.equal(rows[0],'GRID')
+    rows.length=0;finishTest.started=true
+    scene.userData.update(finishTest)
+    assert.equal(rows[0],'RACE')
+    rows.length=0;finishTest.lap=2
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(0,2),['RACE','LAP 02'])
+    rows.length=0;finishTest.lap=3;finishTest.clock=274.6903
+    scene.userData.update(finishTest)
+    assert.equal(rows[0],'FINAL')
+    rows.length=0;finishTest.finished=true
+    recordRaceLap(finishTest,0,1/120,endLine-.5)
+    finishTest.rivals[0].finishTime=271
+    finishTest.rivals[2].distance=endLine-30
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(0,14),['FINISH','LAP 03',1,'01','4:34.690',2,'02','<0.001 s',3,'YOU','<0.001 s',4,'03','LEFT 102 m'])
+    ticker.fillText=skip
+    const timingMap=timingScreens[0].material.map,display=timingMap.image.getContext('2d')
+    const captions=[]
+    display.fillText=caption=>captions.push(caption)
+    const readTiming=(values,expected)=>{
+      const version=timingMap.version
+      captions.length=0
+      Object.assign(race,values);scene.userData.update(race)
+      assert.deepEqual(captions,expected)
+      assert.equal(timingMap.version,version+Number(expected.length>0))
+    }
+    readTiming({time:59.999},['RACE','LAP','TIME','01','00:59.9'])
+    readTiming({time:60},['RACE','LAP','TIME','01','01:00.0'])
+    readTiming({time:60.09},[])
+    readTiming({time:.03,lap:2,last:119.9996,lastValid:true},['RACE','LAP','LAST','02','02:00.000'])
+    readTiming({lastValid:false},['RACE','LAP','VOID','02','02:00.000'])
+    readTiming({time:9},['RACE','LAP','TIME','02','00:09.0'])
+    readTiming({finished:true,lap:3,time:0,clock:280.3786},['FINISH','POSITION','TOTAL','01','04:40.379'])
+    race.rivals[0].finished=true;race.rivals[0].finishTime=264
+    readTiming({},['FINISH','POSITION','TOTAL','02','04:40.379'])
+    race.rivals[0].finishTime=NaN
+    readTiming({},['FINISH','POSITION','TOTAL','--','04:40.379'])
+    race.rivals[0].finished=false
+    Object.assign(race,{lap:1,time:0,clock:0,finished:false,last:0})
     const board=pitBoardMap.image.getContext('2d'),lines=['','','']
     board.fillText=(letter,left,top)=>{lines[Math.floor(top/153)]+=letter}
     const readBoard=(elapsed,expected)=>{
@@ -2980,6 +3204,8 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     readBoard(.26,['P3','L01','-28M'])
     race.rivals[1].distance=.1
     readBoard(.55,['P3','L01','0M'])
+    race.lap=2
+    readBoard(.56,['P3','L02','0M'])
     race.finished=true;race.lap=3
     readBoard(.59,['P1','L03','FIN'])
     race.settings.race=false;race.last=93.38;race.lastValid=true;race.finished=false
@@ -2988,7 +3214,7 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     readBoard(.63,['TIME','L03','VOID'])
     race.last=0;race.lap=1
     readBoard(.65,['TIME','L01','OUT'])
-    stats.boardUpdates=8
+    stats.boardUpdates=9
     assert.equal(telemetryMaps.size,1)
     const [telemetry]=telemetryMaps,consolePanel=telemetry.image.getContext('2d')
     const rpmTexts=[],rpmLights=[]
@@ -3028,7 +3254,8 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
         assert.deepEqual(boundaries[index],segment[0])
         const next=sectors[(index+1)%sectors.length][0],end=segment.at(-1)
         assert.ok(Math.hypot(next[0]-end[0],next[1]-end[1])<.0001)
-        assert.ok(segment.length>=course.count/24)
+        const samples=(course.track.sectors[index+1]-course.track.sectors[index])/course.step
+        assert.equal(segment.length,Math.ceil(samples/8)+1)
         for(const [east,south] of segment)assert.ok(east>0&&east<205&&south>0&&south<132)
       }
       assert.equal(marks.length,6)
@@ -3049,9 +3276,33 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
       assert.equal(lines[20],'FADE')
       assert.equal(positions.version,stamp+1)
       assert.equal(tyres.version,positions.version)
+      rpmTexts.length=0;text.length=0
+      Object.assign(race,{lap:2,last:91.32,lastValid:true,time:.008})
+      scene.userData.update(race)
+      assert.deepEqual(text,['MONZA','LAP 2','P3'])
+      assert.deepEqual(rpmTexts.slice(0,3),['P3','LAP  02','LAST 1:31.320'])
+      const active=[]
+      route.fillRect=(left,top,width,height)=>{if(top===114&&height===9)active.push((left-213)/34)}
+      for(const gate of course.track.sectors.slice(1,-1))for(const difference of [-.01,.01]){
+        race.progress=gate+difference;race.clock+=.251
+        scene.userData.update(race)
+      }
+      assert.deepEqual(active,[0,1,1,2])
+      Object.assign(race,{progress:course.track.length*3,clock:280.3786,lap:3,time:0,last:91.82,lastValid:true})
+      scene.userData.update(race)
+      race.finished=true
+      race.rivals[0].finished=true;race.rivals[0].finishTime=263
+      rpmTexts.length=0;text.length=0
+      scene.userData.update(race)
+      assert.deepEqual(text,['MONZA','LAP 3','P2'])
+      assert.deepEqual(rpmTexts.slice(0,3),['FIN  P2','LAP  03','TOTAL 4:40.379'])
+      const finishedVersion=positions.version
+      scene.userData.update(race)
+      assert.equal(positions.version,finishedVersion)
+      race.finished=false
       race.index=Math.floor(course.count*.5);race.clock=2
       scene.userData.update(race)
-      assert.equal(positions.version,stamp+1)
+      assert.equal(positions.version,finishedVersion)
     }
   }
   console.log({...stats,wires:wires.length,clamps:clamps.length})
@@ -3507,7 +3758,7 @@ if(process.argv.includes('--forest')){
     assert.ok(stats.toeTrees>0)
   }
   if(routePath.track.id==='US9'){
-    const {corkscrewOaks,crestOaks,raineyOaks,tenthOak}=await import('./woodland.js')
+    const {corkscrewOaks,crestOaks,sixthOaks,raineyOaks,tenthOak}=await import('./woodland.js')
     const {roadContact}=await import('./effects.js')
     const contact=roadContact(routePath,quality)
     const strips=['monterey-paving','monterey-green','monterey-gravel-right'].map(name=>scene.getObjectByName(name))
@@ -3633,8 +3884,10 @@ if(process.argv.includes('--forest')){
     const tenth=routePath.get(Math.round(tenthOak.station/routePath.step))
     const tenthEast=tenth.x+tenthOak.offset*tenth.rx,tenthSouth=tenth.z+tenthOak.offset*tenth.rz
     stats.tenthOak=0
-    const approach=crestOaks(routePath)
-    stats.crestDiameterError=0;stats.crestContact=0;stats.crestGap=Infinity
+    const approach=crestOaks(routePath),sixth=sixthOaks(routePath),survey=[...approach,...sixth]
+    const crestSite=woodlandClearance(routePath)
+    crestSite.reserveOaks()
+    stats.crestDiameterError=0;stats.crestContact=0;stats.crestGap=Infinity;stats.crestMeadow=0;stats.bowlOaks=0
     const forms=new Set(groves.map(mesh=>mesh.geometry).filter(geometry=>geometry.userData.exitMargin))
     function leaves(geometry){
       const {position,uv}=geometry.attributes,keys=new Set()
@@ -3663,18 +3916,24 @@ if(process.argv.includes('--forest')){
         assert.ok(Math.abs(hits[0]?.point.y-root.y)<.001)
         continue
       }
-      const crest=approach.find(oak=>Math.hypot(oak.east-root.x,oak.south-root.z)<.0001)
+      const crest=survey.find(oak=>Math.hypot(oak.east-root.x,oak.south-root.z)<.0001)
       if(crest){
         assert.ok(!crest.found)
         crest.found=true
         const width=Math.hypot(matrix.elements[0],matrix.elements[2])
         const radius=width*mesh.geometry.userData.crownRadius
         stats.crestDiameterError=Math.max(stats.crestDiameterError,Math.abs(radius*2-crest.diameter))
-        stats.crestGap=Math.min(stats.crestGap,free(root.x,root.z)-radius)
+        stats.crestGap=Math.min(stats.crestGap,crestSite(root.x,root.z)-radius)
+        if(sixth.includes(crest))assert.ok(free.meadow(root.x,root.z)<0)
+        else if(free.meadow(root.x,root.z)<0){
+          if(crest.offset<0)stats.crestMeadow++
+          else stats.bowlOaks++
+        }
         cast.ray.origin.set(root.x,root.y+80,root.z);cast.ray.direction.set(0,-1,0)
         hits.length=0;cast.intersectObjects(surfaces,false,hits)
         assert.ok(hits.length>0)
         stats.crestContact=Math.max(stats.crestContact,Math.abs(hits[0].point.y-root.y))
+        continue
       }
       const mapped=ridge.find(oak=>Math.hypot(oak.east-root.x,oak.south-root.z)<.0001)
       if(mapped){
@@ -3700,9 +3959,13 @@ if(process.argv.includes('--forest')){
     stats.canopyShades=scene.userData.canopyShadeCount
     assert.equal(stats.tenthOak,1)
     stats.crestOaks=approach.filter(oak=>oak.found).length
-    assert.deepEqual(approach.filter(oak=>!oak.found).map(oak=>[oak.station,oak.offset]),[])
+    stats.sixthOaks=sixth.filter(oak=>oak.found).length
+    assert.equal(stats.sixthOaks,35)
+    assert.equal(stats.crestMeadow,12)
+    assert.equal(stats.bowlOaks,23)
+    assert.deepEqual(survey.filter(oak=>!oak.found).map(oak=>[oak.station,oak.offset]),[])
     assert.ok(stats.crestContact<.001&&stats.crestGap>=-.001&&stats.crestDiameterError<.001,JSON.stringify(stats))
-    assert.equal(stats.canopyShades,corkscrewOaks.length+raineyOaks.length+approach.length+1)
+    assert.equal(stats.canopyShades,corkscrewOaks.length+raineyOaks.length+survey.length+1)
     assert.equal(stats.oaks,3)
     stats.oakSpacing=Infinity;stats.oakViews=0;stats.oakBlocked=0;stats.wallGap=Infinity
     for(const station of [2465,2468,2471,2474])for(const lane of [-4,-2,0]){

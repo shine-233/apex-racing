@@ -285,27 +285,78 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     return result
   }
   if(grazingLamps){
-    const target=new THREE.WebGLRenderTarget(8,6,{depthBuffer:false})
-    const scene=new THREE.Scene(),atlas=new THREE.DataTexture(new Uint8Array(4),1,1)
-    atlas.needsUpdate=true
+    const keys=['frontAngle','rearAngle','frontBlock','rearBlock','frontRange','rearRange','roofBlock','roofRange','faceMip','obliqueMip','stripMip','stripContrast','uprightContrast','outerRotor','innerRotor']
+    const columns=12
+    const target=new THREE.WebGLRenderTarget(columns,keys.length,{depthBuffer:false})
+    const scene=new THREE.Scene(),model=vehicle(cars.find(car=>car.id===27),'#303030',false)
+    const {rimAtlas}=window.modules.reflectionHulls([model]).uniforms
+    const atlas=rimAtlas.value.image
+    for(let row=224;row<256;row++)for(let column=0;column<96;column++){
+      atlas.data[2*(row*atlas.width+column)+1]=Math.floor(column/16)%2===0?0:255
+      atlas.data[2*(row*atlas.width+column+96)+1]=Math.floor(row/8)%2===0?0:255
+    }
+    const geometry=new Uint8Array(1024*256*2)
+    for(let tile=0;tile<4;tile++){
+      geometry.set([148,133,171,127,tile%2===0?198:173,137,tile%2===0?187:162],512*tile)
+      for(let row=108;row<148;row++)for(let column=128;column<184;column++)geometry[2*(row*1024+256*tile+column)]=255
+    }
+    const blank=new THREE.DataTexture(geometry,1024,256,THREE.RGFormat)
+    blank.needsUpdate=true
     const material=new THREE.ShaderMaterial({
-      uniforms:{rimAtlas:{value:atlas}},
+      uniforms:{rimAtlas:{value:blank},chiron:rimAtlas,projection:{value:camera.projectionMatrix}},
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
       fragmentShader:`
         #define VEHICLE_COUNT 1
         const vec2 pixelSize=vec2(1./1920.,1./1080.);
-        const mat4 projection=mat4(1.);
+        uniform mat4 projection;
+        uniform sampler2D chiron;
         ${window.modules.hullIntersection.replace('uniform VehicleHull vehicleHulls','VehicleHull vehicleHulls')}
         void main(){
           int column=int(gl_FragCoord.x),row=int(gl_FragCoord.y);
-          bool front=row%2==0;
+          if(row>=13){
+            float side=column<6?-1.:1.;
+            float depth=side*(row==13?.14:-.14);
+            vec3 hit=vec3(depth,.11,0.);
+            vec3 ray=normalize(vec3(-sign(depth),column%6<2?0.:column%6<4?.55:-.55,0.));
+            float heat=204.+256.*110.;
+            float tile=float(column%2)+(side>0.?2.:0.);
+            vec3 finish=wheelFinish(hit,ray,vec4(1.,0.,0.,.14),.34,126.*131072.,.254,0.,0.,5.,heat,.14,false,side,2.,vec2(tile,0.));
+            gl_FragColor=vec4(finish,1.);
+            return;
+          }
+          if(row==12){
+            vec2 radii=vec2(.072,.096);
+            vec2 offset=vec2(float(column%3)-1.,(float(column/3)-1.5)*.5)*radii;
+            float light=lensCoverage(chiron,vec2(1.,0.),vec2(4.,1.),offset,radii,.024);
+            gl_FragColor=vec4(vec3(light),1.);
+            return;
+          }
+          if(row>=10){
+            vec2 radii=vec2(.384,.024);
+            vec2 offset=vec2(row==10?-39.:8.*float(column)-44.,16.)*radii/vec2(48.,16.);
+            float width=row==10?.0015*exp2(float(column/2))*(column%2==0?.999:1.001):.048;
+            float light=lensCoverage(chiron,vec2(0.),vec2(4.,1.),offset,radii,width);
+            gl_FragColor=vec4(vec3(light),1.);
+            return;
+          }
+          if(row>=8){
+            float facing=row==8?1.:.5;
+            float width=.003*exp2(float(column/2))*(column%2==0?.999:1.001);
+            float path=.5*width*facing*projection[1][1]/pixelSize.y;
+            float footprint=lensFootprint(.6,facing,.0001,path-.6);
+            vec2 offset=vec2(-45.5,16.)*.003;
+            float light=lensCoverage(chiron,vec2(2.,0.),vec2(4.,1.),offset,vec2(.144,.048),footprint);
+            gl_FragColor=vec4(vec3(light),1.);
+            return;
+          }
+          bool roof=row>=6,front=!roof&&row%2==0;
           float signZ=front?1.:-1.;
           float edge=front?.28:.25;
           float facing=row<2?edge+.0002*(float(column)-3.5):.6;
-          float travel=row>=4?float(column)+11.:3.;
-          float limit=row>=2&&row<4?travel+.01*(float(column)-3.):26.;
+          float travel=row==4||row==5||row==7?float(column)+11.:3.;
+          float limit=row==2||row==3||row==6?travel+.01*(float(column)-3.):26.;
           vec3 dir=vec3(-sqrt(1.-facing*facing-.01),.1,signZ*facing);
-          vec3 center=vec3(.68,.56,-2.*signZ);
+          vec3 center=roof?vec3(0.,1.05,1.8):vec3(.68,.56,-2.*signZ);
           vec3 origin=center-travel*dir;
           VehicleHull hull;
           hull.sphere=vec4(0.,0.,0.,9.);
@@ -322,8 +373,13 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           for(int wheel=0;wheel<4;wheel++)hull.hubs[wheel]=vec4(0.);
           hull.lamps[0]=hull.lamps[1]=hull.headlamps[0]=vec4(0.);
           hull.lamps[2]=hull.headlamps[1]=vec4(center+vec3(0.,0.,-.1*signZ),307.+40.*262144.);
+          if(roof){
+            hull.lamps[2]=vec4(0.);
+            hull.lamps[1]=vec4(center,.15);
+            hull.lampHeight.y=60.+256.*384.+524288.*16.;
+          }
           vehicleHulls[0]=hull;
-          vec3 color=missingReflection(origin,dir,vec3(0.),1.,limit,vec3(0.),0.);
+          vec3 color=missingReflection(origin,dir,vec3(0.),1.,limit,vec3(0.),roof?.002:0.);
           gl_FragColor=vec4(color,1.);
         }`
     })
@@ -332,13 +388,13 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     scene.add(sheet)
     renderer.setRenderTarget(target)
     renderer.render(scene,camera)
-    const sample=new Uint8Array(8*6*4)
-    renderer.readRenderTargetPixels(target,0,0,8,6,sample)
-    for(const [row,key] of ['frontAngle','rearAngle','frontBlock','rearBlock','frontRange','rearRange'].entries()){
-      result[key]=Array.from({length:8},(_,column)=>sample[(row*8+column)*4+(row%2?0:2)])
+    const sample=new Uint8Array(columns*keys.length*4)
+    renderer.readRenderTargetPixels(target,0,0,columns,keys.length,sample)
+    for(const [row,key] of keys.entries()){
+      result[key]=Array.from({length:row<8?8:columns},(_,column)=>sample[(row*columns+column)*4+(key.startsWith('front')?2:0)])
     }
     renderer.setRenderTarget(null)
-    atlas.dispose();sheet.geometry.dispose();material.dispose();target.dispose();renderer.dispose()
+    blank.dispose();rimAtlas.value.dispose();dispose(model.root);sheet.geometry.dispose();material.dispose();target.dispose();renderer.dispose()
     return result
   }
   if(surface){
@@ -346,7 +402,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     const {roadPatterns}=window.modules
     const rimModels=[30,30,26,27,29,47].map((id,index)=>vehicle(cars.find(car=>car.id===id),'#303030',index===1))
     const rimHulls=window.modules.reflectionHulls(rimModels),{rimAtlas}=rimHulls.uniforms
-    const rows=18+roadPatterns.length
+    const rows=21+roadPatterns.length
     const layerTarget=new THREE.WebGLRenderTarget(2,rows,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
@@ -395,6 +451,30 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
         }
         void main(){
           float wheel=gl_FragCoord.x<1.?0.:2.;
+          if(gl_FragCoord.y>${rows-11}.&&gl_FragCoord.y<${rows-8}.){
+            bool outer=wheel==0.;
+            if(gl_FragCoord.y<${rows-10}.){
+              vec4 holes;
+              for(int row=0;row<4;row++){
+                float angle=1.5707963-(float(row)*.18+5.)*6.2831853/28.;
+                float radial=.2*(1.-float(row)*.115)-.011;
+                holes[row]=rotorMarks(2.,false,outer,angle,radial,.2,.001,1.);
+              }
+              gl_FragColor=holes;
+            }else if(gl_FragCoord.y<${rows-9}.){
+              gl_FragColor=vec4(rotorMarks(1.,false,outer,0.,.154,.2,.001,1.),
+                                rotorMarks(1.,true,outer,0.,.154,.2,.001,1.),
+                                rotorMarks(1.,true,outer,.5235988,.154,.2,.001,1.),
+                                rotorMarks(3.,false,outer,1.5707963,.189,.2,.001,1.));
+            }else{
+              float angle=outer?0.:.1;
+              gl_FragColor=vec4(rotorMarks(2.,false,true,angle,.189,.2,.001,0.),
+                                rotorMarks(2.,false,true,angle,.178,.2,.001,0.),
+                                rotorMarks(1.,false,true,angle,.154,.2,.001,0.),
+                                rotorMarks(1.,true,true,angle,.154,.2,.001,0.));
+            }
+            return;
+          }
           if(gl_FragCoord.y>${rows-8}.&&gl_FragCoord.y<${rows-7}.){
             vec2 tile=vec2(2.+wheel*.5,3.),grid=vec2(4.,6.),radii=vec2(.144,.048);
             vec2 pixel=wheel==0.?vec2(2.5,32.):vec2(14.5,0.);
@@ -408,7 +488,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
             float mirror=gl_FragCoord.x<1.?1.:-1.;
             vec2 strip=vec2(.5*mirror,-.5)*radii,gap=vec2(.5*mirror,.5)*radii;
             gl_FragColor=vec4(lensCoverage(rimAtlas,tile,grid,strip,radii,.001),lensCoverage(rimAtlas,tile,grid,gap,radii,.001),
-                              lensCoverage(rimAtlas,tile,grid,gap,radii,.0385),lensCoverage(rimAtlas,tile,grid,gap,radii,.08));
+                              lensCoverage(rimAtlas,tile,grid,gap,radii,.0385),lensCoverage(rimAtlas,tile,grid,gap,radii,.063));
             return;
           }
           if(gl_FragCoord.y>${rows-1}.){
@@ -573,8 +653,21 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       result.rainGrooves=Array.from(data.subarray(64,72))
       result.sweptRim=Array.from(data.subarray(72,80))
       result.patterns=roadPatterns.map((layout,index)=>({layout,pixels:Array.from(data.subarray(80+index*8,88+index*8))}))
+      result.rotorHoles=Array.from(data.subarray(-88,-80))
+      result.rotorSlots=Array.from(data.subarray(-80,-72))
+      result.rotorSweep=Array.from(data.subarray(-72,-64))
       result.lensMip=Array.from(data.subarray(-64,-56))
       result.tailStrips=Array.from(data.subarray(-56,-48))
+      const atlas=rimAtlas.value.image
+      result.stripAverage=[0,1].map(side=>{
+        const column=96*side+(side?20:68),row=4*256-32
+        let unlit=0
+        for(let vertical=0;vertical<32;vertical++)for(let across=0;across<8;across++){
+          const pixel=2*((row+vertical)*atlas.width+column+across)+1
+          unlit+=atlas.data[pixel]
+        }
+        return Math.round(255-.86*unlit/256)
+      })
       result.loadedTire=Array.from(data.subarray(-48,-40))
       result.floorThickness=Array.from(data.subarray(-40,-32))
       result.forkRim=Array.from(data.subarray(-32,-24))
@@ -3762,7 +3855,7 @@ async function checkTail(){
 }
 
 async function checkLamps(){
-  const {PerspectiveCamera,Raycaster,Vector3}=await import('three')
+  const {Matrix4,PerspectiveCamera,Raycaster,Vector3}=await import('three')
   const {wetFinish,updateWetFinish}=await import('./vehicle-finish.js')
   const {cars}=await import('./catalog.js')
   const {deformation}=await import('./crumple.js')
@@ -3789,6 +3882,7 @@ async function checkLamps(){
   const sampleCars=new Set(treadExamples.values())
   let treadsChecked=0,rainTyres=0,trenchEdges=0,largestOffset=0,rimTiles=0,rimRays=0,rimErrors=0
   const spokeSamples=[]
+  let angledRays=0,angledMisses=0,flatMisses=0,layeredMisses=0
   let tailMasks=0,tailGaps=0,headMasks=0,headGaps=0
   function inspectLenses(group,atlas,key,front){
     const {width,height,data}=atlas.image
@@ -3842,6 +3936,40 @@ async function checkLamps(){
     }
     rimRays+=count;rimErrors+=errors
     assert.ok(errors<=5,key+' rim coverage disagreement '+errors+' of '+count)
+    if(!fit.drum){
+      const depth=(data[2*height*index+4]-128)*.002
+      const barrel=(data[2*height*index+5]+100)*.001
+      const back=(data[2*height*index+6]-128)*.002
+      assert.ok(back<=depth&&back>=fit.plane-.001001,key+' the inner spoke face must be between the disc and the exterior alloy')
+      assert.ok(depth>fit.plane&&depth<.255,key+' reflected spokes must be outside the brake disc')
+      assert.ok(Math.abs(barrel-fit.barrel)<=.000501,key+' reflected barrel must match the alloy hoop')
+      const outer=mount.children[0].children.find(part=>part.material?.userData.drainage)
+      if(outer&&!outer.geometry.boundingBox)outer.geometry.computeBoundingBox()
+      const flank=outer?.material.userData.channels?.reach??outer?.geometry.boundingBox.max.x
+      if(flank>depth+.024&&flank<.3){
+        const lookup=(vertical,across)=>{
+          const column=Math.floor(height*(.5+.45*vertical/fit.rim))
+          const row=Math.floor(height*(.5+.45*across/fit.rim))
+          return data[2*(row*width+index*height+column)]>=128
+        }
+        for(let sample=0;sample<96;sample++){
+          const angle=sample*2.39996323,reach=fit.rim*(.47+.28*(sample%17)/16),slope=sample%2===0?.57:-.57
+          const vertical=reach*Math.cos(angle),across=reach*Math.sin(angle),entrance=across-(flank-depth)*slope
+          if(Math.hypot(vertical,entrance)>=barrel-.012)continue
+          cast.ray.origin.set(side*flank,vertical,entrance).applyMatrix4(axle.matrixWorld)
+          cast.ray.direction.set(-side,0,slope).transformDirection(axle.matrixWorld)
+          cast.far=(flank-fit.plane)*Math.hypot(1,slope)
+          hits.length=0
+          cast.intersectObject(wheel,false,hits)
+          if((lookup(vertical,across)||lookup(vertical,across+(depth-back)*slope))!==Boolean(hits.length))layeredMisses++
+          if(lookup(vertical,across)!==Boolean(hits.length))angledMisses++
+          if(lookup(vertical,entrance)!==Boolean(hits.length))flatMisses++
+          angledRays++
+        }
+        cast.far=Infinity
+        cast.ray.direction.set(-side,0,0).transformDirection(axle.matrixWorld)
+      }
+    }
     if(!['ultra','chiron','spyder','huayra','absolut','blade','swept','ep9','fork','endurance','avant','milled','touring','twin'].includes(fit.shape))return
     if(fit.shape==='absolut'){
       assert.equal(occupied(.36,radius),mount.position.z>0,key+' rear aero panel')
@@ -4165,19 +4293,50 @@ async function checkLamps(){
     const originalRoof=lampHeight.y
     if([39,45,52].includes(car.id)){
       const code=Math.fround(lampHeight.y),center=(Math.floor(code/256)%2048-128)/512
-      const curvature=(Math.floor(code/524288)-16)*.01
       assert.ok(code>1&&Math.abs(code%256/3000-tailLamps(rig.body).heights.y)<.000167,key+' roof lens size')
       const ray=new Raycaster(),strip=lamps[1]
       const shell=rig.body.children.filter(part=>rig.finish.includes(part.material))
-      for(const lateral of [0,-.45,.45])for(const offset of [0,.36,.9])for(let step=1;step<=20;step++){
+      const depth=profile.uniforms.vehicleHulls.value[0].high.z-strip.z
+      function deckSample(offset,row){
+        const coord=Math.min(64,Math.max(0,32+offset/.025)),column=Math.floor(coord)
+        const pixel=2*((lampAtlas.height-32+row)*lampAtlas.width+384+column)+1
+        return lampAtlas.data[pixel]+(lampAtlas.data[pixel+2]-lampAtlas.data[pixel])*(coord-column)
+      }
+      for(const lateral of [0,-.45,.45])for(const offset of [-.9,-.36,0,.36,.9])for(let step=1;step<=20;step++){
         const pitch=step*.025
-        const across=Math.abs(strip.w*offset+lateral*(profile.uniforms.vehicleHulls.value[0].high.z-strip.z))
-        const limit=center+curvature*Math.min(1,Math.max(0,(across-.26)/.34))**2
+        const distance=depth*deckSample(strip.w*offset+lateral*depth,1)/255
+        const limit=center+(deckSample(strip.w*offset+lateral*distance,0)-32)*.0005
         ray.ray.origin.set(strip.x+offset*strip.w,strip.y,strip.z).applyMatrix4(rig.body.matrixWorld)
         ray.ray.direction.set(lateral,-pitch,1).transformDirection(rig.body.matrixWorld)
         const occluded=ray.intersectObjects(shell,false).length>0
-        assert.equal(pitch>limit,occluded,key+' deck visibility at '+offset+' / '+pitch+' / '+lateral)
+        assert.equal(pitch>limit,occluded,key+' deck visibility at '+offset+' / '+pitch+' / '+lateral+' threshold '+limit)
         roofRays++
+      }
+      if(car.id===52){
+        const patches=[],versions=[],identity=new Matrix4()
+        const record={copyTextureToTexture(source,target,region){
+          assert.equal(source,target)
+          assert.equal(source.image,lampAtlas)
+          patches.push([...region.min.toArray(),...region.max.toArray()])
+        }}
+        const before=deckSample(.4,0),opposite=deckSample(-.4,0)
+        for(const part of shell){
+          const vertices=part.geometry.attributes.position
+          if(!part.matrix.equals(identity))continue
+          versions.push([vertices,vertices.array.slice()])
+          for(let index=0;index<vertices.count;index++){
+            if(vertices.getX(index)>.25&&vertices.getZ(index)>strip.z+.2)vertices.setY(index,vertices.getY(index)-.018)
+          }
+          vertices.needsUpdate=true
+        }
+        profile.update(camera,0,record)
+        profile.update(camera,0,record)
+        assert.ok(deckSample(.4,0)>before+20,key+' the lower deck should expose more of the right strip')
+        assert.equal(deckSample(-.4,0),opposite,key+' the untouched side should keep its original cutoff')
+        for(const [vertices,source] of versions){vertices.array.set(source);vertices.needsUpdate=true}
+        profile.update(camera,0,record)
+        assert.deepEqual(patches,[[384,224,449,226],[384,224,449,226]],key+' only the deck rows should change once per shape')
+        assert.deepEqual(lampBytes,unbent,key+' straightening the deck should recover the exact lamp atlas')
       }
     }
     if([34,38,48,50].includes(car.id))assert.ok(headlamps.every(lamp=>lamp.y<0),key+' swept headlight shape')
@@ -4454,6 +4613,11 @@ async function checkLamps(){
   if(beamReport.length)console.table(beamReport)
   console.log({models,headlights,impacts,floorMeshes,floorChecks,roofRays,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,rimTiles,rimRays,rimErrors,tailMasks,tailGaps,headMasks,headGaps,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
   if(spokeSamples.length)console.table(spokeSamples)
+  if(angledRays){
+    console.log({angledRays,layeredMisses,angledMisses,flatMisses})
+    assert.ok(angledMisses<flatMisses,'Offsetting the spokes behind the sidewall should improve oblique reflections')
+    assert.ok(layeredMisses<angledMisses,'The inner spoke face should reduce light leaking through the outer edges')
+  }
 }
 
 async function checkOcclusion(){
@@ -5031,11 +5195,26 @@ async function run(){
       return
     }
     if(grazingLamps){
-      for(const side of ['front','rear']){
+      assert.deepEqual(result.faceMip,result.obliqueMip,'A lens viewed halfway closer at half the incidence cosine should preserve projected detail')
+      assert.ok(result.faceMip[0]<40&&result.faceMip[2]>result.faceMip[0]+20,'The Chiron headlamp should lose subpixel gaps as the optical path increases')
+      for(const brightness of [result.faceMip,result.stripMip])for(let index=0;index<brightness.length;index+=2){
+        assert.ok(Math.abs(brightness[index]-brightness[index+1])<=1,'Crossing a mip boundary should preserve the reflected lens brightness')
+      }
+      for(const [column,value] of result.stripContrast.entries()){
+        assert.ok(Math.floor(column/2)%2===0?value>190:value<100,'An elongated tail lamp should preserve lateral LED gaps at a distance')
+        const upright=result.uprightContrast[column]
+        assert.ok(Math.floor(column/3)%2===0?upright>190:upright<100,'A vertical headlamp should preserve gaps even at its outer edges')
+      }
+      for(const side of ['front','rear','roof']){
         const angle=result[side+'Angle'],block=result[side+'Block'],range=result[side+'Range']
-        assert.ok(Math.min(...angle)>10&&Math.max(...angle)-Math.min(...angle)<=4,side+' lamp should fade continuously across grazing incidence')
-        assert.ok(block[3]<4&&block[7]>50&&block[4]>block[3]&&block[4]<block[7],side+' lamp should fade as an obstruction crosses the lens')
+        if(side!=='roof')assert.ok(Math.min(...angle)>10&&Math.max(...angle)-Math.min(...angle)<=4,side+' lamp should fade continuously across grazing incidence')
+        assert.ok(block[0]<10&&block[3]===block[0]&&block[7]>50&&block[4]>block[3]&&block[4]<block[7],side+' lamp should fade as an obstruction crosses the lens')
         assert.ok(range[0]>40&&range.at(-1)<5&&range.every((value,index)=>!index||value<=range[index-1]+1),side+' lamp should fall off with distance')
+      }
+      for(const start of [0,6]){
+        const [flush,recessed,flatEdge,deepEdge,flatHub,deepHub]=result.outerRotor.slice(start,start+6)
+        assert.ok(Math.max(flush,recessed,flatEdge,flatHub,deepHub)<15&&deepEdge>90,'A slanted ray should see the rotor only through a recessed spoke opening')
+        assert.ok(result.innerRotor.slice(start,start+2).every(value=>value>90),'The inner face of the brake disc should occlude the exterior alloy')
       }
       return
     }
@@ -5229,7 +5408,18 @@ async function run(){
       assert.ok(result.archDepth.every((channel,index)=>Math.abs(channel/255-[.325,.375,.436,.375][index%4])<=1/255),'The wheel opening must clip both sides at the inner liner, sill edge and curved crown')
       assert.ok(result.archEdge.every((channel,index)=>Math.abs(channel-[255,255,248,0][index%4])<=1),'Grazing the sill must not open a bright seam inside the wheel arch')
       assert.deepEqual(result.lampRings,[0,255,0,255,0,255,0,255],'Both sides must retain the unlit lamp cores and the gap between rings')
-      assert.ok(result.tailStrips.every((value,index)=>Math.abs(value-[255,36,145,255][index%4])<=1),'Both sides of the Chiron strip should fade from distinct to diffuse')
+      assert.ok(result.rotorHoles.every(value=>value===255),'All four drilled rows must line up on both rotor faces')
+      assert.deepEqual(result.rotorSlots,[255,255,0,140,0,0,255,0],'Only paired slots should reappear half a pitch later on the back face')
+      const sweptBore=Math.round(255*.0084*28/(2*Math.PI*.189))
+      const sweptSlot=255*.004*12/(2*Math.PI*.154*Math.cos(.37))
+      const coverage=[sweptBore,0,Math.round(sweptSlot),Math.round(sweptSlot/2)]
+      assert.deepEqual(result.rotorSweep.slice(0,4),result.rotorSweep.slice(4),'Spinning bore and slot bands should not flicker with phase')
+      assert.ok(result.rotorSweep.slice(0,4).every((value,index)=>Math.abs(value-coverage[index])<=1),'Spinning bore and slot bands should retain their angular mean')
+      for(const [side,average] of result.stripAverage.entries()){
+        const [lit,gap,middle,distant]=result.tailStrips.slice(side*4,side*4+4)
+        assert.ok(lit>=254&&gap<=37&&gap<middle&&middle<distant,'Both sides of the Chiron strip should fade from distinct to diffuse')
+        assert.ok(Math.abs(distant-average)<=3,'A distant strip should preserve the mean brightness of its own 8x32 texel patch')
+      }
       for(const offset of [0,4]){
         const [fineLow,fineHigh,coarseLow,coarseHigh]=result.lensMip.slice(offset,offset+4)
         assert.ok(fineLow<40&&coarseLow>fineLow+20,'The Chiron lens edge must span lit and unlit texels')

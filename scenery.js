@@ -2,11 +2,12 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {cityFacade,facade,generator,signMap,spectators} from './materials.js'
 import {garageFacade,paddock} from './paddock.js'
-import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,crestOaks,raineyOaks,tenthOak} from './woodland.js'
+import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,crestOaks,sixthOaks,raineyOaks,tenthOak} from './woodland.js'
 import {waterfront} from './waterfront.js'
 import {sakhirTower,foroSolSections,monzaTower} from './landmarks.js'
 import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance,glenCrown,glenPost} from './surface.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
+import {completeLapRecord,formatRaceTime,raceFinishDistance,raceFinishPosition,raceFinishTime} from './lap-results.js'
 
 const white=0xebeef1,concrete=0xb7b8b6,shadow=0x3d454a,steel=0x9ba2a3,red=0xd42b25,grey=0x68717a
 const spectatorMaps=[45107,73805,98271].map(spectators),glazing=facade()
@@ -214,17 +215,44 @@ function rainyStand(map,seed){
   rain.wrapS=rain.wrapT=T.RepeatWrapping
   return rain
 }
-const lensMap=texture(128,128,ctx=>{
-  const inner=ctx.createRadialGradient(57,48,4,64,64,63)
-  inner.addColorStop(0,'#ff9185');inner.addColorStop(0.68,'#ee4835');inner.addColorStop(1,'#641914')
-  ctx.fillStyle=inner;ctx.fillRect(0,0,128,128)
-  for(let row=0;row<13;row++)for(let col=0;col<13;col++){
-    const east=4+col*10+(row%2)*5,up=4+row*10
-    if((east-64)**2+(up-64)**2>55**2)continue
-    ctx.fillStyle='#ffdfbd';ctx.beginPath();ctx.arc(east,up,3.44,0,Math.PI*2);ctx.fill()
+function signalFace(lit){
+  return texture(256,256,ctx=>{
+    const plate=ctx.createRadialGradient(130,152,12,128,128,128)
+    plate.addColorStop(0,lit?'#e04026':'#221618')
+    plate.addColorStop(.84,lit?'#b51a0e':'#1a1316')
+    plate.addColorStop(1,'#120e11')
+    ctx.fillStyle=plate;ctx.fillRect(0,0,256,256)
+    const cup=ctx.createRadialGradient(-2,-2,1,0,0,7.7)
+    for(const [radius,on,off] of [[0,'#fff9dc','#7c4840'],[.43,'#ffe8ba','#391c1a'],[.65,'#ff9167','#191014'],[.83,'#ffbc90','#492c30'],[1,'#9a170e','#171113']])cup.addColorStop(radius,lit?on:off)
+    for(let row=-7;row<=7;row++)for(let col=-6;col<=6;col++){
+      const east=18*col+9*Math.abs(row%2),up=row*15.59
+      if(east**2+up**2>112**2)continue
+      ctx.save();ctx.translate(128+east,128+up)
+      ctx.fillStyle=cup;ctx.beginPath();ctx.arc(0,0,7.7,0,Math.PI*2);ctx.fill()
+      ctx.fillStyle=lit?'#fff9eab4':'#e7f4fa47';ctx.beginPath();ctx.ellipse(-2,-3.5,2.3,1.1,-.46,0,Math.PI*2);ctx.fill()
+      ctx.restore()
+    }
+    for(const [radius,tint] of [[122,'#665454'],[124,'#171314'],[126,'#332728']]){
+      ctx.strokeStyle=tint;ctx.lineWidth=1.6;ctx.beginPath();ctx.arc(128,128,radius,0,Math.PI*2);ctx.stroke()
+    }
+  })
+}
+const lensMap=signalFace(true),darkLens=signalFace(false)
+function signalVisor(){
+  const profile=[[.26,-.137],[.26,.124],[.264,.129],[.264,.135],[.259,.138],[.255,.134],[.255,-.137]]
+  const shell=new T.LatheGeometry(profile.map(pair=>new T.Vector2(...pair)),24,Math.PI/2,Math.PI)
+  const vertices=shell.attributes.position
+  for(let index=0;index<vertices.count;index++){
+    const offset=vertices.getY(index)
+    if(offset>0)vertices.setY(index,offset-.107*(vertices.getX(index)/.264)**4)
   }
-  ctx.fillStyle='#fff3df47';ctx.beginPath();ctx.ellipse(59,25,31,7,-0.17,0,Math.PI*2);ctx.fill()
-})
+  shell.computeVertexNormals()
+  return shell
+}
+function signalBezel(segments){
+  const profile=[[.263,-.006],[.263,.002],[.257,.008],[.247,.008],[.245,.005],[.242,.005],[.24,.008],[.23,.008],[.224,.002],[.224,-.002]]
+  return new T.LatheGeometry(profile.map(pair=>new T.Vector2(...pair)),segments).rotateX(Math.PI/2)
+}
 const lensBloom=texture(128,128,ctx=>{
   const fade=ctx.createRadialGradient(64,64,0,64,64,64)
   fade.addColorStop(0,'#ff3828ab');fade.addColorStop(0.26,'#ff1d1282');fade.addColorStop(0.49,'#ff1d1237');fade.addColorStop(1,'#ff1d1200')
@@ -450,6 +478,7 @@ function lampPanel(map,columns,rows){
 function timingPanels(point,block,piece,release){
   const map=texture(1024,128,()=>{})
   const ctx=map.image.getContext('2d'),led=lampPanel(map,384,48)
+  led.name='start-timing-panels'
   release.push(map)
   for(const side of [-1,1]){
     const panel=new T.PlaneGeometry(),uv=panel.attributes.uv
@@ -474,18 +503,22 @@ function timingPanels(point,block,piece,release){
   const digits=value=>String(value).padStart(2,'0')
   return sim=>{
     if(Math.hypot(sim.x-point.x,sim.z-point.z)>290)return
-    const showLast=sim.last>0&&sim.time<9
-    const time=showLast?sim.last:sim.time
-    const lap=digits(sim.lap),valid=showLast?sim.lastValid:sim.valid
-    const mode=sim.settings.race?'RACE':'TIME TRIAL'
-    const value=digits(Math.floor(time/60))+':'+digits(Math.floor(time%60))+'.'+Math.floor(time*10)%10
-    const state=[value,valid,lap,mode,showLast].join('|')
+    const final=sim.finished&&sim.settings.race
+    const showLast=!final&&completeLapRecord(sim)&&sim.time<9
+    const time=final?raceFinishTime(sim,-1):showLast?sim.last:sim.time
+    const lap=digits(final?raceFinishPosition(sim)??'--':sim.lap)
+    const valid=final||(showLast?sim.lastValid:sim.valid)
+    const mode=final?'FINISH':sim.settings.race?'RACE':'TIME TRIAL'
+    const label=final?'TOTAL':!valid?'VOID':showLast?'LAST':'TIME'
+    const tenths=Math.floor(time*10)
+    const value=final||showLast?formatRaceTime(time).padStart(9,'0'):digits(Math.floor(tenths/600))+':'+digits(Math.floor(tenths/10)%60)+'.'+tenths%10
+    const state=[value,lap,mode,label].join('|')
     if(lastValue===state)return
     lastValue=state
     ctx.fillStyle='#0c121a';ctx.fillRect(0,0,1024,128)
     ctx.textBaseline='middle';ctx.fillStyle='#c9d5df';ctx.font='bold 35px Arial'
-    ctx.fillText(mode,26,42,214);ctx.fillText('LAP',26,91)
-    ctx.fillText(showLast?'LAST':'TIME',535,65,99)
+    ctx.fillText(mode,26,42,214);ctx.fillText(final?'POSITION':'LAP',26,91,214)
+    ctx.fillText(label,535,65,99)
     ctx.font='bold 97px Consolas,monospace';ctx.fillStyle='#ffbf42';ctx.fillText(lap,300,70,178)
     ctx.font='bold 84px Consolas,monospace';ctx.fillStyle=valid?'#ffbf42':'#ff5636';ctx.fillText(value,649,67,355)
     map.needsUpdate=true
@@ -569,18 +602,18 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release,monza=f
     if(!distance)return '0M'
     return (leading?'+':'-')+distance+'M'
   }
-  let previous='',sample=-1
+  let previous='',sample=-1,sampleLap=0
   return sim=>{
     if((sim.x-point.x)**2+(sim.z-point.z)**2>220**2)return
     if(monza&&sim.settings.race){
       const frame=sim.finished?Infinity:sim.started?Math.floor(sim.clock*4):-2
-      if(frame===sample)return
-      sample=frame
+      if(frame===sample&&sampleLap===sim.lap)return
+      sample=frame;sampleLap=sim.lap
     }else sample=-1
     const lap='L'+String(sim.lap).padStart(2,'0')
     const tenths=Math.floor(sim.last*10)
     const last=sim.last>0?sim.lastValid?Math.floor(tenths/600)+':'+(tenths%600/10).toFixed(1).padStart(4,'0'):'VOID':'OUT'
-    const lines=sim.settings.race?[`P${sim.racePosition}`,lap,raceGap(sim)]:['TIME',lap,last]
+    const lines=sim.settings.race?[`P${raceFinishPosition(sim)??'–'}`,lap,raceGap(sim)]:['TIME',lap,last]
     const key=lines.join('|')
     if(key===previous)return
     previous=key
@@ -751,6 +784,7 @@ function timingPylon(point,edge,block,decal,release,track,second){
   release.push(map)
   const backing=0x263440,trim=0x54636e,indy=['US4','US6'].includes(track.id),lemans=track.id==='FR'
   const face=lampPanel(map,96,indy?672:lemans?516:288)
+  face.name='timing-pylon'
   if(lemans){
     const navy=0x173866,brass=0xdcae39
     block(point,edge,-.47,0,4.51,2.76,4.51,concrete,0,0,true)
@@ -818,7 +852,8 @@ function timingPylon(point,edge,block,decal,release,track,second){
     for(const side of [-1,1])decal(point,edge,10.84,side*0.609,3.9,11.7,face,side===-1?0:2)
     if(second){
       const upright=Object.assign(second.clone(),second,{grade:0,bank:0})
-      for(const side of [-1,1])decal(upright,-track.width-monzaTower.offset,8.05,side*1.829,3.23,9.69,face,side===-1?0:2)
+      const {screenBottom,screenTop}=monzaTower
+      for(const side of [-1,1])decal(upright,-track.width-monzaTower.offset,(screenTop+screenBottom)/2,side*1.829,3.23,screenTop-screenBottom,face,side===-1?0:2)
     }
   }
   const colors=['#ffaf17','#2672df','#c72a19','#dedfed','#39ad82']
@@ -827,36 +862,61 @@ function timingPylon(point,edge,block,decal,release,track,second){
   }
   const digits=value=>String(value).padStart(2,'0')
   const timer=seconds=>`${Math.floor(seconds/60)}:${digits(Math.floor(seconds%60))}.${Math.floor(seconds*10)%10}`
+  function gapLabel(entry,leader){
+    if(entry.finished){
+      if(!Number.isFinite(entry.time)||!Number.isFinite(leader.time))return 'CHECK'
+      if(entry===leader)return formatRaceTime(entry.time)
+      const delay=entry.time-leader.time
+      return delay>0&&delay<.001?'<0.001 s':'+'+delay.toFixed(3)+' s'
+    }
+    if(entry===leader)return 'LEADER'
+    if(!Number.isFinite(entry.distance))return '–'
+    const gap=(leader.finished?track.length*3:leader.distance)-entry.distance
+    return (leader.finished?'LEFT ':'+')+Math.max(0,Math.ceil(gap))+' m'
+  }
   const sectors=sectionTiming(track)
-  let previous=-1
+  let previous=-1,previousStage='',previousLap=0
   return sim=>{
     const results=sim.settings.race?null:sectors(sim)
     const close=base=>(sim.x-base.x)**2+(sim.z-base.z)**2<=335**2
     if(!close(point)&&!(second&&close(second)))return
     const frame=sim.finished?Infinity:Math.floor(sim.clock*5)
-    if(previous===frame)return
-    previous=frame
+    const stage=sim.finished?'FINISH':sim.settings.race?sim.started?sim.lap===3?'FINAL':'RACE':'GRID':'TIME TRIAL'
+    if(previous===frame&&previousStage===stage&&previousLap===sim.lap)return
+    previous=frame;previousStage=stage;previousLap=sim.lap
     ctx.textBaseline='middle';ctx.textAlign='center'
     ctx.fillStyle='#101924';ctx.fillRect(0,0,256,768)
     ctx.fillStyle=lemans?'#134479':'#b91f2a';ctx.fillRect(0,0,256,61)
-    text(indy?'INDY':lemans?'LE MANS':track.id==='IT'?'MONZA':track.name.toUpperCase(),32,46)
+    if(track.id==='IT'){
+      if(sim.finished)for(const left of [0,213])for(let row=0;row<4;row++)for(let column=0;column<3;column++){
+        ctx.fillStyle=(row+column)%2?'#f0f4fb':'#101924'
+        ctx.fillRect(left+column*14.5,row*15.25,14.7,15.5)
+      }
+      text(stage,32,46,'#ecf6fa',sim.finished?156:224)
+    }else text(indy?'INDY':lemans?'LE MANS':track.name.toUpperCase(),32,46)
     text((lemans?'TOUR ':'LAP ')+digits(sim.lap),124,60,'#ffc458')
     if(sim.settings.race){
-      const order=[{distance:sim.progress,label:'YOU',finished:sim.finished,finishTime:sim.clock,color:'#59f6d3'}]
-      sim.rivals.forEach((rival,index)=>order.push({distance:rival.distance,finished:rival.finished,finishTime:rival.finishTime,label:digits(index+1),color:colors[index]}))
+      const order=[{distance:sim.progress,driver:0,finished:sim.finished,time:raceFinishTime(sim,-1),unconfirmed:false}]
+      sim.rivals.forEach((rival,index)=>{
+        const time=raceFinishTime(sim,index)
+        const distance=sim.finished?raceFinishDistance(sim,index):rival.distance
+        order.push({driver:index+1,distance,finished:Number.isFinite(time),time,unconfirmed:!!rival.finished&&!Number.isFinite(time)})
+      })
       order.sort((first,second)=>{
         if(first.finished!==second.finished)return first.finished?-1:1
-        if(first.finished)return first.finishTime-second.finishTime
+        if(first.unconfirmed!==second.unconfirmed)return first.unconfirmed?1:-1
+        if(first.finished)return first.time-second.time
+        if(Number.isFinite(first.distance)!==Number.isFinite(second.distance))return Number.isFinite(first.distance)?-1:1
         return second.distance-first.distance
       })
+      const pending=sim.finished?raceFinishPosition(sim)==null:order.some(entry=>entry.unconfirmed)
       for(const [index,entry] of order.entries()){
         const top=183+index*95
-        ctx.fillStyle=entry.label==='YOU'?'#125950':index%2?'#131e2d':'#1b2a3b';ctx.fillRect(0,top,256,93)
-        ctx.fillStyle=entry.color;ctx.fillRect(90,top+12,10,69)
-        ctx.fillStyle='#ffbd43';ctx.font='bold 58px Consolas,monospace';ctx.fillText(index+1,43,top+48)
-        ctx.fillStyle='#fff';ctx.font='bold 53px Consolas,monospace';ctx.fillText(entry.label,174,top+34,122)
-        const gap=Math.round(order[0].distance-entry.distance)
-        ctx.font='bold 22px Consolas,monospace';ctx.fillText(entry.finished?'FIN':index?`+${gap} m`:'LEADER',174,top+74,131)
+        ctx.fillStyle=!entry.driver?'#125950':index%2?'#131e2d':'#1b2a3b';ctx.fillRect(0,top,256,93)
+        ctx.fillStyle=entry.driver?colors[entry.driver-1]:'#59f6d3';ctx.fillRect(90,top+12,10,69)
+        ctx.fillStyle='#ffbd43';ctx.font='bold 58px Consolas,monospace';ctx.fillText(pending?'–':index+1,43,top+48)
+        ctx.fillStyle='#fff';ctx.font='bold 53px Consolas,monospace';ctx.fillText(entry.driver?digits(entry.driver):'YOU',174,top+34,122)
+        ctx.font='bold 22px Consolas,monospace';ctx.fillText(pending?'CHECK':gapLabel(entry,order[0]),174,top+74,131)
       }
     }else if(results.length&&sim.time<14){
       ctx.fillStyle='#223548';ctx.fillRect(0,183,256,56)
@@ -1701,16 +1761,18 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const daytona=track.id==='US7',glen=track.id==='US5',monaco=track.id==='MC'
   const martinsville=track.id==='US8',laguna=track.id==='US9'
   const nordschleife=track.id==='DE2',lemans=track.id==='FR',hasGantry=!daytona&&!nordschleife&&!martinsville&&!laguna
-  const gantry=laguna?{...pitStation(27.9,4),rx:get(0).rx,rz:get(0).rz,yaw:get(0).yaw,grade:0}:get(Math.round(36/step))
-  const updateTiming=hasGantry||laguna?timingPanels(gantry,block,piece,release):null
-  const boardPoint=get(Math.round(57/step))
+  const gantryStation=monza?66:36
+  const gantry=laguna?{...pitStation(27.9,4),rx:get(0).rx,rz:get(0).rz,yaw:get(0).yaw,grade:0}:get(Math.round(gantryStation/step))
+  const lampMount=monza?{...gantry,grade:0,width:track.width}:gantry
+  const updateTiming=hasGantry||laguna?timingPanels(lampMount,block,piece,release):null
+  const boardPoint=get(Math.round((gantryStation+21)/step))
   const updateBoard=hasGantry&&Math.abs(boardPoint.curve)<.002?pitBoard(boardPoint,infield,wall-railInset(boardPoint,infield),block,piece,box,structure,quad,release,monza):null
   const updateHands=['IT','BE','GB','IT2','FR3','DE','DE3'].includes(track.id)?lapChronograph(scene,gantry,wall,block,release,monza,settings.quality>.8):null
   const updateClock=track.id==='FR'?enduranceClock(get(0),wall+13.56,block,decal,release):null
   const startSign=gantryFace(track,release,bridgeSign)
   let light,halo
   if(hasGantry||laguna){
-  const gantryPipe=new T.CylinderGeometry(0.5,0.5,1,7)
+  const gantryPipe=new T.CylinderGeometry(0.5,0.5,1,monza?6:7)
   if(laguna){
     for(const side of [-1,1]){
       for(const distance of [2.34,3.68,6.31,8.96]){
@@ -1834,20 +1896,22 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   }
   }
   light=new T.MeshBasicMaterial({map:lensMap,color:0xff7f61,toneMapped:false})
-  halo=new T.MeshBasicMaterial({map:lensBloom,transparent:true,depthWrite:false,blending:T.AdditiveBlending,toneMapped:false})
-  const disc=new T.CircleGeometry(0.225,24),rim=new T.RingGeometry(monza?.224:.228,monza?.263:.255,24)
-  const visor=new T.CylinderGeometry(0.26,0.26,0.27,18,1,true,Math.PI/2,Math.PI)
-  const collar=monza?new T.CylinderGeometry(.26,.26,.022,24,1,true):null
+  halo=new T.MeshBasicMaterial({map:lensBloom,transparent:true,opacity:settings.wet?.44:.65,depthWrite:false,blending:T.AdditiveBlending,toneMapped:false})
+  const closeLamps=settings.quality>.8
+  const segments=closeLamps?48:24
+  const disc=new T.CircleGeometry(0.225,segments)
+  const rim=monza&&closeLamps?signalBezel(segments):new T.RingGeometry(monza?.224:.228,monza?.263:.255,segments)
+  const visor=monza&&closeLamps?signalVisor():new T.CylinderGeometry(0.26,0.26,0.27,18,1,true,Math.PI/2,Math.PI)
+  const collar=monza?new T.CylinderGeometry(.26,.26,.022,segments,1,true):null
   if(monza){
     disc.name='monza-start-lights';visor.name='monza-start-visors'
     rim.name='monza-start-rims';collar.name='monza-start-collars'
+    halo.name='monza-start-glow'
   }
-  const housing=new T.MeshLambertMaterial({side:T.DoubleSide})
-  const closeLamps=settings.quality>.8
-  const optic=closeLamps?new T.SphereGeometry(1,24,7,0,2*Math.PI,0,Math.PI/2):null
+  const housing=monza&&closeLamps?new T.MeshStandardMaterial({side:T.DoubleSide,roughness:settings.wet?.31:.48,metalness:.33}):new T.MeshLambertMaterial({side:T.DoubleSide})
+  const optic=closeLamps?new T.SphereGeometry(1,segments,7,0,2*Math.PI,0,Math.PI/2):null
   const polycarbonate=closeLamps?new T.MeshStandardMaterial({transparent:true,opacity:.16,roughness:settings.wet?.13:.22,metalness:.14,envMapIntensity:1.13,depthWrite:false}):null
   const aluminum=closeLamps?new T.MeshStandardMaterial({roughness:.32,metalness:.71,envMapIntensity:.89}):housing
-  const lampMount=monza?{...gantry,grade:0}:gantry
   block(gantry,0,6.19,-0.05,4.91,0.41,0.37,0x20252b)
   for(const side of [-1,1]){
     block(gantry,side*2.34,6.26,-0.024,0.13,1.14,0.35,steel)
@@ -1856,47 +1920,88 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   }
   for(let col=-2;col<=2;col++){
     const east=col*0.814
-    block(gantry,east,6.06,-0.18,0.733,1.46,0.73,0x111a21,0,0,true)
-    block(gantry,east,6.08,-0.556,0.682,1.364,0.05,0x20252a)
+    block(lampMount,east,6.06,-0.18,0.733,1.46,0.73,0x111a21,0,0,true)
+    if(monza&&closeLamps){
+      block(lampMount,east,6.08,-.556,.682,1.364,.05,0x39424a,0,0,false,housing)
+      for(const side of [-1,1]){
+        block(lampMount,east+.336*side,6.08,-.58,.012,1.36,.014,0x748089)
+        for(const level of [6.055,6.747,5.413])block(lampMount,east+.163*side,level,-.58,.33,.016,.013,0x616e79)
+      }
+      for(const level of [5.73,6.38]){
+        block(lampMount,east-.333,level,-.582,.053,.171,.016,grey)
+        piece(gantryPipe,structure,lampMount,east-.349,level,-.585,.039,.19,.039,0x40474e)
+        for(const end of [-1,1])piece(gantryPipe,structure,lampMount,east-.349,level+end*.066,-.585,.044,.051,.044,0x78848a)
+        block(lampMount,east+.339,level,-.56,.047,.132,.077,0x57616b)
+        block(lampMount,east+.332,level,-.602,.029,.087,.012,0x929da0)
+      }
+      for(const side of [-1,1]){
+        block(lampMount,east+side*.298,6.645,.389,.066,.33,.072,0x666f76)
+        block(lampMount,east+side*.298,6.512,.269,.074,.053,.281,steel)
+      }
+    }else block(lampMount,east,6.08,-0.556,0.682,1.364,0.05,0x20252a)
     for(const level of [5.73,6.38]){
       piece(disc,light,lampMount,east,level,-0.596,1,1,1,0xffffff)
       piece(rim,aluminum,lampMount,east,level,monza?-.597:-.594,1,1,1,0x65717b)
       if(monza){
         piece(collar,housing,lampMount,east,level,-.586,1,1,1,0x121922,0,0,Math.PI/2)
-        block(gantry,east,level,.324,.089,.074,.148,steel)
+        block(lampMount,east,level,.324,.089,.074,.148,steel)
       }
       if(closeLamps)piece(optic,polycarbonate,lampMount,east,level,-.599,.226,.053,.226,0xd9e4e9,0,0,Math.PI/2)
-      piece(visor,housing,lampMount,east,level,monza?-.732:-.723,1,1,1,0x151b22,0,0,Math.PI/2)
-      piece(quad,halo,lampMount,east,level,-0.873,1.21,1.21,1,0xffffff)
-      for(const side of [-1,1])for(const corner of [-1,1])piece(gantryPipe,structure,gantry,east+side*.287,level+corner*.252,-.579,.042,.062,.042,steel,0,0,Math.PI/2)
-      block(gantry,east,level,.224,.53,.45,.105,shadow)
-      for(let slot=-3;slot<=3;slot++)block(gantry,east,level+slot*.051,.288,.38,.025,.046,0x151b22)
+      piece(visor,housing,lampMount,east,level,monza?-.732:-.723,1,1,1,monza&&closeLamps?0x293039:0x151b22,0,0,Math.PI/2)
+      piece(quad,halo,lampMount,east,level,-.678,.94,.94,1,0xffffff)
+      for(const side of [-1,1])for(const corner of [-1,1]){
+        const across=east+side*.287,height=level+corner*.252
+        piece(gantryPipe,structure,lampMount,across,height,-.579,.042,.062,.042,steel,0,0,Math.PI/2)
+        if(monza&&closeLamps){
+          piece(gantryPipe,structure,lampMount,across,height,-.585,.068,.012,.068,grey,0,0,Math.PI/2)
+          piece(gantryPipe,structure,lampMount,across,height,-.61,.021,.003,.021,0x222930,0,0,Math.PI/2)
+        }
+      }
+      block(lampMount,east,level,.224,.53,.45,.105,shadow)
+      for(let slot=-3;slot<=3;slot++)block(lampMount,east,level+slot*.051,.288,.38,.025,.046,0x151b22)
     }
-    block(gantry,east,6.09,.405,.081,1.4,.075,shadow)
+    block(lampMount,east,6.09,.405,.081,1.4,.075,shadow)
     if(closeLamps){
-      block(gantry,east,6.72,.446,.221,.172,.132,0x212c34)
-      block(gantry,east,5.78,.442,.18,.114,.122,0x1a2329)
+      block(lampMount,east,6.72,.446,.221,.172,.132,0x212c34)
+      block(lampMount,east,5.78,.442,.18,.114,.122,0x1a2329)
       for(const shift of [-.19,.19]){
-        piece(gantryPipe,structure,gantry,east+shift,6.29,.342,.029,.83,.029,0x191b20)
-        for(const clamp of [5.96,6.46])block(gantry,east+shift,clamp,monza?.298:.337,.06,.047,monza?.102:.11,steel)
+        piece(gantryPipe,structure,lampMount,east+shift,6.29,.342,.029,.83,.029,0x191b20)
+        for(const clamp of [5.96,6.46])block(lampMount,east+shift,clamp,monza?.298:.337,.06,.047,monza?.102:.11,steel)
       }
     }
-    for(const side of [-1,1])block(gantry,east+side*.286,6.52,.27,.073,.64,.105,grey)
+    for(const side of [-1,1])block(lampMount,east+side*.286,6.52,.27,.073,.64,.105,grey)
   }
   if(closeLamps){
     const bracket=new T.TorusGeometry(.089,.014,6,12,Math.PI)
     for(const side of [-1,1]){
       const panel=side*3.04
-      block(gantry,panel,6.21,.071,.69,1.11,.49,0x4b555b,0,0,true)
-      block(gantry,panel,6.25,-.187,.58,.79,.05,0x272e33)
+      block(lampMount,panel,6.21,.071,.69,1.11,.49,0x4b555b,0,0,true)
+      block(lampMount,panel,6.25,-.187,.58,.79,.05,0x272e33)
+      if(monza){
+        block(lampMount,panel,6.776,.071,.737,.072,.524,steel)
+        block(lampMount,panel,6.609,-.289,.632,.029,.208,0x606f76)
+        for(const line of [-.255,.255]){
+          const edge=panel+line
+          block(lampMount,edge,6.712,.303,.093,.185,.089,grey)
+          block(lampMount,edge,6.602,.381,.056,.258,.169,steel)
+          for(const height of [5.893,6.562])piece(gantryPipe,structure,lampMount,edge,height,-.217,.031,.026,.031,steel,0,0,Math.PI/2)
+        }
+        for(let slot=0;slot<6;slot++)block(lampMount,panel,5.946+slot*.032,-.214,.387,.015,.019,0x11191f)
+      }
       for(const shift of [-.14,.14]){
         const across=panel+shift
-        piece(gantryPipe,aluminum,gantry,across,6.31,-.245,.179,.22,.178,0x586066,0,0,Math.PI/2)
-        piece(optic,polycarbonate,gantry,across,6.31,-.354,.078,.062,.078,0x779ab2,0,0,Math.PI/2)
-        piece(bracket,structure,gantry,across,5.85,.22,1,1,1,shadow,0,Math.PI)
+        piece(gantryPipe,aluminum,lampMount,across,6.31,-.245,.179,.22,.178,0x586066,0,0,Math.PI/2)
+        if(monza){
+          for(const offset of [-.309,-.328])piece(gantryPipe,aluminum,lampMount,across,6.31,offset,.193,.009,.193,0x202c39,0,0,Math.PI/2)
+          piece(gantryPipe,aluminum,lampMount,across,6.31,-.359,.157,.014,.157,0x0b1118,0,0,Math.PI/2)
+          piece(gantryPipe,aluminum,lampMount,across,6.31,-.368,.108,.013,.108,0x28445b,0,0,Math.PI/2)
+          piece(gantryPipe,aluminum,lampMount,across,6.31,-.376,.073,.012,.073,0x090d11,0,0,Math.PI/2)
+        }
+        piece(optic,polycarbonate,lampMount,across,6.31,-.354,.078,.062,.078,0x779ab2,0,0,Math.PI/2)
+        piece(bracket,structure,lampMount,across,monza?5.66:5.85,.22,1,1,1,shadow,0,Math.PI)
       }
-      for(const level of [6.63,6.71])block(gantry,side*2.34,level,.453,5.06,.036,.032,0x20282c)
-      for(let mount=0;mount<6;mount++)block(gantry,side*(.42+mount*.81),6.66,.461,.036,.137,.077,steel)
+      for(const level of [6.63,6.71])block(lampMount,side*(monza?2.526:2.34),level,.453,5.06,.036,.032,0x20282c)
+      for(let mount=0;mount<6;mount++)block(lampMount,side*(.42+mount*.81),monza?6.702:6.66,.461,.036,monza?.203:.137,.077,steel)
     }
   }
   }
@@ -3303,7 +3408,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     ringStand(17,-1,9,'S','SÜDTRIBÜNE',18,true)
   }
   const landmarks=({
-    IT:[[894,-1,24],[1611,0,12],[2751,1,24],[3027,0,21],[3287,1,24],[4389,0,12],[track.length-231,-1,18]],
+    IT:[[894,-1,24],[1611,0,12],[2751,1,24],[3027,0,21],[3287,1,24],[4389,0,12],[track.length+monzaTower.station,-1,18,17]],
     BE:[[864,-1,42],[1063,1,76],[1387,0,12]],JP:[[4691,0,23],[2610,0,23]],
     FR:[[759,0,16],[3090,-1,24],[6740,-1,24],[9490,-1,24],[11630,-1,24]],
     DE2:[[18210,0,14]],GB:[[1430,0,16],[2980,-1,26],[3440,1,26],[3865,1,26]],
@@ -3406,7 +3511,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       trees.plant(row,-1,oak.offset+track.width-row.width,oak)
     }
     clearance.reserveOaks()
-    for(const oak of crestOaks(path))trees.plant(oak.point,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-oak.point.width,oak)
+    for(const oak of [...crestOaks(path),...sixthOaks(path)])trees.plant(oak.point,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-oak.point.width,oak)
+    clearance.reserveGroves()
     for(const oak of raineyOaks){
       const row=get(Math.round(oak.station/step))
       trees.plant(row,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-row.width,oak)
@@ -4159,9 +4265,9 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   scene.userData.spectatorZones=reserved
   if(monza||track.id==='BE'){
     for(const [distance,side] of reserved)clearance.reserve(get(Math.round(distance/step)),side,bay*.5+2,25)
-    for(const [distance,edge,extent] of landmarks){
+    for(const [distance,edge,extent,depth] of landmarks){
       const point=get(Math.round(distance/step))
-      for(const side of [-1,1])if(!edge||side===edge)clearance.reserve(point,side,extent+3,edge?32:47)
+      for(const side of [-1,1])if(!edge||side===edge)clearance.reserve(point,side,extent+3,depth??(edge?32:47))
     }
     if(pitPlan)for(const side of [-1,1])clearance.reserve(get(Math.round(pitCenter/step)),side,pitHalf+23,side===infield?67:42)
     if(track.id==='BE'){
@@ -4486,6 +4592,20 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       }
     }
   }
+  if(monza){
+    const grove=generator(1955231)
+    for(const [tier,pitch] of [3.7,8.9,13.4].entries()){
+      for(let advance=-51+tier*2;advance<49;advance+=pitch){
+        const station=monzaTower.station+advance+(grove()-.5)*pitch*.67
+        const row=get(Math.round(station/step)),near=tier===0
+        const setback=(near?19:tier===1?25:42)+grove()*(near?6:11)
+        const kind=near?3:grove()>.53?1:0
+        const height=near?1.5+grove()*2.2:7.7+tier*4.9+grove()*5.6
+        const diameter=near?3.7+grove()*3.5:height*(.45+grove()*.3)
+        trees.plant(row,-1,wall+setback,{station:Math.round(station*1000),kind,height,diameter})
+      }
+    }
+  }
   const distantBatches=[],grandstands=new Map(),supports=[]
   for(const {geo,mat,casts,grandstand,items,fine,fasteners} of batches.values()){
     const mesh=new T.InstancedMesh(geo,mat,items.length+fine.length+fasteners.length)
@@ -4608,8 +4728,12 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   let lastEast=Infinity,lastSouth=Infinity
   scene.userData.update=sim=>{
     if(light){
-      light.color.set(sim.started?0x49191a:0xff7f61)
-      halo.visible=!sim.started
+      const waiting=!sim.started
+      if(halo.visible!==waiting){
+        light.map=waiting?lensMap:darkLens
+        light.color.set(waiting?0xff7f61:0xffffff)
+        halo.visible=waiting
+      }
       updateTiming(sim)
     }
     updateBoard?.(sim)

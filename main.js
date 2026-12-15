@@ -4,19 +4,19 @@ import {Drive} from './drive.js'
 import {positionSun} from './sun-shadow.js'
 import {roadFrame,fitWheelbase,wheelDeckOffsets,mountedCamera,driverPitch} from './road-frame.js'
 import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio,leaveChase,photoClearance} from './chase-camera.js'
-import {drivingBackwards,raceFinishPosition,recordRaceLap,recordRaceLeader,recordTimeSplit,nextTimedSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
+import {completeLapRecord,reverseMotion,practiceTargetInfo,finalCornerApproach,raceRunIn,raceFieldSize,raceFinishPosition,raceFinishTime,recordRaceLap,recordRaceLeader,recordTimeSplit,nextTimedSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
 import {drawMap,practiceGoal} from './race-map.js'
 import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
 import {effects} from './effects.js'
 import {cockpit} from './cockpit.js'
-import {assistedBraking,batteryTemperature,brakeBlend,brakeHeatLevel,brakeRequest,brakeTemperature,chargeText,driveRequest,drsStatus,gearProgress,hydroLevel,hydroText,indicatedGear,manualGear,netBatteryPower,powerText,pressureBar,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftCaption,speedReading,throttleLimited,wheelAlerts} from './dashboard.js'
+import {assistedBraking,batteryTemperature,brakeBlend,brakeHeatLevel,brakeRequest,brakeTemperature,chargeText,driveRequest,drivingAlerts,drsStatus,gearProgress,hydroLevel,hydroText,indicatedGear,manualGear,netBatteryPower,pedalStatus,powerText,pressureBar,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftCaption,speedReading,throttleLimited} from './dashboard.js'
 import {brakeCapacity} from './brakes.js'
 import {vehicle,dispose} from './models.js'
 import {hasSpecialBody} from './sculpt.js'
 import {showroom,racetrack} from './world.js'
-import {get,read,save,keys,poll,sampleRoadFeedback,feedback,padSettings,soundOn,sound} from './controls.js'
+import {get,read,save,keys,poll,hasDrivingPad,launchHint,drivingHint,resetHint,pauseHint,sampleRoadFeedback,feedback,padInstructions,padSettings,soundOn,sound} from './controls.js'
 
 const icons={pad:'M6 6h12q3 0 4 10t-6 0H8q-7 10-6 0T6 6M6 11h4M8 9v4M15 12h.2M18 10h.2',sound:'M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8M19 5q7 7 0 14',mute:'M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6',full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',orbit:'M19 8q4 1 4 4t-11 4T1 12q0-3 7-4m-3-3 3 3-3 3',reset:'M4 11a8 8 0 1 1 2 7M4 5v6h6',pause:'M8 5v14M16 5v14',cam:'M3 7h5l2-3h4l2 3h5v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0'}
 const svg=name=>`<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.9"><path d="${icons[name]}"/></svg>`
@@ -28,43 +28,155 @@ const touchScreen=window.matchMedia('(pointer:coarse)')
 const touchButtons=document.querySelectorAll('#hud .touch [data-key]')
 const touchBrake=document.querySelector('#hud [data-key="KeyS"]'),touchGas=document.querySelector('#hud [data-key="KeyW"]')
 const touchContacts=new Map()
+let touchConflict='',touchConflictSince=0
 function syncTouchButtons(){
-  for(const button of touchButtons)button.setAttribute('aria-pressed',keys.has('Touch'+button.dataset.key))
+  for(const button of touchButtons){
+    const pressed=String(keys.has('Touch'+button.dataset.key))
+    if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed)
+  }
+  if(!touchContacts.size)touchConflict=''
 }
-function clearTouchControls(){
-  for(const [pointer,code] of touchContacts)keys.delete(code,true,pointer)
-  touchContacts.clear()
+function touchPedal(button,label,description){
+  if(button.textContent!==label)button.textContent=label
+  if(button.getAttribute('aria-label')!==description)button.setAttribute('aria-label',description)
+}
+function preferTouchHints(){
+  return touchScreen.matches&&(touchContacts.size>0||!hasDrivingPad())
+}
+function touchConflictHint(){
+  if(!touchContacts.size)return ''
+  const pedals=keys.has('TouchKeyW')&&keys.held('brake')||keys.has('TouchKeyS')&&keys.held('throttle')
+  const steering=keys.has('TouchKeyA')&&keys.held('turnRight')||keys.has('TouchKeyD')&&keys.held('turnLeft')
+  const conflict=pedals?'两个踏板同时按下　·　请松开一个':steering?'左右转向相互抵消　·　请松开一侧':''
+  if(conflict!==touchConflict){
+    touchConflict=conflict
+    touchConflictSince=performance.now()
+  }
+  return conflict&&performance.now()-touchConflictSince>=250?conflict:''
+}
+function syncTouchPedals(){
+  const backing=(sim.reversing||sim.reverseCoast)&&sim.speed<0
+  if(reverseRequested(sim)){
+    if(sim.reversing)touchPedal(touchBrake,'倒车','倒车，松开停止加力，车辆仍可能滑行')
+    else touchPedal(touchBrake,'挂挡','挂挡中，继续按住倒车，松开取消')
+  }else if(sim.slopeBrake){
+    touchPedal(touchBrake,'刹车','刹车，坡上停稳后松开再长按可倒车')
+  }else if(backing){
+    touchPedal(touchBrake,'刹车','刹车，停稳后继续按住可重新倒车')
+  }else touchPedal(touchBrake,'刹车','刹车，松开油门和手刹，停稳后长按可倒车')
+  if(backing)touchPedal(touchGas,'制动','制动，松开倒车踏板后按住，停稳时松开，继续按住可前进')
+  else touchPedal(touchGas,'油门','油门，松开刹车后按住前进')
+}
+function clearTouchControls(pointerId){
+  for(const [pointer,{button,code}] of touchContacts){
+    if(pointerId!==undefined&&pointerId!==pointer)continue
+    touchContacts.delete(pointer)
+    if(code)keys.delete(code,true,pointer)
+    if(button.hasPointerCapture(pointer))button.releasePointerCapture(pointer)
+  }
   syncTouchButtons()
 }
 function bindTouchControls(){
   syncTouchButtons()
+  touchScreen.addEventListener?.('change',()=>{
+    if(!touchScreen.matches&&touchContacts.size)clearTouchControls()
+  })
+  const driving=()=>sim&&!paused&&!loading&&!graphicsLost&&!document.hidden
+  const pedals=button=>button===touchGas||button===touchBrake
+  const hit=(event,button)=>{
+    const target=document.elementFromPoint(event.clientX,event.clientY)?.closest('#hud .touch [data-key]')
+    if(!target||pedals(button)!==pedals(target))return null
+    return target
+  }
+  const cancelGesture=()=>{
+    if(touchContacts.size)clearTouchControls()
+  }
+  if(window.screen?.orientation?.addEventListener)window.screen.orientation.addEventListener('change',cancelGesture)
+  else window.addEventListener('orientationchange',cancelGesture)
+  const layoutChanged=()=>{
+    for(const [pointer,contact] of touchContacts){
+      if(hit(contact,contact.button)!==contact.target)clearTouchControls(pointer)
+    }
+  }
+  window.addEventListener('resize',layoutChanged)
+  window.visualViewport?.addEventListener('resize',layoutChanged)
+  window.visualViewport?.addEventListener('scroll',cancelGesture)
+  if(typeof ResizeObserver!=='undefined'){
+    const observer=new ResizeObserver(layoutChanged)
+    for(const button of touchButtons)observer.observe(button)
+  }
+  const releaseContact=event=>{
+    const {pointerId,timeStamp}=event
+    const contact=touchContacts.get(pointerId)
+    if(!contact||timeStamp<contact.start)return
+    if(event.type==='lostpointercapture'&&contact.button.hasPointerCapture(pointerId))return
+    if(event.type!=='pointerup'||!driving()||!keys.acceptsDrivingEvent(contact.start)||timeStamp<contact.time){
+      clearTouchControls(pointerId)
+      return
+    }
+    touchContacts.delete(pointerId)
+    if(!contact.code)return
+    const outside=contact.touch&&hit(event,contact.button)!==contact.target
+    keys.delete(contact.code,outside,pointerId,timeStamp)
+    if(!keys.has(contact.code))syncTouchButtons()
+  }
+  for(const type of ['pointerup','pointercancel','lostpointercapture'])window.addEventListener(type,releaseContact,true)
   for(const button of touchButtons){
     const code='Touch'+button.dataset.key
-    const steering=button!==touchGas&&button!==touchBrake
-    if(steering)button.setAttribute('aria-label',code==='TouchKeyA'?'左转':'右转')
+    if(!pedals(button))button.setAttribute('aria-label',code==='TouchKeyA'?'左转':'右转')
+    button.oncontextmenu=event=>{
+      if(!driving()||event.pointerType==='mouse')return
+      for(const contact of touchContacts.values()){
+        if(contact.touch&&(contact.button===button||contact.code===code)){
+          event.preventDefault()
+          return
+        }
+      }
+    }
     button.onpointerdown=event=>{
-      if(!sim||paused||loading||graphicsLost||event.button!==0||!keys.acceptsDrivingEvent(event.timeStamp))return
-      button.setPointerCapture(event.pointerId)
-      touchContacts.set(event.pointerId,code)
-      keys.add(code,event.pointerId,event.timeStamp)
-      syncTouchButtons()
+      const {pointerId,timeStamp}=event
+      if(!driving()||event.button!==0||!keys.acceptsDrivingEvent(timeStamp))return
+      const previous=touchContacts.get(pointerId)
+      if(previous&&timeStamp<=previous.time)return
+      if(previous)clearTouchControls(pointerId)
+      try{button.setPointerCapture(pointerId)}catch{return}
+      if(!button.hasPointerCapture(pointerId))return
+      const alreadyHeld=keys.has(code)
+      touchContacts.set(pointerId,{button,target:button,code,touch:event.pointerType==='touch',start:timeStamp,time:timeStamp,clientX:event.clientX,clientY:event.clientY})
+      keys.add(code,pointerId,timeStamp)
+      if(!alreadyHeld)syncTouchButtons()
     }
     button.onpointermove=event=>{
-      const current=touchContacts.get(event.pointerId)
-      if(!current||event.pointerType!=='touch'||!button.hasPointerCapture(event.pointerId))return
-      const target=document.elementFromPoint(event.clientX,event.clientY)
-      if(!target?.matches('#hud .touch [data-key]')||steering!==(target!==touchGas&&target!==touchBrake))return
-      const next='Touch'+target.dataset.key
-      if(next===current||!keys.acceptsDrivingEvent(event.timeStamp))return
-      keys.add(next,event.pointerId,event.timeStamp)
-      touchContacts.set(event.pointerId,next)
-      syncTouchButtons()
-    }
-    button.onpointerup=button.onpointercancel=button.onlostpointercapture=event=>{
-      const current=touchContacts.get(event.pointerId)
-      if(!current)return
-      keys.delete(current,event.type!=='pointerup',event.pointerId,event.timeStamp)
-      touchContacts.delete(event.pointerId)
+      const {pointerId,timeStamp}=event
+      const contact=touchContacts.get(pointerId)
+      if(contact?.button!==button||timeStamp<contact.time)return
+      if(!driving()||!keys.acceptsDrivingEvent(contact.start)||!button.hasPointerCapture(pointerId)||!(event.buttons&1)){
+        clearTouchControls(pointerId)
+        return
+      }
+      const since=contact.time
+      contact.time=timeStamp
+      contact.clientX=event.clientX
+      contact.clientY=event.clientY
+      if(!contact.touch)return
+      const target=hit(event,button)
+      if(target===contact.target){
+        if(!target)return
+        const history=event.getCoalescedEvents?.()
+        if(!history||history.length<2)return
+        const bounds=target.getBoundingClientRect()
+        const exit=history.find(sample=>sample.timeStamp>=since&&sample.timeStamp<=timeStamp&&
+          (sample.clientX<bounds.left||sample.clientX>=bounds.right||sample.clientY<bounds.top||sample.clientY>=bounds.bottom))
+        if(!exit)return
+        keys.delete(contact.code,true,pointerId,exit.timeStamp)
+        keys.add(contact.code,pointerId,timeStamp)
+        return
+      }
+      const next=target?'Touch'+target.dataset.key:null
+      if(next)keys.add(next,pointerId,timeStamp)
+      else keys.delete(contact.code,true,pointerId,timeStamp)
+      contact.target=target
+      contact.code=next
       syncTouchButtons()
     }
   }
@@ -93,7 +205,8 @@ let wingView=false,wingPosition=0,wingTarget=0
 const fidelity=car=>hasSpecialBody(car.id)?'专属曲面拟合':[1,2,4].includes(car.id)?'现代方程式共用车身':car.type==='X'?'原创概念车':'同级参数车身'
 const store=()=>save('settings',settings)
 let renderer,car=cars[read('car',33)]||cars[33],track=tracks[read('track',3)]||tracks[3]
-let rig,sim,scene,opponents=[],best=0,paused=false,loading=false,dirty=true,angle=-0.94,elevation=0.23,drag=null,zoom=1,lag=0,alertUntil=0,cameraYaw=0,disconnected=false
+const orbitPointers=new Map()
+let rig,sim,scene,opponents=[],best=0,paused=false,loading=false,dirty=true,angle=-0.94,elevation=0.23,zoom=1,lag=0,alertUntil=0,cameraYaw=0,disconnected=false
 reducedMotion?.addEventListener?.('change',()=>{dirty=true})
 const text=(id,value)=>{if(get(id).textContent!==String(value))get(id).textContent=value}
 const click=(id,handler)=>get(id).onclick=handler
@@ -282,17 +395,22 @@ function adjustSeat(){
   click('seatDone',endAdjustment);preview();dialog.scrollTop=0;get('lift').focus()
 }
 function lapClock(){
-  return sim.finished?format(sim.last):sim.time===0?'0:00.000':format(sim.time)
+  if(sim.finished)return format(completeLapRecord(sim)?sim.last:null)
+  return sim.time===0?'0:00.000':format(sim.time)
 }
 function pause(finish=false){
   if(!sim||paused)return
   paused=true;clearTouchControls();keys.clearForPause();releasePedals(sim);dirty=true;sound(null,false)
-  const instructions=touchScreen.matches?'左手滑动切换方向，右手滑动切换踏板。停稳后长按刹车倒车，滑到制动键可停车，继续按住即可前进。':'W / S 加速与刹车，按住刹车可倒车。A / D 转向，空格手刹，E 升挡，Q 降挡，C 切换视角，R 复位，Esc 暂停。'
+  const instructions=touchScreen.matches?'左手滑动转向，右手在两个踏板间滑动。切换手柄和触屏前先松开原来的踏板。停稳后松开油门和手刹，长按刹车倒车。坡上刹停后需松开刹车再长按。倒车时滑到右侧制动键，停稳就松开，继续按住则前进。恢复驾驶后请重新按键。':'W / S 加速与刹车，按住刹车可倒车。A / D 转向，空格手刹，E 升挡，Q 降挡，C 切换视角，R 复位，Esc 暂停。'
   const timeLabel=sim.practiceTarget!=null&&sim.lap===1?'起步段':'本圈'
   const retained=[settings.damage&&'车损',settings.wear&&'胎耗'].filter(Boolean).join('与')
   const rank=finish?position():null
   const title=finish?(rank==null?'已冲线 · 名次待确认':`冲线 · 第 ${rank} 名`):disconnected?'手柄已断开':'比赛暂停'
-  open(title,`<p>${track.title}　/　${car.brand} ${car.name}</p><p>${finish?'总用时 '+format(sim.clock):timeLabel+' '+lapClock()}　 最佳 ${format(best)}</p><div class="buttons">${finish?'':'<button id="resume" class="primary">继续驾驶</button>'}<button id="snapshot">绕车拍照</button><button id="restart">重新开始</button><button id="back">返回车库</button><button id="volume">${settings.sound?'关闭':'开启'}声音</button></div><p>${instructions}${retained?`复位保留${retained}，重新开赛后清零。`:''}</p>`,true)
+  const timing=finish?'总用时 '+format(raceFinishTime(sim,-1)):timeLabel+' '+lapClock()
+  open(title,`<p>${track.title}　/　${car.brand} ${car.name}</p><p>${timing}　 最佳 ${format(best)}</p><div class="buttons">${finish?'':'<button id="resume" class="primary">继续驾驶</button>'}<button id="snapshot">绕车拍照</button><button id="restart">重新开始</button><button id="back">返回车库</button><button id="volume">${settings.sound?'关闭':'开启'}声音</button></div><p>${instructions}${retained?`复位保留${retained}，重新开赛后清零。`:''}</p>`,true)
+  const shortcuts=document.createElement('p')
+  shortcuts.id='pauseShortcuts';shortcuts.hidden=true
+  get('restart').parentElement.after(shortcuts)
   click('snapshot',()=>photoMode(true))
   const faults=wheelReview()
   if(faults)get('restart').parentElement.after(faults)
@@ -318,13 +436,13 @@ function pause(finish=false){
   })
 }
 function photoMode(active){
-  photographing=active;get('hud').hidden=active;get('photo').hidden=!active;drag=null
+  photographing=active;get('hud').hidden=active;get('photo').hidden=!active;orbitPointers.clear()
   if(active){
     angle=sim.damage.right>sim.damage.left?0.94:-0.94
     if(sim.damage.rear>sim.damage.front)angle=Math.sign(angle)*(Math.PI-Math.abs(angle))
     elevation=0.185;zoom=1;dirty=true;dialog.close()
     probe??=paintProbe(renderer,rig,2,opponents);probe.update(scene,true,sim)
-    text('photoInfo',`拖动旋转　滚轮缩放　·　车损 ${Math.ceil(sim.damage.total*100)}%`)
+    text('photoInfo',`拖动旋转　${touchScreen.matches?'双指':'滚轮'}缩放　·　车损 ${Math.ceil(sim.damage.total*100)}%`)
   }else{
     if(settings.quality<2){probe?.dispose();probe=null}
     angle=-0.94;elevation=0.23;zoom=1;drawRace(0);dialog.showModal()
@@ -339,7 +457,7 @@ function drawPhoto(){
   const center=new T.Vector3(0,car.height*.47,0).applyQuaternion(rig.root.quaternion).add(rig.root.position)
   view.fov=2*Math.atan(filmHeight/(2*focal))*180/Math.PI
   view.position.set(Math.sin(angle)*flat,Math.sin(elevation),-Math.cos(angle)*flat).applyQuaternion(rig.root.quaternion).multiplyScalar(arm).add(center)
-  photoClearance(sim,view,center,particles)
+  photoClearance(sim,view,center,particles,opponents,rig,zoom)
   view.updateProjectionMatrix()
   view.lookAt(center)
   positionSun(scene,center.x,center.y,center.z,true)
@@ -392,6 +510,7 @@ function updateToast(){
 }
 function start(practiceTarget){
   if(loading||sim||graphicsLost)return
+  orbitPointers.clear()
   if(inspecting)inspect(false)
   if(settings.sound)soundOn()
   recentSplit=null
@@ -428,7 +547,7 @@ function start(practiceTarget){
       best=read(recordKey(),0);text('best',format(best));text('raceName',track.title)
       sim.onLap=(remaining,dt)=>{
         recordRaceLap(sim,remaining,dt,stepStartProgress)
-        const personalBest=sim.lastValid&&(!best||sim.last<best)
+        const personalBest=completeLapRecord(sim)&&sim.lastValid&&(!Number.isFinite(best)||best<=0||sim.last<best)
         if(personalBest){best=sim.last;save(recordKey(),best);text('best',format(best))}
         toast(lapFeedback(sim,personalBest),personalBest?3800:3000)
         if(sim.finished)pause(true)
@@ -462,7 +581,7 @@ function action(type){
   if(type==='reset'){
     clearTouchControls();keys.resetDriving();sound(null,false);sim.reset();sim.driverResetLap=sim.lap;particles?.reset(sim)
     scene.userData.resetTrackSignal?.(sim);displaySignal('');resetCamera()
-    toast(sim.practiceTarget!=null&&sim.lap===1?'起步段已复位 · 过线后开始计时':'车辆复位 · 本圈无效')
+    toast(sim.practiceTarget!=null&&sim.lap===1?'起步段已复位 · 第 2 圈开始整圈计时':'车辆复位 · 本圈无效')
   }
   if(type==='cam'){settings.cam=(settings.cam+1)%5;resetCamera();store();toast(['追尾视角','驾驶舱','高位视角','引擎盖视角','前保险杠视角'][settings.cam],1000)}
 }
@@ -475,6 +594,7 @@ function selectWing(position){
   for(const button of document.querySelectorAll('[data-trim]'))button.classList.toggle('active',+button.dataset.trim===position)
 }
 function preset(value){
+  orbitPointers.clear()
   wingView=value==='wing';get('aeroModes').hidden=!wingView
   wingPosition=0;selectWing(0);rig.animate(0,0,false)
   orthographic=!wingView&&value!=='-0.94';zoom=1;dirty=true
@@ -520,7 +640,15 @@ const drsLabels={'DRS OPEN':'DRS 已开启',OPENING:'DRS 开启中',CLOSING:'DRS
 const shiftLabels={WAIT:'换挡请求过快',RETRY:'可重新拨片',MIN:'已是最低挡',MAX:'已是最高挡',HIGH:'目标转速过高',LOW:'目标转速过低',RPM:'转速保护'}
 function pedalHint(){
   if(sim.finished||disconnected)return ''
-  if(reverseRequested(sim))return sim.reversing?'倒车中':'挂倒挡中'
+  if(reverseRequested(sim)){
+    if(!sim.reversing)return '挂倒挡中'
+    const status=pedalStatus(sim)
+    if(status==='0%')return '倒挡无动力 · 电量耗尽'
+    if(status==='RMAX'||status==='RLIM')return '倒车限速'
+    if(sim.speed>=-.035)return driveRequest(sim)>0?'倒车起步':'已挂倒挡'
+    return '倒车中'
+  }
+  if(sim.reversing)return sim.speed<-.035?'倒车滑行':'已挂倒挡'
   if(sim.reverseCoast&&sim.speed<0)return brakeRequest(sim)>0?'倒车制动':'倒车滑行'
   if(!settings.assist)return ''
   if(assistedBraking(sim))return '辅助制动中'
@@ -530,6 +658,10 @@ function pedalHint(){
 function affectedWheels(corners){
   const front=corners[0]&&corners[1],rear=corners[2]&&corners[3]
   if(front&&rear)return '四轮'
+  if(!front&&!rear){
+    if(corners[0]&&corners[2])return '左侧两轮'
+    if(corners[1]&&corners[3])return '右侧两轮'
+  }
   const names=[]
   if(front)names.push('前轮')
   else if(corners[0]||corners[1])names.push(wheelNames[corners[0]?0:1])
@@ -541,53 +673,127 @@ function pressureWarning(alerts,corner){
   return alerts.find(alert=>(alert.word==='LOSS'||alert.word==='LEAK')&&alert.corners[corner])
 }
 function wheelReview(){
-  const alerts=wheelAlerts(sim,true)
-  if(!alerts.length&&!sim.wheels.some(wheel=>hydroLevel(sim,wheel)))return
+  if(!sim.wheels?.length)return
+  const alerts=drivingAlerts(sim,false)
+  const lowPressure=alerts.find(alert=>alert.word==='TP')
+  const rim=alerts.find(alert=>alert.word==='RIM')
+  const severeCorners=[]
   const details=document.createElement('details'),summary=document.createElement('summary')
   details.append(summary)
   let count=0
   for(const [corner,name] of wheelNames.entries()){
-    const wheel=sim.wheels.find((wheel,index)=>(wheel.corner??index)===corner)
+    const wheel=sim.wheels.find((wheel,index)=>{
+      if(wheel.corner!=null)return wheel.corner===corner
+      if(wheel.front==null||wheel.side==null)return index===corner
+      return (wheel.front?0:2)+(wheel.side<0?0:1)===corner
+    })
     if(!wheel)continue
     const pressure=pressureWarning(alerts,corner),level=brakeHeatLevel(sim,wheel.brakeTemp)
-    const readings=[]
-    if(pressure||alerts.some(alert=>alert.word==='TP'&&alert.corners[corner])){
-      const reason=pressure?(pressure.word==='LOSS'?'失压':'漏气'):'胎压偏低'
-      readings.push(Number.isFinite(wheel.pressureKPa)?`${reason} ${pressureBar(wheel)} bar`:reason)
-    }
+    const urgent=[],readings=[]
+    const withPressure=reason=>Number.isFinite(wheel.pressureKPa)?`${reason} ${pressureBar(wheel)} bar`:reason
+    if(pressure?.word==='LOSS')urgent.push(withPressure(wheel.leakRate>0?'失压且仍在漏气':'失压'))
     if(level){
       const efficiency=brakeCapacity(sim.setup.brakes,wheel)
       const remaining=efficiency>=.995?'<100':Math.round(efficiency*100)
-      readings.push(`${brakeWarnings[level]} ${brakeTemperature(sim,wheel.brakeTemp)} °C　当前制动效能 ${remaining}%`)
+      const faults=level===2?urgent:readings
+      faults.push(`${brakeWarnings[level]} ${brakeTemperature(sim,wheel.brakeTemp)} °C　本轮制动效能 ${remaining}%`)
     }
+    if(pressure?.word==='LEAK'){
+      if(pressure.severe&&pressure.corners[corner]===pressure.tint)urgent.push(withPressure('漏气且胎压偏低'))
+      else readings.push(withPressure('漏气'))
+    }
+    if(rim?.corners[corner]){
+      if(rim.severe&&rim.corners[corner]===rim.tint)urgent.push('轮圈严重受损')
+      else readings.push('轮圈受损')
+    }
+    if(lowPressure?.corners[corner])readings.push(withPressure('胎压监测提示低压'))
     const water=hydroLevel(sim,wheel)
     if(water)readings.push(`${water===2?'明显水滑':'水滑'}　湿地抓地力额外下降 ${hydroText(wheel)}`)
-    if(!readings.length)continue
+    if(!urgent.length&&!readings.length)continue
+    if(urgent.length)severeCorners[corner]=true
     const row=document.createElement('p')
-    row.textContent=name+'　'+readings.join('　·　')
+    row.textContent=name+'　'+urgent.concat(readings).join('　·　')
     details.append(row);count++
   }
-  summary.textContent=`轮胎与制动告警　${count} 个车轮`
-  if(count)return details
-}
-function telemetry(){
-  const damage=settings.damage&&sim.damage
-  const alerts=wheelAlerts(sim,true,true)
-  const warnings=[]
-  for(const {word,corners,severe,tint} of alerts){
-    if(word==='LOSS'||word==='LEAK')warnings.push(affectedWheels(corners)+(word==='LOSS'?'失压':'漏气'))
-    if(word==='AQUA')warnings.push(affectedWheels(corners)+'水滑')
-    if(word==='FADE'){
-      if(severe)warnings.push(affectedWheels(corners.map(color=>color===tint))+'制动热衰减加重')
-      else if(!settings.heat||!warnings.length)warnings.push(affectedWheels(corners)+'制动热衰减')
+  summary.textContent=`轮胎、轮圈与制动告警　${count} 个车轮`
+  if(severeCorners.length)summary.textContent+=`　严重告警：${affectedWheels(severeCorners)}`
+  if(!count)return
+  if(settings.damage&&sim.damage?.total){
+    const parts=[['front','车头'],['rear','车尾'],['left','左侧'],['right','右侧']]
+      .filter(([field])=>sim.damage[field]>0)
+      .map(([field,name])=>`${name} ${Math.round(sim.damage[field]*100)||'<1'}%`)
+    if(parts.length){
+      const body=document.createElement('p')
+      body.textContent='车身分区损伤　'+parts.join('　·　')
+      details.append(body)
     }
   }
-  const warning=warnings.join('　')
-  const body=damage?.total?`车损 ${Math.ceil(damage.total*100)}%　`+[['front','前'],['rear','后'],['left','左'],['right','右']].filter(([field])=>damage[field]>0).map(([field,name])=>name+Math.round(damage[field]*100)).join('　'):''
-  text('damage',warning&&body?warning+'\n'+body:warning||body)
+  const legend=document.createElement('p')
+  legend.textContent='胎压下划线表示低压，制动温度下划线表示热衰减，轮位「!」表示轮圈受损。「+N 项」表示还有 N 项告警，「严重 +N」只计算未显示的严重告警。同类同级告警合并计数，此处按车轮列出。'
+  details.append(legend)
+  return details
+}
+function telemetry(motion){
+  const damage=settings.damage&&sim.damage
+  const alerts=drivingAlerts(sim)
+  const warnings=[],secondary=[]
+  const issues=[]
+  const addWarning=(list,corners,issue)=>{
+    const wheels=affectedWheels(corners)
+    if(!wheels)return
+    list.push(wheels+issue)
+    if(settings.heat)corners.forEach((active,corner)=>{
+      if(!active)return
+      issues[corner]??=[]
+      issues[corner].push(issue)
+    })
+  }
+  for(const {word,corners,severe,tint} of alerts){
+    if(severe){
+      const urgent=corners.map(color=>color===tint)
+      if(word==='LOSS')addWarning(warnings,urgent,'失压')
+      if(word==='LEAK')addWarning(warnings,urgent,'漏气且低压')
+      if(word==='RIM')addWarning(warnings,urgent,'轮圈严重受损')
+      if(word==='FADE')addWarning(warnings,urgent,'制动热衰减加重')
+    }
+    const mild=severe?corners.map(color=>color&&color!==tint):corners
+    if(word==='LEAK')addWarning(secondary,mild,'漏气')
+    if(word==='RIM')addWarning(secondary,mild,'轮圈受损')
+    if(word==='FADE')addWarning(secondary,mild,'制动热衰减')
+    if(word==='TP')addWarning(secondary,mild,'胎压偏低')
+    if(word==='AQUA')addWarning(secondary,mild,'水滑')
+  }
+  const severeCount=warnings.length
+  warnings.push(...secondary)
+  const total=damage?.total?`车损 ${Math.ceil(damage.total*100)}%`:''
+  const parts=total?[['front','前'],['rear','后'],['left','左'],['right','右']].filter(([field])=>damage[field]>0).map(([field,name])=>name+(Math.round(damage[field]*100)||'<1')).join('　'):''
+  const body=[total,parts].filter(Boolean).join('　')
+  const lines=warnings.slice(0,2)
+  if(lines.length===2){
+    if(total)lines[0]+='　'+total
+    if(severeCount>2)lines[1]+=`　严重 +${severeCount-2}`
+    else if(warnings.length>2)lines[1]+=`　+${warnings.length-2} 项`
+  }else if(body)lines.push(body)
+  text('damage',lines.join('\n'))
+  const damagePanel=get('damage'),detail=[...warnings,body].filter(Boolean).join('\n')
+  if(damagePanel.title!==detail)damagePanel.title=detail
+  if(!damagePanel.hasAttribute('role'))damagePanel.setAttribute('role','note')
+  const hiddenParts=warnings.length>=2&&parts?'车身分区损伤 '+parts:''
+  const hiddenAlerts=warnings.length>2?'另有'+(warnings.length-2)+'项告警，'+warnings.slice(2).join('、')+'。暂停后可展开逐轮告警。':''
+  const accessible=hiddenAlerts+hiddenParts
+  if(accessible){
+    if(damagePanel.getAttribute('aria-description')!==accessible)damagePanel.setAttribute('aria-description',accessible)
+  }else if(damagePanel.hasAttribute('aria-description'))damagePanel.removeAttribute('aria-description')
   const heat=get('heat')
-  const heatTitle='胎压、胎温、制动温度'+(settings.wear?'与磨耗':'')+' T'
+  const lowPressure=alerts.find(alert=>alert.word==='TP'),rim=alerts.find(alert=>alert.word==='RIM')
+  const heatName='胎压与温度，包括胎温、制动温度'+(settings.wear?'与磨耗':'')
+  const expanded=String(!!settings.heat)
+  if(heat.getAttribute('aria-label')!==heatName)heat.setAttribute('aria-label',heatName)
+  if(heat.getAttribute('aria-expanded')!==expanded)heat.setAttribute('aria-expanded',expanded)
+  const heatHelp=settings.heat?'胎压下划线表示低压，制动温度下划线表示热衰减，轮位叹号表示轮圈受损。暂停后可按轮查看告警。':'展开后按轮查看数值。'
+  const heatTitle=heatName+(touchScreen.matches?'':'　T')+'。'+heatHelp
   if(heat.title!==heatTitle)heat.title=heatTitle
+  const readingsByWheel=[]
   if(settings.heat){
     if(!heat.children.length){
       heat.innerHTML='<span></span>'+wheelNames.map(name=>`<b>${name} <strong></strong><small>— / <em></em> </small></b>`).join('')
@@ -595,12 +801,12 @@ function telemetry(){
     const heading='胎压 bar　·　胎温 / 刹车 °C'+(settings.wear?'　·　磨耗':'')
     if(heat.firstElementChild.textContent!==heading)heat.firstElementChild.textContent=heading
     sim.wheels.forEach((wheel,index)=>{
-      const corner=wheel.corner??index
+      const corner=wheel.corner??(wheel.front==null||wheel.side==null?index:(wheel.front?0:2)+(wheel.side<0?0:1))
       const node=heat.children[corner+1],delta=wheel.temperature-sim.setup.optimum
       const pressure=pressureBar(wheel)
       const readings=node.lastElementChild,brake=readings.firstElementChild
-      const tyreText=`${Math.round(wheel.temperature)} / `,brakeText=brakeTemperature(sim,wheel.brakeTemp)
-      const wearText=settings.wear?`　${((wheel.wear??0)*100).toFixed(1)}%`:''
+      const tyreTemp=Math.round(wheel.temperature),brakeText=brakeTemperature(sim,wheel.brakeTemp)
+      const tyreText=`${tyreTemp} / `,wearText=settings.wear?`　${((wheel.wear??0)*100).toFixed(1)}%`:''
       const level=brakeHeatLevel(sim,wheel.brakeTemp)
       if(node.firstElementChild.textContent!==pressure)node.firstElementChild.textContent=pressure
       if(readings.firstChild.data!==tyreText)readings.firstChild.data=tyreText
@@ -610,22 +816,48 @@ function telemetry(){
         brake.title=brakeWarnings[level]
       }
       if(readings.lastChild.data!==wearText)readings.lastChild.data=wearText
-      node.classList.toggle('leak',!!pressureWarning(alerts,corner))
+      const fault=pressureWarning(alerts,corner)
+      const low=lowPressure?.corners[corner]||fault?.word==='LEAK'&&fault.severe&&fault.corners[corner]===fault.tint
+      const rimTint=rim?.corners[corner]
+      const label=wheelNames[corner]+(rimTint?'!':' ')
+      if(node.firstChild.data!==label)node.firstChild.data=label
+      const title=issues[corner]?wheelNames[corner]+'　'+issues[corner].join('　·　'):''
+      if(node.title!==title)node.title=title
+      readingsByWheel[corner]=`${title||wheelNames[corner]}，胎压 ${pressure} bar，胎温 ${tyreTemp} °C，制动温度 ${brakeText} °C${wearText?'，磨耗'+wearText:''}`
+      node.classList.toggle('leak',!!fault)
+      const pressureStyle=node.firstElementChild.style
+      if(low&&!pressureStyle.textDecoration)pressureStyle.textDecoration='underline #ffbe41'
+      else if(!low&&pressureStyle.textDecoration)pressureStyle.textDecoration=''
       node.style.borderColor=delta>18?'#ff603c':delta< -10?'#66c6ff':'#50eba5'
     })
   }else text('heat',touchScreen.matches?'胎压与温度':'胎压与温度　T')
+  const accessibleHeat=heatHelp+readingsByWheel.filter(Boolean).join('。')
+  if(heat.getAttribute('aria-description')!==accessibleHeat)heat.setAttribute('aria-description',accessibleHeat)
   const station=wrap(sim.progress,track.length),marks=track.landmarks
-  if(!marks?.length||sim.finished||drivingBackwards(sim)||sim.reverseCoast&&sim.speed<-.035){text('corner','');return}
-  const next=marks.find(mark=>mark.distance>station)??marks[0]
-  const distance=wrap(next.distance-station,track.length)
-  if(settings.race&&sim.progress+distance>=3*track.length){
-    const remaining=Math.ceil(3*track.length-sim.progress)
-    text('corner',remaining>0&&remaining<=100?`终点　${remaining} m`:'')
+  if(sim.finished||motion||sim.reverseCoast&&sim.speed<-.035){text('corner','');return}
+  const next=marks?.find(mark=>mark.distance>station)??marks?.[0]
+  const distance=next?wrap(next.distance-station,track.length):Infinity
+  const approach=settings.race&&finalCornerApproach(sim,track)
+  if(approach&&(approach.turn===next||approach.atFinish&&sim.progress+distance>=3*track.length)){
+    const label=approach.apex?(approach.atFinish?'终点弯心':'末弯弯心'):'末弯入口'
+    const direction=approach.turn.direction==='R'?'↱':'↰'
+    text('corner',`${label}　${direction}　${approach.distance} m`)
+    return
+  }
+  if(!next||settings.race&&sim.progress+distance>=3*track.length){
+    const remaining=raceRunIn(sim,track)
+    text('corner',Number.isFinite(remaining)?`终点　${Math.ceil(remaining)} m`:'')
     return
   }
   const arrow=next.direction==='R'?'↱　':next.direction==='L'?'↰　':''
-  const target=next.distance===sim.practiceTarget&&!practiceGoal(sim,track.length)?.passed
-  text('corner',`${target?'目标　':''}${next.turn?'T'+next.turn+'　':''}${next.name}　${arrow}${Math.ceil(distance)} m`)
+  const point=sim.practiceTarget!=null&&practiceTargetInfo(sim,practiceGoal(sim,track.length))
+  const prefix=point?.crossing?'跨线':''
+  if(point?.exit&&point.remaining<=Math.ceil(distance)){
+    text('corner',`${point.line||prefix+point.point}　${point.remaining} m`)
+    return
+  }
+  const target=point&&!point.exit&&next.distance===point.station&&point.remaining===Math.ceil(distance)
+  text('corner',`${target?prefix+'目标　':''}${next.turn?'T'+next.turn+'　':''}${next.name}　${arrow}${Math.ceil(distance)} m`)
 }
 const slopeFrame={}
 let chaseBack=Infinity
@@ -679,7 +911,7 @@ function drawRace(elapsed){
   displaySignal(sim.finished?'':sim.trackSignal||'')
   particles.update(sim,view,elapsed)
   positionSun(scene,x+east*15,y,z+south*15)
-  if(cam===4)cabin.renderMirror?.(renderer,scene,view,rig.root,performance.now(),cabinView.position,cabinView,sim)
+  if(cam===4)cabin.renderMirror?.(renderer,scene,view,rig.root,performance.now(),cabinView.position,cabinView,sim,paused||photographing)
   if(cam<3&&settings.quality>=2){
     probe??=paintProbe(renderer,rig,settings.quality,opponents)
     probe.update(scene,false,sim)
@@ -694,14 +926,15 @@ function drawRace(elapsed){
     renderer.autoClear=false;renderer.clearDepth();renderer.render(cabinScene,cabinView);renderer.autoClear=true
   }
   const lapValid=sim.finished?sim.lastValid:sim.valid
+  const lapStatus=lapValid===false?' 无效':sim.finished&&!completeLapRecord(sim)?' 圈速未记录':''
   const launching=sim.practiceTarget!=null&&sim.lap===1
   const timerLabel=get('timer').previousElementSibling
   const label=sim.finished?'末圈时间':launching?'起步段用时':'本圈时间'
   if(timerLabel.textContent!==label)timerLabel.textContent=label
   text('timer',lapClock())
   const rank=settings.race?position():null
-  const standing=rank==null?'名次待确认':`P${rank}/${sim.rivals.length+1}`
-  text('lap',launching?'弯道练习':(settings.race?`${standing}　${sim.lap}/3`:`第 ${sim.lap} 圈`)+(lapValid?'':' 无效'))
+  const standing=rank==null?'名次待确认':`P${rank}/${raceFieldSize(sim)}`
+  text('lap',launching?'弯道练习':(settings.race?`${standing}　${sim.lap}/3`:`第 ${sim.lap} 圈`)+lapStatus)
   text('velocity',speedReading(sim))
   const gearLabel=indicatedGear(sim,car.cyl||sim.setup.gears.length>1?sim.gear:'D')
   const gear=get('gear')
@@ -724,20 +957,31 @@ function drawRace(elapsed){
   brakeMeter.classList.toggle('blended',blend!==null)
   if(blend!==null)brakeMeter.style.setProperty('--recovery',Math.round(blend*100)+'%')
   get('gas').style.width=driveRequest(sim)*49+'%'
-  if(touchScreen.matches){
-    const brake=sim.reversing?'倒车':'刹车',gas=sim.reversing||sim.reverseCoast&&sim.speed<0?'制动':'油门'
-    if(touchBrake.textContent!==brake)touchBrake.textContent=brake
-    if(touchGas.textContent!==gas)touchGas.textContent=gas
-  }
+  if(touchScreen.matches)syncTouchPedals()
+  const heading=yaw-point.yaw
+  const motion=sim.finished?'':reverseMotion(sim,heading)
+  const conflict=touchConflictHint()
   if(!sim.started){
     const goal=practiceGoal(sim,track.length)
-    const target=goal&&!goal.passed?`${sim.progress<track.length&&goal.distance>=track.length?'跨线目标':'目标'} ${sim.practiceLabel} · ${Math.ceil(goal.distance-sim.progress)} m`:''
-    const launch=touchScreen.matches?'按住油门起步':'按 W 或 RT 起步'
-    text('hint',target?`${target}　·　${launch}`:touchScreen.matches?`${launch}　·　长按刹车倒车`:`${launch}　·　A / D 转向　·　Esc 暂停`)
-  }else if(!sim.finished&&Math.cos(yaw-point.yaw)<-0.38){
-    text('hint',`逆向行驶　·　${touchScreen.matches?'点右上角复位':'R 复位'}`)
+    const point=practiceTargetInfo(sim,goal)
+    let target=''
+    if(point){
+      const label=point.line||(point.crossing?'跨线目标':'目标')
+      target=`${label} ${sim.practiceLabel} · ${point.remaining} m`
+    }else if(launching&&goal?.beforeStart&&sim.progress<track.length){
+      target=`练习已复位 · 距计时起点 ${Math.ceil(track.length-sim.progress)} m`
+    }
+    const touch=preferTouchHints()
+    const launch=conflict||(touch?'按住油门起步':launchHint())
+    text('hint',target?`${target}　·　${launch}`:conflict||`${launch}　·　${touch?'长按刹车倒车':drivingHint()}`)
+  }else if(motion&&Math.cos(heading)<-0.38){
+    text('hint',`${motion}　·　${preferTouchHints()?'点右上角复位':resetHint()}`)
+  }else if(conflict){
+    text('hint',conflict)
+  }else if(sim.slopeBrake&&sim.speed===0&&sim.hillHold>0&&sim.handTravel<0.045&&!sim.throttle&&keys.has('TouchKeyS')&&!keys.has('TouchKeyW')){
+    text('hint','坡上已刹停　·　要倒车请松开刹车再长按')
   }else text('hint',hideSpeed&&shift?`未换挡 · ${shift}`:'')
-  telemetry();drawMap(get('map'),track,true,sim)
+  telemetry(motion);drawMap(get('map'),track,true,sim)
   updateToast()
 }
 let last=performance.now(),stepStartProgress
@@ -746,6 +990,13 @@ function frame(now){
   if(graphicsLost||renderer.getContext().isContextLost()){requestAnimationFrame(frame);return}
   const availableSteps=sim&&!paused&&!loading&&!photographing?Math.floor((lag+elapsed+1e-10)*120):0
   const input=poll(action,sim?.car??car,availableSteps)
+  if(paused&&dialog.open&&!adjusting){
+    const shortcuts=get('pauseShortcuts')
+    if(shortcuts){
+      const hint=pauseHint(sim.finished)
+      if(shortcuts.textContent!==hint){shortcuts.textContent=hint;shortcuts.hidden=!hint}
+    }
+  }
   if(!loading){
     if(photographing){if(dirty)drawPhoto()}
     else if(!sim){
@@ -785,7 +1036,7 @@ function graphicsRecovery(){
   notice.querySelector('#reload').onclick=()=>location.reload()
   canvas.addEventListener('webglcontextlost',event=>{
     event.preventDefault()
-    graphicsLost=true;keys.clear();drag=null;lag=0
+    graphicsLost=true;keys.clear();orbitPointers.clear();lag=0
     if(sim&&!paused)pause()
     document.body.append(notice);notice.showModal()
     releaseContextResources(renderer,studio,scene,cabinScene)
@@ -805,6 +1056,37 @@ function graphicsRecovery(){
     }else if(sim)drawRace(0)
     notice.close();notice.remove()
   }))
+}
+function bindOrbitControls(){
+  const available=()=>!loading&&!graphicsLost&&!dialog.open&&(!sim||photographing)
+  const setZoom=value=>{zoom=clamp(value,inspecting?0.4:0.6,1.65);dirty=true}
+  canvas.onpointerdown=event=>{
+    if(!available()||orbitPointers.size>=2)return
+    const first=orbitPointers.values().next().value
+    if(first&&(first.type!=='touch'||event.pointerType!=='touch'))return
+    canvas.setPointerCapture(event.pointerId)
+    orbitPointers.set(event.pointerId,{type:event.pointerType,x:event.clientX,y:event.clientY})
+  }
+  canvas.onpointermove=event=>{
+    const current=orbitPointers.get(event.pointerId)
+    if(!current)return
+    if(!available()){orbitPointers.clear();return}
+    if(orbitPointers.size===2){
+      const [first,second]=orbitPointers.values()
+      const other=current===first?second:first
+      const before=Math.hypot(current.x-other.x,current.y-other.y)
+      const after=Math.hypot(event.clientX-other.x,event.clientY-other.y)
+      if(before>=8&&after>=8)setZoom(zoom*before/after)
+    }else{
+      orthographic=false
+      angle+=(event.clientX-current.x)*0.009
+      elevation=clamp(elevation+(event.clientY-current.y)*0.005,0.04,1.54)
+      dirty=true
+    }
+    current.x=event.clientX;current.y=event.clientY
+  }
+  canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=event=>orbitPointers.delete(event.pointerId)
+  canvas.onwheel=event=>{if(available()&&!event.ctrlKey)setZoom(zoom+event.deltaY*0.001)}
 }
 function events(){
   click('photoExit',()=>photoMode(false))
@@ -826,7 +1108,7 @@ function events(){
   click('control',()=>{open('手柄设置','');padSettings()});click('mute',()=>{settings.sound=!settings.sound;refresh()})
   click('full',()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.())
   click('pause',()=>action('pause'));click('camera',()=>action('cam'));click('reset',()=>action('reset'))
-  click('about',()=>open('操作与数据说明',`<b>键盘与手柄</b><p>方向键或 WASD 驾驶，按住刹车倒车。空格手刹，C 切换镜头，R 复位，T 查看胎耗和温度，Esc 暂停。左摇杆转向，RT 油门，LT 刹车，Start 开始或暂停，暂停时 B 返回车库。暂停菜单可进入绕车拍照。</p>
+  click('about',()=>open('操作与数据说明',`<b>键盘与手柄</b><p>方向键或 WASD 驾驶，按住刹车倒车。空格手刹，C 切换镜头，R 复位，T 查看胎耗和温度，Esc 暂停。暂停菜单可进入绕车拍照。</p><p>${padInstructions()}</p>
     ${touchScreen.matches?'<b>触屏驾驶</b><p>左右手可同时按住方向和踏板，滑到相邻按键即可切换。停稳后长按刹车倒车，滑到制动键可停车，继续按住即可前进。暂停或复位后请重新按键。</p>':''}
     <p>多挡车型按 E 升挡、Q 降挡，也可在手柄设置中绑定拨片。换挡成功后保持手动控制 2.5 秒，期间仍有转速保护。</p>
     <b>驾驶仪表</b><p>车速下方的左右两条分别表示制动和驱动请求。开启辅助制动后，仪表会提示何时限油或介入制动。按 T 展开四轮数据，刹车温度出现黄色单线表示开始热衰减，红底双线表示衰减加重。</p>
@@ -839,9 +1121,7 @@ function events(){
     <p>拉古纳塞卡与沃特金斯格伦地面高程来自 USGS 3DEP。地图数据 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" style="color:inherit">© OpenStreetMap contributors</a>，衍生数据按 ODbL 随源码开放。</p>
     <b>驾驶模型</b><p>每秒计算 120 次四轮接地力。路面积胶在干地提高抓地力，湿地会变滑。GT3 RS 尾翼自动减阻或辅助重刹。碰撞可能导致变形、动力与抓地力下降。动力、摩擦和声音未经实车标定。</p><p>使用 Three.js 渲染，许可随单文件内嵌。湿地反射采用屏幕空间光线追踪，精细档通过简化几何求交补充部分画面外的车辆倒影。未使用全场景硬件光追。</p>`))
   dialog.oncancel=event=>{if(sim){event.preventDefault();if(adjusting)endAdjustment();else resume()}}
-  canvas.onpointerdown=event=>{if(!sim||photographing){drag=[event.clientX,event.clientY];canvas.setPointerCapture(event.pointerId)}}
-  canvas.onpointermove=event=>{if(!drag)return;orthographic=false;angle+=(event.clientX-drag[0])*0.009;elevation=clamp(elevation+(event.clientY-drag[1])*0.005,0.04,1.54);drag=[event.clientX,event.clientY];dirty=true}
-  canvas.onlostpointercapture=()=>drag=null;canvas.onwheel=event=>{zoom=clamp(zoom+event.deltaY*0.001,inspecting?0.4:0.6,1.65);dirty=true}
+  bindOrbitControls()
   bindTouchControls()
   window.addEventListener('keydown',event=>{
     if((event.code==='Escape'||event.code==='KeyP')&&keys.pauseChangedThisFrame()){event.preventDefault();return}
@@ -859,7 +1139,7 @@ function events(){
     if(code==='Escape'||code==='KeyP')action('pause');if(code==='KeyR')action('reset');if(code==='KeyC')action('cam')
   })
   window.addEventListener('keyup',event=>keys.delete(event.code,false,undefined,event.timeStamp))
-  const pauseDriving=()=>{keys.clear();if(sim)pause()}
+  const pauseDriving=()=>{orbitPointers.clear();keys.clear();if(sim)pause()}
   window.addEventListener('blur',pauseDriving)
   window.addEventListener('pagehide',pauseDriving)
   document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseDriving()})

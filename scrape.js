@@ -1,8 +1,9 @@
 import {clamp,wrap} from './catalog.js'
 import {panelSpeed,sampleRoad,wallClearance} from './drive.js'
 import {carbonWeight} from './panel-layers.js'
+import {contactPlane} from './road-frame.js'
 import {roadProfile,wetGrip,wheelRoad} from './tyres.js'
-import {kerbPeak} from './weather-cover.js'
+import {kerbPeak,waterFlux} from './weather-cover.js'
 import {exposedTyre,parallelTyre} from './wheel-contact.js'
 
 export const glassThreshold=0.52
@@ -153,9 +154,9 @@ export function panelRattle(sim,wheel,side,fresh,impact=0){
   const active=sim.settings?.damage!==false&&damage?.total>.16&&Math.abs(sim.speed)>7
   const level=suspensionStrike(wheel,clock,sim)
   let state=side[key]
-  if(!state||fresh||state.serial!==sim.resetSerial||state.clock>clock){
+  if(!state||fresh||state.wheel!==wheel||state.serial!==sim.resetSerial||state.clock>clock){
     const until=fresh||state?clock+.21:-Infinity
-    state=side[key]={serial:sim.resetSerial,clock,peak:0,until,impulseAfter:until}
+    state=side[key]={wheel,serial:sim.resetSerial,clock,peak:0,until,impulseAfter:until}
   }
   state.clock=clock
   if(!active){state.peak=0;return 0}
@@ -349,13 +350,15 @@ function plankSpan(center,edge,paved,start){
 
 function plankSample(sim,rival,tail,lever){
   const body=rival||sim
+  const [frontLeft,frontRight,rearLeft,rearRight]=body.wheels
   const distance=rival?rival.distance:sim.progress,length=sim.path?.track?.length
   const heading=rival?rival.heading:sim.yaw-body.road.yaw
   const slide=rival?rival.sideSpeed:sim.lat
   const yawRate=body.yawRate??0
   let sample=plankSamples.get(body)
   if(sample&&sample.clock===sim.clock&&sample.session===sim.resetSerial&&sample.reset===body.resetSerial&&
-    sample.path===sim.path&&sample.car===sim.car&&sample.setup===sim.setup&&sample.travel===sim.setup.travel&&sample.wheels===body.wheels&&
+    sample.path===sim.path&&sample.car===sim.car&&sample.setup===sim.setup&&sample.travel===sim.setup.travel&&
+    sample.frontLeft===frontLeft&&sample.frontRight===frontRight&&sample.rearLeft===rearLeft&&sample.rearRight===rearRight&&
     sample.distance===distance&&sample.side===body.side&&sample.heading===heading&&sample.curve===body.road.curve&&
     sample.roll===body.roll&&sample.pitch===body.pitch&&sample.lever===lever&&sample.speed===body.speed&&
     sample.slide===slide&&sample.yawRate===yawRate)return sample
@@ -364,7 +367,8 @@ function plankSample(sim,rival,tail,lever){
     plankSamples.set(body,sample)
   }
   sample.clock=sim.clock;sample.session=sim.resetSerial;sample.reset=body.resetSerial
-  sample.path=sim.path;sample.car=sim.car;sample.setup=sim.setup;sample.travel=sim.setup.travel;sample.wheels=body.wheels
+  sample.path=sim.path;sample.car=sim.car;sample.setup=sim.setup;sample.travel=sim.setup.travel
+  sample.frontLeft=frontLeft;sample.frontRight=frontRight;sample.rearLeft=rearLeft;sample.rearRight=rearRight
   sample.distance=distance;sample.side=body.side;sample.heading=heading;sample.curve=body.road.curve
   sample.roll=body.roll;sample.pitch=body.pitch;sample.lever=lever
   sample.speed=body.speed;sample.slide=slide;sample.yawRate=yawRate
@@ -654,7 +658,7 @@ function nearestShoulder(sim,body,distance,sign,hit){
   for(const front of [true,false]){
     const wheel=parallelTyre(car,body,0,right,front)
     if(!wheel)continue
-    const reach=(front?1:-1)*car.base*.5-Math.sin(wheel.steer)*Math.sign(wheel.offset)*wheel.tyreWidth*.5
+    const reach=tyreShoulder(car,wheel)
     if(exposedTyre(car,body,reach,right)!==wheel)continue
     const station=reach*cosine-right*sine,projection=reach*sine+right*cosine
     const phase=distance+station/path.step,index=Math.floor(phase)
@@ -694,7 +698,7 @@ function shoulderStation(sim,body,distance,sign,hit,cosine){
   function shoulder(front){
     const wheel=parallelTyre(car,body,0,right,front)
     if(!wheel)return
-    const reach=(front?1:-1)*car.base*.5-Math.sin(wheel.steer)*Math.sign(wheel.offset)*wheel.tyreWidth*.5
+    const reach=tyreShoulder(car,wheel)
     const station=reach*cosine
     if(exposedTyre(car,body,reach,right)!==wheel)return
     const offset=wallPosition(station)
@@ -714,11 +718,6 @@ function shoulderStation(sim,body,distance,sign,hit,cosine){
   return hit.shoulder
 }
 
-function scrapeBand(sliding){
-  const speed=Math.abs(sliding)
-  return speed<1.2?0:Math.sign(sliding)*(speed>6?2:1)
-}
-
 function tyreRotation(wheel){
   if(wheel.handLocked)return 0
   if(Number.isFinite(wheel.rotationRate))return wheel.rotationRate
@@ -732,6 +731,149 @@ function movingShoulder(wheel){
 
 function movingPanel(wheel){
   return wheel.bumpVelocity||wheel.velocity
+}
+
+export function tyreShoulder(car,wheel){
+  return (wheel.front?.5:-.5)*car.base-Math.sin(wheel.steer)*Math.sign(wheel.offset)*wheel.tyreWidth*.5
+}
+
+export function oppositeContact(other,contact){
+  if(!other||contact.pairId==null)return null
+  const {contact:latest,priorContacts}=other.damage
+  return latest?.pairId===contact.pairId?latest:priorContacts?.find(entry=>entry.contact?.pairId===contact.pairId)?.contact
+}
+
+function tyreMark(contact){
+  if(!contact?.tyreFirst)return null
+  const {rubber,pose,right}=contact
+  if(!Number.isFinite(rubber?.forward)||!Number.isFinite(rubber.height))return null
+  const {forward,height}=rubber
+  return {contact,forward,height:height+(pose?.heave??0)+forward*(pose?.pitch??0)+right*(pose?.roll??0)}
+}
+
+export function impactMark(contact,opposite){
+  const own=tyreMark(contact)
+  if(!contact.tyreFirst||!opposite?.tyreFirst)return own
+  const {pose}=opposite
+  if(!Number.isFinite(pose?.station)||!Number.isFinite(pose.heading)||!Number.isFinite(pose.side))return own
+  const other=tyreMark(opposite)
+  if(!own||!other)return own||other
+  const difference=(opposite.rubber.pressure??0)-(contact.rubber.pressure??0)
+  return difference>0||!difference&&opposite.otherId<contact.otherId?other:own
+}
+
+export function vehicleImpactPoint(path,car,pose,point,along,across,origin){
+  const side=pose.side+across
+  origin.x=point.x+point.rz*along+point.rx*side
+  origin.z=point.z-point.rx*along+point.rz*side
+  if(Number.isFinite(pose.grade)&&Number.isFinite(pose.bank)){
+    const scale=clamp(1-(point.curve||0)*pose.side,.55,1.45)
+    origin.y=contactPlane(path,car,pose,scale,along,across)
+    return pose.station+along/scale
+  }
+  origin.y=point.y+point.grade*along-point.bank*side
+  return pose.station+along
+}
+
+export function wallSlide(contact,reach=contact.forward){
+  const {normalForward,normalRight,slideForward,slideRight,forward}=contact
+  const normal=Math.hypot(normalForward,normalRight)
+  if(!normal||!Number.isFinite(slideForward+slideRight))return
+  const rotation=(contact.pose?.yawRate??0)*(reach-forward)
+  return ((slideRight-rotation)*normalForward-slideForward*normalRight)/normal
+}
+
+export function frictionSpeed(contact){
+  if(!Number.isFinite(contact?.speed))return 0
+  const {slideForward=0,slideRight=0,slideUp=0,speed}=contact
+  if(contact.wall){
+    const sliding=wallSlide(contact)
+    const rise=contact.slideUp??contact.snapshot?.rise??0
+    if(sliding!==undefined)return Math.hypot(sliding,rise)
+  }
+  const horizontal=Math.max(0,slideForward**2+slideRight**2-speed**2)
+  return Math.sqrt(horizontal+slideUp**2)
+}
+
+export function grazeStrength(speed,slide){
+  return Math.min(47,slide)*clamp(speed/2.4)
+}
+
+export function contactWater(sim,rival,forward,lateral,height,speed,snapshot){
+  const lift=clamp((height-.04)/.41),mist=lift*lift*(3-2*lift)
+  if(Number.isFinite(snapshot?.depth)&&Number.isFinite(snapshot.flux)){
+    return (1-mist)*clamp(snapshot.depth/.84)+mist*clamp(snapshot.flux/32)
+  }
+  if(!sim.settings.wet)return 0
+  const body=rival||sim,front=clamp(.5+forward/sim.car.base)
+  if(mist)speed??=Math.hypot(body.speed,rival?rival.sideSpeed:sim.lat)
+  let depth=0,flux=0
+  for(const wheel of body.wheels){
+    if(!wheel.load||wheel.airborne||!wheel.water)continue
+    const across=lateral?clamp(.5+.5*lateral/wheel.offset):.5
+    const weight=across*(wheel.front?front:1-front)
+    depth+=weight*wheel.water
+    if(mist)flux+=weight*waterFlux(wheel,speed,Math.sqrt(wheel.load/wheel.staticLoad))
+  }
+  return (1-mist)*clamp(depth/.84)+mist*clamp(flux/32)
+}
+
+export function scrapePulse(station,length){
+  if(!(length>0))return .82
+  const cycle=2*Math.PI/length
+  const phase=station*cycle
+  return .82+.11*Math.sin(phase*Math.round(2.81/cycle))+.07*Math.sin(phase*Math.round(5.96/cycle))
+}
+
+export function shoulderShare(car,contact,front,rear){
+  const {forward,slideForward,slideRight,normalForward,normalRight,pose}=contact
+  const turn=pose?.yawRate*normalRight
+  if(!turn)return .5
+  const closing=-slideForward*normalForward-slideRight*normalRight
+  const first=Math.max(0,closing+turn*(tyreShoulder(car,front)-forward))
+  const last=Math.max(0,closing+turn*(tyreShoulder(car,rear)-forward))
+  return first+last>0?first/(first+last):.5
+}
+
+export function wallStrikeRise(sim,body,contact,tyre){
+  if(tyre?hasImpactWheel(contact,tyre):Number.isFinite(contact.snapshot?.rise))return impactRise(contact,tyre)
+  if(contact.clock!==sim.clock)return 0
+  if(tyre)return tyre.bumpVelocity??0
+  return sim.setup&&body.wheels?.length===4?panelSpeed(sim,body,contact):0
+}
+
+export function wallStrikeSpeed(sim,body,contact,tyre,reach=contact.forward){
+  const sliding=wallSlide(contact,reach)
+  if(sliding===undefined)return 0
+  if(tyre){
+    if(contact.clock!==sim.clock&&!hasImpactWheel(contact,tyre))return Math.abs(sliding)
+    const heading=Math.atan2(contact.normalForward,contact.normalRight)
+    return shoulderSpeed(sim.car,tyre,reach,contact.right,heading,{tangent:0,normal:1},sliding)
+  }
+  return Math.hypot(sliding,wallStrikeRise(sim,body,contact,tyre))
+}
+
+export function impactBody(body,contact){
+  const snapshot=contact?.snapshot
+  if(!Array.isArray(snapshot?.wheels)||snapshot.wheels.length!==4)return body
+  for(let index=contact.right>0?1:0;index<4;index+=2){
+    const wheel=snapshot.wheels[index]
+    if(!wheel||!!wheel.front!==(index<2)||!(wheel.radius>0&&wheel.tyreWidth>0)||!Number.isFinite(wheel.steer+wheel.offset))return body
+  }
+  return snapshot
+}
+
+function hasImpactWheel(contact,tyre){
+  const wheels=contact.snapshot?.wheels
+  return Array.isArray(wheels)&&wheels.includes(tyre)
+}
+
+export function impactRise(contact,tyre,forward=contact.forward){
+  const {snapshot}=contact
+  if(tyre&&hasImpactWheel(contact,tyre)&&Number.isFinite(tyre.bumpVelocity))return tyre.bumpVelocity
+  if(!Number.isFinite(snapshot?.rise))return 0
+  const pitchRate=Number.isFinite(snapshot.pitchRate)?snapshot.pitchRate:0
+  return snapshot.rise+pitchRate*(forward-contact.forward)
 }
 
 function shoulderSpeed(car,wheel,forward,right,heading,motion,sliding){
@@ -824,15 +966,27 @@ export function scrapeContact(sim,rival){
   let pass=wallPasses.get(body)
   const contact=body.damage?.contact
   const serial=contact?.serial??0
-  if(!pass||pass.path!==sim.path||pass.car!==sim.car||pass.reset!==body.resetSerial||sim.clock<pass.clock||serial<pass.serial){
-    pass={path:sim.path,car:sim.car,reset:body.resetSerial,serial,beforeFrame:serial,separated:!!pass}
+  const position=rival?rival.distance:sim.progress
+  const lateral=(rival?rival.sideSpeed:sim.lat)??0
+  const travel=(body.speed**2+lateral**2)/(rival?.scale??clamp(1-(road.curve??0)*side,.55,1.45))**2
+  if(!pass||pass.path!==sim.path||pass.car!==sim.car||pass.session!==sim.resetSerial||pass.reset!==body.resetSerial||
+    sim.clock<pass.clock||sim.clock-pass.clock>.150001||serial<pass.serial){
+    pass={path:sim.path,car:sim.car,session:sim.resetSerial,reset:body.resetSerial,serial,beforeFrame:serial,separated:!!pass}
     wallPasses.set(body,pass)
+  }else if(!pass.separated){
+    const elapsed=sim.clock-pass.clock
+    const moved=(position-pass.position)**2+(side-pass.side)**2
+    if(moved>.69**2&&moved>(Math.sqrt(Math.max(travel,pass.travel))*elapsed*1.7+.69)**2){
+      pass.separated=true
+      pass.wall=undefined
+      pass.beforeFrame=serial
+    }
   }
   if(pass.clock!==sim.clock)pass.beforeFrame=pass.serial
+  pass.position=position;pass.side=side;pass.travel=travel
   pass.serial=serial
   pass.clock=sim.clock
   const yawRate=body.yawRate??0
-  const lateral=(rival?rival.sideSpeed:sim.lat)??0
   const stationary=!body.speed&&!lateral&&!yawRate
   if(stationary&&!body.wheels?.some(movingPanel)&&(sim.car.type!=='F'||!body.wheels?.some(movingShoulder))){
     pass.separated=true
@@ -846,7 +1000,6 @@ export function scrapeContact(sim,rival){
   const heading=rival?rival.heading:sim.yaw-road.yaw,sign=Math.sign(side)
   if(pass.sign&&pass.sign!==sign)pass.separated=true
   pass.sign=sign
-  const position=rival?rival.distance:sim.progress
   const distance=position/sim.path.step
   let hit=wallSample(pass,sim,distance,sign,heading)
   if(sim.car.type==='F'&&Math.abs(hit.sine)<.1&&hit.margin-Math.abs(side)<.082&&
@@ -911,7 +1064,7 @@ export function scrapeContact(sim,rival){
     else if(station===hit.rearShoulder)wallOffset=hit.rearOffset
     else if(paired)wallOffset=hit.centerOffset
   }
-  let motion=hit,sliding
+  let motion=hit,sliding,frontSlide,rearSlide
   let surfaceSpeed,frontSurfaceSpeed,rearSurfaceSpeed,frontOffset,rearOffset,rise
   if(paired){
     function tyreSlide(offset,reach,motion){
@@ -922,9 +1075,7 @@ export function scrapeContact(sim,rival){
     const right=projection*cosine
     const frontSpeed=shoulderSpeed(sim.car,hit.leading,hit.frontShoulder*cosine,right,heading,hit.frontMotion,front)
     const rearSpeed=shoulderSpeed(sim.car,hit.trailing,hit.rearShoulder*cosine,right,heading,hit.rearMotion,rear)
-    if(!station)sliding=tyreSlide(hit.centerOffset,0,hit)
-    const band=scrapeBand(front)
-    if(station||band!==scrapeBand(rear)||band!==scrapeBand(sliding)){
+    if(station){
       const leading=frontSpeed===rearSpeed?station!==hit.rearShoulder:frontSpeed>rearSpeed
       station=leading?hit.frontShoulder:hit.rearShoulder
       if(wallOffset!==undefined)wallOffset=leading?hit.frontOffset:hit.rearOffset
@@ -932,7 +1083,9 @@ export function scrapeContact(sim,rival){
       sliding=leading?front:rear
       surfaceSpeed=leading?frontSpeed:rearSpeed
     }else{
+      sliding=tyreSlide(hit.centerOffset,0,hit)
       frontOffset=hit.frontOffset;rearOffset=hit.rearOffset
+      frontSlide=front;rearSlide=rear
       frontSurfaceSpeed=frontSpeed;rearSurfaceSpeed=rearSpeed
       surfaceSpeed=(frontSpeed+rearSpeed)*.5
     }
@@ -989,5 +1142,5 @@ export function scrapeContact(sim,rival){
     pass.beforeFrame=serial
     return null
   }
-  return {station,wallOffset,wallStation,projection,sign,pan,sliding,pressure,surfaceSpeed,rise,frontTyre,rearTyre,frontSurfaceSpeed,rearSurfaceSpeed,frontOffset,rearOffset,slope:motion.tangent,normal:motion.normal}
+  return {station,wallOffset,wallStation,projection,sign,pan,sliding,pressure,surfaceSpeed,rise,frontTyre,rearTyre,frontSurfaceSpeed,rearSurfaceSpeed,frontOffset,rearOffset,frontSlide,rearSlide,slope:motion.tangent,normal:motion.normal}
 }

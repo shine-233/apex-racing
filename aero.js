@@ -105,7 +105,7 @@ export function drsAllowed(sim,driver,progress){
 }
 
 const dragAreas={
-  1:1.13,2:1.145,3:0.796,4:1.14,5:0.728,6:0.722,7:0.731,8:0.742,9:0.764,10:0.913,
+  1:1.13,2:1.145,3:0.796,4:1.14,5:0.728,6:0.722,7:0.731,8:0.742,9:0.764,10:0.702,
   11:0.714,12:0.578,13:0.596,14:0.584,15:0.898,16:0.851,17:0.882,18:0.902,
   19:0.862,20:0.84,21:0.856,22:0.91,30:0.674,31:0.519,39:0.594,55:0.602,56:0.628,57:0.584
 }
@@ -130,7 +130,7 @@ export function downforceArea(sim,speed=sim.speed){
 
 export function aeroLoads(sim,driver,pressure){
   const {setup}=sim
-  const nominal=downforceArea(sim,driver.speed)*pressure
+  const nominal=downforceArea(sim,driver.speed)*pressure*setup.densityRatio
   const trim=setup.active?1-setup.active[1]*driver.trim:1
   const damage=sim.settings.damage===false?null:driver.damage
   const front=nominal*setup.aeroFront*(1-0.57*(damage?.front??0))*(1-0.33*driver.draft)*(setup.gt3||sim.car.id===25?trim:1)
@@ -139,12 +139,14 @@ export function aeroLoads(sim,driver,pressure){
   driver.downforce=front+rear
 }
 
-export function aeroProfile(car){
-  return {dragArea:dragAreas[car.id]??car.drag,active:active[car.id]}
+export function aeroProfile(car,trackId){
+  const elevation=trackId==='MX'?2238:0
+  const densityRatio=(1-0.0065*elevation/288.15)**4.25588
+  return {dragArea:dragAreas[car.id]??car.drag,active:active[car.id],densityRatio}
 }
 
 export function dragArea(setup,driver){
-  return setup.dragArea*(setup.active?1-setup.active[0]*driver.trim+0.202*driver.airbrake:1)
+  return setup.dragArea*setup.densityRatio*(setup.active?1-setup.active[0]*driver.trim+0.202*driver.airbrake:1)
 }
 
 export function gt3Wing(driver,dt,brake,straight,request){

@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,roadDuct,lampHousing,lampGlass,wrappedTail,roofSpoiler} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,roadHandle,roadInterior,honeycomb,marking,roadDuct,lampHousing,lampGlass,wrappedTail,roofSpoiler,serviceCover} from './coachkit.js'
 
 const miniBody=[
   [-1.929,0.721,0.788,0.807,0.112],[-1.851,0.793,0.843,0.879,0.098],[-1.672,0.839,0.892,0.907,0.077],
@@ -53,6 +53,10 @@ export function hatch(config){
   const bands=mini?[[-0.743,-0.687,black],[-0.687,-0.291,glass],[-0.291,1.614,carbon],[1.614,1.658,black],[1.658,1.841,glass],[1.841,1.872,black]]:[[-0.994,-0.901,black],[-0.901,-0.127,glass],[-0.127,-0.097,black],[-0.097,1.689,paint],[1.689,1.742,black],[1.742,1.982,glass],[1.982,2.023,paint]]
   const {roof,pillar,doorJoints}=cabin(mini?miniRoof:golfRoof,bands,depth=>(mini?0.142:0.187)*hump((depth+(mini?0.711:0.974))*2.416)-0.078*hump((depth-1.906)*2.267),()=>mini?0.908:0.881,mini?0.029:0.048)
   interior.fit(kit,roof,pillar)
+  if(!low){
+    if(mini)serviceCover(kit,silver,1,1.316,.841,.073,.073,1)
+    else serviceCover(kit,paint,1,1.573,.823,.09,.067,.413,-.011)
+  }
   const spoiler=(along,ratio)=>{
     const across=2*along-1,point=roof(across<0?-1:1,mini?1.544:1.626,Math.abs(across),mini?0.013:0.015)
     point[2]+=0.222*ratio;point[1]+=0.005*wave(ratio)-0.011*ratio;return point
@@ -131,7 +135,19 @@ export function hatch(config){
         return [east,height,-1.867+0.338*(height-0.745)+0.316*(Math.abs(east)-0.574)-push-0.037*(1-ratio**2)]
       }
       grid(lens,72,12,head).name='mini-head-bed'
-      grid(paint,72,7,(around,ratio)=>{const point=head(around,1);point[2]+=0.152*ratio;point[1]-=ratio*0.056;return point}).name='mini-head-fairing'
+      const shoulder=(around,reach)=>{
+        const lip=head(around,1),phase=around*2*Math.PI
+        const across=.782+.171*Math.cos(phase),level=kit.deck(nose,across)
+        const crown=Math.max(0,lip[1]-level+.026)
+        const depth=nose+Math.min(.272,crown*2.041)
+        const seat=crown>0?cap(side,depth,across,-.014):face(-1,side*across,lip[1]+.012,-.008)
+        if(crown>0)seat[2]+=.008*ease(1-crown/.031)
+        const point=blend(lip,seat,reach)
+        point[0]+=side*.009*Math.cos(phase)*wave(reach)
+        point[1]+=.009*Math.sin(phase)*wave(reach)
+        return point
+      }
+      grid(paint,72,12,shoulder).name='mini-head-fairing'
       for(const [material,size,gauge] of [[silver,1,0.012],[black,0.894,0.013],[white,0.764,0.011],[silver,0.423,0.006]])trim(material,gauge,around=>head(around,size,0.011),51)
       kit.headlamp((around,ratio,push=0)=>head(around,0.384*ratio,0.014+push),white,false,low?0:.018)
       if(!low){

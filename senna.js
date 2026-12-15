@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,aperture,hingedWing,honeycomb,marking,roadWindow} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,aperture,hingedWing,honeycomb,marking,roadWindow,lampHousing,lampGlass,tailVane,wingShell,roofScoop,flankDuct} from './coachkit.js'
 
 const body=[
   [-2.31,0.861,0.469,0.505,0.081],[-2.198,0.898,0.497,0.596,0.085],[-2.012,0.947,0.533,0.697,0.086],
@@ -28,7 +28,12 @@ export function senna(config){
         const depth=mix(start,end,along)
         return [depth,mix(floor,deck(depth,1),ratio)]
       }
-      aperture(grid,paint,boundary,doorUV,(depth,level)=>wall(side,depth,Math.min(level,deck(depth,1))),48,21)
+      const shell=(...args)=>{
+        const panel=grid(...args)
+        panel.name='flank-mount'
+        return panel
+      }
+      aperture(shell,paint,boundary,doorUV,(depth,level)=>wall(side,depth,Math.min(level,deck(depth,1))),48,21)
     },
     glazing:{windowUV,columns:62,rows:24,road:true,sensors:false,color:0x1d3347,opacity:0.408,metalness:0.408,roughness:0.087,
       skylight:{start:-0.319,end:0.453,project:skylightUV,columns:26,rows:19}
@@ -38,18 +43,17 @@ export function senna(config){
     fascia:(end,level,ratio)=>end<0?0.047*hump(ratio*3.87)-0.072*hump((level-0.251)*8.44):-0.1*hump((level-0.412)*5.397)
   })
   const {carbon,grate,inlet,lens,grid,trim,line,oval,border,cap,wall,face,cabin,mirror,nose,tail}=kit
+  const clear=low?null:lampGlass(0xddebf4,.145)
   const kingfisher=steel(0x08a1c5,0.54,0.223),ruby=steel(0x710916,0.476,0.187),titanium=steel(0x897c69,0.69,0.26)
   const bands=[[-1.268,-1.162,black],[-1.162,-0.319,glass],[0.453,0.61,glass],[0.61,1.779,carbon]]
   if(low)bands.push([-0.319,0.453,carbon])
   const {roof,pillar,doorJoints}=cabin(canopy,bands,depth=>0.221*hump((depth+1.157)*2.5)-0.115*hump((depth-1.396)*2.632),depth=>0.888-0.209*ease((depth-0.689)/0.81),0.052)
   roadWindow(config,windowUV,62,24).frame(kit,pillar)
-  const scoop=(along,ratio)=>{
+  const scoop=(along,ratio,rise=1)=>{
     const across=2*along-1,arch=Math.sqrt(Math.max(0,1-across**6))
-    return roof(across<0?-1:1,-0.128+1.574*ratio,Math.abs(across)*(0.315+0.161*wave(ratio)),0.004+arch*(0.03+0.021*wave(ratio)))
+    return roof(across<0?-1:1,-0.128+1.574*ratio,Math.abs(across)*(0.315+0.161*wave(ratio)),mix(.001,.004+arch*(.03+.021*wave(ratio)),rise))
   }
-  grid(carbon,38,55,scoop)
-  for(const edge of [0,1])grid(inlet,32,5,(along,ratio)=>{const point=scoop(along,edge);point[1]-=0.043*ratio;return point})
-  trim(grate,0.003,along=>scoop(along,0),34)
+  roofScoop(kit,scoop,grate,low)
   const mesh=low?inlet:honeycomb(61)
   const opening=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.477-0.05*ratio),0.108+0.344*ratio-0.013*wave(along),0.023+push)
   grid(mesh,57,16,opening);border(carbon,0.014,opening,48,16)
@@ -76,11 +80,8 @@ export function senna(config){
   const axis=spine(1,0.582,0.927)
   const moving=hingedWing(config,kit,axis,0.184,spine(1,0.97,0.514,0.019),airfoil(0.714,0.782,false,1))
   for(const second of [false,true])moving(()=>{
-    const chord=ratio=>0.5-0.5*Math.cos(Math.PI*ratio)
+    wingShell(grid,carbon,'pivot-foil',69,21,(along,ratio,reach)=>airfoil(along,ratio,second,reach))
     for(const edge of [0,1]){
-      grid(carbon,69,21,(along,ratio)=>airfoil(along,chord(ratio),second,edge))
-      grid(carbon,69,2,(along,ratio)=>airfoil(along,edge,second,ratio))
-      grid(carbon,21,2,(along,ratio)=>airfoil(edge,chord(along),second,ratio))
       trim(edge?grate:carbon,edge?0.002:0.003,along=>airfoil(along,edge,second,0.5),65)
     }
   })
@@ -118,9 +119,8 @@ export function senna(config){
     grid(carbon,20,7,release).name='door-handle'
     border(inlet,0.003,release,20,7)
     grid(paint,16,6,(along,ratio)=>release(0.081+0.838*along,0.474+0.469*ratio,0.004+0.008*wave(along)))
-    const intake=(along,ratio,push=0)=>wall(side,mix(0.483+0.071*ratio-0.072*wave(ratio),0.494+0.307*ratio+0.121*wave(ratio),along),0.359+0.375*ratio+0.028*along,0.013+push)
-    grid(inlet,36,22,intake)
-    trim(carbon,0.009,ratio=>intake(0,ratio,0.004),31)
+    const intake=(along,ratio,push=0)=>wall(side,mix(.464+.09*ratio-.072*wave(ratio),.535+.266*ratio+.121*wave(ratio),along),.359+.375*ratio+.028*along,.013+push)
+    flankDuct(kit,intake,36,22,.031,carbon,low)
     grid(paint,27,29,(along,ratio)=>blend(intake(1,ratio,0.027*wave(ratio)),wall(side,0.912,0.382+0.379*ratio,0.003),along))
     const skirt=(along,ratio,push=0)=>wall(side,mix(-0.603+0.051*ratio,0.616-0.119*ratio,along),0.169+0.157*ratio+0.067*along**5,0.003+push+0.047*wave(ratio)*wave(along))
     grid(paint,57,16,skirt);trim(paint,0.006,along=>skirt(along,1),52)
@@ -140,6 +140,10 @@ export function senna(config){
     grid(paint,22,21,(along,ratio)=>cheek(0.07+0.493*along+0.354*(1-ratio),ratio,0.006))
     const eye=(along,ratio,lift=0)=>cap(side,-2.305+0.367*along+ratio*0.033,0.423+0.278*along+ratio*(0.533-0.299*along),0.009+lift)
     grid(lens,33,21,eye);border(carbon,0.011,eye,29,22)
+    if(!low){
+      const cover=(along,ratio)=>eye(along,ratio,.004+.021*ease(along/.52)+.006*wave(along)*wave(ratio))
+      lampHousing(kit,'hyper-head',56,32,clear,cover,(along,ratio)=>eye(along,ratio,-.024),{frame:grate,bead:.0024})
+    }
     trim(white,0.007,ratio=>corner(0.067+0.851*ratio,0.932-0.043*wave(ratio),0.019),31)
     trim(grate,0.006,ratio=>eye(0.691+0.047*wave(ratio),0.081+0.842*ratio,0.011),24)
     grid(carbon,34,12,(along,ratio)=>{
@@ -150,7 +154,7 @@ export function senna(config){
     })
     for(let unit=0;unit<4;unit++){
       const projector=(around,extent,lift=0)=>eye(0.754+0.041*unit+0.069*extent*Math.cos(Math.PI*2*around),0.177+0.197*unit+0.087*extent*Math.sin(Math.PI*2*around),0.005+lift)
-      kit.headlamp(projector,white)
+      kit.headlamp(projector,white,false,low?0:.009)
     }
     trim(black,0.003,along=>cap(side,mix(nose,-1.194,along),0.423+0.057*along,0.004),41)
     trim(black,0.003,along=>cap(side,-1.195+0.152*along,0.481+0.514*along,0.004),21)
@@ -198,10 +202,11 @@ export function senna(config){
 }
 
 function sennaTail({red,silver,black,low},{grid,trim,border,wall,face,carbon,inlet,outlet,grate,showPlate},mesh,ruby,titanium){
+  const garnet=low?null:lampGlass(0xba1424,.153)
   const rear=(along,ratio,push=0)=>face(1,(along*2-1)*(0.961+0.029*ratio),0.384+0.39*ratio-0.027*wave(along),0.019+push)
   grid(mesh,72,24,rear);border(carbon,0.014,rear,72,24)
   const underside=(along,ratio,push=0)=>face(1,2*along-1,0.102+0.359*ratio+0.095*(2*along-1)**8*(1-ratio),0.043+push)
-  grid(inlet,79,27,underside);border(carbon,0.008,underside,71,26)
+  grid(inlet,79,27,underside).name='tail-vane-bed';border(carbon,0.008,underside,71,26)
   const splitter=(along,ratio)=>underside(along,0.695+0.072*wave(ratio)+0.263*ratio,0.118*wave(ratio))
   grid(carbon,79,23,splitter)
   trim(grate,0.007,along=>splitter(along,0.521),69)
@@ -209,10 +214,16 @@ function sennaTail({red,silver,black,low},{grid,trim,border,wall,face,carbon,inl
   grid(carbon,72,19,ramp);trim(grate,0.007,along=>ramp(along,0),69)
   const muffler=(along,ratio,push=0)=>face(1,(2*along-1)*(0.14+0.169*ratio),0.564+0.241*ratio,0.048+push)
   grid(carbon,34,12,muffler);border(grate,0.008,muffler)
-  for(const [across,level,size] of [[-0.111,0.728,0.077],[0.111,0.728,0.077],[0,0.629,0.052]])outlet(face(1,across,level,0.102),size,size*0.862,titanium,[grate,titanium,silver])
+  for(const [across,level,size] of [[-.111,.728,.077],[.111,.728,.077],[0,.629,.052]]){
+    outlet(face(1,across,level,.127),size,size*.862,titanium,[grate,titanium,silver],.196)
+  }
   for(const side of [-1,1]){
     const lamp=(along,ratio,push=0)=>face(1,side*(0.311+0.665*along),0.673+0.016*along+0.036*ratio+0.013*wave(along),0.069+push)
     grid(ruby,41,7,lamp);border(carbon,0.009,lamp,39,7)
+    if(!low){
+      const cover=(along,ratio)=>lamp(along,ratio,.019+.004*wave(along)*wave(ratio))
+      lampHousing({grid,trim,carbon},'hyper-tail',67,12,garnet,cover,(along,ratio)=>lamp(along,ratio,-.085),{frame:grate,bead:.0019})
+    }
     trim(red,0.008,along=>lamp(0.017+0.971*along,0.462,0.009),43)
     if(!low)for(let point=0;point<24;point++)trim(red,0.0023,along=>lamp((point+0.25+0.565*along)/24,0.709,0.006),4)
     const lip=(along,ratio)=>face(1,side*mix(0.251,0.998,along),0.641+0.043*ratio+0.013*wave(along),0.035+0.062*wave(ratio))
@@ -227,8 +238,8 @@ function sennaTail({red,silver,black,low},{grid,trim,border,wall,face,carbon,inl
     })
     grid(carbon,16,32,(along,ratio)=>blend(underside(0.5+side*0.5,ratio),blend(ramp(0.5+side*0.5,0),splitter(0.5+side*0.5,0.5),ratio),along))
     for(const station of [0.157,0.281,0.413]){
-      const vane=(along,ratio)=>underside(0.5+side*(station+0.008*along),0.021+ratio*(0.692-0.068*along),0.115*along-0.011+ratio*0.029)
-      grid(carbon,17,15,vane);trim(grate,0.006,ratio=>vane(1,ratio),18)
+      const vane=(along,ratio)=>underside(.5+side*(station+.008*along),.021+ratio*(.692-.068*along),-.012+along*(.116+ratio*.029))
+      tailVane({grid,carbon,grate},vane,.012)
     }
   }
   const plate=(along,ratio)=>face(1,0.54*(along-0.5),0.321+0.132*ratio,0.178)

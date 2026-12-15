@@ -14,11 +14,19 @@ async function capture(page,spec,mobile){
   }
   if(pan==='8')assert.ok(info.contrast>60&&info.changed>.12,JSON.stringify(info))
   if(pan==='13')assert.ok(info.reflectedPixels>40,JSON.stringify(info))
+  if(track==='IT'){
+    assert.equal(info.showGrid,pan!=='15')
+    assert.equal(info.gridSamples,pan==='15'?0:96)
+    assert.equal(info.launchSamples,pan==='15'?0:48)
+    assert.equal(info.tyreSamples,pan==='15'?0:48)
+    assert.ok(info.gridWearContrast>180)
+  }
   if(track==='US9'){
     assert.equal(info.landmarkOaks,3)
     assert.equal(info.raineyOaks,28)
     assert.equal(info.tenthOak,1)
-    assert.equal(info.crestOaks,32)
+    assert.equal(info.crestOaks,55)
+    assert.equal(info.sixthOaks,35)
     assert.ok(info.seam<.001,JSON.stringify(info))
     assert.ok(info.trimmed>0,JSON.stringify(info))
   }
@@ -47,7 +55,8 @@ async function withDeadline(page,spec,operation){
 async function run(){
   const entry=fs.readFileSync('main.js','utf8')+`
   import {environmentSource} from './graphics-recovery.js'
-  import {corkscrewOaks,crestOaks,raineyOaks,tenthOak,woodlandClearance} from './woodland.js'
+  import {gridPosition as startingSlot} from './grid-position.js'
+  import {corkscrewOaks,crestOaks,sixthOaks,raineyOaks,tenthOak,woodlandClearance} from './woodland.js'
   window.inspection=(location,distance,pan,wet)=>{
     renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
       const details=[vertex,fragment].map(shader=>{
@@ -59,7 +68,7 @@ async function run(){
     }
     if(photographing)photoMode(false)
     if(sim)garage()
-    showCar(34);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false});resize();start()
+    showCar(34);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false,grid:pan!==15});resize();start()
     return new Promise((resolve,reject)=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
       try{
       if(!sim)return resolve(false)
@@ -131,7 +140,67 @@ async function run(){
         view.lookAt(point.x-point.rx*edge+point.rz*1.42,focus+.62,point.z-point.rz*edge-point.rx*1.42)
         renderer.render(scene,view)
       }
+      if(pan===16||pan===17){
+        const point=sim.path.get(sim.index)
+        const side=pan===17?2.83:2,along=pan===17?.6:1.4
+        view.position.set(point.x+point.rx*side,point.y+(pan===17?.92:4.8),point.z+point.rz*side)
+        view.lookAt(point.x+point.rx*side+point.rz*along,point.y,point.z+point.rz*side-point.rx*along)
+        rig.root.visible=false
+        if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
+        else renderer.render(scene,view)
+      }
       const stats={...renderer.info.render}
+      if(pan===16||pan===17){
+        const probe=document.createElement('canvas')
+        probe.width=96;probe.height=54
+        const context=probe.getContext('2d')
+        context.drawImage(renderer.domElement,0,0,probe.width,probe.height)
+        const pixels=context.getImageData(0,0,probe.width,probe.height).data
+        const luminance=Array.from({length:pixels.length/4},(_,index)=>pixels[index*4+1]).sort((first,second)=>first-second)
+        stats.roadMedian=luminance[luminance.length/2]
+        stats.paintContrast=luminance[Math.floor(luminance.length*.99)]-stats.roadMedian
+        if(stats.roadMedian<8||stats.roadMedian>150||stats.paintContrast<15)throw Error('Invalid grid exposure '+JSON.stringify(stats))
+      }
+      if(location==='IT'){
+        const road=scene.children.find(mesh=>mesh.material?.customProgramCacheKey?.().startsWith('grooves-'))
+        const shader={uniforms:{},vertexShader:T.ShaderLib.standard.vertexShader,fragmentShader:T.ShaderLib.standard.fragmentShader}
+        road.material.onBeforeCompile(shader)
+        stats.showGrid=shader.fragmentShader.includes('gridLaunch[slot]')
+        if(!shader.fragmentShader.includes('textureGrad(finishGrid'))throw Error('Missing start line')
+        const slots=shader.uniforms.gridSlots?.value??[],pigment=shader.uniforms.gridWear.value.image.data
+        if(!stats.showGrid&&(shader.uniforms.gridSlots||shader.uniforms.gridLaunch||/gridSlots|gridLaunch|gridCoverage/.test(shader.fragmentShader)))throw Error('Inactive grid still present')
+        let low=255,high=0
+        for(const value of pigment){low=Math.min(low,value);high=Math.max(high,value)}
+        stats.gridWearContrast=high-low
+        const entrants=cars.filter(car=>car.type==='G')
+        stats.gridSamples=0;stats.launchSamples=0;stats.tyreSamples=0
+        for(let serial=0;serial<slots.length;serial++){
+          const pitch=slots[1].y-slots[0].y,split=(slots[18].y+slots[19].y)*.5
+          const grid=startingSlot(sim.path,serial-19)
+          const imprint=shader.uniforms.gridLaunch.value[serial]
+          const previousCar=entrants[serial%entrants.length]
+          const [track,tyre]=previousCar.wheels[1]
+          const rear=previousCar.base/2+2.83
+          if(imprint.x<3.4||imprint.x>7.8||Math.abs(imprint.y)>.165||imprint.w<.19||imprint.w>.58)throw Error('Launch range '+serial)
+          for(const side of [-1,1]){
+            const slot=slots[serial],centre=slot.x+side*slot.w
+            if(Math.abs(centre-grid.side-side*track/2)>.0001||imprint.z*2!==tyre||slot.z!==rear)throw Error('Wrong tyre size '+serial)
+            if(Math.abs(centre+imprint.y-grid.side)+imprint.z+.139>=1.33)throw Error('Track clipped '+serial)
+            stats.tyreSamples++
+          }
+          for(const [sample,shift] of [-1.09,-.58,0,.07,-rear,imprint.x-rear].entries()){
+            const station=grid.distance+2.83+shift,length=sim.path.track.length
+            const roadStation=(station+length)%length
+            const offset=roadStation>length*.5?roadStation-length:roadStation
+            const first=offset+.35<split?slots[0].y:slots[19].y-19*pitch
+            const slot=slots[Math.round((offset+.35-first)/pitch)]
+            const row=sim.path.get(Math.round(roadStation/sim.path.step))
+            if(!slot||Math.abs(offset-slot.y-shift)>.0001||slot.x!==grid.side||sim.path.get(0).width!==row.width)throw Error('Grid anchor mismatch '+serial)
+            if(sample<4)stats.gridSamples++
+            else stats.launchSamples++
+          }
+        }
+      }
       if(wet){
         if(scene.background!==scene.environment)throw Error('Rain environment and background differ')
         const original=environmentSource(scene.background)
@@ -281,6 +350,8 @@ async function run(){
         stats.trees=0;stats.minGap=Infinity
         const openSite=location==='US9'?woodlandClearance(sim.path):null
         const approach=openSite?crestOaks(sim.path):[]
+        const sixth=openSite?sixthOaks(sim.path):[]
+        const survey=[...approach,...sixth]
         const landmarks=openSite?[...corkscrewOaks,...raineyOaks,tenthOak].map(oak=>{
           const row=sim.path.get(Math.round(oak.station/sim.path.step))
           const corkscrew=corkscrewOaks.includes(oak),edge=corkscrew?-oak.offset:oak.offset
@@ -295,9 +366,9 @@ async function run(){
             const radius=width*mesh.geometry.userData.crownRadius
             const target=landmarks.find(oak=>!oak.found&&Math.hypot(oak.east-frame[12],oak.south-frame[14])<.0001)
             if(target)target.found=true
-            const crest=approach.find(oak=>!oak.found&&Math.hypot(oak.east-frame[12],oak.south-frame[14])<.0001)
+            const crest=survey.find(oak=>!oak.found&&Math.hypot(oak.east-frame[12],oak.south-frame[14])<.0001)
             if(crest)crest.found=true
-            const margin=(target?.corkscrew||target?.tenth?openSite:available)(frame[12],frame[14])-radius
+            const margin=(crest||target?.corkscrew||target?.tenth?openSite:available)(frame[12],frame[14])-radius
             stats.minGap=Math.min(stats.minGap,margin);stats.trees++
           }
         })
@@ -305,6 +376,7 @@ async function run(){
         stats.raineyOaks=landmarks.filter(oak=>!oak.corkscrew&&!oak.tenth&&oak.found).length
         stats.tenthOak=landmarks.filter(oak=>oak.tenth&&oak.found).length
         stats.crestOaks=approach.filter(oak=>oak.found).length
+        stats.sixthOaks=sixth.filter(oak=>oak.found).length
       }
       resolve(stats)
       }catch(error){reject(new Error(location+' '+distance+' view '+pan+': '+error.message))}

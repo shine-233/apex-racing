@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,marking,ovalMirror,honeycomb,roadWindow,roadHandle} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,marking,ovalMirror,honeycomb,roadWindow,roadHandle,lampGlass,lampHousing,roadDuct,tailVane} from './coachkit.js'
 
 const ferrariBody=[
   [-2.342,0.849,0.383,0.501,0.061],[-2.22,0.894,0.465,0.562,0.065],[-1.966,0.946,0.541,0.702,0.072],
@@ -65,6 +65,7 @@ export function hybrid(config){
     bumperShape:spider?spyderBumper:undefined
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,cap,wall,face,cabin,tail}=kit
+  const pane=low?null:lampGlass(0xd8efff,.127)
   const alloy=steel(0x9e9692,0.78,0.247),ruby=steel(0x770b18,0.441,0.134),lemon=steel(0xc6df29,0.442,0.244)
   const collars=spider&&!low?[0xac8d5a,0x724e52,0x4b405e,0x404963,0x353e48].map(tint=>steel(tint,0.787,0.316)):null
   const bands=spider?[[-1.186,-1.079,black],[-1.079,-0.298,glass],[-0.298,-0.251,black],[-0.251,0.392,carbon],[0.392,0.591,paint],[0.591,0.777,glass],[0.777,0.809,carbon]]:[[-1.254,-1.126,black],[-1.126,-0.316,glass],[-0.316,0.58,carbon],[0.58,1.749,glass],[1.749,1.832,black]]
@@ -109,7 +110,7 @@ export function hybrid(config){
   }
   liftingWing(config,kit,lip,{rise:spider?0.185:0.082,angle:spider?0.173:0.272,start:spider?79:97,spacing:spider?0.196:0.298,edge:paint,light:[0.006,0.406]})
   const deckMesh=spider?honeycomb(107,'xz'):null
-  const radiator=spider?null:honeycomb(59)
+  const radiator=low?inlet:honeycomb(spider?71:59)
   for(const side of [-1,1]){
     const sideglass=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.011:0)
     grid(glass,57,24,sideglass);border(black,0.01,sideglass,48,22)
@@ -136,7 +137,7 @@ export function hybrid(config){
         const end=0.816+0.101*ratio-0.059*(1-ratio)**6-0.029*ratio**8
         return face(-1,side*mix(start,end,along),0.161+0.009*along+ratio*(0.216+0.023*along),0.013+push)
       }
-      grid(inlet,41,18,intake);border(carbon,0.007,intake,38,16)
+      roadDuct(kit,radiator,intake,41,18,.019,.043,.051,carbon,grate)
       for(let vent=1;vent<=4;vent++){
         const blade=(along,ratio)=>intake(along,0.186*vent+ratio*0.037,0.005+ratio*0.027)
         grid(carbon,32,4,blade);trim(grate,0.0028,along=>blade(along,1),31)
@@ -161,6 +162,10 @@ export function hybrid(config){
         return cap(side,-2.047+0.221*up+0.029*outer,0.743+0.157*outer+0.028*up,0.006+raise+0.012*(1-ratio**2))
       }
       grid(lens,56,16,head)
+      if(!low){
+        const cover=(around,ratio)=>head(around,ratio,.005+.031*ease((1-ratio)/.152))
+        lampHousing(kit,'spyder-head',92,24,pane,cover,(around,ratio)=>head(around,ratio,-.022),{frame:grate,bead:.002,round:true})
+      }
       trim(black,0.007,around=>head(around,1,0.002),58)
       const inner=(around,ratio,lift=0)=>{
         const angle=around*2*Math.PI,east=0.794*Math.cos(angle)*ratio,south=0.271+0.627*Math.sin(angle)*ratio
@@ -175,7 +180,7 @@ export function hybrid(config){
           const east=0.455*Math.cos(angle)+0.221*ratio*Math.cos(around*Math.PI*2)
           const depth=0.337+0.391*Math.sin(angle)+0.186*ratio*Math.sin(around*Math.PI*2)
           return head(Math.atan2(depth,east)/(2*Math.PI),Math.hypot(east,depth),0.011+lift)
-        },white)
+        },white,false,low?0:.014)
       }
       grid(lens,18,6,(along,ratio)=>head(0.691+along*0.119,0.462+ratio*0.398,0.005))
       trim(grate,0.005,along=>head(0.705+along*0.09,0.518,0.011),15)
@@ -293,19 +298,23 @@ export function hybrid(config){
         const across=mix(0.025+0.037*ratio**7,0.871-0.107*ratio-0.046*ratio**7,along)
         return face(-1,side*across,0.13+0.009*along+ratio*(0.196+0.054*along-0.016*along**9),0.011+push)
       }
-      grid(low?inlet:radiator,47,17,intake);border(carbon,0.005,intake,39,15)
+      roadDuct(kit,radiator,intake,47,17,.015,.027,.043,carbon,grate)
       grid(carbon,13,23,(along,ratio)=>intake(0.641+along*(0.203-0.084*ratio),ratio,0.007+0.046*wave(along)))
       trim(paint,0.01,ratio=>intake(0,ratio,0.009),23)
       trim(paint,0.012,along=>intake(along,0,0.027),34)
       const head=(along,ratio,lift=0)=>cap(side,-2.206+0.767*along+0.077*ratio*along**2,0.596+0.226*ease(along*2.061)+ratio*(0.073+0.129*hump((along-0.149)*4.827)),0.006+lift)
       grid(lens,42,13,head);border(black,0.006,head,39,11)
+      if(!low){
+        const cover=(along,ratio)=>head(along,ratio,.003+.03*ease(along/.068)+.006*wave(along)*wave(ratio))
+        lampHousing(kit,'hyper-head',78,27,pane,cover,(along,ratio)=>head(along,ratio,-.019),{frame:grate,bead:.002})
+      }
       trim(silver,0.009,along=>head(0.267+along*0.718,0.753,0.009),36)
       for(let diode=0;diode<11;diode++)trim(white,0.006,ratio=>head(0.291+diode*0.066+0.032*ratio,0.739,0.018),6)
       const projector=(around,ratio,push=0)=>{
         const depth=0.144+Math.sin(2*Math.PI*around)*ratio*0.089
         return head(depth,0.468+Math.cos(2*Math.PI*around)*ratio*0.342+0.677*(0.144-depth),0.012+push)
       }
-      kit.headlamp(projector,white)
+      kit.headlamp(projector,white,false,low?0:.015)
       const gill=(along,ratio,lift=0)=>cap(side,1.193+0.753*along,0.584+0.063*along+(0.269-0.116*along)*ratio,0.006+lift)
       grid(paint,41,17,(along,ratio)=>gill(along,ratio,0.031*wave(ratio)*wave(along)))
       const hood=(along,ratio)=>gill(0.307*along,ratio,-0.002+0.078*along*wave(ratio)**0.733)
@@ -350,6 +359,7 @@ export function hybrid(config){
 }
 
 function ferrariTail({low,paint,red,silver,black},{face,wall,grid,trim,oval,carbon,inlet,lens,grate,border,outlet},ruby,alloy){
+  const garnet=low?null:lampGlass(0xdc1931,.149)
   const mesh=honeycomb(63),titanium=steel(0x726759,0.739,0.244)
   const backbone=(along,ratio,push=0)=>face(1,(along*2-1)*(0.059+0.047*ratio**2),0.141+0.588*ratio,0.099+push+0.016*wave(along))
   grid(paint,24,42,backbone)
@@ -383,6 +393,11 @@ function ferrariTail({low,paint,red,silver,black},{face,wall,grid,trim,oval,carb
     }
     grid(black,64,9,(around,ratio)=>ring(around,1.116*ratio));trim(carbon,0.009,around=>ring(around,1.102),53)
     grid(ruby,72,12,(around,ratio)=>ring(around,ratio,0.008+0.017*wave(ratio)))
+    if(!low){
+      const cover=(around,ratio)=>ring(around,ratio*1.024,.031+.017*(1-ratio**2))
+      const seat=(around,ratio)=>face(1,side*(.803+.099*ratio*Math.cos(2*Math.PI*around)),.677+.094*ratio*Math.sin(2*Math.PI*around),-.013)
+      lampHousing({grid,trim,carbon},'laferrari-tail',86,24,garnet,cover,seat,{frame:grate,bead:.002,round:true})
+    }
     trim(red,0.012,around=>ring(around,0.849,0.023),57)
     trim(alloy,0.006,around=>ring(around,0.531,0.027),49)
     grid(lens,54,9,(around,ratio)=>ring(around,0.498*ratio,0.028+0.009*(1-ratio**2)))
@@ -392,7 +407,7 @@ function ferrariTail({low,paint,red,silver,black},{face,wall,grid,trim,oval,carb
     }
     for(const across of [0.701,0.838]){
       const mouth=face(1,side*across,0.232+0.089*(across-0.701),0.091)
-      outlet(mouth,0.052,0.052,silver,[titanium,alloy,silver])
+      outlet(mouth,.052,.052,silver,[titanium,alloy,silver],across>.8?.217:.184)
       if(!low)for(let hole=0;hole<18;hole++)grid(black,8,2,(around,ratio)=>{
         const angle=hole*Math.PI/9+0.059*ratio*Math.cos(2*Math.PI*around)
         const radius=0.049+0.0018*ratio*Math.sin(2*Math.PI*around)
@@ -404,6 +419,7 @@ function ferrariTail({low,paint,red,silver,black},{face,wall,grid,trim,oval,carb
 }
 
 function spyderTail({low,red,silver,black,paint},{face,wall,grid,trim,oval,carbon,inlet,lens,grate,border},ruby){
+  const garnet=low?null:lampGlass(0xb41324,.161)
   const mesh=honeycomb(84),smoke=steel(0x470611,0.344,0.207)
   const deck=(along,ratio)=>face(1,(along-0.5)*1.94,0.642+0.147*ratio+0.007*wave(along),0.006)
   grid(carbon,65,15,deck)
@@ -418,7 +434,7 @@ function spyderTail({low,red,silver,black,paint},{face,wall,grid,trim,oval,carbo
     const across=along*2-1
     return face(1,across*(0.679-0.036*ratio-0.054*ratio**9),0.096+0.175*ratio-0.009*across**4,0.017+push)
   }
-  grid(inlet,55,16,outlet)
+  grid(inlet,55,16,outlet).name='tail-vane-bed'
   trim(grate,0.008,along=>outlet(along,1,0.043),45)
   trim(carbon,0.012,along=>outlet(along,0.43,0.026),45)
   const light=(along,ratio,push=0)=>face(1,(along-0.5)*(0.297+0.048*ratio),0.212+ratio*0.043+0.009*(2*along-1)**6,0.057+push)
@@ -430,6 +446,10 @@ function spyderTail({low,red,silver,black,paint},{face,wall,grid,trim,oval,carbo
       return face(1,side*across,0.656+0.022*along+0.102*ratio+0.018*(1-along)**6,0.018+push)
     }
     grid(smoke,42,14,lamp);border(black,0.008,lamp,37,12)
+    if(!low){
+      const cover=(along,ratio)=>lamp(along,ratio,.029+.006*wave(along)*wave(ratio))
+      lampHousing({grid,trim,carbon},'hyper-tail',58,20,garnet,cover,(along,ratio)=>lamp(along,ratio,-.033),{frame:grate,bead:.002})
+    }
     const inner=(along,ratio)=>lamp(0.096+0.851*along,0.211+0.61*ratio,0.012)
     grid(lens,31,11,inner)
     border(ruby,0.012,inner,31,12)
@@ -447,10 +467,9 @@ function spyderTail({low,red,silver,black,paint},{face,wall,grid,trim,oval,carbo
     grid(low?inlet:mesh,32,16,vent);border(carbon,0.006,vent,27,12)
     grid(ruby,29,6,(along,ratio)=>vent(0.111+0.882*along,0.872+0.128*ratio,0.017))
     trim(red,0.004,along=>vent(0.146+0.78*along,0.938,0.021),24)
-    for(const position of [0.343,0.5]){
-      const vane=(along,ratio)=>outlet(0.5+side*position,ratio,0.043*along-0.117*(1-along)+0.056*(1-ratio)**2)
-      grid(carbon,13,9,vane)
-      trim(grate,0.005,ratio=>vane(1,ratio),14)
+    for(const position of [.343,.469]){
+      const vane=(along,ratio)=>outlet(.5+side*(position+.031*along),.022+(.896+.052*along)*ratio,-.013+along*(.056+.056*(1-ratio)**2))
+      tailVane({grid,carbon,grate},vane,.011)
     }
     const panel=(along,ratio)=>wall(side,1.786+0.519*along,mix(0.116,0.201+0.402*along**2,ratio),0.005+0.037*wave(ratio)*wave(along))
     grid(carbon,38,14,panel);trim(grate,0.008,along=>panel(along,1),35)

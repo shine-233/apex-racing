@@ -10,6 +10,7 @@ import {runningSurface,pitShoulder,pitSide,pitBounds,hasCatchFence,railInset,roa
 import {raisedKerb,kerbScale} from './tyres.js'
 import {corkscrewPaint,lagunaKerbColor,lagunaGravelEdge,lagunaShoulder,lagunaStripe,yellowLip,lipProfile,lipBands} from './laguna.js'
 import {gridPosition} from './grid-position.js'
+import {cars} from './catalog.js'
 import {roadWater} from './reflections.js'
 import {Reflector} from 'three/addons/objects/Reflector.js'
 
@@ -1224,6 +1225,106 @@ export function kerbMesh(scene,path,offset,side,material,quality,raised,paint,ti
   flush()
 }
 
+function monzaEnamel(path,showGrid){
+  const random=generator(312674),size=512
+  const pigment=new Uint8Array(size*size)
+  for(let index=0;index<pigment.length;index++)pigment[index]=191+random()*64
+  for(let mark=0;mark<3700;mark++){
+    const start=random()*size,top=random()*size,scuff=mark<240
+    const length=scuff?16+random()*120:1+random()*4
+    const shift=random()*.16-.08,width=scuff?.6+random()*2.6:.6+random()*3
+    const strength=scuff?.22+random()*.62:.29+random()*.71
+    for(let along=0;along<length;along++){
+      const center=start+shift*along,half=width*(.5+.5*random())
+      const row=Math.floor(top+along)%size
+      for(let across=Math.ceil(center-half);across<=center+half;across++){
+        const weight=1-Math.abs(across-center)/half
+        pigment[row*size+(across+size)%size]*=1-weight*strength
+      }
+    }
+  }
+  const wear=new T.DataTexture(pigment,size,size,T.RedFormat)
+  wear.wrapS=wear.wrapT=T.RepeatWrapping
+  wear.generateMipmaps=true;wear.minFilter=T.LinearMipmapLinearFilter;wear.magFilter=T.LinearFilter
+  wear.anisotropy=4;wear.needsUpdate=true
+  const splitIndex=19,slotCount=splitIndex+5
+  const positions=[],launches=[]
+  if(showGrid){
+    const entrants=cars.filter(car=>car.type==='G')
+    for(let serial=0;serial<slotCount;serial++){
+      const {side,distance}=gridPosition(path,serial-splitIndex)
+      const car=entrants[serial%entrants.length]
+      const [rearTrack,tyreWidth]=car.wheels[1],rearFromPaint=2.83+car.base*.5
+      const length=Math.min(3.4+4.4*random(),rearFromPaint+3.6)
+      positions.push(new T.Vector4(side,distance+2.83,rearFromPaint,rearTrack*.5))
+      launches.push(new T.Vector4(length,(random()-.5)*.33,tyreWidth*.5,.19+.39*random()))
+    }
+  }
+  const pitch=showGrid?(positions[1].y-positions[0].y).toFixed(4):null
+  const declarations=showGrid?`
+    uniform vec4 gridSlots[${slotCount}]; uniform vec4 gridLaunch[${slotCount}];
+    float gridCoverage(float offset,float halfSpan,float filterRadius){
+      float covered=min(offset+filterRadius,halfSpan)-max(offset-filterRadius,-halfSpan);
+      return clamp(covered/(2.*filterRadius),0.,1.);
+    }`:''
+  const geometry=`
+    float ratio=trackUV.x*2.-1.;
+    vec2 surfaceMetres=vec2(ratio*16./finishScale.y,lineOffset);
+    vec2 wearUV=surfaceMetres*vec2(.213,.177);
+    vec2 wearDX=dFdx(wearUV),wearDY=dFdy(wearUV);
+    vec2 filterSize=max(vec2(.001),.5*fwidth(surfaceMetres));
+    float binder=1.;
+    float streak=0.;
+    bool onFinish=abs(lineOffset)<stripeWidth+.055+edgeWidth;
+    ${showGrid?`
+    bool onSlot=false;
+    int slot=0;
+    vec2 delta=vec2(0.);
+    vec4 box=vec4(0.);
+    if(lineOffset>gridSlots[0].y-4.30&&lineOffset<gridSlots[${slotCount-1}].y+3.61){
+      float split=(gridSlots[${splitIndex-1}].y+gridSlots[${splitIndex}].y)*.5;
+      float first=mix(gridSlots[0].y,gridSlots[${splitIndex}].y-${splitIndex}.*${pitch},step(split,lineOffset+.35));
+      slot=int(clamp(floor((lineOffset+.35-first)/${pitch}+.5),0.,${slotCount-1}.));
+      box=gridSlots[slot];
+      delta=surfaceMetres-box.xy;
+      onSlot=abs(delta.x)<1.33+filterSize.x;
+    }`:''}
+    if(onFinish${showGrid?'||onSlot':''}){
+      float grain=textureGrad(gridWear,wearUV,wearDX,wearDY).r;
+      float fleck=textureGrad(gridWear,wearUV*2.37,wearDX*2.37,wearDY*2.37).r;
+      binder=clamp(.09+.77*grain+.32*fleck,.06,1.);
+      if(filterSize.x<.089){
+        vec2 tyreScale=vec2(1.17,.027);
+        streak=textureGrad(gridWear,wearUV*tyreScale,wearDX*tyreScale,wearDY*tyreScale).r;
+        streak=(1.-smoothstep(.34,.95,streak))*(1.-smoothstep(.018,.089,filterSize.x));
+      }
+      ${showGrid?`if(onSlot){
+      vec4 imprint=gridLaunch[slot];
+      float phase=clamp((delta.y+box.z)/imprint.x,0.,1.);
+      float spin=smoothstep(0.,.09,phase)*(1.-smoothstep(.13,1.,phase));
+      float tireOffset=abs(delta.x-imprint.y*phase*phase)-box.w;
+      float tread=gridCoverage(tireOffset,imprint.z*.86,filterSize.x)*.71+gridCoverage(tireOffset,imprint.z,filterSize.x)*.29;
+      float smear=spin*imprint.w*tread*(.53+.29*streak+.18*grain);
+      float shoulder=abs(tireOffset)-imprint.z;
+      float crumbs=smoothstep(-.032,.008,shoulder)*(1.-smoothstep(.012,.139,shoulder));
+      float closeUp=1.-smoothstep(.004,.024,max(filterSize.x,filterSize.y));
+      float specks=1.-smoothstep(.29,.64,grain*.68+fleck*.32);
+      smear+=crumbs*specks*closeUp*spin*(.38+.5*imprint.w);
+      deposit=mix(deposit,1.,smear);
+      float rim=(grain-.79)*.041;
+      float front=gridCoverage(delta.y,.07+rim,filterSize.y)*gridCoverage(delta.x,1.32,filterSize.x);
+      float leg=gridCoverage(abs(delta.x)-1.25,.07+rim,filterSize.x)*gridCoverage(delta.y+.58,.51,filterSize.y);
+      float wheel=1.-smoothstep(imprint.z*.62,imprint.z+.063,abs(tireOffset));
+      float faded=wheel*(.25+.38*streak+.15*(1.-grain))*(1.-smoothstep(.04,.22,filterSize.y));
+      enamel=min(1.,front+leg);
+      enamel*=binder*(1.-faded)*(1.-.39*deposit);
+      vec3 coat=vec3(.82,.815,.776)*(.62+.55*sampledDiffuseColor.g);
+      diffuseColor.rgb=mix(diffuseColor.rgb,coat,enamel);
+      }`:''}
+    }`
+  return {wear,positions,launches,declarations,geometry}
+}
+
 function stripeEnamel(){
   const random=generator(127331),width=80,height=2048
   const map=texture(width,height,context=>{
@@ -1328,9 +1429,19 @@ export function racetrack(path,settings){
   const shortOval=track.id==='US8'
   const baku=track.id==='AZ',laguna=track.id==='US9'
   const paintedFinish=!['US4','US6','US7'].includes(track.id)
-  road.customProgramCacheKey=()=>`grooves-${wet?'wet-'+!!settings.reflections:'dry'}-${width}-${step}-${surface.rows}-${shortOval}-${baku}-${paintedFinish}`
+  const startingPaint=track.id==='IT'?monzaEnamel(path,settings.grid!==false):null
+  if(startingPaint)road.addEventListener('dispose',()=>startingPaint.wear.dispose())
+  road.customProgramCacheKey=()=>`grooves-${wet?'wet-'+!!settings.reflections:'dry'}-${width}-${step}-${surface.rows}-${shortOval}-${baku}-${paintedFinish}-${startingPaint?settings.grid!==false?'slots':'finish':'plain'}`
   road.onBeforeCompile=shader=>{
     shader.uniforms.grooves={value:rubberMap}
+    if(startingPaint){
+      shader.uniforms.gridWear={value:startingPaint.wear}
+      if(startingPaint.positions.length){
+        shader.uniforms.gridSlots={value:startingPaint.positions}
+        shader.uniforms.gridLaunch={value:startingPaint.launches}
+      }
+      shader.fragmentShader=`uniform sampler2D gridWear; ${startingPaint.declarations}\n`+shader.fragmentShader
+    }
     if(paintedFinish){
       shader.uniforms.finishGrid={value:grid}
       shader.uniforms.finishScale={value:new T.Vector2(track.length,16/(get(0).width??width))}
@@ -1358,12 +1469,16 @@ export function racetrack(path,settings){
       vec2 squares=vec2(trackUV.x,.5+lineOffset*.25*finishScale.y);
       vec2 pixelX=dFdx(squares),pixelY=dFdy(squares);
       float enamel=0.;
+      ${startingPaint?.geometry??''}
       if(abs(lineOffset)<stripeWidth+.055+edgeWidth){
         float border=smoothstep(stripeWidth-edgeWidth,stripeWidth+edgeWidth,abs(lineOffset));
         float checker=textureGrad(finishGrid,squares,pixelX,pixelY).r;
         float coverage=1.-smoothstep(stripeWidth+.055-edgeWidth,stripeWidth+.055+edgeWidth,abs(lineOffset));
         float pigment=mix(checker,.72,border);
         enamel=coverage*clamp(.94-.33*deposit,.0,1.)*min(1.,(stripeWidth+.055)/edgeWidth);
+        ${startingPaint?`float groovesWear=abs(abs(surfaceMetres.x)-2.);
+        float rubberSweep=1.-smoothstep(.084,.253,abs(groovesWear-.79));
+        enamel*=binder*(1.-(.22+.47*streak)*rubberSweep);`:''}
         vec3 paint=vec3(1.,.995,.954)*pigment*(.64+.55*sampledDiffuseColor.g);
         diffuseColor.rgb=mix(diffuseColor.rgb,paint,enamel);
       }`:''}
@@ -1691,7 +1806,7 @@ export function racetrack(path,settings){
     paintGround(get(0),0,0,span,0.9144,flat(0xffffff,bricks))
     for(const side of [-1,1])paintGround(get(0),0,side*0.52,span,0.105,white)
   }
-  if(settings.grid!==false){
+  if(settings.grid!==false&&!startingPaint){
     const vertices=[],indices=[],wear=[],levels=[],triangles=[]
     const random=generator(15243+track.index)
     function gridEdge(station,lateral,height=0.022){

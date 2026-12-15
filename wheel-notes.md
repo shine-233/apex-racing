@@ -7,7 +7,7 @@
 - [Porsche 911 GT3 RS 首发资料](https://newsroom.porsche.com/en/2022/products/porsche-911-gt3-rs-world-premiere-29177.html)列出前 275/35 R20 和后 335/30 R21，采用中央锁止。参考[车型页](https://www.porsche.com/international/models/911/911-gt3-rs/911-gt3-rs/)中红色轮圈、黄色卡钳的展示车，选用 PCCB 的前 410 毫米、后 390 毫米盘径。近景和远景胎冠按轮胎标称尺寸计算，无载半径分别为 350.25 和 367.2 毫米。PDK 齿比计算沿用 353 毫米等效滚动半径。
 - [Koenigsegg Jesko Absolut 技术参数](https://www.koenigsegg.com/technical-specifications-jesko-absolut)给出前 265/35 R20 和后 325/30 R21，中央锁止、前六后四活塞。程序采用厂商公布的前 410 × 38 毫米、后 395 × 32 毫米通风盘。
 - [Aston Martin Valkyrie](https://www.astonmartin.com/en/models/valkyrie)采用前 265/35 ZR20、后 325/30 ZR21，CCM-R 通风盘直径分别为 420 和 385 毫米，前后均为六活塞卡钳。轮圈参考官网所列七辐哑黑镁合金选装样式，配黑色卡钳。
-- [保时捷 Taycan Turbo GT](https://newsroom.porsche.com/en_AU/2024/products/porsche-taycan-turbo-gt-product-highlights-37958.html)配 21 英寸轮圈，前 9.5J 配 265/35 ZR21 XL、后 11.5J 配 305/30 ZR21 XL，PCCB 碳陶盘前 420 × 40、后 410 × 32 毫米。轮圈采用深银色漆，卡钳采用胜利金色。外侧可见的五个前凸台和两个后凸台分别对应前十和后四活塞的对向布局。背铣轮辐用分叉和后退的窄肋模拟。
+- [保时捷 Taycan Turbo GT](https://newsroom.porsche.com/en_AU/2024/products/porsche-taycan-turbo-gt-product-highlights-37958.html)配 21 英寸轮圈，前 9.5J 配 265/35 ZR21 XL、后 11.5J 配 305/30 ZR21 XL，PCCB 碳陶盘前 420 × 40、后 410 × 32 毫米，前十后四活塞。五组细 Y 辐、黑色五螺栓、银色轮心盖和盾徽比例参考[原厂车轮近景](https://newsroom.porsche.com/.imaging/mte/porsche-templating-theme/image_1080x624/dam/AU_local/2024/Products/Taycan-Turbo-GT---Product-Highlights---NOV-2024/DSC05649-Edit-169.jpg/jcr:content/DSC05649-Edit%20169.jpg)。轮辐截面、银色切削面宽度与盾徽尺寸为估算。图中为黑色卡钳，程序选用产品资料注明的胜利金色，外桥配黑色字样。
 - [Rimac Nevera](https://www.rimac-automobili.com/nevera/)前 275/35 R20、后 315/35 R20，前后均为 390 毫米制动盘和六活塞卡钳。按[厂家侧面照](https://cloudfront.rimac-automobili.com/wp-content/uploads/2021/05/31101409/intro_slider_08_optimised-1600x900.jpg)设计五组弯曲主辐，各有两根细支撑在外缘形成不对称开口。轮辐角度、截面、盾形轮心、古铜色和卡钳漆色为目测估计。`node wheel-check.cjs --spokes 32` 核对每轮十根主辐、外侧二十处支撑和盾形轮心上的字母。
 - [Pagani Huayra BC](https://www.pagani.com/huayra-bc/)公路版前 20 英寸、后 21 英寸锻造轮圈。前后制动盘均为 380 × 34 毫米，卡钳前六后四活塞。[米其林 Huayra BC 适配表](https://www.michelin.co.uk/auto/manufacturers/pagani/huayra/huayra-bc)列出前 255/30 R20 92(Y)、后 355/25 R21 107(Y)，对应名义半径 330.5 毫米和 355.45 毫米。外观采用 Pagani 列出的 P Zero Corsa，速度和负载标记依据适配表，未核实原厂倍耐力轮胎的认证标记。
 - Huayra BC 的[原厂侧照](https://www.pagani.com/app/uploads/2016/11/PAC0943_Go_Aperta-1-1980x1442.jpg)显示七组平行双辐、银色外缘、深色轮心与红色卡钳。程序按照片比例估算每组辐条中心间隔约 24 毫米，采用内凹银色肩座和深色六角锁。厂商没有在此页给出辐条截面和锁止部件尺寸。`node wheel-check.cjs --spokes 30` 在三处半径检测镜面切削带及双辐间的开口。
@@ -295,6 +295,13 @@ Valkyrie、AMG ONE、Senna、Jesko Absolut、Chiron Super Sport、LaFerrari、91
 
 `node wheel-check.cjs --hubs` 在四个轮心的纵向位置（前后各距车身原点 1365 毫米）从车漆网格取轮拱顶部开口，再将每个胎面、胎侧和轮缘顶点旋至最高点，施加相应静态外倾后计算横向内缩及胎冠上方净空。仅代表此模型直行、静态、不变形时的顶部截面，不是实际车辆的全轮拱动态间隙。中锁、气门和轮辐中心没有计入轮缘截面。
 
+当前 918 网格的外轮缘比胎圈座向外突出 7.20 毫米，左右两边测量相同。以下数值以游戏网格为准，单位均为毫米。
+
+|车轴|轮心到轮拱顶部外缘的横向距离|轮缘内缩|轮胎内缩|胎冠上方净空|
+|---|---:|---:|---:|---:|
+|前|138.95|17.72|14.36|35.33|
+|后|165.88|7.83|12.20|34.11|
+
 [保时捷 GT3 RS 原厂轮圈 56P 展示图](https://images.cloud.porsche.digital/option/2025/992850/M/56P/0?crop=16%3A9%2Csmart&format=jpg&w=960)是银色轮圈配红色卡钳。模型参考其七组 Y 形分叉、十四条外辐、根部的七个三角形减重孔和中锁盖的 RS 字样，配色仍用车型页的红色轮圈和黄色 PCCB 卡钳。辐条分叉曲线、锁止件高度和开口轮廓为按照片比例估算的程序几何，不代表所有选装轮圈。
 
 GT3 Touring 与 GT3 PDK 红色卡钳使用浅色 PORSCHE 字样，918 Spyder 酸绿色卡钳及 GT3 RS 黄色卡钳用深色字样。字形由多边形近似，按卡钳尺寸等比缩放，参考半径 205 毫米时约宽 106 毫米。字面相对桥面抬高 0.22 毫米是为避免重叠闪烁，不对应印刷工艺的厚度。
@@ -309,11 +316,17 @@ AMG ONE 和 GT3 RS 的 Cup 2 R 另参考[米其林 325/30 ZR21 108Y XL N0 展示
 
 MX-5 的 205/45 R17 84W 胎纹参照[普利司通 Potenza S001](https://tires.bridgestone.com/en-us/tires/automotive/potenza/s001)的[正视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-90-full-web-global-consumer?wid=750&fmt=jpg)与[斜视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-60-full-web-global-consumer?wid=750&fmt=jpg)。四道主沟由内向外的沟底宽度取 3、8、8 和 7 毫米。每圈两侧胎肩各 60 条切槽，两条胎肋各有 30 条弧形槽，内侧胎肋另有短细槽。照片未标明轮胎规格，沟宽、沟深、槽数和位置按比例估计。
 
+Golf GTI 的 19 英寸黑银轮圈参考 [Car and Driver 2022 年款试车图集](https://www.caranddriver.com/photos/g36407022/2022-volkswagen-golf-gti-by-the-numbers-gallery/)的[前轮近照](https://hips.hearstapps.com/hmg-prod/images/2022-volkswagen-golf-gti-115-1620849066.jpg)。五组偏置辐条、轮缘折角短边与中央银色字样采用几何截面绘制，左右轮按镜像处理。辐条偏角、内槽宽度及背面厚度均为估计。专项脚本从四只车轮的外侧检查银边材质和开口位置。
+
 Golf GTI 的 235/35 R19 91Y + 胎纹参考[普利司通 Potenza S005](https://tires.bridgestone.com/en-us/tires/automotive/potenza/s005)的[正视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s005-90-full-web-global-consumer?wid=750&fmt=jpg)。四道主沟沟底宽度依次取 9、9、8、9 毫米。每圈两侧胎肩各排 60 条切槽，三条胎肋各有 60 条错开的细斜槽。
+
+MINI Cooper S 的 18 英寸轮圈参考 [2025 年款试车图集](https://www.caranddriver.com/photos/g62347965/2025-mini-cooper-s-test-exterior-gallery/)的[整轮](https://hips.hearstapps.com/hmg-prod/images/2025-mini-cooper-s-hardtop-2-door-119-66f2bf676fb12.jpg)和[前卡钳近照](https://hips.hearstapps.com/hmg-prod/images/2025-mini-cooper-s-hardtop-2-door-120-66f2bf6484577.jpg)。试车配备带 John Cooper Works 标识的轮心和前卡钳。程序绘制五组折角双辐、银色切削边、红圈轮心及双色方格旗字样，保留 Cooper S 的动力设定。折角位置、背面厚度和字形均按照片估计。
 
 MINI Cooper S 的 215/40 R18 89Y ★ 胎纹参考[倍耐力 Cinturato P7](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/cinturato-p7)的[正面](https://tyre24.pirelli.com/dynamic_engine/assets/global/cinturato-P7-front-1505470083073.jpg)和[局部特写](https://tyre24.pirelli.com/staticfolder/Tyre/resources/gfx/v2/product-details/cinturato_P7_base.png)。主沟沟底宽度取 5、8、9、4 毫米。两侧胎肩各有 68 组宽槽与折角细槽，外肩宽槽和外侧主沟之间留有连续胎肋。两款轮胎的沟底宽度、槽数和槽位均为外观估计。图片没有注明车辆配套规格。
 
 Corolla 的 225/40 R18 88V 参考 [SimpleTire 的 Dunlop SP Sport 5000 规格及产品照片](https://simpletire.com/brands/dunlop-tires/sp-sport-5000)。两侧胎肩各 64 组宽窄交错切槽，中央胎肋布置 128 条斜槽。主沟沟底宽度取 5、5.5、5.5、5 毫米，中间两道轻微弯折的主沟简化成直沟。这些尺寸与切槽数量按图片估计，产品照片未注明配套车型。
+
+Fit Sport 轮圈造型参考 [Car and Driver 2018 试车图集](https://www.caranddriver.com/photos/g15198030/2018-honda-fit-first-drive-review-gallery/)的 [HFP 展示车前轮近照](https://hips.hearstapps.com/hmg-prod/amv-prod-cad-assets/wp-content/uploads/2017/08/2018-Honda-Fit-FD-210.jpg)。程序重画十条黑色轮辐、两条红色饰带和银色轮心字样。该车轮胎有 Firestone 品牌字样，轮辐截面与饰带宽度为估算。未确认 HFP 饰带为 2020 年款标配。
 
 2020 Fit Sport 的 185/55 R16 83H 四季胎按车型规格选择 [Firestone FR740](https://simpletire.com/brands/firestone-tires/fr740)，尚未确认该批次的原配品牌。页面给出新胎沟深 9，按美制 9/32 英寸换算为 7.144 毫米。根据胎面图估算四道直沟沟底宽 5.5、4.5、4.5、5.5 毫米，每周 72 组宽窄间隔的横槽，两肩花纹相差半组，另有细长纵槽和交错刀槽。弯折的主沟简化为直沟。
 
@@ -371,7 +384,7 @@ Brembo 同一页面的 Ferrari 499P 段落列明六活塞铝合金卡钳、直�
 
 GT3 RS、GT3 PDK 和 GT3 Touring 的黑色中央锁止件有十二个齿、两级倒角和一道深 0.44 毫米的环槽。截面由 96 个周向采样点组成，在倒角处断开法线。多螺栓轮圈的中心盖采用分段弧面和独立金属饰圈。齿形、槽深和端盖轮廓是程序估算。`node wheel-check.cjs --hubs` 对上述三款车逐轮核对齿数、槽底法向和套环半径，并输出 `wheel-hubs.png`，显示九款车的轮心近景。
 
-AMG ONE 的轮组参考[2022 古德伍德速度节实车](https://commons.wikimedia.org/wiki/File:Mercedes-AMG_One_at_the_2022_Goodwood_Festival_of_Speed.jpg)。银色中锁套内有黑底三叉星，十根石墨灰轮辐内侧带青色饰边。十片碳纤维导流片沿外圈两条支承环排列，在轮缘旁留出狭长开口。Jesko Absolut 采用黑色锁环。两车的十二齿锁环、斜肩座、内套和弧形端盖为外观估算，没有原厂 CAD 数据。专项脚本核对齿数、槽底法向和内套半径。
+AMG ONE 的轮组参考[2022 古德伍德速度节实车](https://commons.wikimedia.org/wiki/File:Mercedes-AMG_One_at_the_2022_Goodwood_Festival_of_Speed.jpg)。银色中锁套内有黑底三叉星，十根石墨灰轮辐内侧带青色饰边。十片碳纤维导流片沿外圈两条支承环排列，在轮缘旁留出狭长开口。中锁齿面及内套用缎面金属材质，粗糙度基值 0.44，保留亮银色星形和外圈。`node wheel-check.cjs --spokes 24 26` 在 ONE 每个车轮上沿十二个方向和四个半径检测缎面覆盖。Jesko Absolut 采用黑色锁环。两车的十二齿锁环、斜肩座、内套和弧形端盖为外观估算，没有原厂 CAD 数据。专项脚本核对齿数、槽底法向和内套半径。
 
 Jesko Absolut 参考[厂商车型页](https://www.koenigsegg.com/model/jesko-absolut)的[侧面照](https://koenigsegg-cdn-g7eehhd6f0ewcaff.z02.azurefd.net/drupal/styles/autox720/azure/2022-04/Koenigsegg%20Jesko%20Absolut%20-%20Side%202_0.JPG)，采用深色五辐轮圈和橙色轮心。前轮露出制动盘，后轮加入五片带编织纹的弧形气动盖。辐宽、盖片曲率、厚度和气门嘴开口均属估算。远景将五片盖面合并为旋转曲面。`node wheel-check.cjs --spokes 26` 核对轮心、五辐、气门嘴缺口、前后轮开口和盖面朝向。
 
@@ -421,7 +434,9 @@ MX-5 选用马自达美国站的 [Club 原装轮圈](https://www.mazdausa.com/co
 
 Chiron 的卡钳外面采用深灰色弧形铸件和浅色 BUGATTI 字样，参考原厂风洞照片。字面与卡钳共享一次绘制，几何间距取 0.22 毫米。[2022 Super Sport 试车规格](https://www.caranddriver.com/reviews/a39979902/2022-bugatti-chiron-super-sport-by-the-numbers/)给出前后 16.5 和 15.7 英寸通风钻孔碳陶盘。按[普通 Chiron 数据](https://www.supercars.net/blog/2016-bugatti-chiron/)取前 420 × 44、后 400 × 33 毫米制动盘。普通款与 [300+](https://www.supercars.net/blog/bugatti-chiron-super-sport/)均列出前八后六活塞。盘厚与活塞数沿用同系资料估计，尚未找到该参数对应普通 Super Sport 的原厂数据。
 
-`node wheel-check.cjs --alloy-gl` 用 WebGL 渲染 AMG ONE、Jesko Absolut、Chiron Super Sport、918 Spyder、Huayra BC、911 GT3 RS、Revuelto、MX-5、M3 Competition 和 Civic Type R 前后轮圈，检查湿润、污泥和碰撞共同引起的像素变化。另测量 Jesko 橙色轮心和前后轮可见面积差异。
+`node wheel-check.cjs --alloy-gl` 用 WebGL 渲染 AMG ONE、Jesko Absolut、Chiron Super Sport、918 Spyder、Huayra BC、911 GT3 RS、Revuelto、MX-5、M3 Competition、Taycan Turbo GT、Civic Type R、Golf GTI、MINI Cooper S 和 Fit Sport 前后轮圈，检查湿润、污泥和碰撞共同引起的像素变化。另测量 Jesko 橙色轮心和前后轮可见面积差异。
+
+`node wheel-check.cjs --electric-wheels` 输出 `wheel-electric-wheels.png`，对比 Taycan Turbo GT 等六款电动车和三款小型燃油车的右前轮。采用游戏轮组，使用独立摄影棚灯光。
 
 `node wheel-check.cjs --performance-wheels` 以统一的独立摄影棚灯光渲染 911 GT3 RS、911 GT3 Touring、911 GT3 PDK、AMG ONE、Jesko Absolut、LaFerrari、Huayra BC、GT-R Nismo 与 SU7 Ultra 的右前轮，输出 `wheel-performance-wheels.png`。该预览复用游戏轮组，不代表赛道内环境光。
 

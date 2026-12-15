@@ -12,11 +12,11 @@ const packs={
 const highSpeedLoss={32:[40,24,0.228],47:[27,14,0.24],49:[28,16,0.046],50:[28,16,0.325]}
 
 const prototypes={
-  6:[4.32e6,200000,200000,true],
-  7:[4.86e6,50000,180000,false],
-  8:[4.32e6,200000,200000,true],
-  9:[4.32e6,200000,200000,true],
-  10:[2e6,170000,170000,true]
+  6:[4.32e6,200000,200000,true,500000],
+  7:[4.86e6,50000,180000,false,500000],
+  8:[4.32e6,200000,200000,true,500000],
+  9:[4.32e6,200000,200000,true,500000],
+  10:[600000,170000,170000,true,null,410000]
 }
 
 const roadHybrids={
@@ -29,15 +29,15 @@ const roadHybrids={
   40:{capacity:3.9*3.6e6,enginePeak:500*735.5-100000,front:50000,rear:50000,recovery:90000,motors:1,shared:true,torque:180,reduction:9}
 }
 
-export function powerStorage(car){
+export function powerStorage(car,trackId){
   const prototype=prototypes[car.id],road=roadHybrids[car.id]
   const formula=[1,2,4].includes(car.id)
   if(prototype||road||formula){
-    const [capacity,peak,recovery,frontMotor]=prototype??(road?[road.capacity,road.front+road.rear,road.recovery,false]:[4e6,120000,120000,false])
+    const [capacity,peak,recovery,frontMotor,raceLimit,enginePeak]=prototype??(road?[road.capacity,road.front+road.rear,road.recovery,false]:[4e6,120000,120000,false,null,car.hp*735.5-120000])
     const motors=road?.motors??1
     const baseSpeed=road?.shared?peak*car.wheels[0][2]/(road.torque*road.reduction):19
-    return {type:'ERS',prototype:!!prototype,frontMotor,road,capacity,soc:prototype?0.78:0.95,temperature:39,derate:1,motors,peak,recovery,baseSpeed,
-      lapUseLimit:formula?4e6:Infinity,lapRegenLimit:formula?2e6:Infinity,
+    return {type:'ERS',prototype:!!prototype,frontMotor,raceLimit,enginePeak,road,capacity,soc:prototype?0.78:0.95,temperature:39,derate:1,motors,peak,recovery,baseSpeed,
+      crankTorque:formula?200:null,lapUseLimit:formula?4e6:car.id===10&&trackId==='FR'?2e6:Infinity,lapRegenLimit:formula?2e6:Infinity,
       lapUsed:0,lapRecovered:0,driveKW:0,regenKW:0,motorTorque:Array(motors).fill(0),share:0,coast:0}
   }
   if(!packs[car.id])return null
@@ -76,8 +76,8 @@ function motorBaseSpeed(sim,front){
     if(road.frontRatio)return road.frontRpm*Math.PI/30*car.wheels[0][2]/road.frontRatio
     return road.front*road.disconnect/(road.frontTorque*road.frontRpm*Math.PI/30*3.6)
   }
-  if(!road?.rearTorque&&!road?.rearRpm)return energy.baseSpeed
-  const rated=road.rearRpm??road.rear*30/(road.rearTorque*Math.PI)
+  if(!energy.crankTorque&&!road?.rearTorque&&!road?.rearRpm)return energy.baseSpeed
+  const rated=energy.crankTorque?energy.peak*30/(energy.crankTorque*Math.PI):road.rearRpm??road.rear*30/(road.rearTorque*Math.PI)
   return rated*sim.setup.gears[sim.gear-1]*car.limit/(car.rpm*3.6)
 }
 
@@ -150,21 +150,25 @@ export function hybridDemand(sim,dt,throttle,force,frontFraction,driveInput,reve
   }
   if(energy.road)return roadDemand(sim,dt,force,driveInput*throttle**2)
   const deployment=clamp((speed-14)/15)*clamp((throttle-0.36)/0.53)*(sim.shift?0:1)
-  const combustion=force*(1-energy.peak/(car.hp*735.5))
   const available=Math.min(energy.capacity*energy.soc,Math.max(0,energy.lapUseLimit-energy.lapUsed))
-  const budget=Math.min(energy.peak*deployment*thermal,available*0.93/Math.max(dt,1e-6))
+  const torquePower=energy.crankTorque?energy.peak*Math.abs(speed)/motorBaseSpeed(sim,false):Infinity
+  const budget=Math.min(energy.peak*deployment*thermal,torquePower,available*0.93/Math.max(dt,1e-6))
   energy.motorBudget=budget*0.947
   const limit=budget*0.947/Math.max(1,speed)
+  const ceiling=energy.raceLimit??energy.enginePeak
+  if(speed>0)force=Math.min(force,ceiling*sim.setup.efficiency/speed)
   if(energy.prototype){
-    const request=energy.frontMotor?force*frontFraction:force-combustion
+    const frontDemand=energy.enginePeak?frontFraction/(1-frontFraction):frontFraction
+    const request=force*(energy.frontMotor?frontDemand:energy.peak/energy.raceLimit)
     const boost=Math.min(request,limit)*clamp(energy.soc/0.07)
+    if(energy.enginePeak)force+=boost
     energy.share=force>0?boost/force:0
     energy.frontSplit=energy.frontMotor?energy.share:0
     return force
   }
-  const boost=Math.min(force-combustion,limit)
-  energy.share=boost/(combustion+boost||1)
-  return combustion+boost
+  const boost=Math.min(force*energy.peak/energy.enginePeak*0.947/sim.setup.efficiency,limit)
+  energy.share=boost/(force+boost||1)
+  return force+boost
 }
 
 function boostPower(sim,dt,throttle){

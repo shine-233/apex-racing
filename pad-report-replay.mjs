@@ -111,7 +111,7 @@ function decode(report){
   const times=report.trace?.offsetMs
   requireData(Array.isArray(times)&&times.length>0&&times.length<=2048,'无有效采样时间。')
   for(const [sample,time] of times.entries())requireData(within(time,-2000,0)&&(!sample||time>=times[sample-1]),'采样时间超出两秒窗口或顺序颠倒。')
-  const primary=device(0),pedals=report.pedals==null?null:device(1),channels=[]
+  const primary=device(0),pedals=report.pedals==null?null:device(1),channels=[],absent=[]
   primary.pressed=report.pressed
   if(pedals)pedals.pressed=report.pedals.pressed
   const pedalsDisconnected=report.pedalsDisconnected===true
@@ -122,7 +122,11 @@ function decode(report){
     const paired=!!pedals&&pedal
     const source=paired?report.pedals:report,trace=paired?source:source.trace
     const input=source.inputs?.[field],code=source.bindings?.[field]
-    if(!input||['unassigned','unavailable'].includes(input.status))continue
+    if(!input)continue
+    if(['unassigned','unavailable'].includes(input.status)){
+      absent.push({field,paired,status:input.status})
+      continue
+    }
     const steer=field==='steer',hand=field==='hand'
     const pattern=steer?/^[ai]\d{1,16}$/:hand?/^[pnfr]\d{1,16}$/:/^[bpnfr]\d{1,16}$/
     requireData(typeof code==='string'&&pattern.test(code)&&Number.isSafeInteger(Number(code.slice(1))),`${field} 映射无效。`)
@@ -167,7 +171,7 @@ function decode(report){
   requireData(channels.length||turnKeys||drs||paddles||handSwitch,pedalsDisconnected?'分体踏板已断开，没有其他可重放曲线。请重新配对后导出报告。':'报告没有可重放的驾驶曲线。')
   if(!primary.sources.size)primary.axes.push(0)
   const pads=pedals?.sources.size?[primary,pedals]:[primary]
-  return {times,channels,car,pads,pedalsDisconnected,turnKeys,drs,paddles,handSwitch}
+  return {times,channels,absent,car,pads,pedalsDisconnected,turnKeys,drs,paddles,handSwitch}
 }
 
 function setSample(pads,sample){
@@ -190,7 +194,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
   if(steps)nodes.hud={hidden:false}
   const environment={document:{hidden:false,getElementById:id=>nodes[id]??null},performance:{now:()=>now},navigator:{getGamepads:()=>pads},localStorage:{getItem:key=>storage.get(key)??null}}
   const originals=new Map()
-  const summary={start:'fresh-connection',frames:times.length,spanMs:times.at(-1)-times[0],splitPedals:pads.length===2,channels:{}}
+  const summary={start:'fresh-connection',frames:times.length,spanMs:times.at(-1)-times[0],channels:{}}
   if(car)summary.steering={wheelTravel:pads[0].profile.wheelTravel,vehicleTravel:steeringTravel(car),clippedFrames:0}
   if(turns)summary.turnKeys={left:0,right:0,simultaneous:0,invalid:0,blocked:0}
   if(drs)summary.drs={requested:0,blocked:0,invalid:0,held:0}
@@ -404,6 +408,12 @@ function playerAdvice(summary,decoded,vibration){
   const {pads,turnKeys}=decoded
   const names={steer:'转向',throttle:'油门',brake:'刹车',hand:'手刹'}
   const tips=[]
+  for(const {field,paired,status} of decoded.absent){
+    if(field==='steer'&&turnKeys&&status==='unassigned')continue
+    const source=paired?'分体踏板':'主手柄'
+    const reason=status==='unassigned'?'未分配，请在手柄设置中选择输入。':'通道缺失，请核对当前设备的按键和轴编号。'
+    tips.push(`${source}的${names[field]}${reason}`)
+  }
   const signalWarnings=new Set()
   for(const pad of turnKeys?[...pads,turnKeys.buttons]:pads){
     for(const [original,source] of pad.sources){
@@ -480,10 +490,16 @@ function playerAdvice(summary,decoded,vibration){
       inputs.set(key,group)
       const expo=profile[field+'Expo']
       if(!(expo>1)||!summary.channels[field].zeroed)continue
-      const residual=summary.timeline.map(row=>row[field]).find(({expected,actual})=>actual===0&&expected>1e-7&&expected<0.03&&expected**(1/expo)>=0.03)
-      if(!residual)continue
-      const linear=Number((100*residual.expected**(1/expo)).toFixed(2))
-      tips.push(`${names[field]}曲线输出低于 3% 时，按报告指数反推的曲线前行程仍有 ${linear}%。请校准松开位置，确认曲线前后的行程均低于 3%。`)
+      const channel=decoded.channels.find(entry=>entry.profile===profile&&entry.field===field)
+      if(!channel)continue
+      const residual=channel.raw.find((raw,index)=>{
+        const {expected,actual}=summary.timeline[index][field]
+        return actual===0&&expected>1e-7&&expected<0.03&&calibratedInput(profile,field,raw,true)>=0.03&&
+          Math.abs(calibratedInput(profile,field,raw)-expected)<=1e-7
+      })
+      if(residual===undefined)continue
+      const linear=Number((100*calibratedInput(profile,field,residual,true)).toFixed(2))
+      tips.push(`${names[field]}曲线输出低于 3% 时，按原始读数和校准范围计算的曲线前行程仍有 ${linear}%。请校准松开位置，确认曲线前后的行程均低于 3%。`)
     }
     for(const [key,group] of inputs){
       if(group.length<2||!group.some(field=>summary.channels[field]?.zeroed))continue
@@ -519,6 +535,7 @@ async function replay(report,{detail=false,advice=false,steps=false}={}){
   const mixed=!!turnKeys&&channels.some(({field})=>field==='steer')
   const digital=turnKeys&&await run({times,channels:[],pads:[turnKeys.buttons],turns:turnKeys.turns,pedalsDisconnected},detail||advice||mixed)
   const summary=channels.length||decoded.drs||decoded.paddles||decoded.handSwitch?await run(decoded,detail||advice||mixed):digital
+  summary.splitPedals=!pedalsDisconnected&&(decoded.pads.length===2||decoded.absent.some(input=>input.paired))
   const intervals=times.slice(1).map((time,index)=>time-times[index])
   const interruptions=report.timing?.interruptions
   summary.timing={duplicates:intervals.filter(interval=>interval===0).length,longGaps:intervals.filter(interval=>interval>250).length,

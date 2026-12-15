@@ -33,16 +33,45 @@ const crestCrowns=[
   [561,774,43],[575,579,36],[605,504,38],[629,409,36],[650,343,44],
   [137,801,35],[269,799,27],[186,766,37],[278,671,18],[337,678,20],
   [330,651,26],[335,618,17],[283,612,30],[224,604,32],[212,582,25],
-  [245,565,29],[292,550,34]
+  [245,565,29],[292,550,34],
+  [371,270,26],[397,292,34],[418,311,33],[447,293,29],[424,272,35],
+  [460,262,27],[481,250,29],[452,226,32],[427,215,33],[391,225,18],
+  [375,203,18],[491,206,32],[519,223,37],[537,240,32],[553,220,32],
+  [527,174,32],[498,161,40],[467,151,35],[436,128,26],[414,112,26],
+  [383,119,17],[410,86,23],[462,101,39]
 ]
-export function crestOaks(path){
-  const origin=path.get(Math.round(2465/path.step)),angle=216.326221*Math.PI/180
+const crestClearing=[[80,891],[412,891],[405,670],[452,475],[136,475]]
+const bowlClearing=[[326,55],[471,55],[560,164],[567,275],[530,379],[397,392],[315,350]]
+const sixthClearing=[[72,24],[340,0],[586,0],[576,206],[455,441],[196,471],[112,362],[60,196]]
+const sixthCrowns=[
+  [363,349,25],[384,311,31],[340,390,32],[275,412,18],[255,382,23],
+  [226,363,30],[248,351,25],[260,306,35],[295,300,29],[238,276,30],
+  [282,270,18],[283,230,24],[271,174,28],[229,239,24],[193,218,21],
+  [182,271,24],[159,296,22],[140,324,29],[199,301,21],[170,157,32],
+  [204,194,23],[297,91,22],[345,95,30],[399,58,29],[429,190,38],
+  [410,197,25],[454,168,28],[473,145,28],[455,106,18],[413,33,26],
+  [349,48,27],[313,112,21],[260,41,22],[250,72,23],[204,119,25]
+]
+function aerialProjection(path,station){
+  const origin=path.get(Math.round(station/path.step)),angle=216.326221*Math.PI/180
   const cosine=Math.cos(angle),sine=Math.sin(angle)
-  return crestCrowns.map(([column,row,pixels],index)=>{
-    const east=origin.x+((column-448)*cosine+(row-448)*sine)/2.5
-    const south=origin.z+((row-448)*cosine-(column-448)*sine)/2.5
+  return (column,row)=>[
+    origin.x+((column-448)*cosine+(row-448)*sine)/2.5,
+    origin.z+((row-448)*cosine-(column-448)*sine)/2.5
+  ]
+}
+export function crestOaks(path){
+  return aerialOaks(path,crestCrowns,2465,2290,2660)
+}
+export function sixthOaks(path){
+  return aerialOaks(path,sixthCrowns,1950,1730,2210)
+}
+function aerialOaks(path,crowns,center,start,end){
+  const project=aerialProjection(path,center)
+  return crowns.map(([column,row,pixels],index)=>{
+    const [east,south]=project(column,row)
     let nearest=Infinity,station,offset,point
-    for(let sample=Math.round(2290/path.step);sample<=Math.round(2480/path.step);sample++){
+    for(let sample=Math.round(start/path.step);sample<=Math.round(end/path.step);sample++){
       const section=path.get(sample),across=east-section.x,along=south-section.z
       const distance=across*across+along*along
       if(distance>=nearest)continue
@@ -55,6 +84,25 @@ export function crestOaks(path){
   })
 }
 const tenthClearing=[[-365,231],[-357,301],[-332,362],[-206,358],[-102,309],[-83,223],[-99,97],[-318,102],[-350,155]]
+function aerialClearing(path,station,outline){
+  const project=aerialProjection(path,station)
+  const boundary=outline.map(([column,row])=>project(column,row))
+  const across=boundary.map(([east])=>east),along=boundary.map(([,south])=>south)
+  const left=Math.min(...across)-32,right=Math.max(...across)+32
+  const top=Math.min(...along)-32,bottom=Math.max(...along)+32
+  return (east,south)=>east>left&&east<right&&south>top&&south<bottom?clearingGap(boundary,east,south):Infinity
+}
+function clearingGap(boundary,east,south){
+  let inside=false,distance=Infinity
+  for(let index=0;index<boundary.length;index++){
+    const [start,top]=boundary[index],[end,bottom]=boundary[(index+1)%boundary.length]
+    const across=end-start,along=bottom-top
+    if((top>south)!==(bottom>south)&&east<start+(south-top)*across/along)inside=!inside
+    const ratio=T.MathUtils.clamp(((east-start)*across+(south-top)*along)/(across**2+along**2),0,1)
+    distance=Math.min(distance,Math.hypot(east-start-ratio*across,south-top-ratio*along))
+  }
+  return inside?-distance:distance
+}
 let atlas
 let atlasUsers=0
 
@@ -107,21 +155,19 @@ export function woodlandClearance(path){
   const turnIn=heel.length?path.get(Math.round(glenTurnIn.station/path.step)):null
   const turnOffset=turnIn?turnIn.width+5.52-railInset(turnIn,1)+glenTurnIn.edge:0
   let oakView=false,tenthView=false
+  const aerialViews=[]
   function meadow(east,south){
     if(tenthView&&east> -440&&east< -8&&south>22&&south<437){
-      let inside=false,distance=Infinity
-      for(let index=0;index<tenthClearing.length;index++){
-        const [start,top]=tenthClearing[index],[end,bottom]=tenthClearing[(index+1)%tenthClearing.length]
-        const across=end-start,along=bottom-top
-        if((top>south)!==(bottom>south)&&east<start+(south-top)*across/along)inside=!inside
-        const ratio=T.MathUtils.clamp(((east-start)*across+(south-top)*along)/(across**2+along**2),0,1)
-        distance=Math.min(distance,Math.hypot(east-start-ratio*across,south-top-ratio*along))
-      }
-      return inside?-distance:distance
+      return clearingGap(tenthClearing,east,south)
     }
-    if(oakView&&east> -691&&east< -487&&south>147&&south<307){
-      const north=Math.max(193,252-.87*(east+654))
-      return Math.max(-656-east,east+537,north-south,south-264)
+    if(oakView){
+      let gap=Infinity
+      for(const view of aerialViews)gap=Math.min(gap,view(east,south))
+      if(east> -691&&east< -487&&south>147&&south<307){
+        const north=Math.max(193,252-.87*(east+654))
+        return Math.min(gap,Math.max(-656-east,east+537,north-south,south-264))
+      }
+      return gap
     }
     if(park){
       const zones=clearings.get(key(east,south))
@@ -207,6 +253,9 @@ export function woodlandClearance(path){
   if(track.id==='US9'){
     clearance.meadow=meadow
     clearance.reserveOaks=()=>{oakView=true}
+    clearance.reserveGroves=()=>{
+      aerialViews.push(aerialClearing(path,1950,sixthClearing),aerialClearing(path,2465,crestClearing),aerialClearing(path,2465,bowlClearing))
+    }
     clearance.reserveTenth=()=>{tenthView=true}
   }
   if(park)clearance.reserve=reserve

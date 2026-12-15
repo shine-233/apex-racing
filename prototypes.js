@@ -190,7 +190,7 @@ export function prototypes(config){
     Object.assign(glass,{transparent:true,depthWrite:false,forceSinglePass:true,opacity:period?0.334:0.392,metalness:0.331,roughness:0.089})
     glass.color.set(period?0x284349:0x1d3241)
     prototypeCabin({config,parent,tools,center,roof,period,id,cabinHeight,cowl,firewall,header,windshield,corner,black,silver,stripe,pearl})
-    windscreenArms(parent,car,roof,windshield,header)
+    windscreenArms(parent,car,roof,windshield,header,0,corner)
     const number=raceNumbers[id-6]
     const plate=(along,ratio,lift=0)=>{
       const depth=front+0.602+(0.5-ratio)*(period?0.343:0.401)

@@ -1,4 +1,4 @@
-import {coachTools,at,steel,mix,ease,wave,hump,blend,aperture,hingedWing,mirrorMount,windscreenArms} from './coachkit.js'
+import {coachTools,at,steel,mix,ease,wave,hump,blend,aperture,hingedWing,wingShell,mirrorMount,windscreenArms,roofSamples,lampHousing,lampGlass} from './coachkit.js'
 
 const sections=[
   [-2.18,0.906,0.394,0.364,0.012,0.341],[-2.113,0.926,0.418,0.424,0.049,0.295],
@@ -26,6 +26,7 @@ export function valkyrie(config){
   const {parent,paint,black,glass,red,white,silver,car,radius,low}=config
   const {carbon,lens,grate,inlet,grid,trim,line,oval,block,border,outlet,path,steering,lights,headlamp}=coachTools(config)
   const acid=steel(0xd8d939,0.378,0.228),titanium=steel(0xa28b62,0.64,0.261),ruby=steel(0x7c0513,0.51,0.176)
+  const clear=low?null:lampGlass(0xe3eff9,.125),garnet=low?null:lampGlass(0xba1531,.138)
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>2.5)
   if(chassis){chassis.scale.set(0.198,0.883,0.614);chassis.position.y=0.132}
   const nose=sections[0][0],tail=sections.at(-1)[0],axle=car.base/2
@@ -125,7 +126,10 @@ export function valkyrie(config){
   grid(inlet,36,5,(along,ratio)=>{const point=scoop(along,0);point[1]-=0.059*ratio;return point})
   trim(carbon,0.008,along=>scoop(along,0),31)
   const windscreen=(side,depth,ratio,lift=0)=>bubble(side,depth-(low?0:0.216*ratio*(depth+1.254)/0.727),ratio,lift)
-  if(!low)windscreenArms(parent,car,windscreen,-1.254,-0.527)
+  if(!low){
+    windscreenArms(parent,car,windscreen,-1.254,-0.527)
+    parent.userData.bonnet.roofPoints=roofSamples((side,along,across)=>bubble(side,mix(-.527,.376,along)-.216*(1-along)*across,across))
+  }
   const wing=(along,ratio,under=0)=>{
     const across=along*2-1
     return [across*0.716,0.821-0.074*across**2+0.063*ratio-0.019*wave(ratio)-under*(0.008+0.028*wave(ratio)),1.941+0.239*ratio-0.049*across**2]
@@ -133,10 +137,9 @@ export function valkyrie(config){
   const pivot=wing(0.966,0.693)
   const moving=hingedWing(config,{line,oval,carbon,grate},pivot,0.197,[0.65,0.658,2.063],wing(0.947,0.322,1))
   moving(()=>{
+    wingShell(grid,carbon,'pivot-foil',64,19,wing)
+    trim(grate,.0027,along=>wing(along,1,.5),57)
     for(const edge of [0,1]){
-      grid(carbon,64,13,(along,ratio)=>wing(along,ratio,edge))
-      trim(carbon,0.008,along=>wing(along,edge),57)
-      grid(carbon,21,3,(along,ratio)=>wing(edge,along,ratio))
       oval(grate,wing(edge?0.966:0.034,0.693),[0.022,0.013,0.014])
     }
   })
@@ -244,19 +247,23 @@ export function valkyrie(config){
       return sheet(side,-1.995+0.109*south+0.046*across,0.844+0.107*across,0.008+0.014*(1-reach**2)+lift)
     }
     grid(lens,45,13,lamp);trim(carbon,0.008,around=>lamp(around,1),45)
+    if(!low){
+      const cover=(around,ratio)=>lamp(around,ratio,.004+.025*ease((1-ratio)/.21))
+      lampHousing({grid,trim,carbon},'valkyrie-head',78,22,clear,cover,(around,ratio)=>lamp(around,ratio,-.022),{round:true,frame:grate,bead:.0018})
+    }
     trim(titanium,0.005,around=>lamp(0.061+0.417*around,0.812,0.004),22)
     for(const offset of [-0.397,0.397]){
       headlamp((around,ratio,lift=0)=>{
         const across=offset+0.286*ratio*Math.cos(around*2*Math.PI),depth=0.277*ratio*Math.sin(around*2*Math.PI)
         return lamp(Math.atan2(depth,across)/(Math.PI*2),Math.hypot(across,depth),0.004+lift)
-      },white)
+      },white,false,low?0:.008)
     }
     trim(white,0.005,around=>lamp(0.559+0.313*around,0.73,0.006),21)
     const front=(along,ratio)=>{
       const point=sheet(side,nose,along)
       point[1]-=ratio*(0.035+0.157*along**14);point[2]+=ratio*0.087;return point
     }
-    grid(paint,51,8,front);trim(paint,0.009,along=>front(along,0),46)
+    grid(paint,51,8,front).userData.frontPanel=true;trim(paint,0.009,along=>front(along,0),46)
     grid(inlet,42,7,(along,ratio)=>blend(front(along,1),[side*along*0.864,0.127,-1.914],ratio))
     trim(acid,0.004,along=>splitter(0.5+side*(0.363+0.137*along),0),24)
     line(acid,0.006,[side*0.195,0.139,-2.201],[side*0.674,0.125,-2.133])
@@ -297,13 +304,26 @@ export function valkyrie(config){
       const point=diffuser(around,1)
       point[0]+=side*(0.012-0.075*around)*ratio;point[1]-=(0.052+0.028*wave(around))*ratio;point[2]-=0.113*ratio;return point
     })
-    const light=(along,ratio)=>[side*(0.636+0.239*along),0.566+0.138*ratio-0.02*along**3,2.123-0.085*along**3]
-    grid(inlet,21,10,light);border(carbon,0.016,light)
+    const light=(along,ratio,push=0)=>[side*(.636+.239*along),.566+.138*ratio-.02*along**3,2.123-.085*along**3+push]
+    grid(inlet,32,15,light);border(carbon,.013,light)
+    const tray=(along,ratio)=>light(along*1.067-.033,ratio*1.12-.06,-.031)
+    grid(carbon,42,18,tray).userData.rearPanel=true
+    if(!low){
+      const cover=(along,ratio)=>light(along,ratio,.019+.005*wave(along)*wave(ratio))
+      lampHousing({grid,trim,carbon},'valkyrie-tail',42,21,garnet,cover,(along,ratio)=>light(along,ratio,-.037),{frame:grate,bead:.002})
+    }
     trim(ruby,0.013,along=>light(along,0.954),24)
     for(let row=0;row<3;row++)for(let col=0;col<3;col++){
-      const led=along=>light(0.037+col*0.327+along*0.203,0.151+0.186*row)
-      trim(ruby,0.012,led,9)
-      trim(red,0.005,along=>{const point=led(along);point[2]+=0.011;return point},9)
+      const led=(along,offset=0,push=0)=>light(.054+col*.327+along*.213,.165+.216*row+offset,push)
+      if(!low){
+        const channel=(along,ratio,reach)=>led(along,(ratio-.5)*.144,.011-.014*reach)
+        for(const edge of [0,1]){
+          grid(carbon,11,3,(along,reach)=>channel(along,edge,reach))
+          grid(grate,5,3,(ratio,reach)=>channel(edge,ratio,reach))
+        }
+      }
+      trim(ruby,.009,along=>led(along,0,.002),9)
+      trim(red,.005,along=>led(along,0,.012),9).name='valkyrie-led'
     }
     const rear=(along,ratio)=>{
       const point=blend(sheet(side,tail,along),[side*along*0.866,0.503+0.182*along**4,2.063-0.05*along],ratio)
@@ -311,6 +331,9 @@ export function valkyrie(config){
       return point
     }
     grid(carbon,46,11,rear)
+    grid(carbon,42,7,(along,reach)=>blend(tray(along,1),rear(.685+.299*along,.297),reach))
+    grid(carbon,42,7,(along,reach)=>blend(tray(along,0),rear(.704+.286*along,.842),reach))
+    for(const edge of [0,1])grid(carbon,18,7,(ratio,reach)=>blend(tray(edge,ratio),rear(mix(.704+.286*edge,.685+.299*edge,ratio),mix(.842,.297,ratio)),reach))
     line(carbon,0.019,[side*0.644,0.61,2.063],wing(side>0?0.966:0.034,0.693))
     outlet([side*0.078,0.664,2.228],0.068,0.062,titanium)
     line(carbon,0.061,[side*0.092,0.639,2.156],[side*0.18,0.598,1.769])

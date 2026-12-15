@@ -3511,7 +3511,8 @@ function hills(scene,path,settings,noise,group){
       sea.material.addEventListener('dispose',()=>field.dispose())
       terrainField={field,shoreline,wetland:!!ponds,projection:new T.Vector4(basin.left-basin.spacing*.5,basin.top-basin.spacing*.5,1/(basin.spacing*basin.width),1/(basin.spacing*basin.height))}
     }
-    const crossFlow=settings.quality>0.8?crossRipples(sea.material,district,!!harborSite.shoals,settings.wet,landmark,terrainField,monaco):null
+    const swell=monaco||track.id==='SG'||track.id==='AE'
+    const crossFlow=settings.quality>0.8?crossRipples(sea.material,district,!!harborSite.shoals,settings.wet,landmark,terrainField,swell):null
     scene.add(sea)
     const wind=Math.max(.01,Math.hypot(rainfallWind.east,rainfallWind.south))
     const windEast=rainfallWind.east/wind,windSouth=rainfallWind.south/wind
@@ -4677,13 +4678,13 @@ function shoreBreak(shader){
     #include <opaque_fragment>`)
 }
 
-function waterDrops(monaco){
+function waterDrops(swell){
   const drops=coords=>`{
     vec2 rainCoords=${coords};
-    ${monaco?'rainCoords+=.23*sin(rainCoords.yx*vec2(.54,.81)+vec2(.47,-.22));':''}
+    ${swell?'rainCoords+=.23*sin(rainCoords.yx*vec2(.54,.81)+vec2(.47,-.22));':''}
     vec2 rainDx=dFdx(rainCoords),rainDy=dFdy(rainCoords);
     vec2 rainFootprint=abs(rainDx)+abs(rainDy);
-    float detail=1.-smoothstep(${monaco?'.018,.096':'.061,.36'},max(rainFootprint.x,rainFootprint.y));
+    float detail=1.-smoothstep(${swell?'.018,.096':'.061,.36'},max(rainFootprint.x,rainFootprint.y));
     if(detail>.002){
       vec2 cell=floor(rainCoords);
       vec3 seed=fract(cell.xyx*vec3(.1031,.11369,.13787));
@@ -4691,17 +4692,17 @@ function waterDrops(monaco){
       vec3 phase=fract((seed.xxy+seed.yzz)*seed.zyx);
       float cycle=harborDrift.z*(1.32+.68*phase.x)+phase.z;
       float age=fract(cycle);
-      vec2 center=${monaco?'.245+.51':'.34+.32'}*fract(phase.xy+floor(cycle)*vec2(.61803,.41421));
+      vec2 center=${swell?'.245+.51':'.34+.32'}*fract(phase.xy+floor(cycle)*vec2(.61803,.41421));
       vec2 offset=fract(rainCoords)-center;
       vec2 windDrift=vec2(${rainfallWind.east.toFixed(5)},${rainfallWind.south.toFixed(5)})*age*.029;
       float radius=length(offset-windDrift);
-      float shift=radius-age*${monaco?'(.139+.074*phase.y)':'.285'};
+      float shift=radius-age*${swell?'(.139+.074*phase.y)':'.285'};
       float strength=smoothstep(0.,.12,age)*(1.-smoothstep(.44,1.,age));
       float envelope=1.-smoothstep(.013,.079,abs(shift));
       float inner=1.-smoothstep(.014,.052,abs(shift+.078));
       float ring=cos(shift*94.)*envelope+cos((shift+.078)*86.)*inner*.43*smoothstep(.27,.48,age);
       float drop=ring*strength*.0031*detail;
-      ${monaco?`float intensity=fract(phase.y*11.63+.618*floor(cycle));
+      ${swell?`float intensity=fract(phase.y*11.63+.618*floor(cycle));
       vec2 radialDir=(offset-windDrift)/max(.001,radius);
       float radialPixel=length(vec2(dot(radialDir,rainDx),dot(radialDir,rainDy)));
       float resolved=1.-smoothstep(.012,.044,radialPixel);
@@ -4711,7 +4712,7 @@ function waterDrops(monaco){
   }`
   return `
     float ringHeight=0.;
-    ${monaco?drops('mat2(1.39,.94,-.94,1.39)*harborPosition')+drops('mat2(.39,-1.23,1.23,.39)*harborPosition+vec2(37.36,-17.12)'):drops('harborPosition*1.63')}
+    ${swell?drops('mat2(1.39,.94,-.94,1.39)*harborPosition')+drops('mat2(.39,-1.23,1.23,.39)*harborPosition+vec2(37.36,-17.12)'):drops('harborPosition*1.63')}
     crossHeight+=ringHeight;`
 }
 
@@ -4755,26 +4756,26 @@ function harborSwell(shader,wet){
     #include <opaque_fragment>`)
 }
 
-function crossRipples(material,district,surf,wet,landmark,terrainField,monaco){
+function crossRipples(material,district,surf,wet,landmark,terrainField,swell){
   const drift=new T.Vector3()
-  material.customProgramCacheKey=()=>`harbor-cross-flow-${district}-${surf}-${!!wet}-${!!terrainField?.wetland}-${monaco}`
+  material.customProgramCacheKey=()=>`harbor-cross-flow-${district}-${surf}-${!!wet}-${!!terrainField?.wetland}-${swell}`
   material.onBeforeCompile=shader=>{
     shader.uniforms.harborDrift={value:drift}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       varying vec2 crossFlowUv;
       uniform vec3 harborDrift;
-      ${wet||monaco?'varying vec2 harborPosition;':''}`).replace('#include <uv_vertex>',`#include <uv_vertex>
-      ${wet||monaco?'harborPosition=position.xz;':''}
+      ${wet||swell?'varying vec2 harborPosition;':''}`).replace('#include <uv_vertex>',`#include <uv_vertex>
+      ${wet||swell?'harborPosition=position.xz;':''}
       crossFlowUv=mat2(1.63,1.28,-1.28,1.63)*uv+harborDrift.xy;`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       uniform vec3 harborDrift;
-      ${wet||monaco?'varying vec2 harborPosition;':''}
+      ${wet||swell?'varying vec2 harborPosition;':''}
       varying vec2 crossFlowUv;`).replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
       float crossHeight=texture2D(bumpMap,crossFlowUv).r*bumpScale*.56;
-      ${wet?waterDrops(monaco):''}
+      ${wet?waterDrops(swell):''}
       vec2 crossSlope=vec2(dFdx(crossHeight),dFdy(crossHeight));
       normal=perturbNormalArb(-vViewPosition,normal,crossSlope,faceDirection);`)
-    if(monaco)harborSwell(shader,wet)
+    if(swell)harborSwell(shader,wet)
     if(district)shoreReflection(shader,district,landmark,terrainField,wet)
     if(surf)shoreBreak(shader)
   }

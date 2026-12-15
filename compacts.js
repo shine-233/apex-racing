@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,blend,roadDuct,coupeWing,wingEndplate,lampHousing,lampGlass,coveredProjector,diffuserBlade,wrappedTail,roofSpoiler} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,blend,roadDuct,coupeWing,wingEndplate,lampHousing,lampGlass,coveredProjector,diffuserBlade,wrappedTail,roofSpoiler,serviceCover} from './coachkit.js'
 
 const civic={
   body:[
@@ -37,6 +37,21 @@ const corolla={
   floor:0.143,front:0.183,back:0.125
 }
 
+function lowerGrille(kit,mesh,profile,levels,finish,frame,low){
+  const {grid,carbon,grate}=kit
+  const small=levels.length===2
+  const mouth=roadDuct(kit,mesh,profile,small?44:56,small?12:24,small?.018:.023,.019,small?.091:.048,frame,carbon)
+  for(const level of levels){
+    const slat=(along,across,reach)=>{
+      const rise=(small?.055:.019)*((across*2-1)*(.65+.35*reach)+.42*(1-reach))
+      return mouth(along,level+rise,.11+.84*reach)
+    }
+    grid(finish,40,4,(along,across)=>slat(along,across,1)).name='compact-grille-slat'
+    if(low)continue
+    for(const edge of [0,1])grid(edge?grate:carbon,40,4,(along,reach)=>slat(along,edge,reach)).name='compact-grille-edge'
+  }
+}
+
 export function compact(config){
   const {car,paint,glass,black,silver,red,white}=config
   const sport=car.id===55,city=car.id===58,spec=sport?civic:city?fit:corolla
@@ -63,6 +78,11 @@ export function compact(config){
   const clear=config.low?null:lampGlass(0xceedfd,.139),garnet=config.low?null:lampGlass(0xb82337,.18)
   const {roof,pillar,doorJoints}=cabin(spec.roof,[[spec.roof[0][0],front,black],[front,header,glass],[header,header+0.034,black],[header+0.034,rear,paint],[rear,rear+0.032,black],[rear+0.032,base,glass],[base,spec.roof.at(-1)[0],paint]],depth=>0.211*hump((depth-front)*2.543)-(city?0.086:0.119)*hump((depth-base+0.211)*2.353),depth=>0.889-(city?0.016:0.105)*ease((depth-1.139)/0.68),0.052)
   interior.fit(kit,roof,pillar)
+  if(!config.low){
+    if(sport)serviceCover(kit,paint,-1,1.624,.857,.097,.067,.452,-.004)
+    else if(city)serviceCover(kit,paint,-1,1.477,.821,.079,.077,.986)
+    else serviceCover(kit,paint,-1,1.677,.834,.09,.068,.502,-.006)
+  }
   const mesh=config.low?inlet:honeycomb(sport?38:61)
   const plate=(along,ratio)=>[0.431*(along-0.5),(sport?0.446:0.584)+0.129*ratio,tail+(sport?0.043:0.007)-0.01*ratio]
   kit.showPlate(plate,smoke,0.009)
@@ -101,7 +121,7 @@ export function compact(config){
     grid(carbon,26,32,(along,across)=>underside(center(across,0),along))
     for(const side of [-1,1]){
       const fascia=(across,ratio)=>diffuser(side*mix(divider,1,across),ratio)
-      grid(carbon,32,13,fascia).name='civic-diffuser-face'
+      grid(carbon,32,13,fascia).name='road-diffuser-face'
       const tray=(along,across)=>underside(fascia(across,0),along)
       const floor=grid(carbon,26,32,tray)
       floor.name='diffuser-floor'
@@ -123,8 +143,7 @@ export function compact(config){
     for(const offset of [-.175,0,.175])outlet(face(1,offset,.236,.084),offset?.058:.07,offset?.058:.07,silver,null,.162)
   }else if(city){
     const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.572+0.044*wave(ratio)),0.219+0.144*ratio,0.01+push)
-    duct(grille,27,6,black,0.01)
-    for(const level of [0.271,0.623])trim(smoke,0.008,along=>grille(along,level,0.011),32)
+    lowerGrille(kit,mesh,grille,[.271,.623],smoke,black,config.low)
     const brow=(along,ratio)=>face(-1,0.569*(2*along-1),0.549+0.046*ratio+0.032*(2*along-1)**2,0.012)
     grid(black,49,6,brow);trim(smoke,0.006,along=>brow(along,1),43)
     const visor=(along,ratio)=>{
@@ -136,8 +155,7 @@ export function compact(config){
     outlet(face(1,-0.687,0.22,0.061),0.034,0.033,silver,null,.138)
   }else{
     const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.811-0.285*ratio+0.038*wave(ratio)),0.173+0.373*ratio,0.014+push)
-    duct(grille,43,13,black,0.011)
-    for(let slat=1;slat<=7;slat++)trim(smoke,0.007,along=>grille(along,slat/8,0.008),37)
+    lowerGrille(kit,mesh,grille,[.125,.25,.375,.5,.625,.75,.875],smoke,black,config.low)
     const brow=(along,ratio)=>face(-1,(2*along-1)*0.539,0.581+0.056*ratio+0.039*(2*along-1)**2,0.015)
     grid(black,45,7,brow);trim(silver,0.007,along=>brow(along,0),41)
     trim(silver,0.008,along=>face(1,0.696*(2*along-1),0.863-0.023*wave(along),0.013),41)

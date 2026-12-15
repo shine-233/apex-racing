@@ -14,6 +14,7 @@ const brakeColors=new Set([0xd41020,0xff3611,0xb40916])
 const hoodSlope=.26,deckSlope=.17,windowSlope=.3
 const rimSize=256,rimScale=.45
 const lampColumns=96,lampRows=32
+const deckColumns=65,deckCenter=32,deckStep=.025
 
 function rasterTriangle(mask,width,rows,left,top,right,bottom,corner,height){
   const start=Math.max(0,Math.ceil(Math.min(top,bottom,height))),end=Math.min(rows-1,Math.floor(Math.max(top,bottom,height)))
@@ -35,7 +36,7 @@ function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
   for(const {geometry,matrix} of parts){
     const position=geometry.attributes.position,indices=geometry.index?.array
     const edge=lamp?lampEdge(position,matrix,front)*(front?.65:.72):0
-    if(lamp&&scratch.depths.length<position.count)scratch.depths=new Float32Array(position.count)
+    if(scratch.depths.length<position.count)scratch.depths=new Float32Array(position.count)
     if(scratch.projected.length<position.count*2)scratch.projected=new Float32Array(position.count*2)
     const {projected,depths,polygon}=scratch
     for(let vertex=0;vertex<position.count;vertex++){
@@ -47,6 +48,7 @@ function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
       }else{
         projected[2*vertex]=center+point.y*scale
         projected[2*vertex+1]=center+point.z*scale
+        depths[vertex]=point.x*scratch.side
       }
     }
     const count=indices?.length??position.count
@@ -55,6 +57,16 @@ function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
       const left=projected[first],top=projected[first+1]
       const right=projected[second],bottom=projected[second+1]
       const corner=projected[third],height=projected[third+1]
+      if(!lamp){
+        const across=(left+right+corner)/3-center,vertical=(top+bottom+height)/3-center
+        const reach=(across*across+vertical*vertical)/(width*width*rimScale*rimScale)
+        if(reach>.42*.42&&reach<.84*.84){
+          const depth=(depths[first/2]+depths[second/2]+depths[third/2])/3
+          const area=Math.abs((right-left)*(height-top)-(corner-left)*(bottom-top))
+          scratch.depthBins[T.MathUtils.clamp(Math.round(depth*500)+128,0,255)]+=area
+          scratch.spokeArea+=area
+        }
+      }
       if(!lamp||depths[first/2]>=0&&depths[second/2]>=0&&depths[third/2]>=0){
         rasterTriangle(mask,width,rows,left,top,right,bottom,corner,height)
         continue
@@ -108,19 +120,23 @@ function projectLamps(hull,vehicle,scratch,atlas,renderer){
     first=Math.min(first,tile)
     last=tile
   }
+  if(rear.upperCut&&(!hull.deckReady||hull.rearRevision!==rear.revision)&&projectDeck(hull,scratch,data,width,origin))last=4
   hull.rearRevision=rear.revision
   hull.frontRevision=front.revision
   if(last<0)return
   if(!renderer){atlas.needsUpdate=true;return}
   const row=(vehicle+1)*rimSize-lampRows,region=scratch.region
   region.min.set(first*lampColumns,row)
-  region.max.set((last+1)*lampColumns,row+lampRows)
+  region.max.set(last*lampColumns+(last===4?deckColumns:lampColumns),row+(first===4?2:lampRows))
   renderer.copyTextureToTexture(atlas,atlas,region,region.min)
 }
 
 function projectRim(wheel,scratch,data,stride,origin){
   const size=rimSize*2,scale=size*rimScale/wheel.rim
   const {mask,occupied,samples,rings}=scratch
+  scratch.side=Math.sign(wheel.axle.parent.position.x)
+  scratch.depthBins.fill(0)
+  scratch.spokeArea=0
   projectFaces(wheel.faces,scratch,size,size,scale)
   occupied.fill(0)
   for(let row=0;row<rimSize;row++)for(let column=0;column<rimSize;column++){
@@ -135,10 +151,19 @@ function projectRim(wheel,scratch,data,stride,origin){
   }
   const {brakeFit}=wheel.axle.parent.userData
   if(!wheel.rotor||!Number.isFinite(brakeFit?.plane))return
-  const side=Math.sign(wheel.axle.parent.position.x)
+  const side=scratch.side
   const encode=distance=>T.MathUtils.clamp(Math.round(distance*500)+128,0,255)
   data[origin]=encode(brakeFit.plane)
   data[origin+1]=encode(brakeFit.plane-(brakeFit.thickness??0))
+  let cumulative=0
+  data[origin+5]=T.MathUtils.clamp(Math.round((brakeFit.barrel??wheel.rim-.017)*1000)-100,0,255)
+  for(let bin=0;bin<scratch.depthBins.length;bin++){
+    const area=scratch.depthBins[bin]
+    if(area<=0)continue
+    cumulative+=area
+    if(!data[origin+6]&&cumulative>=scratch.spokeArea*.2)data[origin+6]=Math.max(bin,data[origin])
+    if(cumulative>=scratch.spokeArea*.8){data[origin+4]=bin;break}
+  }
   if(wheel.caliper){
     const {caliper}=wheel
     if(!caliper.geometry.boundingBox)caliper.geometry.computeBoundingBox()
@@ -159,7 +184,7 @@ function rimAtlas(hulls){
     rings[row*rimSize+column]=ring
     samples[ring]++
   }
-  const scratch={rings,samples,occupied:new Uint32Array(rimSize),mask:new Uint8Array(rimSize*rimSize*4),point:new T.Vector3(),projected:new Float32Array(0)}
+  const scratch={rings,samples,occupied:new Uint32Array(rimSize),depthBins:new Float64Array(256),depths:new Float32Array(0),mask:new Uint8Array(rimSize*rimSize*4),point:new T.Vector3(),projected:new Float32Array(0)}
   hulls.forEach(({wheels},vehicle)=>{
     const origin=2*rimSize*vehicle*width
     wheels.forEach((wheel,index)=>{
@@ -431,7 +456,7 @@ function windowDividers(hull){
 
 function vehicleBounds(hull){
   const {meshes,regions,box,sum,difference,sphere}=hull
-  hull.roofLamp=null
+  hull.deckReady=false
   hull.glass=null
   box.makeEmpty();sum.makeEmpty();difference.makeEmpty()
   if(hull.wing)hull.wing.lid=0
@@ -1033,27 +1058,62 @@ function lampProfile(height,tilt,side){
   return -(Math.round(height*8192)+1024*(horizontal+64)+131072*(vertical+64))
 }
 
-function roofProfile(hull,height){
+function projectDeck(hull,scratch,data,stride,origin){
   const lamp=hull.rear.lamps[1]
-  if(!hull.roofLamp?.equals(lamp)){
-    let slope=4,shoulder=Infinity
-    for(const mesh of hull.meshes){
-      const vertices=mesh.geometry.attributes.position
-      for(let index=0;index<vertices.count;index++){
-        const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
-        const distance=point.z-lamp.z
+  const slopes=scratch.slopes??=new Float32Array(deckColumns)
+  const distances=scratch.distances??=new Float32Array(deckColumns)
+  slopes.fill(Infinity)
+  const depth=Math.max(.08,hull.high.z-lamp.z)
+  distances.fill(depth)
+  const start=scratch.start??=new T.Vector3(),end=scratch.end??=new T.Vector3()
+  for(const [part,mesh] of hull.meshes.entries()){
+    if(hull.regions[part].box.max.z<=lamp.z+.08)continue
+    const vertices=mesh.geometry.attributes.position,indices=mesh.geometry.index?.array
+    const direct=mesh.matrix.equals(identity)&&vertices.itemSize===3&&!vertices.isInterleavedBufferAttribute&&!vertices.normalized
+    const coordinates=vertices.array
+    const count=indices?.length??vertices.count
+    for(let index=0;index<count;index++){
+      const endIndex=index%3===2?index-2:index+1
+      const first=indices?indices[index]:index,last=indices?indices[endIndex]:endIndex
+      if(direct){
+        const near=coordinates[first*3+2],far=coordinates[last*3+2]
+        if(near<=lamp.z+.08&&far<=lamp.z+.08)continue
+        start.set(coordinates[first*3]-lamp.x,coordinates[first*3+1]-lamp.y,near-lamp.z)
+        end.set(coordinates[last*3]-lamp.x,coordinates[last*3+1]-lamp.y,far-lamp.z)
+      }else{
+        start.fromBufferAttribute(vertices,first).applyMatrix4(mesh.matrix).sub(lamp)
+        end.fromBufferAttribute(vertices,last).applyMatrix4(mesh.matrix).sub(lamp)
+      }
+      if(Math.max(start.z,end.z)<=.08||start.x===end.x)continue
+      const left=Math.max(-deckCenter,Math.ceil(Math.min(start.x,end.x)/deckStep))
+      const right=Math.min(deckCenter,Math.floor(Math.max(start.x,end.x)/deckStep))
+      for(let sample=left;sample<=right;sample++){
+        const fraction=(sample*deckStep-start.x)/(end.x-start.x)
+        const distance=T.MathUtils.lerp(start.z,end.z,fraction)
         if(distance<=.08)continue
-        const offset=Math.abs(point.x-lamp.x)
-        if(offset<=lamp.w)slope=Math.min(slope,(lamp.y-point.y)/distance)
-        else if(offset>=.6&&offset<.66)shoulder=Math.min(shoulder,(lamp.y-point.y)/distance)
+        const limit=-T.MathUtils.lerp(start.y,end.y,fraction)/distance
+        const slot=sample+deckCenter
+        if(limit>=slopes[slot])continue
+        slopes[slot]=limit
+        distances[slot]=distance
       }
     }
-    hull.roofLamp=lamp.clone()
-    const center=T.MathUtils.clamp(Math.round(slope*512)+128,1,2047)
-    const curve=Number.isFinite(shoulder)?T.MathUtils.clamp(Math.round((shoulder-slope)*100),-16,15):0
-    hull.deckLimit=center+2048*(curve+16)
   }
-  return Math.round(height*3000)+256*hull.deckLimit
+  hull.deckReady=true
+  const center=T.MathUtils.clamp(Math.round(slopes[deckCenter]*512)+128,1,2047)
+  const base=(center-128)/512
+  hull.deckLimit=center+2048*16
+  let changed=false
+  for(let slot=0;slot<deckColumns;slot++){
+    const index=origin+2*((rimSize-lampRows)*stride+4*lampColumns+slot)+1
+    const offset=T.MathUtils.clamp(Math.round((slopes[slot]-base)*2000)+32,1,255)
+    const distance=T.MathUtils.clamp(Math.round(distances[slot]/depth*255),1,255)
+    if(data[index]===offset&&data[index+stride*2]===distance)continue
+    data[index]=offset
+    data[index+stride*2]=distance
+    changed=true
+  }
+  return changed
 }
 
 function finishCode(value,lower,upper){
@@ -1090,9 +1150,9 @@ export function reflectionHulls(vehicles){
       }
       const {lens,heights:tailSize}=tailLamps(rig.body)
       const {lens:head,heights:headSize}=headLamps(rig.body)
-      if(hull.rearRevision!==hull.rear.revision||hull.frontRevision!==hull.front.revision)projectLamps(hull,index,lampScratch,uniforms.rimAtlas.value,renderer)
+      if(hull.rearRevision!==hull.rear.revision||hull.frontRevision!==hull.front.revision||hull.rear.upperCut&&!hull.deckReady)projectLamps(hull,index,lampScratch,uniforms.rimAtlas.value,renderer)
       current.lampHeight.copy(tailSize)
-      if(hull.rear.upperCut)current.lampHeight.y=roofProfile(hull,tailSize.y)
+      if(hull.rear.upperCut)current.lampHeight.y=Math.round(tailSize.y*3000)+256*hull.deckLimit
       current.headHeight.copy(headSize)
       for(let side=0;side<2;side++){
         current.lampHeight.setComponent(side*2,lampProfile(tailSize.getComponent(side*2),lens?.material.userData.beamTilt,side))
@@ -1340,23 +1400,64 @@ const lensAndLayers=`
       float face=textureLod(atlas,(tile+.5+uv)/grid,level).r;
       return mix(average,face,sharp);
     }
+    float lensMask(sampler2D atlas,vec2 origin,vec2 scale,vec2 size,vec2 pixel,float level){
+      vec2 inset=vec2(.5*exp2(ceil(level)));
+      vec2 coarse=clamp(pixel,inset,size-inset);
+      if(fract(level)>0.&&any(notEqual(coarse,pixel))){
+        vec2 fine=clamp(pixel,.5*inset,size-.5*inset);
+        return mix(textureLod(atlas,(origin+fine)*scale,floor(level)).g,textureLod(atlas,(origin+coarse)*scale,ceil(level)).g,fract(level));
+      }
+      return textureLod(atlas,(origin+coarse)*scale,level).g;
+    }
     float lensCoverage(sampler2D atlas,vec2 tile,vec2 grid,vec2 local,vec2 radii,float footprint){
-      float sharp=1.-smoothstep(.009,.068,footprint);
-      if(sharp<=0.)return 1.;
       vec2 size=vec2(${lampColumns}.,${lampRows}.);
       vec2 density=.5*size/radii;
-      float level=clamp(log2(max(1.,footprint*max(density.x,density.y))),0.,3.);
+      vec2 span=clamp(footprint*density,vec2(1.),size);
+      float major=max(span.x,span.y);
+      float width=max(min(span.x,span.y),.25*major);
       vec2 origin=vec2(size.x*tile.x,${rimSize}.*tile.y+${rimSize-lampRows}.);
       vec2 scale=1./(${rimSize}.*grid);
       vec2 pixel=.5*size+local*density;
-      vec2 inset=vec2(.5*exp2(ceil(level)));
-      vec2 coarse=clamp(pixel,inset,size-inset);
+      float level=log2(width);
       float mask;
-      if(fract(level)>0.&&any(notEqual(coarse,pixel))){
-        vec2 fine=clamp(pixel,.5*inset,size-.5*inset);
-        mask=mix(textureLod(atlas,(origin+fine)*scale,floor(level)).g,textureLod(atlas,(origin+coarse)*scale,ceil(level)).g,fract(level));
-      }else mask=textureLod(atlas,(origin+coarse)*scale,level).g;
-      return 1.-.86*sharp*mask;
+      if(major>width){
+        vec2 reach=.5*max(vec2(0.),span-width);
+        vec2 inset=reach*(4./3.);
+        pixel=clamp(pixel,inset,size-inset);
+        mask=0.;
+        for(int tap=0;tap<4;tap++){
+          vec2 offset=reach*(float(tap)*2./3.-1.);
+          mask+=.25*lensMask(atlas,origin,scale,size,pixel+offset,level);
+        }
+      }else mask=lensMask(atlas,origin,scale,size,pixel,level);
+      return 1.-.86*mask;
+    }
+    float rotorMarks(float pattern,bool paired,bool outside,float angle,float radial,float radius,float blur,float detail){
+      if(pattern<=0.||radius<=0.||(!outside&&(pattern==3.||(pattern==1.&&!paired))))return 0.;
+      float gap,width,average;
+      if(pattern==1.){
+        float slots=paired?6.:12.;
+        float rotation=(fract(angle*(slots/6.2831853)+.5-(outside?0.:.5))-.5)*(6.2831853/slots);
+        vec2 sector=radial*vec2(cos(rotation),sin(rotation))-vec2(.77*radius,0.);
+        vec2 along=vec2(.932327,.361615);
+        gap=length(sector-along*clamp(dot(sector,along),-.172*radius,.172*radius));
+        width=.002;
+        float reach=abs(radial-.77*radius)-.172*radius*along.x;
+        average=(1.-smoothstep(-blur,width+blur,reach))*min(1.,2.*width*slots/(6.2831853*radial*along.x));
+      }else{
+        float row=clamp(floor((radius-radial-.011)/(.115*radius)+.5),0.,3.);
+        float center=radius*(1.-.115*row)-.011;
+        float rotation=fract((1.5707963-angle)*(28./6.2831853)-row*.18+.5)-.5;
+        float pitch=.2243995*center;
+        float offset=radial-center;
+        width=.0042;
+        gap=length(vec2(rotation*pitch,offset));
+        float distance=max(0.,abs(offset)-.5*blur);
+        average=min(1.,2.*sqrt(max(0.,width*width-distance*distance))/pitch)
+          *(1.-smoothstep(width,width+.5*blur,abs(offset)));
+      }
+      float mark=(1.-smoothstep(width-blur,width+blur,gap))*min(1.,width/blur);
+      return mix(average,mark,detail)*(pattern==3.?.55:1.);
     }
     float roadTread(float code,float offset,float halfWidth,float footprint,float wear){
       vec4 centers,widths;
@@ -1556,14 +1657,18 @@ export const hullIntersection=`
         alloy=mix(alloy,powder,dust*deposit);
       }
       float rotor=mod(heat,256.)/255.;
-      vec3 discPoint=radial,caliperPoint=radial;
+      vec3 discPoint=radial,caliperPoint=radial,spokePoint=radial;
+      float barrel=rimRadius;
       if(rotor>0.){
         ivec2 origin=ivec2(tile)*${rimSize};
         vec2 discPlanes=texelFetch(rimAtlas,origin,0).rg*.51-.256;
         vec2 coverPlanes=texelFetch(rimAtlas,origin+ivec2(1,0),0).rg*.51-.256;
+        vec2 rimPlanes=texelFetch(rimAtlas,origin+ivec2(2,0),0).rg*vec2(.51,.255)+vec2(-.256,.1);
         bool outside=side*depth>0.;
         discPoint=behindRim(radial,axis.xyz,dir,depth,side*(outside?discPlanes.x:discPlanes.y));
         caliperPoint=behindRim(radial,axis.xyz,dir,depth,side*(outside?coverPlanes.x:coverPlanes.y));
+        barrel=rimPlanes.y;
+        if(rimPlanes.x>-.255)spokePoint=behindRim(radial,axis.xyz,dir,depth,side*rimPlanes.x);
       }
       float contact=length(discPoint)/max(.001,rimRadius*rotor);
       float disc=rotor>0.?1.-smoothstep(.94,1.04,contact):1.-smoothstep(.67,.82,reach);
@@ -1582,30 +1687,29 @@ export const hullIntersection=`
         float scour=mix(.08+.4*damage,arc,detail)*face*smoothstep(0.,.25,damage);
         alloy=mix(alloy,vec3(.55,.52,.47),.79*scour);
       }
-      float spoke=rimCoverage(rimAtlas,tile,vec2(4.,float(VEHICLE_COUNT)),angle,reach,footprint/rimRadius,detail);
-      float spokeBand=1.-smoothstep(.88,1.,reach);
+      float spokeReach=length(spokePoint)/rimRadius;
+      float spokeAngle=spokeReach>.08?atan(dot(spokePoint,forward),dot(spokePoint,cross(forward,axis.xyz)))-phase:0.;
+      float spoke=rimCoverage(rimAtlas,tile,vec2(4.,float(VEHICLE_COUNT)),spokeAngle,spokeReach,footprint/rimRadius,detail);
+      if(rotor>0.&&depth*side>0.&&spoke<1.&&detail>0.&&footprint<rimRadius*.34){
+        float inner=texelFetch(rimAtlas,ivec2(tile)*${rimSize}+ivec2(3,0),0).r*.51-.256;
+        if(inner>-.255){
+          vec3 backPoint=behindRim(radial,axis.xyz,dir,depth,side*inner);
+          float blend=smoothstep(.5*footprint,1.5*footprint,length(backPoint-spokePoint));
+          if(blend>0.){
+            float backReach=length(backPoint)/rimRadius;
+            float backAngle=backReach>.08?atan(dot(backPoint,forward),dot(backPoint,cross(forward,axis.xyz)))-phase:0.;
+            float innerMask=rimCoverage(rimAtlas,tile,vec2(4.,float(VEHICLE_COUNT)),backAngle,backReach,footprint/rimRadius,detail);
+            spoke=mix(spoke,max(spoke,innerMask),blend);
+          }
+        }
+      }
+      float spokeBand=1.-smoothstep(.88,1.,spokeReach);
       float vent=0.;
       if(pattern>0.&&contact>.5&&contact<1.02&&distanceToEye<10.){
         float discAngle=atan(dot(discPoint,forward),dot(discPoint,cross(forward,axis.xyz)))-phase;
-        float ratio=rotor*rimRadius;
-        float blur=.0005+.00046*distanceToEye;
-        float gap,width;
-        if(pattern==1.){
-          float slots=paired?6.:12.;
-          float stagger=paired&&depth*side<0.?.5:0.;
-          float rotation=(fract(discAngle*(slots/6.2831853)+.5-stagger)-.5)*(6.2831853/slots);
-          vec2 sector=contact*vec2(cos(rotation),sin(rotation))-vec2(.77,0.);
-          vec2 along=vec2(cos(.37),side*sin(.37));
-          gap=ratio*length(sector-along*clamp(dot(sector,along),-.172,.172));
-          width=.002;
-        }else{
-          float row=clamp(floor((1.-contact-.011/ratio)/.115+.5),0.,3.);
-          float rotation=fract(discAngle*(28./6.2831853)+row*.18*sign(depth)+.5)-.5;
-          gap=length(vec2(rotation*.2243995*contact*ratio,(contact-1.+.115*row)*ratio+.011));
-          width=.0042;
-        }
-        float mark=(1.-smoothstep(width-blur,width+blur,gap))*min(1.,width/blur);
-        vent=mark*detail*(1.-smoothstep(5.,10.,distanceToEye))*(pattern==3.?.55:1.);
+        float blur=max(.0005+.00046*distanceToEye,.5*footprint);
+        vent=rotorMarks(pattern,paired,depth*side>0.,discAngle,length(discPoint),rotor*rimRadius,blur,detail)
+          *(1.-smoothstep(5.,10.,distanceToEye));
       }
       float steel=max(0.,.18*disc-.12*vent);
       vec3 rotorMetal=vec3(.116,.131,.145)*steel;
@@ -1621,6 +1725,13 @@ export const hullIntersection=`
         vec3 enamel=mod(floor(caliper/vec3(64.,2048.,65536.)),32.)/31.;
         vec3 paint=vec3(.014,.015,.017)+enamel*enamel*(.29-.09*dust);
         rotorMetal=mix(rotorMetal,paint,cover);
+      }
+      if(rotor>0.){
+        float edge=max(.002,.5*footprint);
+        float aperture=1.-smoothstep(barrel-edge,barrel+edge,length(radial));
+        if(side*depth<0.)spoke*=1.-max(disc,cover);
+        else aperture*=1.-smoothstep(barrel-edge,barrel+edge,length(spokePoint));
+        spoke=1.-(1.-spoke)*aperture;
       }
       vec3 radialMetal=rotorMetal*(1.-spoke)+alloy*(rim+.29*hub+.22*spoke*spokeBand*(1.-hub));
       if(heat>=256.){
@@ -1683,7 +1794,11 @@ export const hullIntersection=`
       }
       return mix(paint,tint,glass);
     }
-    vec2 roofGlow(VehicleHull hull,vec3 start,vec3 dir,float cone){
+    float deckSample(int vehicle,float offset,float row){
+      vec2 pixel=vec2(${4*lampColumns+deckCenter}.5+clamp(offset/${deckStep},-${deckCenter}.,${deckCenter}.),float(vehicle)*${rimSize}.+${rimSize-lampRows}.5+row);
+      return textureLod(rimAtlas,pixel/vec2(${rimSize*4}.,${rimSize}.*float(VEHICLE_COUNT)),0.).g;
+    }
+    vec2 roofGlow(VehicleHull hull,int vehicle,vec3 start,vec3 dir,float cone){
       vec4 lamp=hull.lamps[1];
       if(lamp.x>1.)lamp.xy=(mod(lamp.xy,4096.)-vec2(2048.,0.))*.0005;
       float code=hull.lampHeight.y;
@@ -1693,9 +1808,12 @@ export const hullIntersection=`
       if(travel<=.025||travel>=18.)return vec2(0.);
       vec2 hit=start.xy+travel*dir.xy-lamp.xy;
       float depth=max(.08,hull.high.z-lamp.z);
-      float offset=abs(hit.x+dir.x/dir.z*depth);
-      float curve=clamp((offset-.26)/.34,0.,1.);
-      slope+=(floor(code/524288.)-16.)*.01*curve*curve;
+      float across=dir.x/dir.z;
+      float reach=deckSample(vehicle,hit.x+across*depth,1.);
+      if(reach>0.){
+        depth*=reach;
+        slope+=(deckSample(vehicle,hit.x+across*depth,0.)*255.-32.)*.0005;
+      }
       float diffusion=min(.09,travel*cone);
       float softness=.014+.004*travel+diffusion;
       float clearance=(slope+dir.y/dir.z)*depth+clamp(hit.y,-thickness,thickness);
@@ -1705,8 +1823,17 @@ export const hullIntersection=`
       float mask=smoothstep(-.01,.01,clearance)*(1.-smoothstep(-.009-.38*diffusion,softness,gap));
       return vec2(travel,mask*thickness/(thickness+.6*diffusion)*smoothstep(.35,.76,-dir.z));
     }
-    vec3 tailGlow(VehicleHull hull,int vehicle,vec3 start,vec3 dir,float nearest,vec3 finish,float cone){
-      if(dir.z>-.25||max(hull.color.w,hull.lampHeight.w)<=0.)return finish;
+    float lensVisibility(float travel,float cutoff,float diffusion){
+      return smoothstep(0.,.012+min(.045,diffusion),cutoff-travel);
+    }
+    float lensFootprint(float travel,float angle,float diffusion,float eye){
+      float span=projection[2][3]==0.?1.:eye+travel;
+      float pixel=2.*pixelSize.y*span/projection[1][1];
+      return max(pixel,diffusion)/max(.35,angle);
+    }
+    vec3 tailGlow(VehicleHull hull,int vehicle,vec3 start,vec3 dir,float nearest,vec3 finish,float cone,float cutoff,float eye){
+      if(dir.z>=-.12||max(hull.color.w,hull.lampHeight.w)<=0.)return finish;
+      float aspect=smoothstep(.12,.38,-dir.z);
       float light=0.,emission=0.;
       for(int index=0;index<3;index++){
         vec4 lamp=hull.lamps[index];
@@ -1720,7 +1847,7 @@ export const hullIntersection=`
         if(angle<=.09)continue;
         float travel=dot(start-lamp.xyz,axis)/angle;
         float depthFade=1.-smoothstep(.21,.44,abs(travel-nearest));
-        if(travel<=0.||depthFade<=0.)continue;
+        if(travel<=0.||travel>=cutoff||depthFade<=0.)continue;
         vec2 hit=start.xy+travel*dir.xy;
         vec2 excess=abs(hit-lamp.xy)-vec2(lamp.w,profile.z);
         float diffusion=min(.09,travel*cone);
@@ -1733,9 +1860,10 @@ export const hullIntersection=`
           softness=.005+.002*travel+diffusion;
         }
         float intensity=thickness/(thickness+.6*diffusion)*smoothstep(.25,.68,angle);
-        float coverage=depthFade*intensity*(1.-smoothstep(-.009-.38*diffusion,softness,distanceToLamp));
+        float coverage=aspect*lensVisibility(travel,cutoff,diffusion+.002*travel)*depthFade*intensity*(1.-smoothstep(-.009-.38*diffusion,softness,distanceToLamp));
         if(coverage>0.&&!circular&&index!=1){
-          coverage*=lensCoverage(rimAtlas,vec2(index/2,vehicle),vec2(4.,float(VEHICLE_COUNT)),hit-lamp.xy,vec2(lamp.w,thickness),diffusion+.002*travel);
+          float footprint=lensFootprint(travel,angle,diffusion+.002*travel,eye);
+          coverage*=lensCoverage(rimAtlas,vec2(index/2,vehicle),vec2(4.,float(VEHICLE_COUNT)),hit-lamp.xy,vec2(lamp.w,thickness),footprint);
         }
         float power=mix(hull.color.w,hull.lampHeight.w,smoothstep(-.12,.12,hit.x));
         light=max(light,coverage);
@@ -1743,8 +1871,8 @@ export const hullIntersection=`
       }
       return finish*(1.-light)+vec3(1.,.031,.009)*emission;
     }
-    vec3 headGlow(VehicleHull hull,int vehicle,vec3 start,vec3 dir,float nearest,vec3 finish,float cone){
-      if(dir.z<=.28||hull.headHeight.z<=0.)return finish;
+    vec3 headGlow(VehicleHull hull,int vehicle,vec3 start,vec3 dir,float nearest,vec3 finish,float cone,float cutoff,float eye){
+      if(dir.z<=.15||hull.headHeight.z<=0.)return finish;
       int side=start.x+nearest*dir.x<0.?0:1;
       vec4 lamp=hull.headlamps[side];
       if(lamp.w<=0.)return finish;
@@ -1757,15 +1885,15 @@ export const hullIntersection=`
       if(angle<=.09)return finish;
       float travel=dot(start-lamp.xyz,axis)/angle;
       float alignment=1.-smoothstep(.29,.64,abs(travel-nearest));
-      if(travel<=0.||alignment<=0.)return finish;
+      if(travel<=0.||travel>=cutoff||alignment<=0.)return finish;
       float diffusion=min(.1,travel*cone)+.003*travel;
       vec2 radii=vec2(lamp.w,profile.z);
       vec2 offset=start.xy+travel*dir.xy-lamp.xy;
       float glow=beamCoverage(offset,radii,rise,diffusion);
-      if(glow>0.){
-        float covered=lensCoverage(rimAtlas,vec2(side+2,vehicle),vec2(4.,float(VEHICLE_COUNT)),offset,vec2(lamp.w,lensHeight),diffusion);
-        glow*=mix(.35,1.,covered);
-      }
+      if(glow<=0.)return finish;
+      float footprint=lensFootprint(travel,angle,diffusion,eye);
+      float covered=lensCoverage(rimAtlas,vec2(side+2,vehicle),vec2(4.,float(VEHICLE_COUNT)),offset,vec2(lamp.w,lensHeight),footprint);
+      glow*=mix(.35,1.,covered)*smoothstep(.15,.41,dir.z)*lensVisibility(travel,cutoff,diffusion);
       glow*=alignment*smoothstep(.28,.8,angle)*radii.y/(radii.y+.7*diffusion);
       if(hull.headHeight[side]<0.){
         vec2 beam=dir.xy/dir.z;
@@ -1855,11 +1983,11 @@ export const hullIntersection=`
         vec2 interval=vec2(0.,18.);
         bool bodyHit=clipBody(start,dir,hull.low,hull.high,hull.sumLow,hull.sumHigh,hull.diffLow,hull.diffHigh,interval);
         if(hull.lampHeight.y>=1.&&hull.lamps[1].w>0.&&dir.z<-.35&&max(hull.color.w,hull.lampHeight.w)>0.){
-          vec2 strip=roofGlow(hull,start,dir,cone);
+          vec2 strip=roofGlow(hull,index,start,dir,cone);
           if(strip.y>0.&&strip.x<cutoff){
             vec2 sides=hull.lamps[1].x>1.?floor(hull.lamps[1].xy/4096.)/4095.:vec2(hull.color.w,hull.lampHeight.w);
             float power=mix(sides.x,sides.y,smoothstep(-.12,.12,start.x+strip.x*dir.x));
-            float weight=strip.y*visibility*(1.-smoothstep(11.,18.,strip.x));
+            float weight=strip.y*visibility*(1.-smoothstep(11.,18.,strip.x))*lensVisibility(strip.x,cutoff,strip.x*cone);
             float depth=bodyHit?min(strip.x,interval.x-.0001):strip.x;
             vehicleLayer(depth,mix(base,vec3(1.,.031,.009)*power,strength*.7),weight,front,behind,first,cutoff);
           }
@@ -1881,7 +2009,7 @@ export const hullIntersection=`
         float height=clamp((start.y+nearest*dir.y-hull.low.y)/max(hull.high.y-hull.low.y,.01),0.,1.);
         vec3 finish=bodyFinish(hull,start+nearest*dir,height,.027+nearest*(.004+cone),posts);
         finish*=.12+.88*smoothstep(.04,.21,height);
-        if(wheelWell<1.)finish=dir.z<0.?tailGlow(hull,index,start,dir,nearest,finish,cone):headGlow(hull,index,start,dir,nearest,finish,cone);
+        if(wheelWell<1.)finish=dir.z<0.?tailGlow(hull,index,start,dir,nearest,finish,cone,cutoff,length(origin)):headGlow(hull,index,start,dir,nearest,finish,cone,cutoff,length(origin));
         finish=mix(finish,vec3(.006,.007,.009),wheelWell);
         float weight=(1.-smoothstep(11.,18.,nearest))*visibility;
         float chord=interval.y-interval.x;

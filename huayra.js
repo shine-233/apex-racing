@@ -1,5 +1,5 @@
 import {Group,Vector3} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb,roadWindow,coveredProjector} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb,roadWindow,coveredProjector,lampGlass,lampHousing,tailVane} from './coachkit.js'
 
 const body=[
   [-2.304,0.881,0.426,0.461,0.046],[-2.216,0.922,0.497,0.558,0.061],[-1.967,0.959,0.56,0.713,0.069],
@@ -83,6 +83,7 @@ export function huayra(config){
     }
   })
   const {carbon,inlet,grate,lens,grid,trim,path,oval,border,outlet,cap,wall,face,cabin,nose}=kit
+  const garnet=low?null:lampGlass(0xb51227,.161)
   const addPanel=low?null:aeroPanels(config.parent,kit)
   const ruby=steel(0x760719,0.518,0.149),brass=steel(0xb88758,0.734,0.19),blue=steel(0x225d9a,0.462,0.196)
   const {pillar,roof,doorJoints}=cabin(canopy,[[-1.294,-1.147,black],[-1.147,-0.366,glass],[-0.366,-0.315,black],[-0.315,0.554,carbon],[0.554,1.483,glass],[1.483,1.908,carbon]],depth=>0.232*hump((depth+1.136)*2.32)-0.081*hump((depth-1.361)*2.088),reach,0.059)
@@ -253,7 +254,12 @@ export function huayra(config){
         const east=0.057*ratio*Math.cos(2*Math.PI*around)
         return [origin[0]+side*east,level+0.057*ratio*Math.sin(2*Math.PI*around),origin[2]+push-0.264*east+0.008*(1-ratio**2)]
       }
-      grid(carbon,46,7,(around,ratio)=>lamp(around,1.087-0.087*ratio,-0.081*(1-ratio)))
+      if(low)grid(carbon,46,7,(around,ratio)=>lamp(around,1.087-0.087*ratio,-0.081*(1-ratio)))
+      else{
+        const cover=(around,ratio)=>lamp(around,1.036*ratio,.013+.006*(1-ratio**2))
+        const seat=(around,ratio)=>face(1,side*(across+.059*ratio*Math.cos(2*Math.PI*around)),level+.055*ratio*Math.sin(2*Math.PI*around),-.012)
+        lampHousing(kit,'huayra-tail',62,16,garnet,cover,seat,{round:true,frame:grate,bead:.0023})
+      }
       grid(ruby,43,8,lamp);trim(black,0.005,around=>lamp(around,1),42)
       trim(red,0.007,around=>lamp(around,0.811,0.004),42)
       grid(silver,42,6,(around,ratio)=>lamp(around,ratio*0.671,0.004+0.002*wave(around*21)**2))
@@ -268,27 +274,25 @@ export function huayra(config){
     }
     for(const level of [0.606,0.719]){
       const point=face(1,side*0.066,level,0.082)
-      outlet(point,0.051,0.051,brass,[grate,level>0.7?blue:brass,silver])
+      outlet(point,.051,.051,brass,[grate,level>.7?blue:brass,silver],.153)
     }
     const inset=(along,ratio)=>face(1,side*(0.803+0.171*along),0.266+0.161*ratio,0.013)
     grid(netting,15,9,inset);border(carbon,0.012,inset,12,9)
-    grid(carbon,49,18,(along,ratio)=>face(1,side*along,0.103+ratio*(0.207-0.049*along**6),0.016))
+    const bed=(along,ratio,push=0)=>face(1,side*along,.103+ratio*(.207-.049*along**6),.016+push)
+    grid(carbon,49,18,bed).name='tail-vane-bed'
     const foil=(along,ratio)=>{
       const point=face(1,side*along,0.199+0.044*along**4,0.017+0.049*ratio)
       point[1]+=0.006*wave(ratio)
       return point
     }
     grid(carbon,43,6,foil);trim(grate,0.004,along=>foil(along,1),41)
-    for(const across of [0.113,0.306,0.538,0.784,0.987]){
-      const vane=(along,ratio,shift=0)=>{
-        const level=mix(0.076,across>0.7?0.422:0.308,ratio)
-        const point=face(1,side*across,level,0.031+0.055*along-0.312*(1-along)**2-0.048*(1-ratio)**4)
-        point[0]+=side*(shift+0.029*(1-ratio)**3)
-        return point
+    for(const across of [.113,.306,.538,.784,.969]){
+      const vane=(along,ratio)=>{
+        const sweep=.026*along*(1-ratio)**3
+        const rise=.029+.932*ratio+along*(across>.7?.387:.038)*ratio-.153*along*(1-ratio)**3
+        return bed(across+sweep,rise,-.012+along*(.082-.038*(1-ratio)**4))
       }
-      for(const edge of [-1,1])grid(carbon,17,13,(along,ratio)=>vane(along,ratio,0.003*edge))
-      trim(grate,0.004,ratio=>vane(1,ratio),13)
-      trim(carbon,0.004,along=>vane(along,0),19)
+      tailVane({grid,carbon,grate},vane,.008)
     }
   }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.637,0.313+ratio*0.132,0.038)

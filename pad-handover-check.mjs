@@ -352,6 +352,83 @@ try{
     }
   }
   console.log('16 primary and split trigger reconnects discard taps, enforce strict 3% release and preserve calibrated thresholds')
+  const wheel=controller(0,'wheel')
+  pads.splice(0,pads.length,wheel)
+  localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify({wheelSteer:true,wheelTravel:900,dead:0,expo:1}):null
+  const wheelSession=await import('./controls.js?shortWheelStop')
+  const car={type:'F',id:1}
+  const sent=[]
+  wheel.vibrationActuator={effects:['dual-rumble'],async playEffect(type,{duration}){sent.push(duration);return 'complete'}}
+  for(const sign of [-1,1])for(const rate of [144,240,360])for(const returnTo of [0,0.93,0.94,0.95]){
+    const held=returnTo>0
+    const sim={speed:20,wheels:[],started:true,clock:0}
+    const render=async (position,elapsed,steps)=>{
+      now+=elapsed;wheel.axes[0]=position
+      const input=wheelSession.poll(()=>{},car,steps)
+      const target=input.steer
+      if(steps){sim.clock+=steps/120;wheelSession.keys.consumeHandbrake(input)}
+      wheelSession.feedback(sim);await tick()
+      return target
+    }
+    sent.length=0
+    await render(0,160,1)
+    await render(0,40,5)
+    assert.equal(await render(sign,1000/rate,0),sign)
+    assert.equal(await render(held?sign:0,1000/120,1),sign)
+    assert.deepEqual(sent,held?[41]:[],`${rate} Hz wheel stop ${sign} held ${held}`)
+    if(held){
+      await render(sign,150,18)
+      await render(sign,110,13)
+      await render(sign*returnTo/2.5,1000/rate,0)
+      await render(sign,1000/120,1)
+      assert.deepEqual(sent,returnTo<0.94?[41,41]:[41],`${rate} Hz wheel stop ${sign} rearm after ${returnTo}`)
+    }
+    assert.equal(await render(0,1000/120,1),0)
+  }
+  console.log('24 short wheel turns honor physical limit, release and rearming at 94% across 144–360 Hz')
+  for(const axis of [false,true]){
+    const profile=axis?{steer:'-',shiftUp:'p0',shiftDown:'n0'}:{shiftUp:'b12',shiftDown:'b13'}
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify(profile):null
+    const shifter=controller(0,'shifter')
+    pads.splice(0,pads.length,shifter)
+    const {poll:read,keys:keyboard}=await import(`./controls.js?mixedPaddles=${axis}`)
+    const sample=()=>{
+      now+=2
+      return read(()=>{})
+    }
+    const shift=direction=>{
+      if(axis)shifter.axes[0]=direction
+      else{
+        shifter.buttons[12].value=Number(direction===1)
+        shifter.buttons[13].value=Number(direction===-1)
+      }
+    }
+    sample()
+    for(const direction of [1,-1])for(const first of ['keyboard','physical','simultaneous'])for(const conflict of [false,true]){
+      const label=`${axis?'axis':'button'} ${direction} ${first} conflict ${conflict}`
+      const code=direction===1?'KeyE':'KeyQ'
+      if(first==='keyboard')keyboard.add(code)
+      if(first!=='keyboard')shift(conflict?-direction:direction)
+      if(first!=='simultaneous')sample()
+      if(first!=='keyboard')keyboard.add(code)
+      if(first==='keyboard')shift(conflict?-direction:direction)
+      const input=sample()
+      assert.equal(input.paddle?.direction,conflict?undefined:direction,label)
+      keyboard.consumeHandbrake(input,input.paddle)
+      assert.equal(input.paddle,undefined,label)
+      keyboard.delete(code)
+      assert.equal(sample().paddle,undefined,label)
+      shift(0)
+      assert.equal(sample().paddle,undefined,label)
+      shift(direction)
+      const fresh=sample()
+      assert.equal(fresh.paddle?.direction,direction,label)
+      keyboard.consumeHandbrake(fresh,fresh.paddle)
+      shift(0)
+      assert.equal(sample().paddle,undefined,label)
+    }
+  }
+  console.log('24 mixed keyboard and paddle requests coalesce matching inputs and cancel opposing shifts until release')
 }finally{
   for(const [name,descriptor] of originals){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

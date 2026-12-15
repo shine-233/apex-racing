@@ -232,6 +232,26 @@ GT-R Nismo、M3 Competition、CT5-V Blackwing、RS 6 Avant Performance、Urus、
 
 `wheel.absRelease` 表示单轮 ABS 介入时削减的制动请求比例，按 1 减去可用液压力与制动请求之比计算。`wheel.tcRelease` 表示牵引控制介入时削减的驱动力比例，按 1 减去限幅后驱动力与请求驱动力之比的绝对值计算。两者范围均为 0 到 1，未介入及车辆复位时归零，可供手柄反馈使用。
 
+## 赛道海拔与空气密度
+
+[倍耐力墨西哥站预览](https://press.pirelli.com/more-strategies-possible-in-mexico-thanks-to-the-tyre-choices/)说明该站海拔超过 2000 米，空气稀薄会同时降低风阻和下压力。墨西哥城按[赛道资料](https://en.wikipedia.org/wiki/Aut%C3%B3dromo_Hermanos_Rodr%C3%ADguez)估取 2238 米海拔，采用标准大气对流层近似 `ρ / ρ₀ = (1 − 0.0065 × 海拔米数 / 288.15)^4.25588`，得到基准密度的 80.21%。相同车速、尾流、损伤和翼面状态下，风阻与前后轴下压力均按同一比例缩放。其他赛道沿用 1.224 kg/m³ 的基准密度。未联动发动机进气、冷却和气压变化。`node work/handling-check.cjs --altitude` 对 62 款车在干湿路面下核对玩家及对手的风阻增量、下压力与轮荷合计。
+
+## 混动一级方程式动力
+
+RB19、SF-24 和 W11 分别拟合发动机扭矩曲线。每台车的内燃机峰值由游戏车库功率扣除 120 kW 得出。MGU-K 通过后轴助力和回收，换挡时暂停助力。电量耗尽或本圈的 4 MJ 释放额度用尽时，内燃机继续驱动后轴。制动回收在储能已满或本圈已回收 2 MJ 时停止。该模型未模拟 MGU-H，也未获得各队的实际动力曲线与能量分配策略。
+
+[法拉利 SF-24 技术页](https://www.ferrari.com/en-EN/formula1/sf-24)列出 1600 cc V6、4 MJ 储能与 120 kW MGU-K。法拉利和[红牛 RB19 技术页](https://www.redbullracing.com/int-en/cars/rb19)都列出 15000 rpm 的最高转速。游戏沿用较低的 12300 至 12500 rpm 作为比赛工况换挡参考，三台车的峰值转速、功率及中间扭矩点均为估算。
+
+FIA 技术规则 [2020 年第 41 页](https://www.fia.com/sites/default/files/2020_formula_1_technical_regulations_-_iss_5_-_2020-06-19_1.pdf)、[2023 年第 52 页](https://www.fia.com/sites/default/files/fia_2023_formula_1_technical_regulations_-_issue_7_-_2023-08-31.pdf)和 [2024 年第 53 页](https://www.fia.com/sites/default/files/fia_2024_formula_1_technical_regulations_-_issue_8_-_2024-10-17.pdf)都规定按曲轴转速折算的 MGU-K 扭矩上限为 200 N·m。游戏按挡位和车速估算助力时的曲轴转速，回收时按各后轮轮速折算。约 5730 rpm 以下由扭矩限制功率，以上按 120 kW 限制。回收功率扣除 12% 的估算损耗后计入电池。未模拟 FIA 计量系统的固定效率修正或低速离合器滑差。504 组回收工况覆盖八挡和七档转速，逐轮核对摩擦制动发热的减少量。
+
+`node work/performance.cjs --formula-power` 在八挡下共检查 4320 组工况，覆盖正常助力、空电、单圈额度用尽和换挡。另以 60、120 和 240 Hz 分别进行直线加速。表中为 120 Hz、初始电量 95% 与空电的游戏模拟结果，未用独立实车计时验证。
+
+| 车型 | 内燃机峰值 kW | 峰值转速 rpm | 0–100 km/h 秒 | 0–200 km/h 秒 | 0–300 km/h 秒 | 空电 0–300 km/h 秒 |
+|---|---:|---:|---:|---:|---:|---:|
+| RB19 | 637.565 | 11400 | 2.595 | 4.732 | 8.388 | 9.758 |
+| SF-24 | 622.855 | 11200 | 2.609 | 4.768 | 8.610 | 10.165 |
+| W11 | 630.210 | 11300 | 2.576 | 4.663 | 8.159 | 9.494 |
+
 ## 一级方程式减阻区与计时
 
 RB19、W11 和 SF-24 在 31 条赛道共使用 67 个减阻区，其中 25 个跨越终点线。激活点与路边白线共用 `aero.js` 的定位数据，结束位置取后续制动弯的入口。以[蒙扎 2025 年 FIA 赛道图第 2 页](https://www.fia.com/system/files/decision-document/2025_italian_grand_prix_-_event_notes_-_circuit_map_pit_lane_emergency_exit_map_quarantine_zone_and_red_zones.pdf)为例，第二检测点在第 11 弯后 20 米，激活线在终点线后 12 米。其余赛道的资料链接见 `scenery-notes.md` 的 FIA 灯板与赛道图记录。各站采用相应年份的资料，游戏没有按赛车年份另行切换赛季规则。GT3 RS 等公路车保留各自的主动气动控制。
@@ -436,19 +456,38 @@ Quattro S1 采用现代铺装复赛配置。按 [P7 Corsa Classic D5 255/50 R16]
 
 ## 耐力原型车混动
 
-前轴电机只在达到对应速度且有电时驱动，制动回收独立于驱动接入速度。963 的电机仅作用于后轴。总功率以车库数值为上限，电机承担一部分驱动需求，剩余由发动机提供。电量不足时，简化模型允许发动机补足总需求。未模拟各场次的性能平衡规则、燃油流量和单圈能耗配额。热保护、可用储能和回收效率采用游戏估算。
+前轴电机只在达到对应速度且有电时驱动，制动回收独立于驱动接入速度。963 的电机仅作用于后轴。499P、963、GR010 和 9X8 按比赛功率限制分配驱动需求，电量不足时允许发动机补足总需求。R18 前轴电机在后驱柴油机基础上额外提供助力。未模拟各场次的性能平衡规则和燃油流量。热保护、可用储能和回收效率采用游戏估算。
 
 | 车型 | 电机轴 | 可用储能 MJ | 驱动上限 kW | 回收输入上限 kW | 2 秒驱动用能 kJ | 2 秒回收储能 kJ |
 |---|---|---:|---:|---:|---:|---:|
-| 499P | 前 | 4.32 | 200 | 200 | 297.6 | 352.0 |
-| 963 | 后 | 4.86 | 50 | 180 | 77.2 | 313.5 |
-| GR010 Hybrid | 前 | 4.32 | 200 | 200 | 296.1 | 352.0 |
-| 9X8 | 前 | 4.32 | 200 | 200 | 277.7 | 352.0 |
-| R18 e-tron | 前 | 2.00 | 170 | 170 | 301.0 | 299.2 |
+| 499P | 前 | 4.32 | 200 | 200 | 385.3 | 352.0 |
+| 963 | 后 | 4.86 | 50 | 180 | 100.1 | 314.9 |
+| GR010 Hybrid | 前 | 4.32 | 200 | 200 | 364.3 | 352.0 |
+| 9X8 | 前 | 4.32 | 200 | 200 | 359.0 | 352.0 |
+| R18 e-tron | 前 | 0.60 | 170 | 170 | 350.3 | 299.2 |
+
+R18 e-tron 按 2014 年车型近似。[奥迪混动技术回顾](https://www.audi-mediacenter.com/en/media-releases/audi-banks-on-hybrid-technology-7487)确认该时期使用飞轮。[历年车型资料](https://en.wikipedia.org/wiki/Audi_R18)记载 2014 年参加勒芒的赛车属于每圈 2 MJ 组别，4.0 L 柴油机超过 400 kW，前电机超过 170 kW。飞轮的可用储能估为 600 kJ。按 78% 储能起步，在下述直线测试中，2 秒加速后余量约 19.6%，2 秒制动后恢复至约 69.5%。
+
+柴油机按 3650 rpm 时 850 N·m、4900 rpm 时 410 kW 拟合。前电机从 120 至 132 km/h 逐步接入，最多提供 170 kW。车库功率按两者峰值相加取整为 789 PS。发动机曲线、接入速度、可用储能和风阻面积 0.702 m² 均为估算。120 Hz 直线模拟中，初始储能 78% 时从静止加速至 100、200、300 km/h 分别用时 2.906、5.489、15.442 秒。初始储能为零时分别用时 2.906、6.429、16.858 秒。两种工况的模拟峰速均为 330.73 km/h。未用独立实车遥测验证这些成绩。
+
+勒芒赛道按飞轮端的累计输出近似计算 2 MJ 单圈额度，未复现赛事计量设备和实际飞轮损耗。用尽额度后仍可制动回收，赛道复位保留本圈用量，通过终点时更新额度并保留储能。其他赛道没有应用此限额。`node work/performance.cjs --r18-flywheel` 在带勒芒编号的合成直道上覆盖玩家与对手，分别使用 60、120、240 Hz 及两种初始储能状态，还让一台对手在游戏的萨尔特赛道干地与湿地各跑三圈。六圈各释放 2 MJ，测试逐帧核对飞轮能量收支与单圈限额。
 
 [Porsche Newsroom](https://newsroom.porsche.com/en/2023/motorsports/porsche-hypercar-gtp-prototype-963-technology-31043.html)列出 963 后轴电机短时输出 30 至 50 kW，电池 1.35 kWh，电机介入时发动机相应降低输出。游戏将名义容量 4.86 MJ 视为可用容量。[丰田 GR010 首发资料](https://media.toyota.co.uk/toyota-gazoo-racing-introduces-the-gr010-hybrid-hypercar/)给出前电机 272 PS、整车总功率限制 500 kW。[丰田 2023 年改款资料](https://media.toyota.co.uk/toyota-gazoo-racing-ready-to-defend-wec-championships-with-revised-gr010-hybrid-hypercar/)标明电机 200 kW。[Peugeot Sport](https://www.peugeot-sport.com/en/hypercar/9x8/)公布 9X8 前轴电机功率为 200 kW。其余电机参数在此版本中作为估算值。
 
 `node work/handling-check.cjs` 从 65 m/s 开始，先全油门 2 秒，再全力制动 2 秒，表中能量为 120 Hz 结果。程序还检查 240 Hz 的数值稳定性、轮端功率与储能变化一致性、空电池禁止放电、满电池禁止回收以及车辆复位时保留电量。
+
+963、GR010 和无尾翼 9X8 分别使用拟合的发动机曲线。保时捷公布 963 的双涡轮 V8 单机功率超过 515 kW，比赛时约 500 kW。丰田和标致公布各自双涡轮 V6 的单机峰值为 520 kW。三车的比赛配置均按 500 kW 限制等效输出，以驱动力乘步初车速再除以传动效率 0.897 计算。电机承担部分驱动时，发动机相应减扭。963 电机完全接入时分担 10% 的牵引请求，发动机等效输出为 450 kW。实际电机轴功按轮速、轮端功率和电驱效率另算。电量耗尽时发动机可以继续达到 500 kW，因而直线加速差别很小。中间扭矩点、限转、挡位、效率、前电机接入速度和重新分配动力的控制策略均为估算。不同赛事的性能平衡调整会改变功率上限。
+
+499P 的前轴电机 268 bhp（约 200 kW）、超过 190 km/h 才接入和综合功率 500 kW 来自 [Evo 的 499P 技术报道](https://www.evo.co.uk/ferrari/204974/ferrari-499p-revealed-as-2023-le-mans-hypercar-contender)。V6 峰值采用 [499P 车型资料](https://en.wikipedia.org/wiki/Ferrari_499P)的 790 N·m，在 4000 rpm 达峰、7800 rpm 达到 500 kW 均为拟合。前电机从 190 至 202 km/h 平滑增加助力，最大承担 38.9% 的需求。过渡区宽度和分配比例为模型设置。
+
+`node work/performance.cjs --prototype-power` 每车对比七挡共 616 组空电和有电工况，499P 另测 14 组拟合的峰值转速。以 60、120、240 Hz 各执行两次直线加速。下表为 120 Hz、78% 初始电量的模拟结果。测试检查等效总功率、实际电机轴功、换挡断电和单步电池能量变化，未用独立实车计时校验。
+
+| 车型 | 0–100 km/h 秒 | 0–200 km/h 秒 | 0–300 km/h 秒 | 峰速 km/h | 电机峰值 kW |
+|---|---:|---:|---:|---:|---:|
+| 499P | 2.872 | 6.278 | 14.555 | 338.88 | 186.73 |
+| 963 | 2.926 | 6.446 | 15.022 | 337.97 | 50.00 |
+| GR010 Hybrid | 2.911 | 6.424 | 15.376 | 334.04 | 184.89 |
+| 9X8 | 2.921 | 6.385 | 15.354 | 331.06 | 181.51 |
 
 ## 公路混动超跑
 
@@ -539,7 +578,7 @@ GT3 RS 对手与玩家共用翼面作动速度、阻力与下压力变化。对�
 
 56 款内燃机及混动对手在收油后，先由驱动轮承担发动机制动。制动力需求超过发动机阻力时，逐步过渡到四轮按附着和制动效率分摊。轮胎滑移、发动机阻力、电机回收与制动盘摩擦分别核算，发动机吸收的功率不计入制动盘发热或粉尘。脚刹需求超过相当于 0.5 m/s² 的制动力时触发制动信号。正常跟随赛道目标速度时，按 0.28 秒估算减速响应。限速区、前车避让及驶回赛道等更低的速度上限优先。`node work/drive-contact-check.cjs --engine-braking` 比较干湿地轻微收油与重刹时逐轮的功率平衡。响应时间、制动信号阈值和发动机阻力未经实车标定。
 
-14 款混动对手共用玩家的变速箱、涡轮响应和混动助力计算。方程式赛车与耐力原型车换挡时暂停电机助力。GR Yaris Rally1 的单电机随换挡减扭。`node work/drive-contact-check.cjs --hybrid-drive` 在 60、120、240 Hz 下对比干湿地加速、刹停和带伤起步。540960 帧覆盖 1179 次换挡，电机机械功与电池收支的单帧最大误差为 1.68 × 10⁻⁹ J。实车扭矩曲线、驾驶员控制策略与动力系统热保护标定仍有待补充。
+14 款混动对手共用玩家的变速箱、涡轮响应和混动助力计算。方程式赛车与耐力原型车换挡时暂停电机助力。GR Yaris Rally1 的单电机随换挡减扭。`node work/drive-contact-check.cjs --hybrid-drive` 在 60、120、240 Hz 下对比干湿地加速、刹停和带伤起步。540960 帧覆盖 1197 次换挡，电机机械功与电池收支的单帧最大误差为 1.68 × 10⁻⁹ J。实车扭矩曲线、驾驶员控制策略与动力系统热保护标定仍有待补充。
 
 Apex VOLT R 是原创概念车，发动机、传动和差速器采用设计参数。自然吸气 V8 在 6100 rpm 输出 572 N·m，在 8050 rpm 达到 620 PS，限转 8500 rpm。七挡变速箱速比取 3.49、2.47、1.87、1.47、1.21、1.025、0.876，终传比 3.71，滚动半径 0.346 米。后轴采用电控限滑差速器。`node work/performance.cjs --volt` 的 120 Hz 模拟中，0–100 km/h 干地 3.18 秒，湿地 4.63 秒，干地末速 327.1 km/h。`--volt-circuits` 验证两站各三圈，`node work/drive-contact-check.cjs --volt-engines`、`--volt-cruise` 和 `--volt-exit` 分别检查发动机、巡航和出弯。
 
@@ -591,7 +630,7 @@ Huayra BC 的前后碳陶盘均为 380×34 mm。Jesko Absolut 的前后盘分别
 
 `node work/performance.cjs --senna` 在 60、120、240 Hz 检查玩家和对手的主动翼、扭矩峰值、加速与制动。平直干地、开启稳定辅助时，120 Hz 模拟的 0–100 km/h 为 2.85 秒，0–200 km/h 为 6.71 秒，末速 333.8 km/h，70 mph 制动距离 41.44 m。制动测试使用已知距离调校，因此与目标数值接近只能说明该工况下的校准效果。
 
-62 台车按各自估计前轴静载、尺寸、驱动形式和动力参数计算。33 组变速设置、47 条发动机扭矩曲线、6 类制动系统和 10 类增压响应提供车型差异。911 GT3 Touring 和固定翼 GT3 PDK 共用一条发动机曲线。6 台纯电车分别使用 2、3 或 4 台电机，回收受到轮端可用功率、低速、电量和温度约束。3 台现代方程式使用后轴混动回收，单圈回收与释放上限分别设为 2 MJ 和 4 MJ。5 台耐力原型赛车按电机所在车轴分配回收。尾流、减阻、积水、轮胎温度、磨耗、制动热衰减和损伤均使用简化模型。
+62 台车按各自估计前轴静载、尺寸、驱动形式和动力参数计算。33 组变速设置、55 条发动机扭矩曲线、6 类制动系统和 10 类增压响应提供车型差异。911 GT3 Touring 和固定翼 GT3 PDK 共用一条发动机曲线。6 台纯电车分别使用 2、3 或 4 台电机，回收受到轮端可用功率、低速、电量和温度约束。3 台现代方程式使用后轴混动回收，单圈回收与释放上限分别设为 2 MJ 和 4 MJ。5 台耐力原型赛车按电机所在车轴分配回收。尾流、减阻、积水、轮胎温度、磨耗、制动热衰减和损伤均使用简化模型。
 
 制动盘与轮胎之间按温差双向传热。两者传出和传入的热量相等，等效热导暂取 1.04 W/K。制动盘散热包含自然对流、随车速增加的强制对流与热辐射。以同一车角的悬架损伤近似进风受阻程度，最严重时强制对流减少 30%。停车时自然对流与辐射仍有效。热导、通风损失和各制动系统的等效热容量均为游戏估算。
 
@@ -609,7 +648,56 @@ Huayra BC 的前后碳陶盘均为 380×34 mm。Jesko Absolut 的前后盘分别
 
 逐轮表压 `pressureKPa` 随胎腔温度 `gasTemp` 变化。以 101.325 kPa 大气压和恒容理想气体近似，绝对压力与开尔文气温成正比。胎面、环境和制动盘共同影响胎腔平衡温度，比赛类轮胎与量产类轮胎的升降温时间常数分别为 27 秒与 39 秒。起始表压 `startPressureKPa` 对应预热状态，`hotPressureKPa` 对应目标胎温下的游戏参考值。复位保留热状态，按静态轮荷重新计算接地印迹。
 
-倍耐力 2025 年各站预览公布的光头胎最低起始表压见下表，站名链接至原始压力图。干地 RB19、SF-24 与 W11 借用这组起始值，1 psi 按 6.894757293 kPa 换算。年款、轮胎规格和部分赛道布局存在差异，赛前预览值也可能在周末内调整。吉达图片的文件名含 `bh25`，但[原文](https://press.pirelli.com/a-softer-approach-for-jeddah/)图题为 `Pressures-Camber-Preview-SA25-EN`，与巴林使用的图片编号和数值都不同。
+W11 使用倍耐力 2020 年赛前预览中的干胎最低起始表压。前后轮初始静态外倾角分别按 −3.1°、−1.8° 估算，若超过下表的赛段结束外倾角限制，取该限制值。悬架运动时的动态外倾角仍随载荷变化。车队实际设置与比赛周末的临时修订可能不同。墨尔本站仅使用取消赛事前的预览值。银石和红牛环取当年首次比赛的预览值，巴林取大奖赛长布局。
+
+| 2020 分站 | 前 / 后轮 psi | 前 / 后轮外倾角限制 ° |
+| --- | ---: | ---: |
+| [墨尔本](https://press.pirelli.com/2020-australian-grand-prix---preview/) | 22.5 / 20.5 | −3.75 / −2 |
+| [奥地利](https://press.pirelli.com/2020-austrian-grand-prix---preview/) | 24.5 / 19 | −3.5 / −2 |
+| [匈牙利](https://press.pirelli.com/2020-hungarian-grand-prix---preview/) | 20 / 18 | −3.75 / −2 |
+| [银石](https://press.pirelli.com/2020-british-grand-prix---preview/) | 25 / 21 | −2.75 / −1.75 |
+| [巴塞罗那](https://press.pirelli.com/2020-spanish-grand-prix---preview/) | 23 / 20.5 | −3.25 / −1.75 |
+| [斯帕](https://press.pirelli.com/2020-belgian-grand-prix---preview/) | 24.5 / 21 | −2.75 / −1.5 |
+| [蒙扎](https://press.pirelli.com/2020-italian-grand-prix--preview/) | 26 / 21.5 | −3 / −2 |
+| [穆杰罗](https://press.pirelli.com/2020-tuscan-grand-prix--preview/) | 25 / 20.5 | −3 / −2 |
+| [索契](https://press.pirelli.com/2020-russian-grand-prix---preview/) | 24 / 20 | −3.25 / −2 |
+| [纽博格林 GP](https://press.pirelli.com/2020-eifel-grand-prix---preview/) | 22.5 / 19 | −3.5 / −2 |
+| [波尔蒂芒](https://press.pirelli.com/2020-portugal-grand-prix---preview/) | 23 / 19.5 | −3.25 / −2 |
+| [伊莫拉](https://press.pirelli.com/2020-emilia-romagna-grand-prix---preview/) | 23 / 20 | −3.5 / −2 |
+| [伊斯坦布尔](https://press.pirelli.com/2020-turkish-grand-prix--preview/) | 23 / 20 | −3.5 / −2 |
+| [巴林](https://press.pirelli.com/2020-bahrain-grand-prix--preview/) | 22.5 / 21 | −3.5 / −2 |
+| [阿布扎比](https://press.pirelli.com/2020-abu-dhabi-grand-prix---preview/) | 23 / 20 | −3.75 / −2 |
+
+RB19 和 SF-24 分别使用 2023 与 2024 年倍耐力赛前预览。表格链接指向各站预览，数值顺序为前后轮最低起始表压（psi），括号内为前后轮赛段结束外倾角限制（°）。静态外倾角采用与 W11 相同的限制方法。2023 年伊莫拉仅有取消赛事前的预览值。巴林两站的图片名都包含 `BH23`，但 [2023 年图片](https://content.presspage.com/uploads/2363/86746718-770d-468b-be27-c068247edcec/1920_pressures-camber-preview-bh23-en.png?10000)和 [2024 年图片](https://content.presspage.com/uploads/2363/917ce6bb-8f77-43e3-b765-642f868c82e9/1920_pressures-camber-preview-bh23-en.png?10000)的标识符和数值不同，按各自预览页的图表记录。
+
+| 分站 | RB19 · 2023 | SF-24 · 2024 |
+| --- | --- | --- |
+| 巴林 | [21 / 18.5（−3.5 / −2）](https://press.pirelli.com/2023-bahrain-grand-prix---preview/) | [22 / 19（−3.5 / −2）](https://press.pirelli.com/longest-season-in-formula-1-history-starts-in-bahrain/) |
+| 吉达 | [22.5 / 21（−3.25 / −1.75）](https://press.pirelli.com/2023-saudi-arabia-grand-prix---preview/) | [24 / 21（−3.25 / −1.75）](https://press.pirelli.com/mid-range-compounds-for-the-saudi-arabian-grand-prix/) |
+| 墨尔本 | [23 / 21（−3.25 / −1.75）](https://press.pirelli.com/2023-australian-grand-prix---preview/) | [24 / 21.5（−3.25 / −1.75）](https://press.pirelli.com/pirellis-c5-compound-tyre-makes-its-debut/) |
+| 铃鹿 | [25 / 23（−2.75 / −1.5）](https://press.pirelli.com/formula-1-heads-to-suzuka--with-an-eye-on-2024/) | [25 / 23（−2.75 / −1.5）](https://press.pirelli.com/formula-1-comes-to-japan-in-the-springtime/) |
+| 上海 | 借用 2025 年数据 | [26 / 22（−3 / −1.75）](https://press.pirelli.com/starting-from-scratch/) |
+| 迈阿密 | [24 / 20.5（−3.25 / −1.75）](https://press.pirelli.com/2023-miami-grand-prix---preview-0/) | [25 / 21.5（−3 / −1.75）](https://press.pirelli.com/pirelli-celebrates-the-miami-grand-prix-with-a-special-podium-cap/) |
+| 伊莫拉 | [24.5 / 21.5（−3.25 / −1.75）](https://press.pirelli.com/2023-emilia-romagna-grand-prix--preview-0/) | [25.5 / 22（−3 / −1.75）](https://press.pirelli.com/formula-1-returns-to-europe-for-an-appointment-with-history/) |
+| 摩纳哥 | [21 / 19.5（−3.5 / −2.5）](https://press.pirelli.com/2023-monaco-grand-prix--preview/) | [20 / 19（−3.25 / −2.25）](https://press.pirelli.com/the-monaco-wheel-spins-round-to-70/) |
+| 蒙特利尔 | [22 / 20.5（−3.25 / −2）](https://press.pirelli.com/2023-canadian-grand-prix---preview-0/) | [23.5 / 20.5（−3.25 / −2）](https://press.pirelli.com/new-track-surface-in-montreal/) |
+| 巴塞罗那 | [23 / 20（−3.25 / −1.75）](https://press.pirelli.com/2023-spanish-grand-prix---preview-0/) | [25.5 / 21（−3 / −1.75）](https://press.pirelli.com/a-hard-challenge-in-barcelona/) |
+| 奥地利 | [23 / 20（−3.25 / −1.75）](https://press.pirelli.com/no-rest-for-the-tyres-at-spielberg/) | [23 / 20（−3 / −1.75）](https://press.pirelli.com/return-of-the-sprint-format-in-austria/) |
+| 银石 | [26.5 / 23（−2.75 / −1.5）](https://press.pirelli.com/an-important-debut-on-one-of-the-toughest-tracks-for-tyres/) | [26.5 / 23.5（−2.75 / −1.5）](https://press.pirelli.com/the-hardest-compounds-for-the-cradle-of-formula-1/) |
+| 匈牙利 | [22 / 19（−3.5 / −2）](https://press.pirelli.com/two-innovations-for-a-summer-classic/) | [22 / 20（−3.25 / −2）](https://press.pirelli.com/a-summer-classic-at-the-hungaroring/) |
+| 斯帕 | [25 / 23（−2.75 / −1.5）](https://press.pirelli.com/two-races-for-spa-this-year/) | [26 / 24.5（−2.75 / −1.5）](https://press.pirelli.com/a-brand-new-track-surface-at-spa-francorchamps/) |
+| 赞德沃特 | [24 / 21（−3 / −2）](https://press.pirelli.com/formula-1-resumes-in-zandvoort-with-the-thrill-of-the-banking/) | [25 / 22.5（−3 / −1.75）](https://press.pirelli.com/on-maxs-home-turf/) |
+| 蒙扎 | [24.5 / 22.5（−3 / −2）](https://press.pirelli.com/speed-plays-a-starring-role-at-pirellis-home-race/) | [25.5 / 23.5（−3 / −2）](https://press.pirelli.com/in-monza-formula-1-goes-vrooom/) |
+| 巴库 | [25 / 23（−3.25 / −1.75）](https://press.pirelli.com/2023-azerbaijan-grand-prix--preview-0/) | [26.5 / 25.5（−3 / −1.75）](https://press.pirelli.com/on-track-where-the-wind-blows/) |
+| 新加坡 | [22 / 19（−3.5 / −2）](https://press.pirelli.com/a-new-challenge-for-the-singapore-night-race/) | [22 / 20（−3.25 / −2）](https://press.pirelli.com/a-new-fourth-drs-zone-in-singapore/) |
+| 奥斯汀 | [23 / 20（−3 / −1.75）](https://press.pirelli.com/austin-the-start-of-an-american-journey/) | [23.5 / 22（−3 / −1.75）](https://press.pirelli.com/a-special-cap-for-the-austin-race/) |
+| 墨西哥城 | [23.5 / 20.5（−3.25 / −1.75）](https://press.pirelli.com/more-strategies-possible-in-mexico-thanks-to-the-tyre-choices/) | [23 / 21（−3 / −1.75）](https://press.pirelli.com/in-mexico-an-important-step-for-2025/) |
+| 圣保罗 | [23 / 21（−3.25 / −2）](https://press.pirelli.com/the-final-sprint-weekend-of-the-season-in-brazil/) | [24 / 22（−3 / −1.75）](https://press.pirelli.com/a-difficult-puzzle-in-interlagos/) |
+| 拉斯维加斯 | [27 / 24.5（−3 / −1.75）](https://press.pirelli.com/viva-las-vegas/) | [28 / 26（−3 / −1.75）](https://press.pirelli.com/formula-1s-fourth-visit-to-las-vegas/) |
+| 卡塔尔 | [25 / 21.5（−2.75 / −1.5）](https://press.pirelli.com/another-new-beginning-in-qatar/) | [26 / 22.5（−2.75 / −1.5）](https://press.pirelli.com/kerbs-a-key-topic-in-qatar/) |
+| 阿布扎比 | [22 / 20（−3.25 / −2）](https://press.pirelli.com/abu-dhabi-brings-the-season-to-a-close-with-a-test-as-well/) | [22.5 / 21（−3 / −2）](https://press.pirelli.com/to-abu-dhabi-for-the-grand-finale/) |
+
+倍耐力 2025 年各站预览公布的光头胎最低起始表压见下表，站名链接至原始压力图。没有对应赛季预览时借用这组起始值，1 psi 按 6.894757293 kPa 换算。年款、轮胎规格和部分赛道布局存在差异，赛前预览值也可能在周末内调整。吉达图片的文件名含 `bh25`，但[原文](https://press.pirelli.com/a-softer-approach-for-jeddah/)图题为 `Pressures-Camber-Preview-SA25-EN`，与巴林使用的图片编号和数值都不同。
 
 | 分站 | 前轮 psi | 后轮 psi |
 | --- | ---: | ---: |
@@ -645,6 +733,8 @@ Huayra BC 的前后碳陶盘均为 380×34 mm。Jesko Absolut 的前后盘分别
 单个车角累计碰撞损伤超过 43% 后，对应车轮的气体逐渐流失。`leakRate` 是静止时的衰减率，最高为每秒 0.045。行驶时随轮速与轮荷增加，最高提升 40%。`pressureLoss` 按同温无损表压计算，游戏将损失上限设为 84%，以便车辆仍能低速返回。抓地乘以 `1 − 0.74 × pressureLoss²`，滚阻系数额外增加 `0.065 × pressureLoss²`。暂停车损时保留已流失的气体量，暂时恢复正常胎压。赛道复位保留损伤和漏气，重新开赛更换新胎。玩家与对手使用相同参数。碰撞门槛、漏气率和附着变化属于游戏估算，尚未模拟爆胎或轮胎脱圈。
 
 失压时有效滚动半径 `rollingRadius` 根据表压损失平方与相对轮荷估算，最多缩小约 6.35%。该值用于每步轮速积分、磨平处触地脉冲和电驱轮端扭矩。无损或离地时使用原几何半径 `radius`。
+
+失压引起的额外滚阻会增加轮胎磨耗。模型以胎面弯曲耗散功率为上限，将额外滚阻功率乘以 0.24 后计入磨耗，温度过高时加快。该系数为游戏估算。轮胎离地、车辆静止、关闭车损或关闭磨耗时停止额外磨耗。`node work/handling-check.cjs --pressure-wear` 在干湿路面以 60、120、240 Hz 验证玩家与对手各轮的载荷、失压与磨耗变化。
 
 车身高度、侧倾和俯仰按四个轮心的半径变化及弹簧行程计算。单轮漏气后，该轮和对角轮的静载下降，相邻两轮分担重量。`crossLoad` 记录每轮的额外载荷，单位 N。对角载荷差按前后轮距比配平，使额外合力、俯仰力矩和侧倾力矩均为零。载荷转移按悬架响应速度渐变，不超过基准静载的 24%，弯中还受当前轻载侧轮荷的 85% 限制。该近似用于玩家和对手，尚未测量真实车架的扭转刚度。
 

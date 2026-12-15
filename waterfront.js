@@ -3719,17 +3719,287 @@ export function waterShadows(scene,shadows,coastMask){
   mesh.renderOrder=-3;scene.add(mesh)
 }
 
+const fittingRange=settings=>settings.quality>=2?135:95
+
+function quayFittings(scene,fixtures,settings){
+  if(!fixtures.length)return
+  const rubber=0x1d272e,edge=0x33404a,steel=0x889598,paint=0x273843
+  const positions=[],colors=[],indices=[],tone=new T.Color()
+  function turn(profile,steps,across=0,along=0,stretch=1){
+    let last
+    for(const [height,radius,tint] of profile){
+      const start=positions.length/3
+      tone.setHex(tint)
+      for(let index=0;index<steps;index++){
+        const phase=index*Math.PI*2/steps
+        positions.push(across+Math.cos(phase)*radius,height,along+Math.sin(phase)*radius*stretch)
+        colors.push(tone.r,tone.g,tone.b)
+        if(last!==undefined){
+          const next=(index+1)%steps
+          indices.push(last+index,start+index,start+next,last+index,start+next,last+next)
+        }
+      }
+      last=start
+    }
+  }
+  const fine=settings.quality>=2
+  turn([[-.012,.27,0x161d21],[.034,.27,paint],[.058,.251,edge],[.059,.175,edge],
+    [.1,.138,paint],[.287,.129,paint],[.364,.164,paint],[.387,.219,paint],[.45,.221,edge],
+    [.485,.197,steel],[.5,.146,steel],[.504,0,steel]],fine?20:12,-.56,0,1.14)
+  if(fine)for(let index=0;index<6;index++){
+    const phase=index*Math.PI/3
+    turn([[.053,.026,edge],[.079,.026,steel],[.084,0,steel]],6,-.56+.216*Math.cos(phase),.244*Math.sin(phase))
+  }
+  const sleeve=[[-1.48,.036,edge],[-1.45,.16,rubber],[-1.4,.194,edge]]
+  if(fine)for(let rib=0;rib<6;rib++){
+    const height=-1.36+.17*rib
+    sleeve.push([height,.194,rubber],[height+.027,.204,edge],[height+.059,.204,edge],[height+.08,.194,rubber])
+  }
+  sleeve.push([-.37,.194,rubber],[-.31,.174,edge],[-.27,.067,rubber],[-.27,.042,steel])
+  turn(sleeve,fine?16:10,.176)
+  turn([[-.275,.036,steel],[-.19,.036,steel],[-.18,0,edge]],8,.176)
+  const bracket=new T.BoxGeometry(.259,.082,.148).translate(.09,-.209,0)
+  const start=positions.length/3
+  positions.push(...bracket.attributes.position.array)
+  tone.setHex(paint)
+  for(let index=0;index<bracket.attributes.position.count;index++)colors.push(tone.r,tone.g,tone.b)
+  for(const index of bracket.index.array)indices.push(index+start)
+  bracket.dispose()
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  shape.setIndex(indices);packHarborNormals(shape)
+  const material=new T.MeshStandardMaterial({vertexColors:true,metalness:.14,roughness:settings.wet?.34:.71})
+  const fittings=new T.InstancedMesh(shape,material,fixtures.length),pivot=new T.Object3D()
+  fittings.name='promenade-fittings';fittings.receiveShadow=true
+  fixtures.forEach(([east,height,south,yaw],index)=>{
+    pivot.position.set(east,height,south);pivot.rotation.y=yaw
+    pivot.updateMatrix();fittings.setMatrixAt(index,pivot.matrix)
+  })
+  nearbyInstances(scene,fittings,1,fittingRange(settings))
+}
+
+function promenadeReflection(scene,land,wall,settings,clock){
+  const {position,uv,mooringDelta,waterContact}=wall.attributes
+  const sites=[],coordinates=[],moorings=[],directions=[],indices=[]
+  const shoreline=land.shoreline+.025
+  for(const first of wall.userData.strips){
+    const outer=first+5*4
+    if(waterContact.getX(outer)<.28&&waterContact.getX(outer+2)<.28)continue
+    const start=sites.length/3
+    for(const side of [0,2]){
+      const index=outer+side
+      const east=position.getX(index),south=position.getZ(index)
+      const lateral=east-position.getX(first+side),depth=south-position.getZ(first+side)
+      const width=Math.hypot(lateral,depth),rise=position.getY(index)-shoreline
+      for(const height of [0,rise]){
+        sites.push(east,shoreline,south)
+        directions.push(lateral/width,depth/width)
+        coordinates.push(uv.getX(index),uv.getY(index)+rise-height,height,rise)
+        moorings.push(mooringDelta.getZ(index),mooringDelta.getY(index)+height-rise)
+      }
+    }
+    indices.push(start,start+1,start+2,start+1,start+3,start+2)
+  }
+  const shape=new T.BufferGeometry()
+  shape.setAttribute('position',new T.Float32BufferAttribute(sites,3))
+  shape.setAttribute('quayPlane',new T.Float32BufferAttribute(directions,2))
+  shape.setAttribute('quayTile',new T.Float32BufferAttribute(coordinates,4))
+  shape.setAttribute('quayMooring',new T.Float32BufferAttribute(moorings,2))
+  shape.setIndex(indices)
+  const material=new T.MeshBasicMaterial({transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true})
+  material.customProgramCacheKey=()=>`promenade-reflection-${!!settings.wet}`
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.waveTime=clock
+    shader.uniforms.mooringRange={value:fittingRange(settings)}
+    shader.uniforms.foamGrain={value:quayAggregate()}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute vec4 quayTile;
+      attribute vec2 quayMooring;
+      attribute vec2 quayPlane;
+      varying vec2 reflectionPoint;
+      varying vec4 pavingSite;
+      varying vec4 mooringSite;
+      uniform float mooringRange;
+      varying float fixtureFade;`).replace('#include <project_vertex>',`
+      vec3 relative=cameraPosition-position;
+      float above=max(.02,relative.y);
+      float scale=above/(above+max(.0,quayTile.z));
+      float span=length(relative.xz);
+      fixtureFade=1.-smoothstep(mooringRange-34.,mooringRange-4.,length(relative));
+      float visible=smoothstep(.15,1.1,relative.y)*smoothstep(.1,1.3,dot(relative.xz,quayPlane));
+      visible*=1.-smoothstep(72.,174.,span);
+      reflectionPoint=position.xz+(1.-scale)*relative.xz;
+      pavingSite=quayTile*scale;
+      mooringSite=vec4(quayMooring,1.,visible)*scale;
+      vec4 mvPosition=viewMatrix*vec4(reflectionPoint.x,position.y,reflectionPoint.y,1.);
+      gl_Position=projectionMatrix*mvPosition;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec2 reflectionPoint;
+      varying vec4 pavingSite;
+      varying vec4 mooringSite;
+      varying float fixtureFade;
+      uniform sampler2D foamGrain;
+      uniform float waveTime;`).replace('#include <color_fragment>',`
+      float scale=max(.0001,mooringSite.z);
+      vec4 tile=pavingSite/scale;
+      vec2 fitting=mooringSite.xy/scale;
+      vec2 samplePos=reflectionPoint;
+      ${reflectionRipples}
+      float swell=sin(crest+.62*wave)*(1.-smoothstep(1.2,4.7,fwidth(crest)));
+      vec2 shift=vec2(.055*swell+.073*glint,.16*wave+.13*crossWave+.17*swell)*(.4+tile.z*.38);
+      vec2 slab=(tile.xy+shift)/vec2(1.2,.6);
+      vec2 pixel=max(fwidth(slab),vec2(.001));
+      slab.x+=.5*mod(floor(slab.y),2.);
+      vec2 seam=abs(fract(slab+.5)-.5);
+      vec2 edge=(1.-smoothstep(vec2(.009),vec2(.029)+pixel*.53,seam))*(1.-smoothstep(.06,.31,pixel));
+      float grout=max(edge.x,edge.y);
+      float height=tile.z-shift.y;
+      float face=smoothstep(.09,.64,height);
+      float coping=smoothstep(tile.w-.38,tile.w-.18,height);
+      vec3 tint=mix(vec3(.009,.036,.044),vec3(.105,.15,.15),face);
+      tint=mix(tint,vec3(.39,.38,.33),coping);
+      fitting+=vec2(shift.x,-shift.y);
+      float sleeve=length(vec2(fitting.x,max(abs(fitting.y+.89)-.44,0.)));
+      float rubber=1.-smoothstep(.135,.25+fwidth(sleeve),sleeve);
+      tint=mix(tint,vec3(.016,.027,.035),rubber*fixtureFade);
+      diffuseColor.rgb=tint*(1.-.39*grout+.15*glint);
+      float fade=(1.-smoothstep(tile.w*.67,tile.w,height))*(1.-smoothstep(tile.w*.83,tile.w,tile.z));
+      vec2 foamUv=reflectionPoint+vec2(.09,-.055)*waveTime;
+      float foamPatch=texture2D(foamGrain,foamUv*.72).r-.5;
+      float scatter=texture2D(foamGrain,foamUv*.21+vec2(.086,-.043)*waveTime).r-.5;
+      float wash=tile.z-.079*swell-.052*wave-.038*crossWave-.083*foamPatch;
+      float width=max(.012,.65*fwidth(wash));
+      float lace=1.-smoothstep(.013,.046+width,abs(wash-.088));
+      float foam=lace*smoothstep(.14,.86,.53*swell+.2*glint+.28*wave+1.5*scatter-.7*foamPatch)*(1.-smoothstep(.032,.125,width));
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.58,.74,.7),foam);
+      diffuseColor.a=mooringSite.w/scale*fade*(${settings.wet?'.34':'.46'}*(.88+.12*wave)+foam*.24);`)
+    shorelineClip(shader,land.coastMask,'reflectionPoint')
+  }
+  const mesh=new T.Mesh(shape,material)
+  mesh.name='promenade-reflection';mesh.renderOrder=-4;scene.add(mesh)
+}
+
+function marinaMasonry(scene,land,wall,settings,paving,fixtures){
+  const surfaceOptions={vertexColors:true,side:T.DoubleSide}
+  const material=settings.quality>.8?new T.MeshStandardMaterial({...surfaceOptions,bumpMap:quayAggregate(),bumpScale:.038,roughness:.86}):new T.MeshLambertMaterial(surfaceOptions)
+  const surface=new T.Mesh(wall,material)
+  surface.name='marina-promenade'
+  scene.add(surface)
+  if(settings.quality<=.8)return surface
+  wall.setAttribute('uv',new T.Float32BufferAttribute(paving,2))
+  const {position}=wall.attributes,exposure=new Float32Array(position.count)
+  const fixturesAt=new Float32Array(position.count*3)
+  const endSize=wall.userData.capSize
+  for(let first=0;first<position.count;){
+    const count=first===0||first===position.count-endSize?endSize:4
+    const east=(position.getX(first)+position.getX(first+count-1))*.5
+    const south=(position.getZ(first)+position.getZ(first+count-1))*.5
+    let closest=Infinity,fixture
+    for(const item of fixtures){
+      const range=(east-item[0])**2+(south-item[2])**2
+      if(range<closest){closest=range;fixture=item}
+    }
+    const [across,height,depth,yaw]=fixture
+    const sine=Math.sin(yaw),cosine=Math.cos(yaw)
+    for(let index=first;index<first+count;index++){
+      const deltaEast=position.getX(index)-across,deltaSouth=position.getZ(index)-depth
+      exposure[index]=land.waterAt(position.getX(index),position.getZ(index))
+      fixturesAt[index*3]=deltaEast*cosine-deltaSouth*sine
+      fixturesAt[index*3+1]=position.getY(index)-height
+      fixturesAt[index*3+2]=deltaEast*sine+deltaSouth*cosine
+    }
+    first+=count
+  }
+  wall.setAttribute('waterContact',new T.BufferAttribute(exposure,1))
+  wall.setAttribute('mooringDelta',new T.BufferAttribute(fixturesAt,3))
+  const update=scene.userData.update,clock={value:0}
+  scene.userData.update=sim=>{update?.(sim);clock.value=sim.clock??0}
+  if(settings.reflections!==false)promenadeReflection(scene,land,wall,settings,clock)
+  material.customProgramCacheKey=()=>`marina-masonry-${!!settings.wet}`
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.wallClock=clock
+    shader.uniforms.wallLevel={value:land.shoreline}
+    shader.uniforms.mooringRange={value:fittingRange(settings)}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      attribute float waterContact;
+      attribute vec3 mooringDelta;
+      varying vec3 berthSite;
+      varying vec4 wallSite;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      berthSite=mooringDelta;
+      wallSite=vec4(position,waterContact);`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform float wallClock;
+      uniform float wallLevel;
+      uniform float mooringRange;
+      varying vec3 berthSite;
+      varying vec4 wallSite;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 samplePos=wallSite.xz;
+      vec2 slab=vBumpMapUv/vec2(1.2,.6);
+      vec2 pixel=max(fwidth(slab),vec2(.0001));
+      slab.x+=.5*mod(floor(slab.y),2.);
+      vec2 seam=abs(fract(slab+.5)-.5);
+      vec2 edge=(1.-smoothstep(vec2(.002),vec2(.009)+pixel*.59,seam))*(1.-smoothstep(.018,.19,pixel));
+      float joint=max(edge.x,edge.y);
+      float slabTone=fract(dot(floor(slab),vec2(.3183,.6857)))-.5;
+      float grain=texture2D(bumpMap,vBumpMapUv).r-.5;
+      float pavingFade=1.-smoothstep(.11,.61,max(pixel.x,pixel.y));
+      diffuseColor.rgb*=1.+pavingFade*(.16*slabTone-.52*joint+.63*grain);
+      float waveTime=wallClock;
+      ${harborFlow}
+      float surge=sin(wavePhase)*(1.-smoothstep(1.2,4.7,fwidth(wavePhase)));
+      float swell=sin(crest+.62*surge)*(1.-smoothstep(1.2,4.7,fwidth(crest)));
+      float height=wallSite.y-wallLevel;
+      float wetEdge=height-(.034*surge+.066*swell)*${settings.wet?'1.16':'.86'};
+      float coast=smoothstep(.58,.7,wallSite.w);
+      float damp=coast*(1.-smoothstep(.08,.57,wetEdge-.065*grain));
+      ${settings.wet?`float rain=sin(slab.x*.61+slab.y*.37)+.53*cos(slab.y*.64-slab.x*.85);
+      damp=max(damp,clamp(.29+.52*smoothstep(.16,1.33,rain-.64*grain)+.31*joint,0.,1.));`:''}
+      float width=max(.013,fwidth(wetEdge));
+      float foam=coast*(1.-smoothstep(.017,.041+width,abs(wetEdge-.04)))*smoothstep(-.45,.96,swell+.49*surge);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.43,.57,.55),damp);
+      diffuseColor.rgb+=vec3(.29,.36,.37)*foam*(1.-smoothstep(.065,.22,width));
+      float base=length(vec3(berthSite.x+.56,berthSite.y*2.,berthSite.z*.88));
+      float rubber=length(vec3(berthSite.x, max(abs(berthSite.y+.88)-.48,0.),berthSite.z));
+      float contact=.62*(1.-smoothstep(.19,.51,base))+.48*(1.-smoothstep(.085,.39,rubber));
+      float detail=1.-smoothstep(mooringRange-34.,mooringRange-4.,length(vViewPosition));
+      diffuseColor.rgb*=1.-detail*contact*(1.-smoothstep(.18,.57,fwidth(berthSite.z)));`)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,.32,damp);`)
+  }
+  return surface
+}
+
+function promenadeStrip(paving,from,to,station,next){
+  let distance=0,following=0
+  for(let strip=0;strip<from.length-1;strip++){
+    const span=section=>{
+      const start=section[strip],end=section[strip+1]
+      return Math.hypot(start[0]-end[0],start[1]-end[1],start[2]-end[2])
+    }
+    const reach=distance+span(from),far=following+span(to)
+    paving.push(station,distance,station,reach,next,following,next,far)
+    distance=reach;following=far
+  }
+}
+
 function yasWalk(scene,land,path,block,settings){
-  const positions=[],indices=[],colors=[],paint=new T.Color()
+  const positions=[],indices=[],colors=[],paint=new T.Color(),paving=[],fixtures=[],strips=[]
   const first=Math.round(yasStart/path.step),last=Math.round(yasEnd/path.step),water=land.shoreline
   const tiles=[0xada08c,0xbeb599,0xddd1b8,0xdac8ab,0xd5cabc,0xc4bbb4,0x859599,0x404f56]
-  let previous
+  let previous,distance=0
   for(let index=first;index<=last;index++){
     const point=path.get(index),edge=(point.width??path.track.width)+5.52,up=point.y-point.bank*edge
     const deck=Math.max(water+1.455,up-1.69)
     const coordinates=(offset,height)=>[point.x+offset*point.rx,height,point.z+offset*point.rz]
     const frame=[coordinates(edge,-0.048+up),coordinates(18,up-0.28),coordinates(22,up-0.32),coordinates(32,deck+.45),
       coordinates(32.42,deck),coordinates(yasWall,deck),coordinates(yasWall,deck-.26),coordinates(yasWall,water+.24),coordinates(yasWall,water-1.6)]
+    if(previous&&settings.quality>.8){
+      strips.push(positions.length/3)
+      const next=distance+Math.hypot(frame[5][0]-previous[5][0],frame[5][2]-previous[5][2])
+      promenadeStrip(paving,previous,frame,distance,next)
+      distance=next
+    }
     if(previous)for(let strip=0;strip<tiles.length;strip++){
       const start=positions.length/3
       paint.setHex(tiles[strip])
@@ -3743,13 +4013,15 @@ function yasWalk(scene,land,path,block,settings){
       const start=positions.length/3
       paint.setHex(0x978e7e)
       for(const position of [...frame,coordinates(edge,water-1.6)]){
+        if(settings.quality>.8)paving.push(Math.hypot(position[0]-point.x,position[2]-point.z),position[1]-water)
         positions.push(...position);colors.push(paint.r,paint.g,paint.b)
       }
       for(let edge=0;edge<8;edge++)indices.push(start+9,start+edge,start+edge+1)
     }
     previous=frame
     const fixture=(offset,height,width,rise,span,tint)=>block(...coordinates(offset,height),width,rise,span,tint,-point.yaw)
-    if(index%4===0){
+    if(index%4===0&&settings.quality>.8)fixtures.push([...coordinates(yasWall,deck),-point.yaw])
+    else if(index%4===0){
       fixture(37.78,deck-.67,.81,1.34,.52,0x344455)
       fixture(37.32,deck+.24,.39,.48,.45,0x35464e)
       fixture(37.32,deck+.51,.56,.13,.57,0xbebcb1)
@@ -3774,8 +4046,10 @@ function yasWalk(scene,land,path,block,settings){
   const wall=new T.BufferGeometry()
   wall.setAttribute('position',new T.Float32BufferAttribute(positions,3));wall.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   wall.setIndex(indices);wall.computeVertexNormals()
-  const surface=new T.Mesh(wall,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
-  surface.receiveShadow=true;scene.add(surface)
+  wall.userData.capSize=10
+  wall.userData.strips=strips
+  marinaMasonry(scene,land,wall,settings,paving,fixtures).receiveShadow=true
+  quayFittings(scene,fixtures,settings)
 }
 
 function yasSlips(land,block,settings){
@@ -4845,7 +5119,7 @@ function bakuQuay(land,block,settings){
 }
 
 function bayWalk(scene,land,path,block,settings){
-  const positions=[],colors=[],indices=[],tone=new T.Color()
+  const positions=[],colors=[],indices=[],tone=new T.Color(),fixtures=[],strips=[]
   const anchor=path.get(Math.round(4475/path.step)),flyerEast=anchor.x+anchor.rx*92,flyerSouth=anchor.z+anchor.rz*92
   const plazaLevel=anchor.y-0.4,foundation=plazaLevel-land.shoreline+2
   const plaza=new T.Mesh(new T.CylinderGeometry(52,53,foundation,72),new T.MeshLambertMaterial({color:0x919791}))
@@ -4863,14 +5137,20 @@ function bayWalk(scene,land,path,block,settings){
   }
   const section=[[26.94,-0.45],[31.54,-0.52,0xb9b9ae],[31.54,-0.42,0x959994],[32.24,-0.42,0xe8e4d6],
     [32.24,-0.82,0xbac0bf],[marinaWall,-0.82,0x535e63],[marinaWall,null,0x7c8383],[marinaWall,null,0x485d61]]
-  const firstSample=Math.round(marinaStart/path.step),lastSample=Math.round(marinaEnd/path.step)
+  const firstSample=Math.round(marinaStart/path.step),lastSample=Math.round(marinaEnd/path.step),pavement=[]
   for(const sign of [-1,1]){
-    let previous
+    let previous,distance=0
     for(let index=firstSample;index<=lastSample;index++){
       const sample=path.get(index),station=index*path.step
       const frame=section.map(([offset,rise],index)=>[
         sample.x+sample.rx*offset*sign,rise===null?land.shoreline+(index===6?0.52:-1.5):sample.y+rise,sample.z+sample.rz*offset*sign
       ])
+      if(previous&&settings.quality>.8){
+        strips.push(positions.length/3)
+        const next=distance+Math.hypot(frame[5][0]-previous[5][0],frame[5][2]-previous[5][2])
+        promenadeStrip(pavement,previous,frame,distance,next)
+        distance=next
+      }
       if(previous)for(let band=1;band<section.length;band++){
         const first=positions.length/3
         tone.setHex(section[band][2])
@@ -4884,22 +5164,26 @@ function bayWalk(scene,land,path,block,settings){
         const first=positions.length/3
         tone.setHex(0x737e81)
         for(const edge of [frame[0],frame[3],frame[7],[frame[0][0],frame[7][1],frame[0][2]]]){
+          if(settings.quality>.8)pavement.push(Math.hypot(edge[0]-sample.x,edge[2]-sample.z),edge[1]-land.shoreline)
           positions.push(...edge);colors.push(tone.r,tone.g,tone.b)
         }
         indices.push(first,first+1,first+2,first,first+2,first+3)
       }
       previous=frame
-      if(index%3===0){
+      if(index%3===0&&settings.quality>.8)fixtures.push([...frame[3],-sample.yaw+(sign<0?Math.PI:0)])
+      else if(index%3===0){
         const [across,up,depth]=frame[3]
         block(across,up-0.91,depth,0.28,1.47,0.55,0x354549,-sample.yaw)
-        if(settings.quality>0.8)block(across,up+0.13,depth,0.23,0.43,0.23,0x586568,-sample.yaw)
       }
     }
   }
   const wall=new T.BufferGeometry()
   wall.setAttribute('position',new T.Float32BufferAttribute(positions,3));wall.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   wall.setIndex(indices);wall.computeVertexNormals()
-  scene.add(new T.Mesh(wall,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
+  wall.userData.capSize=4
+  wall.userData.strips=strips
+  marinaMasonry(scene,land,wall,settings,pavement,fixtures)
+  quayFittings(scene,fixtures,settings)
   block(-420,-4.32,615,670,7.78,99,0x969e9e,0,'stone')
   block(-420,-0.29,575.54,670,0.43,20,0xddd8c7)
   block(-420,-0.21,565.04,670,0.51,1.21,0xc1c7c6)

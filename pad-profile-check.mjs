@@ -17,6 +17,11 @@ assert.match(pedalWarnings({...manualHand,throttle:'b0',throttleRange:{rest:0,fu
 assert.deepEqual(releaseWarnings({throttle:'p2',brake:'n2'}),[])
 assert.match(releaseWarnings({throttle:'f2',brake:'r2'})[0],/A2.*油门、刹车无法同时松开/)
 assert.deepEqual(releaseWarnings({throttle:'f2',brake:'r2',throttleRange:{rest:0.5,full:1},brakeRange:{rest:0.5,full:1}}),[])
+for(const mode of ['b','f','r','p','n']){
+  const touching={throttle:mode+'1',brake:mode+'1',throttleRange:{rest:0.4967,full:0.6067},brakeRange:{rest:0.5045,full:0.3545}}
+  assert.match(releaseWarnings(touching)[0],/油门、刹车无法同时松开/,mode)
+  assert.deepEqual(releaseWarnings({...touching,throttleDead:0.000001}),[],mode)
+}
 assert.equal(parsePadBackup({...legacy,throttle:'b00',brake:'b6'},name).profile.hand,'-')
 assert.equal(parsePadBackup({...legacy,brake:'b6'},name).profile.hand,'b0')
 for(const hand of ['b0','b9','-'])assert.equal(parsePadBackup({...legacy,hand},name).profile.hand,hand)

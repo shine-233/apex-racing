@@ -12,7 +12,7 @@ async function resources(all){
   const {cockpit}=await import('./cockpit.js'),{prototypeBody}=await import('./prototypes.js')
   const {classicGauges,classicGaugeLayout}=await import('./coachkit.js')
   const {steeringLock,steeringTravel}=await import('./steering.js')
-  const {sampleSpray}=await import('./weather-cover.js'),{vehicle:buildVehicle,dispose}=await import('./models.js')
+  const {sampleSpray,releaseWater}=await import('./weather-cover.js'),{vehicle:buildVehicle,dispose}=await import('./models.js')
   const renderer={
     outputColorSpace:T.SRGBColorSpace,capabilities:{maxTextureSize:4096},extensions:{has:()=>true},shadowMap:{autoUpdate:true},target:null,
     getRenderTarget(){return this.target},setRenderTarget(value){this.target=value},getDrawingBufferSize:size=>size.set(1536,864),copyFramebufferToTexture(){},
@@ -21,10 +21,10 @@ async function resources(all){
       stage.traverseVisible(node=>{if(node.name==='windshield-spray'||node.name==='windshield-droplets')node.onBeforeRender(this,stage,camera)})
     }
   }
-  return cabinChecks({T,cars,tracks,route,Drive,cockpit,classicGauges,classicGaugeLayout,prototypeBody,steeringLock,steeringTravel,sampleSpray,buildVehicle,dispose},1536,864,renderer,all)
+  return cabinChecks({T,cars,tracks,route,Drive,cockpit,classicGauges,classicGaugeLayout,prototypeBody,steeringLock,steeringTravel,sampleSpray,releaseWater,buildVehicle,dispose},1536,864,renderer,all)
 }
 
-function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,classicGauges,classicGaugeLayout,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight,probe,allCars){
+function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,classicGauges,classicGaugeLayout,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,releaseWater,buildVehicle,dispose},innerWidth,innerHeight,probe,allCars){
     const path=route(tracks[3]),scene=new T.Scene(),view=new T.PerspectiveCamera(65,innerWidth/innerHeight,0.01,4)
     scene.background=new T.Color(0x889aaf)
     const renderer=probe??new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true})
@@ -41,7 +41,12 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
     }
     function checkVisor(car){
       const cabin=cockpit(car),sim=new Drive(path,car,{assist:true,wet:true,quality:1})
-      sim.clock=1;cabin.update(sim)
+      const road={x:0,z:-12,rx:1,rz:0,grade:0,bank:0,yaw:0}
+      Object.assign(sim,{x:0,y:0,z:0,yaw:0,road,speed:54,clock:1,started:true,rivals:[{road,side:0,speed:0,distance:12,wheels:[]}]})
+      const empty=new T.Vector4(),point=values=>new T.Float32BufferAttribute(values,3)
+      const origin=new T.Float32BufferAttribute([0,0.8*car.height,-0.28*car.base,1],4)
+      const spray={instanceCount:1,attributes:{origin,speed:point([0,0,0]),timing:point([0,1,0.04])}}
+      cabin.updateWipers(sim);sampleSpray(sim,spray,[2],0.16,empty,empty);cabin.update(sim)
       const stage=new T.Scene(),camera=view.clone(),frame=new T.WebGLRenderTarget(128,128)
       const cloud=cabin.root.getObjectByName('windshield-droplets'),sheet=cabin.root.getObjectByName('windshield-spray')
       stage.add(cloud,sheet)
@@ -83,27 +88,35 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
     function checkSpray(car){
       const samples=[]
       const street=route(tracks.find(track=>track.id==='MC'))
-      for(const [side,progress] of [[-1,0],[0,0],[1,0],[0,1695],[1,1695]]){
+      for(const [side,progress,carried] of [[-1,0],[0,0],[1,0],[0,1695],[1,1695],[1,1695,true]]){
         const cabin=cockpit(car),sim=new Drive(progress?street:path,car,{assist:true,wet:true})
         const wheels=Array.from({length:4},(_,index)=>({front:index<2,load:2500,staticLoad:2500,water:2.5,hydro:0.2,road:'track'}))
-        const road={x:0,z:-10,rx:1,rz:0,yaw:0}
+        placeOnCenterline(sim,progress)
+        const road=sim.path.get(Math.round((progress+10)/sim.path.step))
         const rivals=side?[{road,wheels,side:side*1.1,speed:52,distance:progress+10,heading:0}]:[]
-        Object.assign(sim,{speed:50,progress,x:0,z:0,yaw:0,rivals,clock:1})
+        Object.assign(sim,{speed:50,rivals,clock:1,started:true})
+        if(carried)for(const wheel of wheels){
+          wheel.rollingRadius=0.36
+          releaseWater(wheel,sim.clock-1/120,52,true,false)
+          wheel.water=0
+          releaseWater(wheel,sim.clock,52,true,true)
+        }
         cabin.update(sim)
         const geometry=cabin.root.getObjectByName('windshield-droplets').geometry
         const film=cabin.root.getObjectByName('windshield-spray')
-        if(film.visible!==Boolean(side))throw Error('Windscreen spray visibility on '+car.name)
+        if(film.visible!==Boolean(side&&!progress||carried))throw Error('Windscreen spray visibility on '+car.name+' at '+[side,progress,carried])
         const {position,bead}=geometry.attributes
         let left=0,right=0
         for(let index=0;index<geometry.drawRange.count;index++){
-          if(position.getX(index)<-0.5)left+=bead.getX(index)
-          if(position.getX(index)>0.5)right+=bead.getX(index)
+          const area=bead.getX(index)**2*bead.getY(index)
+          if(position.getX(index)<-0.5)left+=area
+          if(position.getX(index)>0.5)right+=area
         }
         samples.push([left,right]);dispose(cabin.root);cabin.dispose()
       }
-      const [left,clear,right,covered,mist]=samples
+      const [left,clear,right,covered,mist,residue]=samples
       if(left[0]<=clear[0]*1.12||right[1]<=clear[1]*1.12||left[1]>=right[1]||right[0]>=left[0])throw Error('Directional spray '+JSON.stringify(samples))
-      if(covered[0]+covered[1]!==0||mist[1]<=0||mist[1]<=mist[0])throw Error('Tunnel spray '+JSON.stringify(samples))
+      if(covered[0]+covered[1]!==0||mist[0]+mist[1]!==0||residue[1]<=residue[0])throw Error('Tunnel spray '+JSON.stringify(samples))
     }
     function checkSprayFilm(car){
       const cabin=cockpit(car),sim=new Drive(path,car,{assist:true,wet:true,quality:1.5})
@@ -113,6 +126,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       sim.settings.wet=false;cabin.update(sim)
       sim.settings.wet=true;cabin.updateWipers(sim,false)
       if(film.geometry.index||film.geometry.attributes.position||drops.geometry.attributes.position)throw Error('Wet buffers allocated before entering a wet cockpit')
+      sim.clock+=1
       const empty=new T.Vector4()
       const point=values=>new T.Float32BufferAttribute(values,3)
       const origin=new T.Float32BufferAttribute([-0.31*car.width,0.46*car.height,-0.28*car.base,1],4)
@@ -135,6 +149,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
       if(sample()<=0.03)throw Error('Low spray film')
       const {position,layer}=film.geometry.attributes
+      const indices=film.geometry.index
+      if(position.count!==105*45||layer.count!==position.count||indices?.count!==104*44*6)throw Error('Incomplete film mesh')
       origin.setY(0,0.9*car.height);sim.clock+=1
       if(sample()>=-0.03)throw Error('High spray film')
       scene.add(cabin.root);renderer.render(scene,view)
@@ -159,7 +175,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         const angle=-arm.rotation.z
         for(let index=0;index<position.count;index++){
           const across=base.x-position.getX(index),up=position.getY(index)-base.y,radius=Math.hypot(across,up)
-          if(radius<0.1||radius>0.61||before[index]<0.2||Math.abs(Math.atan2(up,across)-0.011/radius-angle)>0.014)continue
+          if(radius<0.1||radius>0.61||before[index]<0.2||Math.abs(Math.atan2(up,across)-Math.asin(0.008/radius)-angle)>0.014)continue
           if(layer.getX(index)>before[index]*0.15)throw Error('Spray not wiped')
           cleared++
         }
@@ -229,8 +245,21 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       if(disposed!==2||uniforms.backgroundFrame.value?.image.width!==640||copied!==4)throw Error('Paused resize retained old frame')
       cabin.update(sim);sampleSize.set(720,405);film.onBeforeRender(resize,scene,view)
       if(uniforms.backgroundFrame.value||uniforms.refraction.value||copied!==4)throw Error('Resize debounce lost after resume')
+      if(!probe){
+        let active=null,releases=0
+        const watch=()=>releases++
+        for(const [width,height,paused,ready,count] of [[900,508,false,false,0],[900,508,false,true,0],[844,390,true,true,1],[640,360,true,true,2],[720,405,false,false,3],[720,405,false,true,3],[innerWidth,innerHeight,true,true,4]]){
+          renderer.setSize(width,height);cabin.update(sim,undefined,paused);renderer.render(scene,view)
+          const current=uniforms.backgroundFrame.value
+          if(current&&current!==active){active=current;current.addEventListener('dispose',watch)}
+          if(releases!==count||uniforms.refraction.value!==ready||!!current!==ready||current&&(current.image.width!==width||current.image.height!==height))throw Error('Stale WebGL rain capture at '+width+'x'+height)
+        }
+        active.removeEventListener('dispose',watch)
+      }
       sim.settings.wet=false;cabin.update(sim)
       if(film.visible||uniforms.backgroundFrame.value)throw Error('Spray film reset')
+      sim.settings.wet=true;sim.clock+=1
+      if(sample()>=-0.03||indices!==film.geometry.index||position!==film.geometry.attributes.position||layer!==film.geometry.attributes.layer)throw Error('Spray film reuse')
       sim.settings.wet=true;sim.rivals=[]
       const sideGlass=cabin.root.getObjectByName('door-mirror-lens')
       function streak(speed,accel,lateral,lat){
@@ -399,7 +428,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const cabin=cockpit(car),sim=new Drive(street,car,{assist:true,wet:false,damage:true})
       const mirror=cabin.root.getObjectByName('interior-mirror-lens').material
       const front=cabin.root.getObjectByName('door-mirror-lens').material
-      const road={...sim.road,x:0,y:0,z:0,yaw:0,grade:0,bank:0,rx:1,rz:0}
+      const road={...sim.road,x:0,y:0,z:0,yaw:0,grade:0,bank:0,rx:1,rz:0,curve:0}
+      sim.path={...street,get:index=>({...road,z:1695-index*street.step})}
       const rear={side:0,distance:1688,road:{...road,z:7},heading:0}
       Object.assign(sim,{progress:1695,clock:1,side:0,x:0,y:0,z:0,yaw:0,road});cabin.update(sim)
       const base=mirror.color.r,external=front.color.r
@@ -459,6 +489,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(node.material?.isMeshBasicMaterial&&node.material.map?.image.width>=1000)surface=node.material
       })
       const count=wet.drawRange.count
+      if(sim.glassRainClock!==sim.clock||sim.glassRainField?.mean!==1)throw Error('Missing exposed rain field on '+car.name)
       if(!droplets.userData.trails||count<=droplets.userData.trails||count>wet.attributes.position.count||!fracture.visible)throw Error('Missing windscreen trails on '+car.name)
       function advance(frames){
         for(let frame=0;frame<frames;frame++){
@@ -473,6 +504,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       advance(10)
       if(!droplets.userData.ridges)throw Error('Wiper spill on '+car.name)
       sim.progress=1581;advance(132)
+      if(sim.glassRainClock!==sim.clock||sim.glassRainField?.mean!==0)throw Error('Stale sheltered rain field on '+car.name)
       if(arm.rotation.z!==park||sim.wiperPhase!==0||sim.wiperWet>0.01||fracture.visible||wet.drawRange.count>=count/2)throw Error('Tunnel shelter on '+car.name)
       if(car.id===44&&!(surface?.color.r<0.76))throw Error('Tunnel screen adaptation on '+car.name)
       if(car.id===44&&!(sheen?.opacity<daylight*0.15))throw Error('Tunnel reflections on '+car.name)
@@ -510,6 +542,33 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         }
       }
       const plate=car.type==='C'
+      if([13,14].includes(car.id)){
+        const cap=lever.children.find(mesh=>mesh.material.name==='classic-shift-pattern')
+        if(cap?.material.map.image.width!==256)throw Error('Missing gate diagram on '+car.name)
+        const {position,normal}=cap.geometry.attributes,center=new T.Vector3(0,0.103,0),point=new T.Vector3()
+        for(let index=0;index<position.count;index++){
+          const radius=point.fromBufferAttribute(position,index).distanceTo(center)
+          const expected=index%3===2?Math.sqrt(0.021**2-0.011**2):0.021
+          if(Math.abs(radius-expected)>1e-6)throw Error('Gear knob radius on '+car.name)
+        }
+        const axis=new T.Vector3().fromBufferAttribute(normal,0)
+        if(axis.x>=0||axis.y<=0||axis.z<=0)throw Error('Gate diagram orientation on '+car.name)
+        lever.updateWorldMatrix(true,true)
+        const ray=new T.Raycaster(center.addScaledVector(axis,0.04).applyMatrix4(lever.matrixWorld),axis.negate().transformDirection(lever.matrixWorld))
+        if(ray.intersectObjects(lever.children)[0]?.object!==cap)throw Error('Gear knob occluded on '+car.name)
+      }
+      function checkGateMark(gear){
+        if(!plate)return
+        const frame=lever.parent,marks=frame.children.filter(node=>node.isMesh)
+        const down=new T.Vector3(0,-1,0).transformDirection(frame.matrixWorld)
+        const ray=new T.Raycaster(new T.Vector3(),down,0,0.01)
+        const [across,along]=[[-3,0],[0,0],[0,5],[3,-2],[2,0],[-3,-3]][gear]
+        const south=gear%2?-0.052:0.052
+        ray.ray.origin.set(lever.position.x+across/1000,0.01,south+along/1000).applyMatrix4(frame.matrixWorld)
+        const surfaces=ray.intersectObjects(marks)
+        if(!surfaces.length||Math.abs(0.01-surfaces[0].distance-0.00639)>0.00001)throw Error('Gate marking misaligned on '+car.name+' gear '+gear)
+        if(!surfaces.some(contact=>Math.abs(0.01-contact.distance-0.00625)<0.00001))throw Error('Gate marking outside plate on '+car.name)
+      }
       function checkSlot(){
         if(!plate)return
         const frame=lever.parent,body=frame.children.filter(node=>node.isMesh)
@@ -623,6 +682,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if([40,41].includes(car.id)&&Math.sign(lever.rotation.x)!==(delay?-1:1))throw Error('Sequential reverse motion on '+car.name)
         sim.clock+=0.32;cabin.update(sim)
         checkBoot()
+        if(delay)checkGateMark(0)
         if(car.id===39){
           const travel=lever.position.clone().applyQuaternion(lever.quaternion.clone().invert())
           if(Math.abs(travel.y+(delay?0.008:0))>1e-6||Math.abs(lever.rotation.z-(delay?0.225:0))>1e-6)throw Error('MX-5 push-down reverse lockout')
@@ -636,6 +696,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         for(let selected=1;selected<=sim.setup.gears.length;selected++){
           sim.gear=selected;sim.clock+=0.1;cabin.update(sim)
           sim.clock+=0.52;cabin.update(sim);checkBoot()
+          checkGateMark(selected)
           const knob=lever.localToWorld(new T.Vector3(0,0.103,0))
           const slot=lever.parent.worldToLocal(knob)
           if(Math.sign(slot.z)!==(selected%2?-1:1))throw Error('Wrong H-pattern row in gear '+selected+' on '+car.name)
@@ -1173,21 +1234,28 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         sim.settings.damage=enabled;sim.clock+=0.08;cabin.update(sim)
         for(const wheel of sim.wheels){
           const east=center+wheel.side*(prototype?110:114),down=prototype?wheel.front?255:367:wheel.front?246:369
-          const [red,green]=ctx.getImageData(east-93,down,1,1).data
-          if((red>215)!==(enabled&&(wheel.front||wheel.side<0))||red>215&&(green>135)!==(wheel.side<0))throw Error('Corner damage warning on '+car.name)
-          if(enabled&&wheel.front&&wheel.side<0&&ctx.getImageData(east+93,down,1,1).data[1]>135)throw Error('Suspension severity masked on '+car.name)
+          const [red,green]=ctx.getImageData(east+(prototype?98:31),down-14,1,1).data
+          if((red>215)!==(enabled&&(wheel.front||wheel.side<0))||red>215&&(green<135)!==wheel.front)throw Error('Corner damage warning on '+car.name)
+          if(enabled&&wheel.front&&wheel.side<0){
+            const [rimRed,rimGreen]=ctx.getImageData(east+(prototype?25:2),down-14,1,1).data
+            if(rimRed<215||rimGreen<135)throw Error('Rim severity masked on '+car.name)
+          }
         }
       }
       sim.settings.damage=true
       const corner=sim.wheels.find(wheel=>wheel.side>0&&!wheel.front)
       corner.leakRate=0.11;corner.pressureLoss=0.24;sim.clock+=0.08;cabin.update(sim)
-      const alert=ctx.getImageData(center+(prototype?110:114)-93,prototype?367:369,1,1).data
+      const alert=ctx.getImageData(center+(prototype?110:114)-93,prototype?353:355,1,1).data
       if(alert[0]<215||alert[1]>135)throw Error('Tyre leak alert on '+car.name)
       const channel=center+(prototype?110:114),row=prototype?367:369
       corner.rimDamage=0.26;corner.suspensionDamage=0.72;sim.clock+=0.08;cabin.update(sim)
-      for(const [offset,severe] of [[-96,true],[26,false],[98,true]]){
+      for(const [offset,severe] of prototype?[[-96,true],[26,false],[98,true]]:[[2,false],[31,true]]){
         const [red,green]=ctx.getImageData(channel+offset,row-14,1,1).data
         if(red<215||(green<135)!==severe)throw Error('Compound corner warning on '+car.name+' offset '+offset+' RG '+red+' '+green)
+      }
+      if(!prototype){
+        const glyphs=ctx.getImageData(channel-105,row-17,80,17).data
+        if(!glyphs.some((value,index)=>index%4===0&&value>215&&glyphs[index+1]<135))throw Error('Missing combined tyre loss text on '+car.name)
       }
       sim.settings.damage=damage
       sim.wheels.forEach((wheel,index)=>Object.assign(wheel,saved[index]))
@@ -1207,7 +1275,12 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         context.fillText=function(value,...args){drawn.set(value,this.fillStyle);return original.call(this,value,...args)}
         sim.wheels.forEach((wheel,index)=>Object.assign(wheel,{pressureKPa:pressures[index],hotPressureKPa:250}))
         sim.clock+=0.2;cabin.update(sim)
-        for(const value of ['1.85','2.10','2.44','–'])if(!drawn.has(value)||(drawn.get(value)==='#ffbe41')!==(value==='1.85'))throw Error('Tyre pressure display '+value+' on '+car.name)
+        const badge=car.type==='P'||car.type==='G'||car.id===40
+        const warning=badge?'TP 1.85':'1.85'
+        for(const value of [warning,'2.10','2.44','–']){
+          const tint=drawn.get(value)
+          if(!tint||(value===warning?tint!==(badge?'#070c12':'#ffbe41'):tint==='#ffbe41'))throw Error('Tyre pressure display '+value+' on '+car.name)
+        }
       }finally{
         context.fillText=original;sim.settings.damage=damage
         sim.wheels.forEach((wheel,index)=>Object.assign(wheel,saved[index]))
@@ -1221,12 +1294,19 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       sim.rivals=[]
       for(const pace of [0,84]){
         sim.speed=pace
+        const cycleRate=0.9+0.46*(0.36+0.53*pace/84)
+        const period=1/cycleRate+Math.max(0.055,1.32-1.67*(0.36+0.53*pace/84))
         for(const fps of [120,30,15]){
           sim.clock=clock+1
           cabin.updateWipers(sim)
+          if(sim.wiperReturnAt!==null||sim.wiperReverseAt!==null)throw Error('Uncleared wiper events on '+sim.car.name)
           for(let frame=1;frame<=fps*7;frame++){
             sim.clock=clock+1+frame/fps
             const stroke=cabin.updateWipers(sim)
+            for(const [ratio,timestamp] of [[0.5,sim.wiperReverseAt],[1,sim.wiperReturnAt]]){
+              const first=ratio/cycleRate,previous=Math.floor((frame/fps-first)/period)
+              if(previous<0?timestamp!==null:!(Math.abs(timestamp-(clock+1+first+previous*period))<1e-7))throw Error('Wiper timing at '+fps+' Hz on '+sim.car.name)
+            }
             if(frame%(fps/15)!==0)continue
             const index=frame*15/fps
             if(fps===120)baseline[index]=stroke
@@ -1238,6 +1318,21 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
             }
             if(cabin.updateWipers(sim)!==stroke)throw Error('Wiper moved during pause on '+sim.car.name)
           }
+        }
+        if(pace===84){
+          const start=clock+1,serial=sim.resetSerial
+          sim.clock=start;cabin.updateWipers(sim)
+          sim.clock=start+0.58;cabin.updateWipers(sim)
+          sim.clock=start+1.25;cabin.updateWipers(sim)
+          const reverse=start+period+0.5/cycleRate,park=start+1/cycleRate
+          if(!(Math.abs(sim.wiperReverseAt-reverse)<1e-7&&Math.abs(sim.wiperReturnAt-park)<1e-7))throw Error('Dropped wiper turn on '+sim.car.name)
+          for(const reset of [true,false]){
+            if(reset)sim.resetSerial++
+            else sim.settings.wet=false
+            if(cabin.updateWipers(sim)!==0||sim.wiperPhase||sim.wiperReturnAt!==null||sim.wiperReverseAt!==null)throw Error('Old wiper event after '+(reset?'restart':'dry transition')+' on '+sim.car.name)
+            if(reset){sim.clock+=0.51;cabin.updateWipers(sim)}
+          }
+          sim.resetSerial=serial;sim.settings.wet=true
         }
       }
       Object.assign(sim,{clock,speed,rivals});exterior.update(cabin.updateWipers(sim))
@@ -1322,6 +1417,23 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       pane.updateWorldMatrix(true,false)
       for(const mirror of mirrors){
         mirror.updateWorldMatrix(true,false)
+        if(sim.car.type==='C'&&!sim.settings.wet){
+          const housing=mirror.parent.getObjectByName('interior-mirror-housing')
+          housing.updateWorldMatrix(true,true)
+          const {width,height}=mirror.geometry.parameters
+          const ray=new T.Raycaster(),direction=new T.Vector3(0,0,-1).transformDirection(mirror.parent.matrixWorld)
+          ray.far=0.06
+          for(const side of [-1,1])for(const vertical of [-1,1])for(const degrees of [15,30,45,60,75]){
+            const angle=degrees*Math.PI/180
+            for(const margin of [0.002,0.004,0.007,0.009]){
+              const east=width/2-0.019+(0.019+margin)*Math.cos(angle),up=height/2-0.019+(0.019+margin)*Math.sin(angle)
+              point.set(side*east,vertical*up,0.03).applyMatrix4(mirror.parent.matrixWorld)
+              ray.set(point,direction)
+              const hit=ray.intersectObject(housing,true)[0]
+              if(margin===0.009?hit:!hit||hit.distance<(margin===0.007?0.016:0.0129)||hit.distance>(margin===0.002?0.0131:margin===0.004?0.0136:0.022))throw Error('Mirror corner at '+degrees+'° offset '+margin+' on '+sim.car.name)
+            }
+          }
+        }
         if(sim.car.id===31){
           const housing=mirror.parent.getObjectByName('twin-mirror-housing')
           const ray=new T.Raycaster(),eye=cabin.root.getWorldPosition(new T.Vector3())
@@ -1354,6 +1466,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
       for(const [index,blade] of cabin.wiperBlades.entries()){
         const arm=pane.getObjectByName('wiper-'+index)
+        if(blade.plane!==pane.matrix.elements)throw Error('Detached blade audio transform on '+sim.car.name)
         if(Math.sign(arm.position.x)!==direction||blade.direction!==direction)throw Error('Mirrored wiper pivot on '+sim.car.name)
         const strip=arm.children.find(mesh=>mesh.material.color.getHex()===0x34353b)
         const vertices=strip.geometry.attributes.position,contact=new Float32Array(15).fill(-Infinity)
@@ -1628,6 +1741,29 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       sim.wheels.forEach((wheel,index)=>Object.assign(wheel,temperatures[index]))
       Object.assign(sim,{rev,speed,boost,gear});sim.clock+=0.1;cabin.update(sim);sim.clock+=0.5;cabin.update(sim)
     }
+    function checkLapAllowance(cabin,car){
+      const main=cabin.root.getObjectByName('instrument-cluster'),side=cabin.root.getObjectByName('endurance-power')
+      const displays=[[main,1440],[side,768]].map(([unit,width])=>{
+        const context=unit.children.find(node=>node.material?.map?.image.width===width).material.map.image.getContext('2d')
+        return {context,draw:context.fillText,words:[]}
+      })
+      const circuit=id=>new Drive(route(tracks.find(track=>track.id===id)),car,{assist:true,wet:false})
+      const limited=circuit('FR'),free=circuit('BE')
+      try{
+        for(const {context,draw,words} of displays)context.fillText=function(text,...args){words.push(String(text));draw.call(this,text,...args)}
+        for(const [sim,spent,amount] of [[limited,0,'2.00'],[limited,1250000,'0.75'],[limited,1999900,'<0.01'],[limited,2000000,'0.00'],[limited,0,'2.00'],[free,0,'']]){
+          sim.energy.soc=0.75;sim.energy.lapUsed=spent;sim.clock+=0.1
+          for(const {words} of displays)words.length=0
+          cabin.update(sim)
+          for(const [index,{words}] of displays.entries()){
+            const exhausted=spent===2000000
+            if(words.includes('LAP LIMIT')!==exhausted||!words.includes('SOC 75%'))throw Error('R18 lap warning '+words)
+            const expected=amount&&(!exhausted||index===1)?`LAP LEFT  ${amount} MJ`:undefined
+            if(words.find(word=>word.startsWith('LAP LEFT'))!==expected)throw Error('R18 lap budget '+words)
+          }
+        }
+      }finally{for(const {context,draw} of displays)context.fillText=draw}
+    }
     function checkLiveDials(cabin,sim){
       const {car,rev,speed,boost,energy}=sim
       if(car.type==='R')return checkRallyDials(cabin,sim)
@@ -1689,7 +1825,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         sim.clock+=0.008;cabin.update(sim)
         expectAngle(tach,rpm/(spyder?10000:car.id===31?9000:8000))
         expectAngle(speedometer,Math.abs(velocity)/speedRange)
-        if(spyder||nismo)expectAngle(auxiliary,demand)
+        if(spyder||nismo)expectAngle(auxiliary,spyder&&!regen?demand*0.93:demand)
         if(spyder&&auxiliary.userData.enamel.getHex()!==(regen?0x49eeb2:0xb9f947))throw Error('918 net power direction')
       }
       Object.assign(sim,{speed,rev,boost,energy});sim.clock+=0.05;cabin.update(sim)
@@ -1785,6 +1921,17 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         const dash=steering.parent.getObjectByName('instrument-cluster')
         const legend=dash.children.find(mesh=>mesh.material?.name==='gt40-switch-legend')
         if(legend?.geometry.attributes.position.count!==48)throw Error('GT40 switch plate count')
+        dash.updateWorldMatrix(true,true)
+        const mount=new T.Raycaster(new T.Vector3(),new T.Vector3(0,0,-1).transformDirection(dash.matrixWorld))
+        const scale=dash.getWorldScale(new T.Vector3()).z
+        for(const sign of [-1,1])for(let index=0;index<4;index++){
+          const east=sign*(0.088+index*0.038)
+          for(const [offset,depth] of [[0.0065,0.0274],[0.00955,0.02458]]){
+            mount.ray.origin.set(east+offset,-0.058,0.051).applyMatrix4(dash.matrixWorld)
+            const hit=mount.intersectObject(dash,true)[0]
+            if(!hit||Math.abs(0.051-hit.distance/scale-depth)>0.00005)throw Error('GT40 toggle mounting '+east+' offset '+offset)
+          }
+        }
         for(const [name,tile] of [['lightToggle',1],['wiperToggle',0]]){
           const control=dash.getObjectByName(name)
           const {position,uv}=legend.geometry.attributes
@@ -1801,6 +1948,14 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(Math.abs(blade.boundingBox.min.x+0.32*tach.userData.radius)>0.00001)throw Error('GT40 tach counterweight')
         const cover=fuseboard.children.find(node=>node.material.name==='gt40-fuse-glass')
         if(!cover?.material.transparent||cover.material.depthWrite)throw Error('GT40 fuse cover')
+        fuseboard.updateWorldMatrix(true,true)
+        const toward=new T.Vector3(0,0,-1).transformDirection(fuseboard.matrixWorld)
+        const master=new T.Raycaster(new T.Vector3(),toward,0,0.043)
+        for(const [east,up,level] of [[0.084,0.021,0.02625],[0.0852,0.021,0.026],[0.084,0.034,0.0104],[0.06,0.013,0.0104]]){
+          master.ray.origin.set(east,up,0.044).applyMatrix4(fuseboard.matrixWorld)
+          const surface=master.intersectObject(fuseboard,true)[0]
+          if(!surface||Math.abs(0.044-surface.distance-level)>0.00007)throw Error('GT40 master switch at '+east+','+up)
+        }
         return
       }
       for(const angle of angles)for(const offset of ports){
@@ -1847,30 +2002,43 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const cluster=cabin.root.getObjectByName('instrument-cluster')
       const panel=cluster.children.find(mesh=>mesh.material?.map?.image.width===1200)
       const ctx=panel.material.map.image.getContext('2d'),wheel=sim.wheels[0]
-      const pressure=wheel.pressureKPa,heat=wheel.brakeTemp
-      const phase=Math.ceil(sim.clock/2)*2
-      const lamp=()=>{
-        cabin.update(sim)
-        const [red,green,blue]=ctx.getImageData(673,393,1,1).data
-        return red>195&&green>119&&blue<130
+      const finished=sim.finished,pressures=sim.wheels.map(tyre=>tyre.pressureKPa),heat=wheel.brakeTemp
+      const lamp=(position,corner)=>{
+        const [red,green,blue]=ctx.getImageData(position+(corner%2?26:15),corner<2?391:407,1,1).data
+        return red<195?'off':green>119&&blue<130?'pressure':'brake'
       }
-      wheel.pressureKPa=wheel.hotPressureKPa*0.65;wheel.brakeTemp=900;sim.clock=phase+0.1
-      if(!lamp())throw Error('Missing low pressure telltale')
-      sim.clock=phase+1.1
-      if(lamp())throw Error('Overheated brake telltale masked')
-      wheel.pressureKPa=wheel.hotPressureKPa;wheel.brakeTemp=heat;sim.clock=phase+2.1
-      if(lamp())throw Error('Repaired tyre telltale remained lit')
-      wheel.pressureKPa=pressure
+      const check=(low,hot)=>{
+        wheel.pressureKPa=wheel.hotPressureKPa*(low?0.65:1)
+        wheel.brakeTemp=hot?sim.setup.brakes.fade+sim.setup.brakes.range:heat
+        sim.clock+=0.1
+        cabin.update(sim)
+        const expected=[hot?'brake':low?'pressure':'off',hot&&low?'pressure':'off']
+        for(let corner=0;corner<4;corner++){
+          const readings=[lamp(673,corner),lamp(600,corner)]
+          if(expected.some((value,index)=>(corner?'off':value)!==readings[index]))throw Error('M3 corner '+corner+' warnings '+readings+' expected '+(corner?'off,off':expected))
+        }
+      }
+      try{
+        sim.finished=true
+        for(const tyre of sim.wheels)tyre.pressureKPa=tyre.hotPressureKPa
+        check(true,false);check(true,true);check(false,true);check(false,false)
+      }finally{
+        sim.finished=finished;wheel.brakeTemp=heat
+        sim.wheels.forEach((tyre,index)=>tyre.pressureKPa=pressures[index])
+        sim.clock+=0.1;cabin.update(sim)
+      }
     }
     function checkGT(cabin,sim,car){
       const cluster=cabin.root.getObjectByName('instrument-cluster')
       const alerts=cluster.getObjectByName('corner-alerts'),lights=cluster.getObjectByName('shift-lights')
       if(!lights||alerts?.count!==8)throw Error('GT alerts absent on '+car.name)
-      const states=sim.wheels.map(wheel=>({...wheel})),rev=sim.rev
+      const states=sim.wheels.map(wheel=>({...wheel})),saved={rev:sim.rev,abs:sim.abs,tc:sim.tc}
+      const {brakes,optimum}=sim.setup,severe=brakes.fade+brakes.range*0.5
+      sim.abs=sim.tc=true
       for(const wheel of sim.wheels){
         wheel.abs=wheel.front&&wheel.side<0;wheel.tc=!wheel.front&&wheel.side>0
-        wheel.brakeTemp=wheel.front&&wheel.side>0?769:400
-        wheel.temperature=!wheel.front&&wheel.side<0?44:82;wheel.slip=0
+        wheel.brakeTemp=wheel.front&&wheel.side>0?severe:brakes.fade
+        wheel.temperature=!wheel.front&&wheel.side<0?optimum-23:optimum;wheel.slip=0
       }
       sim.rev=0.684;sim.clock+=0.044;cabin.update(sim)
       const color=new T.Color(),read=(mesh,index)=>{mesh.getColorAt(index,color);return color.getHex()}
@@ -1879,8 +2047,19 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const pattern=[0,8,16].map(index=>Number(read(lights,index)!==0x222631)).join('')
       const expected=[16,18].includes(car.id)?'101':[17,20,22].includes(car.id)?'010':'100'
       if(pattern!==expected)throw Error('GT shift pattern on '+car.name)
+      sim.abs=sim.tc=false
+      const [left,right]=sim.wheels
+      for(const [degrees,disc,tyreLamp,discLamp] of [
+        [-22,brakes.fade+0.1,0x8fe3ff,0xff8c17],[-10,severe-0.1,0x1e2126,0xff8c17],
+        [13.99,severe,0x1e2126,0xff2916],[14,brakes.fade,0xff8c17,0x1e2126],
+        [28,severe,0xff2916,0xff2916],[0,brakes.fade,0x1e2126,0x1e2126]
+      ]){
+        left.temperature=optimum+degrees;right.brakeTemp=disc
+        sim.clock+=0.044;cabin.update(sim)
+        if(read(alerts,1)!==tyreLamp||read(alerts,5)!==discLamp||read(alerts,0)!==0x1e2126||read(alerts,6)!==0x1e2126)throw Error('GT alerts at '+left.temperature+' and '+disc+' on '+car.name)
+      }
       sim.wheels.forEach((wheel,index)=>Object.assign(wheel,states[index]))
-      sim.rev=rev;sim.clock+=0.044;cabin.update(sim)
+      Object.assign(sim,saved);sim.clock+=0.044;cabin.update(sim)
     }
     function checkEndurance(cabin,sim,car){
       const unit=cabin.root.getObjectByName('endurance-power')
@@ -1895,9 +2074,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
       const baseline=sim.energy,context=map.image.getContext('2d')
       for(const direction of [1,-1]){
-        sim.energy={peak:200000,recovery:200000,driveKW:direction>0?175:0,regenKW:direction<0?175:0,soc:0.75}
+        sim.energy={...baseline,driveKW:direction>0?baseline.peak*0.0008:0,regenKW:direction<0?baseline.recovery*0.0008:0,soc:0.75}
         sim.clock+=0.11;cabin.update(sim)
-        const [red,green]=context.getImageData(460,190-direction*43,1,1).data
+        const [red,green]=context.getImageData(460,190-direction*20,1,1).data
         if(direction*(red-green)<25)throw Error('Energy direction on '+car.name)
       }
       sim.energy=null;sim.clock+=0.11;cabin.update(sim)
@@ -2191,14 +2370,33 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         (peak(sim.wheels.map(wheel=>wheel.temperature))*(mph?1.8:1)+(mph?32:0))/(mph?320:160),5.5/60]
       fractions.length=car.id===12?1:car.type==='C'?5:car.id===5?4:3
       if(mph)fractions.push((82*1.8+32)/300,fractions[0]*11.2*14.22334/120,1)
+      if(!probe&&[5,13,14].includes(car.id)){
+        const panel=cabin.root.getObjectByName('instrument-cluster')
+        const canvas=panel.children.find(mesh=>mesh.material?.map?.image.width===fractions.length*384)?.material.map.image
+        if(!canvas)throw Error('Missing temperature dials on '+car.name)
+        const ctx=canvas.getContext('2d'),{optimum,brakes}=sim.setup
+        const checkBand=(index,celsius,ink)=>{
+          const ratio=mph?(celsius*1.8+32)/(index===2?1800:320):celsius/(index===2?1000:160)
+          const angle=Math.PI*(0.77+1.46*ratio),east=384*index+192,up=192
+          for(const offset of [-0.036,-0.02,0,0.02,0.036]){
+            const [red,green,blue]=ctx.getImageData(east+161*Math.cos(angle+offset),up+161*Math.sin(angle+offset),1,1).data
+            if((red<<16|green<<8|blue)===ink)return
+          }
+          throw Error('Temperature scale '+index+' at '+celsius+' C on '+car.name)
+        }
+        for(const [delta,ink] of [[-26,0x316a9e],[-17,0x5897ad],[0,0x527748],[20,0xbc7b1a],[35,0xb93123]])checkBand(3,optimum+delta,ink)
+        checkBand(2,brakes.fade+brakes.range*0.2,0xbc7b1a)
+        checkBand(2,brakes.fade+brakes.range*0.7,0xb93123)
+      }
       if(Boolean(cabin.root.getObjectByName('segment-display'))!==(car.id===11))throw Error('Auxiliary LCD on '+car.name)
       if(car.id===5||car.id===11){
         const lamps=cabin.root.getObjectByName('mechanical-warnings'),color=new T.Color()
         const saved=sim.wheels.map(({brakeTemp,temperature})=>({brakeTemp,temperature}))
-        for(const wheel of sim.wheels)Object.assign(wheel,{brakeTemp:120,temperature:70})
-        for(const mask of [0,1,2,4,7,0]){
-          sim.wheels[1].brakeTemp=mask&1?750:749
-          sim.wheels[3].temperature=mask&2?128:127
+        const {brakes,optimum}=sim.setup
+        for(const wheel of sim.wheels)Object.assign(wheel,{brakeTemp:120,temperature:optimum})
+        for(const mask of [0,1,2,3,4,5,6,7,0]){
+          sim.wheels[1].brakeTemp=brakes.fade+(mask&1?0.1:0)
+          sim.wheels[3].temperature=optimum+(mask&2?14:13.99)
           sim.rev=mask&4?0.96:0.959;cabin.update(sim)
           for(let index=0;index<3;index++){
             lamps.getColorAt(index,color)
@@ -2259,7 +2457,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         const mask=()=>lamps.reduce((flags,lamp,index)=>lamp.emissive.getHex()?flags|(1<<index):flags,0)
         const heat=sim.wheels.map(wheel=>wheel.brakeTemp)
         for(const wheel of sim.wheels)wheel.brakeTemp=42
-        sim.wheels[0].brakeTemp=751;sim.clock+=1;cabin.update(sim)
+        sim.wheels[0].brakeTemp=sim.setup.brakes.fade;sim.clock+=1;cabin.update(sim)
+        if(mask()!==12)throw Error('917 brake lamp before fade')
+        sim.wheels[0].brakeTemp+=0.1;sim.clock+=1;cabin.update(sim)
         if(mask()!==13)throw Error('917 brake and rev lamps')
         sim.wheels[0].brakeTemp=42;sim.clock+=2200;cabin.updateWipers(sim,false)
         sim.rev=0.02;sim.clock+=1;cabin.updateWipers(sim,true);cabin.update(sim)
@@ -2416,14 +2616,14 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           const rain=wet.map(item=>{
             if(!textures.has(item.parent.material.map)||!item.geometry.drawRange.count)throw Error('Detached drops on '+car.name)
             item.onBeforeRender()
-            const {rearImage,mirrorTint,lensProjection,lensScale}=item.material.uniforms
+            const {rearImage,mirrorTint,lensProjection}=item.material.uniforms
             if(!item.material.defines.MIRROR_WATER||rearImage.value!==item.parent.material.map||mirrorTint.value!==item.parent.material.color)throw Error('Stale mirror refraction on '+car.name)
             const {position,lensUv}=item.geometry.attributes,projected=new T.Vector3()
             if(lensProjection.value.equals(new T.Matrix3())!==(quality>1))throw Error('Wrong rain projection on '+car.name)
             for(let vertex=0;vertex<item.geometry.drawRange.count;vertex++){
               projected.set(lensUv.getX(vertex)-0.5,lensUv.getY(vertex)-0.5,1).applyMatrix3(lensProjection.value)
               if(!(Math.max(Math.abs(projected.x),Math.abs(projected.y))<=Math.max(0.12,projected.z)*0.501))throw Error('Rain misses reflection on '+car.name)
-              if(!((lensUv.getX(vertex)-0.5)*position.getX(vertex)<=0&&(lensUv.getY(vertex)-0.5)*position.getY(vertex)>=0&&lensScale.value.x<0&&lensScale.value.y>0))throw Error('Reversed mirror rain on '+car.name)
+              if(!((lensUv.getX(vertex)-0.5)*position.getX(vertex)<=0&&(lensUv.getY(vertex)-0.5)*position.getY(vertex)>=0&&lensUv.getZ(vertex)<0&&lensUv.getW(vertex)>0))throw Error('Reversed mirror rain on '+car.name)
               if(prototype&&Math.hypot(position.getX(vertex)/0.064,position.getY(vertex)/0.03)>1)throw Error('Drops outside oval mirror on '+car.name)
               const [halfWidth,halfHeight]=item.parent.userData.radii??[car.type==='F'?0.096:0.068,0.032]
               if(Math.abs(position.getX(vertex))>halfWidth||Math.abs(position.getY(vertex))>halfHeight)throw Error('Drops outside mirror on '+car.name)
@@ -2623,8 +2823,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           if(calls.length!==1)throw Error('Delayed mirror quality switch on '+car.name)
         }
         if(car.id===44){
-          const saved={speed:sim.speed,rivals:sim.rivals,yawRate:sim.yawRate,progress:sim.progress}
-          sim.settings.quality=1.5;sim.speed=35;sim.yawRate=0;sim.progress=3;sim.rivals=[];cabin.update(sim)
+          const saved={speed:sim.speed,rivals:sim.rivals,yawRate:sim.yawRate,progress:sim.progress,road:sim.road,index:sim.index,x:sim.x,y:sim.y,z:sim.z,yaw:sim.yaw,side:sim.side}
+          placeOnCenterline(sim,3)
+          sim.settings.quality=1.5;sim.speed=35;sim.yawRate=0;sim.rivals=[];cabin.update(sim)
           const seatView=view.clone()
           const priorSteer=sim.steer;sim.steer=0.46
           for(const [time,fov,aspect,expected] of [[1690,10,16/9,0],[1700,65,1,1],[1710,65,16/9,2],[1720,110,16/9,3],[1730,10,16/9,0],[1740,65,16/9,2]]){
@@ -2641,7 +2842,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           calls.length=0;cabin.renderMirror(renderer,rearScene,view,vehicle,1800)
           cabin.renderMirror(renderer,rearScene,view,vehicle,1850)
           if(calls.length!==2)throw Error('Unnecessary rear-view refresh')
-          sim.rivals=[{speed:0,side:sim.side,distance:sim.path.track.length-8}];cabin.update(sim)
+          const distance=sim.path.track.length-8,road=sim.path.get(Math.round(distance/sim.path.step))
+          sim.rivals=[{speed:0,side:sim.side,distance,road}];cabin.update(sim)
           cabin.renderMirror(renderer,rearScene,view,vehicle,1851)
           if(calls.length!==4)throw Error('Rear-view refresh across finish line')
           sim.rivals=[];sim.yawRate=0.7;cabin.update(sim)
@@ -2697,6 +2899,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
     if(probe){
       checkCameraExposure(cars[7])
       checkAntiGlare(cars[44])
+      checkSpray(cars[2])
       checkSprayFilm(cars[44])
       let total=0,mirrors=0,singleWipers=0,dualWipers=0
       function checkResources(car){
@@ -2704,6 +2907,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(cabin.root.getObjectByName('cabin-trim-detail'))throw Error('Eager trim allocation on '+car.name)
         checkSuit(cabin,bonnet,car)
         checkFov(cabin,car)
+        if(car.id===10)checkLapAllowance(cabin,car)
         if(car.type!=='F'){
           if(!bonnet?.screenSample||!cabin.root.getObjectByName('windscreen-plane'))throw Error('Missing glass profile on '+car.name)
           if(cabin.wiperBlades.length===1)singleWipers++
@@ -2717,13 +2921,14 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           if(drops.geometry.attributes.position||sheet.geometry.index)throw Error('Exterior allocated wet geometry on '+car.name)
           cabin.updateWipers(sim,true);cabin.update(sim)
           const positions=drops.geometry.attributes.position,indices=sheet.geometry.index
-          if(!!positions!==wet||!!indices!==wet)throw Error('Wet geometry lifecycle on '+car.name)
+          if(!!positions!==wet||indices||sheet.geometry.attributes.position||sheet.geometry.attributes.layer||sheet.visible)throw Error('Rain-only geometry lifecycle on '+car.name)
           checkWindscreen(cabin,sim,bonnet)
           if(wet&&[6,13,38,44].includes(car.id))checkBladeSync(cabin,sim,model.body.userData.wipers)
           checkCabinTrim(cabin,sim)
           checkDialVisibility(cabin,sim)
           checkLiveDials(cabin,sim)
           if(car.type==='F')checkWishbones(cabin,sim,car,bonnet)
+          if(car.type==='G')checkGT(cabin,sim,car)
           if(manualCars.includes(car.id))checkGrip(cabin,sim,car)
           if([3,5].includes(car.id))checkHistoricVisor(cabin,bonnet,sim)
           if(car.id===3)checkMP44(cabin,sim)
@@ -2750,7 +2955,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       for(const car of allCars?cars:sample.map(index=>cars[index])){checkResources(car);globalThis.gc?.()}
       return {mode:'Node geometry only',total,mirrors,singleWipers,dualWipers}
     }
-    if(INTERIOR_RACE)window.race=async({carId,trackId,wet,cracked,distance,drs})=>{
+    if(INTERIOR_RACE)window.race=async({carId,trackId,wet,cracked,distance,drs,gallery})=>{
       const {racetrack}=await import('./world.js')
       const path=route(tracks.find(track=>track.id===trackId)),car=cars[carId]
       const settings={quality:1.5,wet,damage:true,assist:true,stability:true,race:true,line:false,wear:true,reflections:true}
@@ -2798,7 +3003,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         camera.fov=64+Math.min(1,sim.speed/82)*9;camera.updateProjectionMatrix()
       }
       follow()
-      let spray=0
+      let spray=0,reflections
       if(rolling){
         const {rainReflections}=await import('./reflections.js'),{effects}=await import('./effects.js')
         const particles=effects(world,path,settings,rig,opponents)
@@ -2827,12 +3032,60 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(!(sim.progress>progress+pace*0.3&&Math.abs(sim.side)<sim.road.width))throw Error('Rolling sample left the road on '+car.name)
         if(wet){
           if(!sim.wheels.every(wheel=>wheel.water>0))throw Error('Missing water on tyres on '+car.name)
-          const reflections=rainReflections(renderer,[rig,...opponents],path)
+          reflections=rainReflections(renderer,[rig,...opponents],path)
           reflections.render(world,camera,sim.clock,sim.progress,sim.speed,sim)
         }else renderer.render(world,camera)
       }else renderer.render(world,camera)
       cabin.update(sim,opponents);cabin.renderMirror(renderer,world,camera,rig.root,100,view.position,view);cabin.update(sim,opponents)
       renderer.autoClear=false;renderer.clearDepth();renderer.render(scene,view)
+      if(gallery){
+        const shell=world.getObjectByName('monaco-tunnel-shell')
+        if(!shell||world.getObjectByName('monaco-tunnel-lamps')?.count!==80)throw Error('Missing tunnel shell or lamp strips')
+        const centers=shell.geometry.getAttribute('galleryCenter'),counts=[0,0,0,0,0]
+        if(centers?.count!==shell.count||!centers.array.every(Number.isFinite))throw Error('Invalid gallery panel positions')
+        for(let index=0;index<centers.count;index++)counts[centers.getX(index)]++
+        if(counts.slice(1).join(',')!=='40,40,40,80')throw Error('Incorrect gallery panel counts '+counts)
+        const lit=shell.material,plain=lit.clone()
+        const snapshot=document.createElement('canvas')
+        snapshot.width=innerWidth;snapshot.height=innerHeight
+        const context=snapshot.getContext('2d',{willReadFrequently:true})
+        function renderShell(material){
+          shell.material=material
+          renderer.autoClear=true
+          if(reflections)reflections.render(world,camera,sim.clock,sim.progress,sim.speed,sim)
+          else renderer.render(world,camera)
+          renderer.autoClear=false;renderer.clearDepth();renderer.render(scene,view)
+          context.drawImage(renderer.domElement,0,0)
+          return context.getImageData(0,0,innerWidth,innerHeight).data
+        }
+        const before=renderShell(plain)
+        window.galleryBefore=snapshot.toDataURL('image/png')
+        const after=renderShell(lit)
+        window.galleryAfter=snapshot.toDataURL('image/png')
+        function withoutPanel(kind){
+          const placements=centers.array.slice()
+          for(let index=0;index<centers.count;index++)if(centers.getX(index)===kind)centers.setX(index,0)
+          centers.needsUpdate=true
+          try{return renderShell(lit)}finally{centers.array.set(placements);centers.needsUpdate=true}
+        }
+        const withoutPillars=withoutPanel(3),withoutRails=withoutPanel(4)
+        const restored=renderShell(plain)
+        let roof=0,wall=0,pillars=0,rails=0,drift=0,brighter=0,darker=0
+        for(let offset=0;offset<before.length;offset+=4){
+          const delta=after[offset+1]-before[offset+1]
+          if(Math.abs(after[offset+1]-withoutPillars[offset+1])>=4)pillars++
+          if(Math.abs(after[offset+1]-withoutRails[offset+1])>=4)rails++
+          if(Math.abs(restored[offset+1]-before[offset+1])>2)drift++
+          if(Math.abs(delta)<4)continue
+          const across=(offset/4%innerWidth)/innerWidth,down=Math.floor(offset/4/innerWidth)/innerHeight
+          if(across>.36&&across<.64&&down>.16&&down<.4)roof++
+          if(across>.62&&across<.8&&down>.34&&down<.5)wall++
+          if(delta>0)brighter++;else darker++
+        }
+        window.galleryStats={roof,wall,pillars,rails,drift,brighter,darker}
+        if(Math.min(roof,wall,pillars,rails)<100||drift>10)throw Error('Gallery contrast or state drift '+JSON.stringify(window.galleryStats))
+        renderShell(lit);plain.dispose()
+      }
       const sample=view.clone(),frame=new T.WebGLRenderTarget(128,54)
       sample.setViewOffset(innerWidth,innerHeight,innerWidth*0.35,innerHeight*0.63,innerWidth*0.3,innerHeight*0.37)
       function drawCockpit(){
@@ -2867,6 +3120,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         const model=exteriors||car.type==='F'||[6,13,15,23,25,33,34,38,39,40,42,44,47,54,58].includes(car.id)||car.id===carId?buildVehicle(car,car.color):null
         const bonnet=model?.body.userData.bonnet,cabin=cockpit(car,bonnet)
         checkFov(cabin,car)
+        if(car.id===10)checkLapAllowance(cabin,car)
         if([1,2,4].includes(car.id)){
           const braces=cabin.root.getObjectsByProperty('name','mirror-braces')
           if(braces.length!==2)throw Error('Missing formula mirror braces on '+car.name)
@@ -3137,10 +3391,10 @@ async function inspect(){
     import {finishMoisture} from './vehicle-finish.js'
     import {prototypeBody} from './prototypes.js'
     import {steeringLock,steeringTravel} from './steering.js'
-    import {sampleSpray,sampledWash} from './weather-cover.js'
+    import {sampleSpray,sampledWash,releaseWater} from './weather-cover.js'
     import {vehicle as buildVehicle,dispose} from './models.js'
     ${cabinChecks}
-    cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,classicGauges,classicGaugeLayout,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight)
+    cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,classicGauges,classicGaugeLayout,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,releaseWater,buildVehicle,dispose},innerWidth,innerHeight)
   `,resolveDir:__dirname},define:{INTERIOR_RACE:String(race)},bundle:true,write:false,target:'es2022'}).outputFiles[0].text
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
@@ -3152,7 +3406,15 @@ async function inspect(){
     const station=process.argv.find(arg=>arg.startsWith('--distance='))?.split('=')[1]
     const distance=station===undefined?undefined:Number(station)
     const options={all:process.argv.includes('--all'),exteriors:process.argv.includes('--exteriors'),cracked:process.argv.includes('--cracked'),wet:process.argv.includes('--wet'),drs:process.argv.includes('--drs'),carId,trackId,race,distance}
+    options.gallery=process.argv.includes('--gallery')
     console.log(await page.evaluate(options=>options.race?window.race(options):window.check(options),options))
+    if(options.gallery){
+      console.log(await page.evaluate(()=>window.galleryStats))
+      for(const state of ['Before','After']){
+        const png=await page.evaluate(state=>window['gallery'+state].split(',')[1],state)
+        require('node:fs').writeFileSync('gallery-'+state.toLowerCase()+'.png',Buffer.from(png,'base64'))
+      }
+    }
     const prefix=carId===27?'chiron':'cabin-'+carId
     const variant=race?'-race-'+trackId+(distance===undefined?'':'-'+distance)+(options.wet?'-rain':'')+(options.cracked?'-glass':'')+(options.drs?'-drs':''):options.cracked?'-glass':'-seat'
     const frame=await page.evaluate(()=>{

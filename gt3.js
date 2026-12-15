@@ -987,7 +987,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
     const point=crown(side,depth,ratio)
     if(touring){point[0]*=car.width/1.90;point[1]*=car.height/1.2934}
     return point
-  },-0.965,-0.213)
+  },-0.965,-0.213,0,.741)
   if(fixedWing)return
   const flap=new T.Group()
   if(touring){

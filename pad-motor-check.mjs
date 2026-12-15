@@ -204,7 +204,7 @@ try{
   pad.buttons=Array.from({length:17},()=>({value:0,pressed:false}))
   pad.hapticActuators=[];pad.vibrationActuator=null
   now=22000;poll(()=>{})
-  for(const rate of [24,60,120,240])for(const [released,key] of [[6],[7],[6,'KeyS'],[7,'KeyW'],[null]]){
+  for(const rate of [24,60,120,240])for(const [released,key,limit] of [[6],[7],[6,'KeyS'],[7,'KeyW'],[null],[7,null,0],[null,null,0.3]]){
     const sent=[]
     let fail
     pad.vibrationActuator={effects:['trigger-rumble'],playEffect(type,settings){
@@ -220,10 +220,16 @@ try{
     await frame(now+120,braking)
     assert.equal(sent.length,1)
     assert(sent[0].leftTrigger>0&&sent[0].rightTrigger>0)
-    if(key)keys.add(key)
+    if(limit!==undefined){
+      braking.throttle=limit
+      braking.assistBrake=limit===0?0.6:0
+    }else if(key)keys.add(key)
     else if(released)pad.buttons[released].value=0
     await frame(now+1000/rate,braking)
-    if(key)keys.delete(key)
+    if(limit!==undefined){
+      braking.throttle=0.7
+      braking.assistBrake=0
+    }else if(key)keys.delete(key)
     else if(released)pad.buttons[released].value=0.7
     await frame(now+1000/rate,braking)
     fail('not-supported')
@@ -234,8 +240,35 @@ try{
     assert.equal(sent[1].strongMagnitude,sent[0].strongMagnitude)
     assert.equal(sent[1].weakMagnitude,sent[0].weakMagnitude)
   }
-  console.log('Motor retries preserve held pedals and grips after trigger release or keyboard takeover at 24–240 Hz')
-  for(const rate of [24,60,120,240])for(const primary of [6,7])for(const changed of [false,true]){
+  console.log('Motor retries preserve held pedals and grips after trigger release, keyboard takeover or assisted throttle cut at 24–240 Hz')
+  for(const rate of [24,60,120,240,360])for(const start of [0.4,0.8])for(const end of [0.2,0.4,0.8]){
+    const sent=[]
+    let fail
+    pad.vibrationActuator={effects:['trigger-rumble'],playEffect(type,settings){
+      sent.push(settings)
+      return new Promise(resolve=>{fail=resolve})
+    }}
+    pad.hapticActuators=[{effects:['trigger-rumble'],async playEffect(type,settings){sent.push(settings);return 'complete'}}]
+    pad.buttons[6].value=start;pad.buttons[7].value=0
+    const sim={speed:20,brake:0.8,assistBrake:0.8,throttle:0,wheels:[{load:3000,staticLoad:3000,abs:true}]}
+    await frame(now+120,sim)
+    assert(sent[0].leftTrigger>0)
+    pad.buttons[6].value=end
+    if(rate>120){
+      now+=1000/rate
+      poll(()=>{})
+    }else await frame(now+1000/rate,sim)
+    pad.buttons[6].value=start
+    await frame(now+1000/rate,sim)
+    fail('not-supported');await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(sent.length,2)
+    assert.equal(sent[1].leftTrigger,sent[0].leftTrigger*Math.min(1,end/start))
+    assert.equal(sent[1].rightTrigger,0)
+    assert.equal(sent[1].strongMagnitude,sent[0].strongMagnitude)
+  }
+  console.log('30 assisted brake handovers limit delayed trigger output to the remaining driver share')
+  for(const rate of [24,60,120,240])for(const primary of [6,7])for(const changed of [false,true,'betweenSteps']){
+    if(changed==='betweenSteps'&&rate<240)continue
     const sent=[]
     let rejectPrimary
     pad.vibrationActuator={effects:['trigger-rumble'],playEffect(type,settings){
@@ -256,7 +289,10 @@ try{
     const trigger=primary===6?'leftTrigger':'rightTrigger'
     assert(sent[0][trigger]>0)
     if(changed)press(13-primary)
-    await frame(now+1000/rate,reverse)
+    if(changed==='betweenSteps'){
+      now+=1000/rate
+      poll(()=>{})
+    }else await frame(now+1000/rate,reverse)
     press(primary)
     await frame(now+1000/rate,reverse)
     rejectPrimary('not-supported')
@@ -511,6 +547,37 @@ try{
     }
   }
   console.log('Busy motors recover the strongest fresh sample across three successive contacts and 42 expiry boundaries')
+
+  for(const mode of ['braking','driving','reverse','coast'])for(const rate of [144,240,360])for(const change of ['held','release','keyboard','renewed','opposite']){
+    const reverse=mode==='reverse',coast=mode==='coast',driving=reverse||mode==='driving'
+    const trigger=coast||mode==='driving'?7:6,key=trigger===7?'KeyW':'KeyS'
+    const wheel={load:3000,staticLoad:3000,hubSpeed:reverse||coast?-20:20}
+    const sim={speed:wheel.hubSpeed,reversing:reverse,reverseCoast:coast,started:true,clock:0,brake:driving?0:0.8,throttle:driving?0.8:0,wheels:[wheel]}
+    roadPulses.length=0
+    const start=now+160
+    let previous=0,switched=false
+    for(let frameIndex=0;frameIndex<=Math.ceil(rate*0.14);frameIndex++){
+      now=start+frameIndex*1000/rate
+      const step=Math.floor(frameIndex*120/rate)
+      const interrupt=step>=10&&step===previous&&!switched
+      if(interrupt)switched=true
+      if(interrupt&&change==='keyboard')keys.add(key)
+      pad.buttons[trigger].value=interrupt&&(change==='release'||change==='renewed')?0:0.8
+      pad.buttons[13-trigger].value=change==='opposite'&&!interrupt?0.1:0
+      poll(()=>{},null,step-previous)
+      sim.clock=step/120
+      wheel[driving?'tc':'abs']=step===0||step===10||switched&&change==='renewed'&&step===11
+      feedback(sim)
+      await new Promise(resolve=>setImmediate(resolve))
+      keys.delete(key)
+      previous=step
+    }
+    assert(switched)
+    assert.equal(roadPulses.length,change==='release'||change==='keyboard'?1:2,`${mode} ${rate} Hz ${change} during cooldown`)
+    if(roadPulses.length===2)assert.deepEqual(roadPulses[1],roadPulses[0])
+  }
+  pad.buttons[6].value=pad.buttons[7].value=1
+  console.log('60 pedal changes at 144–360 Hz preserve fresh ABS and TC events and discard interrupted peaks during motor cooldown')
 
   const {Drive,wallClearance}=await import('./drive.js')
   const {route,tracks,cars}=await import('./catalog.js')
@@ -1003,9 +1070,9 @@ try{
     assert.equal(singleMotor[0].level,0.75*0.37)
   }
   console.log('Single motor flat spot pulses follow weighted contact from 20 to 36 ms')
-  const interruptedContacts=['rolling','landed','unlocked','resumed']
+  const interruptedContacts=['rolling','landed','unlocked','resumed','regainedGrip']
   for(const side of [-1,1])for(const direction of [-1,1])for(const age of [0,10,25]){
-    for(const mode of ['fresh','expired','lifted','stopped','reversed','turned','renewed','disabled','lost',...interruptedContacts]){
+    for(const mode of ['fresh','expired','lifted','stopped','reversed','turned','renewed','disabled','lost','hydroplaning','wet',...interruptedContacts]){
       const sampled=interruptedContacts.includes(mode)
       if(sampled&&28-age<2000/120)continue
       const sent=[]
@@ -1029,18 +1096,21 @@ try{
       if(mode==='renewed')wheel.flatAngle=0.05
       if(mode==='disabled')sim.settings.wear=false
       if(mode==='lost')sim.wheels=[]
+      if(mode==='hydroplaning')wheel.hydro=1
+      if(mode==='wet')wheel.hydro=0.54
       if(sampled){
         now+=28-age;sim.clock+=1/120
         wheel.airborne=mode==='landed'
+        if(mode==='regainedGrip')wheel.hydro=1
         if(mode==='unlocked')wheel.rimSpeed=0
         if(mode==='resumed')wheel.rimSpeed*=-1
         sampleRoadFeedback(sim,1/120)
-        wheel.airborne=false;wheel.rimSpeed=direction*12;sim.clock+=1/120
+        wheel.airborne=false;wheel.hydro=0;wheel.rimSpeed=direction*12;sim.clock+=1/120
         poll(()=>{});feedback(sim)
       }else now+=28-age+Number(mode==='expired')
       refuse('not-supported')
       await new Promise(resolve=>setImmediate(resolve))
-      const expected=mode==='fresh'||mode==='rolling'?[['dual',28],['pulse',28+8*side]]:[['dual',28]]
+      const expected=mode==='fresh'||mode==='rolling'||mode==='wet'?[['dual',28],['pulse',28+8*side]]:[['dual',28]]
       assert.deepEqual(sent,expected,`${mode} ${age} ms before first attempt`)
       now+=10;sim.clock+=0.01;sim.impact=0.9
       poll(()=>{});feedback(sim)
@@ -1048,7 +1118,7 @@ try{
       assert.deepEqual(sent.at(-1),['dual',110])
     }
   }
-  console.log('Flat spot retries respect contact interruptions, original deadline and quarter-turn limit across 140 driver delays')
+  console.log('Flat spot retries respect contact interruptions, original deadline and quarter-turn limit across 172 driver delays')
   pad.vibrationActuator={async pulse(level,duration){singleMotor.push({level,duration});return true}}
   for(const car of cars)for(const side of [-1,1])for(const damage of [false,true]){
     const sim=new Drive(monza,car,{race:true,wet:false,damage})
@@ -1251,6 +1321,68 @@ try{
   }
   console.log('ABS and TC fallback stop after 120 ms while fresh collision requests continue')
 
+  const {brakeSystem,brakeCapacity}=await import('./brakes.js')
+  const brakes=brakeSystem(cars[0])
+  const disc=wet=>{
+    const wheel={load:3000,staticLoad:3000,brakeTemp:wet?50:brakes.fade+brakes.range,rotorFilm:wet?0.5:0}
+    wheel.brakeEfficiency=brakeCapacity(brakes,wheel)
+    return wheel
+  }
+  for(const wet of [false,true])for(const restore of [false,true]){
+    for(const mode of ['steady','lighter','released','recovered','switched','slow','airborne','abs']){
+      const sent=[]
+      let refuse
+      pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+        sent.push(['dual',settings.duration])
+        if(sent.length===1)return new Promise(resolve=>{refuse=resolve})
+        return Promise.resolve('complete')
+      },async pulse(level,duration){sent.push(['pulse',duration]);return true}}
+      const wheel=disc(wet),duration=wet?37:91
+      const sim={clock:0,speed:24,brake:0.6,started:true,wheels:[wheel],setup:{brakes}}
+      now+=160;poll(()=>{});feedback(sim)
+      assert.deepEqual(sent,[['dual',duration]])
+      if(mode==='lighter')sim.brake=0.4
+      if(mode==='released')sim.brake=0
+      if(mode==='recovered')Object.assign(wheel,{rotorFilm:0,brakeEfficiency:1,brakeTemp:110})
+      if(mode==='switched')Object.assign(wheel,disc(!wet))
+      if(mode==='slow')sim.speed=4
+      if(mode==='airborne')wheel.airborne=true
+      if(mode==='abs')wheel.abs=true
+      now+=1000/60;sim.clock+=1/120
+      if(restore){
+        sampleRoadFeedback(sim,1/120)
+        Object.assign(wheel,disc(wet),{airborne:false,abs:false});sim.speed=24;sim.brake=0.6;sim.clock+=1/120
+        poll(()=>{});feedback(sim)
+      }
+      refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
+      const valid=mode==='steady'||mode==='lighter'
+      assert.equal(sent.length,valid?2:1,`wet ${wet} ${mode} restore ${restore}`)
+      if(valid)assert.deepEqual(sent[1],['pulse',duration])
+    }
+  }
+  console.log('Brake film and fade retries check pedal, speed, assistance and disc recovery across 32 driver delays')
+  for(const release of [0,0.079,0.08,0.12]){
+    const sent=[]
+    pad.vibrationActuator={effects:['dual-rumble'],async playEffect(type,settings){sent.push(settings.duration);return 'complete'}}
+    const sim={clock:0,speed:24,brake:0.6,started:true,wheels:[disc(true)],setup:{brakes}}
+    now+=160;poll(()=>{});feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(sent,[37])
+    sim.brake=release;sim.clock+=1/120;now+=60
+    sampleRoadFeedback(sim,1/120)
+    sim.brake=0.6;sim.clock+=1/120;poll(()=>{});feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(sent,release<0.08?[37,37]:[37],`disc re-arm at ${release}`)
+  }
+  for(const car of cars){
+    const system=brakeSystem(car)
+    for(const [heat,film,expected] of [[0.01,0.5,'制动盘水膜'],[1,0.05,'制动热衰减'],[0.01,0.01,undefined]]){
+      const wheel={load:3000,staticLoad:3000,brakeTemp:system.fade+heat*system.range,rotorFilm:film}
+      wheel.brakeEfficiency=brakeCapacity(system,wheel)
+      const pulse=drivingPulse({speed:24,brake:0.6,wheels:[wheel],setup:{brakes:system}},{},0,1)
+      assert.equal(pulse?.source,expected,`${car.name} heat ${heat} film ${film}`)
+    }
+  }
+  console.log(`Brake film re-arms below 8% on intermediate steps and mixed wet and thermal losses match ${cars.length} cars`)
+
   for(const torque of [false,true])for(const sign of [-1,1])for(const restore of [false,true]){
     for(const mode of ['steady','weaker','reversed','released','airborne','stopped','lost','unloaded','otherFront','changedCue']){
       const sent=[]
@@ -1448,7 +1580,7 @@ try{
   console.log('14 mirror retry boundaries discard stale side, damage and impact cues')
 
   for(const tyre of [false,true])for(const side of [-1,1])for(const sign of [-1,1])for(const restore of [false,true]){
-    for(const mode of ['steady','airborne','unloaded','reversed','stopped','disabled','repaired','removed','turned','unrelated']){
+    for(const mode of ['steady','airborne','unloaded','reversed','stopped','disabled','repaired','removed','turned','unrelated','light','slow','barelyDamaged','reduced','shifted','sameSide']){
       const sent=[]
       let refuse
       pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
@@ -1459,6 +1591,7 @@ try{
       const issue=tyre?{pressureLoss:0.84,leakRate:0.03}:{rimDamage:0.85}
       const initial={...issue,side,spin:0,airborne:false,load:3000,staticLoad:3000,rimSpeed:sign*21,radius:0.35}
       const wheel={...initial},wheels=[wheel]
+      if(mode==='shifted'||mode==='sameSide')wheels.push({...initial,side:mode==='shifted'?-side:side,load:1500})
       if(mode==='unrelated')wheels.push({...initial,side:-side,load:100,rimDamage:0.36,rimSpeed:sign*(tyre?18:2),pressureLoss:tyre?0:0.18,leakRate:0.03})
       const sim={clock:0,speed:sign*21,started:true,wheels,settings:{damage:true}}
       now+=160;poll(()=>{});feedback(sim)
@@ -1466,6 +1599,11 @@ try{
       assert.deepEqual(sent,[['dual',duration]])
       if(mode==='airborne')wheel.airborne=true
       if(mode==='unloaded')wheel.load=0
+      if(mode==='light')wheel.load=30
+      if(mode==='slow')wheel.rimSpeed=sign*(tyre?0.71:1.71)*2*Math.PI*wheel.radius
+      if(mode==='barelyDamaged')wheel.pressureLoss=wheel.rimDamage=0.121
+      if(mode==='reduced')wheel.load=2400
+      if(mode==='shifted'||mode==='sameSide'){wheel.load=1500;wheels[1].load=3000}
       if(mode==='reversed')wheel.rimSpeed*=-1
       if(mode==='stopped')wheel.rimSpeed=0
       if(mode==='disabled')sim.settings.damage=false
@@ -1477,10 +1615,11 @@ try{
       if(restore){
         sampleRoadFeedback(sim,1/120)
         Object.assign(wheel,initial);sim.wheels=wheels;sim.settings.damage=true;sim.clock+=1/120
+        if(mode==='shifted'||mode==='sameSide')wheels[1].load=1500
         poll(()=>{});feedback(sim)
       }
       refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
-      const valid=mode==='steady'||mode==='unrelated'
+      const valid=mode==='steady'||mode==='unrelated'||mode==='reduced'||mode==='sameSide'
       assert.equal(sent.length,valid?2:1,`tyre ${tyre} ${mode} restore ${restore}`)
       if(valid)assert.deepEqual(sent[1],['pulse',duration+side*(tyre?12:10)])
       now+=16;sim.clock+=0.016;sim.impact=0.8
@@ -1488,7 +1627,7 @@ try{
       assert.deepEqual(sent.at(-1),['dual',110])
     }
   }
-  console.log('160 damaged rim and deflating tyre retries respect rotation, contact and damage changes')
+  console.log('256 damaged rim and deflating tyre retries respect rotation, contact, direction and damage changes')
 
   if(process.argv.includes('--barriers')){
     const {Scene,Texture}=await import('three')

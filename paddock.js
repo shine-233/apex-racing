@@ -4,12 +4,14 @@ import {flags} from './flags.js'
 import {generator} from './materials.js'
 import {rainfallWind} from './weather-cover.js'
 import {wheelAlerts} from './dashboard.js'
+import {completeLapRecord,formatRaceTime,raceFinishPosition,raceFinishTime} from './lap-results.js'
 
 const nickel=0xb0b6b9,ivory=0xe0e3e4,slate=0x435161,black=0x111922,stone=0x878b8b,rosso=0xb9212b
 const paints=[0x841e32,0xc64717,0x294a7c,0x108b7c,0xa92317,0x23305b,0x565b74,0xb48322,0x0d4353,0xb21924]
 const teamIndex=section=>Math.floor((section+32)/2)%paints.length
 const teams=['CALDERA','ARDENZA','AQUILA','VETTORE','ROSSO 19','NORDWIND','PULSAR','ORBITAL','ATLANTIC','CORSA 24']
 const monzaSections={6:'ABC',8:'AB',21:'ABCDE',23:'AB'}
+const umbrellaReach=.263
 
 function distantSeats(balcony){
   const positions=[],colors=[],indices=[]
@@ -32,7 +34,7 @@ function distantSeats(balcony){
     strip(skin,.126,[[face,high,.065],[face,high+.161,.112]])
     strip(hair,.127,[[face,high+.152,.114],[face,high+.251,.088]])
     if(waving)strip(skin,.129,[[shoulder+.194,high-.089,.053],[shoulder+.251,high+.423,.044]])
-    if(shade)strip(shade,.18,[[east+.15,high+.388,.481],[east+.15,high+.562,.324],[east+.15,high+.64,.064]],1)
+    if(shade)strip(shade,.18,[[face+umbrellaReach,high+.388,.481],[face+umbrellaReach,high+.562,.324],[face+umbrellaReach,high+.64,.064]],1)
   }
   function geometry(){
     const mesh=new T.BufferGeometry()
@@ -133,11 +135,11 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
     }
     limb([east,.002,-.097],[east,.031,-.097],.154,.143,slate,6)
   }
-  function umbrella(east,height,cloth){
+  function umbrella(shaft,height,cloth){
     const top=height+.64,depth=.18
     const firstShaft=vertices.length/3
-    limb([east+.15,height-.18,depth],[east+.15,top+.038,depth],.013,.011,nickel)
-    const pivotData=monza?[phase,east+.15,height-.11,-4]:[0,0,0,0]
+    limb([shaft,height-.18,depth],[shaft,top+.038,depth],.013,.011,nickel)
+    const pivotData=monza?[phase,shaft,height-.11,-4]:[0,0,0,0]
     if(monza){
       for(let index=firstShaft;index<vertices.length/3;index++){
         for(let slot=0;slot<4;slot++)motion[index*4+slot]=pivotData[slot]
@@ -151,13 +153,13 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
     for(let section=0;section<8;section++){
       const first=vertices.length/3
       if(middle)middle.push(first,first+9,first+7)
-      vertices.push(east+.15,top,depth)
+      vertices.push(shaft,top,depth)
       colors.push(shade.r,shade.g,shade.b)
       motion.push(...pivotData)
       for(let band=1;band<=4;band++)for(let fold=0;fold<3;fold++){
         const angle=(section+fold*.5)*Math.PI/4,progress=Math.min(band/3,1)
         const radius=progress*(fold===1?.453:.489),up=top-.221*progress**1.72-.042*progress*(fold%2)-(band===4?.028:0)
-        vertices.push(east+.15+radius*Math.cos(angle),up,depth+radius*Math.sin(angle))
+        vertices.push(shaft+radius*Math.cos(angle),up,depth+radius*Math.sin(angle))
         const value=(fold===1?.81:1.09)*(1-progress*.37),dye=band===4?trim:shade
         colors.push(dye.r*value,dye.g*value,dye.b*value)
         motion.push(...pivotData)
@@ -165,6 +167,34 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
           const vertex=first+1+(band-1)*3+fold
           if(band===1)indices.push(first,vertex,vertex-1)
           else indices.push(vertex-4,vertex-3,vertex,vertex-4,vertex,vertex-1)
+        }
+      }
+    }
+    if(monza){
+      const steel=new T.Color(0x727b83)
+      function rib(start,end,across,along){
+        const bottom=vertices.length/3
+        for(const anchor of [start,end]){
+          for(const [spread,lift] of [[-.004,0],[0,-.006],[.004,0]]){
+            vertices.push(anchor[0]+spread*across,anchor[1]+lift,anchor[2]+spread*along)
+            colors.push(steel.r,steel.g,steel.b)
+            motion.push(...pivotData)
+          }
+        }
+        for(let side=0;side<3;side++){
+          const from=bottom+side,to=bottom+(side+1)%3
+          indices.push(from,to,from+3,from+3,to,to+3)
+        }
+      }
+      for(let section=0;section<8;section++){
+        const angle=section*Math.PI/4,across=-Math.sin(angle),along=Math.cos(angle)
+        let last=[shaft,top-.004,depth]
+        for(let band=1;band<=3;band++){
+          const progress=band/3
+          const anchor=[shaft+along*progress*.489,top-.221*progress**1.72-.004,depth-across*progress*.489]
+          rib(last,anchor,across,along)
+          if(band===2)rib([shaft,top-.247,depth],anchor,across,along)
+          last=anchor
         }
       }
     }
@@ -190,6 +220,23 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       }
     }
   }
+  function umbrellaHold(shaft,high,skin){
+    const shade=new T.Color(skin).multiplyScalar(.78+.26*random())
+    const crease=shade.clone().multiplyScalar(.72)
+    const palm=vertices.length/3
+    accessory(shaft+.018,high-.105,.163,.025,.042,.044,crease,shade,true)
+    for(let finger=0;finger<4;finger++){
+      const height=high-.132+finger*.018,curl=Math.abs(finger-1.5)
+      accessory(shaft+.016,height,.199,.021-curl*.002,.009,.027,crease,shade)
+      accessory(shaft-.009,height,.197,.012,.009,.023,crease,shade,false,0,-.004)
+    }
+    accessory(shaft-.019,high-.089,.177,.012,.024,.032,crease,shade,false,0,.006)
+    for(let index=palm;index<vertices.length/3;index++){
+      motion[index*4+1]=shaft
+      motion[index*4+2]=high-.11
+      motion[index*4+3]=-5
+    }
+  }
   function contour(first,rows,sectors,target){
     const steps=10
     for(let column=0;column<sectors.length;column++){
@@ -207,8 +254,13 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
   function shirt(east,shoulder,level,high,jacket,cloth){
     const first=vertices.length/3
     const body=new T.Color(jacket).multiplyScalar(.79+.33*random())
-    const shoulderTone=new T.Color(cloth).multiplyScalar(.81+.24*random())
-    const profile=[
+    const shoulderTone=new T.Color(rain?jacket:cloth).multiplyScalar(.81+.24*random())
+    const profile=rain?[
+      [level-.078,.267,.04,.217,.77],[level+.1,.239,.039,.207,.9],
+      [high-.217,.223,.072,.191,.96],[high-.137,.234,.08,.174,1.01],
+      [high-.079,.252,.085,.168,.94],[high-.024,.199,.09,.152,1.09],
+      [high+.026,.141,.098,.131,.81]
+    ]:[
       [level-.035,.176,.042,.153,.72],[level+.075,.165,.052,.145,.81],
       [high-.205,.191,.084,.153,.92],[high-.122,.212,.09,.15,.97],
       [high-.067,.227,.09,.124,.95],[high-.019,.187,.098,.104,1.08],
@@ -227,6 +279,33 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
     }
     contour(first,[0,1,2,3,4,5,6],[0,1,2,3,4,5,6,7,8,9],indices)
     contour(first,[0,4,6],[0,2,5,8],middle)
+  }
+  function hood(face,high,colorsByBand){
+    const first=vertices.length/3
+    const profile=[
+      [-.028,.16,.183,.073,.61,.93],[.042,.152,.171,.79,.8,.8],
+      [.147,.145,.167,.83,1,.89],[.219,.128,.165,.73,1,.99],
+      [.269,.087,.122,.34,1,1.07],[.286,.025,.047,0,1,1.12]
+    ]
+    for(const [row,[height,width,depth,opening,turn,value]] of profile.entries()){
+      const tone=colorsByBand[row<2?0:row<4?1:2]
+      for(let step=0;step<=10;step++){
+        const angle=opening+(Math.PI-opening)*step/5,edge=step===0||step===10
+        const fold=step%2?.94:1.03,shade=value*fold*(edge?.53:1)
+        vertices.push(face+Math.sin(angle)*width*fold,high+height,.104+Math.cos(angle)*depth*fold)
+        colors.push(tone.r*shade,tone.g*shade,tone.b*shade)
+        motion.push(phase,0,pivot,attention*turn)
+        const here=first+row*11+step
+        if(row&&step)indices.push(here-12,here-11,here-1,here-1,here-11,here)
+        if(row%2===1&&step%2===0&&step){
+          const below=row===1?11:22
+          middle.push(here-below-2,here-below,here-2,here-2,here-below,here)
+        }
+      }
+    }
+    const top=first+55
+    for(let point=1;point<9;point++)indices.push(top,top+point,top+point+1)
+    for(let point=2;point<8;point+=2)middle.push(top,top+point,top+point+2)
   }
   function portrait(east,high,skin,cover){
     const first=vertices.length/3,steps=10
@@ -254,8 +333,12 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
   }
   function accessory(east,high,depth,width,height,thickness,frame,face,simplify=false,slope=0,offset=0){
     const base=vertices.length/3,corner=Math.min(width,height)*.26
-    const profile=[[-width+corner,-height],[width-corner,-height],[width,-height+corner],[width,height-corner],[width-corner,height],[-width+corner,height],[-width,height-corner],[-width,-height+corner]]
+    const inset=height<=.012&&slope!==0
+    const profile=inset||height<=.012&&(width>.01||offset!==0)?
+      [[-width,-height],[width,-height],[width,height],[-width,height]]:
+      [[-width+corner,-height],[width-corner,-height],[width,-height+corner],[width,height-corner],[width-corner,height],[-width+corner,height],[-width,height-corner],[-width,-height+corner]]
     for(const [edge,scale,tint] of [[-1,1,new T.Color(frame)],[1,.9,new T.Color(face)]]){
+      if(inset&&edge<0)continue
       for(const [across,lift] of profile){
         vertices.push(east+across*scale+edge*offset,high+lift*scale,depth+edge*thickness*.5+across*scale*slope)
         const shade=edge>0?.93+.07*lift/height:.8
@@ -263,12 +346,20 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
         motion.push(phase,0,pivot,attention)
       }
     }
-    for(let index=0;index<8;index++){
-      const left=base+index,right=base+(index+1)%8
-      indices.push(left,right,left+8,right,right+8,left+8)
-      if(index>0&&index<7)indices.push(base+8,left+8,right+8,base,right,left)
+    if(inset){
+      indices.push(base,base+1,base+2,base,base+2,base+3)
+      return
     }
-    if(simplify&&middle)middle.push(base+8,base+10,base+12,base+8,base+12,base+14)
+    const count=profile.length,front=base+count
+    for(let index=0;index<count;index++){
+      const left=base+index,right=base+(index+1)%count
+      indices.push(left,right,left+count,right,right+count,left+count)
+      if(index>0&&index<count-1)indices.push(front,left+count,right+count,base,right,left)
+    }
+    if(simplify&&middle){
+      const quarter=count/4
+      middle.push(front,front+quarter,front+quarter*2,front,front+quarter*2,front+quarter*3)
+    }
   }
   const seats=balcony?14:boxSeats?23:17
   for(let seat=0;seat<seats;seat++){
@@ -288,14 +379,18 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
     const jacket=random()<0.11?0x1d2228:cloth,denim=choose([0x232c37,0x1e3858,0x444f57,0x525865])
     const covered=rain&&seat%5===2
     const face=shoulder+random()*0.06-0.03
-    let canopy
+    const shaft=monza?face+umbrellaReach:east+.15
+    let canopy,hoodTones
     if(rain){
-      limb([east,level-.078,.042],[shoulder,high-.033,.078],.266,.234,jacket,8)
-      limb([shoulder,high-.074,.068],[face,high+.15,.086],.179,.144,jacket,8)
-      limb([face,high+.148,.086],[face,high+.278,.106],.145,.078,jacket,8)
+      if(monza)hoodTones=Array.from({length:3},()=>new T.Color(jacket).multiplyScalar(.84+.26*random()))
+      else{
+        limb([east,level-.078,.042],[shoulder,high-.033,.078],.266,.234,jacket,8)
+        limb([shoulder,high-.074,.068],[face,high+.15,.086],.179,.144,jacket,8)
+        limb([face,high+.148,.086],[face,high+.278,.106],.145,.078,jacket,8)
+      }
       if(covered){
         canopy=choose([0x304669,0x324a4e,0xd1c1aa,0x9e3534,0xecc745])
-        umbrella(east,high,canopy)
+        umbrella(shaft,high,canopy)
       }
     }
     distant?.viewer(east,shoulder,face,level,high,denim,rain?jacket:cloth,skin,cap?cloth:hair,canopy,!covered&&pose>.81)
@@ -312,6 +407,7 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       limb([shoulder+0.051,high-0.231,hanging],[shoulder+0.051,high-0.261,hanging],0.047,0.047,ivory)
     }
     pivot=face;attention=0.36+random()*0.64
+    if(hoodTones)hood(face,high,hoodTones)
     limb([face,high-0.029,0.119],[face,high+0.062,0.128],0.073,0.069,skin,6)
     if(monza)portrait(face,high,skin,cap?cloth:hair)
     else{
@@ -342,7 +438,8 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
     for(const sign of [-1,1]){
       if(earProtection){
         limb([face+0.095*sign,high+0.104,0.134],[face+0.079*sign,high+0.236,0.124],0.017,0.014,black)
-        limb([face+0.103*sign,high+0.061,0.127],[face+0.104*sign,high+0.157,0.128],0.045,0.047,guard,6)
+        const shell=monza&&rain?.025:.045
+        limb([face+0.103*sign,high+0.061,0.127],[face+0.104*sign,high+0.157,0.128],shell,shell+.002,guard,6)
       }else limb([face+0.094*sign,high+0.086,0.136],[face+0.093*sign,high+0.134,0.132],0.019,0.023,skin)
     }
     const looking=attention
@@ -359,7 +456,8 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       const arm=[shoulder+sign*0.169,high-0.067,0.085]
       const elbow=[shoulder+sign*(waving?0.278:0.217),high+(waving?0.113:-0.231),filming?0.316:0.229]
       const grip=monza&&filming
-      const wrist=covered&&sign===1?[east+.15,high-.138,.18]:[grip?face+sign*.108:shoulder+sign*(waving?0.226:0.097),high+(waving?0.339:filming?0.071:-0.327),filming?0.412:0.353]
+      const holding=covered&&sign===1
+      const wrist=holding?[shaft,high-.138,.18]:[grip?face+sign*.108:shoulder+sign*(waving?0.226:0.097),high+(waving?0.339:filming?0.071:-0.327),filming?0.412:0.353]
       const end=grip?[wrist[0]+sign*.007,high+.128,.427]:[wrist[0],wrist[1]+0.103,wrist[2]+0.011]
       const armSides=monza?6:4
       limb(arm,elbow,0.086,0.072,jacket,armSides,0,waving?0.46:0)
@@ -369,7 +467,8 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       }
       if(filming)attention=looking*.82
       limb(elbow,wrist,0.057,0.038,skin,armSides,waving?0.46:0,waving?0.92:0,0)
-      limb(wrist,end,grip?.026:.047,grip?.023:.044,skin,armSides,waving?0.92:0,waving?1:0)
+      if(monza&&holding)umbrellaHold(shaft,high,skin)
+      else limb(wrist,end,grip?.026:.047,grip?.023:.044,skin,armSides,waving?0.92:0,waving?1:0)
       if(grip){
         const crease=new T.Color(skin).multiplyScalar(.86)
         const joint=new T.Color(skin).multiplyScalar(1.07)
@@ -568,15 +667,16 @@ function pitWallData(release){
   const positions=panel('positions'),tyres=panel('tyres')
   const circuit=positions.map.image.getContext('2d'),readings=tyres.map.image.getContext('2d')
   const tones=['#6cc3fb','#ab9aff','#f4ce71']
-  let layout,last=-1
+  let layout,last=-1,lastLap=0
   function project(path){
     const samples=[[],[],[]]
     let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity
-    const span=path.count/3
+    const gates=path.track.sectors??[0,path.track.length/3,path.track.length*2/3,path.track.length]
     for(const [sector,section] of samples.entries()){
+      const span=(gates[sector+1]-gates[sector])/path.step
       const steps=Math.ceil(span/8)
       for(let sample=0;sample<=steps;sample++){
-        const station=(sector+sample/steps)*span,index=Math.floor(station),fraction=station-index
+        const station=gates[sector]/path.step+sample/steps*span,index=Math.floor(station),fraction=station-index
         const start=path.get(index),end=path.get(index+1)
         const east=start.x+(end.x-start.x)*fraction,south=start.z+(end.z-start.z)*fraction
         section.push([east,south]);left=Math.min(east,left);right=Math.max(east,right);top=Math.min(south,top);bottom=Math.max(south,bottom)
@@ -584,12 +684,12 @@ function pitWallData(release){
     }
     const scale=Math.min(179/(right-left),95/(bottom-top))
     const locate=(east,south)=>[102+(east-(left+right)/2)*scale,66+(south-(top+bottom)/2)*scale]
-    return {sections:samples.map(section=>section.map(([east,south])=>locate(east,south))),locate}
+    return {sections:samples.map(section=>section.map(([east,south])=>locate(east,south))),locate,gates}
   }
   function update(sim){
-    const frame=Math.floor((sim.clock??0)*4)
-    if(frame===last||!sim.path)return
-    last=frame
+    const frame=sim.finished?Infinity:Math.floor((sim.clock??0)*4)
+    if(!sim.path||frame===last&&lastLap===sim.lap)return
+    last=frame;lastLap=sim.lap
     layout??=project(sim.path)
     circuit.fillStyle='#0b1621';circuit.fillRect(0,0,320,132)
     circuit.lineWidth=4;circuit.lineJoin='round'
@@ -618,13 +718,15 @@ function pitWallData(release){
     for(const rival of sim.rivals??[])if(rival.road)mark(rival.road,4,'#ffab46',rival.side)
     mark(sim,6,'#61ffe5')
     circuit.fillStyle='#204463';circuit.fillRect(205,0,115,132)
-    const active=Math.floor(3*(sim.index??0)/sim.path.count)
+    const length=sim.path.track.length
+    const station=Number.isFinite(sim.progress)?(sim.progress%length+length)%length:(sim.index??0)*sim.path.step
+    const active=sim.finished?2:Number(station>=layout.gates[1])+Number(station>=layout.gates[2])
     for(const [sector,tone] of tones.entries()){
       circuit.fillStyle=tone;circuit.fillRect(213+sector*34,sector===active?114:118,28,sector===active?9:5)
     }
     circuit.fillStyle='#f2fcff';circuit.font='bold 20px Consolas';circuit.fillText('MONZA',223,28)
     circuit.fillText('LAP '+sim.lap,223,105)
-    circuit.fillStyle='#61ffe5';circuit.font='bold 33px Consolas';circuit.fillText(sim.settings.race?'P'+sim.racePosition:'TT',230,70)
+    circuit.fillStyle='#61ffe5';circuit.font='bold 33px Consolas';circuit.fillText(sim.settings.race?'P'+(raceFinishPosition(sim)??'–'):'TT',230,70)
     readings.fillStyle='#111e29';readings.fillRect(0,0,320,132)
     const warnings=wheelAlerts(sim,true),wearEnabled=sim.settings.wear!==false
     readings.font='bold 17px Consolas';readings.fillStyle='#e2f4ff';readings.fillText('TYRES  °C   kPa  WEAR  STATUS',10,20,298)
@@ -661,23 +763,26 @@ function timingFeed(release){
   material.name='garage-telemetry'
   release.push(map)
   map.generateMipmaps=false;map.minFilter=T.LinearFilter;map.anisotropy=1
-  let last=-1
+  let last=-1,finished=false,lastLap=0
   const history=[]
   function update(sim){
     const frame=Math.floor((sim.clock??0)*9)
-    if(frame===last)return
+    if(frame===last&&finished===sim.finished&&lastLap===sim.lap)return
     if(frame<last||frame-last>9)history.length=0
-    last=frame
+    if(frame===last)history.pop()
+    last=frame;finished=sim.finished;lastLap=sim.lap
     const speed=Math.round(Math.abs(sim.speed??0)*3.6)
     const rev=Math.max(0,Math.min(1,sim.rev??0))
     history.push([sim.throttle||0,sim.brake||0,Math.min(1,speed/420)]);if(history.length>79)history.shift()
     ctx.fillStyle='#0c1c2e';ctx.fillRect(0,0,512,256)
     ctx.fillStyle='#267299';ctx.fillRect(0,0,512,37)
-    const showLast=sim.last>0&&sim.time<9,seconds=showLast?sim.last:sim.time
-    const valid=showLast?sim.lastValid:sim.valid
-    const clock=String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(Math.floor(seconds%60)).padStart(2,'0')+'.'+String(Math.floor(seconds*100)%100).padStart(2,'0')
-    ctx.fillStyle='#f1faff';ctx.font='bold 24px Arial';ctx.fillText(sim.finished?'FINISH':sim.settings.race?'P'+sim.racePosition:'PIT   /   LIVE',15,27);ctx.fillText('LAP  '+String(sim.lap).padStart(2,'0'),371,27)
-    ctx.fillStyle=valid?'#ecf8ff':'#ff9c85';ctx.font='bold 22px Consolas';ctx.fillText((showLast?'LAST ':'TIME ')+clock,176,27,175)
+    const showLast=!finished&&completeLapRecord(sim)&&sim.time<9
+    const valid=finished||(showLast?sim.lastValid:sim.valid)
+    const clock=!finished&&!showLast&&sim.time===0?'0:00.000':formatRaceTime(finished?raceFinishTime(sim,-1):showLast?sim.last:sim.time)
+    const label=finished?'TOTAL ':!valid?'VOID ':showLast?'LAST ':'TIME '
+    const raceLabel=sim.settings.race?(finished?'FIN  P':'P')+(raceFinishPosition(sim)??'–'):'PIT   /   LIVE'
+    ctx.fillStyle='#f1faff';ctx.font='bold 24px Arial';ctx.fillText(raceLabel,15,27,148);ctx.fillText('LAP  '+String(sim.lap).padStart(2,'0'),371,27)
+    ctx.fillStyle=valid?'#ecf8ff':'#ff9c85';ctx.font='bold 22px Consolas';ctx.fillText(label+clock,176,27,175)
     ctx.fillStyle='#f1faff';ctx.font='bold 42px Consolas';ctx.fillText(String(speed).padStart(3,'0')+' KM/H',17,88,195)
     for(let light=0;light<14;light++){
       ctx.fillStyle=rev*14<light+.5?'#274555':light>=12?'#ff5159':light>=9?'#ffbf49':'#61edb5'

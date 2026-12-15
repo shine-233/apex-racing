@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,blend,at,marking,liftingWing,honeycomb,roadHandle,roadWindow} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,marking,liftingWing,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,tailVane,flankDuct} from './coachkit.js'
 
 const body=[
   [-2.47,0.812,0.447,0.517,0.061],[-2.35,0.878,0.518,0.592,0.069],[-2.074,0.947,0.579,0.718,0.068],
@@ -24,6 +24,7 @@ export function revuelto(config){
     fascia:(end,level,ratio)=>end<0?0.056*hump(ratio*2.338)-0.053*hump((level-0.256)*8.143):-0.071*hump((level-0.455)*4.84)
   })
   const {carbon,inlet,lens,grate,grid,trim,line,oval,border,cap,wall,face,mirror,cabin,nose,tail}=kit
+  const pane=low?null:lampGlass(0xdeeafb,.13),garnet=low?null:lampGlass(0xb51426,.149)
   const alloy=steel(0x8f7763,0.72,0.239),bronze=steel(0x9e541c,0.581,0.221),ruby=steel(0xa71821,0.38,0.233)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.445,-1.347,black],[-1.347,-0.327,glass],[-0.327,-0.268,carbon],[-0.268,0.542,paint],[0.542,1.856,inlet]],depth=>0.246*hump((depth+1.328)*1.73)-0.039*hump((depth-1.068)*2.43),reach,0.059)
   const frames=roadWindow(config,windowUV,61,23)
@@ -35,7 +36,7 @@ export function revuelto(config){
     const across=along*2-1,edge=Math.abs(across)
     return face(1,across*(0.801+0.181*ratio),0.108+ratio*(0.251+0.087*edge)+0.009*edge,0.013+0.036*ratio+push)
   }
-  grid(inlet,72,19,diffuser)
+  grid(inlet,72,19,diffuser).name='tail-vane-bed'
   grid(carbon,72,11,(along,ratio)=>diffuser(along,0.092*ratio,0.092*(1-ratio)))
   trim(grate,0.006,along=>diffuser(along,0,0.094),67)
   const platform=(along,ratio)=>diffuser(along,0.923+0.077*ratio,0.104*wave(ratio))
@@ -64,10 +65,11 @@ export function revuelto(config){
     roadHandle(config,kit,wall,side,-0.049,0.667,0.163,carbon,'flush')
     const sidevent=(along,ratio,push=0)=>{
       const depth=mix(0.192+ratio*0.074-0.082*wave(ratio),0.577+0.127*ratio-0.259*wave(ratio),along)
-      return wall(side,depth,0.302+ratio*0.467+0.086*along,0.009+push)
+      const upper=kit.deck(depth,1)-.027
+      return wall(side,depth,mix(.302+.086*along,upper,ratio),.009+push)
     }
-    grid(inlet,46,26,sidevent);border(carbon,0.006,sidevent,41,23)
-    if(!low)for(let fin=1;fin<11;fin++)trim(grate,0.0026,ratio=>sidevent(fin/11,ratio*0.612,0.004),16)
+    const inletMouth=flankDuct(kit,sidevent,46,26,.032,paint,low)
+    if(!low)for(let fin=1;fin<11;fin++)trim(grate,.0026,ratio=>inletMouth(fin/11,ratio*.612,.135),16)
     const spear=(along,ratio)=>blend(sidevent(1,ratio,0.052*wave(ratio)),wall(side,0.941,0.207+0.619*ratio,0.003),along)
     grid(paint,36,24,spear);trim(paint,0.007,ratio=>spear(0,ratio),27)
     grid(carbon,18,11,(along,ratio)=>blend(sidevent(1,along),spear(0,along),ratio))
@@ -80,7 +82,11 @@ export function revuelto(config){
     trim(black,0.003,along=>cap(side,mix(nose,-1.299,along),0.147+0.514*along,0.004),45)
     const lamps=(along,ratio,raise=0)=>cap(side,nose+0.016+0.287*along+ratio*(0.016+0.129*along),0.366+0.561*along+ratio*0.024,0.007+raise)
     grid(lens,46,12,lamps);border(black,0.007,lamps,38,11)
-    for(let unit=0;unit<3;unit++)kit.headlamp((around,extent,depth=0)=>lamps(0.529+unit*0.151+0.047*extent*Math.cos(2*Math.PI*around),0.52+0.226*extent*Math.sin(2*Math.PI*around),0.007+depth),white)
+    if(!low){
+      const cover=(along,ratio)=>lamps(along,ratio,.003+.024*ease(ratio/.279)+.006*wave(along)*wave(ratio))
+      lampHousing(kit,'hyper-head',64,24,pane,cover,(along,ratio)=>lamps(along,ratio,-.022),{frame:grate,bead:.002})
+    }
+    for(let unit=0;unit<3;unit++)kit.headlamp((around,extent,depth=0)=>lamps(0.529+unit*0.151+0.047*extent*Math.cos(2*Math.PI*around),0.52+0.226*extent*Math.sin(2*Math.PI*around),0.007+depth),white,false,low?0:.011)
     const front=(along,ratio,push=0)=>face(-1,side*mix(0.396-0.212*ratio,0.919-0.178*ratio,along),0.123+0.044*along+ratio*(0.286+0.024*along),0.016+push)
     grid(wire,42,16,front);border(carbon,0.009,front,39,14)
     const facet=(along,ratio)=>blend(front(along,0.852,0.034),cap(side,nose,0.367+0.423*along,0.012),ratio)
@@ -136,6 +142,10 @@ export function revuelto(config){
     grid(paint,42,11,buttress);trim(paint,0.01,along=>buttress(along,0),37)
     const rear=(along,ratio,push=0)=>face(1,side*(0.323+along*0.668),0.603-0.023*along+ratio*(0.109+0.074*along),0.039+push)
     grid(lens,39,14,rear);border(carbon,0.008,rear,37,14)
+    if(!low){
+      const cover=(along,ratio)=>rear(along,ratio,.051+.007*wave(along)*wave(ratio))
+      lampHousing(kit,'hyper-tail',64,24,garnet,cover,(along,ratio)=>rear(along,ratio,-.055),{frame:grate,bead:.0023})
+    }
     for(const [finish,level] of [[0.031,0.626],[0.919,0.149],[0.963,0.869]]){
       const branch=(along,push)=>rear(mix(0.633,finish,along),mix(0.541,level,along),push)
       trim(inlet,0.018,along=>branch(along,0.018),21)
@@ -164,9 +174,8 @@ export function revuelto(config){
       }
     }
     for(const station of [0.163,0.356,0.462]){
-      const blade=(along,ratio)=>diffuser(0.5+side*(station+0.019*ratio),0.021+ratio*(1.201-0.269*along),0.016+0.118*along)
-      grid(carbon,13,19,blade);trim(grate,0.005,ratio=>blade(1,ratio),16)
-      trim(carbon,0.006,along=>blade(along,1),14)
+      const blade=(along,ratio)=>diffuser(.5+side*(station+.019*ratio),.021+ratio*(.961-.032*along),-.012+.148*along+.016*wave(ratio)*along)
+      tailVane(kit,blade,.011)
     }
     const reflector=(along,ratio)=>diffuser(0.5+side*(0.212+0.118*along),0.611+0.092*ratio,0.046)
     grid(ruby,21,7,reflector);border(grate,0.004,reflector,19,6)

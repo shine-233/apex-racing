@@ -2063,7 +2063,7 @@ for(const car of cars)for(const frequency of [60,120,240])for(const reserve of [
   sim.limits.fill(110)
   Object.assign(rival,{distance:90,speed:Math.min(62,car.limit*0.81/3.6),side:0,target:0,plan:4})
   if(Number.isFinite(energy.lapUseLimit))energy.lapUsed=energy.lapUseLimit-reserve
-  else energy.soc=reserve/energy.capacity
+  else energy.soc=Math.min(1,reserve/energy.capacity)
   const initial=energy.soc*energy.capacity,used=energy.lapUsed
   sim.updateOpponents(1/frequency)
   let motor=0,slip=0

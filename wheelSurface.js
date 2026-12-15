@@ -397,7 +397,8 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
         ${fittings?`float weave=0.;
         if(fittingType>8.5){
           cut=0.;
-          if(fittingType>12.5)diffuseColor.rgb=vec3(0.0,0.464,0.603);
+          if(fittingType>13.5)diffuseColor.rgb=vec3(0.31,0.333,0.352);
+          else if(fittingType>12.5)diffuseColor.rgb=vec3(0.0,0.464,0.603);
           else if(fittingType>10.5)diffuseColor.rgb=fittingType>11.5?vec3(0.89,0.9,0.92):vec3(0.009,0.16,0.52);
           else diffuseColor.rgb=fittingType>9.5?vec3(0.77,0.012,0.018):vec3(0.982,0.203,0.005);
         }else if(fittingType>6.5&&fittingType<7.5){
@@ -503,7 +504,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
           diffuseColor.rgb=mix(diffuseColor.rgb,soilColor(rimWet),rimMud);
         }`)
       .replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
-        ${fittings?'if(fittingType>0.5)metalnessFactor=fittingType<1.5||fittingType>4.5?0.:0.76;':''}
+        ${fittings?'if(fittingType>0.5)metalnessFactor=fittingType<1.5||(fittingType>4.5&&fittingType<13.5)?0.:0.76;':''}
         ${witness?'metalnessFactor*=1.-ink*(1.-scrape);':''}
         metalnessFactor*=(1.-rimMud)*(1.-soot)*(1.-0.76*droplets);`)
       .replace('#include <normal_fragment_maps>',`${carbonCover?'vec3 coverNormal=normal;':''}
@@ -519,7 +520,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
           normal=normalize(normal+slope-normal*dot(slope,normal));
         }`)
       .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
-        ${fittings?'if(fittingType>0.5)roughnessFactor=fittingType<1.5?0.72:fittingType<2.5?0.23:fittingType<3.5?0.44:fittingType<4.5?0.275:0.32+0.064*weave;':''}
+        ${fittings?'if(fittingType>0.5)roughnessFactor=fittingType<1.5?0.72:fittingType<2.5?0.23:fittingType<3.5||fittingType>13.5?0.44:fittingType<4.5?0.275:0.32+0.064*weave;':''}
         roughnessFactor=clamp(roughnessFactor+0.067*recess-cut*(0.059+tooling*0.48)-(0.038*drumWall+0.32*barrelRidges)*(1.-soot)*(1.-rimMud)+0.23*scrape+0.44*rimMud+0.36*soot*(1.-rimMud)-0.045*rimWet,0.14,0.79);
         roughnessFactor=mix(roughnessFactor,0.107,droplets);
         float spokeCoverage=1.;

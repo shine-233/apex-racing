@@ -254,20 +254,21 @@ function fittedBanks({wet,quality}){
   return {wet,quality,adjusted,matched,error}
 }
 
-function harborView(wet){
+function harborView({wet,id,quality}){
   const {terrain,tracks,route,Scene,Vector3,FogExp2,PerspectiveCamera,WebGLRenderer,HemisphereLight,DirectionalLight,dispose}=environment
-  const path=route(tracks.find(track=>track.id==='MC')),scene=new Scene()
+  const path=route(tracks.find(track=>track.id===id)),scene=new Scene()
   const width=384,height=216,renderer=window.terrainRenderer??=new WebGLRenderer({antialias:false})
   renderer.setSize(width,height)
   scene.fog=new FogExp2(wet?0x899ca9:0x9bb0c2,wet?.0041:.00217)
   scene.userData.sunOffset=new Vector3(75,51,31)
-  terrain(scene,path,{wet,quality:2,reflections:true})
+  terrain(scene,path,{wet,quality,reflections:true})
   const water=scene.getObjectByName('terrain-water'),level=water.geometry.attributes.position.getY(0)
-  const pots=scene.getObjectByName('monaco-balcony-flowers'),mount=pots.instanceMatrix.array.slice(0,16)
+  const pots=scene.getObjectByName('monaco-balcony-flowers'),mount=pots?.instanceMatrix.array.slice(0,16)
   scene.traverse(mesh=>{if(mesh.isMesh||mesh.isLine||mesh.isPoints)mesh.visible=mesh===water})
   const camera=new PerspectiveCamera(45,width/height,.1,560)
-  camera.position.set(352,level+4.6,103)
-  camera.lookAt(367,level,107)
+  const [east,south]=id==='MC'?[352,103]:id==='SG'?[-870,525]:[-620,800]
+  camera.position.set(east,level+4.6,south)
+  camera.lookAt(east+15,level,south+4)
   const sun=new DirectionalLight(0xfff0d8,wet?1.2:3.1)
   sun.position.copy(scene.userData.sunOffset)
   scene.add(sun,new HemisphereLight(0xe1efff,0x887048,1.1))
@@ -283,9 +284,9 @@ function harborView(wet){
   const detailed=frame(2),moved=frame(2.25),repeat=frame(2)
   const finish=water.material,compile=finish.onBeforeCompile,key=finish.customProgramCacheKey()
   const lanterns=scene.getObjectByName('hercules-lanterns')
-  const {signalSide,position}=lanterns.geometry.attributes
+  const {signalSide,position}=lanterns?.geometry.attributes??{}
   const signalSamples=[]
-  for(const direction of [-1,1]){
+  for(const direction of id==='MC'?[-1,1]:[]){
     const center=new Vector3(),point=new Vector3()
     let count=0
     for(let site=0;site<position.count;site++)if(signalSide.getX(site)===direction){
@@ -321,8 +322,8 @@ function harborView(wet){
     for(let offset=channel;offset<lit.length;offset+=4)if(lit[offset]-unlit[offset]>4)reflected++
     return {bright,drift,reflected}
   })
-  camera.position.set(352,level+4.6,103)
-  camera.lookAt(367,level,107)
+  camera.position.set(east,level+4.6,south)
+  camera.lookAt(east+15,level,south+4)
   finish.customProgramCacheKey=()=>`${key}-flat`
   finish.onBeforeCompile=shader=>{
     compile.call(finish,shader)
@@ -336,6 +337,57 @@ function harborView(wet){
     if(Math.abs(detailed[offset]-flat[offset])>1)affected++
     if(Math.abs(detailed[offset]-moved[offset])>1)motion++
     if(detailed[offset]!==repeat[offset])drift++
+  }
+  if(id!=='MC'){
+    const wall=scene.getObjectByName('marina-promenade')
+    const {position,waterContact}=wall.geometry.attributes
+    let anchor=-1,wettest=-1
+    for(let sample=0;sample<position.count;sample++){
+      if(position.getY(sample)>=level||waterContact.getX(sample)<=wettest)continue
+      anchor=sample;wettest=waterContact.getX(sample)
+    }
+    if(wettest<.7)throw Error('No waterfront at '+id)
+    const target=new Vector3().fromBufferAttribute(position,anchor).setY(level+.19)
+    let nearest,range=Infinity
+    for(let index=0;index<path.count;index++){
+      const point=path.get(index),distance=Math.hypot(target.x-point.x,target.z-point.z)
+      if(distance<range){nearest=point;range=distance}
+    }
+    camera.position.set(target.x+(target.x-nearest.x)*5/range,level+.7,target.z+(target.z-nearest.z)*5/range)
+    camera.lookAt(target)
+    const mirror=scene.getObjectByName('promenade-reflection')
+    water.visible=false;mirror.visible=true
+    const reflected=frame(2),rippled=frame(2.72),restored=frame(2)
+    let mirrorMotion=0,mirrorDrift=0
+    for(let offset=1;offset<reflected.length;offset+=4){
+      if(Math.abs(reflected[offset]-rippled[offset])>1)mirrorMotion++
+      if(reflected[offset]!==restored[offset])mirrorDrift++
+    }
+    mirror.visible=false
+    water.visible=false;wall.visible=true
+    const first=frame(2),next=frame(2.72),paused=frame(2)
+    let wallMotion=0,wallDrift=0
+    for(let offset=1;offset<first.length;offset+=4){
+      if(Math.abs(first[offset]-next[offset])>1)wallMotion++
+      if(first[offset]!==paused[offset])wallDrift++
+    }
+    const fittings=scene.getObjectByName('promenade-fittings')
+    fittings.visible=true
+    const active=fittings.count,total=fittings.instanceMatrix.count
+    const pose=scene.matrix.clone()
+    fittings.getMatrixAt(0,pose)
+    camera.position.set(3.8,1.35,-2.47).applyMatrix4(pose)
+    camera.lookAt(target.set(0,-.41,0).applyMatrix4(pose))
+    const close=frame(2)
+    fittings.visible=false
+    const bare=frame(2)
+    let fittingPixels=0
+    for(let offset=1;offset<close.length;offset+=4)if(Math.abs(close[offset]-bare[offset])>7)fittingPixels++
+    camera.position.y+=160
+    frame(2)
+    const distant=fittings.count
+    scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
+    return {id,quality,wet,visible,motion,affected,drift,wallMotion,wallDrift,mirrorMotion,mirrorDrift,fittingPixels,active,total,distant,pixels:width*height}
   }
   water.visible=false
   const hull=scene.getObjectByName('yacht-hulls')
@@ -488,7 +540,7 @@ function harborView(wet){
     if(still[offset]!==rewind[offset])potDrift++
   }
   scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
-  return {wet,visible,motion,affected,drift,washMotion,washDrift,foamMotion,foamDrift,quayMotion,quayDrift,mastPixels,mastMotion,mastDrift,reflectionMotion,reflectionDrift,
+  return {id,quality,wet,visible,motion,affected,drift,washMotion,washDrift,foamMotion,foamDrift,quayMotion,quayDrift,mastPixels,mastMotion,mastDrift,reflectionMotion,reflectionDrift,
     stoneMotion,stoneDrift,glareMotion,glareDrift,cabinPixels,lamps,panels,active,triangles,flutter,potDrift,pixels:width*height}
 }
 
@@ -2727,6 +2779,70 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   const scene=new Scene(),path=route(tracks.find(track=>track.id===id))
   scene.fog=new FogExp2(wet?0x899ca9:0x9bb0c2,wet?.0041:.00217)
   terrain(scene,path,{quality,wet,reflections})
+  if(id==='AE'||id==='SG'){
+    const wall=scene.getObjectByName('marina-promenade')
+    const {position,uv,waterContact,mooringDelta}=wall.geometry.attributes
+    const fittings=scene.getObjectByName('promenade-fittings')
+    assert.equal(!!fittings,quality>.8)
+    const mirror=scene.getObjectByName('promenade-reflection')
+    assert.equal(!!mirror,quality>.8&&reflections)
+    if(mirror){
+      const {position,quayTile,quayPlane,quayMooring}=mirror.geometry.attributes
+      const mirrorShader={...ShaderLib.basic,uniforms:{}},wallShader={...ShaderLib.standard,uniforms:{}}
+      mirror.material.onBeforeCompile(mirrorShader)
+      wall.material.onBeforeCompile(wallShader)
+      assert.equal(mirrorShader.uniforms.waveTime,wallShader.uniforms.wallClock)
+      assert.equal(mirrorShader.uniforms.mooringRange.value,wallShader.uniforms.mooringRange.value)
+      assert.equal(mirrorShader.uniforms.mooringRange.value,quality>=2?135:95)
+      assert(position.count>20)
+      for(const attribute of [position,quayTile,quayPlane,quayMooring]){
+        assert.equal(attribute.count,position.count)
+        assert(attribute.array.every(Number.isFinite))
+      }
+      for(let first=0;first<position.count;first+=4){
+        assert.equal(quayTile.getZ(first),0)
+        assert(quayTile.getZ(first+1)>0)
+        assert(Math.abs(Math.hypot(quayPlane.getX(first),quayPlane.getY(first))-1)<1e-6)
+      }
+    }
+    assert.equal(!!uv,quality>.8)
+    assert.equal(!!waterContact,quality>.8)
+    assert.equal(!!mooringDelta,quality>.8)
+    if(quality>.8){
+      assert(fittings.count>24&&fittings.instanceMatrix.array.every(Number.isFinite))
+      const body=fittings.geometry
+      assert(body.attributes.position.count===body.attributes.normal.count)
+      assert(body.attributes.position.count===body.attributes.color.count)
+      assert(body.index.count/3>(quality>=2?1200:290))
+      wall.updateMatrixWorld(true)
+      const ray=new Raycaster(),pose=wall.matrix.clone(),foot=wall.position.clone()
+      ray.ray.direction.set(0,-1,0)
+      for(let index=0;index<fittings.count;index++){
+        fittings.getMatrixAt(index,pose)
+        foot.set(-.56,0,0).applyMatrix4(pose)
+        ray.ray.origin.copy(foot);ray.ray.origin.y+=.14
+        const hit=ray.intersectObject(wall,false)[0]
+        assert(hit&&Math.abs(hit.point.y-foot.y)<.02,`${id} unsupported bollard ${index}`)
+      }
+      assert.equal(uv.count,position.count)
+      assert.equal(mooringDelta.count,position.count)
+      const group=wall.userData.capSize
+      for(let index=group;index<position.count-group;index+=4){
+        const edge=foot.fromBufferAttribute(position,index).distanceTo(ray.ray.origin.fromBufferAttribute(position,index+3))
+        const local=foot.fromBufferAttribute(mooringDelta,index).distanceTo(ray.ray.origin.fromBufferAttribute(mooringDelta,index+3))
+        assert(Math.abs(edge-local)<.00002,`${id} inconsistent shadow mapping at ${index}`)
+      }
+      assert.equal(waterContact.count,position.count)
+      assert(uv.array.every(Number.isFinite))
+      assert(waterContact.array.every(weight=>weight>=0&&weight<=1))
+      assert(waterContact.array.some(weight=>weight>.7))
+      assert(wall.material.bumpMap?.isDataTexture)
+      const shader={...ShaderLib.standard,uniforms:{}}
+      wall.material.onBeforeCompile(shader)
+      assert(shader.fragmentShader.includes('roughnessFactor=mix(roughnessFactor,.32,damp);'))
+      assert.equal(shader.fragmentShader.includes('float rain=sin(slab.x'),wet)
+    }
+  }
   const posts=new Map(),lines=[]
   let hulls=0,boats=0,fenders=0,knots=0,stanchions=0
   scene.traverse(mesh=>{
@@ -2833,12 +2949,22 @@ async function run(){
     page.on('console',message=>{if(message.type()==='error')errors.push(message.text())})
     await page.addScriptTag({content:bundle.outputFiles[0].text})
     if(process.argv.includes('--swell')){
-      for(const wet of [false,true]){
-        const sample=await page.evaluate(harborView,wet)
+      for(const id of ['SG','AE','MC'])for(const quality of id==='MC'?[2]:[1.35,2])for(const wet of [false,true]){
+        const sample=await page.evaluate(harborView,{wet,id,quality})
         console.log(JSON.stringify(sample))
         assert.deepEqual(errors,[])
         assert(sample.visible>sample.pixels*.5&&sample.affected>sample.visible*.02&&sample.motion>sample.visible*.05)
         assert.equal(sample.drift,0)
+        if(id!=='MC'){
+          assert(sample.wallMotion>40)
+          assert.equal(sample.wallDrift,0)
+          assert(sample.mirrorMotion>40)
+          assert.equal(sample.mirrorDrift,0)
+          assert(sample.active>0&&sample.active<sample.total)
+          assert(sample.fittingPixels>100)
+          assert.equal(sample.distant,0)
+          continue
+        }
         assert(sample.washMotion>sample.pixels*.001)
         assert.equal(sample.washDrift,0)
         assert(sample.glareMotion>4)

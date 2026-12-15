@@ -17,10 +17,10 @@ async function fixture(){
       import {cockpit} from './cockpit.js'
       import {deformation} from './crumple.js'
       import {headLamps,tailLamps} from './reflection-hulls.js'
-      import {brakeSteam,rainfallWind,releaseWater,sampleSpray,sprayWash} from './weather-cover.js'
+      import {brakeSteam,rainfallWind,rainShelter,releaseWater,sampleSpray,sprayWash} from './weather-cover.js'
       import {sound,soundOn,audioInstance,opponentEngine} from './audio.js'
       window.opponentEngine=opponentEngine
-      window.modules={THREE,cars,tracks,route,Drive,powertrain,effects,screenSamples,sound,soundOn,audioInstance,brakeSteam,rainfallWind,releaseWater,sampleSpray,sprayWash,vehicle,dispose,deformation,headLamps,tailLamps,cockpit}
+      window.modules={THREE,cars,tracks,route,Drive,powertrain,effects,screenSamples,sound,soundOn,audioInstance,brakeSteam,rainfallWind,rainShelter,releaseWater,sampleSpray,sprayWash,vehicle,dispose,deformation,headLamps,tailLamps,cockpit}
     `},
     plugins:[{name:'audio-observer',setup(builder){
       builder.onLoad({filter:/[\\/]effects\.js$/},async({path})=>({
@@ -170,10 +170,15 @@ function prepare(){
             sound(driver,true)
             const reference=original.sides.map(side=>original.targets.get(side.rain.gain))
             if(!reference.every(value=>value>0))throw Error(`${id} missing open-sky rain reference`)
-            driver.progress=index*track.step+distance/Math.cos(turn)+driver.car.base*.5
-            sound(driver,true)
-            const [left,right]=original.sides.map((side,index)=>original.targets.get(side.rain.gain)/reference[index])
-            if(!((left-right)*turn*(yaw===point.yaw?1:-1)>0))throw Error(`${id} rain did not follow bridge angle: ${left}, ${right}, yaw ${yaw-point.yaw}`)
+            const boundary=index*track.step+distance/Math.cos(turn)
+            let difference=0
+            for(let offset=-4;offset<=4;offset+=.25){
+              driver.progress=boundary+offset
+              sound(driver,true)
+              const [left,right]=original.sides.map((side,index)=>original.targets.get(side.rain.gain)/reference[index])
+              difference+=left-right
+            }
+            if(!(difference*turn*(yaw===point.yaw?1:-1)>0))throw Error(`${id} rain did not follow bridge angle: ${difference}, yaw ${yaw-point.yaw}`)
           }
         }
       }
@@ -820,10 +825,10 @@ function prepare(){
     particles.update(driver,camera,0);sound(driver,true)
     const road=driver.road,across=side*(road.width+5.46)
     Object.assign(driver,{x:road.x+road.rx*across,z:road.z+road.rz*across,yaw:road.yaw+side*0.56,speed:34})
+    if(wet)for(const wheel of driver.wheels)wheel.water=4
     driver.locate();driver.clock+=0.02
     camera.position.set(driver.x,driver.y+2,driver.z)
     driver.speed=0;driver.lat=0;driver.yawRate=0
-    if(wet)for(const wheel of driver.wheels)wheel.water=4
     driver.speed=34;particles.update(driver,camera,0.02);driver.speed=0
     if(wet)for(const wheel of driver.wheels)wheel.water=0
     const emit=original.burst,pans=[]
@@ -850,7 +855,7 @@ function prepare(){
     particles.dispose();sound(null,false)
     return {impact,damage:driver.damage.total,lateral,contactError,count,sparks,rebounds,outward,expired,pans,bursts,clean:!original.bursts.size&&!testScene.children.length}
   }
-  function rivalCrash(wet,side,damage=true){
+  function rivalCrash(wet,side,damage=true,deepWater=false){
     const track=route(tracks.find(track=>track.id==='IT'))
     const testScene=new THREE.Scene(),testSettings={...settings,wet,race:true,damage}
     const driver=new Drive(track,sim.car,testSettings),particles=effects(testScene,track,testSettings)
@@ -863,6 +868,12 @@ function prepare(){
     camera.position.set(driver.x,driver.y+2,driver.z)
     particles.update(driver,camera,0);sound(driver,true)
     driver.updateOpponents(0.02)
+    const water=[one,two].map(rival=>{
+      const snapshot=rival.damage.contact.snapshot
+      const sample=[snapshot.depth,snapshot.flux]
+      if(deepWater)Object.assign(snapshot,{depth:4,flux:36})
+      return sample
+    })
     Object.assign(distant.damage,{front:0.8,total:0.8})
     for(const rival of driver.rivals)rival.speed=0
     const emit=original.burst,hits=[]
@@ -871,10 +882,6 @@ function prepare(){
     function frame(){driver.clock+=0.02;particles.update(driver,camera,0.02);sound(driver,true)}
     let count,repeated,sparks
     try{
-      if(wet)for(const rival of [one,two]){
-        rival.speed=36
-        for(const wheel of rival.wheels)wheel.water=4
-      }
       frame();count=spark.instanceCount;sparks=sparkStats(spark)
       distant.distance=21
       Object.assign(distant.road,track.get(Math.round(distant.distance/track.step)))
@@ -883,7 +890,7 @@ function prepare(){
     }finally{original.burst=emit}
     particles.dispose();sound(null,false)
     return {nose:one.damage.front,tail:two.damage.rear,forward:one.damage.contact?.forward,rearward:two.damage.contact?.forward,
-      count,sparks,hits,repeated,paired:one.damage.contact?.pairId>0&&one.damage.contact.pairId===two.damage.contact?.pairId,clean:!testScene.children.length&&!original.bursts.size}
+      count,sparks,water,hits,repeated,paired:one.damage.contact?.pairId>0&&one.damage.contact.pairId===two.damage.contact?.pairId,clean:!testScene.children.length&&!original.bursts.size}
   }
   function plankSparks(){
     const path=route(tracks.find(track=>track.id==='IT'))
@@ -1016,6 +1023,9 @@ function prepare(){
     }
     try{
       const outside=frame(1695,1),first=frame(2320,1.1),reverse=frame(2320,1.1,Math.PI)
+      driver.heave=.12
+      const raised=frame(2320,1.1)
+      driver.heave=0
       const cabin=frame(2320,1.1,0,1),later=frame(2320,2.3)
       driver.settings.wet=true
       const rainfall=frame(2320,2.4),oblique=frame(2320,2.4,Math.PI/3),opposite=frame(2320,2.4,Math.PI*4/3)
@@ -1038,7 +1048,7 @@ function prepare(){
       driver.settings.wet=true
       frame(2320,3.5)
       sound(null,false)
-      return {outside:!!outside,first,reverse,cabin,later,rainfall,oblique,opposite,approaching,receding,reversedWind,dryAgain,dried,silent,released,clean:!original.quay}
+      return {outside:!!outside,first,reverse,raised,cabin,later,rainfall,oblique,opposite,approaching,receding,reversedWind,dryAgain,dried,silent,released,clean:!original.quay}
     }finally{sound(null,false)}
   }
   function impactReflections(){
@@ -1046,11 +1056,11 @@ function prepare(){
     const driver=new Drive(path,sim.car,{...settings,wet:false})
     const emit=original.burst,echoes=[]
     original.burst=(...args)=>{if(args[5]===.91)echoes.push(args)}
-    function frame(progress,serial){
+    function frame(progress,serial,age=0){
       const index=Math.floor(progress/path.step),point=path.get(index)
       Object.assign(driver.road,point)
       Object.assign(driver,{index,progress,side:1.7,yaw:point.yaw,clock:serial})
-      driver.damage.contact={serial,forward:.53,right:.8,speed:13}
+      driver.damage.contact={serial,clock:driver.clock-age,forward:.53,right:.8,speed:13}
       sound(driver,true)
     }
     try{
@@ -1058,7 +1068,13 @@ function prepare(){
       frame(1230,1)
       const outside=echoes.length
       frame(1695,2)
-      return {outside,echoes}
+      const inside=echoes.length
+      sound(driver,true)
+      const repeated=echoes.length-inside
+      frame(1695,3,.16)
+      const stale=echoes.length-inside-repeated
+      frame(1695,4,.006)
+      return {outside,echoes:echoes.slice(0,inside),repeated,stale,resumed:echoes.slice(inside+repeated+stale)}
     }finally{original.burst=emit;sound(null,false)}
   }
   function batteredAirflow(){
@@ -1115,10 +1131,10 @@ function prepare(){
       return {light,panel,front,rear,formula,classic,capped,priority,throttled,maximum,clean:!original.impacts.size&&!original.bursts.size}
     }finally{original.burst=emit}
   }
-  function scrapeWall(wet,sign,reverse){
+  function scrapeWall(wet,sign,reverse,carbon=false){
     const track=route(tracks.find(track=>track.id==='IT'))
     const testScene=new THREE.Scene(),testSettings={...settings,wet,damage:false}
-    const driver=new Drive(track,sim.car,testSettings),particles=effects(testScene,track,testSettings)
+    const driver=new Drive(track,carbon?sim.car:cars.find(car=>car.id===13),testSettings),particles=effects(testScene,track,testSettings)
     const wall=driver.road,across=sign*(wall.width+5.46)
     Object.assign(driver,{started:true,x:wall.x+wall.rx*across,z:wall.z+wall.rz*across,yaw:wall.yaw,speed:0})
     driver.locate()
@@ -1131,7 +1147,11 @@ function prepare(){
     const idle=!original.body.scrape
     driver.speed=reverse?-38:38
     if(wet)for(const wheel of driver.wheels)wheel.water=4
-    for(let index=0;index<12;index++)frame(.01)
+    const random=Math.random
+    try{
+      Math.random=()=>.75
+      for(let index=0;index<12;index++)frame(.01)
+    }finally{Math.random=random}
     const {origin,speed}=spray.attributes
     const count=spray.instanceCount,voice=original.body.scrape
     const pan=original.targets.get(voice.balance),gain=original.targets.get(voice.gain)
@@ -1959,6 +1979,14 @@ function prepare(){
       try{
         const slow=frame(0),fast=frame(75),left=frame(40,-12),right=frame(40,12)
         const closed=frame(40,0,1695),outside=frame(40,0,1510,0)
+        driver.glassRainClock=driver.clock
+        driver.glassRainField={levels:true,at:across=>(1+across)*.5}
+        const masked=frame(75)
+        for(const index of [0,1]){
+          if(Math.abs(masked[index].volume/fast[index].volume-(index?.75:.25))>1e-6)throw Error('Visor audio ignored local rain field')
+        }
+        driver.glassRainClock-=.01
+        if(frame(75).some((side,index)=>side.volume!==fast[index].volume))throw Error('Stale visor field retained')
         levels.push({slow,fast,left,right,closed,outside})
       }finally{sound(null,false)}
     }
@@ -1982,6 +2010,11 @@ function prepare(){
     }
     try{
       const stopped=frame(0),fast=frame(55),left=frame(38,-15),right=frame(38,15)
+      driver.pitch=.24
+      const noseUp=frame(0)
+      driver.pitch=-.24
+      const noseDown=frame(0)
+      driver.pitch=0
       driver.windscreenShape={...shape,normal:{x:0,y:.6,z:-.8}}
       const steep=frame(55),steepAtRest=frame(0)
       driver.windscreenShape=shape
@@ -2002,8 +2035,147 @@ function prepare(){
       driver.settings.cam=0
       cabin.updateWipers(driver,false)
       const trailing=frame(55,0,1510,2.1)
-      return {stopped,fast,left,right,steep,steepAtRest,soaked,inside,exterior,gone,dried,model,tunnel,trailing}
+      driver.settings.cam=1
+      driver.seat={lift:3,reach:2}
+      const arms=driver.wiperBlades.map((blade,index)=>cabin.root.getObjectByName('wiper-'+index))
+      let samples=0,panError=0,firstReverse=null,firstReturn=null
+      for(let step=0;step<30;step++){
+        driver.clock+=.04
+        cabin.updateWipers(driver,true)
+        firstReverse??=driver.wiperReverseAt
+        firstReturn??=driver.wiperReturnAt
+        original.windshield(driver,true)
+        if(!driver.wiperPhase)continue
+        let sum=0,weights=0
+        for(const [index,arm] of arms.entries()){
+          const point=arm.localToWorld(new THREE.Vector3(-.356,.008,.0036))
+          const range=Math.hypot(point.x,point.y-.03,point.z-.02)
+          const weight=driver.wiperBlades[index].length/range
+          sum+=weight*point.x/range;weights+=weight
+        }
+        const pan=original.targets.get(original.wiper.balance)
+        panError=Math.max(panError,Math.abs(pan-sum/weights));samples++
+      }
+      if(!(firstReturn>firstReverse&&firstReverse>2.1))throw Error(`911 wiper times: ${firstReverse} then ${firstReturn}`)
+      sound(null,false)
+      const pathSG=route(tracks.find(track=>track.id==='SG'))
+      const bridge=new Drive(pathSG,sim.car,{...settings,wet:true,cam:1,race:false})
+      const crossing=pathSG.track.landmarks[0].entry-68
+      let partial=0,difference=0,peakError=0
+      for(let step=0;step<=64;step++){
+        const progress=crossing-12+step*.375,index=Math.floor(progress/pathSG.step)
+        const point=pathSG.get(index),next=pathSG.get(index+1),part=progress/pathSG.step-index
+        Object.assign(bridge.road,point)
+        Object.assign(bridge,{progress,index,clock:10+step/120,speed:45,side:0,yaw:point.yaw,
+          x:point.x+(next.x-point.x)*part,y:point.y+(next.y-point.y)*part,z:point.z+(next.z-point.z)*part})
+        cabin.updateWipers(bridge,true)
+        const field=bridge.glassRainField
+        if(!field||bridge.glassRainClock!==bridge.clock)throw Error('Cockpit did not publish the current rain field')
+        if(!(field.mean>0&&field.mean<1))continue
+        bridge.glassRainField={mean:1}
+        sound(bridge,true)
+        const clear=original.sides.map(({glassRain})=>original.targets.get(glassRain.gain))
+        bridge.glassRainField=field
+        sound(bridge,true)
+        const ratios=original.sides.map(({glassRain},channel)=>original.targets.get(glassRain.gain)/clear[channel])
+        difference=Math.max(difference,Math.abs(ratios[0]-ratios[1]))
+        peakError=Math.max(peakError,Math.abs((ratios[0]+ratios[1])*.5-field.mean))
+        partial++
+      }
+      if(bridge.roofPoints?.length!==2||bridge.roofPoints.some(pair=>pair.length!==2||pair[0].along<=pair[1].along))throw Error('Missing 911 roof samples')
+      const modelRoof=bridgeRoof(bridge.roofPoints)
+      const roofTone=lat=>{
+        frame(28,lat,1510,5)
+        return original.sides.map(({rain})=>original.targets.get(rain.cutoff))
+      }
+      modelRoof.left=roofTone(-16)
+      modelRoof.right=roofTone(16)
+      return {stopped,fast,left,right,steep,steepAtRest,noseUp,noseDown,soaked,inside,exterior,gone,dried,model,tunnel,trailing,samples,panError,partial,difference,peakError,modelRoof}
     }finally{sound(null,false);dispose(cabin.root);cabin.dispose();dispose(rig.root)}
+  }
+  function roadsterRain(){
+    const {vehicle,dispose,cockpit}=window.modules,car=cars.find(entry=>entry.id===39)
+    const driver=new Drive(path,car,{...settings,wet:true,cam:1,race:false})
+    const rig=vehicle(car,car.color),cabin=cockpit(car,rig.body.userData.bonnet)
+    driver.eyeOffset=cabin.eyeOffset
+    driver.wiperBlades=cabin.wiperBlades
+    function frame(progress,lat){
+      const index=Math.round(progress/path.step),point=path.get(index)
+      Object.assign(driver.road,point)
+      Object.assign(driver,{clock:driver.clock+1/60,index,progress,lat,side:0,speed:33,yaw:point.yaw,x:point.x,y:point.y,z:point.z})
+      cabin.updateWipers(driver,true)
+      driver.wiperPhase=.24
+      sound(driver,true)
+      if(!driver.openTop||!original.wiper)throw Error('Missing roadster wiper or open top')
+      return original.sides.map(({rain,wind,glassRain})=>({rain:original.targets.get(rain.gain),wind:original.targets.get(wind.gain),
+        glass:glassRain?original.targets.get(glassRain.gain):0}))
+    }
+    try{
+      const left=frame(1510,-15),right=frame(1510,15),inside=frame(1695,0)
+      for(const [rim,fold] of driver.roofPoints){
+        if(!(rim.height>1.12&&fold.height<.9&&fold.along<-.96))throw Error('Roadster samples above the folded top')
+      }
+      return {left,right,inside}
+    }finally{sound(null,false);dispose(cabin.root);cabin.dispose();dispose(rig.root)}
+  }
+  function fastBridge(){
+    const path=route(tracks.find(track=>track.id==='IT'))
+    const driver=new Drive(path,sim.car,{...settings,wet:true,cam:1,race:false})
+    function frame(progress,clock){
+      const index=Math.round(progress/path.step),point=path.get(index)
+      Object.assign(driver.road,point)
+      Object.assign(driver,{progress,clock,index,speed:100,side:0,lat:0,yaw:point.yaw})
+      sound(driver,true)
+      return original.sides.map(({rain},channel)=>{
+        const patter=1+Math.sin(clock*13.7+channel*3)*.12+Math.sin(clock*29.8+channel)*.068
+        return original.targets.get(rain.gain)/patter
+      })
+    }
+    try{
+      const open=frame(1605,1),crossing=frame(1617,1.12),repeat=frame(1617,1.12)
+      const exit=frame(1629,1.24),clear=frame(1641,1.36)
+      const discontinuity=frame(1605,2)
+      return [0,1].map(index=>[crossing,repeat,exit,clear,discontinuity].map(values=>values[index]/open[index]))
+    }finally{sound(null,false)}
+  }
+  function bridgeRoof(roofPoints){
+    const {rainfallWind,rainShelter}=window.modules,{east,south}=rainfallWind
+    const path=route(tracks.find(track=>track.id==='SG'))
+    const driver=new Drive(path,sim.car,{...settings,wet:true,cam:1,race:false})
+    const crossing=path.track.landmarks[0].entry-68,{base,width,height}=driver.car
+    driver.roofPoints=roofPoints
+    function frame(progress){
+      const index=Math.floor(progress/path.step),point=path.get(index)
+      Object.assign(driver.road,point)
+      Object.assign(driver,{clock:1,progress,index,speed:0,side:0,yaw:point.yaw,heave:.07,pitch:.02,roll:-.05})
+      sound(driver,true)
+      return original.sides.map(({rain})=>original.targets.get(rain.gain))
+    }
+    try{
+      const open=frame(crossing-60)
+      let peakError=0,windEffect=0,asymmetry=0
+      for(let step=0;step<=64;step++){
+        const progress=crossing-12+step*.375
+        rainfallWind.east=-east;rainfallWind.south=-south
+        const reverse=frame(progress)
+        rainfallWind.east=east;rainfallWind.south=south
+        const normal=frame(progress)
+        for(const channel of [0,1]){
+          const offset=(channel?1:-1)*width*.38
+          const cover=(along,across,level)=>rainShelter(path,progress+along,across,level+.07+along*.02-across*.05)
+          const samples=roofPoints?.[channel]
+          const shade=samples?samples.reduce((total,point)=>total+cover(point.along,point.across,point.height),0):cover(base*.5,offset,height)+cover(-base*.5,offset,height)
+          const exposure=1-shade*.5
+          peakError=Math.max(peakError,Math.abs(normal[channel]/open[channel]-exposure))
+          windEffect=Math.max(windEffect,Math.abs(normal[channel]-reverse[channel])/open[channel])
+        }
+        asymmetry=Math.max(asymmetry,Math.abs(normal[0]/open[0]-normal[1]/open[1]))
+      }
+      return {peakError,windEffect,asymmetry}
+    }finally{
+      rainfallWind.east=east;rainfallWind.south=south
+      sound(null,false)
+    }
   }
   function rainTransition(){
     const path=route(tracks.find(track=>track.id==='MC'))
@@ -2019,6 +2191,29 @@ function prepare(){
     try{
       return {open:frame(1500),entry:frame(1575),closed:frame(1695),exit:frame(1815),back:frame(1575,Math.PI)}
     }finally{sound(null,false)}
+  }
+  function wiperReturn(){
+    const driver=new Drive(path,sim.car,{...settings,wet:true,cam:1,race:false})
+    const emit=original.burst,events=[]
+    original.burst=(...args)=>events.push(args)
+    Object.assign(driver,{started:true,speed:38,clock:1,wiperWet:1})
+    function frame(phase,elapsed){
+      Object.assign(driver,{wiperPhase:phase,clock:driver.clock+elapsed})
+      original.windshield(driver,true)
+      return events.length
+    }
+    try{
+      sound(driver,true)
+      const start=frame(.96,0),returned=frame(.008,.09),repeat=frame(.008,0)
+      const flip=frame(.505,.365),stale=frame(.13,.514)
+      frame(.89,.56)
+      const interrupted=frame(.01,1)
+      driver.wiperReturnAt=driver.clock+.04;driver.wiperReverseAt=null
+      const exact=frame(.01,.05),held=frame(.01,.05)
+      driver.wiperReverseAt=driver.clock+.015
+      const exactFlip=frame(.56,.025)
+      return {start,returned,repeat,flip,stale,interrupted,exact,held,exactFlip,events}
+    }finally{original.burst=emit;sound(null,false)}
   }
   function wetCabin(){
     const path=route(tracks.find(track=>track.id==='MC'))
@@ -2055,7 +2250,7 @@ function prepare(){
   window.addEventListener('pageshow',event=>{if(event.isTrusted)show=event.persisted})
   document.querySelector('button').onclick=start
   window.race={status,place,dry,passage,gallery,rainMask,brakeMist,slopeRain,passBy,shiftVoice,flatSix,turboVent,brakeAudio,insetWall,soundShadow,crash,rivalCrash,plankSparks,springStops,damagedPanel,impactReflections,batteredAirflow,collisionLayers,scrapeWall,rivalSpray,wetWake,lingeringMist,bankedMist,steeredDrops,partialContact,looseSurfaces,slopeMarks,slide,dryShadows,tyreHeat,wheelResidue,rimPulses,fastMarks,sprayCycle,puddleEntry,wetCabin,mute:()=>sound(sim,false),pause:()=>sound(null,false),resume:()=>{soundOn();sound(sim,true)},audioFrame:()=>sound(sim,true),
-    quaySound,baySound,rainTransition,visorRain,paneRain,
+    quaySound,baySound,rainTransition,bridgeRoof,fastBridge,roadsterRain,visorRain,paneRain,wiperReturn,
     impact:()=>{sim.impact=0.9;sound(sim,true);sim.impact=0},
     advanceAudio:seconds=>{sim.clock+=seconds;sound(sim,true)},
     pageHide:persisted=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted})),
@@ -2103,6 +2298,46 @@ async function check(){
       console.log(`${progress} m: rain pixels ${visual.lit}, splash pixels ${visual.splashes}, RMS ${sound.rms.toFixed(4)}, tunnel ${sound.tunnel}`)
     }
     await page.goto(url)
+    if(process.argv.includes('--roof-points')){
+      const result=await page.evaluate(async()=>{
+        const {cars,vehicle,dispose}=window.modules
+        const errors=[]
+        let samples=0,formula=0,normals=0
+        for(const car of cars){
+          const rig=vehicle(car,car.color)
+          try{
+            const bonnet=rig.body.userData.bonnet,points=bonnet?.roofPoints
+            if(car.type==='F'){
+              formula++
+              if(points)errors.push(car.name+': unexpected roof')
+            }else if(points?.length!==2||!bonnet.screenSample){
+              errors.push(car.name+': missing roof or windscreen samples')
+            }else{
+              for(const [index,pair] of points.entries()){
+                if(pair.length!==2||pair[0][2]>=pair[1][2])errors.push(car.name+': front/rear ordering')
+                for(const [across,height,depth,right,up,back] of pair){
+                  if(!Number.isFinite(across+height+depth)||across*(index?1:-1)<=0||
+                    Math.abs(across)>car.width*.5||height<=0||height>car.height+.2||Math.abs(depth)>car.length*.5){
+                    errors.push(car.name+': sample outside vehicle bounds')
+                  }
+                  if(car.id!==39){
+                    if(!(up>0&&Math.abs(1-Math.hypot(right,up,back))<1e-6))errors.push(car.name+': invalid roof normal')
+                    normals++
+                  }
+                  samples++
+                }
+              }
+            }
+          }finally{dispose(rig.root)}
+          await new Promise(resolve=>setTimeout(resolve,0))
+        }
+        return {samples,normals,formula,errors}
+      })
+      console.log('Vehicle model rain points',result)
+      assert.deepEqual(result,{samples:228,normals:224,formula:5,errors:[]})
+      assert.deepEqual(errors,[])
+      return
+    }
     const engines=await page.evaluate(()=>{
       const {Drive,cars,tracks,route}=window.modules
       const path=route(tracks.find(track=>track.id==='IT'))
@@ -2245,19 +2480,26 @@ async function check(){
     for(const wet of [true,false])for(const side of [-1,1]){
       const hit=await page.evaluate(([rain,sign])=>race.crash(rain,sign),[wet,side])
       assert.ok(hit.impact>0.2&&hit.damage>0&&hit.bursts===3&&hit.pans.length===3&&hit.pans.every(pan=>pan*side>0))
-      if(wet)assert.ok(hit.sparks.count>0&&!hit.sparks.hot&&!hit.sparks.rebounds&&hit.sparks.duration<=.178&&!hit.outward)
+      if(wet)assert.ok(hit.sparks.count>0&&!hit.sparks.hot&&!hit.sparks.rebounds&&hit.sparks.duration<=.178&&!hit.outward,JSON.stringify({side,hit}))
       else assert.ok(hit.count>=5&&hit.lateral*side>0.5&&hit.contactError<0.001&&hit.rebounds>0&&!hit.outward)
       assert.ok(hit.expired&&hit.clean)
       const rivals=await page.evaluate(([rain,sign])=>race.rivalCrash(rain,sign),[wet,side])
       assert.ok(rivals.nose>0.1&&rivals.tail>0.1&&rivals.clean&&!rivals.repeated)
-      assert.ok(wet?rivals.sparks.count>0&&!rivals.sparks.hot&&!rivals.sparks.rebounds:rivals.count>=10&&rivals.count<=28)
+      assert.ok(rivals.water.every(sample=>sample.every(value=>wet?value>0:value===0)),JSON.stringify(rivals))
+      if(wet){
+        assert.ok(rivals.sparks.count>0)
+        const deep=await page.evaluate(sign=>race.rivalCrash(true,sign,true,true),side)
+        assert.ok(deep.sparks.count>0&&!deep.sparks.hot&&!deep.sparks.rebounds&&deep.sparks.duration<=.178,JSON.stringify(deep))
+      }else assert.ok(rivals.count>=10&&rivals.count<=28)
       assert.ok(rivals.paired)
       assert.equal(rivals.hits.length,3)
       assert.deepEqual(rivals.hits.map(([delay])=>Math.round((delay-rivals.hits[0][0])*1000)),[0,7,22])
       assert.ok(rivals.hits.every(([delay,pan])=>delay>0.02&&delay<0.09&&pan*side>0))
       const rub=await page.evaluate(([rain,sign])=>race.scrapeWall(rain,sign,sign<0),[wet,side])
       assert.ok(rub.idle&&rub.gain>0&&rub.pan*side>0&&rub.fading&&rub.released)
-      assert.ok(rub.sparks.count>0&&rub.along*side>0&&rub.offset*side>0.65)
+      assert.ok(rub.sparks.count>0&&rub.along*side>0&&rub.offset*side>0.65,JSON.stringify(rub))
+      const carbon=await page.evaluate(sign=>race.scrapeWall(false,sign,sign<0,true),side)
+      assert.ok(carbon.count>0&&!carbon.sparks.count&&carbon.released,JSON.stringify(carbon))
       if(wet)assert.ok(!rub.sparks.hot&&!rub.sparks.rebounds&&rub.sparks.duration<=.136)
     }
     const spring=await page.evaluate(()=>race.springStops())
@@ -2274,6 +2516,7 @@ async function check(){
     assert.ok(!yas.outside&&yas.released&&yas.audible===28&&yas.starboard===28&&yas.maximum<.1&&yas.reversal<.0001)
     const quay=await page.evaluate(()=>race.quaySound())
     assert.ok(!quay.outside&&quay.first.level>0&&quay.first.foam>0)
+    assert.ok(quay.raised.level<quay.first.level&&quay.raised.foam<quay.first.foam)
     assert.ok(quay.first.pan<-.4&&quay.reverse.pan>.4&&Math.abs(quay.first.pan+quay.reverse.pan)<.0001)
     assert.ok(quay.cabin.level<quay.first.level*.5&&quay.cabin.frequency<quay.first.frequency)
     assert.ok(Math.abs(quay.later.foam-quay.first.foam)>.00001)
@@ -2292,12 +2535,19 @@ async function check(){
     assert.ok(!reflections.outside&&reflections.echoes.length===2)
     const [port,starboard]=reflections.echoes
     assert.ok(port[4]<0&&starboard[4]>0&&starboard[3]<port[3]&&starboard[1]>port[1])
+    assert.equal(reflections.repeated,0)
+    assert.equal(reflections.stale,0)
+    assert.equal(reflections.resumed.length,2)
+    for(const side of [0,1])assert.ok(Math.abs(reflections.echoes[side][3]-reflections.resumed[side][3]-.006)<1e-6)
     const airflow=await page.evaluate(()=>race.batteredAirflow())
     assert.ok(airflow.fast.drag>airflow.behind.drag&&airflow.behind.drag>airflow.slow.drag)
     assert.ok(airflow.fast.whistle>0&&airflow.fast.onlyRight&&airflow.fast.right>airflow.fast.left)
     assert.ok(airflow.behind.right<airflow.fast.right&&airflow.slow.whistle===0&&airflow.clean)
     assert.ok(airflow.disabled.drag===0&&airflow.disabled.whistle===0&&airflow.disabled.right===airflow.disabled.left)
-    const intact=await page.evaluate(()=>race.rivalCrash(false,1,false))
+    const intact=await page.evaluate(()=>{
+      const random=Math.random
+      try{Math.random=()=>.75;return race.rivalCrash(false,1,false)}finally{Math.random=random}
+    })
     assert.ok(intact.nose===0&&intact.tail===0&&intact.forward>0&&intact.rearward<0)
     assert.ok(intact.paired&&intact.count===9&&intact.sparks.hot===9&&intact.hits.length===3&&!intact.repeated&&intact.clean)
     const layers=await page.evaluate(()=>race.collisionLayers())
@@ -2402,14 +2652,38 @@ async function check(){
     for(const index of [0,1]){
       assert.ok(pane.stopped[index].volume>0&&pane.fast[index].tone>pane.stopped[index].tone)
       assert.ok(pane.steep[index].volume>pane.fast[index].volume&&pane.steepAtRest[index].volume<pane.stopped[index].volume)
+      assert.ok(pane.noseUp[index].tone>pane.stopped[index].tone&&pane.noseDown[index].tone<pane.stopped[index].tone)
       assert.ok(pane.soaked[index].volume<pane.fast[index].volume&&pane.soaked[index].tone<pane.fast[index].tone)
       assert.ok(!pane.inside[index].volume&&!pane.exterior[index].volume&&!pane.gone[index]&&!pane.dried[index])
       assert.ok(pane.model[index]?.volume>0&&pane.model[index].tone>1900&&Math.abs(pane.model[index].pan)<=.92)
       assert.ok(!pane.tunnel[index].volume&&!pane.trailing[index].volume)
     }
     assert.ok(pane.model[0].pan<pane.model[1].pan)
-    console.log('911 cabin rain',pane.model)
+    assert.ok(pane.samples>15&&pane.panError<1e-6,`911 wiper: ${pane.samples} positions, max panning error ${pane.panError}`)
+    console.log('911 cabin rain',pane.model,'wiper',pane.samples,pane.panError)
+    console.log('SG bridge windshield exposure',pane.partial,pane.difference,pane.peakError)
+    assert.ok(pane.partial>=4&&pane.difference>.004&&pane.peakError<1e-6)
     console.log('Windscreen impact rain',pane.stopped[0],pane.fast[0],pane.steep[0])
+    const roof=await page.evaluate(()=>race.bridgeRoof())
+    console.log('Singapore bridge roof',roof)
+    assert.ok(roof.peakError<1e-6&&roof.windEffect>.05&&roof.asymmetry>.01)
+    console.log('911 bridge roof',pane.modelRoof)
+    assert.ok(pane.modelRoof.peakError<1e-6&&pane.modelRoof.windEffect>.05&&pane.modelRoof.asymmetry>.01)
+    assert.ok(pane.modelRoof.left[0]>pane.modelRoof.right[0]&&pane.modelRoof.left[1]<pane.modelRoof.right[1])
+    const roadster=await page.evaluate(()=>race.roadsterRain())
+    for(const signal of ['wind','rain']){
+      assert.ok(roadster.left[0][signal]>roadster.right[0][signal])
+      assert.ok(roadster.left[1][signal]<roadster.right[1][signal])
+    }
+    assert.ok(roadster.left.every(side=>side.glass>0)&&roadster.inside.every(side=>!side.glass&&!side.rain))
+    console.log('MX-5 open-top rain and wind',roadster.left)
+    const crossing=await page.evaluate(()=>race.fastBridge())
+    console.log('Monza bridge rain at 100 m/s',crossing)
+    for(const [ratio,repeated,exit,clear,discontinuity] of crossing){
+      assert.ok(ratio>.45&&ratio<.87&&repeated===ratio)
+      assert.ok(exit>.99&&exit<=1.000001)
+      assert.ok(Math.abs(clear-1)<1e-6&&Math.abs(discontinuity-1)<1e-6)
+    }
     const transition=await page.evaluate(()=>race.rainTransition())
     for(const index of [0,1]){
       const {open,entry,closed,exit,back}=transition
@@ -2420,6 +2694,11 @@ async function check(){
       assert.ok(Math.abs(back[index].tone-reversedTone)<1e-5,`Reversed at the same portal: ${back[index].tone}, expected ${reversedTone}`)
     }
     console.log('Monaco roof rain transition',transition.entry[0],transition.exit[0])
+    const returnCycle=await page.evaluate(()=>race.wiperReturn())
+    const {start,returned,repeat,flip,stale,interrupted}=returnCycle
+    assert.deepEqual([start,returned,repeat,flip,stale,interrupted],[0,1,1,2,2,2])
+    assert.deepEqual([returnCycle.exact,returnCycle.held,returnCycle.exactFlip],[3,3,4])
+    assert.deepEqual(returnCycle.events.map(event=>Math.sign(event[4])),[-1,1,-1,1])
     const cabin=await page.evaluate(()=>race.wetCabin())
     assert.ok(cabin.start.roof>0&&!cabin.start.opposite&&cabin.sweep.roof>cabin.flip.roof&&cabin.tunnel.roof===0)
     assert.ok(cabin.sweep.wiper>cabin.flip.wiper&&cabin.sweep.pan<0&&cabin.back.pan>0)

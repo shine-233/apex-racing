@@ -173,12 +173,35 @@ function castLettering(){
   return curvedLetters(shapes)
 }
 
-function curvedLetters(shapes){
+export function worksBadge(red=false){
+  const shapes=[]
+  function polygon(points){
+    shapes.push(new T.Shape(points.map(([horizontal,vertical])=>new T.Vector2(horizontal+0.33*vertical,vertical))))
+  }
+  if(!red)for(const [left,top] of [[-51,10],[-28,10],[-39.5,3.33],[-51,-3.34],[-28,-3.34]]){
+    polygon([[left,top],[left+11.5,top],[left+11.5,top-6.67],[left,top-6.67]])
+  }
+  const strokes={J:'400 404 044 033',O:'000 400 404 004 000',H:'000 004|002 402|400 404',N:'004 000 404 400',C:'400 000 004 404',P:'004 000 400 402 002',E:'400 000 004 404|002 302',R:'004 000 400 402 002|202 404',W:'000 104 202 304 400',K:'000 004|400 002 404',S:'400 000 002 402 404 004'}
+  for(const [word,top] of red?[['WORKS',-4.5]]:[['JOHN',9.5],['COOPER',2.5]]){
+    const step=52/word.length
+    for(const [index,letter] of [...word].entries())for(const line of strokes[letter].split('|')){
+      const points=line.split(' ').map(code=>[-13+step*index+Number(code[0])*(step-2.7)/4,top-Number(code[2])*1.17])
+      for(let segment=1;segment<points.length;segment++){
+        const [left,bottom]=points[segment-1],[right,upper]=points[segment]
+        const length=Math.hypot(right-left,upper-bottom),along=(right-left)/length*0.69,rise=(upper-bottom)/length*0.69
+        polygon([[left-along-rise,bottom-rise+along],[right+along-rise,upper+rise+along],[right+along+rise,upper+rise-along],[left-along+rise,bottom-rise-along]])
+      }
+    }
+  }
+  return shapes
+}
+
+function curvedLetters(shapes,scale=0.00114){
   const letters=new T.ShapeGeometry(shapes,8)
   const position=letters.attributes.position
   for(let index=0;index<position.count;index++){
-    const level=(position.getX(index)+2.5)*0.00114
-    const reach=position.getY(index)*0.00114
+    const level=(position.getX(index)+2.5)*scale
+    const reach=position.getY(index)*scale
     position.setXYZ(index,0,level,reach-0.008-2.4*level*level)
   }
   letters.computeVertexNormals()
@@ -623,12 +646,16 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
       fixed(recess,dark,0.03455,level,reach)
     }
   }
-  let letters
+  let letters,redLetters
   if(castBridge){
-    const bridge=arcSection(0.154,0.194,0,0.91,0.005,0.0035)
+    const bridge=arcSection(0.154,0.194,0,compact?0.657:0.91,0.005,0.0035)
     fixed(bridge,accent,0.032,0,0)
-    letters=castBridge.startsWith('porsche')?porscheLetters():castBridge==='bugatti'?bugattiLetters():castBridge==='lamborghini'?lamborghiniLetters():castLettering()
+    letters=castBridge.startsWith('porsche')?porscheLetters():castBridge==='bugatti'?bugattiLetters():castBridge==='lamborghini'?lamborghiniLetters():castBridge==='works'?curvedLetters(worksBadge(),0.00094):castLettering()
     fixed(letters,accent,0.04072,0,0)
+    if(castBridge==='works'){
+      redLetters=curvedLetters(worksBadge(true),0.00094)
+      fixed(redLetters,accent,0.04072,0,0)
+    }
   }else if(compact){
     const spring=[[-0.059,-0.022],[-0.056,-0.011],[-0.049,0.004],[-0.032,0.004],[0,-0.011],[0.032,0.004],[0.049,0.004],[0.056,-0.011],[0.059,-0.022]]
     const curve=new T.CatmullRomCurve3(spring.map(([level,reach])=>new T.Vector3(Math.abs(level)>0.058?-0.004:0,level,reach)))
@@ -662,7 +689,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
       const ink=castBridge==='bugatti'?[194,201,212]:castBridge==='lamborghini'||castBridge==='porsche-black'?[3,4,5]:light?[247,247,239]:[250,8,6]
       for(const part of parts){
         const colors=new Uint8Array(part.attributes.position.count*3)
-        const tone=part===letters?ink:pigment.toArray().map(channel=>Math.round(channel*255))
+        const tone=part===letters?ink:part===redLetters?[222,4,6]:pigment.toArray().map(channel=>Math.round(channel*255))
         for(let offset=0;offset<colors.length;offset+=3)colors.set(tone,offset)
         part.setAttribute('color',new T.BufferAttribute(colors,3,true))
       }

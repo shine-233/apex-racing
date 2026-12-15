@@ -38,8 +38,16 @@ const italiaTorque=[[0,165],[1600,344],[3250,433],[4600,478],[5600,521],[6000,54
 const f1Torque=[[0,226],[1350,391],[2250,516],[3200,559],[4050,602],[4750,634],[5600,649.4],[6300,639],[6900,621],[7400,595],[7500,583]]
 const engines={
   0:[0.888,1.061,[[0,176],[1250,319],[2250,427],[3400,493],[4400,535],[5300,557],[6100,572],[6850,569],[7450,556],[8050,540.94],[8500,494]]],
+  1:[0.897,1,[[0,112],[2600,207],[4600,310],[6100,402],[7600,484],[8700,537],[9600,565],[10300,571],[10900,553],[11400,534.061],[11900,507],[12500,473]]],
+  2:[0.897,1,[[0,118],[2500,211],[4400,305],[5950,391],[7450,483],[8750,543],[9500,559],[10100,565],[10700,548],[11200,531.056],[11700,501],[12300,465]]],
   3:[0.917,1,[[0,96],[2600,204],[4800,303],[6700,368],[8300,414],[9600,437],[10800,428],[11500,418.5],[12000,398],[12300,376]]],
+  4:[0.897,1,[[0,116],[2400,219],[4300,319],[6000,415],[7400,496],[8500,544],[9400,568],[10000,574],[10800,551],[11300,532.572],[11800,505],[12400,471]]],
   5:[0.92,1,[[0,92],[2500,190],[4500,241],[6200,295],[7600,333],[8800,349],[9600,343],[10200,327],[10600,308]]],
+  6:[0.897,1,[[0,121],[1200,267],[2200,420],[3100,610],[4000,790],[5000,778],[5500,764],[6100,730],[6800,685],[7350,643],[7800,612.134],[8100,570]]],
+  7:[0.897,1,[[0,157],[1200,301],[2200,487],[3100,559],[4000,627],[5000,660],[5900,680],[6400,674],[7000,656],[7500,645],[7800,634],[8000,598]]],
+  8:[0.897,1,[[0,148],[1200,293],[2200,448],[3100,554],[4000,635],[5000,661],[5800,686],[6400,681],[7000,654],[7600,653.373],[7800,620]]],
+  9:[0.897,1,[[0,122],[1200,239],[2200,390],[3100,520],[4000,609],[5000,650],[5900,675],[6500,674],[7200,654],[7700,638],[8000,620.704],[8200,589]]],
+  10:[0.897,1,[[0,184],[950,313],[1600,532],[2100,673],[2750,780],[3250,837],[3650,850],[4300,840],[4660,825],[4900,799],[5100,765],[5300,730],[5500,685]]],
   11:[0.904,1.016,[[0,126],[1600,277],[2950,387],[4350,479],[5300,543],[6200,590],[6750,608],[7300,606],[7850,597],[8400,579],[9000,546]]],
   12:[0.905,1,[[0,168],[1700,293],[3100,398],[4350,466],[5600,515],[6500,542],[7200,539],[7700,534],[8000,526.76],[8400,482]]],
   13:[0.894,1,[[0,238],[1050,429],[1850,544],[2500,612],[3200,644],[4100,634],[5000,611],[5700,581],[6200,557.35],[6500,523]]],
@@ -97,6 +105,26 @@ function torqueAt(curve,rpm){
 }
 
 const atmosphereKPa=101.325
+const rb19SlickSetup={
+  BH:[21,18.5,-3.5,-2],SA:[22.5,21,-3.25,-1.75],AU:[23,21,-3.25,-1.75],AZ:[25,23,-3.25,-1.75],US2:[24,20.5,-3.25,-1.75],
+  IT2:[24.5,21.5,-3.25,-1.75],MC:[21,19.5,-3.5,-2.5],ES:[23,20,-3.25,-1.75],CA:[22,20.5,-3.25,-2],AT:[23,20,-3.25,-1.75],
+  GB:[26.5,23,-2.75,-1.5],HU:[22,19,-3.5,-2],BE:[25,23,-2.75,-1.5],NL:[24,21,-3,-2],IT:[24.5,22.5,-3,-2],
+  SG:[22,19,-3.5,-2],JP:[25,23,-2.75,-1.5],QA:[25,21.5,-2.75,-1.5],US:[23,20,-3,-1.75],MX:[23.5,20.5,-3.25,-1.75],
+  BR:[23,21,-3.25,-2],US3:[27,24.5,-3,-1.75],AE:[22,20,-3.25,-2]
+}
+const sf24SlickSetup={
+  BH:[22,19,-3.5,-2],SA:[24,21,-3.25,-1.75],AU:[24,21.5,-3.25,-1.75],JP:[25,23,-2.75,-1.5],CN:[26,22,-3,-1.75],
+  US2:[25,21.5,-3,-1.75],IT2:[25.5,22,-3,-1.75],MC:[20,19,-3.25,-2.25],CA:[23.5,20.5,-3.25,-2],ES:[25.5,21,-3,-1.75],
+  AT:[23,20,-3,-1.75],GB:[26.5,23.5,-2.75,-1.5],HU:[22,20,-3.25,-2],BE:[26,24.5,-2.75,-1.5],NL:[25,22.5,-3,-1.75],
+  IT:[25.5,23.5,-3,-2],AZ:[26.5,25.5,-3,-1.75],SG:[22,20,-3.25,-2],US:[23.5,22,-3,-1.75],MX:[23,21,-3,-1.75],
+  BR:[24,22,-3,-1.75],US3:[28,26,-3,-1.75],QA:[26,22.5,-2.75,-1.5],AE:[22.5,21,-3,-2]
+}
+const w11SlickSetup={
+  AU:[22.5,20.5,-3.75,-2],AT:[24.5,19,-3.5,-2],HU:[20,18,-3.75,-2],GB:[25,21,-2.75,-1.75],ES:[23,20.5,-3.25,-1.75],
+  BE:[24.5,21,-2.75,-1.5],IT:[26,21.5,-3,-2],IT3:[25,20.5,-3,-2],RU:[24,20,-3.25,-2],DE:[22.5,19,-3.5,-2],
+  PT:[23,19.5,-3.25,-2],IT2:[23,20,-3.5,-2],TR:[23,20,-3.5,-2],BH:[22.5,21,-3.5,-2],AE:[23,20,-3.75,-2]
+}
+const slickSetups={1:rb19SlickSetup,2:sf24SlickSetup,4:w11SlickSetup}
 const slickStartPsi={
   AU:[25.5,22],CN:[26.5,23],JP:[24.5,23.5],BH:[23,21],SA:[25.5,21.5],US2:[24.5,21.5],
   IT2:[24.5,22.5],MC:[20,19],ES:[26,22],CA:[23.5,20.5],AT:[22.5,20],GB:[26.5,23.5],
@@ -105,11 +133,10 @@ const slickStartPsi={
 }
 const hotPressures={F:[192,181],P:[196,190],G:[188,188],C:[183,183],R:[210,200],H:[258,264],S:[257,263],D:[266,264],E:[284,286],U:[271,279],B:[256,247]}
 
-function tyreCharge(car,trackId,front,wet,optimum,ambient){
+function tyreCharge(car,startPsi,front,optimum,ambient){
   const gasTemp=ambient+0.48*(optimum-15-ambient)
   const hotTemp=ambient+0.56*(optimum-ambient)+1
   const cup=car.id===33||car.id===60||car.id===61
-  const startPsi=!wet&&[1,2,4].includes(car.id)?slickStartPsi[trackId]?.[front?0:1]:null
   const nominal=cup?250:(hotPressures[car.type]??hotPressures.S)[front?0:1]
   const coldPsi=car.id===39?29:null
   const charge=coldPsi?(coldPsi*6.894757293+atmosphereKPa)/(ambient+273.15):
@@ -150,6 +177,8 @@ export function chassis(car,wet,trackId){
   const optimum=wet?57:competition?83:gt3?78:touring?73:64
   const roadTemperature=wet?19:31
   const [frontCamber,rearCamber,caster,frontGain,rearGain]=alignment[platform]??alignment[car.type]??alignment.S
+  const season=slickSetups[car.id]
+  const slicks=!wet&&season?season[trackId]??slickStartPsi[trackId]:null
   const wheels=[]
   for(const front of [true,false])for(const side of [-1,1]){
     const load=car.mass*gravity*(front?frontShare:1-frontShare)/2
@@ -159,16 +188,16 @@ export function chassis(car,wet,trackId){
     const tyreWidth=car.wheels?.[front?0:1][1]??(formula?(front?0.32:0.4):0.262)
     const treadWidth=[1,2,4].includes(car.id)?(front?0.305:0.405):rallyTreads[car.id]??tyreWidth
     const workLife=(formula?6.9:competition?9.1:gt3?13.8:18.4)*1e6*treadWidth/0.262
-    const staticCamber=(front?frontCamber:rearCamber)*degrees
+    const staticCamber=Math.max(front?frontCamber:rearCamber,slicks?.[front?2:3]??-Infinity)*degrees
     wheels.push({front,side,offset,arm,radius,tyreWidth,treadWidth,staticLoad:load,load,temperature:optimum-15,brakeTemp:80,brakeDust:0,rotorFilm:0,
-      ...tyreCharge(car,trackId,front,wet,optimum,roadTemperature),tcRelease:0,
+      ...tyreCharge(car,slicks?.[front?0:1],front,optimum,roadTemperature),tcRelease:0,
       staticCamber,camber:staticCamber,camberGain:front?frontGain:rearGain,casterSin:front?Math.sin(caster*degrees):0,
       wetTyre:!!wet,innerTemp:optimum-15,outerTemp:optimum-15,innerWear:0,outerWear:0,shoulderBias:0,corner:wheels.length,suspensionDamage:0,toeDamage:0,
       flatSpot:0,flatAngle:0,flatDepth:0,lockWork:0,crossLoad:0,barLoad:0,rimStrike:0,rimStrikePeak:0,
       spin:0,rimSpeed:0,hubSpeed:0,overspeed:0,steer:0,compression:0,velocity:0,bump:0,slip:0,slipRatio:0,slipAngle:0,sideReserve:1,capacity:load*car.grip,road:'asphalt',curbPeak:0,curbShare:0,paintShare:0,looseShare:0,gravelShare:0,paverShare:0,runoffShare:0,redZoneShare:0,forceLong:0,forceLat:0,wear:0,dirt:0,rimDamage:0,workLife,bumpVelocity:0,stop:0,barForce:0,water:0,hydro:0})
   }
   for(const wheel of wheels)footprint(wheel)
-  return {gt3,frontShare,cg,trackFront,trackRear,competition,formula,optimum,roadTemperature,wheels,brakes:brakeSystem(car),...transmissionSetup,...aeroProfile(car),rivalEngine,
+  return {gt3,frontShare,cg,trackFront,trackRear,competition,formula,optimum,roadTemperature,wheels,brakes:brakeSystem(car),...transmissionSetup,...aeroProfile(car,trackId),rivalEngine,
     frontRollShare:car.id===38?0.43:null,
     steeringRatio:steeringTravel(car)*degrees/(2*steeringLock(car)),scrubRadius:formula?0.012:competition?0.018:0.016,
     torque,efficiency,longitudinalGrip,brakingGrip:brakingGrip[platform]??1,lateralGrip:lateralGrip[platform]??1,
@@ -1518,8 +1547,9 @@ export function tyreWork(sim,wheel,dt,speed,slipWork,dragWork,lateral=wheel.forc
     const heat=1+clamp((wheel.temperature-setup.optimum-4)/45,0,1.7)**2
     const scrub=slipWork*(1+wheel.slip*0.64)/wheel.workLife
     const rollingWear=speed*wheel.load/wheel.staticLoad/(setup.competition?795000:1980000)
+    const flexWear=wheel.pressureLoss?Math.min(flexWork,speed*wheel.load*0.065*wheel.pressureLoss**2)*0.24/wheel.workLife:0
     const previous=wheel.wear
-    wheel.wear=clamp(previous+(scrub+rollingWear)*heat*abrasion*dt)
+    wheel.wear=clamp(previous+((scrub+rollingWear)*abrasion+flexWear)*heat*dt)
     const spread=(wheel.innerWear-wheel.outerWear)*0.5+(wheel.wear-previous)*wheel.shoulderBias
     const limit=Math.min(wheel.wear,1-wheel.wear)
     const bias=clamp(spread,-limit,limit)

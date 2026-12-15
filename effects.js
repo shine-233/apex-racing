@@ -2,8 +2,9 @@ import * as T from 'three'
 import {groundProjection} from './underbody.js'
 import {lagunaShoulder,lagunaStripe,lipBands,lipProfile} from './laguna.js'
 import {clamp} from './catalog.js'
+import {sampleRoad} from './drive.js'
 import {abrasiveContact,brakeSteam,coveredSection,damagedFlow,deckPlanes,gravelContact,kerbContact,paverContact,rainfallWind,releaseWater,sampleKerb,sampleSpray,shelter,unpaved,wakeSpread,waterFlux,wheelspin} from './weather-cover.js'
-import {exposedTyre,lampPower,parallelTyre,plankContact,plankCooling,plankSparkOffset,scrapeContact} from './scrape.js'
+import {collisionComposite,contactWater,exposedTyre,frictionSpeed,grazeStrength,impactBody,impactMark,impactRise,lampPower,oppositeContact,parallelTyre,plankContact,plankCooling,plankSparkOffset,scrapeContact,scrapePulse,shoulderShare,tyreShoulder,vehicleImpactPoint,wallStrikeRise,wallStrikeSpeed} from './scrape.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {kerbScale,raisedKerb,roadProfile,wheelRoad,worldFootprint} from './tyres.js'
 import {roadHeight as surfaceHeight,kerbDivisions,kerbProfile,shoulderLevel,railInset,paddedSpan,pitShoulder,concreteWall,speedwayWall} from './surface.js'
@@ -1091,7 +1092,7 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
       cursor=(cursor+1)%capacity;written++
     }
     nextExpiry=Math.min(nextExpiry,death)
-    owners[index]=tyres.owner
+    owners[index]=tyres.owner||tyres.debris
     origin.setXYZW(index,position.x,position.y+0.058,position.z,tyres.owner===1?-1:Number(rivalMist))
     speed.setXYZW(index,east,rise,south,streak)
     timing.setXYZW(index,time,duration,radius,streak<0?slope:Math.random()*6.28)
@@ -1746,7 +1747,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
   const rivalGround=opponents.map(model=>groundProjection(model.root,roadHeight))
   const rain=settings.wet?rainfall(layer,path,low,weather.uniforms,edgeAt,motion):null
   const capacity=rain&&settings.race?(low?512:960):(low?288:576)
-  const tyres={owner:0}
+  const tyres={owner:0,debris:0}
   const trails=rubber(layer,low?1024:2048,tyres,settings.wet),spray=particles(layer,capacity,settings,weather.uniforms,glass,motion,path,tyres)
   const ricochet=new T.Vector3(),landingSlope=new T.Vector2()
   function debris(index,position,birth,east,lift,south,gradient,radius,color,opacity,streak,bouncing,height=0.067,lifetime=Infinity,quench=0,transient=false){
@@ -1956,22 +1957,9 @@ function createEffects(layer,scene,path,settings,rig,opponents){
   const muddyWater=new T.Color()
   const sparkHot=new T.Color(0xffefae),sparkCool=new T.Color(0xff671a),spark=new T.Vector3()
   const source=new T.Vector3(),drop=new T.Color(0xdce9f1),steam=new T.Color(0xe7eef4)
-  const rubberChip=new T.Color(0x333337),panelChip=new T.Color(),donorPaint=new T.Color()
+  const rubberChip=new T.Color(0x333337),carbonChip=new T.Color(0x4b5056),panelChip=new T.Color(),donorPaint=new T.Color()
   const barrierHeight=(concreteWall(path.track.id)||speedwayWall(path.track.id))?.469:.442
   const plankProbe={treadWidth:.27,contactLength:.15}
-  function sparkCooling(body,car,forward,lateral,height,speed){
-    const front=clamp(.5+forward/car.base)
-    let depth=0,flux=0
-    for(const wheel of body.wheels){
-      if(!wheel.load||wheel.airborne||!wheel.water)continue
-      const across=clamp(.5+.5*lateral/wheel.offset)
-      const weight=across*(wheel.front?front:1-front)
-      depth+=weight*wheel.water
-      flux+=weight*waterFlux(wheel,speed,Math.sqrt(wheel.load/wheel.staticLoad))
-    }
-    const nearFloor=1-T.MathUtils.smoothstep(height,.04,.45)
-    return clamp(nearFloor*clamp(depth/.84)+(1-nearFloor)*clamp(flux/32))
-  }
   function hardSurface(here,station,side,speed){
     if(path.track.city)return true
     const road=wheelRoad(path,here,station,plankProbe)
@@ -1981,25 +1969,16 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     return plankProbe.looseShare<.5
   }
   const driverCount=6,burstSlots=(driverCount+3)*9
-  const collisions=Array.from({length:driverCount},()=>({bursts:new Float64Array(burstSlots*3),strength:new Float32Array(burstSlots*3)}))
+  const collisions=Array.from({length:driverCount},()=>({bursts:new Float64Array(burstSlots*3),strength:new Float32Array(burstSlots*3),grazes:new Float64Array(burstSlots)}))
   const sparkPairs=new Set()
   function clearForBurst(state,slot,birth,impact){
     return birth-state.bursts[slot]>=.09||impact>state.strength[slot]+.12
   }
-  function collisionSlot(car,hit){
+  function collisionSlot(car,hit,side){
     const row=Math.round(hit.forward*2/car.length)+1,column=Math.round(hit.right*2/car.width)+1
     const identified=Number.isInteger(hit.otherId)&&hit.otherId>=0&&hit.otherId<driverCount
-    const group=hit.wall?(hit.pose?.side<0?1:2):identified?3+hit.otherId:0
+    const group=hit.wall?((hit.pose?.side??side)<0?1:2):identified?3+hit.otherId:0
     return group*9+3*row+column
-  }
-  function oppositeTyre(sim,hit){
-    if(sim.car.type!=='F')return null
-    const driver=sim.traffic?.[hit.otherId]
-    if(!driver)return null
-    const body=driver===sim.player?sim:driver
-    const {contact,priorContacts}=body.damage
-    const other=contact?.pairId===hit.pairId?contact:priorContacts?.find(entry=>entry.contact.pairId===hit.pairId)?.contact
-    return other&&exposedTyre(sim.car,body,other.forward,other.right)
   }
   function panelChanged(snapshot,recent,back,state){
     if(!snapshot.total)return false
@@ -2009,7 +1988,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     }
     return snapshot.front>previous.front||snapshot.rear>previous.rear||snapshot.left>previous.left||snapshot.right>previous.right
   }
-  function paintFragment(car,hit,ownColor,wet,rubberContact){
+  function paintFragment(car,hit,ownColor,quench,rubberContact){
     if(!Number.isInteger(ownColor))return stone
     panelChip.setHex(ownColor)
     if(rubberContact)return panelChip
@@ -2017,16 +1996,22 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     if(!Number.isInteger(paintColor)||!Number.isFinite(slideForward+slideRight))return panelChip
     const flank=Math.abs(hit.right)>=car.width*.5-.002&&(Math.abs(hit.forward)<car.length*.5-.002||Math.abs(slideForward)>Math.abs(slideRight))
     const slide=Math.abs(flank?slideForward:slideRight)
-    const transfer=T.MathUtils.smoothstep(hit.speed,.8,6)*T.MathUtils.smoothstep(slide,.35,3.6)*(wet?.56:.94)
+    const transfer=T.MathUtils.smoothstep(hit.speed,.8,6)*T.MathUtils.smoothstep(slide,.35,3.6)*(.94-.38*quench)
     return panelChip.lerp(donorPaint.setHex(paintColor),transfer)
   }
-  function superseded(car,damage,hit,slot,back,paintState){
+  function superseded(car,damage,hit,slot,back,side,paintState,brushStrength=0){
     while(back>0){
       back--
       const snapshot=back?damage.priorContacts[damage.priorContacts.length-back]:damage
       const next=snapshot.contact
       if(next.clock!==hit.clock)break
-      if(next.speed<=hit.speed||collisionSlot(car,next)!==slot)continue
+      if(collisionSlot(car,next,side)!==slot)continue
+      if(brushStrength&&next.speed<=2.4){
+        const slide=frictionSpeed(next)
+        if(slide>6&&grazeStrength(next.speed,slide)>brushStrength)return true
+        continue
+      }
+      if(next.speed<=hit.speed)continue
       if(!paintState||panelChanged(snapshot,damage.priorContacts,back,paintState))return true
     }
     return false
@@ -2037,14 +2022,23 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     state.resetSerial=body?.resetSerial;state.distance=body?.distance;state.side=body?.side;state.inRange=null
     state.travelRate=body?Math.abs(body.speed/(body.scale||1)):0
     state.sideRate=Math.abs(body?.sideSpeed||0)
-    state.grind=state.plank=0;state.wallSide=0;state.plankActive=false
+    state.grind=state.plank=0;state.wallSide=state.rubSide=0;state.plankActive=false
     state.bursts.fill(-Infinity)
+    state.grazes.fill(-Infinity)
   }
   const wallTangent=new T.Vector2()
   function wallSegment(station,slide){
     const phase=station/path.step,knot=Math.round(phase)
     if(Math.abs(phase-knot)*path.step<1e-8)return slide<0?knot-1:knot
     return Math.floor(phase)
+  }
+  function continuousSlide(previous,current){
+    return previous*current>0||Math.abs(previous)<1.2&&Math.abs(current)<1.2
+  }
+  function wallGrindRate(speed,station){
+    if(!(speed>6))return 0
+    const pulse=scrapePulse(station,path.track.length)
+    return clamp((speed-6)/38)*pulse**2/(.82**2+(.11**2+.07**2)*.5)
   }
   function wallSource(station,side,height,index=Math.floor(station/path.step)){
     const ratio=clamp(station/path.step-index)
@@ -2061,25 +2055,15 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       startZ+deltaZ*ratio)
     return paddedSpan(start,end,ratio,side)
   }
-  function wheelStation(car,wheel,cosine){
-    const shoulder=Math.sin(wheel.steer)*Math.sign(wheel.offset)*wheel.tyreWidth*.5
-    return ((wheel.front?1:-1)*car.base*.5-shoulder)*cosine
-  }
-  const impactAxis=new T.Vector2()
-  function vehicleSource(pose,reach,lateral){
-    const sample=pose.station/path.step,index=Math.floor(sample),phase=sample-index
-    const first=path.get(index),next=path.get(index+1)
-    const normalX=first.rx+(next.rx-first.rx)*phase,normalZ=first.rz+(next.rz-first.rz)*phase
-    const yaw=Math.atan2(normalZ,normalX)
+  const impactAxis=new T.Vector2(),impactRoad={}
+  function vehicleSource(car,pose,reach,lateral){
+    const sample=pose.station/path.step,index=Math.floor(sample)
+    const point=sampleRoad(path,index,sample-index,impactRoad)
+    const yaw=pose.yaw??point.yaw+pose.heading
     const cosine=Math.cos(pose.heading),sine=Math.sin(pose.heading)
-    const along=reach*cosine-lateral*sine,across=pose.side+reach*sine+lateral*cosine
-    const grade=first.grade+(next.grade-first.grade)*phase,bank=first.bank+(next.bank-first.bank)*phase
-    const east=Math.sin(yaw),west=Math.cos(yaw)
-    impactAxis.set(Math.sin(yaw+pose.heading),Math.cos(yaw+pose.heading))
-    spark.set(first.x+(next.x-first.x)*phase+east*along+west*across,
-      first.y+(next.y-first.y)*phase+grade*along-bank*across,
-      first.z+(next.z-first.z)*phase-west*along+east*across)
-    return pose.station+along
+    const along=reach*cosine-lateral*sine,across=reach*sine+lateral*cosine
+    impactAxis.set(Math.sin(yaw),Math.cos(yaw))
+    return vehicleImpactPoint(path,car,pose,point,along,across,spark)
   }
   function panelHeight(car,pose,forward,right,wall,paintRise){
     if(wall)return barrierContactHeight(car,pose,forward,right,barrierHeight)
@@ -2087,6 +2071,10 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     const lift=.008+(pose.heave||0)+forward*(pose.pitch||0)+right*(pose.roll||0)
     const level=belt*.54+clamp(paintRise||0,-belt*.24,belt*.24)
     return Math.max(.05,lift+level)
+  }
+  function panelMaterial(car,pose,forward,right,height){
+    const lift=.008+(pose.heave||0)+forward*(pose.pitch||0)+right*(pose.roll||0)
+    return collisionComposite(car,forward,right,height-lift)
   }
   const patch=new T.Vector3()
   let outlet={}
@@ -2559,11 +2547,22 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       state.wheel=body?.wheels[corner]
       state.landingSerial=undefined
       disconnect(state)
+      state.inPool=false;state.cover=0;state.waterStation=undefined
+      state.vapor=state.mistPhase;state.drops=state.dropPhase
+      state.surfaceKind=null;state.mud=state.grit=0
     }
   }
   function disconnectDriver(driver,body){
     resetContact(collisions[driver],body)
     disconnectTyres(driver,body)
+  }
+  function disconnectAll(sim){
+    for(let index=0;index<collisions.length;index++){
+      const body=index?sim?.rivals[index-1]:sim
+      disconnectDriver(index,body)
+      collisions[index].lastEast=undefined
+      if(rain&&body)for(const wheel of body.wheels)releaseWater(wheel,sim.clock,0,settings.wear,false)
+    }
   }
   function syncTyres(sim,advance){
     let removed=0
@@ -2582,10 +2581,18 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const speedSq=driver?(body.speed/(body.scale||1))**2+(body.sideSpeed||0)**2:sim.speed**2+sim.lat**2
         if(!changed&&!swapped&&state.lastEast!==undefined){
           const distanceSq=(east-state.lastEast)**2+(south-state.lastSouth)**2
-          if(distanceSq>sim.car.length**2)swapped=distanceSq>(Math.sqrt(Math.max(speedSq,state.lastSpeedSq))*advance*1.7+.69)**2
+          if(advance<=0)swapped=distanceSq>.69**2
+          else if(distanceSq>sim.car.length**2)swapped=distanceSq>(Math.sqrt(Math.max(speedSq,state.lastSpeedSq))*advance*1.7+.69)**2
         }
         state.lastEast=east;state.lastSouth=south;state.lastSpeedSq=speedSq
-        if(swapped)disconnectTyres(driver,body)
+        if(swapped){
+          if(advance<=0)disconnectDriver(driver,body)
+          else{
+            disconnectTyres(driver,body)
+            state.grind=state.plank=0;state.wallSide=state.rubSide=0;state.plankActive=false
+            state.bursts.fill(-Infinity);state.grazes.fill(-Infinity)
+          }
+        }
         if(rain&&(changed||swapped))for(const wheel of body.wheels)releaseWater(wheel,sim.clock,0,settings.wear,false)
       }
       if(changed||swapped)removed|=1<<driver
@@ -2602,18 +2609,13 @@ function createEffects(layer,scene,path,settings,rig,opponents){
   }
   function reset(sim){
     session=sim;resetSerial=sim?.resetSerial;time=0;lastClock=sim?.clock??0;wasStarted=!!sim?.started
-    weatherClock=undefined;tyres.owner=0
+    weatherClock=undefined;tyres.owner=tyres.debris=0
     trails.reset();spray.reset();rain?.reset()
     if(sim){
       motion.update(sim,null,0)
       if(rain)spray.update(0,sim)
     }
-    for(let index=0;index<collisions.length;index++){
-      const body=index?sim?.rivals[index-1]:sim
-      disconnectDriver(index,body)
-      collisions[index].lastEast=undefined
-      if(rain&&body)for(const wheel of body.wheels)releaseWater(wheel,sim.clock,0,settings.wear,false)
-    }
+    disconnectAll(sim)
     for(const state of wheels){
       state.vapor=Math.random();state.drops=Math.random();state.grit=Math.random();state.mud=0
       state.mistPhase=state.vapor;state.dropPhase=state.drops
@@ -2654,7 +2656,10 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       const shift=Math.floor(time/512)*512
       time-=shift
       trails.shiftTime(shift);spray.shiftTime(shift)
-      for(const state of collisions)for(let slot=0;slot<state.bursts.length;slot++)state.bursts[slot]-=shift
+      for(const state of collisions){
+        for(let slot=0;slot<state.bursts.length;slot++)state.bursts[slot]-=shift
+        for(let slot=0;slot<state.grazes.length;slot++)state.grazes[slot]-=shift
+      }
       for(const state of wheels){
         if(state.active)state.previous.time-=shift
         if(state.burns)state.lastBurn-=shift
@@ -2662,7 +2667,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     }
     spray.expire(time,sim)
     if(elapsed<=0){
-      for(let index=0;index<collisions.length;index++)disconnectDriver(index,index?rivals[index-1]:sim)
+      disconnectAll(sim)
       return updateLayers(sim)
     }
     sparkPairs.clear()
@@ -2695,7 +2700,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       const radius=rival&&state.inRange?90:84
       state.inRange=rangeSq<radius*radius
       if(!state.inRange){
-        state.grind=state.plank=0;state.wallSide=0;state.plankActive=false
+        state.grind=state.plank=0;state.wallSide=state.rubSide=0;state.plankActive=false
         state.damageSerial=state.serial;state.panelDamage=body.damage.total
         for(let corner=0;corner<4;corner++){
           if(!rival)sampleKerb(body.wheels[corner],sim.clock)
@@ -2724,15 +2729,25 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       const centerSpeed=rival?body.speed*forwardCos+rival.sideSpeed*forwardSin:sim.speed
       const centerSlide=rival?rival.sideSpeed*forwardCos-body.speed*forwardSin:sim.lat
       const rub=scrapeContact(sim,rival)
+      const previousRub=interrupted?0:state.rubSide
+      state.rubSide=rub?.sign??0
       const recent=body.damage.priorContacts
       const earlier=Math.min(recent?.length??0,state.serial-previousSerial-1)
+      const vehicleMask=1<<driver
       let sinceImpact=Infinity
       for(let back=earlier;state.serial>previousSerial&&back>=0;back--){
         const snapshot=back?recent[recent.length-back]:body.damage
         const collision=snapshot.contact
         if(collision.serial<=previousSerial)continue
         const damaged=settings.damage!==false&&panelChanged(snapshot,recent,back,state)
-        if(collision.speed<=2.4&&!damaged)continue
+        const {wall,pairId,tyreFirst}=collision
+        const paired=!wall&&Number.isSafeInteger(pairId)&&pairId>0
+        const wallSide=wall?(collision.pose?.side??Math.sign(side)):0
+        const light=collision.speed>0&&collision.speed<=2.4
+        const brief=wallSide&&light&&wallSide!==state.rubSide&&wallSide!==previousRub
+        const slide=paired&&light?frictionSpeed(collision):0
+        const brushing=slide>6?grazeStrength(collision.speed,slide):0
+        if(collision.speed<=2.4&&!damaged&&!brief&&!brushing)continue
         const timestamped=Number.isFinite(collision.clock)
         if(!timestamped&&(interrupted||returning))continue
         const age=timestamped?Math.max(0,sim.clock-collision.clock):0
@@ -2747,21 +2762,45 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if((returning||interrupted)&&age>1/120+1e-8)continue
         if(age>=.48)continue
         const birth=time-age
-        const {forward:reach,right:lateral,wall,pose}=collision
         const impact=clamp(collision.speed/12)
-        const direction=reach*2/car.length,flank=lateral*2/car.width
-        const slot=collisionSlot(car,collision)
-        const stronger=timestamped&&back&&superseded(car,body.damage,collision,slot,back)
+        const slot=collisionSlot(car,collision,side)
+        const stronger=timestamped&&back&&superseded(car,body.damage,collision,slot,back,side,null,brushing)
         const striking=!stronger&&collision.speed>2.4
         const paintSlot=slot+burstSlots
-        const flaking=damaged&&clearForBurst(state,paintSlot,birth,impact)&&(!stronger||!superseded(car,body.damage,collision,slot,back,state))
-        if(!striking&&!flaking)continue
-        const front=wall?parallelTyre(car,body,reach,lateral,true):null
-        const rear=wall?parallelTyre(car,body,reach,lateral,false):null
-        const tyre=front||rear||exposedTyre(car,body,reach,lateral)
-        const height=tyre?hubHeight(tyre):panelHeight(car,pose??body,reach,lateral,wall,collision.paintRise)
-        const recordedPose=!wall&&Number.isFinite(pose?.station)
-        const location=recordedPose?vehicleSource(pose,reach,lateral):pose?.wallStation??station+reach*forwardCos-lateral*forwardSin
+        const flaking=damaged&&clearForBurst(state,paintSlot,birth,impact)&&
+          !(timestamped&&back&&superseded(car,body.damage,collision,slot,back,side,state))
+        if(!striking&&!flaking&&(!(brief||brushing)||stronger))continue
+        const driver=paired?sim.traffic?.[collision.otherId]:null
+        const other=driver&&driver===sim.player?sim:driver
+        const opposite=oppositeContact(other,collision)
+        const mark=impactMark(collision,opposite)
+        const wheelContact=car.type==='F'&&tyreFirst!==false&&!mark
+        const chassis=wheelContact?impactBody(body,collision):body
+        const front=wall&&wheelContact?parallelTyre(car,chassis,collision.forward,collision.right,true):null
+        const rear=wall&&wheelContact?parallelTyre(car,chassis,collision.forward,collision.right,false):null
+        const ownTyre=front||rear||wheelContact&&exposedTyre(car,chassis,collision.forward,collision.right)
+        const otherTyre=wheelContact&&!ownTyre&&opposite&&exposedTyre(car,impactBody(other,opposite),opposite.forward,opposite.right)
+        const remoteWheel=otherTyre&&tyreFirst&&Number.isFinite(opposite.pose?.station)&&Number.isFinite(opposite.pose.heading)&&Number.isFinite(opposite.pose.side)
+        const source=mark?.contact??(remoteWheel?opposite:collision)
+        const tyre=remoteWheel?otherTyre:ownTyre
+        const {right:lateral,pose}=source
+        const reach=mark?.forward??source.forward
+        const direction=reach*2/car.length,flank=lateral*2/car.width
+        const strikeCos=pose?.heading!=null?Math.cos(pose.heading):forwardCos
+        const wallLocation=pose?.wallStation??station+reach*forwardCos-lateral*forwardSin
+        let graze=stronger?0:clamp((slide-6)/38)*collision.speed/2.4,frontShare=front&&rear?shoulderShare(car,collision,front,rear):1
+        if(brief&&!stronger){
+          const first=front||rear?tyreShoulder(car,tyre):reach
+          const last=front&&rear?tyreShoulder(car,rear):first
+          const firstRate=frontShare>0?wallGrindRate(wallStrikeSpeed(sim,body,collision,tyre,first),wallLocation+(first-reach)*strikeCos):0
+          const lastRate=frontShare<1?wallGrindRate(wallStrikeSpeed(sim,body,collision,rear,last),wallLocation+(last-reach)*strikeCos):0
+          graze=(firstRate+lastRate)*(frontShare>0&&frontShare<1?.5:1)*collision.speed/2.4
+          if(graze>0)frontShare=firstRate/(firstRate+lastRate)
+        }
+        if(!striking&&!flaking&&!(graze>0))continue
+        const height=mark?.height??(tyre?hubHeight(tyre):panelHeight(car,pose??body,reach,lateral,wall,collision.paintRise))
+        const recordedPose=!wall&&Number.isFinite(pose?.station)&&Number.isFinite(pose.heading)
+        const location=recordedPose?vehicleSource(car,pose,reach,lateral):wallLocation
         const hitIndex=Math.floor(location/path.step)
         const hitSide=pose?.side??Math.sign(side)
         const padded=wall&&wallSource(location,hitSide,height)
@@ -2772,43 +2811,73 @@ function createEffects(layer,scene,path,settings,rig,opponents){
             spark.set(centerX+east*reach+west*lateral,centerY+reach*forwardSlope+lateral*sideSlope,centerZ-west*reach+east*lateral)
           }
           const floor=roadHeight(hitIndex,spark.x,spark.z,spark.y)
-          clearance=Math.max(.013,spark.y+(tyre?.008:0)+height-floor)
+          clearance=Math.max(.013,spark.y+((tyre||mark)?.008:0)+height-floor)
           spark.y=floor+clearance-.058
         }
         const normalFront=wall?collision.normalForward??hitSide*forwardSin:0
         const normalSide=wall?collision.normalRight??hitSide*forwardCos:0
         const recordedVelocity=wall&&Number.isFinite(collision.slideForward)&&Number.isFinite(collision.slideRight)
-        const contactSpeed=recordedVelocity?-collision.slideForward:centerSpeed-yawRate*lateral
-        const contactSlide=recordedVelocity?-collision.slideRight:centerSlide+yawRate*reach
-        const soft=padded||tyre
+        const remote=source!==collision
+        let pace=pose?.pace,drift=pose?.drift
+        if(!Number.isFinite(pace)||!Number.isFinite(drift)){
+          const project=remote&&other!==sim
+          const cosine=project?Math.cos(other.heading):1,sine=project?Math.sin(other.heading):0
+          const speed=remote?other.speed:centerSpeed,slide=remote?(project?other.sideSpeed:sim.lat):centerSlide
+          if(!Number.isFinite(pace))pace=speed*cosine+slide*sine
+          if(!Number.isFinite(drift))drift=slide*cosine-speed*sine
+        }
+        const strikeTurn=Number.isFinite(pose?.yawRate)?pose.yawRate:recordedVelocity?0:remote?other.yawRate??0:yawRate
+        const contactSpeed=recordedVelocity?-collision.slideForward:pace-strikeTurn*lateral
+        const contactSlide=recordedVelocity?-collision.slideRight:drift+strikeTurn*reach
+        const soft=padded||(tyreFirst??!!tyre)
         const impactSlot=soft?slot+burstSlots*2:slot
-        const burst=striking&&clearForBurst(state,impactSlot,birth,impact)
+        const burst=(striking||graze>0&&birth-state.grazes[slot]>=.053)&&clearForBurst(state,impactSlot,birth,impact)
         if(burst&&wall&&rub&&pose?.side===rub.sign)sinceImpact=Math.min(sinceImpact,age)
-        const quench=wet&&!soft?sparkCooling(body,car,reach,lateral,height,speed):0
-        const count=Math.round(scale*(5+impact*15)*(rival?0.68:1)*(soft?.38:1)*(1-.44*quench))
         const chipped=flaking&&!soft
         if(!burst&&!chipped)continue
-        const paired=!wall&&!soft&&Number.isSafeInteger(collision.pairId)&&collision.pairId>0
-        const rubberContact=paired&&oppositeTyre(sim,collision)
-        const paint=chipped?paintFragment(car,collision,(rival||sim.player)?.paintColor,wet,rubberContact):null
-        const suppressSparks=paired&&(rubberContact||sparkPairs.has(collision.pairId))
-        if(burst&&paired&&!suppressSparks)sparkPairs.add(collision.pairId)
+        let quench=soft?0:contactWater(sim,rival,reach,lateral,height-.008,speed,source.snapshot)
+        if(!soft&&opposite){
+          const otherHeight=panelHeight(car,opposite.pose??other,opposite.forward,opposite.right,false,opposite.paintRise)
+          const otherWater=contactWater(sim,other===sim?null:other,opposite.forward,opposite.right,otherHeight-.008,undefined,opposite.snapshot)
+          quench=(quench+otherWater)*.5
+        }
+        const impactCount=Math.round(scale*(5+impact*15)*(rival?0.68:1)*(soft?.38:1)*(1-.44*quench))
+        const paintCount=chipped?Math.ceil(impactCount/3):0
+        const grazeCount=burst&&graze>0?Math.floor(Math.random()+scale*graze*.053*(rival?26:53)*(soft?.36:1)*(1-.44*quench)):0
+        const count=graze>0?paintCount+grazeCount:impactCount
+        const rubberContact=!soft&&tyreFirst==null&&otherTyre
+        const paint=chipped?paintFragment(car,collision,(rival||sim.player)?.paintColor,quench,rubberContact):null
+        const suppressSparks=paired&&(rubberContact||sparkPairs.has(pairId))
+        if(burst&&graze>0)state.grazes[slot]=birth
+        else if(burst&&!rubberContact){state.bursts[impactSlot]=birth;state.strength[impactSlot]=impact}
+        if(chipped){state.bursts[paintSlot]=birth;state.strength[paintSlot]=impact}
+        if(soft&&suppressSparks)continue
+        if(burst&&paired&&!suppressSparks)sparkPairs.add(pairId)
+        const composite=soft?0:panelMaterial(car,pose??body,reach,lateral,height)
+        const firstRise=wall?wallStrikeRise(sim,body,collision,tyre):impactRise(source,tyre,reach)
+        const lastRise=front&&rear?wallStrikeRise(sim,body,collision,rear):firstRise
+        tyres.debris=vehicleMask|(opposite?other===sim?1:2<<collision.otherId:0)
+        let wheelPhase=front&&rear?Math.random():0
         for(let particle=0;particle<count;particle++){
-          const chip=soft||(!wall||chipped)&&particle%3===0
+          const chip=soft||(graze>0?particle<paintCount:(!wall||chipped)&&particle%3===0)
           if(chip&&!soft&&!chipped)continue
           if(!chip&&(!burst||suppressSparks))continue
           const angle=Math.random()*Math.PI*2,velocity=(1.3+Math.random()*5.1)*Math.sqrt(impact)
           const carry=0.13+Math.random()*0.38
-          let longitudinal=(direction*0.63+Math.cos(angle))*velocity+contactSpeed*carry
-          let across=(flank*0.63+Math.sin(angle))*velocity+contactSlide*carry
+          const fromFront=front&&rear&&(wheelPhase+=frontShare)>=1
+          if(fromFront)wheelPhase--
+          const wheel=fromFront?front:rear||front
+          const offset=wheel?tyreShoulder(car,wheel)-reach:0
+          let longitudinal=((direction+offset*2/car.length)*0.63+Math.cos(angle))*velocity+contactSpeed*carry
+          let across=(flank*0.63+Math.sin(angle))*velocity+(contactSlide+strikeTurn*offset)*carry
           const intoWall=longitudinal*normalFront+across*normalSide
           if(intoWall>0){
             longitudinal-=1.38*intoWall*normalFront
             across-=1.38*intoWall*normalSide
           }
-          const rise=chip&&!soft?(Math.random()-.5)*velocity:particle%3?1.25+Math.random()*4.8:-0.94-Math.random()*1.8
-          const wheel=front&&rear?(particle%2?front:rear):front||rear
-          const sourceStation=wheel?location+wheelStation(car,wheel,forwardCos):location
+          const carbon=!chip&&composite>0&&Math.random()<composite
+          const rise=carbon||chip&&!soft?(Math.random()-.5)*velocity:particle%3?1.25+Math.random()*4.8:-0.94-Math.random()*1.8
+          const sourceStation=location+offset*strikeCos
           const sourceHeight=wheel?hubHeight(wheel):clearance
           if(wheel)wallSource(sourceStation,hitSide,sourceHeight)
           const segment=wheel?Math.floor(sourceStation/path.step):hitIndex
@@ -2817,61 +2886,79 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           const headingWest=wall?-hitSide*(normalSide*wallTangent.y+normalFront*wallTangent.x):impactAxis.y
           const travel=across*headingWest+longitudinal*headingEast,drift=across*headingEast-longitudinal*headingWest
           const slope=road.grade*(travel*road.rz-drift*road.rx)-road.bank*(travel*road.rx+drift*road.rz)
-          debris(segment,spark,birth,travel,soft?rise*.55:rise,drift,slope,
-            0.013+Math.random()*0.027,soft?rubberChip:chip?paint:particle%4?sparkCool:sparkHot,0.86+Math.random()*0.14,chip?0:0.013,true,sourceHeight,0.24+Math.random()*0.24,quench,true)
+          const sourceRise=fromFront?firstRise:lastRise
+          const fragment=soft?rubberChip:chip?paint:carbon?carbonChip:particle%4?sparkCool:sparkHot
+          debris(segment,spark,birth,travel,sourceRise*carry+(soft?rise*.55:rise),drift,slope,
+            0.013+Math.random()*0.027,fragment,0.86+Math.random()*0.14,chip||carbon?0:0.013,true,sourceHeight,0.24+Math.random()*0.24,quench,true)
         }
-        if(burst&&!rubberContact){state.bursts[impactSlot]=birth;state.strength[impactSlot]=impact}
-        if(chipped){state.bursts[paintSlot]=birth;state.strength[paintSlot]=impact}
       }
+      tyres.debris=vehicleMask
       state.damageSerial=state.serial;state.panelDamage=body.damage.total
       const wallForward=rub?rub.station*forwardCos+rub.projection*forwardSin:0
       const wallLateral=rub?rub.projection*forwardCos-rub.station*forwardSin:0
       const front=rub?.frontTyre,rear=rub?.rearTyre
       const tyre=front||rear||rub&&exposedTyre(car,body,wallForward,wallLateral)
       const tyreContact=!!tyre
-      const frontRate=front?clamp((rub.frontSurfaceSpeed-6)/38):0
-      const rearRate=rear?clamp((rub.rearSurfaceSpeed-6)/38):0
-      const wallSpeed=tyreContact?rub.surfaceSpeed??Math.abs(rub.sliding):Math.abs(rub?.sliding??0)
-      const grindRate=front&&rear?(frontRate+rearRate)*.5:clamp((wallSpeed-6)/38)
+      const location=rub?.wallStation??station+(rub?.station??0)
+      const frontStation=front?(rub.frontOffset!==undefined?station+rub.frontOffset:location+(tyreShoulder(car,front)-wallForward)*forwardCos):location
+      const rearStation=rear?(rub.rearOffset!==undefined?station+rub.rearOffset:location+(tyreShoulder(car,rear)-wallForward)*forwardCos):location
+      const wallSpeed=rub?.surfaceSpeed??Math.abs(rub?.sliding??0)
+      const frontRate=wallGrindRate(rub?.frontSurfaceSpeed??wallSpeed,frontStation)
+      const rearRate=rear?wallGrindRate(rub.rearSurfaceSpeed??wallSpeed,rearStation):0
+      const grindRate=front&&rear?(frontRate+rearRate)*.5:rear?rearRate:frontRate
       if(rub&&grindRate>0){
-        const {sign,station:offset,sliding,pressure}=rub
+        const {sign,sliding,pressure}=rub
         const reach=wallForward,lateral=wallLateral
         const height=tyre?hubHeight(tyre):panelHeight(car,body,reach,lateral,true)
-        const location=rub.wallStation??station+offset
-        const frontStation=front?(rub.frontOffset!==undefined?station+rub.frontOffset:location+wheelStation(car,front,forwardCos)):location
-        const rearStation=rear?(rub.rearOffset!==undefined?station+rub.rearOffset:location+wheelStation(car,rear,forwardCos)):location
         const rearHeight=rear?hubHeight(rear):height
-        const sameDirection=state.sliding*sliding>0||tyreContact&&Math.abs(sliding)<1.2&&Math.abs(state.sliding)<1.2
+        const wallRise=tyre?.bumpVelocity??rub.rise??0
+        const rearRise=rear?.bumpVelocity??wallRise
+        const frontSlide=rub.frontSlide??sliding,rearSlide=rub.rearSlide??sliding
+        const sameDirection=front&&rear
+          ?continuousSlide(state.frontSlide,frontSlide)&&continuousSlide(state.rearSlide,rearSlide)
+          :continuousSlide(state.sliding,sliding)
         const sameContact=!interrupted&&state.wallSide===sign&&state.tyre===tyre&&state.rear===rear&&sameDirection&&Math.abs(state.wallReach-reach)<.85&&Math.abs(state.wallStation-location)<Math.max(Math.abs(sliding),Math.abs(state.sliding),Math.abs(centerSpeed))*dt*1.7+.65
         const continuous=sameContact&&sinceImpact>=dt
         const softContact=tyreContact||wallSource(location,sign,height,wallSegment(location,sliding))
-        const quench=wet&&!softContact?sparkCooling(body,car,reach,lateral,height,speed):0
+        const composite=tyreContact?0:panelMaterial(car,body,reach,lateral,height)
+        const quench=wet&&!softContact?contactWater(sim,rival,reach,lateral,height-.008,speed):0
         const rate=grindRate*pressure*scale*(rival?26:53)*(softContact?.36:1)*(1-.44*quench)
+        const rearFlow=front&&rear?rate*rearRate/(frontRate+rearRate):0
         const amount=continuous?(state.wallRate+rate)*.5*dt:rate*Math.min(dt,sinceImpact,1/120)
         state.grind=(sameContact?state.grind:Math.random())+amount
         while(state.grind>=1){
           state.grind--
           const lag=continuous?waterLag(state.grind/amount,state.wallRate,rate):0
           const cooling=lag?quench+(state.wallCooling-quench)*lag:quench
-          const eventFrontRate=lag?frontRate+((state.frontRate??frontRate)-frontRate)*lag:frontRate
-          const eventRearRate=lag?rearRate+((state.rearRate??rearRate)-rearRate)*lag:rearRate
-          const atRear=rear&&(!front||Math.random()<eventRearRate/(eventFrontRate+eventRearRate||1))
+          const eventRate=lag?rate+(state.wallRate-rate)*lag:rate
+          const eventRear=lag?rearFlow+(state.rearFlow-rearFlow)*lag:rearFlow
+          const atRear=rear&&(!front||Math.random()*eventRate<eventRear)
           const currentStation=atRear?rearStation:frontStation,currentHeight=atRear?rearHeight:height
           const contactStation=lag?currentStation+((atRear?state.rearStation:state.frontStation)-currentStation)*lag:currentStation
           const sourceHeight=lag?currentHeight+((atRear?state.rearHeight:state.wallHeight)-currentHeight)*lag:currentHeight
-          const localSlide=lag?sliding+(state.sliding-sliding)*lag:sliding
+          const currentRise=atRear?rearRise:wallRise
+          const sourceRise=lag?currentRise+((atRear?state.rearRise:state.wallRise)-currentRise)*lag:currentRise
+          const currentSlide=atRear?rearSlide:frontSlide
+          const localSlide=lag?currentSlide+((atRear?state.rearSlide:state.frontSlide)-currentSlide)*lag:currentSlide
           const hitIndex=wallSegment(contactStation,localSlide),road=path.get(hitIndex)
           const padded=wallSource(contactStation,sign,sourceHeight,hitIndex)
           const soft=padded||tyreContact
-          const tangent=localSlide*(0.13+Math.random()*0.33),inward=-sign*(0.32+Math.random()*1.75)
+          const material=lag?composite+(state.composite-composite)*lag:composite
+          const carbon=!soft&&material>0&&Math.random()<material
+          const carry=0.13+Math.random()*0.33
+          const tangent=localSlide*carry,inward=-sign*(0.32+Math.random()*1.75)
           const travel=wallTangent.x*tangent-wallTangent.y*inward,drift=wallTangent.y*tangent+wallTangent.x*inward
           const slope=road.grade*(travel*road.rz-drift*road.rx)-road.bank*(travel*road.rx+drift*road.rz)
           const rise=Math.random()*4.9-1.75
-          debris(hitIndex,spark,time-lag*dt,travel,soft?rise*.48:rise,drift,slope,
-            0.012+Math.random()*0.019,soft?rubberChip:Math.random()<0.18?sparkHot:sparkCool,0.93,soft?0:0.014,true,sourceHeight,0.145+Math.random()*0.22,cooling)
+          const fragment=soft?rubberChip:carbon?carbonChip:Math.random()<0.18?sparkHot:sparkCool
+          debris(hitIndex,spark,time-lag*dt,travel,sourceRise*carry+(soft||carbon?rise*.48:rise),drift,slope,
+            0.012+Math.random()*0.019,fragment,0.93,soft||carbon?0:0.014,true,sourceHeight,0.145+Math.random()*0.22,cooling)
         }
-        state.wallCooling=quench;state.wallRate=rate;state.frontRate=frontRate;state.rearRate=rearRate;state.sliding=sliding
+        state.composite=composite
+        state.wallCooling=quench;state.wallRate=rate;state.rearFlow=rearFlow;state.sliding=sliding
         state.wallHeight=height;state.rearHeight=rearHeight;state.rear=rear
+        state.wallRise=wallRise;state.rearRise=rearRise
+        state.frontSlide=frontSlide;state.rearSlide=rearSlide
         state.frontStation=frontStation;state.rearStation=rearStation
         state.wallSide=sign;state.wallReach=reach;state.wallStation=location;state.tyre=tyre
       }else{state.grind=0;state.wallSide=0}
@@ -2912,17 +2999,17 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         state.plankSlide=centerSlide;state.plankTurn=yawRate
         state.plankX=tailX;state.plankZ=tailZ;state.plankStation=location;state.plankSide=offset;state.plankActive=true
       }else{state.plank=0;state.plankActive=false}
-      tyres.owner=1<<driver
+      tyres.debris=0;tyres.owner=vehicleMask
       for(let indexWheel=0;indexWheel<4;indexWheel++){
         const state=wheels[driver*4+indexWheel],wheel=body.wheels[indexWheel]
         if(!rival)sampleKerb(wheel,sim.clock)
         const landingSerial=wheel.landingSerial??0
-        const touchDown=!interrupted&&!returning&&state.landingSerial!==undefined&&state.landingSerial!==landingSerial
+        const touchDown=!interrupted&&!returning&&landingSerial>state.landingSerial
         const shortFlight=touchDown&&state.rolling&&!state.airTime?Math.min(dt*.5,.032):0
         const shortTurns=shortFlight*Math.abs(wheel.rotationRate||0)/(2*Math.PI)
         const shortFilm=wet&&shortFlight?state.treadFilm*Math.exp(-shortFlight*6-shortTurns*1.55):0
         const shortDrops=shortFilm?state.treadDrops:state.dropPhase
-        if(interrupted)disconnect(state)
+        if(interrupted||landingSerial<state.landingSerial)disconnect(state)
         else if(state.landingSerial!==landingSerial&&!state.airTime)disconnect(state,shortFlight||state.carryFlight?shortTurns:undefined)
         state.landingSerial=landingSerial
         if(!(wheel.load>0)||wheel.airborne){

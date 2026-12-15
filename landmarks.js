@@ -8,7 +8,7 @@ import {kerbZones} from './tyres.js'
 const white=0xe7e8df,steel=0x65727a,rust=0x704834,slate=0x293137,stone=0xb7afa0,red=0xc02722
 const italian=[0x00885b,white,red],belgian=[0x141919,0xf6c427,0xce1b29]
 const sides=[-1,1]
-export const monzaTower={station:-231,offset:8.89,mast:1.42,forward:1.39,socket:14.31,height:7.85}
+export const monzaTower={station:-231,offset:8.89,mast:1.42,forward:1.39,socket:14.31,height:7.85,screenBottom:4.48,screenTop:12.87}
 
 export function sakhirTower(track){
   return {station:track.landmarks[0].entry-63,edge:54,mast:39.54}
@@ -708,6 +708,65 @@ export function landmarks(scene,path,settings={}){
       }
     }
   }
+  function towerCladding(edge){
+    const sheet=document.createElement('canvas'),random=generator(75617)
+    sheet.width=256;sheet.height=320
+    const context=sheet.getContext('2d')
+    const falloff=context.createLinearGradient(0,0,0,320)
+    for(const [stop,tone] of [[0,113],[.024,202],[.11,233],[.53,245],[.93,238],[.988,214],[1,116]])falloff.addColorStop(stop,`rgb(${tone},${tone},${tone})`)
+    context.fillStyle=falloff;context.fillRect(0,0,256,320)
+    for(let streak=0;streak<105;streak++){
+      const length=24+random()*280,shade=context.createLinearGradient(0,0,0,length)
+      shade.addColorStop(0,`rgba(41,35,28,${random()*(settings.wet?.18:.1)})`)
+      shade.addColorStop(1,'rgba(41,35,28,0)')
+      context.fillStyle=shade
+      context.fillRect(random()*256,0,.6+random()*3,length)
+    }
+    for(const across of [13,243])for(const down of [14,160,306]){
+      const run=context.createLinearGradient(0,down,0,down+86)
+      run.addColorStop(0,'rgba(19,15,11,.22)');run.addColorStop(1,'rgba(19,15,11,0)')
+      context.fillStyle=run;context.fillRect(across-2,down,4,86)
+      for(const [radius,shift,color] of [[3.8,1,'#54514c'],[3.1,0,'#b0ac9f'],[2.6,-.5,'#f9f9ee'],[1,0,'#3e413b']]){
+        context.fillStyle=color;context.beginPath();context.arc(across,down+shift,radius,0,Math.PI*2);context.fill()
+      }
+    }
+    const coating=new T.CanvasTexture(sheet)
+    coating.colorSpace=T.SRGBColorSpace;coating.anisotropy=4
+    const panel=new T.BufferGeometry(),vertices=[],uv=[],indices=[]
+    for(const [half,height] of [[.5,0],[.49,.017],[.484,.019]]){
+      const first=vertices.length/3
+      for(const [east,up] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
+        vertices.push(east*half,up*half,height);uv.push(.5+east*half,.5+up*half)
+      }
+      if(first)for(let corner=0;corner<4;corner++){
+        const here=first+corner,next=first+(corner+1)%4
+        indices.push(here-4,next-4,here,next-4,next,here)
+      }
+    }
+    indices.push(8,9,10,8,10,11)
+    panel.setAttribute('position',new T.Float32BufferAttribute(vertices,3));panel.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+    panel.setIndex(indices);panel.computeVertexNormals()
+    const finish=new T.MeshStandardMaterial({map:coating,bumpMap:coating,bumpScale:.0027,metalness:.21,roughness:settings.wet?.32:.61})
+    const panels=new T.InstancedMesh(panel,finish,42)
+    panels.name='monza-tower-cladding';panels.receiveShadow=true
+    let index=0
+    function skin(across,up,forward,yaw,width,height,tint){
+      transform.makeRotationY(yaw).scale(scale.set(width,height,1)).setPosition(edge+across,up,-forward).premultiply(frame)
+      panels.setMatrixAt(index,transform);panels.setColorAt(index++,new T.Color(tint))
+    }
+    for(let column=-1;column<=1;column++){
+      for(let row=0;row<8;row++)skin(1.909,3.14+(row+.5)*1.227,column*1.015,Math.PI/2,1.009,1.219,italian[column+1])
+      for(let row=0;row<2;row++){
+        const up=1.06+row*1.15
+        skin(1.664,up,column*1.122,Math.PI/2,1.114,1.142,0x64747f)
+        for(const side of sides)skin(column*1.098,up,side*1.699,side===1?Math.PI:0,1.09,1.142,0x64747f)
+      }
+    }
+    scene.add(panels)
+    const cleanup=scene.userData.dispose
+    scene.userData.dispose=()=>{coating.dispose();cleanup?.()}
+    return panels
+  }
   function clock(){
     site(monzaTower.station)
     const edge=-(sample(monzaTower.station).width??track.width)-monzaTower.offset
@@ -718,19 +777,26 @@ export function landmarks(scene,path,settings={}){
     box(edge-1.78,2.5,0,.06,.15,1.07,red)
     box(edge-1.83,1.58,.41,.12,.081,.21,white)
     box(edge,2.89,0,5.02,.196,5.23,steel)
+    const stanchions=[]
     for(const side of sides){
       const outer=edge+side*2.39
-      for(const rail of [.53,1.12])box(outer,2.96+rail,0,.064,.072,5.01,white)
-      for(let post=-2;post<=2;post++)box(outer,3.51,post*1.184,.07,1.12,.07,steel)
+      for(const rail of [3.49,4.08]){
+        box(outer,rail,0,.064,.072,4.796,white)
+        box(edge,rail,side*2.368,4.837,.072,.062,white)
+      }
+      for(let post=-2;post<=2;post++)stanchions.push([outer,post*1.184])
+      for(let post=-1;post<=1;post++)stanchions.push([edge+post*1.195,side*2.368])
       for(const corner of sides){
         beam([edge+side*1.57,1.98,corner*1.53],[outer,2.84,corner*2.33],.128,steel)
         box(edge+side*1.77,.68,corner*1.74,.13,.57,.14,slate)
       }
     }
+    for(const [across,along] of stanchions)box(across,3.53,along,.07,1.16,.07,steel)
     box(edge,13.53,0,4.38,1.04,4.4,steel)
     box(edge,8.05,0,3.64,9.84,3.59,0x101415)
     for(const side of sides){
-      for(const up of [3.12,12.97])box(edge,up,side*1.83,3.88,0.19,0.34,steel)
+      for(const up of [3.12,monzaTower.screenBottom-.1,12.97])box(edge,up,side*1.83,3.88,0.19,0.34,steel)
+      box(edge,3.75,side*1.818,3.21,1.06,.064,slate)
       for(const end of sides)box(edge+end*1.71,8.05,side*1.79,0.137,9.78,0.147,steel)
       for(let vent=0;vent<8;vent++){
         const height=4.12+vent*1.03
@@ -749,10 +815,21 @@ export function landmarks(scene,path,settings={}){
     const pole=edge-monzaTower.mast
     box(pole,14.18,monzaTower.forward,.431,.26,.431,steel)
     box(pole,14.598,monzaTower.forward,.183,.576,.183,slate)
-    for(let index=0;index<3;index++)box(edge+1.86,8.2,-1+index,0.09,10.93,1.02,italian[index])
+    for(let index=0;index<3;index++)box(edge+1.86,8.048,(index-1)*1.015,.09,9.816,1.015,italian[index])
     const silhouette=transforms.length
     if(detail){
+      for(const [across,along] of stanchions){
+        box(across,3.004,along,.177,.032,.168,slate)
+        for(const corner of sides)box(across+corner*.059,3.028,along+corner*.054,.029,.019,.03,steel)
+      }
+      box(edge-2.062,3.004,0,.444,.032,.951,slate)
+      box(edge-2.062,3.026,0,.404,.018,.911,steel)
+      for(const end of sides)box(edge-2.062,3.046,end*.416,.168,.022,.073,white)
+      for(const end of sides)box(edge-2.264,3.043,end*.274,.061,.041,.149,slate)
       for(const side of sides){
+        box(edge+side*2.432,3.063,0,.036,.15,4.83,steel)
+        box(edge,3.063,side*2.409,4.831,.15,.039,steel)
+        for(let vent=0;vent<10;vent++)box(edge,3.306+vent*.099,side*1.874,3.077,.032,.101,steel,0,0,side*.266)
         for(let vent=0;vent<8;vent++){
           const height=4.12+vent*1.03
           for(let slat=-2;slat<=2;slat++)box(edge-1.938,height+slat*.112,side*.76,.136,.031,1.18,steel,-.287)
@@ -772,12 +849,14 @@ export function landmarks(scene,path,settings={}){
     const tower=flush()
     tower.name='monza-clock-tower'
     if(detail){
+      const cladding=towerCladding(edge)
       const update=scene.userData.update,origin=sample(monzaTower.station),total=tower.count
       scene.userData.update=sim=>{
         update?.(sim)
         const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
         if(distance<122**2)tower.count=total
         else if(distance>140**2)tower.count=silhouette
+        cladding.visible=tower.count===total
       }
     }
   }
@@ -1562,9 +1641,65 @@ export function landmarks(scene,path,settings={}){
     mesh.applyMatrix4(frame);mesh.castShadow=detail;mesh.receiveShadow=true
     scene.add(mesh)
   }
+  function galleryLighting(mesh,panels,lamps){
+    mesh.name='monaco-tunnel-shell'
+    if(!detail)return
+    const centers=new Float32Array(mesh.count*3)
+    for(const [index,kind,edge,up] of panels)centers.set([kind,edge,up],index*3)
+    mesh.geometry=geometry.clone()
+    mesh.geometry.setAttribute('galleryCenter',new T.InstancedBufferAttribute(centers,3))
+    const finish=mesh.material=material.clone()
+    finish.customProgramCacheKey=()=>'monaco-gallery-light-v2'
+    finish.onBeforeCompile=shader=>{
+      shader.uniforms.galleryLamp={value:new T.Vector3(lamps.edge,lamps.up,lamps.length*.5)}
+      shader.vertexShader='attribute vec3 galleryCenter; varying vec4 galleryPanel;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+        vec3 extent=vec3(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz),length(instanceMatrix[2].xyz));
+        float kind=galleryCenter.x;
+        if(kind==2.0?normal.y>-.9:normal.x*galleryCenter.y>=0.0)kind=0.0;
+        galleryPanel=vec4(position.z*extent.z,galleryCenter.z+position.y*extent.y,kind,galleryCenter.y+position.x*extent.x);`)
+      shader.fragmentShader=`varying vec4 galleryPanel;
+        uniform vec3 galleryLamp;
+        float galleryStrip(float along,float distanceSq,float incidence){
+          vec2 end=vec2(along-galleryLamp.z,along+galleryLamp.z);
+          vec2 extent=end*inversesqrt(end*end+distanceSq);
+          return incidence*(extent.y-extent.x)/distanceSq;
+        }
+        `+shader.fragmentShader.replace('#include <opaque_fragment>',`
+        if(galleryPanel.z>.5){
+          float along=abs(galleryPanel.x);
+          float offset=galleryPanel.y;
+          float seam=abs(along-2.9);
+          float lateral=abs(galleryPanel.w)-galleryLamp.x;
+          float rise=abs(galleryLamp.y-offset);
+          float distanceSq=max(.01,rise*rise+lateral*lateral);
+          float incidence=abs(galleryPanel.z-2.0)<.5?rise:abs(lateral);
+          float light=galleryStrip(along,distanceSq,incidence);
+          float shade;
+          if(galleryPanel.z>3.5){
+            shade=.54+.48*smoothstep(.94,1.47,offset);
+            shade*=.84+.16*smoothstep(.0,.2,seam);
+            if(galleryPanel.w<0.0)shade+=.13*smoothstep(.48,1.4,along);
+          }else if(galleryPanel.z>2.5){
+            shade=(.58+.42*smoothstep(1.48,2.96,offset))*(1.0-.4*smoothstep(4.44,5.55,offset));
+            shade*=.78+.22*smoothstep(.04,.31,abs(offset-2.15));
+            shade+=.16*smoothstep(.28,.575,along);
+          }else if(galleryPanel.z>1.5){
+            shade=.68+.32*smoothstep(.13,.85,along);
+            shade*=.76+.24*smoothstep(.0,.24,seam);
+          }else{
+            float joint=abs(fract((offset-2.46)/.69+.5)-.5)*.69;
+            shade=(.59+.41*smoothstep(1.48,2.84,offset))*(1.0-.35*smoothstep(4.77,5.59,offset));
+            shade*=.73+.27*smoothstep(.02,.15,min(joint,seam));
+            shade*=.68+.32*smoothstep(.1,.35,abs(offset-2.15));
+          }
+          outgoingLight=outgoingLight*shade+diffuseColor.rgb*vec3(1.0,.895,.71)*light*shade*.69;
+        }
+        #include <opaque_fragment>`)
+    }
+  }
   function tunnel(){
     hotelIsland()
-    const strips=[],tilt=new T.Matrix4()
+    const strips=[],tilt=new T.Matrix4(),panels=[],lamps={edge:4.71,up:7.07,length:4.7}
     const altitude=station=>{
       const sample=station/step,index=Math.floor(sample)
       return T.MathUtils.lerp(get(index).y,get(index+1).y,sample-index)
@@ -1575,20 +1710,22 @@ export function landmarks(scene,path,settings={}){
       const slope=(exit-entry)/6,pitch=Math.atan(slope),lengthScale=Math.hypot(1,slope)
       frame.elements[13]=(entry+exit)*.5
       tilt.makeRotationX(pitch)
-      function span(edge,up,width,height,depth,tint){
+      function span(edge,up,width,height,depth,tint,kind=0){
+        if(detail&&kind)panels.push([transforms.length,kind,edge,up])
         box(edge,up,0,width,height,depth*lengthScale,tint,0,0,pitch)
       }
-      span(0,8.41,wall*2+2.32,1.34,6.45,0x666567)
+      span(0,8.41,wall*2+2.32,1.34,6.45,0x666567,2)
       span(0,9.17,wall*2+2.47,0.21,6.44,stone)
-      span(wall,3.31,1.11,9.25,6.48,0x777878)
+      span(wall,3.31,1.11,9.25,6.48,0x777878,1)
+      if(detail)panels.push([transforms.length,3,-wall,3.57])
       box(-wall,3.57,0,1.18,9.09,1.15,0xc5c2b9)
       for(const side of sides){
-        span(side*wall,1.22,1.29,0.56,6.54,index%3?white:red)
+        span(side*wall,1.22,1.29,0.56,6.54,index%3?white:red,4)
         span(side*wall,6.7,1.31,2.23,6.49,0xafafad)
         span(side*(wall-0.72),2.15,0.13,0.23,6.49,0xd35b3f)
         span(side*4.71,7.29,0.46,0.19,6.5,slate)
-        const light=frame.clone().multiply(new T.Matrix4().makeTranslation(side*4.71,7.07,0))
-        light.multiply(tilt).scale(scale.set(0.37,0.25,4.7*lengthScale))
+        const light=frame.clone().multiply(new T.Matrix4().makeTranslation(side*lamps.edge,lamps.up,0))
+        light.multiply(tilt).scale(scale.set(0.37,0.25,lamps.length*lengthScale))
         strips.push(light)
         if(detail){
           span(side*(wall-0.74),6.03,0.14,0.56,6.5,0x4e5254)
@@ -1628,6 +1765,7 @@ export function landmarks(scene,path,settings={}){
       }
       if(index%6===5)sign(wall-0.71,4.58,0,2.63,1.15,'SORTIE   ↗','#07724d','#ffffff',-Math.PI/2)
     }
+    galleryLighting(flush(),panels,lamps)
     const luminaires=new T.InstancedMesh(geometry,new T.MeshBasicMaterial({color:0xfff4d7,toneMapped:false}),strips.length)
     strips.forEach((matrix,index)=>luminaires.setMatrixAt(index,matrix))
     luminaires.name='monaco-tunnel-lamps'

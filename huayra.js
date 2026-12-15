@@ -1,5 +1,5 @@
 import {Group,Vector3} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb,roadWindow} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,mirrorMount,engineBank,marking,honeycomb,roadWindow,coveredProjector} from './coachkit.js'
 
 const body=[
   [-2.304,0.881,0.426,0.461,0.046],[-2.216,0.922,0.497,0.558,0.061],[-1.967,0.959,0.56,0.713,0.069],
@@ -142,7 +142,7 @@ export function huayra(config){
     grid(paint,44,24,(angle,ratio)=>mirror(angle,Math.sin(ratio*1.81),-0.204+0.194*ratio**1.586)).name='pod-shell'
     grid(carbon,44,9,(angle,ratio)=>mirror(angle,mix(Math.sin(1.81),0.843,ratio),-0.01+0.007*ratio+0.005*wave(ratio))).name='pod-seal'
     grid(reflective,44,9,(angle,ratio)=>mirror(angle,0.843*ratio,-0.003*ratio**2)).name='pod-pane'
-    trim(black,0.002,angle=>mirror(angle,0.845,-0.002),41)
+    trim(black,0.002,angle=>mirror(angle,0.845,-0.002),41).name='pod-trim'
     trim(blue,0.002,angle=>mirror(angle,0.982,-0.016),37)
     const threshold=depth=>0.198+0.166*ease(((depth+0.976)/1.931-0.226)/0.733)
     doorJoints(side,depth=>threshold(depth)+0.015,[[-0.7,-0.748,-1.056,-0.005],[0.212,0.399,0.461,0.039]])
@@ -175,18 +175,18 @@ export function huayra(config){
         const width=(outer?0.061:0.058)*(0.044+0.956*wave(along)**0.614)
         return cap(side,-2.201+0.389*along+(outer?0.031:0),(outer?0.791:0.641)+0.029*along+(2*ratio-1)*width,0.009+lift)
       }
-      grid(lens,33,15,head);border(black,0.004,head,31,10)
-      const core=head(0.627,0.5,0.023)
+      grid(lens,36,18,head).name='covered-head-bed';border(black,0.004,head,31,10)
+      const dome=(along,ratio)=>.063*(wave(along)*wave(ratio))**.483
       const ring=(around,ratio,push=0)=>{
-        const east=0.042*Math.cos(2*Math.PI*around)*ratio,up=0.042*Math.sin(2*Math.PI*around)*ratio
-        return [core[0]+side*east,core[1]+0.945*up+0.487*push,core[2]+0.467*up+0.121*east-push]
+        const east=Math.cos(2*Math.PI*around)*ratio,up=Math.sin(2*Math.PI*around)*ratio
+        const along=.583+.123*up,across=.5+.32*east-.049*up
+        return head(along,across,.398*dome(along,across)+.006*up+push)
       }
-      kit.headlamp(ring,white)
-      grid(carbon,28,4,(around,ratio)=>blend(ring(around,1),head(0.637+0.174*Math.sin(around*Math.PI*2),0.5+0.439*Math.cos(around*Math.PI*2),0.002),ratio))
+      coveredProjector(config.parent,kit,carbon,white,ring,.041)
       const marker=(around,ratio,rise=0)=>head(0.219+0.072*Math.sin(around*2*Math.PI)*ratio,0.5+0.29*Math.cos(around*2*Math.PI)*ratio,0.005+rise)
-      grid(outer?amber:silver,28,8,marker)
+      grid(outer?amber:silver,28,8,marker).name='covered-marker'
       trim(grate,0.002,angle=>marker(angle,1),27)
-      grid(glassCap,36,18,(along,ratio)=>head(along,ratio,0.048*(wave(along)*wave(ratio))**0.667))
+      grid(glassCap,36,18,(along,ratio)=>head(along,ratio,dome(along,ratio))).name='covered-head-cover'
     }
     oval(black,cap(side,-2.153,0.923,0.005),[0.026,0.009,0.038])
     const bridge=(along,ratio)=>noseDuct(0.5+side*(0.064+0.025*(1-along)+0.021*ratio),along,0.021+0.018*wave(ratio))

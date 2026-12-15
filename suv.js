@@ -72,8 +72,7 @@ export function suv(config){
   grid(carbon,57,14,spoiler);border(carbon,0.013,spoiler,54,12)
   trim(red,0.008,along=>{const point=spoiler(0.291+0.418*along,1);point[2]+=0.011;return point},31)
   const plate=(along,ratio)=>[0.489*(along-0.5),(rover?0.746:0.653)+0.137*ratio,tail+(rover?0.003:0.034)-0.011*ratio]
-  grid(black,23,8,plate);border(carbon,0.009,plate,21,7)
-  kit.showPlate(plate)
+  kit.showPlate(plate,carbon,0.009)
   if(!config.low){
     const inset=(along,ratio)=>face(1,(along*2-1)*(0.359+0.064*ratio),(rover?0.717:0.623)+0.187*ratio,0.004)
     border(smoke,0.003,inset,33,12)

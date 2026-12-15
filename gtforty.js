@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,lampGlass,coveredProjector,classicTail} from './coachkit.js'
 
 const body=[
   [-2.034,0.719,0.396,0.501,0.066],[-1.937,0.778,0.45,0.57,0.08],[-1.761,0.83,0.473,0.663,0.067],
@@ -27,6 +27,7 @@ export function gtforty(config){
     fascia:(end,level)=>end<0?0.012*hump((level-0.124)*9)-0.048*hump((level-0.252)*6):-0.026*hump((level-0.382)*5)
   })
   const {carbon,inlet,lens,grate,grid,trim,line,oval,block,border,duct,outlet,cap,wall,face,mirror,cabin,nose,tail}=kit
+  const lampPane=lampGlass(0x7f8b91,.174)
   const ivory=steel(0xf9f5eb,0.138,0.284),gasket=steel(0x0f1012,0.073,0.547),amber=steel(0xec7217,0.403,0.147)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.02,-0.941,black],[-0.941,-0.332,glass],[-0.332,-0.287,black],[-0.287,0.414,paint],[0.414,0.482,black],[0.482,1.303,glass],[1.303,1.382,paint]],depth=>0.241*hump((depth+0.967)*2.445)-0.082*hump((depth-1.24)*2.353),depth=>0.841-0.127*ease((depth-0.562)/0.651),0.048)
   interior.fit(kit,roof,pillar)
@@ -38,15 +39,14 @@ export function gtforty(config){
       return [0.206*across,0.757+0.018*across**6-0.043*ratio,0.539+0.518*ratio]
     }
     grid(silver,22,16,tray);border(grate,0.009,tray,20,13)
-    block(bronze,[0,0.778,0.787],[0.196,0.086,0.23])
+    block(bronze,[0,0.778,0.787],[0.196,0.086,0.23]).name='stack-seat'
     for(const side of [-1,1]){
       const valve=(along,ratio)=>[side*(0.193+0.149*along),0.721-0.036*along-0.015*ratio,0.548+0.532*ratio]
       grid(enamel,16,27,valve);border(black,0.008,valve,13,21)
       for(let rib=1;rib<6;rib++)trim(silver,0.004,ratio=>valve(rib/6,0.062+0.876*ratio),14)
       for(const stop of [0.738,0.837]){
-        const barrel=(angle,ratio)=>[side*0.046+(0.032+0.009*ratio**2)*Math.cos(2*Math.PI*angle),0.796+0.046*ratio,stop+(0.032+0.009*ratio**2)*Math.sin(2*Math.PI*angle)]
-        grid(silver,21,6,barrel);trim(silver,0.004,angle=>barrel(angle,1),21)
-        oval(inlet,[side*0.046,0.826,stop],[0.033,0.006,0.033])
+        const barrel=(around,ratio,lift)=>[side*.046+.041*ratio*Math.cos(2*Math.PI*around),lift,stop+.041*ratio*Math.sin(2*Math.PI*around)]
+        intakeTrumpet(kit,config,barrel,.842,.819)
       }
       for(let pipe=0;pipe<4;pipe++){
         const depth=0.583+0.131*pipe,end=side*(0.047+0.044*(pipe%2))
@@ -62,7 +62,7 @@ export function gtforty(config){
     }
   }
   const front=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.523+0.074*wave(ratio)),0.142+0.214*ratio+0.015*wave(along)*(2*ratio-1),0.012+push)
-  duct(front,31,8,carbon,0.01)
+  classicGrille(kit,config,front,carbon,31,8,.022)
   const rear=(along,ratio,push=0)=>face(1,(along*2-1)*0.953,0.298+ratio*0.441,0.011+push)
   duct(rear,47,13,grate,0.012)
   trim(black,0.015,along=>rear(along,0.392,0.014),51)
@@ -75,7 +75,7 @@ export function gtforty(config){
     return point
   }
   grid(paint,62,9,wing);trim(paint,0.009,along=>wing(along,1),58)
-  const mark=(along,ratio)=>cap(Math.sign(Math.cos(2*Math.PI*along)),-1.223+Math.sin(2*Math.PI*along)*0.144*ratio,Math.abs(Math.cos(2*Math.PI*along))*0.177*ratio,0.014)
+  raceRoundel(kit,config,ivory,gasket)
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.008:0)
     grid(glass,52,24,window);border(gasket,0.011,window,47,22)
@@ -94,23 +94,21 @@ export function gtforty(config){
     const scoop=(along,ratio,push=0)=>wall(side,0.462+0.356*along-0.176*ratio,0.302+ratio*0.26+0.043*along,0.012+push)
     grid(inlet,21,13,scoop);border(paint,0.019,scoop)
     for(let fin=1;fin<7;fin++)trim(grate,0.004,ratio=>scoop(fin/7,ratio,0.004),12)
-    const mouth=(along,ratio)=>cap(side,0.614+along*0.297,0.679+0.216*ratio,0.134*(1-along)*wave(ratio)**0.514+0.009)
-    grid(paint,25,26,mouth);trim(paint,0.009,ratio=>mouth(0,ratio),26)
-    grid(inlet,22,6,(along,ratio)=>{const point=mouth(0,along);point[1]-=0.134*ratio*wave(along)**0.514;return point})
+    shoulderDuct(kit,config,side)
     const lamp=(along,ratio,raise=0)=>cap(side,nose+0.032+ratio*0.424,0.591+along*0.342-0.014*ratio,0.011+raise+0.015*wave(along)*wave(ratio))
-    grid(lens,26,29,lamp);border(gasket,0.007,lamp,24,27)
-    for(const [offset,level,size] of [[0.461,0.326,0.271],[0.522,0.719,0.348]]){
-      const ring=(around,ratio,push=0)=>lamp(offset+Math.cos(around*2*Math.PI)*ratio*size,level+Math.sin(around*2*Math.PI)*ratio*size*0.568,0.009+push)
-      kit.headlamp(ring,white,true)
+    grid(lens,32,36,lamp).name='covered-head-bed';border(gasket,0.007,lamp,32,36)
+    grid(lampPane,32,36,(along,ratio)=>lamp(along,ratio,.061*(wave(along)*wave(ratio))**.407)).name='covered-head-cover'
+    for(const [offset,level,size] of [[0.461,0.326,0.271],[0.522,0.699,0.314]]){
+      const ring=(around,ratio,push=0)=>lamp(offset+Math.cos(around*2*Math.PI)*ratio*size,level+Math.sin(around*2*Math.PI)*ratio*size*0.568,0.017+push)
+      coveredProjector(config.parent,kit,grate,white,ring,.027,true)
     }
     if(!low)for(const edge of [0,1])for(let rivet=0;rivet<5;rivet++)oval(silver,lamp(edge,rivet/4,0.008),[0.005,0.005,0.005])
     const fog=(around,ratio,push=0)=>face(-1,side*(0.769+0.11*ratio*Math.cos(around*2*Math.PI)),0.233+0.077*ratio*Math.sin(around*2*Math.PI),0.012+push)
     kit.headlamp(fog,white,true)
     oval(amber,face(-1,side*0.811,0.379,0.023),[0.063,0.019,0.017])
     const taillamp=(around,ratio,push=0)=>face(1,side*(0.772+0.12*ratio*Math.cos(2*Math.PI*around)),0.603+0.099*ratio*Math.sin(2*Math.PI*around),0.043+push)
-    grid(black,42,7,taillamp);trim(silver,0.007,around=>taillamp(around,1,0.005),42)
-    trim(red,0.021,around=>taillamp(around,0.708,0.009),42);grid(amber,31,4,(around,ratio)=>taillamp(around,0.388*ratio,0.017))
-    outlet(face(1,side*0.103,0.539,0.104),0.068,0.064)
+    classicTail(kit,config,taillamp,black,amber,.043,.007)
+    outlet(face(1,side*0.103,0.539,0.104),0.068,0.064,silver,null,.151)
     const deck=(along,ratio)=>cap(side,1.407+along*0.419,0.243+ratio*0.396,0.007)
     grid(inlet,27,12,deck);border(carbon,0.008,deck)
     for(let fin=1;fin<10;fin++)trim(grate,0.009,ratio=>deck(fin/10,ratio),19)
@@ -121,18 +119,7 @@ export function gtforty(config){
     grid(ivory,11,5,(along,ratio)=>wing(0.5+side*(0.011+0.078*ratio),along).map((value,index)=>index===1?value+0.003:value))
     line(grate,0.018,face(1,side*0.227,0.143,-0.101),face(1,side*0.415,0.308,0.012))
     block(carbon,face(1,side*0.472,0.171,-0.062),[0.015,0.143,0.218]).rotation.x=-0.286
-    const roundel=(around,ratio,push=0)=>wall(side,-0.096+0.188*Math.cos(around*2*Math.PI)*ratio,0.433+0.187*Math.sin(around*2*Math.PI)*ratio,0.009+push)
-    grid(ivory,47,15,roundel)
-    for(const [across,level,width,height] of [[-0.009,0.101,0.1,0.024],[0.056,0.049,0.025,0.072],[0,-0.004,0.099,0.024],[-0.06,-0.055,0.025,0.072],[0,-0.103,0.119,0.024]]){
-      grid(gasket,7,5,(along,ratio)=>wall(side,-0.096-side*(across+width*(along-0.5)),0.433+level+height*(ratio-0.5),0.015))
-    }
-  }
-  grid(ivory,44,10,mark)
-  for(const [across,level,width,height] of [[0.004,0.082,0.082,0.018],[0.045,0.041,0.019,0.067],[0,0,0.089,0.019],[-0.043,-0.041,0.019,0.066],[0,-0.083,0.103,0.019]]){
-    grid(gasket,7,5,(along,ratio)=>{
-      const east=-across-width*(along-0.5)
-      return cap(Math.sign(east),-1.223+level+height*(ratio-0.5),Math.abs(east),0.021)
-    })
+    raceRoundel(kit,config,ivory,gasket,side)
   }
   if(low)trim(black,0.008,along=>roof(1,mix(-0.909,-0.57,along),0.043+0.586*along,0.011),26)
 }

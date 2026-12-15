@@ -17,7 +17,8 @@ async function fixture(){
       import {deformation} from './crumple.js'
       import {headLamps,tailLamps} from './reflection-hulls.js'
       import {brakeSteam,rainfallWind,releaseWater,sampleSpray,sprayWash} from './weather-cover.js'
-      import {sound,soundOn,audioInstance} from './audio.js'
+      import {sound,soundOn,audioInstance,opponentEngine} from './audio.js'
+      window.opponentEngine=opponentEngine
       window.modules={THREE,cars,tracks,route,Drive,powertrain,effects,screenSamples,sound,soundOn,audioInstance,brakeSteam,rainfallWind,releaseWater,sampleSpray,sprayWash,vehicle,dispose,deformation,headLamps,tailLamps}
     `},
     plugins:[{name:'audio-observer',setup(builder){
@@ -25,7 +26,7 @@ async function fixture(){
         contents:(await readFile(path,'utf8'))+'\nexport {screenSamples}'
       }))
       builder.onLoad({filter:/[\\/]audio\.js$/},async({path})=>({
-        contents:(await readFile(path,'utf8'))+'\nexport const audioInstance=()=>audio'
+        contents:(await readFile(path,'utf8'))+'\nexport const audioInstance=()=>audio\nexport {opponentEngine}'
       }))
     }}],bundle:true,write:false,target:'es2022'
   })
@@ -45,7 +46,7 @@ async function fixture(){
 }
 
 function prepare(){
-  const {THREE,cars,tracks,route,Drive,effects,sound,soundOn,audioInstance}=window.modules
+  const {THREE,cars,tracks,route,Drive,effects,sound:mixFrame,soundOn,audioInstance}=window.modules
   const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true})
   renderer.setSize(640,360)
   const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(66,16/9,0.05,250)
@@ -58,6 +59,18 @@ function prepare(){
   const rain=()=>scene.children.find(child=>child.geometry?.attributes.shower)
   const context=renderer.getContext(),pixels=new Uint8Array(640*360*4)
   let analyser,original,probe,hide=false,show=false
+  let fixtureDriver,fixturePath
+  function sound(driver,enabled){
+    if(!driver&&fixtureDriver!==sim){
+      original.interrupt();fixtureDriver=fixturePath=null
+      return
+    }
+    if(driver&&enabled){
+      if(fixtureDriver&&(fixtureDriver!==driver||fixturePath!==driver.path))original.interrupt()
+      fixtureDriver=driver;fixturePath=driver.path
+    }
+    mixFrame(driver,enabled)
+  }
   function start(){
     soundOn()
     original=audioInstance()
@@ -100,7 +113,7 @@ function prepare(){
   function passage(station){
     if(sim.path.track.id!=='IT')sim.path=route(tracks.find(track=>track.id==='IT'))
     sim.progress=station;sim.side=0;sim.index=Math.floor(station/sim.path.step)
-    sim.clock+=0.125
+    sim.clock+=0.5
     sound(sim,true)
   }
   function gallery(id='CN'){
@@ -111,28 +124,37 @@ function prepare(){
     const results=[]
     const {landmarks,length}=track.track
     const crossing=id==='SG'?landmarks[0].entry-68:id==='US2'?landmarks[11].distance:id==='CA'?1740:id==='JP'?2610:4340
-    const turn=id==='SG'?-.159:id==='US2'?.23:id==='JP'?-.610865:0
-    for(const station of id==='CN'?[-115,0,122,length-115]:[crossing,crossing+57]){
+    const turn=id==='SG'?-.159:id==='US2'?.23:id==='JP'?-35*Math.PI/180:0
+    const exitStation=crossing+85
+    for(const station of id==='CN'?[-115,0,122,length-115]:[crossing,exitStation]){
       const index=Math.round(station/track.step),point=track.get(index)
-      Object.assign(driver,{clock:driver.clock+.125,speed:36,progress:station,index,x:point.x,y:point.y,z:point.z,yaw:point.yaw})
+      Object.assign(driver,{clock:driver.clock+.5,speed:36,progress:station,index,x:point.x,y:point.y,z:point.z,yaw:point.yaw,side:0})
       camera.position.set(point.x,point.y+1.8,point.z);camera.rotation.set(0,-point.yaw,0)
       particles.update(driver,camera,0);sound(driver,true)
       const bridge=!!original.structure
       if(id!=='CN'&&station===crossing){
         const {entrance,exitPlane}=shower.material.uniforms
         const midpoint=entrance.value.clone().lerp(exitPlane.value,.5)
-        if(Math.hypot(midpoint.x-point.x,midpoint.y-point.z)>1e-5)throw Error(`${id} deck misplaced`)
+        const upper=id==='JP'?track.get(Math.round(4691/track.step)):null
+        const center=upper??point
+        const shift=upper ? .48*Math.sin(Math.atan(upper.grade)) : 0
+        if(Math.hypot(midpoint.x-center.x-center.rz*shift,midpoint.y-center.z+center.rx*shift)>1e-5)throw Error(`${id} deck misplaced`)
         if(Math.abs(midpoint.z-Math.sin(point.yaw-turn))+Math.abs(midpoint.w+Math.cos(point.yaw-turn))>1e-5)throw Error(`${id} deck facing wrong way`)
         if(turn){
           const depth=Math.hypot(midpoint.x-entrance.value.x,midpoint.y-entrance.value.y)
-          const reference=original.sides.map(side=>original.targets.get(side.rain.gain))
+          if(upper&&Math.abs(depth-upper.width-5.83)>1e-5)throw Error(`${id} deck width mismatch`)
+          const distance=(exitPlane.value.x-point.x)*midpoint.z+(exitPlane.value.y-point.z)*midpoint.w
           const angles=[point.yaw,point.yaw+Math.PI]
           for(const yaw of angles){
-            Object.assign(driver,{progress:index*track.step+(depth+2)/Math.cos(turn),yaw,side:0})
+            Object.assign(driver,{progress:exitStation,yaw,side:0})
             driver.road.yaw=point.yaw
             sound(driver,true)
+            const reference=original.sides.map(side=>original.targets.get(side.rain.gain))
+            if(!reference.every(value=>value>0))throw Error(`${id} missing open-sky rain reference`)
+            driver.progress=index*track.step+distance/Math.cos(turn)+driver.car.base*.5
+            sound(driver,true)
             const [left,right]=original.sides.map((side,index)=>original.targets.get(side.rain.gain)/reference[index])
-            if((left-right)*turn*(yaw===point.yaw?1:-1)<=0)throw Error(`${id} rain did not follow bridge angle`)
+            if(!((left-right)*turn*(yaw===point.yaw?1:-1)>0))throw Error(`${id} rain did not follow bridge angle: ${left}, ${right}, yaw ${yaw-point.yaw}`)
           }
         }
       }
@@ -249,10 +271,15 @@ function prepare(){
     timing.setXYZW(0,-.17,1,.46,0)
     tint.setXYZW(0,.28,.28,.28,1)
     for(const buffer of [speed,timing,tint])buffer.needsUpdate=true
+    function refreshMist(){
+      driver.clock+=1/120
+      particles.update(driver,camera,0)
+      mist.visible=true;mist.geometry.instanceCount=1
+    }
     function steam(temperature,side){
       driver.wheels[1].brakeTemp=temperature
       rig.animate(0,0,false,driver.wheels)
-      particles.update(driver,camera,0)
+      refreshMist()
       const flank=side*(driver.car.width*.5+.093),depth=-driver.car.base*.5
       camera.position.set(flank,4,depth);camera.rotation.set(-Math.PI/2,0,0)
       origin.setXYZ(0,flank,driver.wheels[1].radius,depth);origin.needsUpdate=true
@@ -262,12 +289,13 @@ function prepare(){
       for(let index=0;index<pixels.length;index+=4)red+=pixels[index]
       return red
     }
-    if(!(steam(1020,1)>steam(80,1)&&steam(1020,-1)===steam(80,-1)))throw Error('Brake steam missed hot disc or leaked across front axle')
+    const disc=[steam(1020,1),steam(80,1),steam(1020,-1),steam(80,-1)]
+    if(!(disc[0]>disc[1]&&disc[2]===disc[3]))throw Error('Brake steam missed hot disc or leaked across front axle '+disc)
     function channel(distance,brake,side){
       driver.brake=brake
       rig.animate(0,0,brake,driver.wheels)
       damage.dent(driver.damage)
-      particles.update(driver,camera,0)
+      refreshMist()
       const {lamps}=tailLamps(rig.body),slot=side+1,source=lamps[slot]
       const center=new THREE.Vector3().copy(source).applyMatrix4(rig.body.matrix)
       center.y+=.008
@@ -300,7 +328,7 @@ function prepare(){
     function beam(slot,distance,across,lift=0){
       const {lamps,lens}=headLamps(rig.body)
       damage.dent(driver.damage)
-      particles.update(driver,camera,0)
+      refreshMist()
       const center=new THREE.Vector3().copy(lamps[slot]).applyMatrix4(rig.body.matrix)
       center.y+=.008
       const projected=mist.material.uniforms.headlights.value[slot]
@@ -310,7 +338,7 @@ function prepare(){
       origin.setXYZ(0,center.x,center.y-distance*.025+lift,center.z-distance);origin.needsUpdate=true
       function blue(visible){
         lens.visible=visible
-        particles.update(driver,camera,0)
+        refreshMist()
         renderer.render(testScene,camera)
         context.readPixels(0,0,640,360,context.RGBA,context.UNSIGNED_BYTE,pixels)
         let total=0
@@ -369,7 +397,10 @@ function prepare(){
     seed.needsUpdate=true
     function streak(visible){
       lens.visible=visible
+      driver.clock+=1/120
       particles.update(driver,camera,0)
+      const {clock,drift,variation}=rain.material.uniforms
+      clock.value=0;drift.value.set(0,0,0);variation.value.set(0,0)
       renderer.render(testScene,camera)
       context.readPixels(0,0,640,360,context.RGBA,context.UNSIGNED_BYTE,pixels)
       let blue=0
@@ -402,6 +433,7 @@ function prepare(){
     const tyre=racer.wheels[1],axle=formula.base*.5
     function plume(lateral,height,south,clock){
       model.animate(0,0,false,racer.wheels,0,0,0,0,clock)
+      racer.clock+=1/120
       clouds.update(racer,camera,0)
       const wind=.23*.23*.67
       buffers.origin.setXYZ(0,lateral-window.modules.rainfallWind.east*wind,height,south-window.modules.rainfallWind.south*wind)
@@ -470,11 +502,11 @@ function prepare(){
     Object.assign(driver,{x:point.x,y:point.y,z:point.z,index,progress:index*track.step,clock:0,started:true})
     const testScene=new THREE.Scene(),particles=effects(testScene,track,settings)
     const shower=testScene.children.find(child=>child.geometry?.attributes.shower)
-    for(const mesh of testScene.children)mesh.visible=mesh===shower
     const east=point.x+point.rx*offset,south=point.z+point.rz*offset,height=point.y-point.bank*offset
     camera.position.set(east,height+4,south);camera.rotation.set(-Math.PI/2,0,0)
     camera.setViewOffset(640,360,0.5,0.5,640,360)
     particles.update(driver,camera,0)
+    for(const mesh of testScene.children)mesh.visible=mesh===shower
     const seed=shower.geometry.attributes.shower
     shower.geometry.instanceCount=1
     function lit(lift){
@@ -504,42 +536,65 @@ function prepare(){
   function passBy(){
     const track=route(tracks.find(track=>track.id==='IT'))
     const driver=new Drive(track,sim.car,{...settings,wet:true,race:true})
-    Object.assign(driver,{started:true,speed:20})
-    const offsets=[-15,15,0,0,125],lanes=[0,0,-3,3,0]
+    Object.assign(driver,{started:true,speed:20,x:0,y:0,z:0,yaw:0,eyeOffset:0})
+    const tail=.485*driver.car.length,lift=.26*driver.car.height
+    const ear=.801*driver.car.height
+    const offsets=[-15,15,tail,tail,125],lanes=[0,0,-3,3,0]
+    const flat={rx:1,rz:0,yaw:0,grade:0,bank:0}
+    Object.assign(driver.road,flat)
     driver.rivals.forEach((car,index)=>{
       Object.assign(car,{distance:offsets[index],side:lanes[index],speed:59})
-      Object.assign(car.road,track.get(Math.round(car.distance/track.step)))
+      Object.assign(car.road,flat,{x:0,y:0,z:-car.distance})
     })
     sound(driver,true)
-    const voices=original.opponents.map(({engine,wake})=>({pitch:original.targets.get(engine.frequency),
-      pan:original.targets.get(engine.balance),gain:original.targets.get(engine.gain),wake:original.targets.get(wake.gain)}))
+    if(original.opponents.slice(0,4).some(({engine})=>original.targets.get(engine.gain)!==0))throw Error('Opponent sound arrived before emission')
+    driver.clock+=.1;sound(driver,true)
+    const voices=original.opponents.map(({engine,wake},index)=>{
+      if(index===4){
+        if(engine||wake)throw Error('Out-of-range opponent retained audio sources')
+        return {culled:true}
+      }
+      return {pitch:original.targets.get(engine.frequency),pan:original.targets.get(engine.balance),
+        gain:original.targets.get(engine.gain),wake:original.targets.get(wake.gain)}
+    })
     const voice=original.opponents[2].engine
     driver.settings.cam=1
+    driver.y=-ear;driver.z=.24
     sound(driver,true)
     const onboard=original.targets.get(voice.gain)/voices[2].gain
     driver.rivals.length=1
     sound(driver,true)
     const trimmed=original.opponents.length===1
     const rival=driver.rivals[0]
-    Object.assign(rival.road,{x:driver.x,z:driver.z-15,y:driver.y+3,rx:1,rz:0,grade:0,bank:0})
+    driver.y=driver.z=0
+    Object.assign(rival.road,{x:0,z:-15,y:3})
     Object.assign(rival,{speed:0,side:0,sideSpeed:0})
-    Object.assign(driver,{yaw:0,road:{...driver.road,yaw:0,grade:0,rx:1,rz:0}})
+    driver.clock+=.1;sound(driver,true)
     function banked(bank){
-      driver.road.bank=bank;sound(driver,true)
+      driver.road.bank=bank;driver.clock+=.1;sound(driver,true)
       return original.targets.get(original.opponents[0].engine.balance)
     }
     const slope=[banked(-.15),banked(0),banked(.15)]
     driver.roll=.087;driver.pitch=.063
-    const chassis=new THREE.Vector3(1,0,0).applyEuler(new THREE.Euler(driver.pitch,0,driver.roll))
-    const expected=chassis.dot(new THREE.Vector3(0,3,-15).normalize())
+    const chassis=new THREE.Euler(driver.pitch,0,driver.roll)
+    const right=new THREE.Vector3(1,0,0).applyEuler(chassis)
+    const origin=new THREE.Vector3(0,ear,-.24).applyEuler(chassis)
+    const delta=new THREE.Vector3(0,3+lift,-15+tail).sub(origin)
+    const expected=right.dot(delta)/Math.hypot(delta.length(),1)
     if(Math.abs(banked(0)-expected)>1e-6)throw Error('Onboard pan ignored chassis roll or pitch')
     driver.settings.cam=0
     if(banked(0)!==0)throw Error('External audio followed chassis roll')
     driver.roll=driver.pitch=0;driver.settings.cam=1
     for(const velocity of [-63,0,63]){
       rival.sideSpeed=velocity
+      rival.side=-velocity*.1
+      banked(0)
+      rival.side=0
       const position=banked(0)
-      if(Math.abs(position+velocity/343)>1e-6)throw Error('Passing sound omitted propagation time')
+      const lag=Math.hypot(3-ear,15-.24)/Math.sqrt(343**2-velocity**2)
+      const lateral=-velocity*lag
+      const pan=lateral/Math.hypot(lateral,3+lift-ear,15-.24-tail,1)
+      if(Math.abs(position-pan)>1e-6)throw Error(`Passing sound omitted propagation time: ${position}, expected ${pan}`)
     }
     sound(sim,true)
     return {voices,onboard,trimmed,slope,empty:!original.opponents.length}
@@ -550,7 +605,7 @@ function prepare(){
     driver.rivals.length=1
     const rival=driver.rivals[0]
     Object.assign(driver,{started:true,speed:20})
-    Object.assign(rival,{distance:0,side:3,acceleration:6,braking:false})
+    Object.assign(rival,{distance:0,side:3,acceleration:6,braking:false,tractionForce:9000})
     Object.assign(rival.road,track.get(0))
     function frame(fraction,step){
       rival.speed=fraction*driver.setup.gears[0]*driver.car.limit/3.6
@@ -558,6 +613,7 @@ function prepare(){
       const {engine,gear}=original.opponents[0]
       return {gear,pitch:original.targets.get(engine.frequency),level:original.targets.get(engine.gain)}
     }
+    frame(.974,.03)
     const before=frame(.974,.03)
     frame(.99,.03)
     const cut=frame(.99,.012),after=frame(.971,.18)
@@ -573,7 +629,8 @@ function prepare(){
     frame(.87,.19)
     if(!(source.heardRev>initial))throw Error('Distant engine pitch did not arrive')
     frame(.61,.6)
-    if(source.heardRev!==source.rev||source.samples!==1)throw Error('Stale engine samples survived a clock jump')
+    const refreshed=original.opponents[0]
+    if(refreshed===source||refreshed.heardRev!==refreshed.rev||refreshed.samples!==1)throw Error('Stale engine samples survived a clock jump')
     sound(null,false)
     const {powertrain}=window.modules
     function gearbox(id){
@@ -599,7 +656,7 @@ function prepare(){
     const path=route(tracks.find(track=>track.id==='IT'))
     return cars.filter(car=>[15,33,60,61].includes(car.id)).map(car=>{
       const driver=new Drive(path,car,{...settings,wet:false})
-      Object.assign(driver,{started:true,speed:59,rev:1,throttle:1,clock:1})
+      Object.assign(driver,{started:true,gear:4,speed:driver.setup.gears[3]*car.limit*.98/3.6,rev:1,throttle:1,clock:1})
       sound(driver,true)
       const {profile,engine,boost,targets}=original
       const frequency=targets.get(engine[0].frequency)*profile.pulses
@@ -631,6 +688,11 @@ function prepare(){
     const driver=new Drive(path,cars.find(car=>car.id===48),{...settings,wet:false})
     Object.assign(driver,{speed:28,started:true,brake:0.6,rev:0.45})
     const brakes=driver.setup.brakes
+    function roll(wheel,speed){
+      wheel.hubSpeed=wheel.rimSpeed=wheel.rollingSpeed=speed
+      wheel.rotationRate=speed/wheel.radius
+    }
+    for(const wheel of driver.wheels)roll(wheel,driver.speed)
     function frame(index,hot,regen){
       driver.energy.regenKW=regen
       for(const wheel of driver.wheels)wheel.brakeHeat=0
@@ -644,7 +706,7 @@ function prepare(){
       const ev=new Drive(path,car,{...settings,wet:false})
       Object.assign(ev,{started:true,speed:19,gear:1,clock:1})
       ev.energy.driveKW=90
-      for(const wheel of ev.wheels)wheel.hubSpeed=wheel.rimSpeed=19
+      for(const wheel of ev.wheels)roll(wheel,ev.speed)
       function axle(front){
         const torque=ev.energy.motorTorque
         torque.fill(0);torque[front?0:torque.length-1]=100
@@ -659,7 +721,7 @@ function prepare(){
         const high=axle(false)
         if(high.first!==tail.first||high.second>=tail.second)throw Error('Taycan gearshift changed the wrong motor')
       }
-      for(const wheel of ev.wheels)if(wheel.front)wheel.rimSpeed=0
+      for(const wheel of ev.wheels)if(wheel.front)roll(wheel,0)
       const locked=axle(false)
       if(locked.front||!locked.rear)throw Error(car.name+' locked front axle still audible')
       sound(null,false)
@@ -693,6 +755,7 @@ function prepare(){
     Object.assign(rival.road,track.get(16))
     function measure(){
       driver.clock+=0.05;sound(driver,true)
+      driver.clock+=0.18;sound(driver,true)
       const {engine,wake}=original.opponents[0]
       return [engine.gain,engine.cutoff,wake.gain,wake.cutoff].map(parameter=>original.targets.get(parameter))
     }
@@ -1734,8 +1797,9 @@ function prepare(){
   window.addEventListener('pagehide',event=>{if(event.isTrusted)hide=event.persisted})
   window.addEventListener('pageshow',event=>{if(event.isTrusted)show=event.persisted})
   document.querySelector('button').onclick=start
-  window.race={status,place,dry,passage,gallery,rainMask,brakeMist,slopeRain,passBy,shiftVoice,flatSix,turboVent,brakeAudio,insetWall,soundShadow,crash,rivalCrash,plankSparks,springStops,damagedPanel,impactReflections,batteredAirflow,collisionLayers,scrapeWall,rivalSpray,wetWake,lingeringMist,bankedMist,steeredDrops,partialContact,looseSurfaces,slopeMarks,slide,dryShadows,tyreHeat,wheelResidue,rimPulses,fastMarks,sprayCycle,puddleEntry,wetCabin,mute:()=>sound(sim,false),pause:()=>sound(null,false),resume:()=>{soundOn();sound(sim,true)},
+  window.race={status,place,dry,passage,gallery,rainMask,brakeMist,slopeRain,passBy,shiftVoice,flatSix,turboVent,brakeAudio,insetWall,soundShadow,crash,rivalCrash,plankSparks,springStops,damagedPanel,impactReflections,batteredAirflow,collisionLayers,scrapeWall,rivalSpray,wetWake,lingeringMist,bankedMist,steeredDrops,partialContact,looseSurfaces,slopeMarks,slide,dryShadows,tyreHeat,wheelResidue,rimPulses,fastMarks,sprayCycle,puddleEntry,wetCabin,mute:()=>sound(sim,false),pause:()=>sound(null,false),resume:()=>{soundOn();sound(sim,true)},audioFrame:()=>sound(sim,true),
     impact:()=>{sim.impact=0.9;sound(sim,true);sim.impact=0},
+    advanceAudio:seconds=>{sim.clock+=seconds;sound(sim,true)},
     pageHide:persisted=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted})),
     pageShow:()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))}
 }
@@ -1752,6 +1816,7 @@ async function check(){
     page.on('console',message=>{if(message.type()==='error'||/Shader Error|INVALID_|无法初始化赛车音频/i.test(message.text()))report(message.text())})
     async function audible(){
       await page.waitForFunction(()=>{
+        race.audioFrame()
         const value=race.status()
         return value.same&&value.state==='running'&&value.gain>0.4&&value.rms>0.0001&&value.rms<1.5
       })
@@ -1771,11 +1836,49 @@ async function check(){
       }
       await page.waitForFunction(tunnel=>race.status().wet.every(gain=>tunnel?gain<0.0001:gain>0.005),inside)
       await audible()
+      if(progress===1870){
+        assert.ok(await page.evaluate(()=>race.status().tunnel))
+        await page.evaluate(()=>{race.advanceAudio(.2);race.advanceAudio(.14)})
+      }
       const sound=await page.evaluate(()=>race.status())
       assert.equal(sound.tunnel,inside)
       console.log(`${progress} m: rain pixels ${visual.lit}, splash pixels ${visual.splashes}, RMS ${sound.rms.toFixed(4)}, tunnel ${sound.tunnel}`)
     }
     await page.goto(url)
+    const engines=await page.evaluate(()=>{
+      const {Drive,cars,tracks,route}=window.modules
+      const path=route(tracks.find(track=>track.id==='IT'))
+      const totals={cars:0,samples:0,shifts:0,boosted:0}
+      for(const car of cars){
+        const sim=new Drive(path,car,{race:true,assist:false,stability:true,wet:false})
+        const rival=sim.rivals[0],voice={}
+        if(!sim.setup.rivalEngine||rival.energy)continue
+        sim.started=true
+        let shifts=0
+        for(let step=0;step<1200;step++){
+          sim.tick(1/120,{throttle:0,brake:0,steer:0,hand:false})
+          if(step%2)continue
+          const previous=voice.rev
+          const level=window.opponentEngine(voice,rival,sim,!step,1/60)
+          if(!Number.isFinite(level)||voice.gear!==rival.gear-1||voice.rev!==rival.rev||Math.abs(voice.shiftEnd-sim.clock-rival.shift)>1e-8)throw Error(car.name+' drivetrain at '+step)
+          if(step&&Math.abs(voice.heardRev-previous)>1e-8)throw Error(car.name+' propagation at '+step)
+          if(sim.setup.turbo&&voice.charger.boost!==rival.boost)throw Error(car.name+' boost at '+step)
+          if(sim.setup.gearbox==='mp4'&&voice.charger.turbine!==rival.turbine)throw Error(car.name+' turbine at '+step)
+          if(rival.shift>0)shifts++
+          if(rival.boost>.1)totals.boosted++
+          totals.samples++
+        }
+        if(sim.setup.variator){
+          if(shifts!==0)throw Error(car.name+' CVT registered a stepped shift')
+        }else if(!shifts)throw Error(car.name+' did not shift')
+        totals.shifts+=shifts;totals.cars++
+      }
+      return totals
+    })
+    assert.ok(engines.cars>=26)
+    assert.ok(engines.boosted>0)
+    console.log('Opponent audio',engines)
+    if(process.argv.includes('--opponent-engine'))return
     await page.evaluate(prepare);await page.click('button')
     await sample(1510,false)
     await page.waitForFunction(()=>race.status().crowd[0]>0.005&&race.status().crowd[1]===0)
@@ -1824,13 +1927,16 @@ async function check(){
     await page.evaluate(()=>race.passage(1611))
     assert.ok(await page.evaluate(()=>race.status().bridge&&!race.status().tunnel))
     await audible()
-    await page.evaluate(()=>race.passage(1650))
+    await page.evaluate(()=>race.passage(1696))
     assert.equal(await page.evaluate(()=>race.status().bridge),false)
+    assert.deepEqual(errors,[])
+    console.log('Monaco tunnel, CN/SG/US2/AE/CA/JP rain cover and Monza passage passed')
+    if(process.argv.includes('--galleries'))return
     const pass=await page.evaluate(()=>race.passBy())
     const [approach,depart,left,right,far]=pass.voices
     assert.ok(approach.pitch>left.pitch&&right.pitch>depart.pitch)
     assert.ok(left.pan<-.9&&right.pan>.9&&left.gain>approach.gain&&right.wake>depart.wake)
-    assert.ok(far.gain===0&&far.wake===0&&Math.abs(pass.onboard-.63)<.001&&pass.trimmed&&pass.empty)
+    assert.ok(far.culled&&Math.abs(pass.onboard-.63)<.001&&pass.trimmed&&pass.empty)
     assert.ok(pass.slope[0]>.025&&pass.slope[1]===0&&pass.slope[2]<-.025)
     console.log(`Passing voice ${approach.pitch.toFixed(1)} to ${depart.pitch.toFixed(1)} Hz, pan ${left.pan.toFixed(2)} to ${right.pan.toFixed(2)}`)
     const shift=await page.evaluate(()=>race.shiftVoice())

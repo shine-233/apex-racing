@@ -1,5 +1,5 @@
 import {clamp,wrap,speeds} from './catalog.js'
-import {chassis,powertrain,contactPatch,canHoldSlope,normalGravity,loadCurve,slopeAt,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation,steerWheels,impactWheels,driveSplit} from './tyres.js'
+import {chassis,powertrain,engineResistance,contactPatch,canHoldSlope,normalGravity,loadCurve,slopeAt,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,glenFootprint,groundGrip,rollingResistance,bodyMotion,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation,steerWheels,impactWheels,driveSplit} from './tyres.js'
 import {drsZones,drsAllowed,aeroLoads,gt3Wing,speedWing,dragArea} from './aero.js'
 import {steeringLock,rearSteerRatio} from './steering.js'
 import {frontDrive} from './transmission.js'
@@ -47,12 +47,47 @@ function wallLimit(sim,driver,side){
   return sign*Math.min(Math.abs(side),hit.margin)
 }
 
+function projectedClearance(path,index,ratio,sign,field,along,across,offset,flank){
+  const road=sampleRoad(path,index,ratio,{})
+  let margin=Infinity,station,projection,taper,wallOffset
+  let previous,depth
+  for(let segment=-3;segment<=3;segment++){
+    const row=path.get(index+segment),edge=sign*(row.width+5.48-row[field])
+    const east=row.x+row.rx*edge-road.x,south=row.z+row.rz*edge-road.z
+    const next=east*road.rz-south*road.rx,outer=sign*(east*road.rx+south*road.rz)
+    if(next>previous+1e-6){
+      const slope=(outer-depth)/(next-previous)
+      function contact(first,last,start,end){
+        const lower=Math.max(previous,Math.min(first,last)),upper=Math.min(next,Math.max(first,last))
+        if(lower>upper)return
+        const rate=last===first?0:(end-start)/(last-first)
+        const distance=sign*rate>slope?upper:lower
+        const lateral=last===first?sign*Math.max(sign*start,sign*end):start+(distance-first)*rate
+        const limit=depth+slope*(distance-previous)-sign*lateral
+        if(limit>=margin)return
+        margin=limit;station=distance;projection=lateral;taper=-slope
+        wallOffset=(segment-1+(distance-previous)/(next-previous)-ratio)*path.step
+      }
+      contact(along-offset,-along-offset,across+flank,-across+flank)
+      contact(-along-offset,-along+offset,-across+flank,-across-flank)
+      contact(-along+offset,along+offset,-across-flank,across-flank)
+      contact(along+offset,along-offset,across-flank,across+flank)
+    }
+    previous=next;depth=outer
+  }
+  if(Number.isFinite(margin))return {margin,station,projection,taper,wallOffset}
+}
+
 export function wallClearance(path,car,index,ratio,sign,yaw){
   const field=sign<0?'wallInsetLeft':'wallInsetRight'
   const cosine=Math.cos(yaw),sine=Math.sin(yaw)
   const halfLength=car.length/2,halfWidth=car.width/2
   const along=cosine*halfLength,across=sine*halfLength
   const offset=sine*halfWidth,flank=cosine*halfWidth
+  if(path.track?.id==='US5'&&path.get(index).projectWall===sign){
+    const actual=projectedClearance(path,index,ratio,sign,field,along,across,offset,flank)
+    if(actual)return actual
+  }
   let margin=Infinity,taper=0,contactStation=0,contactProjection=0,nearest=-Infinity,farthest=Infinity
   function bound(station,projection,edgeTaper){
     const position=ratio+station/path.step,segment=Math.floor(position)
@@ -256,7 +291,7 @@ function recordWall(car,body,hit,heading,closing,speed,lateral,normalForward,nor
   const cosine=Math.cos(heading),sine=Math.sin(heading)
   recordContact(damage,hit.station*cosine+hit.projection*sine,hit.projection*cosine-hit.station*sine,closing,true)
   damage.contact.clock=clock
-  damage.contact.pose={heave,pitch,roll,wallStation:distance+hit.station,side,station:distance,centerSide:body.side,
+  damage.contact.pose={heave,pitch,roll,wallStation:distance+(hit.wallOffset??hit.station),side,station:distance,centerSide:body.side,
     heading,yaw:body.road.yaw+heading,yawRate,pace:speed,drift:lateral}
   damage.contact.slideForward=yawRate*damage.contact.right-speed
   damage.contact.slideRight=-yawRate*damage.contact.forward-lateral
@@ -357,7 +392,9 @@ function dent(car,damage,delta,forward,across){
   const energy=((delta-1.85)/17.2)**1.65
   const nose=forward>=0?'front':'rear',flank=across>=0?'right':'left'
   damage[nose]=clamp(1-(1-damage[nose])*Math.exp(-energy*forward*forward))
-  damage[flank]=clamp(1-(1-damage[flank])*Math.exp(-energy*across*across))
+  const sideResponse=Math.exp(-energy*across*across)
+  damage.contact.sideShock=Math.sign(across)*(1-sideResponse)
+  damage[flank]=clamp(1-(1-damage[flank])*sideResponse)
   damage.total=clamp(1-(1-damage.front)*(1-damage.rear)*(1-damage.left)*(1-damage.right))
   if(!damage.corners)Object.defineProperty(damage,'corners',{value:[0,0,0,0]})
   const front=clamp(0.5+damage.contact.forward/car.base)
@@ -553,12 +590,13 @@ function recoveryPose(sim){
   return fallback
 }
 
-function opponent(index,car,path,setup){
+function opponent(index,car,path,setup,settings){
   const {lane,distance,side,width}=gridPosition(path,index)
   const station=distance/path.step,base=Math.floor(station)
   const road=sampleRoad(path,base,station-base,{})
   const wheels=setup.wheels.map(wheel=>({...wheel,brakeEfficiency:1,rollingSpeed:0,brakeHeat:0,tyreHeat:0,curb:0,rise:0}))
   return {car,energy:powerStorage(car),distance,speed:0,side,lane,sideSpeed:0,heading:0,damage:intact(),road,wheels,scale:laneScale(road.curve,side),
+    setup,settings,gear:1,shift:0,rev:car.cyl?0.114:0,boost:0,turbine:0,engineDrag:0,engineBraking:0,
     heave:0,roll:0,pitch:0,steer:0,yawRate:0,airDamageDrag:0,trim:0,frontAero:0,downforce:0,airbrake:0,drsReady:false,
     pace:[0.827,0.874,0.799,0.902,0.854][index],reaction:[0.34,0.25,0.39,0.18,0.29][index],
     plan:0,hold:0,target:0,room:width-car.width/2,braking:false,finished:false,finishTime:0}
@@ -575,7 +613,8 @@ function opponentGrip(sim,rival,index,dt){
     const across=side+wheel.arm*sine+wheel.offset*cosine-0.5*road.curve*along*along
     const local=wheelRoad(path,road,rival.distance+along,wheel)
     const edge=Math.abs(across)-local.width
-    wheel.rise=roadProfile(wheel,path,local,edge,rival.distance+along,speed,across,speed*dt/scale)
+    const runoff=path.track.id==='US5'&&edge>0?glenFootprint(path,wheel,rival,rival.distance,heading,speed*dt):undefined
+    wheel.rise=roadProfile(wheel,path,local,edge,rival.distance+along,speed,across,speed*dt/scale,runoff)
     cornerDamage(wheel,settings.damage===false?null:rival.damage)
     const water=wetGrip(sim,wheel,local,along,across,rival.distance,speed,yawRate,rival)
     if(settings.wet&&wheel.front)recordWaterTrail(wheel,rival.distance+along,across,speed,sim.clock)
@@ -623,14 +662,14 @@ function driveSlip(longitudinal){
   return longitudinal*(0.043+0.048*longitudinal**2)
 }
 
-function rallyAxle(setup,left,right,demand,reserve){
+function limitedSlipAxle(setup,left,right,demand,reserve){
   const grip=setup.longitudinalGrip*reserve
   const leftLimit=left.capacity*grip,rightLimit=right.capacity*grip
   const share=driveSplit(setup,left,right)
   const leftDrive=Math.min(leftLimit,demand*share)
   const rightDrive=Math.min(rightLimit,demand*(1-share))
-  left.rallyForce=leftDrive
-  right.rallyForce=rightDrive
+  left.axleForce=leftDrive
+  right.axleForce=rightDrive
   return leftDrive+rightDrive
 }
 
@@ -665,9 +704,9 @@ function opponentLoads(sim,rival,dt,reserve,rolling,grade){
   if(rival.frontCapacity+rival.rearCapacity||rival.brakeForce>1e-6)rival.brakeDemand=rival.brakeForce
   const braking=Math.min(rival.brakeForce,brakeLimit)
   let driving=rival.tractionForce
-  if(setup.rallyDiff){
-    const frontDriveForce=rallyAxle(setup,frontLeft,frontRight,driving*frontSplit,reserve)
-    const rearDriveForce=rallyAxle(setup,rearLeft,rearRight,driving*(1-frontSplit),reserve)
+  if(setup.axleDiff){
+    const frontDriveForce=limitedSlipAxle(setup,frontLeft,frontRight,driving*frontSplit,reserve)
+    const rearDriveForce=limitedSlipAxle(setup,rearLeft,rearRight,driving*(1-frontSplit),reserve)
     driving=frontDriveForce+rearDriveForce
   }else{
     const driveLimit=Math.min(frontSplit?rival.frontCapacity/frontSplit:Infinity,frontSplit<1?rival.rearCapacity/(1-frontSplit):Infinity)
@@ -681,6 +720,29 @@ function opponentLoads(sim,rival,dt,reserve,rolling,grade){
     rival.brakeForce=braking
     rival.tractionForce=driving
   }
+}
+
+function coastDistribution(rival){
+  const {brakeForce,brakeSupport,engineDrag,driveSplit,frontCapacity,rearCapacity}=rival
+  rival.engineBraking=0
+  if(!engineDrag||!brakeForce||!brakeSupport)return 0
+  let total=0,balanced=0
+  for(const wheel of rival.wheels){
+    const share=wheel.front?driveSplit:1-driveSplit
+    const capacity=wheel.front?frontCapacity:rearCapacity
+    const support=wheel.capacity*wheel.brakeEfficiency
+    const drag=engineDrag*share*wheel.capacity/(capacity||1)
+    wheel.engineBrake=Math.min(drag,support*rival.setup.longitudinalGrip)
+    total+=wheel.engineBrake
+    if(support)balanced=Math.max(balanced,wheel.engineBrake*brakeSupport/support)
+  }
+  if(!total)return 0
+  rival.engineBraking=Math.min(brakeForce,total)
+  if(brakeForce<total){
+    for(const wheel of rival.wheels)wheel.engineBrake*=brakeForce/total
+    return 1
+  }
+  return brakeForce>=balanced?0:(balanced-brakeForce)/(balanced-total)
 }
 
 function opponentWheels(sim,rival,dt){
@@ -700,11 +762,15 @@ function opponentWheels(sim,rival,dt){
   const rearWidth=curve*setup.trackRear/2
   const travelScale=rearTurn?(Math.hypot(1+rearWidth,rearTurn)+Math.hypot(1-rearWidth,rearTurn))/2:1
   let lateralReserve=0
+  const coastBlend=coastDistribution(rival)
   for(const wheel of rival.wheels){
-    const braking=rival.brakeForce*wheel.capacity*wheel.brakeEfficiency/(brakeSupport||1)
+    if(!rival.engineBraking)wheel.engineBrake=0
+    const {engineBrake}=wheel
+    const weighted=(rival.brakeForce-coastBlend*rival.engineBraking)*wheel.capacity*wheel.brakeEfficiency/(brakeSupport||1)
+    const braking=weighted+coastBlend*engineBrake
     const axleCapacity=wheel.front?frontCapacity:rearCapacity
     const motorShare=(wheel.front?frontSplit:1-frontSplit)*wheel.capacity/(axleCapacity||1)
-    const thrust=setup.rallyDiff&&dt?wheel.rallyForce:rival.tractionForce*motorShare
+    const thrust=setup.axleDiff&&dt?wheel.axleForce:rival.tractionForce*motorShare
     wheel.forceLong=thrust-braking
     const limit=wheel.capacity*setup.longitudinalGrip
     const longitudinal=limit?clamp(wheel.forceLong/limit,-1,1):0
@@ -720,7 +786,9 @@ function opponentWheels(sim,rival,dt){
     wheel.rollingSpeed=speed
     const brakingPower=braking*travelSpeed
     wheel.brakeSlipPower=brakingPower*Math.max(0,-slipRatio)
-    wheel.brakeHeat=brakingPower-wheel.brakeSlipPower+wheel.rotorLoss
+    const shaftSpeed=travelSpeed*(1+Math.min(0,slipRatio))
+    wheel.engineBrakePower=engineBrake*shaftSpeed
+    wheel.brakeHeat=Math.max(0,braking-engineBrake)*shaftSpeed+wheel.rotorLoss
     if(energy){
       wheel.signedSpeed=Math.min(wheel.hubSpeed,wheel.rimSpeed)
       wheel.recoverable=Math.min(wheel.brakeHeat,braking*wheel.signedSpeed)
@@ -731,6 +799,7 @@ function opponentWheels(sim,rival,dt){
     wheel.slipRatio=slipRatio
   }
   const transverse=clamp(car.mass*lateral/(lateralReserve||1),-1,1)
+  rival.braking=rival.brakeDemand-rival.engineBraking>car.mass*0.5
   const slipAngle=Math.atanh(clamp(transverse,-0.975,0.975))
   bodyMotion(rival,car,setup)
   if(energy&&dt>0)accountPower(rival,dt)
@@ -814,7 +883,7 @@ export class Drive {
     this.road={}
     this.wheels=this.setup.wheels
     this.limits=speeds(path,car,settings.wet)
-    this.rivals=Array.from({length:settings.race?5:0},(_,index)=>opponent(index,car,path,this.setup))
+    this.rivals=Array.from({length:settings.race?5:0},(_,index)=>opponent(index,car,path,this.setup,settings))
     this.player={damage:this.damage};this.traffic=[...this.rivals,this.player]
     this.contactSerial=0
     this.reset(true)
@@ -1033,7 +1102,8 @@ export class Drive {
         gt3Wing(rival,dt,brake,enabled,true)
       }else if(this.setup.active){
         const hold=rival.braking||rival.finished||rival.wheels.some(wheel=>wheel.slip>0.35)
-        speedWing(rival,dt,curve*speed/rival.scale,hold)
+        const brake=rival.braking?clamp((rival.brakeForce??0)/(car.mass*decel)):0
+        speedWing(rival,dt,curve*speed/rival.scale,hold,brake)
       }
       aeroLoads(this,rival,0.612*speed*speed)
       const normal=weight+rival.downforce/car.mass
@@ -1045,6 +1115,7 @@ export class Drive {
       const draftPace=1+0.046*rival.draft*(1-corner)
       let desired=referenceSpeed(this,station)*(rival.finished?0.71:rival.pace)*(1-0.17*wear)*(1-aeroLoss)*draftPace*Math.sqrt(surface)
       desired*=1-rival.loose*(path.track.city||path.track.id==='FR2'?0.16:0.41)
+      const freePace=desired
       desired=Math.min(desired,slowLimit(slowDistance*rival.scale,Math.min(4.8,decel*surface*rival.brakeEfficiency*0.66)))
       const outside=Math.abs(side)>width
       const rejoin=outside?Math.sign(side)*rival.room:0
@@ -1092,25 +1163,52 @@ export class Drive {
       const traction=capacity*reserveLong
       const drag=0.612*dragArea(this.setup,rival)*speed*speed*(1-0.28*rival.draft)
       rival.airDamageDrag=this.settings.damage===false?0:drag*dragPenalty(rival.damage)
-      const availablePower=rivalPower(rival,car.hp*639*rival.pace*(1-0.34*wear),dt,driveSlip(1),clock>=rival.reaction&&desired>speed+1)
       const rolling=rival.rolling*normal*Math.tanh(speed*2.1)
       const dragAndRolling=(drag+rival.airDamageDrag)/car.mass+rolling
       const resistance=dragAndRolling+grade*9.81
-      const coastMidpoint=speed-resistance*dt/2
-      const midpoint=0.5*(coastMidpoint+Math.sqrt(coastMidpoint**2+2*dt*availablePower/car.mass))
-      const power=availablePower/Math.max(midpoint,6)/car.mass
+      let power
+      if(this.setup.rivalEngine&&!rival.energy){
+        const {gears}=this.setup
+        const speedRatio=speed*3.6/car.limit
+        if(rival.gear<gears.length&&speedRatio>=gears[rival.gear]){
+          while(rival.gear<gears.length&&speedRatio>=gears[rival.gear-1]*0.984)rival.gear++
+          rival.rev=clamp(speedRatio/gears[rival.gear-1])
+          rival.shift=0
+        }
+        const redline=gears[rival.gear-1]*car.limit/3.6
+        const peak=car.hp*735.5*this.setup.efficiency*rival.pace/(redline*car.mass)
+        const coast=engineResistance(rival)
+        const demand=(desired-speed)/0.28+resistance+coast
+        rival.throttle=clock>=rival.reaction?clamp(demand/(peak+coast)):0
+        if(this.setup.gearbox==='auto8'||this.setup.gearbox==='street'){
+          const cornering=clamp(Math.abs(lateral)/2.5)
+          const braking=clamp((speed-desired)/1.5)
+          const retained=(rival.shiftDemand??0)*Math.exp(-dt/1.25)
+          rival.shiftDemand=Math.max(0.94*cornering,0.86*braking,retained,rival.throttle)
+        }
+        const output=powertrain(rival,dt,rival.throttle,false)
+        rival.engineForce=Math.max(0,output)*rival.pace
+        rival.engineDrag=Math.max(0,-output)
+        power=rival.engineForce/car.mass
+      }else{
+        const availablePower=rivalPower(rival,car.hp*639*rival.pace*(1-0.34*wear),dt,driveSlip(1),clock>=rival.reaction&&desired>speed+1)
+        const coastMidpoint=speed-resistance*dt/2
+        const midpoint=0.5*(coastMidpoint+Math.sqrt(coastMidpoint**2+2*dt*availablePower/car.mass))
+        power=availablePower/Math.max(midpoint,6)/car.mass
+      }
       const driven=axleTraction(this,rival,weight,normal,dragAndRolling,reserveLong)
       const propulsion=Math.min(grip*6.1*rival.pace,power,traction,driven)
       const acceleration=propulsion-resistance
       const braking=Math.min(decel*surface*rival.brakeEfficiency,traction)+resistance
-      rival.nextSpeed=clock<rival.reaction?0:Math.max(0,speed+clamp(desired-speed,-braking*dt,acceleration*dt))
+      const lift=this.setup.rivalEngine&&desired===freePace&&desired<speed&&desired>0
+      const targetChange=(desired-speed)*(lift?Math.min(1,dt/0.28):1)
+      rival.nextSpeed=clock<rival.reaction?0:Math.max(0,speed+clamp(targetChange,-braking*dt,acceleration*dt))
       rival.normal=normal;rival.lateral=lateral+laneAccel;rival.laneAccel=laneAccel
       rival.acceleration=dt>0?(rival.nextSpeed-speed)/dt:0
       rival.travelSpeed=(speed+rival.nextSpeed)*0.5
       rival.brakeForce=car.mass*Math.max(0,-rival.acceleration-resistance)
       rival.tractionForce=rival.nextSpeed>0?car.mass*clamp(rival.acceleration+resistance,0,propulsion):0
       opponentLoads(this,rival,dt,reserveLong,rolling,grade)
-      rival.braking=rival.brakeDemand>car.mass*0.5
       rival.nextHeading=Math.atan2(rival.sideSpeed,Math.max(12,rival.nextSpeed))
       rival.yawRate=rival.road.curve*rival.travelSpeed/rival.scale+(dt>0?(rival.nextHeading-previousHeading)/dt:0)
       const moved=side+rival.sideSpeed*dt

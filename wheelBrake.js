@@ -3,6 +3,9 @@ import {mergeGeometries,mergeVertices} from 'three/addons/utils/BufferGeometryUt
 import {bellFinish,caliperFinish,ventFinish} from './wheelSurface.js'
 
 const tau=2*Math.PI
+const drillGroups=28,drillRows=4,boreRadius=.0035
+const drillRadius=(rotor,row)=>rotor-.011-row*rotor*.115
+const drillPhase=row=>row*.18*tau/drillGroups
 
 export function brakeBell(axle,side,plane,face,hat,disc,formula=false){
   const parts=[],neck=Math.min(formula?0.041:0.051,hat-0.021)
@@ -68,6 +71,63 @@ function arcSection(inner,outer,angle,sweep,depth,bevel,center=0.182){
   shape.closePath()
   const geometry=new T.ExtrudeGeometry(shape,{depth,bevelSize:bevel,bevelThickness:bevel,bevelSegments:1,curveSegments:Math.max(2,Math.ceil(sweep*5))})
   return geometry.rotateY(Math.PI/2).rotateX(Math.PI/2)
+}
+
+function bugattiLetters(){
+  const shapes=[]
+  function outline(offset,points,holes=[]){
+    const path=edges=>edges.map(([level,reach])=>new T.Vector2(level+offset,reach))
+    const shape=new T.Shape(path(points))
+    for(const ring of holes)shape.holes.push(new T.Path(path(ring)))
+    shapes.push(shape)
+  }
+  outline(-46,[[0,8],[7,8],[10,6],[10,2],[8,0],[10,-2],[10,-6],[7,-8],[0,-8]],
+    [[[3,5],[6,5],[7,4],[7,2],[6,1],[3,1]],[[3,-5],[6,-5],[7,-4],[7,-2],[6,-1],[3,-1]]])
+  outline(-32,[[0,8],[3,8],[3,-4],[4,-5],[6,-5],[7,-4],[7,8],[10,8],[10,-5],[7,-8],[3,-8],[0,-5]])
+  outline(-18,[[10,4],[7,4],[6,5],[4,5],[3,4],[3,-4],[4,-5],[6,-5],[7,-4],[7,-1],[5,-1],[5,1],[10,1],[10,-5],[7,-8],[3,-8],[0,-5],[0,5],[3,8],[7,8],[10,5]])
+  outline(-4,[[0,-8],[4,8],[8,8],[12,-8],[9,-8],[8,-4],[4,-4],[3,-8]],[[[4.6,-1],[6,5],[7.4,-1]]])
+  for(const origin of [11,25])outline(origin,[[0,8],[11,8],[11,5],[7,5],[7,-8],[4,-8],[4,5],[0,5]])
+  outline(41,[[0,8],[3,8],[3,-8],[0,-8]])
+  return curvedLetters(shapes)
+}
+
+function castLettering(){
+  const shapes=[]
+  function stroke(points){
+    const shape=new T.Shape(points.map(point=>new T.Vector2(...point)))
+    shapes.push(shape)
+    return shape
+  }
+  function bowl(center,stem=false){
+    const circle=radius=>Array.from({length:16},(_,index)=>new T.Vector2(center+radius*Math.cos(index*tau/16),radius*Math.sin(index*tau/16)))
+    const ring=new T.Shape(circle(7.25))
+    ring.holes.push(new T.Path(circle(3.35)))
+    shapes.push(ring)
+    if(stem)stroke([[center-7.25,0],[center-7.25,10],[center-6,11.35],[center-3.4,11.35],[center-3.4,0]])
+  }
+  bowl(-46,true)
+  stroke([[-36,-7],[-36,1],[-35,4],[-33,6.3],[-30,7.2],[-26,7.2],[-26,3.5],[-30,3.5],[-32,1.5],[-32,-7]])
+  const eye=new T.Shape()
+  eye.absarc(-17,0,7.25,0.72,tau-0.72)
+  eye.absarc(-17,0,3.35,-0.72,0.72,true)
+  shapes.push(eye)
+  stroke([[-11.55,4.8],[-9.9,1],[-9.9,-1.1],[-18.7,-1.1],[-18.7,1.25],[-13.7,1.25],[-14.5,2.25]])
+  stroke([[-7,-7],[-7,2],[-6,5],[-3,7],[0,7],[3.5,5.4],[7,7],[10,7],[13,5],[14,2],[14,-7],[10,-7],[10,1.6],[8.8,3.2],[6.8,3.2],[5.5,1.6],[5.5,-7],[1.5,-7],[1.5,1.6],[0,3.2],[-1.7,3.2],[-3,1.6],[-3,-7]])
+  bowl(24,true)
+  bowl(41)
+  return curvedLetters(shapes)
+}
+
+function curvedLetters(shapes){
+  const letters=new T.ShapeGeometry(shapes,8)
+  const position=letters.attributes.position
+  for(let index=0;index<position.count;index++){
+    const level=(position.getX(index)+2.5)*0.00114
+    const reach=position.getY(index)*0.00114
+    position.setXYZ(index,0,level,reach-0.008-2.4*level*level)
+  }
+  letters.computeVertexNormals()
+  return letters
 }
 
 function caliperBridge(angle,sweep,halfWidth){
@@ -174,15 +234,53 @@ export function formulaCaliper(pivot,side,front,plane,body,lining,metal,disc){
   pivot.userData.brakeFit.pistons=6
 }
 
+const drilledFaces=new WeakMap()
+
 function machinedFace(axle,side,plane,shell,rotor,hat,steel,thickness,slots,dimpled,inside=false){
+  const through=!slots&&!dimpled
+  steel.userData.cavity={value:new T.Vector4(side,plane,through?shell:dimpled?0.0028:0.0016,through?thickness:inside?-thickness:0)}
+  const vehicle=through&&axle.parent?.parent
+  if(!vehicle){
+    for(const geometry of faceGeometry(side,plane,shell,rotor,hat,thickness,slots,dimpled,inside))axle.add(new T.Mesh(geometry,steel))
+    return
+  }
+  let templates=drilledFaces.get(vehicle)
+  if(!templates){
+    templates=new Map()
+    drilledFaces.set(vehicle,templates)
+    queueMicrotask(()=>drilledFaces.delete(vehicle))
+  }
+  const key=[rotor,hat,shell,thickness].join(':')
+  if(!templates.has(key))templates.set(key,faceGeometry(1,thickness/2,shell,rotor,hat,thickness,0,false,false))
+  for(const template of templates.get(key)){
+    const face=new T.Mesh(template.clone(),steel)
+    face.position.x=side*(plane-thickness/2)
+    axle.add(face)
+  }
+}
+
+function faceGeometry(side,plane,shell,rotor,hat,thickness,slots,dimpled,inside){
+  const through=!slots&&!dimpled
+  const outward=inside?-side:side
   const circle=(radius,count,up=0,south=0)=>Array.from({length:count},(_,index)=>{
     const angle=index*tau/count
     return new T.Vector2(up+Math.sin(angle)*radius,south+Math.cos(angle)*radius)
   })
   const perimeter=circle(rotor-0.001,96),openings=[circle(hat,96)]
+  const channels=[openings[0]]
   const bevels={positions:[],indices:[]},walls={positions:[],indices:[]}
   function join(points,outer,inner,front,back){
     const add=(ring,index,depth)=>points.positions.push(side*(inside?plane-thickness+depth:plane-depth),ring[index].x,ring[index].y)
+    if(through){
+      const start=points.positions.length/3
+      for(let edge=0;edge<outer.length;edge++){
+        add(outer,edge,front);add(inner,edge,back)
+        const current=start+edge*2,next=start+(edge+1)%outer.length*2
+        if(edge%2)points.indices.push(current,next,next+1,current,next+1,current+1)
+        else points.indices.push(current,next,current+1,next,next+1,current+1)
+      }
+      return
+    }
     for(let edge=0;edge<outer.length;edge++){
       const next=(edge+1)%outer.length
       const start=points.positions.length/3
@@ -198,7 +296,7 @@ function machinedFace(axle,side,plane,shell,rotor,hat,steel,thickness,slots,dimp
   if(slots){
     const depth=0.0016,reach=rotor*0.77,span=rotor*0.172
     for(let slot=0;slot<slots;slot++){
-      const angle=(slot+(inside?0.5:0))*tau/slots,tilt=angle+0.37*side
+      const angle=(slot+(inside?0.5:0))*tau/slots,tilt=angle+0.37
       const center=new T.Vector2(reach*Math.cos(angle),reach*Math.sin(angle))
       const outline=width=>Array.from({length:10},(_,index)=>{
         const phase=(index%5)*Math.PI/4-Math.PI/2,sign=index<5?1:-1
@@ -210,30 +308,46 @@ function machinedFace(axle,side,plane,shell,rotor,hat,steel,thickness,slots,dimp
       join(walls,floor,floor,0.0006,depth)
       closeFloor(floor,depth)
     }
-  }else for(let set=0;set<28;set++)for(let hole=0;hole<4;hole++){
-    const angle=(set+hole*0.18*side)*tau/28,distance=rotor-0.011-hole*rotor*0.115
+  }else for(let set=0;set<drillGroups;set++)for(let hole=0;hole<drillRows;hole++){
+    const angle=set*tau/drillGroups+drillPhase(hole),distance=drillRadius(rotor,hole)
     const up=Math.sin(angle)*distance,south=Math.cos(angle)*distance
-    const edge=circle(0.0042,8,up,south),bore=circle(0.0035,8,up,south)
+    const edge=circle(0.0042,8,up,south),bore=circle(boreRadius,8,up,south)
     openings.push(edge)
     join(bevels,edge,bore,0,0.0007)
     if(dimpled){
       const floor=circle(0.0012,8,up,south)
       join(walls,bore,floor,0.0007,0.0028)
       closeFloor(floor,0.0028)
-    }else join(walls,bore,bore,0.0007,shell)
+    }else{
+      channels.push(bore)
+      join(walls,bore,bore,0.0007,shell)
+    }
   }
-  const points=[...perimeter,...openings.flat()]
-  const start=bevels.positions.length/3
-  for(const point of points)bevels.positions.push(side*(inside?plane-thickness:plane),point.x,point.y)
-  for(const triangle of T.ShapeUtils.triangulateShape(perimeter,openings))for(const index of triangle)bevels.indices.push(start+index)
-  const through=!slots&&!dimpled
-  steel.userData.cavity={value:new T.Vector4(side,plane,through?shell:dimpled?0.0028:0.0016,through?thickness:inside?-thickness:0)}
-  for(const {positions,indices} of [bevels,walls]){
+  if(slots?outward<0:outward>0){
+    bevels.indices.reverse();walls.indices.reverse()
+  }
+  function surface(mesh,rim,holes,offset,direction){
+    const start=mesh.positions.length/3
+    for(const point of [...rim,...holes.flat()])mesh.positions.push(side*offset,point.x,point.y)
+    for(const triangle of T.ShapeUtils.triangulateShape(rim,holes)){
+      if(direction<0)triangle.reverse()
+      for(const index of triangle)mesh.indices.push(start+index)
+    }
+  }
+  surface(bevels,perimeter,openings,inside?plane-thickness:plane,outward)
+  if(through)surface(walls,circle(rotor,96),channels,plane-shell,-side)
+  return [bevels,walls].map(({positions,indices})=>{
+    if(through){
+      const count=positions.length/3,center=side*(2*plane-thickness)
+      for(let index=0;index<count*3;index+=3)positions.push(center-positions[index],positions[index+1],positions[index+2])
+      for(let index=indices.length-1;index>=0;index--)indices.push(count+indices[index])
+    }
     const geometry=new T.BufferGeometry()
     geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
     geometry.setIndex(indices)
-    geometry.computeVertexNormals();axle.add(new T.Mesh(geometry,steel))
-  }
+    geometry.computeVertexNormals()
+    return geometry
+  })
 }
 
 function carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark,profile){
@@ -283,22 +397,42 @@ function carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark,profile){
 
 function ventilation(axle,steel,side,plane,rotor,thickness,shell,drilled,slotted,dimpled){
   const curved=slotted||dimpled||drilled
-  const count=drilled?56:slotted?48:dimpled?50:rotor>=0.16?44:36
+  const count=drilled?2*drillGroups:slotted?48:dimpled?50:rotor>=0.16?44:36
   const pitch=tau/count,outer=rotor-0.00075,inner=rotor*0.54
-  const width=Math.min(0.0044,inner*pitch*0.33)
-  const sections=drilled?3:curved?2:1
+  let width=Math.min(0.0044,inner*pitch*0.33)
+  const sections=curved?2:1
+  const path=[]
+  for(let row=0;row<=sections;row++){
+    const blend=row/sections
+    const radius=drilled&&row===1?drillRadius(rotor,2):inner+(outer-inner)*blend
+    const sweep=drilled?drillPhase((drillRadius(rotor,0)-radius)/(rotor*.115)):curved?0.21*(1-blend**1.6):0
+    path.push({radius,sweep})
+  }
+  if(drilled)for(let step=1;step<=sections;step++){
+    const point=path[step-1],adjacent=path[step]
+    const turn=adjacent.sweep-point.sweep
+    const radial=adjacent.radius*Math.cos(turn)-point.radius,tangent=adjacent.radius*Math.sin(turn)
+    const squared=radial**2+tangent**2
+    for(let row=0;row<drillRows;row++)for(const direction of [-1,1]){
+      const phase=drillPhase(row)+direction*pitch/2-point.sweep,radius=drillRadius(rotor,row)
+      const across=radius*Math.sin(phase),along=radius*Math.cos(phase)-point.radius
+      const fraction=Math.max(0,Math.min(1,(along*radial+across*tangent)/squared))
+      const clearance=Math.hypot(along-fraction*radial,across-fraction*tangent)-boreRadius
+      width=Math.min(width,2*(clearance-0.0001))
+    }
+  }
   const vertices=[],indices=[]
   function quad(first,second,third,fourth){
     indices.push(first,second,third,third,fourth,first)
   }
   for(let blade=0;blade<count;blade++){
     for(let row=0;row<=sections;row++){
-      const blend=row/sections,radius=inner+(outer-inner)*blend
-      const sweep=drilled?0.36*pitch*(rotor-0.011-radius)/(rotor*0.115):curved?0.21*(1-blend**1.6):0
-      const angle=(blade+0.5)*pitch+side*sweep
+      const {radius,sweep}=path[row]
+      const angle=(blade+0.5)*pitch+sweep
+      const halfSpan=width/(2*radius)
       const start=vertices.length/3
       for(const direction of [-1,1]){
-        const phase=angle+direction*width/(2*radius)
+        const phase=angle+direction*halfSpan
         const up=radius*Math.sin(phase),south=radius*Math.cos(phase)
         vertices.push(side*(plane-shell),up,south,side*(plane-thickness+shell),up,south)
       }
@@ -311,6 +445,7 @@ function ventilation(axle,steel,side,plane,rotor,thickness,shell,drilled,slotted
     vertices.push(...vertices.slice(-12))
     quad(mouth,mouth+1,mouth+3,mouth+2)
   }
+  if(side>0)indices.reverse()
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
   geometry.setIndex(indices)
@@ -319,10 +454,10 @@ function ventilation(axle,steel,side,plane,rotor,thickness,shell,drilled,slotted
   return {count,inner,outer,width,sections,curved,drilled}
 }
 
-export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,drilled,dimpled=false,pairedSlots=0,steel,silver,black,accent,dark,profile}){
+export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,drilled,dimpled=false,pairedSlots=0,castBridge=false,steel,silver,black,accent,dark,profile}){
   const plane=face-(rotor<0.14?0.089:0.085),hat=rotor*0.47
   if(carbonVents){
-    pivot.userData.brakeFit.vents=carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark,profile)
+    pivot.userData.brakeFit.vents=carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark.clone(),profile)
   }else if(vented){
     const shell=thickness*0.285
     const outer=[[rotor-0.001,plane],[rotor,plane-0.001],[rotor,plane-shell]]
@@ -331,16 +466,17 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
       machinedFace(axle,side,plane,shell,rotor,hat,steel,thickness,slots,dimpled)
       pivot.userData.brakeFit.machining={plane,shell,slotted:slots>0,dimpled,pairedSlots}
     }else outer.unshift([hat,plane])
-    const innerRadius=drilled&&!competition&&!dimpled?rotor-0.005:hat
-    profile(steel,[...outer,[innerRadius,plane-shell]])
-    if(innerRadius>hat)profile(steel,[[hat,plane-thickness+shell],[innerRadius,plane-thickness+shell]])
-    const inner=[[innerRadius,plane-thickness+shell],[rotor,plane-thickness+shell]]
-    if(pairedSlots){
-      machinedFace(axle,side,plane,shell,rotor,hat,steel,thickness,slots,false,true)
+    const through=drilled&&!slots&&!dimpled
+    if(!through)outer.push([hat,plane-shell])
+    profile(steel,outer)
+    const inner=through?[]:[[hat,plane-thickness+shell]]
+    inner.push([rotor,plane-thickness+shell])
+    if(pairedSlots||through){
+      if(pairedSlots)machinedFace(axle,side,plane,shell,rotor,hat,steel,thickness,slots,false,true)
       inner.push([rotor,plane-thickness+0.001],[rotor-0.001,plane-thickness])
     }else inner.push([rotor,plane-thickness],[hat,plane-thickness])
     profile(steel,inner)
-    const vanes=ventilation(axle,steel,side,plane,rotor,thickness,shell,innerRadius>hat,slots>0,dimpled)
+    const vanes=ventilation(axle,steel,side,plane,rotor,thickness,shell,through,slots>0,dimpled)
     pivot.userData.brakeFit.vanes=vanes
     profile(dark,[[vanes.inner,plane-shell],[vanes.inner,plane-thickness+shell]])
   }else profile(steel,[[hat,plane],[rotor-0.001,plane],[rotor,plane-0.001],[rotor,plane-thickness],[hat,plane-thickness]])
@@ -358,7 +494,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   const boltLevel=compact?0.069:longBody?0.11:0.102
   const span=covers===5?0.078:covers===4?0.073:covers===3?0.066:0.054
   const bossRadius=covers?Math.min(0.024,0.087/covers):0
-  const layout=new T.Vector4(covers,span,bossRadius,boltLevel)
+  const layout=new T.Vector4(castBridge?0:covers,span,bossRadius,boltLevel)
   caliperFinish(accent,steel,rotor,side*(plane-thickness/2),thickness,layout)
   const outline=new T.Shape()
   if(compact){
@@ -421,16 +557,24 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
     const level=covers===1?0:span*(2*index/(covers-1)-1)
     const reach=-0.003-2.3*level**2
     const rings=[[0,0.0022],[0.51,0.0022],[0.58,0.003],[0.72,0.003],[0.77,0.0024],[0.8,0.001],[0.92,0.001],[1,-0.001],[1,-0.006]]
-    const cover=new T.LatheGeometry(rings.map(([ratio,depth])=>new T.Vector2(ratio*bossRadius,depth)),24)
+    const cover=new T.LatheGeometry(rings.reverse().map(([ratio,depth])=>new T.Vector2(ratio*bossRadius,depth)),24)
     cover.rotateZ(-Math.PI/2)
     fixed(cover.clone().rotateZ(Math.PI),accent,-thickness-0.03375,level,reach)
-    fixed(cover,accent,0.03375,level,reach)
     const recess=new T.TorusGeometry(0.83*bossRadius,0.00058,5,24)
     recess.rotateY(Math.PI/2)
     fixed(recess.clone(),dark,-thickness-0.03455,level,reach)
-    fixed(recess,dark,0.03455,level,reach)
+    if(!castBridge){
+      fixed(cover,accent,0.03375,level,reach)
+      fixed(recess,dark,0.03455,level,reach)
+    }
   }
-  if(compact){
+  let letters
+  if(castBridge){
+    const bridge=arcSection(0.154,0.194,0,0.91,0.005,0.0035)
+    fixed(bridge,accent,0.032,0,0)
+    letters=castBridge==='bugatti'?bugattiLetters():castLettering()
+    fixed(letters,accent,0.04072,0,0)
+  }else if(compact){
     const spring=[[-0.059,-0.022],[-0.056,-0.011],[-0.049,0.004],[-0.032,0.004],[0,-0.011],[0.032,0.004],[0.049,0.004],[0.056,-0.011],[0.059,-0.022]]
     const curve=new T.CatmullRomCurve3(spring.map(([level,reach])=>new T.Vector3(Math.abs(level)>0.058?-0.004:0,level,reach)))
     fixed(new T.TubeGeometry(curve,32,0.0017,6),silver,0.036,0,0)
@@ -455,6 +599,18 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   }
   const clearance=barrel-rotor-0.003
   for(const [material,parts] of groups){
+    if(letters&&material===accent){
+      material.vertexColors=true
+      const bugatti=castBridge==='bugatti'
+      const pigment=bugatti?material.color.clone():new T.Color(1,1,1)
+      if(bugatti)material.color.setHex(0xffffff)
+      for(const part of parts){
+        const colors=new Uint8Array(part.attributes.position.count*3)
+        const tone=part===letters?(bugatti?[194,201,212]:[250,8,6]):pigment.toArray().map(channel=>Math.round(channel*255))
+        for(let offset=0;offset<colors.length;offset+=3)colors.set(tone,offset)
+        part.setAttribute('color',new T.BufferAttribute(colors,3,true))
+      }
+    }
     const geometry=mergeGeometries(parts),position=geometry.attributes.position
     let changed=false
     for(let index=0;index<position.count;index++){

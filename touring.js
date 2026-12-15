@@ -226,6 +226,5 @@ export function touring(config){
     for(const across of [0.103,0.283])block(grate,face(1,side*across,0.213,-0.073),[0.017,0.168,0.253]).rotation.x=-0.188
   }
   const plate=(along,ratio)=>[(along-0.5)*0.489,0.515+ratio*0.127,tail+0.03-0.025*ratio]
-  grid(black,23,8,plate);border(grate,0.007,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,grate,0.007)
 }

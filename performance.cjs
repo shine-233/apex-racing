@@ -43,6 +43,296 @@ function measure(car,wet=false,frequency=120){
 }
 
 const targets=[{id:33,reference:[3.2,10.6,29,296]},{id:34,reference:[3.4,10.4,32.5,325]}]
+function checkRatedPower(car,curve,torque){
+  assert.equal(Math.max(...curve.map(point=>point[1])),torque)
+  for(let index=1;index<curve.length;index++){
+    const [start,low]=curve[index-1],[end,high]=curve[index]
+    const slope=(high-low)/(end-start)
+    const peak=slope<0?Math.min(end,Math.max(start,(start-low/slope)/2)):end
+    const watts=peak*(low+(peak-start)*slope)*Math.PI/30
+    assert(watts<=(car.hp+0.2)*735.5,`${car.name} exceeds rated power at ${peak} rpm`)
+  }
+}
+
+if(process.argv.includes('--sport-sv')){
+  const sport=cars[54]
+  const {torque,gears,turbo}=new Drive(path,sport,{}).setup
+  assert.equal(sport.name,'Sport SV')
+  assert.equal(gears.length,8)
+  assert(turbo&&sport.drive==='AWD'&&sport.rpm>7000)
+  checkRatedPower(sport,torque,750)
+  assert.equal(torque.find(([rpm])=>rpm===1800)[1],750)
+  const peak=torque.find(([rpm])=>rpm===7000)[1]*7000*Math.PI/30
+  assert(Math.abs(peak/735.5-sport.hp)<0.2)
+  const trials=[60,120,240].map(frequency=>measure(sport,false,frequency))
+  for(const trial of trials){
+    assert(trial[0]>3.1&&trial[0]<4.5&&trial[3]>270)
+    assert(Math.abs(trial[0]-trials[2][0])<0.12)
+  }
+  const wet=measure(sport,true)
+  assert(wet[0]>trials[1][0]&&wet[2]>trials[1][2])
+  process.exit()
+}
+
+if(process.argv.includes('--huayra')){
+  const huayra=cars[30]
+  assert.equal(huayra.name,'Huayra BC')
+  assert.equal(huayra.mass,1218)
+  assert.equal(huayra.hp,764)
+  for(const frequency of [60,120,240]){
+    drivenWheelSpeed(huayra.id,frequency)
+    const sim=new Drive(path,huayra,{stability:true})
+    const {gears,torque,efficiency,axleDiff}=sim.setup
+    checkRatedPower(huayra,torque,1000)
+    assert.equal(gears.length,7)
+    assert(axleDiff.active&&axleDiff.front===0&&axleDiff.rear>axleDiff.coast)
+    sim.gear=3
+    sim.manualHold=10
+    const redline=gears[2]*huayra.limit/3.6
+    for(const rpm of [4000,6200]){
+      sim.speed=redline*rpm/huayra.rpm
+      let force=0
+      for(let frame=0;frame<frequency*4;frame++)force=powertrain(sim,1/frequency,1,false)
+      assert.equal(sim.gear,3)
+      assert(Math.abs(sim.rev*huayra.rpm-rpm)<0.1)
+      if(rpm===4000)assert(Math.abs(force*redline*30/(Math.PI*huayra.rpm*efficiency)-1000)<0.1)
+      else assert(Math.abs(force*sim.speed/(efficiency*735.5)-764)<0.1)
+    }
+    const [first,second,,peak]=measure(huayra,false,frequency)
+    assert(first<4&&second<9&&peak>350&&peak<=370)
+  }
+  process.exit()
+}
+
+if(process.argv.includes('--jesko')){
+  const jesko=cars[26]
+  assert.equal(jesko.name,'Jesko Absolut')
+  assert.equal(jesko.mass,1390)
+  assert.equal(jesko.rpm,8500)
+  assert.equal(jesko.hp,Math.round(1600*745.7/735.5))
+  const runs=[]
+  for(const frequency of [60,120,240]){
+    const dt=1/frequency,sim=new Drive(path,jesko,{stability:true,assist:false})
+    const {gears,torque,efficiency,dragArea,steeringRatio}=sim.setup
+    checkRatedPower(jesko,torque,1500)
+    assert.equal(gears.length,9)
+    assert.equal(dragArea,0.278*1.88)
+    const turnCentre=Math.sqrt(((11-0.265)/2)**2-jesko.base**2)-jesko.wheels[0][0]/2
+    assert(Math.abs(steeringRatio*Math.atan(jesko.base/turnCentre)-2.9*Math.PI)<1e-8)
+    drivenWheelSpeed(jesko.id,frequency)
+    for(const [speed,expected] of [[85,1],[130,2],[168,3],[210,4],[255,5],[300,6],[350,7],[400,8],[450,9]]){
+      const kick=new Drive(path,jesko,{})
+      Object.assign(kick,{gear:9,speed:speed/3.6,rev:speed/(gears[8]*jesko.limit),boost:1})
+      powertrain(kick,dt,1,false)
+      assert.equal(kick.gear,expected,`Jesko kickdown at ${speed} km/h`)
+      assert.equal(kick.shift,expected===9?0:kick.setup.shiftTime)
+      for(let frame=0;frame<frequency;frame++){
+        powertrain(kick,dt,1,false)
+        assert(kick.rev<=1&&kick.gear===expected)
+      }
+    }
+    const manual=new Drive(path,jesko,{})
+    Object.assign(manual,{gear:9,speed:130/3.6,rev:130/(gears[8]*jesko.limit)})
+    powertrain(manual,dt,1,false,-1)
+    assert.equal(manual.gear,8)
+    for(let frame=0;frame<2*frequency;frame++)powertrain(manual,dt,1,false)
+    assert.equal(manual.gear,8)
+    for(let frame=0;frame<frequency;frame++)powertrain(manual,dt,1,false)
+    assert.equal(manual.gear,2)
+    const spinning=new Drive(path,jesko,{})
+    Object.assign(spinning,{gear:9,speed:130/3.6})
+    for(const wheel of spinning.wheels)if(!wheel.front)Object.assign(wheel,{hubSpeed:spinning.speed,rimSpeed:spinning.speed+7,overspeed:7})
+    powertrain(spinning,dt,1,false)
+    assert.equal(spinning.gear,3)
+    for(const speed of [125,250,350,480,500]){
+      sim.speed=speed/3.6
+      contactPatch(sim,dt,point(0),0,0,false)
+      assert(Math.abs(sim.downforce/9.81-Math.min(150,40*(speed/250)**2))<1e-7)
+    }
+    sim.gear=4
+    sim.manualHold=10
+    for(const rpm of [5100,7800]){
+      const redline=gears[3]*jesko.limit/3.6
+      sim.speed=redline*rpm/jesko.rpm
+      let force=0
+      for(let frame=0;frame<frequency*4;frame++)force=powertrain(sim,dt,1,false)
+      assert.equal(sim.gear,4)
+      assert(Math.abs(sim.rev*jesko.rpm-rpm)<0.1)
+      if(rpm===5100)assert(Math.abs(force*redline*30/(Math.PI*jesko.rpm*efficiency)-1500)<0.1)
+      else assert(Math.abs(force*sim.speed/(efficiency*745.7)-1600)<0.1)
+    }
+    const sprint=new Drive(path,jesko,{stability:true,assist:false})
+    let accelerating=0,stopping=0
+    while(sprint.speed*3.6<400&&accelerating<30){sprint.tick(dt,full);accelerating+=dt}
+    assert(sprint.speed*3.6>=400&&sprint.gear===8)
+    while(sprint.speed>0&&stopping<15){sprint.tick(dt,braking);stopping+=dt}
+    assert(sprint.speed===0&&sprint.gear===1&&sprint.valid)
+    runs.push([accelerating,stopping])
+    console.log(`Jesko Absolut ${frequency} Hz | 0–400 ${accelerating.toFixed(3)} s, 400–0 ${stopping.toFixed(3)} s`)
+  }
+  for(const [index,value] of runs[0].entries())assert(Math.abs(value-runs[2][index])<0.12)
+  const results=measure(jesko)
+  assert(results[3]>475&&results[3]<=480)
+  process.exit()
+}
+
+if(process.argv.includes('--senna')){
+  const senna=cars[25]
+  assert.equal(senna.name,'Senna')
+  assert.equal(senna.mass,Math.round(3030*0.45359237))
+  for(const frequency of [60,120,240]){
+    const dt=1/frequency,sim=new Drive(path,senna,{stability:true,assist:false})
+    const {gears,torque,efficiency}=sim.setup
+    const aero=new Drive(path,senna,{race:true,damage:true}),rival=aero.rivals[0]
+    aero.rivals.length=1
+    aero.traffic=[rival,aero.player]
+    aero.limits.fill(140)
+    aero.clock=1
+    Object.assign(rival,{target:0,plan:60})
+    for(const speed of [125,200,250,282.5,315,330]){
+      const trim=Math.min(1,Math.max(0,(speed-250)/65))
+      for(let frame=0;frame<frequency;frame++){
+        Object.assign(rival,{distance:450,speed:speed/3.6,side:0})
+        aero.updateOpponents(dt)
+        aero.speed=speed/3.6
+        contactPatch(aero,dt,point(0),0,0,false)
+      }
+      const load=800*9.81*Math.min(1,(speed/250)**2)*(1-0.185*trim)
+      for(const driver of [aero,rival]){
+        assert(Math.abs(driver.trim-trim)<1e-7)
+        assert(Math.abs(driver.downforce-load)<1e-6)
+        assert(Math.abs(driver.frontAero-load*0.415)<1e-6)
+      }
+    }
+    aero.steer=0.08
+    for(let frame=0;frame<frequency/4;frame++)contactPatch(aero,dt,point(0),0,0,false)
+    assert.equal(aero.trim,0)
+    assert(Math.abs(aero.downforce-800*9.81)<1e-6)
+    Object.assign(aero.damage,{front:0.4,rear:0.7})
+    contactPatch(aero,dt,point(0),0,0,false)
+    assert(Math.abs(aero.frontAero-800*9.81*0.415*(1-0.57*0.4))<1e-6)
+    assert(Math.abs(aero.downforce-aero.frontAero-800*9.81*0.585*(1-0.62*0.7))<1e-6)
+    checkRatedPower(senna,torque,800)
+    assert.equal(gears.length,7)
+    sim.gear=3
+    sim.manualHold=10
+    for(const rpm of [5500,7250]){
+      const redline=gears[2]*senna.limit/3.6
+      sim.speed=redline*rpm/senna.rpm
+      let force=0
+      for(let frame=0;frame<frequency*4;frame++)force=powertrain(sim,dt,1,false)
+      assert.equal(sim.gear,3)
+      assert(Math.abs(sim.rev*senna.rpm-rpm)<0.1)
+      if(rpm===5500)assert(Math.abs(force*redline*30/(Math.PI*senna.rpm*efficiency)-590*1.355818)<0.4)
+      else assert(Math.abs(force*sim.speed/(efficiency*745.7)-789)<0.2)
+    }
+    const stop=new Drive(path,senna,{stability:true,assist:false})
+    const startSpeed=70*0.44704
+    for(let frame=0;frame<frequency*8&&stop.speed<startSpeed;frame++)stop.tick(dt,full)
+    assert(stop.speed>=startSpeed)
+    stop.speed=startSpeed
+    const start=stop.progress
+    let wing=0
+    for(let frame=0;frame<frequency*8&&stop.speed>0;frame++){
+      stop.tick(dt,braking)
+      wing=Math.max(wing,stop.airbrake)
+    }
+    assert.equal(stop.speed,0)
+    assert.equal(wing,1)
+    assert.equal(stop.airbrake,0)
+    const distance=stop.progress-start
+    assert(Math.abs(distance-136*0.3048)<0.9)
+    console.log(`Senna ${frequency} Hz | 70 mph to rest ${distance.toFixed(2)} m`)
+    const [first,second,,peak]=measure(senna,false,frequency)
+    assert(Math.abs(first-2.8)<0.2&&Math.abs(second-6.8)<0.3&&Math.abs(peak-335)<3)
+  }
+  process.exit()
+}
+
+const raceEngines=[
+  [12,6500,542,8000],[13,3200,644,6200],[14,6900,416,8000],
+  [15,6800,489,8800],[16,5400,624,6800],[17,4250,700,6800],[18,5500,710,7250],
+  [19,6500,562,8000],[20,5000,638,6500],[21,6100,554,7800],[22,5800,593,7200]
+]
+for(const [id,peakRpm,torque,powerRpm] of raceEngines){
+  const car=cars[id],sim=new Drive(path,car,{stability:false})
+  const {gears,efficiency,torque:curve}=sim.setup
+  assert.equal(car.type,id<15?'C':'G')
+  assert.equal(gears.length,id<14?4:id===14?5:6)
+  checkRatedPower(car,curve,torque)
+  if(id===20)assert.equal(car.mass,1285)
+  const [left,right]=sim.wheels.slice(2)
+  const {driveSplit}=runtime.exports
+  left.hubSpeed=11;right.hubSpeed=13
+  assert.equal(driveSplit(sim.setup,left,right),0.5)
+  left.overspeed=5
+  const share=driveSplit(sim.setup,left,right)
+  assert(share<0.5&&share>=(id<15?0.29:0.225))
+  assert(Math.abs(share+driveSplit(sim.setup,right,left)-1)<1e-10)
+  assert.equal(driveSplit(sim.setup,left,right,true),0.5)
+  left.overspeed=0
+  for(const frequency of [60,120,240]){
+    drivenWheelSpeed(id,frequency)
+    const redline=gears[2]*car.limit/3.6
+    sim.gear=3
+    sim.manualHold=12
+    for(const rpm of [car.rpm*0.35,peakRpm,powerRpm]){
+      sim.speed=rpm*redline/car.rpm
+      let force=0
+      for(let frame=0;frame<frequency*4;frame++)force=powertrain(sim,1/frequency,1,false)
+      assert.equal(sim.gear,3)
+      assert(Math.abs(sim.rev*car.rpm-rpm)<0.1)
+      if(rpm===peakRpm)assert(Math.abs(force*redline*30/(Math.PI*car.rpm*efficiency)-torque)<0.2,car.name)
+      else if(rpm===powerRpm)assert(Math.abs(force*sim.speed/(efficiency*735.5)-car.hp)<0.2,car.name)
+      else assert(force>0&&force*sim.speed<car.hp*735.5*0.5,car.name)
+    }
+  }
+  if(process.argv.includes(id<15?'--classic-engines':'--gt-engines')){
+    const results=measure(car)
+    assert(results[3]/car.limit>0.956&&results[3]/car.limit<1.005,car.name)
+    if(id===14)assert(results[0]<4&&Math.abs(results[3]-198*1.609344)<2)
+  }
+}
+if(process.argv.includes('--gt-engines')||process.argv.includes('--classic-engines'))process.exit()
+
+if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally)-circuits$/.test(option))){
+  const category=process.argv.includes('--classic-circuits')?'C':'G'
+  const fleets={historic:[3,5,11],sports:[27,31,33,34,36,38,39,60,61],hyper:[25,26,30],road:[37,44,45,46,52,53,54,55,56,57],rally:[41,42,43]}
+  const fleetIds=fleets[Object.keys(fleets).find(group=>process.argv.includes(`--${group}-circuits`))]
+  const fleet=fleetIds?fleetIds.map(index=>cars[index]):cars.filter(model=>model.type===category)
+  for(const [id,wet] of [['IT',false],['BE',true]]){
+    const circuit=route(tracks.find(track=>track.id===id))
+    for(const car of fleet){
+      const sim=new Drive(circuit,car,{race:true,wet,stability:true})
+      const rival=sim.rivals[0],dt=1/60
+      sim.rivals.length=1
+      sim.traffic=[rival,sim.player]
+      let peakSpeed=0,peakBrake=0,up=0,down=0,priorGear=1
+      for(let frame=0;frame<60*900&&!rival.finished;frame++){
+        sim.clock+=dt
+        sim.updateOpponents(dt)
+        assert(Number.isFinite(rival.speed+rival.distance+rival.rev+rival.boost+rival.shift))
+        assert(rival.rev>=0&&rival.rev<=1&&rival.gear>=1&&rival.gear<=sim.setup.gears.length)
+        up+=Number(rival.gear>priorGear)
+        down+=Number(rival.gear<priorGear)
+        priorGear=rival.gear
+        peakSpeed=Math.max(peakSpeed,rival.speed*3.6)
+        for(const wheel of rival.wheels)peakBrake=Math.max(peakBrake,wheel.brakeTemp)
+      }
+      const minimumTemp=wet&&car.type==='F'?90:100
+      const minimumPace=car.type==='B'&&wet?0.69:0.74
+      assert(rival.finished&&up>10&&down>10&&peakBrake>minimumTemp&&peakSpeed>Math.min(180,car.limit*minimumPace),`${car.name} ${id}`)
+      if(car.id===26)assert(up<120&&down<120,`Jesko ${id} gear hunting`)
+      if(['auto8','street'].includes(sim.setup.gearbox)){
+        const limit=wet?130:100
+        assert(up<limit&&down<limit,`${car.name} ${id} gear hunting`)
+      }
+      console.log(`${car.name} ${id} ${wet?'wet':'dry'} 3 laps ${rival.finishTime.toFixed(1)} s, ${up} up ${down} down, peak ${peakSpeed.toFixed(1)} km/h ${peakBrake.toFixed(1)} C`)
+    }
+  }
+  process.exit()
+}
+
 if(process.argv.includes('--rally-hairpin')){
   const pad={...path,track:{...runway,width:200}}
   const turn=(car,wet,frequency,direction,hand)=>{
@@ -574,7 +864,7 @@ function rallyDrive(id){
   return {launch,slow,fast}
 }
 
-function rallyWheelSpeed(id,frequency){
+function drivenWheelSpeed(id,frequency){
   const sim=new Drive(path,cars[id],{stability:false})
   const redline=sim.setup.gears[1]*sim.car.limit/3.6
   const run=(front,rear,hand=0,lift=false)=>{
@@ -584,6 +874,7 @@ function rallyWheelSpeed(id,frequency){
       wheel.overspeed=wheel.front?front:rear
       wheel.rimSpeed=wheel.hubSpeed+wheel.overspeed
       wheel.load=lift&&!wheel.front?0:wheel.staticLoad
+      wheel.handLocked=hand===1&&!wheel.front&&sim.car.drive==='RWD'
     }
     for(let frame=0;frame<frequency/2;frame++)powertrain(sim,1/frequency,0.65,false)
     return sim.rev
@@ -594,6 +885,11 @@ function rallyWheelSpeed(id,frequency){
   assert.equal(run(-2,-2),0.54)
   const both=run(3,3)
   assert(Math.abs(both-0.54-3/redline)<1e-8)
+  if(sim.car.drive==='RWD'){
+    assert.equal(run(3,0),0.54)
+    assert.equal(run(0,3),both)
+    return
+  }
   assert(Math.abs(run(3,0,1)-both)<1e-8)
   const rear=run(0,3),partial=run(0,3,0.55)
   assert(both>rear&&rear>partial&&partial>0.54)
@@ -606,14 +902,7 @@ function rallyPower(frequency){
     const car=cars[id],sim=new Drive(path,car,{stability:false})
     const {gears,efficiency,torque:curve}=sim.setup
     assert.equal(car.mass,mass)
-    assert.equal(Math.max(...curve.map(point=>point[1])),torque)
-    for(let index=1;index<curve.length;index++){
-      const [start,low]=curve[index-1],[end,high]=curve[index]
-      const slope=(high-low)/(end-start)
-      const peak=slope<0?Math.min(end,Math.max(start,(start-low/slope)/2)):end
-      const watts=peak*(low+(peak-start)*slope)*Math.PI/30
-      assert(watts<=(car.hp+0.2)*735.5,`${car.name} exceeds rated power at ${peak} rpm`)
-    }
+    checkRatedPower(car,curve,torque)
     if(id===43){
       const ratios=[3.18,2.46,1.875,1.473,1.238,1.043]
       gears.forEach((gear,index)=>assert(Math.abs(gear*ratios[index]-gears[0]*ratios[0])<1e-10))
@@ -711,7 +1000,7 @@ function rallyHandbrake(id,frequency,wet){
 for(const id of [40,41,42,43]){
   const {launch,slow,fast}=rallyDrive(id)
   const trials=[60,120,240].map(frequency=>{
-    rallyWheelSpeed(id,frequency)
+    drivenWheelSpeed(id,frequency)
     for(const wet of [false,true])rallyHandbrake(id,frequency,wet)
     const tarmac=rallyLaunch(id,frequency,false,false)
     const dry=rallyLaunch(id,frequency,false,true)
@@ -1105,7 +1394,7 @@ assert(fast.loss>0&&fast.loss<bald.loss&&Math.abs(repeat.loss-fast.loss)<1e-8)
 console.log(`Wet grip | ${fast.deepest.toFixed(2)} mm peak simulated water film, ${Math.round(fast.loss*100)}% fresh vs ${Math.round(bald.loss*100)}% worn peak hydro loss at 162 km/h`)
 for(const car of cars){
   const sim=new Drive(path,car,{stability:true})
-  sim.speed=62;sim.throttle=1
+  sim.speed=car.id===25?90:62;sim.throttle=1
   for(let frame=0;frame<120;frame++)contactPatch(sim,1/120,point(0),0,0,false)
   assert.equal(sim.trim,sim.setup.active?1:0)
   const downforce=sim.wheels[2].load

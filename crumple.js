@@ -10,6 +10,8 @@ const edge=(value,start,end)=>T.MathUtils.smoothstep(value,start,end)
 const sprayAt=(spray,right,forward)=>spray?T.MathUtils.lerp(spray[0],spray[1],edge(right,-.54,.54))*(1-edge(-forward,-.22,.72)):0
 const severity=value=>Number.isFinite(value)?T.MathUtils.clamp(value,0,1):0
 const damageBand=value=>Math.round(value*100)|(value>glassThreshold?128:0)
+const mirrorThreshold=.23
+const sideBand=value=>damageBand(value)+Number(value>mirrorThreshold)
 const solidBarrier=id=>concreteWall(id)||speedwayWall(id)
 const recent=new Uint32Array(4096)
 let normalCopies=new Uint32Array(0)
@@ -21,7 +23,7 @@ const fixedVertex=65535
 const slotFor=key=>Math.imul(Math.floor(key*16777216),0x9e3779b1)>>>16
 
 function panelStrike(wheel,clock){
-  if(!(wheel.load>0))return 0
+  if(wheel.airborne||!(wheel.load>0))return 0
   const contact=Math.min(1,wheel.load/wheel.staticLoad)
   const kerb=Math.max(kerbPeak(wheel,clock),contact*(wheel.curb||0))
   const rim=Math.max(wheel.rimStrikePeak||0,wheel.rimStrike||0,wheel.rimSoundClock===clock?wheel.rimSoundPeak||0:0)
@@ -63,16 +65,22 @@ function lampSlope(panels,material,lamp,front,side,tilt,center=lamp.y){
   tilt.setComponent(side*2+1,T.MathUtils.clamp((height*eastSq-width*cross)/area,-.105,.105))
 }
 
+function wallPose(vehicle){
+  const pitch=vehicle.pitch||0,roll=vehicle.roll||0
+  const cosine=Math.cos(pitch)
+  return {base:.008+(vehicle.heave||0),forward:Math.sin(pitch),right:Math.sin(roll)*cosine,up:Math.cos(roll)*cosine}
+}
+
 function lensAnchor(panels,material,lamp,contact,front,solid,angles,slot,expanded=false){
   const target=new T.Vector3(lamp.x,lamp.y,lamp.z)
   if(Number.isFinite(contact?.right)){
     target.x+=T.MathUtils.clamp(contact.right-lamp.x,-lamp.w*.68,lamp.w*.68)
     let rise=contact.paintRise||0
     if(contact.wall&&contact.pose){
-      const {heave=0,pitch=0,roll=0}=contact.pose
-      const level=target.y+.008+heave+target.x*roll-target.z*pitch
+      const pose=wallPose(contact.pose)
+      const level=target.y*pose.up+pose.base+target.x*pose.right-target.z*pose.forward
       const rib=T.MathUtils.clamp(Math.floor((level-.001)/.294),0,2)
-      rise=(solid?.469:.148+.294*rib)-level
+      rise=((solid?.469:.148+.294*rib)-level)/pose.up
     }
     target.y+=T.MathUtils.clamp(rise,-.048,.048)
   }
@@ -336,10 +344,21 @@ function lampDamage(material,car,panels,water,front=false){
   material.needsUpdate=true
   function update(left,right,damage){
     for(let index=0;index<2;index++){
-      if(light.getComponent(index)<=.93||(index?right:left)>.93)continue
+      const broken=(index?right:left)<=.93
+      if(broken===(light.getComponent(index)<=.93))continue
       needsLocation=true
-      const previous=damage.priorContacts?.find(hit=>lampPower(hit,index?1:-1,front)<=.93)
-      strikes[index]=previous?.contact??damage.contact
+      if(!broken){
+        bindings[index]=null;strikes[index]=null
+        angles.setComponent(index,index?1.93:-1.93)
+        across[index].set(1,0,0);rise[index].set(0,1,0)
+        continue
+      }
+      strikes[index]=damage.contact
+      for(let prior=(damage.priorContacts?.length??0)-1;prior>=0;prior--){
+        const hit=damage.priorContacts[prior]
+        if(lampPower(hit,index?1:-1,front)>.93)break
+        strikes[index]=hit.contact??strikes[index]
+      }
     }
     light.x=left;light.y=right
   }
@@ -1029,6 +1048,192 @@ function preservePanel(panel){
   if(panel.geometry.attributes.panelRest)panel.geometry.setAttribute('panelRest',new T.BufferAttribute(panel.position,3))
 }
 
+export const mirrorSeverity=damage=>edge(damage,mirrorThreshold,.81)
+export const mirrorTurn=(angles,side,scale)=>angles.set(.023*scale,-side*.047*scale,0,'YXZ')
+
+function mountedMirrors(body){
+  const stations={}
+  for(const {geometry} of body.children)for(const part of geometry?.userData.mirrorParts??[]){
+    if(part.trim||part.flex)continue
+    const position=geometry.attributes.position
+    stations[Math.sign(position.getX(part.offset))]=-position.getZ(part.offset)
+  }
+  return stations
+}
+
+function mirrorImpact(station,base,side,contact,previous,amount,wear,fresh){
+  const direct=fresh&&side*contact.sideShock>0
+  if(!direct&&amount===previous)return wear
+  if(amount<previous||!Number.isFinite(station)||!Number.isFinite(contact?.forward))return amount
+  const hit=direct?side*contact.sideShock:(amount-previous)/(1-previous)
+  const distance=Math.abs(station-contact.forward)
+  const share=(1-.9*edge(distance,base*.085,base*.73))*(contact.tyreFirst?.44:1)
+  return wear+(1-wear)*share*hit
+}
+
+function mirrorPattern(station,side,contact,amount){
+  const offset=T.MathUtils.clamp((contact?.forward??station)-station,-1,1)
+  const slide=Math.tanh((contact?.slideForward??0)/14)
+  const rise=Math.tanh((contact?.paintRise??0)*7+(contact?.slideUp??0)*.09)
+  const seed=Math.round((2+offset)*17389+(1+slide)*701+(1+rise)*491+amount*883)
+  return {seed,east:side*(.251+.068*offset+.038*slide),up:rise*.098,angle:side*slide*.48}
+}
+
+export function mirrorCracks(side,aspect,uv,pattern,shardCanvas){
+  let seed=(side>0?44693:21929)+(pattern?.seed??0)
+  const random=()=>{seed=seed*16807%2147483647;return seed/2147483647}
+  const canvas=document.createElement('canvas')
+  const width=Math.round(176*aspect),height=176
+  let across=.5,rise=.5
+  for(let vertex=0;vertex<uv.count;vertex++){
+    across=Math.max(across,Math.abs(uv.getX(vertex)-.5))
+    rise=Math.max(rise,Math.abs(uv.getY(vertex)-.5))
+  }
+  canvas.width=2*Math.ceil(across*width)+4
+  canvas.height=2*Math.ceil(rise*height)+4
+  for(let vertex=0;vertex<uv.count;vertex++){
+    uv.setXY(vertex,.5+(uv.getX(vertex)-.5)*width/canvas.width,.5+(uv.getY(vertex)-.5)*height/canvas.height)
+  }
+  const ctx=canvas.getContext('2d')
+  const centerX=canvas.width*.5+width*(pattern?.east??.27*side),centerY=canvas.height*.5-height*(pattern?.up??0)+22*(random()-.5)
+  ctx.translate(centerX,centerY)
+  let shards
+  if(shardCanvas){
+    shardCanvas.width=canvas.width;shardCanvas.height=canvas.height
+    shards=shardCanvas.getContext('2d')
+    shards.translate(centerX,centerY)
+  }
+  ctx.lineCap='round'
+  const crack=(points,gauge)=>{
+    ctx.beginPath();ctx.moveTo(...points[0])
+    for(let index=1;index<points.length;index++)ctx.lineTo(...points[index])
+    ctx.strokeStyle='#06111ad9';ctx.lineWidth=3*gauge;ctx.stroke()
+    ctx.strokeStyle='#ebf9ff';ctx.lineWidth=gauge;ctx.stroke()
+  }
+  const rays=[]
+  for(let spoke=0;spoke<13;spoke++){
+    const points=[[0,0]]
+    let angle=(spoke+random()*0.74)*Math.PI*2/13+(pattern?.angle??0)
+    const length=7+random()*19
+    for(let step=0;step<length;step++){
+      angle+=(random()-0.5)*0.45
+      const [across,up]=points.at(-1),size=5+random()*16
+      const point=[across+size*Math.cos(angle),up+size*Math.sin(angle)]
+      points.push(point)
+      if(step>1&&random()<0.26){
+        const heading=angle+random()*1.25+0.3
+        crack([point,[point[0]+size*Math.cos(heading),point[1]+size*Math.sin(heading)]],0.72)
+      }
+    }
+    crack(points,1.1+random()*0.72);rays.push(points)
+  }
+  for(const [index,ray] of rays.entries())for(let step=1;step<7;step++){
+    if(step*0.11>random())continue
+    const next=rays[(index+1)%rays.length][step],point=ray[step]
+    if(step<=2&&random()<0.45){
+      ctx.fillStyle='#0c1218bb';ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(...point);ctx.lineTo(...next);ctx.fill()
+    }
+    if(shards){
+      const angle=index*2.4+step*.77+(pattern?.angle??0),tilt=113-11*step
+      shards.fillStyle=`rgb(${Math.round(128+tilt*Math.cos(angle))},${Math.round(128+tilt*Math.sin(angle))},0)`
+      shards.beginPath();shards.moveTo(...ray[step-1]);shards.lineTo(...point);shards.lineTo(...next)
+      shards.lineTo(...rays[(index+1)%rays.length][step-1]);shards.fill()
+    }
+    crack([point,next],0.95)
+  }
+  const map=new T.CanvasTexture(canvas)
+  map.userData.pattern=pattern
+  map.colorSpace=T.SRGBColorSpace;map.anisotropy=8
+  return map
+}
+
+function exteriorCracks(panel,part,side,origin,frame,spec,pattern){
+  const start=part.offset*3,end=start+part.count*3
+  const geometry=new T.BufferGeometry(),uv=new T.BufferAttribute(new Float32Array(2*part.count),2)
+  for(const name of ['position','normal'])geometry.setAttribute(name,new T.BufferAttribute(panel.geometry.attributes[name].array.subarray(start,end),3))
+  geometry.setAttribute('uv',uv)
+  const point=new T.Vector3()
+  for(let vertex=0;vertex<part.count;vertex++){
+    point.fromArray(panel.position,start+vertex*3).sub(origin).applyQuaternion(frame)
+    uv.setXY(vertex,.5+point.x/(2*spec.radiusX),.5+point.y/(2*spec.radiusY))
+  }
+  const map=mirrorCracks(side,spec.radiusX/spec.radiusY,uv,pattern)
+  map.userData.owned=true
+  const material=new T.MeshBasicMaterial({map,transparent:true,side:T.DoubleSide,depthWrite:false,toneMapped:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
+  material.forceSinglePass=true
+  const mesh=new T.Mesh(geometry,material)
+  mesh.name='exterior-mirror-fracture';mesh.userData.side=side
+  return mesh
+}
+
+function deflectMirrors(originals,hits,body,fractures){
+  for(const mesh of fractures.values())mesh.visible=false
+  if(!mirrorSeverity(Math.max(hits[-1],hits[1])))return
+  const point=new T.Vector3(),offset=new T.Vector3(),vertical=new T.Vector3()
+  const mirrors=new Map()
+  for(const panel of originals)for(const part of panel.geometry.userData.mirrorParts??[]){
+    if(part.flex||part.trim)continue
+    const {position}=panel
+    const start=3*part.offset,end=start+3*part.count
+    const origin=new T.Vector3().fromArray(position,start),side=Math.sign(origin.x)
+    const scale=mirrorSeverity(hits[side])
+    if(!scale)continue
+    const normal=new T.Vector3()
+    for(let index=start;index<end;index+=9){
+      point.fromArray(position,index)
+      offset.fromArray(position,index+3).sub(point)
+      vertical.fromArray(position,index+6).sub(point)
+      normal.add(offset.cross(vertical))
+    }
+    normal.normalize()
+    if(normal.z<0)normal.negate()
+    const frame=new T.Quaternion().setFromUnitVectors(vertical.set(0,0,1),normal)
+    const turn=new T.Quaternion().setFromEuler(mirrorTurn(new T.Euler(),side,scale))
+    turn.premultiply(frame).multiply(frame.invert())
+    mirrors.set(side,{origin,turn})
+    const spec=body.userData.bonnet?.mirrors?.[side]
+    if(body.userData.lowDetail||!spec||spec.electronic||typeof document==='undefined')continue
+    let mesh=fractures.get(side)
+    if(!mesh){
+      mesh=exteriorCracks(panel,part,side,origin,frame,spec,hits.pattern[side])
+      fractures.set(side,mesh);body.add(mesh)
+    }
+    mesh.material.opacity=Math.sqrt(scale)
+    mesh.visible=true
+    mesh.geometry.attributes.position.needsUpdate=true
+    mesh.geometry.attributes.normal.needsUpdate=true
+    mesh.geometry.boundingSphere=null
+  }
+  for(const panel of originals)for(const part of panel.geometry.userData.mirrorParts??[]){
+    const start=3*part.offset,mirror=mirrors.get(Math.sign(panel.position[start]))
+    if(!mirror)continue
+    preservePanel(panel)
+    const vertices=panel.geometry.attributes.position.array
+    for(let vertex=0;vertex<part.count;vertex++){
+      const weight=part.flex?.[vertex]??1
+      if(!weight)continue
+      const index=start+vertex*3
+      point.fromArray(vertices,index)
+      offset.copy(point).sub(mirror.origin).applyQuaternion(mirror.turn).add(mirror.origin)
+      point.lerp(offset,weight).toArray(vertices,index)
+      panel.changed[Math.floor(index/blockSize)]|=sliceMask(index)
+    }
+  }
+  return mirrors
+}
+
+function orientMirrors(panel,mirrors){
+  if(!mirrors||!panel.geometry.userData.mirrorParts)return
+  const vector=new T.Vector3(),normals=panel.geometry.attributes.normal.array
+  for(const {offset,count,flex} of panel.geometry.userData.mirrorParts){
+    if(flex)continue
+    const start=offset*3,end=start+count*3
+    const mirror=mirrors.get(Math.sign(panel.position[start]))
+    if(!mirror)continue
+    for(let index=start;index<end;index+=3)vector.fromArray(panel.normal,index).applyQuaternion(mirror.turn).toArray(normals,index)
+  }
+}
+
 function bracePanels(originals,ceiling,cache){
   const nearby=new Set()
   let needsRepair=false
@@ -1248,7 +1453,11 @@ function reorient(panel){
 
 export function deformation(body,car){
   let signature=-1,glazing,tail,head,repairCache
+  let locationChanged=false
   const originals=[],finishes=new Map(),intensity=new T.Vector4(0,0,0,0)
+  const fractures=new Map()
+  const stations=mountedMirrors(body),mirrorHits={[-1]:0,1:0,pattern:{}}
+  let mirrorSource
   const centers=new T.Vector4(),secondary=new T.Vector4(),extra=new T.Vector4(0,0,0,0)
   const rise=new T.Vector4(0,0,0,0),nextRise=new T.Vector4(0,0,0,0)
   const locations={centers,secondary,extra,rise,nextRise}
@@ -1278,7 +1487,7 @@ export function deformation(body,car){
     }
     Object.defineProperty(damage,'windshieldHits',{value:hits,configurable:true})
   }
-  let lastContact
+  let lastContact,damageSource
   const rubs={marks:Array.from({length:8},()=>new T.Vector4(0,0,0,0)),rise:new Float32Array(8),solid:{value:false},passes:{value:0},
     pigments:Array.from({length:8},()=>new T.Vector4(0,0,0,0)),sample:new T.Color()}
   const pendingRubs=Array(4).fill(null)
@@ -1327,6 +1536,14 @@ export function deformation(body,car){
     for(const buffer of buffers)if(buffer.updateRanges.length)buffer.needsUpdate=true
     panel.previous=changed;panel.changed=previous;previous.fill(0)
   }
+  function interruptContact(){
+    shakenAt=-Infinity;shakeSerial=undefined
+    rebound.set(0,0,0,0);motion.set(0,0,0,0)
+    rubbedAt=-Infinity
+    pendingRubs.fill(null)
+    strikes.fill(null)
+    slidingMarks.clear()
+  }
   function restore(){
     for(const panel of originals){
       const {geometry,position,normal,box,sphere}=panel
@@ -1341,34 +1558,41 @@ export function deformation(body,car){
       updateBuffers(panel)
     }
     for(const repair of finishes.values())repair()
+    for(const mesh of fractures.values()){
+      mesh.removeFromParent();mesh.geometry.dispose();mesh.material.map.dispose();mesh.material.dispose()
+    }
+    fractures.clear()
+    mirrorHits[-1]=mirrorHits[1]=0
+    mirrorHits.pattern={}
+    if(mirrorSource)delete mirrorSource.mirrorHits
+    mirrorSource=null
     glazing?.restore();glazing=null
     tail?.restore();tail=null
     head?.restore();head=null
     noseWater.collect();rearWater.collect()
     panels.cover?.restore();panels.cover=null
     finishes.clear();originals.length=0;signature=-1
+    locationChanged=false
     repairCache=null
     delete body.userData.endCompression
     if(projectedDamage)delete projectedDamage.windshieldHits
     projectedDamage=null
-    shakenAt=-Infinity;rebound.set(0,0,0,0);motion.set(0,0,0,0)
+    interruptContact()
+    damageSource=null
     sampleClock=null
     if(!finish){moisture.clock=null;moisture.value=moisture.mist.value=0}
-    rubbedAt=-Infinity
     for(const rub of rubs.marks)rub.set(0,0,0,0)
     for(const pigment of rubs.pigments)pigment.set(0,0,0,0)
-    pendingRubs.fill(null)
-    strikes.fill(null)
     rubs.rise.fill(0);rubs.solid.value=false;rubs.passes.value=0
     lastContact=null
-    slidingMarks.clear()
     donor.passes.value=donor.layers.value=0
     donor.depth.set(0,0,0,0)
     for(const streak of streaks)streak.w=0
     for(const axis of axes)axis.set(0,0)
     for(const print of rubber)print.set(0,0,0,0)
     for(const slope of slopes)slope.set(0,0,0,0)
-    intensity.set(0,0,0,0);extra.set(0,0,0,0)
+    intensity.set(0,0,0,0);compression.set(0,0,0,0)
+    for(const vector of Object.values(locations))vector.set(0,0,0,0)
   }
   function extendMark(streak,movement,clock){
     const phase=Number.isFinite(clock)?T.MathUtils.clamp((clock-movement.start)/movement.duration,0,1):1
@@ -1438,8 +1662,6 @@ export function deformation(body,car){
     slopes[index].set(-(tyre.foreBias??0),tyre.upBias??0,-(tyre.sweep??0),tyre.dirt??0)
   }
   function transfer(contact,sim){
-    if(!contact||contact===lastContact)return
-    lastContact=contact
     const {wall,paintColor,right,forward,speed,slideRight,slideForward}=contact
     if(wall||!Number.isFinite(slideRight+slideForward+right+forward+speed))return
     const clock=contact.clock<sim?.clock?contact.clock:sim?.clock
@@ -1525,7 +1747,9 @@ export function deformation(body,car){
     const primary=rubs.marks[face],second=rubs.marks[face+4],size=face<2?car.width:car.length
     let blend=-Math.expm1(-Math.abs(velocity)*exposure*.28)
     const radius=.09+size*.23*blend,point=center+radius*.65*Math.sign(velocity)
-    angle=T.MathUtils.clamp(angle,-.09,.09)
+    const limit=T.MathUtils.clamp(angle,-.09,.09)
+    rise+=(angle-limit)*center
+    angle=limit
     const gap=primary.z?rubGap(face,point,radius,angle,rise):0
     const secondGap=second.z?rubGap(face+4,point,radius,angle,rise):Infinity
     const replace=gap>1&&secondGap>1
@@ -1578,7 +1802,8 @@ export function deformation(body,car){
     }
     rubs.sample.setHex(rubs.solid.value?0xf2f3ef:guardrailPaint(id,vehicle.side,station))
     const adhesion=T.MathUtils.lerp(1,rubs.solid.value?.36:.64,surfaceFilm(sim,right,forward))
-    const heave=.008+(vehicle.heave||0),roll=vehicle.roll||0,pitch=vehicle.pitch||0
+    const pose=wallPose(vehicle),level=rubs.solid.value?.469:.442
+    const heave=level-(level-pose.base)/pose.up,roll=pose.right/pose.up,pitch=pose.forward/pose.up
     if(Math.abs(right)>half*.5)addRub(right<0?2:3,-forward,-slide*normalRight,exposure*normalRight**2,-pitch,heave+right*roll,adhesion)
     if(Math.abs(forward)>car.length*.25)addRub(forward>0?0:1,right,-slide*normalForward,exposure*normalForward**2,roll,heave+forward*pitch,adhesion)
   }
@@ -1634,13 +1859,13 @@ export function deformation(body,car){
   }
   function wallMarks(sim,rival,hit){
     const vehicle=rival||sim
-    const fresh=hit&&hit!==lastContact
-    const clock=fresh&&Number.isFinite(hit.clock)?Math.min(sim.clock,Math.max(rubbedAt,hit.clock)):sim.clock
+    const clock=Number.isFinite(hit?.clock)?Math.min(sim.clock,Math.max(rubbedAt,hit.clock)):sim.clock
     const elapsed=clock-rubbedAt
     rubbedAt=clock
-    advanceFilm(sim,rival,clock,fresh?hit.pose:null)
-    washResidue(sim,rival,elapsed,fresh?hit.pose:null)
-    if(fresh&&hit.wall&&hit.speed>1.85){
+    advanceFilm(sim,rival,clock,hit?.pose)
+    washResidue(sim,rival,elapsed,hit?.pose)
+    if(hit){
+      if(!hit.wall||!(hit.speed>1.85))return
       const {forward,right,normalForward,normalRight,slideForward,slideRight}=hit
       if(hit.tyreFirst??wallTyre(car,vehicle,forward,right))return
       const slide=slideForward*normalRight-slideRight*normalForward
@@ -1707,11 +1932,12 @@ export function deformation(body,car){
   }
   function record(face,current,location,scale,height){
     const before=intensity[face],added=current-before
+    if(!added)return
+    if(!before||added<0||centers[face]!==location||rise[face]!==height||extra[face])locationChanged=true
     if(!before||added<0){
-      centers[face]=location;extra[face]=0;rise[face]=height;nextRise[face]=0
+      centers[face]=location;secondary[face]=0;extra[face]=0;rise[face]=height;nextRise[face]=0
       return
     }
-    if(!added)return
     const horizontal=scale*.55,vertical=belt*.24
     const distance=((location-centers[face])/horizontal)**2+((height-rise[face])/vertical)**2
     const threshold=extra[face]?((location-secondary[face])/horizontal)**2+((height-nextRise[face])/vertical)**2:1
@@ -1732,8 +1958,9 @@ export function deformation(body,car){
     const vehicle=contact.pose??rival??sim
     if(!contact.wall||!vehicle)return paintRise(contact)
     const level=solidBarrier(sim?.path?.track?.id)?.469:.442
-    const lift=.008+(vehicle.heave||0)+contact.forward*(vehicle.pitch||0)+contact.right*(vehicle.roll||0)
-    return T.MathUtils.clamp(level-lift,.018,belt)-impactHeight
+    const pose=wallPose(vehicle)
+    const lift=pose.base+contact.forward*pose.forward+contact.right*pose.right
+    return T.MathUtils.clamp((level-lift)/pose.up,.018,belt)-impactHeight
   }
   function estimate(face,current,location){
     const before=intensity[face]
@@ -1742,6 +1969,7 @@ export function deformation(body,car){
       extra[face]*=current/before
       return
     }
+    locationChanged=true
     centers[face]=location;secondary[face]=0;extra[face]=0
     rise[face]=0;nextRise[face]=0
   }
@@ -1765,9 +1993,21 @@ export function deformation(body,car){
     head?.update(leftHead,rightHead,damage)
   }
   function rememberContact(sim,rival,contact,front,rear,left,right){
-    if(sim)wallMarks(sim,rival,contact)
-    if(contact!==lastContact)registerStrike(sim,contact,front,rear,left,right)
-    transfer(contact,sim)
+    const fresh=contact&&contact!==lastContact&&(!Number.isSafeInteger(contact.serial)||contact.serial!==lastContact?.serial)
+    if(fresh){
+      if(sim)wallMarks(sim,rival,contact)
+      registerStrike(sim,contact,front,rear,left,right)
+      transfer(contact,sim)
+      lastContact=contact
+    }
+    if(fresh||left!==intensity.z||right!==intensity.w){
+      const port=mirrorImpact(stations[-1],car.base,-1,contact,intensity.z,left,mirrorHits[-1],fresh)
+      const starboard=mirrorImpact(stations[1],car.base,1,contact,intensity.w,right,mirrorHits[1],fresh)
+      if(sideBand(port)!==sideBand(mirrorHits[-1])||sideBand(starboard)!==sideBand(mirrorHits[1]))locationChanged=true
+      mirrorHits[-1]=port;mirrorHits[1]=starboard
+      if(port>mirrorThreshold&&stations[-1]!==undefined)mirrorHits.pattern[-1]??=mirrorPattern(stations[-1],-1,contact,port)
+      if(starboard>mirrorThreshold&&stations[1]!==undefined)mirrorHits.pattern[1]??=mirrorPattern(stations[1],1,contact,starboard)
+    }
     if(front!==intensity.x||rear!==intensity.y||left!==intensity.z||right!==intensity.w){
       if(contact&&Number.isFinite(contact.right)&&Number.isFinite(contact.forward)){
         const lateral=T.MathUtils.clamp(contact.right,-0.76*half,0.76*half)
@@ -1847,6 +2087,11 @@ export function deformation(body,car){
     panel.mapped=true
   }
   function dent(damage,sim,rival){
+    const driver=rival||sim
+    const replaced=damageSource&&driver?.damage===damage&&damageSource!==damage
+    const rewound=damage?.contact?.serial<lastContact?.serial
+    if(replaced||rewound)restore()
+    else if(sim&&Number.isFinite(shakenAt)&&(sim.clock<shakenAt||shakeSerial!==driver.resetSerial))interruptContact()
     if(sampleClock>sim?.clock)sampleClock=null
     if(!finish&&rival&&(sim?.settings?.wet||moisture.clock!==null))rivalWater(sim,rival)
     if(!damage?.total||sim?.settings?.damage===false){
@@ -1855,10 +2100,10 @@ export function deformation(body,car){
       intactLights(sim?.settings?.damage===false?null:sim,rival)
       return
     }
-    if(sim&&(sim.clock<shakenAt||shakeSerial!==(rival||sim).resetSerial))strikes.fill(null)
     const front=severity(damage.front),rear=severity(damage.rear),left=severity(damage.left),right=severity(damage.right)
-    const key=damageBand(front)|(damageBand(rear)<<8)|(damageBand(left)<<16)|(damageBand(right)<<24)
+    const key=damageBand(front)|(damageBand(rear)<<8)|(sideBand(left)<<16)|(sideBand(right)<<24)
     if(!key){if(originals.length)restore();advanceFilm(sim,rival,sim?.clock);intactLights(sim,rival);return}
+    if(driver?.damage===damage)damageSource=damage
     if(!panels.lamps&&body.userData.stopLens&&car.type!=='F'){
       panels.lamps={head:headLamps(body).lamps.map(lamp=>lamp.clone()),tail:tailLamps(body).lamps.map(lamp=>lamp.clone())}
     }
@@ -1892,22 +2137,28 @@ export function deformation(body,car){
     if(priorContacts&&contact?.serial>(lastContact?.serial??0)+1){
       for(const previous of priorContacts){
         if(!previous.total||previous.contact.serial<=(lastContact?.serial??0)||previous.contact.serial>=contact.serial)continue
-        if(rememberContact(sim,rival,previous.contact,previous.front,previous.rear,previous.left,previous.right))glassChanged=true
+        if(rememberContact(sim,rival,previous.contact,severity(previous.front),severity(previous.rear),severity(previous.left),severity(previous.right)))glassChanged=true
       }
     }
     if(rememberContact(sim,rival,contact,front,rear,left,right))glassChanged=true
+    if(!rival&&stations[1]!==undefined&&mirrorSource!==damage&&Object.isExtensible(damage)){
+      if(mirrorSource)delete mirrorSource.mirrorHits
+      Object.defineProperty(damage,'mirrorHits',{value:mirrorHits,configurable:true})
+      mirrorSource=damage
+    }
     loosenedPanels(sim,rival,damage)
-    if(sim&&rubbedAt<sim.clock)wallMarks(sim,rival,contact)
+    if(sim&&rubbedAt<sim.clock)wallMarks(sim,rival)
     if(slidingMarks.size)advancePaint(sim?.clock)
     updateLights(damage)
     intactLights(sim,rival)
-    if(key===signature){
+    if(key===signature&&!locationChanged){
       if(!rival&&glazing&&(glassChanged||projectedDamage!==damage))reportWindshield(damage)
       head?.bindFresh(body,originals,contact);tail?.bindFresh(body,originals,contact)
       head?.shake(motion,sim,rival);tail?.shake(motion,sim,rival)
       return
     }
     signature=key
+    locationChanged=false
     if(!rival)reportWindshield(damage)
     const affected=(front?1:0)|(rear?2:0)|(left?4:0)|(right?8:0)
     const frontSpread=.08+.30*edge(front,.12,.87),rearSpread=.08+.30*edge(rear,.12,.87)
@@ -1986,6 +2237,7 @@ export function deformation(body,car){
         if(coordinates[index]!==east||coordinates[index+1]!==up||coordinates[index+2]!==south)changed[Math.floor(index/blockSize)]|=sliceMask(index)
       }
     }
+    const mirrors=deflectMirrors(originals,mirrorHits,body,fractures)
     repairCache=bracePanels(originals,car.height*0.696,repairCache)
     compression.set(0,0,0,0)
     for(const panel of originals){
@@ -2004,6 +2256,7 @@ export function deformation(body,car){
         }
       }
       reorient(panel)
+      orientMirrors(panel,mirrors)
       updateBuffers(panel)
     }
     body.userData.endCompression=compression

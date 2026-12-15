@@ -48,6 +48,8 @@ const qualifying={ribs:[-0.482,-0.155,0.129],halfGaps:[0.0035,0.0035,0.00125],de
 const rowAt=position=>238+position*215
 const wearStations=8
 const wearHeight=0.0016
+const wearPlateau=0.0037,wearBase=0.006
+const floorWidth=(pattern,index)=>(pattern.halfGaps?.[index]??pattern.halfGap??0.003)
 const narrowDrains=[47,118],wideDrains=[41,104,140]
 const slickLabels={slick:'DRY   GT3',prototype:'ENDURANCE',historic:'RACING   DRY'}
 const pilot4s='MICHELIN   PILOT SPORT 4S'
@@ -119,9 +121,9 @@ export function roadChannels(id,front,face,kind){
   return {pattern:roadPatterns.indexOf(pattern),reach:face,centers:pattern.ribs,halfGap,halfGaps:pattern.halfGaps?.map(value=>value/face),depth:pattern.depth}
 }
 
-function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
+function mould(maps,label,kind,supplier,pattern,radius,rainSide=0,wide=false){
   const {ribs}=pattern
-  const key=[label,kind,supplier,rainSide,rainSide&&wide].join('|')
+  const key=[label,kind,supplier,radius,rainSide,rainSide&&wide].join('|')
   if(maps.has(key))return maps.get(key)
   const canvas=document.createElement('canvas')
   canvas.width=width;canvas.height=height
@@ -517,13 +519,15 @@ function mould(maps,label,kind,supplier,pattern,rainSide=0,wide=false){
     }
   }
   if(kind==='road')for(const [index,band] of ribs.entries()){
-    const half=pattern.halfGaps?pattern.halfGaps[index]*1000+1:pattern.halfGap?6.5:5
+    const half=floorWidth(pattern,index)*1000+1
     brush.fillStyle='#0b0c0d';brush.fillRect(0,rowAt(band)-half,width,2*half)
   }
   if(kind==='road')for(let station=0;station<wearStations;station++){
     const center=width*(station+0.5)/wearStations
-    for(const band of ribs){
-      brush.fillStyle='#242426';brush.fillRect(center-4,rowAt(band)-3,8,6)
+    const halfLength=wearPlateau*width/(Math.PI*2*radius)
+    for(const [index,band] of ribs.entries()){
+      const halfWidth=floorWidth(pattern,index)*1000
+      brush.fillStyle='#242426';brush.fillRect(center-halfLength,rowAt(band)-halfWidth,2*halfLength,2*halfWidth)
     }
     for(const edge of [39,435]){
       const sign=edge===39?1:-1
@@ -724,7 +728,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const label=nominalTread?`${nominalTread} - ${inches}`:kind==='classic'?`RACING   ${inches} IN`:slickLabels[kind]?racingSize:rallyLabels[id]??`${pattern===eagleF1?'P':''}${widthMM}/${aspect}  ${speed}${inches}${service}`
   if(!markings.has(rubber))markings.set(rubber,{maps:new Map(),profiles:new Map(),count:0})
   const set=markings.get(rubber)
-  const map=mould(set.maps,label,kind,supplier,pattern)
+  const map=mould(set.maps,label,kind,supplier,pattern,radius)
   const compound=new T.MeshStandardMaterial({roughness:0.76,bumpScale:0.008,side:T.DoubleSide})
   compound.userData.channels=roadChannels(id,!end,face,kind)
   attachMap(compound,map)
@@ -786,7 +790,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   section.push([radius-0.036,-face,33],
     [radius-0.021,-face+0.004,44],[radius-0.006,-face+bend,52],[radius-0.001,-face+shoulderInset,62])
   if(kind==='road')for(const [index,band] of pattern.ribs.entries()){
-    const center=face*band,row=rowAt(band),gap=pattern.halfGaps?.[index]??pattern.halfGap??0.003
+    const center=face*band,row=rowAt(band),gap=floorWidth(pattern,index)
     const floor=gap*1000,shoulder=floor+3,edge=shoulder+2
     section.push([radius,center-gap-0.005,row-edge],[radius,center-gap-0.003,row-shoulder],[radius-pattern.depth,center-gap,row-floor],
       [radius-pattern.depth,center+gap,row+floor],[radius,center+gap+0.003,row+shoulder],[radius,center+gap+0.005,row+edge])
@@ -825,7 +829,7 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
       mesh.geometry=shapeTyre(profile,kind,radius,pattern)
       if(wet)compound.userData.drainage.value.set(0.006,0.0016,face)
       else compound.userData.drainage.value.setScalar(0)
-      attachMap(compound,wet?mould(set.maps,label,kind,supplier,pattern,side,wide):map)
+      attachMap(compound,wet?mould(set.maps,label,kind,supplier,pattern,radius,side,wide):map)
     }
   }
   return compound
@@ -859,12 +863,12 @@ export function tyreShell(section,segments,{radius=0,grooveDepth=0,treadWidth=0}
     const station=ring%20-10
     let fraction=ring/segments
     if(radius>0&&Math.abs(station)<=2){
-      const offset=Math.abs(station)===2?0.006:0.0037
+      const offset=Math.abs(station)===2?wearBase:wearPlateau
       fraction=(ring-station)/segments+Math.sign(station)*offset/(Math.PI*2*radius)
     }
     const angle=fraction*Math.PI*2,sine=Math.sin(angle),cosine=Math.cos(angle)
     const lift=Math.abs(station)<=1?wearHeight:0
-    const incline=Math.abs(station)<=2?Math.sign(station)*wearHeight/(2*(0.006-0.0037)):0
+    const incline=Math.abs(station)<=2?Math.sign(station)*wearHeight/(2*(wearBase-wearPlateau)):0
     for(let point=0;point<stride;point++){
       const index=ring*stride+point,[size,offset]=section[point]
       const {radial,axial,channel,wall,across}=profile[point]

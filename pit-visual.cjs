@@ -4,7 +4,7 @@ const fs=require('node:fs')
 const assert=require('node:assert/strict')
 
 const entry=fs.readFileSync('main.js','utf8')+`
-import {pitSide,railInset,roadHeight,hasCatchFence} from './surface.js'
+import {pitSide,railInset,roadHeight,hasCatchFence,glenPost} from './surface.js'
 import {innerLoopSite,outerLoopSite} from './woodland.js'
 window.pitCamera=async(id,station,sideView)=>{
   if(sim)garage()
@@ -66,11 +66,12 @@ window.pitCamera=async(id,station,sideView)=>{
           position.setFromMatrixPosition(matrix.premultiply(item.matrixWorld))
           if(latch){
             for(const [gate,station] of [1956,2022].entries()){
-              const {sample,across,along}=inspect(station+step)
-              if(Math.abs(along)>.05)continue
-              const expected=sample.width+5.52-railInset(sample,1)-.103
+              const post=glenPost(sim.path,Math.round(station/step)+1,1)
+              const east=post.east+.103*Math.sin(post.heading),south=post.south+.103*Math.cos(post.heading)
+              const error=Math.hypot(position.x-east,position.y-post.up-1.84,position.z-south)
+              if(error>.5)continue
               landmarks.gates[gate]++
-              landmarks.gateError=Math.max(landmarks.gateError,Math.abs(across-expected))
+              landmarks.gateError=Math.max(landmarks.gateError,error)
             }
           }else{
             const {sample,across,along}=inspect(scaffold?outerLoopSite:innerLoopSite)

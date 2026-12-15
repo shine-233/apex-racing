@@ -1,5 +1,5 @@
 import {Group} from 'three'
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,noseRoundel,marking,ovalMirror} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,ovalMirror,lampGlass,coveredProjector,lampHousing} from './coachkit.js'
 
 const body=[
   [-2.035,0.808,0.315,0.366,0.071],[-1.969,0.881,0.367,0.43,0.072],[-1.817,0.925,0.414,0.536,0.069],
@@ -26,7 +26,8 @@ export function kurzheck(config){
     scallop:(depth,level)=>-0.038*hump(depth/0.767)*hump((level-0.204)*13.657),
     fascia:(end,level)=>end<0?0.031*hump((level-0.227)*12.383):-0.073*hump((level-0.291)*8.863)
   })
-  const {inlet,lens,grate,grid,trim,line,oval,border,duct,outlet,cap,wall,face,cabin,nose,tail}=kit
+  const {inlet,lens,grate,grid,trim,line,oval,border,outlet,cap,wall,face,cabin,nose,tail}=kit
+  const lampPane=lampGlass(0x70808a,.167)
   const orange=steel(0xf9680b,0.19,0.277),enamel=steel(0xf8f5ea,0.136,0.291),gasket=steel(0x111319,0.11,0.56),amber=steel(0xf1801c,0.431,0.177)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.419,-1.304,gasket],[-1.304,-0.449,glass],[-0.449,-0.414,gasket],[-0.414,0.279,paint],[0.279,0.579,glass],[0.579,0.658,paint]],depth=>0.328*hump((depth+1.306)*2.082)-0.07*hump((depth-0.643)*3.64),depth=>0.828-0.187*ease((depth-0.272)/0.384),0.064)
   interior.fit(kit,roof,pillar)
@@ -36,9 +37,9 @@ export function kurzheck(config){
     for(const edge of [0,1])trim(gasket,0.0035,ratio=>surface(edge,ratio),39)
   }
   band(cap,nose,-1.382,0.171);band(roof,-0.411,0.278,0.343);band(cap,0.667,tail,0.156)
-  if(!low)noseRoundel(kit,enamel,gasket,-1.711,0.226,'7')
+  raceRoundel(kit,config,enamel,gasket)
   const intake=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.493+0.044*wave(ratio)),0.141+ratio*0.124+0.012*wave(along),0.014+push)
-  duct(intake,24,6,gasket,0.008)
+  classicGrille(kit,config,intake,gasket,24,6,.017)
   const rear=(along,ratio,push=0)=>{
     const across=2*along-1,top=cap(across>0?1:-1,tail,Math.abs(across))[1]
     return face(1,across*0.986,mix(0.103,top-0.066,ratio),0.014+push)
@@ -55,20 +56,35 @@ export function kurzheck(config){
     const angle=around*2*Math.PI
     return [0.233*ratio*Math.cos(angle),0.603+lift,1.123+0.233*ratio*Math.sin(angle)]
   }
-  grid(inlet,59,9,fan);trim(grate,0.021,around=>fan(around,1),54);trim(silver,0.009,around=>fan(around,0.883,0.009),52)
-  grid(grate,54,7,(around,ratio)=>fan(around,1,ratio*-0.081))
+  grid(inlet,72,9,fan).name='fan-seat'
+  trim(grate,.021,around=>fan(around,1),72)
+  trim(silver,.007,around=>fan(around,.903,.009),72).name='fan-rim'
+  grid(grate,72,7,(around,ratio)=>fan(around,1,ratio*-.081))
+  if(!low){
+    grid(grate,72,5,(around,ratio)=>fan(around,.897,.011-.013*ratio)).name='fan-shroud'
+    for(let rib=0;rib<8;rib++)trim(silver,.002,along=>fan(rib/8,.252+.645*along,.001),10)
+  }
   const first=config.parent.children.length
   for(let index=0;index<19;index++){
-    const vane=(along,ratio,lift=0)=>fan((index+0.811*along+1.207*ratio)/19,0.217+ratio*0.646,0.005+0.016*wave(along)+lift)
-    grid(silver,9,11,vane)
+    const vane=(along,ratio,under=0)=>{
+      const camber=.013*wave(along)+.004*(1-along)+.006*along*ratio
+      const gauge=.0024+.0019*(1-ratio)+.0011*wave(along)
+      return fan((index+.811*along+1.207*ratio)/19,.217+ratio*.628,.009+camber-gauge*under)
+    }
+    grid(silver,9,11,vane).name='fan-blade'
     if(!low){
-      grid(grate,4,11,(along,ratio)=>vane(along,ratio,-0.004))
-      trim(silver,0.002,ratio=>vane(0,ratio,-0.002),12)
+      grid(grate,9,11,(along,ratio)=>vane(along,ratio,1)).name='fan-bottom'
+      for(const edge of [0,1]){
+        grid(silver,2,11,(under,ratio)=>vane(edge,ratio,under)).name='fan-wall'
+        grid(grate,9,2,(along,under)=>vane(along,edge,under)).name='fan-tip'
+      }
     }
   }
-  oval(grate,[0,0.622,1.123],[0.064,0.027,0.065]);oval(silver,[0,0.644,1.123],[0.029,0.016,0.029])
+  oval(grate,[0,.622,1.123],[.064,.027,.065]).name='fan-hub'
+  oval(silver,[0,.644,1.123],[.029,.016,.029])
   if(!low){
-    for(let bolt=0;bolt<6;bolt++)oval(silver,fan(bolt/6,0.192,0.041),[0.005,0.006,0.005])
+    trim(silver,.0024,around=>fan(around,.194,.038),40)
+    for(let bolt=0;bolt<6;bolt++)oval(silver,fan(bolt/6,.192,.041),[.005,.006,.005])
     const rotor=new Group()
     rotor.position.set(0,0.603,1.123)
     for(const part of config.parent.children.slice(first)){
@@ -100,30 +116,30 @@ export function kurzheck(config){
     ovalMirror(kit,config,side,orange,mount,mirror,[side*0.944,0.822,-0.781],[0.068,0.046,0.094],[0.059,0.041],{sweep:0.276})
     line(silver,0.011,mount,mirror)
     const lensCover=(along,ratio,lift=0)=>cap(side,-1.995+0.347*along+0.026*ratio,0.569+0.033*along+(0.361-0.035*along)*ratio,0.011+lift)
-    grid(lens,31,26,lensCover);border(silver,0.007,lensCover,25,22)
-    for(const across of [0.259,0.719]){
-      const headlamp=(around,ratio,lift=0)=>lensCover(0.415+0.226*ratio*Math.cos(2*Math.PI*around),across+0.217*ratio*Math.sin(2*Math.PI*around),0.012+lift)
-      kit.headlamp(headlamp,white,true)
+    grid(lens,36,28,lensCover).name='covered-head-bed';border(silver,0.007,lensCover,36,28)
+    grid(lampPane,36,28,(along,ratio)=>lensCover(along,ratio,.066*(wave(along)*wave(ratio))**.337)).name='covered-head-cover'
+    for(const across of [0.281,0.719]){
+      const headlamp=(around,ratio,lift=0)=>lensCover(0.43+0.213*ratio*Math.cos(2*Math.PI*around),across+0.185*ratio*Math.sin(2*Math.PI*around),0.017+lift)
+      coveredProjector(config.parent,kit,grate,white,headlamp,.027,true)
     }
+    if(!low)for(const edge of [0,1])for(const step of [.16,.5,.84])oval(silver,lensCover(step,edge,.006),[.004,.004,.004])
     for(let index=0;index<5;index++)trim(gasket,0.012,ratio=>cap(side,-1.558+0.054*index,0.729+0.183*ratio,0.009),14)
     trim(black,0.003,along=>cap(side,mix(nose,-1.218,along),0.482,0.003),25)
     const ductSide=(along,ratio,push=0)=>face(-1,side*(0.625+0.276*along),0.134+0.083*ratio+0.024*along,0.013+push)
-    duct(ductSide,7,4,paint,0.007)
+    classicGrille(kit,config,ductSide,paint,7,4,.014)
     oval(amber,face(-1,side*0.814,0.282,0.022),[0.045,0.021,0.018])
-    const shoulder=(along,ratio)=>cap(side,0.333+0.749*along,0.487+0.174*ratio,0.017+0.107*(1-along)*wave(ratio)**0.507)
-    grid(paint,38,21,shoulder);trim(paint,0.009,ratio=>shoulder(0,ratio),22)
-    grid(inlet,29,7,(along,ratio)=>{const point=shoulder(0,along);point[1]-=ratio*(0.017+0.108*wave(along)**0.507);return point})
+    shoulderDuct(kit,config,side)
     const sideVent=(along,ratio)=>wall(side,mix(0.231+0.163*ratio,0.735,along),0.187+0.167*ratio+0.042*along,0.008)
     grid(inlet,25,14,sideVent);border(paint,0.01,sideVent,23,13)
     const bay=(along,ratio)=>cap(side,0.768+0.661*along,0.273+ratio*0.151,0.015)
-    grid(inlet,38,12,bay);border(grate,0.007,bay,33,12)
+    grid(inlet,38,12,bay).name='stack-seat';border(grate,0.007,bay,33,12)
     for(let unit=0;unit<6;unit++){
       const mouth=(around,ratio,lift=0)=>{const point=bay(0.083+0.165*unit+0.069*ratio*Math.cos(2*Math.PI*around),0.5+0.312*ratio*Math.sin(2*Math.PI*around));point[1]+=lift;return point}
-      grid(inlet,21,4,(around,ratio)=>mouth(around,ratio,0.015));trim(silver,0.006,around=>mouth(around,1,0.017),25)
-      if(!low){
-        const neck=(around,ratio)=>mouth(around,0.756+0.244*ratio**3,0.016+0.041*ratio)
-        grid(silver,22,7,neck);trim(silver,0.004,around=>neck(around,1),21)
-        grid(inlet,18,4,(around,ratio)=>mouth(around,ratio*0.879,0.044))
+      if(low){
+        grid(inlet,21,4,(around,ratio)=>mouth(around,ratio,0.015));trim(silver,0.006,around=>mouth(around,1,0.017),25)
+      }else{
+        intakeTrumpet(kit,config,mouth,.057,-.002)
+        trim(silver,.0034,around=>mouth(around,.773,.008),28)
         line(grate,0.005,mouth(0.25,0.802,0.027),bay(0.083+unit*0.165,0.954))
       }
     }
@@ -140,18 +156,16 @@ export function kurzheck(config){
         oval(grate,elbow,[0.019,0.019,0.019])
       }
     }
-    outlet(face(1,side*0.414,0.266,0.119),0.069,0.069)
+    outlet(face(1,side*0.414,0.266,0.119),0.069,0.069,silver,null,.172)
     line(grate,0.013,face(1,side*0.228,0.446,0.056),face(1,side*0.65,0.438,0.057))
     line(silver,0.009,face(1,side*0.629,0.175,0.054),face(1,side*0.759,0.516,0.062))
     const lamp=(along,ratio,push=0)=>face(1,side*(0.677+0.231*along),0.568+0.095*ratio,0.043+push)
-    grid(gasket,24,8,lamp);border(silver,0.005,lamp,23,9)
+    lampHousing(kit,'classic-tail',24,8,gasket,lamp,(along,ratio)=>lamp(along,ratio,low?-.057:-.049),{frame:silver,bead:.005})
     const cell=(along,ratio)=>lamp(along,0.073+0.854*ratio,0.004+0.004*wave(ratio))
-    grid(red,18,9,(along,ratio)=>cell(0.043+0.606*along,ratio))
-    grid(amber,8,9,(along,ratio)=>cell(0.685+0.272*along,ratio))
+    grid(red,18,9,(along,ratio)=>cell(0.043+0.606*along,ratio)).name='classic-lamp-guide'
+    grid(amber,8,9,(along,ratio)=>cell(0.685+0.272*along,ratio)).name='classic-lamp-core'
     trim(silver,0.0021,ratio=>cell(0.667,ratio),12)
     if(!low)for(let rib=1;rib<13;rib++)trim(gasket,0.0006,ratio=>cell(0.052+0.069*rib,ratio),8)
-    const roundel=(around,ratio)=>wall(side,-0.184+0.154*ratio*Math.sin(2*Math.PI*around),0.312+0.142*ratio*Math.cos(2*Math.PI*around),0.011)
-    grid(enamel,47,9,roundel)
-    marking(grid,gasket,'7',(along,ratio)=>wall(side,-0.184-side*0.126*(along-0.5),0.391-0.164*ratio,0.015),1.264)
+    raceRoundel(kit,config,enamel,gasket,side)
   }
 }

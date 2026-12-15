@@ -139,6 +139,11 @@ function decode(report){
       if(profile.wheelSteer&&profile.wheelTravel){
         car=cars.find(candidate=>steeringTravel(candidate)===input.vehicleTravel)
         requireData(car,'无法确定报告中的车型总转角。')
+        if(trace.targetDegrees!==undefined){
+          const angles=trace.targetDegrees
+          requireData(Array.isArray(angles)&&angles.length===times.length&&angles.every((angle,index)=>
+            output[index]===null?angle===null:within(angle,-1080,1080)),'座舱目标角度曲线无效。')
+        }
       }
     }else{
       profile[field+'Range']={rest:input.rest,full:input.full}
@@ -146,7 +151,7 @@ function decode(report){
       if(hand)profile.analogHand=true
       else profile[field+'Expo']=input.expo??1
     }
-    channels.push({field,output})
+    channels.push({field,output,angles:steer?trace.targetDegrees:undefined})
   }
   const hand=report.bindings?.hand
   if(!report.inputs?.hand&&typeof hand==='string'&&/^[bpnfr]\d{1,16}$/.test(hand)){
@@ -282,7 +287,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
         if(result.steer>0)stats.right++
         if(detail)row.turnKeys={left,right,actual:result.steer,neutral:!!result.steerNeutral}
       }
-      for(const {field,output} of channels){
+      for(const {field,output,angles} of channels){
         const channel=summary.channels[field],recorded=output[sample]
         const expected=field==='steer'&&recorded!==null?controls.wheelTarget(pads[0].profile,car,recorded):recorded
         const actual=result[field==='hand'?'handTravel':field]
@@ -295,9 +300,19 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
         if(detail)row[field]={expected,actual}
         if(field==='steer'&&summary.steering){
           const {wheelTravel,vehicleTravel}=summary.steering
+          const target=expected===null?null:expected*vehicleTravel/2
+          if(angles&&target!==null){
+            const difference=Math.abs(angles[sample]-target)
+            if(difference>1e-6){
+              const mismatch=summary.steering.targetMismatch??={frames:0,maximumDegrees:0,firstMs:time}
+              mismatch.frames++
+              mismatch.maximumDegrees=Math.max(mismatch.maximumDegrees,difference)
+            }
+          }
           if(recorded!==null&&Math.abs(recorded)*wheelTravel>vehicleTravel+1e-7)summary.steering.clippedFrames++
           if(detail){
-            row.steer.targetDegrees=expected===null?null:expected*vehicleTravel/2
+            if(angles)row.steer.recordedDegrees=angles[sample]
+            row.steer.targetDegrees=target
             row.steer.appliedDegrees=actual*vehicleTravel/2
           }
         }
@@ -323,6 +338,13 @@ function vibrationAdvice(vibration){
     tips.push('浏览器未报告可用的振动接口。请核对当前手柄、驱动和浏览器支持。')
   }
   const labels={'trigger-rumble':'扳机接口','dual-rumble':'握把双马达',pulse:'单马达'}
+  const {source,type,strongMagnitude,weakMagnitude}=vibration.lastCommand??{}
+  if((type==='dual-rumble'||type==='trigger-rumble')&&typeof source==='string'&&/^[左右](路肩|轮圈冲击|轮圈受损|轮胎失压|胎面磨平)$/.test(source)&&within(strongMagnitude,0,1)&&within(weakMagnitude,0,1)){
+    const left=source[0]==='左'
+    if(left?strongMagnitude<=weakMagnitude:weakMagnitude<=strongMagnitude){
+      tips.push(`最近一次「${source}」试振中，握把${left?'强':'弱'}通道请求的振幅没有高于另一侧。请核对两路握把通道比例，分别试振后再比较实体手感。`)
+    }
+  }
   const {totalMs,routeMs,fallbackWaitMs}=vibration.lastTiming??{}
   if(vibration.lastCommand?.recovered===true&&[totalMs,routeMs,fallbackWaitMs].every(value=>Number.isSafeInteger(value)&&value>=0)&&totalMs===routeMs+fallbackWaitMs&&fallbackWaitMs>=50){
     tips.push(`最近一次振动请求在回退前等待了 ${fallbackWaitMs} 毫秒。请分别试振各个接口，检查哪一路返回较慢。浏览器接口耗时无法测量实体马达启动延迟。`)
@@ -395,6 +417,11 @@ function playerAdvice(summary,{pads,turnKeys},vibration){
     if(retained)tips.push(`有 ${retained} 帧按键读数已经回落，游戏仍按双键回正处理。转向按键超过 50% 激活，降至 40% 或以下才松开。请核对松开时的读数。`)
   }
   if(summary.drivingSteer?.overridden)tips.push(`有 ${summary.drivingSteer.overridden} 帧转向按键改变了转向轴的非零输出。按键优先，左右同时按下时回正，全部松开后再使用转向轴。`)
+  if(summary.steering?.targetMismatch){
+    const {frames,maximumDegrees}=summary.steering.targetMismatch
+    const display=maximumDegrees<0.01?'不足 0.01':Number(maximumDegrees.toFixed(2))
+    tips.push(`报告中有 ${frames} 帧座舱目标角度与当前算法重算结果不符，最大偏差 ${display}°。请核对方向盘总行程、车型行程和游戏版本。`)
+  }
   if(summary.steering?.clippedFrames){
     const {clippedFrames,wheelTravel,vehicleTravel}=summary.steering
     tips.push(`实体方向盘设置为 ${wheelTravel}°，车型总行程为 ${vehicleTravel}°。${clippedFrames} 帧转向目标超出车型行程，已限制在左右各 ${vehicleTravel/2}°。如需用完整转向轴，可在手柄设置中更改实体方向盘总行程。`)

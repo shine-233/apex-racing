@@ -93,11 +93,12 @@ export function rearWing(parent,center,travel,deploy){
   }
 }
 
-export function hingedWing(config,kit,pivot,travel,foot,eye){
+export function hingedWing(config,kit,pivot,travel,foot,eye,control=trim=>trim){
   const {parent,silver,low}=config
   const {line,oval,grate,carbon}=kit
   const axis=[0,pivot[1],pivot[2]]
-  if(low)return rearWing(parent,axis,travel)
+  const rotate=(hinge,trim,speed,brake)=>{hinge.rotation.x=travel*clamp(control(trim,speed,brake))}
+  if(low)return rearWing(parent,axis,travel,hinge=>(trim,speed,brake)=>rotate(hinge,trim,speed,brake))
   const deploy=(hinge,correct)=>{
     const carrier=new T.Group(),vertical=new T.Vector3(0,1,0),delta=new T.Vector3()
     const rods=[]
@@ -113,8 +114,8 @@ export function hingedWing(config,kit,pivot,travel,foot,eye){
       rods.push({base,joint:end.sub(hinge.position),shaft,sleeve,seal,sleeveLength})
     }
     parent.userData.wingRods=rods
-    return trim=>{
-      hinge.rotation.x=travel*clamp(trim)
+    return (trim,speed,brake)=>{
+      rotate(hinge,trim,speed,brake)
       for(const {base,joint,shaft,sleeve,seal,sleeveLength} of rods){
         delta.copy(joint).applyQuaternion(hinge.quaternion).add(hinge.position).sub(base)
         shaft.scale.y=delta.length()
@@ -221,13 +222,39 @@ export function ovalMirror(tools,config,side,material,anchor,center,lens,housing
   grid(carbon,44,5,(around,ratio)=>ring(around,mix(width*Math.sin(1.851),radiusX,ratio),mix(height*Math.sin(1.851),radiusY,ratio),mix(-0.006,-0.002,ratio)+0.005*wave(ratio))).name='pod-seal'
   grid(silver,44,10,(around,ratio)=>ring(around,radiusX*ratio,radiusY*ratio,-0.002*ratio**2)).name='pod-pane'
   if(low)return
-  trim(grate,0.0017,around=>ring(around,radiusX,radiusY,-0.001),43)
+  trim(grate,0.0017,around=>ring(around,radiusX,radiusY,-0.001),43).name='pod-trim'
   trim(carbon,0.0022,around=>shell(around,0.993),43)
   if(signal)trim(signal,0.0038,ratio=>{
     const point=shell(0.021-0.018*ratio,0.134+0.584*ratio)
     point[0]+=side*0.001
     return point
   },24)
+}
+
+export function hoodLouvers(kit,{name,low,surface,count,height,finish,frame,rim,gauge}){
+  const {grid,border,trim,inlet,grate}=kit
+  const panel=(part,...args)=>{
+    const mesh=grid(...args)
+    if(mesh)mesh.name=name+'-louver-'+part
+  }
+  panel('bed',inlet,27,16,surface)
+  border(frame,gauge,surface)
+  for(let index=0;index<count;index++){
+    const fin=(along,ratio,thickness=1)=>{
+      const station=(.135+index+.681*along)/count
+      const point=surface(station,.028+.944*ratio)
+      const arch=.83+.17*wave(ratio)
+      point[1]+=arch*height*(1-along**1.55)*thickness-.0007
+      return point
+    }
+    panel('top',finish,7,15,(along,ratio)=>fin(along,ratio))
+    for(const edge of [0,1])panel('wall',grate,7,3,(along,rise)=>fin(along,edge,rise))
+    if(!low){
+      panel('bottom',grate,7,15,(along,ratio)=>fin(along,ratio,.877))
+      panel('lip',finish,3,15,(rise,ratio)=>fin(0,ratio,.877+.123*rise))
+      trim(rim,.0017,ratio=>fin(0,ratio),17)
+    }
+  }
 }
 
 export function hoodCatch(kit,silver,side,depth,level,vintage=false){
@@ -238,7 +265,10 @@ export function hoodCatch(kit,silver,side,depth,level,vintage=false){
     const east=0.027*ratio*Math.cos(angle)*(vintage?1:1+0.16*Math.sin(angle))
     return station(east,(vintage?0.024:0.051)*ratio*Math.sin(angle),0.009+rise)
   }
-  grid(vintage?silver:carbon,32,6,edge)
+  const plate=grid(vintage?silver:carbon,32,6,edge)
+  const shell=grid(carbon,32,4,(around,reach)=>edge(around,1+.055*reach,.001*wave(reach)-.018*reach))
+  if(plate)plate.name='hood-catch-plate'
+  if(shell)shell.name='hood-catch-shell'
   trim(grate,0.0021,around=>edge(around,1),33)
   for(let fastener=0;fastener<4;fastener++){
     const center=edge(0.125+0.25*fastener,0.811,0.001)
@@ -246,12 +276,18 @@ export function hoodCatch(kit,silver,side,depth,level,vintage=false){
   }
   if(vintage){
     line(grate,0.006,station(0,0,0.009),station(0,0,0.025))
+    oval(silver,station(0,0,.025),[.0061,.0018,.0061]).name='hood-catch-pin'
     trim(silver,0.0017,angle=>station(0.014*Math.cos(angle*Math.PI*2),0.018+0.018*Math.sin(angle*Math.PI*2),0.015),24)
     trim(grate,0.0011,along=>station(0.088*along+0.012*wave(along),0.029-0.089*along,0.016-0.01*wave(along)),18)
     oval(silver,station(0.088,-0.06,0.012),[0.004,0.003,0.004])
   }else{
     const lever=(along,ratio)=>station(0.012*(2*along-1)*(1+0.081*wave(ratio)),mix(-0.038,0.033,ratio),0.011+0.002*wave(ratio))
-    grid(grate,5,10,lever)
+    const catchLever=grid(grate,5,10,lever)
+    if(catchLever)catchLever.name='hood-catch-lever'
+    for(const edge of [0,1]){
+      grid(carbon,5,2,(along,reach)=>{const point=lever(along,edge);point[1]-=.004*reach;return point})
+      grid(carbon,2,10,(reach,ratio)=>{const point=lever(edge,ratio);point[1]-=.005*reach;return point})
+    }
     trim(silver,0.002,along=>lever(along,0.236),5)
     trim(carbon,0.0024,along=>lever(along,0.744),5)
     oval(silver,lever(0.5,0.843),[0.0045,0.0021,0.0051])
@@ -259,19 +295,27 @@ export function hoodCatch(kit,silver,side,depth,level,vintage=false){
 }
 
 export function towEye(kit,silver,anchor,end){
-  const {block,line,trim,oval,grate}=kit
+  const {grid,line,trim,oval,grate,carbon}=kit
   const enamel=steel(0xdd1c0e,0.33,0.207)
   const point=(east,up,push)=>[anchor[0]+east,anchor[1]+up,anchor[2]+end*push]
-  block(grate,anchor,[0.083,0.036,0.041])
+  const mount=(around,reach)=>{
+    const angle=around*2*Math.PI,round=value=>Math.sign(value)*Math.abs(value)**.515
+    const size=1+.134*reach**2
+    return point(.042*size*round(Math.cos(angle)),.019*size*round(Math.sin(angle)),.02-.099*reach)
+  }
+  grid(carbon,40,6,mount).name='tow-base'
+  grid(grate,40,4,(around,ratio)=>blend(point(0,0,.02),mount(around,0),ratio)).name='tow-cap'
+  trim(grate,.0019,around=>mount(around,.017),40)
   for(const side of [-1,1]){
-    oval(silver,point(side*0.032,0,0.02),[0.0044,0.0044,0.0026])
+    oval(silver,point(side*0.034,0,0.02),[0.0044,0.0044,0.0026])
+    line(carbon,.0006,point(side*.034-.0021,-.001,.0224),point(side*.034+.0021,.001,.0224))
     line(enamel,0.007,point(side*0.023,0,0.018),point(side*0.023,0,0.052))
   }
   line(silver,0.005,point(-0.032,0,0.05),point(0.032,0,0.05))
   trim(enamel,0.0072,along=>{
     const angle=along*Math.PI*2,drop=0.039*(1-Math.cos(angle))
     return point(0.037*Math.sin(angle),-drop,0.05+0.223*drop)
-  },40)
+  },40).name='tow-eye'
 }
 
 export const clamp=value=>Math.min(1,Math.max(0,value))
@@ -305,9 +349,34 @@ export function marking(grid,material,text,project,weight=0.942){
   }
 }
 
-export function wingLettering(tools,material,text,foil,span,lip=.015){
+export function wingEndplate({grid,border},name,side,surface,skin,rim,cols,rows,gauge,low){
+  const label=name+'-endplate'
+  grid(skin,cols,rows,surface).name=label
+  if(low){
+    border(rim,.005,surface,cols,rows)
+    return
+  }
+  const center=surface(.5,.5)
+  const section=(along,ratio,reach)=>{
+    const point=surface(along,ratio)
+    const roll=Math.sin(reach*Math.PI)*gauge*.36
+    const rise=point[1]-center[1],depth=point[2]-center[2]
+    const scale=roll/Math.max(.001,Math.hypot(rise,depth))
+    point[0]+=side*gauge*reach
+    point[1]+=rise*scale
+    point[2]+=depth*scale
+    return point
+  }
+  grid(skin,cols,rows,(along,ratio)=>section(along,ratio,1)).name=label+'-skin'
+  for(const edge of [0,1]){
+    grid(rim,cols,5,(along,reach)=>section(along,edge,reach)).name=label+'-lip'
+    grid(rim,5,rows,(reach,ratio)=>section(edge,ratio,reach)).name=label+'-cap'
+  }
+}
+
+export function wingLettering(tools,material,text,foil,span,lip=.015,maxWidth=.775){
   const {grid,trim,grate,carbon}=tools
-  const width=Math.min(0.775,text.length*0.098/span)
+  const width=Math.min(maxWidth,text.length*0.098/span)
   for(const surface of [0,1]){
     marking(grid,material,text,(along,ratio)=>{
       const point=foil(0.5+(along-0.5)*width,0.511+(surface?-1:1)*(ratio-0.5)*0.654,surface)
@@ -324,13 +393,63 @@ export function wingLettering(tools,material,text,foil,span,lip=.015){
   return trim(grate,Math.min(.0027,lip*.217),along=>trailing(along,1),49)
 }
 
-export function noseRoundel({grid,cap,widthAt},enamel,ink,depth,radius,number){
-  const point=(east,south,lift=0)=>{
+export function intakeTrumpet(kit,config,profile,rise,seat){
+  const {grid,grate,inlet,trim}=kit
+  const segments=32,depth=rise-seat
+  const shell=(around,ratio,inside=0)=>profile(around,.757+.243*ratio**3-.104*inside,seat+depth*ratio)
+  grid(config.silver,segments,8,shell).name='stack-bell'
+  grid(config.silver,segments,6,(around,ratio)=>profile(around,.948+.052*Math.cos(Math.PI*ratio),rise+.0027*Math.sin(Math.PI*ratio))).name='stack-lip'
+  grid(grate,segments,7,(around,ratio)=>shell(around,1-.833*ratio,1)).name='stack-throat'
+  const floor=(around,ratio,lift=0)=>profile(around,ratio*(.653+.243*.167**3),seat+.167*depth+lift)
+  grid(inlet,segments,2,floor).name='stack-screen'
+  for(const axis of [0,.25])trim(grate,.00083,along=>floor(axis,2*along-1,.001+axis*.004),8)
+}
+
+export function raceRoundel(kit,config,enamel,ink,side=0){
+  const {grid,cap,widthAt,wall}=kit,{car,low}=config
+  const [number,depth,radius,center,level,width,height]=[
+    ['7',-1.711,.226,-.184,.312,.154,.142],
+    ['2',-1.223,.146,-.096,.433,.188,.187],
+    ['11',-1.332,.194,-.254,.35,.151,.144]
+  ][car.id-12]
+  const prefix=side?'race-door-':'race-nose-'
+  const surface=(east,south,lift=0)=>{
+    if(side)return wall(side,center-side*east*width,level-south*height,(low?.011:.002)+lift)
     const station=depth-south*radius
-    return cap(east>0?-1:1,station,radius*Math.abs(east)/widthAt(station),0.008+lift)
+    const base=low?.011:car.id===12?.0075:car.id===13?.0048:.0015
+    return cap(east>0?-1:1,station,radius*Math.abs(east)/widthAt(station),base+lift)
   }
-  grid(enamel,64,12,(around,reach)=>point(Math.cos(around*2*Math.PI)*reach,Math.sin(around*2*Math.PI)*reach))
-  marking(grid,ink,number,(along,ratio)=>point((along-0.5)*(number.length===1?0.837:1.151)+0.132*(0.5-ratio),1.181*(ratio-0.5),0.003),1.233)
+  const field=(around,reach)=>surface(Math.cos(around*2*Math.PI)*reach,Math.sin(around*2*Math.PI)*reach)
+  const backing=grid(enamel,64,20,field)
+  if(backing)backing.name=prefix+'field'
+  const pen=(rows,project)=>{
+    const stroke=grid(ink,6,rows,(along,ratio)=>{
+      const [east,south]=project(along,ratio)
+      return surface(east-.071*south,south,low?.005:.0014)
+    })
+    if(stroke)stroke.name=prefix+'ink'
+  }
+  if(number==='2'){
+    pen(30,(across,along)=>{
+      const angle=Math.PI*(1-along)
+      return [Math.cos(angle)*mix(.188,.421,across),-.231-Math.sin(angle)*mix(.192,.393,across)]
+    })
+    pen(33,(across,along)=>{
+      const east=mix(.188,.421,across),end=mix(-.394,-.097,across)
+      const reach=1.5*along**2-.5*along**3
+      return [mix(east,end,reach),mix(-.231,.405,along)]
+    })
+    pen(6,(across,along)=>[mix(-.394,.426,across),mix(.405,.612,along)])
+  }else if(number==='7'){
+    pen(6,(across,along)=>[mix(-.414,.427,across),mix(-.615,-.402,along)])
+    pen(29,(across,along)=>[mix(.152,.427,across)-.436*along-.072*wave(along),mix(-.402,.612,along)])
+  }else{
+    for(const center of [-.263,.263]){
+      pen(27,(across,along)=>[center+mix(-.057,.156,across),mix(-.592,.429,along)])
+      pen(7,(across,along)=>[center+mix(-.237,-.057,across),mix(-.592,-.357,along)+.143*(1-across)])
+      pen(6,(across,along)=>[center+mix(-.185,.233,across),mix(.429,.594,along)])
+    }
+  }
 }
 
 const plateNames={
@@ -573,9 +692,20 @@ export function roadHandle(config,{grid,trim,grate,inlet},wall,side,start,level,
   for(let ridge=0;ridge<3;ridge++)trim(grate,0.00068,along=>grip(0.697+0.017*ridge,0.924+0.155*along),7)
 }
 export const steel=(color,metalness=0.45,roughness=0.275)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
-export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,paint,accent,ribs,bonnet=false}){
+export function shoulderDuct(kit,config,side){
+  const {car,paint,low}=config
+  const [start,length,offset,width,height,power,taper]=[
+    [.577,.541,.753,.096,.104,2,.083],
+    [.727,.316,.886,.083,.126,2.13,.111],
+    [.716,.518,.875,.081,.089,1.87,.076]
+  ][car.id-12]
+  const shoulder=(direction,depth,across,rise)=>kit.cap(side,depth,offset+direction*across,rise)
+  roofDuct(kit,shoulder,low,{start,length,width,height,power,taper,paint,accent:paint,ribs:[],shoulderSide:side})
+}
+
+export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,paint,accent,ribs,bonnet=false,shoulderSide=0}){
   const {grid,trim,inlet,carbon,grate}=kit
-  const name=bonnet?'hood-scoop':'roof-scoop'
+  const name=shoulderSide?'shoulder-scoop-'+shoulderSide:bonnet?'hood-scoop':'roof-scoop'
   const surface=(across,along,lift)=>roof(across<0?-1:1,start+length*along+(bonnet?.019*across**6:0),Math.abs(across)*width*(1-taper*along),lift)
   const cover=(across,along)=>{
     const dome=Math.sqrt(Math.max(0,1-.971*Math.abs(across)**power))
@@ -587,7 +717,7 @@ export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,pai
     const across=(2*along-1)*(.923-.092*reach)
     const row=.205+.098*reach+(.673-.198*reach)*up
     const point=mouth(across,row)
-    point[2]+=.047*reach-.003
+    point[2]+=(shoulderSide?.037:.047)*reach-.003
     return point
   }
   const piece=(label,material,columns,rows,sample)=>{
@@ -596,7 +726,7 @@ export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,pai
     mesh.name=name
     mesh.userData.part=label
   }
-  const cols=48,rows=12,depth=27
+  const cols=shoulderSide?32:48,rows=12,depth=27
   piece('cover',paint,cols,depth,(along,ratio)=>cover(2*along-1,ratio))
   const screen=low?inlet:honeycomb(bonnet?81:116)
   if(bonnet)screen.userData.panelFollower=true
@@ -605,7 +735,7 @@ export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,pai
     const side=2*edge-1
     piece('cheek',paint,depth,rows,(along,ratio)=>{
       const point=blend(surface(side,along,-.003),cover(side,along),ratio)
-      point[0]+=side*.012*wave(ratio)*wave(along)
+      point[0]+=side*(shoulderSide||1)*.012*wave(ratio)*wave(along)
       return point
     })
     for(const vertical of [false,true]){
@@ -631,6 +761,19 @@ export function roofDuct(kit,roof,low,{start,length,width,height,power,taper,pai
   }
 }
 
+export function lampGlass(color,opacity){
+  const cover=steel(color,.392,.065)
+  Object.assign(cover,{transparent:true,opacity,depthWrite:false,forceSinglePass:true})
+  return cover
+}
+
+export function coveredProjector(parent,tools,material,light,ring,depth,period=false){
+  const first=parent.children.length
+  tools.headlamp(ring,light,period)
+  for(const mesh of parent.children.slice(first))mesh.name='covered-optic'
+  tools.grid(material,38,3,(around,ratio)=>ring(around,1,-depth*ratio)).name='covered-head-barrel'
+}
+
 export function lampHousing(tools,name,cols,rows,material,lamp,seat,{round=false,joined=false,bead=.004,frame=tools.carbon}={}){
   const {grid,carbon,trim}=tools
   grid(material,cols,rows,lamp).name=name+'-lens'
@@ -646,7 +789,65 @@ export function lampHousing(tools,name,cols,rows,material,lamp,seat,{round=false
   }
 }
 
-export function sideDuct(tools,prefix,cols,rows,screen,mouth,shoulder,finish){
+export function classicTail(kit,config,lamp,backing,signal,depth,bead){
+  const {grid,trim,grate}=kit
+  const {silver,red,low}=config
+  const amber=signal!==red
+  const seat=(around,ratio)=>lamp(around,ratio,-depth-(low?.014:.005))
+  lampHousing(kit,'classic-tail',48,9,backing,lamp,seat,{round:true,frame:silver,bead})
+  const center=amber?.387:.459
+  const pane=(around,reach)=>{
+    const ridge=low?0:.0014*wave(around*24)**2+.0012*wave(reach*6)**2
+    return lamp(around,center*reach,.008+.008*(1-reach**2)+ridge)
+  }
+  const ring=(around,ratio)=>{
+    const facets=low?0:.0022*wave(around*36)**2+.001*wave(ratio*5)**2
+    return lamp(around,.517+.371*ratio,.005+.008*wave(ratio)+facets)
+  }
+  grid(signal,72,12,pane).name='classic-lamp-core'
+  grid(red,108,15,ring).name='classic-lamp-guide'
+  trim(grate,.003,around=>lamp(around,center+.021,.007),48)
+  trim(grate,.003,around=>lamp(around,.913,.003),48)
+  if(low)return
+  for(const reach of [.161,.447,.721])trim(signal,.0011,around=>pane(around,reach),42)
+  for(const reach of [.094,.331,.68,.927])trim(red,.0012,around=>ring(around,reach),64)
+  for(const angle of [.25,.75])kit.oval(silver,lamp(angle,.471,.006),[.003,.003,.002])
+}
+
+export function classicGrille(kit,config,profile,frame,bars,rails,depth,verticalRib){
+  const {grid,inlet,grate,trim}=kit
+  const {low,paint}=config
+  const screen=low?inlet:honeycomb(bars<10?102:76)
+  screen.userData.panelFollower=true
+  const direction=Math.sign(profile(1,.5,0)[0]-profile(0,.5,0)[0])
+  const mouth=(along,ratio,reach)=>{
+    const inset=1-reach
+    return profile(mix(.013*inset,1-.013*inset,along),mix(.047*inset,1-.047*inset,ratio),depth*reach)
+  }
+  const shoulder=(lip,edge,vertical,along,ratio)=>{
+    const across=vertical?edge:along,up=vertical?along:edge
+    const base=profile(across,up,low?-.037:-.026)
+    base[0]+=(2*across-1)*.01*direction
+    base[1]+=(2*up-1)*.008
+    const point=blend(lip,base,ease(ratio))
+    point[2]-=.003*wave(ratio)
+    return point
+  }
+  const columns=bars<10?20:60,rows=bars<10?10:20
+  sideDuct(kit,'classic-duct-',columns,rows,screen,mouth,shoulder,()=>paint,frame)
+  if(low)return
+  for(const vertical of [true,false]){
+    const count=vertical?bars:rails
+    for(let index=1;index<count;index++){
+      const station=index/count
+      const rib=vertical&&verticalRib?verticalRib(mouth,station,depth):(along,reach)=>vertical?mouth(station,along,reach*.58):mouth(along,station,.53+.23*reach)
+      grid(grate,vertical?rows:columns,2,rib).name=vertical?'classic-upright':'classic-rib'
+      trim(grate,vertical?.0017:.0013,along=>rib(along,1),vertical?rows:columns).name='classic-rib'
+    }
+  }
+}
+
+export function sideDuct(tools,prefix,cols,rows,screen,mouth,shoulder,finish,bead=tools.carbon){
   const {grid,trim,carbon}=tools
   grid(screen,cols,rows,(along,ratio)=>mouth(along,ratio,0)).name=prefix+'screen'
   for(const edge of [0,1])for(const vertical of [false,true]){
@@ -657,7 +858,7 @@ export function sideDuct(tools,prefix,cols,rows,screen,mouth,shoulder,finish){
     }
     panel('lining',carbon,lining)
     panel('flare',finish(edge,vertical),(along,ratio)=>shoulder(lining(along,1),edge,vertical,along,ratio))
-    trim(carbon,.005,along=>lining(along,1),vertical?rows:cols).name=prefix+'bead'
+    trim(bead,.005,along=>lining(along,1),vertical?rows:cols).name=prefix+'bead'
   }
 }
 
@@ -730,6 +931,7 @@ export function coachTools({parent,silver,low}){
       indices[cursor++]=reverseDiagonal?current:prev-1
     }
     const geometry=new T.BufferGeometry()
+    geometry.userData.gridColumns=cols+1
     geometry.setAttribute('position',new T.BufferAttribute(positions,3));geometry.setIndex(new T.BufferAttribute(indices,1));geometry.computeVertexNormals()
     return add(material,geometry)
   }
@@ -776,13 +978,23 @@ export function coachTools({parent,silver,low}){
       trim(light,0.0018,along=>project(0.116+0.265*along,0.574,0.011),17)
     }
   }
-  function outlet(center,wide,high,outer=silver,finish){
+  function outlet(center,wide,high,outer=silver,finish,tieIn=0){
     const ring=(around,size,offset)=>[center[0]+wide*size*Math.cos(2*Math.PI*around),center[1]+high*size*Math.sin(2*Math.PI*around),center[2]+offset]
+    const gauge=Math.min(0.006,0.082*Math.min(wide,high))
+    const reach=low?.082:.069+gauge*1.9
+    if(tieIn){
+      const seat=low?1.06:1.054,segments=low?38:64
+      const section=(around,ratio)=>ring(around,seat+.018*wave(ratio),mix(-reach,-tieIn,ratio))
+      grid(grate,segments,5,section).name='outlet-sleeve'
+      if(!low){
+        grid(outer,segments,6,(around,ratio)=>ring(around,seat+.013+.046*wave(ratio),-reach-.004-.009*ratio)).name='outlet-band'
+        trim(grate,.0018,around=>ring(around,seat+.018,-reach-.004),64)
+        trim(grate,.0018,around=>ring(around,seat+.018,-reach-.013),64)
+      }
+    }
     if(!low){
-      const gauge=Math.min(0.006,0.082*Math.min(wide,high))
-      const reach=0.069+gauge*1.9
       const metal=finish?.at(-1)??outer
-      grid(carbon,64,7,(around,ratio)=>ring(around,1.054-0.054*ratio,-reach+ratio*(reach-0.026)))
+      grid(carbon,64,7,(around,ratio)=>ring(around,1.054-0.054*ratio,-reach+ratio*(reach-0.026))).name='outlet-shell'
       const sleeve=finish??[outer]
       for(const [index,material] of sleeve.entries())grid(material,64,4,(around,ratio)=>{
         const position=(index+ratio)/sleeve.length
@@ -795,10 +1007,10 @@ export function coachTools({parent,silver,low}){
       trim(grate,0.0013,around=>ring(around,1.008,-0.026),51)
       return
     }
-    grid(carbon,38,4,(around,ratio)=>ring(around,1.06-ratio*0.07,-0.082+ratio*0.082))
-    grid(inlet,38,3,(around,ratio)=>ring(around,ratio,-0.026+ratio*0.017))
-    grid(grate,38,3,(around,ratio)=>ring(around,0.937,ratio*-0.013))
-    trim(outer,0.006,around=>ring(around,1,0),42)
+    grid(carbon,38,4,(around,ratio)=>ring(around,1.06-ratio*0.07,-reach+ratio*reach)).name='outlet-shell'
+    grid(inlet,38,3,(around,ratio)=>ring(around,.796*ratio,-.026+ratio*.009)).name='outlet-bore'
+    grid(grate,38,3,(around,ratio)=>ring(around,.933-.137*ratio,-.017*ratio))
+    trim(outer,gauge,around=>ring(around,1,0),42)
   }
   const steering=(hub,tilt)=>low?()=>{}:beginSteering(parent,hub,tilt)
   const lights=(id,point,radius)=>revStrip(parent,id,point,radius)
@@ -918,7 +1130,7 @@ export function coachkit(config,options){
     config.glass.color.set(color)
   }
   const {nose,tail,axle,widthAt,sweep,deck,cap}=coachCap(car,options,radius)
-  if(!config.low)parent.userData.bonnet={nose,cap,opening}
+  if(!config.low)parent.userData.bonnet={nose,cap,widthAt,opening}
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>2.5)
   const frontInside=car.id===14||car.id===43?0.437:0.456
   if(chassis){chassis.scale.z=0.906;chassis.scale.x=2*frontInside/chassis.geometry.parameters.width;chassis.position.y=floor+0.015}
@@ -940,9 +1152,13 @@ export function coachkit(config,options){
     const point=[across*edge,level,sweep(depth,ratio)+end*(push+bow)]
     return options.bumperShape?options.bumperShape(point,depth,ratio):point
   }
+  let rearPanel
   for(const end of [-1,1]){
     const depth=end<0?nose:tail
     const panel=grid(paint,102,42,(along,ratio)=>face(end,along*2-1,mix(floor,deck(depth,Math.abs(2*along-1)),ratio)))
+    if(end===1)rearPanel=panel
+    panel.userData[end===1?'rearPanel':'frontPanel']=true
+    if(end===1&&[12,13,14].includes(car.id))panel.name='classic-valance'
     if(end===1&&car.type==='G')panel.name='gt-valance'
     if(car.type==='R')panel.name=end===1?'rally-valance':'rally-nose'
     const lip=(along,ratio)=>{
@@ -980,6 +1196,8 @@ export function coachkit(config,options){
         return wall(side,depth,mix(deck(depth,1),floor,ratio))
       })
       if(start===nose&&car.type==='G')panel.name='gt-dive-mount'
+      if(start===startDoor&&car.type==='G')panel.name='gt-side-panel'
+      if(start===startDoor&&car.type==='C')panel.name='classic-door'
     }
     for(const {center,level,size,relief,spread} of arches){
       const inside=center<0?frontInside:0.456
@@ -1060,7 +1278,7 @@ export function coachkit(config,options){
     grid(inlet,44,3,(around,ratio)=>profile(around,mix(0.881,0.852,ratio),0.06-0.013*ratio)).name='pod-inset'
     if(config.low)return
     trim(carbon,0.003,around=>profile(around,0.881,0.06),43)
-    trim(black,0.0014,around=>profile(around,0.845,0.047),43)
+    trim(black,0.0014,around=>profile(around,0.845,0.047),43).name='pod-trim'
     trim(tools.grate,0.002,around=>shell(around,0.831),43)
     oval(carbon,anchor,[0.029,0.027,0.054])
     oval(carbon,support,[0.032,0.022,0.027])
@@ -1084,7 +1302,10 @@ export function coachkit(config,options){
     }
     const doorJoints=options.glazing?.road?roadDoors(config,tools,{cap,wall,deck,arches,roof,pillar,reach,windowUV:options.glazing.windowUV}):null
     for(const side of [-1,1]){
-      for(const [start,end,material] of bands)grid(material,Math.max(4,Math.ceil((end-start)*46)),26,(along,ratio)=>roof(side,mix(start,end,along),ratio))
+      for(const [start,end,material] of bands){
+        const panel=grid(material,Math.max(4,Math.ceil((end-start)*46)),26,(along,ratio)=>roof(side,mix(start,end,along),ratio))
+        if(car.type==='R'&&material===paint)panel.name='rally-roof'
+      }
       const boundary=(along,ratio)=>[mix(stations[0][0],stations.at(-1)[0],along),ratio]
       if(glazing){
         const {windowUV,columns,rows,skylight}=glazing
@@ -1101,16 +1322,59 @@ export function coachkit(config,options){
     if(!config.low&&rear&&[45,51,54,56,57,58].includes(car.id))windscreenArms(parent,car,roof,rear[1],rear[0],[54,58].includes(car.id)?-1:1)
     return {roof,pillar,doorJoints}
   }
-  function showPlate(surface){
+  let enamel
+  function plateInk(){
+    if(!enamel){
+      enamel=steel(0xe9ece7,.119,.369)
+      enamel.userData.panelFollower=true
+      enamel.name='plate-enamel'
+    }
+    return enamel
+  }
+  function showPlate(profile,frame,bead){
+    const contact=(east,height)=>{
+      let up=height,across=east/wallWidth(tail,up)
+      let point=face(1,across,up)
+      for(let step=0;step<4&&Math.abs(point[0]-east)+Math.abs(point[1]-height)>.0001;step++){
+        up+=height-point[1]
+        across+=(east-point[0])/wallWidth(tail,up)
+        point=face(1,across,up)
+      }
+      return point[2]
+    }
+    let lift=0
+    for(let row=0;row<=5;row++)for(let column=0;column<=4;column++){
+      const [east,height,depth]=profile(column/4,row/5)
+      lift=Math.max(lift,contact(east,height)+.012-depth)
+    }
+    const surface=(along,ratio)=>{
+      const point=profile(along,ratio)
+      point[2]+=lift
+      return point
+    }
+    rearPanel.userData.platePanel=true
+    grid(black,26,8,surface).name='plate-front'
+    for(const edge of [0,1])for(const vertical of [false,true]){
+      const section=along=>vertical?surface(edge,along):surface(along,edge)
+      const side=(along,reach)=>{
+        const point=section(along)
+        if(reach===0)return point
+        point[2]=contact(point[0],point[1])-(config.low?.006:.002)
+        return point
+      }
+      const wall=vertical?grid(carbon,1,8,(reach,along)=>side(along,reach)):grid(carbon,26,1,side)
+      wall.name='plate-wall'
+      trim(frame,bead,section,vertical?8:26)
+    }
     if(config.low)return
     const text=plateNames[car.id]
-    const point=(east,height,lift=0)=>{
+    const point=(east,height,offset=0)=>{
       const result=surface(east,height)
-      result[2]+=0.002+lift
+      result[2]+=0.002+offset
       return result
     }
     const width=Math.min(0.743,text.length*0.124-0.036)
-    marking(grid,config.white,text,(along,ratio)=>point(0.5+width*(along-0.5)+0.025*(0.5-ratio),0.732-0.464*ratio,0.002),0.913)
+    marking(grid,plateInk(),text,(along,ratio)=>point(0.5+width*(along-0.5)+0.025*(0.5-ratio),0.732-0.464*ratio,0.002),0.913)
     tools.border(silver,0.0019,(along,ratio)=>point(0.029+0.942*along,0.126+0.748*ratio),23,7)
     for(const east of [0.073,0.927]){
       oval(silver,point(east,0.5),[0.007,0.007,0.004])
@@ -1131,7 +1395,7 @@ export function coachkit(config,options){
     grid(prismRed,config.low?20:40,6,panel).name='bumper-reflector'
     tools.border(carbon,0.0022,panel,22,4)
   }
-  return {...tools,cap,deck,widthAt,wall,face,mirror,cabin,showPlate,reflector,nose,tail,floor,startDoor,endDoor,arches}
+  return {...tools,cap,deck,widthAt,wall,face,mirror,cabin,showPlate,plateInk,reflector,nose,tail,floor,startDoor,endDoor,arches}
 }
 
 export function engineBank(kit,surface,{count=6,cover,alloy,wire,lettering,side}){

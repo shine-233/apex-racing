@@ -14,6 +14,56 @@ const point=index=>({x:0,y:0,z:-index*step,yaw:0,rx:1,rz:0,bank:0,grade:0,curve:
 const points=Array.from({length:count},(_,index)=>point(index))
 const path={get:index=>points[index]??point(index),points,track,step,count}
 
+const classicHardware={12:[[300,300],[25,24]],13:[[298,291],[26,24]],14:[[295,280],[24,22]]}
+const hyperHardware={25:[[391,391],[35,29]],26:[[410,395],[38,32]],27:[[420,400],[44,33]],30:[[380,380],[34,34]]}
+const historicHardware={3:[[275,265],[25,24]],5:[[265,255],[24,23]],11:[[355,345],[36,32]]}
+if(process.argv.some(option=>/^--(gt|classic|hyper|historic)-brakes$/.test(option))){
+  const classic=process.argv.includes('--classic-brakes')
+  const hyper=process.argv.includes('--hyper-brakes')
+  const historic=process.argv.includes('--historic-brakes')
+  const frontTemps=[],rearTemps=[]
+  for(const car of cars.filter(model=>historic?historicHardware[model.id]:hyper?hyperHardware[model.id]:model.type===(classic?'C':'G'))){
+    const readings=[]
+    for(const frequency of [60,120,240]){
+      const sim=new Drive(path,car,{wet:false}),dt=1/frequency
+      const {discs,thickness}=sim.setup.brakes
+      assert.equal(sim.setup.brakes.material,classic||car.id===5?'vintage':historic?'carbon':hyper?'ceramic':'ironRace')
+      const hardware=classicHardware[car.id]??hyperHardware[car.id]??historicHardware[car.id]
+      assert.deepEqual(discs,hardware?.[0]??[car.id===19?380:390,[370,360,370,332,355,355,360,370][car.id-15]])
+      assert.deepEqual(thickness,hardware?.[1]??(car.id===15?[35.7,32.1]:[36,32]))
+      const trial=[]
+      for(const wheel of [sim.wheels[0],sim.wheels[2]]){
+        Object.assign(wheel,{brakeHeat:240000,rollingSpeed:55,tyreHeat:0})
+        for(let frame=0;frame<frequency*4;frame++)heat(sim,dt,wheel)
+        assert(wheel.brakeTemp>150&&wheel.brakeTemp<(car.id===3?620:350))
+        trial.push(wheel.brakeTemp)
+        wheel.brakeHeat=0
+        for(let frame=0;frame<frequency*8;frame++)heat(sim,dt,wheel)
+        assert(wheel.brakeTemp<trial.at(-1)&&wheel.brakeTemp>80)
+        trial.push(wheel.brakeTemp)
+      }
+      readings.push(trial)
+    }
+    for(const [index,value] of readings[0].entries())assert(Math.abs(value-readings[2][index])<(car.id===3?0.3:0.1))
+    frontTemps.push(readings[1][0]);rearTemps.push(readings[1][2])
+    console.log(`${car.name} | 4 s at 240 kW per disc and 8 s cooling | front and rear ${readings[1].map(value=>value.toFixed(2)).join(' ')} C`)
+  }
+  if(historic){
+    assert(frontTemps[0]>frontTemps[2]&&frontTemps[0]>frontTemps[1])
+    assert(rearTemps[0]>rearTemps[2]&&rearTemps[0]>rearTemps[1])
+  }else if(hyper){
+    assert(frontTemps[3]>frontTemps[0]&&frontTemps[0]>frontTemps[1]&&frontTemps[1]>frontTemps[2])
+    assert(rearTemps[0]>rearTemps[3]&&rearTemps[3]>rearTemps[1]&&rearTemps[1]>rearTemps[2])
+  }else if(classic){
+    assert(frontTemps[2]>frontTemps[0]&&frontTemps[0]>frontTemps[1])
+    assert(rearTemps[2]>rearTemps[1]&&rearTemps[1]>rearTemps[0])
+  }else{
+    assert(frontTemps[4]>frontTemps[0]&&frontTemps[0]>frontTemps[1])
+    assert(rearTemps[3]>rearTemps[4]&&rearTemps[4]>rearTemps[1]&&rearTemps[1]>rearTemps[2]&&rearTemps[2]>rearTemps[0])
+  }
+  process.exit()
+}
+
 const mx5=cars[39],mclaren=cars[31]
 assert.equal(mx5.name,'MX-5')
 assert.equal(mclaren.name,'F1')
@@ -222,7 +272,7 @@ for(const direction of [-1,1])for(const frequency of [60,120,240])for(const long
   const rival=sim.rivals[0]
   sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
   sim.limits.fill((23+longitudinal)/(rival.pace*Math.sqrt(tyreCondition(rival.wheels[0],setup.optimum,sim.settings))))
-  Object.assign(rival,{distance:120,speed:23,side:direction*0.5,sideSpeed:direction*0.2,lane:0,target:0,plan:2})
+  Object.assign(rival,{distance:120,speed:23,gear:2,rev:23*3.6/(nsxr.limit*setup.gears[1]),side:direction*0.5,sideSpeed:direction*0.2,lane:0,target:0,plan:2})
   sim.updateOpponents(1/frequency)
   assert(rival.lateral*direction<-0.01)
   assert(longitudinal?rival.acceleration*longitudinal>0:Math.abs(rival.acceleration)<0.02)
@@ -1320,8 +1370,13 @@ for(const car of cars)for(const wet of [false,true]){
   const sim=new Drive(path,car,{wet})
   for(const wheel of sim.wheels){
     const disc=sim.setup.brakes.discs?.[wheel.front?0:1]
-    const area=disc?(disc/(wheel.front?370:330))**2:1
-    const capacity=sim.setup.brakes.capacity*(wheel.front?1.09:0.88)*area
+    const classic=classicHardware[car.id],hyper=hyperHardware[car.id],historic=historicHardware[car.id]
+    const vintage=classic||car.id===5
+    const base=vintage?300:historic?(wheel.front?355:345):hyper?(wheel.front?400:390):car.type==='G'?(wheel.front?390:370):(wheel.front?370:330)
+    const area=disc?(disc/base)**2:1
+    const thick=(classic??hyper??historic)?.[1]??(car.id===15?[35.7,32.1]:[36,32])
+    const thickness=wheel.front?thick[0]/(vintage?25:36):thick[1]/(vintage?24:32)
+    const capacity=sim.setup.brakes.capacity*(wheel.front?1.09:0.88)*area*thickness
     const ambient=sim.setup.roadTemperature
     const initial=540
     const expected=area*((initial-ambient)*16+6.8e-9*((initial+273.15)**4-(ambient+273.15)**4))
@@ -1725,7 +1780,11 @@ for(const car of cars)for(const frequency of [60,120,240])for(const corner of [2
   const delayed=film(0)
   assert(delayed>covered&&delayed<baseline)
   recordWaterTrail(lead,track.length+3,0,42,sim.clock)
-  assert.equal(film(0),baseline)
+  assert.equal(film(0),delayed)
+  assert.equal(lead.waterTrail.count,1)
+  assert.equal(lead.waterTrail.history[0].count,127)
+  sim.clock+=0.76
+  assert(Math.abs((baseline-film(0))/(baseline-delayed)-Math.exp(-1))<1e-9)
   sim.reset(true)
   assert(!lead.waterTrail)
 }
@@ -1761,9 +1820,16 @@ for(const car of cars)for(const frequency of [60,120,240])for(const pair of [[0,
   record(copy,0.6)
   assert.equal(film(),wetLine)
   sim.clock+=0.3
-  assert(film()>wetLine&&film()<baseline)
+  const delayed=film()
+  assert(delayed>wetLine&&delayed<baseline)
   recordWaterTrail(lead,12,0,0,sim.clock)
   recordWaterTrail(copy,12,0,-1,sim.clock)
+  assert.equal(film(),delayed)
+  assert.equal(lead.waterTrail.count,0)
+  assert.equal(copy.waterTrail.count,0)
+  sim.clock+=0.76
+  assert(Math.abs((baseline-film())/(baseline-delayed)-Math.exp(-1))<1e-9)
+  for(const wheel of [lead,copy])recordWaterTrail(wheel,12,0,42,0)
   assert.equal(film(),baseline)
 }
 console.log(`${cars.length*9} wet race following tests passed player and AI water trails, crossing laps, overlap, decay, stopping and reversing`)

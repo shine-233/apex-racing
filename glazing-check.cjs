@@ -445,7 +445,22 @@ async function check(){
     assert.ok(center.y>0.7&&center.z>1.8&&center.z<car.length*0.5,`${car.name} wing hinge`)
     const size=new Box3().setFromObject(hinge,true).getSize(new Vector3())
     assert.ok(size.x>1&&size.z<0.55,`${car.name} wing geometry ${size.toArray()}`)
-    if(car.id>=27){
+    if(car.id===31){
+      for(const [speed,brake] of [[55,0],[15,1],[55,.25],[55,.54],[55,1],[0,0]]){
+        update(0,speed,brake)
+        hinge.updateMatrix()
+        if(speed<20||brake<.34)assert.ok(hinge.rotation.x===0,`${car.name} balance foil closed`)
+        else if(brake===1)assert.ok(hinge.rotation.x<-.47,`${car.name} balance foil braking`)
+        else assert.ok(hinge.rotation.x<-.1&&hinge.rotation.x>-.4,`${car.name} balance foil travel`)
+        assert.ok(hinge.position.equals(center),`${car.name} balance foil hinge`)
+        assert.equal(body.userData.wingRods.length,2)
+        for(const {shaft,base,joint} of body.userData.wingRods){
+          shaft.updateMatrix()
+          assert.ok(new Vector3(0,-.5,0).applyMatrix4(shaft.matrix).distanceTo(base)<1e-6,`${car.name} balance foil foot`)
+          assert.ok(new Vector3(0,.5,0).applyMatrix4(shaft.matrix).distanceTo(joint.clone().applyMatrix4(hinge.matrix))<1e-6,`${car.name} balance foil rod`)
+        }
+      }
+    }else if(car.id>=27){
       update(0,55)
       const deployed=hinge.rotation.x
       assert.ok(hinge.position.y-center.y>0.08&&deployed<0,`${car.name} full deployment`)
@@ -579,7 +594,7 @@ async function check(){
     pointerTravel(parent,car)
     if(car.id===3)mp44Display(parent)
     if(car.id===12)fanTravel(parent)
-    if([23,24,25,27,28,29,32,35,48,50,53].includes(car.id))activeTravel(parent,car)
+    if([23,24,25,27,28,29,31,32,35,48,50,53].includes(car.id))activeTravel(parent,car)
     if(car.id===30)panelTravel(parent,car)
     if(car.id===47)diffuserTravel(parent,car)
     const {steeringWheel,setSteering}=parent.userData

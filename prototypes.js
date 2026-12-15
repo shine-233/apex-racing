@@ -1,4 +1,4 @@
-import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,marking,mirrorMount,roadEye,socketScrew,sideDuct,lampHousing} from './coachkit.js'
+import {at,blend,coachTools,diffuserBlade,ease,honeycomb,hump,mix,steel,wave,windscreenArms,wingLettering,wingEndplate,marking,mirrorMount,roadEye,socketScrew,sideDuct,lampHousing} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -125,7 +125,7 @@ function fenderMirror(config,tools,mirror,side,shell,glass){
   grid(black,40,5,(around,ratio)=>ring(around,0.078-0.014*ratio,0.037-0.007*ratio,-0.007+0.007*ratio+0.003*wave(ratio))).name='fender-mirror-seal'
   grid(glass,40,9,(around,ratio)=>ring(around,0.064*ratio,0.03*ratio,0.001*(1-ratio**2))).name='fender-mirror-pane'
   if(low)return
-  trim(carbon,0.0016,around=>ring(around,0.065,0.031,0),42)
+  trim(carbon,0.0016,around=>ring(around,0.065,0.031,0),42).name='pod-trim'
   trim(grate,0.0014,around=>ring(around,0.078,0.037,-0.007),42)
   oval(carbon,stem[0],[0.024,0.013,0.036])
   for(const end of [-1,1])oval(grate,[stem[0][0],stem[0][1]+0.009,stem[0][2]+0.023*end],[0.004,0.003,0.004])
@@ -862,7 +862,7 @@ function tailwork({id,tools,rear,half,axle,tyre,header,corner,height,cabinHeight
       const base=wingLevel-(period?.089:.176)+lift
       return [side*wing,mix(base,wingLevel+rise+tip+.013,ratio),mix(front,back,along)]
     }
-    grid(period?paint:carbon,16,12,plate).name='prototype-endplate';border(carbon,0.005,plate,16,12)
+    wingEndplate(tools,'prototype',side,plate,period?paint:carbon,carbon,16,12,.007,low)
     if(!low){
       const bracket=(along,ratio)=>{
         const point=aerofoil(side>0?1:0,.122+.793*along,.432)

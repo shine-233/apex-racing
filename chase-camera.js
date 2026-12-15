@@ -1,7 +1,8 @@
 import {Box3,Euler,Matrix4,Vector3,Vector4} from 'three'
 import {wrap} from './catalog.js'
 import {roadFrame} from './road-frame.js'
-import {hasCatchFence,pitSide,railInset,roadHeight,speedwayWall} from './surface.js'
+import {hasCatchFence,kerbProfile,pitSide,railInset,roadHeight,speedwayWall} from './surface.js'
+import {lipBands} from './laguna.js'
 import {coveredSection,deckPlanes} from './weather-cover.js'
 
 const backing=new WeakMap()
@@ -18,6 +19,7 @@ const roofMatrix=new Matrix4(),roofAngles=new Euler(),roofFrame={}
 const entrance=new Vector4(),exit=new Vector4()
 const cameraSurface={ground:0,deck:0,crest:0,tail:0,target:0,trafficClearance:0,corner:0,near:0,minimum:0,leftRise:0,rightRise:0}
 const reverseSamples=new Float64Array(12)
+const floorCorners=new Uint32Array(4)
 const carPlane={grade:0,bank:0,height:0}
 const tailPlane={grade:0,bank:0,height:0,normal:1}
 const treadCorner=Math.SQRT2-1
@@ -115,8 +117,11 @@ function shoulderCrest(sim,x,z,station,wall,contact,tail,target,forward){
       const endX=toX+point.rx*endWidth,endZ=toZ+point.rz*endWidth
       const left=startX*dz-startZ*dx,right=endX*dz-endZ*dx
       const leftStep=side*(previous.rx*dz-previous.rz*dx),rightStep=side*(point.rx*dz-point.rz*dx)
-      if(Math.min(left,right,left+leftStep,right+rightStep)>0||Math.max(left,right,left+leftStep,right+rightStep)<0)continue
-      for(const margin of shoulderSamples){
+      const samples=previous.lip*side>0||point.lip*side>0?lipSamples:shoulderSamples
+      const outer=samples[samples.length-1]
+      const leftOuter=left+leftStep*outer,rightOuter=right+rightStep*outer
+      if(Math.min(left,right,leftOuter,rightOuter)>0||Math.max(left,right,leftOuter,rightOuter)<0)continue
+      for(const margin of samples){
         const before=left+leftStep*margin,after=right+rightStep*margin
         if(before*after>0||Math.abs(before-after)<1e-8)continue
         const fraction=before/(before-after)
@@ -137,7 +142,8 @@ function shoulderCrest(sim,x,z,station,wall,contact,tail,target,forward){
   return height
 }
 
-const shoulderSamples=[.04,.48,.99]
+const shoulderSamples=[.04,.48,kerbProfile[2][0],.99,kerbProfile[3][0]]
+const lipSamples=[...shoulderSamples,...lipBands]
 
 function crestClearance(sim,x,z,station,wall,surface,contact){
   const {path,progress}=sim
@@ -197,22 +203,22 @@ function projectedHeight(path,x,z,station,wall){
   return roadHeight(first,start,wall)*(1-ratio)+roadHeight(next,end,wall)*ratio
 }
 
-function railRoom(point,x,z,wall){
-  const side=(x-point.x)*point.rx+(z-point.z)*point.rz
-  const inset=railInset(point,side)??0
-  const limit=(point.width!=null?point.width+5.52:wall)-inset
-  return limit-.2-Math.abs(side)
+function railRoom(sim,point,row,x,z,tunnel){
+  const across=(x-point.x)*point.rx+(z-point.z)*point.rz
+  const side=across<0?-1:1
+  return side*(barrierOffset(sim.path,point,row,side,tunnel,sim,true)-across)-.2
 }
 
-function railExcess(point,x,z,wall){
-  const room=railRoom(point,x,z,wall)
+function railExcess(sim,point,row,x,z,tunnel){
+  const room=railRoom(sim,point,row,x,z,tunnel)
   if(room>=0)return 0
   const side=(x-point.x)*point.rx+(z-point.z)*point.rz
   return -Math.sign(side)*room
 }
 
-function barrierOffset(path,point,row,side,tunnel,position){
+function barrierOffset(path,point,row,side,tunnel,position,ground=false){
   let inset=railInset(point,side)
+  if(ground)inset=Math.max(inset,(side<0?point.wallInsetLeft:point.wallInsetRight)??inset)
   if(tunnel){
     const station=wrap(row*path.step,path.track.length)-tunnel[0]
     const gap=Math.abs(station)-tunnel[1]*.5
@@ -240,7 +246,7 @@ function visibleAhead(sim,east,south,ahead,originX=sim.x,originZ=sim.z,preview=t
     let previousAcross,previousDepth
     for(let row=first;row<=last;row++){
       const point=path.get(row)
-      const offset=barrierOffset(path,point,row,side,tunnel,sim)-side*.2
+      const offset=barrierOffset(path,point,row,side,tunnel,sim,true)-side*.2
       const dx=point.x-originX+point.rx*offset,dz=point.z-originZ+point.rz*offset
       const across=dz*east-dx*south,depth=dx*east+dz*south
       if(preview&&depth>0&&depth<limit&&Math.abs(across)<depth*.09){
@@ -272,7 +278,8 @@ function trackHeight(sim,x,z,distance,slope,surface,contact){
     if(!surface){
       const index=Math.floor(station),fraction=station-index
       const first=path.get(index),last=path.get(index+1)
-      const start=railExcess(first,x,z,wall)*(1-fraction),end=railExcess(last,x,z,wall)*fraction
+      const tunnel=path.track.id==='MC'&&coveredSection(path.track,progress)
+      const start=railExcess(sim,first,index,x,z,tunnel)*(1-fraction),end=railExcess(sim,last,index+1,x,z,tunnel)*fraction
       x-=start*first.rx+end*last.rx
       z-=start*first.rz+end*last.rz
     }
@@ -296,6 +303,7 @@ function forwardCrest(sim,east,south,ahead,distance,target,contact){
   const wall=path.track.width+5.52
   const start=progress/path.step,end=projectedStation(sim,sim.x+east*ahead,sim.z+south*ahead)
   const first=Math.floor(Math.min(start,end))+1,last=Math.max(start,end)
+  const tunnel=path.track.id==='MC'&&coveredSection(path.track,progress)
   let height=-Infinity
   for(let index=first;index<last;index++){
     const point=path.get(index)
@@ -305,7 +313,7 @@ function forwardCrest(sim,east,south,ahead,distance,target,contact){
     if(along<=0||along>=ahead)continue
     const x=sim.x+east*along,z=sim.z+south*along
     const lateral=(x-point.x)*point.rx+(z-point.z)*point.rz
-    if(railExcess(point,x,z,wall))continue
+    if(railRoom(sim,point,index,x,z,tunnel)<0)continue
     const floor=contactHeight(contact,index,x,z,roadHeight(point,lateral,wall),true)-sim.y
     if(!Number.isFinite(floor))continue
     const required=target+(floor+.12-target)*(ahead+distance)/(ahead-along)
@@ -680,18 +688,22 @@ function rivalProfile(shape,opponents,car){
   return shape.profile
 }
 
-function rivalTyres(wheels,base,heave){
+function rivalTyres(wheels,base,heave,model){
   if(!wheels?.length||!Number.isFinite(base))return 0
   axleMatrix.copy(localMatrix).setPosition(0,heave,0).invert()
   let count=0
   for(let index=0;index<Math.min(wheels.length,4);index++){
-    const wheel=wheels[index]
+    const mount=model?.wheels?.[index],pivot=mount?.pivot
+    const wheelIndex=mount?.index??index,wheel=wheels[wheelIndex]
     if(!Number.isFinite(wheel?.offset)||!(wheel.tyreWidth>0&&wheel.radius>0))continue
     const width=wheel.tyreWidth*.5,radius=wheel.radius
-    const height=(wheel.rollingRadius??radius)+(wheel.bump??0)
     const box=tyreBoxes[count++]
     box.min.set(-width,-radius,-radius);box.max.set(width,radius,radius)
-    wheelMatrix.makeRotationY(-(wheel.steer??0)).setPosition(wheel.offset,height,index<2?-base*.5:base*.5)
+    if(pivot)wheelMatrix.compose(pivot.position,pivot.quaternion,pivot.scale)
+    else{
+      const height=(wheel.rollingRadius??radius)+(wheel.bump??0)+(model?.deckOffsets?.[wheelIndex]??0)
+      wheelMatrix.makeRotationY(-(wheel.steer??0)).setPosition(wheel.offset,height,wheelIndex<2?-base*.5:base*.5)
+    }
     box.applyMatrix4(wheelMatrix.premultiply(axleMatrix))
   }
   return count
@@ -841,7 +853,8 @@ function trafficLift(sim,east,south,distance,along,camera,target,predict,halfBod
   const horizon=predict ? .075 : 0
   const yaw=Math.atan2(east,-south)
   const gapToCar=horizon?yawGap(yaw,sim):0
-  const yawRate=predictedYawRate(sim,horizon)
+  const moving=motionWindow(sim,horizon)
+  const yawRate=predictedYawRate(sim,horizon,moving)
   const velocity=headingVelocity(sim,yaw)
   const turn=yawStep(gapToCar,horizon,yawRate,velocity)
   const sweep=2*distance*Math.abs(Math.sin(turn*.5))
@@ -850,9 +863,10 @@ function trafficLift(sim,east,south,distance,along,camera,target,predict,halfBod
   const sine=Math.sin(sim.yaw),cosine=Math.cos(sim.yaw)
   const playerX=(sim.speed??0)*sine+(sim.lat??0)*cosine
   const playerZ=-(sim.speed??0)*cosine+(sim.lat??0)*sine
-  const acceleration=travelAcceleration(sim.speed??0,sim.accel??0,horizon)
-  const playerAccelX=acceleration*sine+(sim.lateral??0)*cosine
-  const playerAccelZ=-acceleration*cosine+(sim.lateral??0)*sine
+  const acceleration=travelAcceleration(sim.speed??0,sim.accel??0,horizon,moving)
+  const sideways=travelAcceleration(sim.lat??0,sim.lateral??0,horizon,moving,false)
+  const playerAccelX=acceleration*sine+sideways*cosine
+  const playerAccelZ=-acceleration*cosine+sideways*sine
   const playerRise=sim.road?roadRise(sim.road,playerX*sim.road.rz-playerZ*sim.road.rx,playerX*sim.road.rx+playerZ*sim.road.rz):0
   const playerRiseAccel=sim.road?roadRise(sim.road,playerAccelX*sim.road.rz-playerAccelZ*sim.road.rx,playerAccelX*sim.road.rx+playerAccelZ*sim.road.rz):0
   let playerGroundRise,shouldersSampled=false
@@ -901,6 +915,10 @@ function trafficLift(sim,east,south,distance,along,camera,target,predict,halfBod
     const sideOffset=shoulder*Math.max(0,Math.min(1,(distance-rootDepth)/Math.max(.5,distance-along)))
     const sideCrossing=modeled&&crossing>0&&Math.abs(slide)>.35?(Math.abs(rootAcross)-sideOffset)/Math.abs(slide):0
     const sideEvent=sideCrossing>.05&&sideCrossing<1&&Math.abs(sideCrossing-approach)>.05&&Math.abs(sideCrossing-crossing)>.05
+    const depthGap=rootDepth-distance
+    const sweepSquared=slide*slide+closing*closing
+    const nearest=modeled&&horizon&&sweepSquared>0?Math.min(1,(depthGap*closing-rootAcross*slide)/sweepSquared):0
+    const nearLens=nearest>0&&Math.hypot(rootAcross+nearest*slide,depthGap-nearest*closing)<=radius
     const relativeRise=horizon?roadRise(road,speed,lateral)-playerRise:0
     const riseAccel=horizon?roadRise(road,accel,cornering)-playerRiseAccel:0
     let endRise=horizon*(relativeRise+.5*horizon*riseAccel)
@@ -917,12 +935,15 @@ function trafficLift(sim,east,south,distance,along,camera,target,predict,halfBod
     const turningReach=halfBodyLength*Math.abs(spin*horizon-turn)
     const preview=modeled&&lastSample<1&&(closing<-.01||endRise>.005||turningReach>.01)
     const events=firstSample>0&&firstSample<lastSample?2:lastSample>0?1:0
-    const samples=events+(preview?1:0)+(sideEvent?1:0)
+    const lensEvent=nearLens&&nearest!==crossing&&nearest!==approach&&(!preview||nearest<1)&&(!sideEvent||nearest!==sideCrossing)
+    const sideIndex=events+(preview?1:0)+(sideEvent?1:0)
+    const samples=sideIndex+(lensEvent?1:0)
     let tyres
     for(let sample=0;sample<=samples;sample++){
-      const fraction=sample===0?0:sideEvent&&sample===samples?sideCrossing:sample>events?1:sample===events?lastSample:firstSample
+      const fraction=sample===0?0:sample>sideIndex?nearest:sideEvent&&sample===sideIndex?sideCrossing:sample>events?1:sample===events?lastSample:firstSample
       const time=fraction*horizon
-      const angle=sample?yawStep(gapToCar,time,yawRate,velocity):0
+      const rate=sample&&moving<horizon?predictedYawRate(sim,time,Math.min(moving,time)):yawRate
+      const angle=sample?yawStep(gapToCar,time,rate,velocity):0
       const aimX=angle?east*Math.cos(angle)-south*Math.sin(angle):east
       const aimZ=angle?south*Math.cos(angle)+east*Math.sin(angle):south
       if(sample&&spin)rivalRoof(road,heading+time*spin,heave,car.height,root?.rotation)
@@ -933,7 +954,7 @@ function trafficLift(sim,east,south,distance,along,camera,target,predict,halfBod
       const depth=-offsetX*aimX-offsetZ*aimZ
       if(depth<(modeled?-radius:0)||depth>distance+radius)continue
       const across=offsetZ*aimX-offsetX*aimZ
-      const headingGap=sim.yaw+time*(sim.yawRate??0)-yaw-angle
+      const headingGap=sim.yaw+Math.min(time,moving)*(sim.yawRate??0)-yaw-angle
       const tail=sample?tailDistance(Math.cos(headingGap),Math.sin(headingGap),halfBodyLength,halfBodyWidth):along
       if(distance<=tail&&!modeled)continue
       const displacement=time*(relativeRise+fraction*riseChange)
@@ -947,7 +968,7 @@ function trafficLift(sim,east,south,distance,along,camera,target,predict,halfBod
         if(!weight)continue
         const profile=rivalProfile(shape,opponents,rival.car??car)
         if(tyres===undefined){
-          tyres=rivalTyres(rival.wheels,car.base,heave)
+          tyres=rivalTyres(rival.wheels,car.base,heave,model)
           trafficBounds.copy(shape.bounds)
           for(let wheel=0;wheel<tyres;wheel++)trafficBounds.union(tyreBoxes[wheel])
         }
@@ -1033,7 +1054,13 @@ function vehicleBounds(body){
     hinges.push(helmet,navigator?.head)
     const parts=hinges.filter(Boolean).map(hinge=>({hinge,box:localBounds(hinge),matrix:new Matrix4(),projected:new Box3(),visible:false}))
     const panels=[]
-    state={fixed:localBounds(body,deformed,panels),bounds:new Box3(),parts,panels,needsRestoredBounds:deformed,revision:0}
+    const pivots=[]
+    for(const pivot of body.parent?.children??[]){
+      if(!pivot.userData?.getContactShadow)continue
+      const index=(pivot.position.z>0?2:0)+(pivot.position.x>0?1:0)
+      pivots[index]={pivot,matrix:new Matrix4()}
+    }
+    state={fixed:localBounds(body,deformed,panels),bounds:new Box3(),parts,panels,pivots,needsRestoredBounds:deformed,revision:0}
     bodyBounds.set(body,state)
   }else if(state.needsRestoredBounds&&!deformed){
     state.panels.length=0
@@ -1059,6 +1086,15 @@ function vehicleBounds(body){
     }
   }
   const {fixed,bounds,parts}=state
+  for(const wheel of state.pivots){
+    if(!wheel)continue
+    const {pivot,matrix}=wheel
+    localMatrix.compose(pivot.position,pivot.quaternion,pivot.scale)
+    if(!matrix.equals(localMatrix)){
+      matrix.copy(localMatrix)
+      state.revision++
+    }
+  }
   bounds.copy(fixed)
   for(const part of parts){
     const {hinge,box,matrix}=part
@@ -1162,9 +1198,11 @@ function projectVehicle(sim,plane,aspect,facing,turning,distance,shape){
   const gradeCos=1/Math.hypot(1,grade),gradeSin=grade*gradeCos
   const bankCos=1/Math.hypot(1,bank*gradeCos),bankSin=bank*gradeCos*bankCos
   projectionLength=0
+  let corner=0
   for(let front=-1;front<=1;front+=2){
     for(let side=-1;side<=1;side+=2){
-      const wheel=sim.wheels?.[(front>0?0:2)+(side>0?1:0)]
+      const index=(front>0?0:2)+(side>0?1:0)
+      const wheel=sim.wheels?.[index],pivot=shape?.pivots[index]?.matrix.elements
       const steer=wheel?.steer??0
       const steerCos=Math.cos(steer),steerSin=Math.sin(steer)
       const tyre=wheel&&Number.isFinite(wheel.offset)&&wheel.tyreWidth>0&&wheel.radius>0
@@ -1175,9 +1213,16 @@ function projectVehicle(sim,plane,aspect,facing,turning,distance,shape){
           const point=-level-1
           const edge=(point<treadRing.length?1:-1)*wheel.tyreWidth*.5
           const tread=wheel.radius*treadRing[point%treadRing.length]
-          right=wheel.offset+edge*steerCos+tread*steerSin
-          along=front*car.base*.5+tread*steerCos-edge*steerSin
-          upBody=(wheel.rollingRadius??wheel.radius)+(wheel.bump??0)+wheel.radius*treadRing[(point+2)%treadRing.length]
+          const rise=wheel.radius*treadRing[(point+2)%treadRing.length]
+          if(pivot){
+            right=pivot[12]+edge*pivot[0]+rise*pivot[4]-tread*pivot[8]
+            along=-pivot[14]-edge*pivot[2]-rise*pivot[6]+tread*pivot[10]
+            upBody=pivot[13]+edge*pivot[1]+rise*pivot[5]-tread*pivot[9]
+          }else{
+            right=wheel.offset+edge*steerCos+tread*steerSin
+            along=front*car.base*.5+tread*steerCos-edge*steerSin
+            upBody=(wheel.rollingRadius??wheel.radius)+(wheel.bump??0)+rise
+          }
         }else if(level>0){
           let length=bounds?(front>0?-bounds.min.z:-bounds.max.z):along
           let width=bounds?(side>0?bounds.max.x:bounds.min.x):right
@@ -1204,6 +1249,7 @@ function projectVehicle(sim,plane,aspect,facing,turning,distance,shape){
         const forward=longitudinal*facing-lateral*turning
         const across=lateral*facing+longitudinal*turning
         const top=plane.height+along*gradeSin+elevation*gradeCos
+        if(level===0)floorCorners[corner++]=projectionLength
         vehicleProjection[projectionLength++]=distance+forward
         vehicleProjection[projectionLength++]=top
         vehicleProjection[projectionLength++]=Math.abs(across)/aspect
@@ -1293,19 +1339,36 @@ function slipAim(speed,lateral){
   return motion*forward*.14*Math.tanh(2.5*drift)
 }
 
-function headingOffset(sim,speed,lateral){
+function steadyHeading(sim){
+  const state=headingHistory.get(sim)
+  return state?.steady&&cameraHistory(state,sim,'heading')
+}
+
+function headingOffset(sim,speed,lateral,steady=steadyHeading(sim)){
+  if(steady)return 0
   const drift=slipAim(speed,lateral)
-  if(speed>=-.035||!sim.reversing&&!sim.reverseCoast)return drift
+  if(speed>=-.035)return drift
   const rear=(sim.car?.length??4)*.5
   const sideways=lateral-rear*(sim.yawRate??0)
   const steer=-.14*Math.tanh(2*sideways/Math.max(1,-speed))
-  return drift+(steer-drift)*smoothBlend((-speed-.035)/1.2)
+  const alignment=-speed/Math.hypot(speed,sideways)
+  return drift+(steer-drift)*smoothBlend((-speed-.035)/1.2)*alignment
 }
 
-function predictedYawRate(sim,time){
+function motionWindow(sim,time){
+  if(!time||!(sim.hillHold>0||sim.brake>0||sim.handTravel>=.045))return time
+  const speed=sim.speed??0,accel=sim.accel??0
+  const stop=speed===0?0:speed*accel<0?-speed/accel:Infinity
+  if(stop>=time)return time
+  const across=Math.abs((sim.lat??0)+(sim.lateral??0)*stop)+Math.abs(sim.yawRate??0)*(sim.wallReach??2)
+  return across<.45?stop:time
+}
+
+function predictedYawRate(sim,time,moving){
   const rate=sim.yawRate??0
   if(!time)return rate
   const speed=sim.speed??0,lateral=sim.lat??0
+  if(moving<time)return (rate*moving-headingOffset(sim,speed,lateral))/time
   const forward=speed+(sim.accel??0)*time
   const along=speed*forward<0?0:forward,across=lateral+(sim.lateral??0)*time
   const sine=Math.sin(rate*time),cosine=Math.cos(rate*time)
@@ -1313,8 +1376,8 @@ function predictedYawRate(sim,time){
   return rate+(next-headingOffset(sim,speed,lateral))/time
 }
 
-function yawGap(previous,sim){
-  const target=sim.yaw+headingOffset(sim,sim.speed??0,sim.lat??0)
+function yawGap(previous,sim,steady=steadyHeading(sim)){
+  const target=sim.yaw+headingOffset(sim,sim.speed??0,sim.lat??0,steady)
   const delta=target-previous
   const gap=Math.atan2(Math.sin(delta),Math.cos(delta))
   if(Math.abs(gap)<Math.PI*.5)return gap
@@ -1348,31 +1411,47 @@ function headingVelocity(sim,yaw){
   return state.velocity
 }
 
-export function chaseYaw(previous,sim,elapsed){
+export function leaveChase(sim){
+  headingHistory.delete(sim)
+  backing.delete(sim)
+  pausedFraming.delete(sim)
+  framingZoom.delete(sim)
+}
+
+export function chaseYaw(previous,sim,elapsed,steady=false){
   let state=headingHistory.get(sim)
   const speed=sim.speed??0
   const view=sim.settings?.cam
-  if(state&&sim.cameraSerial>state.camera&&Number.isFinite(sim.clock)&&(view===0||view===2)&&(state.view===0||state.view===2)&&
+  if(state&&state.reset!==sim.resetSerial){
+    leaveChase(sim)
+    state=null
+    previous=sim.yaw
+  }else if(state&&state.steady!==steady)backing.delete(sim)
+  const uninterrupted=state&&sim.clock-state.clock<=elapsed+1/120+1e-10
+  if(state&&view!==state.view&&sim.cameraSerial>state.camera&&Number.isFinite(sim.clock)&&(view===0||view===2)&&(state.view===0||state.view===2)&&
     cameraHistory({...state,camera:sim.cameraSerial,view},sim,'heading')&&
-    (elapsed>0||sim.clock===state.clock)&&(state.speed*speed>0||Math.max(Math.abs(state.speed),Math.abs(speed))<=.035)&&
-    Math.abs(state.target-state.angle)<=.2&&Math.abs(yawGap(state.angle,sim))<=.2){
+    (elapsed>0||sim.clock===state.clock)&&(uninterrupted||
+      (state.speed*speed>0||Math.max(Math.abs(state.speed),Math.abs(speed))<=.035)&&
+      Math.abs(state.target-state.angle)<=.2&&Math.abs(yawGap(state.angle,sim,steady))<=.2)){
     const interval=sim.clock-state.clock
-    const skipped=interval>elapsed+1/120+1e-10
     const focus=backing.get(sim)
-    if(!skipped&&focus?.blend!=null&&focus.mode===(state.view===0?7:9)&&focus.camera===state.camera&&
+    if(uninterrupted&&focus?.blend!=null&&focus.mode===(state.view===0?7:9)&&focus.camera===state.camera&&
       focus.view===state.view&&focus.reset===state.reset&&focus.clock===state.clock&&focus.progress===state.progress){
       backing.set(sim,{...focus,camera:sim.cameraSerial,view,mode:view===0?7:9})
     }
     state.camera=sim.cameraSerial
     state.view=view
     previous=state.angle
-    if(skipped)elapsed=interval
+    if(!uninterrupted)elapsed=interval
   }
   const continuous=cameraHistory(state,sim,'heading')
   const starting=!Number.isFinite(previous)||!continuous&&(state!=null||sim.cameraSerial!=null||previous===sim.yaw)
-  if(!starting&&!(elapsed>0))return previous
-  if(starting)previous=sim.yaw+headingOffset(sim,speed,sim.lat??0)
-  const gap=starting?0:yawGap(previous,sim)
+  if(!starting&&!(elapsed>0)){
+    if(continuous)state.steady=steady
+    return previous
+  }
+  if(starting)previous=sim.yaw
+  const gap=starting?headingOffset(sim,speed,sim.lat??0,steady):yawGap(previous,sim,steady)
   const settled=Math.abs(speed)<=.3&&Math.abs(sim.lat??0)+Math.abs(sim.yawRate??0)*(sim.wallReach??2)<.45
   let step
   if(starting)step=0
@@ -1388,6 +1467,7 @@ export function chaseYaw(previous,sim,elapsed){
   }else step=yawStep(gap,elapsed)
   if(!state){state={};headingHistory.set(sim,state)}
   rememberCamera(state,sim,'heading')
+  state.steady=steady
   state.speed=speed
   state.target=previous+gap
   state.step=step
@@ -1402,12 +1482,12 @@ function reverseBlend(speed){
 
 function backingFocus(sim){
   const speed=sim.speed??0
-  if(!sim.reversing&&!sim.reverseCoast){
+  if(!sim.reversing&&(!sim.reverseCoast||speed>=0)){
     if(speed>=-.035||sim.hillHold>0||sim.impact>0||!sim.road)return 0
     const across=Math.abs(sim.lat??0)+Math.abs(sim.yawRate??0)*(sim.wallReach??2)
     if(across>=.45)return 0
     const tilt=sim.yaw-sim.road.yaw
-    let slope=sim.road.grade*Math.cos(tilt)-sim.road.bank*Math.sin(tilt)
+    let slope=(sim.road.grade??0)*Math.cos(tilt)-(sim.road.bank??0)*Math.sin(tilt)
     const {path,car,x,z}=sim
     if(car?.base>0&&path?.track?.width>0&&path.step>0&&path.get&&Number.isFinite(sim.progress)&&
       Number.isFinite(x)&&Number.isFinite(z)&&Number.isFinite(sim.road.rx)&&Number.isFinite(sim.road.rz)){
@@ -1420,56 +1500,67 @@ function backingFocus(sim){
     if(!(slope>=.017))return 0
     return .36*smoothBlend((-speed-.035)/.85)*smoothBlend((slope-.017)/.017)*smoothBlend(1-across/.45)
   }
-  const engaged=sim.reversing?smoothBlend(((sim.reverseTime??0)-.42)/.24)*smoothBlend(1-speed/.25):0
+  const steady=steadyHeading(sim)
+  const engaged=sim.reversing&&!steady?smoothBlend(((sim.reverseTime??0)-.42)/.24)*smoothBlend(1-speed/.25):0
   const creeping=smoothBlend((-speed-.035)/.85)
+  const sideways=Math.hypot(sim.lat??0,(sim.wallReach??2)*(sim.yawRate??0))
+  const motion=Math.max(.45,-speed)
+  const alignment=motion/Math.hypot(motion,sideways)
   const close=.36*Math.max(engaged,creeping)
-  return close+(1-close)*reverseBlend(speed)
+  return alignment*(steady?close:close+(1-close)*reverseBlend(speed))
 }
 
-function reverseFloor(sim,east,south,distance,tail,contact,height,down,aspect,fov){
+function reverseFloor(sim,east,south,distance,halfLength,contact,height,down,aspect,fov){
   const {path,road,progress}=sim
   if(!road||!path?.track||!path.step||!Number.isFinite(progress))return 0
   const state=backing.get(sim)
   const focus=state?.blend!=null&&cameraHistory(state,sim,state.mode)?state.blend:backingFocus(sim)
   if(!focus)return 0
-  const gap=distance-tail
-  const weight=smoothBlend(focus/.42)*smoothBlend((gap-.65)/2)
+  const sine=Math.sin(sim.yaw),cosine=Math.cos(sim.yaw)
+  const facing=east*sine-south*cosine
+  const {grade,bank}=carPlane
+  const gradeCos=1/Math.hypot(1,grade),gradeSin=grade*gradeCos
+  const tail=halfLength*gradeCos
+  const gap=distance*facing-tail
+  const weight=smoothBlend(focus/.42)*smoothBlend((gap-.65)/2)*smoothBlend(facing)
   if(!weight)return 0
   const reach=tail+Math.min(gap*.48,.55+focus*1.35)
-  const halfTrack=(sim.car.wheels?.[1]?.[0]??sim.car.width*.83)*.5
-  const sine=Math.sin(sim.yaw),cosine=Math.cos(sim.yaw)
-  const rear=(sim.car.base??sim.car.length*.6)*.5
+  const rearTrack=sim.car.wheels?.[1]?.[0]??sim.car.width-(sim.car.type==='F'?.4:.324)
+  const halfTrack=rearTrack*.5/Math.hypot(1,bank*gradeCos)
+  const stagger=halfTrack*bank*gradeCos*gradeSin
+  const rear=(sim.car.base??sim.car.length*.6)*.5*gradeCos
   const speed=Math.max(0,-(sim.speed??0))
-  const horizon=Math.min(.4,Math.max(0,reach-rear)/Math.max(.5,speed))
+  const horizon=steadyHeading(sim)?0:Math.min(.4,Math.max(0,reach-rear)/Math.max(.5,speed))
   const braking=Math.max(0,sim.accel??0)
-  const stopped=braking>0?Math.min(horizon,speed/braking):horizon
-  const travel=stopped*(1-.5*braking*stopped/Math.max(.01,speed))*smoothBlend(speed/.7)
-  const turn=Math.max(-.6,Math.min(.6,(sim.yawRate??0)*travel))
+  const moving=motionWindow(sim,horizon)*smoothBlend(speed/.7)
+  const travel=predictedTravel(speed,-braking,moving)
+  const turn=Math.max(-.6,Math.min(.6,(sim.yawRate??0)*moving))
   const halfTurn=turn*.5
-  const chord=travel*(Math.abs(halfTurn)<1e-6?1:Math.sin(halfTurn)/halfTurn)
-  const slide=Math.max(-.85,Math.min(.85,(sim.lat??0)*chord))
-  const along=speed*chord,arcSine=Math.sin(turn),arcCosine=Math.cos(turn)
+  const chord=Math.abs(halfTurn)<1e-6?1:Math.sin(halfTurn)/halfTurn
+  const slide=Math.max(-.85,Math.min(.85,(sim.lat??0)*moving*chord))
+  const along=travel*chord,arcSine=Math.sin(turn),arcCosine=Math.cos(turn)
   const across=slide*Math.cos(halfTurn)-along*Math.sin(halfTurn)-rear*arcSine
-  const back=reach-speed*travel+along*Math.cos(halfTurn)+slide*Math.sin(halfTurn)+rear*(arcCosine-1)
+  const back=reach-travel+along*Math.cos(halfTurn)+slide*Math.sin(halfTurn)+rear*(arcCosine-1)
   const wall=path.track.width+5.52
+  const tunnel=path.track.id==='MC'&&coveredSection(path.track,progress)
   const width=.94*aspect*Math.tan(Math.min(maximumFov,fov+8)*Math.PI/360)
-  const grade=carPlane.grade,bank=carPlane.bank
   const pitch=Math.cos(down),tilt=Math.sin(down)
   for(let side=-1;side<=1;side++){
     const index=(side+1)*4
-    const lateral=across+side*halfTrack*arcCosine
-    const rearward=back+side*halfTrack*arcSine
-    let dx=side?lateral*cosine-rearward*sine:-east*reach
-    let dz=side?lateral*sine+rearward*cosine:-south*reach
-    if(side){
-      const axleX=side*halfTrack*cosine-rear*sine,axleZ=side*halfTrack*sine+rear*cosine
+    const lateral=across+side*(halfTrack*arcCosine-stagger*arcSine)
+    const rearward=back+side*(halfTrack*arcSine+stagger*arcCosine)
+    let dx=lateral*cosine-rearward*sine
+    let dz=lateral*sine+rearward*cosine
+    {
+      const axleBack=rear+side*stagger
+      const axleX=side*halfTrack*cosine-axleBack*sine,axleZ=side*halfTrack*sine+axleBack*cosine
       const across=dx-axleX,along=dz-axleZ
       const span=Math.hypot(across,along)
       if(span>.2){
         const limit=visibleAhead(sim,across/span,along/span,span,sim.x+axleX,sim.z+axleZ,false)
         const margin=.35*smoothBlend((span-limit)/.35)
         let blend=Math.max(0,limit-margin)/span
-        const axleFloor=carPlane.height-rear*grade+side*halfTrack*bank
+        const axleFloor=carPlane.height-axleBack*grade+side*halfTrack*bank
         const endFloor=carPlane.height-rearward*grade+lateral*bank
         const startDepth=(distance+axleX*east+axleZ*south)*pitch+(height-axleFloor)*tilt
         const endDepth=(distance+dx*east+dz*south)*pitch+(height-endFloor)*tilt
@@ -1485,7 +1576,7 @@ function reverseFloor(sim,east,south,distance,tail,contact,height,down,aspect,fo
     const x=sim.x+dx,z=sim.z+dz
     const station=projectedStation(sim,x,z)
     const row=Math.floor(station),fraction=station-row
-    const room=railRoom(path.get(row),x,z,wall)*(1-fraction)+railRoom(path.get(row+1),x,z,wall)*fraction
+    const room=railRoom(sim,path.get(row),row,x,z,tunnel)*(1-fraction)+railRoom(sim,path.get(row+1),row+1,x,z,tunnel)*fraction
     reverseSamples[index+2]=0
     if(room<=0)continue
     const baseline=projectedHeight(path,x,z,station,wall)
@@ -1494,7 +1585,7 @@ function reverseFloor(sim,east,south,distance,tail,contact,height,down,aspect,fo
     const viewDepth=depth*pitch+(height-groundHeight)*tilt
     const offset=Math.abs(dz*east-dx*south)
     const edgeRoom=viewDepth*width-offset
-    const visible=side?smoothBlend(1+edgeRoom/.25):1
+    const visible=smoothBlend(1+edgeRoom/.25)
     reverseSamples[index]=depth
     reverseSamples[index+1]=groundHeight
     reverseSamples[index+2]=visible*smoothBlend(room/.55)*smoothBlend((viewDepth-cameraSurface.near)/.8)
@@ -1503,11 +1594,13 @@ function reverseFloor(sim,east,south,distance,tail,contact,height,down,aspect,fo
   return weight
 }
 
-function framePitch(cameraHeight,targetHeight,distance,ahead,floor,near,halfFov,reverse){
+function framePitch(cameraHeight,targetHeight,distance,ahead,halfFov,reverse){
   const margin=Math.atan(.94*halfFov)
-  const pitch=Math.atan2(cameraHeight-targetHeight,distance+ahead)
-  const lowest=Math.atan2(cameraHeight-floor,near)
-  let down=Math.max(pitch,lowest-margin)
+  let down=Math.atan2(cameraHeight-targetHeight,distance+ahead)
+  for(const index of floorCorners){
+    const angle=Math.atan2(cameraHeight-vehicleProjection[index+1],vehicleProjection[index])
+    down=Math.max(down,angle-margin)
+  }
   if(reverse){
     let extra=0
     for(let index=0;index<reverseSamples.length;index+=4){
@@ -1546,14 +1639,17 @@ export function chaseAim(ahead,sim,elapsed){
     if(!Number.isFinite(sim.clock))return ahead*(1-.8*blend)
     const speed=sim.speed??0
     const stable=speed<=.035&&!(sim.impact>0)&&Math.abs(sim.lat??0)+Math.abs(sim.yawRate??0)*(sim.wallReach??2)<.45
-    const backingNow=stable&&(sim.reversing||sim.reverseCoast&&speed<-.035)
+    const backingNow=stable&&(sim.reversing&&!steadyHeading(sim)||speed<-.035&&(sim.reverseCoast||blend>0))
     let stoppedFor=backingNow?0:Infinity
     if(state?.blend!=null&&cameraHistory(state,sim,ahead)){
       const delta=elapsed??(sim.clock-state.clock)
       if(stable&&!(sim.throttle>0&&!sim.reversing)&&Number.isFinite(state.stoppedFor)){
         if(!backingNow)stoppedFor=state.stoppedFor+delta
         if(stoppedFor>.2+Math.min(.42,sim.reverseTime??0))stoppedFor=Infinity
-        if(Number.isFinite(stoppedFor)&&speed>=-.3)blend=Math.max(blend,Math.min(.36,state.blend))
+        if(Number.isFinite(stoppedFor)){
+          const hold=smoothBlend((speed+.6)/.3)
+          blend=Math.max(blend,Math.min(.36*hold,state.blend))
+        }
       }
       const release=sim.reversing?4:1.8+2.2*smoothBlend((Math.abs(speed)-.035)/.265)
       blend=Math.max(state.blend-release*delta,Math.min(state.blend+5*delta,blend))
@@ -1611,18 +1707,20 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
   if(matchingPreview(preview,sim,view,back,elapsed>0))zoom=preview
   if(preview&&(elapsed!==0||preview!==zoom))pausedFraming.delete(sim)
   const continuing=cameraHistory(zoom,sim,back)
+  const steady=!!steadyHeading(sim)
   const delta=elapsed??(continuing?(sim.clock??0)-zoom.clock:0)
   const aspectChange=continuing?viewportChange(zoom,view):Infinity
   const reuseClearance=aspectChange<.12&&(elapsed!==0||distance===zoom.distance&&aspectChange===0)
   const continuity=elapsed===0?Number(reuseClearance):1-smoothBlend(aspectChange/.12)
   const reuseFraming=continuity>0
+  const sameLens=reuseFraming&&zoom.steady===steady
   const cameraX=x-east*distance,cameraZ=z-south*distance
   const shape=vehicleBounds(body),bounds=shape?.bounds
   const sine=Math.sin(yaw),cosine=Math.cos(yaw)
   const facing=east*sine-south*cosine
   const turning=-south*sine-east*cosine
   const plane=fitCarPlane(sim,body,frame,facing,turning)
-  if(elapsed===0&&reuseFraming&&zoom.clock===(sim.clock??0)&&zoom.progress===(sim.progress??0)&&
+  if(elapsed===0&&sameLens&&zoom.clock===(sim.clock??0)&&zoom.progress===(sim.progress??0)&&
     zoom.contact===contact&&
     zoom.grade===plane.grade&&zoom.bank===plane.bank&&zoom.rootHeight===plane.height&&
     zoom.x===cameraX&&zoom.z===cameraZ&&zoom.y===y&&zoom.yaw===yaw&&zoom.east===east&&zoom.south===south&&
@@ -1637,15 +1735,14 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
   const radius=Math.hypot(halfLength,halfWidth)
   const clearanceDecay=reuseClearance?Math.exp(-6*delta):0
   const decay=clearanceDecay*continuity
-  const baseFov=reuseClearance?Math.max(view.fov,zoom.base-36*delta):view.fov
-  let fov=Math.min(100,baseFov+(continuing?zoom.portrait*decay:0))
+  const baseFov=sameLens?Math.max(view.fov,zoom.base-36*delta):view.fov
+  let fov=Math.min(100,baseFov+(sameLens?zoom.portrait*decay:0))
   if(view.aspect<1){
     const tangent=Math.sqrt(Math.max(0,back*back-radius*radius))
     const minimum=Math.atan2(radius,tangent*view.aspect)*360/Math.PI
-    const speedGain=9*Math.max(0,Math.min(1,sim.speed/82))+baseFov-view.fov
-    fov=Math.max(fov,Math.min(100,minimum+speedGain))
+    const speedGain=steady?0:9*Math.max(0,Math.min(1,sim.speed/82))
+    fov=Math.max(fov,Math.min(100,minimum+speedGain+baseFov-view.fov))
   }
-  const across=halfWidth*Math.abs(facing)+halfLength*Math.abs(turning)
   const along=halfLength*Math.abs(facing)+halfWidth*Math.abs(turning)
   const ratio=chaseRatio(distance,back)
   const portrait=fov-baseFov
@@ -1653,15 +1750,13 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
   const normalFit=roof+radius/(.78*Math.tan(baseFov*Math.PI/360))
   const fit=roof+radius/(.78*halfFov*Math.min(1,view.aspect))
   const lift=Math.max(2.4,normalFit-high)
-  const portraitLift=Math.min(back,Math.max(fit-high-lift,continuing?zoom.lift*decay:0))
+  const portraitLift=Math.min(back,Math.max(fit-high-lift,sameLens?zoom.lift*decay:0))
   const requestedAhead=ahead
   const retainedLoss=reuseFraming&&zoom.ahead>0?zoom.railLoss*decay*Math.min(1,ahead/zoom.ahead):0
   ahead=Math.min(visibleAhead(sim,east,south,ahead),ahead-retainedLoss)
   let targetHeight=.8+trackHeight(sim,x+east*ahead,z+south*ahead,ahead,frame.forward,null,contact)
   const tail=tailDistance(facing,turning,halfLength,halfWidth)
   cameraSurface.tail=distance>tail?tail/distance:0
-  const alongSlope=plane.grade*facing-plane.bank*turning
-  const crossSlope=plane.grade*turning+plane.bank*facing
   const tailSlope=tailPlane.grade*facing-tailPlane.bank*turning
   const railFocus=smoothBlend((requestedAhead-ahead)/along)*smoothBlend(2-ahead/along)
   if(railFocus){
@@ -1686,11 +1781,13 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
   const weight=smoothBlend((Math.min(ahead,distance)-along)/along)
   const minimum=weight?roofSight(sim,plane,facing,turning,shape,distance,ahead,targetHeight):-Infinity
   const crest=weight?forwardCrest(sim,east,south,ahead,distance,targetHeight,contact):-Infinity
-  const crestRise=weight*Math.max(Math.max(0,Math.min(1.15,crest-base)),sameSurface?zoom.crestRise*clearanceDecay:0)
+  const previousCrest=sameSurface&&zoom.crestWeight>0?zoom.crestRise*clearanceDecay*Math.min(1,weight/zoom.crestWeight):0
+  const crestRise=Math.max(weight*Math.max(0,Math.min(1.15,crest-base)),previousCrest)
   const height=base+Math.max(crestRise,weight*Math.max(0,minimum-base))
   const unobstructed=cameraClearance(sim,cameraX,cameraZ,height)
   const previousDrop=sameSurface?Math.min(zoom.drop*Math.exp(-8*delta),Math.max(0,zoom.drop-1.5*delta)):0
-  const available=Math.min(unobstructed,Math.max(floorHeight,height-previousDrop))
+  const recoveryFloor=previousDrop>0?Math.max(cameraSurface.minimum,Math.min(floorHeight,zoom.clearance-distance*frame.forward+1.5*delta)):floorHeight
+  const available=Math.min(unobstructed,Math.max(recoveryFloor,height-previousDrop))
   const clearance=available+distance*frame.forward
   const rise=reuseClearance?Math.max(0,clearance-zoom.clearance):0
   const previousBoard=reuseClearance?Math.max(0,zoom.board-rise):0
@@ -1707,12 +1804,10 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
     fitCeiling=cameraClearance(sim,cameraX,cameraZ,framed+high+lift+back)
     cameraHeight=Math.max(cameraHeight,Math.min(fitCeiling,initialHeight+zoom.fitRise*decay))
   }
-  const near=distance-along
-  const floor=plane.height-(alongSlope*along+Math.abs(crossSlope)*across)
-  let down=framePitch(cameraHeight,targetHeight,distance,ahead,floor,near,halfFov,0)
-  const reverse=reverseFloor(sim,east,south,distance,tail,contact,cameraHeight,down,view.aspect,fov)
-  if(reverse)down=framePitch(cameraHeight,targetHeight,distance,ahead,floor,near,halfFov,reverse)
   projectVehicle(sim,plane,view.aspect,facing,turning,distance,shape)
+  let down=framePitch(cameraHeight,targetHeight,distance,ahead,halfFov,0)
+  const reverse=reverseFloor(sim,east,south,distance,halfLength,contact,cameraHeight,down,view.aspect,fov)
+  if(reverse)down=framePitch(cameraHeight,targetHeight,distance,ahead,halfFov,reverse)
   let required=vehicleFov(cameraHeight,down)
   const adjustment=Math.max(smoothBlend((back-distance)/.85),smoothBlend((required-maximumFov+8)/8))
   if(required>fov&&adjustment>0){
@@ -1730,7 +1825,7 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
           }
         }
         cameraHeight=upper
-        down=framePitch(cameraHeight,targetHeight,distance,ahead,floor,near,halfFov,reverse)
+        down=framePitch(cameraHeight,targetHeight,distance,ahead,halfFov,reverse)
       }
       if(limits.clipped)limits=leastCrop(cameraHeight,limits)
     }
@@ -1741,19 +1836,19 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
     required=vehicleFov(cameraHeight,down)
   }
   fov=Math.max(fov,Math.min(maximumFov,required))
-  if(reuseFraming){
+  if(sameLens){
     const minimum=fov+Math.max(0,zoom.fov-zoom.reverseFov-72*delta-fov)*continuity
     fov=Math.max(minimum,Math.min(maximumFov,baseFov+zoom.extra*decay,zoom.fov))
   }
   const desiredDown=down
-  if(reuseFraming&&zoom.down>down&&(zoom.recovering||distance>zoom.distance&&zoom.distance<back*.85)){
+  if(sameLens&&zoom.down>down&&(zoom.recovering||distance>zoom.distance&&zoom.distance<back*.85)){
     const retained=down+(zoom.down-2.4*delta-down)*continuity
     if(retained>down){
       const limits=vehicleAngles(cameraHeight,.96*Math.tan(fov*Math.PI/360))
       if(!limits.clipped)down=Math.max(down,Math.min(limits.max,retained))
     }
   }
-  const reverseExtra=reverseFov(fov,down,cameraHeight,view.aspect,reverse,reuseFraming?zoom.reverseFov*continuity:null,delta)
+  const reverseExtra=reverseFov(fov,down,cameraHeight,view.aspect,reverse,sameLens?zoom.reverseFov*continuity:null,delta)
   if(elapsed===0){
     zoom=preview??{}
     pausedFraming.set(sim,zoom)
@@ -1762,13 +1857,14 @@ export function chaseFraming(sim,view,frame,back,distance,high,ahead,east,south,
     framingZoom.set(sim,zoom)
   }
   rememberCamera(zoom,sim,back)
+  zoom.steady=steady
   zoom.x=cameraX;zoom.z=cameraZ;zoom.y=y;zoom.yaw=yaw;zoom.height=cameraHeight
   zoom.east=east;zoom.south=south;zoom.high=high;zoom.ahead=requestedAhead;zoom.body=body
   zoom.railLoss=requestedAhead-ahead
   zoom.revision=shape?.revision
   zoom.contact=contact
   zoom.roadLift=roadLift;zoom.drop=Math.max(0,height-available)
-  zoom.crestRise=crestRise
+  zoom.crestRise=crestRise;zoom.crestWeight=weight
   zoom.tailRise=Math.max(0,Math.min(base,available)-normalHeight)
   zoom.tailClearance=Math.min(base,available)+distance*frame.forward
   zoom.leftRise=cameraSurface.leftRise;zoom.rightRise=cameraSurface.rightRise
@@ -1839,9 +1935,10 @@ function predictedTravel(speed,acceleration,time){
   return moving*(speed+.5*acceleration*moving)
 }
 
-function travelAcceleration(speed,acceleration,time){
-  if(speed*(speed+acceleration*time)>=0)return acceleration
-  return 2*(predictedTravel(speed,acceleration,time)/time-speed)/time
+function travelAcceleration(speed,acceleration,time,moving,longitudinal=true){
+  if(!time||moving===time&&(!longitudinal||speed*(speed+acceleration*time)>=0))return acceleration
+  const travel=longitudinal?predictedTravel(speed,acceleration,moving):moving*(speed+.5*acceleration*moving)
+  return 2*(travel/time-speed)/time
 }
 
 export function chaseLimit(path,index,position,east,south,back,view){
@@ -1861,12 +1958,13 @@ export function chaseLimit(path,index,position,east,south,back,view){
     const angle=position.yaw-yaw
     const forward=Math.cos(angle),right=Math.sin(angle)
     const accel=position.accel??0,cornering=position.lateral??0
-    const travel=predictedTravel(speed,accel,time)
-    const drift=(lateral+.5*cornering*time)*time
+    const moving=motionWindow(position,time)
+    const travel=predictedTravel(speed,accel,moving)
+    const drift=(lateral+.5*cornering*moving)*moving
     advance=travel*forward-drift*right
     slide=travel*right+drift*forward
     const gap=yawGap(yaw,position)
-    const rate=predictedYawRate(position,time)
+    const rate=predictedYawRate(position,time,moving)
     const velocity=headingVelocity(position,yaw)
     const turn=yawStep(gap,time,rate,velocity)
     const sweep=2*back*Math.abs(Math.sin(turn*.5))
@@ -1874,9 +1972,11 @@ export function chaseLimit(path,index,position,east,south,back,view){
     sine=Math.sin(turn);cosine=Math.cos(turn)
     arcWeight=smoothBlend((back*(1-Math.cos(turn*.5))-.01)/.04)
     if(arcWeight){
-      const middle=yawStep(gap,time*.5,rate,velocity)
-      const midTravel=predictedTravel(speed,accel,time*.5)
-      const midDrift=(lateral+.25*cornering*time)*time*.5
+      const midTime=Math.min(moving,time*.5)
+      const midRate=moving<time?predictedYawRate(position,time*.5,midTime):rate
+      const middle=yawStep(gap,time*.5,midRate,velocity)
+      const midTravel=predictedTravel(speed,accel,midTime)
+      const midDrift=(lateral+.5*cornering*midTime)*midTime
       arcAdvance=midTravel*forward-midDrift*right
       arcSlide=midTravel*right+midDrift*forward
       arcSine=Math.sin(middle);arcCosine=Math.cos(middle)

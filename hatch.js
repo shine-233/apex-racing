@@ -196,6 +196,5 @@ export function hatch(config){
     kit.reflector(along=>face(1,side*(0.723+0.149*along),0.39,0.013),0.01)
   }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.56,0.553+ratio*0.119,0.013)
-  grid(black,24,8,plate);border(grate,0.008,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,grate,0.008)
 }

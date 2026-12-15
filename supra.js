@@ -40,7 +40,7 @@ export function supra(config){
   if(!low){
     const frontPlate=(along,ratio)=>face(-1,(0.5-along)*0.543,0.363+0.114*ratio,0.03)
     grid(black,31,8,frontPlate);border(grate,0.004,frontPlate)
-    marking(grid,white,'GR SUPRA',(along,ratio)=>face(-1,(0.5-along)*0.411,0.441-0.046*ratio,0.035))
+    marking(grid,kit.plateInk(),'GR SUPRA',(along,ratio)=>face(-1,(0.5-along)*0.411,0.441-0.046*ratio,0.035))
     const script=[
       [[-0.148,0.771],[-0.104,0.768],[-0.077,0.776],[-0.096,0.793],[-0.112,0.8],[-0.092,0.805],[-0.063,0.796]],
       [[-0.078,0.777],[-0.059,0.791],[-0.062,0.776],[-0.043,0.776],[-0.025,0.788],[-0.031,0.775],[-0.016,0.778]],
@@ -52,7 +52,7 @@ export function supra(config){
     for(const [index,letter] of ['G','R'].entries()){
       const emblem=(along,ratio,push=0)=>face(1,0.372+0.042*(along+index),0.507+0.037*ratio,0.012+push)
       grid(index?ruby:black,6,6,emblem)
-      marking(grid,white,letter,(along,ratio)=>emblem(0.196+0.583*along,0.758-0.526*ratio,0.004))
+      marking(grid,kit.plateInk(),letter,(along,ratio)=>emblem(0.196+0.583*along,0.758-0.526*ratio,0.004))
     }
     oval(carbon,roof(1,0.753,0,0.013),[0.019,0.019,0.04])
     trim(grate,0.002,around=>wall(1,0.952+0.079*Math.cos(2*Math.PI*around),0.803+0.073*Math.sin(2*Math.PI*around),0.004),32)
@@ -128,8 +128,7 @@ export function supra(config){
     trim(black,0.003,along=>cap(side,1.642+0.516*along,0.697-0.056*along,0.003),25)
   }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.612,0.479+ratio*0.141,0.017)
-  grid(black,29,8,plate);border(carbon,0.007,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,carbon,0.007)
   const center=(along,ratio,push=0)=>face(1,(along-0.5)*(0.165+0.186*ratio),0.121+0.197*ratio,0.032+push)
   grid(inlet,24,13,center);border(grate,0.01,center,22,13)
   for(let row=0;row<4;row++)for(let col=0;col<5+row;col++)oval(red,center(0.151+0.698*col/(4+row),0.198+row*0.174,0.005),[0.008,0.008,0.005])

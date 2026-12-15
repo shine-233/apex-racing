@@ -22,6 +22,7 @@ function wheelBarriers(Drive,cars){
     for(const vehicle of [sim,rival]){
       const hit=vehicle.damage.contact
       assert(hit?.wall&&hit.speed>1.85&&Math.abs(hit.forward-reach)<1e-8,car.name+' wall failed to reach axle')
+      assert(Math.abs(hit.sideShock*side-vehicle.damage[side<0?'left':'right'])<1e-9,car.name+' incorrect side impulse on first hit')
       const wheel=vehicle.wheels.find(candidate=>candidate.side===side&&candidate.front===(axle>0))
       const exposed=car.type==='F'&&Math.abs(wheel.offset)+wheel.tyreWidth*.5+.025>=half
       assert.equal(!!hit.tyreFirst,exposed,car.name+' wrong wall material at axle')
@@ -233,14 +234,17 @@ async function tyreContacts(cars){
 async function snapshots(cars,meshChecks){
   const {createHash}=require('node:crypto')
   const {deformation}=await import('./crumple.js')
-  const {checkPanelLayout,checkImpactAngles,checkLampSurface,checkScreenMesh,checkJoints,checkDamageMaterials}=await import('./damage-panels.js')
+  const {checkPanelLayout,checkImpactAngles,checkLampSurface,checkScreenMesh,checkJoints,checkDamageMaterials,checkMirrorDamage}=await import('./damage-panels.js')
   const context=new Proxy({createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)}),createRadialGradient:()=>({addColorStop(){}})},{get:(target,name)=>target[name]??(()=>{})})
   globalThis.document={createElement:()=>({getContext:()=>context})}
   const {vehicle,dispose}=await import('./models.js')
   const screenMesh=process.argv.includes('--screen-mesh'),screens=[]
+  const mirrorMesh=process.argv.includes('--mirror-mesh')
+  let mirrors=0
   function probe(car,low){
     const rig=vehicle(car,car.color,low),damage=deformation(rig.body,car)
     checkPanelLayout(rig.body,car,low)
+    if(mirrorMesh)mirrors+=checkMirrorDamage(rig.body,car,damage,low)
     if(screenMesh&&!low){
       const offset=car.width*.5
       for(const offsets of [[],[offset,-offset]]){
@@ -310,6 +314,7 @@ async function snapshots(cars,meshChecks){
   }
   const screensOnly=screenMesh&&meshChecks.length===1
   for(const low of screensOnly?[false]:[false,true]){
+    mirrors=0
     let original=0,savings=0,impacts=0,triangles=0,minimum=1,samples=0,maximum=0,replayed=0
     let same=0,cross=0,paint=0,glass=0,followers=0,restBytes=0,largest=0,model
     for(const car of cars){
@@ -328,6 +333,7 @@ async function snapshots(cars,meshChecks){
       }
       global.gc?.()
     }
+    if(mirrorMesh)console.log(low?'Rivals':'Players',mirrors,'independent mirror panes checked for tilt, seal and repair')
     if(paint)console.log(low?'Rivals':'Players',paint,'scuffed finishes,',glass,'glazing materials and',followers,'moving liners')
     if(paint)console.log('Additional scuff vertex buffer bytes per model, mean',Math.round(restBytes/cars.length),'peak',largest,model)
     if(same||cross)console.log(low?'Rivals':'Players',same,'same-material joints and',cross,'cross-material joints stayed closed')
@@ -343,7 +349,7 @@ async function snapshots(cars,meshChecks){
 }
 
 async function check(){
-  const meshChecks=['--snapshots','--angles','--lamp-mesh','--joints','--materials','--screen-mesh']
+  const meshChecks=['--snapshots','--angles','--lamp-mesh','--joints','--materials','--screen-mesh','--mirror-mesh']
   const offline=['--panels','--tyres',...meshChecks]
   if(process.argv.some(arg=>offline.includes(arg))){
     const {cars}=await import('./catalog.js')
@@ -554,7 +560,7 @@ async function check(){
           const paint=new Color(mark.x,mark.y,mark.z).getHex()
           if(paint!==site.color||shader.uniforms.solidWall.value!==site.solid||mark.w!==site.adhesion)throw Error('Wall pigment mismatch at '+site.id)
           const height=shader.uniforms.panelRise.value.x+shader.uniforms.panelSize.value.z*.54
-          const world=height+.008+driver.roll*contact.right+driver.pitch*contact.forward
+          const world=.008+Math.cos(driver.pitch)*(height*Math.cos(driver.roll)+contact.right*Math.sin(driver.roll))+contact.forward*Math.sin(driver.pitch)
           if(Math.abs(world-(site.solid?.469:.442))>1e-6)throw Error('Wall deformation is not at the contact height')
         }
         if(!slide&&pigments.some(mark=>mark.w))throw Error('Normal impact transferred wall pigment')

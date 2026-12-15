@@ -75,6 +75,21 @@ const badStats=await feedbackNotes({responses:{'Private ID':{timeout:3},'dual-ru
 assert.doesNotMatch(badStats,/Private ID|接替|拒绝|超时/)
 console.log('Vibration advice distinguishes disabled output, driver failures and successful fallback without device data')
 
+const gripAdvice=lastCommand=>feedbackNotes({lastCommand})
+for(const type of ['trigger-rumble','dual-rumble'])for(const name of ['路肩','轮圈冲击','轮圈受损','轮胎失压','胎面磨平'])for(const left of [true,false]){
+  const source=(left?'左':'右')+name
+  const sample={type,source,strongMagnitude:left?0.6:0.3,weakMagnitude:left?0.3:0.6}
+  assert.doesNotMatch(await gripAdvice(sample),/通道比例/)
+  for(const ratio of [1,0.5]){
+    const advice=await gripAdvice({...sample,[left?'strongMagnitude':'weakMagnitude']:0.3*ratio})
+    assert(advice.includes(source)&&advice.includes('通道比例'))
+  }
+}
+for(const change of [{type:'pulse'},{source:'右侧碰撞'},{source:'右路肩 Private ID'},{weakMagnitude:NaN},{strongMagnitude:1.1}]){
+  assert.doesNotMatch(await gripAdvice({type:'dual-rumble',source:'右路肩',strongMagnitude:0.7,weakMagnitude:0.2,...change}),/通道比例|Private ID/)
+}
+console.log('Directional preview advice identifies equal or inverted grip requests on both interfaces')
+
 const leftTrace=[1,0,1,0.44,0.4,1,0,null,1,0,0]
 const rightTrace=[0,0,0,0,0,1,1,0,0,0,1]
 const digital=report(leftTrace.map((_,index)=>(index-10)*25),{turnLeft:'b14',turnRight:'b15'},{},{},{})
@@ -547,6 +562,21 @@ checkFrames(aligned,'steer',[0,0,0,0,0,0.5,-1,0,0,0,-0.5,1])
 assert.deepEqual(aligned.steering,{wheelTravel:900,vehicleTravel:360,clippedFrames:2})
 assert.deepEqual(aligned.timeline.map(row=>row.steer.targetDegrees),wheelReport.trace.targetDegrees)
 assert.deepEqual(aligned.timeline.map(row=>row.steer.appliedDegrees),[0,0,0,0,0,90,-180,0,0,0,-90,180])
+assert.deepEqual(aligned.timeline.map(row=>row.steer.recordedDegrees),wheelReport.trace.targetDegrees)
+const changedTargets=structuredClone(wheelReport)
+changedTargets.trace.targetDegrees[5]=73.75
+changedTargets.trace.targetDegrees[6]=-170
+const changedAngles=await replayReport(changedTargets,{detail:true,advice:true})
+assert.deepEqual(changedAngles.steering.targetMismatch,{frames:2,maximumDegrees:16.25,firstMs:-350})
+assert.equal(changedAngles.channels.steer.mismatches,0)
+assert.match(changedAngles.advice.join('\n'),/2 帧座舱目标.*16.25°/)
+delete changedTargets.trace.targetDegrees
+const legacyTarget=await replayReport(changedTargets,{detail:true})
+assert.equal(legacyTarget.steering.targetMismatch,undefined)
+assert.equal(legacyTarget.timeline[5].steer.recordedDegrees,undefined)
+for(const angles of [[1],wheelReport.trace.targetDegrees.map(value=>value??0),wheelReport.trace.targetDegrees.map(value=>value===90?Infinity:value)]){
+  await assert.rejects(replayReport({...wheelReport,trace:{...wheelReport.trace,targetDegrees:angles}}),/座舱目标角度/)
+}
 assert.match(aligned.advice.join('\n'),/900°.*360°.*2 帧.*180°/)
 assert.deepEqual(aligned.channels.steer,{invalid:1,zeroed:1,mismatches:0,peak:1,firstNonzeroMs:-350})
 const unscaled=controllerReport({...wheelStats,car:undefined},fixed,wheel)
@@ -561,14 +591,21 @@ for(const car of cars){
   const travel=steeringTravel(car)
   const captured=controllerReport({...wheelStats,car},fixed,wheel)
   assert.equal(captured.inputs.steer.vehicleTravel,travel)
-  assert(Math.abs(captured.trace.targetDegrees[5]-90)<1e-10,car.name)
-  assert(Math.abs(captured.trace.targetDegrees[6]+Math.min(360,travel/2))<1e-10,car.name)
+  const range=Math.max(fixed.wheelTravel,travel)
+  assert(Math.abs(captured.trace.targetDegrees[5]-range*0.1)<1e-10,car.name)
+  assert(Math.abs(captured.trace.targetDegrees[6]+Math.min(range*0.4,travel/2))<1e-10,car.name)
   if(uniqueTravel.has(travel))continue
   uniqueTravel.add(travel)
   const playback=await replayReport(captured,{detail:true})
   assert.deepEqual(playback.timeline.map(row=>row.steer.targetDegrees),captured.trace.targetDegrees)
   assert.equal(playback.steering.clippedFrames,Number(travel<720)+Number(travel<450))
-  checkFrames(playback,'steer',[0,0,0,0,0,180/travel,-Math.min(1,720/travel),0,0,0,-180/travel,Math.min(1,450/travel)])
+  const scale=range/travel
+  checkFrames(playback,'steer',[0,0,0,0,0,0.2*scale,-Math.min(1,0.8*scale),0,0,0,-0.2*scale,Math.min(1,0.5*scale)])
+  const matching=controllerReport({...wheelStats,car},{...fixed,wheelTravel:travel},wheel)
+  const matched=await replayReport(matching,{detail:true,steps:true})
+  assert.deepEqual(matched.steering,{wheelTravel:travel,vehicleTravel:travel,clippedFrames:0})
+  assert.deepEqual(matched.timeline.map(row=>row.steer.targetDegrees),matching.trace.targetDegrees)
+  checkFrames(matched,'steer',[0,0,0,0,0,0.2,-0.8,0,0,0,-0.2,0.5])
 }
 assert.deepEqual(environment(),original)
 console.log(`Steering report angles matched ${cars.length} cars and replay covered all ${uniqueTravel.size} travel ranges`)

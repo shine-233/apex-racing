@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,wave,hump,ease,at,blend,marking,wingLettering,hoodCatch,towEye,honeycomb,roadWindow,roadHandle,roofDuct,lampHousing} from './coachkit.js'
+import {coachkit,steel,mix,wave,hump,ease,at,blend,marking,wingLettering,wingEndplate,hoodCatch,hoodLouvers,towEye,honeycomb,roadWindow,roadHandle,roofDuct,lampHousing,sideDuct,socketScrew} from './coachkit.js'
 import {articulatedSuspension} from './formula.js'
 import {touringDriver,touringHelmet,shoulderHarness} from './roadster.js'
 import {Group,Vector3} from 'three'
@@ -56,6 +56,7 @@ function imprezaStars(grid,material,project){
 export function rally(config){
  const {car,parent,paint,black,glass,silver,white,red,low}=config
  const {id}=car,shape=cars[id],profile=cabins[id],classic=id>=42
+ const roofLift=[0,.006,.001,.003][id-40]
  const [screen,header,corner,hatch]=profile.bands
  const [frontTop,frontBase,rearTop,rearBase]=profile.window
  const cowl=frontBase+.093,bulkhead=Math.min(rearBase,hatch-.146)
@@ -69,12 +70,13 @@ export function rally(config){
  parent.userData.hasRearWing=true
  const kit=coachkit(config,{body,floor:shape.floor,front:shape.front,back:shape.back,
   opening:depth=>low?0:.882*ease((depth-cowl+.069)/.069)*ease((bulkhead-depth+.081)/.081),
+  roofShape:depth=>roofLift*ease((depth-header)/.3)*ease((corner-depth)/.3),
   glazing:{windowUV,columns:68,rows:21,road:true,sensors:false,reverseHeader:id===43,color:classic?0x26404a:0x1c3041,opacity:classic?.338:.377,metalness:.319,roughness:.093},
   crease:(depth,ratio)=>.016*hump((ratio-.29-.17*(depth+2.03))*29)*hump((depth+1.54)/.68),
   scallop:(depth,level)=>-.024*hump(depth/.66)*hump((level-.51)/.19)+.014*hump((level-.25)*22),
   fascia:(end,level)=>end<0?.052*hump((level-.29)/.16)-.034*hump((level-.16)/.13):.035*hump((level-.43)/.15)-.02*hump((level-.23)/.12)
  })
- const {carbon,inlet,lens,grate,grid,trim,oval,border,duct,outlet,cap,wall,face,cabin,mirror,nose,tail}=kit
+ const {carbon,inlet,lens,grate,grid,trim,oval,border,outlet,cap,wall,face,cabin,mirror,nose,tail}=kit
  if(!low)rallySuspension(config,kit,shape.floor)
  const ivory=steel(classic?0xf8f4e6:0xf5f7f8,.107,.323),number=['69','05','04','06'][id-40]
  const bands=[[profile.roof[0][0],screen,black],[screen,header,glass],[header,header+.02,black],[header+.02,corner,paint],[corner,corner+.021,black],[corner+.021,hatch,glass],[hatch,profile.roof.at(-1)[0],paint]]
@@ -83,14 +85,56 @@ export function rally(config){
  frames.frame(kit,pillar)
  if(!low)rallyCabin(kit,{parent,id,classic,cowl,bulkhead,roof,pillar,black,white,silver,stripe,profile,header,corner,hatch})
  if(!low){
-   const plate=(along,ratio,lift=0)=>roof(along<.5?-1:1,(classic?.016:.254)+.591*ratio,Math.abs(2*along-1)*.616,.006+lift)
-   grid(ivory,38,24,plate)
-   marking(grid,inlet,number,(along,ratio)=>plate(.122+.681*along+.071*(1-ratio),.184+.632*ratio,.003),1.411)
+   const plate=(along,ratio,lift=0)=>roof(along<.5?-1:1,(classic?.016:.254)+.591*ratio,Math.abs(2*along-1)*.616,.0011+lift)
+   grid(ivory,38,30,plate).name='rally-roof-field'
+   const ink=(material,cols,rows,point)=>{grid(material,cols*3,rows*2,point).name='rally-roof-ink'}
+   marking(ink,inlet,number,(along,ratio)=>plate(.122+.681*along+.071*(1-ratio),.184+.632*ratio,.0009),1.411)
  }
- const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(id===40?.679+.078*ratio:id===41?.535:.58),.167+(id===40?.295:.178)*ratio+.011*wave(along),.018+push)
+ const aerial=(east,depth,height,slope)=>{
+   const anchor=roof(Math.sign(east),depth,Math.abs(east))
+   const pad=(around,reach)=>{
+     const angle=Math.PI*2*around
+     const taper=1-.46*reach**2
+     return [anchor[0]+.017*taper*Math.cos(angle),anchor[1]-.006+.019*reach,anchor[2]+.021*taper*Math.sin(angle)]
+   }
+   grid(blackSteel,24,5,pad).name='roof-aerial-base'
+   trim(carbon,.002,around=>pad(around,.41),24).name='roof-aerial-seal'
+   const stem=ratio=>[anchor[0],anchor[1]+.013+ratio*height,anchor[2]+ratio*slope*height]
+   grid(carbon,24,2,(around,ratio)=>blend(pad(around,1),stem(0),ratio)).name='roof-aerial-cap'
+   const whip=(around,ratio)=>{
+     const point=stem(ratio),radius=.00145+.0016*(1-ratio)**3+.004*ease((.026-ratio*height)/.019)
+     point[0]+=radius*Math.cos(around*2*Math.PI)
+     point[2]+=radius*Math.sin(around*2*Math.PI)
+     return point
+   }
+   grid(blackSteel,12,18,whip).name='roof-aerial'
+   oval(carbon,stem(1),[.002,.0025,.002]).name='roof-aerial'
+ }
+ const intake=(project,cols,rows,depth,finish,meshSize=0)=>{
+   const screen=low||!meshSize?inlet:honeycomb(meshSize)
+   screen.userData.panelFollower=true
+   const mouth=(along,ratio,reach)=>{
+     const inset=(1-reach)*.014
+     return project(mix(inset,1-inset,along),mix(inset,1-inset,ratio),depth*reach)
+   }
+   const shoulder=(lip,edge,vertical,along,ratio)=>{
+     const across=vertical?edge:along,up=vertical?along:edge
+     const base=project(1.028*across-.014,1.068*up-.034,low?-.042:-.03)
+     const point=blend(lip,base,ease(ratio))
+     point[2]-=.002*wave(ratio)
+     return point
+   }
+   sideDuct(kit,'rally-duct-',cols,rows,screen,mouth,shoulder,()=>blackSteel,finish)
+ }
+ const slat=(project,level,cols,depth)=>{
+   const vane=(along,reach)=>project(along,level+.033*(1-reach),.001+reach*depth)
+   grid(grate,cols,3,vane).name='rally-vane'
+   trim(grate,.003,along=>vane(along,1),cols)
+ }
+ const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(id===40?.679+.078*ratio:.58),.167+(id===40?.295:.178)*ratio+.011*wave(along),.018+push)
  if(id===40){
-   grid(low?inlet:honeycomb(68),54,21,grille);border(blackSteel,.012,grille,49,18)
-   for(const height of [.117,.416,.852])trim(grate,.006,along=>grille(along,height,.012),46)
+   intake(grille,54,21,.029,blackSteel,68)
+   for(const height of [.117,.416,.852])slat(grille,height,46,.022)
    if(!low)for(let bar=1;bar<19;bar++)trim(grate,.002,ratio=>grille(bar/19,ratio,.008),11)
    const mask=(along,ratio)=>face(-1,(2*along-1)*.461,.621+.053*ratio+.032*(2*along-1)**2,.018)
    grid(carbon,38,9,mask);border(blackSteel,.004,mask)
@@ -108,30 +152,28 @@ export function rally(config){
      grid(blackSteel,21,7,plate)
      if(!low)marking(grid,ivory,'GR',(along,ratio)=>plate(.238+.524*along,.77-.541*ratio,.004))
    }
-   if(!low)for(const [east,depth,height] of [[-.126,.911,.127],[.109,.902,.087]]){
-     const anchor=roof(Math.sign(east),depth,Math.abs(east),.012)
-     oval(carbon,anchor,[.019,.013,.027])
-     kit.line(blackSteel,.003,anchor,[anchor[0],anchor[1]+height,anchor[2]+.014]).name='roof-aerial'
-   }
+   if(!low)for(const [east,depth,height] of [[-.126,.911,.127],[.109,.902,.087]])aerial(east,depth,height,.121)
  }else if(id===41){
    const radiator=(along,ratio,push=0)=>face(-1,(2*along-1)*(.486+.104*ratio),.151+.197*ratio+.017*wave(along),.021+push)
-   grid(low?inlet:honeycomb(47),43,15,radiator);border(blackSteel,.009,radiator,44,11)
+   intake(radiator,43,15,.024,blackSteel,47)
    if(!low)for(let fin=1;fin<14;fin++)trim(grate,.0035,ratio=>radiator(fin/14,ratio,.005),11)
    const upper=(along,ratio,push=0)=>face(-1,(2*along-1)*(.312+.087*ratio+.031*wave(ratio)),.447+.166*ratio+.017*(2*along-1)**4,.018+push)
-   grid(low?inlet:honeycomb(32),47,16,upper);border(blackSteel,.008,upper,43,12)
+   intake(upper,47,16,.017,blackSteel,32)
    const badge=(angle,radius,push=0)=>upper(.5+.114*radius*Math.cos(angle*2*Math.PI),.502+.237*radius*Math.sin(angle*2*Math.PI),.017+push)
    grid(paint,31,5,badge);trim(silver,.005,angle=>badge(angle,1),31)
    if(!low){
      imprezaStars(grid,silver,(east,up)=>upper(.5-.088*east,.494+.169*up,.022))
      marking(grid,ivory,'STI',(along,ratio)=>face(-1,.777-.145*along,.288-.048*ratio,.019))
      marking(grid,ivory,'STI',(along,ratio)=>face(-1,-.632-.145*along,.288-.048*ratio,.019))
-     for(const [east,depth,height] of [[-.588,.473,.08],[-.198,.462,.164],[.294,.476,.197],[.693,.454,.063]]){
-       const root=roof(Math.sign(east),depth,Math.abs(east),.005)
-       oval(blackSteel,root,[.016,.011,.022])
-       kit.line(blackSteel,.003,root,[root[0],root[1]+height,root[2]+height*.237]).name='roof-aerial'
-     }
+     for(const [east,depth,height] of [[-.588,.189,.08],[-.198,.178,.164],[.294,.192,.197],[.693,.18,.063]])aerial(east,depth,height,.237)
    }
- }else duct(grille,36,9,carbon,.014)
+ }else{
+   intake(grille,36,14,.021,carbon)
+   if(!low){
+     for(let bar=1;bar<36;bar++)trim(grate,.0017,ratio=>grille(bar/36,ratio,.002),9)
+     for(let row=1;row<9;row++)trim(grate,.0018,along=>grille(along,row/9,.004),19)
+   }
+ }
  if(!low){
    const offset=[-.408,.381,-.414,.412][id-40]
    towEye(kit,silver,face(-1,offset,.291,.032),-1)
@@ -139,8 +181,8 @@ export function rally(config){
  }
  if(classic){
    const upper=(along,ratio,push=0)=>face(-1,(2*along-1)*(id===42?.571:.331+.077*ratio),.427+.187*ratio,.018+push)
-   grid(inlet,32,10,upper);border(id===42?blackSteel:silver,.008,upper,32,9)
-   for(let slat=1;slat<8;slat++)trim(grate,.004,along=>upper(along,slat/8,.008),28)
+   intake(upper,32,10,.018,id===42?blackSteel:silver)
+   for(let row=1;row<8;row++)slat(upper,row/8,28,.011)
    if(id===42){
      for(let ring=0;ring<4;ring++)trim(silver,.005,angle=>face(-1,(ring-1.5)*.086+.055*Math.cos(angle*2*Math.PI),.521+.042*Math.sin(angle*2*Math.PI),.048),28)
      if(!low){
@@ -183,9 +225,8 @@ export function rally(config){
    }
  }
  const plate=(along,ratio)=>face(1,.57*(along-.5),.421+.133*ratio,.024)
- grid(black,25,7,plate);border(grate,.006,plate)
- kit.showPlate(plate)
- outlet(face(1,id===40?.035:-.639,.224,.104),.062,.052,silver)
+ kit.showPlate(plate,grate,.006)
+ outlet(face(1,id===40?.035:-.639,.224,.104),.062,.052,silver,null,.163)
  if(id===40){
    const garnish=(along,ratio)=>face(1,(2*along-1)*.933,.688+.136*ratio+.024*(along*2-1)**4,.017)
    grid(black,68,11,garnish);border(blackSteel,.008,garnish,64,10)
@@ -287,8 +328,8 @@ export function rally(config){
        for(const rib of [.079,.484,.496,.895])trim(grate,.002,ratio=>lamp(rib,.11+.778*ratio,.01),7)
      }
      const cornerVent=(along,ratio,push=0)=>face(-1,side*(.643+.296*along),.176+.151*ratio,.023+push)
-     duct(cornerVent,11,5,black,.009)
-     for(let slat=1;slat<4;slat++)trim(grate,.009,along=>cornerVent(along,slat/4,.011),16)
+     intake(cornerVent,18,9,.019,black)
+     for(let row=1;row<4;row++)slat(cornerVent,row/4,16,.016)
      const indicator=(along,ratio)=>face(-1,side*(.764+.196*along),.352+.062*ratio,.063)
      grid(amber,21,7,indicator);border(black,.005,indicator)
      if(!low)for(let rib=1;rib<12;rib++)trim(silver,.0012,ratio=>indicator(rib/12,ratio),6)
@@ -305,8 +346,8 @@ export function rally(config){
        oval(amber,lamp(.422,.803,.023),[.02,.017,.008])
        trim(silver,.003,along=>lamp(.132+.603*along,.929,.011),24)
      }
-     const vent=(along,ratio)=>face(-1,side*(.851+.115*along+.02*ratio),.167+.184*ratio,.013)
-     grid(inlet,14,8,vent);border(blackSteel,.004,vent)
+     const vent=(along,ratio,push=0)=>face(-1,side*(.846+.115*along+.02*ratio),.167+.184*ratio,.013+push)
+     intake(vent,14,8,.013,blackSteel,47)
      const lip=(along,ratio)=>face(-1,side*(.583+.403*along),.368+.015*wave(along)+.024*ratio,.017+.052*ratio)
      grid(paint,27,7,lip);trim(paint,.012,along=>lip(along,1),27)
    }else{
@@ -532,17 +573,29 @@ export function rally(config){
  }
  if(id===41)roofDuct(kit,roof,low,{start:-.216,length:.335,width:.319,height:.065,power:6,taper:.153,paint,accent:blackSteel,ribs:[.244,.5,.756]})
  if(id===40)roofDuct(kit,roof,low,{start:-.168,length:.36,width:.317,height:.051,power:9,taper:.234,paint,accent:blackSteel,ribs:[.328,.672]})
+ const fastener=socketScrew(grid,silver,grate,inlet)
+ const upright=(material,surface,cols,rows)=>{
+   const name=id===43?'rally-spoiler-post':'rally-wing-post'
+   if(low){
+     grid(material,cols,rows,surface).name=name
+     return
+   }
+   for(const edge of [0,1]){
+     grid(material,cols,rows,(along,ratio)=>surface(along,ratio,2*edge-1)).name=name
+     grid(blackSteel,3,rows,(across,ratio)=>surface(edge,ratio,2*across-1)).name=name+'-edge'
+   }
+ }
  if(id===43){
    const lip=(along,ratio,under=0)=>roof(along<.5?-1:1,1.377+.196*ratio,Math.abs(2*along-1)*.991,.008+.101*ratio**2-under*(.011+.005*wave(ratio)))
    rallyFoil(kit,lip,paint,'spoiler')
    for(const edge of [.047,.953]){
-     const support=(along,ratio)=>{
-       const chord=.042+.916*along,point=lip(edge,chord,.51)
+     const support=(along,ratio,offset=0)=>{
+       const chord=.042+.916*along,point=lip(edge+.006*offset,chord,.51)
        point[1]-=(.011+.101*chord**2)*ratio
        return point
      }
-     grid(grate,15,8,support).name='rally-spoiler-post'
-     if(!low)for(const stop of [.391,.867])oval(silver,lip(edge,stop),[.007,.004,.007])
+     upright(grate,support,15,8)
+     if(!low)for(const stop of [.391,.867])fastener(lip(edge,stop),[0,1,0],.006)
    }
  }else{
    const span=id===42?.883:id===40?.872:.748,start=tail-(id===40?.282:.236),level=id===40?1.386:id===41?1.261:1.197
@@ -560,22 +613,27 @@ export function rally(config){
    }
    rallyFoil(kit,wing,id===40?carbon:paint,'upper')
    rallyFoil(kit,lower,carbon,'lower')
-   if(!low)wingLettering(kit,id===40?ivory:stripe,['TOYOTA','SUBARU','AUDI'][id-40],wing,span)
+   if(!low)wingLettering(kit,id===40?ivory:stripe,['TOYOTA','SUBARU','AUDI'][id-40],wing,span,.015,id===40?.616:.775)
    for(const side of [-1,1]){
-     const support=(along,ratio)=>{
-       const foot=cap(side,start-.063+.211*along,id===42?.817:id===41?.876:.718,-.037)
+     const mount=id===42?.399:id===41?.492:.326
+     const support=(along,ratio,offset=0)=>{
+       const foot=cap(side,start-.063+.211*along,(id===42?.817:id===41?.876:.718)+.013*offset,-.037)
        const target=id===41?lower:wing
-       const top=target(.5+side*(id===42?.399:id===41?.492:.326),.093+.722*along,.47)
+       const top=target(.5+side*(mount+.005*offset),.093+.722*along,.47)
        return foot.map((value,index)=>mix(value,top[index],ratio))
      }
-     grid(id===40?carbon:paint,12,16,support).name='rally-wing-post';border(blackSteel,.005,support,11,15)
+     upright(id===40?carbon:paint,support,12,16)
+     if(!low)for(const station of [.253,.665]){
+       const joint=(id===41?lower:wing)(.5+side*mount,station)
+       fastener(joint,[0,1,0],.006)
+     }
      if(id!==41){
        const plate=(along,ratio)=>id===40?[side*span,level-.177+.217*ratio+.022*along,start-.122+.394*along+.055*ratio-.044*wave(ratio)]:[side*span,level-.139+.196*ratio,start-.033+.299*along]
-       grid(id===42?paint:carbon,14,11,plate).name='rally-endplate';border(blackSteel,.007,plate,14,11)
+       wingEndplate(kit,'rally',side,plate,id===42?paint:carbon,blackSteel,14,11,.006,low)
        if(id===40&&!low){
          marking(grid,ivory,'GR',(along,ratio)=>{
            const point=plate(.458-side*(along-.5)*.413,.59-.257*ratio)
-           point[0]+=side*.005;return point
+           point[0]+=side*.007;return point
          })
          for(const station of [.16,.553,.868])oval(silver,plate(station,.242),[.009,.007,.007])
          const divider=(along,ratio)=>{const point=wing(.5+side*.406,along);point[1]-=.111*ratio;return point}
@@ -590,8 +648,11 @@ export function rally(config){
          const chord=outer?along:.016+.968*along
          return blend(lower(station,chord,.5),wing(station,chord,.5),ratio)
        }
-       grid(outer?paint:carbon,16,18,fin).name=outer?'rally-endplate':'rally-divider'
-       border(blackSteel,.006,fin,16,16)
+       if(outer)wingEndplate(kit,'rally',2*station-1,fin,paint,blackSteel,16,18,.006,low)
+       else{
+         grid(carbon,16,18,fin).name='rally-divider'
+         border(blackSteel,.006,fin,16,16)
+       }
      }
    }
  }
@@ -640,11 +701,7 @@ export function rallyBonnet(kit,{id,side,blackSteel,stripe,accent,paint,silver,l
  const {nose,cap,grid,border,trim,inlet,grate}=kit,screen=cabins[id].bands[0]
  if(id===40){
    const vent=(along,ratio)=>cap(side,nose+.471+.367*along,.531+.253*ratio+.019*wave(along),.009)
-   grid(inlet,28,18,vent);border(blackSteel,.007,vent,28,16)
-   for(const rib of [.166,.5,.834]){
-     const vane=(along,ratio)=>{const point=vent(along,rib+.236*(ratio-.5));point[1]+=.018*wave(ratio)*wave(along);return point}
-     grid(grate,19,8,vane);trim(blackSteel,.004,along=>vane(along,.514),18)
-   }
+   hoodLouvers(kit,{name:'rally',low,surface:(across,along)=>vent(along,across),count:3,height:.018,finish:grate,frame:blackSteel,rim:blackSteel,gauge:.007})
    for(const [station,length,width] of [[.001,.29,.316],[.609,.317,.294]])grid(stripe,26,13,(along,ratio)=>cap(side,nose+station+length*along,width*ratio,.006))
    if(side===1&&!low)marking(grid,stripe,'TOYOTA',(along,ratio)=>cap(along<.5?1:-1,nose+.544-.129*ratio,Math.abs(.5-along)*.581,.008),1.217)
    if(side===1)grid(accent,42,11,(along,ratio)=>cap(side,mix(nose+.013,screen,along),.801+.197*ratio,.007))
@@ -667,16 +724,7 @@ export function rallyBonnet(kit,{id,side,blackSteel,stripe,accent,paint,silver,l
    return
  }
  const vent=(along,ratio)=>cap(side,nose+(id===42?.281+.428*along:.592+.203*along),(id===42?.116+.374*ratio:.303+.359*ratio),.009)
- grid(inlet,25,11,vent);border(blackSteel,.006,vent,24,10)
- const count=id===42?7:5
- for(let slat=0;slat<count;slat++){
-   const vane=(along,ratio)=>{
-     const point=vent((slat+.071+.699*along)/count,ratio)
-     point[1]+=(id===42?.024:.013)*along*wave(ratio)
-     return point
-   }
-   grid(paint,6,16,vane);trim(grate,.002,ratio=>vane(1,ratio),14)
- }
+ hoodLouvers(kit,{name:'rally',low,surface:(along,ratio)=>vent(1-along,ratio),count:id===42?7:5,height:id===42?.024:.013,finish:paint,frame:blackSteel,rim:grate,gauge:.006})
  trim(blackSteel,.003,along=>cap(side,mix(nose+.053,screen,along),.691+.107*along,.004),30)
  if(id===42){
    grid(stripe,48,5,(along,ratio)=>cap(side,mix(nose+.029,screen,along),.609+.112*along+.052*ratio,.006))

@@ -12,7 +12,7 @@ const profiles={
   endurance:[0.062,0.35,[0.298,0.406,0.526,0.647,0.781,0.905,1.031]],
   rotary:[0.178,0.06,[0.289,0.449,0.621,0.806,1.024]],
   classic4:[0.257,0.025,[0.338,0.542,0.775,1.035]],
-  classic5:[0.221,0.025,[0.302,0.459,0.634,0.82,1.04]],
+  classic5:[0.221,0.025,[0.328,0.459,0.634,0.82,1.04]],
   gt:[0.073,0.24,[0.307,0.431,0.564,0.706,0.859,1.029]],
   super:[0.078,0.54,[0.265,0.381,0.513,0.652,0.790,0.914,1.033]],
   jesko:[0.031,0.76,[0.224,0.307,0.392,0.477,0.568,0.669,0.785,0.904,1.042]],
@@ -53,6 +53,12 @@ const eightSpeedGears={
   45:redlineSpeeds([4.71,3.14,2.11,1.67,1.28,1,0.84,0.67],3.20,0.354,6800,305)
 }
 const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
+const gtDiff={front:0,rear:0.55,coast:0.30,preload:0.6}
+const classicDiff={front:0,rear:0.42,coast:0.21,preload:0.47}
+const electronicDiffs={
+  26:{front:0,rear:0.68,coast:0.27,preload:0.65,active:true},
+  30:{front:0,rear:0.57,coast:0.24,preload:0.54,active:true}
+}
 const rallyDiffs={
   40:{nominal:0.5,center:0,front:0.56,rear:0.68,coast:0.34,preload:0.76,release:0.12},
   41:{nominal:0.5,center:0.21,front:0.66,rear:0.74,coast:0.32,preload:0.84,active:true,release:0.16},
@@ -74,7 +80,7 @@ export function rearCoupling(setup,hand){
   return 1-travel*travel*(3-2*travel)
 }
 
-export function rallySpin(sim){
+export function drivenSpin(sim){
   const front=frontDrive(sim),rear=(1-front)*rearCoupling(sim.setup,sim.handTravel)
   let excess=0,share=0
   for(const wheel of sim.wheels){
@@ -167,6 +173,7 @@ export function transmission(car){
   const gears=eightSpeedGears[car.id]??defaultGears
   const charger=Object.keys(turboIds).find(key=>turboIds[key].includes(car.id))
   const rallyDiff=rallyDiffs[car.id]
+  const axleDiff=gearbox==='gt'?gtDiff:car.type==='C'?classicDiff:electronicDiffs[car.id]??rallyDiff
   const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45?0.40:rallyDiff?.nominal??0.44
-  return {gearbox,shiftTime,shiftTorque,gears,turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id],rallyDiff,drivenFront}
+  return {gearbox,shiftTime,shiftTorque,gears,turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
 }

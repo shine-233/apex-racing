@@ -1487,10 +1487,16 @@ async function unitDiagnostics(){
 async function simulationDiagnostics(all=false){
   const {cars,tracks,route}=await import('./catalog.js')
   const {Drive}=await import('./drive.js')
-  const {drivingPulse,hardwareTravel,wheelTarget}=await import('./controls.js')
+  const {drivingPulse,hardwareTravel,wheelTarget,parsePadBackup}=await import('./controls.js')
   const {steeringAngle,steeringLock,steeringTravel}=await import('./steering.js')
+  assert.deepEqual(hardwareTravel,[...new Set(hardwareTravel)].sort((left,right)=>left-right))
+  for(const wheelTravel of hardwareTravel){
+    const settings={steer:'a0',throttle:'b7',brake:'b6',wheelSteer:true,wheelTravel}
+    assert.equal(parsePadBackup(settings).profile.wheelTravel,wheelTravel)
+  }
   for(const car of cars){
     const travel=steeringTravel(car),lock=steeringLock(car)
+    assert(hardwareTravel.includes(travel),`${car.name} has no matching wheel setting for ${travel} degrees`)
     for(const position of [-1,-0.42,-0.18,0,0.18,0.42,1]){
       for(const wheelTravel of hardwareTravel){
         assert.equal(wheelTarget({wheelSteer:false,wheelTravel},car,position),position)
@@ -1781,7 +1787,11 @@ async function simulationDiagnostics(all=false){
       for(const samples of phases){
         const state=samples[frame%samples.length]
         const pulse=drivingPulse(sim,state,frame*1000/120,1)
-        if(pulse?.source==='轮胎失压')state.losses++
+        if(pulse?.source==='轮胎失压'){
+          assert.equal(Math.sign(pulse.weak-pulse.strong),side)
+          assert.equal(pulse.simpleDuration,58+12*side)
+          state.losses++
+        }
         if(!pulse?.source.includes('跑偏'))continue
         assert.equal(Math.sign(sim.steeringPull),side)
         assert.equal(pulse.source,side<0?'向左跑偏':'向右跑偏')
@@ -2388,7 +2398,9 @@ async function diagnostics(){
     assert.deepEqual(responses.pulse,{complete:2,rejected:0,timeout:0,preempted:0,recovered:1})
     await page.click('#sensorPanel summary')
     await page.evaluate(()=>{window.testPad.vibrationActuator=null})
-    for(const [source,duration] of [['向左跑偏',20],['向右跑偏',50],['左侧碰撞',84],['右侧碰撞',136],['左轮圈冲击',22],['右轮圈冲击',46]]){
+    const directional=[['轮圈冲击',22,46],['路肩',35,73],['轮胎失压',46,70],['轮圈受损',26,46],['胎面磨平',20,36]]
+    const wheelPulses=directional.flatMap(([name,left,right])=>[['左'+name,left],['右'+name,right]])
+    for(const [source,duration] of [['向左跑偏',20],['向右跑偏',50],['左侧碰撞',84],['右侧碰撞',136],...wheelPulses]){
       await page.selectOption('#pulseType',source)
       await page.click('#pulsePreview')
       await page.waitForFunction(()=>!document.querySelector('#pulsePreview').disabled)
@@ -2489,7 +2501,7 @@ async function diagnostics(){
     const previews=await page.locator('#pulseType option').evaluateAll(options=>options.map(option=>option.value))
     assert.deepEqual(previews,[
       '路肩','草地','缓冲区','换挡','轮圈受损','悬架触底','ABS','牵引力控制','抱死','滑移','水膜','擦墙','碰撞',
-      '胎面磨平','胎面泥沙','轮胎失压','轮圈冲击','左轮圈冲击','右轮圈冲击','制动盘水膜','制动热衰减','倒车牵引力控制',
+      '胎面磨平','胎面泥沙','轮胎失压','轮圈冲击',...wheelPulses.map(([name])=>name),'制动盘水膜','制动热衰减','倒车牵引力控制',
       '坡底增载','坡顶卸载','转向回正','向左跑偏','向右跑偏','左侧碰撞','右侧碰撞','缓冲墙碰撞','DRS 就绪','方向盘打满','植草砖',
       '砂石','稳定辅助减压','起步空转','恢复抓地','车轮落地','前轮侧滑','后轮侧滑'
     ])
@@ -2512,11 +2524,13 @@ async function diagnostics(){
     assert(paddedHit.strongMagnitude<leftHit.strongMagnitude&&paddedHit.weakMagnitude<rightHit.weakMagnitude)
     const rimStrike=await previewEffect('轮圈冲击')
     assert.equal(rimStrike.duration,34);assert(rimStrike.strongMagnitude>rimStrike.weakMagnitude)
-    const leftRim=await previewEffect('左轮圈冲击'),rightRim=await previewEffect('右轮圈冲击')
-    assert.equal(leftRim.duration,34);assert.equal(rightRim.duration,34)
-    assert(leftRim.strongMagnitude>leftRim.weakMagnitude)
-    assert(Math.abs(leftRim.strongMagnitude-rightRim.weakMagnitude)<1e-8)
-    assert(Math.abs(leftRim.weakMagnitude-rightRim.strongMagnitude)<1e-8)
+    for(const [name,short,long] of directional){
+      const left=await previewEffect('左'+name),right=await previewEffect('右'+name)
+      assert.equal(left.duration,(short+long)/2);assert.equal(right.duration,left.duration)
+      assert(left.strongMagnitude>left.weakMagnitude,name)
+      assert(Math.abs(left.strongMagnitude-right.weakMagnitude)<1e-8,name)
+      assert(Math.abs(left.weakMagnitude-right.strongMagnitude)<1e-8,name)
+    }
     assert.equal((await previewEffect('坡底增载')).duration,86)
     assert.equal((await previewEffect('坡顶卸载')).duration,42)
     const reverseCue=await previewEffect('倒车牵引力控制')

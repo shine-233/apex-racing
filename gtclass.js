@@ -1,5 +1,5 @@
 import {BufferAttribute} from 'three'
-import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,hoodCatch,towEye,roadWindow,roadHandle,honeycomb,socketScrew,diffuserBlade,roofDuct,sideDuct,lampHousing} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,at,blend,marking,wingLettering,wingEndplate,hoodCatch,hoodLouvers,towEye,roadWindow,roadHandle,honeycomb,socketScrew,diffuserBlade,roofDuct,sideDuct,lampHousing} from './coachkit.js'
 import {touringDriver,shoulderHarness} from './roadster.js'
 
 const profiles={
@@ -240,8 +240,19 @@ export function gtclass(config){
     }
   }
   const {ribs,throat}=optics[id]??{ribs:4,throat:0.254}
-  const diffuser=(along,ratio)=>face(1,(2*along-1)*(0.936-0.188*ratio),0.088+throat*ratio,0.027+0.066*ratio)
-  grid(inlet,56,12,diffuser);border(carbon,0.017,diffuser,52,12)
+  const diffuser=(along,ratio,push=.027+.066*ratio)=>face(1,(2*along-1)*(.936-.188*ratio),.088+throat*ratio,push)
+  grid(inlet,56,12,diffuser).name='diffuser-face';border(carbon,.017,diffuser,56,12)
+  for(const edge of [0,1])for(const vertical of [false,true]){
+    const lining=(along,reach)=>{
+      const across=vertical?edge:along,up=vertical?along:edge
+      const point=diffuser(across,up,mix(.027+.066*up,low?-.018:-.009,reach))
+      if(vertical)point[0]+=(2*edge-1)*.004*wave(reach)*wave(along)
+      else point[1]+=(2*edge-1)*.003*wave(reach)*wave(along)
+      return point
+    }
+    const wall=vertical?grid(carbon,5,12,(reach,along)=>lining(along,reach)):grid(carbon,56,5,lining)
+    wall.name='diffuser-lining'
+  }
   const undertray=(along,ratio)=>{
     const end=diffuser(ratio,0.965),offset=2*ratio-1
     return [mix(offset*0.53,end[0],along),mix(0.056,end[1],along**2),mix(axle+0.065,end[2],along)]
@@ -326,8 +337,22 @@ export function gtclass(config){
       const edge=along=>wall(side,...doorDepth(along))
       doorJoints(side,sill,[frontJoint,[bottom,top,lowerPost,0,edge]])
     }else doorJoints(side,sill,[frontJoint,rearJoint])
-    const skirt=(along,ratio)=>wall(side,mix(-axle+0.405,axle-0.407,along),0.07+0.106*ratio+0.107*along**8,0.016+0.089*(1-ratio))
-    grid(carbon,52,9,skirt);border(carbon,0.01,skirt,43,9);trim(silver,0.006,along=>skirt(along,0.302),41)
+    const pipe={16:[0.609,0.171,0.098,0.054],17:[0.677,0.177,0.102,0.049],20:[0.594,0.173,0.093,0.05],22:[0.643,0.175,0.109,0.048]}[id]
+    const skirt=(along,ratio,reach=0)=>{
+      const depth=mix(-axle+.405,axle-.407,along)
+      const notch=pipe?ease((pipe[2]*2.37-Math.abs(depth-pipe[0]))/(pipe[2]*1.21)):0
+      const top=mix(.176+.107*along**8,.106,notch)
+      const bottom=.07+.107*along**8*(1-notch)
+      const height=mix(mix(bottom,Math.max(kit.floor+.005,bottom),reach),top,ratio)
+      return wall(side,depth,height,mix(.016+.089*(1-ratio),-.009,reach))
+    }
+    grid(carbon,52,9,skirt).name='gt-side-skirt'
+    for(const edge of [0,1]){
+      grid(carbon,52,4,(along,reach)=>skirt(along,edge,reach)).name='gt-side-return'
+      grid(carbon,4,9,(reach,ratio)=>skirt(edge,ratio,reach)).name='gt-side-cap'
+    }
+    border(carbon,.007,skirt,52,9)
+    trim(silver,.004,along=>skirt(along,.302),52).name='gt-side-bead'
     const opening=(along,ratio)=>{
       const start=-axle+0.427+(mid?0.063:0.017)*(1-ratio)**3
       const stop=ventEnd(ratio)
@@ -434,8 +459,7 @@ export function gtclass(config){
       const rearDepth=aft+0.031+0.019*(1-ratio)-0.041*(1-ratio)**7
       return [side*wing,wingLevel+mix(lower,upper,ratio),mix(frontDepth,rearDepth,along)]
     }
-    grid(carbon,21,18,endplate).name='gt-endplate'
-    border(carbon,0.005,endplate)
+    wingEndplate(kit,'gt',side,endplate,carbon,grate,21,18,.005,low)
     const anchor=(along,offset=0,lift=0)=>{
       const depth=tail-(id===22?0.764:id===15?0.542:0.49)+(id===15?0.097:0.136)*along
       return cap(side,depth,(leg+offset)/kit.widthAt(depth),lift)
@@ -471,7 +495,7 @@ export function gtclass(config){
       }
       const strip=(along,ratio)=>{
         const point=endplate(0.191+0.714*along,0.594+0.196*ratio-0.111*along)
-        point[0]+=side*0.004
+        point[0]+=side*.006
         return point
       }
       grid(grate,21,6,strip);border(grate,0.003,strip,21,5)
@@ -568,8 +592,8 @@ export function gtclass(config){
         if(!low)for(let cell=0;cell<18;cell++)trim(ruby,.002,ratio=>tailLamp(.511+.026*cell,.24+.207*ratio,.012),4)
       }
     }
-    if(id===16||id===17||id===20||id===22){
-      const [station,level,width,height]={16:[0.609,0.171,0.098,0.054],17:[0.677,0.177,0.102,0.049],20:[0.594,0.173,0.093,0.05],22:[0.643,0.175,0.109,0.048]}[id]
+    if(pipe){
+      const [station,level,width,height]=pipe
       const tangency=wall(side,station,level,0.093)
       const throat=(around,span,offset)=>{
         const angle=2*Math.PI*around,run=width*span*Math.cos(angle),rise=height*span*Math.sin(angle)
@@ -577,9 +601,16 @@ export function gtclass(config){
       }
       const guard=(around,ratio)=>{
         const lip=throat(around,1.082,-0.018),edge=throat(around,1.317,0)
-        return blend(lip,wall(side,edge[2],edge[1],0.011),ratio)
+        const point=blend(lip,wall(side,edge[2],edge[1],0.011),ratio)
+        point[0]+=side*.004*wave(ratio)**2
+        return point
+      }
+      const flange=(around,ratio)=>{
+        const edge=throat(around,1.317+.119*ratio,0)
+        return wall(side,edge[2],edge[1],.011-(low?.022:.016)*ease(ratio))
       }
       grid(carbon,48,5,guard).name='outlet-guard'
+      grid(grate,48,5,flange).name='outlet-flange'
       grid(grate,48,4,(around,ratio)=>throat(around,1.082-0.082*ratio,-0.018+0.018*ratio)).name='outlet-neck'
       grid(silver,48,7,(around,ratio)=>throat(around,0.944+0.056*Math.cos(Math.PI*ratio),0.004*wave(ratio))).name='outlet-rim'
       grid(carbon,48,4,(around,ratio)=>throat(around,0.888-0.092*ratio,-0.021*ratio)).name='outlet-throat'
@@ -587,11 +618,21 @@ export function gtclass(config){
       if(!low){
         trim(grate,0.0027,around=>guard(around,0.98),46)
         for(let index=0;index<8;index++){
-          const angle=(index+0.5)/8,bolt=guard(angle,0.709)
-          grid(silver,8,3,(around,ratio)=>[bolt[0]+side*0.002*(1-ratio**2),bolt[1]+0.004*ratio*Math.cos(Math.PI*2*around),bolt[2]+0.004*ratio*Math.sin(Math.PI*2*around)])
+          const angle=(index+0.5)/8
+          const head=(around,ratio)=>{
+            const phase=2*Math.PI*around
+            const point=guard(angle+.009*ratio*Math.cos(phase),.709+.052*ratio*Math.sin(phase))
+            point[0]+=side*.003*(1-ratio**5)
+            return point
+          }
+          grid(silver,12,5,head).name='outlet-rivet'
+          trim(grate,.0007,around=>head(around,.93),14)
         }
       }
-    }else outlet(face(1,side*(id===15||id===18?0.115:0.497),id===19?0.541:0.38,0.117),0.073,0.057)
+    }else{
+      const level=id===19?.541:Math.max(.38,.088+throat+.086)
+      outlet(face(1,side*(id===15||id===18?.115:.497),level,.117),.073,.057,silver,null,.177)
+    }
     if(!low){
       const boardCenter=Math.max(-0.188,frontTop+0.222)
       const board=(along,ratio,push=0)=>wall(side,boardCenter+side*(0.5-along)*0.394+0.048*(1-ratio),waist-0.138-0.318*ratio,0.009+push)
@@ -664,33 +705,10 @@ const ducts={
 }
 
 export function gtBonnet(kit,{id,side,axle,black,steelBlue,silver,low}){
-  const {nose,cap,grid,border,trim,carbon,inlet,grate}=kit
+  const {nose,cap,grid,carbon,grate}=kit
   const screen=profiles[id].glass[0]
   const [entry,exit,frontIn,frontOut,rearIn,rearOut,sweep,ribs,lift,slots]=ducts[id]
-  const panel=(name,...args)=>{
-    const mesh=grid(...args)
-    if(mesh)mesh.name='gt-louver-'+name
-  }
-  const louvers=(surface,count,height)=>{
-    panel('bed',inlet,27,16,surface)
-    border(carbon,.008,surface)
-    for(let index=0;index<count;index++){
-      const fin=(along,ratio,thickness=1)=>{
-        const station=(.135+index+.681*along)/count
-        const point=surface(station,.028+.944*ratio)
-        const arch=.83+.17*wave(ratio)
-        point[1]+=arch*height*(1-along**1.55)*thickness-.0007
-        return point
-      }
-      panel('top',carbon,7,15,(along,ratio)=>fin(along,ratio))
-      for(const edge of [0,1])panel('wall',grate,7,3,(along,rise)=>fin(along,edge,rise))
-      if(!low){
-        panel('bottom',grate,7,15,(along,ratio)=>fin(along,ratio,.877))
-        panel('lip',carbon,3,15,(rise,ratio)=>fin(0,ratio,.877+.123*rise))
-        trim(grate,.0017,ratio=>fin(0,ratio),17)
-      }
-    }
-  }
+  const louvers=(surface,count,height)=>hoodLouvers(kit,{name:'gt',low,surface,count,height,finish:carbon,frame:carbon,rim:grate,gauge:.008})
   if([16,17,22].includes(id)){
     const blade=(along,ratio)=>cap(side,mix(nose+0.551,-0.882,along),0.298+0.022*ratio+along*0.093,0.005)
     grid(id===22?black:steelBlue,42,6,blade)

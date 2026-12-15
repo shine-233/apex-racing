@@ -41,7 +41,7 @@ export function revuelto(config){
   const platform=(along,ratio)=>diffuser(along,0.923+0.077*ratio,0.104*wave(ratio))
   grid(carbon,71,17,platform);trim(grate,0.005,along=>platform(along,0.538),64)
   const plate=(along,ratio)=>face(1,(along-0.5)*0.449,0.201+0.109*ratio,0.14)
-  grid(black,29,7,plate);border(grate,0.006,plate,27,7);kit.showPlate(plate)
+  kit.showPlate(plate,grate,0.006)
   if(!low)marking(grid,silver,'LAMBORGHINI',(along,ratio)=>face(1,0.179*(along-0.5)-0.009*ratio,0.473-0.021*ratio,0.006))
   const lip=(along,ratio)=>{
     const across=along*2-1,edge=Math.abs(across)

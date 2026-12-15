@@ -60,8 +60,7 @@ export function sedan(config){
   const rear=(along,ratio)=>face(1,along*2-1,shape.floor+0.236*ratio+0.061*(2*along-1)**6,0.022)
   grid(carbon,61,12,rear);border(carbon,0.012,rear,56,11)
   const plate=(along,ratio)=>[0.46*(along-0.5),(electric?0.531:0.642)+0.129*ratio,tail+(electric?0.058:0.016)-0.017*ratio]
-  grid(black,25,7,plate);border(grate,0.009,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,grate,0.009)
   if(!low){
     const shelf=(along,ratio)=>face(1,(along*2-1)*(0.397+0.062*ratio),(electric?0.497:0.61)+0.188*ratio,0.005)
     border(smoke,0.003,shelf,29,11)

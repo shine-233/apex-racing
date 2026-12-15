@@ -232,7 +232,7 @@ function sennaTail({red,silver,black,low},{grid,trim,border,wall,face,carbon,inl
     }
   }
   const plate=(along,ratio)=>face(1,0.54*(along-0.5),0.321+0.132*ratio,0.178)
-  grid(black,27,8,plate);border(grate,0.007,plate);showPlate(plate)
+  showPlate(plate,grate,0.007)
 }
 
 function sennaCabin(kit,{black,silver,kingfisher,roof,pillar}){

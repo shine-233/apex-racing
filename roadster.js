@@ -95,7 +95,7 @@ export function roadster(config){
     for(let fin=1;fin<10;fin++)trim(carbon,0.003,ratio=>intake(fin/10,ratio,0.006),19)
     const plate=(along,ratio)=>face(-1,(0.5-along)*0.653,0.289+ratio*0.12,0.039)
     grid(black,23,8,plate);border(grate,0.003,plate)
-    marking(grid,white,'MX-5',(along,ratio)=>face(-1,(0.5-along)*0.284,0.374-0.051*ratio,0.045))
+    marking(grid,kit.plateInk(),'MX-5',(along,ratio)=>face(-1,(0.5-along)*0.284,0.374-0.051*ratio,0.045))
     marking(grid,silver,'MX-5',(along,ratio)=>face(1,-0.373+0.148*along,0.64-0.024*ratio,0.013))
     marking(grid,silver,'SKYACTIV',(along,ratio)=>face(1,0.197+0.163*along,0.64-0.014*ratio,0.013))
     const aerial=cap(1,1.366,0.724,0.005)
@@ -242,8 +242,7 @@ export function roadster(config){
   for(const across of [0.397,0.535])outlet(face(1,across,0.157,0.069),0.042,0.042)
   trim(red,0.009,along=>cap(1,1.195,0.236*(2*along-1),0.01),27)
   const plate=(along,ratio)=>face(1,(along-0.5)*0.666,0.253+ratio*0.125,0.015)
-  grid(black,22,8,plate);border(carbon,0.008,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,carbon,0.008)
 }
 
 export function shoulderHarness(slot,center,edge,shoulder,depth,buckle){

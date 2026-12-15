@@ -295,6 +295,7 @@ export function formulaCar(body,car,paint,black,glass,stripe,red,low){
       }
     }
     const geometry=new T.BufferGeometry()
+    geometry.userData.gridColumns=columns
     geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
     geometry.setIndex(indices)
     geometry.computeVertexNormals()

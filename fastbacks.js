@@ -60,8 +60,7 @@ export function fastback(config){
   const diffuser=(along,ratio)=>face(1,along*2-1,0.121+(turbo?0.231:0.145)*ratio+0.057*(2*along-1)**6,0.019+0.012*ratio)
   grid(carbon,62,16,diffuser);border(carbon,0.012,diffuser,58,12)
   const plate=(along,ratio)=>[0.471*(along-0.5),(turbo?0.497:0.594)+0.136*ratio,tail+(turbo?0.044:0.017)-0.009*ratio]
-  grid(black,26,9,plate);border(grate,0.009,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,grate,0.009)
   if(!low){
     const pocket=(along,ratio)=>face(1,(along*2-1)*(0.376+0.071*ratio),(turbo?0.472:0.568)+0.187*ratio,0.003)
     border(grate,0.002,pocket,41,13)

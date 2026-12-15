@@ -40,6 +40,14 @@ async function run(){
   const entry=fs.readFileSync('main.js','utf8')+`
   import {corkscrewOaks,woodlandClearance} from './woodland.js'
   window.inspection=(location,distance,pan,wet)=>{
+    renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
+      const details=[vertex,fragment].map(shader=>{
+        const source=gl.getShaderSource(shader)
+        const flags=source.match(/^#define [A-Z_0-9]+/gm)??[]
+        return [gl.getShaderInfoLog(shader),source.length,flags.join(' ')].join(' ')
+      })
+      console.error(['WebGL link failed',gl.getProgramInfoLog(program),...details].join('\\n'))
+    }
     if(photographing)photoMode(false)
     if(sim)garage()
     showCar(34);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false});resize();start()

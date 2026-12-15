@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict')
 const {buildSync}=require('esbuild')
 const bundle=buildSync({
-  stdin:{contents:`export {cars,tracks,route} from './catalog.js';export {Drive} from './drive.js';export {normalGravity,roadProfile,wheelRoad,rollingResistance} from './tyres.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,tracks,route} from './catalog.js';export {Drive} from './drive.js';export {normalGravity,roadProfile,wheelRoad,rollingResistance,powertrain} from './tyres.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -20,9 +20,181 @@ const runway=straight()
 const energy=sim=>sim.car.mass*(sim.speed**2+sim.lat**2)/2+sim.setup.inertia*sim.yawRate**2/2
 const near=(first,second)=>assert(Math.abs(first-second)<1e-7,`${first} differs from ${second}`)
 
-if(process.argv.includes('--rally-exit')){
+const classic=process.argv.some(option=>['--classic-cruise','--classic-engines','--classic-exit'].includes(option))
+const hyper=process.argv.some(option=>['--hyper-cruise','--hyper-engines','--hyper-exit'].includes(option))
+const sports=process.argv.some(option=>['--sports-cruise','--sports-engines'].includes(option))
+const historic=process.argv.some(option=>['--historic-cruise','--historic-engines','--historic-exit'].includes(option))
+const road=process.argv.some(option=>['--road-cruise','--road-engines'].includes(option))
+const rally=process.argv.some(option=>['--rally-cruise','--rally-engines'].includes(option))
+const roadRaceName=rally?'Rally':road?'Road':historic?'Historic':sports?'Sports':hyper?'Hypercar':classic?'Classic':'GT3'
+const roadRaceIds=rally?[41,42,43]:road?[37,44,45,46,52,53,54,55,56,57]:historic?[3,5,11]:sports?[27,31,33,34,36,38,39,60,61]:hyper?[25,26,30]:null
+const roadRaceFleet=roadRaceIds?roadRaceIds.map(index=>cars[index]):cars.filter(model=>model.type===(classic?'C':'G'))
+if(process.argv.includes('--engine-braking')){
+  let vehicles=0,trials=0,peakError=0,coasting=0,blended=0,hard=0
+  for(const car of cars){
+    if(!new Drive(runway,car,{}).setup.rivalEngine)continue
+    vehicles++
+    for(const frequency of [60,120,240])for(const wet of [false,true]){
+      const sim=new Drive(runway,car,{race:true,wet}),rival=sim.rivals[0]
+      sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+      const speed=18,dt=1/frequency
+      const rev=speed*3.6/(car.limit*sim.setup.gears[1])
+      for(let index=-20;index<=40;index++){
+        Object.assign(rival,{speed,side:0,target:0,plan:5,distance:90,gear:2,rev,shift:0})
+        sim.limits.fill((speed-index*0.04)/rival.pace)
+        sim.updateOpponents(dt)
+        let drag=0,heat=0
+        for(const wheel of rival.wheels){
+          const work=wheel.engineBrakePower+wheel.brakeHeat+wheel.brakeSlipPower
+          const demand=Math.max(0,-wheel.forceLong)*rival.travelSpeed
+          peakError=Math.max(peakError,Math.abs(work-demand))
+          assert(wheel.engineBrake>=0&&wheel.engineBrakePower>=0&&wheel.brakeHeat>=0)
+          if(wheel.front&&car.drive==='RWD')near(wheel.engineBrake,0)
+          drag+=wheel.engineBrake
+          heat+=wheel.brakeHeat
+        }
+        near(drag,rival.engineBraking)
+        assert(drag<=rival.engineDrag+1e-7&&drag<=rival.brakeForce+1e-7)
+        if(drag>1&&rival.brakeForce-drag<1e-7){
+          near(heat,0)
+          assert(!rival.braking)
+          coasting++
+        }else if(drag>1){
+          assert(heat>0)
+          if(rival.braking)hard++
+          else blended++
+        }
+        trials++
+      }
+    }
+  }
+  assert(vehicles>=39&&coasting>0&&blended>0&&hard>0&&peakError<1e-7)
+  console.log(`${vehicles} cars, ${trials} speed changes, ${coasting} coast, ${blended} blended and ${hard} hard braking samples, peak energy rate error ${peakError.toExponential(3)} W`)
+  process.exit()
+}
+if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally)-cruise$/.test(option))){
+  let peakChange=0,peakThrottle=0,trials=0
+  for(const car of roadRaceFleet)for(const speed of [10,20,30,40,50,60,70]){
+    if((sports||road||rally)&&speed*3.6>car.limit*0.8)continue
+    for(const frequency of [60,120,240]){
+      const sim=new Drive(runway,car,{race:true}),rival=sim.rivals[0],dt=1/frequency
+      sim.rivals.length=1
+      sim.traffic=[rival,sim.player]
+      sim.clock=1
+      sim.limits.fill(speed/rival.pace)
+      Object.assign(rival,{speed,side:0,target:0,plan:60})
+      for(let frame=0;frame<frequency*7;frame++){
+        rival.distance=80
+        const {throttle,tractionForce}=rival
+        sim.clock+=dt
+        sim.updateOpponents(dt)
+        if(frame<frequency*4)continue
+        assert(rival.throttle>0&&rival.throttle<1&&!rival.braking)
+        assert(Math.abs(rival.speed-speed)<1)
+        peakChange=Math.max(peakChange,Math.abs(rival.tractionForce-tractionForce))
+        peakThrottle=Math.max(peakThrottle,Math.abs(rival.throttle-throttle))
+      }
+      trials++
+    }
+  }
+  console.log(`${roadRaceName} ${trials} cruise trials, peak frame change ${peakChange.toFixed(3)} N and ${(peakThrottle*100).toFixed(4)}% throttle`)
+  assert(peakChange<1&&peakThrottle<0.001)
+  process.exit()
+}
+
+if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally)-engines$/.test(option))){
+  let frames=0,shifts=0,peakError=0,downshifts=0,damagedFrames=0,expectedDownshifts=0
+  const accelerationTime=hyper||sports||road?55:classic||historic?30:23,damagedTime=roadRaceName==='GT3'?6:16
+  for(const car of roadRaceFleet)for(const wet of [false,true]){
+    for(const frequency of [60,120,240]){
+      const sim=new Drive(runway,car,{race:true,wet})
+      const dt=1/frequency,rival=sim.rivals[0]
+      sim.rivals.length=1
+      sim.traffic=[rival,sim.player]
+      sim.clock=1
+      sim.limits.fill(hyper||sports||road?220:140)
+      const accelerationLimit=car.mass*car.grip*(wet?0.73:1)*6.1*rival.pace
+      Object.assign(rival,{distance:90,side:0,target:0,plan:60})
+      assert.equal(rival.gear,1)
+      for(let frame=0;frame<frequency*accelerationTime;frame++){
+        rival.distance=90
+        sim.speed=rival.speed
+        const force=runtime.exports.powertrain(sim,dt,1,false)*rival.pace
+        sim.updateOpponents(dt)
+        sim.clock+=dt
+        near(rival.rev,sim.rev)
+        near(rival.gear,sim.gear)
+        near(rival.boost,sim.boost)
+        near(rival.turbine,sim.turbine)
+        near(rival.engineForce,force)
+        assert(rival.tractionForce>=0&&rival.tractionForce<=force+1e-7,car.name)
+        if(rival.shift>0){
+          const expected=hyper||sports||road?Math.min(force,accelerationLimit):force
+          peakError=Math.max(peakError,Math.abs(rival.tractionForce-expected))
+          shifts++
+        }
+        frames++
+      }
+      const topGear=sim.setup.gears.length
+      if((sports||road||car.id===3&&wet)&&rival.gear<topGear){
+        assert(rival.gear>=topGear-(car.id===37?2:1),car.name)
+        assert(rival.speed*3.6<=sim.setup.gears[rival.gear-1]*car.limit*0.984,car.name)
+      }else assert.equal(rival.gear,topGear,car.name)
+      expectedDownshifts+=rival.gear-1
+      assert(rival.speed*3.6>(hyper||sports||rally?car.limit*0.89:road?car.limit*0.88:classic?265:historic?car.limit*0.75:230),car.name)
+      sim.limits.fill(0)
+      for(let frame=0;frame<frequency*15&&rival.speed>(road?1:10);frame++){
+        rival.distance=90
+        sim.speed=rival.speed
+        const gear=rival.gear
+        sim.updateOpponents(dt)
+        sim.shiftDemand=rival.shiftDemand
+        const engineDrag=-runtime.exports.powertrain(sim,dt,0,false)
+        sim.clock+=dt
+        near(rival.gear,sim.gear)
+        near(rival.rev,sim.rev)
+        near(rival.boost,sim.boost)
+        near(rival.turbine,sim.turbine)
+        near(rival.engineForce,0)
+        near(rival.engineDrag,engineDrag)
+        near(rival.engineBraking,engineDrag)
+        for(const wheel of rival.wheels){
+          const share=wheel.front?rival.driveSplit:1-rival.driveSplit
+          const capacity=wheel.front?rival.frontCapacity:rival.rearCapacity
+          const shaftSpeed=rival.travelSpeed*(1+wheel.slipRatio)
+          near(wheel.engineBrakePower,engineDrag*share*wheel.capacity/capacity*shaftSpeed)
+          near(wheel.brakeHeat+wheel.engineBrakePower+wheel.brakeSlipPower,-wheel.forceLong*rival.travelSpeed)
+        }
+        near(rival.tractionForce,0)
+        assert(rival.brakeForce>0)
+        if(gear>rival.gear)downshifts++
+      }
+      assert.equal(rival.gear,1)
+      sim.limits.fill(140)
+      for(const target of [sim,rival])Object.assign(target.damage,{front:0.6,rear:0.3,total:0.72})
+      for(let frame=0;frame<frequency*damagedTime;frame++){
+        rival.distance=90
+        sim.speed=rival.speed
+        const force=runtime.exports.powertrain(sim,dt,1,false)*rival.pace
+        sim.updateOpponents(dt)
+        sim.clock+=dt
+        near(rival.engineForce,force)
+        assert(rival.tractionForce>0&&rival.tractionForce<=force+1e-7,car.name)
+        if(Math.abs(rival.tractionForce-force)<1e-7)damagedFrames++
+      }
+      assert(rival.gear>=3,car.name)
+    }
+  }
+  assert(shifts>0&&peakError<1e-7&&downshifts===expectedDownshifts&&damagedFrames>0)
+  console.log(`${roadRaceName} ${frames} rival frames, ${shifts} shift frames, peak shift force error ${peakError.toExponential(3)} N, ${downshifts} downshifts, ${damagedFrames} damage limited frames`)
+  process.exit()
+}
+
+if(process.argv.some(option=>/^--(gt|classic|hyper|rally|historic)-exit$/.test(option))){
+  const rearDrive=!process.argv.includes('--rally-exit')
+  const fleet=rearDrive?roadRaceFleet:cars.filter(model=>model.type==='R')
   let frames=0,forceError=0,energyError=0,peakUsage=0
-  for(const car of cars.filter(model=>model.type==='R'))for(const wet of [false,true])for(const front of [false,true]){
+  for(const car of fleet)for(const wet of [false,true])for(const front of [false,true]){
     for(const frequency of [60,120,240]){
       const sim=new Drive(runway,car,{race:true,wet})
       const rival=sim.rivals[0]
@@ -33,7 +205,7 @@ if(process.argv.includes('--rally-exit')){
       Object.assign(rival,{distance:60,speed:10,side:0,target:0,plan:5})
       for(const wheel of rival.wheels)if(wheel.front===front)wheel.bump=0.27
       sim.updateOpponents(1/frequency)
-      const {nominal,center}=sim.setup.rallyDiff
+      const {nominal,center}=sim.setup.rallyDiff??{nominal:0,center:0}
       near(rival.driveSplit,nominal+(front?-center:center))
       for(const wheel of rival.wheels){
         if(wheel.front===front){
@@ -41,15 +213,19 @@ if(process.argv.includes('--rally-exit')){
           near(wheel.forceLong,0)
           near(wheel.tyreHeat,0)
           if(rival.energy)near(wheel.shaftPower,0)
+        }else if(rearDrive&&wheel.front){
+          assert(wheel.load>0)
+          near(wheel.forceLong,0)
         }else assert(wheel.load>0&&wheel.forceLong>0)
       }
-      assert(rival.tractionForce>0)
+      if(rearDrive&&!front)near(rival.tractionForce,0)
+      else assert(rival.tractionForce>0)
       near(rival.tractionForce,rival.wheels.reduce((sum,wheel)=>sum+wheel.forceLong,0))
       for(let frame=0;frame<frequency/2;frame++)sim.updateOpponents(1/frequency)
-      assert(rival.wheels.every(wheel=>wheel.load>0&&wheel.forceLong>0))
+      assert(rival.wheels.every(wheel=>wheel.load>0&&(rearDrive&&wheel.front?wheel.forceLong===0:wheel.forceLong>0)))
     }
   }
-  for(const car of cars.filter(model=>model.type==='R'))for(const wet of [false,true])for(const sign of [-1,1]){
+  for(const car of fleet)for(const wet of [false,true])for(const sign of [-1,1]){
     for(const frequency of [60,120,240])for(const traction of [0,0.25,0.5,0.75]){
       const path=straight()
       for(const point of path.points)point.curve=1/100
@@ -87,7 +263,7 @@ if(process.argv.includes('--rally-exit')){
     }
   }
   assert(frames>0&&forceError<1e-7&&energyError<1e-7&&peakUsage<=1+1e-7)
-  console.log(`Rally single-axle lifts and ${frames} split-grip exit frames, peak force error ${forceError.toExponential(3)} N, peak battery error ${energyError.toExponential(3)} J, peak squared friction usage ${peakUsage.toFixed(6)}`)
+  console.log(`${rearDrive?roadRaceName:'Rally'} single-axle lifts and ${frames} split-grip exit frames, peak force error ${forceError.toExponential(3)} N, peak battery error ${energyError.toExponential(3)} J, peak squared friction usage ${peakUsage.toFixed(6)}`)
   process.exit()
 }
 
@@ -518,7 +694,7 @@ for(const car of castleVehicles)for(const wet of [false,true])for(const sign of 
 console.log(`${castleVehicles.length*4} Baku castle wet and dry recovery runs cleared turns 8 to 12`)
 
 const glen=route(tracks.find(track=>track.id==='US5'))
-const glenRails=[[1827,-1,2.5],[1990,-1,13.5],[2184,1,2.6],[2560,-1,1.9],[3282,-1,39.3],[3324,1,2.8],[3996,-1,62.3],[4620,-1,1.9],[4956,1,2.8],[4968,-1,1.9]]
+const glenRails=[[363,-1,47.1],[1827,-1,2.5],[1990,-1,13.5],[1953,1,39.2],[2004,1,34.1],[2184,1,2.6],[2268,-1,45.6],[2560,-1,1.9],[3282,-1,39.3],[3324,1,2.8],[3996,-1,62.3],[4332,1,46.8],[4620,-1,1.9],[4770,1,52.9],[4956,1,2.8],[4968,-1,1.9]]
 for(const [distance,sign,clearance] of glenRails){
   const field=sign<0?'wallInsetLeft':'wallInsetRight',rail=sign<0?'railInsetLeft':'railInsetRight'
   const index=Math.round(distance/glen.step),point=glen.get(index)
@@ -530,7 +706,18 @@ for(const [distance,sign,clearance] of glenRails){
     sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
     const edge=sample=>glen.get(sample).width+5.48-glen.get(sample)[field]
     const tightest=Math.min(edge(index-1),edge(index+1),edge(index))
-    const margin=edge(index)+(tightest-edge(index))*Math.min(1,car.length/(2*glen.step))-car.width/2
+    let margin=edge(index)+(tightest-edge(index))*Math.min(1,car.length/(2*glen.step))-car.width/2
+    if(point.projectWall===sign){
+      margin=edge(index)-car.width/2
+      for(const neighbour of [index-1,index+1]){
+        const other=glen.get(neighbour)
+        const east=other.x+sign*other.rx*edge(neighbour)-point.x,south=other.z+sign*other.rz*edge(neighbour)-point.z
+        const reach=Math.abs(east*point.rz-south*point.rx)
+        assert.ok(reach>car.length/2)
+        const taper=(sign*(east*point.rx+south*point.rz)-edge(index))/reach
+        margin=Math.min(margin,edge(index)+car.length/2*taper-car.width/2)
+      }
+    }
     Object.assign(rival,{distance:index*glen.step,speed:0,side:sign*(margin-0.15),sideSpeed:0})
     sim.updateOpponents(0)
     near(rival.side,sign*(margin-0.15))
@@ -1128,7 +1315,7 @@ function turningRival(car,sign){
       const insideWheel=wheels[inner+axle],outsideWheel=wheels[outer+axle]
       assert(insideWheel.load<outsideWheel.load&&insideWheel.load>0)
       assert(outsideWheel.hubSpeed>insideWheel.hubSpeed&&insideWheel.hubSpeed>0)
-      if(sim.setup.rallyDiff){
+      if(sim.setup.axleDiff&&(axle||sim.setup.axleDiff.front)){
         assert(insideWheel.slipRatio>outsideWheel.slipRatio)
         assert(outsideWheel.spin/(1+outsideWheel.slipRatio)<insideWheel.spin/(1+insideWheel.slipRatio))
       }else assert(outsideWheel.spin<insideWheel.spin&&insideWheel.spin<0)
@@ -1177,7 +1364,14 @@ for(const car of cars)for(const frequency of [60,120,240])for(const wet of [fals
     assert(force<=limit+1e-6,`${car.name} ${first} exceeded driven axle limit by ${force-limit} N`)
     if(car.drive==='FWD'&&!first){
       assert(left.load+right.load<car.mass*sim.setup.frontShare*rival.normal)
-      near(force,limit)
+      near(force,Math.min(limit,rival.engineForce??Infinity))
+      if(sim.setup.rivalEngine){
+        Object.assign(rival,{speed:6,boost:1,rev:0.528})
+        sim.updateOpponents(1/frequency)
+        const saturated=(left.load+right.load)*car.grip*rival.frontGrip*sim.setup.longitudinalGrip
+        assert(rival.engineForce>saturated)
+        near(left.forceLong+right.forceLong,saturated)
+      }
     }
   }
 }
@@ -1198,8 +1392,8 @@ for(const car of cars)for(const wet of [false,true])for(const lowSide of [-1,1])
     const low=rival.wheels[first+Number(lowSide>0)],high=rival.wheels[first+Number(lowSide<0)]
     if(!high.forceLong){near(low.forceLong,0);continue}
     assert(low.forceLong<high.forceLong)
-    if(sim.setup.rallyDiff){
-      const {front,rear,preload}=sim.setup.rallyDiff
+    if(sim.setup.axleDiff){
+      const {front,rear,preload}=sim.setup.axleDiff
       const share=0.5+(first?rear:front)*0.5*preload*(low.capacity-high.capacity)/(low.capacity+high.capacity)
       const demand=high.forceLong/(1-share)
       near(low.forceLong,Math.min(demand*share,low.capacity*sim.setup.longitudinalGrip))
@@ -1234,7 +1428,7 @@ for(const car of cars)for(const wet of [false,true])for(const lowSide of [-1,1])
     near(low.forceLong/low.capacity,high.forceLong/high.capacity)
     for(const wheel of [low,high]){
       const recovered=rival.energy?wheel.recoveryForce*wheel.signedSpeed:0
-      near(wheel.brakeHeat+wheel.brakeSlipPower+recovered,-wheel.forceLong*rival.travelSpeed)
+      near(wheel.brakeHeat+wheel.brakeSlipPower+wheel.engineBrakePower+recovered,-wheel.forceLong*rival.travelSpeed)
     }
   }
 }
@@ -1340,13 +1534,13 @@ for(const id of activeRoadCars)for(const frequency of [60,120,240]){
   const sim=new Drive(runway,cars[id],{race:true})
   const rival=sim.rivals[0]
   sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
-  Object.assign(rival,{distance:80,speed:57,side:0,target:0,plan:5})
-  sim.limits.fill(90)
+  Object.assign(rival,{distance:80,speed:id===25?90:57,side:0,target:0,plan:5})
+  sim.limits.fill(id===25?140:90)
   for(let frame=0;frame<frequency/2;frame++)sim.updateOpponents(1/frequency)
   near(rival.trim,1);near(rival.airbrake,0)
   sim.limits.fill(0)
   for(let frame=0;frame<frequency/6;frame++)sim.updateOpponents(1/frequency)
-  near(rival.trim,0);near(rival.airbrake,0)
+  near(rival.trim,0);near(rival.airbrake,id===25?1:0)
 }
 console.log(`${activeRoadCars.length} speed-dependent active aero rivals passed acceleration and braking at 60, 120 and 240 Hz`)
 
@@ -1364,15 +1558,15 @@ function brakingRival(car,temperature,gradeChange=0,wear=0,enabled=true,wet=fals
   for(const wheel of rival.wheels)Object.assign(wheel,{brakeTemp:temperature[wheel.corner]??temperature,wear})
   sim.updateOpponents(1/120)
   assert(rival.braking&&rival.wheels.every(wheel=>wheel.brakeHeat>=0))
-  const thermal=rival.wheels.reduce((sum,wheel)=>sum+wheel.brakeHeat+wheel.brakeSlipPower,0)
+  const losses=rival.wheels.reduce((sum,wheel)=>sum+wheel.brakeHeat+wheel.brakeSlipPower+wheel.engineBrakePower,0)
   const mechanical=rival.energy?rival.wheels.reduce((sum,wheel)=>sum+wheel.recoveryForce*wheel.signedSpeed,0):0
-  near(thermal+mechanical,(38+rival.speed)*0.5*rival.brakeForce)
+  near(losses+mechanical,(38+rival.speed)*0.5*rival.brakeForce)
   near(rival.wheels.reduce((sum,wheel)=>sum+wheel.forceLong,0),-rival.brakeForce)
   for(const wheel of rival.wheels){
     const recovered=rival.energy?wheel.recoveryForce*wheel.signedSpeed:0
     assert(wheel.brakeSlipPower>0)
     near(wheel.brakeSlipPower,wheel.forceLong*rival.travelSpeed*wheel.slipRatio)
-    near(wheel.brakeHeat+wheel.brakeSlipPower+recovered,-wheel.forceLong*rival.travelSpeed)
+    near(wheel.brakeHeat+wheel.brakeSlipPower+wheel.engineBrakePower+recovered,-wheel.forceLong*rival.travelSpeed)
   }
   if(rival.energy){
     near(rival.energy.regenKW*1000,mechanical*(rival.energy.type==='ERS'?0.88:0.81))
@@ -1617,7 +1811,7 @@ for(const car of cars)for(const frequency of [60,120,240])for(const side of [-1,
   assert(demand>0)
   for(const wheel of rival.wheels){
     const recovery=rival.energy?wheel.recoveryForce*wheel.signedSpeed:0
-    near(wheel.brakeHeat+wheel.brakeSlipPower+recovery,demand*wheel.capacity/total)
+    near(wheel.brakeHeat+wheel.brakeSlipPower+wheel.engineBrakePower+recovery,demand*wheel.capacity/total)
     if(!wheel.load){
       near(wheel.brakeSlipPower,0)
       near(wheel.rollingForce,0);near(wheel.scrubForce,0)

@@ -54,6 +54,12 @@ export function woodlandClearance(path){
     const edge=row.width+5.52-railInset(row,-1)
     heel.push({east:row.x-row.rx*edge*.7,south:row.z-row.rz*edge*.7,radius:edge*.3+14})
   }
+  const first=[],innerLoop=[],outerLoop=[],ninth=[],tenth=[]
+  if(track.id==='US5')for(const [area,start,end,side] of [[first,330,444,-1],[innerLoop,1944,2112,1],[outerLoop,2220,2364,-1],[ninth,4284,4374,1],[tenth,4716,4908,1]])for(let station=start;station<=end;station+=6){
+    const row=path.get(Math.round(station/path.step))
+    const edge=row.width+5.52-railInset(row,side)
+    area.push({east:row.x+side*row.rx*edge*.5,south:row.z+side*row.rz*edge*.5,radius:edge*.5+12})
+  }
   const tower=heel.length?path.get(Math.round(innerLoopSite/path.step)):null
   const scaffold=heel.length?path.get(Math.round(outerLoopSite/path.step)):null
   const turnIn=heel.length?path.get(Math.round(glenTurnIn.station/path.step)):null
@@ -88,20 +94,29 @@ export function woodlandClearance(path){
     if(south>1040&&east>575){
       const gap=Math.max(Math.abs(east-outerLoopCamp.east)-60,Math.abs(south-outerLoopCamp.south)-26)
       const offset=east-scaffold.x+scaffold.rx*29,depth=south-scaffold.z+scaffold.rz*29
-      return Math.min(gap,Math.sqrt(offset*offset+depth*depth)-10)
+      return Math.min(gap,Math.sqrt(offset*offset+depth*depth)-10,zoneDistance(outerLoop,east,south))
     }
     const across=(east-tower.x)*tower.rx+(south-tower.z)*tower.rz
     const along=(east-tower.x)*tower.rz-(south-tower.z)*tower.rx
     if(along> -205&&along<45&&Math.abs(across-27)<50){
       const base=Math.max(Math.abs(across-27)-18,Math.abs(along+12)-25)
       const approach=Math.max(7-across,.97*(across-44-along*.21),-185-along,along+22)
-      return Math.min(base,approach)
+      if(along> -55)return Math.min(base,approach)
+      return Math.min(base,approach,zoneDistance(innerLoop,east,south))
     }
     if(south>1080)return toeMeadow(east,south)
+    if(south>750&&south<1040&&east>590&&east<805)return zoneDistance(innerLoop,east,south)
+    const clearing=south> -460&&south< -280&&east> -80&&east<155?first:south>320&&south<480&&east>100&&east<390?tenth:south>720&&south<895&&east>338&&east<510?ninth:null
+    if(clearing)return zoneDistance(clearing,east,south)
     if(east<0||east>330||south<620)return Infinity
     let gap=Infinity
     for(const sample of heel)gap=Math.min(gap,Math.sqrt((east-sample.east)**2+(south-sample.south)**2)-sample.radius)
     return gap
+  }
+  function zoneDistance(regions,east,south){
+    let distance=Infinity
+    for(const region of regions)distance=Math.min(distance,Math.hypot(east-region.east,south-region.south)-region.radius)
+    return distance
   }
   for(const side of [-1,1]){
     const rails=points.map(point=>{

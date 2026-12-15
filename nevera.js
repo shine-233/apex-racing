@@ -142,7 +142,7 @@ function neveraTail({black,silver,low},{grid,trim,border,face,wall,carbon,inlet,
   const vent=(along,ratio,push=0)=>face(1,(2*along-1)*(0.446+0.436*ratio),0.351+0.184*ratio+0.016*wave(along),0.023+push)
   grid(mesh,64,17,vent);border(carbon,0.005,vent,59,17)
   const plate=(along,ratio)=>face(1,(along-0.5)*0.522,0.387+0.123*ratio,0.069)
-  grid(black,29,8,plate);border(grate,0.005,plate);showPlate(plate)
+  showPlate(plate,grate,0.005)
   const diffuser=(along,ratio,push=0)=>{
     const across=2*along-1,arch=ease((Math.abs(across)-0.392)/0.217)
     return face(1,across,0.111+ratio*(0.189+0.143*arch+0.06*across**2),0.021+0.024*ratio+push)

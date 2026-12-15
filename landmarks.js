@@ -735,7 +735,6 @@ export function landmarks(scene,path,settings={}){
       for(let vent=0;vent<8;vent++){
         const height=4.12+vent*1.03
         box(edge-1.85,height,side*.76,.07,.58,1.24,0x303840)
-        if(detail)for(let slat=-2;slat<=2;slat++)box(edge-1.938,height+slat*.112,side*.76,.136,.031,1.18,steel,-.287)
       }
     }
     box(edge+.82,14.37,0,1.81,.71,1.62,white)
@@ -743,18 +742,44 @@ export function landmarks(scene,path,settings={}){
       const mast=edge+.47+side*.77
       box(mast,15.86,side*.667,.093,2.96,.094,steel)
       box(mast,17.47,side*.667,.061,.77,.064,red)
-      box(mast,17.96,side*.667,.128,.184,.126,0xf98153)
+      box(mast,17.939,side*.667,.128,.184,.126,0xf98153)
       for(const height of [15.11,15.85,16.61])box(mast,height,side*.667,.59,.064,.067,white)
     }
     sign(edge,13.5,-2.23,4.25,0.95,'MONZA','#9a261a')
     const pole=edge-monzaTower.mast
     box(pole,14.18,monzaTower.forward,.431,.26,.431,steel)
     box(pole,14.598,monzaTower.forward,.183,.576,.183,slate)
+    for(let index=0;index<3;index++)box(edge+1.86,8.2,-1+index,0.09,10.93,1.02,italian[index])
+    const silhouette=transforms.length
     if(detail){
+      for(const side of sides){
+        for(let vent=0;vent<8;vent++){
+          const height=4.12+vent*1.03
+          for(let slat=-2;slat<=2;slat++)box(edge-1.938,height+slat*.112,side*.76,.136,.031,1.18,steel,-.287)
+          for(const flange of sides)box(edge-1.917,height,side*.76+flange*.59,.173,.593,.057,slate)
+        }
+        const mast=edge+.47+side*.77
+        box(mast,14.787,side*.667,.251,.124,.264,slate)
+        for(const height of [15.11,15.85,16.61])box(mast,height,side*.667,.137,.138,.143,slate)
+        for(const guide of sides){
+          box(edge+side*1.665,8.044,guide*1.877,.061,9.691,.049,slate)
+          for(let row=0;row<=9;row++)box(edge+side*1.69,3.479+row*1.018,guide*1.903,.076,.065,.052,steel)
+        }
+      }
       for(const across of sides)for(const along of sides)box(pole+across*.154,14.342,monzaTower.forward+along*.154,.047,.064,.047,slate)
       for(const height of [14.465,14.816])box(pole,height,monzaTower.forward,.222,.056,.22,white)
     }
-    for(let index=0;index<3;index++)box(edge+1.86,8.2,-1+index,0.09,10.93,1.02,italian[index])
+    const tower=flush()
+    tower.name='monza-clock-tower'
+    if(detail){
+      const update=scene.userData.update,origin=sample(monzaTower.station),total=tower.count
+      scene.userData.update=sim=>{
+        update?.(sim)
+        const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
+        if(distance<122**2)tower.count=total
+        else if(distance>140**2)tower.count=silhouette
+      }
+    }
   }
   function chalet(){
     const edge=-site(864)-6.21
@@ -3128,6 +3153,8 @@ function eifelSlabs(scene,path,settings){
 function courseDetails(scene,path,settings){
   const {track,get,step,count}=path
   const vertices=[],colors=[],indices=[],paint=new T.Color()
+  const closeMarks=new Map()
+  let detailIndices
   function panel(index,from,to,left,right,level,tint,shade=1){
     const first=vertices.length/3
     paint.set(tint).multiplyScalar(shade)
@@ -3143,7 +3170,8 @@ function courseDetails(scene,path,settings){
       colors.push(paint.r,paint.g,paint.b)
     }
     edge(from,left);edge(from,right);edge(to,left);edge(to,right)
-    indices.push(first,first+1,first+2,first+2,first+1,first+3)
+    const triangles=detailIndices??indices
+    triangles.push(first,first+1,first+2,first+2,first+1,first+3)
   }
   if(track.id==='IT'){
     const turns=new Map(track.landmarks.map(mark=>[mark.turn,mark]))
@@ -3168,11 +3196,29 @@ function courseDetails(scene,path,settings){
       }
     }
     const divisions=kerbDivisions(track,settings.quality),[edge,base]=kerbProfile[1],[crest,peak]=kerbProfile[2]
-    const low=T.MathUtils.lerp(base,peak,(.67-edge)/(crest-edge)),wear=generator(73651)
+    const wear=generator(73651),polish=generator(98172)
     const rises=Array.from({length:divisions+1},(_,row)=>Math.sin(row*Math.PI*2/divisions)*.008)
-    function grooveHeight(progress,inside){
-      const portion=progress*divisions,slot=Math.floor(portion)
-      return (inside?low:peak)+T.MathUtils.lerp(rises[slot],rises[slot+1],portion-slot)+.003
+    const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0)),hit=new T.Vector3()
+    function shoulder(index,side){
+      const column=(delta,height)=>{
+        const at=point=>{
+          const offset=side*(point.width+delta)
+          return new T.Vector3(point.x+offset*point.rx,point.y-offset*point.bank+height,point.z+offset*point.rz)
+        }
+        const start=at(get(index)),end=at(get(index+1))
+        return rises.map((lift,row)=>{
+          const corner=start.clone().lerp(end,row/divisions)
+          corner.y+=lift
+          return corner
+        })
+      }
+      const lower=column(edge,base),upper=column(crest,peak)
+      return (progress,inside,east,up,south)=>{
+        const slot=Math.min(divisions-1,Math.floor(progress*divisions))
+        ray.origin.set(east,up+1,south)
+        if(ray.intersectTriangle(lower[slot],upper[slot],lower[slot+1],false,hit)||ray.intersectTriangle(upper[slot],upper[slot+1],lower[slot+1],false,hit))return hit.y-up+.003
+        return peak+T.MathUtils.lerp(rises[slot],rises[slot+1],progress*divisions-slot)+.003
+      }
     }
     const zones=[[1,2,35,56],[4,5,37,62],[6,6,25,37],[7,7,32,49],[8,10,54,62],[11,11,53,39]].map(([start,end,lead,tail])=>[turns.get(start).entry-lead,turns.get(end).exit+tail])
     for(let index=0;index<count;index++){
@@ -3193,11 +3239,21 @@ function courseDetails(scene,path,settings){
           if(raised.end<distance+step)strip((raised.end-distance)/step,1)
         }
         if(settings.quality>.8){
+          const tile=Math.floor(index/48)
+          if(!closeMarks.has(tile))closeMarks.set(tile,[])
+          detailIndices=closeMarks.get(tile)
+          const grooveHeight=shoulder(index,side)
           for(let ridge=0;ridge<6;ridge++){
             const from=(ridge+.19)/6,to=from+.019
             panel(index,from,to,offset(.67),offset(crest),grooveHeight,0x625f52,(.94+.13*wear())*(1-.39*stress))
           }
           if(stress>.238){
+            for(let section=0;section<divisions;section++){
+              if(polish()>stress*.76)continue
+              const start=(section+.06+polish()*.13)/divisions,finish=(section+.76+polish()*.18)/divisions
+              const center=.21+polish()*.38,width=.017+polish()*.052
+              panel(index,start,finish,offset(center-width),offset(center),grooveHeight,0x484848,.9-.39*stress)
+            }
             const level=raised?wearHeight(index,raised):.006
             for(const end of sides){
               const center=end<0?.07:.32,span=.026+wear()*.041
@@ -3205,6 +3261,7 @@ function courseDetails(scene,path,settings){
               panel(index,.07+wear()*.211,.59+wear()*.333,offset(1.1+center-span),offset(1.1+center),level,0x214837,dark)
             }
           }
+          detailIndices=null
         }
       }
     }
@@ -3227,10 +3284,37 @@ function courseDetails(scene,path,settings){
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
   geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  const distant=indices.length
+  for(const parts of closeMarks.values())indices.push(...parts)
   geometry.setIndex(indices);geometry.computeVertexNormals()
   const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,opacity:settings.wet?.47:.81,depthWrite:false})
   const mesh=new T.Mesh(geometry,material)
   if(track.id==='IT')mesh.name='monza-course-markings'
   mesh.receiveShadow=true
   scene.add(mesh)
+  if(closeMarks.size){
+    const tiles=[],update=scene.userData.update,positions=geometry.attributes.position
+    const corner=new T.Vector3()
+    geometry.setDrawRange(0,distant)
+    let offset=distant
+    for(const [tile,parts] of closeMarks){
+      const bounds=new T.Box3(),strip=new T.BufferGeometry()
+      strip.setIndex(geometry.index)
+      strip.setDrawRange(offset,parts.length)
+      offset+=parts.length
+      for(const name of ['position','normal','color'])strip.setAttribute(name,geometry.attributes[name])
+      for(const index of parts)bounds.expandByPoint(corner.fromBufferAttribute(positions,index))
+      strip.boundingSphere=bounds.getBoundingSphere(new T.Sphere())
+      const local=new T.Mesh(strip,material)
+      local.name=`monza-kerb-wear-${tile}`;local.receiveShadow=true;local.renderOrder=1
+      scene.add(local)
+      tiles.push({local,bounds})
+    }
+    const observer=new T.Vector3()
+    scene.userData.update=sim=>{
+      update?.(sim)
+      observer.set(sim.x,sim.y??0,sim.z)
+      for(const {local,bounds} of tiles)local.visible=bounds.distanceToPoint(observer)<(local.visible?146:128)
+    }
+  }
 }

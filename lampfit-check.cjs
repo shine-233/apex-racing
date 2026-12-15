@@ -82,6 +82,15 @@ async function check(){
     if([1,2,4].includes(car.id))formulaCar(parent,car,material(),material(),material(),material(),red,low)
     else sculpt({car,parent,red,paint:material(),glass:material(),black:material(),silver:material(),white,radius:car.wheelRadius??0.35,low})
     parent.updateMatrixWorld(true)
+    if(!front&&[12,13,14].includes(car.id)){
+      const guides=parent.children.filter(mesh=>mesh.name==='classic-lamp-guide')
+      const cores=parent.children.filter(mesh=>mesh.name==='classic-lamp-core')
+      assert.equal(guides.length,2)
+      assert.equal(cores.length,2)
+      for(const guide of guides)assert.equal(guide.material,red)
+      for(const core of cores)assert.equal(core.material===red,car.id===14)
+      report.classicGuides=(report.classicGuides??0)+guides.length
+    }
     if(['P','R','G'].includes(car.type)&&!front){
       const [family,perSide]={P:['prototype',[1,2,3,3,4,2][car.id-6]],R:['rally',[3,4,2,2][car.id-40]],G:['gt',[1,3,3,1,6,2,12,3][car.id-15]]}[car.type]
       const guides=parent.children.filter(mesh=>mesh.name===family+'-lamp-guide')

@@ -12,7 +12,7 @@ const headPositions=new WeakMap()
 const envelopes=new WeakMap()
 const brakeColors=new Set([0xd41020,0xff3611,0xb40916])
 const hoodSlope=.26,deckSlope=.17,windowSlope=.3
-const splitRims=new Map([['fork',[1,6]],['touring',[1,6]],['endurance',[1,6]],['ultra',[2,5]],['milled',[3,6]],['avant',[3,6]],['ep9',[4,6]],['blade',[7,8]],['twin',[9,6]],['swept',[10,11]]])
+const splitRims=new Map([['fork',[1,6]],['touring',[1,6]],['endurance',[1,6]],['ultra',[2,5]],['milled',[3,6]],['avant',[3,6]],['ep9',[4,6]],['blade',[7,8]],['twin',[9,6]],['swept',[10,11]],['spyder',[12,13]],['chiron',[12,13]]])
 
 function wheelGeometry(rig){
   const wheels=[]
@@ -61,7 +61,7 @@ function wheelAppearance(wheel){
   const red=Math.round(Math.sqrt(T.MathUtils.clamp(tint.r,0,1))*63)
   const green=Math.round(Math.sqrt(T.MathUtils.clamp(tint.g,0,1))*63)
   const blue=Math.round(Math.sqrt(T.MathUtils.clamp(tint.b,0,1))*63)
-  const shape=wheel.split?32+8*(wheel.split-1)+wheel.spokes-4:wheel.spokes
+  const shape=wheel.split?24+8*(wheel.split-1)+wheel.spokes-4:wheel.spokes
   const code=shape%32+32*(red+64*green+4096*blue)+(shape&32?8388608:0)
   return shape>=64?-code:code
 }
@@ -143,13 +143,18 @@ function tyreProfile(wheel){
   return -(Math.round(halfWidth*4096)+2048*(water+32*(soil+32*band)))
 }
 
-function rollingProfile(wheel){
+export function rollingProfile(wheel){
   const {radius,rim,tread}=wheel,footprint=tread?.footprint?.value
   if(!footprint||footprint.x===0||tread.deformation.value<=0)return radius
   const bulge=Math.round(Math.min(.021,.18*(radius-rim))*footprint.z*2000)
   const drop=Math.min(63,Math.round(footprint.w*2000))
-  if(!drop)return wheel.axle.parent.rotation.z===0?radius:radius*4096
+  if(!drop&&!bulge)return wheel.axle.parent.rotation.z===0?radius:radius*4096
   return Math.round(radius*4096)+4096*(drop+64*bulge)
+}
+
+export function carrierCode(ground){
+  const normal=2048+Math.round(ground.x*2047)+4096*(2048+Math.round(ground.z*2047))
+  return ground.y<0?-normal:normal
 }
 
 function projectedBounds(mesh,region,wing){
@@ -299,7 +304,7 @@ function vehicleBounds(hull){
 function undertray(rig,box,wheels){
   const floor=new T.Vector4((box.max.x-box.min.x)*.34,(box.max.z-box.min.z)*.4,
     (box.max.z+box.min.z)*.5,T.MathUtils.clamp(box.min.y,.052,.115))
-  const tray={floor,indices:[],vertices:null,version:0}
+  const tray={floor,indices:[],vertices:null,version:0,thickness:.055}
   const liners=[]
   for(const wheel of wheels){
     if(!wheel.opening)continue
@@ -307,10 +312,17 @@ function undertray(rig,box,wheels){
     const slot=Number(center.x>0)+2*Number(center.z>0)
     liners[slot]={wheel,center,planes:new Map(),limit:Math.abs(center.x)-wheel.halfWidth}
   }
-  let surface=0
+  let surface=0,ceiling=Infinity
   for(const mesh of rig.body.children){
     if(!mesh.isMesh||rig.finish.includes(mesh.material)||mesh.geometry.index)continue
     const vertices=mesh.geometry.attributes.position
+    if(mesh.geometry.userData.podFloors){
+      tray.vertices=vertices
+      tray.sections=mesh.geometry.userData.podFloors
+      tray.version=-1
+      updateUndertray({tray})
+      return tray
+    }
     for(let index=0;index+2<vertices.count;index+=3){
       const height=vertices.getY(index)
       if(liners.length&&height>.09&&height<.82){
@@ -328,7 +340,7 @@ function undertray(rig,box,wheels){
           }
         }
       }
-      if(height<.02||height>.13||height!==vertices.getY(index+1)||height!==vertices.getY(index+2))continue
+      if(height<.02||height>.34||height!==vertices.getY(index+1)||height!==vertices.getY(index+2))continue
       const nose=Math.min(vertices.getZ(index),vertices.getZ(index+1),vertices.getZ(index+2))
       const tail=Math.max(vertices.getZ(index),vertices.getZ(index+1),vertices.getZ(index+2))
       if(nose>-.3||tail<.3||tail-nose<1.3)continue
@@ -336,17 +348,22 @@ function undertray(rig,box,wheels){
       const right=Math.max(vertices.getX(index),vertices.getX(index+1),vertices.getX(index+2))
       if(left>.01||right<-.01||right-left<.28)continue
       const area=(tail-nose)*(right-left)
-      if(area<surface||area===surface&&height>floor.w)continue
-      if(area===surface&&height===floor.w){
-        if(tray.vertices===vertices&&floor.z===(tail+nose)*.5)tray.indices.push(index)
+      const halfWidth=Math.max(Math.abs(left),Math.abs(right))
+      const same=area===surface&&tray.vertices===vertices&&floor.x===halfWidth&&floor.z===(tail+nose)*.5
+      if(same&&height>=floor.w){
+        if(height===floor.w)tray.indices.push(index)
+        else ceiling=Math.min(ceiling,height)
         continue
       }
+      if(area*(floor.w+.15)<=surface*(height+.15))continue
+      ceiling=same?floor.w:Infinity
       surface=area
-      floor.set(Math.max(Math.abs(left),Math.abs(right)),(tail-nose)*.5,(tail+nose)*.5,height)
+      floor.set(halfWidth,(tail-nose)*.5,(tail+nose)*.5,height)
       tray.vertices=vertices;tray.version=vertices.version
       tray.indices.length=0;tray.indices.push(index)
     }
   }
+  if(ceiling-floor.w>=.005&&ceiling-floor.w<=.12)tray.thickness=ceiling-floor.w
   for(const liner of liners){
     if(!liner)continue
     let support=8
@@ -361,15 +378,19 @@ function undertray(rig,box,wheels){
 }
 
 function updateUndertray({tray}){
-  const {vertices,indices,floor}=tray
+  const {vertices,indices,floor,sections}=tray
   if(!vertices||vertices.version===tray.version)return
   let halfWidth=0,nose=Infinity,tail=-Infinity,height=Infinity
-  for(const start of indices)for(let index=start;index<start+3;index++){
-    halfWidth=Math.max(halfWidth,Math.abs(vertices.getX(index)))
-    height=Math.min(height,vertices.getY(index))
-    nose=Math.min(nose,vertices.getZ(index))
-    tail=Math.max(tail,vertices.getZ(index))
+  function measure(offset,count){
+    for(let index=offset;index<offset+count;index++){
+      halfWidth=Math.max(halfWidth,Math.abs(vertices.getX(index)))
+      height=Math.min(height,vertices.getY(index))
+      nose=Math.min(nose,vertices.getZ(index))
+      tail=Math.max(tail,vertices.getZ(index))
+    }
   }
+  if(sections)for(const {offset,count} of sections)measure(offset,count)
+  else for(const start of indices)measure(start,3)
   floor.set(halfWidth,(tail-nose)*.5,(tail+nose)*.5,height)
   tray.version=vertices.version
 }
@@ -824,6 +845,7 @@ export function trafficEnvelope(rig,wing){
   const hull=envelopes.get(rig)??encloseVehicle(rig)
   if(!hull)return null
   if(shapeChanged(hull))vehicleBounds(hull)
+  updateUndertray(hull)
   if(wing)updateWing(hull.wing,wing,hull.sphere.center)
   return hull.box.isEmpty()?null:hull
 }
@@ -868,8 +890,8 @@ export function reflectionHulls(vehicles){
   const hulls=vehicles.slice(0,limit).sort((first,second)=>first.root.id-second.root.id).map(encloseVehicle).filter(Boolean)
   const shape=hulls.map(({low,high,sumLow,diffLow,sumHigh,diffHigh,tray,rear,front})=>({
     low,high,sumLow,sumHigh,diffLow,diffHigh,
-    rotation:new T.Quaternion(),translation:new T.Vector4(),brakeGlow:new T.Vector4(0,0,0,0),color:new T.Vector4(),sphere:new T.Vector4(),floorBox:tray.floor,
-    lamps:rear.profiles,lampHeight:rear.heights.clone(),headlamps:front.profiles,headHeight:front.heights.clone(),
+    rotation:new T.Quaternion(),translation:new T.Vector4(),brakeGlow:new T.Vector4(0,0,0,0),color:new T.Vector4(),sphere:new T.Vector4(),floorBox:tray.floor.clone(),
+    lamps:[rear.profiles[0],rear.profiles[1].clone(),rear.profiles[2]],lampHeight:rear.heights.clone(),headlamps:front.profiles,headHeight:front.heights.clone(),
     hubs:Array.from({length:4},()=>new T.Vector4(0,0,0,0)),axes:Array.from({length:4},()=>new T.Vector4(1,0,0,0)),
     wheelMotion:new T.Vector4(),wing:new T.Vector4(0,0,0,0)
   }))
@@ -910,6 +932,7 @@ export function reflectionHulls(vehicles){
       fromView.copy(matrix).invert()
       updateUndertray(hull)
       const floor=hull.tray.floor
+      current.floorBox.copy(floor).w=Math.round(floor.w*10000)+4096*Math.round(hull.tray.thickness*10000)
       let extent=Math.max(radius,Math.hypot(floor.x+Math.abs(center.x),center.y-floor.w,floor.y+Math.abs(center.z-floor.z)))
       extent=Math.max(extent,updateWing(hull.wing,current.wing,center))
       for(let wheel=0;wheel<wheels.length;wheel++){
@@ -917,7 +940,8 @@ export function reflectionHulls(vehicles){
         local.multiplyMatrices(fromView,axle.matrixWorld)
         hub.setFromMatrixPosition(local)
         axis.setFromMatrixColumn(local,0).normalize()
-        current.hubs[wheel].set(hub.x,hub.y,hub.z,rollingProfile(state))
+        const profile=rollingProfile(state)
+        current.hubs[wheel].set(hub.x,hub.y,hub.z,profile)
         current.axes[wheel].set(state.opening&&axis.x>.4?state.opening:axis.x,axis.y,axis.z,tyreProfile(state))
         if(!axle.visible||!axle.parent.visible){
           current.hubs[wheel].w=-radius
@@ -946,17 +970,27 @@ export function reflectionHulls(vehicles){
         const damage=Math.round((state.tread?.beadDamage?.value??0)*7)
         const motion=phase+512*dust+4096*damage+32768*state.pattern+131072*state.detail
         current.wheelMotion.setComponent(wheel,state.paired?-motion:motion)
-        extent=Math.max(extent,hub.distanceTo(center)+Math.hypot(radius,halfWidth))
+        const expanded=halfWidth+Math.floor(profile/262144)*.0005
+        extent=Math.max(extent,hub.distanceTo(center)+Math.hypot(radius,expanded))
       }
       current.sphere.set(viewCenter.x,viewCenter.y,viewCenter.z,extent*extent)
       ground.setFromMatrixColumn(rig.root.matrixWorld,1).transformDirection(fromView)
-      const normalCode=2048+Math.round(ground.x*2047)+4096*(2048+Math.round(ground.z*2047))
       fromView.multiply(camera.matrixWorld)
       current.rotation.setFromRotationMatrix(fromView).normalize()
-      current.translation.fromArray(fromView.elements,12).w=ground.y<0?-normalCode:normalCode
+      current.translation.fromArray(fromView.elements,12).w=carrierCode(ground)
       const color=paint?.color??rig.finish[0].color
       const power=lens?.visible&&lens.material.visible?lens.material.color.r:0
       const loss=lens?.material.userData.tailLight
+      const strip=current.lamps[1].copy(hull.rear.profiles[1])
+      if(hull.rear.upperCut&&loss?.z>0&&power>0){
+        const exposure=T.MathUtils.smoothstep(strip.z/loss.z,.29,.38)
+        if(exposure<1){
+          const port=power*T.MathUtils.lerp(1,loss.x,exposure)
+          const starboard=power*T.MathUtils.lerp(1,loss.y,exposure)
+          strip.x=2048+Math.round(strip.x*2000)+4096*Math.round(port*4095)
+          strip.y=Math.round(strip.y*2000)+4096*Math.round(starboard*4095)
+        }
+      }
       current.color.set(color.r,color.g,color.b,power*(loss?.x??1))
       current.lampHeight.w=power*(loss?.y??1)
       if(hull.glass&&!hull.glass.box.isEmpty()){
@@ -989,6 +1023,12 @@ export const hullPlanes=`
       interval.y=min(interval.y,min(farPlane.x,min(farPlane.y,farPlane.z)));
       return interval.x<interval.y;
     }
+    bool clipFloor(vec3 start,vec3 dir,vec4 floorBox,inout vec2 interval){
+      float bottom=mod(floorBox.w,4096.)*.0001,thickness=floor(floorBox.w/4096.)*.0001;
+      vec3 low=vec3(-floorBox.x,bottom,floorBox.z-floorBox.y);
+      vec3 high=vec3(floorBox.x,bottom+thickness,floorBox.z+floorBox.y);
+      return clipSlabs(start,dir,low,high,interval);
+    }
     bool clipTire(vec3 offset,vec3 dir,vec4 axis,float radius,inout vec2 interval){
       float axial=dot(offset,axis.xyz),rate=dot(dir,axis.xyz);
       if(abs(rate)<.00001){
@@ -1020,6 +1060,35 @@ export const hullPlanes=`
       interval.x=max(interval.x,max(max(entry.x,entry.y),max(entry.z,entry.w)));
       interval.y=min(interval.y,min(min(exitTime.x,exitTime.y),min(exitTime.z,exitTime.w)));
       return interval.x<interval.y;
+    }
+    vec3 carrierUp(float packedUp){
+      float code=abs(packedUp);
+      vec2 tilt=(vec2(mod(code,4096.),floor(code/4096.))-2048.)/2047.;
+      return vec3(tilt.x,sign(packedUp)*sqrt(max(0.,1.-dot(tilt,tilt))),tilt.y);
+    }
+    vec4 contactPatch(vec3 offset,vec3 dir,vec3 up,float radius,float rimRadius,float deflation,float nominal,vec4 axis,vec2 tread){
+      float shoulderLight=0.;
+      if(axis.w>nominal){
+        vec3 initial=offset+tread.x*dir;
+        vec3 radial=initial-axis.xyz*dot(initial,axis.xyz);
+        float reach=length(radial),height=max(.01,radius-rimRadius);
+        vec3 vertical=normalize(up-axis.xyz*dot(axis.xyz,up));
+        float gap=reach+dot(radial,vertical);
+        float belt=(reach-rimRadius)/height;
+        float inner=clamp((belt-.12)/.36,0.,1.),outer=clamp((belt-.56)/.37,0.,1.);
+        float compression=1.-smoothstep(.003,.071,gap);
+        float bulge=smoothstep(.12,.48,belt)*(1.-smoothstep(.56,.93,belt))*compression;
+        float slope=6.*(inner*(1.-inner)/.36-outer*(1.-outer)/.37)*(axis.w-nominal)*compression/height;
+        shoulderLight=slope*inversesqrt(1.+slope*slope);
+        axis.w=mix(nominal,axis.w,bulge);
+        if(!clipTire(offset,dir,axis,radius,tread))return vec4(0.);
+      }
+      float bottom=mod(deflation,64.)*.0005-radius;
+      float climb=dot(dir,up),clearance=dot(offset,up)-bottom;
+      if(climb>.0001)tread.x=max(tread.x,-clearance/climb);
+      else if(climb<-.0001)tread.y=min(tread.y,-clearance/climb);
+      else if(clearance<0.)return vec4(0.);
+      return vec4(tread,axis.w,shoulderLight);
     }
     bool clipBody(vec3 start,vec3 dir,vec4 low,vec4 high,vec4 sumLow,vec4 sumHigh,vec4 diffLow,vec4 diffHigh,inout vec2 interval){
       if(!clipSlabs(start,dir,low.xyz,high.xyz,interval))return false;
@@ -1081,9 +1150,23 @@ const lensAndLayers=`
       float lateral=(fract(angle*spokes/6.2831853+.5)-.5)*pitch;
       float gap,width;
       float root=.109;
-      if(profile==7.||profile==9.||profile==10.){
+      if(profile==7.||profile==9.||profile==10.||profile>=12.){
         vec2 centers,widths;
-        if(profile==7.){
+        if(profile>=12.){
+          bool distant=profile==13.;
+          float progress=clamp((distanceOut-.043)/(radius-.055),0.,1.);
+          if(spokes==5.){
+            float bend=clamp((distanceOut-.061)/.066,0.,1.);
+            float strut=distant?mix(.025,.002,min(1.,progress/.48)):.055-.053*bend;
+            centers=side*(distant?-1.:1.)*vec2(.022,-strut);
+            widths=vec2(distant?.011:.008+.003*smoothstep(.126,radius-.032,distanceOut)+.009*smoothstep(radius-.021,radius-.005,distanceOut),.005);
+          }else{
+            float outer=smoothstep(radius-.067,radius-.032,distanceOut);
+            float offset=distant?distanceOut*(.103+.06*progress):.012+.005*progress+.022*outer;
+            centers=vec2(-offset,offset);
+            widths=vec2(distant?.0084*(1.37-.55*progress):.006+.003*smoothstep(radius-.026,radius-.012,distanceOut));
+          }
+        }else if(profile==7.){
           vec2 mid=radius*vec2(.72,.66);
           vec2 inner=clamp((distanceOut-vec2(.097,.1))/(mid-vec2(.097,.1)),0.,1.);
           vec2 outer=clamp((distanceOut-mid)/(radius-vec2(.011,.014)-mid),0.,1.);
@@ -1286,11 +1369,6 @@ export const hullIntersection=`
       }
       return false;
     }
-    vec3 carrierUp(float packedUp){
-      float code=abs(packedUp);
-      vec2 tilt=(vec2(mod(code,4096.),floor(code/4096.))-2048.)/2047.;
-      return vec3(tilt.x,sign(packedUp)*sqrt(max(0.,1.-dot(tilt,tilt))),tilt.y);
-    }
     vec3 wheelFinish(vec3 hit,vec3 dir,vec4 axis,float radius,float motion,float rimRadius,float caliper,float packedUp,float appearance,float heat,float tread,bool rear,float side,float distanceToEye){
       float depth=dot(hit,axis.xyz);
       vec3 radial=hit-depth*axis.xyz;
@@ -1332,8 +1410,8 @@ export const hullIntersection=`
       float shape=(appearance<0.?64.:0.)+32.*floor(abs(appearance)/8388608.);
       appearance=abs(appearance);
       shape+=mod(appearance,32.);
-      float profile=shape<32.?0.:floor(shape/8.)-3.;
-      float spokes=shape<32.?shape:4.+mod(shape,8.);
+      float profile=shape<24.?0.:floor(shape/8.)-2.;
+      float spokes=shape<24.?shape:4.+mod(shape,8.);
       if(spokes<=0.)return rubber+cap*vec3(.052,.058,.065)*(.41+.59*rim+.28*hub);
       vec3 tint=mod(floor(appearance/vec3(32.,2048.,131072.)),64.)/63.;
       vec3 alloy=vec3(.047,.052,.058)+tint*tint*vec3(.34,.37,.4);
@@ -1440,7 +1518,8 @@ export const hullIntersection=`
       float halfWidth=floor(code/4096.)*.004;
       return clamp(.5+.5*(halfWidth-abs(depth-center))/softness,0.,min(1.,halfWidth/softness));
     }
-    vec3 bodyFinish(vec3 code,vec3 hit,vec3 dir,float height,float softness,vec2 posts){
+    vec3 bodyFinish(VehicleHull hull,vec3 hit,float height,float softness,vec2 posts){
+      vec3 code=hull.color.rgb;
       vec3 tint=vec3(.033,.05,.068);
       if(code.r<1.1)return mix(code*.42+vec3(.009),tint,smoothstep(.52,.69,height));
       vec3 pigment=mod(code,256.)/255.;
@@ -1451,9 +1530,13 @@ export const hullIntersection=`
       float rise=(hit.y-levels.x)/(levels.y-levels.x);
       vec2 tilt=vec2(mod(high.z,16.)/32.,(floor(high.z/16.)-8.)/24.);
       vec2 edges=vec2((64.-low.y)/128.,high.y*.01)+tilt*clamp((rise-.15)/.35,-.25,1.6);
-      float side=smoothstep(.38,.76,abs(dir.x));
+      float lateral=hit.x>0.?min(hull.high.x,min(hull.sumHigh.z-hit.y,(hull.sumLow.w-hit.y)/${windowSlope})):
+        min(-hull.low.x,min(-hull.diffLow.z-hit.y,(hull.diffLow.w-hit.y)/${windowSlope}));
+      float front=max(hull.low.z,max(hit.y-hull.diffHigh.x,(hit.y-hull.diffHigh.w)/${hoodSlope}));
+      float rear=min(hull.high.z,min(hull.sumHigh.x-hit.y,(hull.sumHigh.w-hit.y)/${deckSlope}));
+      float side=smoothstep(-softness,softness,min(hit.z-front,rear-hit.z)-(lateral-abs(hit.x)));
       float span=mix(low.z*.005-abs(hit.x),min(hit.z-edges.x,edges.y-hit.z),side);
-      if(high.y==0.&&(dir.z<0.||side>.5))return paint;
+      if(high.y==0.&&(hit.z-front>rear-hit.z||side>.5))return paint;
       float glass=smoothstep(-softness,softness,min(span,min(hit.y-levels.x,levels.y-hit.y)));
       if(posts.x>0.&&side*glass>0.){
         float offset=hit.y-.5*(levels.x+levels.y);
@@ -1465,6 +1548,7 @@ export const hullIntersection=`
     }
     vec2 roofGlow(VehicleHull hull,vec3 start,vec3 dir,float cone){
       vec4 lamp=hull.lamps[1];
+      if(lamp.x>1.)lamp.xy=(mod(lamp.xy,4096.)-vec2(2048.,0.))*.0005;
       float code=hull.lampHeight.y;
       float slope=(mod(floor(code/256.),2048.)-128.)/512.;
       float thickness=mod(code,256.)/3000.;
@@ -1585,27 +1669,11 @@ export const hullIntersection=`
           float shoulderLight=0.;
           if(loaded){
             vec3 up=carrierUp(hull.translation.w);
-            if(axis.w>nominal){
-              vec3 initial=offset+tread.x*dir;
-              vec3 radial=initial-axis.xyz*dot(initial,axis.xyz);
-              float radius=length(radial),height=max(.01,hub.w-rimRadius);
-              vec3 vertical=normalize(up-axis.xyz*dot(axis.xyz,up));
-              float gap=radius+dot(radial,vertical);
-              float belt=(radius-rimRadius)/height;
-              float inner=clamp((belt-.12)/.36,0.,1.),outer=clamp((belt-.56)/.37,0.,1.);
-              float compression=1.-smoothstep(.003,.071,gap);
-              float bulge=smoothstep(.12,.48,belt)*(1.-smoothstep(.56,.93,belt))*compression;
-              float slope=6.*(inner*(1.-inner)/.36-outer*(1.-outer)/.37)*(axis.w-nominal)*compression/height;
-              shoulderLight=slope*inversesqrt(1.+slope*slope);
-              axis.w=mix(nominal,axis.w,bulge);
-              if(!clipTire(offset,dir,axis,hub.w,tread))continue;
-            }
-            float bottom=mod(deflation,64.)*.0005-hub.w;
-            float climb=dot(dir,up),clearance=dot(offset,up)-bottom;
-            if(climb>.0001)tread.x=max(tread.x,-clearance/climb);
-            else if(climb<-.0001)tread.y=min(tread.y,-clearance/climb);
-            else if(clearance<0.)continue;
-            if(tread.x>=min(cutoff,tread.y))continue;
+            vec4 contactSpan=contactPatch(offset,dir,up,hub.w,rimRadius,deflation,nominal,axis,tread);
+            if(contactSpan.x>=contactSpan.y||contactSpan.x>=cutoff)continue;
+            tread=contactSpan.xy;
+            axis.w=contactSpan.z;
+            shoulderLight=contactSpan.w;
           }
           float nearest=tread.x;
           float contact=1.-smoothstep(.0,.24,nearest);
@@ -1621,11 +1689,7 @@ export const hullIntersection=`
         }
         if(hull.hubs[3].w!=0.&&cutoff>.0){
           vec2 underside=vec2(0.,18.);
-          vec2 center=vec2(0.,hull.floorBox.z);
-          vec2 halfSize=hull.floorBox.xy;
-          float clearance=hull.floorBox.w;
-          if(clipSlabs(start,dir,vec3(center.x-halfSize.x,clearance,center.y-halfSize.y),
-              vec3(center.x+halfSize.x,clearance+.055,center.y+halfSize.y),underside)&&underside.x<cutoff){
+          if(clipFloor(start,dir,hull.floorBox,underside)&&underside.x<cutoff){
             float nearest=underside.x;
             float shade=visibility*(1.-smoothstep(5.,11.,nearest))*smoothstep(0.,.045,underside.y-nearest);
             float occlusion=1.-smoothstep(0.,.48,nearest);
@@ -1647,7 +1711,8 @@ export const hullIntersection=`
         if(hull.lampHeight.y>=1.&&hull.lamps[1].w>0.&&dir.z<-.35&&max(hull.color.w,hull.lampHeight.w)>0.){
           vec2 strip=roofGlow(hull,start,dir,cone);
           if(strip.y>0.&&strip.x<cutoff){
-            float power=mix(hull.color.w,hull.lampHeight.w,smoothstep(-.12,.12,start.x+strip.x*dir.x));
+            vec2 sides=hull.lamps[1].x>1.?floor(hull.lamps[1].xy/4096.)/4095.:vec2(hull.color.w,hull.lampHeight.w);
+            float power=mix(sides.x,sides.y,smoothstep(-.12,.12,start.x+strip.x*dir.x));
             float weight=strip.y*visibility*(1.-smoothstep(11.,18.,strip.x));
             float depth=bodyHit?min(strip.x,interval.x-.0001):strip.x;
             vehicleLayer(depth,mix(base,vec3(1.,.031,.009)*power,strength*.7),weight,front,behind,first,cutoff);
@@ -1668,7 +1733,7 @@ export const hullIntersection=`
         if(interval.x>=cutoff||interval.x>=interval.y)continue;
         float nearest=interval.x;
         float height=clamp((start.y+nearest*dir.y-hull.low.y)/max(hull.high.y-hull.low.y,.01),0.,1.);
-        vec3 finish=bodyFinish(hull.color.rgb,start+nearest*dir,dir,height,.027+nearest*(.004+cone),posts);
+        vec3 finish=bodyFinish(hull,start+nearest*dir,height,.027+nearest*(.004+cone),posts);
         finish*=.12+.88*smoothstep(.04,.21,height);
         if(wheelWell<1.)finish=dir.z<0.?tailGlow(hull,start,dir,nearest,finish,cone):headGlow(hull,start,dir,nearest,finish,cone);
         finish=mix(finish,vec3(.006,.007,.009),wheelWell);

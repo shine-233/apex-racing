@@ -420,6 +420,66 @@ function frontSeats(piece,track,wet){
   return {place,boxRow,animate,material,distant,proxy,dispose,field,entries}
 }
 
+function pitWallData(release){
+  const panel=name=>{
+    const map=texture(320,132,()=>{})
+    map.generateMipmaps=false;map.minFilter=T.LinearFilter;map.anisotropy=1
+    const material=new T.MeshBasicMaterial({map,toneMapped:false})
+    material.name='monza-monitor-'+name
+    release.push(map)
+    return material
+  }
+  const positions=panel('positions'),tyres=panel('tyres')
+  const circuit=positions.map.image.getContext('2d'),readings=tyres.map.image.getContext('2d')
+  let layout,last=-1
+  function project(path){
+    const samples=[]
+    let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity
+    for(let index=0;index<path.count;index+=8){
+      const {x,z}=path.get(index)
+      samples.push([x,z]);left=Math.min(x,left);right=Math.max(x,right);top=Math.min(z,top);bottom=Math.max(z,bottom)
+    }
+    const scale=Math.min(179/(right-left),95/(bottom-top))
+    const locate=(east,south)=>[102+(east-(left+right)/2)*scale,66+(south-(top+bottom)/2)*scale]
+    return {points:samples.map(([east,south])=>locate(east,south)),locate}
+  }
+  function update(sim){
+    const frame=Math.floor((sim.clock??0)*4)
+    if(frame===last||!sim.path)return
+    last=frame
+    layout??=project(sim.path)
+    circuit.fillStyle='#0b1621';circuit.fillRect(0,0,320,132)
+    circuit.strokeStyle='#718fa8';circuit.lineWidth=4;circuit.beginPath()
+    for(const [east,south] of layout.points)circuit.lineTo(east,south)
+    circuit.closePath();circuit.stroke()
+    const mark=(point,radius,color,side=0)=>{
+      const [east,south]=layout.locate(point.x+(point.rx??0)*side,point.z+(point.rz??0)*side)
+      circuit.fillStyle=color;circuit.beginPath();circuit.arc(east,south,radius,0,Math.PI*2);circuit.fill()
+    }
+    for(const rival of sim.rivals??[])if(rival.road)mark(rival.road,4,'#ffab46',rival.side)
+    mark(sim,6,'#61ffe5')
+    circuit.fillStyle='#204463';circuit.fillRect(205,0,115,132)
+    circuit.fillStyle='#f2fcff';circuit.font='bold 20px Consolas';circuit.fillText('MONZA',223,28)
+    circuit.fillText('LAP '+sim.lap,223,105)
+    circuit.fillStyle='#61ffe5';circuit.font='bold 33px Consolas';circuit.fillText(sim.settings.race?'P'+sim.racePosition:'TT',230,70)
+    readings.fillStyle='#111e29';readings.fillRect(0,0,320,132)
+    readings.font='bold 17px Consolas';readings.fillStyle='#e2f4ff';readings.fillText('TYRES    °C    kPa   WEAR',10,20)
+    for(const wheel of sim.wheels??[]){
+      const left=wheel.side<0,row=37+(wheel.front?0:48)+(left?0:24)
+      const pressure=wheel.pressureKPa,temperature=wheel.temperature
+      readings.fillStyle=pressure<wheel.hotPressureKPa*.8?'#e15a41':temperature>sim.setup.optimum+18?'#c98339':temperature<sim.setup.optimum-18?'#27679a':'#138069'
+      readings.fillRect(8,row-11,303,21)
+      readings.fillStyle='#f1ffff'
+      readings.fillText((wheel.front?'F':'R')+(left?'L':'R'),20,row+6)
+      readings.fillText(String(Math.round(temperature)),97,row+6)
+      readings.fillText(String(Math.round(pressure)),161,row+6)
+      readings.fillText(Math.round(wheel.wear*100)+'%',240,row+6)
+    }
+    positions.map.needsUpdate=true;tyres.map.needsUpdate=true
+  }
+  return {positions,tyres,update}
+}
+
 function timingFeed(release){
   const map=texture(512,256,()=>{}),ctx=map.image.getContext('2d')
   release.push(map)
@@ -559,7 +619,7 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
   })
   release.push(map)
   const positions=[],coords=[],faces=[]
-  sites.forEach(({point,front,pitch=bay,doors,label,loadingDepth},index)=>{
+  sites.forEach(({point,front,pitch=bay,doors,label,loadingDepth,pitWall},index)=>{
     const left=index%columns/columns,top=1-Math.floor(index/columns)/rows
     function panel(depth,bottom,upper,start,end,extent=1,rear=false){
       const base=positions.length/3
@@ -574,6 +634,16 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
     if(doors===3){
       panel(-0.31,3.27,4.484,0.005,62/192)
       panel(5.96,.015,3.31,63/192,.995,!label&&index===9?2/3:1)
+      if(pitWall){
+        const base=positions.length/3
+        for(const [height,texel] of [[1.067,61],[1.768,4]])for(const end of [-1,1]){
+          const shift=-end*1.038
+          const [east,up,south]=offset(point,pitWall,height)
+          positions.push(east+point.rz*shift,up+point.grade*shift,south-point.rx*shift)
+          coords.push(left+(.5+end*.154)/columns,top-texel/(rows*cellHeight))
+        }
+        faces.push(base,base+1,base+2,base+2,base+1,base+3)
+      }
     }else{
       panel(-.216,3.51,4.484,.005,42/192)
       panel(5.94,.015,3.53,43/192,.995)
@@ -585,6 +655,7 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
   geo.setAttribute('uv',new T.Float32BufferAttribute(coords,2))
   geo.setIndex(faces);geo.computeVertexNormals()
   const mesh=new T.Mesh(geo,new T.MeshLambertMaterial({map,side:T.DoubleSide,emissiveMap:map,emissive:0x565656}))
+  if(sites.some(site=>site.pitWall))mesh.name='monza-garage-fascia'
   mesh.receiveShadow=true;scene.add(mesh)
 }
 
@@ -799,6 +870,34 @@ function broadcasterAim(material,driver,axle){
   }
 }
 
+function coolingRotor(){
+  const positions=[],indices=[],colors=[]
+  const tint=new T.Color()
+  for(let blade=0;blade<6;blade++){
+    const start=positions.length/3
+    for(let ring=0;ring<=8;ring++)for(let rib=0;rib<=4;rib++){
+      const span=ring/8,chord=rib/4-.5,tip=Math.max(0,span-.875)*8
+      const radius=.049+.315*span-.009*tip*tip*chord*chord*4
+      const angle=blade*Math.PI/3+.237*span*span+(.754-.342*span)*chord
+      const twist=(.038-.015*span)*chord+.0056*(1-4*chord*chord)
+      positions.push(twist,radius*Math.cos(angle),radius*Math.sin(angle))
+      tint.set(ring===8?0xe9b55d:rib===4?0x71818d:0xb9c3c7)
+      colors.push(tint.r,tint.g,tint.b)
+      if(ring&&rib){
+        const corner=start+ring*5+rib
+        indices.push(corner-6,corner-1,corner,corner-6,corner,corner-5)
+      }
+    }
+  }
+  const rotor=new T.BufferGeometry()
+  rotor.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  rotor.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  rotor.setIndex(indices);rotor.computeVertexNormals()
+  rotor.name='monza-cooling-rotor'
+  rotor.boundingSphere=new T.Sphere(new T.Vector3(),.368)
+  return rotor
+}
+
 function broadcastRig(driver,monza){
   const vertices=[],indices=[],normals=[],colors=[]
   const cube=new T.BoxGeometry(),ring=new T.CylinderGeometry(.5,.5,1,24),vertex=new T.Vector3()
@@ -864,7 +963,7 @@ function broadcastRig(driver,monza){
   return {geometry,material}
 }
 
-function headsetCrew(){
+function headsetCrew(field){
   const vertices=[],colors=[],indices=[],tints=[]
   const sphere=new T.SphereGeometry(.5,8,6),tube=new T.CylinderGeometry(.5,.5,1,6)
   const rotation=new T.Quaternion(),position=new T.Vector3(),scale=new T.Vector3(),transform=new T.Matrix4(),vertex=new T.Vector3()
@@ -906,30 +1005,61 @@ function headsetCrew(){
   rod([.018,-.014,.147],[.127,-.065,.102],.011,graphite)
   rod([.127,-.065,.102],[.167,-.078,.033],.012,graphite)
   part(sphere,.167,-.078,.024,.033,.037,.059,black)
-  const geometry=new T.BufferGeometry()
-  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-  geometry.setAttribute('uniformTint',new T.Float32BufferAttribute(tints,1))
-  geometry.setIndex(indices);geometry.computeVertexNormals()
+  function assemble(){
+    const shape=new T.BufferGeometry()
+    shape.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+    shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    shape.setAttribute('uniformTint',new T.Float32BufferAttribute(tints,1))
+    shape.setIndex(indices);shape.computeVertexNormals()
+    vertices.length=colors.length=indices.length=tints.length=0
+    return shape
+  }
+  const geometry=assemble()
   geometry.userData.crew=true
   sphere.dispose();tube.dispose()
   const material=new T.MeshLambertMaterial({vertexColors:true}),driver={value:new T.Vector3()}
+  if(field)material.defines={MONZA_CREW:1}
   material.onBeforeCompile=shader=>{
     shader.uniforms.crewDriver=driver
-    shader.vertexShader=`attribute float uniformTint; uniform vec3 crewDriver;\n${shader.vertexShader}`
+    if(field){
+      shader.uniforms.raceEntries=field.entries
+      shader.uniforms.raceField=field.field
+    }
+    shader.vertexShader=`attribute float uniformTint;uniform vec3 crewDriver;
+      #ifdef MONZA_CREW
+        uniform int raceEntries;
+        uniform vec4 raceField[5];
+      #endif
+      ${shader.vertexShader}`
       .replace('#include <color_vertex>',`vColor=color*mix(vec3(1.),instanceColor,uniformTint);`)
       .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
         mat4 crewFrame=modelMatrix*instanceMatrix;
         vec2 trackDelta=crewDriver.xy-crewFrame[3].xz;
+        float phase=dot(crewFrame[3].xz,vec2(.73,.31));
         float ahead=dot(crewFrame[0].xz,trackDelta);
         float interest=(1.-smoothstep(9.,45.,length(trackDelta)))*smoothstep(-1.,6.,ahead);
-        float phase=dot(crewFrame[3].xz,vec2(.73,.31));
+        float attention=clamp(dot(crewFrame[2].xz,trackDelta)*.04,-.71,.71)*interest;
+        #ifdef MONZA_CREW
+          if(raceEntries>0){
+            float preference=fract(phase*.371);
+            int chosen=min(raceEntries-1,int(preference*float(raceEntries)));
+            vec4 rival=raceField[chosen];
+            vec2 approach=rival.xy-crewFrame[3].xz-rival.zw*(.06+.07*preference);
+            float front=dot(approach,crewFrame[0].xz);
+            float response=smoothstep(1.,9.,front);
+            float passing=smoothstep(2.,15.,length(trackDelta)-length(approach));
+            float focus=(1.-smoothstep(9.,45.,length(approach)))*smoothstep(-1.,6.,front);
+            float turn=clamp(dot(crewFrame[2].xz,approach)*.04,-.71,.71)*focus;
+            attention=mix(attention,turn,passing*response);
+            interest=mix(interest,focus,passing*response);
+          }
+        #endif
         float checks=smoothstep(.38,.92,sin(phase+crewDriver.z*.68));
         float raise=max(interest,checks*.63);
         float tablet=smoothstep(.15,.29,-crewFrame[0].y);
         float pitch=tablet*(.48*raise-.126)+.019*sin(phase+crewDriver.z*2.86);
         mat2 headLift=mat2(cos(pitch),sin(pitch),-sin(pitch),cos(pitch));
-        float crewTurn=clamp(dot(crewFrame[2].xz,trackDelta)*.04,-.71,.71)*interest+.11*sin(crewDriver.z*1.38+phase);
+        float crewTurn=attention+.11*sin(crewDriver.z*1.38+phase);
         mat2 crewLook=mat2(cos(crewTurn),sin(crewTurn),-sin(crewTurn),cos(crewTurn));
         objectNormal.xy=headLift*objectNormal.xy;
         objectNormal.xz=crewLook*objectNormal.xz;`)
@@ -937,9 +1067,28 @@ function headsetCrew(){
         transformed.xy=headLift*(transformed.xy+vec2(0.,.095))-vec2(0.,.095);
         transformed.xz=crewLook*transformed.xz;`)
   }
-  const proxy=new T.SphereGeometry(.133,6,4)
-  proxy.scale(1,1.23,.98)
+  let proxy
+  if(field){
+    const shell=new T.SphereGeometry(.5,6,3),trim=new T.SphereGeometry(.5,4,2)
+    part(shell,.014,-.011,0,.289,.259,.266,skin)
+    part(shell,.001,.11,0,.296,.17,.301,null)
+    part(trim,.127,.085,0,.207,.034,.216,null,0,-.063)
+    part(trim,.112,.023,0,.077,.08,.233,0x21313e)
+    for(const side of [-1,1])part(trim,-.02,.015,side*.126,.164,.188,.096,graphite)
+    proxy=assemble()
+    shell.dispose();trim.dispose()
+  }else{
+    proxy=new T.SphereGeometry(.133,6,4)
+    proxy.scale(1,1.23,.98)
+  }
   geometry.userData.proxy=proxy
+  const pivot=new T.Vector3(0,-.095,0),envelope=new T.Sphere(pivot,0)
+  for(const shape of [geometry,proxy])for(let index=0;index<shape.attributes.position.count;index++){
+    vertex.fromBufferAttribute(shape.attributes.position,index)
+    envelope.radius=Math.max(envelope.radius,vertex.distanceTo(pivot)+.001)
+  }
+  geometry.boundingSphere=envelope
+  if(field)proxy.boundingSphere=envelope
   return {geometry,material,driver}
 }
 
@@ -1035,13 +1184,20 @@ function foldedBench(wet,release){
 
 export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet,detail,singleBay}){
   const bleacher=detail&&(track.id==='US5'||track.id==='US9')?foldedBench(wet,release):null
-  const crew=detail?headsetCrew():null
   const aimCar={value:new T.Vector3()}
   let broadcast
   const post=new T.CylinderGeometry(0.5,0.5,1,12)
   const wheel=new T.LatheGeometry([[.225,-.136],[.236,-.154],[.281,-.167],[.319,-.161],[.346,-.148],[.358,-.131],[.36,-.101],[.36,.101],[.358,.131],[.346,.148],[.319,.161],[.281,.167],[.236,.154],[.225,.136],[.225,-.136]].map(([radius,level])=>new T.Vector2(radius,level)),28)
   const sidewall=new T.RingGeometry(.282,.303,32),tread=new T.CylinderGeometry(.3606,.3606,1,28,1,true)
   const rubber=new T.MeshStandardMaterial({roughness:.83,metalness:.013})
+  if(monza){
+    const profile=[[.225,-.136],[.299,-.167],[.36,-.101],[.36,.101],[.299,.167],[.225,.136],[.225,-.136]]
+    const proxy=new T.LatheGeometry(profile.map(([radius,level])=>new T.Vector2(radius,level)),14)
+    proxy.name='monza-tyre-mid'
+    wheel.name='monza-tyre-near'
+    wheel.userData.pitTyre=proxy
+    release.push(proxy,wheel)
+  }
   sidewall.userData.drawDistance=157
   tread.userData.drawDistance=126
   const cable=new T.CylinderGeometry(0.5,0.5,1,5),fan=new T.CircleGeometry(0.5,14)
@@ -1077,6 +1233,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
   }
   const feed=timingFeed(release)
+  const pitMonitors=monza&&detail?pitWallData(release):null
   const floorLight=floorPool(release)
   const apron=monza||detail?garageApron(release,monza||track.id==='MC'?3:singleBay?1:2,wet):null
   const lampPlane=new T.PlaneGeometry()
@@ -1095,6 +1252,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     piece(lampPlane,contactMaterial,point,east,base+.015,ahead,width,length,1,0xffffff,0,0,-Math.PI/2)
   }
   const fans=frontSeats(piece,track,wet)
+  const crew=detail?headsetCrew(monza?fans:null):null
   function walkway(point,front,width,depth,center=0){
     const places={
       JP:['27','通路    WALKWAY','#173957','#e2b44a'],
@@ -2559,9 +2717,33 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     const skin=[0xc08053,0xa36e4d,0xcfa885,0xd3a37b,0x8d573d][serial%5]
     const seat=ahead+Math.sin(serial*3.41)*0.26
     const face=seat+Math.sin(serial*1.7)*0.06,level=11.01+0.071*Math.cos(serial*2.72)
-    block(point,east+0.44,10.41,ahead,1.03,0.107,span-0.08,slate)
+    block(point,east+.716,10.41,ahead,.529,.107,span-.08,slate)
     block(point,east+0.91,10.16,ahead,0.14,0.41,span-0.07,[0x178557,ivory,rosso][serial%3])
-    block(point,east+0.49,10.13,ahead,0.44,0.81,0.094,nickel)
+    for(const sign of [-1,1]){
+      const upright=ahead+sign*(span*.5-.132)
+      block(point,east+.718,9.816,upright,.182,1.082,.096,nickel)
+      if(detail){
+        block(point,east+.718,9.303,upright,.467,.056,.173,black)
+        block(point,east+.66,12.91,ahead+sign*span*.31,.029,.337,.027,nickel)
+      }
+    }
+    const trim={...point,closeTrim:true,terraceGroup:'monza-press-chairs'}
+    block(trim,east+.295,9.297,seat,.478,.044,.488,slate)
+    block(trim,east+.295,9.695,seat,.113,.752,.112,nickel)
+    block(trim,east+.338,10.126,seat,.469,.11,.503,black)
+    block(trim,east+.132,10.392,seat,.095,.547,.511,slate,.058)
+    block(point,east+.343,10.321,seat,.264,.291,.407,shirt,-.08)
+    if(detail){
+      block(trim,east+.531,9.711,seat,.514,.049,.464,slate)
+      block(trim,east+.592,10.481,seat,.211,.035,.417,black)
+      for(const end of [-1,1])block(trim,east+.591,10.504,seat+end*.155,.153,.019,.084,nickel)
+      for(const sign of [-1,1]){
+        const knee=seat+sign*.123
+        beam(trim,[east+.336,10.238,knee],[east+.669,10.193,knee],.149,slate)
+        beam(trim,[east+.669,10.193,knee],[east+.595,9.788,knee],.121,slate)
+        block(trim,east+.659,9.779,knee,.204,.087,.136,black)
+      }
+    }
     piece(uniform,structure,point,east+0.35,10.68,seat,0.297,0.52,0.46,shirt,0,-0.09)
     piece(head,structure,point,east+0.41,level,face,0.23,0.293,0.211,skin)
     piece(head,structure,point,east+0.36,level+0.1,face,0.236,0.164,0.23,serial%3?black:0x574333)
@@ -2612,6 +2794,14 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         for(const shift of [-.108,.108])block(point,back+5.777,8.552,along+shift,.047,.055,.055,ivory)
       }
       const boothWidth=bay/6
+      if(detail){
+        for(const height of [9.306,10.232,11.764,12.976])block(point,back+2.488,height,0,.119,.078,bay,nickel)
+        for(let pane=-3;pane<3;pane++){
+          const along=(pane+.5)*boothWidth
+          block(point,back+2.514,11.879,along,.119,.146,boothWidth-.083,slate)
+          block(point,back+2.587,11.865,along,.049,.077,boothWidth-.173,ivory)
+        }
+      }
       for(let pane=-3;pane<3;pane++){
         const along=pane*boothWidth
         block(point,back+2.56,11.19,along,0.18,4.04,0.083,slate)
@@ -3347,6 +3537,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
     if(purpose!=='SERVICE'&&purpose!=='TYRES')return false
     if(purpose==='TYRES'){
+      const incline=monza?Math.atan(point.grade):0
       for(const offset of [-1,0,1]){
         const along=center+offset*Math.min(1.11,width*.29),across=front+3.42+.38*offset
         const count=offset===-1?3:4
@@ -3355,9 +3546,9 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
           piece(post,structure,point,across+.33*corner,.069,along+.33*edge,.137,.064,.137,black,0,0,Math.PI/2)
         }
         for(let index=0;index<count;index++){
-          const level=.37+index*.334
-          piece(wheel,rubber,point,across,level,along,1,1,1,0x232629)
-          if(index===count-1)piece(sidewall,rubber,point,across,level+.168,along,1,1,1,[ivory,0xe3c64b,rosso][offset+1],0,0,-Math.PI/2)
+          const level=monza?.199+(.167+index*.334)/Math.cos(incline):.37+index*.334
+          piece(wheel,rubber,point,across,level,along,1,1,1,0x232629,0,0,incline)
+          if(index===count-1)piece(sidewall,rubber,point,across,level+.168/Math.cos(incline),along-.168*Math.sin(incline),1,1,1,[ivory,0xe3c64b,rosso][offset+1],0,0,incline-Math.PI/2)
         }
       }
     }else{
@@ -3419,6 +3610,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     const depth=12.9,expansion=section>=8,roof=expansion?12.33:11.77
     const glassAngle=0.201,edge=front-1.72,passage=section===1
     const trim=detail?{...point,closeTrim:true,terraceGroup:section<2?'monza-pit-entry':'monza-pit-exit'}:null
+    const spares=detail?{...point,closeTrim:true,terraceGroup:'monza-spares-'+Math.floor((section+8)/5)}:null
     piece(lampPlane,apron,point,front-2.93,0.011,0,pitch,5.86,1,0xffffff,-Math.PI/2,0,-Math.PI/2)
     if(detail){
       const channel=front-5.86*74.5/512
@@ -3453,8 +3645,14 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         person(point,front+6.58,.025,center+.46,1,rosso,1)
         continue
       }
-      for(const distance of [1.21,3.26,5.24])block(point,front+distance,3.19,center,0.18,0.08,pitch/3-0.52,ivory,0,0,false,display)
       const shutter=ordinal%11===0?3.184:0.12+ordinal%5*0.107
+      for(const distance of [1.21,3.26,5.24]){
+        const span=pitch/3-.52
+        if(detail){
+          block(point,front+distance,3.226,center,.226,.048,span+.092,slate)
+          block(point,front+distance,3.178,center,.18,.048,span,shutter>1?0x797c81:ivory,0,0,false,display)
+        }else block(point,front+distance,3.2,center,.18,.08,span,ivory,0,0,false,display)
+      }
       block(point,front+0.03,3.26-shutter/2,center,0.109,shutter,pitch/3-0.16,0x7f8c96)
       for(let stripe=.061;stripe<shutter-.036;stripe+=.131)block(point,front-.037,3.26-stripe,center,.029,.023,pitch/3-.16,slate)
       block(point,front-0.012,3.26-shutter,center,0.134,0.068,pitch/3-0.16,black)
@@ -3485,20 +3683,20 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
           for(const side of [-1,1])block(point,front+1.26,0.041,center+side*1.23,2.46,0.018,0.068,ivory)
           block(point,front+3.54,0.59,rack,2.22,1.15,0.87,shade)
           block(point,front+3.54,1.19,rack,2.27,0.062,0.91,nickel)
-          block(point,front+3.54,1.73,rack-0.22,1.41,0.79,0.12,black)
+          block(point,front+3.89,1.676,rack-0.22,1.46,0.91,0.12,black)
           if(detail){
             diagnosticStation(point,front,rack,shade,-1)
             const shelf=center+1.48
             for(const level of [.17,1.08,2.01])block(point,front+4.64,level,shelf,1.82,.089,.862,nickel)
             for(const edge of [-1,1])for(const end of [-1,1])block(point,front+4.64+edge*.86,1.09,shelf+end*.382,.076,2.15,.069,slate)
             for(let tyre=0;tyre<4;tyre++){
-              const east=front+4.052+tyre*.385,level=ordinal%2?.574:1.482
-              piece(wheel,rubber,point,east,level,shelf,1,1,1,black,0,Math.PI/2)
-              piece(sidewall,rubber,point,east-.161,level,shelf,1,1,1,ivory,-Math.PI/2)
-              piece(tread,rubber,point,east,level,shelf,1,.235,1,slate,0,Math.PI/2)
+              const east=front+4.062+tyre*.385,level=(ordinal%2?.17:1.08)+.4045
+              piece(wheel,rubber,spares,east,level,shelf,1,1,1,black,0,Math.PI/2)
+              piece(sidewall,rubber,spares,east-.169,level,shelf,1,1,1,[ivory,0xe3c64b,rosso][ordinal%3],-Math.PI/2)
+              piece(tread,rubber,spares,east,level,shelf,1,.202,1,slate,0,Math.PI/2)
             }
             for(const shift of [-.38,.38]){
-              const level=ordinal%2?1.456:.553
+              const level=(ordinal%2?1.08:.17)+.33
               block(point,front+4.64+shift,level,shelf,.711,.571,.64,shade)
               block(point,front+4.64+shift,level+.228,shelf,.716,.049,.65,nickel)
               block(point,front+4.27+shift,level+.073,shelf,.036,.079,.232,slate)
@@ -3510,8 +3708,9 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       block(point,front-0.13,2.21,seam,0.27,4.57,0.185,ivory)
       block(point,front-0.284,0.47,seam,0.074,0.94,0.192,slate)
       block(point,front-0.295,1.14,seam,0.079,0.122,0.205,rosso)
-      block(point,front-0.37,3.256,center,0.14,0.047,pitch/3-0.24,ivory,0,0,false,display)
-      block(point,front-0.365,3.51,seam+0.17,0.081,0.33,0.12,slate)
+      block(point,front-.35,3.283,center,.215,.049,pitch/3-.206,slate)
+      block(point,front-.37,3.235,center,.14,.047,pitch/3-.24,ivory,0,0,false,display)
+      block(point,front-.351,3.51,seam+.17,.114,.33,.12,slate)
       block(point,front-0.414,3.51,seam+0.17,0.034,0.205,0.076,shutter>1?0xf79e21:0x45dbc3,0,0,false,display)
     }
     if(section===11)block(point,front+2.97,1.61,pitch/2,6.12,3.31,0.152,stone)
@@ -3522,16 +3721,22 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
     for(const level of [6.36,9.94]){
       const tilt=level<8?glassAngle:glassAngle*0.69
-      block(point,edge+0.59,level,0,1.11,3.19,pitch-0.015,0x99b6bf,tilt,0,true,glass)
+      const panel=edge+.59
+      const glazingAt=rise=>panel-.555/Math.cos(tilt)-rise*Math.tan(tilt)
+      block(point,panel,level,0,1.11,3.19,pitch-.015,0x99b6bf,tilt,0,true,glass)
       for(let seam=-4;seam<4;seam++){
         const shift=seam*pitch/8
-        block(point,edge-0.044,level,shift,0.144,3.33,0.086,0xb2c0c0,tilt)
-        block(point,edge-0.19,level+0.28,shift,0.081,2.24,0.047,slate,tilt)
+        block(point,glazingAt(0)-.065,level,shift,.144,3.33,.086,0xb2c0c0,tilt)
+        block(point,glazingAt(.28)-.172,level+.28,shift,.081,2.24,.047,slate,tilt)
       }
-      block(point,edge-0.063,level+0.42,0,0.184,0.079,pitch,slate)
-      block(point,front-2.85,level-0.98,0,2.58,0.14,pitch,stone)
-      for(const height of [-0.51,-0.05])block(point,front-3.93,level+height,0,0.074,0.064,pitch,nickel)
-      for(let railing=-3;railing<3;railing++)block(point,front-3.93,level-0.491,railing*pitch/6,0.059,1.03,0.064,ivory)
+      block(point,glazingAt(.42)-.087,level+.42,0,.184,.079,pitch,slate,tilt)
+      block(point,front-2.85,level-.98,0,2.58,.14,pitch,stone)
+      for(const height of [-.457,.116])block(point,front-3.93,level+height,0,.074,.064,pitch,nickel)
+      for(let railing=-3;railing<3;railing++){
+        const shift=(railing+.5)*pitch/6
+        block(point,front-3.93,level-.397,shift,.059,1.026,.064,ivory)
+        if(detail)block(point,front-3.93,level-.89,shift,.147,.04,.162,slate)
+      }
       if(section%4!==0)decal(point,front-3.12,level-0.146,0,pitch-1.06,1.64,crowd,1,0xe8e5d9)
     }
     for(const shift of [-pitch/2,0]){
@@ -3549,7 +3754,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
     const middle=monzaUnit((section+8)*3+2)
     if(passage||middle.office)pitRoof(point,section,front,roof+.16)
-    else pit(point,section,front,roof+.16,true,middle.paint)
+    else return pit(point,section,front,roof+.16,true,middle.paint)
   }
   function classicPits(station,sites,before,after){
     const argentina=track.id==='AR',count=argentina?24:28,pitch=(before+after)/count
@@ -3828,24 +4033,31 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
   }
   function diagnosticStation(point,front,cabinet,paint,side){
     const edge=cabinet+side*.39
+    const seat=1.221
+    if(monza){
+      block(point,front+3.88,seat+.5755,cabinet+side*.337,.078,1.151,.159,slate)
+      block(point,front+3.895,1.982,cabinet+side*.13,1.178,.075,.081,nickel)
+    }
     block(point,front+2.93,1.33,cabinet,.097,.33,.105,nickel)
-    block(point,front+2.95,1.21,cabinet,.36,.063,.48,slate)
+    block(point,front+2.95,monza?seat+.0315:1.21,cabinet,.36,.063,.48,slate)
     block(point,front+2.87,1.69,cabinet,.108,.493,.832,black)
     decal(point,front+2.808,1.69,cabinet,.784,.426,feed.material,1)
-    block(point,front+2.631,1.231,cabinet,.172,.037,.436,black)
-    for(let key=0;key<4;key++)block(point,front+2.578+key*.034,1.257,cabinet,.021,.018,.378,slate)
+    const keyboard=monza?seat+.0185:1.231
+    block(point,front+2.631,keyboard,cabinet,.172,.037,.436,black)
+    for(let key=0;key<4;key++)block(point,front+2.578+key*.034,keyboard+.026,cabinet,.021,.018,.378,slate)
     block(point,front+3.88,2.381,edge,.091,.117,.123,paint)
     beam(point,[front+3.88,2.381,edge],[front+3.106,2.551,edge],.042,nickel)
-    beam(point,[front+3.106,2.551,edge],[front+2.79,2.52,cabinet],.044,nickel)
+    beam(point,[front+3.106,2.551,edge],[front+2.79,monza?2.501:2.52,cabinet],.044,nickel)
     block(point,front+2.79,2.47,cabinet,.163,.077,.61,slate)
     block(point,front+2.79,2.424,cabinet,.118,.022,.56,ivory,0,0,false,display)
     for(let socket=0;socket<5;socket++){
       const east=front+3.42+socket*.237,reach=.29+socket*.063
-      block(point,east,1.973-reach*.5,cabinet-side*.127,.044,reach,.051,nickel)
-      block(point,east,1.982,cabinet-side*.118,.082,.104,.061,paint)
-      piece(post,structure,point,east,1.96-reach,cabinet-side*.129,.091,.038,.091,ivory,0,0,Math.PI/2)
+      const mount=monza?cabinet+side*.065:cabinet-side*.127
+      block(point,east,1.973-reach*.5,mount,.044,reach,.051,nickel)
+      block(point,east,1.982,monza?mount:cabinet-side*.118,.082,.104,.061,paint)
+      piece(post,structure,point,east,1.96-reach,monza?mount:cabinet-side*.129,.091,.038,.091,ivory,0,0,Math.PI/2)
     }
-    const sag=portion=>[front+2.963+portion*.86,1.59-.292*Math.sin(portion*Math.PI),cabinet+side*.246]
+    const sag=portion=>[front+(monza?2.916:2.963)+portion*.86,1.59-.292*Math.sin(portion*Math.PI),cabinet+side*(monza?.018+.15*portion:.246)]
     for(let step=0;step<7;step++)beam(point,sag(step/7),sag((step+1)/7),.021,black)
   }
   function serviceBay(point,section,front,span,openings=2,customDepth,top=track.id==='CA'?4.7:11.7,office,serial){
@@ -3975,7 +4187,13 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
   }
   const fanClock={value:0}
-  const propeller=new T.MeshLambertMaterial(),vane=new T.BoxGeometry(.022,.731,.081)
+  const curved=monza&&detail
+  const propeller=new T.MeshLambertMaterial({vertexColors:curved,side:curved?T.DoubleSide:T.FrontSide})
+  const vane=curved?coolingRotor():new T.BoxGeometry(.022,.731,.081)
+  const lip=curved?new T.LatheGeometry([[.196,-.032],[.205,-.012],[.206,.006],[.211,.011],[.222,.011],[.227,.006],[.227,-.042],[.196,-.032]].map(([radius,height])=>new T.Vector2(radius,height)),32):null
+  if(lip){lip.name='monza-trolley-rim';lip.userData.drawDistance=104}
+  const duct=curved?new T.LatheGeometry([[.376,-.009],[.418,-.009],[.418,.062],[.412,.078],[.395,.086],[.376,.086],[.376,-.009]].map(([radius,height])=>new T.Vector2(radius,height)),36):null
+  if(duct){duct.name='monza-cooling-duct';duct.userData.drawDistance=231}
   vane.userData.drawDistance=119
   propeller.onBeforeCompile=shader=>{
     shader.uniforms.fanClock=fanClock
@@ -3986,8 +4204,10 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       transformed.yz=rotor*transformed.yz;`)
   }
   function pitEquipment(point,front,paint,index){
-    const east=front-1.25,ahead=index%2?-2.45:2.45,level=.603
+    const east=front-1.25,ahead=index%2?-2.45:2.45,level=monza?.597:.603
     const color=wet?0x529bc8:[ivory,0xe3c64b,rosso][index%4%3]
+    const trim=curved?{...point,closeTrim:true,terraceGroup:index<34?'monza-trolley-entry':'monza-trolley-exit'}:null
+    const pitch=monza?Math.atan(point.grade):0
     contact(point,east,0,ahead,1.67,2.76)
     block(point,east,.195,ahead,.84,.084,1.77,slate)
     for(const along of [-1,1]){
@@ -3997,26 +4217,50 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         piece(post,structure,point,corner,.077,ahead+.719*along,.15,.074,.15,black,0,Math.PI/2)
         block(point,corner,.133,ahead+.719*along,.107,.102,.06,nickel)
         block(point,corner,.687,edge,.05,1.01,.052,paint)
+        if(trim){
+          piece(post,structure,trim,corner+.039*side,.077,ahead+.719*along,.064,.021,.064,nickel,0,Math.PI/2)
+          piece(post,structure,trim,corner+.051*side,.077,ahead+.719*along,.031,.023,.031,slate,0,Math.PI/2)
+          block(trim,corner,.264,edge,.091,.126,.092,nickel)
+          block(trim,corner,1.14,edge,.083,.102,.087,slate)
+        }
       }
       block(point,east,1.19,edge,.689,.059,.062,black)
       block(point,east+along*.271,.389,ahead,.058,.063,1.71,nickel)
-      const face=ahead+along*.719
-      piece(sidewall,rubber,point,east,level,face,1,1,1,color,along<0?Math.PI:0)
-      piece(post,structure,point,east,level,face-.054*along,.448,.075,.448,black,0,0,Math.PI/2)
+      const face=ahead+along*(monza?.722:.719)
+      piece(sidewall,rubber,point,east,level,face,1,1,1,color,along<0?Math.PI:0,0,pitch*along)
+      piece(post,structure,point,east,level,face-.054*along,.448,.075,.448,black,0,0,Math.PI/2+pitch)
       for(let spoke=0;spoke<5;spoke++)block(point,east,level,face-.014*along,.446,.029,.03,nickel,spoke*Math.PI/5)
-      piece(post,structure,point,east,level,face,.111,.091,.111,paint,0,0,Math.PI/2)
+      piece(post,structure,point,east,level,face,.111,.091,.111,paint,0,0,Math.PI/2+pitch)
+      if(trim){
+        const fitting=(angle,radius,offset,width,depth,tint)=>{
+          const rise=radius*Math.sin(angle),shift=offset*along*Math.cos(pitch)-rise*Math.sin(pitch)
+          piece(post,structure,trim,east+radius*Math.cos(angle),level+rise/Math.cos(pitch),face+shift,width,depth,width,tint,0,0,Math.PI/2+pitch)
+        }
+        piece(lip,structure,trim,east,level,face,1,1,1,nickel,0,0,-along*Math.PI/2+pitch)
+        fitting(0,0,.046,.078,.019,slate)
+        for(let bolt=0;bolt<5;bolt++){
+          const angle=bolt*Math.PI*.4
+          fitting(angle,.043,.046,.014,.021,ivory)
+        }
+        const stem=index*1.64+along*1.49
+        fitting(stem,.213,.013,.016,.047,black)
+      }
     }
     for(let tyre=0;tyre<4;tyre++){
       const center=ahead+(tyre-1.5)*.369
-      piece(wheel,rubber,point,east,level,center,1,1,1,0x1c2021,0,0,Math.PI/2)
-      for(const strip of [-.045,.045])piece(tread,rubber,point,east,level,center+strip,1,.009,1,0x404347,0,0,Math.PI/2)
+      piece(wheel,rubber,point,east,level,center,1,1,1,0x1c2021,0,0,Math.PI/2+pitch)
+      for(const strip of [-.045,.045])piece(tread,rubber,point,east,level,center+strip,1,.009,1,0x404347,0,0,Math.PI/2+pitch)
     }
     person(point,east-1.46,0,ahead,1,paint,2)
     const blower=-ahead,center=east-.45,hub=.501
     contact(point,center,0,blower,1.24,1.58)
     piece(post,structure,point,center,hub,blower,.834,.493,.834,paint,0,Math.PI/2)
     piece(fan,structure,point,center-.248,hub,blower,.756,.756,1,black,-Math.PI/2)
-    for(let blade=0;blade<3;blade++)piece(vane,propeller,point,center-.266,hub,blower,1,1,1,nickel,0,0,blade*Math.PI/3)
+    if(curved){
+      piece(vane,propeller,point,center-.276,hub,blower,1,1,1,0xffffff,0,0,index*.53)
+      piece(duct,structure,point,center-.246,hub,blower,1,1,1,paint,0,Math.PI/2)
+    }
+    else for(let blade=0;blade<3;blade++)piece(vane,propeller,point,center-.266,hub,blower,1,1,1,nickel,0,0,blade*Math.PI/3)
     piece(post,structure,point,center-.291,hub,blower,.126,.103,.126,nickel,0,Math.PI/2)
     for(let wire=-5;wire<=5;wire++){
       const shift=.071*wire
@@ -4024,7 +4268,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     }
     for(const side of [-1,1]){
       const along=blower+side*.417
-      block(point,center,.046,along,.593,.079,.063,slate)
+      block(point,center,monza?.0505:.046,along,.593,.079,.063,slate)
       block(point,center,.294,along,.075,.512,.062,nickel)
       piece(post,structure,point,center,hub,along,.129,.125,.129,black,0,0,Math.PI/2)
     }
@@ -4036,9 +4280,9 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         const angle=foot*Math.PI*2/3
         const lateral=base+.419*Math.cos(angle),along=tower+.419*Math.sin(angle)
         beam(point,[lateral,.063,along],[base,.462,tower],.053,nickel)
-        piece(post,structure,point,lateral,.039,along,.102,.067,.102,black)
+        piece(post,structure,point,lateral,monza?.0445:.039,along,.102,.067,.102,black)
       }
-      piece(post,structure,point,base,1.047,tower,.07,1.847,.07,nickel)
+      piece(post,structure,point,base,1.047,tower,.07,monza?1.94:1.847,.07,nickel)
       piece(post,structure,point,base,1.782,tower,.084,.139,.084,black)
       block(point,base,2.017,tower,.071,.062,.857,black)
       for(const side of [-1,1]){
@@ -4112,6 +4356,27 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       decal(point,edge-1.4,7.41,0,6.41,3.47,feed.material,1)
     }
   }
+  function pitHose(point,from,ahead,sign){
+    const color=sign===1?black:rosso
+    const inner=.075,outer=.53,half=(outer-inner)/2,tension=.07
+    const arcLength=tension*Math.sinh(half/tension)
+    const rise=Math.hypot(tension,arcLength)
+    const position=step=>{
+      const distance=(step/6-1)*arcLength
+      const drop=rise-Math.hypot(tension,distance)
+      return [from+drop*.18,3.536-drop,ahead+sign*(inner+half+tension*Math.asinh(distance/tension))]
+    }
+    let first=position(0)
+    for(let segment=1;segment<=12;segment++){
+      const last=position(segment)
+      beam(point,first,last,.034,color)
+      first=last
+    }
+    for(const shift of [inner,outer]){
+      block(point,from,3.602,ahead+sign*shift,.094,.21,.11,slate)
+      if(curved)piece(post,structure,point,from,3.498,ahead+sign*shift,.077,.073,.077,nickel)
+    }
+  }
   function pit(point,section,front,top,roofClear=true,paint=paints[teamIndex(section)]){
     const index=section+32
     const lane=wall+1.31
@@ -4119,38 +4384,65 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     if(index%3===1)pitEquipment(point,front,paint,index)
     else{
       const ahead=index%2?-3.32:2.17
+      const slope=monza?Math.atan(point.grade):0
+      const apronHeight=monza?.011:0
       person(point,front-2.32,0,ahead,1,paint,1)
       if(index%2)person(point,front-3.72,0,ahead+1.34,-1,paint,2)
-      block(point,front-1.09,0.74,ahead,0.94,1.34,1.73,paint,0,0,true)
+      block(point,front-1.09,monza?.8075:.74,ahead,.94,monza?1.205:1.34,1.73,paint,0,0,true)
       contact(point,front-1.09,0,ahead,1.86,2.82)
-      for(let drawer=0;drawer<5;drawer++)block(point,front-1.57,0.48+drawer*0.19,ahead,0.038,0.05,1.49,nickel)
+      for(let drawer=0;drawer<5;drawer++){
+        const height=.48+drawer*.19
+        if(curved){
+          block(point,front-1.568,height-.039,ahead,.024,.174,1.611,paint)
+          block(point,front-1.587,height-.006,ahead,.017,.069,1.532,slate)
+        }
+        block(point,front-(curved?1.602:1.57),height,ahead,.038,.05,1.49,nickel)
+      }
       block(point,front-1.11,1.46,ahead,1.05,0.13,1.86,black)
       block(point,front-0.83,2.23,ahead,0.12,1.47,1.74,paint)
       block(point,front-0.93,2.29,ahead,0.12,0.74,1.14,black)
       decal(point,front-1.001,2.29,ahead,1.06,0.63,feed.material,1)
       for(const fore of [-1,1])for(const end of [-1,1]){
-        const wheelAhead=ahead+fore*0.727
-        piece(post,structure,point,front-1.09+end*0.36,0.094,wheelAhead,0.169,0.078,0.169,black,0,0,Math.PI/2)
-        block(point,front-1.09+end*0.36,0.183,wheelAhead,0.089,0.147,0.071,nickel)
+        const wheelAhead=ahead+fore*.727,axle=front-1.09+end*.36
+        const level=monza?apronHeight+.0845/Math.cos(slope):.094
+        piece(post,structure,point,axle,level,wheelAhead,.169,.078,.169,black,0,0,Math.PI/2+slope)
+        if(curved){
+          block(point,axle,.195,wheelAhead,.118,.024,.126,nickel)
+          for(const side of [-1,1]){
+            block(point,axle,.137,wheelAhead+side*.052,.067,.134,.016,nickel)
+            piece(post,structure,point,axle,level,wheelAhead+side*.06,.038,.026,.038,slate,0,0,Math.PI/2+slope)
+          }
+        }else block(point,axle,.183,wheelAhead,.089,.147,.071,nickel)
       }
       for(const shift of [-1,1]){
         const stack=ahead+shift*1.42,rows=shift===1?3:4
         const compound=[ivory,0xe3c64b,rosso][(index+shift+3)%3]
         contact(point,front-1.29,0,stack,1.29,1.29)
         for(let row=0;row<rows;row++){
-          const level=.168+row*.334,lateral=front-1.29+.018*Math.cos(row*21+index)
+          const level=monza?apronHeight+(.167+row*.334)/Math.cos(slope):.168+row*.334,lateral=front-1.29+.018*Math.cos(row*21+index)
           const center=stack+.023*Math.sin(12*row+index)
-          piece(wheel,rubber,point,lateral,level,center,1,1,1,0x232629)
-          for(const across of [-.037,.033])piece(tread,rubber,point,lateral,level+across,center,1,.004,1,0x3a3b3b)
-          if(row===rows-1)piece(sidewall,rubber,point,lateral,level+.168,center,1,1,1,compound,0,0,-Math.PI/2)
+          piece(wheel,rubber,point,lateral,level,center,1,1,1,0x232629,0,0,slope)
+          for(const across of [-.037,.033])piece(tread,rubber,point,lateral,level+across/Math.cos(slope),center-across*Math.sin(slope),1,.004,1,0x3a3b3b,0,0,slope)
+          if(row===rows-1)piece(sidewall,rubber,point,lateral,level+.168/Math.cos(slope),center-.168*Math.sin(slope),1,1,1,compound,0,0,slope-Math.PI/2)
         }
       }
       block(point,front-2.74,3.75,ahead,5.49,0.19,0.51,paint,0,0,true)
       beam(point,[front-0.21,4.44,ahead],[front-5.08,3.8,ahead],0.048,slate)
       block(point,front-5.42,3.53,ahead,0.15,0.42,0.55,black)
       block(point,front-3.71,3.64,ahead,3.18,0.033,0.135,ivory,0,0,false,display)
+      if(monza){
+        block(point,front-.21,4.098,ahead,.192,.86,.285,slate)
+        block(point,front-.21,4.456,ahead,.49,.072,.536,nickel)
+        block(point,front-4.84,3.714,ahead,.141,.106,1.235,nickel)
+        if(curved)for(const side of [-1,1]){
+          const pivot=ahead+side*.207
+          for(const end of [-1,1])piece(post,structure,point,front-.21+end*.177,4.415,pivot,.046,.043,.046,slate)
+          beam(point,[front-4.39,3.756,pivot],[front-4.84,3.714,ahead+side*.558],.044,slate)
+        }
+      }
       for(const sign of [-1,1]){
         const from=front-4.84,across=0.53*sign
+        if(monza){pitHose(point,from,ahead,sign);continue}
         for(let segment=0;segment<12;segment++){
           const arc=step=>[from+Math.sin(Math.PI*step/12)*0.166,3.64-0.84*Math.sin(Math.PI*step/12),ahead+across*step/12]
           beam(point,arc(segment),arc(segment+1),0.034,sign===1?black:rosso)
@@ -4165,16 +4457,49 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     if(index%3===0){
       person(point,lane+1.06,0,-2.15,-1,paint,2)
       block(point,lane,0.88,0,1.42,1.86,6.31,slate)
+      if(monza){
+        block(point,lane-.745,1.4175,0,.08,.763,2.155,black)
+        for(const sign of [-1,1]){
+          block(point,lane-.735,1.4175,sign*2.101,.069,.763,2.032,paint)
+          if(detail)for(const height of [1.112,1.714]){
+            for(const end of [-1,1])piece(post,structure,point,lane-.776,height,sign*2.101+end*.911,.044,.029,.044,nickel,0,Math.PI/2)
+          }
+        }
+      }
       block(point,lane,2.94,0,2.24,0.26,6.92,paint,0,0,true)
       for(const shift of [-2.92,-0.97,0.97,2.92])block(point,lane-0.63,2.31,shift,0.083,1.28,0.093,nickel)
+      if(monza){
+        block(point,lane-.457,2.232,0,.112,.097,6.021,slate)
+        for(const shift of [-2.92,-.97,.97,2.92])block(point,lane-.524,2.232,shift,.304,.172,.121,black)
+      }
       for(const shift of [-2,0,2]){
         block(point,lane-0.6,2.22,shift,0.21,0.73,1.71,black)
-        decal(point,lane-0.733,2.23,shift,1.52,0.627,feed.material,1)
+        const panel=pitMonitors&&shift?(shift<0?pitMonitors.positions:pitMonitors.tyres):feed.material
+        decal(point,lane-(monza?.709:.733),2.23,shift,1.52,0.627,panel,1)
+        if(curved){
+          block(point,lane-.754,2.579,shift,.231,.055,1.779,slate)
+          for(const side of [-1,1])block(point,lane-.733,2.229,shift+side*.848,.188,.718,.046,slate)
+          block(point,lane-.712,1.893,shift-.74,.021,.013,.049,0x63eba3,0,0,false,display)
+          block(point,lane-.415,2.181,shift,.131,.264,.223,nickel)
+        }
       }
       block(point,lane-1.14,2.87,0,0.092,0.18,6.81,ivory)
-      if(index%2===0)camera(point,lane,3.08,1.87,-1)
+      if(index%2===0){
+        if(monza){
+          const center=lane-.252,along=1.87
+          for(const edge of [-1,1])for(const end of [-1,1]){
+            const mount=center+edge*.521,station=along+end*.504
+            block(point,mount,3.094,station,.192,.048,.201,slate)
+            block(point,mount,3.619,station,.091,1.028,.093,nickel)
+            if(detail)beam(point,[mount,3.143,station],[mount,4.075,along-end*.504],.041,slate)
+          }
+          block(point,center,4.166,along,1.279,.105,1.251,slate)
+          camera(point,center,4.2185,along,-1)
+        }else camera(point,lane,3.08,1.87,-1)
+      }
     }
     if(roofClear)pitRoof(point,section,front,top)
+    if(monza&&index%3===0)return lane-.789
   }
   function pitRoof(point,section,front,top){
     const index=section+32
@@ -4456,6 +4781,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     fanClock.value=sim.clock??0
     if(apron?.userData.rainClock)apron.userData.rainClock.value=fanClock.value
     feed.update(sim)
+    pitMonitors?.update(sim)
   }
   return {tribune,terrace,stairs,pit,loadingBay,serviceBay,estorilTechnical,castelletAnnex,neversSuites,highveldDeck,walkway,control,marshals,parkLamp,canopy,sakhirSuites,trioval,paperclip,glenPits,lagunaPits,motodrom,classicPits,harbourPits,eifelStand,enduranceSeats,enduranceStand,cornicheStand,floodlights,marinaLights,marinaSuite,plazaSuite,monzaBox,montrealPaddock,podium,flag,contact,person,camera,deckLights,wind:cloth.wind,screen,screenFace:feed.material,fans,crew,aimCar}
 }

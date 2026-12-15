@@ -64,8 +64,7 @@ export function compact(config){
   interior.fit(kit,roof,pillar)
   const mesh=config.low?inlet:honeycomb(sport?38:61)
   const plate=(along,ratio)=>[0.431*(along-0.5),(sport?0.446:0.584)+0.129*ratio,tail+(sport?0.043:0.007)-0.01*ratio]
-  grid(black,31,7,plate);border(smoke,0.009,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,smoke,0.009)
   if(!config.low){
     const pocket=(along,ratio)=>face(1,(2*along-1)*(0.367+0.064*ratio),(sport?0.418:0.558)+0.186*ratio,0.005)
     border(smoke,0.0026,pocket,39,12)

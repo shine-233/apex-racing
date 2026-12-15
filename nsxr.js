@@ -37,7 +37,7 @@ export function nsxr(config){
   if(!low){
     const plate=(along,ratio)=>face(-1,(0.5-along)*0.441,0.273+0.149*ratio,0.026)
     grid(black,28,9,plate);border(carbon,0.004,plate)
-    marking(grid,white,'NSX',(along,ratio)=>face(-1,0.145-0.172*along,0.373-0.041*ratio,0.03),1.021)
+    marking(grid,kit.plateInk(),'NSX',(along,ratio)=>face(-1,0.145-0.172*along,0.373-0.041*ratio,0.03),1.021)
     marking(grid,ruby,'R',(along,ratio)=>face(-1,-0.045-0.076*along,0.384-0.063*ratio,0.03),1.237)
   }
   const vent=(along,ratio)=>{
@@ -134,8 +134,7 @@ export function nsxr(config){
     trim(black,0.003,along=>cap(side,mix(1.609,2.125,along),0.761,0.004),22)
   }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.526,0.355+ratio*0.131,0.012)
-  grid(black,25,8,plate);border(carbon,0.008,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,carbon,0.008)
   for(const end of [-1,1]){
     const badge=(along,ratio,push=0)=>end<0?cap(along<0.5?-1:1,nose+0.074+0.078*ratio,0.101*Math.abs(along-0.5),0.006+push):face(1,0.093*(along-0.5),0.694+0.059*ratio,0.024+push)
     grid(ruby,12,9,badge);border(silver,0.003,badge,11,9)

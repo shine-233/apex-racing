@@ -194,21 +194,64 @@ function glenApron(asphalt,wet){
   const material=new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.007,roughness:wet?.37:.81,side:T.DoubleSide,color:wet?0x868997:0xc6c5c1})
   material.customProgramCacheKey=()=>wet?'glen-apron-wet':'glen-apron-dry'
   material.onBeforeCompile=shader=>{
-    shader.vertexShader='varying vec2 apronRoad;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
-      apronRoad=uv*12.;`)
-    shader.fragmentShader='varying vec2 apronRoad;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+    shader.vertexShader='varying vec2 apronRoad, apronWorld;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+      apronRoad=uv*12.;
+      apronWorld=position.xz;`)
+    shader.fragmentShader=`varying vec2 apronRoad, apronWorld;
+      float glenSpin(vec2 delta,float radius,float trackWidth,vec2 clipAxis,float pixel){
+        float separation=abs(length(delta)-radius);
+        float tread=abs(separation-trackWidth*.5);
+        float mark=clamp((.113-tread)/pixel+.5,0.,min(1.,.226/pixel));
+        float feather=smoothstep(-radius*.37,radius*.63,dot(delta,clipAxis));
+        return mark*feather;
+      }
+      float glenScrub(float offset,float width,float pixel){
+        float shoulder=abs(abs(offset)-width*.5);
+        return clamp((.115-shoulder)/pixel+.5,0.,min(1.,.23/pixel));
+      }\n`+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
       float across=abs(apronRoad.x);
       float station=apronRoad.y;
       vec2 footprint=fwidth(vec2(across,station));
+      vec2 worldPixel=fwidth(apronWorld);
       float bandPixel=max(.04,fwidth(station+across*${slope}));
-      float strip=across/3.22+.006*sin(.51*station);
+      float pitchScale=mix(3.22,4.31,smoothstep(1930.,1950.,station)*(1.-smoothstep(2100.,2130.,station)));
+      float strip=across/pitchScale+.006*sin(.51*station);
+      float outerCut=smoothstep(4.,14.,across)*(1.-smoothstep(387.,447.,station))*smoothstep(317.,344.,station);
+      float paver=dot(apronWorld-vec2(11.31,-383.78),vec2(-.222,.975))/3.67;
       float seam=abs(fract(strip+.5)-.5);
       float pixel=max(.002,fwidth(strip));
-      diffuseColor.rgb*=.95+.07*sin(floor(strip)*16.21);
-      float repair=0.,paintCover=0.;
-      if(apronRoad.x>0.&&station>1952.&&station<1982.){
+      float seamWeight=(1.-smoothstep(.002,.007+pixel,seam))*min(1.,.025/pixel);
+      float stripTone=.95+.07*sin(floor(strip)*16.21);
+      float repair=0.,paintCover=0.,rubberCover=0.;
+      if(outerCut>0.){
+        float pitch=max(.004,dot(worldPixel,vec2(.222,.975))/3.67);
+        float cut=abs(fract(paver+.5)-.5);
+        seamWeight=mix(seamWeight,(1.-smoothstep(.002,.006+pitch,cut))*min(1.,.019/pitch),outerCut);
+        stripTone=mix(stripTone,.965+.033*sin(floor(paver)*9.53),outerCut);
+        vec2 turn=apronWorld-vec2(11.31,-383.78);
+        float blur=max(.045,max(worldPixel.x,worldPixel.y));
+        rubberCover=.24*glenSpin(turn,7.47,1.56,vec2(.96,-.28),blur);
+        rubberCover+=.18*glenSpin(turn-vec2(1.23,.52),8.84,1.61,vec2(-.75,-.66),blur);
+        rubberCover+=.19*glenSpin(turn-vec2(4.83,2.14),6.13,1.5,vec2(.84,.54),blur);
+        rubberCover+=.16*glenSpin(turn-vec2(22.89,29.96),33.27,1.64,vec2(-.56,-.83),blur);
+        rubberCover*=outerCut;
+      }
+      if(apronRoad.x>0.&&station>1935.&&station<2055.){
+        float bend=(station-1997.)*.031;
+        float trackout=across-3.34+1.63*bend*bend;
+        float blur=max(.053,footprint.x+.102*abs(bend)*footprint.y);
+        float fade=smoothstep(1935.,1954.,station)*(1.-smoothstep(2034.,2055.,station));
+        float marks=.15*glenScrub(trackout,1.52,blur);
+        marks+=.24*glenScrub(trackout+.49-.18*bend,1.65,blur);
+        marks+=.18*glenScrub(trackout+.93+.27*bend,1.54,blur);
+        marks+=.16*glenScrub(trackout-1.21-.59*bend,1.62,blur);
+        marks+=.09*(1.-smoothstep(.42,2.13+blur,abs(trackout+.4)));
+        rubberCover=marks*fade;
+      }
+      diffuseColor.rgb*=stripTone*(1.-rubberCover);
+      if(apronRoad.x>0.&&station>1947.&&station<1982.){
         float shift=(across-${inner.toFixed(1)})*${slope};
-        float span=min(across-3.11,10.94-across);
+        float span=min(across-7.5,26.4-across);
         float pass=station-1956.+shift;
         float boundary=min(span,min(pass,21.2-pass));
         float shade=.68+.067*floor(pass/8.5);
@@ -216,7 +259,7 @@ function glenApron(asphalt,wet){
         repair=smoothstep(-feather,feather,boundary);
         diffuseColor.rgb*=mix(1.,shade,repair);
       }
-      diffuseColor.rgb*=1.-.42*(1.-smoothstep(.002,.007+pixel,seam))*min(1.,.025/pixel);
+      diffuseColor.rgb*=1.-.42*seamWeight;
       if(apronRoad.x>0.&&station>1968.&&station<2010.){
         float drift=station-${origin.toFixed(1)}+(across-${inner.toFixed(1)})*${slope};
         float feather=max(.022,.5*footprint.x);
@@ -228,14 +271,19 @@ function glenApron(asphalt,wet){
         vec3 pigment=blueCover*vec3(.025,.187,.49)+redCover*vec3(.53,.039,.021)+yellowCover*vec3(.84,.611,.184);
         diffuseColor.rgb=diffuseColor.rgb*(1.-.89*paintCover)+pigment*(.68+diffuseColor.r*2.7)*(.89*ends/bandPixel);
       }
-      if(apronRoad.x>0.&&station>${branch.start.toFixed(1)}&&station<${branch.end}){
-        float remaining=${branch.end}-station;
-        float branch=abs(across-remaining*(${branch.incline}+${branch.bend}*remaining));
-        float spanPixel=max(.036,footprint.x+footprint.y*(${branch.incline}+2.*${branch.bend}*remaining));
-        paintCover=clamp((${branch.halfWidth}-branch)/spanPixel+.5,0.,min(1.,${2*branch.halfWidth}/spanPixel));
+      vec2 branchPosition=apronWorld-vec2(${branch.east},${branch.south});
+      vec2 stripeSpan=vec2(${branch.eastSpan},${branch.southSpan});
+      vec2 stripeAxis=normalize(stripeSpan);
+      float stripeAlong=dot(stripeAxis,branchPosition);
+      float stripeCross=dot(vec2(-stripeAxis.y,stripeAxis.x),branchPosition);
+      float stripePixel=max(.003,fwidth(stripeCross));
+      float stripeEnd=max(.003,fwidth(stripeAlong));
+      if(apronRoad.x>0.&&station>${branch.start.toFixed(1)}&&station<${branch.end.toFixed(1)}){
+        float taper=clamp(min(stripeAlong,length(stripeSpan)-stripeAlong)/stripeEnd+.5,0.,1.);
+        paintCover=taper*clamp((${branch.halfWidth}-abs(stripeCross))/stripePixel+.5,0.,min(1.,${2*branch.halfWidth}/stripePixel));
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.69,.68,.61)*(.64+diffuseColor.r*3.),paintCover*.86);
       }`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
-      roughnessFactor=mix(roughnessFactor*(1.-.11*repair),${wet?'.31':'.76'},paintCover);`)
+      roughnessFactor=mix(roughnessFactor*(1.-.11*repair-.22*rubberCover),${wet?'.31':'.76'},paintCover);`)
   }
   return material
 }
@@ -735,12 +783,11 @@ function fitHillsideBanks(path,banks,groundAt){
   const toes=new WeakMap()
   const spa=path.track.id==='BE',glen=path.track.id==='US5'
   for(const [side,mesh] of banks){
-    if(glen&&side>0)continue
     mesh.name=`${spa?'spa':glen?'glen':'laguna'}-bank-${side}`
     const {position,uv}=mesh.geometry.attributes
     const {count,get,step}=path
     for(let index=0;index<count;index++){
-      if(glen&&(index*step<3204||index*step>3350)&&(index*step<3960||index*step>4080))continue
+      if(glen&&(side>0?(index*step<1938||index*step>2118)&&(index*step<4290||index*step>4377)&&(index*step<4704||index*step>4908):(index*step<330||index*step>442)&&(index*step<2220||index*step>2364)&&(index*step<3204||index*step>3350)&&(index*step<3960||index*step>4080)))continue
       const point=get(index),outer=index*4+1,previous=((index+count-1)%count)*4+3
       const start=outer-1
       let radius=44
@@ -1249,12 +1296,18 @@ export function racetrack(path,settings){
         else splices.push(0,0,length,length)
         uv.push(begin,from,finish,from,begin,to,finish,to)
       }else if(glen&&mat===pebbles){
-        const side=Math.sign(outside)
-        uv.push(point.gravelEdge/repeat,dist,(5.52-railInset(point,side))/repeat,dist,next.gravelEdge/repeat,dist+step/repeat,(5.52-railInset(next,side))/repeat,dist+step/repeat)
+        uv.push(point.gravelEdge/repeat,dist,point.gravelOuter/repeat,dist,next.gravelEdge/repeat,dist+step/repeat,next.gravelOuter/repeat,dist+step/repeat)
+      }else if(glen&&mat===turf&&inside>0&&point.gravelSide===1&&next.gravelSide===1){
+        uv.push(point.gravelOuter/repeat,dist,(5.52-railInset(point,1))/repeat,dist,next.gravelOuter/repeat,dist+step/repeat,(5.52-railInset(next,1))/repeat,dist+step/repeat)
+      }else if(project.margin){
+        const {margin}=project
+        uv.push(margin(point,inside)/repeat,dist,margin(point,outside)/repeat,dist,margin(next,inside)/repeat,dist+step/repeat,margin(next,outside)/repeat,dist+step/repeat)
       }else if(glen&&mat===apron){
         const side=Math.sign(outside),origin=(inside-side*width)/repeat
         const bound=(outside-side*width)/repeat,scale=variableWidth?side/repeat:0
-        uv.push(origin,dist,bound-scale*railInset(point,side),dist,origin,dist+step/repeat,bound-scale*railInset(next,side),dist+step/repeat)
+        const startEdge=variableWidth&&side<0&&point.grassEdge?scale*point.grassEdge:variableWidth&&point.gravelSide===side?scale*point.gravelEdge:bound-scale*railInset(point,side)
+        const endEdge=variableWidth&&side<0&&next.grassEdge?scale*next.grassEdge:variableWidth&&next.gravelSide===side?scale*next.gravelEdge:bound-scale*railInset(next,side)
+        uv.push(origin,dist,startEdge,dist,origin,dist+step/repeat,endEdge,dist+step/repeat)
       }else if(variableWidth||mat===oldTown){
         const side=Math.sign(outside),scale=mat===oldTown?1/repeat:-1/repeat
         uv.push(0,dist,span+scale*railInset(point,side),dist,0,dist+step/repeat,span+scale*railInset(next,side),dist+step/repeat)
@@ -1368,7 +1421,29 @@ export function racetrack(path,settings){
     const paved=(point,index)=>glen?point.apronMask&(side<0?1:2):montreal&&railInset(point,side)<0&&railInset(get(index+1),side)<0
     const barrier=concrete||glen?(point,across,height)=>offset(point,side*Math.max(width+.04,side*across-railInset(point,side)),height):offset
     const shoulder=laguna||glen?(point,across,height)=>Math.abs(across)===wall?barrier(point,across,height):offset(point,across,height):offset
-    if(glen)ribbon(apron,edge(1.56),wall*side,-.006,-.016,12,paved,null,1,shoulder)
+    if(glen){
+      const paving=(point,across,height)=>{
+        if(Math.abs(across)===wall){
+          if(side<0&&point.grassEdge)return offset(point,edge(point.grassEdge),-.016)
+          if(point.gravelSide===side)return offset(point,edge(point.gravelEdge),.006)
+        }
+        return shoulder(point,across,height)
+      }
+      ribbon(apron,edge(1.56),wall*side,-.006,-.016,12,paved,null,1,paving).name=`glen-paving-${side}`
+      if(side<0){
+        const section=(inside,outside)=>{
+          const margin=(point,across)=>across===-wall?(outside&&point[outside])??5.52-railInset(point,-1):point[inside]
+          const project=(point,across,height)=>offset(point,edge(margin(point,across)),height)
+          project.margin=margin
+          return project
+        }
+        const withinAccess=(point,index)=>point.accessEdge&&get(index+1).accessEdge
+        const pathSurface=new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.012,roughness:wet?.51:.88,side:T.DoubleSide,color:wet?0x9c9690:0xd7cdbc})
+        ribbon(turf,edge(1.56),-wall,-.016,-.016,5.6,(point,index)=>point.grassEdge&&get(index+1).grassEdge,null,1,section('grassEdge','accessEdge')).name='glen-loop-verge'
+        ribbon(pathSurface,edge(1.56),-wall,-.016,-.016,5.6,withinAccess,null,1,section('accessEdge','accessOuter')).name='glen-loop-access'
+        ribbon(turf,edge(1.56),-wall,-.016,-.016,5.6,withinAccess,null,1,section('accessOuter')).name='glen-loop-strip'
+      }
+    }
     ribbon(track.city?grey:turf,edge(shoulderWidth),wall*side,-0.008,-0.016,5.6,(point,index)=>!gravel(point,index)&&!pit(index)&&point.paverSide!==side&&!paved(point,index),null,1,glen?shoulder:offset)
     if(pavers)ribbon(pavers,edge(1.56),wall*side,-.008,-.016,4.12,point=>point.paverSide===side)
     if(pitBounds[track.id]&&side===pitSide(track.id))ribbon(flat(0xaeb2b5,asphalt),edge(0),wall*side,-0.006,-0.016,9,(_,index)=>pit(index))
@@ -1380,8 +1455,13 @@ export function racetrack(path,settings){
       ribbon(grey,(wall+1.62)*side,(wall+1.62)*side,-1.92,.088,12,footpath)
     }
     if(glen){
-      const trap=(point,across,height)=>Math.abs(across)===wall?barrier(point,across,height):offset(point,edge(point.gravelEdge),height)
-      ribbon(pebbles,edge(1.56),wall*side,.006,.004,2.65,(point,index)=>point.gravelSide===side&&get(index+1).gravelSide===side,null,1,trap)
+      const withinTrap=(point,index)=>point.gravelSide===side&&get(index+1).gravelSide===side
+      const trap=(point,across,height)=>Math.abs(across)===wall?offset(point,edge(point.gravelOuter),point.gravelHeight):offset(point,edge(point.gravelEdge),height)
+      ribbon(pebbles,edge(1.56),wall*side,.006,.004,2.65,withinTrap,null,1,trap).name=`glen-gravel-${side}`
+      if(side>0){
+        const verge=(point,across,height)=>across===wall?barrier(point,across,height):offset(point,edge(point.gravelOuter),point.gravelHeight)
+        ribbon(turf,edge(1.56),wall,.004,.006,5.6,withinTrap,null,1,verge).name='glen-trap-verge'
+      }
     }else ribbon(pebbles,edge(shoulderWidth),wall*side,-0.008,-0.016,2.65,(point,index)=>gravel(point,index)&&!paved(point,index),null,1,shoulder)
     ribbon(falloff,(wall-1.03)*side,wall*side,0.014,0.008,12,null,null,1,barrier)
     const highFence=suzuka||glen?(_,index)=>hasCatchFence(track.id,(index+.5)*step,side):null

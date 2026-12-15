@@ -345,8 +345,7 @@ export function hybrid(config){
     }
   }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.521,(spider?0.391:0.351)+ratio*0.12,spider?0.032:0.121)
-  grid(black,26,7,plate);border(grate,0.007,plate)
-  kit.showPlate(plate)
+  kit.showPlate(plate,grate,0.007)
   if(!low)hybridCabin(kit,{spider,cowl,rearWall,roof,pillar,black,silver,white,lemon})
 }
 

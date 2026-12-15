@@ -90,9 +90,9 @@ export function glenPost(path,index,side){
 }
 
 export const glenPaint={
-  origin:1979,slope:.259,inner:3,outer:11,
+  origin:1979,slope:.259,inner:6.8,outer:25.9,
   bands:[[0,7.35],[8.4,11.93],[13.07,16.55],[17.7,20.69],[21.71,24.7]],
-  branch:{start:4339,end:4356.2,incline:.73,bend:.011,halfWidth:.078}
+  branch:{start:4326,end:4359,east:452.49,south:829.14,eastSpan:-15.96,southSpan:-54.1,halfWidth:.078}
 }
 
 export function hasCatchFence(id,station,side){

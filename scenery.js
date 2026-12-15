@@ -103,9 +103,13 @@ function spectatorRows(track,quality){
         #ifdef MONZA_ROWS
           uniform vec4 raceField[5];
           uniform int raceEntries;
+          varying float terraceSeed;
         #endif
         `+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         rowColor=vec3(1.0);
+        #ifdef MONZA_ROWS
+          terraceSeed=0.0;
+        #endif
         #ifdef USE_INSTANCING
           vec3 origin=instanceMatrix[3].xyz;
           float rowHash=fract(dot(origin,vec3(0.5517,0.727,0.1742)));
@@ -126,6 +130,7 @@ function spectatorRows(track,quality){
           rise*=smoothstep(4.0,31.0,speed)*approach;
           float detailWeight=1.0-smoothstep(70.0,94.0,distanceToCar);
           #ifdef MONZA_ROWS
+            terraceSeed=rowHash;
             if(raceEntries>0 && rowHash>0.3 && distanceToCar<128.0){
               int rivalIndex=min(raceEntries-1,int(fract(rowHash*17.31)*float(raceEntries)));
               vec4 rival=raceField[rivalIndex];
@@ -154,7 +159,19 @@ function spectatorRows(track,quality){
           float tint=mix(0.52,smoothstep(0.25,0.72,pulse),detailWeight);
           rowColor*=mix(vec3(1.0),supporters,step(0.53,rowHash)*tint*0.53);
         #endif`)
-      shader.fragmentShader='varying vec3 rowColor;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      shader.fragmentShader=`varying vec3 rowColor;
+        #ifdef MONZA_ROWS
+          varying float terraceSeed;
+        #endif
+        `+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+        #ifdef MONZA_ROWS
+          float ticket=floor(vMapUv.x*20.0)+183.0*terraceSeed;
+          float palette=fract(ticket*(ticket*0.0413+0.715));
+          vec3 jersey=mix(vec3(0.61,0.79,1.18),vec3(1.24,0.58,0.39),smoothstep(0.19,0.67,palette));
+          float shirt=smoothstep(0.23,0.33,vMapUv.y)*(1.0-smoothstep(0.54,0.59,vMapUv.y));
+          float printFade=1.0-smoothstep(0.42,0.61,min(diffuseColor.r,min(diffuseColor.g,diffuseColor.b)));
+          diffuseColor.rgb*=mix(vec3(1.0),jersey,shirt*printFade);
+        #endif
         diffuseColor.rgb*=rowColor;`)
     }
     return surface
@@ -656,12 +673,20 @@ function innerLoopTower(path,block,piece,decal,structure,screenFace,fine){
   for(let post=-3;post<=3;post++)block(display,post*1.68,3.71,1.53,.062,1.08,.063,grey)
   for(const level of [3.77,4.25])block(display,0,level,1.53,10.24,.056,.064,steel)
 }
-function innerLoopGate(path,station,wall,block,fine){
+function innerLoopGate(path,station,block,fine){
   const first=Math.round(station/path.step),dark=0x46525b
   const crown=fine?glenCrown:glenCrown.filter((_,index)=>index%2===0)
+  const center=glenPost(path,first+1,1)
+  const leaves=[-1,0,1].map(side=>{
+    const end=glenPost(path,first+1+side,1)
+    const ratio=side?Math.min(1,3/Math.hypot(end.east-center.east,end.south-center.south)):0
+    const toward=field=>center[field]+ratio*(end[field]-center[field])
+    const rx=-Math.sin(center.heading),rz=-Math.cos(center.heading)
+    return {x:toward('east'),z:toward('south'),y:toward('up'),rx,rz,bank:0,grade:0,yaw:Math.atan2(rz,rx)}
+  })
   const node=(index,height,inset=0)=>{
-    const post=glenPost(path,index,1),reach=inset+.047
-    return [post.east+reach*Math.sin(post.heading),post.up+height,post.south+reach*Math.cos(post.heading)]
+    const post=leaves[index-first],reach=inset+.047
+    return [post.x-reach*post.rx,post.y+height,post.z-reach*post.rz]
   }
   const member=(from,to,size,color)=>{
     const across=to[0]-from[0],rise=to[1]-from[1],forward=to[2]-from[2]
@@ -671,7 +696,7 @@ function innerLoopGate(path,station,wall,block,fine){
     block(point,0,0,0,size,size,Math.hypot(across,rise,forward)+.035,color,0,-Math.atan2(rise,Math.hypot(across,forward)))
   }
   for(let index=first;index<=first+2;index++){
-    const middle=index===first+1,point=path.get(index),rail=wall-railInset(point,1)
+    const middle=index===first+1,point=leaves[index-first]
     member(node(index,1.02),node(index,3.75),middle?.083:.138,dark)
     for(let step=1;step<crown.length;step++){
       const from=crown[step-1],to=crown[step]
@@ -683,11 +708,11 @@ function innerLoopGate(path,station,wall,block,fine){
     }
     if(!fine)continue
     if(middle){
-      block(point,rail-.103,1.84,0,.098,.248,.291,steel)
-      block(point,rail-.168,1.84,0,.058,.063,.382,grey)
+      block(point,-.103,1.84,0,.098,.248,.291,steel)
+      block(point,-.168,1.84,0,.058,.063,.382,grey)
     }else for(const level of [1.29,2.4,3.52]){
-      block(point,rail-.096,level,0,.113,.139,.29,steel)
-      for(const end of [-1,1])block(point,rail-.161,level,end*.099,.036,.051,.056,dark)
+      block(point,-.096,level,0,.113,.139,.29,steel)
+      for(const end of [-1,1])block(point,-.161,level,end*.099,.036,.051,.056,dark)
     }
   }
 }
@@ -941,9 +966,11 @@ function facadeRoughness(wet){
   map.needsUpdate=true
   return map
 }
-function pitWindows(roughnessMap){
+function pitWindows(roughnessMap,live){
   const glass=new T.MeshStandardMaterial({map:glazing,color:0xbfd3db,roughness:0.39,roughnessMap,metalness:0.29,envMapIntensity:0.57})
+  if(live)glass.defines.MONZA_TELEMETRY=1
   glass.onBeforeCompile=shader=>{
+    if(live)shader.uniforms.suiteMonitor=live
     const inputs='varying vec3 suiteRay; varying vec3 suiteLayout;\n'
     shader.vertexShader=inputs+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
       suiteRay=vec3(0.0);
@@ -963,7 +990,10 @@ function pitWindows(roughnessMap){
           suiteLayout=vec3(rooms,fract(dot(suiteFrame[3].xyz,vec3(0.183,0.027,0.117))),height*rooms/span);
         }
       #endif`)
-    shader.fragmentShader=inputs+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+    shader.fragmentShader=inputs+`#ifdef MONZA_TELEMETRY
+      uniform sampler2D suiteMonitor;
+      #endif
+      `+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
       vec3 roomLight=vec3(0.0);
       float roomDistance=dot(suiteRay,suiteRay);
       if(suiteRay.z>0.01 && roomDistance<24025.0 && suiteRay.z*suiteRay.z>0.0256*roomDistance){
@@ -983,6 +1013,11 @@ function pitWindows(roughnessMap){
             interior=vec3(0.015,0.021,0.025);
             float scan=1.0-smoothstep(0.12,0.28,abs(fract(wallHit.y*21.0)-0.5));
             roomLight=vec3(0.063,0.17,0.28)*(1.0+scan)*(1.0-smoothstep(0.88,1.0,max(screenDist.x/0.28,screenDist.y/0.19)));
+            #ifdef MONZA_TELEMETRY
+              vec2 dataUV=(wallHit-vec2(0.42+0.16*variant,0.57))/vec2(0.508,0.326)+0.5;
+              float screenFade=1.0-smoothstep(0.47,0.5,max(abs(dataUV.x-0.5),abs(dataUV.y-0.5)));
+              roomLight=mix(roomLight,texture2D(suiteMonitor,clamp(dataUV,0.01,0.99)).rgb*1.35,screenFade);
+            #endif
           }
           if(wallHit.y<0.3)interior*=0.44;
         }else if(travel.y<travel.x){
@@ -1003,6 +1038,21 @@ function pitWindows(roughnessMap){
           float detailFade=1.0-smoothstep(45.0,88.0,suiteRange);
           float frameShade=smoothstep(0.015,0.17,min(pane,1.0-pane))*smoothstep(0.02,0.15,min(entry.y,1.0-entry.y));
           interior*=mix(1.0,0.51+0.49*frameShade,detailFade);
+          #ifdef MONZA_TELEMETRY
+          if(depth>0.59&&variant>0.14){
+            vec2 seat=entry+slope*0.59;
+            float column=floor(seat.x*3.0);
+            float spectator=fract(variant*17.4+column*0.382);
+            if(spectator>0.29){
+              vec2 localSeat=vec2((fract(seat.x*3.0)-0.5)/(3.0*suiteLayout.z),seat.y);
+              vec2 head=(localSeat-vec2((spectator-0.61)*0.075,0.419+0.054*spectator))/vec2(0.038,0.052);
+              vec2 body=(localSeat-vec2(0.0,0.267+0.056*spectator))/vec2(0.091,0.14);
+              float silhouette=(1.0-smoothstep(0.74,1.14,min(dot(head,head),dot(body,body))))*detailFade;
+              interior=mix(interior,mix(vec3(0.012,0.017,0.029),vec3(0.072,0.051,0.039),smoothstep(0.36,0.423,seat.y)),silhouette);
+              roomLight*=1.0-silhouette;
+            }
+          }
+          #endif
           if(depth>0.45){
             vec2 desk=entry+slope*0.45;
             vec2 outline=abs(desk-vec2(0.5,0.247));
@@ -1525,7 +1575,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const terraces=spectatorRows(track,settings.quality)
   const crowds=spectatorMaps.map(terraces.prepare),garageSites=[],structure=new T.MeshLambertMaterial({map:concreteMap})
   const roughnessMap=facadeRoughness(settings.wet)
-  const glass=pitWindows(roughnessMap)
+  const liveSuite=monza&&settings.quality>.8?{value:null}:null
+  const glass=pitWindows(roughnessMap,liveSuite)
   if(settings.wet&&settings.quality>.8){
     glass.bumpMap=roughnessMap
     glass.bumpScale=.008
@@ -1825,6 +1876,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const moduleStep=Math.max(1,Math.round(12/step)),bay=moduleStep*step
   const galleries=shanghai?[-9.5*bay,10.5*bay]:[]
   const details=paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet:settings.wet,detail:settings.quality>.8,singleBay:miami||laguna||track.id==='CA'||track.id==='ZA'||!!pitPlan})
+  if(liveSuite)liveSuite.value=details.screenFace.map
   terraces.bind(details.fans)
   let exitSign
   const suzuka=track.id==='JP',zandvoort=track.id==='NL'
@@ -3087,8 +3139,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     for(let section=-8;section<12;section++){
       const pitch=section<8?196.3/16:50/4
       const point=pitStation(start+pitch/2,pitch)
-      garageSites.push({point,section,front,pitch,doors:3})
-      details.monzaBox(point,section,front,pitch)
+      garageSites.push({point,section,front,pitch,doors:3,pitWall:details.monzaBox(point,section,front,pitch)})
       start+=pitch
     }
     details.podium({...pitStation(81,5.73),grade:0})
@@ -3331,7 +3382,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   }
   if(track.id==='US5'){
     innerLoopTower(path,block,piece,decal,structure,details.screenFace,settings.quality>.8)
-    for(const gate of [1956,2022])innerLoopGate(path,gate,wall,block,settings.quality>.8)
+    for(const gate of [1956,2022])innerLoopGate(path,gate,block,settings.quality>.8)
     outerLoopScaffold(get(Math.round(outerLoopSite/step)),block,settings.quality>.8)
     landmarks.push([innerLoopSite,1,16],[outerLoopSite,-1,12])
     for(const [station,setback,kind,height] of [[4287,11,0,15.2],[4302,14,1,16.9],[4326,17,0,11.8],[4341,16,1,10.6],[4353,18,0,12.4]]){
@@ -4497,6 +4548,10 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     batch.limit=(reach+radius)**2
     batch.fineLimit=(radius+229)**2
     batch.fastenerLimit=(radius+103)**2
+    if(monza&&batch.grandstand.startsWith('monza-spares-')){
+      batch.detail=(radius+27)**2
+      batch.fastenerLimit=(radius+76)**2
+    }
   }
   let lastEast=Infinity,lastSouth=Infinity
   scene.userData.update=sim=>{
@@ -4523,6 +4578,11 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       const distance=(sim.x-batch.east)**2+(sim.z-batch.south)**2
       batch.mesh.count=distance<batch.fastenerLimit?batch.total:distance<batch.fineLimit?batch.middle:batch.coarse
       batch.mesh.visible=distance<batch.limit&&batch.mesh.count>0
+      if(batch.geo.userData.pitTyre){
+        if(distance<batch.detail)batch.mesh.geometry=batch.geo
+        else if(distance>batch.detail*1.23)batch.mesh.geometry=batch.geo.userData.pitTyre
+        continue
+      }
       if(batch.geo===terraces.terrace){
         if(distance<batch.detail)batch.mesh.geometry=batch.geo
         else if(distance>batch.detail*1.12)batch.mesh.geometry=terraces.distant
@@ -4534,8 +4594,9 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         continue
       }
       if(batch.geo.userData.crew){
-        batch.mesh.geometry=distance<batch.detail?batch.geo:batch.geo.userData.proxy
-        batch.mesh.material=distance<batch.detail?details.crew.material:structure
+        const near=distance<batch.detail||monza&&batch.mesh.geometry===batch.geo&&distance<(Math.sqrt(batch.detail)+12)**2
+        batch.mesh.geometry=near?batch.geo:batch.geo.userData.proxy
+        batch.mesh.material=near||monza?details.crew.material:structure
         continue
       }
       if(batch.geo.userData.seats){

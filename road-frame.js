@@ -1,4 +1,4 @@
-function laneGrade(path,index,grade,side){
+function laneGrade(path,index,grade=0,side){
   const slope=grade/Math.sqrt(Math.max(1e-8,1-grade**2))
   if(!side)return slope
   const first=path.get(index-2),last=path.get(index+2)
@@ -8,99 +8,239 @@ function laneGrade(path,index,grade,side){
   return (slope*Math.hypot(east,south)-side*((last.bank??0)-(first.bank??0)))/length
 }
 
-function pitchAhead(path,station,alignment,across,side){
-  const index=Math.floor(station),fraction=station-index
-  const first=path.get(index),next=path.get(index+1)
-  const slope=laneGrade(path,index,first.grade,side)*(1-fraction)+laneGrade(path,index+1,next.grade,side)*fraction
-  const bank=(first.bank??0)*(1-fraction)+(next.bank??0)*fraction
-  return Math.atan(slope*alignment-bank*across)
+let sight
+
+function driverSight(view,offset,lift,reach,tilt){
+  if(!view?.position||!view.quaternion||!(view.aspect>0&&view.fov>0))return
+  sight??={point:view.position.clone(),origin:view.position.clone(),inverse:view.quaternion.clone()}
+  sight.origin.set(offset,lift,reach).applyQuaternion(view.quaternion).add(view.position)
+  sight.inverse.copy(view.quaternion).invert()
+  sight.cosine=Math.cos(tilt);sight.sine=Math.sin(tilt)
+  sight.height=Math.tan(view.fov*Math.PI/360)/(view.zoom??1)
+  sight.width=sight.height*view.aspect
+  return sight
 }
 
-export function driverPitch(sim,bodyPitch){
+function roadVisibility(frame,first,next,fraction,lane,bank){
+  if(!frame)return 1
+  const {point,origin,inverse,cosine,sine,width,height}=frame
+  point.set((first.x+lane*first.rx)*(1-fraction)+(next.x+lane*next.rx)*fraction,
+    first.y*(1-fraction)+next.y*fraction-lane*bank,
+    (first.z+lane*first.rz)*(1-fraction)+(next.z+lane*next.rz)*fraction).sub(origin).applyQuaternion(inverse)
+  const depth=point.y*sine-point.z*cosine
+  if(!Number.isFinite(depth))return 1
+  if(depth<=0)return 0
+  const edge=Math.max(Math.abs(point.x)/width,Math.abs(point.y*cosine+point.z*sine)/height)/depth
+  const weight=Math.max(0,Math.min(1,(1.1-edge)/.35))
+  return weight*weight*(3-2*weight)
+}
+
+function pitchAhead(path,station,alignment,across,side,drift,heading,current,frame){
+  const index=Math.floor(station),fraction=station-index
+  const first=path.get(index),next=path.get(index+1)
+  const width=first.width!=null&&next.width!=null?first.width+(next.width-first.width)*fraction:path.track?.width??Infinity
+  const lane=Math.max(Math.min(-width,side),Math.min(Math.max(width,side),side+drift))
+  const slope=laneGrade(path,index,first.grade,lane)*(1-fraction)+laneGrade(path,index+1,next.grade,lane)*fraction
+  const bank=(first.bank??0)*(1-fraction)+(next.bank??0)*fraction
+  const visible=roadVisibility(frame,first,next,fraction,lane,bank)
+  if(Number.isFinite(heading)&&Number.isFinite(first.yaw)&&Number.isFinite(next.yaw)){
+    const turn=next.yaw-first.yaw
+    const offset=heading-first.yaw-fraction*Math.atan2(Math.sin(turn),Math.cos(turn))
+    const forward=Math.cos(offset)
+    const weight=Math.max(0,Math.min(1,(forward-.8)/Math.min(.18,alignment-.8)))
+    const pitch=Math.atan(slope*forward-bank*Math.sin(offset))
+    return current+(pitch-current)*visible*weight*weight*(3-2*weight)
+  }
+  return current+(Math.atan(slope*alignment-bank*across)-current)*visible
+}
+
+function mountTilt(high,back){
+  return Math.atan2(.22-high,32+back)
+}
+
+export function driverPitch(sim,bodyPitch,bodyRoll,view){
   const {speed,path,road,progress,yaw}=sim
   if(speed<=5||sim.reversing)return 0
   const alignment=Math.cos(yaw-road.yaw),across=Math.sin(yaw-road.yaw)
   const lateral=sim.lat??0,along=speed*alignment-lateral*across
-  const heading=along/Math.hypot(speed,lateral)
+  const magnitude=Math.hypot(speed,lateral),heading=along/magnitude
   const forward=Math.min(speed,along),facing=Math.min(alignment,heading)
   if(forward<=5||facing<=.8)return 0
   const velocity=Math.min(1,(forward-5)/18),direction=Math.min(1,(facing-.8)/.18)
-  const side=sim.side??0,scale=Math.max(.5,1-(road.curve??0)*side)
-  const travel=Math.min(32,9+forward*.32)*heading/(path.step*scale),origin=progress/path.step
-  const near=pitchAhead(path,origin+travel*.5,alignment,across,side)
-  const far=pitchAhead(path,origin+travel,alignment,across,side)
-  const current=bodyPitch??Math.atan(road.grade*alignment/Math.sqrt(Math.max(1e-8,1-road.grade**2))-(road.bank??0)*across)
+  const incline=road.grade??0,bank=road.bank??0
+  const grade=incline/Math.sqrt(Math.max(1e-8,1-incline**2))
+  const current=bodyPitch??Math.atan(grade*alignment-bank*across)
+  const roll=bodyRoll??Math.atan((-grade*across-bank*alignment)*Math.cos(current))
+  const offset=sim.eyeOffset??0,high=(sim.car?.height??0)*.801,back=high?-.24:0
+  const tilt=mountTilt(high,back),lift=(sim.seat?.lift??0)/100,reach=(sim.seat?.reach??0)/100
+  const frame=driverSight(view,offset,lift,reach,(sim.seat?.tilt??0)*Math.PI/180)
+  let side,advance
+  if(frame&&Number.isFinite(road.x+road.z+road.rx+road.rz)){
+    const east=frame.origin.x-road.x,south=frame.origin.z-road.z
+    side=east*road.rx+south*road.rz
+    advance=east*road.rz-south*road.rx
+  }else{
+    const rise=high+lift*Math.cos(tilt)-reach*Math.sin(tilt)
+    const forwardOffset=-back-lift*Math.sin(tilt)-reach*Math.cos(tilt)
+    const right=offset*Math.cos(roll)-rise*Math.sin(roll)
+    const eyeForward=forwardOffset*Math.cos(current)-(offset*Math.sin(roll)+rise*Math.cos(roll))*Math.sin(current)
+    side=(sim.side??0)+right*alignment+eyeForward*across
+    advance=eyeForward*alignment-right*across
+  }
+  const scale=Math.max(.5,1-(road.curve??0)*side)
+  const distance=Math.min(32,9+forward*.32),drift=distance*(speed*across+lateral*alignment)/magnitude
+  const travel=distance*heading/(path.step*scale),origin=(progress+advance/scale)/path.step
+  const turn=Number.isFinite(sim.yawRate)?Math.max(-Math.PI*.5,Math.min(Math.PI*.5,sim.yawRate*distance/magnitude)):NaN
+  const near=pitchAhead(path,origin+travel*.5,alignment,across,side,drift*.5,yaw+turn*.5,current,frame)
+  const far=pitchAhead(path,origin+travel,alignment,across,side,drift,yaw+turn,current,frame)
   const change=(2*near+far)/3-current
   return .045*Math.tanh(change*9)*velocity**2*(3-2*velocity)*direction**2*(3-2*direction)
 }
 
 const hoodPanels=new WeakMap()
-let bumperProbe,mountUp,mountOrigin,mountInverse
+const hoodBlock=3*128
+const hoodFace=new Float64Array(24),hoodCut=new Float64Array(24)
+let bumperCenter,bumperSide,mountUp
 
-function panelCeiling(geometry,back){
-  const {position}=geometry.attributes
-  const cached=hoodPanels.get(geometry)
-  if(cached?.position===position&&cached.version===position.version&&cached.back===back)return cached.ceiling
-  const vertices=position.array,indices=geometry.index?.array
-  const count=indices?.length??position.count
-  let ceiling=-Infinity
-  for(let start=0;start+2<count;start+=3){
-    const first=3*(indices?indices[start]:start),second=indices?3*indices[start+1]:first+3,last=indices?3*indices[start+2]:first+6
-    if(Math.min(vertices[first+2],vertices[second+2],vertices[last+2])>back+.18||Math.max(vertices[first+2],vertices[second+2],vertices[last+2])<back-.25)continue
-    if(Math.min(vertices[first],vertices[second],vertices[last])>.4||Math.max(vertices[first],vertices[second],vertices[last])<-.4)continue
-    ceiling=Math.max(ceiling,vertices[first+1],vertices[second+1],vertices[last+1])
+function cutPanel(input,output,count,axis,bound,sign){
+  let written=0
+  for(let previous=count-3,vertex=0;vertex<count;previous=vertex,vertex+=3){
+    const before=(input[previous+axis]-bound)*sign,after=(input[vertex+axis]-bound)*sign
+    if(before*after<0){
+      const fraction=before/(before-after)
+      for(let component=0;component<3;component++){
+        const value=input[previous+component]
+        output[written++]=value+fraction*(input[vertex+component]-value)
+      }
+    }
+    if(after>=0){
+      output[written++]=input[vertex];output[written++]=input[vertex+1];output[written++]=input[vertex+2]
+    }
   }
-  hoodPanels.set(geometry,{position,version:position.version,back,ceiling})
+  return written
+}
+
+function clippedTop(vertices,first,second,last,back,span){
+  for(let component=0;component<3;component++){
+    hoodFace[component]=vertices[first+component]
+    hoodFace[3+component]=vertices[second+component]
+    hoodFace[6+component]=vertices[last+component]
+  }
+  let count=cutPanel(hoodFace,hoodCut,9,2,back-.25,1)
+  count=cutPanel(hoodCut,hoodFace,count,2,back+.18,-1)
+  count=cutPanel(hoodFace,hoodCut,count,0,-span,1)
+  count=cutPanel(hoodCut,hoodFace,count,0,span,-1)
+  let ceiling=-Infinity
+  for(let vertex=1;vertex<count;vertex+=3)ceiling=Math.max(ceiling,hoodFace[vertex])
   return ceiling
 }
 
-function hoodHeight(view,body,high,back,steady){
+function blockCeiling(vertices,indices,back,span,begin,end){
+  let ceiling=-Infinity
+  for(let start=begin;start+2<end;start+=3){
+    const first=3*(indices?indices[start]:start),second=indices?3*indices[start+1]:first+3,last=indices?3*indices[start+2]:first+6
+    const top=Math.max(vertices[first+1],vertices[second+1],vertices[last+1])
+    if(top<=ceiling)continue
+    if(Math.min(vertices[first+2],vertices[second+2],vertices[last+2])>back+.18||Math.max(vertices[first+2],vertices[second+2],vertices[last+2])<back-.25)continue
+    if(Math.min(vertices[first],vertices[second],vertices[last])>span||Math.max(vertices[first],vertices[second],vertices[last])< -span)continue
+    const peak=top===vertices[first+1]?first:top===vertices[second+1]?second:last
+    if(Math.abs(vertices[peak])<=span&&vertices[peak+2]>=back-.25&&vertices[peak+2]<=back+.18)ceiling=top
+    else ceiling=Math.max(ceiling,clippedTop(vertices,first,second,last,back,span))
+  }
+  return ceiling
+}
+
+function panelCeiling(geometry,back,span){
+  const {position}=geometry.attributes,{index}=geometry
+  const vertices=position.array,indices=index?.array,count=index?.count??position.count
+  let cache=hoodPanels.get(geometry)
+  if(!cache||cache.back!==back||cache.span!==span||cache.count!==count||cache.position!==position||cache.vertices!==vertices||cache.index!==index||cache.indices!==indices||cache.indexVersion!==index?.version){
+    cache={back,span,count,position,vertices,index,indices,indexVersion:index?.version,blocks:new Float64Array(Math.ceil(count/hoodBlock))}
+    hoodPanels.set(geometry,cache)
+  }else if(cache.version===position.version)return cache.ceiling
+  const {blocks}=cache
+  if(!index&&position.version===cache.version+1&&position.updateRanges?.length){
+    for(const range of position.updateRanges){
+      const begin=Math.floor(range.start/(3*hoodBlock)),end=Math.ceil((range.start+range.count)/(3*hoodBlock))
+      blocks.fill(NaN,begin,end)
+    }
+  }else blocks.fill(NaN)
+  let ceiling=-Infinity
+  for(let block=0;block<blocks.length;block++){
+    if(Number.isNaN(blocks[block]))blocks[block]=blockCeiling(vertices,indices,back,span,block*hoodBlock,Math.min(count,(block+1)*hoodBlock))
+    ceiling=Math.max(ceiling,blocks[block])
+  }
+  cache.version=position.version;cache.ceiling=ceiling
+  return ceiling
+}
+
+function hoodHeight(view,body,high,back,steady,halfHeight){
+  const {near,aspect}=view
+  const heightLimit=Math.max(halfHeight,near*Math.tan(73*Math.PI/360)/(view.zoom??1))
+  const halfWidth=heightLimit*aspect
+  const sway=steady?(high+.15)*.065:0
+  const span=Math.max(.4,Math.ceil((halfWidth+sway)*10)/10)
   let ceiling=-Infinity
   for(const mesh of body.children){
     if(!mesh.isMesh||mesh.isInstancedMesh||!mesh.visible)continue
-    ceiling=Math.max(ceiling,panelCeiling(mesh.geometry,back))
+    ceiling=Math.max(ceiling,panelCeiling(mesh.geometry,back,span))
   }
   if(!Number.isFinite(ceiling))return high
-  const {near,aspect,fov}=view
-  const halfHeight=near*Math.tan(fov*Math.PI/360)/(view.zoom??1)
-  const clearance=ceiling+halfHeight+.025
-  if(!steady)return Math.max(high,clearance)
-  const inverse=(mountInverse??=body.quaternion.clone()).copy(body.quaternion).invert()
+  const travel=steady?.031+.042*(Math.abs(back)+near)+.065*halfWidth:0
+  let stable=high
+  for(let step=0;step<4;step++){
+    const tilt=mountTilt(stable,back)
+    const needed=ceiling+.025+heightLimit*Math.cos(tilt)-near*Math.sin(tilt)+travel
+    if(needed<=stable)break
+    stable=needed
+  }
+  if(!steady)return stable
+  const tilt=mountTilt(stable,back),cosine=Math.cos(tilt),sine=Math.sin(tilt)
   const up=(mountUp??=body.position.clone()).set(0,1,0).applyQuaternion(body.quaternion)
-  const origin=(mountOrigin??=body.position.clone()).set(0,high,back).sub(body.position).applyQuaternion(inverse)
-  const margin=halfHeight*aspect*Math.abs(up.x)+near*Math.abs(up.z)
-  return high+Math.max(0,clearance+margin-origin.y)/Math.max(.5,up.y)
+  const level=stable*up.y+back*up.z-up.dot(body.position)
+  const drop=near*(up.z*cosine-up.y*sine)+halfHeight*(aspect*Math.abs(up.x)+Math.abs(up.y*cosine+up.z*sine))
+  return stable+Math.max(0,ceiling+.025+Math.max(0,drop)-level)/Math.max(.5,up.y)
 }
 
-function roadLift(ground,index,point){
-  const height=ground.surfaceHeight(index,point.x,point.z,NaN)
-  const rise=height-point.y
+function roadLift(ground,index,east,altitude,south){
+  const height=ground.surfaceHeight(index,east,south,NaN)
+  const rise=height-altitude
   return Number.isFinite(height)&&rise<.5?rise+.012:-Infinity
 }
 
-function clearRoad(view,ground,index){
-  const {position,quaternion,near,aspect,fov}=view
-  const halfHeight=near*Math.tan(fov*Math.PI/360)/(view.zoom??1)
+function rowLift(ground,index,position,center,across,divisions,scale=1){
+  const east=position.x+center.x*scale,altitude=position.y+center.y*scale,south=position.z+center.z*scale
+  const step=scale/divisions
+  let lift=-Infinity
+  for(let side=-divisions;side<=divisions;side++){
+    const offset=side*step
+    lift=Math.max(lift,roadLift(ground,index,east+offset*across.x,altitude+offset*across.y,south+offset*across.z))
+  }
+  return lift
+}
+
+function clearRoad(view,ground,index,halfHeight){
+  const {position,quaternion,near,aspect}=view
   const halfWidth=halfHeight*aspect
   const divisions=Math.max(1,Math.min(8,Math.ceil(halfWidth/.035)))
-  const probe=bumperProbe??=position.clone()
-  let lift=roadLift(ground,index,position)
-  for(let side=-divisions;side<=divisions;side++){
-    probe.set(side*halfWidth/divisions,-halfHeight,-near).applyQuaternion(quaternion).add(position)
-    lift=Math.max(lift,roadLift(ground,index,probe))
-  }
+  const across=(bumperSide??=position.clone()).set(halfWidth,0,0).applyQuaternion(quaternion)
+  const center=(bumperCenter??=position.clone()).set(0,-halfHeight,-near).applyQuaternion(quaternion)
+  let lift=roadLift(ground,index,position.x,position.y,position.z)
+  lift=Math.max(lift,rowLift(ground,index,position,center,across,divisions))
   if(lift>-.15){
-    const halfDivisions=Math.ceil(divisions/2)
-    for(let side=-halfDivisions;side<=halfDivisions;side++){
-      probe.set(side*halfWidth/(2*halfDivisions),-halfHeight*.5,-near*.5).applyQuaternion(quaternion).add(position)
-      lift=Math.max(lift,roadLift(ground,index,probe))
+    lift=Math.max(lift,rowLift(ground,index,position,center,across,Math.ceil(divisions/2),.5))
+    const rows=Math.max(1,Math.min(8,Math.ceil(halfHeight/.035)))
+    for(let row=1-rows;row<=rows;row++){
+      center.set(0,row*halfHeight/rows,-near).applyQuaternion(quaternion)
+      lift=Math.max(lift,rowLift(ground,index,position,center,across,divisions))
     }
   }
   position.y+=Math.max(0,lift)
 }
 
 export function mountedCamera(view,root,body,high,back,ground,index,steady=false){
-  const height=ground&&body?.children&&root.visible?hoodHeight(view,body,high,back,steady):high
+  const halfHeight=ground?view.near*Math.tan(view.fov*Math.PI/360)/(view.zoom??1):0
+  const height=ground&&body?.children&&root.visible?hoodHeight(view,body,high,back,steady,halfHeight):high
   view.position.set(0,height,back)
   view.quaternion.copy(root.quaternion)
   if(body&&!steady){
@@ -108,29 +248,39 @@ export function mountedCamera(view,root,body,high,back,ground,index,steady=false
     view.quaternion.multiply(body.quaternion)
   }
   view.position.applyQuaternion(root.quaternion).add(root.position)
-  view.rotateX(Math.atan2(.22-high,32+back))
-  if(ground)clearRoad(view,ground,index)
+  view.rotateX(mountTilt(height,back))
+  if(ground)clearRoad(view,ground,index,halfHeight)
 }
 
 export function fitWheelbase(frame,ground,index,position,yaw,car){
   const forward=Math.sin(yaw),right=Math.cos(yaw)
-  const length=car.base/Math.sqrt(1+frame.forward**2)
-  const front=car.wheels?.[0]?.[0]??car.width*.83,rear=car.wheels?.[1]?.[0]??car.width*.83
+  const grade=frame.forward,bank=frame.right
+  const front=car.wheels?.[0]?.[0]??car.width-(car.type==='F'?.32:.324)
+  const rear=car.wheels?.[1]?.[0]??car.width-(car.type==='F'?.4:.324)
   const height=position.y-.008
   function sample(across,along){
     const east=position.x+right*across+forward*along
     const south=position.z+forward*across-right*along
-    const baseline=height+frame.forward*along+frame.right*across
+    const baseline=height+grade*along+bank*across
     const value=ground.deckHeight(index,east,south,baseline)
     return Math.abs(value-baseline)<.5?value:baseline
   }
-  const leftFront=sample(-front/2,length/2),rightFront=sample(front/2,length/2)
-  const leftRear=sample(-rear/2,-length/2),rightRear=sample(rear/2,-length/2)
-  frame.forward=(rightFront+leftFront-leftRear-rightRear)/(2*length)
-  frame.right=((rightFront-leftFront)/front+(rightRear-leftRear)/rear)*.5
+  for(let pass=0;pass<2;pass++){
+    const pitchCos=1/Math.hypot(1,frame.forward),length=car.base*pitchCos
+    const rollCos=1/Math.hypot(1,frame.right*pitchCos)
+    const stagger=frame.right*frame.forward*pitchCos**2*rollCos
+    const leftFront=sample(-front*rollCos/2,(length+front*stagger)/2)
+    const rightFront=sample(front*rollCos/2,(length-front*stagger)/2)
+    const leftRear=sample(-rear*rollCos/2,(-length+rear*stagger)/2)
+    const rightRear=sample(rear*rollCos/2,(-length-rear*stagger)/2)
+    frame.forward=(rightFront+leftFront-leftRear-rightRear)/(2*length)
+    const cross=((rightFront-leftFront)/front+(rightRear-leftRear)/rear)*.5
+    frame.right=(cross+frame.forward*stagger)/rollCos
+    position.y=(leftFront+rightFront+leftRear+rightRear)*.25+.008
+    if(Math.abs(frame.forward-grade)+Math.abs(frame.right-bank)<1e-8)break
+  }
   frame.pitch=Math.atan(frame.forward)
   frame.roll=Math.atan2(frame.right,Math.sqrt(1+frame.forward**2))
-  position.y=(leftFront+rightFront+leftRear+rightRear)*.25+.008
   return frame
 }
 

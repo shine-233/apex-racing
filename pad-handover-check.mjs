@@ -164,6 +164,57 @@ try{
   pinned.buttons[7].value=0;readPinned();pinned.buttons[7].value=0.8
   assert.equal(readPinned().throttle,0.8)
   console.log('A pinned device rejects a different same-name layout on another port and reconnects after moving ports')
+
+  pinned.hapticActuators=[{async pulse(strength,duration){logs.push(['backup',strength,duration]);return true}}]
+  const impact={speed:0,wheels:[],impact:1}
+  logs.length=0
+  session.feedback(impact)
+  assert.equal(logs[0][1],'dual-rumble')
+  session.keys.clearForPause()
+  assert.deepEqual(logs[1],['pinned','reset'])
+  nodes.dialog.open=true
+  nodes.dialog.open=false
+  pinned.vibrationActuator.finish('not-supported');await tick()
+  now+=16;session.feedback(impact)
+  assert.equal(logs.length,2,'a pause between frames must discard the pending request and its fallback')
+  impact.impact=0;now+=16;session.feedback(impact)
+  impact.impact=1;now+=16;session.feedback(impact)
+  assert.deepEqual(logs.slice(2),[logs[0]])
+  pinned.vibrationActuator.finish('complete');await tick()
+  console.log('Pausing between polls stops a pending impact and only a new collision restarts vibration')
+
+  pinned.hapticActuators=[]
+  for(const type of ['dual-rumble','trigger-rumble','pulse'])for(const reset of ['absent','refused','late']){
+    const sent=[]
+    let releaseStop
+    const motor={effects:[type]}
+    const request=command=>{
+      sent.push(command)
+      if(command.duration)return new Promise(resolve=>{motor.finish=resolve})
+      return Promise.resolve(type==='pulse'?true:'complete')
+    }
+    if(type==='pulse')motor.pulse=(strength,duration)=>request({strength,duration})
+    else motor.playEffect=(effect,settings)=>request({effect,...settings})
+    if(reset==='refused')motor.reset=async()=>false
+    if(reset==='late')motor.reset=()=>new Promise(resolve=>{releaseStop=resolve})
+    pinned.vibrationActuator=motor
+    readPinned();session.feedback({...impact})
+    assert(sent[0].duration>0)
+    const finishFirst=motor.finish
+    session.keys.clearForPause();await tick()
+    if(reset==='late'){
+      readPinned();session.feedback({...impact})
+      assert(sent[1].duration>0)
+      releaseStop(false);await tick()
+      motor.finish(type==='pulse'?true:'complete')
+    }else{
+      const stopped=type==='pulse'?{strength:0,duration:0}:{effect:type,duration:0,strongMagnitude:0,weakMagnitude:0,leftTrigger:0,rightTrigger:0,startDelay:0}
+      assert.deepEqual(sent[1],stopped)
+    }
+    finishFirst(type==='pulse'?false:'not-supported');await tick()
+    assert.equal(sent.length,2,`${type} ${reset} sent an obsolete motor command`)
+  }
+  console.log('Pausing stops all three motor APIs without reset support and delayed reset failures preserve new requests')
 }finally{
   for(const [name,descriptor] of originals){
     if(descriptor)Object.defineProperty(globalThis,name,descriptor)

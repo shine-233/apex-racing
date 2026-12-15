@@ -95,6 +95,7 @@ export function gt3({parent,car,paint,black,glass,silver,red,white,radius=0.353,
       indices.push(prev-1,prev,index,index,index-1,prev-1)
     }
     const geometry=new T.BufferGeometry()
+    geometry.userData.gridColumns=wide+1
     geometry.setAttribute('position',new T.BufferAttribute(vertices,3));geometry.setIndex(indices);geometry.computeVertexNormals()
     return make(geometry,material)
   }

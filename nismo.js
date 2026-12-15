@@ -50,7 +50,7 @@ export function nismo(config){
     marking(grid,crimson,'O',(along,ratio)=>upper(0.091-0.021*along,0.733-0.123*ratio,0.011))
     const frontPlate=(along,ratio)=>face(-1,(0.5-along)*0.519,0.363+0.118*ratio,0.024)
     grid(black,26,12,frontPlate);border(grate,0.004,frontPlate)
-    marking(grid,white,'GT-R',(along,ratio)=>face(-1,(0.5-along)*0.23,0.449-0.056*ratio,0.029))
+    marking(grid,kit.plateInk(),'GT-R',(along,ratio)=>face(-1,(0.5-along)*0.23,0.449-0.056*ratio,0.029))
     for(const side of [-1,1])oval(silver,face(-1,side*0.227,0.421,0.026),[0.006,0.006,0.003])
     oval(carbon,roof(1,0.732,0,0.012),[0.031,0.021,0.053])
   }
@@ -160,8 +160,7 @@ export function nismo(config){
   }
   trim(red,0.009,along=>face(1,(along-0.5)*0.246,0.154,0.022),27)
   const surround=(along,ratio)=>face(1,(along-0.5)*0.551,0.482+0.132*ratio,0.014)
-  grid(black,26,8,surround);border(carbon,0.007,surround)
-  kit.showPlate(surround)
+  kit.showPlate(surround,carbon,0.007)
   if(!low){
     marking(grid,silver,'GT',(along,ratio)=>face(1,0.319+0.097*along,0.771-0.034*ratio,0.016),1.232)
     marking(grid,crimson,'R',(along,ratio)=>face(1,0.336+0.066*along,0.727-0.044*ratio,0.017),1.431)

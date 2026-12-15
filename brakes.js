@@ -1,6 +1,28 @@
 import {clamp} from './catalog.js'
 
 export const rallyDiscs={40:[370,330],41:[368,310],42:[310,290],43:[355,313]}
+export const classicDiscs={
+  12:{disc:[300,300],thick:[25,24]},13:{disc:[298,291],thick:[26,24]},
+  14:{disc:[295,280],thick:[24,22]}
+}
+export const gtDiscs={
+  15:{disc:[390,370],thick:[35.7,32.1]},16:{disc:[390,360],thick:[36,32]},
+  17:{disc:[390,370],thick:[36,32]},18:{disc:[390,332],thick:[36,32]},
+  19:{disc:[380,355],thick:[36,32]},20:{disc:[390,355],thick:[36,32]},
+  21:{disc:[390,360],thick:[36,32]},22:{disc:[390,370],thick:[36,32]}
+}
+const classicReference={disc:[300,300],thick:[25,24]}
+const gtReference={disc:[390,370],thick:[36,32]}
+export const hyperDiscs={
+  25:{disc:[391,391],thick:[35,29]},26:{disc:[410,395],thick:[38,32]},
+  27:{disc:[420,400],thick:[44,33]},30:{disc:[380,380],thick:[34,34]}
+}
+const hyperReference={disc:[400,390],thick:[36,32]}
+export const historicDiscs={
+  3:{disc:[275,265],thick:[25,24]},5:{disc:[265,255],thick:[24,23]},
+  11:{disc:[355,345],thick:[36,32]}
+}
+const carbonReference={disc:[355,345],thick:[36,32]}
 
 const rotor={
   carbon:{material:'carbon',capacity:3260,fade:856,range:246,loss:0.294,cooling:2.43},
@@ -12,9 +34,19 @@ const rotor={
 }
 
 export function brakeSystem(car){
+  const classic=classicDiscs[car.id],hyper=hyperDiscs[car.id],historic=historicDiscs[car.id]
+  const hardware=classic??hyper??historic??gtDiscs[car.id]
+  if(hardware){
+    const vintage=classic||car.id===5
+    const {disc,thick}=hardware,base=vintage?classicReference:historic?carbonReference:hyper?hyperReference:gtReference
+    const material=vintage?rotor.vintage:historic?rotor.carbon:hyper?rotor.ceramic:rotor.ironRace
+    const frontScale=(disc[0]/base.disc[0])**2,rearScale=(disc[1]/base.disc[1])**2
+    const frontVolume=frontScale*thick[0]/base.thick[0],rearVolume=rearScale*thick[1]/base.thick[1]
+    return {...material,discs:disc,thickness:thick,frontScale,rearScale,frontVolume,rearVolume}
+  }
   const discs=rallyDiscs[car.id]
   if(discs)return {...rotor.ironRace,discs,frontScale:(discs[0]/370)**2,rearScale:(discs[1]/330)**2}
-  if(car.type==='C'||car.id===5)return rotor.vintage
+  if(car.type==='C')return rotor.vintage
   if('FP'.includes(car.type))return rotor.carbon
   if('GR'.includes(car.type)||car.id===60||car.id===61)return rotor.ironRace
   if(car.type==='H'||[33,34,36,44,45,46,47,48,52,53,54].includes(car.id))return rotor.ceramic
@@ -41,7 +73,8 @@ export function brakingEfficiency(system,wheels){
 export function brakeCooling(sim,dt,wheel,spray=0){
   const {brakes,roadTemperature}=sim.setup
   const area=brakes.discs?(wheel.front?brakes.frontScale:brakes.rearScale):1
-  const rotorSize=area*(wheel.front?1.09:0.88)
+  const volume=(wheel.front?brakes.frontVolume:brakes.rearVolume)??area
+  const rotorSize=volume*(wheel.front?1.09:0.88)
   const heat=wheel.brakeHeat*0.75
   const deposit=wheel.brakeHeat/(brakes.material==='ceramic'?8.8e6:brakes.material==='carbon'?5.7e6:4.2e6)
   const rinse=sim.settings.wet?clamp(wheel.load/wheel.staticLoad)*clamp(wheel.water/1.2)*wheel.rollingSpeed/580:0

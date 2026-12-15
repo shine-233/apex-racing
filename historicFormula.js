@@ -653,7 +653,7 @@ function sidePods({profile,groundEffect,tools,shell,accent,low,silver}){
     }
     grid(shell,103,24,(along,ratio)=>surface(mix(lead,trail,along),ratio))
     grid(shell,103,18,(along,ratio)=>sidewall(mix(lead,trail,along),ratio))
-    grid(carbon,104,27,(along,ratio)=>bottom(mix(lead,trail,along),ratio))
+    grid(carbon,104,27,(along,ratio)=>bottom(mix(lead,trail,along),ratio)).name='pod-floor'
     grid(carbon,71,8,(along,ratio)=>{
       const depth=mix(lead,trail,along)
       return blend(surface(depth,0),bottom(depth,0),ratio)

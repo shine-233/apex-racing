@@ -1,7 +1,7 @@
-import {Group,Mesh,MeshBasicMaterial,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,ShaderLib,Vector3,Color,Triangle} from 'three'
+import {Group,Mesh,MeshBasicMaterial,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,ShaderLib,Vector3,Color,Triangle,Euler,Quaternion} from 'three'
 import {deformation} from './crumple.js'
 import {vehicleFinish,finishMoisture,wetFinish,updateWetFinish} from './vehicle-finish.js'
-import {sampleKerb,shelter} from './weather-cover.js'
+import {coveredSection,kerbPeak,sampleKerb,shelter} from './weather-cover.js'
 import {gt3} from './gt3.js'
 import {nismo} from './nismo.js'
 import {collisionComposite,panelComposite} from './scrape.js'
@@ -24,6 +24,116 @@ export function triangleCross(positions,index,edge,cross){
   edge.set(positions[index+3]-positions[index],positions[index+4]-positions[index+1],positions[index+5]-positions[index+2])
   cross.set(positions[index+6]-positions[index],positions[index+7]-positions[index+1],positions[index+8]-positions[index+2])
   return cross.crossVectors(edge,cross)
+}
+
+export function checkMirrorDamage(body,car,damage,low){
+  const parts=[]
+  for(const {geometry} of body.children)for(const part of geometry?.userData.mirrorParts??[]){
+    const start=part.offset*3,end=start+part.count*3
+    const positions=geometry.attributes.position.array.subarray(start,end)
+    const normals=geometry.attributes.normal.array.subarray(start,end)
+    parts.push({positions,normals,reference:positions.slice(),original:normals.slice(),side:Math.sign(positions[0]),flex:part.flex,trim:part.trim})
+  }
+  if(!parts.length)return 0
+  const edge=new Vector3(),cross=new Vector3()
+  function facing(positions){
+    const normal=new Vector3()
+    for(let index=0;index<positions.length;index+=9)normal.add(triangleCross(positions,index,edge,cross))
+    if(normal.z<0)normal.negate()
+    return normal.normalize()
+  }
+  for(const side of [-1,1]){
+    const assembly=parts.filter(part=>part.side===side)
+    const panes=assembly.filter(part=>!part.flex&&!part.trim),pane=panes[0]
+    if(panes.length!==1||assembly.filter(part=>part.flex).length!==1)throw Error(car.name+' missing mirror insert or seal')
+    const origin=new Vector3().fromArray(pane.reference),frame=new Quaternion().setFromUnitVectors(new Vector3(0,0,1),facing(pane.reference))
+    const face=side<0?'left':'right'
+    let layer,released=0
+    for(const total of [.23,.234,.52,.81]){
+      damage.dent({total,[face]:total})
+      const ratio=(total-.23)/.58,scale=ratio*ratio*(3-2*ratio)
+      const cracks=body.children.filter(mesh=>mesh.name==='exterior-mirror-fracture')
+      if(low||total<=.23){
+        if(cracks.length)throw Error(car.name+' unnecessary mirror fracture')
+      }else{
+        const mesh=cracks[0]
+        if(cracks.length!==1||mesh.userData.side!==side||layer&&mesh!==layer)throw Error(car.name+' missing or duplicated mirror fracture')
+        if(!layer){
+          layer=mesh
+          for(const resource of [mesh.geometry,mesh.material,mesh.material.map])resource.addEventListener('dispose',()=>released++)
+        }
+        const {position,normal,uv}=mesh.geometry.attributes
+        if(position.array.byteOffset!==pane.positions.byteOffset||position.array.buffer!==pane.positions.buffer||position.count!==pane.positions.length/3)throw Error(car.name+' detached mirror fracture')
+        if(normal.array.byteOffset!==pane.normals.byteOffset||normal.array.buffer!==pane.normals.buffer||normal.count!==position.count)throw Error(car.name+' detached mirror fracture normals')
+        if(uv.count!==position.count||uv.array.some(value=>!(value>0&&value<1))||uv.getX(0)!==.5||uv.getY(0)!==.5)throw Error(car.name+' invalid mirror fracture mapping')
+        if(Math.abs(mesh.material.opacity-Math.sqrt(scale))>1e-6)throw Error(car.name+' incorrect mirror fracture opacity')
+      }
+      for(const {positions,reference,normals,original,side:direction,flex,trim} of parts){
+        if(direction!==side||total<=.23){
+          if(positions.some((value,index)=>value!==reference[index]||normals[index]!==original[index]))throw Error(car.name+' deflected an intact mirror '+direction)
+          continue
+        }
+        if(flex){
+          if(!flex.includes(0)||!flex.includes(1)||flex.some(value=>!(value>=0&&value<=1)))throw Error(car.name+' invalid mirror seal weights')
+          if(positions.some((value,index)=>!flex[Math.floor(index/3)]&&value!==reference[index]))throw Error(car.name+' detached mirror seal')
+        }else if(trim){
+          const rotation=new Euler(.023*scale,-side*.047*scale,0,'YXZ'),local=frame.clone().invert()
+          for(let index=0;index<positions.length;index+=3){
+            edge.fromArray(reference,index).sub(origin).applyQuaternion(local).applyEuler(rotation).applyQuaternion(frame).add(origin)
+            if(edge.distanceTo(cross.fromArray(positions,index))>1e-6)throw Error(car.name+' detached mirror trim')
+          }
+        }else{
+          const rest=facing(reference),tilted=facing(positions)
+          const error=Math.abs(rest.angleTo(tilted)-Math.acos(Math.cos(.023*scale)*Math.cos(.047*scale)))
+          if(!(error<.00001&&side*(tilted.x-rest.x)<0&&tilted.y<rest.y))throw Error(car.name+' incorrect mirror tilt '+face+' '+total+' error '+error)
+          const samples=new Map()
+          for(let index=0;index<positions.length;index+=3){
+            const key=reference.subarray(index,index+3).join()+':'+original.subarray(index,index+3).join()
+            const first=samples.get(key)
+            if(first===undefined)samples.set(key,index)
+            else if(normals[index]!==normals[first]||normals[index+1]!==normals[first+1]||normals[index+2]!==normals[first+2])throw Error(car.name+' split reflection normal on mirror surface')
+          }
+        }
+      }
+    }
+    damage.restore()
+    if(layer&&(released!==3||layer.parent))throw Error(car.name+' retained damaged mirror resources')
+    for(const {positions,normals,reference,original} of parts){
+      if(positions.some((value,index)=>value!==reference[index]||normals[index]!==original[index]))throw Error(car.name+' mirror repair failed')
+    }
+    const impact=(serial,forward)=>({[face]:1,total:1,contact:{serial,forward,right:side*car.width/2,sideShock:side*.81}})
+    const remote=impact(1,-car.length*.5),direct=impact(2,-origin.z)
+    Object.assign(direct.contact,{slideForward:14,paintRise:.06})
+    damage.dent(remote)
+    if(!(remote.mirrorHits[side]<.23)||pane.positions.some((value,index)=>value!==pane.reference[index]))throw Error(car.name+' rear scrape broke mirror')
+    damage.dent(direct)
+    const deflection=direct.mirrorHits[side],moved=pane.positions.slice()
+    if(!(deflection>=.81)||direct.mirrorHits[-side]||moved.every((value,index)=>value===pane.reference[index]))throw Error(car.name+' missed strike on mirror mount')
+    const pattern=direct.mirrorHits.pattern[side]
+    if(!(pattern.up>0&&pattern.angle*side>0&&pattern.east*side>.25))throw Error(car.name+' mirror impact direction lost')
+    if(!low&&body.getObjectByName('exterior-mirror-fracture').material.map.userData.pattern!==pattern)throw Error(car.name+' inconsistent inside and outside mirror pattern')
+    damage.dent(direct)
+    if(direct.mirrorHits[side]!==deflection)throw Error(car.name+' duplicate mirror strike')
+    const repeated=impact(3,-origin.z+.25)
+    repeated.contact.slideForward=-18
+    damage.dent(repeated)
+    if(repeated.mirrorHits.pattern[side]!==pattern)throw Error(car.name+' repeated strike moved mirror fracture')
+    damage.restore()
+    if(remote.mirrorHits||direct.mirrorHits)throw Error(car.name+' retained mirror impact projection')
+    const replay={...direct,priorContacts:[remote]}
+    damage.dent(replay)
+    if(replay.mirrorHits[side]!==deflection||moved.some((value,index)=>value!==pane.positions[index]))throw Error(car.name+' missed grouped mirror impact')
+    if(replay.mirrorHits.pattern[side].seed!==pattern.seed)throw Error(car.name+' inconsistent mirror fracture replay')
+    damage.restore()
+    if(car.type==='F'){
+      const wheel=impact(1,-origin.z)
+      wheel.contact.tyreFirst=true
+      damage.dent(wheel)
+      if(Math.abs(wheel.mirrorHits[side]-.44*.81)>1e-8)throw Error(car.name+' wheel strike transmitted incorrect mirror load')
+      damage.restore()
+    }
+  }
+  return 2
 }
 
 export function checkJoints(body,car,damage){
@@ -492,9 +602,15 @@ function panelRebound(car){
     rear.rimStrikePeak=0
   }
   sim.clock=1;sim.resetSerial++
+  front.curbPeak=.2
+  sampleKerb(front,sim.clock)
   front.curbPeak=.91
+  if(kerbPeak(front,sim.clock)!==.91)throw Error('A cached kerb peak hid a stronger impact')
+  sampleKerb(front,sim.clock)
+  front.curbPeak=.16
   sampleKerb(front,sim.clock)
   front.curbPeak=0
+  if(kerbPeak(front,sim.clock)!==.91)throw Error('Repeated sampling lost the strongest impact')
   rear.rimSoundClock=sim.clock;rear.rimSoundPeak=.94
   rig.dent(damage,sim)
   if(!motion.x||!motion.w||!motion.y||!motion.z)throw Error('Panel missed a frame peak already read by feedback')
@@ -504,7 +620,7 @@ function panelRebound(car){
   if(position.version!==versions[0]||normal.version!==versions[1])throw Error('Panel motion reuploaded body geometry')
   rig.restore()
   if(motion.lengthSq())throw Error('Repaired panel retained vibration')
-  const first={front:.58,rear:0,left:0,right:0,total:.58,contact:{clock:1,serial:1,speed:13,forward:-depth,right:0}}
+  const first={front:.58,total:.58,contact:{clock:1,serial:1,speed:13,forward:-depth,right:0}}
   const second={...first,right:.64,total:.86,contact:{clock:1.01,serial:2,speed:10,forward:0,right:car.width*.5}}
   const grouped={...second,priorContacts:[first]}
   sim.speed=0
@@ -1135,11 +1251,13 @@ function lampSpray(car){
     spray.fill(0)
     sim.path.track={id:'JP',length:5807}
     sim.road={yaw:0}
+    const [station,depth,turn]=coveredSection(sim.path.track,2610)
+    const entrance=station-depth*.5/Math.cos(turn)
     for(const yaw of [0,Math.PI]){
       sim.yaw=yaw
       let first
       for(const lap of [0,1]){
-        sim.progress=2590+lap*sim.path.track.length
+        sim.progress=entrance-front*Math.cos(yaw)+lap*sim.path.track.length
         sim.settings.wet=true;sim.clock+=.5;damage.dent(state,sim)
         if((nose.x-nose.y)*Math.cos(yaw)<=0)throw Error('Diagonal bridge shadow ignored headlamp orientation')
         if(first&&first.some((amount,index)=>Math.abs(amount-nose.getComponent(index))>1e-6))throw Error('Diagonal bridge shadow changed across laps')
@@ -1149,7 +1267,7 @@ function lampSpray(car){
     }
     damage.restore()
     state.contact={right:-.57,forward:front,paintRise:.032}
-    sim.settings.wet=true;sim.yaw=.35;sim.progress=2590;sim.clock+=.5
+    sim.settings.wet=true;sim.yaw=.35;sim.progress=entrance-front*(Math.cos(sim.yaw)-Math.sin(sim.yaw)*Math.tan(turn));sim.clock+=.5
     damage.dent(state,sim)
     const lens=covered?cover:head
     const shader={uniforms:{},vertexShader:'',fragmentShader:''}
@@ -1209,6 +1327,20 @@ function lampSpray(car){
       const forward=end?-front:front,right=.65*side
       const corner=end+(side>0?1:0),corners=[0,0,0,0]
       corners[corner]=.97
+      const contact={clock:sim.clock,forward,right,speed:13,serial:1}
+      const impact={total:.69,front:end?0:.69,rear:end?.69:0,corners,contact}
+      damage.dent(impact,sim)
+      const lamp=end?tail:head,tilt=lamp.userData.beamTilt,rest=tilt.clone()
+      const version=body.children[0].geometry.attributes.position.version
+      sim.clock+=.023
+      damage.dent(impact,sim)
+      const moving=side>0?2:0,fixed=2-moving
+      if([0,1].every(axis=>tilt.getComponent(moving+axis)===rest.getComponent(moving+axis)))throw Error('Damaged lens ignored collision rebound')
+      if([0,1].some(axis=>tilt.getComponent(fixed+axis)!==rest.getComponent(fixed+axis)))throw Error('Intact lens shook with opposite corner')
+      sim.clock+=.45
+      damage.dent(impact,sim)
+      if(!tilt.equals(rest)||version!==body.children[0].geometry.attributes.position.version)throw Error('Collision rebound left a permanent lamp shift')
+      damage.restore()
       const fracture=(id,pitch,roll)=>{
         const pose={pitch,roll,side:1,wallStation:520}
         const contact={wall:true,pose,speed:12,right,forward,slideForward:-12,slideRight:0,normalForward:1,normalRight:0}
@@ -1339,8 +1471,11 @@ function fineContacts(car){
     const shader={uniforms:{},vertexShader:'',fragmentShader:''}
     material.onBeforeCompile(shader)
     const {secondaryDamage,secondaryCenters,panelCenters}=shader.uniforms,version=position.version
+    const previous=position.array.slice()
     dent(.404,-side)
-    if(position.version!==version)throw Error('Sub-percent impact uploaded unchanged geometry')
+    if(position.version!==version+1||!position.array.some((value,index)=>value!==previous[index]))throw Error('Sub-percent impact missed the second contact location')
+    dent(.404,-side)
+    if(position.version!==version+1)throw Error('Repeated sub-percent impact uploaded unchanged geometry')
     dent(.407,side)
     if(Math.abs(secondaryDamage.value.x-.003)>1e-8||Math.abs(secondaryCenters.value.x+edge*side)>1e-8||Math.abs(panelCenters.value.x-edge*side)>1e-8)throw Error('Sub-percent impact reassigned to later contact')
     damage.restore()
@@ -1514,8 +1649,8 @@ function barrierHeight(car){
   const body=new Group(),material=new MeshPhysicalMaterial(),east=car.width*.5
   const geometry=surface(body,material,[east,.32,0,east,.35,.02,east,.31,.05])
   const damage=deformation(body,car)
-  for(const [id,level] of [['CA',.469],['JP',.442]])for(const side of [-1,1])for(const forward of [-.87,.87]){
-    const driver={heave:.019,roll:.02,pitch:-.017}
+  for(const [id,level] of [['CA',.469],['JP',.442]])for(const side of [-1,1])for(const forward of [-.87,.87])for(const pitch of [-.017,.105]){
+    const driver={heave:.019,roll:.02,pitch}
     const pose={...driver,wallStation:840,side}
     const contact={wall:true,right:side*east,forward,pose,speed:9,slideForward:18,slideRight:-9,normalForward:0,normalRight:side}
     const sim={clock:0,path:{track:{id,length:5807},step:1},settings:{damage:true},heave:-.036,roll:-.021,pitch:.012}
@@ -1524,11 +1659,14 @@ function barrierHeight(car){
     material.onBeforeCompile(shader)
     const belt=shader.uniforms.panelSize.value.z
     const height=shader.uniforms.panelRise.value[side>0?'w':'z']+belt*.54
-    const world=height+.008+driver.heave+driver.roll*contact.right+driver.pitch*forward
-    if(Math.abs(world-level)>1e-6)throw Error('Incorrect barrier dent height on '+id)
+    const world=new Vector3(contact.right,height,-forward).applyEuler(new Euler(driver.pitch,0,driver.roll)).y+.008+driver.heave
+    if(height<belt-1e-6&&Math.abs(world-level)>1e-6)throw Error('Incorrect barrier dent height on '+id)
     const face=side>0?3:2
     const rub=shader.uniforms.wallScrapes.value[face],rise=shader.uniforms.wallRise.value[face]
-    if(Math.abs(height+rise-rub.w*forward-level)>1e-6)throw Error('Wall scrape moved with post-impact suspension rebound')
+    if(Math.abs(rub.w)>.09)throw Error('Wall scrape exceeded orientation limit')
+    const impactHeight=level-rise+rub.w*forward
+    const projected=new Vector3(contact.right,impactHeight,-forward).applyEuler(new Euler(driver.pitch,0,driver.roll)).y+.008+driver.heave
+    if(Math.abs(projected-level)>1e-6||Math.abs(Math.min(impactHeight,belt)-height)>1e-6)throw Error('Wall scrape moved with post-impact suspension rebound')
     damage.restore()
   }
   geometry.dispose();material.dispose()

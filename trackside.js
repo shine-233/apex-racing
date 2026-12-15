@@ -3755,6 +3755,21 @@ export function trackside(scene,path,settings,boards){
     }
     return 1/Math.max(.42,alignment)
   }
+  function angledStack(station,side,offset){
+    const place=position(station*step,side,-wallInset*offset)
+    const flank=shift=>{
+      const index=station+shift
+      const adjacent=position(index*step,side,-wallInset*tireOffset(index,side))
+      const east=(adjacent.east-place.east)*shift,south=(adjacent.south-place.south)*shift
+      const length=Math.hypot(east,south)
+      return {east:-side*south/length,south:side*east/length}
+    }
+    const before=flank(-1),after=flank(1)
+    const depth=.278/(1+before.east*after.east+before.south*after.south)
+    place.east+=depth*(before.east+after.east)
+    place.south+=depth*(before.south+after.south)
+    return place
+  }
   const eifelProtection=track.id==='DE2'?new Set(['Schwedenkreuz','Aremberg','Adenauer Forst','Wehrseifen','Breidscheid','Bergwerk','Brünnchen','Pflanzgarten I','Hohenrain']):null
   for(const point of points){point.wallInsetLeft=railInset(point,-1);point.wallInsetRight=railInset(point,1)}
   for(const [index,mark] of turns.entries()){
@@ -3773,10 +3788,12 @@ export function trackside(scene,path,settings,boards){
       if(blocked.has(key)||tunnel(station*step))continue
       blocked.add(key)
       const firstOffset=tireOffset(station,side),lastOffset=tireOffset(station+1,side)
-      const from=position(station*step,side,-.572*firstOffset),to=position((station+1)*step,side,-.572*lastOffset)
+      const angled=glen&&(mark.turn===1||mark.turn===5||mark.turn===8||mark.turn===9)
+      const from=angled?angledStack(station,side,firstOffset):position(station*step,side,-.572*firstOffset)
+      const to=angled?angledStack(station+1,side,lastOffset):position((station+1)*step,side,-.572*lastOffset)
       if(!glen&&(railInset(from.row,side)||railInset(to.row,side)))continue
       const across=to.east-from.east,along=to.south-from.south,span=Math.hypot(across,along)
-      if(span<1.33||span>(glen&&mark.turn===8?11.8:glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>0.63)continue
+      if(span<1.33||span>(angled?11.8:glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>0.63)continue
       const rubber=glen||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
       const units=Math.round(span/(rubber?0.681:1.374)),width=span/units
       const angle=-Math.atan2(across,-along)+from.row.yaw-side*Math.PI/2

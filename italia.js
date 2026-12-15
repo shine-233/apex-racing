@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {aperture,coachTools,marking,ovalMirror,sillTray,steel,windscreenArms,roadHandle,roadScreen,roadWindow} from './coachkit.js'
+import {aperture,coachTools,marking,ovalMirror,sillTray,steel,windscreenArms,roadHandle,roadScreen,roadWindow,coveredProjector} from './coachkit.js'
 
 const mix=(start,finish,amount)=>start+(finish-start)*amount
 const clamp=value=>Math.max(0,Math.min(1,value))
@@ -290,33 +290,33 @@ export function italia({parent,car,paint,black,glass,silver,red,white,low}){
       const width=(0.069*hump((along-0.226)/0.232)+0.048)*(0.169+0.831*Math.sqrt(1-(1-along)**11))
       return top(side,depth,center+(2*ratio-1)*width,0.006+rise)
     }
-    loft(lamp,51,18,pod)
+    loft(lamp,60,24,pod).name='covered-head-bed'
     tools.border(black,0.0042,pod,42,9)
-    const core=pod(0.251,0.498,0.033)
+    const dome=(along,ratio)=>(.031+.066*hump((along-.231)*7))*wave(along)**.357*wave(ratio)**.438
     const projector=(angle,reach,rise=0)=>{
       const east=reach*Math.cos(around(angle)),up=reach*Math.sin(around(angle))
-      return [core[0]+side*0.052*east,core[1]+0.047*up+0.401*rise,core[2]+0.032*up-0.916*rise]
+      const along=.245+.079*up,across=.479+.271*east-.052*up
+      return pod(along,across,.394*dome(along,across)+.011*up+rise)
     }
-    const tub=(angle,reach)=>{
-      const east=Math.cos(around(angle)),up=Math.sin(around(angle))
-      return blend(projector(angle,1),pod(0.236+0.119*up,0.498+0.419*east,0.007),reach)
-    }
-    loft(silver,46,8,tub)
-    tools.headlamp(projector,white)
+    coveredProjector(parent,tools,silver,white,projector,.061)
     strip(silver,amount=>pod(mix(0.168,0.976,amount),0.861,0.009),0.003,25)
     const duct=(along,ratio)=>top(side,mix(-2.317,-2.081,along),0.466+0.204*along+0.089*along*ratio,0.004)
     loft(meshwork,24,6,duct)
     for(let diode=0;diode<7;diode++){
-      const center=0.377+diode*0.09
-      const vane=(along,ratio,rise=0)=>pod(center+0.069*(ratio-0.5)+0.041*along,mix(0.109,0.913,along),0.005+0.004*wave(ratio)+rise)
+      const center=0.377+diode*0.081
+      const vane=(along,ratio,rise=0)=>{
+        const run=center+0.059*(ratio-.5)+.034*along,across=mix(.141,.879,along)
+        const lift=Math.min(.009,.364*dome(run,across))*(.613+.387*wave(ratio))
+        return pod(run,across,lift+rise)
+      }
       loft(silver,11,7,vane)
       for(const cell of [0.281,0.53,0.84]){
         const point=vane(cell,0.469)
         ellipsoid(lamp,point,[0.009,0.002,0.011])
-        ellipsoid(white,vane(cell,0.469,0.003),[0.006,0.002,0.007])
+        ellipsoid(white,vane(cell,0.469,0.003),[0.006,0.002,0.007]).name='covered-daylight'
       }
     }
-    loft(clear,43,16,(along,ratio)=>pod(along,ratio,(0.018+0.061*hump((along-0.218)*8))*wave(along)**0.391*wave(ratio)**0.641))
+    loft(clear,60,24,(along,ratio)=>pod(along,ratio,dome(along,ratio))).name='covered-head-cover'
     const slot=(along,across)=>top(side,mix(-1.958,-1.511,along),0.925+0.028*along+0.036*wave(along)*across,0.004)
     loft(cavity,22,5,slot)
     if(!low){

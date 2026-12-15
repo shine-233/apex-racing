@@ -331,7 +331,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
   const fittings=material.userData.fittings,witness=tread.userData.witness
   const carbonCover=material.name==='wheel-cover'
   if(witness)material.userData.witness=witness
-  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v3':fittings?'wheel-fittings-v5':'wheel-finish-v14'
+  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v4':fittings?'wheel-fittings-v6':'wheel-finish-v14'
   material.onBeforeRender=(renderer,scene,camera,geometry,mesh)=>{
     if(disc.userData.caliperShade)disc.onBeforeRender(renderer,scene,camera,geometry,mesh)
   }
@@ -395,7 +395,10 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
         float exposed=smoothstep(0.62,0.98,abs(alloySample.z));
         float cut=exposed*mix(wheelFinish.z*0.8,1.,lipFinish);
         ${fittings?`float weave=0.;
-        if(fittingType>6.5){
+        if(fittingType>8.5){
+          cut=0.;
+          diffuseColor.rgb=vec3(0.982,0.203,0.005);
+        }else if(fittingType>6.5&&fittingType<7.5){
           cut=0.;
           diffuseColor.rgb=vec3(0.946,0.583,0.009);
         }else if(fittingType>4.5){
@@ -404,7 +407,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
           float detail=1.-smoothstep(0.0002,0.00115,length(fwidth(alloySample.xy)));
           vec2 yarn=cos(fabric*3.141593);
           weave=detail*(1.-smoothstep(0.,0.026,spokeSweep))*yarn.x*yarn.y;
-          diffuseColor.rgb=vec3(0.016,0.019,0.023)*(1.+0.34*weave);
+          diffuseColor.rgb=(fittingType>7.5?vec3(0.047,0.052,0.057):vec3(0.016,0.019,0.023))*(1.+0.34*weave);
         }else if(fittingType>0.5){
           cut=0.;
           diffuseColor.rgb=fittingType<1.5?vec3(0.005,0.006,0.008):fittingType<2.5?vec3(0.429,0.491,0.552):fittingType<3.5?vec3(0.256,0.275,0.295):vec3(0.371,0.337,0.275);
@@ -454,7 +457,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
           scrape=clamp(abrasion*scrapeArc*scrapeFace*outerLip*smoothstep(0.,0.25,rimDamage),0.,1.);
           ${fittings?'if(fittingType>0.5&&fittingType<1.5)scrape=0.;':''}
           vec3 substrate=vec3(0.55,0.52,0.47);
-          ${fittings?'if(fittingType>4.5&&fittingType<6.5)substrate=vec3(0.082,0.087,0.094)*(1.-0.43*weave);':''}
+          ${fittings?'if((fittingType>4.5&&fittingType<6.5)||(fittingType>7.5&&fittingType<8.5))substrate=vec3(0.082,0.087,0.094)*(1.-0.43*weave);':''}
           diffuseColor.rgb=mix(diffuseColor.rgb,substrate,scrape);
         }
         float rimMud=0.;
@@ -1323,7 +1326,7 @@ export function wheelSurface(pivot,tread,rotor,damage){
     tread.roughness=roughness-0.36*moisture+0.064*wear
     tread.bumpScale=relief*(1-0.23*moisture+0.31*wear)*(1-0.75*blur)
     tread.color.setScalar(1-0.19*moisture+0.25*wear)
-    if(!rotor)return
+    if(!rotor||pivot.userData.brakeFit?.drum)return
     const temperature=state?.brakeTemp??0
     const heating=rotor.userData.heating
     if(heating){

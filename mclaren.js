@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking,roadWindow} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,engineBank,marking,roadWindow,honeycomb,lampHousing,hingedWing,coveredProjector} from './coachkit.js'
 
 const body=[
   [-2.138,0.741,0.377,0.414,0.043],[-2.052,0.795,0.443,0.516,0.058],[-1.853,0.849,0.565,0.679,0.067],
@@ -76,22 +76,26 @@ export function mclaren(config){
     const spread=2*along-1
     return face(1,spread*(0.964-0.079*(2*ratio-1)**6),0.508+ratio*(0.237-0.022*spread**4),0.008+push)
   }
-  grid(inlet,67,20,panel);border(carbon,0.006,panel,57,22)
-  const slats=(along,ratio,push=0)=>panel(0.245+0.51*along,0.053+0.898*ratio,0.008+push)
-  grid(carbon,49,14,slats)
+  grid(inlet,67,20,panel).name='f1-valance';border(carbon,0.006,panel,57,22)
+  const slats=(along,ratio,push=0)=>panel(0.218+0.564*along,0.053+0.898*ratio,0.008+push)
+  const perforated=low?inlet:honeycomb(121)
+  perforated.userData.panelFollower=true
+  grid(perforated,49,14,slats)
   for(let bar=0;bar<6;bar++){
     const blade=(along,ratio)=>slats(along,(bar+0.046+0.147*ratio)/5.233,0.006+ratio*0.014)
-    grid(grate,37,4,blade)
+    grid(grate,37,4,blade).name='f1-tail-slat'
     trim(grate,0.005,along=>blade(along,1),34)
   }
   if(!low){
-    for(let rib=0;rib<42;rib++)trim(carbon,0.0016,ratio=>slats(rib/41,ratio,0.003),9)
     for(let mount=0;mount<5;mount++)trim(black,0.006,ratio=>slats(mount/4,ratio,0.009),19)
-    marking(grid,silver,'F1',(along,ratio)=>slats(0.817+0.138*along-0.017*ratio,0.31-0.176*ratio,0.031))
+    const scarlet=steel(0xed1725,.283,.231)
+    const plaque=(along,ratio,lift=0)=>slats(.818+.166*along,.116+.277*ratio,.033+lift)
+    grid(black,14,8,plaque);border(grate,.002,plaque,14,8)
+    marking(grid,scarlet,'F1',(along,ratio)=>plaque(.293+.49*along-.091*ratio,.912-.548*ratio,.004),1.391)
+    marking(grid,silver,'MCLAREN',(along,ratio)=>plaque(.104+.801*along-.021*ratio,.266-.181*ratio,.003),.856)
   }
   const recess=(along,ratio,push=0)=>face(1,(2*along-1)*(0.569-0.059*ratio-0.019*ratio**6),0.113+0.189*ratio,0.012+push)
   grid(carbon,62,16,recess);border(black,0.009,recess,51,16)
-  const screen=steel(0x121317,0.239,0.668)
   const diffuser=(east,along)=>{
     const point=face(1,east,0.11,0.029)
     point[1]=mix(0.078,point[1]-0.009,along**2)
@@ -101,6 +105,40 @@ export function mclaren(config){
   grid(carbon,76,15,(along,ratio)=>diffuser(2*along-1,ratio))
   const lensCover=steel(0xe93531,0.117,0.071)
   lensCover.transparent=true;lensCover.opacity=0.221;lensCover.depthWrite=false;lensCover.forceSinglePass=true
+  const foilSurface=(along,ratio,under=0)=>{
+    const across=2*along-1,depth=1.949+(.152-.039*across**4)*ratio
+    const point=cap(across<0?-1:1,depth,.713*Math.abs(across),.012)
+    point[1]+=.004*wave(ratio)-under*(.005+.004*wave(ratio))
+    return point
+  }
+  const balance=(trim,speed=0,brake=0)=>ease((speed*3.6-80)/34)*ease((brake-.34)/.43)
+  const eye=foilSurface(.804,.761,1),foot=[eye[0],eye[1]-.079,eye[2]-.046]
+  const pivot=foilSurface(.5,0,1)
+  pivot[2]-=.022
+  const moving=hingedWing(config,kit,pivot,-.491,foot,eye,balance)
+  moving(()=>{
+    grid(paint,64,15,foilSurface).name='f1-foil'
+    grid(carbon,64,15,(along,ratio)=>foilSurface(along,ratio,1)).name='f1-underside'
+    for(const edge of [0,1]){
+      grid(carbon,64,3,(along,reach)=>foilSurface(along,edge,reach))
+      grid(carbon,3,15,(reach,ratio)=>foilSurface(edge,ratio,reach))
+    }
+    border(black,.0026,foilSurface,64,15)
+  })
+  const pocket=(along,ratio)=>{
+    const across=2*along-1
+    return cap(across<0?-1:1,1.946+(.17-.039*across**4)*ratio,.714*Math.abs(across),.003)
+  }
+  grid(inlet,64,15,pocket).name='f1-pocket'
+  if(!low)for(const side of [-1,1]){
+    const slot=(around,reach)=>{
+      const point=pocket(.5+side*(.304+.026*reach*Math.cos(2*Math.PI*around)),.644+.241*reach*Math.sin(2*Math.PI*around))
+      point[1]+=.0008
+      return point
+    }
+    grid(black,28,4,slot)
+    trim(grate,.0024,around=>slot(around,1),28)
+  }
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...sideUV(along,ratio),low?0.011:0)
     grid(glass,62,21,window);border(black,0.011,window,56,22)
@@ -179,24 +217,20 @@ export function mclaren(config){
       const edge=0.953-0.038*(2*ratio-1)**4
       return cap(side,nose+0.111+0.037*along+ratio*(0.254-0.076*along),mix(0.539+ratio*0.059,edge,along),0.006+up)
     }
-    grid(lens,38,16,head);border(black,0.005,head,35,16)
+    grid(lens,42,24,head).name='covered-head-bed';border(black,0.005,head,42,24)
+    const dome=(along,ratio)=>.084*Math.max(0,wave(along)*wave(ratio))**.457
     for(let unit=0;unit<2;unit++){
-      const height=unit===0?0.044:0.064,center=head(0.256+unit*0.423,0.467,0.021)
+      const offset=unit?.683:.268,width=unit?.196:.153,height=unit?.21:.175
       const ring=(around,ratio,up=0)=>{
         const angle=around*Math.PI*2,reach=height*ratio
-        const point=[center[0]+side*reach*Math.cos(angle),center[1]+0.881*reach*Math.sin(angle)+up*0.511,center[2]+0.434*reach*Math.sin(angle)-up]
-        point[2]+=0.248*reach*Math.cos(angle)
-        return point
+        const across=offset+width*ratio*Math.cos(angle)-.108*reach*Math.sin(angle)
+        const depth=.485+reach*Math.sin(angle)+.031*ratio*Math.cos(angle)
+        const rise=.433*dome(across,depth)+.007*ratio*Math.sin(angle)+up
+        return head(across,depth,rise)
       }
-      kit.headlamp(ring,white,true)
-      grid(carbon,32,6,(around,ratio)=>{
-        const point=ring(around,1)
-        point[2]+=0.064*ratio
-        point[1]-=0.036*ratio
-        return point
-      })
+      coveredProjector(config.parent,kit,carbon,white,ring,.049,true)
     }
-    grid(glassCap,33,22,(along,ratio)=>head(along,ratio,0.081*(wave(along)*wave(ratio))**0.571))
+    grid(glassCap,42,24,(along,ratio)=>head(along,ratio,dome(along,ratio))).name='covered-head-cover'
     const front=(along,ratio,push=0)=>{
       const round=(2*ratio-1)**4
       return face(-1,side*mix(0.409+0.064*round,0.959-0.056*round,along),0.187+0.116*ratio,0.009+push)
@@ -226,40 +260,53 @@ export function mclaren(config){
     const deck=(along,ratio)=>cap(side,1.693+0.237*along,0.061+0.604*ratio,0.006)
     grid(carbon,24,14,deck)
     for(let slat=1;slat<12;slat++)trim(grate,0.007,along=>deck(along,slat/12),12)
-    trim(black,0.003,ratio=>cap(side,tail-0.099,ratio*0.744,0.004),23)
-    for(const across of [0.591,0.808]){
-      const color=across>0.7?amber:ruby
+    for(const across of [0.515,0.677]){
+      const outside=across>0.6,color=outside?amber:ruby
       const lamp=(around,ratio,push=0)=>{
         const angle=around*Math.PI*2
-        const center=face(1,side*across,0.618,0.034)
-        center[0]+=side*0.076*ratio*Math.cos(angle)
-        center[1]+=0.076*ratio*Math.sin(angle)
-        center[2]+=push-0.016*ratio*Math.cos(angle)+0.014*(1-ratio**2)
+        const center=face(1,side*across/.805,0.618,0.053)
+        center[0]=side*(across+.067*ratio*Math.cos(angle))
+        center[1]+=.067*ratio*Math.sin(angle)
+        center[2]+=push-(outside?.023:.012)*ratio*Math.cos(angle)+.012*(1-ratio**2)
         return center
       }
-      grid(black,43,8,(around,ratio)=>lamp(around,1.039-0.039*ratio,-0.061*(1-ratio)))
-      trim(grate,0.004,around=>lamp(around,1),42)
-      grid(color,64,14,(around,ratio)=>lamp(around,ratio,0.001))
+      const seat=(around,ratio)=>{
+        const point=lamp(around,ratio)
+        const base=face(1,point[0]/.805,point[1],low?-.009:0)
+        point[2]=base[2]
+        return point
+      }
+      lampHousing(kit,'f1-tail',64,14,color,lamp,seat,{round:true,bead:.005,frame:black})
       if(low){
-        if(across<0.7)trim(red,0.009,around=>lamp(around,0.657,0.002),37)
+        if(!outside)trim(red,0.009,around=>lamp(around,0.657,0.002),37)
         continue
       }
       grid(color,108,21,(around,ratio)=>lamp(around,ratio,0.002+0.002*wave(around*36)**2+0.001*wave(10*ratio)**2))
-      for(const radius of [0.151,0.241,0.358,0.516,0.681,0.826,0.924])trim(across>0.7?amber:red,0.0018,around=>lamp(around,radius,0.0067),62)
+      for(const radius of [0.151,0.241,0.358,0.516,0.681,0.826,0.924])trim(outside?amber:red,0.0018,around=>lamp(around,radius,0.0067),62)
       for(let rib=0;rib<36;rib++)trim(color,0.0014,ratio=>lamp(rib/36,0.113+0.831*ratio,0.006),8)
-      if(across<0.7)grid(lensCover,52,12,(around,ratio)=>lamp(around,ratio,0.009))
+      if(!outside)grid(lensCover,52,12,(around,ratio)=>lamp(around,ratio,0.009))
     }
     for(const column of [0,1])for(const row of [0,1]){
       const port=(along,ratio,push=0)=>{
-        const width=0.426-0.038*(2*ratio-1)**6
-        return face(1,side*(0.245+0.463*column+(along-0.5)*width),0.365+0.064*row+0.038*ratio,0.008+push)
+        const width=.398-.054*(1-Math.sqrt(Math.max(0,1-(2*ratio-1)**2)))
+        return face(1,side*(.249+.498*column+(along-.5)*width),.382+.061*row+.038*ratio,.009+push)
       }
-      grid(screen,25,9,port);border(grate,0.003,port,24,9)
-      if(!low)for(let fin=1;fin<20;fin++)trim(black,0.0017,ratio=>port(fin/20,ratio,0.004),4)
+      lampHousing(kit,'f1-port',25,10,perforated,port,(along,ratio)=>port(along,ratio,-.019),{bead:.003,frame:grate})
+      if(column){
+        const clear=side<0&&row===1,cover=clear?silver:ruby
+        const strip=(along,ratio,push=0)=>port(.716+.275*along,.084+.832*ratio,.006+push)
+        grid(cover,12,6,strip).name=clear?'f1-reverse':'f1-reflector'
+        border(black,.002,strip,12,6)
+        if(!low)for(let rib=1;rib<18;rib++)trim(cover,.0012,ratio=>strip(rib/18,ratio,.001),5)
+      }
     }
     const surround=(along,ratio)=>recess(0.5+side*(0.057+0.262*along+0.019*(1-2*along)*(2*ratio-1)**4),0.112+0.809*ratio,0.005)
-    grid(inlet,25,12,surround);border(grate,0.004,surround,22,11)
-    for(const across of [0.117,0.244])outlet(face(1,side*across,0.227,0.085),0.043,0.044,grate,[foil,grate])
+    grid(perforated,25,12,surround);border(grate,0.004,surround,22,11)
+    for(const across of [.12,.219]){
+      const center=face(1,side*across/.761,.227,.085)
+      center[0]=side*across
+      outlet(center,.036,.036,grate,[foil,grate],.143)
+    }
     for(const across of [0.425,0.672]){
       const blade=(along,ratio)=>{
         const point=diffuser(side*(across+0.057*along),along)

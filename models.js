@@ -46,6 +46,7 @@ const contact=new T.MeshBasicMaterial({map:texture(128,128,ctx=>{
 }),transparent:true,depthWrite:false})
 function merge(parent){
   const groups=new Map()
+  const inset=parent.children.some(mesh=>mesh.name==='pod-inset')
   for(const mesh of [...parent.children]){
     if(!mesh.isMesh||mesh.isInstancedMesh)continue
     mesh.updateMatrix()
@@ -69,6 +70,17 @@ function merge(parent){
     for(const {geometry,matrix,name:partName} of parts){
       const {index,attributes}=geometry,length=index?.count??attributes.position.count
       if(partName==='window-post')(merged.userData.windowPosts??=[]).push({offset,count:length})
+      if(partName==='pod-floor')(merged.userData.podFloors??=[]).push({offset,count:length})
+      const pane=partName==='pod-pane'||partName==='fender-mirror-pane',trim=partName==='pod-trim'
+      if(pane||trim||partName==='fender-mirror-seal'||partName===(inset?'pod-inset':'pod-seal')){
+        let flex
+        if(!pane&&!trim){
+          const columns=geometry.userData.gridColumns
+          const rows=attributes.position.count/columns-1
+          flex=Float32Array.from(index.array,vertex=>Math.floor(vertex/columns)/rows)
+        }
+        (merged.userData.mirrorParts??=[]).push({offset,count:length,flex,trim})
+      }
       for(const [name,target] of channels){
         const source=attributes[name],size=target.itemSize
         const span=target.array.subarray(offset*size,(offset+length)*size)
@@ -162,6 +174,7 @@ export function vehicle(car,color,low=false){
   const paint=new T.MeshPhysicalMaterial({color,metalness:0.47,roughness:0.211,clearcoat:1,clearcoatRoughness:0.091,side:T.DoubleSide})
   const black=metal(0x11131a,0.22,0.48),glass=metal(0x122133,0.64,0.119),silver=metal(0xafbac4,0.76,0.231)
   body.userData.glazing=glass
+  body.userData.lowDetail=low
   if(!low)vehicleFinish(paint,glass)
   const red=basic(formula?0x39050a:0xd41020),white=basic(0xf3feff),rubber=metal(0x171719,0,0.84)
   body.userData.stopLens=red
@@ -269,7 +282,7 @@ export function vehicle(car,color,low=false){
     body.userData.rearWiper?.update(sweep)
     if(body.userData.pointers)for(const pointer of body.userData.pointers)pointer.update(rev,speed)
     body.userData.formulaWing?.update(trim)
-    body.userData.activeWing?.update(trim,speed,brake,steer)
+    body.userData.activeWing?.update(trim,speed,car.id===31?sim?.brake??Number(brake):brake,steer)
     body.userData.cornerAero?.update(speed,steer,brake,clock)
     body.userData.deploy?.(touringSpoiler(speed))
     if(flap){flap.rotation.x=0.35*trim-0.48*airbrake;body.userData.updateStrut?.(flap.rotation.x)}

@@ -169,7 +169,7 @@ function jeskoTail({black,silver,low},{face,wall,grid,border,trim,oval,showPlate
   grid(grate,8,9,(along,ratio)=>blend(tip(0.25,0.892,-0.003-0.042*along),tip(0.75,0.892,-0.003-0.042*along),ratio))
   trim(silver,0.0024,ratio=>blend(tip(0.25,0.892,-0.003),tip(0.75,0.892,-0.003),ratio),11)
   const plate=(along,ratio)=>face(1,(along-0.5)*0.479,0.331+0.116*ratio,0.155)
-  grid(black,27,8,plate);border(grate,0.005,plate);showPlate(plate)
+  showPlate(plate,grate,0.005)
   const shelf=(along,ratio)=>rear(along,0.667+0.074*ratio+0.022*wave(along),0.042+0.073*ratio)
   grid(carbon,69,7,shelf);trim(grate,0.007,along=>shelf(along,1),63)
   const arch=(along,ratio)=>{

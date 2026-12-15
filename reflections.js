@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {reflectionHulls,hullIntersection,hullPlanes,archGeometry,trafficEnvelope} from './reflection-hulls.js'
+import {reflectionHulls,hullIntersection,hullPlanes,archGeometry,trafficEnvelope,rollingProfile,carrierCode} from './reflection-hulls.js'
 import {coveredSection,deckPlanes,rainfallWind,shelter,sprayWash} from './weather-cover.js'
 import {wetFinish,updateWetFinish} from './vehicle-finish.js'
 import {lampPower} from './scrape.js'
@@ -205,7 +205,7 @@ function bridgeFrame(path,section,entrance,exit,frame){
   }else if(track.id==='US5'){
     const truss=depth===3.6
     frame.z=point.y+(truss?6.64:6.028)
-    frame.w=truss?28.05:track.width+12.2
+    frame.w=(section[3]+section[4])*.5-(truss?0:.2)
     return point.y+(truss?6.905:6.67)
   }else if(track.id==='JP'&&depth===24){
     const upper=path.points[Math.round(4691/step)%count]
@@ -319,7 +319,7 @@ const probeLighting=`
       vec4 low,high,sumLow,sumHigh,diffLow,diffHigh;
       vec4 hubs[4],axes[4];
       vec4 wing;
-      vec3 samplePosition;
+      vec4 samplePosition;
       vec4 localFrame,captured;
     };
     uniform ProbeTraffic trafficBefore[2],trafficAfter[2];
@@ -337,6 +337,16 @@ const probeLighting=`
         chord=0.;
         bool intersects=clipBody(start,velocity,pose.low,pose.high,pose.sumLow,pose.sumHigh,pose.diffLow,pose.diffHigh,interval);
         if(intersects)intersects=openDeck(start,velocity,pose.wing,pose.high,interval);
+        if(pose.hubs[3].w!=0.){
+          vec4 floorBox=vec4(mod(pose.low.w,4096.),floor(pose.low.w/4096.),mod(pose.high.w,4096.)-2048.,floor(pose.high.w/4096.));
+          floorBox.xyz*=vec3(.0005,.001,.0005);
+          floorBox.w+=(pose.center.w-2.)*4096.;
+          vec2 underside=vec2(0.,8.);
+          if(clipFloor(start,velocity,floorBox,underside)){
+            travel=underside.x;
+            chord=3.*(underside.y-underside.x);
+          }
+        }
         if(pose.wing.w>0.){
           vec2 plate=vec2(0.,8.);
           float edge;
@@ -350,6 +360,9 @@ const probeLighting=`
           if(hub.w==0.)continue;
           bool hidden=hub.w<0.;
           hub.w=abs(hub.w);
+          bool loaded=hub.w>1.;
+          float deflation=floor(hub.w/4096.);
+          if(loaded)hub.w=mod(hub.w,4096.)/4096.;
           vec3 relative=start-hub.xyz;
           vec3 lateral=relative+velocity*clamp(-dot(relative,velocity),0.,min(travel,opaqueDistance+.03));
           vec4 axis=axleSize(pose.axes[wheel]);
@@ -358,9 +371,16 @@ const probeLighting=`
             if(code>1.)fixedArch(start,velocity,hub,code,interval);
             else openArch(relative,velocity,axis,hub.w,interval);
           }
+          float nominal=axis.w;
+          if(loaded)axis.w+=floor(deflation/64.)*.0005;
           if(hidden||dot(lateral,lateral)>hub.w*hub.w+axis.w*axis.w)continue;
           vec2 tread=vec2(0.,8.);
           if(!clipTire(relative,velocity,axis,hub.w,tread)||tread.x>=travel)continue;
+          if(loaded){
+            float rim=floor(-pose.axes[wheel].w/2048.)*.0001;
+            tread=contactPatch(relative,velocity,carrierUp(pose.samplePosition.w),hub.w,rim,deflation,nominal,axis,tread).xy;
+            if(tread.x>=tread.y||tread.x>=travel)continue;
+          }
           travel=tread.x;
           chord=3.*(tread.y-tread.x);
         }
@@ -383,7 +403,7 @@ const probeLighting=`
       float weight=smoothstep(.0,.24,chord)*smoothstep(.04,.4,travel)*(1.-smoothstep(4.5,8.,travel));
       weight*=smoothstep(-.03,.16,opaqueDistance-travel);
       vec3 hit=delta+velocity*travel;
-      vec3 corrected=normalize(turnVector(pose.captured,hit)+pose.samplePosition);
+      vec3 corrected=normalize(turnVector(pose.captured,hit)+pose.samplePosition.xyz);
       return vec4(corrected,weight);
     }
     vec4 probeLookup(vec3 direction,vec3 offset,vec3 shift,vec3 eye,float roughness,ProbeTraffic poses[2]){
@@ -550,12 +570,12 @@ function slabThickness(id,depth){
 }
 
 function trafficPose(){
-  return {center:new T.Vector4(0,0,0,0),samplePosition:new T.Vector3(),localFrame:new T.Quaternion(),captured:new T.Quaternion(),
+  return {center:new T.Vector4(0,0,0,0),samplePosition:new T.Vector4(),localFrame:new T.Quaternion(),captured:new T.Quaternion(),
     low:new T.Vector4(),high:new T.Vector4(),sumLow:new T.Vector4(),sumHigh:new T.Vector4(),diffLow:new T.Vector4(),diffHigh:new T.Vector4(),
     hubs:Array.from({length:4},()=>new T.Vector4(0,0,0,0)),axes:Array.from({length:4},()=>new T.Vector4()),wing:new T.Vector4(0,0,0,0),
     origin:new T.Vector3(),rival:null,envelope:null,steering:new T.Vector4(),rideHeight:new T.Vector4(),discPower:new T.Vector4(),
     camber:new T.Vector4(),collapse:new T.Vector4(),rimDamage:new T.Vector4(),wheelDirt:new T.Vector4(),
-    wheelWater:new T.Vector4(),rainGrooves:new T.Vector4()}
+    wheelWater:new T.Vector4(),rainGrooves:new T.Vector4(),treadWear:new T.Vector4(),brakeDust:new T.Vector4()}
 }
 
 function componentMotion(pose,ahead,end,store=false,across=0){
@@ -576,6 +596,7 @@ function componentMotion(pose,ahead,end,store=false,across=0){
     const collapse=tread?.footprint?.value.z??0
     const damage=tread?.beadDamage?.value??0,dirt=tread?.dirt?.value??0
     const water=tread?.condition?.value.x??0,rainGrooves=Number(tread?.drainage?.value.x>0)
+    const wear=tread?.condition?.value.y??0,dust=tread?.brakeDust?.value??0
     if(store){
       pose.steering.setComponent(index,pivot.rotation.y)
       pose.rideHeight.setComponent(index,pivot.position.y)
@@ -586,6 +607,8 @@ function componentMotion(pose,ahead,end,store=false,across=0){
       pose.wheelDirt.setComponent(index,dirt)
       pose.wheelWater.setComponent(index,water)
       pose.rainGrooves.setComponent(index,rainGrooves)
+      pose.treadWear.setComponent(index,wear)
+      pose.brakeDust.setComponent(index,dust)
     }else if(pivot.position.z<0?ahead<end:ahead>-end){
       const visible=pivot.visible&&axle.visible
       if(visible!==(pose.hubs[index].w>0))return true
@@ -595,6 +618,8 @@ function componentMotion(pose,ahead,end,store=false,across=0){
           Math.abs(damage-pose.rimDamage.getComponent(index))>.38||
           Math.abs(dirt-pose.wheelDirt.getComponent(index))>.62||
           Math.abs(water-pose.wheelWater.getComponent(index))>.7||
+          Math.abs(wear-pose.treadWear.getComponent(index))>.6||
+          Math.abs(dust-pose.brakeDust.getComponent(index))>.55||
           rainGrooves!==pose.rainGrooves.getComponent(index)||
           Math.abs(collapse-pose.collapse.getComponent(index))>.55)return true
       }
@@ -764,23 +789,29 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
     if(store){
       const hull=trafficEnvelope(model,pose.wing)
       pose.envelope=hull
+      let normal=0
       if(hull){
         componentMotion(pose,0,0,true)
         for(const field of ['low','high','sumLow','sumHigh','diffLow','diffHigh'])pose[field].copy(hull[field])
+        const floor=hull.tray.floor
+        pose.low.w=Math.round(floor.x*2000)+4096*Math.round(floor.y*1000)
+        pose.high.w=2048+Math.round(floor.z*2000)+4096*Math.round(floor.w*10000)
         basis.copy(hull.rig.body.matrixWorld).invert()
+        normal=carrierCode(wheelAxis.setFromMatrixColumn(hull.rig.root.matrixWorld,1).transformDirection(basis))
         for(let index=0;index<4;index++){
           const wheel=hull.wheels[index],hub=pose.hubs[index]
           if(!wheel){hub.w=0;continue}
           wheelFrame.multiplyMatrices(basis,wheel.axle.matrixWorld)
           wheelAxis.setFromMatrixColumn(wheelFrame,0).normalize()
-          pose.axes[index].set(wheel.opening&&wheelAxis.x>.4?wheel.opening:wheelAxis.x,wheelAxis.y,wheelAxis.z,wheel.halfWidth)
+          const section=Math.round(wheel.halfWidth*4096)+2048*Math.round(wheel.rim*10000)
+          pose.axes[index].set(wheel.opening&&wheelAxis.x>.4?wheel.opening:wheelAxis.x,wheelAxis.y,wheelAxis.z,-section)
           const coordinates=wheelFrame.elements
-          hub.set(coordinates[12],coordinates[13],coordinates[14],wheel.axle.parent.visible&&wheel.axle.visible?wheel.radius:-wheel.radius)
+          hub.set(coordinates[12],coordinates[13],coordinates[14],wheel.axle.parent.visible&&wheel.axle.visible?rollingProfile(wheel):-wheel.radius)
         }
       }
       pose.origin.copy(relative)
       pose.captured.copy(orientation)
-      pose.samplePosition.copy(relative).addScaledVector(frameNormal,-1.05)
+      pose.samplePosition.set(relative.x-1.05*frameNormal.x,relative.y-1.05*frameNormal.y,relative.z-1.05*frameNormal.z,normal)
     }else{
       const cosine=orientation.dot(pose.captured)
       const turn=4*uniforms.trafficSize.value.z**2*Math.max(0,1-cosine*cosine)
@@ -789,7 +820,7 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       orientation.slerp(pose.captured,fade)
     }
     pose.localFrame.copy(orientation).conjugate()
-    pose.center.set(relative.x,relative.y,relative.z,pose.envelope?2:1)
+    pose.center.set(relative.x,relative.y,relative.z,pose.envelope?2+Math.round(pose.envelope.tray.thickness*10000):1)
   }
   function trafficChanged(sim,position,store=false){
     const rivals=sim?.rivals
@@ -840,6 +871,8 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
         sample.yaw=yaw
         sample.tailLit=tailLit
         sample.damaged=Boolean(damage?.total)
+        sample.frontDent=damage?.front??0
+        sample.rearDent=damage?.rear??0
         sample.leftDent=damage?.left??0
         sample.rightDent=damage?.right??0
         sample.leftTail=lampPower(damage,-1)
@@ -857,9 +890,9 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
           const ahead=relative.x*Math.sin(yaw)-relative.z*Math.cos(yaw)
           const across=relative.x*Math.cos(yaw)+relative.z*Math.sin(yaw)
           if(nearby&&componentMotion(tracked,ahead,end,false,across))return true
-          if(tracked?.envelope&&damaged&&Math.abs(ahead)<=end){
-            const left=across>0
-            const dent=left?(damage?.left??0)-lastSample.leftDent:(damage?.right??0)-lastSample.rightDent
+          if(tracked?.envelope&&damaged){
+            const dent=ahead>end?(damage?.rear??0)-lastSample.rearDent:ahead< -end?(damage?.front??0)-lastSample.frontDent:
+              across>0?(damage?.left??0)-lastSample.leftDent:(damage?.right??0)-lastSample.rightDent
             if(Math.abs(dent)>.12)return true
           }
           if(ahead>end&&lastSample.tailLit!==tailLit)return true

@@ -45,10 +45,168 @@ async function kerbTransitions(path,expectedEnds,expectedPaint){
   assert.equal(painted,expectedPaint)
 }
 
+async function glenGravel(path){
+  const {Drive,sampleRoad}=await import('./drive.js')
+  const {cars}=await import('./catalog.js')
+  const {groundGrip,rollingResistance,glenFootprint}=await import('./tyres.js')
+  const {gravelContact}=await import('./weather-cover.js')
+  const {glenPaint:{branch}}=await import('./surface.js')
+  const length=Math.hypot(branch.eastSpan,branch.southSpan)
+  const axisX=-branch.southSpan/length,axisZ=branch.eastSpan/length
+  let count=0,edges=0,playerContacts=0,vergeContacts=0,stripeContacts=0,colorContacts=0,paintRuns=0
+  let loopEdges=0,loopContacts=0,accessContacts=0
+  for(const car of cars)for(const wet of [false,true]){
+    const sim=new Drive(path,car,{wet,race:true})
+    const rival=sim.rivals[0]
+    sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+    const station=4014,road=path.get(station/path.step)
+    const inspect=(edge,gravel)=>{
+      const side=-road.width-edge
+      Object.assign(rival,{distance:station,speed:8,side,sideSpeed:0,heading:0})
+      sim.updateOpponents(0)
+      assert.ok(Math.abs(rival.side-side)<.001&&!rival.damage.contact)
+      return rival.wheels.map(wheel=>{
+        assert.equal(gravelContact(path,road,station,side,wheel,0,1),gravel)
+        assert.ok(Math.abs(wheel.gravelShare-Number(gravel))<1e-10)
+        return {grip:groundGrip(sim,wheel,8),resistance:rollingResistance(sim,wheel)}
+      })
+    }
+    const paved=inspect(9,false),stones=inspect(31,true)
+    for(const [corner,sample] of stones.entries()){
+      assert.ok(sample.grip<paved[corner].grip)
+      assert.ok(sample.resistance>paved[corner].resistance+.19)
+      count++
+    }
+    const driver=new Drive(path,car,{wet,race:false})
+    for(const mark of [2256,2268,2298,2280,-2280,2292,-2292,3996,4014,4044,4764,4812,-4764,-4812]){
+      const station=Math.abs(mark),lawn=station<2400,access=station===2280||station===2292
+      const boundary=access?mark<0?'accessOuter':'accessEdge':lawn?'grassEdge':mark<0?'gravelOuter':'gravelEdge'
+      const stoneEdge=!lawn&&mark<0
+      const index=station/path.step,first=path.get(index),next=path.get(index+1),sign=lawn?-1:first.gravelSide
+      const near=sign*(first.width+first[boundary]),far=sign*(next.width+next[boundary])
+      const startX=first.x+near*first.rx,startZ=first.z+near*first.rz
+      const east=next.x+far*next.rx-startX,south=next.z+far*next.rz-startZ
+      for(const front of [true,false]){
+        const wheel=rival.wheels.find(wheel=>wheel.front===front&&wheel.side===sign)
+        const axle=(front?1:-1)*car.base*.5
+        const ratio=.5-.32*Math.sign(axle),distance=station+path.step*ratio
+        const road=sampleRoad(path,index,ratio,rival.road)
+        const depth=(startX-road.x)*road.rz-(startZ-road.z)*road.rx
+        const section=(axle-depth)/(east*road.rz-south*road.rx)
+        assert.ok(section>.05&&section<.95)
+        const side=(startX+east*section-road.x)*road.rx+(startZ+south*section-road.z)*road.rz-wheel.offset
+        Object.assign(rival,{distance,speed:8,side,sideSpeed:0,heading:0})
+        sim.updateOpponents(0)
+        assert.ok(Math.abs(wheel.gravelShare-(lawn?0:.5))<1e-7,`${car.id} @ ${station}, wheel ${wheel.corner}: ${wheel.gravelShare}`)
+        assert.ok(Math.abs(wheel.looseShare-(stoneEdge?1:.5))<1e-7)
+        for(const steer of [-.51,.18,1.57]){
+          const rotated={...wheel,steer}
+          const share=glenFootprint(path,rotated,rival,distance,0,.2)
+          assert.ok(Math.abs(share-(stoneEdge?1:.5))<1e-7,`${station} ${steer} ${share}`)
+          assert.ok(Math.abs(rotated.trapShare-(lawn?0:.5))<1e-7)
+        }
+        if(access)accessContacts++
+        else if(lawn)loopEdges++
+        else edges++
+        if(!lawn&&![3996,4764].includes(station))continue
+        const length=Math.hypot(east,south)
+        const yaw=Math.atan2(east,-south),normalX=-south/length,normalZ=east/length
+        const playerWheel=driver.wheels[wheel.corner]
+        for(const [lap,share] of [[0,.25],[1,.5],[2,.75]]){
+          const axis=sign*(share-.5)*playerWheel.treadWidth-wheel.offset
+          const x=startX+east*.5+normalX*axis-normalZ*axle
+          const z=startZ+south*.5+normalZ*axis+normalX*axle
+          Object.assign(driver,{x,z,yaw,speed:8,lat:0,steer:0,yawRate:0,index,totalIndex:index+lap*path.count,lap:lap+1,started:true})
+          driver.locate()
+          driver.tick(1/120,{steer:0,throttle:0,brake:0})
+          assert.ok(!driver.damage.contact)
+          const expected=lawn?0:mark<0?1-share:share
+          assert.ok(Math.abs(playerWheel.gravelShare-expected)<1e-7,`${car.id} @ ${station} lap ${lap}, player ${wheel.corner}: ${playerWheel.gravelShare} vs ${expected}`)
+          assert.ok(Math.abs(playerWheel.looseShare-(stoneEdge?1:access&&mark>0?1-share:share))<1e-7)
+          if(stoneEdge)vergeContacts++
+          if(lawn){
+            assert.equal(gravelContact(path,road,station,side,playerWheel,0,1),false)
+            if(access)accessContacts++
+            else loopContacts++
+          }else playerContacts++
+        }
+      }
+    }
+    for(const [station,edge,share] of [[1980,6.8,.5],[1980,25.9,.5],[1980,18,1],[1986,9.8,0],[1989,9.8,1],[1992,9.8,1],[1998,10,1],[2001,11,1]])for(const wheel of driver.wheels){
+      const row=path.get(station/path.step),axle=(wheel.front?1:-1)*car.base*.5
+      const side=row.width+edge-wheel.offset
+      const x=row.x+side*row.rx-axle*row.rz,z=row.z+side*row.rz+axle*row.rx
+      const body={x,z,car,side,road:row}
+      for(const [lap,steer] of [[0,-.47],[1,0],[2,.39]]){
+        const rotated={...wheel,steer}
+        assert.equal(glenFootprint(path,rotated,body,station+lap*path.track.length,0,.11),0)
+        assert.ok(Math.abs(rotated.stripeShare-share)<.012,`${car.id} ${station} ${edge} ${steer} ${rotated.stripeShare} vs ${share}`)
+        colorContacts++
+      }
+      const index=station/path.step
+      Object.assign(driver,{x,z,yaw:row.yaw,speed:12,lat:0,steer:0,yawRate:0,index,totalIndex:index,lap:1,started:true})
+      driver.locate()
+      driver.tick(1/120,{steer:0,throttle:0,brake:0})
+      assert.ok(!driver.damage.contact)
+      assert.ok(Math.abs(wheel.paintShare-share)<.012,`${car.id} ${station} ${edge} ${wheel.corner}: ${wheel.paintShare} vs ${share}`)
+      assert.ok(Math.abs(groundGrip(driver,wheel)-(1-.11*wheel.paintShare))<1e-7)
+      paintRuns++
+    }
+    for(const [station,portion] of [[4335,.25],[4341,.5],[4347,.75]])for(const wheel of driver.wheels){
+      const yaw=Math.atan2(axisZ,axisX),index=station/path.step
+      const axle=(wheel.front?1:-1)*car.base*.5
+      const x=branch.east+branch.eastSpan*portion-wheel.offset*axisX-axle*axisZ
+      const z=branch.south+branch.southSpan*portion-wheel.offset*axisZ+axle*axisX
+      Object.assign(driver,{x,z,yaw,speed:16,lat:0,steer:0,yawRate:0,index,totalIndex:index,lap:1,started:true})
+      driver.locate()
+      driver.tick(1/120,{steer:0,throttle:0,brake:0})
+      assert.ok(!driver.damage.contact)
+      const share=2*branch.halfWidth/wheel.treadWidth
+      assert.ok(Math.abs(wheel.paintShare-share)<1e-7,`${car.id} ${station} ${wheel.corner}: ${wheel.paintShare} vs ${share}`)
+      assert.ok(Math.abs(groundGrip(driver,wheel)-(1-.11*share))<1e-7)
+      stripeContacts++
+    }
+  }
+  console.log(`Watkins Glen gravel grip, resistance and particle state: ${count} wet and dry wheel pairs, ${edges} half-tread crossings, ${playerContacts} player wheel contacts including ${vergeContacts} verge contacts`)
+  console.log(`Watkins Glen Outer Loop grass: ${loopEdges} half-tread crossings, ${loopContacts} player wheel contacts`)
+  console.log(`Watkins Glen Outer Loop access: ${accessContacts} wet and dry wheel contacts`)
+  console.log(`Watkins Glen Off Camber stripe: ${stripeContacts} wet and dry tyre overlaps`)
+  console.log(`Watkins Glen Inner Loop paint: ${colorContacts} steered tyre overlaps, ${paintRuns} grip tests`)
+}
+
 async function glenSurface(path){
+  const {sampleRoad,wallClearance}=await import('./drive.js')
+  const {cars}=await import('./catalog.js')
+  function wall(index,sign){
+    const row=path.get(index),side=sign*(row.width+5.48-(sign<0?row.wallInsetLeft:row.wallInsetRight))
+    return {east:row.x+row.rx*side,south:row.z+row.rz*side}
+  }
+  let projected=0,peak=0
+  const stations=[318,354.1,363,428.8,1935,1942.2,1949.5,1953,1954.3,1959.6,1995.2,2028.3,2043.5,
+    2243.2,2268,2292.7,2332.6,3240.1,3282,3296.3,3315.2,3978,3996,4007.2,4045.3,4285.3,4311.2,4332,4345.1,4730.8,4770,4811.4,4881.7]
+  for(const car of cars)for(const station of stations){
+    const index=Math.floor(station/path.step),fraction=station/path.step-index
+    const sign=path.get(index).projectWall
+    assert.ok(sign===1||sign===-1)
+    const road=sampleRoad(path,index,fraction,{})
+    for(let degrees=-180;degrees<180;degrees+=15){
+      const heading=degrees*Math.PI/180,cosine=Math.cos(heading),sine=Math.sin(heading)
+      const hit=wallClearance(path,car,index,fraction,sign,heading)
+      const along=hit.station*cosine+hit.projection*sine,across=hit.projection*cosine-hit.station*sine
+      assert.ok(Math.abs(Math.max(Math.abs(along)*2/car.length,Math.abs(across)*2/car.width)-1)<1e-7)
+      const point=(station+hit.wallOffset)/path.step,start=Math.floor(point),ratio=point-start
+      const from=wall(start,sign),to=wall(start+1,sign),depth=sign*hit.margin+hit.projection
+      const east=road.x+hit.station*road.rz+depth*road.rx,south=road.z-hit.station*road.rx+depth*road.rz
+      const error=Math.hypot(east-from.east-ratio*(to.east-from.east),south-from.south-ratio*(to.south-from.south))
+      peak=Math.max(peak,error);projected++
+    }
+  }
+  assert.ok(peak<1e-7)
+  console.log(`Watkins Glen ${projected} projected contacts, peak error ${peak.toExponential(3)} m`)
+  await glenGravel(path)
   const {wheelRoad,roadProfile,groundGrip}=await import('./tyres.js')
   const {unpaved}=await import('./weather-cover.js')
-  const {railInset,hasCatchFence}=await import('./surface.js')
+  const {railInset,hasCatchFence,glenPaint}=await import('./surface.js')
   for(const [entry,exit] of [[3354,3432],[4257,4383]]){
     for(let station=entry;station<exit;station+=1.5){
       const row=path.get(Math.floor(station/path.step))
@@ -77,6 +235,14 @@ async function glenSurface(path){
   assert.ok(Math.abs(standard.height-2*low.height)<1e-8)
   assert.ok(Math.abs(standard.curb-2*fall.curb)<1e-8)
   assert.equal(sample(3417,1,.75).curbShare,0)
+  for(const [station,margin] of [[2244,6],[2256,9.1],[2268,10],[2298,12],[2346,7.6]]){
+    for(const share of [0,.25,.5,.75,1]){
+      const wheel=sample(station,-1,margin+(share-.5)*.3)
+      assert.ok(Math.abs(wheel.looseShare-share)<1e-8)
+      assert.equal(wheel.gravelShare,0)
+      if(share>.5)assert.equal(wheel.road,'grass')
+    }
+  }
   for(const [station,side] of [[3996,-1],[4764,1]]){
     const row=path.get(station/path.step)
     for(const share of [0,.25,.5,.75,1]){
@@ -86,13 +252,21 @@ async function glenSurface(path){
       assert.equal(wheel.paintShare,0)
     }
   }
-  for(const station of [3984,4089,4692,4875]){
+  for(const station of [3984,4089,4722,4899]){
     const point=path.get(station/path.step)
-    assert.equal(point.gravelEdge,5.52-railInset(point,point.gravelSide))
+    assert.equal(point.gravelEdge,point.gravelOuter)
   }
-  for(const [station,side,portion] of [[3987,-1,.29],[4014,-1,.65],[4053,-1,.53],[4716,1,.12],[4782,1,.55],[4842,1,.55]]){
+  for(const [station,side,portion] of [[3987,-1,.29],[4014,-1,.65],[4053,-1,.53],[4740,1],[4782,1],[4842,1]]){
     const row=path.get(station/path.step),rail=5.52-railInset(row,side)
-    assert.ok(Math.abs((rail-row.gravelEdge)/(rail-1.56)-portion)<1e-8)
+    if(side<0)assert.ok(Math.abs((rail-row.gravelEdge)/(rail-1.56)-portion)<1e-8)
+    else{
+      assert.ok(rail-row.gravelOuter>5&&rail-row.gravelOuter<7)
+      for(const share of [0,.25,.5,.75,1]){
+        const wheel=sample(station,side,row.gravelOuter+(.5-share)*.3)
+        assert.ok(Math.abs(wheel.gravelShare-share)<1e-8)
+        assert.equal(wheel.looseShare,1)
+      }
+    }
     const next=path.get(station/path.step+1),center=(row.gravelEdge+next.gravelEdge)/2
     const transition=sample(station+path.step*.5,side,center)
     assert.ok(Math.abs(transition.gravelShare-.5)<1e-8)
@@ -108,26 +282,33 @@ async function glenSurface(path){
   assert.equal(hasCatchFence('US5',4300,-1),true)
   assert.equal(hasCatchFence('US5',4300,1),false)
   const dry={path,settings:{wet:false},car:{type:'GT'}}
-  assert.equal(groundGrip(dry,sample(1986,1,6)),1)
-  assert.equal(groundGrip(dry,sample(1965,1,6)),1)
+  assert.equal(groundGrip(dry,sample(1986,1,9.8)),1)
+  assert.equal(groundGrip(dry,sample(1965,1,9.8)),1)
   assert.equal(sample(1890,1,1.05).paintShare,.5)
   assert.equal(sample(1890,1,1.24).paintShare,0)
   assert.equal(sample(1800,1,1.56).looseShare,.5)
   for(const lap of [-1,0,1]){
     const offset=lap*path.track.length
-    const painted=sample(offset+1980,1,6)
+    const painted=sample(offset+1980,1,9.8)
     assert.ok(painted.paintShare>.999)
     assert.ok(Math.abs(groundGrip(dry,painted)-.89)<1e-8)
-    assert.equal(sample(offset+1986,1,6).paintShare,0)
-    assert.equal(sample(offset+1980,-1,6).paintShare,0)
-    assert.ok(Math.abs(sample(offset+1980,1,3).paintShare-.5)<1e-8)
-    assert.ok(Math.abs(sample(offset+4346.2,1,8.4).paintShare-.52)<1e-8)
-    assert.equal(sample(offset+4346.2,1,5).paintShare,0)
+    assert.equal(sample(offset+1986,1,9.8).paintShare,0)
+    assert.equal(sample(offset+1980,-1,9.8).paintShare,0)
+    for(const edge of [6.8,25.9])assert.ok(Math.abs(sample(offset+1980,1,edge).paintShare-.5)<1e-8)
+    for(const edge of [6,27])assert.equal(sample(offset+1980,1,edge).paintShare,0)
+    const {branch}=glenPaint,length=Math.hypot(branch.eastSpan,branch.southSpan)
+    const axisX=-branch.southSpan/length,axisZ=branch.eastSpan/length
+    const row=path.get(4347/path.step),cosine=row.rx*axisX+row.rz*axisZ
+    const sine=Math.abs(row.rz*axisX-row.rx*axisZ)
+    const center=((branch.east-row.x)*axisX+(branch.south-row.z)*axisZ)/cosine-row.width
+    assert.ok(Math.abs(center-9.47)<.05)
+    assert.ok(Math.abs(sample(offset+4347,1,center).paintShare-.156/(.3*cosine))<1e-7)
+    assert.equal(sample(offset+4347,1,5).paintShare,0)
     for(const distance of [-1,1]){
-      const line=sample(offset+4346.2,1,8.4,distance)
-      assert.ok(Math.abs(line.paintShare-.156/.95)<1e-8)
-      assert.ok(Math.abs(sample(offset+1978.223,1,6,distance).paintShare-.5)<1e-8)
-      assert.ok(sample(offset+4346.2,1,8.7,distance).paintShare>.15)
+      const line=sample(offset+4347,1,center,distance)
+      assert.ok(Math.abs(line.paintShare-.156/sine)<1e-8)
+      assert.ok(Math.abs(sample(offset+1978.223,1,9.8,distance).paintShare-.5)<1e-8)
+      assert.ok(sample(offset+4347,1,center+.2,distance).paintShare>.15)
     }
   }
 }
@@ -192,14 +373,15 @@ async function runoffContact(glen,laguna){
     check(0,pitSide(path.track.id),3,-.006)
     if(path===glen){
       check(630,1,.75,.003)
-      check(660,1,9,-.006-.01*(9-1.56)/(13.5-1.56))
+      for(const margin of [9,25.9,34.55])check(660,1,margin,-.006-.01*(margin-1.56)/(34.6-1.56))
       for(const [station,width] of [[3261,23.7],[3276,37.6],[3282,39.3],[3294,29.2],[3303,16]]){
         for(const fraction of [.1,.5,.99])check(station/path.step,-1,1.56+(width-1.56)*fraction,-.008-.008*fraction)
       }
       check(1540,-1,1.73,-.012)
       for(const [index,side] of [[1332,-1],[1588,1]]){
         const row=path.get(index),rail=5.52-railInset(row,side)
-        check(index,side,(row.gravelEdge+rail)/2,.005)
+        check(index,side,(row.gravelEdge+row.gravelOuter)/2,.005)
+        if(side>0)check(index,side,(row.gravelOuter+rail)/2,.005)
       }
     }else{
       const index=path.points.findIndex(row=>railInset(row,1)<-8)
@@ -941,7 +1123,7 @@ async function wallFooting(scene,path,roadHeight){
   }
   console.log(`${path.track.id} ${total-pads} tyre stacks and ${pads} pads: peak base mismatch ${(1000*maximum).toFixed(2)} mm, tread ${(1000*lowest).toFixed(2)} to ${(1000*highest).toFixed(2)} mm`)
   console.log(`${path.track.id} barrier clearance ${(steelGap*1000).toFixed(1)} mm, peak collision mismatch ${(hitError*1000).toFixed(1)} mm`)
-  assert.ok(steelGap>.05&&hitError<.1)
+  assert.ok(steelGap>.05&&hitError<.035)
   assert.ok(laguna?pads>0&&total>pads:total>700)
   assert.ok(maximum<.001&&highest<.005&&lowest>-.05)
 }
@@ -1025,7 +1207,7 @@ async function paddedHits(scene,path){
         entry=null
       }
     }
-  }else for(const station of [3259,3268,3277,3282,3298,3304])locations.push([station,-1])
+  }else for(const station of [3259,3268,3277,3282,3298,3304,3986,3991,3995,3998,4015,4045])locations.push([station,-1])
   let tests=0,patched=0,peak=0,followUps=0,pads=0,swaps=0
   for(const [station,flank] of locations)for(const direction of [-1,1]){
     const yaw=flank*.41*direction,forward=direction*car.length/2,right=flank*car.width/2
@@ -1334,6 +1516,35 @@ async function glenToeLawn(path,quality){
   console.log(`US5 toe lawn ${quality}: inside blade to rail clearance ${railGap.toFixed(3)} m`)
   assert.ok(railGap>.04)
   assert.ok(inside>300&&outside>300&&deep>20&&error<.0001&&highest<.0001)
+  for(const [turn,station,begin,end] of [[5,2268,2160,2364],[10,4812,4650,4902]]){
+    scene.userData.update(path.get(station/path.step))
+    let tussocks=0,vergePeak=-Infinity,vergeError=0
+    for(const mesh of scene.children){
+      if(!mesh.name.startsWith('vegetation-lawn-'))continue
+      const start=Number(mesh.name.split('-').at(-1))
+      if(start*path.step<begin||start*path.step>end)continue
+      const vertices=mesh.geometry.attributes.position
+      for(let slot=0;slot<mesh.count;slot++){
+        mesh.getMatrixAt(slot,pose)
+        position.setFromMatrixPosition(pose)
+        let nearest=start,distance=Infinity
+        for(let index=start;index<=start+Math.round(54/path.step);index++){
+          const gap=position.distanceToSquared(path.get(index))
+          if(gap<distance){nearest=index;distance=gap}
+        }
+        const floor=roadHeight(nearest,position.x,position.z,NaN)-.009
+        vergeError=Math.max(vergeError,Math.abs(position.y+.006-floor))
+        for(let vertex=0;vertex<vertices.count;vertex++){
+          if(vertices.getY(vertex)>0)continue
+          root.fromBufferAttribute(vertices,vertex).applyMatrix4(pose)
+          vergePeak=Math.max(vergePeak,root.y+.009-roadHeight(nearest,root.x,root.z,NaN))
+        }
+        tussocks++
+      }
+    }
+    console.log(`US5 T${turn} ${quality} verge lawn: ${tussocks} clumps, root error ${(1000*vergeError).toFixed(3)} mm, uppermost root ${(1000*vergePeak).toFixed(3)} mm`)
+    assert.ok(tussocks>340&&vergeError<.0001&&vergePeak<0)
+  }
   scene.userData.dispose()
 }
 

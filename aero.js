@@ -107,7 +107,7 @@ export function drsAllowed(sim,driver,progress){
 const dragAreas={
   1:1.13,2:1.145,3:0.796,4:1.14,5:0.728,6:0.722,7:0.731,8:0.742,9:0.764,10:0.913,
   11:0.714,12:0.578,13:0.596,14:0.584,15:0.898,16:0.851,17:0.882,18:0.902,
-  19:0.862,20:0.84,21:0.856,22:0.91,26:0.583,30:0.674,31:0.519,39:0.594,55:0.602,56:0.628,57:0.584
+  19:0.862,20:0.84,21:0.856,22:0.91,30:0.674,31:0.519,39:0.594,55:0.602,56:0.628,57:0.584
 }
 
 const active={1:[0.186,0.274],2:[0.179,0.266],4:[0.184,0.269],23:[0.093,0.161],24:[0.133,0.204],
@@ -119,6 +119,8 @@ const ultraArea=285*9.81/(0.612*(350/3.6)**2)
 const taycanArea=220*9.81/(0.612*(305/3.6)**2)
 
 export function downforceArea(sim,speed=sim.speed){
+  if(sim.car.id===25)return sim.car.down/Math.max(1,(speed*3.6/250)**2)
+  if(sim.car.id===26)return sim.car.down/Math.max(1,(speed*3.6/250)**2*40/150)
   if(sim.car.id===47)return ultraArea
   if(sim.car.id===48)return taycanArea
   if(!sim.setup.gt3)return sim.car.down
@@ -131,7 +133,7 @@ export function aeroLoads(sim,driver,pressure){
   const nominal=downforceArea(sim,driver.speed)*pressure
   const trim=setup.active?1-setup.active[1]*driver.trim:1
   const damage=sim.settings.damage===false?null:driver.damage
-  const front=nominal*setup.aeroFront*(1-0.57*(damage?.front??0))*(1-0.33*driver.draft)*(setup.gt3?trim:1)
+  const front=nominal*setup.aeroFront*(1-0.57*(damage?.front??0))*(1-0.33*driver.draft)*(setup.gt3||sim.car.id===25?trim:1)
   const rear=nominal*(1-setup.aeroFront)*(1-0.62*(damage?.rear??0))*(1-0.136*driver.draft)*trim
   driver.frontAero=front
   driver.downforce=front+rear
@@ -154,8 +156,13 @@ export function gt3Wing(driver,dt,brake,straight,request){
   driver.airbrake+=clamp(Number(emergency)-driver.airbrake,-dt*5,dt*8.5)
 }
 
-export function speedWing(driver,dt,yawRate,hold){
-  const speed=clamp((driver.speed-39)/14)
+export function speedWing(driver,dt,yawRate,hold,brake){
+  const senna=driver.car.id===25
+  const speed=senna?clamp((driver.speed*3.6-250)/65):clamp((driver.speed-39)/14)
+  if(senna){
+    const target=clamp((brake-0.2)/0.6)*clamp((driver.speed-16)/12)
+    driver.airbrake+=clamp(target-driver.airbrake,-dt*5,dt*8.5)
+  }
   const straight=clamp(1-Math.abs(driver.steer)*86)*clamp(1-Math.abs(yawRate)*4.5)
   const requested=hold?0:speed*straight
   const rate=requested>driver.trim?2.45:10
@@ -177,5 +184,5 @@ export function straightLineTrim(sim,dt,brake){
     gt3Wing(sim,dt,brake,straight&&sim.slip<0.12&&!sim.settings.wet&&sim.throttle>=0.86,sim.drsRequest??true)
     return
   }
-  speedWing(sim,dt,sim.yawRate,brake||sim.slip>0.35)
+  speedWing(sim,dt,sim.yawRate,brake||sim.slip>0.35,brake)
 }

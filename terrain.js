@@ -27,12 +27,13 @@ function survey(path,spacing,reach){
   const near=new PointIndex(total).fill(-1),ceiling=new Float32Array(total).fill(Infinity),distances=new Float32Array(total).fill(Infinity)
   for(let index=0;index<points.length;index++){
     const point=points[index],col=Math.round((point.x-left)/spacing),row=Math.round((point.z-top)/spacing)
-    if(path.track.id==='US5'&&point.railInsetLeft< -21){
-      const edge=point.width+5.52-point.railInsetLeft
-      const floor=Math.min(point.y,roadHeight(point,-edge,path.track.width+5.52))-2.2
+    if(path.track.id==='US5'&&(point.railInsetLeft< -21||point.railInsetRight< -21)){
+      const side=point.railInsetLeft< -21?-1:1
+      const edge=point.width+5.52-(side<0?point.railInsetLeft:point.railInsetRight)
+      const floor=Math.min(point.y,roadHeight(point,side*edge,path.track.width+5.52))-2.2
       for(let offset=30;offset<=edge+spacing;offset+=spacing){
-        const across=Math.round((point.x-point.rx*offset-left)/spacing)
-        const down=Math.round((point.z-point.rz*offset-top)/spacing)
+        const across=Math.round((point.x+side*point.rx*offset-left)/spacing)
+        const down=Math.round((point.z+side*point.rz*offset-top)/spacing)
         for(let column=across-1;column<=across+1;column++)for(let line=down-1;line<=down+1;line++){
           const site=line*width+column
           ceiling[site]=Math.min(ceiling[site],floor)
@@ -1703,6 +1704,7 @@ function palmBreeze(scene,material,settings){
       transformed+=local;
       transformed.y+=.19*reach*cos(gust*2.41+position.x);`)
   }
+  return {clock,wind}
 }
 
 function palmModel(scene,settings,random,specimen=false){
@@ -1756,8 +1758,8 @@ function palmModel(scene,settings,random,specimen=false){
   }
   const trees=geometry(positions,colors,indices,detailed?uv:undefined);trees.computeVertexNormals()
   const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
-  if(detailed)palmBreeze(scene,material,settings)
-  return {trees,material}
+  const breeze=detailed?palmBreeze(scene,material,settings):null
+  return {trees,material,breeze}
 }
 
 function oilPalms({anchor,blocks},groundAt,clearance,shadeGrove,group,settings,bank,scene){
@@ -1806,6 +1808,7 @@ function hairpinGarden(scene,path,land,settings){
   const perBush=3*(2*leaves+(detail?2+4*petals:1+petals))
   const stoneCount=3*(steps*(border.length*2-1)+seams*(profile.length-1)*2)
   const positions=new Float32Array(sites*3),colors=new Uint8Array(sites*3)
+  const flex=detail?new Uint8Array(sites):null
   const indices=new Uint16Array(stoneCount+perBush*bushes)
   let active=0,cursor=0
   function triangle(first,second,third){
@@ -1883,6 +1886,13 @@ function hairpinGarden(scene,path,land,settings){
       const next=disk[(edge+1)%disk.length]
       triangle(pollen,next,disk[edge]);triangle(bud,disk[edge],next)
     }
+    if(flex){
+      const base=positions[3*root+1]
+      for(let site=root;site<active;site++){
+        const height=positions[3*site+1]-base
+        flex[site]=Math.round(255*smooth(.12,.92,height))
+      }
+    }
   }
   const shape=new T.BufferGeometry()
   shape.setAttribute('position',new T.BufferAttribute(positions,3))
@@ -1901,11 +1911,26 @@ function hairpinGarden(scene,path,land,settings){
     shape.setDrawRange(0,stoneCount+Math.round(coverage*bushes)*perBush)
   }
   planter.name='monaco-hairpin-garden';planter.receiveShadow=true
-  const {trees,material}=palmModel(scene,settings,random,true)
+  const {trees,material,breeze}=palmModel(scene,settings,random,true)
   const palm=new T.InstancedMesh(trees,material,1)
   const matrix=new T.Matrix4().makeScale(.75,.81,.75).setPosition(east,level+.16,south)
   palm.setMatrixAt(0,matrix);palm.name='monaco-hairpin-palm'
   if(detail){
+    shape.setAttribute('budFlex',new T.BufferAttribute(flex,1,true))
+    paint.customProgramCacheKey=()=>'monaco-garden-wind'
+    paint.onBeforeCompile=shader=>{
+      shader.uniforms.palmClock=breeze.clock
+      shader.uniforms.palmWind={value:breeze.wind}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute float budFlex;
+        uniform float palmClock;
+        uniform vec2 palmWind;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        float gust=1.15*palmClock-dot(position.xz,vec2(.064,.031));
+        float tremor=sin(4.12*palmClock+dot(position.xz,vec2(.65,.31)));
+        float drift=.14+.12*sin(gust)+.067*tremor;
+        transformed.xz+=palmWind*(budFlex*drift);
+        transformed.y-=budFlex*drift*drift*dot(palmWind,palmWind);`)
+    }
     const depth=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,map:material.map,alphaTest:material.alphaTest,side:T.DoubleSide})
     depth.customProgramCacheKey=()=>'hairpin-frond-depth'
     depth.onBeforeCompile=material.onBeforeCompile
@@ -2959,7 +2984,8 @@ function paulistaStreet(east,south){
 
 function hills(scene,path,settings,noise,group){
   const {points,track}=path,spacing=track.length>10000?16:(track.id==='MC'||track.id==='US9'||track.id==='US5')&&settings.quality>0.8?8:12
-  const reach=settings.wet?700-Math.floor(236/spacing)*spacing:700
+  const wetTrim=track.id==='MC'?160:236
+  const reach=settings.wet?700-Math.floor(wetTrim/spacing)*spacing:700
   const surveyed=survey(path,spacing,reach)
   const {near,ceiling,distances,box,width,height,left,top,total}=surveyed
   const upland=track.region==='hill',coast=track.region==='coast',flat=track.city||track.id==='CN'
@@ -3362,7 +3388,8 @@ function hills(scene,path,settings,noise,group){
     for(let index=0;index<pondHeight.length;index++)pondHeight[index]=positions[(total+index)*3+1]
     pondWater=waterline.subarray(total)
   }
-  const indices=groundIndices(surveyed,reach,ponds)
+  const drawReach=monaco&&settings.wet?490+18+Math.SQRT2*spacing:reach
+  const indices=groundIndices(surveyed,drawReach,ponds)
   const land=geometry(positions,colors,new T.BufferAttribute(indices,1),uv);land.computeVertexNormals()
   const resources={}
   if(borders?.length)fieldHedges(borders,groundAt,group,noise,resources)
@@ -3987,7 +4014,8 @@ function monacoReflection(shader,{docks,club,liner}){
           float tenderRange=tenderWall/(abs(bayRay.x)>.0001?bayRay.x:.0001);
           float tenderRise=tenderRange*bayRay.y;
           float tenderSite=shipLocal.y+tenderRange*bayRay.z+16.;
-          bool tender=length(cameraPosition.xz-linerSite.xy)<=linerRange&&tenderRange<travel&&tenderRise>8.64&&tenderRise<10.63&&tenderSite> -3.6&&tenderSite<42.88
+          bool shipNear=length(cameraPosition.xz-linerSite.xy)<=linerRange;
+          bool tender=shipNear&&tenderRange<travel&&tenderRise>8.64&&tenderRise<10.63&&tenderSite> -3.6&&tenderSite<42.88
             &&abs(mod(tenderSite+4.91,9.82)-4.91)<3.6;
           if(tender){travel=tenderRange;rise=tenderRise;}
           if(travel<dockDistance&&rise<21.34){
@@ -3996,8 +4024,41 @@ function monacoReflection(shader,{docks,club,liner}){
             vec3 ivory=vec3(.73,.7,.61);
             dockColor=mix(vec3(.028,.067,.107),ivory,smoothstep(5.22,5.48,rise));
             dockColor=tender?vec3(.68,.16,.027):mix(dockColor,vec3(.053,.103,.126),glass);
-            dockOpacity=.51*(1.-smoothstep(17.6,21.34,rise));
+            dockOpacity=.51-.14*smoothstep(17.6,21.34,rise);
             dockDistance=travel;
+          }else if(rise>=21.34&&dockDistance*bayRay.y>21.34&&shipGap*bayRay.y<29.){
+            float bridge=clubWall(shipLocal+vec2(0.,16.),bayRay.xz,6.72,17.86,speedSquared);
+            float level=bridge*bayRay.y;
+            if(bridge<dockDistance&&level>=21.34&&level<23.94){
+              float windows=smoothstep(21.86,22.09,level)*(1.-smoothstep(23.54,23.81,level));
+              dockColor=mix(vec3(.66,.65,.57),vec3(.038,.083,.112),windows);
+              dockOpacity=.37*(1.-smoothstep(23.78,23.94,level));
+              dockDistance=bridge;
+            }
+            float funnel=clubWall(shipLocal-vec2(0.,15.),bayRay.xz,3.24,2.53,speedSquared);
+            level=funnel*bayRay.y;
+            if(funnel<dockDistance&&level>=21.34&&level<28.67){
+              float stripe=smoothstep(25.77,26.,level)*(1.-smoothstep(26.23,26.46,level));
+              dockColor=mix(vec3(.039,.092,.118),vec3(.71,.68,.61),stripe);
+              dockOpacity=.37*(1.-smoothstep(28.18,28.67,level));
+              dockDistance=funnel;
+            }
+            if(shipNear&&dockDistance*bayRay.y>25.84){
+              float raySquared=dot(bayRay,bayRay);
+              for(int cap=0;cap<2;cap++){
+                vec3 radar=vec3(-shipLocal.x,27.4,-shipLocal.y+(cap==0?-31.:-19.));
+                float nearest=dot(radar,bayRay)/raySquared;
+                vec3 residual=radar-bayRay*nearest;
+                float chord=1.55*1.55-dot(residual,residual);
+                if(chord<=0.)continue;
+                float dome=nearest-sqrt(chord/raySquared);
+                if(dome>0.&&dome<dockDistance){
+                  dockColor=vec3(.74,.73,.66);
+                  dockOpacity=.32*smoothstep(0.,.66,chord);
+                  dockDistance=dome;
+                }
+              }
+            }
           }
         }
       }
@@ -4609,7 +4670,8 @@ function waterDrops(monaco){
   const drops=coords=>`{
     vec2 rainCoords=${coords};
     ${monaco?'rainCoords+=.23*sin(rainCoords.yx*vec2(.54,.81)+vec2(.47,-.22));':''}
-    vec2 rainFootprint=fwidth(rainCoords);
+    vec2 rainDx=dFdx(rainCoords),rainDy=dFdy(rainCoords);
+    vec2 rainFootprint=abs(rainDx)+abs(rainDy);
     float detail=1.-smoothstep(${monaco?'.018,.096':'.061,.36'},max(rainFootprint.x,rainFootprint.y));
     if(detail>.002){
       vec2 cell=floor(rainCoords);
@@ -4629,7 +4691,8 @@ function waterDrops(monaco){
       float ring=cos(shift*94.)*envelope+cos((shift+.078)*86.)*inner*.43*smoothstep(.27,.48,age);
       float drop=ring*strength*.0031*detail;
       ${monaco?`float intensity=fract(phase.y*11.63+.618*floor(cycle));
-      float radialPixel=dot(rainFootprint,abs(offset-windDrift))/max(.001,radius);
+      vec2 radialDir=(offset-windDrift)/max(.001,radius);
+      float radialPixel=length(vec2(dot(radialDir,rainDx),dot(radialDir,rainDy)));
       float resolved=1.-smoothstep(.012,.044,radialPixel);
       drop*=resolved*smoothstep(.42,.91,intensity)*(1.-smoothstep(.21,.24,radius));`:''}
       ringHeight+=drop;
@@ -4642,30 +4705,42 @@ function waterDrops(monaco){
 }
 
 function harborSwell(shader,wet){
-  shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
-    vec3 inletView=inverseTransformDirection(vViewPosition,viewMatrix);
-    vec3 inletNormal=inverseTransformDirection(normal,viewMatrix);
+  shader.fragmentShader=shader.fragmentShader.replace('#include <lights_physical_fragment>',`
     float harborRange=length(vViewPosition);
     float waveClarity=1.-smoothstep(52.,226.,harborRange);
+    vec2 shearPhase=harborPosition*vec2(.28,.65)+harborDrift.z*vec2(.14,-.31);
+    vec2 shear=sin(shearPhase);
+    vec2 patchFlow=harborPosition+shear.yx*.38;
+    vec2 gustSite=mat2(.009,.031,-.012,.018)*harborPosition+shear*.023;
+    float gust=texture2D(bumpMap,gustSite+harborDrift.z*vec2(-.002,.0026)).r-.5;
+    float textureWave=texture2D(bumpMap,crossFlowUv*3.+shear*.021).r-.5;
+    vec2 swellAxis=vec2(.74,-.81),crestAxis=vec2(2.17,4.13);
+    float swellPhase=dot(patchFlow,swellAxis)-harborDrift.z*.92+gust*3.3;
+    float crestPhase=dot(patchFlow,crestAxis)+harborDrift.z*1.1+textureWave*4.3;
+    float crestVisibility=1.-smoothstep(1.2,4.7,fwidth(crestPhase));
+    float swellVisibility=1.-smoothstep(1.2,4.7,fwidth(swellPhase));
+    float windWave=sin(crestPhase)*crestVisibility;
+    float swell=sin(swellPhase+windWave*.62)*swellVisibility;
+    vec2 crestSlope=crestAxis*cos(crestPhase)*crestVisibility;
+    vec2 swellSlope=(swellAxis+crestSlope*.62)*cos(swellPhase+windWave*.62)*swellVisibility;
+    vec2 harborSlope=swellSlope*.021+crestSlope*.008;
+    harborSlope+=harborSlope.yx*vec2(.28,.65)*cos(shearPhase)*.38;
+    harborSlope*=waveClarity*${wet?'1.16':'.86'};
+    normal=normalize(normal-mat3(viewMatrix)*vec3(harborSlope.x,0.,harborSlope.y));
+    #include <lights_physical_fragment>`).replace('#include <opaque_fragment>',`
+    vec3 inletView=inverseTransformDirection(vViewPosition,viewMatrix);
+    vec3 inletNormal=inverseTransformDirection(normal,viewMatrix);
     float incidence=clamp(dot(inletView,inletNormal),0.,1.);
     float horizon=pow(1.-incidence,4.);
     float slope=dot(inletNormal.xz,inletView.xz);
     float facet=smoothstep(.043,.177,abs(slope));
-    vec2 shear=sin(harborPosition*vec2(.28,.65)+harborDrift.z*vec2(.14,-.31));
-    vec2 patchFlow=harborPosition+shear.yx*.38;
-    float gust=texture2D(bumpMap,harborPosition*.012+shear*.026+harborDrift.z*vec2(-.002,.0026)).r-.5;
-    float textureWave=texture2D(bumpMap,crossFlowUv*3.+shear*.021).r-.5;
-    float swellPhase=dot(patchFlow,vec2(.74,-.81))-harborDrift.z*.92+gust*6.1;
-    float crestPhase=dot(patchFlow,vec2(2.17,4.13))+harborDrift.z*1.1+textureWave*4.3;
-    float windWave=sin(crestPhase)*(1.-smoothstep(1.2,4.7,fwidth(crestPhase)));
-    float swell=sin(swellPhase+windWave*.62)*(1.-smoothstep(1.2,4.7,fwidth(swellPhase)));
     vec3 skyTint=${wet?'vec3(.23,.292,.346)':'vec3(.34,.49,.61)'};
     float skyWeight=${wet?'.127+.21*horizon':'.037+.106*horizon'};
     float glimmer=smoothstep(.04,.22,slope+.032*swell+.018*windWave+.39*textureWave);
-    outgoingLight*=1.+waveClarity*(.026*swell+.017*windWave-.19*facet+.18*textureWave+.076*gust);
+    outgoingLight*=1.+waveClarity*(.026*swell+.017*windWave-.19*facet+.14*textureWave+.051*gust);
     outgoingLight=mix(outgoingLight,skyTint,skyWeight+.087*waveClarity*glimmer);
-    ${wet?`float ringGlint=smoothstep(.00041,.0027,abs(ringHeight));
-    outgoingLight+=vec3(.034,.038,.041)*ringGlint*waveClarity;`:''}
+    ${wet?`float ringGlint=smoothstep(.00026,.0022,abs(ringHeight));
+    outgoingLight+=vec3(.041,.048,.052)*ringGlint*waveClarity;`:''}
     #include <opaque_fragment>`)
 }
 

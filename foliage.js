@@ -266,14 +266,19 @@ export function foliage(scene,path,settings){
     return target.set(point.x+point.rx*lateral,roadHeight(point,lateral,wall)-(far?3.82:.069),point.z+point.rz*lateral)
   }
   function vergeVertex(target,point,side,far){
-    const lateral=side*((point.width??track.width)+(far?5.52-railInset(point,side):1.56))
-    return target.set(point.x+point.rx*lateral,roadHeight(point,lateral,wall)-(far?.016:.008),point.z+point.rz*lateral)
+    const trap=track.id==='US5'&&side===1&&point.gravelSide===side
+    const loop=side<0&&point.grassEdge
+    const limit=loop&&point.accessEdge||5.52-railInset(point,side)
+    const lateral=side*((point.width??track.width)+(far?limit:trap?point.gravelOuter:loop||1.56))
+    const lift=trap?(far?.006:point.gravelHeight):far||loop?-.016:-.008
+    return target.set(point.x+point.rx*lateral,roadHeight(point,lateral,wall)+lift,point.z+point.rz*lateral)
   }
   function bankPosition(point,next,side,along,margin,up,mown=false){
     const inset=mix(railInset(point,side),railInset(next,side),along)
     const first=scene.userData.bankToe?.(point,side),second=scene.userData.bankToe?.(next,side)
     const reach=mix(first?first.span-(point.width??track.width):44-track.width,second?second.span-(next.width??track.width):44-track.width,along)
-    const ratio=mown?(margin-1.56)/(3.96-inset):Math.min(1,(margin-5.52+inset)/(reach-5.52+inset))
+    const smallVerge=mown&&(side>0?point.gravelSide===side&&next.gravelSide===side:point.grassEdge&&next.grassEdge)
+    const ratio=smallVerge?margin:mown?(margin-1.56)/(3.96-inset):Math.min(1,(margin-5.52+inset)/(reach-5.52+inset))
     const vertex=mown?vergeVertex:bankVertex
     vertex(inner,next,side,false)
     vertex(outer,point,side,true)
@@ -321,6 +326,19 @@ export function foliage(scene,path,settings){
       const toe=track.id==='US5'&&distance>=3140&&distance<=3480
       for(const side of [-1,1]){
         const widened=railInset(point,side)<0||railInset(next,side)<0
+        if(track.id==='US5'&&(side>0?point.gravelSide===side&&next.gravelSide===side:point.grassEdge&&next.grassEdge)){
+          const edge=side<0?'grassEdge':'gravelOuter'
+          const space=row=>(side<0&&row.accessEdge||5.52-railInset(row,side))-row[edge]
+          const gap=Math.min(space(point),space(next))
+          const apron=Math.max(0,gap-1.92)
+          const amount=Math.round(Math.min(apron,side<0?9:Infinity)*(high?5.8:2.1))
+          for(let tuft=0;tuft<amount;tuft++){
+            const fraction=(.56+apron*(tuft+random())/amount)/gap
+            bankPosition(point,next,side,.12+random()*.76,fraction,-.006,true)
+            const height=.038*(.7+random()*.52)*(1+fraction*.36)
+            plant('lawn',.32+random()*.26,height,random()<.45?0xe6d78a:0xdbe5ae)
+          }
+        }
         if(widened&&!toe)continue
         const locate=(along,margin,up)=>{
           if(margin>=5.52)return bankPosition(point,next,side,along,margin,up)
@@ -388,7 +406,8 @@ export function foliage(scene,path,settings){
       mesh.castShadow=high&&(kind==='oak'||kind==='pine')
       mesh.computeBoundingSphere()
       const range=kind==='litter'||kind==='lawn'?47:kind==='meadow'||kind==='flowers'?75:kind==='shrub'?114:high?201:132
-      chunk.objects.push({mesh,range:range+span*step/2})
+      const reach=kind==='lawn'?mesh.boundingSphere.center.distanceTo(chunk.center)+mesh.boundingSphere.radius:0
+      chunk.objects.push({mesh,range:range+Math.max(span*step/2,reach)})
       scene.add(mesh)
     }
   }

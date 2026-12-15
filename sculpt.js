@@ -70,13 +70,21 @@ export function sculpt({parent,car,paint,black,glass,silver,red,white,radius,low
   if(builder===historicFormula)return
   const fixed=car.base/2+(car.wheels?.[1]?.[2]??radius)+0.089
   const ends=[],bounds=new T.Box3(),box=new T.Box3()
+  const references=new Map()
+  parent.traverse(mesh=>{
+    if(mesh.isMesh)references.set(mesh.geometry,(references.get(mesh.geometry)??0)+1)
+  })
   for(const mesh of parent.children.slice(first)){
     if(!mesh.isMesh)continue
     mesh.updateMatrix()
-    const geometry=mesh.geometry
+    let geometry=mesh.geometry
     geometry.computeBoundingBox()
     box.copy(geometry.boundingBox).applyMatrix4(mesh.matrix)
     if(box.min.z>=-fixed&&box.max.z<=fixed)continue
+    if(references.get(geometry)>1){
+      references.set(geometry,references.get(geometry)-1)
+      mesh.geometry=geometry=geometry.clone()
+    }
     geometry.applyMatrix4(mesh.matrix)
     mesh.position.setScalar(0);mesh.rotation.set(0,0,0);mesh.scale.setScalar(1);mesh.updateMatrix()
     bounds.union(geometry.boundingBox);ends.push(geometry)

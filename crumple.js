@@ -1,6 +1,6 @@
 import * as T from 'three'
 import {lampPower,glassStrain,glassThreshold,panelComposite,panelPulse,scrapeContact,suspensionStrike} from './scrape.js'
-import {coveredSection,damagedFlow,kerbPeak,rainfallWind,shelter} from './weather-cover.js'
+import {coveredSection,damagedFlow,kerbPeak,rainfallWind,rainShelter,shelter} from './weather-cover.js'
 import {finishMoisture,updateSurfaceWater,windshieldProjector} from './vehicle-finish.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {concreteWall,speedwayWall,guardrailPaint} from './surface.js'
@@ -268,7 +268,7 @@ function lampWater(car,front,moisture){
       const across=anchor?.w?anchor.x:(index?1:-1)*car.width*.36
       const station=(rival?rival.distance:sim.progress)+forward*cosine-across*sine
       const side=(driver.side||0)+forward*sine+across*cosine
-      const cover=sim.path?.track&&Number.isFinite(station)?shelter(sim.path.track,station,side):0
+      const cover=sim.path?.track&&Number.isFinite(station)?rainShelter(sim.path,station,side,anchor?.w?anchor.y:car.height*.5):0
       const exposed=1-cover*(1-sprayAt(moisture.spray?.value,across,forward))
       const prior=retained.value.getComponent(index)
       const decay=Number.isFinite(elapsed)&&elapsed>=0?Math.exp(-elapsed/(exposed<prior?4.4:.32)):0
@@ -1051,6 +1051,45 @@ function preservePanel(panel){
 export const mirrorSeverity=damage=>edge(damage,mirrorThreshold,.81)
 export const mirrorTurn=(angles,side,scale)=>angles.set(.023*scale,-side*.047*scale,0,'YXZ')
 
+const trafficProfiles=new WeakMap()
+
+function trafficProfile(body,car){
+  if(trafficProfiles.has(body))return trafficProfiles.get(body)
+  const density=80,center=Math.ceil(car.length*density/2)+8
+  const columns=center*2,rows=Math.ceil(car.height*density)+8,count=rows*columns
+  const precision=32768,extent=new Uint16Array(2*count)
+  for(const {geometry,material} of body.children){
+    if(!geometry||!material?.isMeshStandardMaterial||geometry.index)continue
+    const vertices=geometry.attributes.position.array
+    for(let index=0;index<vertices.length;index+=9){
+      const along=center-vertices[index+2]*density,level=vertices[index+1]*density
+      const start=vertices[index],first=vertices[index+3]-start,second=vertices[index+6]-start
+      const east=(vertices[index+2]-vertices[index+5])*density,rise=(vertices[index+4]-vertices[index+1])*density
+      const across=(vertices[index+2]-vertices[index+8])*density,up=(vertices[index+7]-vertices[index+1])*density
+      const area=east*up-across*rise
+      if(Math.abs(area)<1e-7)continue
+      const minCol=Math.max(0,Math.ceil(along+Math.min(0,east,across))),maxCol=Math.min(columns-1,Math.floor(along+Math.max(0,east,across)))
+      if(minCol>maxCol)continue
+      const minRow=Math.max(0,Math.ceil(level+Math.min(0,rise,up))),maxRow=Math.min(rows-1,Math.floor(level+Math.max(0,rise,up)))
+      for(let row=minRow;row<=maxRow;row++)for(let column=minCol;column<=maxCol;column++){
+        const horizontal=column-along,vertical=row-level
+        const left=(horizontal*up-vertical*across)/area,right=(vertical*east-horizontal*rise)/area
+        if(left<0||right<0||left+right>1)continue
+        const lateral=start+left*first+right*second
+        const offset=row*columns+column+(lateral<0?count:0)
+        extent[offset]=Math.max(extent[offset],Math.min(65535,Math.round(Math.abs(lateral)*precision)))
+      }
+    }
+  }
+  const profile=(station,height,side)=>{
+    const column=Math.round(station*density)+center,row=Math.round(height*density)
+    if(column<0||row<0||column>=columns||row>=rows)return 0
+    return extent[row*columns+column+(side<0?count:0)]/precision
+  }
+  trafficProfiles.set(body,profile)
+  return profile
+}
+
 function mountedMirrors(body,driver){
   const stations={}
   const edges={threshold:mirrorThreshold}
@@ -1066,8 +1105,12 @@ function mountedMirrors(body,driver){
       if(prior===undefined||side*position.getX(index)>side*position.getX(prior))bands.set(band,index)
     }
     edges[side]=Array.from(bands.values(),index=>new T.Vector3().fromBufferAttribute(position,index))
+    edges[side].bounds=new T.Box3().setFromPoints(edges[side]).getBoundingSphere(new T.Sphere())
   }
-  if(driver)driver.mirrorEdges=edges
+  if(driver){
+    if(driver.rivals?.length&&(edges[-1]||edges[1]))edges.traffic=trafficProfile(body,driver.car)
+    driver.mirrorEdges=edges
+  }
   return stations
 }
 
@@ -1660,7 +1703,7 @@ export function deformation(body,car,driver){
     const cosine=Math.cos(heading),sine=Math.sin(heading)
     for(let index=0;index<4;index++){
       const right=index%2?half:-half,forward=index<2?dimensions.y:-dimensions.y
-      const cover=shelter(track,station+forward*cosine-right*sine,side+forward*sine+right*cosine)
+      const cover=rainShelter(sim.path,station+forward*cosine-right*sine,side+forward*sine+right*cosine,belt)
       updateSurfaceWater(filmCorners[index],elapsed,cover,0)
     }
   }
@@ -1852,10 +1895,10 @@ export function deformation(body,car,driver){
     const speed=vehicle.speed||0,lateral=rival?.sideSpeed||0,turn=pose?.yawRate??vehicle.yawRate??0
     const pace=pose?.pace??(rival?speed*cosine+lateral*sine:speed)
     const drift=pose?.drift??(rival?lateral*cosine-speed*sine:sim.lat||0)
-    function exposure(face,right,forward){
+    function exposure(face,right,forward,height){
       const along=station+forward*cosine-right*sine
       const side=centerSide+forward*sine+right*cosine
-      const rain=track&&Number.isFinite(along)?1-shelter(track,along,side):1
+      const rain=track&&Number.isFinite(along)?1-rainShelter(sim.path,along,side,height):1
       const spray=moisture.spray?.value
       const mist=sprayAt(spray,right,forward)*(face<2?1:.4)
       const lengthwise=pace-turn*right+breeze*rain
@@ -1872,14 +1915,14 @@ export function deformation(body,car,driver){
       const center=T.MathUtils.clamp((mark.x+mark.y)*.5,-span,span)
       const forward=face===0?car.length*.46:face===1?-car.length*.46:-center
       const right=face===2?-half:face===3?half:center
-      const rinse=exposure(face,right,forward)
+      const rinse=exposure(face,right,forward,belt)
       if(rinse>0)pigment.w=floor+(pigment.w-floor)*Math.exp(-elapsed*rinse/(rubs.solid.value?12:43))
     }
     if(mud)for(let index=0;index<2*donor.layers.value;index++){
       const dirt=slopes[index].w,print=rubber[index]
       if(!dirt)continue
       const side=index%2
-      const rinse=exposure(side+2,side?half:-half,-print.x)
+      const rinse=exposure(side+2,side?half:-half,-print.x,print.y)
       if(!(rinse>0))continue
       const retained=dirt*Math.exp(-elapsed*rinse/8)
       slopes[index].w=retained<.0001?0:retained
@@ -2115,12 +2158,13 @@ export function deformation(body,car,driver){
     panel.aliases=aliases
     panel.mapped=true
   }
-  function directMirrors(strikes,before=Infinity){
+  function directMirrors(strikes,contact){
     if(!strikes)return
+    const before=contact?.serial??Infinity
     for(const side of [-1,1]){
       const strike=strikes[side]
       if(!strike||strike.after>=before)continue
-      const load=strike.peakAfter>=before?strike.firstLoad:strike.load
+      const load=contact?.mirrorLoad?.[side]??(strike.peakAfter>=before?strike.firstLoad:strike.load)
       if(load<=mirrorHits[side])continue
       mirrorHits[side]=load
       mirrorHits.pattern[side]??=mirrorPattern(stations[side],side,strike,strike.firstLoad??load)
@@ -2186,11 +2230,11 @@ export function deformation(body,car,driver){
     if(priorContacts&&contact?.serial>(lastContact?.serial??0)+1){
       for(const previous of priorContacts){
         if(!previous.total||previous.contact.serial<=(lastContact?.serial??0)||previous.contact.serial>=contact.serial)continue
-        directMirrors(strikes,previous.contact.serial)
+        directMirrors(strikes,previous.contact)
         if(rememberContact(sim,rival,previous.contact,severity(previous.front),severity(previous.rear),severity(previous.left),severity(previous.right)))glassChanged=true
       }
     }
-    if(contact)directMirrors(strikes,contact.serial)
+    if(contact)directMirrors(strikes,contact)
     if(rememberContact(sim,rival,contact,front,rear,left,right))glassChanged=true
     directMirrors(strikes)
     if(!rival&&stations[1]!==undefined&&mirrorSource!==damage&&Object.isExtensible(damage)){

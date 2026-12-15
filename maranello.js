@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,ovalMirror,lampGlass,coveredProjector,classicTail} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,ovalMirror,lampGlass,coveredProjector,classicTail,lampScrews} from './coachkit.js'
 
 const shell=[
   [-2.047,0.654,0.362,0.424,0.092],[-1.981,0.729,0.417,0.514,0.094],[-1.819,0.82,0.452,0.618,0.098],
@@ -112,7 +112,7 @@ export function maranello(config){
       const bulb=(around,ratio,up=0)=>cap(side,depth+size*ratio*Math.cos(around*2*Math.PI),across+1.147*size*ratio*Math.sin(around*2*Math.PI),0.032+up)
       coveredProjector(config.parent,kit,grate,white,bulb,.033,true)
     }
-    if(!low)for(let screw=0;screw<11;screw++)oval(silver,light(screw/11,0.958,0.006),[0.006,0.006,0.006])
+    lampScrews(config,light)
     trim(black,0.003,along=>cap(side,mix(nose,-1.007,along),0.469+0.044*along,0.003),31)
     classicMarker(kit,config,side,amber,.823,.269,.072,.028)
     const scoop=(along,ratio,push=0)=>wall(side,mix(0.226+0.294*ratio,0.769-0.077*ratio,along),0.183+0.281*ratio+0.042*along,0.011+push)
@@ -133,7 +133,7 @@ export function maranello(config){
     for(let row=0;row<3;row++)trim(inlet,0.012,ratio=>cap(side,1.628+0.075*row,0.647+0.252*ratio,0.004),21)
     const lamp=(around,ratio,push=0)=>face(1,side*(0.802+0.093*ratio*Math.cos(2*Math.PI*around)),0.551+0.072*ratio*Math.sin(2*Math.PI*around),0.032+push)
     classicTail(kit,config,lamp,ruby,red,.032,.009)
-    for(const across of [0.294,0.452])outlet(face(1,side*across,0.318,0.121),0.053,0.052,silver,null,.17)
+    for(const across of [0.294,0.452])outlet(face(1,side*across,0.318,0.121),0.053,0.052,silver,null,.17,true)
     raceRoundel(kit,config,enamel,gasket,side)
   }
 }

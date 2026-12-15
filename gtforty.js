@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,lampGlass,coveredProjector,classicTail} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,lampGlass,coveredProjector,classicTail,gt40Filler,lampScrews} from './coachkit.js'
 
 const body=[
   [-2.034,0.719,0.396,0.501,0.066],[-1.937,0.778,0.45,0.57,0.08],[-1.761,0.83,0.473,0.663,0.067],
@@ -66,7 +66,10 @@ export function gtforty(config){
   const rear=(along,ratio,push=0)=>face(1,(along*2-1)*0.953,0.298+ratio*0.441,0.011+push)
   duct(rear,47,13,grate,0.012)
   trim(black,0.015,along=>rear(along,0.392,0.014),51)
-  for(const side of [-1,1])classicLouvers(kit,config,side)
+  for(const side of [-1,1]){
+    classicLouvers(kit,config,side)
+    gt40Filler(kit,side,low)
+  }
   const wing=(along,ratio)=>{
     const across=2*along-1,point=cap(across<0?-1:1,tail-0.077+0.077*ratio,Math.abs(across)*0.947,ratio*0.052+0.004)
     return point
@@ -99,7 +102,7 @@ export function gtforty(config){
       const ring=(around,ratio,push=0)=>lamp(offset+Math.cos(around*2*Math.PI)*ratio*size,level+Math.sin(around*2*Math.PI)*ratio*size*0.568,0.017+push)
       coveredProjector(config.parent,kit,grate,white,ring,.027,true)
     }
-    if(!low)for(const edge of [0,1])for(let rivet=0;rivet<5;rivet++)oval(silver,lamp(edge,rivet/4,0.008),[0.005,0.005,0.005])
+    lampScrews(config,lamp)
     const fog=(around,ratio,push=0)=>face(-1,side*(0.769+0.11*ratio*Math.cos(around*2*Math.PI)),0.233+0.077*ratio*Math.sin(around*2*Math.PI),0.012+push)
     const first=config.parent.children.length
     kit.headlamp(fog,white,true,low?.024:.018)
@@ -117,7 +120,7 @@ export function gtforty(config){
     classicMarker(kit,config,side,amber,.811,.379,.087,.019)
     const taillamp=(around,ratio,push=0)=>face(1,side*(0.772+0.12*ratio*Math.cos(2*Math.PI*around)),0.603+0.099*ratio*Math.sin(2*Math.PI*around),0.043+push)
     classicTail(kit,config,taillamp,black,amber,.043,.007)
-    outlet(face(1,side*0.103,0.539,0.104),0.068,0.064,silver,null,.151)
+    outlet(face(1,side*0.103,0.539,0.104),0.068,0.064,silver,null,.151,true)
     const deck=(along,ratio)=>cap(side,1.407+along*0.419,0.243+ratio*0.396,0.007)
     hoodLouvers(kit,{name:'engine',low,surface:deck,count:9,height:.015,finish:grate,frame:carbon,rim:silver,gauge:.007})
     const stripe=(along,ratio)=>cap(side,mix(nose,-0.964,along),0.024+ratio*0.153,0.003)

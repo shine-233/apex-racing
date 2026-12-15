@@ -331,7 +331,7 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
   const fittings=material.userData.fittings,witness=tread.userData.witness
   const carbonCover=material.name==='wheel-cover'
   if(witness)material.userData.witness=witness
-  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v4':fittings?'wheel-fittings-v6':'wheel-finish-v14'
+  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v4':fittings?'wheel-fittings-v8':'wheel-finish-v14'
   material.onBeforeRender=(renderer,scene,camera,geometry,mesh)=>{
     if(disc.userData.caliperShade)disc.onBeforeRender(renderer,scene,camera,geometry,mesh)
   }
@@ -397,7 +397,8 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
         ${fittings?`float weave=0.;
         if(fittingType>8.5){
           cut=0.;
-          diffuseColor.rgb=vec3(0.982,0.203,0.005);
+          if(fittingType>10.5)diffuseColor.rgb=fittingType>11.5?vec3(0.89,0.9,0.92):vec3(0.009,0.16,0.52);
+          else diffuseColor.rgb=fittingType>9.5?vec3(0.77,0.012,0.018):vec3(0.982,0.203,0.005);
         }else if(fittingType>6.5&&fittingType<7.5){
           cut=0.;
           diffuseColor.rgb=vec3(0.946,0.583,0.009);
@@ -698,24 +699,25 @@ export function ventFinish(material,disc,radius,center,edge,depth){
   }
 }
 
-export function bellFinish(material,disc,hat,boltCircle,side,plane,base){
+export function bellFinish(material,disc,hat,boltCircle,side,plane,base,pitch){
   material.userData.rotorGlow=disc.emissive
-  material.customProgramCacheKey=()=> 'rotor-bell-v1'
+  material.customProgramCacheKey=()=> 'rotor-bell-v2'
   material.onBeforeCompile=shader=>{
     shader.uniforms.rotorGlow={value:disc.emissive}
     shader.uniforms.bellLayout={value:new T.Vector4(hat,boltCircle,side,plane+base)}
+    shader.uniforms.bellPitch={value:pitch}
     shader.vertexShader=`varying vec3 bellPoint;\n`+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
       bellPoint=position;`)
     shader.fragmentShader=`varying vec3 bellPoint;
       uniform vec4 bellLayout;
+      uniform float bellPitch;
       uniform vec3 rotorGlow;\n`+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
         float radial=length(bellPoint.yz);
         float height=bellPoint.x*bellLayout.z-bellLayout.w;
         float distanceToLip=bellLayout.x-radial;
         float shadow=0.;
         if(abs(radial-bellLayout.y)<0.009){
-          float pitch=0.52359878;
-          float angle=round(atan(bellPoint.z,bellPoint.y)/pitch)*pitch;
+          float angle=round(atan(bellPoint.z,bellPoint.y)/bellPitch)*bellPitch;
           float offset=length(bellPoint.yz-bellLayout.y*vec2(cos(angle),sin(angle)));
           shadow=(1.-smoothstep(0.0048,0.0082,offset))*(1.-smoothstep(0.0004,0.0015,height));
         }

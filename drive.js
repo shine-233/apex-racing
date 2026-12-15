@@ -88,7 +88,7 @@ export function wallClearance(path,car,index,ratio,sign,yaw){
   const halfLength=car.length/2,halfWidth=car.width/2
   const along=cosine*halfLength,across=sine*halfLength
   const offset=sine*halfWidth,flank=cosine*halfWidth
-  if(path.track?.id==='US5'&&path.get(index).projectWall===sign){
+  if(path.track?.id==='US9'||path.track?.id==='US5'&&path.get(index).projectWall===sign){
     const actual=projectedClearance(path,index,ratio,sign,field,along,across,offset,flank)
     if(actual)return actual
   }
@@ -127,17 +127,33 @@ export function wallClearance(path,car,index,ratio,sign,yaw){
   return {margin,taper,station:contactStation,projection:contactProjection}
 }
 
-function mirrorBarrier(sim,sign,hit,ratio){
-  if(Math.abs(sim.side)<hit.margin-.5)return
-  const heading=sim.yaw-sim.road.yaw,cosine=Math.cos(heading),sine=Math.sin(heading)
+function strikeMirror(sim,damage,side,depth,closing,slide,along,slideForward,paintRise){
+  const load=clamp(clamp(depth/.09)*.62+clamp(closing/5)*.52+clamp(Math.abs(slide)/35)*.29)
+  if(load<=sim.mirrorEdges.threshold)return
+  if(!damage.mirrorStrikes)Object.defineProperty(damage,'mirrorStrikes',{value:{}})
+  const strike=damage.mirrorStrikes[side]??={firstLoad:load,after:damage.contact?.serial??0,forward:along,slideForward,paintRise}
+  const {clock}=sim
+  if(strike.lastTouch===undefined||clock<strike.lastTouch||clock-strike.lastTouch>=.12){
+    strike.clock=clock;strike.pulse=load
+  }else if(clock-strike.clock<=.04)strike.pulse=Math.max(load,strike.pulse)
+  strike.lastTouch=clock
+  if(load<=strike.load)return
+  strike.load=load
+  strike.peakAfter=damage.contact?.serial??0
+}
+
+function mirrorBarrier(sim,sign,hit,ratio,body=sim,index=sim.index){
+  const player=body===sim,offset=player?sim.side:body.nextSide
+  if(Math.abs(offset)<hit.margin-.5)return
+  const heading=player?sim.yaw-sim.road.yaw:body.nextHeading,cosine=Math.cos(heading),sine=Math.sin(heading)
   const side=cosine>0?sign:-sign,edgePoints=sim.mirrorEdges[side]
   if(!edgePoints)return
-  const {path,damage}=sim
+  const {path}=sim
   const top=speedwayWall(path.track.id)?sign>0?1.244:.921:1.02
-  const rollCos=Math.cos(sim.roll),rollSin=Math.sin(sim.roll),pitchCos=Math.cos(sim.pitch),pitchSin=Math.sin(sim.pitch)
+  const rollCos=Math.cos(body.roll),rollSin=Math.sin(body.roll),pitchCos=Math.cos(body.pitch),pitchSin=Math.sin(body.pitch)
   let tip,height,reach=-Infinity
   for(const point of edgePoints){
-    const rise=.008+sim.heave+(point.x*rollSin+point.y*rollCos)*pitchCos-point.z*pitchSin
+    const rise=.008+body.heave+(point.x*rollSin+point.y*rollCos)*pitchCos-point.z*pitchSin
     if(rise>top||rise<0)continue
     const lateral=side*(point.x*rollCos-point.y*rollSin)
     if(lateral>reach){reach=lateral;tip=point;height=rise}
@@ -146,26 +162,78 @@ function mirrorBarrier(sim,sign,hit,ratio){
   const across=side*reach,along=-tip.z*pitchCos-(tip.x*rollSin+tip.y*rollCos)*pitchSin
   const station=along*cosine-across*sine,projection=across*cosine+along*sine
   const field=sign<0?'wallInsetLeft':'wallInsetRight'
-  const projected=hit.wallOffset!==undefined&&projectedClearance(path,sim.index,ratio,sign,field,station,projection)
+  const projected=hit.wallOffset!==undefined&&projectedClearance(path,index,ratio,sign,field,station,projection)
   let margin,taper
   if(projected){margin=projected.margin;taper=projected.taper}
   else{
-    const location=(sim.progress+station)/path.step,index=Math.floor(location)
+    const location=index+ratio+station/path.step,knot=Math.floor(location)
     const width=point=>(point.width??path.track.width)+5.48-(point[field]??0)
-    const from=width(path.get(index)),to=width(path.get(index+1))
-    margin=from+(to-from)*(location-index)-sign*projection
+    const from=width(path.get(knot)),to=width(path.get(knot+1))
+    margin=from+(to-from)*(location-knot)-sign*projection
     taper=(from-to)/path.step
   }
-  const depth=Math.abs(sim.side)-margin
+  const depth=Math.abs(offset)-margin
   if(depth<=0)return
-  const pace=sim.speed-sim.yawRate*across,drift=sim.lat+sim.yawRate*along
+  const pace=(player?sim.speed:body.nextSpeed*cosine+body.sideSpeed*sine)-body.yawRate*across
+  const drift=(player?sim.lat:body.sideSpeed*cosine-body.nextSpeed*sine)+body.yawRate*along
   const slide=pace*cosine-drift*sine,closing=sign*(pace*sine+drift*cosine)+slide*taper
-  const load=clamp(clamp(depth/.09)*.62+clamp(closing/5)*.52+clamp(Math.abs(slide)/35)*.29)
-  if(load<=sim.mirrorEdges.threshold||load<=(damage.mirrorStrikes?.[side]?.load??0))return
-  if(!damage.mirrorStrikes)Object.defineProperty(damage,'mirrorStrikes',{value:{}})
-  const strike=damage.mirrorStrikes[side]??={firstLoad:load,after:damage.contact?.serial??0,forward:along,slideForward:-pace,paintRise:height-tip.y}
-  strike.load=load
-  strike.peakAfter=damage.contact?.serial??0
+  strikeMirror(sim,body.damage,side,depth,closing,slide,along,-pace,height-tip.y)
+}
+
+function mirrorTraffic(sim,rival,vehicle,scale,gap,offset,firstCos,firstSin,nextCos,nextSin,elapsed){
+  const {car,path}=sim
+  const side=gap*nextSin-offset*nextCos>0?1:-1
+  const edge=sim.mirrorEdges[side]
+  if(!edge?.length)return
+  const body=vehicle===sim.player?sim:vehicle,other=rival===sim.player?sim:rival
+  const half=car.width*.5,nose=car.length*.5
+  const rollCos=Math.cos(body.roll),rollSin=Math.sin(body.roll),pitchCos=Math.cos(body.pitch),pitchSin=Math.sin(body.pitch)
+  const {center,radius}=edge.bounds
+  const mid=-center.z*pitchCos-(center.x*rollSin+center.y*rollCos)*pitchSin
+  const lateralMid=center.x*rollCos-center.y*rollSin
+  const ahead=mid*nextCos-lateralMid*nextSin+gap,away=mid*nextSin+lateralMid*nextCos+offset
+  if(Math.abs(ahead*firstCos+away*firstSin)>nose+.18+radius||Math.abs(away*firstCos-ahead*firstSin)>half+.18+radius)return
+  if(elapsed>0){
+    const opposite=sim.mirrorEdges[away*firstCos-ahead*firstSin>0?1:-1]?.bounds
+    if(opposite){
+      const along=ahead*firstCos+away*firstSin+opposite.center.z
+      const drift=rival.speed-vehicle.speed,slide=rival.sideSpeed-vehicle.sideSpeed
+      const crossing=drift*firstCos+slide*firstSin
+      const rewind=Math.abs(crossing)>1e-6?-along/crossing:0
+      if(rewind>0&&rewind<elapsed){
+        mirrorTraffic(sim,rival,vehicle,scale,gap+rewind*drift,offset+rewind*slide,firstCos,firstSin,nextCos,nextSin,0)
+      }
+    }
+  }
+  const bankCos=Math.cos(other.roll),bankSin=Math.sin(other.roll),tiltCos=Math.cos(other.pitch),tiltSin=Math.sin(other.pitch)
+  const source={station:vehicle.distance,side:vehicle.side,heading:vehicle.heading}
+  const target={station:rival.distance,side:rival.side,heading:rival.heading}
+  const floor=contactPlane(path,car,source,scale,ahead-gap,away-offset)-contactPlane(path,car,target,scale,ahead,away)
+  let depth=0,touch
+  for(const point of edge){
+    const upright=point.x*rollSin+point.y*rollCos
+    const reach=point.x*rollCos-point.y*rollSin,along=-point.z*pitchCos-upright*pitchSin
+    const forward=along*nextCos-reach*nextSin,right=along*nextSin+reach*nextCos
+    const relativeAlong=(forward+gap)*firstCos+(right+offset)*firstSin
+    const relativeAcross=(right+offset)*firstCos-(forward+gap)*firstSin
+    if(Math.abs(relativeAlong)>nose+.18||Math.abs(relativeAcross)>half+.18)continue
+    const rise=upright*pitchCos-point.z*pitchSin+body.heave
+    const level=rise+floor-other.heave
+    const station=relativeAlong*tiltCos+level*tiltSin,vertical=level*tiltCos-relativeAlong*tiltSin
+    const lateral=relativeAcross*bankCos+vertical*bankSin,height=vertical*bankCos-relativeAcross*bankSin
+    const outside=sim.mirrorEdges.traffic(station,height,lateral)
+    const end=nose-Math.abs(station),flank=outside-Math.abs(lateral)
+    const penetration=Math.min(end,flank)
+    if(penetration<=depth)continue
+    depth=penetration
+    touch={forward,right,along,rise:rise-point.y,normal:end<flank?Math.sign(station):0,side:end<flank?0:Math.sign(lateral)}
+  }
+  if(!touch)return
+  const pace=rival.speed-vehicle.speed+body.yawRate*touch.right-other.yawRate*(touch.right+offset)
+  const drift=rival.sideSpeed-vehicle.sideSpeed-body.yawRate*touch.forward+other.yawRate*(touch.forward+gap)
+  const localPace=pace*firstCos+drift*firstSin,localDrift=drift*firstCos-pace*firstSin
+  const closing=localPace*touch.normal+localDrift*touch.side,slide=localPace*touch.side-localDrift*touch.normal
+  strikeMirror(sim,vehicle.damage,side,depth,closing,slide,touch.along,pace*nextCos+drift*nextSin,touch.rise)
 }
 
 function rivalWall(sim,rival,moved,dt){
@@ -174,6 +242,7 @@ function rivalWall(sim,rival,moved,dt){
   const station=(rival.distance+rival.nextSpeed*dt/rival.scale)/path.step
   const index=Math.floor(station),heading=rival.nextHeading
   const hit=wallClearance(path,car,index,station-index,sign,heading)
+  if(settings.damage!==false&&sim.mirrorEdges)mirrorBarrier(sim,sign,hit,station-index,rival,index)
   const {margin,taper}=hit
   if(Math.abs(moved)<=margin+1e-8)return
   rival.nextSide=sign*margin
@@ -329,6 +398,10 @@ function recordContact(damage,forward,right,speed,wall){
     priorContacts.push({front,rear,left,right:flank,total:damage.total,corners:damage.corners?.slice(),contact})
   }
   damage.contact={serial:(damage.contact?.serial??0)+1,forward,right,speed,wall}
+  if(damage.mirrorStrikes){
+    const peaks=damage.mirrorStrikes
+    damage.contact.mirrorLoad={[-1]:peaks[-1]?.load,1:peaks[1]?.load}
+  }
 }
 
 function recordWall(car,body,hit,heading,closing,speed,lateral,normalForward,normalRight,distance,side,clock){
@@ -492,7 +565,7 @@ function impactPose(station,side,heading,{heave,pitch,roll,road},yawRate,pace,dr
   return {station,side,heading,heave,pitch,roll,yawRate,yaw:road.yaw+heading,pace,drift}
 }
 
-function vehicleContact(sim,rival,other){
+function vehicleContact(sim,rival,other,elapsed){
   const {car,path,player}=sim
   const scale=(rival.scale+other.scale)*0.5
   const gap=gapOnTrack(other.distance-rival.distance,path.track.length)*scale
@@ -514,6 +587,10 @@ function vehicleContact(sim,rival,other){
   }
   axis(firstCos,firstSin,length);axis(-firstSin,firstCos,width)
   axis(nextCos,nextSin,length);axis(-nextSin,nextCos,width)
+  if(overlap>-.5&&sim.mirrorEdges?.traffic&&sim.settings.damage!==false){
+    mirrorTraffic(sim,rival,other,scale,gap,side,firstCos,firstSin,nextCos,nextSin,elapsed)
+    mirrorTraffic(sim,other,rival,scale,-gap,-side,nextCos,nextSin,firstCos,firstSin,elapsed)
+  }
   if(overlap<0.0001)return false
   const firstStation=rival.distance,firstOffset=rival.side
   const nextStation=other.distance,nextOffset=other.side
@@ -693,6 +770,7 @@ function axleTraction(sim,rival,weight,normal,resistance,reserve){
   const {energy}=rival
   const front=energy?.type==='EV'?energy.frontShare:energy?.frontSplit??frontDrive(rival,setup)
   rival.driveSplit=front
+  if(energy&&front>0&&front<1)return Infinity
   const transfer=setup.cg/car.base
   const frontLoad=weight*setup.frontShare+rival.frontAero/car.mass+resistance*transfer
   const friction=car.grip*setup.longitudinalGrip*reserve
@@ -703,8 +781,10 @@ function axleTraction(sim,rival,weight,normal,resistance,reserve){
   return Math.min(frontLimit,rearLimit,rear>0?0.87*normal*rearMu/rear:Infinity)
 }
 
+const slipLinear=0.043,slipCubic=0.048
+
 function driveSlip(longitudinal){
-  return longitudinal*(0.043+0.048*longitudinal**2)
+  return longitudinal*(slipLinear+slipCubic*longitudinal**2)
 }
 
 function limitedSlipAxle(setup,left,right,demand,reserve){
@@ -718,22 +798,67 @@ function limitedSlipAxle(setup,left,right,demand,reserve){
   return leftDrive+rightDrive
 }
 
+function splitMotorAxles(energy){
+  return energy?.type==='EV'||energy?.frontMotor||energy?.road?.front>0&&!energy.road.shared
+}
+
+function motorForceScale(budget,linear,cubic){
+  if(budget>=1+linear+cubic)return 1
+  let usage=Math.min(1,budget)
+  for(let step=0;step<3;step++){
+    const scaled=cubic*usage*usage
+    const gradient=1+usage*(2*linear+4*scaled)
+    usage-=(usage*(1+usage*(linear+scaled))-budget)/gradient
+  }
+  return budget/(1+usage*(linear+cubic*usage*usage))
+}
+
+function motorTractionLimit(wheel,grip,speed,available,longitudinalGrip){
+  const requested=Math.min(wheel.capacity*grip,available)
+  if(!requested||!speed)return requested
+  const usage=requested/(wheel.capacity*longitudinalGrip)
+  return requested*motorForceScale(wheel.motorBudget/(speed*requested),slipLinear*usage,slipCubic*usage**3)
+}
+
+function sharedMotorForce(rival,driving,speed){
+  const {energy,setup,wheels}=rival
+  const budget=energy.motorBudget/(speed*driving*energy.share)
+  if(budget>=1+driveSlip(1))return driving
+  let linear=0,cubic=0
+  if(setup.axleDiff){
+    for(const wheel of wheels){
+      if(!wheel.axleForce)continue
+      const usage=wheel.axleForce/(wheel.capacity*setup.longitudinalGrip)
+      const share=wheel.axleForce/driving
+      linear+=share*usage
+      cubic+=share*usage**3
+    }
+  }else{
+    linear=driving/(rival.rearCapacity*setup.longitudinalGrip)
+    cubic=linear**3
+  }
+  const scale=motorForceScale(budget,slipLinear*linear,slipCubic*cubic)
+  if(setup.axleDiff)for(const wheel of wheels)wheel.axleForce*=scale
+  return driving*scale
+}
+
 function electricRivalAxle(rival,left,right,grip,speed){
   const {energy,driveSplit,tractionForce}=rival
-  const {motors,motorBudget,road,peak}=energy
+  const {motors,motorBudget,road,peak,frontMotor}=energy
   const share=left.front?driveSplit:1-driveSplit
   const request=tractionForce*share
-  const independent=road?left.front:motors===4||!left.front&&motors===3
-  const budget=road?motorBudget*(left.front?road.front:road.rear)/peak:motorBudget*share
-  const motorFraction=road&&!left.front?energy.share:1
-  const available=road?(left.front?budget/10:request):peak*share*0.956/Math.max(speed,energy.baseSpeed)
+  const independent=road?left.front&&motors===3:motors===4||!left.front&&motors===3
+  const frontBudget=road?energy.frontBudget:frontMotor?motorBudget:motorBudget*driveSplit
+  const budget=left.front?frontBudget:motorBudget-frontBudget
+  const motorFraction=left.front||energy.type==='EV'?1:frontMotor?0:energy.share
+  const available=energy.type==='EV'?peak*share*0.956/Math.max(speed,energy.baseSpeed):road&&left.front?budget/10:request
   const capacity=left.capacity+right.capacity
   const split=capacity?left.capacity/capacity:0.5
   left.motorBudget=budget*(independent?0.5:split)
   right.motorBudget=budget-left.motorBudget
-  const speedLimit=speed*(1+driveSlip(1))*motorFraction
-  const leftLimit=Math.min(left.capacity*grip,speedLimit?left.motorBudget/speedLimit:Infinity,available*(independent?0.5:split))
-  const rightLimit=Math.min(right.capacity*grip,speedLimit?right.motorBudget/speedLimit:Infinity,available*(independent?0.5:1-split))
+  const motorSpeed=speed*motorFraction
+  const leftLimit=motorTractionLimit(left,grip,motorSpeed,available*(independent?0.5:split),rival.setup.longitudinalGrip)
+  const rightLimit=motorTractionLimit(right,grip,motorSpeed,available*(independent?0.5:1-split),rival.setup.longitudinalGrip)
   const delivered=Math.min(request,leftLimit+rightLimit)
   left.axleForce=clamp(delivered*split,Math.max(0,delivered-rightLimit),Math.min(delivered,leftLimit))
   right.axleForce=delivered-left.axleForce
@@ -772,16 +897,11 @@ function opponentLoads(sim,rival,dt,reserve,rolling,grade){
   const braking=Math.min(rival.brakeForce,brakeLimit)
   let driving=rival.tractionForce
   const {energy}=rival
-  if(energy?.type==='ERS'&&energy.share){
-    const share=energy.road&&!energy.road.shared?frontSplit+(1-frontSplit)*energy.share:energy.share
-    const corrected=rival.travelSpeed+(rolling-rollingForce/car.mass)*dt*0.5
-    const limit=energy.motorBudget/(Math.max(0.01,corrected,rival.speed)*(1+driveSlip(1))*share)
-    driving=Math.min(driving,limit)
-  }
-  if(energy?.type==='EV'||energy?.road?.motors===3){
+  const split=splitMotorAxles(energy)
+  const corrected=rival.travelSpeed+(rolling-rollingForce/car.mass)*dt*0.5
+  const speed=Math.max(0.01,corrected,rival.speed)
+  if(split){
     const grip=setup.longitudinalGrip*reserve
-    const corrected=rival.travelSpeed+(rolling-rollingForce/car.mass)*dt*0.5
-    const speed=Math.max(0.01,corrected,rival.speed)
     const frontDriveForce=electricRivalAxle(rival,frontLeft,frontRight,grip,speed)
     const rearDriveForce=electricRivalAxle(rival,rearLeft,rearRight,grip,speed)
     driving=frontDriveForce+rearDriveForce
@@ -793,6 +913,7 @@ function opponentLoads(sim,rival,dt,reserve,rolling,grade){
     const driveLimit=Math.min(frontSplit?rival.frontCapacity/frontSplit:Infinity,frontSplit<1?rival.rearCapacity/(1-frontSplit):Infinity)
     driving=Math.min(driving,driveLimit*setup.longitudinalGrip*reserve)
   }
+  if(!split&&energy?.share&&driving)driving=sharedMotorForce(rival,driving,speed)
   const change=driving-rival.tractionForce+rival.brakeForce-braking+car.mass*rolling-rollingForce
   if(change){
     rival.nextSpeed=Math.max(0,rival.nextSpeed+change*dt/car.mass)
@@ -851,7 +972,7 @@ function opponentWheels(sim,rival,dt){
     const braking=weighted+coastBlend*engineBrake
     const axleCapacity=wheel.front?frontCapacity:rearCapacity
     const motorShare=(wheel.front?frontSplit:1-frontSplit)*wheel.capacity/(axleCapacity||1)
-    const thrust=(setup.axleDiff||energy?.type==='EV'||energy?.road?.motors===3)&&dt?wheel.axleForce:rival.tractionForce*motorShare
+    const thrust=(setup.axleDiff||splitMotorAxles(energy))&&dt?wheel.axleForce:rival.tractionForce*motorShare
     wheel.forceLong=thrust-braking
     const limit=wheel.capacity*setup.longitudinalGrip
     const longitudinal=limit?clamp(wheel.forceLong/limit,-1,1):0
@@ -883,7 +1004,7 @@ function opponentWheels(sim,rival,dt){
   rival.braking=rival.brakeDemand-rival.engineBraking>car.mass*0.5
   const slipAngle=Math.atanh(clamp(transverse,-0.975,0.975))
   bodyMotion(rival,car,setup)
-  if(energy&&dt>0)accountPower(rival,dt)
+  if(energy&&dt>0)accountPower(rival,dt,1,travelSpeed-rival.acceleration*dt/2)
   for(const wheel of rival.wheels){
     wheel.forceLat=wheel.lateralCapacity*transverse
     wheel.slipAngle=wheel.load?slipAngle/(wheel.front?10.21:11.56):0
@@ -1309,7 +1430,7 @@ export class Drive {
     for(let pass=0;pass<this.rivals.length;pass++){
       let corrected=false
       for(let first=0;first<this.rivals.length;first++)for(let second=first+1;second<traffic.length;second++){
-        if(vehicleContact(this,traffic[first],traffic[second]))corrected=true
+        if(vehicleContact(this,traffic[first],traffic[second],pass?0:dt))corrected=true
       }
       if(!corrected)break
     }

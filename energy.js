@@ -75,6 +75,7 @@ function roadDemand(sim,dt,force,motorInput){
   const budget=Math.min((front+road.rear)*energy.derate*reserve,energy.capacity*energy.soc*0.93/Math.max(dt,1e-6))
   energy.motorBudget=budget*0.947
   energy.motorAvailability=budget/(front+road.rear)
+  energy.frontBudget=energy.motorBudget*front/(front+road.rear)
   if(road.shared){
     if(sim.shift>0){energy.motorAvailability*=sim.setup.shiftTorque;energy.motorBudget*=sim.setup.shiftTorque}
     const boost=motorInput*budget*0.947/Math.max(energy.baseSpeed,speed)
@@ -219,9 +220,9 @@ function axleRecovery(left,right,independent){
   return left.recoverable+right.recoverable
 }
 
-export function accountPower(sim,dt,rearEngagement=1){
+export function accountPower(sim,dt,rearEngagement=1,driveSpeed=sim.speed){
   const {energy,wheels}=sim
-  const speed=Math.abs(sim.speed)
+  const speed=Math.abs(driveSpeed)
   const hybrid=energy.type==='ERS'
   const road=energy.road
   const frontPower=road?road.front*frontCoupling(road,speed):0

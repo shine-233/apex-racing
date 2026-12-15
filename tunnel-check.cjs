@@ -600,9 +600,22 @@ function prepare(){
     const delta=new THREE.Vector3(0,3+lift,-15+tail).sub(origin)
     const expected=right.dot(delta)/Math.hypot(delta.length(),1)
     if(Math.abs(banked(0)-expected)>1e-6)throw Error('Onboard pan ignored chassis roll or pitch')
+    driver.heave=.054
+    banked(0)
+    if(Math.abs(original.listenerAxis.velocityY-.54)>1e-6)throw Error('Suspension travel missing from listener velocity')
+    delta.y-=driver.heave
+    if(Math.abs(banked(0)-right.dot(delta)/Math.hypot(delta.length(),1))>1e-6)throw Error('Onboard pan ignored suspension travel')
     driver.settings.cam=0
-    if(banked(0)!==0)throw Error('External audio followed chassis roll')
-    driver.roll=driver.pitch=0;driver.settings.cam=1
+    if(banked(0)!==0||original.listenerAxis.velocityY!==0)throw Error('External audio followed chassis roll or heave')
+    Object.assign(rival,{roll:-.12,pitch:.081,heave:.054})
+    const outlet=new THREE.Vector3(0,lift,tail).applyEuler(new THREE.Euler(rival.pitch,0,rival.roll))
+    outlet.add(new THREE.Vector3(0,3+rival.heave,-15))
+    driver.clock+=.01;sound(driver,true)
+    if(original.targets.get(original.opponents[0].engine.balance)!==0)throw Error('Exhaust motion arrived before the sound wave')
+    banked(0)
+    if(Math.abs(banked(0)-outlet.x/Math.hypot(outlet.length(),1))>1e-6)throw Error('Exhaust tone detached from the moving body')
+    rival.roll=rival.pitch=rival.heave=0
+    driver.roll=driver.pitch=driver.heave=0;driver.settings.cam=1
     for(const velocity of [-63,0,63]){
       rival.sideSpeed=velocity
       rival.side=-velocity*.1
@@ -1102,35 +1115,45 @@ function prepare(){
     driver.rivals.length=1
     Object.assign(driver,{speed:52,started:true,clock:1.5})
     Object.assign(rival,{speed:55,heading:0})
-    function frame(distance,side,load,draft){
+    function frame(distance,side,load,draft,depth=2,probe=driver){
       Object.assign(rival,{distance,side})
       Object.assign(rival.road,path.get(Math.round(distance/path.step)))
-      for(const wheel of rival.wheels)Object.assign(wheel,{water:2,load:load*wheel.staticLoad})
-      driver.draft=draft
-      sound(driver,true)
+      for(const wheel of rival.wheels){
+        roll(wheel,rival.speed)
+        Object.assign(wheel,{water:depth,load:load*wheel.staticLoad})
+      }
+      probe.draft=draft
+      sound(probe,true)
       return original.sides.map(({rain,wind})=>({rain:original.targets.get(rain.gain),wind:original.targets.get(wind.gain),cutoff:original.targets.get(wind.cutoff)}))
     }
-    const clean=frame(12,0,0,0),behind=frame(-12,0,1,0),distant=frame(65,0,1,0)
-    const left=frame(12,-1.3,1,1),right=frame(12,1.3,1,1)
+    function steady(distance,side,load,draft){
+      const probe=new Drive(path,sim.car,{...settings,wet:true,race:false})
+      Object.assign(probe,{speed:driver.speed,started:true,clock:driver.clock,rivals:[rival]})
+      return frame(distance,side,load,draft,2,probe)
+    }
+    const clean=steady(12,0,0,0),behind=steady(-12,0,1,0),distant=steady(65,0,1,0)
+    const left=steady(12,-1.3,1,1),right=steady(12,1.3,1,1)
     const burst=original.burst,splashes=[]
     original.burst=(frequency,volume,duration,delay,pan)=>splashes.push({delay,pan,volume})
     try{
       for(const sign of [-1,1]){
-        driver.clock+=.02;frame(9,sign*3,0,0)
+        driver.clock+=.02;frame(9,sign*3,1,0,.2)
         driver.clock+=.02;frame(9,sign*3,1,0)
         driver.clock+=.02;frame(9,sign*3,1,0)
-        if(splashes.length!==1)throw Error('Expected a single merged splash per passing car')
-        const splash=splashes.pop()
-        if(!(splash.delay>.02&&splash.delay<.04&&splash.pan*sign>0&&splash.volume>0))throw Error('Passing water splash direction or delay incorrect')
+        if(splashes.length!==4)throw Error('Expected one splash per tyre on puddle entry')
+        for(const splash of splashes.splice(0)){
+          if(!(splash.delay>.005&&splash.delay<.04&&splash.pan*sign>0&&splash.volume>0))throw Error('Passing water splash direction or delay incorrect')
+        }
       }
       const crossings=[]
       for(const wheel of rival.wheels){
-        driver.clock+=.02;frame(9,0,0,0)
-        driver.clock+=.02;wheel.load=wheel.staticLoad;sound(driver,true)
+        driver.clock+=.02;frame(9,0,1,0,.2)
+        driver.clock+=.02;wheel.water=2;sound(driver,true)
+        if(splashes.length!==1)throw Error('Single wheel splash missing or duplicated')
         crossings.push(splashes.pop())
       }
       if(!(crossings[0].delay>crossings[2].delay&&crossings[1].delay>crossings[3].delay&&crossings[0].pan<0&&crossings[3].pan>0))throw Error('Passing splash missed axle or side')
-      driver.clock+=.02;frame(60,0,0,0)
+      driver.clock+=.02;frame(60,0,1,0,.2)
       driver.clock+=.02;frame(60,0,1,0)
       if(splashes.length)throw Error('Distant puddle entry remained audible')
     }finally{original.burst=burst}
@@ -1159,7 +1182,7 @@ function prepare(){
     try{
       Math.random=()=>.5
       const active=frame(9)
-      rival.side=7
+      for(const wheel of rival.wheels)wheel.load=0
       const residual=frame(1),dry=frame(42)
       return {active,residual,dry}
     }finally{Math.random=random;particles.dispose();sound(null,false)}
@@ -1168,13 +1191,13 @@ function prepare(){
     const {sampleSpray,sprayWash}=window.modules
     const path=route(tracks.find(track=>track.id==='BE'))
     const driver=new Drive(path,sim.car,{...settings,wet:true,race:true})
-    Object.assign(driver,{x:0,y:0,z:0,yaw:0})
+    Object.assign(driver,{x:0,y:0,z:0,yaw:0,started:true,clock:1})
     Object.assign(driver.road,{rx:1,rz:0,grade:0})
-    const origin=new THREE.Float32BufferAttribute([driver.car.width*.31,driver.car.height*.61+.38,-driver.car.base*.28],3)
+    const origin=new THREE.Float32BufferAttribute([driver.car.width*.31,driver.car.height*.61+.38,-driver.car.base*.28,1],4)
     const speed=new THREE.Float32BufferAttribute([0,0,0,0],4),timing=new THREE.Float32BufferAttribute([0,1,.26,0],4)
     const geometry={attributes:{origin,speed,timing},instanceCount:1},portal=new THREE.Vector4(0,0,0,0)
     function sample(velocity,bank){
-      driver.speed=velocity;driver.road.bank=bank
+      driver.speed=velocity;driver.road.bank=bank;driver.clock+=.25
       sampleSpray(driver,geometry,[1],.22,portal,portal)
       return sprayWash(driver).right
     }
@@ -1213,10 +1236,11 @@ function prepare(){
     if(Object.values(sprayWash(driver)).some(value=>value!==0))throw Error('Windscreen spray survived dry transition')
     driver.settings.wet=true
     const profile=window.modules.screenSamples({sample:(target,east,level)=>target.set(.87*east,.7+.46*level,-1.02+.72*level+.24*east**2)})
+    sampleSpray(driver,geometry,[1],0,portal,portal,profile)
     function exposure(sideSpeed,depth){
       const wind=.22*.22*.67
-      driver.speed=32;driver.lat=sideSpeed
-      origin.setXYZ(0,-window.modules.rainfallWind.east*wind,.92,-depth-window.modules.rainfallWind.south*wind)
+      driver.speed=32;driver.lat=sideSpeed;driver.clock+=.25
+      origin.setXYZ(0,-window.modules.rainfallWind.east*wind,profile.high+.16,-depth-window.modules.rainfallWind.south*wind)
       sampleSpray(driver,geometry,[1],.22,portal,portal,profile)
       return {...sprayWash(driver)}
     }
@@ -1262,13 +1286,14 @@ function prepare(){
     const testSettings={...settings,wet:false,race:false}
     const driver=new Drive(path,sim.car,testSettings)
     Object.assign(driver,{started:true,speed:32,curb:.7})
+    for(const tyre of driver.wheels)roll(tyre,driver.speed)
     camera.position.set(driver.x,driver.y+2,driver.z)
     const wheel=driver.wheels[0]
     function trial(looseShare,curbShare,city=false){
       const route={...path,track:{...path.track,city}}
       driver.path=route
       const scene=new THREE.Scene(),particles=effects(scene,route,testSettings)
-      Object.assign(wheel,{looseShare,curbShare,road:looseShare>.5?city?'runoff':'grass':curbShare>.5?'curb':'asphalt'})
+      Object.assign(wheel,{looseShare,curbShare,curb:.7*curbShare,road:looseShare>.5?city?'runoff':'grass':curbShare>.5?'curb':'asphalt'})
       for(let step=0;step<20;step++){
         driver.clock+=.05
         particles.update(driver,camera,.05)
@@ -1304,7 +1329,7 @@ function prepare(){
       for(let index=0;index<spray.instanceCount;index++){
         const lateral=(origin.getX(index)-driver.x)*driver.road.rx+(origin.getZ(index)-driver.z)*driver.road.rz
         const outward=(lateral-wheel.offset)*Math.sign(wheel.offset)
-        const dirty=tint.getW(index)>.7
+        const dirty=tint.getW(index)>.7||tint.getX(index)>tint.getZ(index)
         if(dirty)mud++
         else if(timing.getZ(index)>.4)clouds++
         else drops++
@@ -1323,7 +1348,7 @@ function prepare(){
     const index=path.points.findIndex(point=>Math.abs(point.curve)>0.004)
     const road=path.get(index)
     Object.assign(driver.road,road)
-    for(const wheel of driver.wheels)wheel.road='grass'
+    for(const wheel of driver.wheels){wheel.road='grass';wheel.looseShare=1;wheel.gravelShare=undefined;roll(wheel,driver.speed)}
     const surfaces=[]
     for(const sign of [-1,1]){
       const scene=new THREE.Scene(),particles=effects(scene,path,testSettings)
@@ -1361,16 +1386,16 @@ function prepare(){
     original.burst=(...args)=>hits.push(args)
     try{
       driver.side=-Math.sign(road.curve)*(road.width+3)
-      for(const wheel of driver.wheels)wheel.road='asphalt'
+      for(const wheel of driver.wheels){wheel.road='asphalt';wheel.looseShare=0}
       for(const index of [0,3]){
         const wheel=driver.wheels[index]
-        wheel.road='grass';wheel.load=wheel.staticLoad
+        wheel.road='grass';wheel.looseShare=1;wheel.load=wheel.staticLoad
         function sample(){driver.clock+=.125;sound(driver,true)}
-        sample();sample()
+        sample();sample();sample()
         if(hits.length!==1||hits.pop()[4]*(index?1:-1)<=0)throw Error('Stone strike reached wrong wheel arch')
         wheel.load=0;sample()
         wheel.load=wheel.staticLoad;testSettings.wet=true;sample()
-        testSettings.wet=false;wheel.road='asphalt';sample()
+        testSettings.wet=false;wheel.road='asphalt';wheel.looseShare=0;sample()
         if(hits.length)throw Error('Unexpected dry gravel strike')
         sound(null,false)
       }
@@ -1382,12 +1407,15 @@ function prepare(){
     Object.assign(runner,{started:true,index:corner,progress:corner*nord.step,side:outside*(crest.width+3),yaw:crest.yaw,speed:40,
       x:crest.x+crest.rx*outside*(crest.width+3),y:crest.y,z:crest.z+crest.rz*outside*(crest.width+3)})
     Object.assign(runner.road,crest)
-    for(const wheel of runner.wheels)wheel.road='grass'
+    for(const wheel of runner.wheels){wheel.road='grass';wheel.looseShare=1;wheel.gravelShare=undefined;roll(wheel,runner.speed)}
     camera.position.set(runner.x,runner.y+2,runner.z)
     function gravelTrap(front,rear){
       nord.get(corner).gravelSide=front;nord.get(corner-1).gravelSide=rear
       const scene=new THREE.Scene(),particles=effects(scene,nord,testSettings)
-      runner.clock+=.12;particles.update(runner,camera,.12);sound(runner,true)
+      for(let frame=0;frame<8;frame++){
+        runner.clock+=.025;particles.update(runner,camera,.025)
+      }
+      sound(runner,true)
       const gravel=scene.children.find(mesh=>mesh.geometry.attributes.tint).geometry
       const frequency=original.targets.get(original.sides[0].road.cutoff)
       let count=0
@@ -1397,11 +1425,13 @@ function prepare(){
     }
     const clear=gravelTrap(0,0),opposite=gravelTrap(-outside,-outside),partial=gravelTrap(outside,0),full=gravelTrap(outside,outside)
     if(clear.count||opposite.count||!partial.count||partial.count>=full.count||clear.frequency>=full.frequency||clear.frequency!==opposite.frequency)throw Error('Nordschleife gravel trap ignored wheel station or side')
-    for(const wheel of runner.wheels)wheel.road='asphalt'
-    const front=runner.wheels[0],left=original.sides[0]
+    for(const wheel of runner.wheels){wheel.road='asphalt';wheel.looseShare=0}
+    const front=runner.wheels[0]
+    let left
     function paverSound(speed,share,load=1){
       Object.assign(front,{paverShare:share,load:front.staticLoad*load,road:share>.5?'paver':'asphalt'})
       runner.speed=speed;runner.clock+=.1;sound(runner,true)
+      left=original.sides[0]
       if(original.sides[1].pavers)throw Error('Left paver contact reached right channel')
       return {gain:original.targets.get(left.pavers.gain),pitch:original.targets.get(left.pavers.frequency)}
     }
@@ -1417,9 +1447,10 @@ function prepare(){
     runner.rivals=[opponent];runner.x=crest.x;runner.z=crest.z;runner.side=0
     Object.assign(opponent,{distance:runner.progress,speed:38,side:outside*(crest.width+3),heading:0})
     Object.assign(opponent.road,crest)
-    for(const wheel of opponent.wheels)wheel.road='grass'
+    for(const wheel of opponent.wheels){wheel.road='grass';wheel.looseShare=1;wheel.gravelShare=undefined;roll(wheel,opponent.speed)}
     function nearbyTrap(mark){
       nord.get(corner).gravelSide=nord.get(corner-1).gravelSide=mark
+      runner.clock+=.1;sound(runner,true)
       runner.clock+=.1;sound(runner,true)
       const {wake}=original.opponents[0]
       return {gain:original.targets.get(wake.gain),pitch:original.targets.get(wake.cutoff)}
@@ -1512,6 +1543,7 @@ function prepare(){
     const rubber=scene.children.find(mesh=>mesh.geometry.attributes.treadMark).geometry
     const smoke=scene.children.find(mesh=>mesh.geometry.attributes.tint).geometry
     Object.assign(driver,{started:true,speed:0,lat:22})
+    for(const wheel of driver.wheels)Object.assign(wheel,{slip:1,temperature:140,tyreHeat:wheel.staticLoad*8})
     for(let frame=0;frame<10;frame++){
       driver.clock+=.02
       driver.x=driver.road.x+driver.road.rx*(frame-5)*.44
@@ -1538,21 +1570,28 @@ function prepare(){
     const driver=new Drive(path,sim.car,testSettings),scene=new THREE.Scene()
     const particles=effects(scene,path,testSettings)
     const smoke=scene.children.find(mesh=>mesh.geometry.attributes.tint)
-    const {origin,speed,timing,tint,radiant}=smoke.geometry.attributes
-    particles.update(driver,camera,0)
-    smoke.visible=true;smoke.geometry.instanceCount=1
+    const {origin,speed,timing,tint,radiant,surface}=smoke.geometry.attributes
+    Object.assign(driver,{started:true,speed:0,lat:22})
+    for(const wheel of driver.wheels)Object.assign(wheel,{slip:1,temperature:140,tyreHeat:wheel.staticLoad*8})
     function brightness(progress,streak,lift=driver.car.height+.32,lateral=0){
       const index=Math.round(progress/path.step),point=path.get(index)
-      Object.assign(driver,{index,progress,x:point.x,y:point.y,z:point.z})
+      Object.assign(driver,{index,progress,x:point.x,y:point.y,z:point.z,yaw:point.yaw})
+      Object.assign(driver.road,point)
       camera.position.set(point.x,point.y+lift+3,point.z);camera.rotation.set(-Math.PI/2,0,0)
-      particles.update(driver,camera,0)
-      smoke.material.uniforms.cameraSpeed.value.x=lateral
-      origin.setXYZ(0,point.x,point.y+lift,point.z)
+      driver.clock+=.06
+      particles.update(driver,camera,.06)
+      if(!smoke.visible||!smoke.geometry.instanceCount)throw Error('Dry slide produced no smoke')
+      for(const mesh of scene.children)if(mesh!==smoke)mesh.visible=false
+      smoke.geometry.instanceCount=1
+      smoke.material.uniforms.cameraSpeed.value.set(lateral,0,0)
+      smoke.material.uniforms.angularVelocity.value.set(0,0,0)
+      origin.setXYZW(0,point.x,point.y+lift,point.z,0)
       speed.setXYZW(0,0,0,0,streak)
-      timing.setXYZW(0,-.22,1,streak?.04:.44,0)
+      surface.setXYZ(0,-point.bank*point.rx+point.grade*point.rz,-point.bank*point.rz-point.grade*point.rx,lift)
+      timing.setXYZW(0,smoke.material.uniforms.clock.value-.22,1,streak?.04:.44,0)
       tint.setXYZW(0,.47,.47,.47,1)
       radiant.setX(0,streak?1:0)
-      for(const buffer of [origin,speed,timing,tint,radiant])buffer.needsUpdate=true
+      for(const buffer of [origin,speed,timing,tint,radiant,surface]){buffer.clearUpdateRanges();buffer.needsUpdate=true}
       renderer.render(scene,camera)
       context.readPixels(0,0,640,360,context.RGBA,context.UNSIGNED_BYTE,pixels)
       let total=0
@@ -1574,7 +1613,7 @@ function prepare(){
     brightness(1695,.013,driver.car.height+.32,13)
     if(!(width()>still*1.6))throw Error('Dry sparks ignored camera speed')
     const interior=brightness(1500,0,.3)
-    particles.dispose()
+    particles.dispose();renderer.dispose()
     return {open,tunnel,spark,inside,interior}
   }
   function tyreHeat(){
@@ -1587,9 +1626,12 @@ function prepare(){
       const smoke=scene.children.find(mesh=>mesh.geometry.attributes.tint).geometry
       Object.assign(driver,{started:true,speed:35})
       const wheel=driver.wheels[2]
+      roll(wheel,locked?0:driver.speed*1.29)
+      wheel.hubSpeed=driver.speed
       Object.assign(wheel,{temperature:heat?145:39,tyreHeat:heat?wheel.staticLoad*8:0,wear,slip:1,slipRatio:locked?-0.99:0.29})
       Object.assign(wheel,{runoffShare:runoff?1:0,redZoneShare:runoff===2?1:0})
       for(let frame=0;frame<20;frame++){
+        wheel.spin-=wheel.rotationRate*.025
         driver.clock+=0.025;driver.progress+=driver.speed*0.025
         driver.index=Math.floor(driver.progress/path.step)
         const road=path.get(driver.index),offset=driver.progress%path.step
@@ -1618,7 +1660,8 @@ function prepare(){
       const rubber=scene.children.find(mesh=>mesh.geometry.attributes.treadMark).geometry
       const smoke=scene.children.find(mesh=>mesh.geometry.attributes.tint).geometry
       Object.assign(driver,{started:true,speed})
-      Object.assign(wheel,{rimSpeed,hubSpeed:speed,dirt,water:wet?1.6:0,tyreHeat:wheel.staticLoad*7,load:airborne?0:wheel.staticLoad})
+      roll(wheel,rimSpeed)
+      Object.assign(wheel,{hubSpeed:speed,dirt,water:wet?1.6:0,tyreHeat:wheel.staticLoad*7,load:airborne?0:wheel.staticLoad})
       Object.assign(wheel,{flatSpot,flatAngle:.38,paintShare})
       if(shoulderBias)Object.assign(wheel,{wear:.4,innerWear:.67,outerWear:.13,shoulderBias})
       for(let frame=0;frame<20;frame++){
@@ -1679,6 +1722,7 @@ function prepare(){
     const scene=new THREE.Scene(),particles=effects(scene,path,testSettings)
     const rubber=scene.children.find(mesh=>mesh.geometry.attributes.treadMark).geometry
     Object.assign(driver,{started:true,speed:100,brake:1})
+    for(const wheel of driver.wheels)Object.assign(wheel,{hubSpeed:100,slip:1,slipRatio:-1,brakeHeat:100*wheel.staticLoad})
     const frame=index=>{
       const point=path.get(index)
       Object.assign(driver,{x:point.x,z:point.z,index,totalIndex:index,yaw:point.yaw,clock:driver.clock+.12})
@@ -1708,32 +1752,49 @@ function prepare(){
     const rubber=testScene.children.find(mesh=>mesh.geometry.attributes.treadMark)
     const rain=testScene.children.find(mesh=>mesh.geometry.attributes.shower)
     Object.assign(driver,{started:true,speed:46,brake:0.8,curb:0.84})
-    for(const wheel of driver.wheels)Object.assign(wheel,{slip:0.78,water:1.95,hydro:0.16,load:0})
-    function advanceFrame(){
-      driver.clock+=0.025;driver.progress+=driver.speed*0.025
+    for(const wheel of driver.wheels){
+      roll(wheel,driver.speed*.75)
+      Object.assign(wheel,{hubSpeed:driver.speed,slip:.78,slipRatio:-.25,water:1.95,hydro:.16,load:0})
+    }
+    function advanceFrame(step=.025){
+      for(const wheel of driver.wheels)wheel.spin-=wheel.rotationRate*step
+      driver.clock+=step;driver.progress+=driver.speed*step
       driver.index=Math.floor(driver.progress/track.step)
       const point=track.get(driver.index),advance=driver.progress%track.step
       Object.assign(driver.road,point)
       Object.assign(driver,{x:point.x+advance*point.rz,y:point.y+point.grade*advance,z:point.z-advance*point.rx,yaw:point.yaw})
       camera.position.set(driver.x,driver.y+2,driver.z)
-      particles.update(driver,camera,0.025)
+      particles.update(driver,camera,step)
     }
     for(let frame=0;frame<16;frame++)advanceFrame()
     const airborne=!spray.geometry.instanceCount&&!rubber.geometry.drawRange.count
     const channels=['road','spray','scrub','kerb','squeal']
     const levels=side=>channels.map(name=>original.targets.get(side[name].gain))
-    for(const wheel of driver.wheels)wheel.road='curb'
+    for(const wheel of driver.wheels){wheel.road='curb';wheel.curb=.84}
     sound(driver,true)
     const quiet=original.sides.every(side=>levels(side).every(level=>level===0))&&!original.bursts.size
     for(const wheel of driver.wheels)if(wheel.side>0)wheel.load=wheel.staticLoad
-    sound(driver,true)
+    driver.wheels[1].curbPeak=.84
+    driver.clock+=.025;sound(driver,true)
     const right=levels(original.sides[0]).every(level=>level===0)&&levels(original.sides[1]).every(level=>level>0)&&original.bursts.size===1
     sound(null,false)
-    for(const wheel of driver.wheels)Object.assign(wheel,{load:wheel.staticLoad,road:'asphalt',water:wheel.side>0?1.95:0.39})
-    for(let frame=0;frame<300;frame++)advanceFrame()
+    for(const wheel of driver.wheels)Object.assign(wheel,{load:wheel.staticLoad,road:'asphalt',curb:0,curbPeak:0,water:wheel.side>0?1.95:0.39})
+    for(let frame=0;frame<3;frame++)advanceFrame()
     const marks=rubber.geometry.attributes.treadMark
-    if(marks.getW(0)<=marks.getW(4)||marks.getW(4)<=0)throw Error('Wet tread persistence must fall with water depth')
-    const stats={airborne,quiet,right,instances:spray.geometry.instanceCount,indices:rubber.geometry.drawRange.count,rain:rain.geometry.instanceCount}
+    for(const axle of [0,8]){
+      const shallow=marks.getW(axle),deep=marks.getW(axle+4)
+      if(!(shallow>deep&&deep>0))throw Error(`Wet tread persistence must fall with water depth: ${shallow}, ${deep}`)
+    }
+    driver.speed=84
+    for(const wheel of driver.wheels){roll(wheel,driver.speed*.75);wheel.hubSpeed=driver.speed;wheel.water=1.15}
+    let instances=0
+    for(let frame=0;frame<600;frame++){
+      advanceFrame(1/144)
+      const {start,count}=rubber.geometry.drawRange
+      if(start+count>rubber.geometry.index.count||count>rubber.geometry.index.count/2)throw Error('Wet tread exceeded ring capacity')
+      instances=Math.max(instances,spray.geometry.instanceCount)
+    }
+    const stats={airborne,quiet,right,instances,indices:rubber.geometry.drawRange.count,rain:rain.geometry.instanceCount}
     const attributes=[...Object.values(spray.geometry.attributes),...Object.values(rubber.geometry.attributes)]
     stats.finite=attributes.every(attribute=>attribute.array.every(Number.isFinite))
     stats.ranges=attributes.every(attribute=>attribute.updateRanges.length<=5&&attribute.updateRanges.every(({start,count})=>start>=0&&count>0&&start+count<=attribute.array.length))
@@ -1743,7 +1804,7 @@ function prepare(){
     driver.speed=0
     for(let frame=0;frame<31;frame++){driver.clock+=0.15;particles.update(driver,camera,0.15)}
     stats.expired=!spray.visible&&!rubber.visible
-    driver.speed=46
+    driver.speed=84
     for(let frame=0;frame<12;frame++)advanceFrame()
     stats.resumed=spray.visible&&rubber.visible
     driver.clock=0;driver.started=false
@@ -1798,8 +1859,11 @@ function prepare(){
       wheel.brakeTemp=487;frame(.4,1.23,.4)
       const hiss=channel.steam
       if(!hiss||!(original.targets.get(hiss.gain)>0)||original.sides[1].steam)throw Error('Brake steam missing on wet left wheel')
+      const spraying=original.targets.get(hiss.gain)
       wheel.load=0;frame(.4,.4,.4)
-      if(original.targets.get(hiss.gain)!==0)throw Error('Unloaded brake hiss sustained')
+      if(!(original.targets.get(hiss.gain)<spraying))throw Error('Stored rotor water did not dissipate after unloading')
+      wheel.brakeTemp=75;frame(.4,.4,.4)
+      if(original.targets.get(hiss.gain)!==0)throw Error('Cool rotor still hissing')
       driver.clock+=.41;frame(.4,.4,.4)
       if(channel.steam)throw Error('Brake steam source still active on dry road')
       return events
@@ -1833,7 +1897,7 @@ function prepare(){
     const dryEffects=effects(scene,path,settings)
     dryEffects.update(sim,camera,0);sound(sim,true)
     const result=render()
-    dryEffects.dispose();renderer.dispose()
+    dryEffects.dispose()
     return {...result,remaining:scene.children.length}
   }
   window.addEventListener('pagehide',event=>{if(event.isTrusted)hide=event.persisted})
@@ -2111,6 +2175,7 @@ async function check(){
     assert.ok(marks.checked===864&&marks.largest<0.001)
     const slide=await page.evaluate(()=>race.slide())
     const shade=await page.evaluate(()=>race.dryShadows())
+    console.log('Monaco dry smoke and spark brightness',shade)
     assert.ok(shade.open>shade.tunnel&&shade.tunnel>0&&shade.spark>0&&Math.abs(shade.inside/shade.spark-1)<.1)
     assert.equal(shade.interior,0)
     assert.ok(slide.count===36&&slide.smoke>=20&&slide.gain>0.2&&slide.minimumArea>0.04)
@@ -2139,12 +2204,13 @@ async function check(){
     assert.ok(tyres.lock.travel===0&&tyres.hot.travel>0&&tyres.slick.grooves===0&&tyres.hot.grooves>tyres.lock.grooves)
     for(const key of ['road','scrub','alpha'])assert.ok(tyres.red[key]>tyres.blue[key]&&tyres.blue[key]>tyres.hot[key])
     const fast=await page.evaluate(()=>race.fastMarks())
-    assert.ok(fast.segments>=24&&fast.afterJump===fast.segments&&fast.afterReset>fast.segments&&fast.maximum<1.8)
+    assert.ok(fast.segments>=24&&fast.afterJump===0&&fast.afterReset===fast.segments&&fast.maximum<1.8)
     const buffers=await page.evaluate(()=>race.sprayCycle())
     const entry=await page.evaluate(()=>race.puddleEntry())
-    assert.deepEqual(entry.map(event=>Math.sign(event[4])),[-1,-1,1,-1,-1,-1])
-    assert.ok(entry[0][0]>entry[1][0]&&entry[3][1]>entry[0][1]&&entry[3][2]>entry[0][2])
-    assert.ok(entry[5][1]>entry[4][1]&&entry[5][2]>entry[4][2])
+    assert.deepEqual(entry.map(event=>Math.sign(event[4])),[-1,-1,1,1,-1,-1,-1])
+    assert.ok(entry[0][0]>entry[1][0]&&entry[2][0]>entry[3][0]&&entry[2][3]===entry[3][3])
+    assert.ok(entry[4][1]>entry[0][1]&&entry[4][2]>entry[0][2])
+    assert.ok(entry[6][1]>entry[5][1]&&entry[6][2]>entry[5][2])
     const cabin=await page.evaluate(()=>race.wetCabin())
     assert.ok(cabin.start.roof>0&&!cabin.start.opposite&&cabin.sweep.roof>cabin.flip.roof&&cabin.tunnel.roof===0)
     assert.ok(cabin.sweep.wiper>cabin.flip.wiper&&cabin.sweep.pan<0&&cabin.back.pan>0)

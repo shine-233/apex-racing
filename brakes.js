@@ -15,7 +15,7 @@ const classicReference={disc:[300,300],thick:[25,24]}
 const gtReference={disc:[390,370],thick:[36,32]}
 export const hyperDiscs={
   25:{disc:[391,391],thick:[35,29]},26:{disc:[410,395],thick:[38,32]},
-  27:{disc:[420,400],thick:[44,33]},30:{disc:[380,380],thick:[34,34]}
+  27:{disc:[420,400],thick:[44,33]},29:{disc:[410,390],thick:[36,32]},30:{disc:[380,380],thick:[34,34]}
 }
 const hyperReference={disc:[400,390],thick:[36,32]}
 export const historicDiscs={

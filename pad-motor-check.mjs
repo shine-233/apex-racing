@@ -1268,6 +1268,105 @@ try{
   }
   console.log('Directional steering retries discard reversed or interrupted loads across 80 driver delays')
 
+  for(const shift of [false,true])for(const restore of [false,true]){
+    const changes=shift?[{gear:4},{gear:2},{speed:4},{speed:-12},{reversing:true}]:[{drsReady:false},{drsRequest:true},{drsRequest:null},{trim:0.2},{settings:{wet:true}},{brake:0.2},{handTravel:0.4}]
+    for(const change of [{},...changes]){
+      const sent=[]
+      let refuse
+      pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+        sent.push(['dual',settings.duration])
+        if(sent.length===1)return new Promise(resolve=>{refuse=resolve})
+        return Promise.resolve('complete')
+      },async pulse(level,duration){sent.push(['pulse',duration]);return true}}
+      const sim={started:true,speed:55,clock:0,wheels:[],gear:2,throttle:1,setup:{shiftTime:0.083,shiftTorque:0.48},drsReady:false,drsRequest:false,trim:0}
+      now+=180;poll(()=>{});feedback(sim)
+      now+=16;sim.clock+=0.016
+      if(shift)sim.gear=3
+      else sim.drsReady=true
+      poll(()=>{});feedback(sim)
+      assert.deepEqual(sent,[['dual',shift?42:33]])
+      const current={...sim}
+      Object.assign(sim,change)
+      now+=16;sim.clock+=1/120
+      if(restore){
+        sampleRoadFeedback(sim,1/120)
+        Object.assign(sim,current,{clock:current.clock+1/60,reversing:false,settings:{wet:false},brake:0,handTravel:0})
+        poll(()=>{});feedback(sim)
+      }
+      refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
+      const valid=!Object.keys(change).length
+      assert.equal(sent.length,valid?2:1,`${shift?'shift':'DRS'} ${JSON.stringify(change)} restore ${restore}`)
+      if(valid)assert.deepEqual(sent[1],['pulse',shift?42:33])
+      now+=16;sim.clock+=0.016;sim.impact=0.8
+      poll(()=>{});feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+      assert.deepEqual(sent.at(-1),['dual',110])
+    }
+  }
+  console.log('Shift and DRS retries discard outdated or interrupted cues across 28 driver delays')
+
+  for(const shift of [false,true])for(const late of [0,1]){
+    const sent=[]
+    let refuse
+    pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
+      sent.push(['dual',settings.duration])
+      if(sent.length===2)return new Promise(resolve=>{refuse=resolve})
+      return Promise.resolve('complete')
+    },async pulse(level,duration){sent.push(['pulse',duration]);return true}}
+    const sim={started:true,speed:55,impact:0.9,wheels:[],gear:2,throttle:1,setup:{shiftTime:0.083,shiftTorque:0.48},drsReady:false,drsRequest:false,trim:0}
+    const start=now+180,signal=start+(shift?80:16),duration=shift?42:33
+    await frame(start,sim)
+    sim.impact=0
+    if(shift)sim.gear=3
+    else sim.drsReady=true
+    await frame(signal,sim)
+    assert.deepEqual(sent,[['dual',110]])
+    await frame(start+155,sim)
+    assert.deepEqual(sent,[['dual',110],['dual',duration]])
+    now=signal+(shift?90:200)+late
+    refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(sent.length,late?2:3)
+    if(!late)assert.deepEqual(sent.at(-1),['pulse',duration])
+  }
+  console.log('Queued shift and DRS cues share their original time limit across both motor interfaces')
+
+  for(const side of [-1,1])for(const reverseRoad of [false,true])for(const delay of [0,16,40,90,91]){
+    const strike={clock:1,pulse:0.36}
+    const sim={clock:1,speed:24,wheels:[],damage:{mirrorStrikes:{[side]:strike}}}
+    const state={pending:true,reverseRoad}
+    assert.equal(drivingPulse(sim,state,100,1),null)
+    strike.pulse=0.81
+    sim.clock+=delay/1000;state.pending=false
+    const pulse=drivingPulse(sim,state,100+delay,1)
+    if(delay>90)assert.equal(pulse,null)
+    else{
+      assert.equal(pulse.source,side<0?'左后视镜擦碰':'右后视镜擦碰')
+      assert.equal(pulse.duration,29)
+      assert.equal(pulse.simpleDuration,29+side*10)
+      assert.equal(pulse.strong>pulse.weak,(side<0)!==reverseRoad)
+      assert(Math.abs(Math.max(pulse.strong,pulse.weak)-0.42*0.9)<1e-8)
+    }
+    sim.clock+=0.14
+    assert.equal(drivingPulse(sim,state,240+delay,1),null)
+    strike.clock=sim.clock
+    assert.equal(drivingPulse(sim,state,241+delay,1).duration,29)
+  }
+  for(const mode of ['collision','both','disabled','old','invalid','stopped']){
+    const sim={speed:mode==='stopped'?0:23,wheels:[],clock:1,damage:{mirrorStrikes:{1:{clock:1,pulse:0.5}}}}
+    if(mode==='collision')sim.impact=0.8
+    if(mode==='both')sim.damage.mirrorStrikes[-1]={clock:1,pulse:0.5}
+    if(mode==='disabled')sim.settings={damage:false}
+    if(mode==='old')sim.clock=1.2
+    if(mode==='invalid')sim.damage.mirrorStrikes[1].pulse=NaN
+    const state={},pulse=drivingPulse(sim,state,100,1)
+    if(mode==='collision')assert.equal(pulse.source,'碰撞')
+    else if(mode==='both'){assert.equal(pulse.source,'后视镜擦碰');assert.equal(pulse.strong,pulse.weak)}
+    else if(mode==='stopped')assert.equal(pulse.source,'右后视镜擦碰')
+    else assert.equal(pulse,null)
+    sim.clock=1.22
+    assert.equal(drivingPulse(sim,state,320,1),null)
+  }
+  console.log('26 mirror strikes preserve side, peak, cooldown and body impact priority')
+
   for(const tyre of [false,true])for(const side of [-1,1])for(const sign of [-1,1])for(const restore of [false,true]){
     for(const mode of ['steady','airborne','unloaded','reversed','stopped','disabled','repaired','removed','turned','unrelated']){
       const sent=[]
@@ -1352,17 +1451,28 @@ try{
       let scrapes=0,reverse=0,softScrapes=0,silent=0
       for(const sign of [-1,1])for(let index=0;index<path.count;index+=11)for(const heading of [-0.25,0,0.25,Math.PI])for(const speed of [28,-9]){
         const road=path.get(index),progress=index*path.step
-        const {margin,taper}=wallClearance(path,gt3,index,0,sign,heading)
+        const {margin}=wallClearance(path,gt3,index,0,sign,heading)
         const sim={speed,reversing:speed<0,side:sign*(margin-0.003),road,yaw:road.yaw+heading,yawRate:0,lat:0,progress,path,car:gt3}
         const hit=scrapeContact(sim)
         const label=`${id} scrape ${index} heading ${heading} flank ${sign} speed ${speed}`
         assert(hit,label)
-        const tangent=speed*Math.cos(heading+Math.atan(sign*taper))
+        const station=progress+(hit.wallOffset??hit.station)
+        assert.equal(hit.wallStation,station,label)
+        const sample=station/path.step,knot=Math.round(sample)
+        const segment=Math.abs(sample-knot)*path.step<1e-8?knot-Number(speed*Math.cos(heading)<0):Math.floor(sample)
+        const point=index=>{
+          const row=path.get(index),inset=sign<0?row.wallInsetLeft:row.wallInsetRight
+          const edge=sign*(row.width+5.48-(inset??0))
+          return {east:row.x+row.rx*edge,south:row.z+row.rz*edge}
+        }
+        const first=point(segment),last=point(segment+1)
+        const wallYaw=Math.atan2(last.east-first.east,first.south-last.south)
+        const tangent=speed*Math.cos(sim.yaw-wallYaw)
         assert(Math.abs(hit.sliding-tangent)<1e-6,label)
         assert.equal(hit.pressure,1,label)
         const sliding=Math.abs(tangent)
         const onset=Math.max(0,Math.min(1,(sliding-1.2)/1.2))
-        const padded=paddedBarrier(path,progress+hit.station,sign)
+        const padded=paddedBarrier(path,station,sign)
         const level=onset*Math.sqrt(Math.min(1,sliding/47))*(padded?0.68:1)
         const bias=Math.max(-1,Math.min(1,hit.pan/0.87))
         for(const wet of [false,true]){

@@ -11,7 +11,7 @@ import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
 import {effects} from './effects.js'
 import {cockpit} from './cockpit.js'
-import {assistedBraking,brakeHeatLevel,brakeRequest,chargeText,driveRequest,drsStatus,indicatedGear,powerReading,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftNotice,speedReading,throttleLimited,wheelAlerts} from './dashboard.js'
+import {assistedBraking,batteryTemperature,brakeHeatLevel,brakeRequest,brakeTemperature,chargeText,driveRequest,drsStatus,gearProgress,indicatedGear,manualGear,powerText,pressureBar,previewPedals,releasePedals,rememberPedals,reverseRequested,shiftCaption,speedReading,throttleLimited,wheelAlerts} from './dashboard.js'
 import {brakeCapacity} from './brakes.js'
 import {vehicle,dispose} from './models.js'
 import {hasSpecialBody} from './sculpt.js'
@@ -517,7 +517,7 @@ const wheelNames=['左前','右前','左后','右后']
 const brakeClasses=['','brakeWarm','brakeHot']
 const brakeWarnings=['','制动开始热衰减','制动热衰减加重']
 const drsLabels={'DRS OPEN':'DRS 已开启',OPENING:'DRS 开启中',CLOSING:'DRS 关闭中','DRS READY':'DRS 就绪'}
-const shiftLabels={WAIT:'换挡请求过快',MIN:'已是最低挡',MAX:'已是最高挡',HIGH:'目标转速过高',LOW:'目标转速过低',RPM:'转速保护'}
+const shiftLabels={WAIT:'换挡请求过快',RETRY:'可重新拨片',MIN:'已是最低挡',MAX:'已是最高挡',HIGH:'目标转速过高',LOW:'目标转速过低',RPM:'转速保护'}
 function pedalHint(){
   if(sim.finished||disconnected)return ''
   if(reverseRequested(sim))return sim.reversing?'倒车中':'挂倒挡中'
@@ -548,11 +548,12 @@ function wheelReview(){
     const readings=[]
     if(pressure||alerts.some(alert=>alert.word==='TP'&&alert.corners[corner])){
       const reason=pressure?(pressure.word==='LOSS'?'失压':'漏气'):'胎压偏低'
-      readings.push(Number.isFinite(wheel.pressureKPa)?`${reason} ${(wheel.pressureKPa/100).toFixed(2)} bar`:reason)
+      readings.push(Number.isFinite(wheel.pressureKPa)?`${reason} ${pressureBar(wheel)} bar`:reason)
     }
     if(level){
-      const remaining=Math.round(brakeCapacity(sim.setup.brakes,wheel)*100)
-      readings.push(`${brakeWarnings[level]} ${Math.round(wheel.brakeTemp)} °C　当前制动效能 ${remaining}%`)
+      const efficiency=brakeCapacity(sim.setup.brakes,wheel)
+      const remaining=efficiency>=.995?'<100':Math.round(efficiency*100)
+      readings.push(`${brakeWarnings[level]} ${brakeTemperature(sim,wheel.brakeTemp)} °C　当前制动效能 ${remaining}%`)
     }
     if(!readings.length)continue
     const row=document.createElement('p')
@@ -588,9 +589,9 @@ function telemetry(){
     sim.wheels.forEach((wheel,index)=>{
       const corner=wheel.corner??index
       const node=heat.children[corner+1],delta=wheel.temperature-sim.setup.optimum
-      const pressure=Number.isFinite(wheel.pressureKPa)?(wheel.pressureKPa/100).toFixed(2):'—'
+      const pressure=pressureBar(wheel)
       const readings=node.lastElementChild,brake=readings.firstElementChild
-      const tyreText=`${Math.round(wheel.temperature)} / `,brakeText=String(Math.round(wheel.brakeTemp))
+      const tyreText=`${Math.round(wheel.temperature)} / `,brakeText=brakeTemperature(sim,wheel.brakeTemp)
       const wearText=settings.wear?`　${((wheel.wear??0)*100).toFixed(1)}%`:''
       const level=brakeHeatLevel(sim,wheel.brakeTemp)
       if(node.firstElementChild.textContent!==pressure)node.firstElementChild.textContent=pressure
@@ -696,18 +697,18 @@ function drawRace(elapsed){
   text('velocity',speedReading(sim))
   text('gear',indicatedGear(sim,car.cyl||sim.setup.gears.length>1?sim.gear:'D'))
   const gear=get('gear')
-  const manual=sim.manualHold>0&&!sim.reversing&&!sim.finished
-  gear.classList.toggle('manual',manual)
-  if(manual)gear.style.setProperty('--hold',sim.manualHold*40+'%')
+  const progress=manualGear(sim)?gearProgress(sim):null
+  gear.classList.toggle('manual',progress!==null)
+  if(progress!==null)gear.style.setProperty('--hold',progress*100+'%')
   const drs=sim.setup.gt3||sim.setup.formula&&sim.setup.active?drsLabels[drsStatus(sim)]:''
-  const shift=shiftLabels[shiftNotice(sim,true)]
+  const shift=shiftLabels[shiftCaption(sim)]
   const hint=pedalHint()
   const condition=shift||(settings.wet?'湿地':'干地')
   text('revs',`${Math.round(rev*car.rpm)} RPM　/　${condition}${hint?'　'+hint:''}${sim.setup.formula&&drs?'　'+drs:''}`)
   const energy=sim.energy
   const netKW=energy?energy.driveKW-energy.regenKW:0
   const wing=sim.setup.gt3?`${sim.airbrake>0.1?'空气制动':drs||'下压力'}　${Math.round((sim.downforce||0)/9.81)} kgf`:''
-  text('energy',energy?`${energy.type}　${chargeText(energy.soc)}　${Math.round(energy.temperature)}°C　${netKW<0?'回收 ':''}${powerReading(Math.abs(netKW))} kW`:wing)
+  text('energy',energy?`${energy.type}　${chargeText(energy.soc,energy)}　${batteryTemperature(energy)}°C　${netKW<0?'回收 ':''}${powerText(Math.abs(netKW))}`:wing)
   const tach=get('tach').firstElementChild;tach.style.width=rev*100+'%';tach.style.background=rev>0.91?'#ff552b':'#4ee7ff'
   get('brake').style.width=brakeRequest(sim)*49+'%';get('gas').style.width=driveRequest(sim)*49+'%'
   if(touchScreen.matches){

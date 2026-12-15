@@ -239,13 +239,39 @@ async function snapshots(cars,meshChecks){
   globalThis.document={createElement:()=>({getContext:()=>context})}
   const {vehicle,dispose}=await import('./models.js')
   const {Drive}=await import('./drive.js')
+  const {Mesh,MeshBasicMaterial,DoubleSide,Raycaster}=await import('three')
   const screenMesh=process.argv.includes('--screen-mesh'),screens=[]
   const mirrorMesh=process.argv.includes('--mirror-mesh')
-  let mirrors=0
+  let mirrors=0,projections=0
+  function checkProjection(body,car){
+    const driver={car,rivals:[{}]}
+    deformation(body,car,driver)
+    const {traffic}=driver.mirrorEdges
+    if(!traffic)return
+    const material=new MeshBasicMaterial({side:DoubleSide})
+    const shell=body.children.filter(mesh=>mesh.material?.isMeshStandardMaterial&&!mesh.geometry.index).map(mesh=>new Mesh(mesh.geometry,material))
+    const raycaster=new Raycaster()
+    for(const side of [-1,1]){
+      const edge=driver.mirrorEdges[side]
+      if(!edge?.length)continue
+      const level=Math.round(80*edge[0].y)/80
+      for(const station of [0,Math.round(-40*car.base)/80,Math.round(-80*edge[0].z)/80]){
+        raycaster.ray.origin.set(side*car.width,level,-station)
+        raycaster.ray.direction.set(-side,0,0)
+        const hit=raycaster.intersectObjects(shell,false)[0]
+        const expected=hit?Math.max(0,side*hit.point.x):0
+        const projected=traffic(station,level,side)
+        assert(Math.abs(projected-expected)<.000016,car.name+' mirror projection '+[side,station,level,projected,expected])
+        projections++
+      }
+    }
+    material.dispose()
+  }
   function probe(car,low){
     const rig=vehicle(car,car.color,low),damage=deformation(rig.body,car)
     checkPanelLayout(rig.body,car,low)
     if(mirrorMesh)mirrors+=checkMirrorDamage(rig.body,car,damage,low)
+    if(mirrorMesh&&!low)checkProjection(rig.body,car)
     if(mirrorMesh&&car.id===44&&!low){
       const step=3,count=100,track={length:step*count,width:7,id:'IT'}
       const points=Array.from({length:count},(_,index)=>({x:0,y:0,z:-index*step,rx:1,rz:0,yaw:0,grade:0,bank:0,curve:0}))
@@ -276,6 +302,68 @@ async function snapshots(cars,meshChecks){
         model.dent(sim.damage,sim)
         assert.equal(sim.damage.mirrorHits.pattern[side].seed,pattern.seed,'Batched body strike moved earlier mirror fracture')
         model.restore()
+        const strike=sim.damage.mirrorStrikes[side]
+        const contact=(serial,load,shock)=>({serial,sideShock:side*shock,forward:strike.forward,right:side*car.width*.5,mirrorLoad:{[side]:load}})
+        const first={front:0,rear:0,left:0,right:0,[flank]:.2,total:.2,contact:contact(1,.26,.2)}
+        const second={...first,[flank]:.44,total:.44,contact:contact(2,.78,.3),priorContacts:[first]}
+        const stages={...strike,firstLoad:.26,after:0,peakAfter:2,load:.8}
+        second.mirrorStrikes={[side]:stages}
+        model.dent(second)
+        const combined=second.mirrorHits[side],seed=second.mirrorHits.pattern[side].seed
+        model.restore()
+        first.mirrorStrikes={[side]:{...stages,load:.26,peakAfter:0}}
+        model.dent(first)
+        model.dent({...second,mirrorStrikes:{[side]:{...stages,load:.78,peakAfter:1}}})
+        model.dent(second)
+        assert(combined>.8&&Math.abs(combined-second.mirrorHits[side])<1e-7&&seed===second.mirrorHits.pattern[side].seed,'Batched mirror pressure lost intermediate load')
+        model.restore()
+        const field=new Drive(path,car,{race:true,damage:true}),rival=field.rivals[0]
+        deformation(rig.body,car,field)
+        field.rivals.length=1;field.traffic=[rival,field.player];field.clock=1
+        Object.assign(rival,{distance:30,side:center,speed:33,sideSpeed:0,plan:2,target:center})
+        field.updateOpponents(0)
+        assert(rival.damage.mirrorStrikes?.[side]?.load>.23&&!rival.damage.mirrorStrikes[-side],'Rival missed wall brush')
+        assert(!rival.damage.total&&!rival.damage.contact&&!field.damage.mirrorStrikes,'Rival mirror strike transferred to chassis')
+      }
+      for(const side of [-1,1])for(const lap of [0,1]){
+        const sim=new Drive(path,car,{race:true,damage:false}),model=deformation(rig.body,car,sim)
+        const rival=sim.rivals[0],edge=sim.mirrorEdges[side]
+        const reach=Math.max(...edge.map(point=>side*point.x))
+        const clearance=car.width/2+reach-.02
+        assert(clearance>car.width+.025,'Missing protruding mirror in traffic test')
+        sim.rivals.length=1;sim.traffic=[rival,sim.player]
+        Object.assign(sim,{clock:1,speed:33,lat:side*4,progress:lap*track.length})
+        const quarter=-edge[0].z+car.base*.5
+        Object.assign(rival,{distance:quarter,side:side*clearance,speed:19,plan:2,target:side*clearance})
+        sim.updateOpponents(0);assert(!sim.damage.mirrorStrikes,'Disabled mirror contact in traffic')
+        sim.settings.damage=true;sim.heave=1;sim.updateOpponents(0)
+        assert(!sim.damage.mirrorStrikes,'Mirror above rival roof')
+        sim.heave=0;rival.distance=-edge[0].z+car.length*.62;sim.updateOpponents(0)
+        assert(!sim.damage.mirrorStrikes,'Mirror behind rival')
+        rival.distance=-edge[0].z;sim.updateOpponents(0)
+        assert(!sim.damage.mirrorStrikes,'Recessed window touched mirror')
+        rival.distance=quarter;sim.updateOpponents(0);model.dent(sim.damage,sim)
+        assert(sim.damage.mirrorHits?.[side]>.23&&!sim.damage.mirrorHits[-side],'Missing mirror contact in traffic')
+        assert(!sim.damage.contact&&!rival.damage.contact&&!sim.damage.total&&sim.lat===side*4&&sim.speed===33,'Mirror clipped rival chassis')
+        assert(Math.abs(sim.damage.mirrorStrikes[side].slideForward+14)<1e-6,'Wrong rival slide velocity')
+        assert(!rival.damage.mirrorStrikes,'Rival mirror touched empty space')
+        rival.distance=-quarter;sim.updateOpponents(0)
+        const strike=rival.damage.mirrorStrikes?.[-side]
+        assert(strike?.load>.23&&!rival.damage.mirrorStrikes[side]&&!rival.damage.total,'Rival mirror failed to touch player quarter panel')
+        assert(Math.abs(strike.slideForward-14)<1e-6,'Wrong player slide on rival mirror')
+        model.restore()
+      }
+      for(const side of [-1,1])for(const elapsed of [0,1/120]){
+        const sim=new Drive(path,car,{race:true,damage:true}),rival=sim.rivals[0]
+        deformation(rig.body,car,sim)
+        const spacing=2.14
+        sim.rivals.length=1;sim.traffic=[rival,sim.player]
+        Object.assign(sim,{clock:1,speed:72,progress:track.length})
+        Object.assign(rival,{distance:-.22-12*elapsed,side:side*spacing,speed:12,plan:2,target:side*spacing})
+        sim.updateOpponents(elapsed)
+        assert.equal(Boolean(sim.damage.mirrorStrikes?.[side]),elapsed>0,'Player mirror swept past rival')
+        assert.equal(Boolean(rival.damage.mirrorStrikes?.[-side]),elapsed>0,'Rival mirror swept past player')
+        assert(!sim.damage.contact&&!rival.damage.contact,'Swept mirror applied chassis impulse')
       }
     }
     if(screenMesh&&!low){
@@ -367,6 +455,7 @@ async function snapshots(cars,meshChecks){
       global.gc?.()
     }
     if(mirrorMesh)console.log(low?'Rivals':'Players',mirrors,'independent mirror panes checked for tilt, seal and repair')
+    if(!low&&projections)console.log('Checked',projections,'mirror contact profile samples against side rays')
     if(paint)console.log(low?'Rivals':'Players',paint,'scuffed finishes,',glass,'glazing materials and',followers,'moving liners')
     if(paint)console.log('Additional scuff vertex buffer bytes per model, mean',Math.round(restBytes/cars.length),'peak',largest,model)
     if(same||cross)console.log(low?'Rivals':'Players',same,'same-material joints and',cross,'cross-material joints stayed closed')
@@ -1175,7 +1264,7 @@ async function check(){
       const car=cars[44],rig=vehicle(car,car.color),sim=new Drive(path,car,{damage:true,wet:false,quality:1.5})
       const damage=deformation(rig.body,car,sim),spec=rig.body.userData.bonnet.mirrors[-1]
       const image=document.createElement('canvas'),sky=document.createElement('canvas')
-      image.width=1152;image.height=480;sky.width=1024;sky.height=512
+      image.width=1152;image.height=720;sky.width=1024;sky.height=512
       const sheet=image.getContext('2d'),bands=sky.getContext('2d')
       bands.fillStyle='#bfdbec';bands.fillRect(0,0,1024,512)
       bands.fillStyle='#38434b';bands.fillRect(0,256,1024,256)
@@ -1220,6 +1309,21 @@ async function check(){
       const shared=seated(300,.86,1);save(2,1)
       const reset=seated(400,0,1.5)
       const counts=[changedPixels(before,after),changedPixels(after,flat),changedPixels(after,shadow),changedPixels(clean,broken),changedPixels(shared,broken),changedPixels(shadow,unshaded),changedPixels(before,repair),changedPixels(clean,reset)]
+      sim.settings.wet=true;sim.clock=2
+      const wet=seated(500,.86,1.5);save(0,2)
+      const drops=lens.getObjectByName('mirror-droplets'),prepare=drops.onBeforeRender
+      if(!drops.userData.trapped)throw Error('Missing water in mirror fractures')
+      drops.onBeforeRender=()=>{prepare();drops.material.uniforms.lensScale.value.setScalar(0)}
+      const still=render(cabin.root);save(1,2)
+      drops.onBeforeRender=prepare
+      const total=drops.geometry.drawRange.count
+      drops.geometry.setDrawRange(0,total-drops.userData.trapped)
+      const clearCracks=render(cabin.root)
+      drops.geometry.setDrawRange(0,total)
+      const wetShared=seated(600,.86,1);save(2,2)
+      drops.onBeforeRender=()=>{prepare();drops.material.uniforms.lensScale.value.setScalar(0)}
+      const stillShared=render(cabin.root)
+      counts.push(changedPixels(wet,still),changedPixels(wet,clearCracks),changedPixels(wetShared,stillShared))
       dispose(cabin.root);cabin.dispose();dispose(rig.root);dispose(shade);env.dispose()
       return {counts,image:image.toDataURL('image/jpeg',.96).split(',')[1]}
     }
@@ -1665,8 +1769,8 @@ async function check(){
         const {counts,image}=await page.evaluate(()=>window.captureMirror())
         assert.deepEqual(errors,[])
         require('node:fs').writeFileSync('damage-mirrors.jpg',Buffer.from(image,'base64'))
-        console.log('Exterior, shard normals, shadow, interior, shared, shard shadow and two repairs',counts)
-        assert(counts.slice(0,6).every(value=>value>30)&&counts.slice(6).every(value=>value===0))
+        console.log('Exterior, shard normals, shadow, interior, shared, shard shadow, two repairs, wet refraction, trapped beads, shared refraction',counts)
+        assert(counts.slice(0,6).every(value=>value>30)&&counts.slice(6,8).every(value=>value===0)&&counts.slice(8).every(value=>value>0))
         return
       }
       if(process.argv.includes('--bevel')){

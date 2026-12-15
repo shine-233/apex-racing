@@ -367,9 +367,9 @@ for(const [id,peakRpm,torque,powerRpm] of raceEngines){
 }
 if(process.argv.includes('--gt-engines')||process.argv.includes('--classic-engines'))process.exit()
 
-if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cvt|volt)-circuits$/.test(option))){
+if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cvt|volt|ev|hybrid)-circuits$/.test(option))){
   const category=process.argv.includes('--classic-circuits')?'C':'G'
-  const fleets={historic:[3,5,11],sports:[27,31,33,34,36,38,39,60,61],hyper:[25,26,30],road:[37,44,45,46,52,53,54,55,56,57],rally:[41,42,43],cvt:[58,59],volt:[0]}
+  const fleets={historic:[3,5,11],sports:[27,31,33,34,36,38,39,60,61],hyper:[25,26,30],road:[37,44,45,46,52,53,54,55,56,57],rally:[41,42,43],cvt:[58,59],volt:[0],ev:[32,47,48,49,50,51],hybrid:[1,2,4,6,7,8,9,10,23,24,28,29,35,40]}
   const fleetIds=fleets[Object.keys(fleets).find(group=>process.argv.includes(`--${group}-circuits`))]
   const fleet=fleetIds?fleetIds.map(index=>cars[index]):cars.filter(model=>model.type===category)
   for(const [id,wet] of [['IT',false],['BE',true]]){
@@ -381,12 +381,30 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
       sim.traffic=[rival,sim.player]
       let peakSpeed=0,peakBrake=0,up=0,down=0,priorGear=1
       const {variator}=sim.setup
+      const {energy}=rival
+      const initial=energy?.soc
+      let draw=0,recovered=0,friction=0,lowestBrake=Infinity
       let shortest=Infinity,longest=0
       for(let frame=0;frame<60*(variator?1080:900)&&!rival.finished;frame++){
         sim.clock+=dt
         sim.updateOpponents(dt)
         assert(Number.isFinite(rival.speed+rival.distance+rival.rev+rival.boost+rival.shift))
         assert(rival.rev>=0&&rival.rev<=1&&rival.gear>=1&&rival.gear<=sim.setup.gears.length)
+        if(energy){
+          assert(energy.soc>=0&&energy.soc<=1&&Number.isFinite(energy.temperature))
+          assert(energy.driveKW>=0&&energy.regenKW>=0)
+          if(energy.type==='ERS')assert(energy.lapUsed<=energy.lapUseLimit+1e-7&&energy.lapRecovered<=energy.lapRegenLimit+1e-7)
+          draw+=energy.driveKW*1000*dt
+          recovered+=energy.regenKW*1000*dt
+          let brakePower=0
+          for(const wheel of rival.wheels){
+            const regenerative=wheel.recoveryForce*wheel.signedSpeed
+            friction+=wheel.brakeHeat*dt
+            brakePower+=wheel.brakeHeat+wheel.engineBrakePower+wheel.brakeSlipPower+regenerative-wheel.rotorLoss
+            lowestBrake=Math.min(lowestBrake,wheel.brakeTemp)
+          }
+          assert(Math.abs(brakePower-rival.brakeForce*rival.travelSpeed)<1e-6,`${car.name} ${id} braking energy`)
+        }
         if(variator){
           assert(rival.cvtRatio>=variator.high&&rival.cvtRatio<=variator.low&&rival.shift===0)
           shortest=Math.min(shortest,rival.cvtRatio)
@@ -398,17 +416,23 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
         peakSpeed=Math.max(peakSpeed,rival.speed*3.6)
         for(const wheel of rival.wheels)peakBrake=Math.max(peakBrake,wheel.brakeTemp)
       }
-      const minimumTemp=wet&&car.type==='F'?90:100
       const minimumPace=car.type==='B'&&wet?0.69:0.74
+      if(energy){
+        assert(draw>0&&recovered>0&&Math.abs((initial-energy.soc)*energy.capacity-draw+recovered)<0.001,`${car.name} ${id} energy balance`)
+        assert(friction>0&&lowestBrake<80&&Number.isFinite(peakBrake),`${car.name} ${id} thermal response`)
+        assert(up<120&&down<120,`${car.name} ${id} gear hunting`)
+      }else assert(peakBrake>(wet&&car.type==='F'?90:100),`${car.name} ${id} brake temperature`)
       if(variator)assert(up===0&&down===0&&longest-shortest>1.4)
+      else if(!car.cyl)assert(car.id===48?up>0&&down>0:up===0&&down===0)
       else assert(up>10&&down>10,`${car.name} ${id} shift count`)
-      assert(rival.finished&&peakBrake>minimumTemp&&peakSpeed>Math.min(180,car.limit*minimumPace),`${car.name} ${id}`)
+      assert(rival.finished&&peakSpeed>Math.min(180,car.limit*minimumPace),`${car.name} ${id}`)
       if(car.id===26)assert(up<120&&down<120,`Jesko ${id} gear hunting`)
       if(['auto8','street'].includes(sim.setup.gearbox)){
         const limit=wet?130:100
         assert(up<limit&&down<limit,`${car.name} ${id} gear hunting`)
       }
-      console.log(`${car.name} ${id} ${wet?'wet':'dry'} 3 laps ${rival.finishTime.toFixed(1)} s, ${up} up ${down} down, peak ${peakSpeed.toFixed(1)} km/h ${peakBrake.toFixed(1)} C`)
+      const battery=energy?`, ${(draw/3.6e6).toFixed(2)} kWh drawn ${(recovered/3.6e6).toFixed(2)} kWh recovered, ${(energy.soc*100).toFixed(1)}% remaining`:''
+      console.log(`${car.name} ${id} ${wet?'wet':'dry'} 3 laps ${rival.finishTime.toFixed(1)} s, ${up} up ${down} down, peak ${peakSpeed.toFixed(1)} km/h ${peakBrake.toFixed(1)} C${battery}`)
     }
   }
   process.exit()

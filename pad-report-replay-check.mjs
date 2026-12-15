@@ -80,6 +80,8 @@ for(const type of ['trigger-rumble','dual-rumble'])for(const name of ['路肩','
   const source=(left?'左':'右')+name
   const sample={type,source,strongMagnitude:left?0.6:0.3,weakMagnitude:left?0.3:0.6}
   assert.doesNotMatch(await gripAdvice(sample),/通道比例/)
+  assert.match(await gripAdvice({...sample,reverseRoad:true}),/通道比例/)
+  assert.doesNotMatch(await gripAdvice({...sample,reverseRoad:true,strongMagnitude:sample.weakMagnitude,weakMagnitude:sample.strongMagnitude}),/通道比例/)
   for(const ratio of [1,0.5]){
     const advice=await gripAdvice({...sample,[left?'strongMagnitude':'weakMagnitude']:0.3*ratio})
     assert(advice.includes(source)&&advice.includes('通道比例'))

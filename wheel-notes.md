@@ -42,7 +42,7 @@ Touring 的车宽取 1852 毫米，前后轮距分别为 1601、1553 毫米。�
 
 LaFerrari 的轮圈参考 [Gooding 2015 款拍卖图录](https://www.goodingco.com/lot/2015-ferrari-laferrari/)黄色车的侧面和轮心近照。五根石墨色整辐沿半径逐渐收窄，端部接入轮圈，中央锁环、中心盖与卡钳选深色。辐条断面与前后内凹量、锁环齿数、周边十颗紧固件的直径和间距均为目测估计。远景网格保留五辐轮廓。
 
-[Porsche 918 Spyder](https://www.stuttcars.com/porsche-918-spyder/)前 265/35 R20、后 325/30 R21，轮圈安装宽度为前 9.5、后 12.5 英寸，与 Weissach 套件相同。`node wheel-check.cjs --road-channels` 量取胎圈座之间的距离，前轮为 241.3 毫米，后轮为 317.5 毫米。采用银色分叉轮辐及亮绿色卡钳。前 410、后 390 毫米的盘径为估算值。918 Spyder 与 Huayra BC 的轮距均为估算。
+[Porsche 918 Spyder](https://www.stuttcars.com/porsche-918-spyder/)前 265/35 R20、后 325/30 R21，轮圈安装宽度为前 9.5、后 12.5 英寸，与 Weissach 套件相同。`node wheel-check.cjs --road-channels` 量取胎圈座之间的距离，前轮为 241.3 毫米，后轮为 317.5 毫米。采用银色分叉轮辐及亮绿色卡钳。[保时捷 918 Spyder 原厂新闻册](https://web.archive.org/web/20190721105445id_/https://presse.porsche.de/presskits_until_2015/products/2013/spyder/text/presskit/918_Spyder_Fahrvorstellung_EN6_hp.pdf)第 37–38 页列明前后轮距分别为 1664 和 1612 毫米，碳陶瓷制动盘前 410 × 36、后 390 × 32 毫米。Huayra BC 的轮距仍为估算。
 
 米其林英国站适配表为[Valkyrie](https://www.michelin.co.uk/auto/manufacturers/aston-martin/valkyrie/valkyrie)和[Jesko](https://www.michelin.co.uk/auto/manufacturers/koenigsegg/jesko/jesko)列出前 99(Y)、后 108(Y)，同尺寸的[918 Spyder](https://www.michelin.co.uk/auto/manufacturers/porsche/918-spyder/918-spyder)则为前 95(Y)、后 104(Y)。[LaFerrari](https://www.michelin.co.uk/auto/manufacturers/ferrari/laferrari/laferrari)采用表中前 265/30 R19 93(Y) 和后 345/30 R20 106(Y) 的组合。游戏将高速标记排为 ZR 和带括号的使用说明，例如 `ZR20 (99Y)`。Jesko 的适配页面没有单列 Absolut，LaFerrari 采用的倍耐力轮胎未核实原厂认证印记。
 
@@ -72,7 +72,7 @@ NSX-R 的前 298 × 35 毫米、后 303 × 29 毫米制动盘和前六后四活�
 
 ## 轮毂紧固件
 
-以下孔距（PCD，单位毫米）参考 Wheel Fitment 的车系数据。性能版、特殊年份和地区差异尚未逐项核实。螺栓头和螺母有不同的端面与倒角，六角对边、露出长度及垫圈均为估算。未列出的非中锁轮组保持 102 毫米估算孔距。
+以下孔距（PCD，单位毫米）参考 Wheel Fitment 与 BONOSS 的车系数据。性能版、特殊年份和地区差异尚未逐项核实。螺栓头和螺母有不同的端面与倒角，未注明的六角对边、露出长度及垫圈均为估算。未列出的非中锁轮组保持 102 毫米估算孔距。`node wheel-check.cjs --heat` 同时检查各轮紧固件的中心、六角形、平面法线、座圈及着色器阴影位置。
 
 六角螺栓的顶面压出一圈斜肩，中心相对外缘下凹 0.8 毫米。开口螺母增加了内倒角，螺柱顶面内缩 1.35 毫米。以上尺寸用于区分两种紧固件的近景高光，并非紧固件测绘数据。
 
@@ -84,16 +84,21 @@ NSX-R 的前 298 × 35 毫米、后 303 × 29 毫米制动盘和前六后四活�
 |[GR Supra](https://www.wheelfitment.eu/car/toyota/supra/supra%20mk5%20%282019%20-%20%29/)|5 × 112|M14 螺栓|
 |[NSX](https://www.wheelfitment.eu/car/honda/nsx/nsx%20%281990%20-%202005%29/)|5 × 114.3|M12 螺母|
 |[MX-5](https://www.wheelfitment.eu/car/mazda/mx-5/mx-5%20%282015%20-%20%29/)|4 × 100|M12 螺母|
+|[M3 G80](https://www.bonoss.com/best-g80-m3-wheel-spacers-guide-chz601.html)|5 × 112|M14 × 1.25 螺栓|
 |[RS 6 C8](https://www.wheelfitment.eu/car/audi/rs6/rs6%20c8%20%282019%20-%20%29/)|5 × 112|M14 螺栓|
 |[CT5-V](https://www.wheelfitment.eu/car/cadillac/ct5-v/ct5-v%20%282020%20-%20%29/)|5 × 120|M14 螺母|
+|[SU7 Ultra](https://www.bonoss.com/bonoss-xiaomi-su7-ultra-wheel-spacers-chz512.html)|5 × 114.3|M14 × 1.5 螺母|
 |[Taycan](https://www.wheelfitment.eu/car/porsche/taycan/taycan%20%282020%20-%20%29/)|5 × 130|M14 螺栓|
 |[Model S](https://www.wheelfitment.eu/car/tesla/model%20s/model%20s%20%282012%20-%20%29/)|5 × 120|M14 螺母|
 |[IONIQ 5](https://www.wheelfitment.eu/car/hyundai/ioniq%205/ioniq%205%20%282021%20-%20%29/)|5 × 114.3|M12 螺母|
 |Urus [前轴](https://www.wheelfitment.eu/car/lamborghini/urus%20vooras/urus%20vooras%20%282018%20-%20%29/)及[后轴](https://www.wheelfitment.eu/car/lamborghini/urus%20achteras/urus%20achteras%20%282018%20-%20%29/)|5 × 130|M14 螺栓|
 |[Cayenne](https://www.wheelfitment.eu/car/porsche/cayenne/cayenne%20%282010%20-%20%29/)|5 × 130|M14 螺栓|
+|[Range Rover Sport L461](https://www.bonoss.com/2025-range-rover-sport-spacer-size-chz407.html)，用于推算 SV|5 × 120|M14 × 1.5 螺栓|
+|[Civic Type R FL5](https://www.bonoss.com/honda-civic-type-r-lug-nut-size-chart-chz407.html)|5 × 120|M14 × 1.5 螺母，对边 22 毫米|
 |[Golf 8 GTI](https://www.wheelfitment.eu/car/volkswagen/golf%208%20gti/golf%208%20gti%20%282020%20-%20%29/)|5 × 112|M14 螺栓|
 |[MINI Cooper S](https://www.wheelfitment.eu/car/mini/cooper%20s/cooper%20s%20%282014%20-%20%29/)|5 × 112|M14 螺栓|
 |[Jazz](https://www.wheelfitment.eu/car/honda/jazz/jazz%20%282015%20-%20%29/)，用于推算 Fit 的孔距和 56.1 毫米轮毂定位孔|4 × 100|M12 螺母|
+|[Corolla 北美版](https://www.wheelfitment.eu/car/toyota/corolla%20us/corolla%20us%20%282019%20-%20%29/)|5 × 100|M12 × 1.5 螺母|
 
 ## 现代方程式轮组
 
@@ -138,7 +143,7 @@ GT3 和部分耐力赛车共用程序生成的十二齿中锁螺母。螺母内�
 
 经典车的轮圈宽度与轮胎总宽度分别建模，胎唇位置由轮圈宽度决定。三款车的轮胎总宽、外径、轮距、盘径和轮柄细节仍属估算。气门嘴由橡胶座、六角螺母、阀杆和阀帽组成，配重块的数量与位置仅为视觉示例。
 
-`forgedWheel` 的阀帽含十六道防滑棱。气门嘴、配重块和胶条使用轮圈材质与每顶点一字节的零件编号，随轮圈一起发生侧向跳动、积尘和甩水。配重块暂设为前轮两片、后轮三片，尺寸与位置为估算。
+`forgedWheel` 的阀帽采用五排错位菱形滚花，每排十六个凸点，高约 0.4 毫米。每个凸点有四个独立反光面。`node wheel-check.cjs --heat` 逐轮核对凸点数量和朝向。滚花规格属于视觉估算。气门嘴、配重块和胶条使用轮圈材质与每顶点一字节的零件编号，随轮圈一起发生侧向跳动、积尘和甩水。配重块暂设为前轮两片、后轮三片，尺寸与位置为估算。
 
 W11、RB19 和 SF-24 的轮缘亮边及 W11 的气门嘴与轮圈共用损伤、泥土和积水参数。制动挡板固定在转向节上，使用独立于轮圈损伤的材质。
 
@@ -278,7 +283,7 @@ CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车
 
 [《Car and Driver》的 McLaren Senna 测试数据](https://www.caranddriver.com/reviews/a25293693/2019-mclaren-senna-supercar-drive/)标注前 245/35 ZR20、后 315/30 ZR20。前后通风盘均列为 15.4 英寸，换算约 391 毫米。盘厚暂估前 35、后 29 毫米。该组数值仅对应文章列出的规格。轮距依据车身宽度、胎宽和每侧 25 毫米内缩量估算。
 
-Senna、Jesko Absolut、Chiron Super Sport 和 Huayra BC 的轮组与制动热模型共用 `brakes.js` 内的 `hyperDiscs`。`node wheel-check.cjs --vanes-all` 按前后轴核对模型盘径和厚度。
+Senna、Jesko Absolut、Chiron Super Sport、918 Spyder 和 Huayra BC 的轮组与制动热模型共用 `brakes.js` 内的 `hyperDiscs`。`node wheel-check.cjs --vanes-all` 按前后轴核对模型盘径和厚度。
 
 轮圈参考 [Gooding 的 2019 款 Senna 图录](https://www.goodingco.com/lot/2019-mclaren-senna/)正侧面与中央锁止件特写。九根细辐在轮心处分叉，配石墨色轮圈、黑色中锁与银色嵌饰。图录确认使用 Brembo CCM-R 钻孔碳陶盘。模型保留原先的橙色卡钳，图中拍卖车使用紫色卡钳。开孔宽度、中锁轮廓和轮圈深度为目测估计。
 
@@ -391,6 +396,12 @@ Jesko Absolut 参考[厂商车型页](https://www.koenigsegg.com/model/jesko-abs
 `node wheel-check.cjs --vanes-all` 改用车库每款车的前后盘配置，在相同测试夹具上测量全部普通通风盘。该模式不创建轮圈、轮胎或车身。除鼓刹与现代方程式外，各款车再测量卡钳两端的内六角孔深与端面，含三排风孔的原型车碳盘和实心盘。方程式卡钳由 `--formula` 从两面分别探测。
 
 公路与耐力车卡钳的内六角孔底比端面低 1.6 毫米，方程式卡钳两侧低 1.2 毫米。小型卡钳的弹簧端头偏离螺栓座，方程式卡钳螺栓避开最外侧的活塞凸台。孔深和安装位置均为游戏外观估算。
+
+Civic Type R 参考[本田拆轮特写](https://automobiles.honda.com/-/media/Honda-Automobiles/Vehicles/2027/civic-type-r/VLP/Feature-Blades/Performance/Handling/2027-honda-civic-type-r-boost-blue-pearl-brake-calipers-m.jpg)，前轮红色卡钳采用白色 Brembo 字样，前盘帽安放十组紧固件，接触阴影随紧固件数量调整。后盘沿用十二组的视觉估值。字体轮廓、颜料、厚度、螺距和帽座截面均按视觉估算。
+
+FL5 的轮圈样式参考[本田选装件展示照](https://automobiles.honda.com/-/media/Honda-Automobiles/Vehicles/2027/civic-type-r/VLP/Feature-Blades/Exterior-and-Interior/Accessories/2027-honda-civic-type-r-championship-white-profile-studio-m.jpg)。四轮采用十根直辐、双侧窄棱、黑色封顶螺母和红色 H 轮心。孔距与螺柱规格另见 [BONOSS FL5 适配表](https://www.bonoss.com/civic-type-r-fl5-wheel-spacers-guide-chz407.html)。螺纹未单独刻画，辐条宽度、弧度、轮心尺寸和表面色泽靠照片估算。
+
+G80 M3 轮圈参考[宝马北美官方图片](https://bmw.scene7.com/is/image/BMW/BMW-MY27-M3-DI24_000224697-retouched?cropN=0.543,0.49,0.128,0.14&qlt=90&wid=620&fmt=jpg)的十根轮辐、五组镂空桥及蓝白轮心。分叉、倒角与桥宽根据透视图估计。保留原有金色碳陶瓷制动器配置，照片中的卡钳配色与此不同。
 
 `node wheel-check.cjs --brakes` 输出 `wheel-brakes.png`。每一行以相同照明呈现右前轮在 80、780 和 940 摄氏度下的制动盘、盘帽和卡钳。功率分别指定为 0、76 和 152 千瓦，方便对比各档热斑。
 

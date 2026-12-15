@@ -194,6 +194,23 @@ function bodyIntakes(parent,car,report,Vector3,Raycaster,side=false){
   const count=classic?(car.id===12?3:1):rally?[1,4,4,2][car.id-40]:side?([15,18,19,21].includes(car.id)?4:2):car.type!=='G'?2:car.id===17?5:car.id===20?4:3
   if(flared)assert.equal(flares.length,walls.length)
   if(classic){
+    const warp=parent.children.filter(mesh=>mesh.name==='grille-warp')
+    const weft=parent.children.filter(mesh=>mesh.name==='grille-weft')
+    const pattern=car.id===12?[[67,9],[21,7],[21,7]]:car.id===13?[[75,16]]:[[81,11]]
+    const point=new Vector3(),other=new Vector3()
+    const center=(target,part,step)=>target.fromBufferAttribute(part.geometry.attributes.position,part.geometry.userData.gridColumns+2*step).applyMatrix4(part.matrixWorld)
+    let first=0,second=0
+    if(!report.low)for(const [across,down] of pattern){
+      for(let col=1;col<across;col++)for(let row=1;row<down;row++){
+        center(point,warp[first+col-1],row);center(other,weft[second+row-1],col)
+        assert.ok(Math.hypot(point.x-other.x,point.y-other.y)<1e-6,`${car.name} weave alignment`)
+        const clearance=(point.z-other.z)*((col+row)%2?1:-1)
+        assert.ok(clearance>.0006&&clearance<.002,`${car.name} grille crossing ${col}/${row} ${clearance}`)
+        report.weaveCrossings=(report.weaveCrossings??0)+1
+      }
+      first+=across-1;second+=down-1
+    }
+    assert.deepEqual([warp.length,weft.length],[first,second])
     const uprights=parent.children.filter(mesh=>mesh.name==='classic-upright')
     assert.equal(uprights.length,report.low?0:[35,30,15][car.id-12])
     assert.equal(parent.children.filter(mesh=>mesh.name==='classic-rib').length+uprights.length,report.low?0:2*[46,37,15][car.id-12])
@@ -480,6 +497,35 @@ function lampHousings(parent,car,report,Vector3,Raycaster,front=false){
   }
 }
 
+function gt40Fillers(parent,report,Vector3,Raycaster){
+  const parts=['seal','flange','collar','rim','lid'].map(name=>parent.children.filter(mesh=>mesh.name==='filler-'+name))
+  const decks=parent.children.filter(mesh=>mesh.name==='coach-deck')
+  const ray=new Raycaster(new Vector3(),new Vector3(0,-1,0),0,.04)
+  const point=new Vector3(),end=new Vector3()
+  const read=(target,mesh,index)=>target.fromBufferAttribute(mesh.geometry.attributes.position,index).applyMatrix4(mesh.matrixWorld)
+  for(const group of parts)assert.equal(group.length,2)
+  for(const side of [0,1]){
+    const sections=parts.map(group=>group[side])
+    for(const [index,mesh] of sections.entries()){
+      const stride=mesh.geometry.userData.gridColumns
+      for(let col=0;col<stride;col++){
+        read(point,mesh,col)
+        if(index){
+          const previous=sections[index-1]
+          read(end,previous,previous.geometry.attributes.position.count-stride+col)
+          assert.ok(point.distanceTo(end)<1e-6,'GT40 filler rim gap')
+        }else{
+          ray.ray.origin.copy(point).y+=.02
+          assert.ok(ray.intersectObjects(decks,false)[0]?.distance<=.02,'GT40 floating filler seal')
+        }
+        read(ray.ray.origin,mesh,mesh.geometry.attributes.position.count-stride+col)
+        assert.ok(ray.intersectObjects(decks,false)[0]?.distance>.0001,'GT40 filler under fender')
+        report.fillerJoints=(report.fillerJoints??0)+1
+      }
+    }
+  }
+}
+
 function shifterTravel(parent,car,report,Vector3,Raycaster){
   if(report.low){assert.ok(!parent.userData.shiftLever);return}
   const shift=parent.userData.shiftLever,{lever,update,palm}=shift
@@ -666,6 +712,29 @@ function coveredHeadlamps(parent,car,report,Vector3,Raycaster){
   const pairs=car.id===30?4:2
   assert.deepEqual([beds.length,covers.length,barrels.length],[pairs,pairs,car.id===34?2:4])
   const ray=new Raycaster(new Vector3(),new Vector3(0,-1,0),0,.4)
+  if(car.type==='C'){
+    const screws=parent.children.filter(mesh=>mesh.name==='lamp-screw')
+    const washers=parent.children.filter(mesh=>mesh.name==='lamp-washer')
+    assert.equal(screws.length,report.low?0:[12,20,22][car.id-12])
+    assert.equal(washers.length,screws.length)
+    const positions=new Set()
+    for(const [index,screw] of screws.entries()){
+      const support=washers[index]
+      const read=vertex=>new Vector3().fromBufferAttribute(support.geometry.attributes.position,vertex).applyMatrix4(support.matrixWorld)
+      const origin=read(0).lerp(read(12),.5)
+      positions.add(origin.toArray().map(value=>Math.round(value*1000)).join(','))
+      const east=read(6).sub(read(18)).normalize(),up=read(12).sub(read(0)).normalize()
+      ray.ray.direction.crossVectors(up,east).normalize()
+      for(const lateral of [0,-.002,.002]){
+        ray.ray.origin.copy(origin).addScaledVector(east,.00031).addScaledVector(up,lateral).addScaledVector(ray.ray.direction,-.007)
+        const hit=ray.intersectObjects([screw,support,...covers],false)[0]
+        assert.equal(hit?.object.name,lateral?'lamp-screw':'lamp-washer',`${car.name} blocked lamp screw ${index}`)
+        report.lampScrewSamples=(report.lampScrewSamples??0)+1
+      }
+    }
+    assert.equal(positions.size,screws.length,`${car.name} coincident lamp screws`)
+    ray.ray.direction.set(0,-1,0)
+  }
   let margin=Infinity,depth=Infinity,miss=0,count=0
   const daylight=meshes('daylight'),markers=meshes('marker')
   assert.equal(daylight.length,car.id===34?42:0)
@@ -912,11 +981,27 @@ function outletSleeves(parent,car,report,Vector3,Raycaster){
   assert.equal(sleeves.length,count)
   assert.equal(bores.length,count)
   assert.equal(parts('outlet-band').length,report.low?0:count)
+  const welds=parts('outlet-weld')
+  assert.equal(welds.length,car.type==='C'&&!report.low?count:0)
   const ray=new Raycaster(new Vector3(),new Vector3(0,0,-1),0,.25)
   const start=new Vector3(),end=new Vector3()
   const read=(point,mesh,index)=>point.fromBufferAttribute(mesh.geometry.attributes.position,index).applyMatrix4(mesh.matrixWorld)
   for(const [index,sleeve] of sleeves.entries()){
     const columns=sleeve.geometry.index.array[2]-1,last=sleeve.geometry.attributes.position.count-columns
+    const weld=welds[index]
+    if(weld){
+      const stride=weld.geometry.userData.gridColumns
+      const center=new Vector3().fromBufferAttribute(bores[index].geometry.attributes.position,0).applyMatrix4(bores[index].matrixWorld)
+      const probe=new Raycaster(new Vector3(),new Vector3(),0,.012)
+      for(let col=0;col<stride;col++)for(const row of [0,3,7]){
+        read(start,weld,row*stride+col)
+        probe.ray.direction.subVectors(center,start).setZ(0).normalize()
+        probe.ray.origin.copy(start).addScaledVector(probe.ray.direction,-.006)
+        const sample=probe.intersectObject(shells[index],false)[0]?.distance
+        assert.ok(row===3?sample>.006:sample<.006,`${car.name} weld ${index} ${row} ${col}`)
+        report.weldSamples=(report.weldSamples??0)+1
+      }
+    }
     for(let col=0;col<columns;col++){
       read(start,shells[index],col)
       read(end,sleeve,col)
@@ -1220,6 +1305,25 @@ function velocityStacks(parent,car,report,Vector3,Raycaster){
   const read=(target,mesh,index)=>target.fromBufferAttribute(mesh.geometry.attributes.position,index).applyMatrix4(mesh.matrixWorld)
   const ray=new Raycaster(new Vector3(),new Vector3(0,-1,0),0,.03)
   const first=new Vector3(),second=new Vector3(),bounds=[]
+  const lines=parent.children.filter(mesh=>mesh.name==='stack-line')
+  const couplings=parent.children.filter(mesh=>mesh.name==='stack-coupling')
+  const rails=parent.children.filter(mesh=>mesh.name==='stack-rail')
+  if(car.id===12)assert.deepEqual([lines.length,couplings.length,rails.length],report.low?[0,0,0]:[12,12,2])
+  for(const [index,line] of lines.entries()){
+    const stride=line.geometry.userData.gridColumns,last=line.geometry.attributes.position.count-stride
+    const side=index<6?-1:1
+    for(let col=0;col<stride;col++){
+      read(first,line,col);read(second,line,last+col)
+      for(const [point,target,sense] of [[first,couplings[index],side],[second,bells[index],-side]]){
+        ray.ray.direction.set(sense,0,0)
+        ray.ray.origin.copy(point).addScaledVector(ray.ray.direction,-.014)
+        const gap=ray.intersectObject(target,false)[0]?.distance
+        assert.ok(gap>0&&gap<.014,`917 K feed line ${index}/${col} ${target.name} ${gap}`)
+        report.feedJoints=(report.feedJoints??0)+1
+      }
+    }
+  }
+  ray.ray.direction.set(0,-1,0)
   for(const [index,bell] of bells.entries()){
     const lip=lips[index],throat=throats[index],screen=screens[index],stride=bell.geometry.userData.gridColumns
     const box={minX:Infinity,minZ:Infinity,maxX:-Infinity,maxZ:-Infinity}
@@ -2122,6 +2226,7 @@ async function check(){
     if(car.id===12)coolingFan(parent,report,Vector3)
     if(car.id===13)fogLamps(parent,report,Vector3,Raycaster)
     if(car.id===13)seatGrommets(parent,report,Vector3,Raycaster)
+    if(car.id===13)gt40Fillers(parent,report,Vector3,Raycaster)
     if(car.type==='C'){
       raceNumbers(parent,car,report,Vector3,Raycaster)
       velocityStacks(parent,car,report,Vector3,Raycaster)

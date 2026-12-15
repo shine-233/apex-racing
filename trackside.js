@@ -6,7 +6,7 @@ import {flags} from './flags.js'
 import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,glenTurnIn,glenPost,glenCrown,glenTies,railInset,paddedBarrier,roadHeight,concreteWall,speedwayWall,lagunaGravel} from './surface.js'
 import {kerbZones} from './tyres.js'
 import {drsLines} from './aero.js'
-import {lagunaMarkers,markerInterval,lagunaShoulder} from './laguna.js'
+import {lagunaMarkers,markerInterval,lagunaGravelEdge} from './laguna.js'
 import {roadContact,barrierContactHeight,hubHeight} from './effects.js'
 import {wallTyre} from './wheel-contact.js'
 import {blueFlagGap} from './lap-results.js'
@@ -2247,7 +2247,7 @@ function gravelFringe(scene,path,settings,contact){
       const gravel=glen?row.gravelSide===side&&next.gravelSide===side:lagunaGravel(path,index,side)
       if(!gravel||index%20===0)flush()
       if(!gravel)continue
-      const start=glen?row.gravelEdge:lagunaShoulder,end=glen?next.gravelEdge:lagunaShoulder
+      const start=glen?row.gravelEdge:lagunaGravelEdge(row,side),end=glen?next.gravelEdge:lagunaGravelEdge(next,side)
       const first=row.width+start,last=next.width+end
       const length=Math.hypot(next.x-row.x+side*(next.rx*last-row.rx*first),next.z-row.z+side*(next.rz*last-row.rz*first))
       const amount=Math.ceil(length*(settings.quality===2?13:7))
@@ -2255,7 +2255,7 @@ function gravelFringe(scene,path,settings,contact){
         const fraction=(serial+random())/amount,offset=(random()-.36)*random()**2*.78
         const margin=T.MathUtils.lerp(start,end,fraction)+offset
         const rail=5.52-T.MathUtils.lerp(railInset(row,side),railInset(next,side),fraction)
-        if(margin<1.69||margin>rail-1.03)continue
+        if(margin<1.69||margin>rail-1.03||!glen&&offset<.06)continue
         const from=side*(first+offset),to=side*(last+offset)
         const east=T.MathUtils.lerp(row.x+row.rx*from,next.x+next.rx*to,fraction)
         const south=T.MathUtils.lerp(row.z+row.rz*from,next.z+next.rz*to,fraction)
@@ -3745,7 +3745,7 @@ export function trackside(scene,path,settings,boards){
   const blocked=new Set()
   const tireGrade=new T.Vector2(),tireBank=new T.Matrix4()
   function tireOffset(station,side){
-    if(!glen)return 1
+    if(!glen&&!(laguna&&station*step<1120))return 1
     const center=position(station*step,side,0)
     let alignment=1
     for(const shift of [-1,1]){
@@ -3788,13 +3788,13 @@ export function trackside(scene,path,settings,boards){
       if(blocked.has(key)||tunnel(station*step))continue
       blocked.add(key)
       const firstOffset=tireOffset(station,side),lastOffset=tireOffset(station+1,side)
-      const angled=glen&&(mark.turn===1||mark.turn===5||mark.turn===8||mark.turn===9)
+      const angled=glen&&(mark.turn===1||mark.turn===5||mark.turn===8||mark.turn===9)||laguna&&mark.turn<=4
       const from=angled?angledStack(station,side,firstOffset):position(station*step,side,-.572*firstOffset)
       const to=angled?angledStack(station+1,side,lastOffset):position((station+1)*step,side,-.572*lastOffset)
-      if(!glen&&(railInset(from.row,side)||railInset(to.row,side)))continue
+      if(!glen&&!angled&&(railInset(from.row,side)||railInset(to.row,side)))continue
       const across=to.east-from.east,along=to.south-from.south,span=Math.hypot(across,along)
       if(span<1.33||span>(angled?11.8:glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>0.63)continue
-      const rubber=glen||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
+      const rubber=glen||angled||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
       const units=Math.round(span/(rubber?0.681:1.374)),width=span/units
       const angle=-Math.atan2(across,-along)+from.row.yaw-side*Math.PI/2
       const heading=angle-from.row.yaw,cosine=Math.cos(heading),sine=Math.sin(heading)
@@ -3822,8 +3822,8 @@ export function trackside(scene,path,settings,boards){
         for(let offset=1;offset*step<6;offset++){
           const amount=wallInset*(1-T.MathUtils.smoothstep(offset*step,0,6))
           const before=get(station-offset),after=get(station+1+offset)
-          if(glen||!railInset(before,side))before[field]=Math.max(before[field],amount*firstOffset+railInset(before,side))
-          if(glen||!railInset(after,side))after[field]=Math.max(after[field],amount*lastOffset+railInset(after,side))
+          if(glen||angled||!railInset(before,side))before[field]=Math.max(before[field],amount*firstOffset+railInset(before,side))
+          if(glen||angled||!railInset(after,side))after[field]=Math.max(after[field],amount*lastOffset+railInset(after,side))
         }
       }
     }

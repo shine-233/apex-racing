@@ -14,12 +14,15 @@ const brakeColors=new Set([0xd41020,0xff3611,0xb40916])
 const hoodSlope=.26,deckSlope=.17,windowSlope=.3
 const rimSize=256,rimScale=.45
 
-function projectRim(wheel){
+function projectRim(wheel,scratch,data,stride,origin){
   const size=rimSize*2,center=(size-1)*.5,scale=size*rimScale/wheel.rim
-  const mask=new Uint8Array(size*size),point=new T.Vector3()
+  const {mask,point,occupied,samples,rings}=scratch
+  mask.fill(0)
+  occupied.fill(0)
   for(const {geometry,matrix} of wheel.faces){
     const position=geometry.attributes.position,indices=geometry.index?.array
-    const projected=new Float32Array(position.count*2)
+    if(scratch.projected.length<position.count*2)scratch.projected=new Float32Array(position.count*2)
+    const {projected}=scratch
     for(let vertex=0;vertex<position.count;vertex++){
       point.fromBufferAttribute(position,vertex).applyMatrix4(matrix)
       projected[2*vertex]=center+point.y*scale
@@ -44,34 +47,47 @@ function projectRim(wheel){
       }
     }
   }
-  const tile=new Uint8Array(rimSize*rimSize*2),occupied=new Uint32Array(rimSize),samples=new Uint32Array(rimSize)
   for(let row=0;row<rimSize;row++)for(let column=0;column<rimSize;column++){
-    const index=2*(row*rimSize+column),source=2*(row*size+column)
+    const index=origin+2*(row*stride+column),source=2*(row*size+column)
     const alpha=mask[source]+mask[source+1]+mask[source+size]+mask[source+size+1]
-    const across=column+.5-rimSize*.5,vertical=row+.5-rimSize*.5
-    const ring=Math.floor(Math.sqrt(across*across+vertical*vertical))
-    tile[index]=Math.round(alpha*63.75)
-    tile[index+1]=ring
-    occupied[ring]+=tile[index]
-    samples[ring]++
+    data[index]=Math.round(alpha*63.75)
+    occupied[rings[row*rimSize+column]]+=data[index]
   }
-  for(let index=1;index<tile.length;index+=2){
-    const ring=tile[index]
-    tile[index]=Math.round(occupied[ring]/samples[ring])
+  for(let ring=0;ring<rimSize;ring++)if(samples[ring])occupied[ring]=Math.round(occupied[ring]/samples[ring])
+  for(let row=0;row<rimSize;row++)for(let column=0;column<rimSize;column++){
+    data[origin+2*(row*stride+column)+1]=occupied[rings[row*rimSize+column]]
   }
-  return tile
+  const {brakeFit}=wheel.axle.parent.userData
+  if(!wheel.rotor||!Number.isFinite(brakeFit?.plane))return
+  const side=Math.sign(wheel.axle.parent.position.x)
+  const encode=distance=>T.MathUtils.clamp(Math.round(distance*500)+128,0,255)
+  data[origin]=encode(brakeFit.plane)
+  data[origin+1]=encode(brakeFit.plane-(brakeFit.thickness??0))
+  if(wheel.caliper){
+    const {caliper}=wheel
+    if(!caliper.geometry.boundingBox)caliper.geometry.computeBoundingBox()
+    if(caliper.matrixAutoUpdate)caliper.updateMatrix()
+    const box=caliper.geometry.boundingBox.clone().applyMatrix4(caliper.matrix)
+    data[origin+2]=encode(side>0?box.max.x:-box.min.x)
+    data[origin+3]=encode(side>0?box.min.x:-box.max.x)
+  }
 }
 
 function rimAtlas(hulls){
   if(!hulls.length)return null
   const width=rimSize*4,height=rimSize*hulls.length,data=new Uint8Array(width*height*2)
+  const rings=new Uint8Array(rimSize*rimSize),samples=new Uint32Array(rimSize)
+  for(let row=0;row<rimSize;row++)for(let column=0;column<rimSize;column++){
+    const across=column+.5-rimSize*.5,vertical=row+.5-rimSize*.5
+    const ring=Math.floor(Math.sqrt(across*across+vertical*vertical))
+    rings[row*rimSize+column]=ring
+    samples[ring]++
+  }
+  const scratch={rings,samples,occupied:new Uint32Array(rimSize),mask:new Uint8Array(rimSize*rimSize*4),point:new T.Vector3(),projected:new Float32Array(0)}
   hulls.forEach(({wheels},vehicle)=>wheels.forEach((wheel,index)=>{
     if(!wheel.spokes||!wheel.faces.length)return
-    const tile=wheel.tile??=projectRim(wheel)
-    for(let row=0;row<rimSize;row++){
-      const offset=2*rimSize*row
-      data.set(tile.subarray(offset,offset+2*rimSize),2*(width*(vehicle*rimSize+row)+index*rimSize))
-    }
+    projectRim(wheel,scratch,data,width,2*rimSize*(vehicle*width+index))
+    wheel.faces.length=0
   }))
   const atlas=new T.DataTexture(data,width,height,T.RGFormat)
   atlas.minFilter=T.LinearMipmapLinearFilter
@@ -1208,11 +1224,21 @@ const roadLayout=roadPatterns.map(({ribs,halfGap,halfGaps,depth},index)=>{
 }).join('\n')
 
 const lensAndLayers=`
+    vec3 behindRim(vec3 radial,vec3 axis,vec3 ray,float depth,float plane){
+      float along=dot(ray,axis);
+      float distanceIn=max(0.,abs(depth)-plane*sign(depth));
+      return radial+(ray-along*axis)*(distanceIn/max(.04,abs(along)));
+    }
     float rimCoverage(sampler2D atlas,vec2 tile,vec2 grid,float angle,float reach,float footprint,float detail){
-      vec2 uv=${rimScale}*reach*vec2(cos(angle),sin(angle));
+      float radial=${rimScale}*min(reach,1.);
+      float sharp=detail*(1.-smoothstep(.09,.34,footprint));
       float level=clamp(log2(max(1.,footprint*${rimScale*rimSize})),0.,4.);
-      vec2 face=textureLod(atlas,(tile+.5+clamp(uv,vec2(-.45),vec2(.45)))/grid,level).rg;
-      return mix(face.y,face.x,detail*(1.-smoothstep(.09,.34,footprint)));
+      float average=0.;
+      if(sharp<1.)average=textureLod(atlas,(tile+.5+vec2(radial,0.))/grid,level).g;
+      if(sharp<=0.)return average;
+      vec2 uv=radial*vec2(cos(angle),sin(angle));
+      float face=textureLod(atlas,(tile+.5+uv)/grid,level).r;
+      return mix(average,face,sharp);
     }
     float roadTread(float code,float offset,float halfWidth,float footprint,float wear){
       vec4 centers,widths;
@@ -1412,7 +1438,16 @@ export const hullIntersection=`
         alloy=mix(alloy,powder,dust*deposit);
       }
       float rotor=mod(heat,256.)/255.;
-      float contact=reach/max(.01,rotor);
+      vec3 discPoint=radial,caliperPoint=radial;
+      if(rotor>0.){
+        ivec2 origin=ivec2(tile)*${rimSize};
+        vec2 discPlanes=texelFetch(rimAtlas,origin,0).rg*.51-.256;
+        vec2 coverPlanes=texelFetch(rimAtlas,origin+ivec2(1,0),0).rg*.51-.256;
+        bool outside=side*depth>0.;
+        discPoint=behindRim(radial,axis.xyz,dir,depth,side*(outside?discPlanes.x:discPlanes.y));
+        caliperPoint=behindRim(radial,axis.xyz,dir,depth,side*(outside?coverPlanes.x:coverPlanes.y));
+      }
+      float contact=length(discPoint)/max(.001,rimRadius*rotor);
       float disc=rotor>0.?1.-smoothstep(.94,1.04,contact):1.-smoothstep(.67,.82,reach);
       vec3 forward=normalize(vec3(-axis.z,0.,axis.x));
       float angle=reach>.08?atan(dot(radial,forward),dot(radial,cross(forward,axis.xyz)))-phase:0.;
@@ -1433,20 +1468,21 @@ export const hullIntersection=`
       float spokeBand=1.-smoothstep(.88,1.,reach);
       float vent=0.;
       if(pattern>0.&&contact>.5&&contact<1.02&&distanceToEye<10.){
+        float discAngle=atan(dot(discPoint,forward),dot(discPoint,cross(forward,axis.xyz)))-phase;
         float ratio=rotor*rimRadius;
         float blur=.0005+.00046*distanceToEye;
         float gap,width;
         if(pattern==1.){
           float slots=paired?6.:12.;
           float stagger=paired&&depth*side<0.?.5:0.;
-          float rotation=(fract(angle*(slots/6.2831853)+.5-stagger)-.5)*(6.2831853/slots);
+          float rotation=(fract(discAngle*(slots/6.2831853)+.5-stagger)-.5)*(6.2831853/slots);
           vec2 sector=contact*vec2(cos(rotation),sin(rotation))-vec2(.77,0.);
           vec2 along=vec2(cos(.37),side*sin(.37));
           gap=ratio*length(sector-along*clamp(dot(sector,along),-.172,.172));
           width=.002;
         }else{
           float row=clamp(floor((1.-contact-.011/ratio)/.115+.5),0.,3.);
-          float rotation=fract(angle*(28./6.2831853)+row*.18*sign(depth)+.5)-.5;
+          float rotation=fract(discAngle*(28./6.2831853)+row*.18*sign(depth)+.5)-.5;
           gap=length(vec2(rotation*.2243995*contact*ratio,(contact-1.+.115*row)*ratio+.011));
           width=.0042;
         }
@@ -1456,17 +1492,17 @@ export const hullIntersection=`
       float steel=max(0.,.18*disc-.12*vent);
       vec3 rotorMetal=vec3(.116,.131,.145)*steel;
       float cover=0.;
-      if(caliper>0.&&rotor>0.&&contact>.48&&contact<1.26&&distanceToEye<14.){
+      if(caliper>0.&&rotor>0.&&distanceToEye<14.){
         float span=.4+.03*floor(caliper/2097152.);
         vec3 fixedForward=normalize(cross(axis.xyz,carrierUp(packedUp)));
-        vec2 fixedPoint=vec2(dot(radial,cross(fixedForward,axis.xyz)),(rear?-1.:1.)*dot(radial,fixedForward))/(rimRadius*rotor);
+        vec2 fixedPoint=vec2(dot(caliperPoint,cross(fixedForward,axis.xyz)),(rear?-1.:1.)*dot(caliperPoint,fixedForward))/(rimRadius*rotor);
         float across=abs(fixedPoint.x);
         float housing=1.-smoothstep(span-.045,span+.045,across);
         housing*=smoothstep(.58,.67,fixedPoint.y)*(1.-smoothstep(1.02,1.1,fixedPoint.y+.45*across*across));
         cover=housing*(1.-smoothstep(7.,14.,distanceToEye));
         vec3 enamel=mod(floor(caliper/vec3(64.,2048.,65536.)),32.)/31.;
         vec3 paint=vec3(.014,.015,.017)+enamel*enamel*(.29-.09*dust);
-        rotorMetal=mix(rotorMetal,paint,cover*(1.-spoke*spokeBand));
+        rotorMetal=mix(rotorMetal,paint,cover);
       }
       vec3 radialMetal=rotorMetal*(1.-spoke)+alloy*(rim+.29*hub+.22*spoke*spokeBand*(1.-hub));
       if(heat>=256.){

@@ -38,8 +38,9 @@ async function checkVanes(){
       const {id}=car
       if([1,2,4].includes(id))continue
       const {spec,rotor,thickness,drum,vented,carbonVents,...options}=brakePackage(id,front)
-      if((id>=11&&id<=22)||[3,5,25,26,27,30].includes(id)){
-        const physics=brakeSystem(car),end=front?0:1,hardware=classicDiscs[id]??gtDiscs[id]??historicDiscs[id]??hyperDiscs[id]
+      const hardware=classicDiscs[id]??gtDiscs[id]??historicDiscs[id]??hyperDiscs[id]
+      if(hardware){
+        const physics=brakeSystem(car),end=front?0:1
         assert.equal(spec.disc,hardware.disc)
         assert.equal(spec.thick,hardware.thick)
         assert.equal(rotor,physics.discs[end]/2000)
@@ -49,6 +50,11 @@ async function checkVanes(){
         assert.equal(rotor,front?0.21:0.2)
         assert.equal(thickness,front?0.044:0.033)
         assert.equal(options.pistonCount,front?8:6)
+      }
+      if(id===29){
+        assert.equal(car.wheels[front?0:1][0],front?1.664:1.612)
+        assert.equal(rotor,front?0.205:0.195)
+        assert.equal(thickness,front?0.036:0.032)
       }
       if(id>=40&&id<=43){
         const [diameter,breadth,frontDisc,rearDisc,frontCount,rearCount]=[[18,null,370,330,4,4],[18,8,368,310,6,4],[16,9,310,290,4,4],[17,9,355,313,4,2]][id-40]
@@ -67,7 +73,7 @@ async function checkVanes(){
   for(const [id,rotor,thickness,count,options] of samples)for(const side of [-1,1]){
     const pivot=new Group(),axle=new Group(),material=()=>new MeshStandardMaterial({side:DoubleSide})
     const steel=material(),dark=material(),accent=material(),silver=material(),black=material()
-    if(id===27||id===31)accent.color.setHex(brakePackage(id,options.front).spec.caliper)
+    if(options.castBridge)accent.color.setHex(brakePackage(id,options.front).spec.caliper)
     pivot.userData.brakeFit={rotor}
     frictionTrack(steel,rotor,rotor*0.47,id,options.front??true)
     function profile(finish,points,steps=96){
@@ -80,13 +86,29 @@ async function checkVanes(){
     const {vanes,plane,machining}=pivot.userData.brakeFit
     const ray=new Raycaster(),origin=new Vector3(),direction=new Vector3()
     checkCaliperBolts(pivot,side,options.front??true,false,ray,origin,direction)
-    if(id===31||id===27){
+    if(id===55){
+      assert.equal(options.castBridge,options.front?'brembo-white':false)
+      assert.equal(options.bellBolts,options.front?10:12)
+      const bell=axle.children.flatMap(part=>part.children).find(part=>part.material?.name==='wheel-bell')
+      const shader={vertexShader:'',fragmentShader:'',uniforms:{}}
+      bell.material.onBeforeCompile(shader)
+      assert.equal(shader.uniforms.bellPitch.value,2*Math.PI/options.bellBolts)
+      const {position,color}=bell.geometry.attributes,heads=new Set()
+      for(let index=0;index<position.count;index++){
+        const up=position.getY(index),south=position.getZ(index)
+        if(color.getX(index)>0.02||Math.abs(Math.hypot(up,south)-rotor*0.47+0.007)>1e-6)continue
+        const phase=Math.round(Math.atan2(south,up)/shader.uniforms.bellPitch.value)
+        heads.add((phase+options.bellBolts)%options.bellBolts)
+      }
+      assert.equal(heads.size,options.bellBolts)
+    }
+    if(id===31||id===27||id===55&&options.front){
       const casting=pivot.children.find(part=>part.material===accent)
       assert(accent.vertexColors)
       const {position,normal,color}=casting.geometry.attributes
       let letters=0
       for(let index=0;index<position.count;index++){
-        if(id===27?color.getY(index)<0.5:color.getY(index)>0.1)continue
+        if(id===31?color.getY(index)>0.1:color.getY(index)<0.5)continue
         origin.fromBufferAttribute(position,index)
         assert(normal.getX(index)*side>0.999)
         assert(Math.abs(origin.x*side-plane-0.04072)<1e-6)
@@ -538,6 +560,55 @@ async function checkRoadChannels(){
   console.log('Competition tyre geometry',race)
 }
 
+function measureLugs(axle,id,side,face,name){
+  const mounting={
+    27:[5,130,14],34:[5,114.3,14],36:[5,114.3,12],37:[5,112,14],38:[5,114.3,12],39:[4,100,12],
+    44:[5,112,14],45:[5,112,14],46:[5,120,14],47:[5,114.3,14],48:[5,130,14],49:[5,120,14],
+    51:[5,114.3,12],52:[5,130,14],53:[5,130,14],54:[5,120,14],55:[5,120,14],56:[5,112,14],
+    57:[5,112,14],58:[4,100,12],59:[5,100,12]
+  }[id]
+  if(!mounting)return 0
+  const [count,diameter,thread]=mounting,vertices=[],seats=[],heads=[]
+  const closed=[27,34,37,44,45,48,52,53,54,55,56,57].includes(id)
+  const cornerRadius=id===55?0.022/Math.sqrt(3):thread===14?0.011:0.0101
+  const layout=axle.children.find(mesh=>mesh.material?.name==='wheel-alloy').material.userData.lugLayout.value
+  if(layout.x!==count||layout.y!==diameter/2000||Math.abs(layout.z-cornerRadius-0.002)>1e-6||Math.abs(layout.w-face)>1e-6)throw Error(name+' incorrect lug shading layout')
+  for(const mesh of axle.children){
+    if(!mesh.isMesh)continue
+    const {position,normal}=mesh.geometry.attributes
+    for(let index=0;index<position.count;index++){
+      const inset=face-position.getX(index)*side
+      if(inset<0.0097||inset>0.0133)continue
+      const up=position.getY(index),south=position.getZ(index)
+      if(Math.abs(inset-0.0132)<0.00001)seats.push([up,south])
+      if(Math.abs(inset-(closed?0.0098:0.01035))<0.00001)heads.push([up,south])
+      if(Math.abs(inset-0.011)<0.00001&&Math.hypot(up,south)<0.08){
+        vertices.push([up,south,normal.getX(index),normal.getY(index),normal.getZ(index)])
+      }
+    }
+  }
+  for(let index=0;index<count;index++){
+    const angle=(index+0.5)*Math.PI*2/count,center=diameter/2000
+    const centerUp=Math.cos(angle)*center,centerSouth=Math.sin(angle)*center
+    const corners=new Set(),flats=new Set()
+    for(const [up,south,axial,normalUp,normalSouth] of vertices){
+      const deltaUp=up-centerUp,deltaSouth=south-centerSouth
+      const radius=Math.hypot(deltaUp,deltaSouth)
+      if(Math.abs(radius-cornerRadius)>0.00001)continue
+      corners.add(Math.round(deltaUp*1e5)+','+Math.round(deltaSouth*1e5))
+      if(Math.abs(axial)>0.0001)continue
+      if(Math.abs((normalUp*deltaUp+normalSouth*deltaSouth)/radius-Math.cos(Math.PI/6))>0.00001)throw Error(name+' unexpected fastener normal')
+      flats.add(Math.round(normalUp*1e5)+','+Math.round(normalSouth*1e5))
+    }
+    if(corners.size!==6||flats.size!==6)throw Error(name+' incorrect hex nut or bolt circle')
+    const tip=heads.some(([up,south])=>Math.hypot(up-centerUp,south-centerSouth)<0.00001)
+    if(!tip)throw Error(name+' incorrect recessed bolt or stud tip')
+    const recess=seats.filter(([up,south])=>Math.abs(Math.hypot(up-centerUp,south-centerSouth)-(cornerRadius+0.0034))<0.00001)
+    if(recess.length!==25)throw Error(name+' incorrect lug recess')
+  }
+  return count
+}
+
 async function checkHeat(){
   const assert=require('node:assert/strict')
   const {Group,MeshStandardMaterial}=await import('three')
@@ -546,7 +617,7 @@ async function checkHeat(){
   const {slick}=await import('./slick.js')
   const noop=()=>{}
   const context=new Proxy({createImageData:(width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4)})},{get:(target,key)=>target[key]??noop})
-  const stats={near:0,distant:0,covered:0,drum:0,exposed:0}
+  const stats={near:0,distant:0,covered:0,drum:0,exposed:0,lugs:0}
   for(const car of cars)for(const low of [false,true]){
     const formula=[1,2,4].includes(car.id),root=new Group(),emissions=new Set(),sources=[]
     if(formula)delete globalThis.document
@@ -562,6 +633,33 @@ async function checkHeat(){
         mergeWheel(axle)
       }
       const fit=pivot.userData.brakeFit,discs=[]
+      if(!low&&!formula){
+        const alloy=axle.children.find(mesh=>mesh.material?.name==='wheel-alloy')
+        const {position,fitting,normal}=alloy.geometry.attributes
+        const lip=fit.weightBack+0.042
+        stats.lugs+=measureLugs(axle,car.id,side,lip,car.name)
+        const cap=[]
+        for(let index=0;index<position.count;index++){
+          if(fitting.getX(index)!==2)continue
+          const inset=lip-position.getX(index)*side
+          if(Math.abs(inset-0.0015)<0.00001)cap.push(index)
+        }
+        assert.equal(cap.length,35,car.name+' valve cap ring')
+        const hub=cap[17],level=position.getY(hub),south=position.getZ(hub)
+        for(const vertex of cap.slice(17))assert.ok(side*normal.getX(vertex)>0.999,car.name+' tilted valve cap')
+        const peaks=new Set()
+        for(let index=0;index<position.count;index++){
+          if(fitting.getX(index)!==2)continue
+          const radial=position.getY(index)-level,lateral=position.getZ(index)-south
+          if(Math.abs(Math.hypot(radial,lateral)-0.0044)>1e-6)continue
+          const dot=radial*normal.getY(index)+lateral*normal.getZ(index)
+          assert.ok(dot>0.002,car.name+' reversed grip facet')
+          const phase=Math.round(Math.atan2(radial,lateral)*16/Math.PI)
+          const row=Math.round(1e6*(lip-position.getX(index)*side))
+          peaks.add(row+':'+(phase+32)%32)
+        }
+        assert.equal(peaks.size,80,car.name+' valve grip diamond count')
+      }
       pivot.traverse(mesh=>{if(mesh.material?.name==='wheel-brake')discs.push(mesh.material)})
       assert.equal(discs.length,1,car.name+' wheel-brake count')
       const emission=discs[0].emissive
@@ -764,7 +862,7 @@ async function checkDistant(){
 }
 
 function rimMeasurements({Vector3,Raycaster}){
-  const spokes={7:16,23:7,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,34:5,35:10,36:9,37:10,38:7,40:15,41:10,42:12,43:16,45:10,47:10,60:20,61:20}
+  const spokes={7:16,23:7,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,34:5,35:10,36:9,37:10,38:7,40:15,41:10,42:12,43:16,44:10,45:10,47:10,55:10,60:20,61:20}
   function measureSpokes(axle,id,side,name){
     const arms=spokes[id]
     if(!arms)return
@@ -788,6 +886,32 @@ function rimMeasurements({Vector3,Raycaster}){
       if(id===43&&index%5===0&&!sample(index*arc,0.102))throw Error(name+' missing central rally disc')
     }
     if(count!==arms)throw Error(name+' expected '+arms+' distinct spokes but measured '+count)
+    if(id===44){
+      for(let segment=0;segment<5;segment++){
+        const angle=segment*2*Math.PI/5
+        if(sample(angle,0.094)||!sample(angle,0.115)||sample(angle,0.142))throw Error(name+' misplaced G80 wheel bridge')
+        for(const flank of [-1,1])for(const radius of [0.083,0.125,0.196,0.229]){
+          if(!sample(angle+flank*Math.PI/10,radius))throw Error(name+' missing G80 spoke')
+        }
+      }
+      for(let quadrant=0;quadrant<4;quadrant++){
+        const angle=side*((quadrant+0.5)*Math.PI/2-Math.PI/2)
+        if(!sample(angle,0.009)||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==(quadrant%2?11:12))throw Error(name+' incorrect roundel sectors')
+      }
+    }
+    if(id===55){
+      const layout=wheel.material.userData.lugLayout.value
+      if(layout.x!==5||layout.y!==0.06||Math.abs((layout.z-0.002)*Math.sqrt(3)-0.022)>1e-6)throw Error(name+' incorrect FL5 bolt pattern')
+      for(const radius of [0.0002,0.013]){
+        if(!sample(0,radius)||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==10)throw Error(name+' missing FL5 centre emblem')
+      }
+      for(let arm=0;arm<arms;arm++){
+        const angle=arm*2*Math.PI/arms
+        for(const radius of [0.095,0.154,0.217]){
+          if(!sample(angle,radius)||sample(angle+0.18,radius)||sample(angle-0.18,radius))throw Error(name+' incorrect FL5 spoke taper')
+        }
+      }
+    }
     if(id===35)for(let arm=0;arm<5;arm++){
       const angle=arm*2*Math.PI/5
       if(!sample(angle,0.135)||sample(angle,0.156))throw Error(name+' incorrect Y branch split')
@@ -1014,16 +1138,17 @@ async function check(){
      const environment=new RoomEnvironment(),pmrem=new PMREMGenerator(renderer),map=pmrem.fromScene(environment)
      scene.environment=map.texture
      const paint=()=>new MeshStandardMaterial()
-     for(const id of [24,26,27,30])for(const front of [true,false]){
+     for(const id of [24,26,27,30,44,55])for(const front of [true,false]){
        const car=cars[id],pivot=new Group(),axle=new Group(),side=front?-1:1
        const [,width,radius]=car.wheels[front?0:1]
        pivot.add(axle);scene.add(pivot)
        forgedWheel(pivot,axle,side,width,radius,front,id,{rubber:paint(),silver:paint(),black:paint()})
        mergeWheel(axle);scene.updateMatrixWorld(true)
        measureSpokes(axle,id,side,car.name)
-       const fit=pivot.userData.brakeFit,face=id===26?(front?9.5:12.5)*0.0127+0.01:width/2
+       const fit=pivot.userData.brakeFit,face=fit.weightBack+0.042
        const alloy=axle.children.find(mesh=>mesh.material?.name==='wheel-alloy')
        alloy.customDepthMaterial=alloy.material.userData.wheelDepth()
+       measureLugs(axle,id,side,face,car.name)
        measureFittings(alloy,front,fit.rim,side,face,car.name,id)
        pivot.traverse(mesh=>{if(mesh.isMesh)mesh.visible=mesh===alloy})
        camera.position.set(side*1.5,0,0);camera.lookAt(0,0,0);camera.zoom=1.7;camera.updateProjectionMatrix()
@@ -1045,7 +1170,24 @@ async function check(){
        const changes=damaged.filter((value,index)=>Math.abs(value-dry[index])>6).length
        if(changes<area/4)throw Error(car.name+' insufficient wheel finish response')
        if(id===26&&!front&&area<results.at(-1).area*1.35)throw Error(car.name+' missing rear panel coverage')
-       results.push({car:car.name,front,area,orange,changes})
+       let badge=0,bell=0
+       if(id===44||id===55){
+         pivot.userData.updateWheel({water:0,rimDamage:0,dirt:0})
+         camera.zoom=22;camera.updateProjectionMatrix()
+         const badgePixels=sample()
+         for(let offset=0;offset<badgePixels.length;offset+=4){
+           if(!badgePixels[offset+3])continue
+           const red=badgePixels[offset],green=badgePixels[offset+1],blue=badgePixels[offset+2]
+           if(id===44?blue>red*1.25&&blue>green*1.1:red>green*1.5&&red>blue*1.5)badge++
+         }
+         if(badge<180)throw Error(car.name+' missing centre cap color '+badge)
+         pivot.traverse(mesh=>{if(mesh.isMesh)mesh.visible=mesh.material.name==='wheel-bell'})
+         camera.zoom=4;camera.updateProjectionMatrix()
+         const bellPixels=sample()
+         for(let offset=3;offset<bellPixels.length;offset+=4)if(bellPixels[offset])bell++
+         if(bell<300)throw Error(car.name+' missing bell '+bell)
+       }
+       results.push({car:car.name,front,area,orange,changes,badge,bell})
        scene.remove(pivot);dispose(pivot)
      }
      map.dispose();pmrem.dispose();environment.dispose();renderer.dispose()
@@ -2028,6 +2170,7 @@ async function check(){
      const intact=lip(0),scuffed=lip(0.18),bent=lip(1),repaired=lip(0)
      if(scuffed!==intact||repaired!==intact||Math.abs(intact-bent-3)>0.35)throw Error(name+' incorrect wheel lip deflection '+(intact-bent)+' mm')
    }
+   ${measureLugs.toString()}
    function measureHardware(axle,id,side,face,name){
      if([24,26,33,60,61].includes(id)){
        const recessed=id===24||id===26
@@ -2047,46 +2190,7 @@ async function check(){
        }
        if(teeth.size!==12||sleeve!==(recessed?49:97)||groove!==96)throw Error(name+' incorrect central lock geometry '+[teeth.size,sleeve,groove])
      }
-     const mounting={
-       27:[5,130,14],34:[5,114.3,14],36:[5,114.3,12],37:[5,112,14],38:[5,114.3,12],39:[4,100,12],
-       45:[5,112,14],46:[5,120,14],48:[5,130,14],49:[5,120,14],51:[5,114.3,12],52:[5,130,14],
-       53:[5,130,14],56:[5,112,14],57:[5,112,14],58:[4,100,12]
-     }[id]
-     if(!mounting)return
-     const [count,diameter,thread]=mounting,vertices=[],seats=[],heads=[]
-     const closed=[27,34,37,45,48,52,53,56,57].includes(id)
-     for(const mesh of axle.children){
-       if(!mesh.isMesh)continue
-       const position=mesh.geometry.attributes.position
-       for(let index=0;index<position.count;index++){
-         const inset=face-position.getX(index)*side
-         const up=position.getY(index),south=position.getZ(index)
-         if(Math.abs(inset-0.0132)<0.00001)seats.push([up,south])
-         if(Math.abs(inset-(closed?0.0098:0.01035))<0.00001)heads.push([up,south])
-         if(Math.abs(inset-0.011)<0.00001&&Math.hypot(up,south)<0.08){
-           const normal=mesh.geometry.attributes.normal
-           vertices.push([up,south,normal.getX(index),normal.getY(index),normal.getZ(index)])
-         }
-       }
-     }
-     for(let index=0;index<count;index++){
-       const angle=(index+0.5)*Math.PI*2/count,center=diameter/2000
-       const corners=new Set(),flats=new Set()
-       for(const [up,south,axial,normalUp,normalSouth] of vertices){
-         const deltaUp=up-Math.cos(angle)*center,deltaSouth=south-Math.sin(angle)*center
-         const radius=Math.hypot(deltaUp,deltaSouth)
-         if(Math.abs(radius-(thread===14?0.011:0.0101))>0.00001)continue
-         corners.add(Math.round(deltaUp*1e5)+','+Math.round(deltaSouth*1e5))
-         if(Math.abs(axial)>0.0001)continue
-         if(Math.abs((normalUp*deltaUp+normalSouth*deltaSouth)/radius-Math.cos(Math.PI/6))>0.00001)throw Error(name+' unexpected fastener normal')
-         flats.add(Math.round(normalUp*1e5)+','+Math.round(normalSouth*1e5))
-       }
-       if(corners.size!==6||flats.size!==6)throw Error(name+' incorrect hex nut or bolt circle')
-       const tip=heads.some(([up,south])=>Math.hypot(up-Math.cos(angle)*center,south-Math.sin(angle)*center)<0.00001)
-       if(!tip)throw Error(name+' incorrect recessed bolt or stud tip')
-       const recess=seats.filter(([up,south])=>Math.abs(Math.hypot(up-Math.cos(angle)*center,south-Math.sin(angle)*center)-(thread===14?0.0144:0.0135))<0.00001)
-       if(recess.length!==25)throw Error(name+' incorrect lug recess')
-     }
+     measureLugs(axle,id,side,face,name)
    }
    function measureFittings(wheel,front,rim,side,face,name,id){
      const {position,fitting}=wheel.geometry.attributes
@@ -2122,11 +2226,11 @@ async function check(){
        }
        if(kind===2&&Math.abs(inset-0.0015)<0.00001){
          if(cap===0)edge.fromBufferAttribute(position,index)
-         if(cap===1)center.fromBufferAttribute(position,index)
+         if(cap===17)center.fromBufferAttribute(position,index)
          cap++
        }
      }
-     if(weights!==(front?2:3)*35||!rubber||cap!==66)throw Error(name+' missing valve or balance weight')
+     if(weights!==(front?2:3)*35||!rubber||cap!==35)throw Error(name+' missing valve or balance weight')
      if(blades.size!==(id===24?10:0))throw Error(name+' unexpected wheel blade count')
      if(stripe!==(id===47?516:0))throw Error(name+' incorrect lip stripe')
      if(inserts.size!==(id===50?5:0)||[...inserts.values()].some(count=>count!==64))throw Error(name+' incorrect carbon inserts')
@@ -2584,17 +2688,17 @@ async function check(){
          bells++
          const {position,color}=part.geometry.attributes
          if(!part.material.vertexColors||!part.geometry.index||position.count!==color.count)throw Error(car.name+' missing bell mesh index or colors')
-         const fasteners=new Set(),circle=fit.rotor*(formula?0.56:0.47)-(formula?0.006:0.007)
+         const fasteners=new Set(),circle=fit.rotor*(formula?0.56:0.47)-(formula?0.006:0.007),bolts=id===55&&front?10:12
          let bore=Infinity
          for(let point=0;point<position.count;point++){
            const up=position.getY(point),depth=position.getZ(point),distance=Math.hypot(up,depth)
            bore=Math.min(bore,distance)
            if(Math.abs(distance-circle)<1e-6&&color.getX(point)<0.02){
-             const index=Math.round(Math.atan2(depth,up)*6/Math.PI)
-             fasteners.add((index+12)%12)
+             const index=Math.round(Math.atan2(depth,up)*bolts/(2*Math.PI))
+             fasteners.add((index+bolts)%bolts)
            }
          }
-         if(fasteners.size!==12||Math.abs(bore-0.025)>1e-6)throw Error(car.name+' incorrect bell hardware')
+         if(fasteners.size!==bolts||Math.abs(bore-0.025)>1e-6)throw Error(car.name+' incorrect bell hardware')
        })
        if(bells!==(fit.drum?0:1))throw Error(car.name+' incorrect brake bell count')
        if(formula){

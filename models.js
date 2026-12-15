@@ -282,7 +282,7 @@ export function vehicle(car,color,low=false){
     body.userData.coolingFan?.update(rev,clock)
     body.userData.wipers?.update(sweep)
     body.userData.rearWiper?.update(sweep)
-    if(body.userData.pointers)for(const pointer of body.userData.pointers)pointer.update(rev,speed)
+    if(body.userData.pointers)for(const pointer of body.userData.pointers)pointer.update(rev,speed,sim)
     body.userData.formulaWing?.update(trim)
     body.userData.activeWing?.update(trim,speed,car.id===31?sim?.brake??Number(brake):brake,steer)
     body.userData.cornerAero?.update(speed,steer,brake,clock)

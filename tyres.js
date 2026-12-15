@@ -5,7 +5,7 @@ import {brakeSystem,brakeCapacity,brakeCooling} from './brakes.js'
 import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
 import {shelter} from './weather-cover.js'
 import {glenPaint,lagunaGravel,pitShoulder,kerbProfile,railInset} from './surface.js'
-import {lagunaShoulder,lagunaStripe,lipCoverage,lipBands,yellowLip} from './laguna.js'
+import {lagunaShoulder,lagunaStripe,lagunaGravelEdge,lipCoverage,lipBands,yellowLip} from './laguna.js'
 import {steeringTravel,steeringLock,rearSteerRatio} from './steering.js'
 import {rallyTreads} from './wheelFitment.js'
 
@@ -375,7 +375,10 @@ export function wheelRoad(path,point,position,wheel){
     local.gravelEdge=trap?first.gravelEdge+(next.gravelEdge-first.gravelEdge)*ratio:Infinity
     local.gravelOuter=trap&&first.gravelSide>0?first.gravelOuter+(next.gravelOuter-first.gravelOuter)*ratio:Infinity
   }
-  if(path.track.id==='US9')local.lip=(first.lip??0)*(1-ratio)+(next.lip??0)*ratio
+  if(path.track.id==='US9'){
+    local.lip=(first.lip??0)*(1-ratio)+(next.lip??0)*ratio
+    local.andrettiEdge=lagunaGravelEdge(first,1)*(1-ratio)+lagunaGravelEdge(next,1)*ratio
+  }
   return local
 }
 
@@ -631,7 +634,7 @@ export function runoffFootprint(path,wheel,body,station,heading,distance,edge){
     const point=path.get(row),deltaX=point.x-east,deltaZ=point.z-south
     const across=deltaX*cosine+deltaZ*sine,along=deltaZ*cosine-deltaX*sine
     const axisX=point.rx*cosine+point.rz*sine,axisZ=point.rz*cosine-point.rx*sine
-    const inner=side*(point.width+lagunaShoulder),outer=side*(point.width+5.52-railInset(point,side))
+    const inner=side*(point.width+lagunaGravelEdge(point,side)),outer=side*(point.width+5.52-railInset(point,side))
     const nearX=across+inner*axisX,nearZ=along+inner*axisZ,farX=across+outer*axisX,farZ=along+outer*axisZ
     if(innerX!==undefined&&!pitShoulder(path.track,wrap(row-1,path.count)*path.step,side)){
       const covered=treadStrip(innerX,innerZ,outerX,outerZ,nearX,nearZ,farX,farZ,halfWidth,halfLength)
@@ -706,8 +709,11 @@ function runoffPatch(path,position,across,edge,width,travel,wheel){
     const share=(last-first)/(end-start)
     if(pitShoulder(path.track,wrap(index,path.count)*path.step,side))continue
     if(!glen){
-      loose+=outside*share
-      if(lagunaGravel(path,index,side))gravel+=outside*share
+      const begin=lagunaGravelEdge(path.get(index),side),finish=lagunaGravelEdge(path.get(index+1),side)
+      const center=begin+(finish-begin)*(first+last)*.5,travel=Math.abs(finish-begin)*(last-first)
+      const contact=begin===lagunaShoulder&&finish===lagunaShoulder?outside:edge-width*.5>=center+travel*.5?1:sweptOverlap(edge-width*.5,edge+width*.5,center,Infinity,travel)/width
+      loose+=contact*share
+      if(lagunaGravel(path,index,side))gravel+=contact*share
       continue
     }
     const row=path.get(index),next=path.get(index+1)
@@ -787,7 +793,8 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
   const travel=glen||laguna?Math.max(Math.abs(distance),wheel.contactLength??0):0
   const swept=travel>1e-6&&edge+width*.5>edgeLimit
   const looseEdge=across<0&&point.grassEdge<Infinity?point.grassEdge:point.gravelSide*across>0?point.gravelEdge??Infinity:Infinity
-  let grass=footprintShare!==undefined?footprintShare:swept?runoffPatch(path,position,across,edge,width,travel,wheel):hardstand?clamp((edge-looseEdge)/width+0.5):abrasive||paver?0:clamp((edge-edgeLimit)/width+0.5)
+  const looseLimit=laguna?lagunaGravelEdge(point,across):edgeLimit
+  let grass=footprintShare!==undefined?footprintShare:swept?runoffPatch(path,position,across,edge,width,travel,wheel):hardstand?clamp((edge-looseEdge)/width+0.5):abrasive||paver?0:clamp((edge-looseLimit)/width+0.5)
   if(footprintShare===undefined&&!swept&&across<0&&point.accessEdge<Infinity)grass-=clamp((edge-point.accessEdge)/width+.5)-clamp((edge-point.accessOuter)/width+.5)
   if(footprintShare!==undefined)wheel.gravelShare=wheel.trapShare
   wheel.runoffShare=abrasive?clamp((edge-1.56)/width+0.5):0

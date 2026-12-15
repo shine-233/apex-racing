@@ -340,9 +340,9 @@ function vibrationAdvice(vibration){
   const labels={'trigger-rumble':'扳机接口','dual-rumble':'握把双马达',pulse:'单马达'}
   const {source,type,strongMagnitude,weakMagnitude}=vibration.lastCommand??{}
   if((type==='dual-rumble'||type==='trigger-rumble')&&typeof source==='string'&&/^[左右](路肩|轮圈冲击|轮圈受损|轮胎失压|胎面磨平)$/.test(source)&&within(strongMagnitude,0,1)&&within(weakMagnitude,0,1)){
-    const left=source[0]==='左'
-    if(left?strongMagnitude<=weakMagnitude:weakMagnitude<=strongMagnitude){
-      tips.push(`最近一次「${source}」试振中，握把${left?'强':'弱'}通道请求的振幅没有高于另一侧。请核对两路握把通道比例，分别试振后再比较实体手感。`)
+    const expectStrong=(source[0]==='左')!==(vibration.lastCommand.reverseRoad===true)
+    if(expectStrong?strongMagnitude<=weakMagnitude:weakMagnitude<=strongMagnitude){
+      tips.push(`最近一次「${source}」试振中，握把${expectStrong?'强':'弱'}通道请求的振幅没有高于另一侧。请核对两路握把通道比例，分别试振后再比较实体手感。`)
     }
   }
   const {totalMs,routeMs,fallbackWaitMs}=vibration.lastTiming??{}

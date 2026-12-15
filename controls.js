@@ -520,6 +520,8 @@ const prefix=key=>key.startsWith('pad.')?'apex5.':'apex6.'
 export function read(key,fallback){try{return JSON.parse(localStorage.getItem(prefix(key)+key))??fallback}catch{return fallback}}
 export function save(key,value){try{localStorage.setItem(prefix(key)+key,JSON.stringify(value));return true}catch{return false}}
 const defaults={steer:'a0',turnLeft:'-',turnRight:'-',throttle:'b7',brake:'b6',hand:'b0',cam:'b3',reset:'b2',pause:'b9',heat:'-',drs:'-',shiftUp:'-',shiftDown:'-',dead:0.07,expo:1.35,wheelSteer:false,wheelTravel:0,center:0,steerLow:-1,steerHigh:1,rumble:true,strength:0.75,steeringGain:1,reversePull:false,leftTriggerGain:1,rightTriggerGain:1,throttleMotor:'auto',brakeMotor:'auto',throttleDead:0,brakeDead:0,throttleExpo:1,brakeExpo:1,analogHand:false,handDead:0,debounce:0}
+const gripDirections=[['reversePull','交换跑偏振动方向'],['reverseRoad','交换路面与碰撞振动方向']]
+defaults.reverseRoad=false
 const gripChannels=[['strongGain','握把强通道比例',0.1,1],['weakGain','握把弱通道比例',0.1,1]]
 for(const [field] of gripChannels)defaults[field]=1
 const motorRoutes={auto:'按标准映射 B6 和 B7 分配',left:'左扳机',right:'右扳机',off:'仅握把'}
@@ -606,7 +608,7 @@ function normalizeProfile(saved){
   }
   if(typeof saved.rumble==='boolean')profile.rumble=saved.rumble
   for(const [field,,min,max] of gripChannels)if(valid(saved[field],min,max))profile[field]=saved[field]
-  if(typeof saved.reversePull==='boolean')profile.reversePull=saved.reversePull
+  for(const [field] of gripDirections)if(typeof saved[field]==='boolean')profile[field]=saved[field]
   for(const field of pedalFields){
     const key=field+'Motor'
     if(typeof saved[key]==='string'&&Object.hasOwn(motorRoutes,saved[key]))profile[key]=saved[key]
@@ -666,7 +668,7 @@ export function parsePadBackup(data,deviceId){
   if(!record(source)||!['steer','throttle','brake'].every(field=>field in source))throw new Error('缺少转向、油门或刹车映射。')
   const profile=normalizeProfile(source)
   for(const field of Object.keys(defaults)){
-    if(gripChannels.some(([channel])=>channel===field)&&!(field in source))continue
+    if(!(field in source)&&(gripChannels.some(([channel])=>channel===field)||gripDirections.some(([direction])=>direction===field)))continue
     if((legacy||turnButtons.includes(field)||['debounce','drs','heat','wheelSteer','wheelTravel','shiftUp','shiftDown','analogHand','handDead','throttleExpo','brakeExpo','leftTriggerGain','rightTriggerGain','throttleMotor','brakeMotor','reversePull','steeringGain'].includes(field))&&!(field in source))continue
     const value=labels[field]?mappingCode(field,source[field]):source[field]
     if(value!==profile[field])throw new Error(`${labels[field]||field} 配置缺失或超出范围。`)
@@ -790,7 +792,7 @@ function backupControls(){
       lines.push(`${labels[field]} ${range?range.rest+' → '+range.full:'默认行程'}，死区 ${Math.round(profile[field+'Dead']*100)}%${curve?'，指数 '+curve.toFixed(2):''}`)
     }
     lines.push(`按键防抖 ${profile.debounce} 毫秒，路感振动 ${profile.rumble?Math.round(profile.strength*100)+'%':'关闭'}`)
-    lines.push(`回正振动比例 ${Math.round(profile.steeringGain*100)}%，跑偏方向提示 ${profile.reversePull?'交换左右':'默认'}`)
+    lines.push(`回正振动比例 ${Math.round(profile.steeringGain*100)}%，跑偏方向提示 ${profile.reversePull?'交换左右':'默认'}，路面与碰撞 ${profile.reverseRoad?'交换左右':'默认'}`)
     lines.push(`握把通道比例　强 ${Math.round(profile.strongGain*100)}%，弱 ${Math.round(profile.weakGain*100)}%`)
     lines.push(`扳机振动比例　左 ${Math.round(profile.leftTriggerGain*100)}%，右 ${Math.round(profile.rightTriggerGain*100)}%`)
     lines.push(`油门反馈 ${motorRoutes[profile.throttleMotor]}，刹车反馈 ${motorRoutes[profile.brakeMotor]}`)
@@ -1366,7 +1368,7 @@ function exportPressed(report,stats,samples){
 export function controllerReport(stats,profile,controller,includeIdentity=false){
   const {layout,vibration:capabilities}=stats.capabilities??reportCapabilities(controller)
   const vibration={...capabilities,enabled:profile.rumble,strength:profile.strength,leftTriggerGain:profile.leftTriggerGain,rightTriggerGain:profile.rightTriggerGain,throttleMotor:profile.throttleMotor,brakeMotor:profile.brakeMotor}
-  vibration.reversePull=!!profile.reversePull
+  for(const [field] of gripDirections)vibration[field]=!!profile[field]
   vibration.steeringGain=profile.steeringGain??1
   for(const [field] of gripChannels)vibration[field]=profile[field]??1
   vibration.driveTriggers={}
@@ -3214,6 +3216,7 @@ export function poll(action,car,availableSteps=0){
   keys.sampleSteering(input,now,axisSteering&&sampleDriving)
   keys.applyTap('turnTap',input,now,availableSteps)
   feedbackState.wheelTarget=input.wheelSteer&&car&&config.wheelTravel>steeringTravel(car)?input.steer:null
+  releaseWheelStop(feedbackState)
   if(feedbackState.pendingPulse){
     if(!brake||brake<input.brake)feedbackState.pendingPulse.brakePulse=0
     if(!throttle||throttle<input.throttle)feedbackState.pendingPulse.throttlePulse=0
@@ -3955,7 +3958,7 @@ export function padSettings(){
   if(vibration?.triggerRumble||vibration?.dualRumble||vibration?.pulse)adjustments.push(['steeringGain','回正振动比例',0,1])
   if(vibration?.dualRumble||vibration?.triggerRumble)adjustments.push(...gripChannels)
   if(vibration?.triggerRumble)adjustments.push(['leftTriggerGain','左扳机振动比例',0,1],['rightTriggerGain','右扳机振动比例',0,1])
-  if(vibration?.dualRumble||vibration?.triggerRumble)adjustments.push(['reversePull','交换跑偏振动方向'])
+  if(vibration?.dualRumble||vibration?.triggerRumble)adjustments.push(...gripDirections)
   for(const [field,label,min,max,step=0.01] of adjustments){
     const row=document.createElement('div');row.className='row';row.innerHTML=`<label for="adjust${field}">${label}</label><input id="adjust${field}" aria-label="${label}" type="${max?'range':'checkbox'}" ${max?`min="${min}" max="${max}" step="${step}"`:''}><output aria-live="off" for="adjust${field}"></output>`
     const input=row.querySelector('input'),output=row.querySelector('output');input.value=config[field];input.checked=config[field]
@@ -3990,6 +3993,13 @@ export function padSettings(){
       const hint=document.createElement('small')
       hint.id='pullHint'
       hint.textContent='在模拟路感中分别体验向左、向右跑偏。握把振动方向与预期相反时可开启。其他路感和扳机保持原分配。'
+      input.setAttribute('aria-describedby',hint.id)
+      get('bindings').append(hint)
+    }
+    if(field==='reverseRoad'){
+      const hint=document.createElement('small')
+      hint.id='roadDirectionHint'
+      hint.textContent='分别体验左路肩和右路肩。若位置相反，勾选后可交换车轮、擦墙和碰撞的左右振动。跑偏提示单独设置。'
       input.setAttribute('aria-describedby',hint.id)
       get('bindings').append(hint)
     }
@@ -4064,7 +4074,7 @@ export function padSettings(){
     ...sides('轮胎失压',{leakRate:0.036,pressureLoss:0.65,rimSpeed:24,radius:0.35}),
     ...sides('胎面磨平',{flatSpot:0.7,flatAngle:0,rimSpeed:24,spin:0.5})
   })
-  addSamples('擦碰与撞击',{擦墙:{},碰撞:{},左侧碰撞:{impactSide:-1},右侧碰撞:{impactSide:1},缓冲墙碰撞:{}})
+  addSamples('擦碰与撞击',{擦墙:{},左后视镜擦碰:{mirrorSide:-1},右后视镜擦碰:{mirrorSide:1},碰撞:{},左侧碰撞:{impactSide:-1},右侧碰撞:{impactSide:1},缓冲墙碰撞:{}})
   if(Object.hasOwn(samples,selectedPulse))types.value=selectedPulse
   const testButtons=[preview,test]
   if(vibration?.dualRumble||vibration?.triggerRumble){
@@ -4137,6 +4147,7 @@ export function padSettings(){
     if(types.value==='缓冲墙碰撞')return tryPulse(tuneGrip(impactPulse(0.85*config.strength,{bias:0,padded:true}),config))
     const wheel={load:3000,staticLoad:3000,...samples[types.value]}
     const demo={speed:30,curb:0.72,brake:types.value==='抱死'?1:0,impact:types.value==='碰撞'?0.85:0,wheels:[wheel]}
+    if(wheel.mirrorSide)Object.assign(demo,{clock:0,damage:{mirrorStrikes:{[wheel.mirrorSide]:{clock:0,pulse:0.81}}}})
     if(wheel.impactSide)Object.assign(demo,{clock:0,impact:0.85,car:{width:2},damage:{contact:{wall:true,clock:0,speed:8.5,right:wheel.impactSide}}})
     if(wheel.abs)demo.brake=0.92
     if(wheel.tc)demo.throttle=0.85
@@ -4148,7 +4159,7 @@ export function padSettings(){
     if(wheel.slipAngle)demo.wheels.push({front:!wheel.front,load:3000,staticLoad:3000,slipAngle:0.04})
     if(types.value==='换挡')Object.assign(demo,{gear:3,throttle:1,setup:{shiftTorque:0.48,shiftTime:0.083}})
     if(types.value==='DRS 就绪')Object.assign(demo,{drsReady:true,drsRequest:false,trim:0})
-    const state={gear:2,lastFrame:0,drsReady:false}
+    const state={gear:2,lastFrame:0,drsReady:false,reverseRoad:config.reverseRoad}
     if(types.value==='悬架触底'){
       const stop=wheel.stop
       wheel.stop=0
@@ -4230,7 +4241,8 @@ function describeMotor(response){
   return triggerFallback?`扳机请求未完成，已改用${device}。`:`${device}接口已响应。`
 }
 function tuneGrip(pulse,profile){
-  if(profile.reversePull&&(pulse.source==='向左跑偏'||pulse.source==='向右跑偏')){
+  const swapPull=profile.reversePull&&(pulse.source==='向左跑偏'||pulse.source==='向右跑偏')
+  if(swapPull){
     const strong=pulse.strong
     pulse.strong=pulse.weak; pulse.weak=strong
   }
@@ -4261,6 +4273,10 @@ async function sendPulse(pulse,sequence,status){
     if(status?.sim&&performance.now()<prior?.retryAt)continue
     if(retry&&!motorRequestCurrent(sequence,status))return false
     if(retry&&status?.sim&&pulse.superseded)return false
+    if(retry&&status?.sim&&staleDriverCue(status.sim,pulse,performance.now())){
+      status.expired=true
+      return false
+    }
     if(retry&&pulse.steeringCue&&(pulse.steeringExpired||steeringCue(status.sim)!==pulse.steeringCue)){
       status.expired=true;pulse.steeringExpired=true
       return false
@@ -4296,6 +4312,7 @@ async function sendPulse(pulse,sequence,status){
         if(simple)lastMotorCommand.strength=Math.max(settings.strongMagnitude,settings.weakMagnitude)
         else{
           Object.assign(lastMotorCommand,settings)
+          if(pulse.reverseRoad)lastMotorCommand.reverseRoad=true
           if(type==='trigger-rumble')Object.assign(lastMotorCommand,triggers)
         }
         const totalMs=Math.round(finishedAt-startedAt),fallbackWaitMs=Math.round(attemptAt-startedAt)
@@ -4539,7 +4556,7 @@ function impactLocation(sim,impact){
   const padded=hit.wall&&paddedBarrier(sim.path,hit.pose?.wallStation,hit.pose?.side)
   return {bias:clamp(2*hit.right/sim.car.width,-1,1),padded}
 }
-function impactPulse(level,{bias=0,padded=false}={},expiresAt){
+function impactPulse(level,{bias=0,padded=false}={},expiresAt,reverseRoad=false){
   if(padded)level*=0.68
   const pulse={source:padded?'缓冲墙碰撞':'碰撞',strong:level,weak:level*0.53,duration:padded?146:110,expiresAt}
   if(!bias)return pulse
@@ -4547,13 +4564,77 @@ function impactPulse(level,{bias=0,padded=false}={},expiresAt){
   if(blend>0.5)pulse.source=(bias<0?'左侧':'右侧')+pulse.source
   pulse.strong=level*(1-blend)+(bias<0?level:level*0.28)*blend
   pulse.weak=pulse.weak*(1-blend)+(bias<0?level*0.28:level)*blend
+  if(reverseRoad){
+    const strong=pulse.strong
+    pulse.strong=pulse.weak;pulse.weak=strong;pulse.reverseRoad=true
+  }
   pulse.simpleDuration=Math.round(pulse.duration+26*bias)
   return pulse
 }
 const sampledWheelPeaks=new WeakMap()
+function mirrorFeedback(sim,state,now){
+  const strikes=sim.damage?.mirrorStrikes
+  if(!strikes||sim.settings?.damage===false||!Number.isFinite(sim.clock)){
+    state.mirror=null
+    return null
+  }
+  let cue=state.mirror
+  for(const side of [-1,1]){
+    const strike=strikes[side]
+    if(!strike||!valid(strike.pulse,0,1)||!strike.pulse)continue
+    if(strike.clock===sim.clock&&cue?.clock!==strike.clock){
+      cue=state.mirror={clock:strike.clock,until:now+90,left:0,right:0}
+    }
+    if(cue&&cue.clock===strike.clock&&cue.until){
+      const channel=side<0?'left':'right'
+      cue[channel]=Math.max(cue[channel],strike.pulse)
+    }
+  }
+  if(!cue||!cue.until)return null
+  if(now>cue.until||sim.clock<cue.clock||sim.clock-cue.clock>0.09000001||now<state.retryAt){
+    cue.until=0
+    return null
+  }
+  return cue
+}
+function mirrorPulse(cue,state,now,strength){
+  const {left,right,until}=cue
+  cue.until=0;state.nextPulse=now+52
+  const peak=Math.max(left,right),bias=(right-left)/peak
+  const source=(bias<0?'左':bias>0?'右':'')+'后视镜擦碰'
+  const gain=0.42*Math.sqrt(peak)*strength
+  const direction=state.reverseRoad?-bias:bias
+  const strong=gain*(1-0.74*Math.max(0,direction)),weak=gain*(1+0.74*Math.min(0,direction))
+  const pulse={source,strong,weak,duration:29,simpleDuration:Math.round(29+10*bias),cueUntil:until,mirrorClock:cue.clock}
+  if(bias&&state.reverseRoad)pulse.reverseRoad=true
+  return pulse
+}
+function drsReminderAvailable(sim){
+  return sim.drsReady&&sim.drsRequest===false&&valid(sim.trim??0,0,0.1)&&!sim.brake&&!sim.handTravel&&!sim.settings?.wet
+}
+function movingForward(sim){
+  return sim.speed>4&&!(sim.reversing??(sim.reverseTime>0.42))
+}
+function releaseWheelStop(state){
+  const {wheelTarget,steeringLimit,pendingPulse}=state
+  if(state.limitUntil&&!(wheelTarget*steeringLimit>=0.94))state.limitUntil=0
+  if(pendingPulse?.wheelStop&&!(wheelTarget*pendingPulse.wheelStop>=0.94))pendingPulse.cueUntil=0
+}
+function staleDriverCue(sim,pulse,now){
+  if(pulse.cueUntil===undefined)return false
+  if(!pulse.cueUntil||now>pulse.cueUntil)return true
+  if(pulse.mirrorClock!==undefined)return sim.settings?.damage===false||sim.clock-pulse.mirrorClock>0.09000001
+  if(pulse.wheelStop)return !(Math.abs(sim.speed)>1)
+  return pulse.source==='换挡'?sim.gear!==pulse.cueGear||!movingForward(sim):!drsReminderAvailable(sim)
+}
 function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   const moving=state&&speed>1&&!(now<state.retryAt)
   const pending=state?.pendingPulse
+  if(pending&&staleDriverCue(sim,pending,now))pending.cueUntil=0
+  if(state?.limitUntil&&!(Math.abs(sim.speed)>1))state.limitUntil=0
+  if(state?.drsUntil&&!drsReminderAvailable(sim))state.drsUntil=0
+  if(state?.shiftLevel&&(state.gear!==sim.gear||!movingForward(sim)))state.shiftLevel=0
+  if(state&&intermediate&&sim.damage?.mirrorStrikes)mirrorFeedback(sim,state,now)
   if(pending?.steeringCue&&!pending.steeringExpired&&steeringCue(sim,speed)!==pending.steeringCue)pending.steeringExpired=true
   if(pending?.rimContacts&&!pending.rimExpired&&!rimContactsCurrent(sim,pending))pending.rimExpired=true
   const reverse=sim.reversing??(sim.reverseTime>0.42)
@@ -4739,7 +4820,7 @@ function sampleScrape(sim,state,now){
   if(!pressure&&!state.scrape)return
   if(hit&&state.scrape?.side!==hit.sign)state.scrape={side:hit.sign}
   const scrape=state.scrape
-  const padded=pressure&&paddedBarrier(sim.path,sim.progress+hit.station,hit.sign)
+  const padded=pressure&&paddedBarrier(sim.path,hit.wallStation,hit.sign)
   const target=pressure*Math.sqrt(clamp(sliding/47))*(sim.settings?.wet?0.64:1)*(padded?0.68:1)
   if(!pressure||!scrape.level)scrape.level=target
   else scrape.level+=(target-scrape.level)*(1-Math.exp((state.roadSample-now)/32))
@@ -4752,8 +4833,8 @@ function sampleScrape(sim,state,now){
   else state.scrape=null
 }
 function newFeedbackRun(sim,state){
-  const {wheelTarget,brakeInput,throttleInput,brakeDemand,throttleDemand,retryAt,failures}=state
-  return {wheelTarget,brakeInput,throttleInput,brakeDemand,throttleDemand,retryAt,failures,resetSerial:sim.resetSerial}
+  const {wheelTarget,brakeInput,throttleInput,brakeDemand,throttleDemand,retryAt,failures,reverseRoad}=state
+  return {wheelTarget,brakeInput,throttleInput,brakeDemand,throttleDemand,retryAt,failures,reverseRoad,resetSerial:sim.resetSerial}
 }
 function pedalFeedback(pulse,sim,state,braking,traction){
   const {stopping,pressure,drive}=state.pedalRoute
@@ -4791,6 +4872,7 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
   if(!(sim.brake>=0.08))state.wetBrakeSent=false
   const speed=groundSpeed(sim)
   takeRoadPeaks(sim,state,now,speed)
+  const mirror=sim.damage?.mirrorStrikes&&mirrorFeedback(sim,state,now)
   const strike=state.impactPeak||0
   state.impactPeak=0
   if(!valid(strength,0,1)||strength===0){
@@ -4802,6 +4884,7 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
   elevationPulse(sim,state,now,!(now-state.lastFrame<=sampleGap))
   const flat=flatSpotPulse(sim,state,now)
   const target=state.wheelTarget
+  if(state.limitUntil)releaseWheelStop(state)
   if(!Number.isFinite(target)||Math.abs(sim.speed)<=1||now<state.retryAt){
     state.steeringLimit=null;state.limitUntil=0
   }else if(Math.abs(target)<0.94){
@@ -4812,7 +4895,7 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     }
     state.steeringLimit=target
   }
-  if(!sim.drsReady||sim.drsRequest!==false||sim.trim>0.1||now<state.retryAt)state.drsUntil=0
+  if(!drsReminderAvailable(sim)||now<state.retryAt)state.drsUntil=0
   else if(state.drsReady===false&&now-state.lastFrame<=sampleGap&&!(now<state.nextDrs)){
     state.drsUntil=now+200
   }
@@ -4821,8 +4904,8 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
   const kickdown=sim.setup?.gearbox==='auto8'&&sim.shift>0&&previous-gear>1&&gear>0
   const shift=Number.isInteger(gear)&&Number.isInteger(previous)&&(Math.abs(gear-previous)===1||kickdown)&&now-state.lastFrame<=sampleGap
   state.gear=gear;state.lastFrame=now
-  if(now>state.shiftUntil||sim.speed<=4)state.shiftLevel=0
-  if(shift&&sim.speed>4&&sim.setup?.shiftTime>0){
+  if(now>state.shiftUntil)state.shiftLevel=0
+  if(shift&&movingForward(sim)&&sim.setup?.shiftTime>0){
     const load=gear>previous?clamp(sim.throttle||0):kickdown?0.34+0.36*clamp(sim.throttle||0):0.34+0.36*clamp(sim.brake||0)
     const level=load*(1-clamp(sim.setup.shiftTorque))
     if(level>=(state.shiftLevel||0)){state.shiftLevel=level;state.shiftUntil=now+90}
@@ -4830,6 +4913,7 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
   if(now<state.retryAt){state.shiftLevel=0;return null}
   if(now>state.impactUntil)state.queuedImpact=0
   const cooling=now<state.nextImpact
+  if(mirror&&(strike||state.queuedImpact))mirror.until=0
   if(strike&&strike>=(state.queuedImpact||0)&&(!cooling||state.pending||state.impactLocation)){
     if(state.pendingPulse&&!state.pendingPulse.expiresAt)state.pendingPulse.superseded=true
     state.queuedImpact=strike
@@ -4842,9 +4926,10 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     state.queuedImpact=0;state.shiftLevel=0;state.stopLevel=0;state.curbLevel=0;state.strikeLevel=0;state.drsUntil=0;state.limitUntil=0
     state.nextImpact=now+260;state.nextPulse=now+155;state.scrape=null;state.flatLevel=0
     state.absLevel=0;state.tractionLevel=0;state.roadPeaks=null
-    return impactPulse(peak*strength,state.queuedLocation,state.impactUntil)
+    return impactPulse(peak*strength,state.queuedLocation,state.impactUntil,state.reverseRoad)
   }
   if(now<(state.nextPulse||0)||now<state.motorUntil)return null
+  if(mirror?.until)return mirrorPulse(mirror,state,now,strength)
   const launch=launchSpin(sim,speed)
   if(speed<=1){
     if(!launch)return null
@@ -4953,12 +5038,15 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     '牵引力控制':traction,'起步空转':launch,'恢复抓地':state.gripLevel,'水膜':hydro,'前轮侧滑':frontSlide,'后轮侧滑':rearSlide,'滑移':slip,'擦墙':scrape
   },state,now,speed,strength,slideBlend)
   if(pulse?.source==='植草砖')state.nextPulse=now+clamp(1000*(4.12/16)*7/crossing,55,145)
+  if(pulse?.source==='方向盘打满'){pulse.cueUntil=state.limitUntil;pulse.wheelStop=state.steeringLimit}
   state.limitUntil=0
   const faintRoad=pulse&&Math.max(pulse.weak,pulse.strong)<0.26*strength&&['路肩','植草砖','滑移'].includes(pulse.source)
   if(now<state.drsUntil&&(!pulse||faintRoad&&!abs&&!lock&&!stability&&!traction&&!shiftLevel&&!rim&&!deflation)){
+    const reminder=mixPulse({'DRS 就绪':1},state,now,speed,strength)
+    if(reminder)reminder.cueUntil=state.drsUntil
     state.drsUntil=0
     state.nextDrs=now+1500
-    return mixPulse({'DRS 就绪':1},state,now,speed,strength)
+    return reminder
   }
   if(!pulse&&state.elevationLevel){
     const level=state.elevationLevel
@@ -5005,7 +5093,7 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
 const slipPattern=feedbackPatterns.find(pattern=>pattern.source==='滑移')
 function mixPulse(levels,state,now,speed,strength,slideBlend=0){
   const moving=clamp((speed-1)/6)
-  let strong=0,weak=0,dominant=null
+  let strong=0,weak=0,dominant=null,reversed=false
   for(const pattern of feedbackPatterns){
     const level=levels[pattern.source]
     if(!level)continue
@@ -5023,6 +5111,10 @@ function mixPulse(levels,state,now,speed,strength,slideBlend=0){
     if(pattern.source==='擦墙'&&state.scrapeBias!==undefined){
       const transfer=(light-heavy)*(1-state.scrapeBias)*0.5
       heavy+=transfer;light-=transfer
+    }
+    if(state.reverseRoad&&(bias||pattern.source==='擦墙'&&state.scrapeBias)){
+      const saved=heavy
+      heavy=light;light=saved;reversed=true
     }
     const blending=slide&&slideBlend<1
     if(blending){
@@ -5045,8 +5137,9 @@ function mixPulse(levels,state,now,speed,strength,slideBlend=0){
   const {source,duration,gap,shorten=0}=dominant
   state.nextPulse=now+gap-shorten*clamp(speed/50)
   const pulse={source,strong:strong*strength,weak:weak*strength,duration}
-  if(dominant.bias&&state[dominant.bias])pulse.simpleDuration=Math.round(duration+dominant.durationBias*state[dominant.bias])
-  if(source==='擦墙'&&state.scrapeBias)pulse.simpleDuration=Math.round(duration+18*state.scrapeBias)
+  if(reversed)pulse.reverseRoad=true
+  const bias=source==='擦墙'?state.scrapeBias:dominant.bias&&state[dominant.bias]
+  if(bias)pulse.simpleDuration=Math.round(duration+(source==='擦墙'?18:dominant.durationBias)*bias)
   if(dominant.simpleDuration)pulse.simpleDuration=dominant.simpleDuration
   return pulse
 }
@@ -5086,12 +5179,14 @@ export function feedback(sim){
     return
   }
   state.physicsClock=sim.clock
+  state.reverseRoad=config.reverseRoad
   const pulse=drivingPulse(sim,state,performance.now(),config.strength,config.steeringGain)
   if(!pulse)return
   tuneGrip(pulse,config)
   lastFeedback=`上次驾驶信号为${describePulse(pulse)}`
   state.pending=true;state.pendingPulse=pulse
   const status={sim,resetSerial:sim.resetSerial}
+  if(pulse.source==='换挡'){pulse.cueUntil=state.shiftUntil;pulse.cueGear=sim.gear}
   if(pulse.source==='转向回正'||pulse.source==='向左跑偏'||pulse.source==='向右跑偏')pulse.steeringCue=steeringCue(sim)
   if(pulse.source==='轮圈受损'||pulse.source==='轮胎失压'){
     pulse.rimContacts=state.rimContacts.map(({wheel})=>({wheel,direction:Math.sign(wheel.rimSpeed),spin:wheel.spin}))
@@ -5119,6 +5214,10 @@ export function feedback(sim){
       return
     }
     if(status.expired){
+      if(pulse.cueUntil!==undefined){
+        lastFeedback=`${pulse.source}提示已失效，已取消备用马达请求。`
+        return
+      }
       if(pulse.rimContacts){
         lastFeedback='车轮损伤或接触信号已失效，已取消备用马达请求。'
         return

@@ -15,7 +15,7 @@ const points=Array.from({length:count},(_,index)=>point(index))
 const path={get:index=>points[index]??point(index),points,track,step,count}
 
 const classicHardware={12:[[300,300],[25,24]],13:[[298,291],[26,24]],14:[[295,280],[24,22]]}
-const hyperHardware={25:[[391,391],[35,29]],26:[[410,395],[38,32]],27:[[420,400],[44,33]],30:[[380,380],[34,34]]}
+const hyperHardware={25:[[391,391],[35,29]],26:[[410,395],[38,32]],27:[[420,400],[44,33]],29:[[410,390],[36,32]],30:[[380,380],[34,34]]}
 const historicHardware={3:[[275,265],[25,24]],5:[[265,255],[24,23]],11:[[355,345],[36,32]]}
 if(process.argv.some(option=>/^--(gt|classic|hyper|historic)-brakes$/.test(option))){
   const classic=process.argv.includes('--classic-brakes')

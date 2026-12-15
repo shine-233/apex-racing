@@ -554,26 +554,58 @@ function monzaUnit(number){
 export function garageFacade(scene,sites,offset,bay,release,quality=1){
   if(!sites.length)return
   const columns=4,rows=Math.ceil(sites.length/columns),cellWidth=512,cellHeight=192
-  const scale=quality>.8?1:.625
-  const map=texture(columns*cellWidth*scale,rows*cellHeight*scale,ctx=>{
-    ctx.scale(scale,scale)
+  const monza=sites.some(site=>site.pitWall),sharp=monza&&quality>.8
+  const scale=sharp?1.5:quality>.8?1:.625,wide=sharp&&quality>=2?2:scale
+  const atlasWidth=columns*cellWidth*wide,signHeight=sharp?64:cellHeight
+  const wallHeight=cellHeight-62,signArea=rows*signHeight*scale
+  const atlasHeight=signArea+(sharp?Math.ceil(sites.length/(columns*2))*wallHeight:0)
+  function region(index,wall=false){
+    const packed=sharp&&wall,across=packed?columns*2:columns
+    const width=atlasWidth/across,height=packed?wallHeight:signHeight*scale
+    const left=index%across*width,top=Math.floor(index/across)*height+(packed?signArea:0)
+    return {left,top,width,height,offset:packed?62:0,vertical:packed?1:scale}
+  }
+  const map=texture(atlasWidth,atlasHeight,ctx=>{
+    function select({left,top,width,height,offset,vertical}){
+      ctx.save();ctx.translate(left,top)
+      ctx.beginPath();ctx.rect(0,0,width,height);ctx.clip()
+      ctx.scale(width/cellWidth,vertical);ctx.translate(0,-offset)
+    }
     sites.forEach(({section,doors=2,numberDoors=false,office,label},index)=>{
       const team=teamIndex(section),name=office??teams[team]
       const paint=office?office==='FOM'?'#ab2e35':'#244575':'#'+paints[team].toString(16).padStart(6,'0')
-      ctx.save();ctx.translate(index%columns*cellWidth,Math.floor(index/columns)*cellHeight)
+      const sign=region(index)
+      select(sign)
       ctx.fillStyle='#bfc6cb';ctx.fillRect(0,0,512,192)
-      ctx.fillStyle=paint;ctx.fillRect(6,3,500,36)
-      ctx.fillStyle='#f5f5f5';ctx.font='italic 900 24px Arial';ctx.fillText(name,21,30)
-      ctx.font='bold 12px Arial';ctx.fillText(garageUse(office).split('').join(' '),317,26,121)
-      if(label!==''){ctx.fillStyle='#172431';ctx.fillRect(446,3,60,36)}
-      const number=numberDoors?[index*2+1,index*2+2].map(value=>String(value).padStart(2,'0')).join(' / '):String(index+1).padStart(2,'0')
-      if(doors===3&&!label)for(let door=0;door<3;door++){
-        const unit=index*3+3-door,box=monzaUnit(unit),left=door*512/3
-        ctx.fillStyle='#'+box.paint.toString(16).padStart(6,'0');ctx.fillRect(left+2,3,167,36)
-        ctx.fillStyle='#f3f4f7';ctx.font='bold 18px Arial';ctx.fillText(box.name,left+8,26,151)
-      }
-      if(doors!==3||label){
+      if(doors===3&&!label){
+        for(let door=0;door<3;door++){
+          const unit=index*3+3-door,box=monzaUnit(unit),left=door*512/3
+          ctx.fillStyle='#'+box.paint.toString(16).padStart(6,'0');ctx.fillRect(left+2,3,167,36)
+          if(sharp){
+            const trim=ctx.createLinearGradient(0,3,0,39)
+            trim.addColorStop(0,'#0f18244b');trim.addColorStop(.28,'#ffffff0c');trim.addColorStop(1,'#070f2232')
+            ctx.fillStyle=trim;ctx.fillRect(left+2,3,167,36)
+            for(const shift of [5,166])for(const level of [6,36]){
+              ctx.fillStyle='#111922';ctx.fillRect(left+shift-.65,level-.55,1.52,1.62)
+              ctx.fillStyle='#b8c4c9';ctx.fillRect(left+shift-.48,level-.51,1.19,1.01)
+            }
+            for(const [part,tint] of ['#03844a','#f6f7f5','#ce3526'].entries()){
+              ctx.fillStyle=tint;ctx.fillRect(left+135+part*8,31,8,2.7)
+            }
+          }
+          ctx.fillStyle='#f3f4f7';ctx.font='bold 18px Arial';ctx.fillText(box.name,left+8,26,151)
+        }
+      }else{
+        ctx.fillStyle=paint;ctx.fillRect(6,3,500,36)
+        ctx.fillStyle='#f5f5f5';ctx.font='italic 900 24px Arial';ctx.fillText(name,21,30)
+        ctx.font='bold 12px Arial';ctx.fillText(garageUse(office).split('').join(' '),317,26,121)
+        if(label!==''){ctx.fillStyle='#172431';ctx.fillRect(446,3,60,36)}
+        const number=numberDoors?[index*2+1,index*2+2].map(value=>String(value).padStart(2,'0')).join(' / '):String(index+1).padStart(2,'0')
         ctx.fillStyle='#efefea';ctx.font='bold 26px Arial';ctx.fillText(label??number,numberDoors||label?449:460,30,54)
+      }
+      if(sharp){
+        ctx.restore();select(region(index,true))
+        ctx.fillStyle='#151c23';ctx.fillRect(0,62,cellWidth,wallHeight)
       }
       for(let door=0;door<doors;door++){
         ctx.save();ctx.scale(2/doors,1)
@@ -618,6 +650,7 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
         ctx.fillStyle=coating;ctx.fillRect(east,42,244,150)
         ctx.restore()
       }
+      if(sharp){ctx.restore();select(sign)}
       if(doors===3)for(let door=0;door<doors;door++){
         const left=6+door*512/doors
         const number=index*doors+(label?door+1:doors-door),closed=label?doorDrop(section,doors-1-door)>1:(number-1)%11===0
@@ -634,14 +667,17 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
   release.push(map)
   const positions=[],coords=[],faces=[]
   sites.forEach(({point,front,pitch=bay,doors,label,loadingDepth,pitWall},index)=>{
-    const left=index%columns/columns,top=1-Math.floor(index/columns)/rows
+    const sign=region(index)
+    function uv(area,horizontal,vertical){
+      coords.push((area.left+horizontal*area.width)/atlasWidth,1-(area.top+(vertical-area.offset)*area.vertical)/atlasHeight)
+    }
     function panel(depth,bottom,upper,start,end,extent=1,rear=false){
-      const base=positions.length/3
+      const base=positions.length/3,area=region(index,start>=63/cellHeight)
       for(const [height,texel] of [[bottom,end],[upper,start]])for(const fraction of [0,extent]){
         const shift=pitch*(.5-fraction)*(rear?-1:1)
         const [east,up,south]=offset(point,front+depth,height)
         positions.push(east+point.rz*shift,up+point.grade*shift,south-point.rx*shift)
-        coords.push(left+(.002+.996*fraction)/columns,top-texel/rows)
+        uv(area,.002+.996*fraction,texel*cellHeight)
       }
       faces.push(base,base+1,base+2,base+2,base+1,base+3)
     }
@@ -654,7 +690,7 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
           const shift=-end*1.038
           const [east,up,south]=offset(point,pitWall,height)
           positions.push(east+point.rz*shift,up+point.grade*shift,south-point.rx*shift)
-          coords.push(left+(.5+end*.154)/columns,top-texel/(rows*cellHeight))
+          uv(sign,.5+end*.154,texel)
         }
         faces.push(base,base+1,base+2,base+2,base+1,base+3)
       }
@@ -669,7 +705,7 @@ export function garageFacade(scene,sites,offset,bay,release,quality=1){
   geo.setAttribute('uv',new T.Float32BufferAttribute(coords,2))
   geo.setIndex(faces);geo.computeVertexNormals()
   const mesh=new T.Mesh(geo,new T.MeshLambertMaterial({map,side:T.DoubleSide,emissiveMap:map,emissive:0x565656}))
-  if(sites.some(site=>site.pitWall))mesh.name='monza-garage-fascia'
+  if(monza)mesh.name='monza-garage-fascia'
   mesh.receiveShadow=true;scene.add(mesh)
 }
 
@@ -759,6 +795,64 @@ function garageApron(release,doors,wet){
         normal=normalize(normal+mat3(viewMatrix)*vec3(slope.x,0.0,slope.y));`)
     }
   }
+  return material
+}
+
+function garageDivider(release){
+  const map=texture(768,416,context=>{
+    const wall=context.createLinearGradient(0,0,0,416)
+    wall.addColorStop(0,'#587180');wall.addColorStop(.22,'#a8b9c4')
+    wall.addColorStop(.74,'#87949c');wall.addColorStop(1,'#33404c')
+    context.fillStyle=wall;context.fillRect(0,0,768,416)
+    for(const center of [128,384,640]){
+      context.save();context.translate(center,18);context.scale(.67,1.85)
+      const spill=context.createRadialGradient(0,0,5,0,0,219)
+      spill.addColorStop(0,'#ffffffed');spill.addColorStop(.39,'#e2f7ff86');spill.addColorStop(1,'#c0dbff00')
+      context.fillStyle=spill;context.fillRect(-220,-20,440,240);context.restore()
+    }
+    for(let joint=0;joint<=768;joint+=128){
+      context.fillStyle='#1d324967';context.fillRect(joint-1,0,2,416)
+      context.fillStyle='#f4ffff68';context.fillRect(joint+1,0,1,416)
+      for(const height of [42,158,284,363])for(const shift of [-7,7]){
+        context.fillStyle='#53636e';context.fillRect(joint+shift-1,height,2,3)
+      }
+    }
+    context.fillStyle='#344654';context.fillRect(0,379,768,37)
+    context.fillStyle='#b3c6cf';context.fillRect(0,380,768,3)
+    context.fillStyle='#17222e';context.fillRect(0,406,768,10)
+  })
+  const finish=new T.MeshLambertMaterial({map,emissiveMap:map,emissive:0x616671})
+  finish.name='monza-garage-divider'
+  release.push(map)
+  return finish
+}
+
+function toolDrawers(release){
+  const map=texture(288,384,context=>{
+    context.fillStyle='#0c141e';context.fillRect(0,0,288,384)
+    let top=5
+    for(const [index,label] of ['01  CHIAVI','02  BUSSOLE','03  PINZE','04  MISURA','05  ELETTRICO','06  RICAMBI'].entries()){
+      const height=42+Math.floor(index/2)*18
+      const steel=context.createLinearGradient(0,top,0,top+height)
+      steel.addColorStop(0,'#6d7e8f');steel.addColorStop(.13,'#182331')
+      steel.addColorStop(.65,'#3c4956');steel.addColorStop(1,'#2a3440')
+      context.fillStyle=steel;context.fillRect(4,top,280,height-3)
+      context.fillStyle='#111822';context.fillRect(13,top+3,262,11)
+      context.fillStyle='#81909a';context.fillRect(16,top+2,256,7)
+      context.fillStyle='#e2ebed';context.fillRect(16,top+2,256,2)
+      context.fillStyle='#c9ced0';context.fillRect(16,top+18,74,14)
+      context.fillStyle='#172332';context.font='bold 10px Arial';context.fillText(label,20,top+29,66)
+      context.fillStyle=index%2?'#ebaa52':'#88cebc';context.fillRect(258,top+19,12,4)
+      top+=height
+    }
+    for(let slot=0;slot<19;slot++){
+      context.fillStyle='#455668';context.fillRect(13+slot*14,368,9,12)
+      context.fillStyle='#060c13';context.fillRect(13+slot*14,368,9,9)
+    }
+  })
+  const material=new T.MeshLambertMaterial({map,emissiveMap:map,emissive:0x6e7174})
+  material.name='monza-tool-drawers'
+  release.push(map)
   return material
 }
 
@@ -975,6 +1069,71 @@ function broadcastRig(driver,monza){
   geometry.boundingSphere=new T.Sphere(pivot,Math.sqrt(extent)+.001)
   broadcasterAim(material,driver,axle)
   return {geometry,material}
+}
+
+function crewSurface(segments,rings,point){
+  const positions=[],colors=[],indices=[]
+  for(const [row,index] of rings.entries()){
+    for(let corner=0;corner<segments;corner++){
+      const angle=2*Math.PI*corner/segments
+      point(index,angle,Math.cos(angle),Math.sin(angle),positions,colors)
+      if(!row)continue
+      const edge=row*segments+corner,next=row*segments+(corner+1)%segments
+      indices.push(edge-segments,edge,next,next,next-segments,edge-segments)
+    }
+  }
+  const last=(rings.length-1)*segments
+  for(let corner=1;corner<segments-1;corner++)indices.push(0,corner,corner+1,last,last+corner+1,last+corner)
+  const mesh=new T.BufferGeometry()
+  mesh.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  mesh.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  mesh.setIndex(indices);mesh.computeVertexNormals()
+  return mesh
+}
+
+function crewBoot(release){
+  const profile=[
+    [0,-.109,.178,.064,0x10131b],[.014,-.114,.197,.07,0x111824],
+    [.025,-.114,.199,.071,0x536573],[.032,-.11,.198,.071,0x768491],
+    [.039,-.109,.194,.068,0x17212a],[.068,-.111,.178,.067,0x202733],
+    [.082,-.106,.128,.063,0x1f2732],[.119,-.091,.078,.062,0x384452],
+    [.137,-.088,.071,.065,0x192638]
+  ]
+  const color=new T.Color()
+  function upper(index,angle,front,side,positions,colors){
+    const [height,heel,toe,width,paint]=profile[index]
+    const along=Math.sign(front)*Math.pow(Math.abs(front),.69)
+    const span=Math.sign(side)*Math.pow(Math.abs(side),.74)
+    positions.push((toe+heel+(toe-heel)*along)*.5,height,width*span*(1+.12*front))
+    color.setHex(paint);colors.push(color.r,color.g,color.b)
+  }
+  const near=crewSurface(12,[0,1,2,3,4,5,6,7,8],upper),far=crewSurface(6,[0,5,8],upper)
+  near.name='monza-work-boot';far.name='monza-work-boot-far'
+  near.userData.distant=far;near.userData.detailDistance=49;near.userData.drawDistance=295;near.userData.grounded=true
+  release.push(near,far)
+  return near
+}
+
+function crewJacket(release,wet){
+  const profile=[
+    [-.5,.35,.32,.61],[-.424,.462,.412,.92],[-.294,.476,.426,.69],[-.214,.419,.399,.96],
+    [-.105,.46,.403,.79],[-.067,.438,.393,.6],[.036,.475,.422,.91],[.069,.469,.417,.82],
+    [.198,.499,.454,.97],[.255,.502,.488,1],[.344,.478,.501,.94],[.415,.416,.441,.87],
+    [.472,.335,.282,.91],[.5,.303,.228,.74]
+  ]
+  function tailor(index,angle,front,side,positions,colors){
+    const [height,depth,span,tone]=profile[index]
+    const pleat=Math.sin(angle*4+height*9)*(.5-Math.abs(height))*.05
+    const shade=tone*(1+pleat*5)*(Math.abs(side)>.85?.66:front<-.6?.91:1)
+    positions.push(depth*front*(1+pleat),height,span*side*(1-pleat))
+    colors.push(shade,shade,shade)
+  }
+  const near=crewSurface(14,profile.map((_,index)=>index),tailor),far=crewSurface(7,[0,4,10,13],tailor)
+  const fabric=new T.MeshLambertMaterial({vertexColors:true,color:wet?0xe0e7ec:0xffffff})
+  near.name='monza-crew-jacket';far.name='monza-crew-jacket-far'
+  near.userData.distant=far;near.userData.detailDistance=72;near.userData.drawDistance=295
+  release.push(near,far,fabric)
+  return {geometry:near,material:fabric}
 }
 
 function headsetCrew(field){
@@ -1249,6 +1408,8 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
   const feed=timingFeed(release)
   const pitMonitors=monza&&detail?pitWallData(release):null
   const floorLight=floorPool(release)
+  const divider=monza&&detail?garageDivider(release):null
+  const drawers=monza&&detail?toolDrawers(release):null
   const apron=monza||detail?garageApron(release,monza||track.id==='MC'?3:singleBay?1:2,wet):null
   const lampPlane=new T.PlaneGeometry()
   lampPlane.userData.drawDistance=124
@@ -1267,6 +1428,8 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
   }
   const fans=frontSeats(piece,track,wet)
   const crew=detail?headsetCrew(monza?fans:null):null
+  const jacket=monza&&detail?crewJacket(release,wet):null
+  const boot=jacket?crewBoot(release):null
   function walkway(point,front,width,depth,center=0){
     const places={
       JP:['27','通路    WALKWAY','#173957','#e2b44a'],
@@ -1310,6 +1473,11 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         const along=center+side*(width/2-.332)
         block(point,across,level-.04,center+side*.73,.044,.48,.044,nickel)
         block(point,across+end*.53,1.49,along,.23,2.87,.174,slate)
+        if(monza){
+          const floor=end<0?.02:.0185
+          block(point,across+end*.53,(.055+floor)/2,along,.286,.055-floor,.209,black)
+          block(point,across+end*.53,3.085,along,.23,.338,.174,slate)
+        }
         block(point,across+end*.658,2.14,along,.036,1.31,.085,ivory,0,0,false,display)
         if(!detail)continue
         for(const up of [.28,.49,.7])block(point,across+end*.53,up,along,.251,.082,.187,0xe2ba52)
@@ -1324,19 +1492,27 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         const across=front+postAt
         piece(post,structure,point,across,.58,sideEdge,.14,1.08,.14,nickel)
         for(const rise of [.71,.97])piece(post,structure,point,across,rise,sideEdge,.16,.13,.16,rosso)
-        piece(post,structure,point,across,.093,sideEdge,.36,.11,.36,slate)
+        const floor=monza?(postAt<6?.02:.0185):.038
+        piece(post,structure,point,across,(.148+floor)/2,sideEdge,.36,.148-floor,.36,slate)
       }
       if(detail){
         const rail=center+side*(width/2-.46)
         for(const height of [.55,1.03])block(point,front+depth*.5,height,rail,depth-1.64,.068,.061,nickel)
-        for(let station=1;station<depth;station+=1.75)block(point,front+station,.57,rail,.067,1.01,.069,ivory)
+        if(monza){
+          const gaps=Math.ceil((depth-1.72)/1.75)
+          for(let index=0;index<=gaps;index++){
+            const station=.86+(depth-1.72)*index/gaps,floor=station<6?.02:.0185
+            block(point,front+station,(floor+.065)/2,rail,.146,.065-floor,.141,slate)
+            block(point,front+station,.57,rail,.067,1.01,.069,ivory)
+          }
+        }else for(let station=1;station<depth;station+=1.75)block(point,front+station,.57,rail,.067,1.01,.069,ivory)
       }
     }
     const count=Math.ceil(depth/4),pitch=depth/count
     for(let index=0;index<count;index++){
       const across=front+(index+.5)*pitch
       block(point,across,level,center,.29,.12,reach,slate)
-      block(point,across,level-.078,center,.227,.051,reach-.14,ivory,0,0,false,display)
+      block(point,across,level-(monza?.0855:.078),center,.227,.051,reach-.14,ivory,0,0,false,display)
       if(detail)piece(lampPlane,floorLight,point,across,.061,center,reach,pitch,1,new T.Color().setScalar(.31),Math.PI/2,0,-Math.PI/2)
     }
   }
@@ -2594,7 +2770,8 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       if(!marshal)contact(point,east+(toe+.038)*facing,base,ahead+foot,.54,.36)
       limb([toe,0.08,foot],[0.048,0.49,foot],0.145,marshal?paint:slate)
       limb([0.048,0.49,foot],[0,0.92,side*0.093],0.175,marshal?paint:slate)
-      oval(toe+0.038,0.072,foot,0.31,0.151,0.164,black)
+      if(boot)piece(boot,jacket.material,point,...position(toe,0,foot),1,1,1,0xffffff,facing<0?Math.PI:0)
+      else oval(toe+0.038,0.072,foot,0.31,0.151,0.164,black)
       if(marshal)limb([toe,0.22,foot],[toe,0.281,foot],0.153,ivory)
       const elbow=[0.116+lean,1.123,side*0.243]
       const wrist=operator?[.49,1.046,side*.184]:pose===2&&side===1?[0.114,1.632,side*0.143]:pose===1?[0.502,1.131,side*0.124]:[0.251,1.064,side*0.154]
@@ -2614,7 +2791,20 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         limb([toe,.093,foot],[toe+.01,.128,foot],.147,slate)
       }
     }
-    piece(uniform,structure,point,...position(lean/2,1.15,0),0.292,0.578,0.474,paint,0,-lean*facing*1.47)
+    piece(jacket?.geometry??uniform,jacket?.material??structure,point,...position(lean/2,1.15,0),0.292,0.578,0.474,paint,0,-lean*facing*1.47)
+    if(jacket){
+      const trim={...point,closeTrim:true}
+      const tilt=lean*1.47,cosine=Math.cos(tilt),sine=Math.sin(tilt)
+      const patch=(depth,rise,width,height,length,tint)=>{
+        const chest=lean/2+depth*cosine+rise*sine
+        const level=1.15+rise*cosine-depth*sine
+        block(trim,...position(chest,level,0),width,height,length,tint,-tilt*facing)
+      }
+      patch(.142,.098,.016,.193,.014,slate)
+      patch(.152,.156,.02,.034,.019,nickel)
+      patch(-.14,.143,.027,.079,.183,marshal?ivory:slate)
+      for(const rise of [.134,.157])patch(-.156,rise,.008,.009,.151,marshal?slate:ivory)
+    }
     piece(post,structure,point,...position(lean/2,1.126,0),0.303,0.075,0.462,marshal?ivory:black)
     if(crew){
       piece(post,structure,point,...position(lean,1.458,0),.13,.183,.15,0x9b674d)
@@ -3652,10 +3842,16 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       const ordinal=(section+8)*3+opening,{office,paint:shade}=monzaUnit(ordinal+1)
       block(point,front-0.12,0.024,center,0.26,0.035,pitch/3-0.18,nickel)
       block(point,front-0.23,0.045,center,0.043,0.014,pitch/3-0.24,slate)
-      block(point,front+2.97,1.61,seam,6.12,3.31,0.152,0x515a64)
+      block(point,front+2.97,1.61,seam,6.12,3.31,0.152,divider?0xffffff:0x515a64,0,0,false,divider??structure)
       block(point,front+2.97,2.48,seam,6.14,0.32,0.18,shade)
+      block(point,front-0.13,2.21,seam,0.27,4.57,0.185,ivory)
+      block(point,front-0.284,0.47,seam,0.074,0.94,0.192,slate)
+      block(point,front-0.295,1.14,seam,0.079,0.122,0.205,rosso)
+      block(point,front-.35,3.283,center,.215,.049,pitch/3-.206,slate)
+      block(point,front-.37,3.235,center,.14,.047,pitch/3-.24,ivory,0,0,false,display)
       if(ordinal===27){
         block(point,front+9.42,-.042,center,6.93,.121,pitch/3,0x727c81)
+        block(point,front+9.45,3.29,center,6.9,.1,pitch/3,black)
         for(const side of [-1,1]){
           const along=center+side*pitch/6
           block(point,front+9.42,1.59,along,6.94,3.41,.17,stone)
@@ -3663,7 +3859,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
           block(point,front+4.14,.043,center+side*1.32,17.27,.032,.095,ivory)
         }
         walkway(point,front,pitch/3,depth,center)
-        person(point,front+6.58,.025,center+.46,1,rosso,1)
+        person(point,front+6.58,.0185,center+.46,1,rosso,1)
         continue
       }
       const shutter=ordinal%11===0?3.184:0.12+ordinal%5*0.107
@@ -3677,16 +3873,17 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       block(point,front+0.03,3.26-shutter/2,center,0.109,shutter,pitch/3-0.16,0x7f8c96)
       for(let stripe=.061;stripe<shutter-.036;stripe+=.131)block(point,front-.037,3.26-stripe,center,.029,.023,pitch/3-.16,slate)
       block(point,front-0.012,3.26-shutter,center,0.134,0.068,pitch/3-0.16,black)
-      if(detail&&shutter>1){
+      if(detail){
         for(const side of [-1,1]){
           const rail=center+side*(pitch/6-.122)
-          block(trim,front-.081,1.656,rail,.102,3.225,.112,slate)
-          block(trim,front-.139,1.656,rail,.044,3.225,.033,nickel)
+          block(trim,front-.075,1.655,rail,.114,3.227,.112,slate)
+          block(trim,front-.139,1.655,rail,.044,3.227,.033,nickel)
+          if(shutter<1)continue
           const grip=center+side*.813
           for(const end of [-1,1])block(trim,front-.081,.821,grip+end*.193,.136,.076,.059,black)
           block(trim,front-.144,.821,grip,.048,.057,.433,nickel)
         }
-        for(let pane=-2;pane<=2;pane++){
+        if(shutter>1)for(let pane=-2;pane<=2;pane++){
           block(trim,front-.062,1.753,center+pane*.637,.103,.394,.571,black)
           block(trim,front-.106,1.753,center+pane*.637,.039,.314,.494,0x8399af,0,0,false,glass)
         }
@@ -3702,14 +3899,21 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
           if(ordinal%2)person(point,front+4.74,.02,center,1,ivory,1)
         }else if(!office){
           for(const side of [-1,1])block(point,front+1.26,0.041,center+side*1.23,2.46,0.018,0.068,ivory)
-          block(point,front+3.54,0.59,rack,2.22,1.15,0.87,shade)
+          block(point,front+3.54,.5895,rack,2.22,1.139,.87,shade)
           block(point,front+3.54,1.19,rack,2.27,0.062,0.91,nickel)
           block(point,front+3.89,1.676,rack-0.22,1.46,0.91,0.12,black)
           if(detail){
             diagnosticStation(point,front,rack,shade,-1)
             const shelf=center+1.48
+            piece(lampPlane,drawers,point,front+2.425,.5895,rack,.798,1.062,1,0xffffff,-Math.PI/2)
+            contact(point,front+3.54,.026,rack,3.18,1.54)
+            contact(point,front+4.64,.026,shelf,2.8,1.48)
             for(const level of [.17,1.08,2.01])block(point,front+4.64,level,shelf,1.82,.089,.862,nickel)
-            for(const edge of [-1,1])for(const end of [-1,1])block(point,front+4.64+edge*.86,1.09,shelf+end*.382,.076,2.15,.069,slate)
+            for(const edge of [-1,1])for(const end of [-1,1]){
+              const east=front+4.64+edge*.86,along=shelf+end*.382
+              block(point,east,1.111,along,.076,2.108,.069,slate)
+              block(point,east,.0385,along,.123,.037,.116,black)
+            }
             for(let tyre=0;tyre<4;tyre++){
               const east=front+4.062+tyre*.385,level=(ordinal%2?.17:1.08)+.4045
               piece(wheel,rubber,spares,east,level,shelf,1,1,1,black,0,Math.PI/2)
@@ -3726,11 +3930,6 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
           if(ordinal%3===1)person(point,front+2.15,0.02,center,-1,shade,1)
         }
       }
-      block(point,front-0.13,2.21,seam,0.27,4.57,0.185,ivory)
-      block(point,front-0.284,0.47,seam,0.074,0.94,0.192,slate)
-      block(point,front-0.295,1.14,seam,0.079,0.122,0.205,rosso)
-      block(point,front-.35,3.283,center,.215,.049,pitch/3-.206,slate)
-      block(point,front-.37,3.235,center,.14,.047,pitch/3-.24,ivory,0,0,false,display)
       block(point,front-.351,3.51,seam+.17,.114,.33,.12,slate)
       block(point,front-0.414,3.51,seam+0.17,0.034,0.205,0.076,shutter>1?0xf79e21:0x45dbc3,0,0,false,display)
     }
@@ -3774,8 +3973,12 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         else decal(point,front-3.12,level-0.146,0,pitch-1.06,1.64,crowd,1,0xe8e5d9)
       }
     }
+    for(const shift of [-pitch/2,-pitch/6,pitch/6]){
+      beam(point,[front-.319,3.53,shift],[front-3.7,4.52,shift],.146,nickel)
+      block(point,front-.281,3.53,shift,.181,.251,.166,slate)
+      block(point,front-3.7,4.549,shift,.273,.134,.191,nickel)
+    }
     for(const shift of [-pitch/2,0]){
-      beam(point,[front+0.07,3.53,shift],[front-3.81,4.52,shift],0.146,nickel)
       beam(point,[front-3.7,4.64,shift],[front-3.7,roof,shift],0.15,ivory)
       if(pressSections.includes(section))continue
       beam(point,[front-3.81,roof-0.26,shift],[front-2.16,roof+0.91,shift],0.078,nickel)
@@ -4286,7 +4489,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       piece(wheel,rubber,point,east,level,center,1,1,1,0x1c2021,0,0,Math.PI/2+pitch)
       for(const strip of [-.045,.045])piece(tread,rubber,point,east,level,center+strip,1,.009,1,0x404347,0,0,Math.PI/2+pitch)
     }
-    person(point,east-1.46,0,ahead,1,paint,2)
+    person(point,east-1.46,monza?.011:0,ahead,1,paint,2)
     const blower=-ahead,center=east-.45,hub=.501
     contact(point,center,0,blower,1.24,1.58)
     piece(post,structure,point,center,hub,blower,.834,.493,.834,paint,0,Math.PI/2)
@@ -4435,8 +4638,8 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       const ahead=index%2?-3.32:2.17
       const slope=monza?Math.atan(point.grade):0
       const apronHeight=monza?.011:0
-      person(point,front-2.32,0,ahead,1,paint,1)
-      if(index%2)person(point,front-3.72,0,ahead+1.34,-1,paint,2)
+      person(point,front-2.32,apronHeight,ahead,1,paint,1)
+      if(index%2)person(point,front-3.72,apronHeight,ahead+1.34,-1,paint,2)
       block(point,front-1.09,monza?.8075:.74,ahead,.94,monza?1.205:1.34,1.73,paint,0,0,true)
       contact(point,front-1.09,0,ahead,1.86,2.82)
       for(let drawer=0;drawer<5;drawer++){

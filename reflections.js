@@ -158,10 +158,10 @@ export function roadWater(path,writeMask=true){
         float pool=clamp((sin(phase.x)*.54+cos(phase.y)*.46-.49)/.51,0.,1.);
         float film=(.41+.24*shoulder*shoulder+1.9*pool*pool)*drainage*exposure;
         float lateral=.5*shoulder*roadSpan;
-        vec3 station=reliefCycles*(roadPosition.y/wakeFrame.x);
-        float basin=texture2D(pavementRelief,vec2(lateral/72.,station.x+lateral*.004)+.33).r;
-        float asphaltPatch=texture2D(pavementRelief,vec2(station.y-lateral*.013,lateral/18.)+.71).r;
-        float grain=texture2D(pavementRelief,vec2(lateral/5.,station.z+lateral*.056)+.14).r;
+        vec3 reliefStation=reliefCycles*(roadPosition.y/wakeFrame.x);
+        float basin=texture2D(pavementRelief,vec2(lateral/72.,reliefStation.x+lateral*.004)+.33).r;
+        float asphaltPatch=texture2D(pavementRelief,vec2(reliefStation.y-lateral*.013,lateral/18.)+.71).r;
+        float grain=texture2D(pavementRelief,vec2(lateral/5.,reliefStation.z+lateral*.056)+.14).r;
         float crests=smoothstep(.32,.72,basin*.46+asphaltPatch*.34+grain*.20);
         if(wakeFrame.w>0.){
           float gap=roadPosition.y-wakeFrame.z;

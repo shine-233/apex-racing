@@ -1233,7 +1233,7 @@ function lampSpray(car){
       surface(body,cover,[...lamps(-front-.003),...lamps(front+.003)])
     }
     const damage=deformation(body,car),state={front:.86,rear:.86,total:.98,corners:[.9,.9,.9,.9]}
-    const sim={clock:0,progress:1695,path:{track:{id:'MC',length:3337}},settings:{damage:true,wet:true},speed:0}
+    const sim={car,clock:0,progress:1695,path:{track:{id:'MC',length:3337}},settings:{damage:true,wet:true},speed:0}
     const spray=finishMoisture(material).spray.value
     spray.set([1,0]);damage.dent(state,sim)
     const moisture=material=>{

@@ -27,7 +27,7 @@ function survey(path,spacing,reach){
   const near=new PointIndex(total).fill(-1),ceiling=new Float32Array(total).fill(Infinity),distances=new Float32Array(total).fill(Infinity)
   for(let index=0;index<points.length;index++){
     const point=points[index],col=Math.round((point.x-left)/spacing),row=Math.round((point.z-top)/spacing)
-    if(path.track.id==='US5'&&(point.railInsetLeft< -21||point.railInsetRight< -21)){
+    if((path.track.id==='US5'||path.track.id==='US9')&&(point.railInsetLeft< -21||point.railInsetRight< -21)){
       const side=point.railInsetLeft< -21?-1:1
       const edge=point.width+5.52-(side<0?point.railInsetLeft:point.railInsetRight)
       const floor=Math.min(point.y,roadHeight(point,side*edge,path.track.width+5.52))-2.2

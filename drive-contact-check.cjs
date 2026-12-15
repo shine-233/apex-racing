@@ -31,7 +31,7 @@ const roadRaceName=volt?'VOLT R':rally?'Rally':road?'Road':historic?'Historic':s
 const roadRaceIds=volt?[0]:rally?[41,42,43]:road?[37,44,45,46,52,53,54,55,56,57]:historic?[3,5,11]:sports?[27,31,33,34,36,38,39,60,61]:hyper?[25,26,30]:null
 const roadRaceFleet=roadRaceIds?roadRaceIds.map(index=>cars[index]):cars.filter(model=>model.type===(classic?'C':'G'))
 if(process.argv.includes('--ev-axles')){
-  let trials=0,limited=0,lifted=0,peakError=0,peakUse=0
+  let trials=0,limited=0,lifted=0,peakError=0,peakUse=0,gained=0,peakGain=0
   const conditions=[['low',0.01],['empty',0],['reserve',null],['normal',0.9],['hot',0.9],['front',0.9],['rear',0.9]]
   for(const car of cars.filter(model=>!model.cyl))for(const wet of [false,true])for(const side of [-1,1]){
     for(const frequency of [60,120,240])for(const speed of [8,28,45,62,73])for(const [condition,soc] of conditions){
@@ -65,6 +65,11 @@ if(process.argv.includes('--ev-axles')){
           assert(wheel.shaftForce<=wheel.capacity*sim.setup.longitudinalGrip+1e-7)
           if(independent)assert(wheel.shaftForce<=energy.peak*share*0.956/(2*energy.baseSpeed)+1e-7)
           peakUse=Math.max(peakUse,wheel.shaftPower/(wheel.motorBudget||1))
+          const baseline=wheel.motorBudget/(Math.max(rival.travelSpeed,speed)*1.091)
+          if(baseline&&wheel.shaftForce>baseline*1.01){
+            gained++
+            peakGain=Math.max(peakGain,wheel.shaftForce/baseline-1)
+          }
           if(independent&&wheel.shaftPower>wheel.motorBudget*0.9&&wheel.motorBudget)limited++
         }
       }
@@ -75,8 +80,80 @@ if(process.argv.includes('--ev-axles')){
       trials++
     }
   }
-  assert(peakError<1e-6&&limited>0&&lifted>0)
-  console.log(`${trials} EV axle trials, ${lifted} unloaded wheels, ${limited} loaded independent motor samples, peak usage ${(peakUse*100).toFixed(3)}%, peak energy error ${peakError.toExponential(3)} J`)
+  assert(peakError<1e-6&&limited>0&&lifted>0&&gained>0&&peakGain<=0.091+1e-7)
+  console.log(`${trials} EV axle trials, ${lifted} unloaded wheels, ${limited} loaded independent motor samples, peak usage ${(peakUse*100).toFixed(3)}%, peak energy error ${peakError.toExponential(3)} J, ${gained} improved wheel samples, peak gain ${(peakGain*100).toFixed(3)}%`)
+  process.exit()
+}
+if(process.argv.includes('--spyder-coupling')){
+  let trials=0,disconnected=0,peakError=0
+  for(const wet of [false,true])for(const frequency of [60,120,240])for(const braking of [false,true]){
+    const car=cars[29],sim=new Drive(runway,car,{race:true,wet}),rival=sim.rivals[0],{energy,wheels}=rival
+    sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+    sim.limits.fill(braking?0:150)
+    for(let index=0;index<=160;index++){
+      const speed=(braking?269-index/10:253+index/10)/3.6
+      Object.assign(rival,{distance:90,side:0,target:0,plan:5,speed,gear:6,shift:0,pace:1})
+      energy.soc=0.75
+      const frontPower=95000*Math.max(0,Math.min(1,(265-speed*3.6)/8))
+      sim.updateOpponents(1/frequency)
+      near(energy.frontBudget,frontPower*0.947)
+      const front=wheels.slice(0,2),rear=wheels.slice(2)
+      const power=wheel=>braking?wheel.recoveryForce*wheel.signedSpeed:wheel.shaftPower
+      const frontOutput=power(front[0])+power(front[1])
+      const rearOutput=(power(rear[0])+power(rear[1]))*(braking?1:energy.share)
+      assert(frontOutput>=0&&frontOutput<=frontPower*(braking?1:0.947)+1e-7)
+      assert(rearOutput>0&&rearOutput<=115000*(braking?1:0.947)+1e-7)
+      if(!frontPower){near(frontOutput,0);near(energy.motorTorque[0],0);disconnected++}
+      else assert(frontOutput>0)
+      const mechanical=braking?energy.regenKW*1000/0.88:energy.driveKW*947*0.93
+      peakError=Math.max(peakError,Math.abs(frontOutput+rearOutput-mechanical))
+      trials++
+    }
+  }
+  assert(peakError<1e-6&&disconnected>0)
+  console.log(`${trials} 918 Spyder drive and regen trials, ${disconnected} rear-only samples, peak power error ${peakError.toExponential(3)} W`)
+  process.exit()
+}
+if(process.argv.includes('--motor-contact')){
+  let trials=0,frames=0,lifts=0,restored=0,maxError=0
+  for(const id of [6,8,9,10,24,29,32,35,47,48,49,50,51])for(const wet of [false,true]){
+    const car=cars[id]
+    for(const frequency of [60,120,240])for(const front of [false,true]){
+      const sim=new Drive(runway,car,{race:true,wet}),rival=sim.rivals[0],{energy,wheels}=rival
+      sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+      sim.limits.fill(150)
+      const speed=energy.frontMotor?62:32
+      const gear=sim.setup.gears.findIndex(ratio=>speed*3.6<car.limit*ratio*0.973)+1
+      Object.assign(rival,{distance:90,speed,side:0,target:0,plan:10,gear,pace:0.98})
+      for(const wheel of wheels)if(wheel.front===front)wheel.bump=0.27
+      let unloaded=0
+      for(let frame=0;frame<frequency/2;frame++){
+        const initial=energy.soc
+        sim.updateOpponents(1/frequency)
+        const supported=wheels.filter(wheel=>wheel.front!==front)
+        const raised=wheels.filter(wheel=>wheel.front===front)
+        const coupled=rival.driveSplit>0&&rival.driveSplit<1
+        if(!raised.some(wheel=>wheel.load)&&coupled){
+          assert(raised.every(wheel=>wheel.shaftForce===0&&wheel.shaftPower===0))
+          assert(supported.some(wheel=>wheel.shaftForce>0),`${car.name} ${front} ${frame}`)
+          unloaded++
+        }
+        for(const wheel of wheels){
+          const share=energy.type==='EV'||wheel.front?1:energy.frontMotor?0:energy.share
+          assert(wheel.shaftPower*share<=wheel.motorBudget+1e-7)
+        }
+        const error=Math.abs((initial-energy.soc)*energy.capacity-(energy.driveKW-energy.regenKW)*1000/frequency)
+        maxError=Math.max(maxError,error)
+        frames++
+      }
+      assert(unloaded>1,`${car.name} ${front} ${unloaded}`)
+      lifts+=unloaded
+      if(wheels.every(wheel=>wheel.shaftForce>0))restored++
+      trials++
+    }
+  }
+  assert(maxError<1e-6&&restored===trials)
+  console.log(`${trials} single-axle lift trials, ${frames} frames, ${lifts} airborne samples, ${restored} restored dual-axle drive, peak error ${maxError.toExponential(3)} J`)
   process.exit()
 }
 if(process.argv.includes('--hybrid-axles')){
@@ -112,6 +189,59 @@ if(process.argv.includes('--hybrid-axles')){
   }
   assert(peakError<1e-6&&limited>0)
   console.log(`${trials} AMG ONE and Revuelto split-grip trials, ${limited} loaded front motor samples, peak energy error ${peakError.toExponential(3)} J`)
+  process.exit()
+}
+if(process.argv.includes('--hybrid-drive')){
+  let vehicles=0,frames=0,shifts=0,peakError=0,peakPowerError=0,boosted=0,recovered=0
+  for(const car of cars){
+    if(new Drive(runway,car,{}).energy?.type!=='ERS')continue
+    vehicles++
+    for(const wet of [false,true])for(const frequency of [60,120,240]){
+      const sim=new Drive(runway,car,{race:true,wet}),rival=sim.rivals[0],dt=1/frequency
+      sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
+      Object.assign(rival,{distance:90,side:0,target:0,plan:90,pace:0.93})
+      const {energy}=rival
+      for(const [seconds,limit] of [[18,150],[18,0],[10,150]]){
+        sim.limits.fill(limit)
+        if(seconds===10)for(const driver of [rival,sim])Object.assign(driver.damage,{total:0.52,rear:0.61})
+        for(let frame=0;frame<seconds*frequency;frame++){
+          const previous=rival.gear
+          rival.distance=90;sim.speed=rival.speed
+          for(const field of ['soc','temperature','lapUsed','lapRecovered'])sim.energy[field]=energy[field]
+          if(sim.setup.axleDiff)for(const wheel of sim.wheels){
+            const other=rival.wheels[wheel.corner]
+            for(const field of ['load','hubSpeed','rimSpeed','overspeed'])wheel[field]=other[field]
+          }
+          sim.updateOpponents(dt)
+          sim.clock+=dt
+          const output=runtime.exports.powertrain(sim,dt,rival.throttle,false)
+          near(sim.rev,rival.rev);near(sim.gear,rival.gear);near(sim.shift,rival.shift);near(sim.boost,rival.boost)
+          near(rival.engineForce,Math.max(0,output)*rival.pace);near(rival.engineDrag,Math.max(0,-output))
+          for(const field of ['motorBudget','derate','share','frontSplit'])near(sim.energy[field],energy[field])
+          assert(rival.tractionForce<=rival.engineForce+1e-7)
+          if(previous!==rival.gear){assert(rival.shift>0);shifts++}
+          if(rival.shift&&!energy.road)near(energy.driveKW,0)
+          let mechanical=0,regen=0
+          for(const wheel of rival.wheels){
+            const share=energy.road?.shared?energy.share:wheel.front?Number(!!energy.road||energy.frontMotor):energy.frontMotor?0:energy.share
+            mechanical+=wheel.shaftPower*share
+            regen+=wheel.recoveryForce*wheel.signedSpeed
+          }
+          assert(mechanical<=energy.motorBudget+1e-7,car.name)
+          peakPowerError=Math.max(peakPowerError,Math.abs(mechanical-energy.driveKW*947*0.93),Math.abs(regen*0.88-energy.regenKW*1000))
+          peakError=Math.max(peakError,Math.abs((sim.energy.soc-energy.soc)*energy.capacity-(energy.driveKW-energy.regenKW)*1000*dt))
+          assert(energy.lapUsed<=energy.lapUseLimit+1e-7&&energy.lapRecovered<=energy.lapRegenLimit+1e-7)
+          if(energy.driveKW>0)boosted++
+          if(energy.regenKW>0)recovered++
+          frames++
+        }
+        if(!limit)near(rival.speed,0)
+        else assert(rival.speed>24,car.name)
+      }
+    }
+  }
+  assert(vehicles===14&&shifts>0&&boosted>0&&recovered>0&&peakPowerError<1e-6&&peakError<1e-6)
+  console.log(`${vehicles} hybrids, ${frames} powertrain frames, ${shifts} shifts, ${boosted} assist and ${recovered} recovery samples, peak errors ${peakPowerError.toExponential(3)} W and ${peakError.toExponential(3)} J`)
   process.exit()
 }
 if(process.argv.includes('--ev-drive')){
@@ -855,6 +985,27 @@ for(const car of castleVehicles)for(const wet of [false,true])for(const sign of 
 }
 console.log(`${castleVehicles.length*4} Baku castle wet and dry recovery runs cleared turns 8 to 12`)
 
+function parallelWallMargin(path,index,sign,car){
+  const field=sign<0?'wallInsetLeft':'wallInsetRight'
+  const point=path.get(index),edge=sample=>path.get(sample).width+5.48-path.get(sample)[field]
+  let margin=edge(index)-car.width/2
+  for(const direction of [-1,1]){
+    let start=edge(index),length=0
+    for(let offset=1;offset<=3&&length<car.length/2;offset++){
+      const neighbour=index+direction*offset,other=path.get(neighbour)
+      const east=other.x+sign*other.rx*edge(neighbour)-point.x,south=other.z+sign*other.rz*edge(neighbour)-point.z
+      const reach=direction*(east*point.rz-south*point.rx)
+      assert.ok(reach>length)
+      const end=sign*(east*point.rx+south*point.rz)
+      const ratio=Math.min(1,(car.length/2-length)/(reach-length))
+      margin=Math.min(margin,start+ratio*(end-start)-car.width/2)
+      start=end;length=reach
+    }
+    assert.ok(length>=car.length/2)
+  }
+  return margin
+}
+
 const glen=route(tracks.find(track=>track.id==='US5'))
 const glenRails=[[363,-1,47.1],[744,-1,2.5],[948,-1,14.5],[1212,1,4.8],[1827,-1,2.5],[1990,-1,13.5],[1953,1,39.2],[2004,1,34.1],[2184,1,2.6],[2268,-1,45.6],[2560,-1,1.9],[2790,1,7.1],
   [3282,-1,39.3],[3324,1,2.8],[3996,-1,62.3],[4332,1,46.8],[4620,-1,1.9],[4770,1,52.9],[4956,1,2.8],[4968,-1,1.9],[5025,-1,14.8]]
@@ -870,23 +1021,7 @@ for(const [distance,sign,clearance] of glenRails){
     const edge=sample=>glen.get(sample).width+5.48-glen.get(sample)[field]
     const tightest=Math.min(edge(index-1),edge(index+1),edge(index))
     let margin=edge(index)+(tightest-edge(index))*Math.min(1,car.length/(2*glen.step))-car.width/2
-    if(point.projectWall===sign){
-      margin=edge(index)-car.width/2
-      for(const direction of [-1,1]){
-        let start=edge(index),length=0
-        for(let offset=1;offset<=3&&length<car.length/2;offset++){
-          const neighbour=index+direction*offset,other=glen.get(neighbour)
-          const east=other.x+sign*other.rx*edge(neighbour)-point.x,south=other.z+sign*other.rz*edge(neighbour)-point.z
-          const reach=direction*(east*point.rz-south*point.rx)
-          assert.ok(reach>length)
-          const end=sign*(east*point.rx+south*point.rz)
-          const ratio=Math.min(1,(car.length/2-length)/(reach-length))
-          margin=Math.min(margin,start+ratio*(end-start)-car.width/2)
-          start=end;length=reach
-        }
-        assert.ok(length>=car.length/2)
-      }
-    }
+    if(point.projectWall===sign)margin=parallelWallMargin(glen,index,sign,car)
     Object.assign(rival,{distance:index*glen.step,speed:0,side:sign*(margin-0.15),sideSpeed:0})
     sim.updateOpponents(0)
     near(rival.side,sign*(margin-0.15))
@@ -904,7 +1039,7 @@ console.log(`${cars.length*glenRails.length} Watkins Glen rail clearance and ang
 
 const laguna=route(tracks.find(track=>track.id==='US9'))
 const nord=route(tracks.find(track=>track.id==='DE2'))
-for(const [circuit,turn,sign] of [[laguna,8,1],[laguna,'8A',-1],[laguna,11,1],[nord,'Aremberg',-1]]){
+for(const [circuit,turn,sign] of [[laguna,2,1],[laguna,3,-1],[laguna,8,1],[laguna,'8A',-1],[laguna,11,1],[nord,'Aremberg',-1]]){
   const bend=circuit.track.landmarks.find(mark=>mark.turn===turn||mark.name===turn)
   const field=sign<0?'wallInsetLeft':'wallInsetRight'
   let index=Math.round(bend.distance/circuit.step)
@@ -921,9 +1056,12 @@ for(const [circuit,turn,sign] of [[laguna,8,1],[laguna,'8A',-1],[laguna,11,1],[n
     roadProfile(wheel,circuit,local,2.5,station,18,-sign*10,0.15)
     assert.equal(wheel.gravelShare,0)
     const grass=rollingResistance(sim,wheel)
-    roadProfile(wheel,circuit,local,1.63,station,18,sign*10,0.15)
+    const boundary=point.andrettiEdge??1.63
+    const middle=station+circuit.step*.5,transition=wheelRoad(circuit,point,middle,wheel)
+    roadProfile(wheel,circuit,transition,transition.andrettiEdge??1.63,middle,18,sign*10,0.15)
     near(wheel.gravelShare,0.5)
-    const rise=roadProfile(wheel,circuit,local,2.5,station,18,sign*10,0.15)
+    wheelRoad(circuit,point,station,wheel)
+    const rise=roadProfile(wheel,circuit,local,boundary+.87,station,18,sign*10,0.15)
     assert.equal(wheel.gravelShare,1)
     assert.equal(wheel.road,'gravel')
     assert(rise<0&&rise>=-0.033)
@@ -933,24 +1071,19 @@ for(const [circuit,turn,sign] of [[laguna,8,1],[laguna,'8A',-1],[laguna,11,1],[n
     if(!extra)continue
     const rival=sim.rivals[0]
     sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
-    const side=sign*(point.width+6)
+    const side=sign*(point.width+boundary+4.37)
     Object.assign(rival,{distance:station,speed:0,side,sideSpeed:0})
     sim.updateOpponents(0)
     near(rival.side,side)
     assert(rival.wheels.every(tyre=>tyre.gravelShare===1))
     rival.side=sign*(point.width+5.48+extra)
     sim.updateOpponents(0)
-    let tightest=Infinity
-    for(let sample=-20;sample<=20;sample++){
-      const along=index+sample*car.length/(40*circuit.step),start=Math.floor(along)
-      const first=circuit.get(start),next=circuit.get(start+1)
-      const wall=(first.width-first[field])*(1-along+start)+(next.width-next[field])*(along-start)+5.48
-      tightest=Math.min(tightest,wall-car.width/2)
-    }
-    assert(Math.abs(rival.side-sign*tightest)<0.01,`${car.name} T${turn} gravel edge correction ${rival.side} expected ${sign*tightest}`)
+    const tightest=parallelWallMargin(circuit,index,sign,car)
+    assert(Math.abs(rival.side-sign*tightest)<1e-7,`${car.name} T${turn} gravel edge correction ${rival.side} expected ${sign*tightest}`)
     if(!process.argv.includes('--recoveries')&&car!==cars[33])continue
-    Object.assign(rival,{speed:8,side,sideSpeed:0,target:0,plan:12})
-    for(let frame=0;frame<1200;frame++){
+    const returnTime=10+Math.max(0,boundary-1.63)/1.5
+    Object.assign(rival,{speed:8,side,sideSpeed:0,target:0,plan:returnTime+2})
+    for(let frame=0;frame<120*returnTime;frame++){
       sim.clock+=1/120
       sim.updateOpponents(1/120)
       assert(!rival.damage.contact,`${car.name} T${turn} hit gravel wall at ${rival.distance}m`)
@@ -959,7 +1092,7 @@ for(const [circuit,turn,sign] of [[laguna,8,1],[laguna,'8A',-1],[laguna,11,1],[n
     assert(Math.abs(rival.side)+car.width/2<rival.road.width,`${car.name} T${turn} failed to exit gravel at ${rival.distance}m`)
   }
 }
-console.log(`${cars.length*8} wet and dry gravel checks passed at Laguna Seca T8, T8A, T11 and Aremberg`)
+console.log(`${cars.length*12} wet and dry gravel checks passed at Laguna Seca T2, T3, T8, T8A, T11 and Aremberg`)
 
 for(const car of cars)for(const sign of [-1,1])for(const approach of [-1,1]){
   const path=straight(),field=sign>0?'wallInsetRight':'wallInsetLeft'

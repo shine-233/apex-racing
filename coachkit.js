@@ -252,6 +252,78 @@ export function classicSpoiler(kit,config,surface,height,cols,rows){
   }
 }
 
+export function lampScrews({parent,black,silver,low,car},surface){
+  if(low)return
+  const head=new T.Shape(),slot=new T.Path()
+  head.absarc(0,0,.0043,0,Math.PI*2)
+  slot.absarc(-.0028,0,.00055,Math.PI/2,3*Math.PI/2)
+  slot.absarc(.0028,0,.00055,-Math.PI/2,Math.PI/2)
+  slot.closePath();head.holes.push(slot)
+  const top=new T.ExtrudeGeometry(head,{depth:.0013,curveSegments:8,bevelSize:.00016,bevelThickness:.00018,bevelSegments:2})
+  const base=new T.CylinderGeometry(.0048,.0052,.003,24).rotateX(Math.PI/2).translate(0,0,-.0015)
+  function fasten(curve,along,outward){
+    const east=vector(curve(along+.001)).sub(vector(curve(along-.001))).normalize()
+    const normal=new T.Vector3(0,1,0).addScaledVector(east,-east.y).normalize()
+    const other=new T.Vector3().crossVectors(normal,east)
+    const basis=new T.Matrix4().makeBasis(east,other,normal)
+    const mount=vector(curve(along)).addScaledVector(normal,outward?.0067:.0078)
+    if(outward)mount.addScaledVector(other,Math.sign(other.dot(outward))*.0035)
+    for(const face of [false,true]){
+      const mesh=new T.Mesh(face?top:base,face?silver:black)
+      mesh.name=face?'lamp-screw':'lamp-washer'
+      mesh.position.copy(mount)
+      mesh.quaternion.setFromRotationMatrix(basis)
+      mesh.rotateZ(1.76+along*7.32)
+      parent.add(mesh)
+    }
+  }
+  if(car.id===14){
+    for(let screw=0;screw<11;screw++){
+      const around=screw/11
+      fasten(step=>surface(step,1),around,vector(surface(around,1)).sub(vector(surface(around,.99))))
+    }
+  }else for(const edge of [0,1]){
+    if(car.id===12)for(const step of [.16,.5,.84])fasten(along=>surface(along,edge),step)
+    else for(const step of [.055,.26,.5,.74,.945])fasten(along=>surface(edge,along),step)
+  }
+}
+
+export function gt40Filler({grid,cap,widthAt,grate,inlet,trim,line,oval},side,low=false){
+  const nickel=steel(0xc4c2b9,.855,.229)
+  const station=-1.062,center=widthAt(station)*.79
+  const surface=(across,south,lift)=>cap(side,station+south,(center+across)/widthAt(station+south),lift)
+  const ring=(around,radius,rise)=>surface(radius*Math.cos(2*Math.PI*around),radius*Math.sin(2*Math.PI*around),rise)
+  const seat=(name,material,from,to)=>{
+    const mesh=grid(material,56,2,(around,ratio)=>ring(around,mix(from[0],to[0],ratio),mix(from[1],to[1],ratio)))
+    if(mesh)mesh.name='filler-'+name
+  }
+  seat('seal',inlet,[.074,low?-.008:-.003],[.072,.004])
+  seat('flange',nickel,[.072,.004],[.054,.006])
+  seat('collar',grate,[.054,.006],[.051,.014])
+  seat('rim',nickel,[.051,.014],[.047,.018])
+  seat('lid',nickel,[.047,.018],[0,.021])
+  if(low)return
+  trim(inlet,.0012,around=>ring(around,.044,.018),48)
+  trim(nickel,.0015,around=>ring(around,.039,.0188),48)
+  for(let index=0;index<8;index++){
+    const around=(index+.5)/8
+    oval(nickel,ring(around,.063,.005),[.0038,.0026,.0038])
+    line(grate,.00051,ring(around,.061,.00735),ring(around,.065,.00735))
+  }
+  for(const edge of [-1,1]){
+    line(nickel,.005,surface(edge*.013,-.056,.008),surface(edge*.013,-.044,.022))
+    line(nickel,.005,surface(edge*.011,.057,.008),surface(edge*.011,.043,.022))
+  }
+  line(nickel,.0055,surface(-.022,-.05,.017),surface(.022,-.05,.017))
+  line(grate,.0033,surface(-.024,-.05,.017),surface(.024,-.05,.017))
+  const lever=(across,along,down=0)=>surface(.014*(2*across-1),.029+.036*along,.019+.008*wave(along)-.004*down)
+  for(const face of [0,1]){
+    grid(nickel,5,14,(across,along)=>lever(across,along,face))
+    grid(nickel,5,1,(across,down)=>lever(across,face,down))
+    grid(nickel,14,1,(along,down)=>lever(face,along,down))
+  }
+}
+
 export function classicLouvers(kit,{car,paint,low},side){
   const {cap,grate,carbon,trim}=kit
   const porsche=car.id===12,ford=car.id===13
@@ -888,6 +960,22 @@ export function classicGrille(kit,config,profile,frame,bars,rails,depth,vertical
   const columns=bars<10?20:60,rows=bars<10?10:20
   sideDuct(kit,'classic-duct-',columns,rows,screen,mouth,shoulder,()=>paint,frame)
   if(low)return
+  const [across,down]=bars<10?[21,7]:bars===31?[75,16]:bars===24?[67,9]:[81,11]
+  const wire=steel(0x555456,.761,.396)
+  wire.userData.panelFollower=true
+  for(const vertical of [true,false]){
+    const count=vertical?across:down,span=vertical?down:across
+    for(let strand=1;strand<count;strand++){
+      const mesh=grid(wire,2*span,2,(along,ratio)=>{
+        const step=strand+.058*(ratio-.5)
+        const over=Math.cos(Math.PI*(along*span+strand))*(vertical?1:-1)
+        const point=mouth(vertical?step/count:along,vertical?along:step/count,.00285/depth)
+        point[2]-=.00059*over+.00033*wave(ratio)
+        return point
+      })
+      mesh.name=vertical?'grille-warp':'grille-weft'
+    }
+  }
   for(const vertical of [true,false]){
     const count=vertical?bars:rails
     for(let index=1;index<count;index++){
@@ -1030,7 +1118,8 @@ export function coachTools({parent,silver,low}){
       trim(light,0.0018,along=>project(0.116+0.265*along,0.574,0.011),17)
     }
   }
-  function outlet(center,wide,high,outer=silver,finish,tieIn=0){
+  let weldMetal
+  function outlet(center,wide,high,outer=silver,finish,tieIn=0,welded=false){
     const ring=(around,size,offset)=>[center[0]+wide*size*Math.cos(2*Math.PI*around),center[1]+high*size*Math.sin(2*Math.PI*around),center[2]+offset]
     const gauge=Math.min(0.006,0.082*Math.min(wide,high))
     const reach=low?.082:.069+gauge*1.9
@@ -1045,8 +1134,20 @@ export function coachTools({parent,silver,low}){
       }
     }
     if(!low){
+      if(welded){
+        weldMetal??=[steel(0x5b5049,.73,.438),steel(0x89705e,.778,.401),steel(0x736462,.767,.365),steel(0x968377,.781,.348)]
+        finish=[...weldMetal,outer]
+      }
       const metal=finish?.at(-1)??outer
-      grid(carbon,64,7,(around,ratio)=>ring(around,1.054-0.054*ratio,-reach+ratio*(reach-0.026))).name='outlet-shell'
+      const shell=(around,ratio,lift=0)=>ring(around,1.054-.054*ratio+lift,-reach+ratio*(reach-.026))
+      grid(welded?weldMetal[0]:carbon,64,7,shell).name='outlet-shell'
+      if(welded){
+        const welds=wide>.06?66:54
+        grid(weldMetal[3],welds*5,7,(around,ratio)=>{
+          const ridge=wave(ratio),pattern=Math.cos(2*Math.PI*around*welds+ridge*2.1)
+          return shell(around,.59+.137*ratio,(-.0006+(.0023+.00057*pattern)*ridge)/wide)
+        }).name='outlet-weld'
+      }
       const sleeve=finish??[outer]
       for(const [index,material] of sleeve.entries())grid(material,64,4,(around,ratio)=>{
         const position=(index+ratio)/sleeve.length
@@ -1066,7 +1167,7 @@ export function coachTools({parent,silver,low}){
   }
   const steering=(hub,tilt)=>low?()=>{}:beginSteering(parent,hub,tilt)
   const lights=(id,point,radius)=>revStrip(parent,id,point,radius)
-  function pointer(material,axis,length,turns=0.75,maxKph=0){
+  function pointer(material,axis,length,turns=0.75,maxKph=0,gauge){
     const pivot=new T.Group()
     const needle=new T.Mesh(new T.CylinderGeometry(0.0007,0.0021,1.19*length,8),material)
     pivot.position.set(...axis)
@@ -1075,11 +1176,17 @@ export function coachTools({parent,silver,low}){
     parent.add(pivot)
     oval(grate,[axis[0],axis[1],axis[2]+0.001],[0.0053,0.0053,0.003])
     const pointers=parent.userData.pointers??=[]
-    const update=(rev,speed)=>{
+    const update=(rev,speed,sim)=>{
+      if(gauge){
+        const panel=sim?.car?.id===gauge.carId?classicGauges.get(sim)?.[gauge.index]:null
+        const value=panel?panel.read(sim)/panel.max:gauge.index===0?rev*gauge.redline:maxKph?Math.abs(speed)*3.6/maxKph:0
+        pivot.rotation.z=-gauge.angle(clamp(value))
+        return
+      }
       const level=maxKph?Math.abs(speed)*3.6/maxKph:rev
       pivot.rotation.z=Math.PI*turns*(1-2*clamp(level))
     }
-    pointers.push({pivot,update,maxKph})
+    pointers.push({pivot,update,maxKph,gauge})
     update(0,0)
   }
   return {carbon,inlet,lens,grate,grid,trim,line,oval,block,path,border,duct,outlet,headlamp,steering,lights,pointer}
@@ -1492,6 +1599,45 @@ export function engineBank(kit,surface,{count=6,cover,alloy,wire,lettering,side}
   }
 }
 
+export const classicGauges=new WeakMap()
+export const classicGaugeLayout={
+  12:[[0,0,.064],[-.144,-.026,.034],[.133,-.026,.034]],
+  13:[[0,-.002,.048],[-.145,.012,.028],[.081,.023,.024],[.148,.014,.024],[-.081,.023,.024],[-.345,.01,.024],[-.414,.01,.024],[-.483,.01,.024]],
+  14:[[0,0,.061],[.123,0,.04],[-.114,.004,.033],[-.193,-.034,.033],[.202,-.04,.034]]
+}
+
+function classicPanel({car,white,silver,black},kit,center,dash,depth){
+  const {grid,trim,line,inlet,grate}=kit
+  const porsche=car.id===12,ford=car.id===13
+  const scale=Math.ceil(car.rpm/1000)+1
+  const divisions=porsche?[scale,4,10]:ford?[scale,11,6,4,12,6,6,4]:[scale,9,5,4,12]
+  const needle=steel(car.id===14?0xf4cf8f:0xf8f2ce,.093,.351)
+  const warning=steel(0xc33521,.047,.429)
+  for(const [index,[across,up,size]] of classicGaugeLayout[car.id].entries()){
+    const radius=size*.83,east=center+across*.83,level=dash-.066+up*.83
+    const angle=value=>{
+      if(index===4)return 2*Math.PI*value
+      if(!porsche)return (value-.5)*1.46*Math.PI
+      const degrees=index===0?105+280*value:index===1?-52+104*value:-138+276*value
+      return degrees*Math.PI/180
+    }
+    const ring=(around,ratio,south)=>[east+radius*ratio*Math.sin(around),level+radius*ratio*Math.cos(around),depth+south]
+    const dial=(value,ratio,south)=>ring(angle(value),ratio,south)
+    grid(grate,48,2,(around,ratio)=>ring(around*Math.PI*2,1.055,-.043+.056*ratio)).name='classic-meter'
+    grid(inlet,48,2,(around,ratio)=>ring(around*Math.PI*2,ratio*1.055,.013))
+    trim(silver,.0017,around=>ring(around*Math.PI*2,1.044,.014),48)
+    trim(black,.0012,around=>ring(around*Math.PI*2,.956,.014),48)
+    const subdivisions=index===0?5:2,total=subdivisions*divisions[index]
+    const redline=car.rpm/(scale*1000)
+    for(let tick=0;tick<=total-Number(index===4);tick++){
+      const value=tick/total,major=tick%subdivisions===0
+      line(index===0&&value>=redline?warning:white,major?.00069:.00041,dial(value,major?.69:.79,.014),dial(value,.88,.014))
+    }
+    const maxKph=index===1&&!porsche?ford?220*1.609344:360:0
+    kit.pointer(needle,ring(0,0,.017),radius*.776,.73,maxKph,{index,angle,redline,carId:car.id})
+  }
+}
+
 export function gateSlot(gear,count,pushDown=false){
   if(gear===0)return pushDown?-.045:count===4?.04:count===5?.03:.045
   return (Math.floor((gear-1)/2)-(Math.ceil(count/2)-1)/2)*.03
@@ -1663,7 +1809,7 @@ export function historicInterior(config,windowUV,columns,rows){
     frames.frame(kit,pillar)
     const {grid,trim,line,block,oval,border,grate,inlet}=kit
     const fabric=steel(id===14?0x96201c:id===12?0x8d2423:0x1a1b1d,0.04,0.804),belt=steel(id===13?0x2e4f91:0x24262a,0.077,0.639)
-    const skin=steel(0x303131,0.171,0.619),needle=steel(0xe4351d,0.089,0.287)
+    const skin=steel(0x303131,0.171,0.619)
     block(inlet,[0,0.174,(bulkhead+cowl)/2],[1.046,0.031,bulkhead-cowl+0.049])
     const dashDepth=cowl+0.263
     for(const side of [-1,1]){
@@ -1714,15 +1860,7 @@ export function historicInterior(config,windowUV,columns,rows){
     const board=(along,ratio)=>[0.529*(along*2-1),dash-0.14*ratio-0.028*(along*2-1)**4,dashDepth-0.042*ratio]
     grid(skin,43,9,board);border(black,0.009,board,28,7)
     grid(black,37,12,(along,ratio)=>{const point=board(along,0);point[2]-=0.273*ratio;point[1]+=0.018*wave(ratio);return point})
-    for(const offset of [-4,-3,-2,-1,0,1,2]){
-      const radius=offset===0?0.059:Math.abs(offset)===1?0.039:0.032
-      const east=center+0.079*offset+Math.sign(offset)*0.038
-      const gauge=(angle,ratio,depth)=>[east+radius*ratio*Math.sin(2*Math.PI*angle),dash-0.046+radius*ratio*Math.cos(2*Math.PI*angle),dashDepth+depth]
-      oval(inlet,gauge(0,0,0.004),[radius,radius,0.013]);trim(silver,0.003,angle=>gauge(angle,1,0.012),24)
-      for(let tick=-8;tick<=8;tick++)line(white,0.0009,gauge(tick/22,tick%2?0.786:0.672,0.018),gauge(tick/22,0.885,0.018))
-      if(offset)line(needle,0.0014,gauge(0,0,0.019),gauge(-0.239+offset*0.049,0.696,0.019))
-      else kit.pointer(needle,gauge(0,0,0.02),radius*0.781,16/22)
-    }
+    classicPanel(config,kit,center,dash,dashDepth)
     for(let toggle=0;toggle<6;toggle++){
       const east=-0.411+0.039*toggle
       line(silver,0.004,[east,dash-0.088,dashDepth-0.029],[east,dash-0.079,dashDepth+0.019]);oval(black,[east,dash-0.079,dashDepth+0.019],[0.007,0.008,0.009])

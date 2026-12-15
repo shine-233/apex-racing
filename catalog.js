@@ -2,7 +2,7 @@ export {tracks} from './layouts.js'
 import {Vector3,CatmullRomCurve3} from 'three'
 import {dimensions} from './dimensions.js'
 import {fitWheels} from './wheelFitment.js'
-import {markLagunaLips} from './laguna.js'
+import {andrettiApron,markLagunaLips} from './laguna.js'
 
 
 const specs={
@@ -285,10 +285,25 @@ export function route(track){
   }
   if(track.id==='US9'){
     markLagunaLips(get,step)
+    for(let key=1;key<andrettiApron.length;key++){
+      const [start,near]=andrettiApron[key-1],[end,far]=andrettiApron[key]
+      const first=Math.round(start/step),last=Math.round(end/step)
+      for(let index=first;index<=last;index++)get(index).andrettiEdge=near+(far-near)*(index-first)/(last-first)
+    }
+    railProfile(1,[[204,5.52],[240,11.5],[288,22.1],[318,25.3],[339,31.4],[363,37.9],[381,39.5],[408,36.7],
+      [426,30.4],[444,25.2],[453,26.8],[462,33.3],[471,41.5],[480,49.4],[486,58.4],[492,62.2],[498,57.6],
+      [504,45.3],[510,32.7],[516,23.2],[525,20.2],[537,18.3],[555,20.5],[579,23.7],[603,24.6],[624,23.7],
+      [651,20.3],[678,17.4],[711,11.5],[747,5.52]])
+    railProfile(-1,[[564,5.52],[606,9.2],[624,10.9],[642,12.3],[660,15],[678,16.5],[696,18.5],[714,20.2],
+      [732,19.5],[750,19.2],[759,19.8],[768,21.8],[777,27.1],[786,31.5],[795,35.9],[804,42.7],[810,44.5],
+      [816,42.6],[822,37.2],[831,33.6],[840,31.1],[858,27.5],[876,24.1],[894,18.6],[912,13.3],[930,8.6],
+      [939,10.3],[963,11.8],[1002,12.5],[1020,13.2],[1029,14.5],[1038,17.1],[1047,21.5],[1056,28.8],
+      [1065,40.6],[1071,46.5],[1077,43.2],[1083,38.3],[1092,32.7],[1101,29.2],[1110,26.8],[1128,23],
+      [1146,20.8],[1164,19],[1200,17.7],[1218,17.3],[1236,17.9],[1296,5.52]])
     const turns=new Map(track.landmarks.map(bend=>[bend.turn,bend]))
     const left=[[422,483],[504,556],[671,751],[823,1004],[1096,1196],[1498,1578],[1930,1976],[2234,2311],[2440,2521],[2738,2780],[2898,2951],[3260,3314]]
     const right=[[273,331],[556,635],[764,826],[1030,1086],[1227,1487],[1632,1925],[1968,2080],[2356,2444],[2452,2542],[2619,2698],[2800,2846],[2966,3036],[3163,3273],[3300,3412]]
-    for(const [mask,sections] of [[1,left],[2,right],[4,[[47,239],[2536,2587],[3028,3121]]]]){
+    for(const [mask,sections] of [[1,left],[2,right],[4,[[47,239],[2536,2587],[3028,3121]]],[8,[[405,510]]]]){
       markSections('kerbMask',mask,sections)
     }
     for(const [number,side,profile] of [

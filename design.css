@@ -407,7 +407,7 @@ dialog.fit::backdrop{background:transparent;backdrop-filter:none}.fit .bar{displ
   #hud #toast:not(:empty){order:2;padding-inline:6px}
   #hud:has(#damage:empty) #corner{order:1;max-width:var(--remaining);padding-block:4px}
   #hud:has(#damage:not(:empty)) #corner{display:none}
-  #hud{--cluster:min(372px,var(--remaining))}
+  #hud{--cluster:min(clamp(258px,36vw,372px),var(--remaining))}
   #hud .speed{width:var(--cluster);display:grid;grid-template-columns:minmax(0,1fr);align-content:center}
   #hud:has(.speed:not([hidden])) #map{max-width:min(32vh,100% - var(--cluster) - var(--gap))}
   #hud .speed #energy:empty{display:none}

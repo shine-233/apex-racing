@@ -3,7 +3,7 @@ import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {metal,basic,add,texture} from './models.js'
 import {fitOverhang} from './sculpt.js'
-import {roadEye,steeringAngle,revStrip,coachTools,coachCap,steel,wiperLayout,raceRoundel,classicLouvers,gt40Spoke,gateSlot,gateGeometry} from './coachkit.js'
+import {roadEye,steeringAngle,revStrip,coachTools,coachCap,steel,wiperLayout,raceRoundel,classicLouvers,gt40Filler,gt40Spoke,gateSlot,gateGeometry,classicGaugeLayout,classicGauges} from './coachkit.js'
 import {gtBonnet} from './gtclass.js'
 import {rallyBonnet,rallyColors} from './rally.js'
 import {formulaNumber} from './formula.js'
@@ -21,7 +21,7 @@ import {slick} from './slick.js'
 import {forgedWheel} from './rims.js'
 import {instrumentPanel,indicatedGear} from './dashboard.js'
 import {transmission} from './transmission.js'
-import {shelter,sprayWash,sampledWash,rainfallWind} from './weather-cover.js'
+import {shelter,sprayWash,sampledWash,rainfallWind,windscreenExposure} from './weather-cover.js'
 import {roadFrame} from './road-frame.js'
 
 function batch(group){
@@ -520,13 +520,17 @@ function visibleBonnet(root,car,centerline,black,prototype,bonnet){
       }
       patch(paint,90,51,deck)
       closeDeck(deck,51)
-      if(side===1)raceRoundel({...historic,grid:patch},{car},pearl,voidMat)
-      classicLouvers({...tools,...historic,grid:patch},{car,paint,low:false},side)
+      const classicKit={...tools,...historic,grid:patch}
+      if(side===1)raceRoundel(classicKit,{car},pearl,voidMat)
+      classicLouvers(classicKit,{car,paint,low:false},side)
       if(car.id===12){
         const band=(along,ratio)=>track(T.MathUtils.lerp(nose,glassStart,along),ratio*0.171,0.003)
         patch(stripe,45,9,band)
         line(black,Array.from({length:31},(_,index)=>band(index/30,1)),0.0035,39)
-      }else if(car.id===13)patch(stripe,63,9,(along,ratio)=>track(T.MathUtils.lerp(nose,glassStart,along),0.024+0.153*ratio,0.003))
+      }else if(car.id===13){
+        gt40Filler(classicKit,side)
+        patch(stripe,63,9,(along,ratio)=>track(T.MathUtils.lerp(nose,glassStart,along),0.024+0.153*ratio,0.003))
+      }
       continue
     }
     if(prototype){
@@ -842,13 +846,17 @@ function keyTagMotion(tag){
   }
 }
 
-function kurzheckBinnacle(cluster,lining,anodized,black){
+function historicBinnacle(cluster,lining,anodized,black,berlinetta){
   const face=new T.Shape()
   face.moveTo(-0.203,-0.103);face.lineTo(-0.203,0.012)
   face.bezierCurveTo(-0.203,0.075,-0.129,0.092,0,0.092)
   face.bezierCurveTo(0.129,0.092,0.203,0.075,0.203,0.012)
   face.lineTo(0.203,-0.103);face.closePath()
-  const shell=(shape,depth,bevel)=>new T.ExtrudeGeometry(shape,{depth,curveSegments:24,bevelThickness:bevel,bevelSize:bevel,bevelSegments:3})
+  const shell=(shape,depth,bevel)=>{
+    const geometry=new T.ExtrudeGeometry(shape,{depth,curveSegments:24,bevelThickness:bevel,bevelSize:bevel,bevelSegments:3})
+    if(berlinetta)geometry.scale(1.28,1,1)
+    return geometry
+  }
   add(cluster,shell(face,0.081,0.007),anodized,0,0,-0.094)
   add(cluster,shell(face,0.006,0.002),black,0,0,-0.012)
   const hood=new T.Shape()
@@ -1462,15 +1470,21 @@ function fitWindscreen(pane,mirrors){
   pane.updateMatrix()
 }
 
-function dropletMaterial(visor,shared){
+function dropletMaterial(visor,shared,lens=false){
   return new T.ShaderMaterial({
     transparent:true,depthWrite:false,toneMapped:false,
+    defines:lens?{MIRROR_WATER:1}:{},
     uniforms:shared??{reflectionTint:{value:new T.Color(0xffffff)},lightDirection:{value:new T.Vector3(0,1,0)},glintStrength:{value:0},
       backgroundFrame:{value:null},texel:{value:new T.Vector2()},refraction:{value:false},pixelScale:{value:1}},
     vertexShader:`
       ${visor?visorPoint:''}
       uniform float pixelScale;
       attribute vec3 bead;
+      #ifdef MIRROR_WATER
+        uniform mat3 lensProjection;
+        attribute vec2 lensUv;
+        varying vec3 reflectedPoint;
+      #endif
       varying vec3 profile;
       varying vec2 orientation;
       varying vec3 eye;
@@ -1482,14 +1496,25 @@ function dropletMaterial(visor,shared){
         profile.z=bead.x*pixelScale*${visor?'clamp(.195/-viewed.z,1.,1.55)':'clamp(0.971/max(0.01,-viewed.z),0.48,1.45)'};
         gl_Position=projectionMatrix*viewed;
         gl_PointSize=max(1.0,profile.z*bead.y*1.05);
+        #ifdef MIRROR_WATER
+          reflectedPoint=lensProjection*vec3(lensUv-0.5,1.0);
+        #endif
       }`,
     fragmentShader:`
       uniform vec3 reflectionTint;
       uniform vec3 lightDirection;
       uniform float glintStrength;
-      uniform sampler2D backgroundFrame;
-      uniform vec2 texel;
-      uniform bool refraction;
+      #ifdef MIRROR_WATER
+        uniform sampler2D rearImage;
+        uniform vec3 mirrorTint;
+        uniform mat3 lensProjection;
+        uniform vec2 lensScale;
+        varying vec3 reflectedPoint;
+      #else
+        uniform sampler2D backgroundFrame;
+        uniform vec2 texel;
+        uniform bool refraction;
+      #endif
       varying vec3 profile;
       varying vec2 orientation;
       varying vec3 eye;
@@ -1511,10 +1536,19 @@ function dropletMaterial(visor,shared){
         float caustic=smoothstep(0.04,0.83,-slope.y-0.42*slope.x*lightDirection.x)*(1.0-rim);
         vec3 light=mix(vec3(0.08,0.14,0.18),vec3(0.78,0.90,1.0),min(1.0,caustic+sparkle));
         gl_FragColor=vec4(light*reflectionTint,min(1.0,0.047+0.25*edge+0.51*sparkle+0.35*caustic)*(1.0-rim)*min(1.0,profile.x*0.35));
+        #ifdef MIRROR_WATER
+          bool refraction=true;
+        #endif
         if(refraction&&profile.x>2.0){
           vec3 ray=refract(vec3(0.0,0.0,-1.0),normal,0.75019);
-          vec2 offset=ray.xy*profile.z*3.25;
-          vec3 through=sRGBTransferEOTF(texture2D(backgroundFrame,(gl_FragCoord.xy+offset)*texel)).rgb;
+          #ifdef MIRROR_WATER
+            vec3 shifted=reflectedPoint+lensProjection*vec3(ray.xy*profile.x*lensScale,0.0);
+            vec2 sampleUv=0.5+shifted.xy/max(0.12,shifted.z);
+            vec3 through=texture2D(rearImage,clamp(sampleUv,vec2(.001),vec2(.999))).rgb*mirrorTint;
+          #else
+            vec2 offset=ray.xy*profile.z*3.25;
+            vec3 through=sRGBTransferEOTF(texture2D(backgroundFrame,(gl_FragCoord.xy+offset)*texel)).rgb;
+          #endif
           float strength=0.61*smoothstep(2.0,6.0,profile.x)*(1.0-rim);
           float opacity=gl_FragColor.a+strength*(1.0-gl_FragColor.a);
           gl_FragColor=vec4(mix(through,gl_FragColor.rgb,gl_FragColor.a/max(opacity,0.001)),opacity);
@@ -1534,7 +1568,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape){
   const total=formula?550:sloped?890:1620,tailCount=Math.ceil(total/3),ridgeCount=wipers.length*96
   const capacity=total+tailCount+ridgeCount,geometry=new T.BufferGeometry()
   const material=dropletMaterial(formula),cloud=new T.Points(geometry,material)
-  let sideMaterial
+  let sideMaterial,lensMaterial
   cloud.name='windshield-droplets'
   cloud.userData.screenShape=shape
   root.add(cloud);cloud.visible=false;cloud.frustumCulled=false
@@ -1547,11 +1581,15 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape){
     pendingWidth=pendingHeight=0
   }
   cloud.renderOrder=-0.5
-  function capture(renderer,scene,camera){
-    refraction.value=false
+  function prepareLight(renderer,scene,camera){
     material.uniforms.lightDirection.value.copy(localLight).transformDirection(lightFrame.matrixWorld).transformDirection(camera.matrixWorldInverse)
     const {width,height}=renderer.getDrawingBufferSize(dimensions)
     pixelScale.value=T.MathUtils.clamp(height*camera.projectionMatrix.elements[5]*Math.tan(65*Math.PI/360)/864,0.55,2.4)
+    return dimensions
+  }
+  function capture(renderer,scene,camera){
+    refraction.value=false
+    const {width,height}=prepareLight(renderer,scene,camera)
     if(!highDetail||renderer.getRenderTarget())return
     if(!width||!height||width*height>8388608||width>renderer.capabilities.maxTextureSize||height>renderer.capabilities.maxTextureSize||renderer.outputColorSpace!==T.SRGBColorSpace){
       releaseFrame();return
@@ -1636,7 +1674,13 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape){
     cell.radius=1.6+random()**3*7.7+wash*1.32;cell.life=1.13+random()*7.38
     cell.slide=random()**3;cell.age=0
   }
+  let sweepReset
   function updateWipers(sim){
+    if(sweepReset!==sim.resetSerial){
+      sweepReset=sim.resetSerial
+      previous=-1;lastSweep=-1
+      for(const blade of wipers){blade.arm.rotation.z=blade.direction*blade.angle;blade.last=-blade.angle}
+    }
     if(!sim.settings.wet){
       sim.wiperPhase=0;sim.wiperWet=0
       if(lastSweep>=0){
@@ -1653,7 +1697,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape){
     const delta=fresh?0:sim.clock-lastSweep
     lastSweep=sim.clock
     const speed=Math.min(1,Math.abs(sim.speed)/84)
-    sky=sim.path?.track?1-shelter(sim.path.track,sim.progress,sim.side):1
+    sky=windscreenExposure(sim)
     const response=fresh?1:1-Math.exp(-delta*9)
     wash=sprayWash(sim)
     leftWash+=(wash.left-leftWash)*response
@@ -1809,8 +1853,16 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape){
     update,updateWipers,releaseFrame,material,get moisture(){return cloud.visible?moisture:0},
     get exposure(){return sky},
     get mirrorMaterial(){return formula?(sideMaterial??=dropletMaterial(false,material.uniforms)):material},
+    get lensMaterial(){
+      if(!lensMaterial){
+        lensMaterial=dropletMaterial(false,{...material.uniforms,rearImage:{value:null},
+          mirrorTint:{value:null},lensProjection:{value:null},lensScale:{value:new T.Vector2()}},true)
+        lensMaterial.onBeforeRender=prepareLight
+      }
+      return lensMaterial
+    },
     mirrorWater(side){return sky*0.56+(side<0?leftWash:rightWash)*0.75},
-    dispose(){releaseFrame();film.dispose();geometry.dispose();material.dispose();sideMaterial?.dispose()}
+    dispose(){releaseFrame();film.dispose();geometry.dispose();material.dispose();sideMaterial?.dispose();lensMaterial?.dispose()}
   }
 }
 
@@ -1965,14 +2017,24 @@ function passingDisplay(screen,car,camera,primaryFov){
   }
 }
 
-function mirrorRain({glass,side,width,height,radius,oval,profile},material){
+function mirrorRain({glass,side,width,height,radius,oval,profile,locateUv,projection},material){
   const total=Math.round(width*height*8600),geometry=new T.BufferGeometry()
   const capacity=total+13
   const positions=new T.BufferAttribute(new Float32Array(capacity*3),3).setUsage(T.DynamicDrawUsage)
   const beads=new T.BufferAttribute(new Float32Array(capacity*3),3).setUsage(T.DynamicDrawUsage)
+  const lensUv=new T.BufferAttribute(new Float32Array(capacity*2),2).setUsage(T.DynamicDrawUsage)
+  geometry.setAttribute('lensUv',lensUv)
   geometry.setAttribute('position',positions);geometry.setAttribute('bead',beads)
   const points=new T.Points(geometry,material)
   points.name='mirror-droplets';points.renderOrder=-1.5;points.frustumCulled=false;glass.add(points)
+  points.onBeforeRender=()=>{
+    const uniforms=material.uniforms
+    uniforms.rearImage.value=glass.material.map
+    uniforms.mirrorTint.value=glass.material.color
+    uniforms.lensProjection.value=projection
+    uniforms.lensScale.value.set(-0.0045/width,0.0045/height)
+    material.uniformsNeedUpdate=true
+  }
   const local=new T.Quaternion(),flow=new T.Vector3(),slope={}
   let seed=side<0?19481:31337,previous=-1,water=0
   const random=()=>{seed=seed*16807%2147483647;return seed/2147483647}
@@ -1997,6 +2059,8 @@ function mirrorRain({glass,side,width,height,radius,oval,profile},material){
     }
     points.userData.trapped=count-moving
     points.visible=count>0
+    for(let index=0;index<count;index++)locateUv(lensUv,index,positions.getX(index),positions.getY(index))
+    lensUv.needsUpdate=true
     geometry.setDrawRange(0,count);positions.needsUpdate=true;beads.needsUpdate=true
   }
   return {
@@ -2307,10 +2371,8 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
     const distance=plane.center.length()
     const span=value=>Math.tan(Math.atan(value/distance)+2*Math.asin(value/radius))
     const horizontal=radius?span(width/2)*2:width,vertical=radius?span(height/2)*2:height
-    for(let index=0;index<local.count;index++){
-      const east=position.getX(index),up=position.getY(index)
-      local.setXY(index,0.5-(radius?span(east):east)/horizontal,0.5+(radius?span(up):up)/vertical)
-    }
+    const locateUv=(target,index,east,up)=>target.setXY(index,0.5-(radius?span(east):east)/horizontal,0.5+(radius?span(up):up)/vertical)
+    for(let index=0;index<local.count;index++)locateUv(local,index,position.getX(index),position.getY(index))
     const origin=profile?profile.origin:valkyrie&&mirrors?.[side]?new T.Vector3(...mirrors[side].lens):prototype?new T.Vector3(...prototype.mirrorAt(side).lens):
       formula?new T.Vector3(side*0.625,car.height*0.79,-car.base*0.19):
       f1?new T.Vector3(side*0.243,car.height*0.86,-car.base*0.217):
@@ -2318,7 +2380,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
     uv.setUsage(T.DynamicDrawUsage)
     const arc=radius?4*Math.asin(height/(2*radius))*180/Math.PI:0
     const fov=(formula?24:22)+arc
-    sides.push({glass,origin,aim,plane,restNormal:plane.normal.clone(),deflection:0,local,fov,aspect:width/height,width,height,side,radius,oval:!!prototype,profile,flex})
+    sides.push({glass,origin,aim,plane,restNormal:plane.normal.clone(),deflection:0,local,locateUv,projection:new T.Matrix3(),fov,aspect:width/height,width,height,side,radius,oval:!!prototype,profile,flex})
   }
   function mounted(housing,side,shell){
     const spec=mirrors?.[side]
@@ -2532,6 +2594,9 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
       uv.setXY(index,0.5+east*0.5,0.5+north*0.5)
     }
     if(extent>1)for(let index=0;index<uv.count;index++)uv.setXY(index,0.5+(uv.getX(index)-0.5)/extent,0.5+(uv.getY(index)-0.5)/extent)
+    const scaleX=projection[0]*0.5/extent,scaleY=projection[5]*0.5/extent
+    side.projection.set(horizontal.x*scaleX,vertical.x*scaleX,forward.x*scaleX,
+      horizontal.y*scaleY,vertical.y*scaleY,forward.y*scaleY,-horizontal.z,-vertical.z,-forward.z)
     uv.needsUpdate=true
   }
   function alignGlass(side,sim){
@@ -2571,6 +2636,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
         side.display=new T.MeshBasicMaterial({map:side.buffer.texture,color:0xd5e8f4})
       }
       const {uv}=side.glass.geometry.attributes
+      side.projection.identity()
       uv.array.set(side.local.array);uv.needsUpdate=true
       side.glass.material=side.display
     }
@@ -2647,7 +2713,7 @@ function rearView(root,frame,black,formula,mirrorSide,paint,valkyrie,f1,car,prot
           side.fracture.visible=severity>0
           side.fracture.material.opacity=Math.sqrt(severity)
         }
-        if(!side.rain&&sim.settings.wet)side.rain=mirrorRain(side,rain.mirrorMaterial)
+        if(!side.rain&&sim.settings.wet)side.rain=mirrorRain(side,rain.lensMaterial)
         side.rain?.update(sim,rain.mirrorWater(side.side),rain.exposure,side.fracture)
       }
     },
@@ -3243,6 +3309,7 @@ function cabinLight(root,open){
       rainMaterial.uniforms.lightDirection.value.copy(sun.position).normalize()
       rainMaterial.uniforms.glintStrength.value=(0.22+0.76*front)*(1-0.86*shade)
       if(root.parent?.isScene)root.parent.environmentIntensity=(wet?0.69:0.93)*(1-0.77*shade)*exposure
+      return wet||tunnel>0.28
     }
   }
 }
@@ -3427,6 +3494,13 @@ export function cockpit(car,bonnet){
   function disc(parent,mat,east,up,south,radius,depth){
     const mesh=add(parent,new T.CylinderGeometry(radius,radius,depth,42),mat,east,up,south)
     mesh.rotation.x=Math.PI/2;return mesh
+  }
+  function dashSwitch(parent,control,east,up,south,length,tip){
+    const stalk=new T.Group();parent.add(stalk);panel[control]=stalk
+    stalk.name=control;stalk.position.set(east,up,south)
+    disc(stalk,alloy,0,0,length*0.5,0.0026,length)
+    add(stalk,new T.SphereGeometry(length>0.021?0.005:0.0034,12,8),tip,0,0,length)
+    batch(stalk)
   }
   function mclarenStalks(){
     const legend=texture(384,96,context=>{
@@ -3788,8 +3862,15 @@ export function cockpit(car,bonnet){
           disc(switches,alloy,across,up,0.009,0.008,0.005)
           disc(switches,black,across,up,0.012,0.005,0.003)
           if(up<0&&index===0)continue
-          disc(switches,anodized,across,up,0.018,0.0027,0.011)
-          disc(switches,rubber,across,up,0.026,light?0.01:0.0057,0.009)
+          if(light){
+            panel.lightPull=new T.Group();switches.add(panel.lightPull);panel.lightPull.name='lightPull'
+            panel.lightPull.position.set(across,up,0.012)
+            disc(panel.lightPull,anodized,0,0,0.002,0.0027,0.017)
+            disc(panel.lightPull,rubber,0,0,0.014,0.01,0.009)
+          }else{
+            disc(switches,anodized,across,up,0.018,0.0027,0.011)
+            disc(switches,rubber,across,up,0.026,0.0057,0.009)
+          }
         }
         disc(switches,alloy,0.061,-0.003,0.009,0.019,0.004)
         disc(switches,black,0.061,-0.003,0.021,0.015,0.021)
@@ -3812,8 +3893,9 @@ export function cockpit(car,bonnet){
         batch(tag);panel.moveTag=keyTagMotion(tag)
       }else if(gt40){
         switches.name='gt40-fuseboard'
-        switches.position.set(-0.496,-0.183,-0.518)
+        switches.position.set(-0.544,-0.183,-0.518)
         const contacts=metal(0xab875a,0.76,0.35)
+        const wire=[red,rubber,metal(0xd8b470,0.12,0.53),metal(0x4b7666,0.09,0.5)]
         pad(switches,anodized,-0.035,0,0.005,0.168,0.099,0.01,0.006)
         const glass=new T.MeshPhysicalMaterial({color:0xa3b0bf,roughness:0.19,opacity:0.21,transparent:true,depthWrite:false})
         glass.name='gt40-fuse-glass'
@@ -3826,7 +3908,19 @@ export function cockpit(car,bonnet){
             add(switches,new T.CylinderGeometry(0.0044,0.0044,0.011,14),contacts,east,sign*0.024,0.019)
             pad(switches,alloy,east,sign*0.029,0.015,0.011,0.009,0.013,0.001)
             disc(switches,contacts,east,sign*0.032,0.021,0.003,0.003)
+            add(switches,new T.BoxGeometry(0.005,0.00075,0.0004),black,east,sign*0.032,0.0225).rotation.z=fuse*1.77+sign
+            const bundle=fuse<4?-0.071:0.001,offset=(fuse%4-1.5)*0.0033
+            const lead=new T.CatmullRomCurve3([
+              new T.Vector3(east,sign*0.032,0.014),new T.Vector3(east,sign*0.042,0.014),
+              new T.Vector3(bundle+offset,sign*0.053,0.014),new T.Vector3(bundle+offset,sign*0.055,0)
+            ])
+            add(switches,new T.TubeGeometry(lead,16,0.0014,7),wire[(fuse+(sign<0?1:0))%4])
+            add(switches,new T.CylinderGeometry(0.002,0.002,0.006,10),black,east,sign*0.036,0.014)
           }
+        }
+        for(const sign of [-1,1])for(const across of [-0.071,0.001]){
+          pad(switches,rubber,across,sign*0.055,0.005,0.021,0.009,0.006,0.002)
+          pad(switches,anodized,across,sign*0.054,0.012,0.016,0.003,0.009,0.0013)
         }
         disc(switches,anodized,0.084,0.008,0.005,0.036,0.01)
         disc(switches,alloy,0.084,0.008,0.013,0.013,0.013)
@@ -3835,13 +3929,34 @@ export function cockpit(car,bonnet){
         for(const [east,up,text] of [[0.084,0.034,'ON'],[0.06,0.013,'OFF'],[0.084,-0.019,'MASTER']]){
           inscription(switches,text,east,up,0.0104,text==='MASTER'?0.037:0.019,0.009)
         }
-      }else for(const [index,label] of ['IGN','PUMP','LAMP','WIPE','FAN'].entries()){
-        const across=(index-2)*0.047
-        disc(switches,alloy,across,-0.006,0.006,0.012,0.006)
-        disc(switches,black,across,-0.006,0.01,0.008,0.004)
-        tube(switches,alloy,[[across,-0.006,0.011],[across,index<2?0.008:-0.019,0.038]],0.0031)
-        add(switches,new T.SphereGeometry(0.005,12,8),index?black:red,across,index<2?0.008:-0.019,0.038)
-        inscription(switches,label,across,0.027,0.004,0.035,0.013,'#e9e1cc')
+      }else{
+        switches.name='p4-switches'
+        switches.position.x=-0.393
+        pad(switches,black,0,0,0.004,0.248,0.113,0.004,0.0017)
+        for(const [index,label] of ['POMPA','LUCI','TERGI','VENT'].entries()){
+          const across=-0.094+index*0.038
+          disc(switches,alloy,across,-0.006,0.008,0.011,0.005)
+          add(switches,new T.CylinderGeometry(0.0096,0.0096,0.005,6),anodized,across,-0.006,0.012).rotation.x=Math.PI/2
+          disc(switches,black,across,-0.006,0.014,0.0062,0.003)
+          if(index===1||index===2)dashSwitch(switches,index===1?'lightToggle':'wiperToggle',across,-0.006,0.015,0.026,black)
+          else{
+            tube(switches,alloy,[[across,-0.006,0.015],[across,index?-0.019:0.008,0.038]],0.0024)
+            add(switches,new T.SphereGeometry(0.0046,12,8),black,across,index?-0.019:0.008,0.038)
+          }
+          inscription(switches,label,across,0.023,0.0062,0.032,0.01,'#e9e1cc','#111213')
+        }
+        for(let index=-4;index<=4;index++){
+          const across=index*0.024
+          disc(switches,alloy,across,0.047,0.0067,0.0028,0.0019)
+          disc(switches,black,across,0.047,0.0076,0.0008,0.0002)
+        }
+        disc(switches,alloy,0.077,-0.002,0.007,0.031,0.003)
+        disc(switches,rubber,0.077,-0.002,0.012,0.028,0.008)
+        disc(switches,anodized,0.077,-0.002,0.018,0.018,0.005)
+        disc(switches,red,0.077,-0.002,0.023,0.013,0.01)
+        pad(switches,red,0.07,0.008,0.031,0.016,0.044,0.017,0.005).rotation.z=0.61
+        disc(switches,alloy,0.077,-0.002,0.04,0.0038,0.002)
+        inscription(switches,'BATTERIA',0.077,-0.042,0.0062,0.047,0.01,'#e9e1cc','#111213')
       }
       for(const side of [-1,1])for(const end of [-1,1])disc(switches,alloy,side*0.116,end*0.047,0.005,0.0038,0.004)
       batch(switches)
@@ -4923,15 +5038,12 @@ export function cockpit(car,bonnet){
   }else if(classic||lotus||rotary){
     cluster.position.set(0,lotus?-0.176:-0.158,-0.596)
     if(!lotus)cluster.scale.setScalar(0.83)
-    const layout={
+    const layout=classicGaugeLayout[car.id]??{
       5:[[0,0],[-0.094,-0.003],[0.085,0.012],[0.136,-0.029]],
-      11:[[-0.024,0],[-0.128,-0.005],[0.076,0.008]],
-      12:[[0,0],[-0.144,-0.026],[0.133,-0.026]],
-      13:[[0,-0.002],[-0.145,0.012],[0.081,0.023],[0.148,0.014],[-0.081,0.023],[-0.345,0.01],[-0.414,0.01],[-0.483,0.01]],
-      14:[[0,0],[0.123,0],[-0.114,0.004],[-0.193,-0.034],[0.202,-0.04]]
+      11:[[-0.024,0],[-0.128,-0.005],[0.076,0.008]]
     }[car.id]
     const width=classic?0.54:rotary?0.485:0.44
-    if(car.id===12)kurzheckBinnacle(cluster,lining,anodized,black)
+    if(car.id===12||berlinetta)historicBinnacle(cluster,lining,anodized,black,berlinetta)
     else if(gt40){
       pad(cluster,leather,-0.156,-0.021,-0.058,0.798,0.187,0.102,0.043)
       pad(cluster,anodized,-0.156,0.001,-0.012,0.747,0.128,0.018,0.008)
@@ -4942,13 +5054,17 @@ export function cockpit(car,bonnet){
           const east=side*(0.088+index*0.038),up=index===0?-0.043:-0.073
           disc(cluster,alloy,east,-0.058,0.025,0.009,0.005)
           disc(cluster,black,east,-0.058,0.028,0.006,0.003)
+          if(side<0&&index>=2){
+            dashSwitch(cluster,index===2?'lightToggle':'wiperToggle',east,-0.058,0.029,0.021,alloy)
+            continue
+          }
           tube(cluster,alloy,[[east,-0.058,0.029],[east,up,0.045]],0.0024)
           add(cluster,new T.SphereGeometry(0.0034,12,8),alloy,east,up,0.045)
         }
       }
     }
     else{
-      pad(cluster,gt40?rubber:rotary?carbon:anodized,0,-0.029,-0.044,width+0.009,lotus?0.177:0.207,0.069,0.024)
+      pad(cluster,rotary?carbon:anodized,0,-0.029,-0.044,width+0.009,lotus?0.177:0.207,0.069,0.024)
       pad(cluster,black,0,-0.006,-0.013,width,lotus?0.135:0.158,0.019,0.014)
     }
     const tint=panel.needlePaint=basic(gt40||lotus||car.id===12?0xf8f2ce:berlinetta?0xf4cf8f:0xef6624)
@@ -5007,7 +5123,8 @@ export function cockpit(car,bonnet){
       disc(cluster,black,east,up,-0.002,radius+0.005,0.01)
       add(cluster,dial,screen,east,up,0.0031)
       const rim=[[0.0048,0.001],[0.0048,0.007],[0.0041,0.0083],[0.0034,0.0089],[0.0019,0.0089],[0.0001,0.0077],[-0.0004,0.0066],[-0.0004,0.0031]]
-      const bezel=new T.LatheGeometry(rim.map(([offset,depth])=>new T.Vector2(radius+offset,depth)),64)
+      const flush=gt40&&index>=5
+      const bezel=new T.LatheGeometry(rim.map(([offset,depth])=>new T.Vector2(radius+offset,flush&&depth>0.0031?0.0031+(depth-0.0031)*0.51:depth)),64)
       add(cluster,bezel,berlinetta||car.id===12&&index?alloy:anodized,east,up,0).rotation.x=Math.PI/2
       const lens=new T.LatheGeometry(Array.from({length:11},(_,sample)=>{
         const ratio=sample/10
@@ -5692,7 +5809,7 @@ export function cockpit(car,bonnet){
       }
     }else if(gt40)gt40Steering(wheel,leather,alloy,rubber)
     else{
-      drilledSpokes(wheel,berlinetta?alloy:anodized,rotary||rally,car.id===12)
+      drilledSpokes(wheel,anodized,rotary||rally,car.id===12)
       if(rotary||rally)pad(wheel,anodized,0,-0.104,-0.005,0.036,0.159,0.013,0.004)
       disc(wheel,black,0,0,0.006,0.049,0.022)
       disc(wheel,anodized,0,0,0.017,0.031,0.009)
@@ -5816,7 +5933,7 @@ export function cockpit(car,bonnet){
   const rain=windshield(pane,wipers,formula,panel.bonnet,car,eyeOffset,glassShape),cracks=formula?null:crackedGlass(root,mirrorSide,rain,car,bonnet?.screenSample)
   lighting.displays(panel,hud)
   let previousGear=1,shifted=-1,shiftSide=0,previousPaddle
-  let awaySince=null,suspended=false
+  let awaySince=null,suspended=false,gaugeOwner
   return {
     root,eyeOffset,fov:mirror.fov,
     wiperBlades:wipers.map(({arm,angle,angleSpan,direction,length})=>({
@@ -5825,6 +5942,10 @@ export function cockpit(car,bonnet){
     updateWipers(sim,inCabin=true){
       mirror.quality(sim.settings.quality)
       if(!inCabin)panel.advance?.(sim)
+      if(classic&&gaugeOwner!==sim){
+        if(gaugeOwner&&classicGauges.get(gaugeOwner)===panel.gauges)classicGauges.delete(gaugeOwner)
+        classicGauges.set(sim,panel.gauges);gaugeOwner=sim
+      }
       if(inCabin){awaySince=null;suspended=false}
       else if(!suspended){
         if(awaySince===null||sim.clock<awaySince)awaySince=sim.clock
@@ -5880,7 +6001,7 @@ export function cockpit(car,bonnet){
       hands.update(panel.shift,sim)
       if(panel.flip)panel.flip(sim)
       else panel.update(sim)
-      lighting.update(sim,rain.material,base)
+      const illuminate=lighting.update(sim,rain.material,base)
       panel.console?.update(sim)
       panel.passenger?.update(sim)
       panel.lower?.update(sim)
@@ -5894,7 +6015,11 @@ export function cockpit(car,bonnet){
       panel.sweep?.(sim)
       panel.bonnet?.damage(sim)
       rain.update(sim)
-      if(panel.wiperStalk)panel.wiperStalk.rotation.z=sim.wiperWet>0.72?-0.092:sim.wiperWet>0.154||sim.wiperPhase>0?-0.046:0
+      const sweepMode=sim.wiperWet>0.72?2:sim.wiperWet>0.154||sim.wiperPhase>0?1:0
+      if(panel.wiperStalk)panel.wiperStalk.rotation.z=-0.046*sweepMode
+      if(panel.wiperToggle)panel.wiperToggle.rotation.x=(1-sweepMode)*0.46
+      if(panel.lightToggle)panel.lightToggle.rotation.x=illuminate?-0.46:0.46
+      if(panel.lightPull)panel.lightPull.position.z=illuminate?0.018:0.012
       panel.visor?.update(sim,rain)
       mirror.weather(sim,rain,opponents)
       cracks?.update(sim)
@@ -5911,6 +6036,7 @@ export function cockpit(car,bonnet){
     dispose(){
       cracks?.dispose()
       lighting.dispose()
+      if(gaugeOwner&&classicGauges.get(gaugeOwner)===panel.gauges)classicGauges.delete(gaugeOwner)
       base?.dispose()
       marshals.dispose()
       panel.passenger?.map.dispose()

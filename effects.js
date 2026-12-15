@@ -3,7 +3,7 @@ import {groundProjection} from './underbody.js'
 import {lagunaShoulder,lagunaStripe,lipBands,lipProfile} from './laguna.js'
 import {clamp} from './catalog.js'
 import {abrasiveContact,brakeSteam,coveredSection,damagedFlow,deckPlanes,gravelContact,kerbContact,paverContact,rainfallWind,releaseWater,sampleKerb,sampleSpray,shelter,unpaved,wakeSpread,waterFlux,wheelspin} from './weather-cover.js'
-import {exposedTyre,lampPower,parallelTyre,plankContact,scrapeContact} from './scrape.js'
+import {exposedTyre,lampPower,parallelTyre,plankContact,plankCooling,plankSparkOffset,scrapeContact} from './scrape.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {kerbScale,raisedKerb,roadProfile,wheelRoad} from './tyres.js'
 import {roadHeight as surfaceHeight,kerbDivisions,kerbProfile,shoulderLevel,railInset,paddedSpan,pitShoulder,concreteWall,speedwayWall} from './surface.js'
@@ -62,6 +62,11 @@ export function roadContact(path,quality){
     }
     const margin=5.52-railInset(point,side)
     const contacts={grass:vertex(shoulderWidth,-.008),outer:vertex(margin,-.016)}
+    if(laguna&&side>0&&point.andrettiEdge){
+      contacts.apron=vertex(shoulderWidth,-.006)
+      contacts.trap=vertex(point.andrettiEdge,-.008)
+      contacts.stones=contacts.outer
+    }
     if(glen){
       contacts.apron=vertex(1.56,-.006)
       if(side<0&&point.grassEdge)contacts.lawn=vertex(point.grassEdge,-.016)
@@ -166,14 +171,15 @@ export function roadContact(path,quality){
           }
         }
         if(first.trap&&last.trap){
-          const gravel=sample(east,south,first.trap,first.stones,last.trap,normal)??sample(east,south,first.stones,last.stones,last.trap,normal)
+          const tolerance=laguna?1e-6:.001
+          const gravel=sample(east,south,first.trap,first.stones,last.trap,normal,tolerance)??sample(east,south,first.stones,last.stones,last.trap,normal,tolerance)
           if(gravel!==undefined)return gravel
           if(first.verge&&last.verge){
             const grass=sample(east,south,first.stones,first.verge,last.stones,normal)??sample(east,south,first.verge,last.verge,last.stones,normal)
             if(grass!==undefined)return grass
           }
         }
-        const field=glen&&(point.apronMask&(side<0?1:2))?'apron':'grass'
+        const field=glen&&(point.apronMask&(side<0?1:2))||laguna&&first.trap&&last.trap?'apron':'grass'
         const startEdge=field==='apron'&&(first.trap||first.lawn)||first.outer,endEdge=field==='apron'&&(last.trap||last.lawn)||last.outer
         const height=sample(east,south,first[field],startEdge,last[field],normal,1e-6)??sample(east,south,startEdge,endEdge,last[field],normal,1e-6)
         if(height!==undefined)return height
@@ -2022,8 +2028,13 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     state.bursts.fill(-Infinity)
   }
   const wallTangent=new T.Vector2()
-  function wallSource(station,side,height){
-    const phase=station/path.step,index=Math.floor(phase),ratio=phase-index
+  function wallSegment(station,slide){
+    const phase=station/path.step,knot=Math.round(phase)
+    if(Math.abs(phase-knot)*path.step<1e-8)return slide<0?knot-1:knot
+    return Math.floor(phase)
+  }
+  function wallSource(station,side,height,index=Math.floor(station/path.step)){
+    const ratio=clamp(station/path.step-index)
     const start=path.get(index),end=path.get(index+1)
     const field=side<0?'wallInsetLeft':'wallInsetRight'
     const inset=start[field]??0,nextInset=end[field]??0
@@ -2804,13 +2815,13 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const front=parallelTyre(car,body,reach,lateral,true),rear=parallelTyre(car,body,reach,lateral,false)
         const tyre=front||rear||exposedTyre(car,body,reach,lateral)
         const height=tyre?hubHeight(tyre):panelHeight(car,body,reach,lateral,true)
-        const location=station+offset
+        const location=rub.wallStation??station+offset
         const frontStation=front?location+wheelStation(car,front,forwardCos):location
         const rearStation=rear?location+wheelStation(car,rear,forwardCos):location
         const rearHeight=rear?hubHeight(rear):height
         const sameContact=!interrupted&&state.wallSide===sign&&state.tyre===tyre&&state.rear===rear&&state.sliding*sliding>0&&Math.abs(state.wallReach-reach)<.85&&Math.abs(state.wallStation-location)<Math.max(Math.abs(sliding),Math.abs(state.sliding))*dt*1.7+.65
         const continuous=sameContact&&sinceImpact>=dt
-        const softContact=tyre||wallSource(location,sign,height)
+        const softContact=tyre||wallSource(location,sign,height,wallSegment(location,sliding))
         const quench=wet&&!softContact?sparkCooling(body,car,reach,lateral,height,speed):0
         const rate=clamp((Math.abs(sliding)-6)/38)*pressure*scale*(rival?26:53)*(softContact?.36:1)*(1-.44*quench)
         const amount=continuous?(state.wallRate+rate)*.5*dt:rate*Math.min(dt,sinceImpact,1/120)
@@ -2822,11 +2833,11 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           const atRear=rear&&(!front||Math.random()<.5)
           const currentStation=atRear?rearStation:frontStation,currentHeight=atRear?rearHeight:height
           const contactStation=lag?currentStation+((atRear?state.rearStation:state.frontStation)-currentStation)*lag:currentStation
-          const hitIndex=Math.floor(contactStation/path.step),road=path.get(hitIndex)
           const sourceHeight=lag?currentHeight+((atRear?state.rearHeight:state.wallHeight)-currentHeight)*lag:currentHeight
-          const padded=wallSource(contactStation,sign,sourceHeight)
-          const soft=padded||tyre
           const localSlide=lag?sliding+(state.sliding-sliding)*lag:sliding
+          const hitIndex=wallSegment(contactStation,localSlide),road=path.get(hitIndex)
+          const padded=wallSource(contactStation,sign,sourceHeight,hitIndex)
+          const soft=padded||tyre
           const tangent=localSlide*(0.13+Math.random()*0.33),inward=-sign*(0.32+Math.random()*1.75)
           const travel=wallTangent.x*tangent-wallTangent.y*inward,drift=wallTangent.y*tangent+wallTangent.x*inward
           const slope=road.grade*(travel*road.rz-drift*road.rx)-road.bank*(travel*road.rx+drift*road.rz)
@@ -2847,13 +2858,13 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const tailX=centerX+tail*east,tailZ=centerZ-tail*west
         const grounded=wheels[driver*4+2].landingSerial===(rearLeft.landingSerial??0)&&wheels[driver*4+3].landingSerial===(rearRight.landingSerial??0)
         const continuous=!interrupted&&grounded&&state.plankActive&&(tailX-state.plankX)**2+(tailZ-state.plankZ)**2<(Math.hypot(centerSpeed,centerSlide)*dt*1.7+.65)**2
-        const quench=wet?sparkCooling(body,car,tail,0,.013,speed):0
+        const quench=wet?plankCooling(sim,rival):0
         const rate=scale*contact*(rival?66:124)*(1-.67*quench)
         const amount=continuous?(state.plankRate+rate)*.5*dt:rate*Math.min(dt,1/120)
         state.plank=(continuous?state.plank:Math.random())+amount
         while(state.plank>=1){
           state.plank--
-          const lag=continuous?waterLag(state.plank/amount,state.plankRate,rate):0,across=(Math.random()-.5)*.27
+          const lag=continuous?waterLag(state.plank/amount,state.plankRate,rate):0,across=plankSparkOffset(sim,rival,Math.random())
           const cooling=lag?quench+(state.plankCooling-quench)*lag:quench
           const distance=location-across*forwardSin+(lag?(state.plankStation-location)*lag:0)
           const lateral=offset+across*forwardCos+(lag?(state.plankSide-offset)*lag:0)
@@ -2864,12 +2875,16 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           landingSlope.set(road.grade*road.rz-road.bank*road.rx,-road.grade*road.rx-road.bank*road.rz)
           spark.y=roadHeight(hitIndex,spark.x,spark.z,spark.y,landingSlope)-.045
           const localSpeed=lag?centerSpeed+(state.plankSpeed-centerSpeed)*lag:centerSpeed
-          const travel=localSpeed*(.16+Math.random()*.39),spread=(Math.random()-.5)*6.4,rise=.57+Math.random()*2.7
+          const localSlide=lag?centerSlide+(state.plankSlide-centerSlide)*lag:centerSlide
+          const localTurn=lag?yawRate+(state.plankTurn-yawRate)*lag:yawRate
+          const scatter=.16+Math.random()*.39,travel=(localSpeed-across*localTurn)*scatter
+          const spread=(localSlide+tail*localTurn)*scatter+(Math.random()-.5)*6.4,rise=.57+Math.random()*2.7
           const driftX=travel*east+spread*west,driftZ=-travel*west+spread*east
           debris(hitIndex,spark,time-lag*dt,driftX,rise,driftZ,driftX*landingSlope.x+driftZ*landingSlope.y,
             .012+Math.random()*.018,Math.random()<.53?sparkHot:sparkCool,.96,.009,true,.013,.17+Math.random()*.23,cooling)
         }
         state.plankCooling=quench;state.plankRate=rate;state.plankSpeed=centerSpeed
+        state.plankSlide=centerSlide;state.plankTurn=yawRate
         state.plankX=tailX;state.plankZ=tailZ;state.plankStation=location;state.plankSide=offset;state.plankActive=true
       }else{state.plank=0;state.plankActive=false}
       tyres.owner=1<<driver

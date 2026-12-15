@@ -40,6 +40,12 @@ async function drive(browser,mobile){
     for(const frame of [parked,moving])assert.ok(Math.max(...frame)-Math.min(...frame)>70)
     assert.ok(changed>.06,`Insufficient movement ${changed}`)
     await page.waitForFunction(()=>parseFloat(document.querySelector('#gas').style.width)===0)
+    if(mobile){
+      const cluster=await page.locator('#hud .speed').boundingBox()
+      const pedals=await page.locator('[data-key="KeyW"]').boundingBox()
+      assert.ok(cluster.x>=viewport.width*.59,'Leave the chase camera view clear of instruments')
+      assert.ok(cluster.y+cluster.height<=pedals.y,'Keep the instrument panel above the pedals')
+    }
     await page.screenshot({path:`drive-${mobile?'touch':'desktop'}.jpg`,quality:94})
     assert.deepEqual(requests,[url]);assert.deepEqual(errors,[])
     console.log({viewport,changed,kmh:await page.textContent('#velocity'),requests:requests.length})

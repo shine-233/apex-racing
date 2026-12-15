@@ -10,6 +10,7 @@ async function resources(all){
   globalThis.Path2D=class{constructor(){return drawingContext()}}
   const T=await import('three'),{cars,tracks,route}=await import('./catalog.js'),{Drive}=await import('./drive.js')
   const {cockpit}=await import('./cockpit.js'),{prototypeBody}=await import('./prototypes.js')
+  const {classicGauges,classicGaugeLayout}=await import('./coachkit.js')
   const {steeringLock,steeringTravel}=await import('./steering.js')
   const {sampleSpray}=await import('./weather-cover.js'),{vehicle:buildVehicle,dispose}=await import('./models.js')
   const renderer={
@@ -20,10 +21,10 @@ async function resources(all){
       stage.traverseVisible(node=>{if(node.name==='windshield-spray'||node.name==='windshield-droplets')node.onBeforeRender(this,stage,camera)})
     }
   }
-  return cabinChecks({T,cars,tracks,route,Drive,cockpit,prototypeBody,steeringLock,steeringTravel,sampleSpray,buildVehicle,dispose},1536,864,renderer,all)
+  return cabinChecks({T,cars,tracks,route,Drive,cockpit,classicGauges,classicGaugeLayout,prototypeBody,steeringLock,steeringTravel,sampleSpray,buildVehicle,dispose},1536,864,renderer,all)
 }
 
-function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight,probe,allCars){
+function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,classicGauges,classicGaugeLayout,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight,probe,allCars){
     const path=route(tracks[3]),scene=new T.Scene(),view=new T.PerspectiveCamera(65,innerWidth/innerHeight,0.01,4)
     scene.background=new T.Color(0x889aaf)
     const renderer=probe??new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true})
@@ -1212,6 +1213,17 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           corner.geometry.computeBoundingBox()
           if(!(corner.geometry.boundingBox.max.z+hood.position.z<cluster.position.z-0.066))throw Error('Bonnet enters gauge housing on '+sim.car.name)
         }
+        if(sim.car.id===13&&bonnet){
+          hood.updateWorldMatrix(true,true)
+          const down=new T.Vector3(0,-1,0).transformDirection(hood.matrixWorld)
+          for(const side of [-1,1]){
+            const target=new T.Vector3(...bonnet.cap(side,-1.062,0.79,0.081))
+            target.x+=side*0.008
+            const ray=new T.Raycaster(hood.localToWorld(target),down)
+            const lid=ray.intersectObjects(hood.children)[0]
+            if(!lid||Math.abs(hood.worldToLocal(lid.point).y-bonnet.cap(side,-1.062,0.79,0.021)[1])>0.004)throw Error('GT40 filler height on side '+side)
+          }
+        }
         if(prototype){
           const shape=prototypeBody(sim.car),position=hood.children.find(mesh=>mesh.material.isMeshPhysicalMaterial).geometry.attributes.position
           const surround=cabin.root.getObjectByName('endurance-surround'),rear=cabin.root.getObjectByName('interior-mirror-lens')
@@ -1440,6 +1452,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
         }
         if(car.type==='C'){
           blockers.push(cabin.root.getObjectByName('classic-bonnet'))
+          blockers.push(cabin.root.getObjectByName(['kurzheck-switches','gt40-fuseboard','p4-switches'][car.id-12]))
           const mirror=cabin.root.getObjectByName('door-mirror-lens')
           const [width,height]=mirror.userData.radii??[0.068,0.032]
           checkSightline(mirror.getWorldPosition(point),'mirror center')
@@ -1989,7 +2002,44 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
         if(!initial)delete rearScene.userData.sunOffset
       }
     }
-    function checkDials(cabin,sim,car){
+    function checkClassicSwitches(cabin,sim,car,model){
+      const street=new Drive(route(tracks.find(track=>track.id==='MC')),car,{assist:true,wet:false})
+      const pointers=model?.body.userData.pointers
+      if(model&&pointers?.length!==classicGaugeLayout[car.id].length)throw Error('Exterior dial count on '+car.name)
+      const pull=cabin.root.getObjectByName('lightPull'),lamp=cabin.root.getObjectByName('lightToggle'),wiper=cabin.root.getObjectByName('wiperToggle')
+      for(const [progress,wet,speed,mode,bright] of [[1300,false,30,0,false],[1695,false,35,0,true],[1840,false,45,0,false],[1840,true,0,1,true],[1840,true,84,2,true],[1695,true,84,0,true]]){
+        if(wet&&!sim.settings.wet)continue
+        const index=Math.round(progress/street.path.step),road={...street.path.get(index)}
+        Object.assign(street,{road,index,progress,side:0,x:road.x,y:road.y,z:road.z,yaw:road.yaw,speed,clock:street.clock+1})
+        street.settings.wet=wet
+        cabin.updateWipers(street,false);cabin.update(street)
+        const shared=classicGauges.get(street)
+        if(!shared||classicGauges.has(sim)||shared.length!==classicGaugeLayout[car.id].length)throw Error('Classic gauge state on '+car.name)
+        for(const [index,gauge] of shared.entries()){
+          const [east,up,radius]=classicGaugeLayout[car.id][index]
+          if(gauge.needle.position.x!==east||gauge.needle.position.y!==up||gauge.radius!==radius||!Number.isFinite(gauge.read(street)))throw Error('Classic gauge layout on '+car.name)
+          if(pointers){
+            const pointer=pointers[index]
+            pointer.update(street.rev,street.speed,street)
+            const error=pointer.pivot.rotation.z+Math.PI/2-gauge.needle.rotation.z
+            if(!(Math.cos(error)>0.99999999))throw Error('Exterior dial alignment '+index+' on '+car.name)
+          }
+        }
+        if(car.id===12){
+          if(pull.position.z!==(bright?0.018:0.012))throw Error('917 light pull')
+        }else if(lamp.rotation.x!==(bright?-0.46:0.46)||wiper.rotation.x!==(1-mode)*0.46)throw Error('Classic switch position on '+car.name+' at '+progress+' speed '+speed)
+      }
+      const dial=cabin.root.getObjectByName('instrument-cluster').children.find(node=>node.material?.map?.image.width===384*classicGaugeLayout[car.id].length)
+      const atlas=dial.material.map
+      street.slowZoneDistance=()=>Infinity;cabin.update(street)
+      const before=atlas.version
+      street.slowZoneDistance=()=>0;cabin.update(street)
+      if((atlas.version>before)!==(car.id!==12))throw Error('Speed limit on wrong dial on '+car.name)
+      cabin.updateWipers(sim,true);cabin.update(sim)
+      if(classicGauges.has(street)||!classicGauges.has(sim))throw Error('Classic dial handover on '+car.name)
+    }
+    function checkDials(cabin,sim,car,model){
+      if(car.type==='C')checkClassicSwitches(cabin,sim,car,model)
       const previous={time:sim.time,speed:sim.speed,rev:sim.rev,resetSerial:sim.resetSerial}
       if(car.id===13)sim.resetSerial=(sim.resetSerial??0)+1
       sim.clock+=0.6;sim.time=65.5;sim.speed=50;sim.rev=0.8;cabin.update(sim)
@@ -2220,8 +2270,15 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           if(wet.length!==count)throw Error('Wrong number of wet mirrors on '+car.name)
           const rain=wet.map(item=>{
             if(!textures.has(item.parent.material.map)||!item.geometry.drawRange.count)throw Error('Detached drops on '+car.name)
-            const {position}=item.geometry.attributes
+            item.onBeforeRender()
+            const {rearImage,mirrorTint,lensProjection,lensScale}=item.material.uniforms
+            if(!item.material.defines.MIRROR_WATER||rearImage.value!==item.parent.material.map||mirrorTint.value!==item.parent.material.color)throw Error('Stale mirror refraction on '+car.name)
+            const {position,lensUv}=item.geometry.attributes,projected=new T.Vector3()
+            if(lensProjection.value.equals(new T.Matrix3())!==(quality>1))throw Error('Wrong rain projection on '+car.name)
             for(let vertex=0;vertex<item.geometry.drawRange.count;vertex++){
+              projected.set(lensUv.getX(vertex)-0.5,lensUv.getY(vertex)-0.5,1).applyMatrix3(lensProjection.value)
+              if(!(Math.max(Math.abs(projected.x),Math.abs(projected.y))<=Math.max(0.12,projected.z)*0.501))throw Error('Rain misses reflection on '+car.name)
+              if(!((lensUv.getX(vertex)-0.5)*position.getX(vertex)<=0&&(lensUv.getY(vertex)-0.5)*position.getY(vertex)>=0&&lensScale.value.x<0&&lensScale.value.y>0))throw Error('Reversed mirror rain on '+car.name)
               if(prototype&&Math.hypot(position.getX(vertex)/0.064,position.getY(vertex)/0.03)>1)throw Error('Drops outside oval mirror on '+car.name)
               const [halfWidth,halfHeight]=item.parent.userData.radii??[car.type==='F'?0.096:0.068,0.032]
               if(Math.abs(position.getX(vertex))>halfWidth||Math.abs(position.getY(vertex))>halfHeight)throw Error('Drops outside mirror on '+car.name)
@@ -2487,7 +2544,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           if([3,5].includes(car.id))checkHistoricVisor(cabin,bonnet,sim)
           if(car.id===3)checkMP44(cabin,sim)
           if(car.id===28||car.id===26)checkColumn(cabin,sim)
-          if(car.type==='C'||[5,11].includes(car.id))checkDials(cabin,sim,car)
+          if(car.type==='C'||[5,11].includes(car.id))checkDials(cabin,sim,car,model)
           if(car.id===38)checkNsxDials(cabin,sim)
           if(car.id===39)checkRoadsterDials(cabin,sim)
           checkWheelView(cabin,sim,car)
@@ -2722,7 +2779,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,defo
           }
           if([3,5].includes(car.id))checkHistoricVisor(cabin,bonnet,sim)
           if(car.id===3)checkMP44(cabin,sim)
-          if(car.type==='C'||[5,11].includes(car.id))gauges+=checkDials(cabin,sim,car)
+          if(car.type==='C'||[5,11].includes(car.id))gauges+=checkDials(cabin,sim,car,model)
           if(car.id===28||car.id===26)checkColumn(cabin,sim)
           if(car.id===44)checkFracture(cabin,sim,car,bonnet.screenSample)
           if([33,60,61].includes(car.id)){
@@ -2886,6 +2943,7 @@ async function inspect(){
     import {roadFrame} from './road-frame.js'
     import {positionSun} from './sun-shadow.js'
     import {cockpit} from './cockpit.js'
+    import {classicGauges,classicGaugeLayout} from './coachkit.js'
     import {deformation} from './crumple.js'
     import {finishMoisture} from './vehicle-finish.js'
     import {prototypeBody} from './prototypes.js'
@@ -2893,7 +2951,7 @@ async function inspect(){
     import {sampleSpray,sampledWash} from './weather-cover.js'
     import {vehicle as buildVehicle,dispose} from './models.js'
     ${cabinChecks}
-    cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight)
+    cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,classicGauges,classicGaugeLayout,deformation,finishMoisture,prototypeBody,steeringLock,steeringTravel,sampleSpray,sampledWash,buildVehicle,dispose},innerWidth,innerHeight)
   `,resolveDir:__dirname},define:{INTERIOR_RACE:String(race)},bundle:true,write:false,target:'es2022'}).outputFiles[0].text
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{

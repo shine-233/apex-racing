@@ -38,6 +38,13 @@ function adjustStart(nodes){
 }
 
 export const lagunaShoulder=1.63
+export const andrettiApron=[[390,lagunaShoulder],[402,3.6],[414,4.7],[426,5.8],[438,7.9],[444,10.3],[450,10.4],
+  [462,9.6],[474,11.1],[486,12.3],[492,12.3],[498,11.1],[504,6.8],[510,lagunaShoulder]]
+
+export function lagunaGravelEdge(row,side){
+  return side>0?row.andrettiEdge??lagunaShoulder:lagunaShoulder
+}
+
 export const lagunaStripe={inner:1.49,outer:1.57}
 export const markerInterval=30.48
 

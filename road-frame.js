@@ -1,11 +1,20 @@
-function laneGrade(path,index,grade=0,side){
-  const slope=grade/Math.sqrt(Math.max(1e-8,1-grade**2))
-  if(!side)return slope
+import {coveredSection} from './weather-cover.js'
+
+const startSlope={},endSlope={}
+
+function gradeSection(section,path,index,grade=0){
+  section.slope=grade/Math.sqrt(Math.max(1e-8,1-grade**2))
   const first=path.get(index-2),last=path.get(index+2)
-  const east=last.x-first.x,south=last.z-first.z
-  const length=Math.hypot(east+side*(last.rx-first.rx),south+side*(last.rz-first.rz))
-  if(!(length>1e-4))return slope
-  return (slope*Math.hypot(east,south)-side*((last.bank??0)-(first.bank??0)))/length
+  section.east=last.x-first.x;section.south=last.z-first.z
+  section.rx=last.rx-first.rx;section.rz=last.rz-first.rz
+  section.bank=(last.bank??0)-(first.bank??0)
+  section.rise=section.slope*Math.hypot(section.east,section.south)
+}
+
+function laneGrade(section,side){
+  if(!side)return section.slope
+  const length=Math.hypot(section.east+side*section.rx,section.south+side*section.rz)
+  return length>1e-4?(section.rise-side*section.bank)/length:section.slope
 }
 
 let sight
@@ -25,6 +34,7 @@ function driverSight(view,offset,lift,reach,tilt){
   if(!view?.position||!view.quaternion||!(view.aspect>0&&view.fov>0))return
   sight??={point:view.position.clone(),origin:view.position.clone(),inverse:view.quaternion.clone(),rows:[]}
   sight.origin.set(offset,lift,reach).applyQuaternion(view.quaternion).add(view.position)
+  sight.point.set(0,lift,reach).applyQuaternion(view.quaternion).add(view.position)
   sight.inverse.copy(view.quaternion).invert()
   sight.cosine=Math.cos(tilt);sight.sine=Math.sin(tilt)
   return lensBounds(view,sight)
@@ -52,6 +62,17 @@ function sightRows(path,frame,station){
     section.altitude=row.y-origin.y
     section.left=(row.wallInsetLeft??row.railInsetLeft??0)-section.width-5.52
     section.right=section.width+5.52-(row.wallInsetRight??row.railInsetRight??0)
+    section.tunnel=0
+    if(frame.tunnel){
+      const station=(base+index)*path.step-frame.tunnelCenter
+      const inside=frame.tunnel[1]*.5+(6.48-6)*.5-Math.abs(station)
+      section.tunnel=sightClearance(inside,path.step*.5)
+      if(section.tunnel){
+        const inner=section.width+5.52-.92-1.29*.5
+        section.left+=Math.max(0,-inner-section.left)*section.tunnel
+        section.right-=Math.max(0,section.right-inner)*section.tunnel
+      }
+    }
     section.railMask=0
   }
 }
@@ -60,6 +81,8 @@ function railVisibility(frame,station,dx,dy,dz,side){
   const {rows,base}=frame
   const length=dx*dx+dz*dz
   if(length<1e-6)return 1
+  const distance=Math.sqrt(length)
+  const span=distance/Math.max(.12,frame.halfTrack*.5)
   let previous,previousDepth,previousHeight,visible=1,penetration=0
   const mask=side<0?1:2
   const last=Math.ceil(station)-base
@@ -71,25 +94,32 @@ function railVisibility(frame,station,dx,dy,dz,side){
       const rail=row[mask]??={}
       rail.east=row.east+row.rx*edge
       rail.south=row.south+row.rz*edge
-      rail.height=row.altitude-row.bank*edge+1.02
+      const railTop=1.02-row.bank*edge
+      const tunnelTop=side<0?1.22+.56*.5:3.31+9.25*.5
+      rail.height=row.altitude+railTop+row.tunnel*(tunnelTop-railTop)
       row.railMask|=mask
     }
     const {east:offsetX,south:offsetZ,height}=row[mask]
     const across=offsetX*dz-offsetZ*dx
     const depth=(offsetX*dx+offsetZ*dz)/length
-    if(depth>0&&depth<1)penetration=Math.max(penetration,side*across)
+    if(depth>0&&depth<1){
+      const coverage=Math.min(1,span*Math.min(depth,1-depth))
+      penetration=Math.max(penetration,side*across*coverage)
+    }
     if(previous*across<=0&&previous!==across){
       const fraction=previous/(previous-across)
       const range=previousDepth+(depth-previousDepth)*fraction
       if(range>0&&range<1){
         const top=previousHeight+(height-previousHeight)*fraction
         const gap=dy*range-top
-        visible=Math.min(visible,sightClearance(gap,.12))
+        const coverage=Math.min(1,span*Math.min(range,1-range))
+        const weight=coverage*coverage*(3-2*coverage)
+        visible=Math.min(visible,1-weight*(1-sightClearance(gap,.12)))
       }
     }
     previous=across;previousDepth=depth;previousHeight=height
   }
-  const overlap=Math.min(1,penetration/(.12*Math.sqrt(length)))
+  const overlap=Math.min(1,penetration/(.12*distance))
   return 1-(1-visible)*overlap*overlap*(3-2*overlap)
 }
 
@@ -106,11 +136,12 @@ function crestVisibility(path,frame,station,east,altitude,south){
     const side=(dx*row.rx+dz*row.rz)*fraction-row.side
     if(side<row.left)checkLeft=true
     if(side>row.right)checkRight=true
-    if(Math.abs(side)>row.width)continue
+    const edge=row.width-Math.abs(side)
+    if(edge<=0)continue
     const gap=dy*fraction-row.altitude+side*row.bank
     const margin=Math.max(.0001,.12*(1-fraction))
     if(gap>=margin)continue
-    const coverage=Math.min(1,index-start,station-index)
+    const coverage=Math.min(1,index-start,station-index,edge/Math.max(.12,frame.halfTrack*.5))
     const blend=coverage*coverage*(3-2*coverage)
     visible=Math.min(visible,1-blend*(1-sightClearance(gap,margin)))
     if(!visible)break
@@ -149,25 +180,58 @@ function pitchAhead(path,station,alignment,across,side,drift,heading,current,fra
     weight=Math.min(1,(forward-.8)/Math.min(.18,alignment-.8))
   }
   const width=first.width!=null&&next.width!=null?first.width+(next.width-first.width)*fraction:path.track?.width??Infinity
-  const lane=Math.max(Math.min(-width,side),Math.min(Math.max(width,side),side+drift))
-  const slope=laneGrade(path,index,first.grade,lane)*(1-fraction)+laneGrade(path,index+1,next.grade,lane)*fraction
-  const bank=(first.bank??0)*(1-fraction)+(next.bank??0)*fraction
-  const change=Math.atan(slope*forward-bank*right)-current
-  if(Math.abs(change)<1e-7)return current
-  let visible=roadVisibility(path,frame,index,first,next,fraction,lane,bank)
-  if(frame?.halfTrack){
-    const axle=side+drift-frame.eyeSide
-    const left=Math.max(-width,Math.min(width,axle-frame.halfTrack))
-    const right=Math.max(-width,Math.min(width,axle+frame.halfTrack))
-    const leftWeight=left===lane?visible:roadVisibility(path,frame,index,first,next,fraction,left,bank)
-    const rightWeight=right===lane?visible:right===left?leftWeight:roadVisibility(path,frame,index,first,next,fraction,right,bank)
-    visible=(2*visible+leftWeight+rightWeight)*.25
+  const lateralScale=frame?frame.rollCos*forward-frame.rollPitch*right:1
+  const axle=side+drift
+  const eye=frame?.eyeLane??side
+  const lane=Math.max(Math.min(-width,eye),Math.min(Math.max(width,eye),axle+(frame?.offset??0)*lateralScale))
+  const alongScale=frame?-frame.rollCos*right-frame.rollPitch*forward:0
+  const bend=(first.curve??0)*(1-fraction)+(next.curve??0)*fraction
+  let slopeIndex
+  function visibleChange(side,offset){
+    const shift=offset*alongScale/Math.max(.5,1-bend*side)
+    const sample=station+shift/path.step,row=Math.floor(sample),part=sample-row
+    const start=row===index?first:path.get(row),end=row===index?next:path.get(row+1)
+    if(row!==slopeIndex){
+      gradeSection(startSlope,path,row,start.grade)
+      gradeSection(endSlope,path,row+1,end.grade)
+      slopeIndex=row
+    }
+    const slope=laneGrade(startSlope,side)*(1-part)+laneGrade(endSlope,side)*part
+    const bank=(start.bank??0)*(1-part)+(end.bank??0)*part
+    const turn=shift*bend,cosine=Math.cos(turn),sine=Math.sin(turn)
+    const along=forward*cosine+right*sine,across=right*cosine-forward*sine
+    const change=Math.atan(slope*along-bank*across)-current
+    if(Math.abs(change)<1e-7)return 0
+    return change*roadVisibility(path,frame,row,start,end,part,side,bank)
   }
-  return current+change*visible*weight*weight*(3-2*weight)
+  let change=visibleChange(lane,frame?.offset??0)
+  if(frame?.halfTrack){
+    const halfTrack=frame.halfTrack*lateralScale
+    const left=Math.max(-width,Math.min(width,axle-halfTrack))
+    const rightLane=Math.max(-width,Math.min(width,axle+halfTrack))
+    const leftChange=visibleChange(left,-frame.halfTrack)
+    const rightChange=visibleChange(rightLane,frame.halfTrack)
+    change=(2*change+leftChange+rightChange)*.25
+  }
+  return current+change*weight*weight*(3-2*weight)
 }
 
 function mountTilt(high,back){
   return Math.atan2(.22-high,32+back)
+}
+
+function advanceSight(frame,path,midpoint,heading,distance){
+  const index=Math.floor(midpoint),fraction=midpoint-index
+  const first=path.get(index),next=path.get(index+1)
+  if(!Number.isFinite(first.yaw+next.yaw))return false
+  const turn=next.yaw-first.yaw
+  const relative=heading-first.yaw-fraction*Math.atan2(Math.sin(turn),Math.cos(turn))
+  const bend=(first.curve??0)*(1-fraction)+(next.curve??0)*fraction
+  const drift=distance*Math.sin(relative)
+  const scale=Math.max(.5,1-bend*(frame.lane+drift*.5))
+  frame.station+=distance*Math.max(0,Math.cos(relative))/(path.step*scale)
+  frame.lane+=drift
+  return true
 }
 
 export function driverPitch(sim,bodyPitch,bodyRoll,view){
@@ -186,35 +250,63 @@ export function driverPitch(sim,bodyPitch,bodyRoll,view){
   const offset=sim.eyeOffset??0,high=(sim.car?.height??0)*.801,back=high?-.24:0
   const tilt=mountTilt(high,back),lift=(sim.seat?.lift??0)/100,reach=(sim.seat?.reach??0)/100
   const frame=driverSight(view,offset,lift,reach,(sim.seat?.tilt??0)*Math.PI/180)
-  let side,advance
+  let side,advance,eyeLane,eyeAdvance
   if(frame&&Number.isFinite(road.x+road.z+road.rx+road.rz)){
     const east=frame.origin.x-road.x,south=frame.origin.z-road.z
-    side=east*road.rx+south*road.rz
-    advance=east*road.rz-south*road.rx
+    eyeLane=east*road.rx+south*road.rz
+    eyeAdvance=east*road.rz-south*road.rx
+    const centerX=frame.point.x-road.x,centerZ=frame.point.z-road.z
+    side=centerX*road.rx+centerZ*road.rz
+    advance=centerX*road.rz-centerZ*road.rx
   }else{
     const rise=high+lift*Math.cos(tilt)-reach*Math.sin(tilt)
     const forwardOffset=-back-lift*Math.sin(tilt)-reach*Math.cos(tilt)
-    const right=offset*Math.cos(roll)-rise*Math.sin(roll)
-    const eyeForward=forwardOffset*Math.cos(current)-(offset*Math.sin(roll)+rise*Math.cos(roll))*Math.sin(current)
-    side=(sim.side??0)+right*alignment+eyeForward*across
-    advance=eyeForward*alignment-right*across
+    const right=-rise*Math.sin(roll)
+    const centerForward=forwardOffset*Math.cos(current)-rise*Math.cos(roll)*Math.sin(current)
+    side=(sim.side??0)+right*alignment+centerForward*across
+    advance=centerForward*alignment-right*across
+    eyeLane=side+offset*(Math.cos(roll)*alignment-Math.sin(roll)*Math.sin(current)*across)
+    eyeAdvance=advance-offset*(Math.cos(roll)*across+Math.sin(roll)*Math.sin(current)*alignment)
+    if(!frame){side=eyeLane;advance=eyeAdvance}
   }
   const scale=Math.max(.5,1-(road.curve??0)*side)
   const distance=Math.min(32,9+forward*.32),drift=distance*(speed*across+lateral*alignment)/magnitude
   const travel=distance*heading/(path.step*scale),origin=(progress+advance/scale)/path.step
   if(frame){
-    frame.start=origin
-    frame.base=Math.floor(origin)
+    frame.start=(progress+eyeAdvance/Math.max(.5,1-(road.curve??0)*eyeLane))/path.step
+    frame.base=Math.floor(frame.start)
     frame.count=0
+    frame.tunnel=path.track?.id==='MC'&&coveredSection(path.track,progress)
+    if(frame.tunnel)frame.tunnelCenter=frame.tunnel[0]+Math.round((progress-frame.tunnel[0])/path.track.length)*path.track.length
     const track=sim.car?.wheels?.[0]?.[0]??(sim.car?.width??0)-(sim.car?.type==='F'?.32:.324)
-    const lateralScale=Math.cos(roll)*alignment-Math.sin(roll)*Math.sin(current)*across
-    frame.halfTrack=Math.max(0,track*.5*lateralScale)
-    frame.eyeSide=offset*lateralScale
+    frame.halfTrack=Math.max(0,track*.5)
+    frame.rollCos=Math.cos(roll);frame.rollPitch=Math.sin(roll)*Math.sin(current)
+    frame.offset=offset;frame.eyeLane=eyeLane
   }
   const turn=Number.isFinite(sim.yawRate)?Math.max(-Math.PI*.5,Math.min(Math.PI*.5,sim.yawRate*distance/magnitude)):NaN
-  const near=pitchAhead(path,origin+travel*.5,alignment,across,side,drift*.5,yaw+turn*.5,current,frame)
-  const far=pitchAhead(path,origin+travel,alignment,across,side,drift,yaw+turn,current,frame)
-  const change=(2*near+far)/3-current
+  let nearStation=origin+travel*.5,farStation=origin+travel
+  let nearDrift=drift*.5,farDrift=drift
+  if(frame&&Number.isFinite(turn)){
+    frame.station=origin;frame.lane=side
+    const direction=yaw+Math.atan2(lateral,speed)
+    if(advanceSight(frame,path,origin+travel*.25,direction+turn*.25,distance*.5)){
+      nearStation=frame.station;nearDrift=frame.lane-side
+      const midpoint=nearStation+(nearStation-origin)*.5
+      if(advanceSight(frame,path,midpoint,direction+turn*.75,distance*.5)){
+        farStation=frame.station;farDrift=frame.lane-side
+      }
+    }
+  }
+  const near=pitchAhead(path,nearStation,alignment,across,side,nearDrift,yaw+turn*.5,current,frame)
+  const far=pitchAhead(path,farStation,alignment,across,side,farDrift,yaw+turn,current,frame)
+  const moisture=frame&&sim.settings?.wet&&Number.isFinite(sim.wiperWet)?Math.max(0,Math.min(1,sim.wiperWet)):0
+  let preview=far
+  if(moisture>0){
+    const middle=pitchAhead(path,(nearStation+farStation)*.5,alignment,across,side,(nearDrift+farDrift)*.5,yaw+turn*.75,current,frame)
+    const weight=moisture*moisture*(3-2*moisture)
+    preview+=weight*((near+2*middle+far)*.25-far)
+  }
+  const change=(2*near+preview)/3-current
   const range=frame?Math.min(.045,Math.atan(.072*frame.height)):.045
   return range*Math.tanh(change*9)*velocity**2*(3-2*velocity)*direction**2*(3-2*direction)
 }

@@ -6,7 +6,7 @@ async function check(){
   const {chassis}=await import('./tyres.js')
   const {sculpt}=await import('./sculpt.js')
   const {formulaCar}=await import('./formula.js')
-  const {roadEye,steeringAngle}=await import('./coachkit.js')
+  const {roadEye,steeringAngle,classicGauges}=await import('./coachkit.js')
   const material=()=>new MeshStandardMaterial({side:DoubleSide})
   const ray=new Raycaster(),origin=new Vector3(),direction=new Vector3()
   const summary={steeringWheels:0,shiftStrips:0,pointers:0,wipers:0,drivers:0,suspensionLinks:0,formulaWings:0,activeWings:0,windscreens:0,sideWindows:0,engineCovers:0,wheelArches:0,geometries:0,minimumBodyTriangles:Infinity,maximumBodyTriangles:0}
@@ -376,8 +376,24 @@ async function check(){
   function pointerTravel(body,car){
     const {pointers}=body.userData
     if([5,11,12,13,14,27,28,29,30,31,33,34,39,41,42,43,60,61].includes(car.id))assert.ok(pointers?.length,`${car.name} instrument`)
-    for(const {pivot,update,maxKph} of pointers??[]){
+    if(car.type==='C')assert.equal(pointers.length,[3,8,5][car.id-12])
+    for(const {pivot,update,maxKph,gauge} of pointers??[]){
       const start=pivot.rotation.z
+      if(gauge){
+        const sample={car},readings=[]
+        readings[gauge.index]={read:current=>current.value,max:100}
+        classicGauges.set(sample,readings)
+        const sweep=car.id===12?[280,104,276][gauge.index]:gauge.index===4?360:262.8
+        for(const value of [-10,0,25,50,75,100,110]){
+          sample.value=value;update(0,0,sample)
+          const fraction=Math.max(0,Math.min(1,value/100))
+          assert.ok(Math.abs(start-pivot.rotation.z-sweep*fraction*Math.PI/180)<1e-6,`${car.name} instrument ${gauge.index} sweep`)
+        }
+        sample.car={id:-1};update(0,0,sample)
+        assert.equal(pivot.rotation.z,start,`${car.name} mismatched instrument`)
+        summary.pointers++
+        continue
+      }
       assert.ok(start>2&&start<2.6,`${car.name} idle needle angle`)
       update(maxKph?0:0.5,maxKph/7.2)
       assert.ok(Math.abs(pivot.rotation.z)<1e-6,`${car.name} half scale`)

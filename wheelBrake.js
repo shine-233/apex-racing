@@ -7,7 +7,7 @@ const drillGroups=28,drillRows=4,boreRadius=.0035
 const drillRadius=(rotor,row)=>rotor-.011-row*rotor*.115
 const drillPhase=row=>row*.18*tau/drillGroups
 
-export function brakeBell(axle,side,plane,face,hat,disc,formula=false){
+export function brakeBell(axle,side,plane,face,hat,disc,formula=false,bolts=12){
   const parts=[],neck=Math.min(formula?0.041:0.051,hat-0.021)
   const seat=face-plane-(formula?0.034:0.049)
   const boltCircle=hat-(formula?0.006:0.007)
@@ -27,15 +27,15 @@ export function brakeBell(axle,side,plane,face,hat,disc,formula=false){
     [0.026,seat],[0.025,seat-0.001],[0.025,-0.005]])
   turn(0xa69f93,[[neck,0.019],[neck+0.001,0.02],[neck+0.001,0.022],[neck,0.023]])
   turn(0x65666a,[[hat-0.014,base],[hat-0.012,base+0.0003],[hat-0.002,base+0.0003],[hat,base-0.002]])
-  for(let index=0;index<12;index++){
-    const angle=tau*index/12,level=boltCircle*Math.cos(angle),depth=boltCircle*Math.sin(angle)
+  for(let index=0;index<bolts;index++){
+    const angle=tau*index/bolts,level=boltCircle*Math.cos(angle),depth=boltCircle*Math.sin(angle)
     turn(0x807970,[[0.0052,base],[0.0052,base+0.001],[0.0047,base+0.0014],[0.0032,base+0.0014]],12,level,depth)
     turn(0xbcb4a2,[[0.0039,base+0.001],[0.0039,base+0.003],[0.0035,base+0.0035],[0.0018,base+0.0035]],6,level,depth)
     turn(0x19191a,[[0.0018,base+0.0035],[0.0015,base+0.0025],[0,base+0.0025]],6,level,depth)
   }
   const metal=new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:0.36,metalness:0.73})
   metal.name='wheel-bell'
-  bellFinish(metal,disc,hat,boltCircle,side,plane,base)
+  bellFinish(metal,disc,hat,boltCircle,side,plane,base,tau/bolts)
   const bell=new T.Group()
   bell.add(new T.Mesh(mergeGeometries(parts),metal))
   axle.add(bell)
@@ -454,7 +454,7 @@ function ventilation(axle,steel,side,plane,rotor,thickness,shell,drilled,slotted
   return {count,inner,outer,width,sections,curved,drilled}
 }
 
-export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,drilled,dimpled=false,pairedSlots=0,castBridge=false,steel,silver,black,accent,dark,profile}){
+export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,drilled,dimpled=false,pairedSlots=0,castBridge=false,bellBolts=12,steel,silver,black,accent,dark,profile}){
   const plane=face-(rotor<0.14?0.089:0.085),hat=rotor*0.47
   if(carbonVents){
     pivot.userData.brakeFit.vents=carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark.clone(),profile)
@@ -480,7 +480,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
     pivot.userData.brakeFit.vanes=vanes
     profile(dark,[[vanes.inner,plane-shell],[vanes.inner,plane-thickness+shell]])
   }else profile(steel,[[hat,plane],[rotor-0.001,plane],[rotor,plane-0.001],[rotor,plane-thickness],[hat,plane-thickness]])
-  brakeBell(axle,side,plane,face,hat,steel)
+  brakeBell(axle,side,plane,face,hat,steel,false,bellBolts)
   const back=plane-thickness,collar=Math.min(0.043,hat*0.76)
   profile(black,[[hat,plane-0.004],[hat,back],[hat-0.002,back-0.002],[collar,back-0.002],
     [collar-0.004,back-0.006],[collar-0.004,back-0.018],[0.023,back-0.018],[0.023,plane]],36)
@@ -601,12 +601,13 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   for(const [material,parts] of groups){
     if(letters&&material===accent){
       material.vertexColors=true
-      const bugatti=castBridge==='bugatti'
-      const pigment=bugatti?material.color.clone():new T.Color(1,1,1)
-      if(bugatti)material.color.setHex(0xffffff)
+      const light=castBridge!=='brembo'
+      const pigment=light?material.color.clone():new T.Color(1,1,1)
+      if(light)material.color.setHex(0xffffff)
+      const ink=castBridge==='bugatti'?[194,201,212]:light?[247,247,239]:[250,8,6]
       for(const part of parts){
         const colors=new Uint8Array(part.attributes.position.count*3)
-        const tone=part===letters?(bugatti?[194,201,212]:[250,8,6]):pigment.toArray().map(channel=>Math.round(channel*255))
+        const tone=part===letters?ink:pigment.toArray().map(channel=>Math.round(channel*255))
         for(let offset=0;offset<colors.length;offset+=3)colors.set(tone,offset)
         part.setAttribute('color',new T.BufferAttribute(colors,3,true))
       }

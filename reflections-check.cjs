@@ -290,7 +290,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     const rimModels=[30,30,26,27,29,47].map((id,index)=>vehicle(cars.find(car=>car.id===id),'#303030',index===1))
     const rimAtlas=window.modules.reflectionHulls(rimModels).uniforms.rimAtlas
     for(const model of rimModels)dispose(model.root)
-    const rows=15+roadPatterns.length
+    const rows=16+roadPatterns.length
     const layerTarget=new THREE.WebGLRenderTarget(2,rows,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
@@ -341,24 +341,34 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           float wheel=gl_FragCoord.x<1.?0.:2.;
           if(gl_FragCoord.y>${rows-1}.){
             float side=gl_FragCoord.x<1.?-1.:1.;
+            vec3 axis=vec3(1.,0.,0.),ray=vec3(-side*.8,.6,0.);
+            vec3 radial=vec3(0.,.056,-.017);
+            vec3 disc=behindRim(radial,axis,ray,side*.14,side*.045);
+            vec3 caliper=behindRim(radial,axis,ray,side*.14,side*.081);
+            vec3 back=behindRim(radial,axis,-ray,-side*.14,side*.015);
+            gl_FragColor=vec4(disc.y*4.,caliper.y*4.,-back.y*4.,abs(disc.z)*32.);
+            return;
+          }
+          if(gl_FragCoord.y>${rows-2}.){
+            float side=gl_FragCoord.x<1.?-1.:1.;
             float reach=.154/.254;
             gl_FragColor=vec4(testRim(0.,wheel,side*.078,reach,1.),testRim(0.,wheel,0.,reach,1.),
                               testRim(1.,wheel,side*.078,reach,1.),testRim(1.,wheel,0.,reach,1.));
             return;
           }
-          if(gl_FragCoord.y>${rows-2}.){
+          if(gl_FragCoord.y>${rows-3}.){
             gl_FragColor=vec4(testRim(2.,wheel,.36,.154/.254,1.),testRim(2.,wheel+1.,.36,.154/.2667,1.),
                               testRim(2.,wheel+1.,.36,.111/.2667,1.),testRim(2.,wheel+1.,0.,.154/.2667,1.));
             return;
           }
-          if(gl_FragCoord.y>${rows-3}.){
+          if(gl_FragCoord.y>${rows-4}.){
             float side=gl_FragCoord.x<1.?-1.:1.;
             float reach=.154/.254;
             gl_FragColor=vec4(testRim(3.,wheel,side*.143,reach,1.),testRim(3.,wheel,-side*.143,reach,1.),
                               testRim(4.,wheel,side*.103,reach,1.),testRim(4.,wheel,0.,reach,1.));
             return;
           }
-          if(gl_FragCoord.y>${rows-4}.){
+          if(gl_FragCoord.y>${rows-5}.){
             float depth=gl_FragCoord.x<1.?230.:850.;
             vec4 plate=vec4(.5,1.,.12,395.+4096.*depth);
             vec2 interval=vec2(0.,1.),side=interval,above=interval;
@@ -368,7 +378,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
             gl_FragColor=vec4(interval.x*10.,(interval.y-interval.x)*10.,lateral?1.:0.,hit&&clear?1.:0.);
             return;
           }
-          if(gl_FragCoord.y>${rows-5}.){
+          if(gl_FragCoord.y>${rows-6}.){
             gl_FragColor=loadedTire(gl_FragCoord.x<1.?-1.:1.);
             return;
           }
@@ -388,7 +398,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           }
           if(gl_FragCoord.y>9.){
             float reach=.154/.254;
-            gl_FragColor=vec4(testRim(0.,wheel,.078,reach,0.),testRim(0.,wheel,0.,reach,0.),
+            gl_FragColor=vec4(testRim(2.,wheel+1.,.7854,.48,0.),testRim(2.,wheel+1.,0.,.48,0.),
                               testRim(2.,wheel,.36,reach,0.),testRim(2.,wheel+1.,.36,.154/.2667,0.));
             return;
           }
@@ -491,11 +501,12 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       result.rainGrooves=Array.from(data.subarray(64,72))
       result.sweptRim=Array.from(data.subarray(72,80))
       result.patterns=roadPatterns.map((layout,index)=>({layout,pixels:Array.from(data.subarray(80+index*8,88+index*8))}))
-      result.loadedTire=Array.from(data.subarray(-40,-32))
-      result.floorThickness=Array.from(data.subarray(-32,-24))
-      result.forkRim=Array.from(data.subarray(-24,-16))
-      result.absolutRim=Array.from(data.subarray(-16,-8))
-      result.huayraRim=Array.from(data.subarray(-8))
+      result.loadedTire=Array.from(data.subarray(-48,-40))
+      result.floorThickness=Array.from(data.subarray(-40,-32))
+      result.forkRim=Array.from(data.subarray(-32,-24))
+      result.absolutRim=Array.from(data.subarray(-24,-16))
+      result.huayraRim=Array.from(data.subarray(-16,-8))
+      result.discDepth=Array.from(data.subarray(-8))
     }finally{
       renderer.setRenderTarget(null)
       layerTarget.dispose();layerSheet.geometry.dispose();layerSheet.material.dispose()
@@ -4161,6 +4172,11 @@ async function checkLamps(){
         color.toArray().forEach((value,channel)=>assert.ok(Math.abs(channels[channel]-value)<.016,key+' alloy color'))
       }
       if(fit?.spokes&&!fit.drum){
+        const atlas=profile.uniforms.rimAtlas.value.image,start=2*atlas.height*index
+        const planes=Array.from(atlas.data.slice(start,start+4),code=>(code-128)*.002)
+        assert.ok(Math.abs(planes[0]-fit.plane)<=.001001,key+' outer disc plane '+planes[0]+' expected '+fit.plane)
+        assert.ok(Math.abs(planes[1]-fit.plane+fit.thickness)<=.001001,key+' inner disc plane '+planes[1]+' expected '+(fit.plane-fit.thickness))
+        assert.ok(planes[2]>planes[0]&&planes[3]<planes[1],key+' caliper must surround rotor '+planes)
         assert.equal(heat%256,Math.round(fit.rotor/fit.rim*255),key+' brake disc radius')
         assert.ok(Math.floor(heat/256)%256>160&&Math.floor(heat/65536)>180,key+' brake disc emission')
         discs++
@@ -5016,10 +5032,11 @@ async function run(){
       assert.deepEqual(result.splitRim,[0,255,0,255,0,255,0,255],'U-shaped spokes should separate above their root and leave the rotor exposed')
       assert.deepEqual(result.forkRim,[255,0,255,0,255,0,255,0],'Chiron arms should mirror across sides and Spyder spokes must leave a gap')
       assert.deepEqual(result.huayraRim,[255,0,255,0,255,0,255,0],'Huayra spokes must leave a gap on both axles')
+      assert.ok(result.discDepth.every((value,index)=>Math.abs(value/255-[.509,.401,.241,.544][index%4])<=1/255),'Both wheel sides should preserve disc and caliper depth at oblique angles')
       assert.deepEqual(result.absolutRim,[0,255,0,255,0,255,0,255],'Absolut aero panels should mask only the outer rear rotor')
       for(const start of [0,4]){
         const [arm,gap,open,covered]=result.sweptRim.slice(start,start+4)
-        assert.ok(arm>15&&arm<90&&Math.abs(gap-arm)<10,'Spinning arms and gaps should converge to their radial mean')
+        assert.ok(arm>0&&gap===arm,'A spinning cover edge should not shimmer as the wheel rotates')
         assert.ok(open<90&&covered>210,'The rear wheel cover should remain opaque at speed')
       }
       assert.ok(result.rainGrooves.every((value,index)=>Math.abs(value-[0,186,14,21][index%4])<=1),'Six-channel rain tyres should retain more coverage than four-channel rain tyres')

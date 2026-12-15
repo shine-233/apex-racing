@@ -405,6 +405,65 @@ async function pollDiagnostics(){
     frame();clock+=16
     assert.equal(paddle(clock,1,0)?.direction,1)
     console.log('First paddle press after a neutral reconnect sample was accepted')
+    secondary.buttons[12].value=0
+    recenter()
+    for(const sign of [-1,1])for(const mode of ['held','released','reversed','returned','keyboard','stopped','deadline','late']){
+      const sent=[],sim={speed:20,wheels:[]}
+      let refuse
+      secondary.vibrationActuator={effects:['dual-rumble'],playEffect(type,{duration}){
+        sent.push(duration)
+        return new Promise(resolve=>{refuse=resolve})
+      },async pulse(level,duration){sent.push(-duration);return true}}
+      const sample=position=>{
+        secondary.axes[0]=position
+        keys.consumeHandbrake(formulaInput())
+      }
+      clock+=180;sample(0);feedback(sim)
+      clock+=16;sample(sign);feedback(sim)
+      assert.deepEqual(sent,[41],mode)
+      clock+=mode==='late'?101:mode==='deadline'?100:16
+      if(mode==='keyboard')keys.add('KeyA')
+      if(mode==='stopped')sim.speed=0
+      if(mode==='returned')sample(0)
+      sample(mode==='released'?0:mode==='reversed'?-sign:sign)
+      keys.clear()
+      refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
+      assert.deepEqual(sent,mode==='held'||mode==='deadline'?[41,-41]:[41],`${mode} ${sign}`)
+    }
+    console.log('Wheel stop retries check both directions, keyboard priority, motion and the initial 100 ms cutoff')
+    for(const reverseRoad of [false,true]){
+      const sent=[]
+      const axes=Array(reverseRoad?5:4).fill(0)
+      const pad={...secondary,axes,vibrationActuator:{effects:['dual-rumble'],async playEffect(type,command){sent.push(command);return 'complete'}}}
+      storage.set('apex5.pad.layout.'+JSON.stringify(['pad.slot2.Node test',axes.length,17,'standard']),{reverseRoad,strongGain:0.8,weakGain:0.6})
+      navigator.getGamepads=()=>[pad]
+      frame();clock+=40;frame()
+      for(const side of [-1,1]){
+        for(const source of ['curb','rim','collision','steering','ABS']){
+          const wheel={side,front:true,load:3000,staticLoad:3000,curbPeak:source==='curb'?1:0,rimStrikePeak:source==='rim'?1:0,abs:source==='ABS'}
+          const sim={started:true,clock:1,wheels:[wheel],speed:28,steeringPull:source==='steering'?0.44*side:0}
+          if(source==='collision')Object.assign(sim,{impact:0.85,car:{width:2},damage:{contact:{wall:true,clock:1,speed:8.5,right:side}}})
+          const count=sent.length
+          clock+=160;frame();feedback(sim);await new Promise(resolve=>setImmediate(resolve))
+          const label=`swapped ${reverseRoad} ${side} ${source}`
+          assert.equal(sent.length,count+1,label)
+          const {strongMagnitude,weakMagnitude}=sent.at(-1)
+          const expectStrong=source==='ABS'||(side<0)!==(reverseRoad&&source!=='steering')
+          assert.equal(strongMagnitude/0.8>weakMagnitude/0.6,expectStrong,label)
+        }
+        for(const peak of [0.65,1]){
+          const wheel={side,load:3000,staticLoad:3000,curbPeak:peak,abs:true}
+          const count=sent.length
+          clock+=160;frame();feedback({started:true,clock:1,speed:28,wheels:[wheel]});await new Promise(resolve=>setImmediate(resolve))
+          assert.equal(sent.length,count+1)
+          const {strongMagnitude,weakMagnitude}=sent.at(-1)
+          const left=(side<0)!==reverseRoad
+          assert(Math.abs(strongMagnitude-0.75*0.8*Math.max(0.48,peak*0.69*(left?0.79:0.31)))<1e-8)
+          assert(Math.abs(weakMagnitude-0.75*0.6*Math.max(0.27,peak*0.69*(left?0.31:0.79)))<1e-8)
+        }
+      }
+    }
+    console.log('Independent road feedback direction, physical grip gains and unaffected steering and ABS passed')
   }finally{
     keys.clear()
     for(const [key,descriptor] of Object.entries(original)){
@@ -605,6 +664,7 @@ async function unitDiagnostics(){
   assert.equal(parsePadBackup({...wrapped,profile:{...originalProfile,heat:'b10'}},wrapped.deviceId).profile.heat,'b10')
   delete originalProfile.wheelSteer
   delete originalProfile.reversePull
+  delete originalProfile.reverseRoad
   delete originalProfile.steeringGain
   for(const field of ['strongGain','weakGain']){
     delete originalProfile[field]
@@ -619,6 +679,9 @@ async function unitDiagnostics(){
   assert.equal(parsePadBackup({...wrapped,profile:originalProfile},wrapped.deviceId).profile.reversePull,false)
   assert.equal(parsePadBackup({...legacy,reversePull:true},wrapped.deviceId).profile.reversePull,true)
   assert.throws(()=>parsePadBackup({...legacy,reversePull:1},wrapped.deviceId),/reversePull/)
+  assert.equal(parsePadBackup({...wrapped,profile:originalProfile},wrapped.deviceId).profile.reverseRoad,false)
+  assert.equal(parsePadBackup({...legacy,reverseRoad:true},wrapped.deviceId).profile.reverseRoad,true)
+  assert.throws(()=>parsePadBackup({...legacy,reverseRoad:1},wrapped.deviceId),/reverseRoad/)
   delete originalProfile.wheelTravel
   assert.equal(parsePadBackup({...wrapped,profile:originalProfile},wrapped.deviceId).profile.wheelTravel,0)
   assert.throws(()=>parsePadBackup({...legacy,wheelTravel:-900},wrapped.deviceId),/wheelTravel/)
@@ -1309,6 +1372,15 @@ async function unitDiagnostics(){
   limitState.pending=true;assert.equal(limitAt(550,-1),null)
   limitState.pending=false;assert.equal(limitAt(602,-1).source,'方向盘打满')
   assert.equal(limitAt(820,0.6),null);assert.equal(limitAt(1150,-1),null)
+  for(const sign of [-1,1]){
+    const queue={pending:true,wheelTarget:0}
+    const sim={speed:20,wheels:[]}
+    assert.equal(drivingPulse(sim,queue,0,1),null)
+    queue.wheelTarget=sign
+    assert.equal(drivingPulse(sim,queue,16,1),null)
+    queue.wheelTarget=-sign;queue.pending=false
+    assert.equal(drivingPulse(sim,queue,32,1),null)
+  }
   const forcePulse=(steeringTorque,steeringPull=0,extra={},state={},time=0)=>drivingPulse({speed:18,steeringTorque,steeringPull,...extra},state,time,1)
   assert.equal(forcePulse(3.9),null)
   assert.equal(forcePulse(10,0,{speed:2}),null)
@@ -2405,7 +2477,7 @@ async function diagnostics(){
     assert.deepEqual(responses.pulse,{complete:2,rejected:0,timeout:0,preempted:0,recovered:1})
     await page.click('#sensorPanel summary')
     await page.evaluate(()=>{window.testPad.vibrationActuator=null})
-    const directional=[['轮圈冲击',22,46],['路肩',35,73],['轮胎失压',46,70],['轮圈受损',26,46],['胎面磨平',20,36]]
+    const directional=[['轮圈冲击',22,46],['路肩',35,73],['轮胎失压',46,70],['轮圈受损',26,46],['胎面磨平',20,36],['后视镜擦碰',19,39]]
     const wheelPulses=directional.flatMap(([name,left,right])=>[['左'+name,left],['右'+name,right]])
     for(const [source,duration] of [['向左跑偏',20],['向右跑偏',50],['左侧碰撞',84],['右侧碰撞',136],...wheelPulses]){
       await page.selectOption('#pulseType',source)
@@ -2507,7 +2579,7 @@ async function diagnostics(){
     }
     const previews=await page.locator('#pulseType option').evaluateAll(options=>options.map(option=>option.value))
     assert.deepEqual(await page.locator('#pulseType optgroup').evaluateAll(groups=>groups.map(group=>[group.label,group.children.length])),[
-      ['路面',8],['转向与悬架',8],['加速与制动',10],['抓地与侧滑',5],['轮胎与轮圈',12],['擦碰与撞击',5]
+      ['路面',8],['转向与悬架',8],['加速与制动',10],['抓地与侧滑',5],['轮胎与轮圈',12],['擦碰与撞击',7]
     ])
     assert.deepEqual(previews,[
       '路肩','左路肩','右路肩','草地','植草砖','砂石','缓冲区','水膜',
@@ -2515,7 +2587,7 @@ async function diagnostics(){
       '换挡','DRS 就绪','起步空转','牵引力控制','倒车牵引力控制','ABS','抱死','稳定辅助减压','制动盘水膜','制动热衰减',
       '滑移','前轮侧滑','后轮侧滑','恢复抓地','胎面泥沙',
       ...['轮圈冲击','轮圈受损','轮胎失压','胎面磨平'].flatMap(name=>[name,'左'+name,'右'+name]),
-      '擦墙','碰撞','左侧碰撞','右侧碰撞','缓冲墙碰撞'
+      '擦墙','左后视镜擦碰','右后视镜擦碰','碰撞','左侧碰撞','右侧碰撞','缓冲墙碰撞'
     ])
     for(const source of previews){
       const count=await page.evaluate(()=>window.triggerCommands.length)
@@ -2536,8 +2608,10 @@ async function diagnostics(){
     assert(paddedHit.strongMagnitude<leftHit.strongMagnitude&&paddedHit.weakMagnitude<rightHit.weakMagnitude)
     const rimStrike=await previewEffect('轮圈冲击')
     assert.equal(rimStrike.duration,34);assert(rimStrike.strongMagnitude>rimStrike.weakMagnitude)
+    const roadBefore=[]
     for(const [name,short,long] of directional){
       const left=await previewEffect('左'+name),right=await previewEffect('右'+name)
+      roadBefore.push([name,left,right])
       assert.equal(left.duration,(short+long)/2);assert.equal(right.duration,left.duration)
       assert(left.strongMagnitude>left.weakMagnitude,name)
       assert(Math.abs(left.strongMagnitude-right.weakMagnitude)<1e-8,name)
@@ -2559,6 +2633,25 @@ async function diagnostics(){
     assert.deepEqual(await previewEffect('向右跑偏'),leftCue)
     assert.deepEqual(await previewEffect('向左跑偏'),rightCue)
     assert.deepEqual(await previewEffect('轮胎失压'),tyreCue)
+    await page.check('#adjustreverseRoad')
+    assert.deepEqual(await previewEffect('向左跑偏'),rightCue)
+    assert.deepEqual(await previewEffect('轮胎失压'),tyreCue)
+    assert.deepEqual(await previewEffect('左侧碰撞'),rightHit)
+    assert.deepEqual(await previewEffect('右侧碰撞'),leftHit)
+    for(const [name,left,right] of roadBefore){
+      assert.deepEqual(await previewEffect('左'+name),right)
+      assert.deepEqual(await previewEffect('右'+name),left)
+    }
+    await page.click('#sensorPanel summary')
+    await page.waitForFunction(()=>!document.querySelector('#captureSensors').disabled)
+    const switched=(await saveReport()).vibration
+    assert.equal(switched.reverseRoad,true)
+    assert.equal(switched.lastCommand.reverseRoad,true)
+    await page.uncheck('#adjustreverseRoad')
+    const restored=(await saveReport()).vibration
+    assert.equal(restored.reverseRoad,false)
+    assert.equal(restored.lastCommand.reverseRoad,true)
+    await page.click('#sensorPanel summary')
     const gripStrong=page.locator('#adjuststrongGain'),gripWeak=page.locator('#adjustweakGain')
     assert.equal(await gripStrong.inputValue(),'1');assert.equal(await gripWeak.inputValue(),'1')
     const absCue=await previewEffect('ABS')

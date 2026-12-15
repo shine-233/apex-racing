@@ -928,33 +928,49 @@ function shanghaiSign(){
   })
 }
 
-function facadeRoughness(wet){
-  const random=generator(96351),width=384,height=96
+function facadeRoughness(wet,scale=1){
+  const random=generator(96351),paneWidth=32*scale,width=12*paneWidth,height=96*scale
   const data=new Uint8Array(width*height*4)
+  function coat(index,film){
+    const drop=Math.round(255*film)
+    if(drop<=data[index])return
+    data[index+1]=Math.max(38,data[index+1]*(1-.51*film)/(1-.51*data[index]/255))
+    data[index]=drop
+  }
   for(let pane=0;pane<12;pane++){
     const sheen=107+random()*66
-    for(let column=0;column<32;column++){
+    const left=pane*paneWidth
+    for(let column=0;column<paneWidth;column++){
       const streak=random()*7
       for(let row=0;row<height;row++){
-        const index=4*(row*width+pane*32+column)
-        const seal=column<=1||row<4||row>=height-5
-        const weathering=streak+random()*8+19*Math.exp(-row*0.06)
+        const index=4*(row*width+left+column)
+        const seal=column<2*scale||row<4*scale||row>=height-5*scale
+        const weathering=streak+random()*8+19*Math.exp(-row*.06/scale)
         data[index]=wet?0:255
         data[index+1]=seal?253:(wet?.77:1)*sheen+weathering
         data[index+2]=data[index+3]=255
       }
     }
     if(wet)for(let rivulet=0;rivulet<16;rivulet++){
-      const center=pane*32+3+random()*26,top=8+random()*(height-15),reach=random()**3*62+2
-      const sway=(random()-.5)*1.72,phase=random()*6.28
-      for(let row=Math.floor(top);row>=Math.max(5,top-reach);row--){
-        const ratio=(top-row)/reach,line=center+sway*ratio+Math.sin(row*.31+phase)*.29
-        const radius=.41+.53*ratio**6
-        for(let column=Math.floor(line)-1;column<=Math.ceil(line)+1;column++){
-          if(column<pane*32+2||column>=pane*32+31)continue
-          const index=(row*width+column)*4,film=Math.max(0,1-Math.abs(column-line)/(radius+.58))*(.28+.71*ratio)
-          data[index]=Math.max(data[index],Math.round(255*film))
-          data[index+1]=Math.max(38,data[index+1]*(1-.51*film))
+      const center=left+(3+random()*26)*scale,top=(8+random()*81)*scale,reach=(random()**3*62+2)*scale
+      const sway=(random()-.5)*1.72*scale,phase=random()*6.28
+      for(let row=Math.floor(top);row>=Math.max(5*scale,top-reach);row--){
+        const ratio=(top-row)/reach,line=center+sway*ratio+Math.sin(row*.31/scale+phase)*.29*scale
+        const radius=(.41+.53*ratio**6)*scale+.58
+        for(let column=Math.ceil(line-radius);column<=line+radius;column++){
+          if(column<left+2*scale||column>=left+paneWidth-scale)continue
+          coat((row*width+column)*4,(1-Math.abs(column-line)/radius)*(.28+.71*ratio))
+        }
+      }
+    }
+    if(wet&&scale>1)for(let drop=0;drop<132;drop++){
+      const center=left+(3+random()*27)*scale,level=(6+random()*83)*scale
+      const radius=.57+random()**3*scale*.66,elongation=radius*(1+random()*.66)
+      for(let row=Math.ceil(level-elongation);row<=level+elongation;row++){
+        const rise=(row-level)/elongation
+        for(let column=Math.ceil(center-radius);column<=center+radius;column++){
+          const across=(column-center)/radius,depth=1-rise*rise-across*across
+          if(depth>0)coat((row*width+column)*4,Math.sqrt(depth)*(.71-.17*rise))
         }
       }
     }
@@ -1574,7 +1590,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   const pitCenter=pitPlan?.center,pitHalf=pitPlan?.half
   const terraces=spectatorRows(track,settings.quality)
   const crowds=spectatorMaps.map(terraces.prepare),garageSites=[],structure=new T.MeshLambertMaterial({map:concreteMap})
-  const roughnessMap=facadeRoughness(settings.wet)
+  const glassScale=monza&&settings.wet?(settings.quality>=2?3:settings.quality>.8?2:1):1
+  const roughnessMap=facadeRoughness(settings.wet,glassScale)
   const liveSuite=monza&&settings.quality>.8?{value:null}:null
   const glass=pitWindows(roughnessMap,liveSuite)
   if(settings.wet&&settings.quality>.8){
@@ -1647,11 +1664,11 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     qWorld.setFromAxisAngle(axis,-point.yaw)
     if(rotY||rotZ||rotX)qWorld.multiply(qLocal.setFromEuler(new T.Euler(rotX,rotY,rotZ,'YXZ')))
     matrix.compose(pos,qWorld,scale.set(width,up,depth))
-    if(point.ramp&&(geo===box||geo.type==='PlaneGeometry'||geo.name==='monza-balcony')){
+    if(point.ramp&&(geo===box||geo.type==='PlaneGeometry'||geo.name==='monza-balcony'||geo.userData.grounded)){
       const basis=matrix.elements
       for(let column=0;column<12;column+=4)basis[column+1]+=point.grade*(point.rz*basis[column]-point.rx*basis[column+2])
     }
-    const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher||monza&&geo.userData.broadcastCamera?128:mat===structure||mat===castStone||geo.userData.terraceBanner?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
+    const stride=geo.userData.woodland||geo.userData.seats||geo.userData.crew||geo.userData.bleacher||geo.userData.distant||monza&&geo.userData.broadcastCamera?128:mat===structure||mat===castStone||geo.userData.terraceBanner?256:crowdMaterials.has(mat)?(track.id==='US8'?144:288):mat===glass||mat.userData.district||mat.userData.roof?384:0
     const grandstand=point.terraceGroup??(geo===box?point.grandstand??null:null)
     const tile=grandstand!==null?'stand'+grandstand:stride?Math.floor(worldX/stride)*30000+Math.floor(worldZ/stride):0
     const id=mat.id+'_'+geo.id+'_'+tile+'_'+casts
@@ -4460,7 +4477,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       mesh.setMatrixAt(index,transform)
       mesh.setColorAt(index++,color)
     }
-    mesh.castShadow=casts;mesh.receiveShadow=mat===structure||mat===castStone||mat===glass||mat===roofMetal||crowdMaterials.has(mat)||cityStyles.includes(mat)||!!geo.userData.seats||!!geo.userData.bleacher||!!mat.userData.apron
+    mesh.castShadow=casts;mesh.receiveShadow=mat===structure||mat===castStone||mat===glass||mat===roofMetal||crowdMaterials.has(mat)||cityStyles.includes(mat)||!!geo.userData.seats||!!geo.userData.bleacher||!!geo.userData.distant||!!mat.userData.apron
     const reach=monza&&geo.userData.broadcastCamera?209:geo.userData.drawDistance??(geo.userData.crew?295:crowdMaterials.has(mat)?425:scene.fog.density>0.003?587:1050)
     mesh.computeBoundingSphere()
     geo.userData.bindBanners?.(mesh)
@@ -4472,7 +4489,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       grandstands.get(grandstand).union(mesh.boundingSphere)
     }
     const {center,radius}=mesh.boundingSphere
-    const near=geo.userData.middle?(settings.quality>.8?82:65):geo.userData.seats?reach:geo.userData.crew?76:geo===terraces.terrace?terraces.range:128
+    const near=geo.userData.middle?(settings.quality>.8?82:65):geo.userData.seats?reach:geo.userData.crew?76:geo===terraces.terrace?terraces.range:geo.userData.detailDistance??128
     const middleReach=geo.userData.middle?(radius+(settings.quality>.8?156:123))**2:0
     distantBatches.push({mesh,geo,mat,grandstand,east:center.x,south:center.z,limit:((geo.userData.seats?425:reach)+radius)**2,detail:(radius+near)**2,middleReach,
       fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.length+fine.length,coarse:items.length})
@@ -4587,9 +4604,10 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       const distance=(sim.x-batch.east)**2+(sim.z-batch.south)**2
       batch.mesh.count=distance<batch.fastenerLimit?batch.total:distance<batch.fineLimit?batch.middle:batch.coarse
       batch.mesh.visible=distance<batch.limit&&batch.mesh.count>0
-      if(batch.geo.userData.pitTyre){
+      const distant=batch.geo.userData.pitTyre??batch.geo.userData.distant
+      if(distant){
         if(distance<batch.detail)batch.mesh.geometry=batch.geo
-        else if(distance>batch.detail*1.23)batch.mesh.geometry=batch.geo.userData.pitTyre
+        else if(distance>batch.detail*1.23)batch.mesh.geometry=distant
         continue
       }
       if(batch.geo===terraces.terrace){

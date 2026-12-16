@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,lampGlass,coveredProjector,classicTail,gt40Filler,lampScrews} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicRearGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,lampGlass,coveredProjector,classicTail,gt40Filler,lampScrews} from './coachkit.js'
 
 const body=[
   [-2.034,0.719,0.396,0.501,0.066],[-1.937,0.778,0.45,0.57,0.08],[-1.761,0.83,0.473,0.663,0.067],
@@ -11,7 +11,7 @@ const canopy=[
   [-1.02,0.596,0.645],[-0.874,0.693,0.618],[-0.614,0.868,0.56],[-0.383,0.979,0.518],[-0.206,1.017,0.505],
   [0.06,1.026,0.512],[0.374,1.002,0.523],[0.66,0.957,0.519],[0.951,0.9,0.514],[1.382,0.809,0.53]
 ]
-export const gtfortyProfile={body,floor:0.106,front:0.169,back:0.093,
+export const gtfortyProfile={body,floor:0.106,front:0.169,back:0.093,tailRoll:.013,
   crease:(depth,ratio)=>0.013*hump((ratio-0.743)*13)*hump((depth+1.199)/0.586)
 }
 
@@ -26,7 +26,7 @@ export function gtforty(config){
     scallop:(depth,level)=>-0.037*hump((depth-0.019)/0.728)*hump((level-0.407)*6.218)+0.021*hump((level-0.216)*27),
     fascia:(end,level)=>end<0?0.012*hump((level-0.124)*9)-0.048*hump((level-0.252)*6):-0.026*hump((level-0.382)*5)
   })
-  const {carbon,inlet,lens,grate,grid,trim,line,oval,block,border,duct,outlet,cap,wall,face,mirror,cabin,nose,tail}=kit
+  const {carbon,lens,grate,grid,trim,oval,block,border,outlet,cap,wall,face,mirror,cabin,nose,tail}=kit
   const lampPane=lampGlass(0x7f8b91,.174)
   const ivory=steel(0xf9f5eb,0.138,0.284),gasket=steel(0x0f1012,0.073,0.547),amber=steel(0xec7217,0.403,0.147)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.02,-0.941,black],[-0.941,-0.332,glass],[-0.332,-0.287,black],[-0.287,0.414,paint],[0.414,0.482,black],[0.482,1.303,glass],[1.303,1.382,paint]],depth=>0.241*hump((depth+0.967)*2.445)-0.082*hump((depth-1.24)*2.353),depth=>0.841-0.127*ease((depth-0.562)/0.651),0.048)
@@ -63,9 +63,8 @@ export function gtforty(config){
   }
   const front=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.523+0.074*wave(ratio)),0.142+0.214*ratio+0.015*wave(along)*(2*ratio-1),0.012+push)
   classicGrille(kit,config,front,carbon,31,8,.022)
-  const rear=(along,ratio,push=0)=>face(1,(along*2-1)*0.953,0.298+ratio*0.441,0.011+push)
-  duct(rear,47,13,grate,0.012)
-  trim(black,0.015,along=>rear(along,0.392,0.014),51)
+  const rear=(along,ratio,push=0)=>face(1,(along*2-1)*(.956-.038*(2*ratio-1)**10),.298+ratio*.441+.008*(1-2*ratio)*(2*along-1)**14,.011+push)
+  classicRearGrille(kit,config,rear)
   for(const side of [-1,1]){
     classicLouvers(kit,config,side)
     gt40Filler(kit,side,low)
@@ -91,9 +90,7 @@ export function gtforty(config){
     interior.latch(kit,side,0.145,0.563,0.102)
     grid(ivory,51,6,(along,ratio)=>wall(side,mix(kit.startDoor,kit.endDoor,along),0.161+0.063*ratio,0.006))
     trim(paint,0.004,along=>wall(side,mix(kit.startDoor,kit.endDoor,along),0.175,0.011),41)
-    const scoop=(along,ratio,push=0)=>wall(side,0.462+0.356*along-0.176*ratio,0.302+ratio*0.26+0.043*along,0.012+push)
-    grid(inlet,21,13,scoop);border(paint,0.019,scoop)
-    for(let fin=1;fin<7;fin++)trim(grate,0.004,ratio=>scoop(fin/7,ratio,0.004),12)
+    interior.intake(kit,side)
     shoulderDuct(kit,config,side)
     const lamp=(along,ratio,raise=0)=>cap(side,nose+0.032+ratio*0.424,0.591+along*0.342-0.014*ratio,0.011+raise+0.015*wave(along)*wave(ratio))
     grid(lens,32,36,lamp).name='covered-head-bed';border(gasket,0.007,lamp,32,36)
@@ -128,8 +125,19 @@ export function gtforty(config){
     grid(ivory,29,5,(along,ratio)=>roof(side,mix(-0.281,0.411,along),0.034+ratio*0.248,0.003))
     grid(ivory,34,5,(along,ratio)=>cap(side,mix(1.331,tail-0.077,along),0.024+ratio*0.151,0.004))
     grid(ivory,11,5,(along,ratio)=>wing(0.5+side*(0.011+0.078*ratio),along).map((value,index)=>index===1?value+0.003:value))
-    line(grate,0.018,face(1,side*0.227,0.143,-0.101),face(1,side*0.415,0.308,0.012))
-    block(carbon,face(1,side*0.472,0.171,-0.062),[0.015,0.143,0.218]).rotation.x=-0.286
+    const bracket=(along,rise,offset=0)=>face(1,side*(.473+offset),.115+.172*rise,.006+along*(.047-.032*rise+.012*wave(rise)))
+    for(const edge of [-1,1])grid(grate,7,14,(along,rise)=>bracket(along,rise,.007*edge)).name='ford-tail-bracket'
+    for(const edge of [0,1]){
+      grid(grate,4,14,(along,rise)=>bracket(edge,rise,.007*(2*along-1)))
+      grid(grate,7,4,(along,rise)=>bracket(along,edge,.007*(2*rise-1)))
+    }
+    grid(carbon,6,18,(along,rise)=>bracket(0,rise,.032*(2*along-1)))
+    for(const edge of [-1,1])grid(carbon,3,18,(along,rise)=>{
+      const seat=bracket(0,rise,.032*edge)
+      seat[2]-=.022*along
+      return seat
+    }).name='ford-tail-foot'
+    if(!low)for(const rise of [.149,.831])for(const edge of [-1,1])oval(silver,bracket(0,rise,.019*edge),[.0045,.0045,.003])
     raceRoundel(kit,config,ivory,gasket,side)
   }
   if(low)trim(black,0.008,along=>roof(1,mix(-0.909,-0.57,along),0.043+0.586*along,0.011),26)

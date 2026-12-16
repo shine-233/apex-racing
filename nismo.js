@@ -1,5 +1,5 @@
 import {Vector3} from 'three'
-import {carbonPanels,coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct,coupeWing,wingEndplate} from './coachkit.js'
+import {carbonPanels,coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct,coupeWing,wingEndplate,sideDuct} from './coachkit.js'
 import {nismoDoor,nismoSill} from './panel-layers.js'
 
 const body=[
@@ -15,9 +15,56 @@ const canopy=[
 ]
 const windowUV=(along,ratio)=>[mix(-0.087-0.747*ratio+0.045*ratio**8,0.724+0.559*ratio-0.134*ratio**6,along),mix(0.061,0.942-0.264*along**5,ratio)]
 const cowl=-0.657,divider=1.121
+
+function fenderSlots({paint,low}){
+  const screen=low?null:honeycomb(99,'xz')
+  if(screen)screen.userData.panelFollower=true
+  return (geometry,kit,side,cap)=>{
+    const {position}=geometry.attributes,columns=geometry.userData.gridColumns
+    const rows=position.count/columns,first=low?10:28,span=low?1:3,pitch=low?2:5
+    const inner=low?10:28,outer=low?14:38
+    const slotWidth=low?2:span,slotHeight=low?10:outer-inner
+    const indices=[]
+    for(let row=0;row<rows-1;row++)for(let col=0;col<columns-1;col++){
+      const offset=col-first
+      if(row>=inner&&row<outer&&offset>=0&&offset<4*pitch&&offset%pitch<span)continue
+      const start=6*(row*(columns-1)+col)
+      for(let corner=0;corner<6;corner++)indices.push(geometry.index.array[start+corner])
+    }
+    geometry.setIndex(indices)
+    const across=row=>1-(1-row/(rows-1))**1.625
+    for(let slot=0;slot<4;slot++){
+      const start=first+slot*pitch
+      const surface=(along,ratio,lift)=>{
+        const depth=mix(body[0][0],body.at(-1)[0],(start+span*along)/(columns-1))
+        return cap(side,depth,across(mix(inner,outer,ratio)),lift)
+      }
+      const mouth=(along,ratio,reach)=>{
+        const inset=1-reach,round=(2*along-1)**6*(2*ratio-1)**6
+        const length=.5+(along-.5)*(.853-.16*inset-.176*round)
+        const width=.5+(ratio-.5)*(.924-.132*inset-.083*round)
+        const lift=.004+.019*(1-along)**2*wave(ratio)**.61
+        return surface(length,width,mix(-.024,lift,reach))
+      }
+      const shoulder=(rim,edge,vertical,along,reach)=>{
+        const point=surface(vertical?edge:along,vertical?along:edge,0)
+        return [mix(rim[0],point[0],reach),mix(rim[1],point[1],ease(reach)),mix(rim[2],point[2],reach)]
+      }
+      sideDuct(kit,'nismo-slot-',slotWidth,slotHeight,screen??kit.inlet,mouth,shoulder,()=>kit.carbon,kit.carbon)
+      if(!low){
+        for(const upper of [-1,1])kit.grid(upper>0?paint:kit.carbon,8,slotHeight,(chord,along)=>{
+          const point=mouth(.295*chord,along,1-.12*chord)
+          point[1]+=(.008+.003*upper)*wave(chord)*wave(along)
+          return point
+        }).name='nismo-slot-foil'
+      }
+    }
+  }
+}
+
 export function nismo(config){
   const {paint,glass,black,silver,red,white,low}=config
-  const kit=coachkit(config,{body,front:0.151,back:0.104,floor:0.123,
+  const kit=coachkit(config,{body,front:0.151,back:0.104,floor:0.123,deckVents:fenderSlots(config),
     opening:depth=>low?0:0.868*ease((depth-cowl+0.075)/0.075)*ease((divider-depth+0.081)/0.081),
     glazing:{windowUV,columns:63,rows:23,road:true,sensors:false,color:0x1d3444,opacity:0.373,metalness:0.356,roughness:0.091},
     crease:(depth,ratio)=>0.021*hump((ratio-0.499-0.082*depth)*34)*hump((depth+1.553)/0.732)+0.009*hump((ratio-0.81)*27),
@@ -80,12 +127,6 @@ export function nismo(config){
     grid(inlet,8,21,slash);border(carbon,0.007,slash,8,18)
     grid(silver,7,20,(along,ratio)=>slash(0.623+0.387*along,ratio,0.006+0.006*wave(along)))
     grid(silver,12,4,(along,ratio)=>slash(along,0.943+0.064*ratio,0.013))
-    for(let index=0;index<4;index++){
-      const depth=-1.651+index*0.113
-      const louvre=(along,ratio)=>cap(side,depth+ratio*0.089+0.073*along,0.821+along*(0.152-0.013*index),0.006)
-      grid(inlet,16,5,louvre);border(carbon,0.004,louvre,16,5)
-      grid(carbon,16,4,(along,ratio)=>{const point=louvre(along,ratio*0.167);point[1]+=0.013*ratio*wave(along);return point})
-    }
     const vent=(along,ratio)=>cap(side,-1.744+along*0.293,0.211+0.061*along+ratio*(0.021+0.112*along),0.005)
     grid(inlet,24,9,vent);border(carbon,0.005,vent,18,9)
     trim(grate,0.009,ratio=>vent(0.939,ratio),12)
@@ -146,10 +187,16 @@ export function nismo(config){
       else projector(core,ring,'head')
     }
     const intake=(along,ratio,push=0)=>face(-1,side*(0.683+0.265*along-0.018*ratio),0.169+ratio*(0.232+0.024*along),0.01+push)
-    grid(carbon,26,18,intake);border(black,0.008,intake)
-    for(const level of [0.184,0.408])trim(grate,0.011,along=>intake(along,level,0.011),16)
-    oval(inlet,intake(0.495,0.739,0.011),[0.102,0.038,0.011]).rotation.y=-side*0.319
+    const intakeMouth=roadDuct(kit,mesh,intake,26,18,.022,.043,.051,carbon,black)
+    for(const level of [0.184,0.408]){
+      grid(grate,26,6,(along,reach)=>intakeMouth(along,level+.052*reach,.031+.894*reach))
+      trim(grate,.004,along=>intakeMouth(along,level+.052,.925),26)
+    }
+    const stripe=(along,radius,push=0)=>intake(.5+.449*radius*Math.cos(2*Math.PI*along),.739+.142*radius*Math.sin(2*Math.PI*along),.012+push)
+    grid(inlet,48,6,stripe)
+    trim(carbon,.003,along=>stripe(along,1),48)
     for(let led=0;led<7;led++)oval(white,intake(0.155+0.115*led,0.739,0.024),[0.009,0.008,0.006])
+    if(!low)grid(frontGlass,48,10,(along,radius)=>stripe(along,radius,.025-.004*radius**2))
     trim(grate,0.007,ratio=>lower((side+1)/2,ratio,0.017),17)
     const lip=(along,ratio)=>face(-1,side*along,0.123+0.037*ratio+0.031*(1-ease(along*2.21))+0.129*along**21*ratio,0.055-0.031*ratio)
     grid(carbon,51,7,lip);trim(crimson,0.005,along=>lip(along,0),51)

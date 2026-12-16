@@ -22,6 +22,38 @@ const golfRoof=[
   [-0.994,0.915,0.691],[-0.731,1.107,0.678],[-0.415,1.323,0.641],[-0.213,1.407,0.625],[0.137,1.464,0.622],
   [0.54,1.478,0.619],[1.074,1.464,0.623],[1.544,1.423,0.631],[1.713,1.382,0.634],[1.882,1.182,0.654],[2.023,0.996,0.683]
 ]
+
+function golfMatrix(kit,config,mouth,clear){
+  const {grid,carbon,grate,trim}=kit
+  const {white,silver,low}=config
+  for(let row=0;row<5;row++)for(let column=-8;column<=8;column++){
+    const offset=column+(row%2)*.5
+    if(Math.abs(offset)>8)continue
+    const lamp=row===2?Math.abs(offset)===7:row%2&&[6.5,7.5].includes(Math.abs(offset))
+    if(low&&!lamp)continue
+    const hex=(around,radius,reach)=>{
+      const vertex=6*around,side=Math.floor(vertex),ratio=vertex-side
+      const angle=Math.PI*(2*side+1)/6,next=angle+Math.PI/3
+      const across=.5+(offset+radius*mix(Math.cos(angle),Math.cos(next),ratio)/Math.sqrt(3))/17.5
+      const up=.5+.182*(row-2)+radius*.182*2/3*mix(Math.sin(angle),Math.sin(next),ratio)
+      return mouth(across,up,reach)
+    }
+    if(!low){
+      grid(carbon,12,3,(around,reach)=>hex(around,.842+.045*reach,.061+.621*reach)).name='golf-hex-wall'
+      grid(grate,12,4,(around,radius)=>hex(around,.887+.113*radius,.682+.085*wave(radius))).name='golf-hex-lip'
+    }
+    if(!lamp)continue
+    const light=(around,radius)=>hex(around,.674*radius,.539+.119*(1-radius**2))
+    grid(white,low?34:24,7,light).name='golf-fog-emitter'
+    if(low)continue
+    grid(silver,24,4,(around,reach)=>hex(around,.674+.193*reach,.539+.088*reach)).name='golf-fog-cup'
+    const lens=(around,radius)=>hex(around,.856*radius,.801+.136*(1-radius**2))
+    grid(clear,24,8,lens).name='golf-fog-lens'
+    grid(grate,24,2,(around,reach)=>hex(around,.856,.612+.189*reach))
+    for(const radius of [.28,.57,.806])trim(silver,.00051,around=>light(around,radius),24)
+  }
+}
+
 export function hatch(config){
   const {car,paint,black,glass,silver,red,white,low}=config,mini=car.id===57
   const windowUV=(along,ratio)=>{
@@ -32,7 +64,7 @@ export function hatch(config){
   const interior=roadInterior(config,windowUV,77,24)
   if(mini)interior.glazing.frame=black
   const kit=coachkit(config,{body:mini?miniBody:golfBody,floor:0.134,front:mini?0.196:0.139,back:mini?0.164:0.117,
-    ...interior,
+    ...interior,tailRoll:mini?0:.014,
     crease:(depth,ratio)=>0.009*hump((ratio-0.571-0.209*(depth+1.766))*31)*hump((depth+1.375)/0.49),
     scallop:(depth,level)=>(mini?0.005:0.012)*hump((level-0.832-depth*0.043)*36)-0.027*hump((level-0.401)*6.662)*hump(depth/0.926),
     fascia:(end,level)=>end<0?0.02*hump((level-0.396)*7)-0.033*hump((level-0.271)*7):0.043*hump((level-0.497)*6),
@@ -87,7 +119,17 @@ export function hatch(config){
     }
   }else{
     const grille=(along,ratio,push=0)=>face(-1,(along*2-1)*(0.881+0.029*ratio),0.162+0.052*(2*along-1)**6+0.309*ratio,0.013+push)
-    roadDuct(kit,mesh,grille,61,24,.025,.019,.052,carbon,grate)
+    if(!low)mesh.color.setHex(0x15191e)
+    const mouth=roadDuct(kit,mesh,grille,61,24,.025,.019,.052,carbon,grate)
+    golfMatrix(kit,config,mouth,clear)
+    for(const side of [-1,1]){
+      const wing=(along,up)=>{
+        const amount=.003+.056*along*(1-up)**1.6
+        return grille(.5+side*(.5+amount),up,.025+.009*wave(up)-.017*along)
+      }
+      grid(carbon,9,31,wing).name='golf-air-guide'
+      border(grate,.003,wing,9,31)
+    }
     const strip=(along,ratio,push=0)=>face(-1,(along*2-1)*0.536,0.562+ratio*0.143,0.016+push)
     grid(inlet,44,11,strip);trim(stripe,0.008,along=>strip(along,0.832,0.012),38)
     for(const side of [-1,1])trim(white,0.005,along=>strip(0.5+side*(0.087+0.337*along),0.471,0.009),21)
@@ -198,11 +240,6 @@ export function hatch(config){
       for(const offset of [0.282,0.669]){
         kit.headlamp((angle,radius,push=0)=>head(offset+0.091*radius*Math.cos(2*Math.PI*angle),0.492+0.253*radius*Math.sin(2*Math.PI*angle),0.013+push),white,false,low?0:.017)
         trim(white,0.005,ratio=>head(offset+0.139+0.063*ratio,0.181+0.448*ratio,0.012),12)
-      }
-      for(const [across,level] of [[0.751,0.293],[0.642,0.293],[0.697,0.349],[0.751,0.405],[0.642,0.405]]){
-        const fog=(angle,radius,push=0)=>face(-1,side*(across+0.039*radius*Math.cos(2*Math.PI*angle)),level+0.027*radius*Math.sin(2*Math.PI*angle),0.022+push)
-        grid(grate,18,4,fog);trim(black,0.003,around=>fog(around,1),16)
-        grid(white,18,4,(around,ratio)=>fog(around,0.59*ratio,0.005+0.005*(1-ratio**2)))
       }
       const tail=(along,ratio,push=0)=>face(1,side*(0.216+0.722*along),0.716+0.054*along+ratio*0.126,0.014+push)
       border(black,0.007,tail,29,11)

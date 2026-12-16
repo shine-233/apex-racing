@@ -2,8 +2,9 @@ import * as T from 'three'
 import {texture} from './models.js'
 import {cityFacade,facade,generator,signMap,spectators} from './materials.js'
 import {garageFacade,paddock} from './paddock.js'
-import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,crestOaks,sixthOaks,raineyOaks,tenthOak} from './woodland.js'
+import {woodland,woodlandClearance,parkDensity,innerLoopSite,innerLoopScreen,outerLoopSite,corkscrewOaks,crestOaks,infieldOaks,fifthOaks,sixthOaks,rahalOaks,raineyOaks,tenthOak,eleventhOaks} from './woodland.js'
 import {waterfront} from './waterfront.js'
+import {marinaStart,marinaEnd,flyerEnd} from './harbor-wave.js'
 import {sakhirTower,foroSolSections,monzaTower} from './landmarks.js'
 import {garagePlans,pitSide,pitBounds,hasCatchFence,railInset,concreteWall,glenBootClearance,glenCrown,glenPost} from './surface.js'
 import {montereyCrossings as lagunaSpans} from './monterey-crossings.js'
@@ -593,7 +594,12 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release,monza=f
     if(!monza||!sim.started||!sim.rivals?.length)return 'RACE'
     let ahead=Infinity,behind=Infinity
     for(const rival of sim.rivals){
+      if(rival.finished){
+        ahead=Math.min(ahead,Math.max(0,sim.path.track.length*3-sim.progress))
+        continue
+      }
       const gap=rival.distance-sim.progress
+      if(!Number.isFinite(gap))return 'RACE'
       if(gap>0)ahead=Math.min(ahead,gap)
       else behind=Math.min(behind,-gap)
     }
@@ -602,18 +608,19 @@ function pitBoard(point,side,wall,block,piece,box,structure,quad,release,monza=f
     if(!distance)return '0M'
     return (leading?'+':'-')+distance+'M'
   }
-  let previous='',sample=-1,sampleLap=0
+  let previous='',sample=-1,sampleLap=0,samplePosition
   return sim=>{
     if((sim.x-point.x)**2+(sim.z-point.z)**2>220**2)return
+    const position=sim.settings.race?raceFinishPosition(sim):null
     if(monza&&sim.settings.race){
       const frame=sim.finished?Infinity:sim.started?Math.floor(sim.clock*4):-2
-      if(frame===sample&&sampleLap===sim.lap)return
-      sample=frame;sampleLap=sim.lap
+      if(frame===sample&&sampleLap===sim.lap&&samplePosition===position)return
+      sample=frame;sampleLap=sim.lap;samplePosition=position
     }else sample=-1
     const lap='L'+String(sim.lap).padStart(2,'0')
     const tenths=Math.floor(sim.last*10)
     const last=sim.last>0?sim.lastValid?Math.floor(tenths/600)+':'+(tenths%600/10).toFixed(1).padStart(4,'0'):'VOID':'OUT'
-    const lines=sim.settings.race?[`P${raceFinishPosition(sim)??'–'}`,lap,raceGap(sim)]:['TIME',lap,last]
+    const lines=sim.settings.race?[`P${position??'–'}`,lap,raceGap(sim)]:['TIME',lap,last]
     const key=lines.join('|')
     if(key===previous)return
     previous=key
@@ -875,15 +882,24 @@ function timingPylon(point,edge,block,decal,release,track,second){
     return (leader.finished?'LEFT ':'+')+Math.max(0,Math.ceil(gap))+' m'
   }
   const sectors=sectionTiming(track)
-  let previous=-1,previousStage='',previousLap=0
+  let previous=-1,previousStage='',previousLap=0,previousSession,previousState
+  function displayState(sim,results){
+    if(!sim.settings.race)return results.length&&sim.time<14?2+Number(!!sim.lastValid):Number(!!sim.valid)
+    if(sim.finished)return raceFinishPosition(sim)
+    let state=sim.racePosition
+    for(const [index,rival] of sim.rivals.entries())state=state*3+(!rival.finished?0:Number.isFinite(raceFinishTime(sim,index))?1:2)
+    return state
+  }
   return sim=>{
     const results=sim.settings.race?null:sectors(sim)
     const close=base=>(sim.x-base.x)**2+(sim.z-base.z)**2<=335**2
     if(!close(point)&&!(second&&close(second)))return
     const frame=sim.finished?Infinity:Math.floor(sim.clock*5)
     const stage=sim.finished?'FINISH':sim.settings.race?sim.started?sim.lap===3?'FINAL':'RACE':'GRID':'TIME TRIAL'
-    if(previous===frame&&previousStage===stage&&previousLap===sim.lap)return
+    const state=displayState(sim,results)
+    if(previousSession===sim&&previous===frame&&previousStage===stage&&previousLap===sim.lap&&previousState===state)return
     previous=frame;previousStage=stage;previousLap=sim.lap
+    previousSession=sim;previousState=state
     ctx.textBaseline='middle';ctx.textAlign='center'
     ctx.fillStyle='#101924';ctx.fillRect(0,0,256,768)
     ctx.fillStyle=lemans?'#134479':'#b91f2a';ctx.fillRect(0,0,256,61)
@@ -1543,7 +1559,8 @@ function marinaPromenade(scene,path,offset,wall,block,piece,structure,release,de
   const positions=[],colors=[],indices=[],uv=[],tint=new T.Color()
   for(const side of [-1,1]){
     let previous
-    for(let index=Math.round(3500/step);index<=Math.round(4493/step);index++){
+    const end=Math.round((side>0?flyerEnd:marinaEnd)/step)
+    for(let index=Math.round(marinaStart/step);index<=end;index++){
       const point=get(index),outer=point.width+5.52
       const start=offset(point,wall*side,-.016)
       const section=[[outer,start[1]-point.y],[17,-.35,0x989997],[17.13,-.35,0x434b51],[17.13,-.26,0x676973],
@@ -3511,7 +3528,9 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       trees.plant(row,-1,oak.offset+track.width-row.width,oak)
     }
     clearance.reserveOaks()
-    for(const oak of [...crestOaks(path),...sixthOaks(path)])trees.plant(oak.point,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-oak.point.width,oak)
+    for(const oak of [...crestOaks(path),...sixthOaks(path),...rahalOaks(path),...fifthOaks(path),...infieldOaks(path),...eleventhOaks(path)]){
+      trees.plant(oak.point,Math.sign(oak.offset),Math.abs(oak.offset)+track.width-oak.point.width,oak)
+    }
     clearance.reserveGroves()
     for(const oak of raineyOaks){
       const row=get(Math.round(oak.station/step))
@@ -4138,6 +4157,36 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     mappedTerrace(5034,1,-15.6,13,2,'11A','TURN ELEVEN',20,-420.3,-1,16)
     mappedTerrace(5064,-21.5,-23.9,62.2,5,'11B','TURN ELEVEN',30,-379,-1,42.3)
   }
+  function spaTerraceFront(station,side,number){
+    const corner=sign=>{
+      const site=station+sign*moduleStep*.5,edge=side*(wall+2.466)
+      const first=offset(get(Math.floor(site)),edge,1.718)
+      if(Number.isInteger(site))return first
+      const next=offset(get(Math.ceil(site)),edge,1.718)
+      return first.map((value,index)=>(value+next[index])*.5)
+    }
+    const [east,base,south]=corner(-1),[last,top,end]=corner(1)
+    const span=Math.hypot(last-east,end-south),rx=(south-end)/span,rz=(last-east)/span
+    const point={x:(east+last)*.5,y:(base+top)*.5,z:(south+end)*.5,rx,rz,yaw:Math.atan2(rz,rx),grade:(top-base)/span,
+      ramp:true,bank:0,width:track.width,grandstand:`spa-descent-${number}`}
+    block(point,0,-2.452,0,.302,4.904,span+.032,concrete)
+    block(point,0,-.052,0,.393,.112,span+.021,steel)
+    block(point,-side*.159,-.224,0,.061,.202,span+.016,number===1?0x313e42:0x394852)
+    const across=side*(wall+2.466)
+    const canopy={...point,x:point.x-rx*across,z:point.z-rz*across,y:point.y-1.718,span}
+    if(settings.quality<=.8)return canopy
+    const trim={...point,closeTrim:true}
+    for(let section=0;section<4;section++){
+      const along=(section-1.5)*span/4
+      block(point,-side*.163,-1.892,along,.036,3.052,span/4-.032,section%2?0x90928c:0x888b88)
+      block(point,-side*.184,-1.888,along-span/8,.044,3.071,.037,grey)
+      for(const end of [-1,1])for(const up of [-.573,-1.414,-2.351]){
+        block(trim,-side*.193,up,along+end*(span/8-.173),.045,.064,.068,steel)
+      }
+    }
+    for(const up of [-.777,-1.791])block(point,-side*.208,up,0,.062,.036,span+.019,shadow)
+    return canopy
+  }
   for(const [start,side,modules,number,title,rows] of spectatorZones()){
     if(!Number.isFinite(start))continue
     for(let index=0;index<modules;index++){
@@ -4163,7 +4212,8 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
           y:last.y+.24,bank:0,grade:0,grandstand:'raidillon'}
         details.terrace(podium,side,index,modules,number,title,rows)
       }else{
-        details.terrace(point,side,index,modules,number,title,rows)
+        const cover=francorchamps&&number<=2?spaTerraceFront(station,side,number):null
+        details.terrace(point,side,index,modules,number,title,rows,bay,cover)
         if(monza&&!index&&[6,8,18,21,23,24].includes(number)){
           const edge=2.97+rows*.83
           for(let lead=8;lead<=96;lead+=8){
@@ -4561,7 +4611,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       }
       if(track.id==='MC'&&side<0&&distance>=1540&&distance<=3000)continue
       if(track.id==='AZ'&&side>0&&distance>3950)continue
-      if(track.id==='SG'&&distance>=(side<0?3180:3500)&&distance<=4493)continue
+      if(track.id==='SG'&&distance>=(side<0?3180:marinaStart)&&distance<=(side<0?marinaEnd:flyerEnd+27))continue
       if(track.id==='AE'&&side>0&&distance>=3570&&distance<=4670)continue
       if(track.city){
         if(serial%4===0)district(point,side,straight,distance)
@@ -4621,7 +4671,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     if(geo.userData.terraceSupport)supports.push(mesh)
     if(geo.userData.platformSupport)mesh.name='spa-platform-supports'
     if(grandstand!==null){
-      if(monza)mesh.name=grandstand
+      if(monza||francorchamps&&grandstand.startsWith('spa-descent-'))mesh.name=grandstand
       if(!grandstands.has(grandstand))grandstands.set(grandstand,new T.Sphere())
       grandstands.get(grandstand).union(mesh.boundingSphere)
     }
@@ -4632,8 +4682,34 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
       fineLimit:(radius+229)**2,fastenerLimit:(radius+103)**2,total:index,middle:items.length+fine.length,coarse:items.length})
     scene.add(mesh)
   }
+  function groveFootprints(surface,plants){
+    const points=[],tones=[],triangles=[]
+    for(const [east,south,radius] of plants){
+      const start=points.length/3
+      points.push(east,surface(east,south)+.014,south)
+      tones.push(.013,.019,.016,.59)
+      for(const [ring,scale] of [.22,.61,1].entries())for(let bearing=0;bearing<12;bearing++){
+        const angle=Math.PI*bearing/6,reach=radius*scale
+        const across=east+reach*Math.cos(angle),along=south+reach*Math.sin(angle)
+        points.push(across,surface(across,along)+.014,along)
+        tones.push(.013,.019,.016,ring===0?.34:ring===1?.13:0)
+        const first=start+1+ring*12,here=first+bearing,next=first+(bearing+1)%12
+        if(ring===0)triangles.push(start,next,here)
+        else triangles.push(here-12,next,here,next,here-12,next-12)
+      }
+    }
+    const patch=new T.BufferGeometry()
+    patch.setAttribute('position',new T.Float32BufferAttribute(points,3))
+    patch.setAttribute('color',new T.Float32BufferAttribute(tones,4))
+    patch.setIndex(triangles)
+    const soil=new T.MeshBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
+    const shade=new T.Mesh(patch,soil)
+    shade.name='monza-tower-grove-shade'
+    scene.add(shade)
+  }
   if(laguna||glen||monza||track.id==='BE')scene.userData.fitWoodlandRoots=(groundAt,shadeGrove)=>{
     const shade=new T.Color()
+    const understory=[]
     for(const batch of distantBatches){
       const {geo,mesh}=batch
       const pillars=geo.userData.platformSupport
@@ -4667,10 +4743,13 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         mesh.getMatrixAt(index,matrix)
         const transform=matrix.elements,ground=groundAt(transform[12],transform[14])
         if(!Number.isFinite(ground))continue
-        if(geo.userData.canopyShade&&shadeGrove){
+        const towerGrove=upstream&&settings.quality>.8&&Math.abs(transform[12]-upstream.x)<92&&Math.abs(transform[14]-upstream.z)<92&&
+          (upstream.x-transform[12])*upstream.rx+(upstream.z-transform[14])*upstream.rz>wall+6
+        if((geo.userData.canopyShade||towerGrove)&&shadeGrove){
           mesh.getColorAt(index,shade)
           const span=2*Math.hypot(transform[0],transform[2])*geo.userData.crownRadius
           shadeGrove(transform[12],transform[14],span,transform[5],shade)
+          if(towerGrove)understory.push([transform[12],transform[14],Math.min(3.1,.34*span)])
           canopyShadeCount++
         }
         if(Math.abs(transform[13]-ground)<.00005)continue
@@ -4687,6 +4766,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
         batch.detail=(radius+(geo.userData.detailDistance??128))**2
       }
     }
+    if(understory.length)groveFootprints(groundAt,understory)
     scene.userData.canopyShadeCount=canopyShadeCount
     delete scene.userData.fitWoodlandRoots
   }

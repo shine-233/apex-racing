@@ -80,8 +80,8 @@ async function check(){
     for(const mesh of parent.children){
       const sidePipe=[16,17,20,22].includes(car.id)&&mesh.name.startsWith('outlet-')
       const deck=mesh.name==='coach-deck'||mesh.name==='gt3-deck'
-      const vents=mesh.name.startsWith('gt-louver-')||mesh.name.startsWith('rally-louver-')||mesh.name.startsWith('gt-vent-')||mesh.name.startsWith('prototype-vent-')||mesh.name.startsWith('gt-dive-')
-      const aero=deck||vents||mesh.name.startsWith('gt-side-')||mesh.name.startsWith('diffuser-')||mesh.name.startsWith('rally-mud-')||formula&&(mesh.name.startsWith('formula-')||['front-foil','front-endplate','front-foil-link'].includes(mesh.name))
+      const vents=mesh.name.startsWith('gt-louver-')||mesh.name.startsWith('rally-louver-')||mesh.name.startsWith('gt-vent-')||mesh.name.startsWith('prototype-vent-')||mesh.name.startsWith('gt-dive-')||mesh.name.startsWith('nismo-slot-')||mesh.name.startsWith('side-intake-')||mesh.name.startsWith('quarter-outlet-')||mesh.name==='epnine-splitter'
+      const aero=deck||vents||mesh.name==='urus-fender-trim'||mesh.name.startsWith('gt-side-')||mesh.name.startsWith('diffuser-')||mesh.name.startsWith('rally-mud-')||formula&&(mesh.name.startsWith('formula-')||['front-foil','front-endplate','front-foil-link'].includes(mesh.name))
       if(!aero&&!sidePipe&&!['wheel-liner','wheel-lip','wheel-throat','wheel-back','wheel-fender','wheel-rib','wheel-bolt','sill-tray','sill-flange','sill-bolt'].includes(mesh.name))continue
       const {index,attributes:{position}}=mesh.geometry
       const indices=index?.count??position.count

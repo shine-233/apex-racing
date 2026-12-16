@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,engineBank,marking,honeycomb,roadWindow,lampGlass,lampHousing,tailVane} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,engineBank,marking,honeycomb,roadWindow,lampGlass,lampHousing,tailVane,flankDuct,lightPipe} from './coachkit.js'
 
 const body=[
   [-2.346,0.912,0.588,0.688,0.061],[-2.264,0.943,0.621,0.706,0.072],[-2.041,0.984,0.659,0.758,0.071],
@@ -37,6 +37,7 @@ export function chiron(config){
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,duct,outlet,cap,wall,face,mirror,cabin,nose}=kit
   const clear=steel(0xbcc7cd,0.72,0.162),enamel=steel(0xd80828,0.31,0.227),netting=honeycomb(71)
+  const archFinish=low?carbon:steel(0x677381,.852,.153)
   const pane=low?null:lampGlass(0xe1effa,.13),garnet=low?null:lampGlass(0xba182d,.159)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.242,-1.12,black],[-1.12,-0.355,glass],[-0.355,-0.309,black],[-0.309,0.681,paint],[0.681,1.62,paint]],
     depth=>0.179*hump((depth+1.22)*2.22)-0.081*hump((depth-1.152)*1.941),depth=>0.867-0.054*ease((depth-0.631)/0.719),0.048)
@@ -77,22 +78,34 @@ export function chiron(config){
     trim(black,0.005,along=>roof(side,mix(-1.093,-0.338,along),0.948,0.004),38)
     mirror(side,pillar(side,-0.701,0.973,0.005),[1.036*side,0.862,-0.695],1.101)
     const arc=(along,ratio,push=0)=>{
-      const outer=0.243+0.627*Math.sin(along*1.668),inner=outer-(0.021+0.119*along+0.038*wave(along))
+      const outer=0.243+0.627*Math.sin(along*1.668),inner=outer-(0.033+0.095*along+0.038*wave(along))
       const depth=mix(inner,outer,ratio)
-      return wall(side,depth,0.173+along*0.531+0.022*wave(ratio),0.01+push)
+      return wall(side,depth,0.173+along*0.531,0.012+push)
     }
-    grid(inlet,42,22,arc)
-    if(!low)for(let slot=1;slot<=13;slot++)trim(grate,0.0029,along=>arc(along,slot/14,0.003),22)
-    grid(carbon,43,7,(along,ratio)=>arc(along,0.023+0.19*ratio,0.011+0.022*wave(ratio)))
-    trim(carbon,0.013,along=>arc(along,1,0.014),46)
+    const depth=along=>.009+.013*ease(along/.67)
+    if(low){
+      grid(inlet,42,22,arc)
+      grid(carbon,43,7,(along,ratio)=>arc(along,.023+.19*ratio,.011+.022*wave(ratio)))
+    }else{
+      const intake=(along,ratio,push)=>arc(along,ratio,push<0?push:push*depth(along)/.022)
+      flankDuct(kit,intake,62,18,.022,carbon,false)
+      for(const ratio of [.27,.52,.77]){
+        const rib=(along,around)=>{
+          const angle=around*Math.PI*2,station=.091+.824*along
+          return arc(station,ratio+.019*Math.cos(angle),.004+.005*Math.sin(angle))
+        }
+        grid(grate,46,8,rib).name='chiron-rib'
+      }
+    }
+    trim(archFinish,.011,along=>arc(along,1,depth(along)),56)
     trim(carbon,0.012,along=>wall(side,mix(-0.92,0.243,along),0.173,0.021),39)
-    const lower=arc(1,1,0.014),upper=roof(side,0.373,1,0.006)
+    const lower=arc(1,1,depth(1)),upper=roof(side,0.373,1,0.006)
     const curve=(along,ratio)=>{
       const point=blend(lower,upper,along),bow=wave(along)**0.841
-      point[0]+=side*(0.033*bow+0.005*ratio+0.054*hump((along-0.105)*10));point[1]+=0.098*bow-0.035*ratio*bow;point[2]+=0.127*bow-0.091*ratio*bow
+      point[0]+=side*(0.033*bow+0.005*ratio+0.054*hump((along-0.105)*10)*ease(along/.081));point[1]+=0.098*bow-0.035*ratio*bow;point[2]+=0.127*bow-0.091*ratio*bow
       return point
     }
-    grid(carbon,49,11,curve);trim(carbon,0.014,along=>curve(along,0),47)
+    grid(carbon,49,11,curve);trim(archFinish,.011,along=>curve(along,0),47)
     grid(paint,49,23,(along,ratio)=>{
       const edge=curve(along,0),point=pillar(side,edge[2]+0.398*wave(along),1-along)
       const result=blend(edge,point,ratio)
@@ -103,7 +116,7 @@ export function chiron(config){
       const point=curve(along,1)
       return blend(point,sideglass(1,1-along),ratio)
     })
-    trim(carbon,0.011,along=>roof(side,mix(-0.286,0.373,along),1,0.005),25)
+    trim(archFinish,0.011,along=>roof(side,mix(-0.286,0.373,along),1,0.006),25)
     doorJoints(side,0.201,[[-0.876,-0.891,-0.974,0.003],[0.145,0.462,windowUV(1,1)[0],0.018]])
     const recess=(around,reach)=>wall(side,0.207+Math.cos(around*2*Math.PI)*0.083*reach,0.583+Math.sin(around*2*Math.PI)*0.047*reach,0.005+0.008*reach**2)
     grid(carbon,36,7,recess)
@@ -122,7 +135,7 @@ export function chiron(config){
     }
     grid(lens,59,18,light)
     if(!low){
-      const cover=(along,ratio)=>light(along,ratio,.027+.006*wave(along)*wave(ratio))
+      const cover=(along,ratio)=>light(along,ratio,.03+.006*wave(along)*wave(ratio))
       lampHousing(kit,'chiron-head',76,26,pane,cover,(along,ratio)=>light(along,ratio,-.021),{frame:grate,bead:.0019})
     }
     trim(carbon,0.0038,along=>light(along,1,0.003),49)
@@ -234,7 +247,8 @@ export function chiron(config){
     trim(black,0.004,along=>deckPanel(along,1),41)
     const tailLight=(across,offset=0,push=0)=>face(1,side*across,0.635+0.036*ease((across-0.531)/0.423)+offset,0.062+push)
     trim(carbon,0.031,along=>tailLight(0.926*along),51)
-    trim(red,0.0076,along=>tailLight(0.935*along,0,0.033),58)
+    if(low)trim(red,0.0076,along=>tailLight(0.935*along,0,0.033),58)
+    else lightPipe(grid,red,84,(along,up,reach)=>tailLight(.935*along,.0076*up,.034+.0051*reach),{joined:true})
     if(!low){
       const strip=(along,ratio,push)=>tailLight(.948*along,(ratio-.5)*.041,push)
       lampHousing(kit,'chiron-tail',84,13,garnet,(along,ratio)=>strip(along,ratio,.041+.004*wave(ratio)),(along,ratio)=>strip(along,ratio,-.077),{joined:true,frame:smoky,bead:.0016})
@@ -278,15 +292,36 @@ export function chiron(config){
     const diffuser=(along,ratio,push=0)=>face(1,side*along,mix(0.106,0.364+0.061*along**4,ratio),0.019+0.006*wave(ratio)+push)
     grid(carbon,51,13,diffuser).name='tail-vane-bed'
     trim(grate,0.009,along=>diffuser(along,1),49)
-    const fairing=(along,ratio)=>wall(side,1.772+0.735*along,mix(0.107,0.612+0.059*along,ratio),0.004)
+    const fairing=(along,ratio,push=0)=>{
+      const depth=mix(1.789+.094*ratio**3,2.507,along)
+      const shoulder=.387+.282*ease(along)+.048*wave(along)
+      return wall(side,depth,mix(.107,shoulder,ratio),.004+push)
+    }
     grid(carbon,41,17,fairing)
+    if(!low){
+      const edge=(along,ratio)=>{
+        const point=fairing(along,1,.008*wave(ratio)-.011*ratio)
+        point[1]+=.024*ratio
+        return point
+      }
+      grid(paint,41,8,edge)
+      trim(inlet,.0026,along=>fairing(along,1,.001),41)
+      const vent=(along,ratio,push=0)=>fairing(.187+.111*ratio+.659*along,.468+.431*ratio-.038*wave(along),.004+push)
+      grid(honeycomb(92,'zy'),35,11,vent)
+      border(carbon,.004,vent,35,11)
+      for(const level of [.12,.36,.6,.84]){
+        const blade=(along,reach)=>vent(.016+.968*along,level-.09*reach,.002+.014*reach*wave(along))
+        grid(carbon,35,4,blade)
+        trim(grate,.0021,along=>blade(along,1),35)
+      }
+    }
     const flank=(along,ratio)=>{
       const depth=0.231+0.718*along
       const upper=Math.min(0.622,0.178+0.531*Math.asin(Math.min(1,(depth-0.231)/0.627))/1.668)
       return wall(side,depth,mix(0.107,upper,ratio),0.004)
     }
     grid(carbon,41,17,flank)
-    grid(carbon,42,11,(along,ratio)=>wall(side,1.772+0.735*along,mix(0.133,0.341+0.053*along,ratio),0.005+0.041*wave(along)*wave(ratio)))
+    grid(carbon,42,11,(along,ratio)=>fairing(along,.053+.391*ratio,.002+.036*wave(along)*wave(ratio)))
     for(const across of [0,.329,.725,.963]){
       if(!across&&side<0)continue
       const vane=(along,ratio)=>diffuser(across,.021+.943*ratio-.161*along*(1-ratio)**2,-.012+along*(.084-.034*(1-ratio)**5))

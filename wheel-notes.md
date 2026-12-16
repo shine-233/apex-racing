@@ -188,14 +188,14 @@ MX-5 Club 配 205/45 R17 轮胎和前后 11 英寸盘式制动器，盘径取整
 |---|---|---|---|
 |[BMW M3 Competition](https://www.caranddriver.com/bmw/m3-2022)|275/35 R19|285/30 R20|399、381|
 |[Cadillac CT5-V Blackwing](https://www.caranddriver.com/cadillac/ct5-v-blackwing-2022)|275/35 ZR19|305/30 ZR19|399、371|
-|[Hyundai IONIQ 5 N](https://www.caranddriver.com/hyundai/ioniq-5-n-2025)|275/35 ZR21|275/35 ZR21|399、361|
+|[Hyundai IONIQ 5 N](https://www.hyundai-n.com/en/models/n/ioniq-5-n)|275/35 ZR21|275/35 ZR21|400、360|
 |[Lamborghini Urus](https://www.lamborghini.com/en-en/models/urus/urus)|285/45 ZR21|315/40 ZR21|440、370|
 |[Honda Civic Type R](https://www.caranddriver.com/honda/civic-type-r-2023)|265/30 ZR19|265/30 ZR19|351、305|
 |[Volkswagen Golf GTI 自动挡](https://www.caranddriver.com/volkswagen/golf-gti-2022)|235/35 R19|235/35 R19|340、310|
 |[MINI Cooper S](https://www.caranddriver.com/mini/cooper-hardtop)|215/40 R18|215/40 R18|335、279|
 |[Toyota Corolla 混动轿车](https://www.caranddriver.com/toyota/corolla-2024)|225/40 R18|225/40 R18|274、259|
 
-M3 和 CT5-V 按媒体试车的打孔碳陶瓷制动盘绘制。IONIQ 5 N 使用前后通风盘。Civic、GTI、MINI 和 Corolla 采用前通风盘，后盘按资料中未标注通风的盘式结构绘制为实心盘。表中数据对应特定年份、配置和市场的测试样车，可能与车库设定存在差别。
+M3 和 CT5-V 按媒体试车的打孔碳陶瓷制动盘绘制。IONIQ 5 N 使用前后通风盘，按 Hyundai N 原厂资料配前四活塞、后单活塞卡钳；2024 澳大利亚及同代规格书给出的盘厚为前 34、后 20 mm，热模型已采用。Civic、GTI、MINI 和 Corolla 采用前通风盘，后盘按资料中未标注通风的盘式结构绘制为实心盘。表中数据对应特定年份、配置和市场的测试样车，可能与车库设定存在差别。
 
 下表胎壁标记采用上述各车的试车记录，另有资料的车型附上链接。前后胎不同的车型在等级栏分别列出。Taycan 按厂商资料另加 XL。规格字样按程序绘制，字形、位置和字间距是近似值。专项脚本读取生成胎壁纹理时使用的规格文字，核对扁平比、轮圈直径、速度与负荷等级及配套标记。
 
@@ -219,7 +219,9 @@ RS 6 Avant 对应[奥迪公布的 630 马力 performance 版](https://www.audi.c
 
 根据[马牌对 SportContact 7 的介绍](https://www.continental-tires.com/products/b2c/car/tires/sportcontact-7/)，胎面采用较低空隙率的花纹。程序为此设计了较宽的外肩、分段收窄的横沟和两条细切槽带，左右轮分别向车身外侧保留宽肩。每圈 60 组花纹、四条主沟的宽度和位置均为估算，尚未按真实胎模测量。胎壁负荷和速度等级旁的 XL AO 标记取自上述媒体试车。专项脚本按轮位核对四条主沟的中心位置。
 
-Urus 根据厂商公布的 650 马力车型配置选用 21 英寸 Pirelli P Zero，轮圈前 9.5、后 10.5 英寸，碳陶制动盘前 440 × 40、后 370 × 30 毫米，前十活塞、后单活塞。单活塞后卡钳在内侧加入圆形凸台与两个导向销，尺寸为程序估算。轮圈造型参考[2021 Urus 配置表](https://www.caranddriver.com/lamborghini/urus/specs/2021/lamborghini_urus_lamborghini-urus_2021)的银色五辐 Alcione。
+Urus 根据厂商公布的 650 马力车型配置选用 21 英寸 Pirelli P Zero，轮圈前 9.5、后 10.5 英寸，碳陶制动盘前 440 × 40、后 370 × 30 毫米，前十活塞、后单活塞。单活塞后卡钳在内侧加入圆形凸台与两个导向销，尺寸为程序估算。轮圈造型参考[2021 Urus 配置表](https://www.caranddriver.com/lamborghini/urus/specs/2021/lamborghini_urus_lamborghini-urus_2021)的银色五辐 Alcione，前轮距取 66.7 英寸，后轮距取 67.3 英寸。
+
+Alcione 银色轮圈采用前浅后深的五辐轮面。辐条两边的肩线比中央高 1.6 毫米。轮心复用 Revuelto 的黑底金色盾徽，黄色前卡钳配黑色字样。[原厂照片](https://www.lamborghini.com/sites/it-en/files/DAM/lamborghini/facelift_2019/model_detail/urus/2022/07_11_restyle/over/urus_over_01.jpg)中轮组为深色选装件，无法据此确认银色轮圈的截面及涂装细节。辐面宽度、肩线、螺栓颜色、盾徽比例及卡钳字标均为造型估算。
 
 [P Zero 产品说明](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/p-zero)提到三条宽纵沟和 S 形花纹。Urus 据此设计了每圈 54 组 S 形切槽及沟底宽 9 毫米、沟口宽 15 毫米的三条主沟。专项脚本测量主沟底部两侧的间距。Huayra BC 和 Cayenne Turbo GT 则参考[P Zero Corsa](https://www.pirelli.com/tyres/en-gb/car/catalogue/product/p-zero-corsa)的大胎肩及连续中心肋，使用 40 组肩部切槽及三条深 5.3 毫米的纵沟。
 
@@ -233,9 +235,13 @@ GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.
 
 [保时捷澳洲 659 马力版 Cayenne Turbo GT 的技术说明](https://newsroom.porsche.com/en_AU/2023/products/porsche-cayenne-product-highlights-34078.html)列明 22 英寸轮圈，前 10.5J、后 11.5J，碳陶盘前 441 × 40、后 410 × 32 毫米，黄色卡钳前十后四活塞，前胎 285/40 ZR22 XL、后胎 315/35 ZR22 XL。配胎品牌与轮圈配色参考[首发款](https://newsroom.porsche.com/en/2021/products/porsche-cayenne-turbo-gt-24947.html)的倍耐力 P Zero Corsa 和 Neodyme 色。
 
-[Range Rover Sport SV](https://www.caranddriver.com/land-rover/range-rover-sport-sv) 采用选装碳陶制动盘，前后直径按媒体的 17.3、15.3 英寸取近似值 440、390 毫米。该篇试驾报道提及米其林四季胎。游戏选取[米其林 Pilot Sport All Season 4 规格页](https://www.michelinman.com/auto/tires/michelin-pilot-sport-a-s-4)的两款 Acoustic ROV 轮胎，前 285/40 R23 111Y XL，后 305/35 R23 114Y XL。网页展示图对应 245/40 ZR18，按图估算四条主沟间距、内侧三排横槽、中央斜槽和外侧带圆弧的刀槽。沟深 7 毫米、槽底宽度 10、9.5、8.5、7.5 毫米及每周 72 组均为造型估计。未核实 23 英寸版本胎模的具体差异。
+轮辐参考保时捷[首发款前轮正面照 P21 0403](https://newsroom.porsche.com/.imaging/mte/porsche-templating-theme/teaser_720x406x2/dam/pnr/2021/Products/Cayenne-Turbo-GT/Details/P21_0403_a3_rgb.jpeg/jcr:content/P21_0403_a3_rgb.jpeg)的五组双辐、弯折收口、分段轮缘、彩色盾徽与黑色螺栓。辐条转折、轮心高度和槽深按透视图估计。照片展示黑色卡钳，游戏按澳洲规格使用黄色卡钳、黑色 PORSCHE 字样。`node wheel-check.cjs --suv-wheels` 生成 Urus、Cayenne Turbo GT 和 Sport SV 的右前轮对比图。
+
+[Range Rover Sport SV](https://www.caranddriver.com/land-rover/range-rover-sport-sv-2024) 采用选装碳陶制动盘，前后直径按媒体的 17.3、15.3 英寸取近似值 440、390 毫米，与热模型共用，盘厚按 35、29 毫米估算。[2024 年款规格](https://www.caranddriver.com/land-rover/range-rover-sport-sv/specs/2024/land-rover_range-rover-sport-supercharged-svr_land-rover-range-rover-sport-sv_2024)列出前后轮距 67.5 和 67.8 英寸。游戏选取[米其林 Pilot Sport All Season 4 规格页](https://www.michelinman.com/auto/tires/michelin-pilot-sport-a-s-4)的两款 Acoustic ROV 轮胎，前 285/40 R23 111Y XL，后 305/35 R23 114Y XL。网页展示图对应 245/40 ZR18，按图估算四条主沟间距、内侧三排横槽、中央斜槽和外侧带圆弧的刀槽。沟深 7 毫米、槽底宽度 10、9.5、8.5、7.5 毫米及每周 72 组均为造型估计。未核实 23 英寸版本胎模的具体差异。
 
 [小米 SU7 Ultra](https://www.xiaomiev.com/ultra) 采用赛道套装的 21 英寸 U 形锻造轮圈、倍耐力 P ZERO TROFEO RS 半热熔胎与前六后四活塞制动卡钳。官网说明半热熔胎需另行安装。五组轮辐、深灰色轮圈、黄线和黄色卡钳参考[原厂制动系统展示图](https://s1.xiaomiev.com/activity-outer-assets/0328/images/su7_ultra_20250227/pc/23-1.jpg)。轮辐截面、饰线宽度、前后轮尺寸及制动盘直径沿用程序估算。主沟和切槽与 Taycan 的 Trofeo RS 共享程序轮廓，未取得小米专用版本胎模。
+
+SU7 Ultra 卡钳按展示图增加黄色外桥、六条加强筋和黑色双行 Xiaomi / Akebono 字样；轮心盖配银灰 Xiaomi 字标，螺母为黑色。桥板深度、筋位和字形比例按图估算。
 
 四辆拉力车模型和制动热模型共用 `brakes.js` 的盘径。Impreza WRC 的外观以 2005 年塞浦路斯站 5 号车为参照，轮组为现代铺装复赛配置。[2001 Impreza WRC 铺装版](https://rallycars.com/cars/subaru-impreza-wrx-turbo-competition-version-2001-tarmac-spec-wrc-car/myspecs/)列出 8 × 18 英寸轮圈、前 368 后 310 毫米通风盘，卡钳前六后四活塞。轮胎选用与 GR Yaris 共用的倍耐力 P Zero RA，实际断面宽 225、胎面宽 210、外径 650 毫米。尚未核实 2005 年分站原车的轮组规格。
 
@@ -246,6 +252,8 @@ GR Supra 3.0 参考[米其林 Pilot Super Sport 产品页](https://www.michelin.
 CT5-V 和 Civic 的列值来自对应链接年份的媒体规格。[现代 N 车型资料](https://www.hyundai-n.com/en/models/n/ioniq-5-n.do)列明 IONIQ 5 N 使用 Pirelli P-Zero 275/35R21，[2025 年规格表](https://www.caranddriver.com/hyundai/ioniq-5-n/specs/2025/hyundai_ioniq-5-n_hyundai-ioniq-5-n_2025)给出的前后轮距为 65.6 和 65.8 英寸。
 
 [蔚来 EP9 技术资料](https://www.nio.com/en_US/ep9-experience)列明 320/705 R19 赛道光头胎、13 × 19 英寸碳纤维镶件轮圈和 295/35 R21 展示胎。游戏采用赛道轮组，按开局天气安装干胎或雨胎。前后制动器按 Alcon 六活塞卡钳和 408 × 40、408 × 36 毫米碳陶瓷盘建模。轮距取前 1,860、后 1,825 毫米。轮辐分叉、五件碳纤维嵌片、轮距、雨胎尺寸及排水纹均为估算。
+
+轮圈参照蔚来[美洲赛道实车照](https://cdn-udp-public.eu.nio.com/www-nio/cdn-static/mynio/nextjs/images/ep9/gallery-cota/ep9-cota-gallery-04.jpg)调整了十条金属切削面、银色外圈、深色中锁和中空套筒。套筒外端比轮缘高 10 毫米，属于根据照片估算的尺寸。干胎和雨胎共用圆肩，尺寸字样用深色模压效果。黑色卡钳外桥的 NEXTEV 白字参照[展示车特写](https://cdn-udp-public.eu.nio.com/www-nio/cdn-static/mynio/nextjs/images/ep9/gallery-detail/ep9-detail-gallery-13.jpg)重绘，尚未确认赛道实车是否采用相同字样。
 
 `wheelFitment.js` 中没有指定轮距的车型按车宽减去胎宽估算，封闭轮拱车型另扣除每侧 25 毫米余量。配置的前两项分别表示胎宽和外径，单位为毫米。若第三项为非零值，则第二项表示扁平比百分数，第三项表示以英寸为单位的轮圈直径。第四项可以指定毫米轮距。
 
@@ -295,11 +303,11 @@ Valkyrie、AMG ONE、Senna、Jesko Absolut、Chiron Super Sport、LaFerrari、91
 
 `node wheel-check.cjs --hubs` 在四个轮心的纵向位置（前后各距车身原点 1365 毫米）从车漆网格取轮拱顶部开口，再将每个胎面、胎侧和轮缘顶点旋至最高点，施加相应静态外倾后计算横向内缩及胎冠上方净空。仅代表此模型直行、静态、不变形时的顶部截面，不是实际车辆的全轮拱动态间隙。中锁、气门和轮辐中心没有计入轮缘截面。
 
-当前 918 网格的外轮缘比胎圈座向外突出 7.20 毫米，左右两边测量相同。以下数值以游戏网格为准，单位均为毫米。
+当前 918 网格的外轮缘比胎圈座向外突出 7.20 毫米，左右两边测量相同。前轮眉肩部增加 8 毫米抬升，正上方按曲面衰减至 61%，顶点增高 4.88 毫米。以下数值以游戏网格为准，单位均为毫米。
 
 |车轴|轮心到轮拱顶部外缘的横向距离|轮缘内缩|轮胎内缩|胎冠上方净空|
 |---|---:|---:|---:|---:|
-|前|138.95|17.72|14.36|35.33|
+|前|138.96|17.73|14.37|40.21|
 |后|165.88|7.83|12.20|34.11|
 
 [保时捷 GT3 RS 原厂轮圈 56P 展示图](https://images.cloud.porsche.digital/option/2025/992850/M/56P/0?crop=16%3A9%2Csmart&format=jpg&w=960)是银色轮圈配红色卡钳。模型参考其七组 Y 形分叉、十四条外辐、根部的七个三角形减重孔和中锁盖的 RS 字样，配色仍用车型页的红色轮圈和黄色 PCCB 卡钳。辐条分叉曲线、锁止件高度和开口轮廓为按照片比例估算的程序几何，不代表所有选装轮圈。
@@ -312,7 +320,9 @@ AMG ONE 和 GT3 RS 的 Cup 2 R 另参考[米其林 325/30 ZR21 108Y XL N0 展示
 
 米其林 Pilot 系列胎壁参考上述 Cup 2 和 Pilot Sport 4 S 正侧视图的分区布局。品牌字置于深色橡胶底纹上。Cup 2 和 Cup 2 R 的尺寸与型号分置两侧，品牌字两端设棋盘方格。Pilot Super Sport 和 Pilot Sport 4 S 的型号紧接品牌字。图案和文字均由 Canvas 绘制，未导入厂商图片。标记大小、字形、反差和方位为视觉近似。
 
-[《Car and Driver》测试的 2021 Model S Plaid](https://www.caranddriver.com/reviews/a38413754/2021-tesla-model-s-plaid-by-the-numbers/)选装 21 英寸轮圈，前 265/35 R21、后 295/30 R21。前后通风盘直径分别为 15 和 14.4 英寸，换算为 381 和 365.76 毫米。轮辐采用深灰色双支弯曲截面，制动盘保留完整摩擦面。卡钳外形和活塞凸台为近似表现。两款电动轿车均用车身宽度减去胎宽和两侧各 25 毫米余量估计轮距。
+[《Car and Driver》测试的 2021 Model S Plaid](https://www.caranddriver.com/reviews/a38413754/2021-tesla-model-s-plaid-by-the-numbers/)选装 21 英寸轮圈，前 265/35 R21、后 295/30 R21。原厂维修手册列出标准通风盘前 380 × 32、后 365 × 28 mm；模型已采用原厂直径和新盘厚，媒体测试中的 15 和 14.4 英寸仅作为约值。制动盘保留完整摩擦面。卡钳外形和活塞凸台为近似表现。两款电动轿车均用车身宽度减去胎宽和两侧各 25 毫米余量估计轮距。
+
+[T Sportline 的 2021 年 6 月后 Model S 轮圈指南](https://tsportline.com/blogs/tesla-aftermarket-support/the-tesla-model-s-long-range-plaid-wheel-guide-jun-2021)记载 Arachnid 前 21 × 9.5、后 21 × 10.5 英寸，采用 5 × 120 毫米孔距和对边 21 毫米的 M14 螺母。程序参照[轮圈正视图](https://cdn.shopify.com/s/files/1/1724/5219/files/model-s-21-arachnid.jpg)建立五组分叉、内收轮缘、中心盖及轮心字标。该图配倍耐力轮胎，胎肩转折和红点另参考[试车前轮近景](https://hips.hearstapps.com/hmg-prod/images/2021-tesla-model-s-plaid-124-1638811403.jpg)的米其林轮胎。辐面坡度、轮心盖深度、T1 前后胎冠宽度、外肩台阶与护圈厚度为程序估算，不是原厂断面数据。
 
 MX-5 的 205/45 R17 84W 胎纹参照[普利司通 Potenza S001](https://tires.bridgestone.com/en-us/tires/automotive/potenza/s001)的[正视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-90-full-web-global-consumer?wid=750&fmt=jpg)与[斜视图](https://s7d1.scene7.com/is/image/bridgestone/bridgestone-potenza-s001-60-full-web-global-consumer?wid=750&fmt=jpg)。四道主沟由内向外的沟底宽度取 3、8、8 和 7 毫米。每圈两侧胎肩各 60 条切槽，两条胎肋各有 30 条弧形槽，内侧胎肋另有短细槽。照片未标明轮胎规格，沟宽、沟深、槽数和位置按比例估计。
 
@@ -434,9 +444,25 @@ MX-5 选用马自达美国站的 [Club 原装轮圈](https://www.mazdausa.com/co
 
 Chiron 的卡钳外面采用深灰色弧形铸件和浅色 BUGATTI 字样，参考原厂风洞照片。字面与卡钳共享一次绘制，几何间距取 0.22 毫米。[2022 Super Sport 试车规格](https://www.caranddriver.com/reviews/a39979902/2022-bugatti-chiron-super-sport-by-the-numbers/)给出前后 16.5 和 15.7 英寸通风钻孔碳陶盘。按[普通 Chiron 数据](https://www.supercars.net/blog/2016-bugatti-chiron/)取前 420 × 44、后 400 × 33 毫米制动盘。普通款与 [300+](https://www.supercars.net/blog/bugatti-chiron-super-sport/)均列出前八后六活塞。盘厚与活塞数沿用同系资料估计，尚未找到该参数对应普通 Super Sport 的原厂数据。
 
-`node wheel-check.cjs --alloy-gl` 用 WebGL 渲染 AMG ONE、Jesko Absolut、Chiron Super Sport、918 Spyder、Huayra BC、911 GT3 RS、Revuelto、MX-5、M3 Competition、Taycan Turbo GT、Civic Type R、Golf GTI、MINI Cooper S 和 Fit Sport 前后轮圈，检查湿润、污泥和碰撞共同引起的像素变化。另测量 Jesko 橙色轮心和前后轮可见面积差异。
+Sport SV 按路虎提供的[车身侧视图](https://hips.hearstapps.com/hmg-prod/images/2024-land-rover-range-rover-sport-sv-115-65ce301017b4b.jpg)、[轮心近照](https://hips.hearstapps.com/hmg-prod/images/2024-land-rover-range-rover-sport-sv-128-65ce303aba8fb.jpg)和[前轮照片](https://hips.hearstapps.com/hmg-prod/images/2024-land-rover-range-rover-sport-sv-126-65ce303a72f32.jpg)选择 23 英寸碳纤维选装轮。五组双辐与轮缘、轮心使用同一套程序编织纹，前后使用黄色卡钳和简化 SV 标识。后卡钳字样、胎圈宽度、双辐转折及织物密度为估算。前后外胎肩分别内收 27 和 25 毫米，72 处横槽沿胎肩延伸，最大切深暂取 5.3 毫米。
+
+`node wheel-check.cjs --suv-wheels` 在同一组灯光下分别渲染右前轮、轮心近照和拆轮后的卡钳。Urus 采用五道加强筋，Cayenne 采用两端带斜角的桥架，Sport SV 带侧肩加强块。加强筋的尺寸和布置、轮心背面的五瓣底座均为造型估算。
+
+CT5-V Blackwing 按 [2022 年款实车前轮](https://hips.hearstapps.com/hmg-prod/images/2022-cadillac-ct5-v-blackwing-22-1628524499.jpg)设计五组双辐，每条主辐向外延伸一条细支撑。中心盖带四色盾徽，卡钳取红色。Corolla 选用 [2024 年 Nightshade 轮圈](https://hips.hearstapps.com/hmg-prod/images/2024-toyota-corolla-nightshade-wheel-101-64591f78357eb.jpg)的古铜色双辐与三椭圆轮心，沿用车库混动轿车的 18 英寸轮胎。上述轮圈的实际颜色受拍摄光线影响，辐面坡度、轮心高度、徽章比例由实拍估算。`node wheel-check.cjs --sedan-wheels` 生成 CT5-V Blackwing、RS 6 Avant 和 Corolla 的右前轮、轮心与卡钳对比图。
+
+RS 6 Avant performance 参考 [2026 同代前轮实拍](https://hips.hearstapps.com/hmg-prod/images/2026-audi-rs6-avant-performance-137-692f1dca8e0b3.jpg)、[中心盖与螺栓特写](https://hips.hearstapps.com/hmg-prod/images/2026-audi-rs6-avant-performance-140-692f1dcba48d0.jpg)与[前卡钳特写](https://hips.hearstapps.com/hmg-prod/images/2026-audi-rs6-avant-performance-141-692f1dcbd73a3.jpg)。五组主辐在约 180 毫米半径处分叉，近景和远景沿用相同的 Y 形轮廓。黑色螺栓盖、四环轮心、带圆弧凸肩的红色前卡钳和白色字样均由程序绘制，尺寸和轮廓按实拍估算。轮辐计数在 220 毫米半径上取样，后卡钳没有套用前卡钳的字样。
+
+`node wheel-check.cjs --alloy-gl` 用 WebGL 渲染 AMG ONE、Jesko Absolut、Chiron Super Sport、918 Spyder、Huayra BC、911 GT3 RS、Revuelto、MX-5、M3 Competition、RS 6 Avant performance、CT5-V Blackwing、SU7 Ultra、Taycan Turbo GT、Model S Plaid、EP9、IONIQ 5 N、Urus、Cayenne Turbo GT、Sport SV、Civic Type R、Golf GTI、MINI Cooper S、Fit Sport 和 Corolla 前后轮圈，检查湿润、污泥和碰撞共同引起的像素变化。另测量 Jesko 橙色轮心和前后轮可见面积差异。
 
 `node wheel-check.cjs --electric-wheels` 输出 `wheel-electric-wheels.png`，对比 Taycan Turbo GT 等六款电动车和三款小型燃油车的右前轮。采用游戏轮组，使用独立摄影棚灯光。
+
+`node wheel-check.cjs --electric-tyres` 输出 `wheel-electric-tyres.png`，对比 Taycan Turbo GT、Model S Plaid 和 IONIQ 5 N 的右前轮、胎冠与外胎肩。
+
+Model S Plaid 的 T1 近景外胎肩围绕一圈生成 64 条台阶横槽，每条槽的截面与绘制纹路共用相位，按 4.8 毫米最大深度估算。内肩和中央横纹沿用程序凹凸贴图。`node wheel-check.cjs --road-channels` 测量横槽数量、深度、前后胎肩轮廓及胎圈座宽度。
+
+IONIQ 5 N 轮组参考 [Car and Driver 试车图集](https://www.caranddriver.com/photos/g60608141/2025-hyundai-ioniq-5-n-test-gallery/)的[前轮](https://hips.hearstapps.com/hmg-prod/images/2025-hyundai-ioniq-5-n-116-663249f54f5d6.jpg)和[后轮](https://hips.hearstapps.com/hmg-prod/images/2025-hyundai-ioniq-5-n-121-663249f72b9fb.jpg)。五组双辐向轮缘再次分叉，窄银边和分段轮缘饰面为几何切面。辐条截面、分叉长度、轮心字形和饰边宽度按照片估算。
+
+红色前卡钳采用白色 N 字外桥，轮心和卡钳共用手绘矢量轮廓。P ZERO PZ4 ELECT 的外胎肩沿每圈 32 处长槽、32 处短槽实际切入表面，最大切深按 5.1 和 3.5 毫米估算。长槽和短槽对齐同一套程序胎纹，后者宽度取前者的 53%。内侧和中部横纹保留凹凸贴图。`node wheel-check.cjs --road-channels` 在长槽、短槽及出口三个位置测量数量、深度和周向接缝。
 
 `node wheel-check.cjs --performance-wheels` 以统一的独立摄影棚灯光渲染 911 GT3 RS、911 GT3 Touring、911 GT3 PDK、AMG ONE、Jesko Absolut、LaFerrari、Huayra BC、GT-R Nismo 与 SU7 Ultra 的右前轮，输出 `wheel-performance-wheels.png`。该预览复用游戏轮组，不代表赛道内环境光。
 

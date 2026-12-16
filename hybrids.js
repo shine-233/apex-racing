@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,marking,ovalMirror,honeycomb,roadWindow,roadHandle,lampGlass,lampHousing,roadDuct,tailVane} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,liftingWing,marking,ovalMirror,honeycomb,roadWindow,roadHandle,lampGlass,lampHousing,roadDuct,tailVane,smokedPane,lightPipe,panelOutlets} from './coachkit.js'
 
 const ferrariBody=[
   [-2.342,0.849,0.383,0.501,0.061],[-2.22,0.894,0.465,0.562,0.065],[-1.966,0.946,0.541,0.702,0.072],
@@ -20,7 +20,7 @@ const ferrariRoof=[
 ]
 const porscheRoof=[
   [-1.186,0.693,0.676],[-0.939,0.842,0.642],[-0.582,1.023,0.609],[-0.362,1.113,0.581],[-0.172,1.153,0.559],
-  [0.073,1.167,0.555],[0.332,1.143,0.563],[0.544,1.118,0.568],[0.68,1.018,0.573],[0.768,0.841,0.596],[0.809,0.792,0.618]
+  [0.073,1.16635,0.555],[0.332,1.143,0.563],[0.544,1.118,0.568],[0.68,1.018,0.573],[0.768,0.841,0.596],[0.809,0.792,0.618]
 ]
 function spyderBumper(point,depth,ratio){
   if(depth<1.778)return point
@@ -29,6 +29,32 @@ function spyderBumper(point,depth,ratio){
   point[1]+=0.029*taper**2*ratio**4
   point[2]-=0.092*taper**2
   return point
+}
+
+function spyderOutlets(paint,low){
+  return (panel,profile,kit)=>{
+    const {face,grid,trim,grate,inlet}=kit
+    const screen=low?inlet:honeycomb(103)
+    screen.userData.panelFollower=true
+    const holes=[-1,1].map(side=>{
+      const shape=(along,up)=>{
+        const span=2*along-1
+        const width=.157-.062*(1-up)**3-.012*up**8
+        const bottom=.38+.049*span**2
+        return face(1,side*.778+width*span,mix(bottom,.561+.012*side*span,up),.006)
+      }
+      const surround=(along,reach)=>{
+        const point=shape(.024+.952*along,1)
+        point[1]-=.029*reach
+        point[2]+=.004+.008*wave(reach)
+        return point
+      }
+      grid(grate,30,6,surround).name='spyder-outlet-frame'
+      trim(grate,.002,along=>surround(along,1),30)
+      return {shape,axis:2,depth:.063,bounds:side>0?[.776,.993,.306,.736]:[.007,.224,.306,.736]}
+    })
+    panelOutlets(kit,panel,profile,holes,paint,screen,low)
+  }
 }
 export function hybrid(config){
   const {car,paint,black,glass,silver,red,white,low}=config,spider=car.id===29
@@ -45,7 +71,7 @@ export function hybrid(config){
       const engine=spider?0:0.498*ease((1.689-depth)/0.088)
       return mix(reach(depth),engine,ease((depth-rearWall)/0.082))*ease((depth-cowl+0.064)/0.064)
     },
-    glazing:{windowUV,columns:57,rows:24,road:true,engineCover:!spider,sensors:false,color:spider?0x1b3343:0x182c3c,opacity:spider?0.372:0.414,metalness:0.354,roughness:0.094},
+    glazing:{windowUV,columns:57,rows:24,road:true,tinted:true,engineCover:!spider,sensors:false,color:spider?0x1b3343:0x182c3c,opacity:spider?0.372:0.414,metalness:0.354,roughness:0.094},
     crease:(depth,ratio)=>{
       const rear=-0.019*hump((ratio-0.509)*10)*hump((depth-1.159)/0.784)
       if(spider)return 0.016*hump((ratio-0.322-0.187*(depth+2.133))*25)*hump((depth+1.578)/0.668)+rear
@@ -62,7 +88,8 @@ export function hybrid(config){
       const plate=0.048*hump((level-0.448)*9)*ease((0.513-ratio)/0.164)
       return -valley-plate-0.057*hump((level-0.731)*14)+0.023*hump((level-0.616)*23)
     },
-    bumperShape:spider?spyderBumper:undefined
+    bumperShape:spider?spyderBumper:undefined,
+    rearOutlets:spider?spyderOutlets(paint,low):undefined
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,cap,wall,face,cabin,tail}=kit
   const pane=low?null:lampGlass(0xd8efff,.127)
@@ -113,12 +140,17 @@ export function hybrid(config){
   const radiator=low?inlet:honeycomb(spider?71:59)
   for(const side of [-1,1]){
     const sideglass=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.011:0)
-    grid(glass,57,24,sideglass);border(black,0.01,sideglass,48,22)
+    smokedPane(grid(glass,57,24,sideglass),low,true);border(black,0.01,sideglass,48,22)
     trim(spider?paint:carbon,0.019,along=>roof(side,mix(-1.091,spider?0.521:0.599,along),0.992,0.002),47)
     trim(black,0.005,along=>roof(side,mix(-1.069,-0.311,along),0.942,0.004),36)
     if(!low&&spider){
       for(const depth of [-0.251,0.392])trim(black,0.003,across=>roof(side,depth,across,0.002),28)
-      trim(black,0.0025,along=>roof(side,-0.251+0.643*along,0.004,0.002),22)
+      const joint=(along,ratio)=>{
+        const depth=mix(-.251,.392,along)
+        const rise=.00022+.00021*wave(ratio)**2-.0014*ratio**9
+        return roof(side,depth,.0046*ratio/at(porscheRoof,depth,2),rise)
+      }
+      grid(black,60,8,joint).name='spyder-roof-seal'
     }
     if(!low&&!spider){
       trim(black,0.003,along=>roof(side,-0.316+0.767*along,0.469+0.042*wave(along),0.002),28)
@@ -200,7 +232,7 @@ export function hybrid(config){
       const nacelle=(along,ratio,lift=0)=>{
         const depth=mix(0.543,1.886,along),height=mix(1.097,0.858,ease(along*1.035))
         const point=cap(side,depth,0.174+ratio*(0.539-0.087*along),0.002)
-        point[1]=mix(point[1],height,wave(ratio)**0.576)+lift;return point
+        point[1]=mix(point[1],Math.max(height,point[1]+.008),wave(ratio)**0.576)+lift;return point
       }
       const portUV=(around,ratio)=>[0.398+0.093*ratio*Math.sin(2*Math.PI*around),0.487+0.239*ratio*Math.cos(2*Math.PI*around)]
       if(low)grid(carbon,52,31,nacelle)
@@ -243,12 +275,29 @@ export function hybrid(config){
         const span=0.239-0.071*(2*along-1)**10
         return nacelle(0.483+0.409*along,0.487+span*(2*ratio-1),0.011+0.031*wave(ratio)*(1-0.887*along**5))
       }
-      grid(grate,36,16,manifold);border(carbon,0.009,manifold,29,13)
+      const shield=grid(grate,36,16,manifold)
+      if(!low){
+        const shape=(along,up)=>manifold(.137+.748*along,.186+.628*up-.047*(2*up-1)**5*(2*along-1)**6)
+        panelOutlets(kit,shield,manifold,[{shape,axis:1,depth:.015,bounds:[.077,.949,.116,.884]}],grate,deckMesh,false)
+      }
+      border(carbon,0.009,manifold,29,13)
       const plenum=(along,ratio,lift=0)=>cap(side,1.075+0.705*along,0.192*ratio,0.041+0.082*wave(along)**0.691*(1-0.37*ratio**2)+lift)
-      grid(silver,39,16,plenum)
+      if(low)grid(silver,39,16,plenum)
+      else{
+        const slotted=grid(silver,56,36,plenum)
+        slotted.name='spyder-plenum'
+        const holes=[.191,.504,.817].map(rib=>({
+          axis:1,depth:.026,bounds:[.112,.892,rib-.136,rib+.136],
+          shape:(along,up)=>{
+            const across=up*2-1,round=across**6*(2*along-1)**7
+            return plenum(.152+.696*along-.022*round,rib+across*(.09-.014*(2*along-1)**8),.002)
+          }
+        }))
+        panelOutlets(kit,slotted,plenum,holes,silver,deckMesh,false)
+      }
       for(const edge of [0,1])grid(carbon,16,3,(along,ratio)=>plenum(edge,along,-0.044*ratio))
       grid(grate,36,8,(along,ratio)=>plenum(along,1,-0.117*ratio))
-      for(const rib of [0.191,0.504,0.817]){
+      if(low)for(const rib of [0.191,0.504,0.817]){
         const opening=(along,ratio,lift=0)=>plenum(0.163+0.681*along,rib+0.103*(2*ratio-1)*wave(along)**0.233,0.004+lift)
         grid(inlet,32,4,opening)
         trim(alloy,0.004,along=>opening(along,0,0.002),27)
@@ -394,11 +443,12 @@ function ferrariTail({low,paint,red,silver,black},{face,wall,grid,trim,oval,carb
     grid(black,64,9,(around,ratio)=>ring(around,1.116*ratio));trim(carbon,0.009,around=>ring(around,1.102),53)
     grid(ruby,72,12,(around,ratio)=>ring(around,ratio,0.008+0.017*wave(ratio)))
     if(!low){
-      const cover=(around,ratio)=>ring(around,ratio*1.024,.031+.017*(1-ratio**2))
+      const cover=(around,ratio)=>ring(around,ratio*1.024,.032+.018*(1-ratio**2))
       const seat=(around,ratio)=>face(1,side*(.803+.099*ratio*Math.cos(2*Math.PI*around)),.677+.094*ratio*Math.sin(2*Math.PI*around),-.013)
       lampHousing({grid,trim,carbon},'laferrari-tail',86,24,garnet,cover,seat,{frame:grate,bead:.002,round:true})
     }
-    trim(red,0.012,around=>ring(around,0.849,0.023),57)
+    if(low)trim(red,.012,around=>ring(around,.849,.023),57)
+    else lightPipe(grid,red,96,(around,radial,reach)=>ring(around,.849+.114*radial,.024+.008*reach),{loop:true})
     trim(alloy,0.006,around=>ring(around,0.531,0.027),49)
     grid(lens,54,9,(around,ratio)=>ring(around,0.498*ratio,0.028+0.009*(1-ratio**2)))
     trim(silver,0.0024,around=>ring(around,0.397,0.036),39)
@@ -420,7 +470,7 @@ function ferrariTail({low,paint,red,silver,black},{face,wall,grid,trim,oval,carb
 
 function spyderTail({low,red,silver,black,paint},{face,wall,grid,trim,oval,carbon,inlet,lens,grate,border},ruby){
   const garnet=low?null:lampGlass(0xb41324,.161)
-  const mesh=honeycomb(84),smoke=steel(0x470611,0.344,0.207)
+  const smoke=steel(0x470611,0.344,0.207)
   const deck=(along,ratio)=>face(1,(along-0.5)*1.94,0.642+0.147*ratio+0.007*wave(along),0.006)
   grid(carbon,65,15,deck)
   const skirt=(along,ratio,push=0)=>{
@@ -440,6 +490,13 @@ function spyderTail({low,red,silver,black,paint},{face,wall,grid,trim,oval,carbo
   const light=(along,ratio,push=0)=>face(1,(along-0.5)*(0.297+0.048*ratio),0.212+ratio*0.043+0.009*(2*along-1)**6,0.057+push)
   grid(lens,26,7,light);border(carbon,0.006,light)
   trim(silver,0.007,along=>light(0.045+0.91*along,0.518,0.005),24)
+  if(!low){
+    for(let cell=0;cell<18;cell++)grid(silver,6,4,(along,up)=>light(.058+.0492*(cell+.863*along),.275+.467*up,.011+.002*wave(along)))
+    const camera=(around,radius,depth=0)=>face(1,.024*radius*Math.cos(around*2*Math.PI),.168+.021*radius*Math.sin(around*2*Math.PI),.073+depth)
+    grid(grate,32,5,(around,reach)=>camera(around,1-.28*reach,-.066*(1-reach)))
+    grid(lens,32,6,(around,radius)=>camera(around,.72*radius,.003*(1-radius**2)))
+    trim(silver,.002,around=>camera(around,.72),32)
+  }
   for(const side of [-1,1]){
     const lamp=(along,ratio,push=0)=>{
       const across=0.478+0.483*along+0.068*(1-ratio)**3*(1-along)**3-0.016*along**4*ratio**3
@@ -453,20 +510,24 @@ function spyderTail({low,red,silver,black,paint},{face,wall,grid,trim,oval,carbo
     const inner=(along,ratio)=>lamp(0.096+0.851*along,0.211+0.61*ratio,0.012)
     grid(lens,31,11,inner)
     border(ruby,0.012,inner,31,12)
-    border(red,0.0047,(along,ratio)=>lamp(0.082+0.855*along,0.182+0.653*ratio,0.023),29,8)
+    const outline=(around,radial,reach)=>{
+      const angle=2*Math.PI*around,side=Math.cos(angle),rise=Math.sin(angle)
+      const scale=(side**10+rise**10)**-.1
+      const across=.5095+side*scale*(.4275+.01*radial)
+      const height=.5085+rise*scale*(.3265+.046*radial)
+      return lamp(across,height,.023+.0035*reach)
+    }
+    if(low)trim(red,.005,around=>outline(around,0,0),96)
+    else lightPipe(grid,red,120,outline,{loop:true})
     trim(grate,0.012,along=>lamp(0.183+0.671*along,0.529,0.014),29)
     trim(silver,0.004,along=>lamp(0.239+0.555*along,0.536,0.025),21)
     if(!low)for(let led=0;led<11;led++){
       const station=0.245+0.052*led
       grid(silver,4,3,(along,ratio)=>lamp(station+0.037*along,0.513+0.084*ratio,0.027))
     }
-    const vent=(along,ratio,push=0)=>{
-      const across=0.786+0.167*(2*along-1)*(1-0.322*(1-ratio)**4)
-      return face(1,side*across,mix(0.387+0.038*(2*along-1)**2,0.555+0.028*along,ratio),0.012+push)
-    }
-    grid(low?inlet:mesh,32,16,vent);border(carbon,0.006,vent,27,12)
-    grid(ruby,29,6,(along,ratio)=>vent(0.111+0.882*along,0.872+0.128*ratio,0.017))
-    trim(red,0.004,along=>vent(0.146+0.78*along,0.938,0.021),24)
+    const reflector=(along,up)=>face(1,side*(.665+.233*along),.536+.019*along+.015*up,.029)
+    grid(ruby,29,6,reflector)
+    trim(red,.004,along=>reflector(.027+.946*along,.56),24)
     for(const position of [.343,.469]){
       const vane=(along,ratio)=>outlet(.5+side*(position+.031*along),.022+(.896+.052*along)*ratio,-.013+along*(.056+.056*(1-ratio)**2))
       tailVane({grid,carbon,grate},vane,.011)

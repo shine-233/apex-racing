@@ -2,7 +2,7 @@ const assert=require('node:assert/strict')
 const {build}=require('esbuild')
 const {chromium}=require('playwright-core')
 
-async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headlights,grazingLamps,roofPixels,restore,showroom}){
+async function exercise({fleet,byte,edge,edgeCar,surface,probeCost,finish,barrier,headlights,grazingLamps,roofPixels,restore,showroom}){
   const {THREE,cars,tracks,route,racetrack,vehicle,dispose,deformation,rainReflections,paintProbe,roadWater}=window.modules
   const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true})
   function useByteTargets(){
@@ -285,42 +285,112 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     return result
   }
   if(grazingLamps){
-    const keys=['frontAngle','rearAngle','frontBlock','rearBlock','frontRange','rearRange','roofBlock','roofRange','faceMip','obliqueMip','stripMip','stripContrast','uprightContrast','outerRotor','innerRotor']
+    const keys=['frontAngle','rearAngle','frontBlock','rearBlock','frontRange','rearRange','roofBlock','roofRange','faceMip','obliqueMip','stripMip','stripContrast','uprightContrast','outerRotor','innerRotor','leadingSpoke','trailingSpoke','barrelWall','flange','enamel','outboardCasting','inboardCasting','castingEdge','castingGlow','castingDust']
     const columns=12
     const target=new THREE.WebGLRenderTarget(columns,keys.length,{depthBuffer:false})
     const scene=new THREE.Scene(),model=vehicle(cars.find(car=>car.id===27),'#303030',false)
-    const {rimAtlas}=window.modules.reflectionHulls([model]).uniforms
+    const {rimAtlas,vehicleHulls}=window.modules.reflectionHulls([model]).uniforms
     const atlas=rimAtlas.value.image
     for(let row=224;row<256;row++)for(let column=0;column<96;column++){
       atlas.data[2*(row*atlas.width+column)+1]=Math.floor(column/16)%2===0?0:255
       atlas.data[2*(row*atlas.width+column+96)+1]=Math.floor(row/8)%2===0?0:255
     }
     const geometry=new Uint8Array(1024*256*2)
+    for(let row=16;row<96;row++)for(let column=0;column<1024;column++){
+      const offset=2*(row*1024+column)+1
+      geometry[offset]=atlas.data[offset]
+    }
     for(let tile=0;tile<4;tile++){
       geometry.set([148,133,171,127,tile%2===0?198:173,137,tile%2===0?187:162],512*tile)
+      if(tile%2)geometry.set([120,58,165],512*tile+7)
+      if(tile%2)for(let row=0;row<80;row++)for(let column=0;column<160;column++){
+        const index=2*((row+16)*1024+256*tile+48+column)+1
+        geometry[index]=row>=40&&row<60?255:0
+        geometry[index+128*2048]=row>=18&&row<38?255:0
+      }
       for(let row=108;row<148;row++)for(let column=128;column<184;column++)geometry[2*(row*1024+256*tile+column)]=255
     }
     const blank=new THREE.DataTexture(geometry,1024,256,THREE.RGFormat)
     blank.needsUpdate=true
     const material=new THREE.ShaderMaterial({
-      uniforms:{rimAtlas:{value:blank},chiron:rimAtlas,projection:{value:camera.projectionMatrix}},
+      uniforms:{rimAtlas:{value:blank},chiron:rimAtlas,projection:{value:camera.projectionMatrix},casting:{value:-vehicleHulls.value[0].low.w}},
       vertexShader:'void main(){gl_Position=vec4(position,1.);}',
       fragmentShader:`
         #define VEHICLE_COUNT 1
         const vec2 pixelSize=vec2(1./1920.,1./1080.);
         uniform mat4 projection;
         uniform sampler2D chiron;
+        uniform float casting;
         ${window.modules.hullIntersection.replace('uniform VehicleHull vehicleHulls','VehicleHull vehicleHulls')}
         void main(){
           int column=int(gl_FragCoord.x),row=int(gl_FragCoord.y);
+          if(row==24){
+            float side=column<6?-1.:1.;
+            float dust=column%6<2?0.:7.;
+            float heat=column%6<4?204.:204.+256.*198.+65536.*211.;
+            float tread=column%2==0?.14:31.*2048.+26.;
+            vec3 point=vec3(side*.14,0.,.17);
+            vec3 shade=wheelFinish(point,vec3(-side,0.,0.),vec4(1.,0.,0.,.14),.34,126.*131072.+512.*dust,.254,2097128.,8390656.,5.,heat,tread,false,side,2.,vec2(side>0.?2.:0.,0.));
+            gl_FragColor=vec4(vec3((shade.r-.075)*4.),1.);
+            return;
+          }
+          if(row==23){
+            float side=column<6?-1.:1.;
+            int sampleType=column%3;
+            float paint=sampleType==2?0.:2097128.;
+            float heat=sampleType==0?204.:204.+256.*198.+65536.*211.;
+            vec3 point=vec3(side*.14,0.,.17);
+            vec3 look=normalize(vec3(-side,column%6<3?0.:.57,0.));
+            vec3 shade=wheelFinish(point,look,vec4(1.,0.,0.,.14),.34,126.*131072.,.254,paint,8390656.,5.,heat,.14,false,side,2.,vec2(side>0.?2.:0.,0.));
+            gl_FragColor=vec4(shade,1.);
+            return;
+          }
+          if(row==22){
+            float reach=1.12+float(column%6)*.02;
+            float strength=castingMask(chiron,vec2(column<6?0.:2.,0.),vec2(4.,1.),vec2(0.,reach),.16,true);
+            gl_FragColor=vec4(vec3(strength),1.);
+            return;
+          }
           if(row>=13){
             float side=column<6?-1.:1.;
-            float depth=side*(row==13?.14:-.14);
+            float depth=side*(row==14?-.14:.14);
             vec3 hit=vec3(depth,.11,0.);
             vec3 ray=normalize(vec3(-sign(depth),column%6<2?0.:column%6<4?.55:-.55,0.));
+            if(row>=20){
+              float face=row==20?1.:-1.;
+              float slope=column%6<2?0.:column%6<4?.84:-.84;
+              float distanceToCasting=.14-(face>0.?.086:.002);
+              float reach=(face>0.?.735:.56)*.254*.8-distanceToCasting*slope;
+              vec3 point=vec3(side*face*.14,0.,-reach);
+              vec3 look=normalize(vec3(-side*face,0.,-slope));
+              float paint=column%2==0?2097128.:0.;
+              vec3 shade=wheelFinish(point,look,vec4(1.,0.,0.,.14),.34,126.*131072.,.254,paint,8390656.,5.,204.,.14,true,side,2.,vec2(side>0.?3.:1.,0.));
+              gl_FragColor=vec4(shade,1.);
+              return;
+            }
+            if(row==19){
+              float paint=column%2==0?casting:2097088.+40.;
+              vec3 point=vec3(depth,0.,.17);
+              vec3 shade=wheelFinish(point,vec3(-side,0.,0.),vec4(1.,0.,0.,.14),.34,126.*131072.,.254,paint,8390656.,5.,204.,.14,false,side,2.,vec2(side>0.?2.:0.,0.));
+              gl_FragColor=vec4(vec3(shade[column%6/2]),1.);
+              return;
+            }
+            if(row==18){
+              hit.yz=vec2(.165,.052);
+              ray=normalize(vec3(-side,-.57-.12*(float(column%6/2)-1.),0.));
+            }else if(row==17){
+              hit.y=.147;
+              ray=normalize(vec3(-side,.9+.06*(float(column%6/2)-1.),0.));
+            }else if(row>=15){
+              float slope=column%6<2?0.:column%6<4?.12:.55;
+              float edgeSign=row==15?1.:-1.;
+              hit.yz=vec2(.118,edgeSign*(.05+(column%2==0?0.:.05)*slope));
+              ray=normalize(vec3(-side,0.,-edgeSign*slope));
+            }
             float heat=204.+256.*110.;
             float tile=float(column%2)+(side>0.?2.:0.);
-            vec3 finish=wheelFinish(hit,ray,vec4(1.,0.,0.,.14),.34,126.*131072.,.254,0.,0.,5.,heat,.14,false,side,2.,vec2(tile,0.));
+            float appearance=row==17?5.+63.*32.:5.;
+            vec3 finish=wheelFinish(hit,ray,vec4(1.,0.,0.,.14),.34,126.*131072.,.254,0.,0.,appearance,heat,.14,false,side,2.,vec2(tile,0.));
             gl_FragColor=vec4(finish,1.);
             return;
           }
@@ -344,7 +414,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
             float width=.003*exp2(float(column/2))*(column%2==0?.999:1.001);
             float path=.5*width*facing*projection[1][1]/pixelSize.y;
             float footprint=lensFootprint(.6,facing,.0001,path-.6);
-            vec2 offset=vec2(-45.5,16.)*.003;
+            vec2 offset=vec2(-46.5,16.)*.003;
             float light=lensCoverage(chiron,vec2(2.,0.),vec2(4.,1.),offset,vec2(.144,.048),footprint);
             gl_FragColor=vec4(vec3(light),1.);
             return;
@@ -402,7 +472,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     const {roadPatterns}=window.modules
     const rimModels=[30,30,26,27,29,47].map((id,index)=>vehicle(cars.find(car=>car.id===id),'#303030',index===1))
     const rimHulls=window.modules.reflectionHulls(rimModels),{rimAtlas}=rimHulls.uniforms
-    const rows=21+roadPatterns.length
+    const rows=22+roadPatterns.length
     const layerTarget=new THREE.WebGLRenderTarget(2,rows,{depthBuffer:false})
     const layerScene=new THREE.Scene()
     const layerSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
@@ -451,6 +521,13 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
         }
         void main(){
           float wheel=gl_FragCoord.x<1.?0.:2.;
+          if(gl_FragCoord.y>${rows-12}.&&gl_FragCoord.y<${rows-11}.){
+            vec2 tile=vec2(2.+wheel*.5,3.),grid=vec2(4.,6.),radii=vec2(.144,.048);
+            vec2 pixel=wheel==0.?vec2(2.5,32.):vec2(14.5,0.);
+            vec2 offset=(pixel-vec2(48.,16.))*.003;
+            gl_FragColor=vec4(vec3(lensCoverage(rimAtlas,tile,grid,offset,radii,.003)),1.);
+            return;
+          }
           if(gl_FragCoord.y>${rows-11}.&&gl_FragCoord.y<${rows-8}.){
             bool outer=wheel==0.;
             if(gl_FragCoord.y<${rows-10}.){
@@ -477,7 +554,7 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
           }
           if(gl_FragCoord.y>${rows-8}.&&gl_FragCoord.y<${rows-7}.){
             vec2 tile=vec2(2.+wheel*.5,3.),grid=vec2(4.,6.),radii=vec2(.144,.048);
-            vec2 pixel=wheel==0.?vec2(2.5,32.):vec2(14.5,0.);
+            vec2 pixel=wheel==0.?vec2(1.5,32.):vec2(15.5,0.);
             vec2 offset=(pixel-vec2(48.,16.))*.003;
             gl_FragColor=vec4(lensCoverage(rimAtlas,tile,grid,offset,radii,.002997),lensCoverage(rimAtlas,tile,grid,offset,radii,.003003),
                               lensCoverage(rimAtlas,tile,grid,offset,radii,.005997),lensCoverage(rimAtlas,tile,grid,offset,radii,.006003));
@@ -653,12 +730,17 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       result.rainGrooves=Array.from(data.subarray(64,72))
       result.sweptRim=Array.from(data.subarray(72,80))
       result.patterns=roadPatterns.map((layout,index)=>({layout,pixels:Array.from(data.subarray(80+index*8,88+index*8))}))
+      result.lensEdge=[data.at(-96),data.at(-92)]
       result.rotorHoles=Array.from(data.subarray(-88,-80))
       result.rotorSlots=Array.from(data.subarray(-80,-72))
       result.rotorSweep=Array.from(data.subarray(-72,-64))
       result.lensMip=Array.from(data.subarray(-64,-56))
       result.tailStrips=Array.from(data.subarray(-56,-48))
       const atlas=rimAtlas.value.image
+      result.lensEdgeExpected=[0,1].map(side=>{
+        const column=(2+side)*96+(side?14:2),row=4*256-(side?32:1)
+        return Math.round(255-.86*atlas.data[2*(row*atlas.width+column)+1])
+      })
       result.stripAverage=[0,1].map(side=>{
         const column=96*side+(side?20:68),row=4*256-32
         let unlit=0
@@ -929,15 +1011,20 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     panel.material=new THREE.MeshBasicMaterial({color:0x0000ff})
     studio.add(foreground)
     floor.material.roughness=.26
-    const split=pixels(studio,pass)
-    let nearRed=0,farBlue=0,mixed=0
-    for(let row=47;row<108;row++)for(let column=210;column<270;column++){
-      const offset=(row*480+column)*4
-      if(split[offset]>18)nearRed++
-      if(split[offset+2]>18)farBlue++
-      if(Math.min(split[offset],split[offset+2])>5)mixed++
+    result.splitDepth=[]
+    for(const ratio of [1,1.35,2]){
+      renderer.setPixelRatio(ratio)
+      const split=pixels(studio,pass)
+      const {drawingBufferWidth:width,drawingBufferHeight:height}=context
+      let nearRed=0,farBlue=0,mixed=0
+      for(let row=Math.ceil(height*47/280);row<height*108/280;row++)for(let column=Math.ceil(width*7/16);column<width*9/16;column++){
+        const offset=(row*width+column)*4
+        if(split[offset]>18)nearRed++
+        if(split[offset+2]>18)farBlue++
+        if(Math.min(split[offset],split[offset+2])>5)mixed++
+      }
+      result.splitDepth.push({ratio,nearRed,farBlue,mixed})
     }
-    result.splitDepth={nearRed,farBlue,mixed}
     panel.material.onBeforeCompile=shader=>{
       shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>','#include <opaque_fragment>\ngl_FragColor.a=.2;')
     }
@@ -1144,7 +1231,8 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
     renderer.dispose()
     return result
   }
-  const car=cars.find(entry=>entry.id===33)
+  const car=cars.find(entry=>entry.id===(edge?edgeCar:33))
+  if(!car)throw Error('Unknown vehicle ID: '+edgeCar)
   const rig=vehicle(car,'#2672df',false)
   if(barrier){
     const profile=new THREE.Scene(),road={width:5.5,rx:1,rz:0}
@@ -1955,16 +2043,21 @@ async function exercise({fleet,byte,edge,surface,probeCost,finish,barrier,headli
       const pitch=25+step*.6
       camera.rotation.x=-pitch*Math.PI/180
       const released=capture(false),active=capture(true)
-      let energy=0,count=0
+      const dark=capture(false,null),lit=capture(true,null)
+      let energy=0,count=0,excluded=0
       for(let index=0;index<active.length*.78;index+=4){
         const gain=active[index]-released[index]
+        if(lit[index]!==dark[index]){
+          excluded+=Math.max(0,gain)
+          continue
+        }
         if(gain>0)energy+=gain
         if(gain>8)count++
       }
-      result[pitch.toFixed(1)]={direct:delta(capture(false,null),capture(true,null)).changed,count,energy}
+      result[pitch.toFixed(1)]={direct:delta(dark,lit).changed,count,energy,excluded}
     }
     reflection.dispose();renderer.dispose()
-    return result
+    return {id:car.id,name:car.name,frames:result}
   }
   result.direct=delta(capture(false,null),capture(true,null))
   const release=capture(false),braking=capture(true)
@@ -3291,6 +3384,81 @@ function reflectedWidth(code){
   return code<0?-Math.fround(code)%2048/4096:code
 }
 
+function inspectEnamel(pivot,packed,key){
+  const caliper=pivot.children.find(mesh=>mesh.material?.name==='wheel-caliper')
+  const {material,geometry}=caliper
+  const enamel=material.color.clone()
+  if(material.vertexColors)enamel.multiply(enamel.clone().fromBufferAttribute(geometry.attributes.color,0))
+  const channels=[64,2048,65536].map(factor=>(Math.floor(-packed/factor)%32/31)**2)
+  enamel.toArray().forEach((value,channel)=>assert.ok(Math.abs(channels[channel]-value)<.033,key+' caliper enamel should match the painted casting'))
+}
+
+async function checkCastings(){
+  mockCanvas()
+  const THREE=await import('three')
+  const {cars}=await import('./catalog.js')
+  const {vehicle,dispose}=await import('./models.js')
+  const {reflectionHulls}=await import('./reflection-hulls.js')
+  const cast=new THREE.Raycaster(),hits=[]
+  const groups=[0,.24,.58,.96].flatMap(slope=>[1,-1].map(face=>({slope,face,rays:0,former:0,projected:0,double:0,adaptive:0})))
+  let wheels=0
+  const validation=new Set([6,16,24,34,39,55])
+  for(const low of [false,true])for(const id of [27,31,33,47,52,57,...validation,0,3,4,5,12,28,35,38,44,49,59,61]){
+    const independent=validation.has(id)
+    const car=cars.find(entry=>entry.id===id),model=vehicle(car,car.color,low)
+    const {rimAtlas}=reflectionHulls([model]).uniforms
+    const {data,width}=rimAtlas.value.image
+    const mounts=model.root.children.filter(child=>child.isGroup&&child!==model.body&&child.children[0]?.isGroup)
+    for(const [wheel,pivot] of mounts.entries()){
+      const panel=pivot.children.find(mesh=>mesh.material?.name==='wheel-caliper')
+      const disc=pivot.children[0].children.find(mesh=>mesh.material?.name==='wheel-brake')
+      const fit=pivot.userData.brakeFit,side=Math.sign(pivot.position.x),direction=pivot.position.z<0?1:-1
+      const span=.4+.03*Math.round(((disc.material.userData.caliperShade?.value.z??.56)-.4)/.03)
+      panel.updateWorldMatrix(true,false)
+      wheels++
+      for(const group of groups){
+        const {slope,face}=group,depth=(data[512*wheel+(face>0?2:3)]-128)*.002
+        const surface=fit.plane-(face>0?0:fit.thickness)
+        const discDepth=(data[512*wheel+(face>0?0:1)]-128)*.002
+        const radius=Math.round(fit.rotor/fit.rim*255)*fit.rim/255
+        const origin=2*(wheel*256+48+width*(face>0?16:144))+1
+        const lookup=(across,reach)=>{
+          const column=Math.floor(80+100*across),row=Math.floor(100*reach-40)
+          return column>=0&&column<160&&row>=0&&row<80&&data[origin+2*(column+row*width)]>=128
+        }
+        for(let sample=0;sample<72;sample++){
+          const across=((independent?sample*97+wheel*37:sample*83+wheel*23)%144-71.5)*.01
+          const reach=.445+(sample*(independent?41:37)%71)*.01
+          const angle=(sample+wheel)*2.39996323,vertical=slope*Math.cos(angle),along=slope*Math.sin(angle)
+          const start=depth+face*.005,scale=Math.hypot(1,slope)
+          cast.ray.origin.set(side*start,radius*across-.005*vertical,direction*(radius*reach-.005*along)).applyMatrix4(pivot.matrixWorld)
+          cast.ray.direction.set(-side*face,vertical,direction*along).transformDirection(pivot.matrixWorld)
+          cast.far=Math.abs(start-surface)*scale
+          hits.length=0
+          cast.intersectObject(panel,false,hits)
+          const hit=hits.length>0,delta=Math.abs(depth-discDepth)/radius
+          const previous=Math.abs(across)<span&&reach>.625&&reach+.45*across*across<1.06
+          const test=rate=>lookup(across+rate*vertical*delta,reach+rate*along*delta)
+          const interval=Math.min(.8,.017/Math.max(.001,Math.abs(depth-discDepth)))
+          group.rays++
+          group.former+=Number(previous!==hit)
+          group.projected+=Number(test(0)!==hit)
+          group.double+=Number((test(.2)||test(.7))!==hit)
+          group.adaptive+=Number((test(.15)||test(.15+interval))!==hit)
+        }
+      }
+    }
+    rimAtlas.value.dispose();dispose(model.root)
+  }
+  assert.equal(wheels,192)
+  console.table(groups)
+  for(const group of groups){
+    assert.ok(group.projected<group.former,'The model footprint should improve the fixed housing approximation')
+    assert.ok(group.double<=group.projected&&group.double<group.rays*.05,'Paired casting samples should preserve oblique coverage')
+    assert.ok(group.adaptive<=group.double&&group.adaptive<group.rays*.025,'Sampling with physical depth should track the casting walls')
+  }
+}
+
 async function checkOpenings(){
   mockCanvas()
   const THREE=await import('three')
@@ -3415,8 +3583,17 @@ async function checkOpenings(){
       assert.equal(brakeView(3942,1100,1100),6,'A glowing disc on the visible side must refresh the reflection')
       profile.update(camera,3.942)
       const tray=hull.floorBox.clone()
+      const originalGlow=hull.brakeGlow.toArray(),rims=[hull.low.w,hull.high.w]
       for(const [index,mount] of mounts.entries()){
         const radius=hull.hubs[index].w
+        const caliper=mount.children.find(mesh=>mesh.material?.name==='wheel-caliper')
+        if(caliper){
+          caliper.visible=false
+          profile.update(camera,3.942)
+          assert.deepEqual(hull.brakeGlow.toArray(),originalGlow.map((value,slot)=>slot===index?-value:value),'Only the missing caliper should uncover its disc')
+          assert.deepEqual([hull.low.w,hull.high.w],rims,'One missing caliper must preserve both axle finishes')
+          caliper.visible=true
+        }
         const wheel=index%2?mount:mount.children[0]
         wheel.visible=false
         profile.update(camera,3.943)
@@ -3426,6 +3603,7 @@ async function checkOpenings(){
         wheel.visible=true
         profile.update(camera,3.944)
         assert.equal(hull.hubs[index].w,radius,'Restoring the wheel must restore its original radius')
+        assert.deepEqual(hull.brakeGlow.toArray(),originalGlow,'Restoring the wheel must restore every disc and caliper')
       }
       assert.equal(brakeView(4181,80,80),0,'Disc cooling must obey the minimum interval')
       assert.equal(brakeView(4182,80,80),6,'The cooled disc should no longer illuminate the reflected wheel')
@@ -3645,11 +3823,7 @@ async function checkPose(){
       const rim=packedRim<0?-packedRim%64*.00635:packedRim
       assert.ok(Math.abs(rim-fit.rim)<.000001,'Reflected rim radius must survive caliper packing')
       assert.equal(packedRim<0,Boolean(fit.spokes&&!fit.drum),'Closed wheel covers should conceal calipers')
-      if(packedRim<0){
-        const caliper=pivot.children.find(mesh=>mesh.material?.name==='wheel-caliper')
-        const channels=[64,2048,65536].map(factor=>(Math.floor(-packedRim/factor)%32/31)**2)
-        caliper.material.color.toArray().forEach((value,channel)=>assert.ok(Math.abs(channels[channel]-value)<.033,'Caliper enamel should match the model'))
-      }
+      if(packedRim<0)inspectEnamel(pivot,packedRim,car.name)
       const halfWidth=reflectedWidth(width)
       const packed=Math.fround(hub.w)
       assert.ok(packed>1&&packed<4096,'Normal camber requires the contact plane without any pressure loss')
@@ -3882,7 +4056,8 @@ async function checkLamps(){
   const sampleCars=new Set(treadExamples.values())
   let treadsChecked=0,rainTyres=0,trenchEdges=0,largestOffset=0,rimTiles=0,rimRays=0,rimErrors=0
   const spokeSamples=[]
-  let angledRays=0,angledMisses=0,flatMisses=0,layeredMisses=0
+  let angledRays=0,angledMisses=0,flatMisses=0,layeredMisses=0,barrelMisses=0,hubMisses=0
+  const angles=[.19,.39,.57,.92,1.3].map(slope=>({slope,rays:0,spoke:0,wall:0,hub:0}))
   let tailMasks=0,tailGaps=0,headMasks=0,headGaps=0
   function inspectLenses(group,atlas,key,front){
     const {width,height,data}=atlas.image
@@ -3937,9 +4112,17 @@ async function checkLamps(){
     rimRays+=count;rimErrors+=errors
     assert.ok(errors<=5,key+' rim coverage disagreement '+errors+' of '+count)
     if(!fit.drum){
+      const disc=(data[2*height*index]-128)*.002
       const depth=(data[2*height*index+4]-128)*.002
       const barrel=(data[2*height*index+5]+100)*.001
       const back=(data[2*height*index+6]-128)*.002
+      const inner=data[2*height*index+7]*.001,outerRadius=data[2*height*index+8]*.001
+      const flange=(data[2*height*index+9]-128)*.002
+      if(fit.hub){
+        assert.ok(Math.abs(inner-fit.hub.inner)<=.000501,key+' reflected hub inner radius')
+        assert.ok(Math.abs(outerRadius-fit.hub.outer)<=.000501,key+' reflected hub outer radius')
+        assert.ok(Math.abs(flange-fit.hub.plane)<=.001001,key+' reflected hub axial position')
+      }else assert.equal(inner,0,key+' no extra hub geometry')
       assert.ok(back<=depth&&back>=fit.plane-.001001,key+' the inner spoke face must be between the disc and the exterior alloy')
       assert.ok(depth>fit.plane&&depth<.255,key+' reflected spokes must be outside the brake disc')
       assert.ok(Math.abs(barrel-fit.barrel)<=.000501,key+' reflected barrel must match the alloy hoop')
@@ -3952,8 +4135,11 @@ async function checkLamps(){
           const row=Math.floor(height*(.5+.45*across/fit.rim))
           return data[2*(row*width+index*height+column)]>=128
         }
-        for(let sample=0;sample<96;sample++){
-          const angle=sample*2.39996323,reach=fit.rim*(.47+.28*(sample%17)/16),slope=sample%2===0?.57:-.57
+        for(let sample=0;sample<352;sample++){
+          const extra=sample>=96,offset=extra?sample-96:sample
+          const trial=extra?angles[offset%angles.length]:null
+          const angle=(extra?.07:0)+offset*2.39996323,reach=fit.rim*(.47+.28*(offset%17)/16)
+          const slope=(offset%2===0?1:-1)*(trial?.slope??.57)
           const vertical=reach*Math.cos(angle),across=reach*Math.sin(angle),entrance=across-(flank-depth)*slope
           if(Math.hypot(vertical,entrance)>=barrel-.012)continue
           cast.ray.origin.set(side*flank,vertical,entrance).applyMatrix4(axle.matrixWorld)
@@ -3961,7 +4147,19 @@ async function checkLamps(){
           cast.far=(flank-fit.plane)*Math.hypot(1,slope)
           hits.length=0
           cast.intersectObject(wheel,false,hits)
-          if((lookup(vertical,across)||lookup(vertical,across+(depth-back)*slope))!==Boolean(hits.length))layeredMisses++
+          const spoke=lookup(vertical,across)||lookup(vertical,across+(depth-back)*slope)
+          const discRadius=Math.hypot(vertical,across+(depth-disc)*slope),wall=discRadius>=barrel
+          const hub=discRadius<inner||Math.hypot(vertical,across+(depth-flange)*slope)<outerRadius
+          if(trial){
+            trial.rays++
+            if((spoke||wall||hub)!==Boolean(hits.length))trial.hub++
+            if((spoke||wall)!==Boolean(hits.length))trial.wall++
+            if(spoke!==Boolean(hits.length))trial.spoke++
+            continue
+          }
+          if((spoke||wall||hub)!==Boolean(hits.length))hubMisses++
+          if((spoke||wall)!==Boolean(hits.length))barrelMisses++
+          if(spoke!==Boolean(hits.length))layeredMisses++
           if(lookup(vertical,across)!==Boolean(hits.length))angledMisses++
           if(lookup(vertical,entrance)!==Boolean(hits.length))flatMisses++
           angledRays++
@@ -4522,6 +4720,10 @@ async function checkLamps(){
         color.toArray().forEach((value,channel)=>assert.ok(Math.abs(channels[channel]-value)<.016,key+' alloy color'))
       }
       if(fit?.spokes&&!fit.drum){
+        const hull=profile.uniforms.vehicleHulls.value[0]
+        const packedRim=Math.fround((hub.z<0?hull.low:hull.high).w)
+        assert.ok(packedRim<0,key+' exposed brake caliper')
+        inspectEnamel(mounts[index],packedRim,key)
         const atlas=profile.uniforms.rimAtlas.value.image,start=2*atlas.height*index
         const planes=Array.from(atlas.data.slice(start,start+4),code=>(code-128)*.002)
         assert.ok(Math.abs(planes[0]-fit.plane)<=.001001,key+' outer disc plane '+planes[0]+' expected '+fit.plane)
@@ -4613,10 +4815,18 @@ async function checkLamps(){
   if(beamReport.length)console.table(beamReport)
   console.log({models,headlights,impacts,floorMeshes,floorChecks,roofRays,discs,wheelChecks,openings,screens,screenVertices,rearScreens,rearVertices,wings,rings,swept,tyreRings,rimTiles,rimRays,rimErrors,tailMasks,tailGaps,headMasks,headGaps,treadsChecked,patterns:treads.size,rainTyres,trenchEdges,maxTrenchMM:largestOffset*1000})
   if(spokeSamples.length)console.table(spokeSamples)
+  if(rimRays>=10000)assert.ok(rimErrors/rimRays<.002,'The wheel atlas should preserve the projected outline of the spokes')
   if(angledRays){
-    console.log({angledRays,layeredMisses,angledMisses,flatMisses})
+    console.table(angles)
+    for(const trial of angles){
+      assert.ok(trial.rays>0,'Missing rays at slope '+trial.slope)
+      assert.ok(trial.hub<=trial.spoke,'The inner rim and center should preserve or improve coverage at slope '+trial.slope)
+    }
+    console.log({angledRays,hubMisses,barrelMisses,layeredMisses,angledMisses,flatMisses})
     assert.ok(angledMisses<flatMisses,'Offsetting the spokes behind the sidewall should improve oblique reflections')
     assert.ok(layeredMisses<angledMisses,'The inner spoke face should reduce light leaking through the outer edges')
+    assert.ok(barrelMisses<layeredMisses,'The barrel wall should occlude slanted rays before they reach the disc plane')
+    assert.ok(hubMisses<barrelMisses,'The hub should occlude slanted rays near the center of the brake disc')
   }
 }
 
@@ -5100,6 +5310,7 @@ async function checkRaceRecovery(){
 }
 
 async function run(){
+  if(process.argv.includes('--castings'))return checkCastings()
   if(process.argv.includes('--openings'))return checkOpenings()
   if(process.argv.includes('--pose'))return checkPose()
   if(process.argv.includes('--tail'))return checkTail()
@@ -5136,8 +5347,10 @@ async function run(){
     const headlights=process.argv.includes('--headlights'),restore=process.argv.includes('--restore')
     const showroom=process.argv.includes('--showroom'),roofPixels=process.argv.includes('--roof-pixels')
     const grazingLamps=process.argv.includes('--grazing-lamps')
-    const result=await page.evaluate(exercise,{fleet,byte,edge,surface,probeCost,finish,barrier,headlights,grazingLamps,roofPixels,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
-    console.table(surface?{...result,patterns:{count:result.patterns.length}}:result)
+    const edgeCar=Number(process.argv.find(arg=>arg.startsWith('--edge-car='))?.slice(11)??33)
+    const result=await page.evaluate(exercise,{fleet,byte,edge,edgeCar,surface,probeCost,finish,barrier,headlights,grazingLamps,roofPixels,restore,showroom}).catch(error=>{throw Error([error.message,...errors].join('\n'))})
+    if(edge)console.log(result.id,result.name)
+    console.table(surface?{...result,patterns:{count:result.patterns.length}}:edge?result.frames:result)
     assert.deepEqual(errors,[])
     if(showroom){
       assert.ok(result.mirror.changed>100,'Showroom mirror must be visible')
@@ -5215,6 +5428,30 @@ async function run(){
         const [flush,recessed,flatEdge,deepEdge,flatHub,deepHub]=result.outerRotor.slice(start,start+6)
         assert.ok(Math.max(flush,recessed,flatEdge,flatHub,deepHub)<15&&deepEdge>90,'A slanted ray should see the rotor only through a recessed spoke opening')
         assert.ok(result.innerRotor.slice(start,start+2).every(value=>value>90),'The inner face of the brake disc should occlude the exterior alloy')
+        for(const edge of [result.leadingSpoke,result.trailingSpoke]){
+          assert.ok(edge.slice(start,start+4).every(value=>value>90),'The rotor should be visible just beyond the spoke')
+          assert.ok(edge.slice(start+4,start+6).every(value=>value<15),'The back of the spoke should hide the hot disc at an oblique angle')
+        }
+        for(const offset of [start,start+1]){
+          const wall=result.barrelWall
+          assert.ok(wall[offset]<wall[offset+2]&&wall[offset+2]<wall[offset+4],'The reflected alloy should fade in at the inner wall of the rim')
+        }
+        const flange=result.flange.slice(start,start+6)
+        assert.ok(flange[1]>flange[3]&&flange[3]>flange[5]&&flange[4]>flange[5]+40,'The brake glow must fade behind the hub')
+        const enamel=result.enamel.slice(start,start+6)
+        for(const offset of [0,2,4])assert.ok(enamel[offset]<10&&enamel[offset+1]>45,'Dark Chiron enamel should stay darker than the bare white material')
+        const edge=result.castingEdge.slice(start,start+6)
+        assert.ok(edge[0]>25&&edge[0]>edge[1]&&edge[1]>edge[2]&&edge[2]>edge[3]&&edge[3]>0&&edge[4]===0&&edge[5]===0,'The coarsest caliper mip should fade out at its boundary')
+        const bloom=result.castingGlow.slice(start,start+6)
+        for(const offset of [0,3])assert.ok(bloom[offset+1]>bloom[offset]&&bloom[offset+2]>bloom[offset+1]+80,'A hot disc should light the casting without shining through it')
+        assert.ok(bloom[4]-bloom[3]>bloom[1]-bloom[0],'The exposed flank should receive more light from the rotor')
+        const residue=result.castingDust.slice(start,start+6)
+        assert.ok(residue[0]>residue[2]+20&&residue[2]>=residue[3],'Cold dust should darken when damp')
+        assert.ok(residue[4]>residue[3]&&residue[4]>=residue[5],'Heat should dry and illuminate the casting')
+        for(const side of [result.outboardCasting,result.inboardCasting]){
+          const [flat,bare,positive,unpainted,negative,opposite]=side.slice(start,start+6)
+          assert.ok(positive>unpainted+25&&flat===bare&&negative===opposite,'Oblique rear rays should find only the correct half of the casting')
+        }
       }
       return
     }
@@ -5402,8 +5639,10 @@ async function run(){
       assert.equal(result.directOcclusion.changed,0,'Sky occlusion should not darken direct headlights')
       assert.ok(result.puddle.brightness>result.rubber.brightness&&result.rubber.brightness>result.asphalt.brightness,'Rougher surfaces should reflect less light')
       assert.ok(result.puddle.contrast>result.rubber.contrast&&result.rubber.contrast>result.asphalt.contrast,'A puddle should preserve more stripe detail')
-      assert.ok(result.splitDepth.nearRed>100&&result.splitDepth.farBlue>100,'Both reflected depth planes should remain visible')
-      assert.equal(result.splitDepth.mixed,0,'The reflection filter must not mix objects at different depths')
+      for(const {ratio,nearRed,farBlue,mixed} of result.splitDepth){
+        assert.ok(Math.min(nearRed,farBlue)>25*ratio*ratio,'Both reflected depth planes should remain visible at ratio '+ratio)
+        assert.equal(mixed,0,'The reflection filter must not mix objects at different depths at ratio '+ratio)
+      }
       assert.deepEqual(result.layerOrder.slice(0,4),result.layerOrder.slice(4),'Reflection layers must not depend on insertion order')
       assert.ok(result.archDepth.every((channel,index)=>Math.abs(channel/255-[.325,.375,.436,.375][index%4])<=1/255),'The wheel opening must clip both sides at the inner liner, sill edge and curved crown')
       assert.ok(result.archEdge.every((channel,index)=>Math.abs(channel-[255,255,248,0][index%4])<=1),'Grazing the sill must not open a bright seam inside the wheel arch')
@@ -5420,6 +5659,7 @@ async function run(){
         assert.ok(lit>=254&&gap<=37&&gap<middle&&middle<distant,'Both sides of the Chiron strip should fade from distinct to diffuse')
         assert.ok(Math.abs(distant-average)<=3,'A distant strip should preserve the mean brightness of its own 8x32 texel patch')
       }
+      assert.ok(result.lensEdge.every((value,index)=>value>40&&value<80&&Math.abs(value-result.lensEdgeExpected[index])<=1),'Both Chiron lenses should retain the partial coverage of the outermost texels')
       for(const offset of [0,4]){
         const [fineLow,fineHigh,coarseLow,coarseHigh]=result.lensMip.slice(offset,offset+4)
         assert.ok(fineLow<40&&coarseLow>fineLow+20,'The Chiron lens edge must span lit and unlit texels')
@@ -5468,7 +5708,8 @@ async function run(){
       return
     }
     if(edge){
-      const frames=Object.values(result)
+      assert.equal(result.id,edgeCar)
+      const frames=Object.values(result.frames)
       assert.ok(frames[0].direct>100&&frames.at(-1).direct===0,'Tail lamps should leave the frame')
       for(const [index,frame] of frames.entries()){
         assert.ok(frame.count>100,'The reflection should persist at frame '+index)

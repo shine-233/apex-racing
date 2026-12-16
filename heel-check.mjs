@@ -949,6 +949,7 @@ if(process.argv.includes('--lesmo')){
   assert.equal(aerials.length,2)
   const timingTower=scene.getObjectByName('monza-clock-tower'),louvers=[],flanges=[]
   const towerRails=[],towerBases=[],towerColumns=[],towerSkirts=[],towerFloors=[],towerDisplays=[]
+  const towerGutters=[],towerBars=[],towerEdging=[],towerDrains=[],towerPipes=[]
   const towerPart=(width,height,depth)=>Math.abs(size.x-width)<.0001&&Math.abs(size.y-height)<.0001&&Math.abs(size.z-depth)<.0001
   for(let serial=0;serial<timingTower.instanceMatrix.count;serial++){
     timingTower.getMatrixAt(serial,matrix);size.setFromMatrixScale(matrix)
@@ -959,12 +960,41 @@ if(process.argv.includes('--lesmo')){
     if(towerPart(.177,.032,.168))towerBases.push(matrix.clone())
     if(towerPart(.036,.15,4.83)||towerPart(4.831,.15,.039))towerSkirts.push(matrix.clone())
     if(towerPart(5.02,.196,5.23))towerFloors.push(matrix.clone())
+    if(towerPart(.168,.014,3.747))towerGutters.push(matrix.clone())
+    if(towerPart(.164,.025,.023))towerBars.push(matrix.clone())
+    if(towerPart(.015,.029,3.767))towerEdging.push(matrix.clone())
+    if(towerPart(.147,.034,.381))towerDrains.push(matrix.clone())
+    if(towerPart(.131,.641,.088))towerPipes.push(matrix.clone())
   }
   assert.deepEqual([towerFloors.length,towerColumns.length,towerRails.length],[1,16,8])
   assert.deepEqual([towerBases.length,towerSkirts.length],settings.quality>.8?[16,4]:[0,0])
   const towerFloor=towerFloors[0].clone().invert()
+  const towerFooting=scene.getObjectByName('monza-tower-footing')
+  assert.equal(!!towerFooting,settings.quality>.8)
+  if(towerFooting){
+    assert.equal(towerFooting.material,concrete)
+    const {position,uv}=towerFooting.geometry.attributes
+    const footing=new Box3()
+    for(let vertex=0;vertex<position.count;vertex++){
+      footing.expandByPoint(root.fromBufferAttribute(position,vertex).applyMatrix4(towerFloor))
+      assert.ok(uv.getY(vertex)>0&&uv.getY(vertex)<=1)
+    }
+    assert.ok(Math.abs(footing.max.y*.196+2.89-.3)<.001)
+    assert.ok(Math.abs(footing.max.x*5.02-2.19)<.001&&Math.abs(footing.max.z*5.23-2.225)<.001)
+  }
   const towerBounds=part=>new Box3(new Vector3(-.5,-.5,-.5),new Vector3(.5,.5,.5)).applyMatrix4(part.clone().premultiply(towerFloor))
   const towerPiers=towerColumns.map(towerBounds)
+  const gutters=towerGutters.map(towerBounds),edging=towerEdging.map(towerBounds),pipes=towerPipes.map(towerBounds)
+  stats.towerGrateBars=towerBars.length
+  assert.deepEqual([gutters.length,edging.length,pipes.length,towerBars.length,towerDrains.length],settings.quality>.8?[2,4,4,78,4]:[0,0,0,0,0])
+  for(const bar of towerBars.map(towerBounds)){
+    assert.equal(gutters.filter(gutter=>gutter.intersectsBox(bar)).length,1)
+    assert.equal(edging.filter(edge=>edge.intersectsBox(bar)).length,2)
+  }
+  for(const drain of towerDrains.map(towerBounds)){
+    assert.equal(gutters.filter(gutter=>gutter.intersectsBox(drain)).length,1)
+    assert.equal(pipes.filter(pipe=>pipe.intersectsBox(drain)).length,1)
+  }
   for(const base of [...towerBases,...towerSkirts]){
     const bounds=towerBounds(base)
     assert.ok(Math.abs(bounds.min.y-.5)<.001&&Math.min(bounds.min.x,bounds.min.z)>-.5&&Math.max(bounds.max.x,bounds.max.z)<.5)
@@ -1492,7 +1522,7 @@ if(process.argv.includes('--lesmo')){
   visit(0)
   if(towerPanels)assert.ok(!towerPanels.visible)
   stats.towerTrim=timingTower.instanceMatrix.count-timingTower.count
-  assert.equal(stats.towerTrim,settings.quality>.8?248:0)
+  assert.equal(stats.towerTrim,settings.quality>.8?380:0)
   visit(course.track.length-101)
   assert.equal(timingTower.instanceMatrix.count-timingTower.count,stats.towerTrim)
   if(towerPanels)assert.ok(!towerPanels.visible)
@@ -3156,12 +3186,36 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     rows.length=0;finishTest.lap=3;finishTest.clock=274.6903
     scene.userData.update(finishTest)
     assert.equal(rows[0],'FINAL')
+    rows.length=0
+    scene.userData.update(finishTest)
+    assert.equal(rows.length,0)
+    finishTest.rivals[1].finishTime=NaN
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(0,5),['FINAL','LAP 03','–','01','CHECK'])
+    rows.length=0;finishTest.rivals[1].finishTime=274.6901
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(0,5),['FINAL','LAP 03',1,'01','4:34.690'])
+    rows.length=0;finishTest.rivals[1].finished=false
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(5,7),[2,'YOU'])
+    rows.length=0;finishTest.progress=endLine-1
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(8,10),[3,'YOU'])
+    rows.length=0;finishTest.progress=endLine
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(5,7),[2,'YOU'])
+    rows.length=0;finishTest.rivals[1].finished=true
+    scene.userData.update(finishTest)
+    assert.deepEqual(rows.slice(5,7),[2,'02'])
     rows.length=0;finishTest.finished=true
     recordRaceLap(finishTest,0,1/120,endLine-.5)
     finishTest.rivals[0].finishTime=271
     finishTest.rivals[2].distance=endLine-30
     scene.userData.update(finishTest)
     assert.deepEqual(rows.slice(0,14),['FINISH','LAP 03',1,'01','4:34.690',2,'02','<0.001 s',3,'YOU','<0.001 s',4,'03','LEFT 102 m'])
+    rows.length=0;finishTest.rivals[2].finished=true;finishTest.rivals[2].finishTime=275
+    scene.userData.update(finishTest)
+    assert.equal(rows.length,0)
     ticker.fillText=skip
     const timingMap=timingScreens[0].material.map,display=timingMap.image.getContext('2d')
     const captions=[]
@@ -3188,33 +3242,43 @@ if(process.argv.includes('--monza')||process.argv.includes('--spa-pits')){
     Object.assign(race,{lap:1,time:0,clock:0,finished:false,last:0})
     const board=pitBoardMap.image.getContext('2d'),lines=['','','']
     board.fillText=(letter,left,top)=>{lines[Math.floor(top/153)]+=letter}
+    stats.boardUpdates=0
     const readBoard=(elapsed,expected)=>{
       lines.fill('');race.clock=elapsed
       const version=pitBoardMap.version
       scene.userData.update(race)
       assert.equal(pitBoardMap.version,version+Number(!!expected))
-      if(expected)assert.deepEqual(lines,expected)
+      if(expected){assert.deepEqual(lines,expected);stats.boardUpdates++}
     }
     race.rivals.forEach((rival,index)=>{rival.distance=-12.6-index*5})
     readBoard(0,['P1','L01','RACE'])
     race.started=true
     readBoard(.1,['P1','L01','+13M'])
     race.rivals[0].distance=72.2;race.rivals[1].distance=27.8
-    readBoard(.19,null)
-    readBoard(.26,['P3','L01','-28M'])
+    readBoard(.19,['P3','L01','-28M'])
+    race.rivals[1].distance=27.2
+    readBoard(.22,null)
+    readBoard(.26,['P3','L01','-27M'])
     race.rivals[1].distance=.1
     readBoard(.55,['P3','L01','0M'])
     race.lap=2
     readBoard(.56,['P3','L02','0M'])
-    race.finished=true;race.lap=3
-    readBoard(.59,['P1','L03','FIN'])
+    race.lap=3;race.progress=endLine-41.7
+    Object.assign(race.rivals[0],{distance:endLine+16,finished:true,finishTime:.57})
+    readBoard(.58,['P2','L03','-42M'])
+    race.rivals[0].distance=endLine+32
+    readBoard(.76,null)
+    race.finished=true;race.progress=endLine
+    readBoard(.79,['P2','L03','FIN'])
+    Object.assign(race.rivals[0],{distance:72.2,finished:false,finishTime:0})
+    race.progress=0
     race.settings.race=false;race.last=93.38;race.lastValid=true;race.finished=false
     readBoard(.61,['TIME','L03','1:33.3'])
     race.lastValid=false
     readBoard(.63,['TIME','L03','VOID'])
     race.last=0;race.lap=1
     readBoard(.65,['TIME','L01','OUT'])
-    stats.boardUpdates=9
+    assert.equal(stats.boardUpdates,11)
     assert.equal(telemetryMaps.size,1)
     const [telemetry]=telemetryMaps,consolePanel=telemetry.image.getContext('2d')
     const rpmTexts=[],rpmLights=[]
@@ -3483,6 +3547,42 @@ if(process.argv.includes('--forest')){
   const cast=new Raycaster(),hits=[]
   const stats={track:routePath.track.id,quality,wet,bank:0,land:0,error:0,outliers:0}
   const free=scene.userData.woodlandClearance
+  const timingSite=routePath.track.id==='IT'?routePath.get(Math.round(-231/routePath.step)):null
+  if(timingSite)Object.assign(stats,{towerGrove:[0,0,0],towerGroveGap:Infinity})
+  if(timingSite||routePath.track.id==='US9'){
+    const road=scene.getObjectByName('apex-pavement').geometry.attributes.position
+    const ray=new Ray(new Vector3(),new Vector3(0,-1,0)),hit=new Vector3()
+    const corners=Array.from({length:4},()=>new Vector3())
+    const inner=new Vector3(),outer=new Vector3(),anchor=new Vector3()
+    stats.paintSamples=0;stats.paintMin=Infinity;stats.paintMax=-Infinity;stats.paintWidthError=0
+    for(const side of [-1,1]){
+      const {position,sampleRoad}=scene.getObjectByName(`apex-boundary-${side}`).geometry.attributes
+      for(let vertex=0;vertex<position.count;vertex+=2){
+        inner.fromBufferAttribute(position,vertex);outer.fromBufferAttribute(position,vertex+1)
+        stats.paintWidthError=Math.max(stats.paintWidthError,Math.abs(Math.hypot(inner.x-outer.x,inner.z-outer.z)-.186))
+        for(const offset of [0,1]){
+          const point=offset?outer:inner
+          if(vertex===position.count-2)assert.equal(point.distanceTo(anchor.fromBufferAttribute(position,offset)),0)
+          const phase=sampleRoad.getY(vertex+offset)*(routePath.count+1)-.5
+          assert.ok(sampleRoad.getX(vertex+offset)>0&&sampleRoad.getX(vertex+offset)<1)
+          ray.origin.copy(point);ray.origin.y+=1
+          let contact=false
+          for(const shift of [0,-1,1]){
+            const section=(Math.floor(phase)+shift+routePath.count)%routePath.count
+            for(let corner=0;corner<4;corner++)corners[corner].fromBufferAttribute(road,section*4+corner)
+            if(ray.intersectTriangle(corners[0],corners[1],corners[2],false,hit)||ray.intersectTriangle(corners[1],corners[3],corners[2],false,hit)){
+              contact=true;break
+            }
+          }
+          assert.ok(contact,`Missing road under ${side} stripe at ${phase}`)
+          stats.paintMin=Math.min(stats.paintMin,point.y-hit.y)
+          stats.paintMax=Math.max(stats.paintMax,point.y-hit.y)
+          stats.paintSamples++
+        }
+      }
+    }
+    assert.ok(stats.paintMin>.002&&stats.paintMax<.023&&stats.paintWidthError<.002,JSON.stringify(stats))
+  }
   if(routePath.track.id==='US5'){
     const {roadContact}=await import('./effects.js')
     const contact=roadContact(routePath,quality),target=new Vector3()
@@ -3758,10 +3858,31 @@ if(process.argv.includes('--forest')){
     assert.ok(stats.toeTrees>0)
   }
   if(routePath.track.id==='US9'){
-    const {corkscrewOaks,crestOaks,sixthOaks,raineyOaks,tenthOak}=await import('./woodland.js')
+    const {corkscrewOaks,crestOaks,infieldOaks,fifthOaks,sixthOaks,rahalOaks,raineyOaks,tenthOak,eleventhOaks}=await import('./woodland.js')
     const {roadContact}=await import('./effects.js')
     const contact=roadContact(routePath,quality)
     const strips=['monterey-paving','monterey-green','monterey-gravel-right'].map(name=>scene.getObjectByName(name))
+    const paving=strips[0].geometry.attributes
+    const apronMaterial=strips[0].material
+    assert.equal(apronMaterial.map.image.width,quality>.8?512:256)
+    assert.equal(apronMaterial.bumpMap,quality>.8?apronMaterial.map:null)
+    assert.equal(apronMaterial.map.image.data.length,2*apronMaterial.map.image.width**2)
+    const apronWidth=[0,0]
+    for(let vertex=0;vertex<paving.position.count;vertex++){
+      const distance=paving.apronProfile.getX(vertex),near=paving.apronProfile.getY(vertex),far=paving.apronProfile.getZ(vertex)
+      const row=routePath.get(Math.round(distance/routePath.step))
+      assert.ok(Math.abs(near+far+1.63-row.apronEdge)<.0001)
+      assert.ok(Math.abs(6.7*paving.uv.getX(vertex)-paving.position.getX(vertex))<.0001)
+      assert.ok(Math.abs(6.7*paving.uv.getY(vertex)-paving.position.getZ(vertex))<.0001)
+      const bend=distance>3000?1:0
+      const origin=routePath.get(Math.round((bend?3290:459)/routePath.step))
+      const across=paving.apronPlane.getY(vertex)+origin.width+1.63,along=paving.apronPlane.getX(vertex)
+      assert.ok(Math.abs(origin.x+across*origin.rx+along*origin.rz-paving.position.getX(vertex))<.0001)
+      assert.ok(Math.abs(origin.z+across*origin.rz-along*origin.rx-paving.position.getZ(vertex))<.0001)
+      apronWidth[bend]=Math.max(apronWidth[bend],near+far)
+    }
+    stats.apronWidth=apronWidth.map(value=>Math.round(value*100)/100)
+    assert.deepEqual(stats.apronWidth,[10.67,9.17])
     const green=strips[1].material
     assert.equal(green.roughness,(wet?.31:.76)*(quality>.8?255/217:1))
     assert.equal(green.bumpMap,green.roughnessMap)
@@ -3884,7 +4005,9 @@ if(process.argv.includes('--forest')){
     const tenth=routePath.get(Math.round(tenthOak.station/routePath.step))
     const tenthEast=tenth.x+tenthOak.offset*tenth.rx,tenthSouth=tenth.z+tenthOak.offset*tenth.rz
     stats.tenthOak=0
-    const approach=crestOaks(routePath),sixth=sixthOaks(routePath),survey=[...approach,...sixth]
+    const approach=crestOaks(routePath),fifth=fifthOaks(routePath),sixth=sixthOaks(routePath),rahal=rahalOaks(routePath)
+    const infield=infieldOaks(routePath),eleventh=eleventhOaks(routePath)
+    const survey=[...approach,...infield,...fifth,...sixth,...rahal,...eleventh]
     const crestSite=woodlandClearance(routePath)
     crestSite.reserveOaks()
     stats.crestDiameterError=0;stats.crestContact=0;stats.crestGap=Infinity;stats.crestMeadow=0;stats.bowlOaks=0
@@ -3924,7 +4047,7 @@ if(process.argv.includes('--forest')){
         const radius=width*mesh.geometry.userData.crownRadius
         stats.crestDiameterError=Math.max(stats.crestDiameterError,Math.abs(radius*2-crest.diameter))
         stats.crestGap=Math.min(stats.crestGap,crestSite(root.x,root.z)-radius)
-        if(sixth.includes(crest))assert.ok(free.meadow(root.x,root.z)<0)
+        if(!approach.includes(crest))assert.ok(free.meadow(root.x,root.z)<0)
         else if(free.meadow(root.x,root.z)<0){
           if(crest.offset<0)stats.crestMeadow++
           else stats.bowlOaks++
@@ -3959,10 +4082,19 @@ if(process.argv.includes('--forest')){
     stats.canopyShades=scene.userData.canopyShadeCount
     assert.equal(stats.tenthOak,1)
     stats.crestOaks=approach.filter(oak=>oak.found).length
+    stats.infieldOaks=infield.filter(oak=>oak.found).length
+    assert.equal(stats.infieldOaks,48)
+    stats.eleventhOaks=eleventh.filter(oak=>oak.found).length
+    assert.equal(stats.eleventhOaks,48)
+    stats.fifthOaks=fifth.filter(oak=>oak.found).length
+    assert.equal(stats.fifthOaks,92)
     stats.sixthOaks=sixth.filter(oak=>oak.found).length
-    assert.equal(stats.sixthOaks,35)
+    assert.equal(stats.sixthOaks,83)
+    stats.rahalOaks=rahal.filter(oak=>oak.found).length
+    assert.equal(stats.rahalOaks,32)
+    assert.equal(rahal.filter(oak=>oak.offset<0).length,23)
     assert.equal(stats.crestMeadow,12)
-    assert.equal(stats.bowlOaks,23)
+    assert.equal(stats.bowlOaks,24)
     assert.deepEqual(survey.filter(oak=>!oak.found).map(oak=>[oak.station,oak.offset]),[])
     assert.ok(stats.crestContact<.001&&stats.crestGap>=-.001&&stats.crestDiameterError<.001,JSON.stringify(stats))
     assert.equal(stats.canopyShades,corkscrewOaks.length+raineyOaks.length+survey.length+1)
@@ -4085,12 +4217,44 @@ if(process.argv.includes('--forest')){
     }
     assert.ok(stats.backdrop>100)
   }
+  if(timingSite){
+    const patches=scene.getObjectByName('monza-tower-grove-shade')
+    assert.equal(!!patches,quality>.8)
+    if(patches){
+      const {position,color}=patches.geometry.attributes
+      stats.groveShades=position.count/37
+      assert.equal(scene.userData.canopyShadeCount,stats.groveShades)
+      assert.ok(stats.groveShades>42)
+      stats.groveShadeError=0
+      for(let index=0;index<position.count;index++){
+        const offset=index%37
+        if(offset>=25)assert.equal(color.getW(index),0)
+        if(offset>0&&(offset-1)%4!==0)continue
+        root.fromBufferAttribute(position,index)
+        ray.origin.set(root.x,root.y+10,root.z)
+        cast.set(ray.origin,ray.direction);hits.length=0;cast.intersectObjects(surfaces,false,hits)
+        assert.ok(hits.length)
+        stats.groveShadeError=Math.max(stats.groveShadeError,Math.abs(root.y-hits[0].point.y-.014))
+      }
+      assert.ok(stats.groveShadeError<.0002)
+    }
+  }
   for(const mesh of groves)for(let serial=0;serial<mesh.count;serial++){
     mesh.getMatrixAt(serial,matrix)
     root.setFromMatrixPosition(matrix)
     if(park){
       const radius=mesh.geometry.userData.crownRadius*Math.hypot(matrix.elements[0],matrix.elements[2])
       stats.crownGap=Math.min(stats.crownGap,free(root.x,root.z)-radius)
+      if(timingSite){
+        const deltaEast=root.x-timingSite.x,deltaSouth=root.z-timingSite.z
+        const lateral=-deltaEast*timingSite.rx-deltaSouth*timingSite.rz-timingSite.width
+        const advance=deltaEast*timingSite.rz-deltaSouth*timingSite.rx
+        if(Math.abs(advance)<48&&lateral>0&&lateral<61){
+          const gap=Math.hypot(Math.max(0,Math.abs(lateral-8.89)-2.51),Math.max(0,Math.abs(advance)-2.615))-radius
+          stats.towerGroveGap=Math.min(stats.towerGroveGap,gap)
+          stats.towerGrove[lateral<31?0:lateral<46?1:2]++
+        }
+      }
     }
     ray.origin.set(root.x,root.y+100,root.z)
     cast.set(ray.origin,ray.direction)
@@ -4102,6 +4266,186 @@ if(process.argv.includes('--forest')){
     const error=root.y-hits[0].point.y
     if(Math.abs(error)>.0001&&stats.outliers++<3)console.log({root,error,ground:hits[0].object.name})
     stats.error=Math.max(stats.error,Math.abs(error))
+  }
+  if(spa){
+    const {Drive}=await import('./drive.js')
+    const sim=new Drive(routePath,cars[0],{quality,wet,damage,race:false})
+    const crossing=scene.getObjectByName('eau-rouge-crossing'),portals=[]
+    stats.descentWalls=[0,0];stats.descentGap=0;stats.descentRoof=0;stats.descentLights=0;stats.roofGap=0
+    for(const id of [1,2]){
+      let previous,previousRoof
+      scene.traverse(mesh=>{
+        if(mesh.name!==`spa-descent-${id}`)return
+        for(let slot=0;slot<mesh.instanceMatrix.count;slot++){
+          mesh.getMatrixAt(slot,matrix)
+          if(Math.abs(matrix.elements[5]-.15)<.0001)stats.descentLights++
+          const front=Math.abs(matrix.elements[5]-.84)<.0001
+          if(!front&&Math.abs(matrix.elements[5]-.112)>.0001)continue
+          const scale=Math.hypot(matrix.elements[8],matrix.elements[10])
+          const end=.5*(1-(front?.16:.021)/scale)
+          const start=new Vector3(0,0,end).applyMatrix4(matrix)
+          if(front){
+            if(previousRoof)stats.roofGap=Math.max(stats.roofGap,previousRoof.distanceTo(start))
+            previousRoof=new Vector3(0,0,-end).applyMatrix4(matrix)
+            stats.descentRoof++
+            continue
+          }
+          if(previous)stats.descentGap=Math.max(stats.descentGap,previous.distanceTo(start))
+          previous=new Vector3(0,0,-end).applyMatrix4(matrix)
+          stats.descentWalls[id-1]++
+        }
+      })
+    }
+    assert.deepEqual(stats.descentWalls,[17,15])
+    assert.ok(stats.descentGap<.001&&stats.roofGap<.001)
+    assert.equal(stats.descentRoof,17)
+    assert.equal(stats.descentLights,51)
+    const chairs=[],audience=[],levels=new Map(),forward=new Vector3()
+    scene.traverse(mesh=>{
+      if(mesh.geometry?.name==='raidillon-audience'){
+        const {gesture,position}=mesh.geometry.attributes
+        assert.equal(gesture.count,position.count)
+        assert.ok(mesh.geometry.userData.occupied<=mesh.geometry.userData.columns)
+        audience.push({mesh,geometry:mesh.geometry})
+      }
+      if(mesh.geometry?.name!=='raidillon-seat')return
+      chairs.push(mesh)
+      for(let slot=0;slot<mesh.instanceMatrix.count;slot++){
+        mesh.getMatrixAt(slot,matrix)
+        forward.setFromMatrixColumn(matrix,2).normalize()
+        root.setFromMatrixPosition(matrix)
+        const level=Math.round(root.y*100)
+        if(!levels.has(level))levels.set(level,[])
+        levels.get(level).push(root.dot(forward))
+      }
+    })
+    stats.seatShells=chairs.reduce((sum,mesh)=>sum+mesh.instanceMatrix.count,0)
+    stats.hillFans=audience.reduce((sum,{mesh,geometry})=>sum+mesh.instanceMatrix.count*geometry.userData.occupied,0)
+    stats.closeFans=audience.reduce((sum,{mesh,geometry})=>sum+(geometry.userData.close?mesh.instanceMatrix.count*geometry.userData.occupied:0),0)
+    stats.frontFans=audience.reduce((sum,{mesh,geometry})=>sum+(geometry.userData.front?mesh.instanceMatrix.count*geometry.userData.occupied:0),0)
+    assert.equal(stats.seatShells,quality>.8?4600-12*17:0)
+    assert.equal(audience.reduce((sum,{mesh,geometry})=>sum+mesh.instanceMatrix.count*geometry.userData.columns,0),stats.seatShells)
+    assert.ok(quality>.8?stats.hillFans>3500&&stats.hillFans<stats.seatShells:!stats.hillFans)
+    assert.ok(quality>.8?stats.closeFans>900&&stats.closeFans<1230:!stats.closeFans)
+    assert.ok(quality>.8?stats.frontFans>350&&stats.frontFans<500:!stats.frontFans)
+    assert.equal(levels.size,quality>.8?18:0)
+    if(quality>.8){
+      let aisles=0
+      stats.seatPitch=Infinity;stats.aisleWidth=Infinity
+      for(const row of levels.values()){
+        row.sort((left,right)=>left-right)
+        for(let index=1;index<row.length;index++){
+          const pitch=row[index]-row[index-1]
+          stats.seatPitch=Math.min(stats.seatPitch,pitch)
+          if(pitch>1.4){aisles++;stats.aisleWidth=Math.min(stats.aisleWidth,pitch-.456)}
+        }
+      }
+      assert.equal(aisles,54)
+      assert.ok(stats.seatPitch>.5&&stats.aisleWidth>1.65)
+    }
+    stats.mown=0;stats.maxGrass=0
+    const grassSize=new Vector3(),slope=new Vector3()
+    for(const station of [830,1030,1180]){
+      const point=routePath.get(Math.round(station/routePath.step))
+      sim.x=point.x;sim.y=point.y;sim.z=point.z
+      scene.userData.update(sim)
+      if(quality>.8&&station===830)assert.ok(chairs.every(mesh=>!mesh.visible))
+      if(quality>.8&&station===1180)assert.ok(chairs.some(mesh=>mesh.visible))
+      if(quality>.8&&station===830)assert.ok(audience.every(({mesh,geometry})=>mesh.geometry!==geometry))
+      if(quality>.8&&station===1180)assert.ok(audience.some(({mesh,geometry})=>mesh.visible&&mesh.geometry===geometry))
+      scene.traverse(mesh=>{
+        if(!mesh.visible||!mesh.name.startsWith('vegetation-lawn-'))return
+        for(let index=0;index<mesh.count;index++){
+          mesh.getMatrixAt(index,matrix)
+          grassSize.setFromMatrixScale(matrix)
+          slope.setFromMatrixColumn(matrix,1).normalize()
+          assert.ok(slope.y>.95)
+          stats.maxGrass=Math.max(stats.maxGrass,grassSize.y)
+          stats.mown++
+        }
+      })
+    }
+    assert.ok(stats.mown>100&&stats.maxGrass<.124)
+    const water=scene.getObjectByName('eau-rouge-stream').geometry.attributes.position
+    const banks=scene.getObjectByName('eau-rouge-bank').geometry.attributes.position
+    assert.equal(water.count*10,banks.count*3)
+    scene.traverse(mesh=>{if(mesh.name.startsWith('eau-rouge-portal-'))portals.push(mesh)})
+    assert.equal(portals.length,2)
+    const checkRange=(origin,near,far,read,full,reduced)=>{
+      const middle=(near+far)*.5
+      for(const [distance,count] of [[0,full],[middle,full],[far+1,reduced],[middle,reduced],[near-1,full]]){
+        sim.x=origin.x+distance;sim.z=origin.z
+        scene.userData.update(sim)
+        assert.equal(read(),count)
+      }
+    }
+    const valley=routePath.get(Math.round((routePath.track.landmarks[1].distance+24)/routePath.step))
+    stats.crossingTrim=quality>.8?144:0
+    const capacity=crossing.instanceMatrix.count
+    checkRange(valley,108,126,()=>crossing.count,capacity,capacity-stats.crossingTrim)
+    const chalet=scene.getObjectByName('eau-rouge-chalet'),panes=scene.getObjectByName('eau-rouge-glazing')
+    const house=routePath.get(Math.round(864/routePath.step)),parts=chalet.instanceMatrix.count
+    const trim=quality>.8?266:0
+    stats.glazing=panes?.count??0
+    assert.equal(stats.glazing,quality>.8?32:0)
+    checkRange(house,124,145,()=>chalet.count,parts,parts-trim)
+    if(panes)checkRange(house,124,145,()=>panes.visible,true,false)
+    const foundation=scene.getObjectByName('eau-rouge-foundation')
+    sim.x=house.x+150;sim.z=house.z;scene.userData.update(sim)
+    const fixed=foundation.count
+    stats.steps=(foundation.count-8)/2
+    stats.stairTrim=foundation.instanceMatrix.count-fixed
+    assert.ok(quality>.8?stats.stairTrim>80:stats.stairTrim===0)
+    assert.ok(stats.steps>=1&&Number.isInteger(stats.steps))
+    for(let index=8;index<foundation.count;index+=2){
+      foundation.getMatrixAt(index,matrix)
+      root.setFromMatrixPosition(matrix)
+      cast.ray.origin.set(root.x,root.y+15,root.z);cast.ray.direction.set(0,-1,0)
+      hits.length=0;cast.intersectObjects(surfaces,false,hits)
+      assert.ok(hits.length&&root.y-matrix.elements[5]/2<hits[0].point.y)
+    }
+    checkRange(house,124,145,()=>foundation.count,foundation.instanceMatrix.count,fixed)
+    if(quality>.8){
+      const post=new Vector3(),tread=new Vector3(),size=new Vector3()
+      let supports=0
+      for(let index=fixed;index<foundation.count;index++){
+        foundation.getMatrixAt(index,matrix)
+        size.setFromMatrixScale(matrix)
+        if(Math.abs(size.y-.055)>.0001||Math.abs(size.x-.126)>.0001)continue
+        post.setFromMatrixPosition(matrix)
+        const step=Math.max(0,supports%(stats.steps+1)-1)
+        foundation.getMatrixAt(9+step*2,matrix)
+        tread.setFromMatrixPosition(matrix)
+        const overlap=tread.y+matrix.elements[5]/2-post.y+size.y/2
+        assert.ok(overlap>.004&&overlap<.006)
+        supports++
+      }
+      assert.equal(supports,2*(stats.steps+1))
+    }
+    const rocks=scene.getObjectByName('eau-rouge-rocks')
+    if(quality>.8){
+      sim.x=house.x+400;sim.z=house.z;scene.userData.update(sim)
+      stats.pebbles=rocks.instanceMatrix.count-rocks.count
+      assert.ok(stats.pebbles>900&&rocks.count>0)
+    }else assert.equal(rocks,undefined)
+    stats.portalTrim=[]
+    const steps=quality>.8?23:11,outline=(4*steps+18)*6
+    for(const {geometry} of portals){
+      const point=index=>new Vector3().fromBufferAttribute(geometry.attributes.position,index)
+      const left=point(0),right=point((steps-1)*16+1)
+      assert.ok(Math.abs(left.distanceTo(right)-4.96)<.001)
+      const center=left.lerp(right,.5),surface=new Vector3()
+      center.y-=.403
+      let contact=Infinity
+      for(let index=1;index<water.count;index+=3)contact=Math.min(contact,center.distanceTo(surface.fromBufferAttribute(water,index)))
+      assert.ok(contact<.001)
+      const full=geometry.index.count
+      assert.equal(geometry.attributes.uv?.count??0,quality>.8?geometry.attributes.position.count:0)
+      stats.portalTrim.push((full-outline)/3)
+      assert.ok(quality>.8?full>outline:full===outline)
+      checkRange(center,150,174,()=>Math.min(full,geometry.drawRange.count),full,outline)
+      if(rocks){sim.x=center.x;sim.z=center.z;scene.userData.update(sim);assert.equal(rocks.count,rocks.instanceMatrix.count)}
+    }
   }
   console.log(stats)
   if(routePath.track.id==='US9'){
@@ -4115,6 +4459,7 @@ if(process.argv.includes('--forest')){
     assert.ok(stats.views===144&&stats.sightGap>0&&Number.isFinite(stats.sightGap))
   }
   if(park)assert.ok(stats.crownGap>=-.0002&&Number.isFinite(stats.crownGap))
+  if(timingSite)assert.ok(stats.towerGroveGap>6&&stats.towerGrove.every(count=>count>=5))
   assert.ok(stats.bank>50&&stats.land>50&&stats.error<.0001)
   scene.userData.dispose()
 }

@@ -139,10 +139,18 @@ export function aeroLoads(sim,driver,pressure){
   driver.downforce=front+rear
 }
 
+const circuitElevations={
+  MX:2238,ZA:1532,BR:779,AT:679,ES2:676,US3:632,DE:619,DE2:618,US5:481,BE:417,
+  AU:3,BH:10,CN:3,ES:121,MC:11,CA:8,FR2:426,GB:152,DE3:102,HU:236,IT:187,SG:5,RU:2,JP:37,US:157,AE:5,IT2:40,PT:102,
+  IT3:260,MY:36,TR:133,NL:6,FR3:218,PT2:130,BR2:4,SA:3,US2:2,QA:12,AZ:-22,US4:225,US6:225,AR:12,US7:8,US8:223,US9:231,FR:54
+}
+
 export function aeroProfile(car,trackId){
-  const elevation=trackId==='MX'?2238:0
-  const densityRatio=(1-0.0065*elevation/288.15)**4.25588
-  return {dragArea:dragAreas[car.id]??car.drag,active:active[car.id],densityRatio}
+  const elevation=circuitElevations[trackId]??0
+  const temperatureRatio=1-0.0065*elevation/288.15
+  const densityRatio=temperatureRatio**4.25588
+  const atmosphereKPa=101.325*temperatureRatio*densityRatio
+  return {dragArea:dragAreas[car.id]??car.drag,active:active[car.id],densityRatio,temperatureRatio,atmosphereKPa}
 }
 
 export function dragArea(setup,driver){

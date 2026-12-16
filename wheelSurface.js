@@ -330,8 +330,9 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
   material.userData.brakeDust=brakeDust
   const fittings=material.userData.fittings,witness=tread.userData.witness
   const carbonCover=material.name==='wheel-cover'
+  const carbonWheel=material.userData.carbonWheel
   if(witness)material.userData.witness=witness
-  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':witness?'wheel-witness-v4':fittings?'wheel-fittings-v9':'wheel-finish-v14'
+  material.customProgramCacheKey=()=>carbonCover?'wheel-carbon-cover-v1':carbonWheel?'wheel-carbon-spokes-v1':witness?'wheel-witness-v4':fittings?'wheel-fittings-v9':'wheel-finish-v14'
   material.onBeforeRender=(renderer,scene,camera,geometry,mesh)=>{
     if(disc.userData.caliperShade)disc.onBeforeRender(renderer,scene,camera,geometry,mesh)
   }
@@ -406,11 +407,18 @@ export function alloyFinish(material,rim,side,polished,front,face,tread,disc,dam
           diffuseColor.rgb=vec3(0.946,0.583,0.009);
         }else if(fittingType>4.5){
           cut=0.;
-          vec2 fabric=vec2(alloySample.x+alloySample.y,alloySample.x-alloySample.y)*1060.;
+          ${carbonWheel?`float azimuth=atan(alloySample.y,alloySample.x+0.0000001);
+          float sector=floor(azimuth*0.795775+0.5)*1.256637;
+          float branch=sign(sin(azimuth-sector))*smoothstep(0.073,0.136,alloyRadius);
+          float bearing=sector+branch*0.29;
+          vec2 axis=vec2(cos(bearing),sin(bearing));
+          vec2 sheet=vec2(dot(alloySample.xy,axis),dot(alloySample.xy,vec2(-axis.y,axis.x)));
+          vec2 fabric=vec2(sheet.x+sheet.y,sheet.x-sheet.y)*475.;
+          fabric+=alloySample.w*vec2(223.,-179.);`:'vec2 fabric=vec2(alloySample.x+alloySample.y,alloySample.x-alloySample.y)*1060.;'}
           float detail=1.-smoothstep(0.0002,0.00115,length(fwidth(alloySample.xy)));
           vec2 yarn=cos(fabric*3.141593);
           weave=detail*(1.-smoothstep(0.,0.026,spokeSweep))*yarn.x*yarn.y;
-          diffuseColor.rgb=(fittingType>7.5?vec3(0.047,0.052,0.057):vec3(0.016,0.019,0.023))*(1.+0.34*weave);
+          diffuseColor.rgb=${carbonWheel?'vec3(0.031,0.034,0.041)*(1.+0.62*weave)':'(fittingType>7.5?vec3(0.047,0.052,0.057):vec3(0.016,0.019,0.023))*(1.+0.34*weave)'};
         }else if(fittingType>0.5){
           cut=0.;
           diffuseColor.rgb=fittingType<1.5?vec3(0.005,0.006,0.008):fittingType<2.5?vec3(0.429,0.491,0.552):fittingType<3.5?vec3(0.256,0.275,0.295):vec3(0.371,0.337,0.275);

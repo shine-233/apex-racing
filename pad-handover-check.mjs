@@ -238,6 +238,41 @@ try{
     assert.deepEqual(sent,age<110?[110,'stop']:[110],`${type} ${mode} ${age} ms after a fast acknowledgement`)
   }
   console.log('48 pause, car swap, reset and disconnect cases interrupt acknowledged motor pulses only while active')
+  for(const mode of ['pause','blur','disconnect','pedals'])for(const pending of [false,true])for(const lock of [false,true]){
+    const sent=[]
+    let refuse
+    const duration=lock?85:45
+    const wheel=lock?{front:false,hubSpeed:23,rimSpeed:0,handLocked:true}:{abs:true}
+    const sim={started:true,clock:1,speed:23,brake:lock?0:0.8,handTravel:lock?1:0,wheels:[wheel]}
+    const label=`${mode} ${pending?'pending':'acknowledged'} ${duration} ms`
+    pinned.vibrationActuator={effects:['dual-rumble'],async reset(){sent.push('stop')},playEffect(type,settings){
+      sent.push(settings.duration)
+      if(pending&&sent.length===1)return new Promise(resolve=>{refuse=resolve})
+      return Promise.resolve('complete')
+    },async pulse(){sent.push('fallback');return true}}
+    readPinned()
+    if(mode==='pedals')assert(session.pairPedals(pedals.index))
+    session.feedback(sim);await tick()
+    assert.deepEqual(sent,[duration],label)
+    if(mode==='pause')session.keys.clearForPause()
+    if(mode==='blur'){
+      events.dispatchEvent(new Event('blur'));events.dispatchEvent(new Event('focus'))
+    }
+    if(mode==='disconnect'||mode==='pedals'){
+      const device=mode==='disconnect'?pinned:pedals
+      device.connected=false;session.poll(()=>{})
+      device.connected=true;session.poll(()=>{})
+      if(mode==='pedals')assert(session.pairPedals(-1))
+    }
+    refuse?.('not-supported');await tick()
+    readPinned();session.feedback(sim);await tick()
+    assert.deepEqual(sent,[duration,'stop'],`${label} repeated the frozen physics step`)
+    sim.clock+=1/120;now+=1000/120
+    session.feedback(sim);await tick()
+    assert.deepEqual(sent,[duration,'stop',duration],`${label} dropped the next physics step`)
+    now+=100
+  }
+  console.log('16 handovers suppressed frozen ABS and handbrake pulses while preserving the next physics step')
   for(const mode of ['pause','blur','disconnect','hidden'])for(const side of [-1,1]){
     const sent=[]
     const strike={clock:1,pulse:0.81}
@@ -339,6 +374,11 @@ try{
       pads[source]=create()
       assert.equal(read(full),0,label)
       if(paired)assert(session.pairPedals(source),label)
+      else{
+        now+=29
+        assert.equal(read(rest),0,label)
+        assert.equal(read(full),0,`${label} accepted an early neutral sample`)
+      }
       assert.equal(read(raw(0.03)),0,label)
       assert.equal(read(full),0,`${label} unlocked at exactly 3%`)
       assert.equal(read(raw(0.029999)),0,label)
@@ -352,6 +392,206 @@ try{
     }
   }
   console.log('16 primary and split trigger reconnects discard taps, enforce strict 3% release and preserve calibrated thresholds')
+  for(const mode of ['hotplug','focus','replacement','layout'])for(const gap of [0,250,251]){
+    const label=`${mode} ${gap} ms`
+    let device=controller(0,'active')
+    const surface=new EventTarget()
+    Object.defineProperty(globalThis,'window',{value:surface,configurable:true})
+    Object.defineProperty(globalThis,'document',{value:Object.assign(new EventTarget(),{hidden:false,getElementById:page.getElementById}),configurable:true})
+    localStorage.getItem=()=>null
+    const session=await import(`./controls.js?takeover=${mode}-${gap}`)
+    const actions=[]
+    const read=(elapsed,held)=>{
+      now+=elapsed
+      for(const index of [0,7,9])Object.assign(device.buttons[index],{value:Number(held),pressed:held})
+      const input=session.poll(action=>actions.push(action),undefined,1)
+      const result=[input.throttle,input.hand]
+      session.keys.consumeHandbrake(input)
+      return result
+    }
+    pads.splice(0,pads.length,device)
+    if(mode==='hotplug')pads.length=0
+    read(1,false)
+    if(mode==='hotplug')pads.push(device)
+    if(mode==='replacement'){
+      device.connected=false
+      device=pads[0]=controller(0,'replacement')
+    }
+    if(mode==='layout')device.axes.push(0)
+    if(mode==='focus'){
+      surface.dispatchEvent(new Event('blur'));surface.dispatchEvent(new Event('focus'))
+    }
+    assert.deepEqual(read(1,false),[0,false],label)
+    actions.length=0
+    if(gap)assert.deepEqual(read(gap,false),[0,false],label)
+    if(gap!==250){
+      assert.deepEqual(read(34,true),[0,false],label)
+      assert.deepEqual(read(1,true),[0,false],label)
+      assert.deepEqual(actions,[],label)
+      assert.deepEqual(read(1,false),[0,false],label)
+    }
+    assert.deepEqual(read(1,true),[1,true],label)
+    assert.deepEqual(actions,['pause'],label)
+  }
+  console.log('12 hotplug, focus, same-port replacement and layout changes enforce 35 ms settlement across 250/251 ms sample gaps')
+  for(const split of [false,true])for(const mode of ['disconnect','replacement','flag','layout'])for(const response of ['early','complete','not-supported']){
+    const label=`${split?'split':'primary'} ${mode} ${response}`
+    const primary=controller(0,'primary'),pedals=controller(1,'pedals')
+    pads.splice(0,pads.length,primary,pedals)
+    const target=split?pedals:primary
+    const surface=new EventTarget()
+    Object.defineProperty(globalThis,'window',{value:surface,configurable:true})
+    Object.defineProperty(globalThis,'document',{value:Object.assign(new EventTarget(),{hidden:false,getElementById:page.getElementById}),configurable:true})
+    const session=await import(`./controls.js?motorDisconnect=${split}-${mode}-${response}`)
+    const actions=[],sent=[]
+    let finish
+    primary.vibrationActuator={effects:['dual-rumble'],playEffect(type,{duration}){
+      sent.push(duration)
+      if(response!=='early')return new Promise(resolve=>{finish=resolve})
+      return Promise.resolve('complete')
+    },async reset(){sent.push('stop')},async pulse(){sent.push('fallback');return true}}
+    const read=()=>session.poll(action=>actions.push(action),undefined,1)
+    read()
+    if(split)assert(session.pairPedals(1))
+    read()
+    target.buttons[6].value=0.8
+    assert.equal(read().brake,0.8,label)
+    session.feedback({started:true,clock:1,speed:23,brake:0.8,wheels:[{front:true,abs:true,hubSpeed:23}]})
+    await tick()
+    assert.deepEqual(sent,[45],label)
+    now+=10
+    if(mode==='replacement'){
+      pads[target.index]=controller(target.index,'replacement')
+      surface.dispatchEvent(Object.assign(new Event('gamepadconnected'),{gamepad:pads[target.index]}))
+    }else if(mode==='layout')target.axes.push(0)
+    else{
+      target.connected=false
+      if(mode==='disconnect')disconnect(target)
+    }
+    const event=mode==='replacement'||mode==='disconnect'
+    if(event)assert.deepEqual(sent,[45,'stop'],label)
+    finish?.(response);await tick()
+    if(finish){
+      assert.deepEqual(sent,[45,'stop'],label)
+      target.connected=true;target.axes.length=1
+    }
+    assert.equal(read().brake,0,label)
+    assert.deepEqual(actions,['lost'],label)
+    assert.deepEqual(sent,[45,'stop'],label)
+  }
+  console.log('24 primary and split-pedal interruptions stop active motors on device events and suppress retries before the next poll')
+  for(const mode of ['disconnect','replacement'])for(const response of ['complete','not-supported'])for(const paired of [false,true]){
+    const label=`spare ${mode} ${response} paired ${paired}`
+    const primary=controller(0,'primary'),unused=controller(1,'spare')
+    pads.splice(0,pads.length,primary,unused,controller(2,'pedals'))
+    const surface=new EventTarget()
+    Object.defineProperty(globalThis,'window',{value:surface,configurable:true})
+    Object.defineProperty(globalThis,'document',{value:Object.assign(new EventTarget(),{hidden:false,getElementById:page.getElementById}),configurable:true})
+    const session=await import(`./controls.js?spare=${mode}-${response}-${paired}`)
+    const actions=[],sent=[]
+    let finish
+    primary.vibrationActuator={effects:['dual-rumble'],playEffect(type,{duration}){
+      sent.push(duration)
+      return new Promise(resolve=>{finish=resolve})
+    },async reset(){sent.push('stop')},async pulse(level,duration){sent.push(-duration);return true}}
+    const read=()=>session.poll(action=>actions.push(action),undefined,1)
+    read()
+    if(paired)assert(session.pairPedals(2))
+    read()
+    const driver=paired?pads[2]:primary
+    driver.buttons[6].value=0.8
+    assert.equal(read().brake,0.8,label)
+    session.feedback({started:true,clock:1,speed:23,brake:0.8,wheels:[{front:true,abs:true,hubSpeed:23}]})
+    now+=10
+    if(mode==='replacement'){
+      pads[1]=controller(1,'new spare')
+      surface.dispatchEvent(Object.assign(new Event('gamepadconnected'),{gamepad:pads[1]}))
+    }else{
+      unused.connected=false
+      disconnect(unused)
+    }
+    finish(response);await tick()
+    assert.equal(read().brake,0.8,label)
+    assert.deepEqual(actions,[],label)
+    session.keys.clearForPause();await tick()
+    assert.deepEqual(sent,response==='complete'?[45,'stop']:[45,-45,'stop'],label)
+  }
+  console.log('Eight inactive-port changes preserve live braking, backup feedback and immediate pause stops')
+  for(const split of [false,true]){
+    pads.splice(0,pads.length,controller(0,'primary'),controller(1,'pedals'))
+    const session=await import(`./controls.js?pedalPhases=${split}`)
+    session.poll(()=>{})
+    if(split)assert(session.pairPedals(1))
+    for(const [field,index] of [['throttle',7],['brake',6]])for(const rate of [144,165,180,200,240,300,360,480]){
+      const pedal=pads[Number(split)].buttons[index]
+      for(let phase=0;phase<10;phase++)for(const hold of [1,2,3,4,9,15]){
+        const label=`${field} split ${split} ${rate} Hz phase ${phase} hold ${hold}`
+        let lag=phase/1200,heldSteps=0,applied=0
+        for(let frame=0;frame<=15+hold;frame++){
+          now+=1000/rate;lag+=1/rate
+          const steps=Math.floor((lag+1e-10)*120),active=frame>=5&&frame<5+hold
+          if(active)heldSteps+=steps
+          pedal.value=active?0.76:0
+          const input=session.poll(()=>{},undefined,steps)
+          if(!steps)continue
+          const delivered=input[field]
+          assert.equal(delivered,active||frame>=5+hold&&!heldSteps&&!applied?0.76:0,label)
+          if(delivered)applied++
+          session.keys.consumeHandbrake(input);lag-=1/120
+        }
+        assert.equal(applied,Math.max(1,heldSteps),label)
+      }
+    }
+  }
+  console.log('1920 primary and split pedal taps and held pressures match 120 Hz physics at 144–480 Hz')
+  for(const continuation of ['release','throttle']){
+    pads.splice(0,pads.length,controller(0,'primary'),controller(1,'split pedals'))
+    const session=await import(`./controls.js?pedalChord=${continuation}`)
+    session.poll(()=>{})
+    assert(session.pairPedals(1))
+    const sample=(steps,throttle,brake,hand)=>{
+      pads[1].buttons[7].value=throttle;pads[1].buttons[6].value=brake;pads[0].buttons[0].value=hand
+      const input=session.poll(()=>{},undefined,steps)
+      const result={throttle:input.throttle,brake:input.brake,hand:input.hand}
+      if(steps)session.keys.consumeHandbrake(input)
+      return result
+    }
+    sample(0,0,0,0)
+    const chord=sample(0,0.74,0.88,1)
+    assert.deepEqual([chord.throttle,chord.brake,chord.hand],[0.74,0.88,true],continuation)
+    if(continuation==='release')assert.deepEqual(sample(1,0,0,0),{throttle:0,brake:0.88,hand:true})
+    else{
+      sample(0,0.74,0,1)
+      assert.deepEqual(sample(1,0,0,0),{throttle:0,brake:0,hand:true})
+    }
+  }
+  console.log('Split-pedal brake wins simultaneous short taps; independent handbrake survives without replaying throttle')
+  pads.splice(0,pads.length,controller(0,'primary'),controller(1,'pedals'))
+  const reconnecting=await import('./controls.js?splitAllInputsReconnect')
+  reconnecting.poll(()=>{})
+  assert(reconnecting.pairPedals(1))
+  const pairedInput=(throttle,brake,hand)=>{
+    Object.assign(pads[0].buttons[0],{value:hand,pressed:hand>=0.5})
+    if(pads[1]){
+      Object.assign(pads[1].buttons[7],{value:throttle,pressed:throttle>=0.5})
+      Object.assign(pads[1].buttons[6],{value:brake,pressed:brake>=0.5})
+    }
+    const input=reconnecting.poll(()=>{},undefined,1)
+    const received={throttle:input.throttle,brake:input.brake,hand:input.hand}
+    reconnecting.keys.consumeHandbrake(input)
+    return received
+  }
+  pairedInput(0,0,0)
+  assert.deepEqual(pairedInput(0.7,0.8,1),{throttle:0.7,brake:0.8,hand:true})
+  pads[1].connected=false;disconnect(pads[1]);pads[1]=null
+  assert.deepEqual(pairedInput(0,0,1),{throttle:0,brake:0,hand:false})
+  pads[1]=controller(1,'replacement pedals');hold(pads[1],true)
+  assert.deepEqual(reconnecting.poll(()=>{},undefined,1),neutral)
+  assert(reconnecting.pairPedals(1))
+  assert.deepEqual(pairedInput(1,1,1),{throttle:0,brake:0,hand:false})
+  assert.deepEqual(pairedInput(0,0,0),{throttle:0,brake:0,hand:false})
+  assert.deepEqual(pairedInput(1,1,1),{throttle:1,brake:1,hand:true})
+  console.log('Split-pedal reconnect blocks held throttle, brake and handbrake until each returns to neutral')
   const wheel=controller(0,'wheel')
   pads.splice(0,pads.length,wheel)
   localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify({wheelSteer:true,wheelTravel:900,dead:0,expo:1}):null

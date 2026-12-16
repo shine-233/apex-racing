@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,ovalMirror,lampGlass,coveredProjector,classicTail,lampScrews} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,historicInterior,raceRoundel,intakeTrumpet,shoulderDuct,classicGrille,classicRearGrille,classicMarker,classicLouvers,classicSpoiler,hoodLouvers,ovalMirror,lampGlass,coveredProjector,classicTail,lampScrews} from './coachkit.js'
 
 const shell=[
   [-2.047,0.654,0.362,0.424,0.092],[-1.981,0.729,0.417,0.514,0.094],[-1.819,0.82,0.452,0.618,0.098],
@@ -14,8 +14,12 @@ const canopy=[
   [0.934,0.777,0.496],[1.247,0.721,0.49],[1.451,0.703,0.476]
 ]
 
-export const maranelloProfile={body:shell,floor:0.119,front:0.281,back:0.121,
+export const maranelloProfile={body:shell,floor:0.119,front:0.281,back:0.121,tailRoll:.021,
   crease:(depth,ratio)=>0.019*hump((ratio-0.21)*7.952)*hump((depth+1.433)/0.699)-0.035*hump((ratio-0.471)*12.24)*hump((depth+1.317)/0.711)
+}
+
+export function maranelloMirror(side,cap){
+  return {anchor:cap(side,-0.697,0.938,0.002),center:[side*0.884,0.759,-0.608],lens:[side*0.884,0.759,-0.507],radiusX:0.057,radiusY:0.05,exponent:1,size:1}
 }
 
 export function maranello(config){
@@ -26,7 +30,7 @@ export function maranello(config){
     scallop:(depth,level)=>-0.048*hump(depth/0.778)*hump((level-0.28)*8.92)+0.016*hump((level-0.411)*9.92)*hump(depth/1.478),
     fascia:(end,level,ratio)=>end<0?0.081*hump((level-0.267)*10.02)*hump(ratio*1.18):-0.045*hump((level-0.465)*5.49)
   })
-  const {inlet,grate,lens,grid,trim,line,oval,border,duct,outlet,cap,wall,face,cabin,nose,tail}=kit
+  const {inlet,grate,lens,grid,trim,line,oval,border,outlet,cap,face,cabin,nose,tail}=kit
   const lampPane=lampGlass(0x869798,.194)
   const enamel=steel(0xf7f1e5,0.16,0.31),gasket=steel(0x111315,0.097,0.549),amber=steel(0xd27216,0.416,0.217),ruby=steel(0x800a13,0.51,0.152)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.113,-1.029,gasket],[-1.029,-0.242,glass],[-0.242,-0.217,gasket],[-0.217,0.331,paint],[0.331,0.364,black],[0.364,1.396,glass],[1.396,1.451,paint]],depth=>0.346*hump((depth+0.978)*2.027)-0.101*hump((depth-1.089)*2.436),depth=>0.894-0.163*ease((depth-0.444)/0.756),0.078)
@@ -77,8 +81,8 @@ export function maranello(config){
   classicGrille(kit,config,grille,paint,16,1,.017,upright)
   raceRoundel(kit,config,enamel,gasket)
   classicLouvers(kit,config,1)
-  const tailMesh=(along,ratio,push=0)=>face(1,(2*along-1)*(0.911+0.037*wave(ratio)),0.292+0.391*ratio+0.024*wave(along),0.012+push)
-  duct(tailMesh,48,12,paint,0.014)
+  const tailMesh=(along,ratio,push=0)=>face(1,(2*along-1)*(.665-.041*(2*ratio-1)**6),.398+.274*ratio+.009*wave(along),.012+push)
+  classicRearGrille(kit,config,tailMesh)
   const lip=(along,ratio)=>cap(along<0.5?-1:1,tail-0.122+0.122*ratio,Math.abs(2*along-1)*0.921,0.005+0.046*ratio**2)
   classicSpoiler(kit,config,lip,.046,62,9)
   const engine=(along,ratio)=>cap(along<0.5?-1:1,1.453+ratio*0.405,Math.abs(2*along-1)*0.367,0.008)
@@ -99,9 +103,9 @@ export function maranello(config){
     trim(black,0.003,ratio=>roof(side,0.334,0.332+ratio*0.669,0.002),18)
     doorJoints(side,0.197,[[-0.721,-0.564,-0.747,0.011],[0.203,0.44,post,0.007]])
     interior.latch(kit,side,0.288,0.46,0.102)
-    const mount=cap(side,-0.697,0.938,0.002),mirror=[0.884*side,0.759,-0.608]
-    ovalMirror(kit,config,side,paint,mount,mirror,[side*0.884,0.759,-0.507],[0.064,0.058,0.108],[0.057,0.05],{sweep:0.304})
-    line(silver,0.014,mount,mirror)
+    const mirror=maranelloMirror(side,cap)
+    ovalMirror(kit,config,side,paint,mirror.anchor,mirror.center,mirror.lens,[0.064,0.058,0.108],[mirror.radiusX,mirror.radiusY],{sweep:0.304})
+    line(silver,0.014,mirror.anchor,mirror.center)
     const light=(around,ratio,lift=0)=>{
       const angle=2*Math.PI*around,depth=-1.814+0.219*ratio*Math.cos(angle)
       return cap(side,depth,0.8+0.169*ratio*Math.sin(angle),0.011+lift)
@@ -115,9 +119,7 @@ export function maranello(config){
     lampScrews(config,light)
     trim(black,0.003,along=>cap(side,mix(nose,-1.007,along),0.469+0.044*along,0.003),31)
     classicMarker(kit,config,side,amber,.823,.269,.072,.028)
-    const scoop=(along,ratio,push=0)=>wall(side,mix(0.226+0.294*ratio,0.769-0.077*ratio,along),0.183+0.281*ratio+0.042*along,0.011+push)
-    grid(inlet,37,18,scoop);border(paint,0.012,scoop,34,18)
-    trim(paint,0.023,ratio=>scoop(0.992,ratio,0.013),19)
+    interior.intake(kit,side)
     shoulderDuct(kit,config,side)
     for(let index=0;index<6;index++){
       if(low){

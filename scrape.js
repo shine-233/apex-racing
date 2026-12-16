@@ -3,10 +3,11 @@ import {panelSpeed,sampleRoad,wallClearance} from './drive.js'
 import {carbonWeight} from './panel-layers.js'
 import {contactPlane} from './road-frame.js'
 import {roadProfile,wetGrip,wheelRoad} from './tyres.js'
-import {kerbPeak,waterFlux} from './weather-cover.js'
+import {kerbPeak,shelter,waterFlux} from './weather-cover.js'
 import {exposedTyre,parallelTyre} from './wheel-contact.js'
 
 export const glassThreshold=0.52
+export const poolDepth=.84,poolExitDepth=.55
 
 export {exposedTyre,parallelTyre}
 
@@ -799,13 +800,34 @@ export function grazeStrength(speed,slide){
   return Math.min(47,slide)*clamp(speed/2.4)
 }
 
+function sprayExposure(track,station){
+  if(!Number.isFinite(station))return 1
+  const cover=shelter(track,station)
+  return (1-cover)/(1-.9*cover)
+}
+
+function impactSpray(track,damage,snapshot,forward,lateral){
+  if(snapshot.spraySources){
+    let flux=0
+    for(const source of snapshot.spraySources)flux+=source.flux*sprayExposure(track,source.station)
+    return flux
+  }
+  const pose=damage?.contact?.snapshot===snapshot?damage.contact.pose:
+    damage?.priorContacts?.find(entry=>entry.contact.snapshot===snapshot)?.contact.pose
+  if(!pose)return snapshot.flux
+  const station=pose.wallStation??(pose.station+forward*Math.cos(pose.heading)-lateral*Math.sin(pose.heading))
+  return snapshot.flux*sprayExposure(track,station)
+}
+
 export function contactWater(sim,rival,forward,lateral,height,speed,snapshot){
   const lift=clamp((height-.04)/.41),mist=lift*lift*(3-2*lift)
+  const body=rival||sim,track=sim.path?.track,tunnel=track?.id==='MC'
   if(Number.isFinite(snapshot?.depth)&&Number.isFinite(snapshot.flux)){
-    return (1-mist)*clamp(snapshot.depth/.84)+mist*clamp(snapshot.flux/32)
+    const flux=mist&&tunnel&&snapshot.flux?impactSpray(track,body.damage,snapshot,forward,lateral):snapshot.flux
+    return (1-mist)*clamp(snapshot.depth/poolDepth)+mist*clamp(flux/32)
   }
   if(!sim.settings.wet)return 0
-  const body=rival||sim,front=clamp(.5+forward/sim.car.base)
+  const front=clamp(.5+forward/sim.car.base)
   if(mist)speed??=Math.hypot(body.speed,rival?rival.sideSpeed:sim.lat)
   let depth=0,flux=0
   for(const wheel of body.wheels){
@@ -813,9 +835,17 @@ export function contactWater(sim,rival,forward,lateral,height,speed,snapshot){
     const across=lateral?clamp(.5+.5*lateral/wheel.offset):.5
     const weight=across*(wheel.front?front:1-front)
     depth+=weight*wheel.water
-    if(mist)flux+=weight*waterFlux(wheel,speed,Math.sqrt(wheel.load/wheel.staticLoad))
+    if(mist&&weight){
+      let station=wheel.waterStation
+      if(tunnel&&station==null){
+        const heading=rival?rival.heading:sim.yaw-body.road?.yaw
+        station=(rival?rival.distance:sim.progress)+wheel.arm*Math.cos(heading)-wheel.offset*Math.sin(heading)
+      }
+      const exposure=tunnel?sprayExposure(track,station):1
+      flux+=weight*waterFlux(wheel,speed,Math.sqrt(wheel.load/wheel.staticLoad))*exposure
+    }
   }
-  return (1-mist)*clamp(depth/.84)+mist*clamp(flux/32)
+  return (1-mist)*clamp(depth/poolDepth)+mist*clamp(flux/32)
 }
 
 export function scrapePulse(station,length){

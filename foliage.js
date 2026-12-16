@@ -247,7 +247,7 @@ export function foliage(scene,path,settings){
       if(vMapUv.y>.5) reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.105,0.128,0.096);`)
   }
   const varieties=['meadow','flowers','litter','shrub','oak','pine']
-  if(track.id==='US5')varieties.push('lawn')
+  if(track.id==='US5'||track.id==='BE')varieties.push('lawn')
   const samples={},tintColor=new T.Color()
   const batches=Object.fromEntries(varieties.map(kind=>[kind,{count:0,matrices:new Float32Array(0),colors:new Float32Array(0)}]))
   const span=Math.max(5,Math.round(54/step)),chunks=[]
@@ -326,6 +326,7 @@ export function foliage(scene,path,settings){
       const toe=track.id==='US5'&&distance>=3140&&distance<=3480
       const chute=track.id==='US5'&&distance>=2652&&distance<=2910
       const esses=track.id==='US5'&&distance>=552&&distance<=1368
+      const raidillon=track.id==='BE'&&distance>=718&&distance<=1260
       const clipped=toe||chute||esses
       for(const side of [-1,1]){
         const widened=railInset(point,side)<0||railInset(next,side)<0
@@ -364,12 +365,12 @@ export function foliage(scene,path,settings){
           for(let tuft=0;tuft<clumps;tuft++){
             const margin=clipped?2.06+space*(tuft+random())/clumps:tuft%3===0?4.77+random()*0.4:2.06+random()*2.9
             if(track.id==='US5'&&margin>5.15-Math.max(railInset(point,side),railInset(next,side)))continue
-            if(mown)bankPosition(point,next,side,random(),margin,clipped?-.005:-.003,true)
+            if(mown||raidillon)bankPosition(point,next,side,random(),margin,clipped||raidillon?-.005:-.003,true)
             else locate(random(),margin,-.012)
             if(!free(position,0.315,false))continue
-            const grassHeight=(mown?.043:margin>4.64?0.21:0.093)*(0.69+growth*0.76)*(0.76+random()*0.67)
+            const grassHeight=(raidillon?.039+.006*(margin-2):mown?.043:margin>4.64?0.21:0.093)*(0.69+growth*0.76)*(0.76+random()*0.67)
             const blooms=!mown&&margin>3.6&&growth>0.61&&random()<0.147
-            plant(mown?'lawn':blooms?'flowers':'meadow',0.32+random()*0.37,grassHeight,blooms?0xffffff:random()<0.18?0xe7cd8d:0xecf6c3,point.grade,-point.bank,-point.yaw+random()*0.54)
+            plant(mown||raidillon?'lawn':blooms?'flowers':'meadow',0.32+random()*0.37,grassHeight,blooms?0xffffff:random()<0.18?0xe7cd8d:0xecf6c3,point.grade,-point.bank,-point.yaw+random()*0.54)
           }
           if(!clipped&&high&&random()<(monza?0.37:0.12)){
             locate(random(),2.35+random()*2.28,0.008)

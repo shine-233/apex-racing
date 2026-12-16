@@ -336,7 +336,7 @@ function driverCourseRate(sim,speed,lateral,magnitude,view){
   return history.rate
 }
 
-export function driverPitch(sim,bodyPitch,bodyRoll,view){
+export function driverPitch(sim,bodyPitch,bodyRoll,view,seat=sim.seat){
   const {speed,path,road,progress,yaw}=sim
   if(speed<=5||sim.reversing||!(path?.step>0)||!Number.isFinite(progress))return 0
   const alignment=Math.cos(yaw-road.yaw),across=Math.sin(yaw-road.yaw)
@@ -351,8 +351,8 @@ export function driverPitch(sim,bodyPitch,bodyRoll,view){
   const current=bodyPitch??Math.atan(grade*alignment-bank*across)
   const roll=bodyRoll??Math.atan((-grade*across-bank*alignment)*Math.cos(current))
   const offset=sim.eyeOffset??0,high=(sim.car?.height??0)*.801,back=high?-.24:0
-  const tilt=mountTilt(high,back),lift=(sim.seat?.lift??0)/100,reach=(sim.seat?.reach??0)/100
-  const frame=driverSight(view,offset,lift,reach,(sim.seat?.tilt??0)*Math.PI/180)
+  const tilt=mountTilt(high,back),lift=(seat?.lift??0)/100,reach=(seat?.reach??0)/100
+  const frame=driverSight(view,offset,lift,reach,(seat?.tilt??0)*Math.PI/180)
   let side,advance,eyeLane,eyeAdvance
   if(frame&&Number.isFinite(road.x+road.z+road.rx+road.rz)){
     const east=frame.origin.x-road.x,south=frame.origin.z-road.z

@@ -543,6 +543,66 @@ export function corkscrewMaterial(settings){
   return material
 }
 
+function montereyPaving(settings){
+  const size=settings.quality>.8?512:256,random=generator(84931)
+  const relief=new Uint8Array(size*size)
+  for(let pixel=0;pixel<relief.length;pixel++)relief[pixel]=128+73*(random()-random())
+  const layer=new T.DataTexture(asphaltAggregate(relief,size),size,size,T.RGFormat)
+  layer.wrapS=layer.wrapT=T.RepeatWrapping
+  layer.minFilter=T.LinearMipmapLinearFilter;layer.magFilter=T.LinearFilter
+  layer.generateMipmaps=true;layer.anisotropy=4;layer.needsUpdate=true
+  layer.repeat.setScalar(6.7/2.31)
+  const material=new T.MeshStandardMaterial({map:layer,bumpMap:settings.quality>.8?layer:null,bumpScale:settings.wet?.0015:.003,roughness:settings.wet?.45:.86,side:T.DoubleSide})
+  material.addEventListener('dispose',()=>layer.dispose())
+  return material
+}
+
+function finishMontereyPaving(mesh,path,wet){
+  const {geometry,material}=mesh,{uv,position}=geometry.attributes
+  const profile=new Float32Array(uv.count*3),local=new Float32Array(uv.count*2)
+  const hairpin=path.get(Math.round(459/path.step)),last=path.get(Math.round(3290/path.step))
+  for(let pair=0;pair<uv.count;pair+=2){
+    const extent=(uv.getX(pair+1)-uv.getX(pair))*6.7
+    const origin=uv.getY(pair)*6.7>3000?last:hairpin
+    for(let index=pair;index<pair+2;index++){
+      profile[index*3]=uv.getY(index)*6.7
+      profile[index*3+1]=index===pair?0:extent
+      profile[index*3+2]=index===pair?extent:0
+      const east=position.getX(index)-origin.x,south=position.getZ(index)-origin.z
+      local[index*2]=east*origin.rz-south*origin.rx
+      local[index*2+1]=east*origin.rx+south*origin.rz-origin.width-lagunaShoulder
+      uv.setXY(index,position.getX(index)/6.7,position.getZ(index)/6.7)
+    }
+  }
+  geometry.setAttribute('apronProfile',new T.BufferAttribute(profile,3))
+  geometry.setAttribute('apronPlane',new T.BufferAttribute(local,2))
+  material.customProgramCacheKey=()=>`monterey-paving-${wet}`
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader='attribute vec3 apronProfile; attribute vec2 apronPlane; varying vec3 paving; varying vec2 planeXY;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      paving=apronProfile; planeXY=apronPlane;`)
+    shader.fragmentShader='varying vec3 paving; varying vec2 planeXY;\n'+shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      bool finalTurn=paving.x>3000.;
+      float station=paving.x-(finalTurn?3290.:459.);
+      float grain=clamp(.5+1.61*(sampledDiffuseColor.g-.5)+.36*(sampledDiffuseColor.r-.5),0.,1.);
+      float contour=.12*sin(station*1.04)+.055*sin(station*3.81)+.29*grain;
+      float dust=1.-smoothstep(-.18,.54,paving.z-contour);
+      float radius=finalTurn?19.2:36.8;
+      float depth=length(planeXY+vec2(0.,radius))-radius;
+      float tread=abs(abs(depth-(finalTurn?2.17:3.52))-.81);
+      float scuff=abs(abs(length(planeXY+vec2(-2.3,radius+2.1))-radius-(finalTurn?6.29:6.72))-.76);
+      float width=max(.006,.5*fwidth(depth));
+      float grooves=smoothstep(.006,.013+width,abs(tread-.082));
+      float print=(1.-smoothstep(.105-width,.162+width,tread))*(.22+.12*grooves)+(1.-smoothstep(.09-width,.149+width,scuff))*.19;
+      print*=smoothstep(0.,.54,paving.y)*(1.-dust)*(.39+.61*grain)*(1.-smoothstep(.13,.58,width));
+      float mottling=sin(dot(planeXY,vec2(.92,1.72)))*sin(dot(planeXY,vec2(2.53,-.71)));
+      vec3 aggregate=vec3(.32,.316,.295)*(.73+.55*grain+.042*mottling);
+      vec3 sand=vec3(.46,.356,.229)*(.81+.55*grain);
+      diffuseColor.rgb=mix(aggregate,sand,dust)*(1.-print)*${wet?'.51':'1.'};`)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+        roughnessFactor=clamp(roughnessFactor+.13*dust-.31*print,.17,.99);`)
+  }
+}
+
 function montereyGravel(wet){
   const random=generator(1957)
   const map=texture(512,512,context=>{
@@ -1225,6 +1285,29 @@ export function kerbMesh(scene,path,offset,side,material,quality,raised,paint,ti
   flush()
 }
 
+function asphaltAggregate(pigment,size){
+  const random=generator(76518),data=new Uint8Array(pigment.length*2)
+  for(let index=0;index<pigment.length;index++){
+    data[index*2]=pigment[index]
+    data[index*2+1]=105+43*random()
+  }
+  for(let count=0;count<size*size*.29;count++){
+    const east=random()*size,south=random()*size
+    const radius=.56+random()**2*1.35,tilt=random()-.5
+    const tone=48+161*random()
+    for(let row=Math.ceil(south-radius);row<=south+radius;row++){
+      const along=(row-south)/radius,center=east+tilt*along
+      for(let column=Math.ceil(center-radius);column<=center+radius;column++){
+        const across=(column-center)/radius
+        if(across*across+along*along>1)continue
+        const index=((row+size)%size*size+(column+size)%size)*2+1
+        data[index]=tone+23*along-17*across
+      }
+    }
+  }
+  return data
+}
+
 function monzaEnamel(path,showGrid){
   const random=generator(312674),size=512
   const pigment=new Uint8Array(size*size)
@@ -1243,7 +1326,7 @@ function monzaEnamel(path,showGrid){
       }
     }
   }
-  const wear=new T.DataTexture(pigment,size,size,T.RedFormat)
+  const wear=new T.DataTexture(asphaltAggregate(pigment,size),size,size,T.RGFormat)
   wear.wrapS=wear.wrapT=T.RepeatWrapping
   wear.generateMipmaps=true;wear.minFilter=T.LinearMipmapLinearFilter;wear.magFilter=T.LinearFilter
   wear.anisotropy=4;wear.needsUpdate=true
@@ -1278,6 +1361,7 @@ function monzaEnamel(path,showGrid){
     bool onFinish=abs(lineOffset)<stripeWidth+.055+edgeWidth;
     ${showGrid?`
     bool onSlot=false;
+    float launchSweep=0.;
     int slot=0;
     vec2 delta=vec2(0.);
     vec4 box=vec4(0.);
@@ -1289,9 +1373,16 @@ function monzaEnamel(path,showGrid){
       delta=surfaceMetres-box.xy;
       onSlot=abs(delta.x)<1.33+filterSize.x;
     }`:''}
+    float closeUp=1.-smoothstep(.004,.024,max(filterSize.x,filterSize.y));
+    float aggregateWeight=closeUp*(1.-smoothstep(102.,144.,abs(lineOffset+48.)));
+    vec2 flecks=vec2(0.);
+    if(aggregateWeight>0.||onFinish${showGrid?'||onSlot':''}){
+      flecks=textureGrad(gridWear,wearUV*2.37,wearDX*2.37,wearDY*2.37).rg;
+      diffuseColor.rgb*=1.+(flecks.g-.5)*aggregateWeight*(1.-.6*deposit)*.94;
+    }
     if(onFinish${showGrid?'||onSlot':''}){
       float grain=textureGrad(gridWear,wearUV,wearDX,wearDY).r;
-      float fleck=textureGrad(gridWear,wearUV*2.37,wearDX*2.37,wearDY*2.37).r;
+      float fleck=flecks.r;
       binder=clamp(.09+.77*grain+.32*fleck,.06,1.);
       if(filterSize.x<.089){
         vec2 tyreScale=vec2(1.17,.027);
@@ -1304,10 +1395,10 @@ function monzaEnamel(path,showGrid){
       float spin=smoothstep(0.,.09,phase)*(1.-smoothstep(.13,1.,phase));
       float tireOffset=abs(delta.x-imprint.y*phase*phase)-box.w;
       float tread=gridCoverage(tireOffset,imprint.z*.86,filterSize.x)*.71+gridCoverage(tireOffset,imprint.z,filterSize.x)*.29;
+      launchSweep=spin*tread*(.38+.58*imprint.w);
       float smear=spin*imprint.w*tread*(.53+.29*streak+.18*grain);
       float shoulder=abs(tireOffset)-imprint.z;
       float crumbs=smoothstep(-.032,.008,shoulder)*(1.-smoothstep(.012,.139,shoulder));
-      float closeUp=1.-smoothstep(.004,.024,max(filterSize.x,filterSize.y));
       float specks=1.-smoothstep(.29,.64,grain*.68+fleck*.32);
       smear+=crumbs*specks*closeUp*spin*(.38+.5*imprint.w);
       deposit=mix(deposit,1.,smear);
@@ -1352,6 +1443,52 @@ function stripeEnamel(){
   })
   map.wrapT=T.RepeatWrapping
   return map
+}
+
+function curveBoundary(path,mesh,side){
+  const {geometry}=mesh,{uv,sampleRoad}=geometry.attributes
+  const vertices=[],textureUV=[],roadUV=[],indices=[]
+  const shifts=path.points.map((row,index)=>{
+    const neighbor=offset=>{
+      const next=path.get(index+offset),width=next.width-.127
+      const east=next.x+next.rx*side*width-row.x,south=next.z+next.rz*side*width-row.z
+      return side*(east*row.rx+south*row.rz)-(row.width-.127)
+    }
+    return T.MathUtils.clamp((neighbor(-1)+neighbor(1))*.125,-.128,.026)
+  })
+  for(let section=0;section<path.count;section++){
+    const current=shifts[section],next=shifts[(section+1)%path.count]
+    const peak=Math.max(Math.abs(current),Math.abs(next))
+    const segments=peak>.032?6:peak>.008?4:peak>.001?2:1
+    const from=path.get(section),to=path.get(section+1)
+    for(let part=0;part<segments;part++){
+      const first=vertices.length/3,phase=part/segments
+      const trim=(phase<.5?current:next)*(1-2*phase)**2
+      const inner=side*from.width,outer=side*to.width
+      const east=T.MathUtils.lerp(from.x+inner*from.rx,to.x+outer*to.rx,phase)
+      const south=T.MathUtils.lerp(from.z+inner*from.rz,to.z+outer*to.rz,phase)
+      const height=T.MathUtils.lerp(from.y-inner*from.bank,to.y-outer*to.bank,phase)+.012
+      const rx=T.MathUtils.lerp(from.rx,to.rx,phase),rz=T.MathUtils.lerp(from.rz,to.rz,phase)
+      const width=Math.hypot(rx,rz),bank=T.MathUtils.lerp(from.bank,to.bank,phase)
+      for(let lane=0;lane<2;lane++){
+        const start=4*section+lane,end=start+2
+        const inset=((lane===0?.22:.034)-trim)/width
+        const ratio=inset/T.MathUtils.lerp(from.width,to.width,phase)
+        vertices.push(east-side*rx*inset,height+side*bank*inset,south-side*rz*inset)
+        textureUV.push(lane,T.MathUtils.lerp(uv.getY(start),uv.getY(end),phase))
+        roadUV.push((1+side*(1-ratio))*.5,T.MathUtils.lerp(sampleRoad.getY(start),sampleRoad.getY(end),phase))
+      }
+      indices.push(first,first+1,first+2,first+1,first+3,first+2)
+    }
+  }
+  vertices.push(...vertices.slice(0,6))
+  textureUV.push(0,uv.getY(uv.count-1),1,uv.getY(uv.count-1))
+  roadUV.push(roadUV[0],sampleRoad.getY(sampleRoad.count-1),roadUV[2],sampleRoad.getY(sampleRoad.count-1))
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  geometry.setAttribute('uv',new T.Float32BufferAttribute(textureUV,2))
+  geometry.setAttribute('sampleRoad',new T.Float32BufferAttribute(roadUV,2))
+  geometry.deleteAttribute('normal');geometry.setIndex(indices);geometry.computeVertexNormals()
+  mesh.name=`apex-boundary-${side}`
 }
 
 function trackPaint(map,tint,wet,rubber){
@@ -1478,11 +1615,14 @@ export function racetrack(path,settings){
         enamel=coverage*clamp(.94-.33*deposit,.0,1.)*min(1.,(stripeWidth+.055)/edgeWidth);
         ${startingPaint?`float groovesWear=abs(abs(surfaceMetres.x)-2.);
         float rubberSweep=1.-smoothstep(.084,.253,abs(groovesWear-.79));
+        ${startingPaint.positions.length?'rubberSweep=max(rubberSweep,launchSweep);':''}
         enamel*=binder*(1.-(.22+.47*streak)*rubberSweep);`:''}
         vec3 paint=vec3(1.,.995,.954)*pigment*(.64+.55*sampledDiffuseColor.g);
         diffuseColor.rgb=mix(diffuseColor.rgb,paint,enamel);
       }`:''}
       diffuseColor.rgb*=1.0-deposit*0.44;`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      ${startingPaint?`float exposedAggregate=aggregateWeight*(1.-enamel)*(1.-deposit)${wet?'*(1.-standingWater)':''};
+      roughnessFactor*=1.+(.5-flecks.g)*.32*exposedAggregate;`:''}
       ${paintedFinish?'roughnessFactor*=1.-.12*enamel;':''}
       roughnessFactor*=1.0-0.25*deposit;
       ${baku?'roughnessFactor*=1.-.12*newTarmac;':''}`)
@@ -1584,6 +1724,7 @@ export function racetrack(path,settings){
     return mesh
   }
   const pavementMesh=ribbon(road,-width,width,0,0,2*width)
+  if(laguna||startingPaint)pavementMesh.name='apex-pavement'
   const outsideDeck=suzuka?suzukaBanks(scene,path,offset,turf):null
   if(suzuka){
     const upper=get(Math.round(4691/step)),vertices=[],indices=[],colors=[]
@@ -1650,7 +1791,8 @@ export function racetrack(path,settings){
       }
       continue
     }
-    ribbon(whiteBoundary,edge(-0.22),edge(-0.034),0.012,0.012,4.76,sarthe?(point,index)=>!sarthe.contains(point,index):null)
+    const boundary=ribbon(whiteBoundary,edge(-0.22),edge(-0.034),0.012,0.012,4.76,sarthe?(point,index)=>!sarthe.contains(point,index):null)
+    if(laguna||startingPaint)curveBoundary(path,boundary,side)
     const pit=index=>pitShoulder(track,index*step,side)
     const shoulderWidth=laguna?lagunaShoulder:1.56
     ribbon(pavers?grey:apron,edge(0),edge(shoulderWidth),shoulderLevel,shoulderLevel,12,(point,index)=>!pit(index)&&!sarthe?.contains(point,index))
@@ -1714,11 +1856,13 @@ export function racetrack(path,settings){
         ribbon(turf,edge(1.56),wall,.004,.006,5.6,withinTrap,null,1,verge).name='glen-trap-verge'
       }
     }else if(laguna&&side>0){
-      const paving=new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.008,roughness:wet?.45:.86,side:T.DoubleSide,color:wet?0x989a98:0xd8d8cf})
+      const paving=montereyPaving(settings)
       const margin=(point,across)=>across===wall?lagunaGravelEdge(point,side):lagunaShoulder
       const apronEdge=(point,across,height)=>offset(point,edge(margin(point,across)),height)
       apronEdge.margin=margin
-      ribbon(paving,edge(shoulderWidth),wall,-.006,-.008,6.7,(point,index)=>point.apronEdge&&!point.greenApron&&get(index+1).apronEdge,null,1,apronEdge).name='monterey-paving'
+      const pavedApron=ribbon(paving,edge(shoulderWidth),wall,-.006,-.008,6.7,(point,index)=>point.apronEdge&&!point.greenApron&&get(index+1).apronEdge,null,1,apronEdge)
+      pavedApron.name='monterey-paving'
+      finishMontereyPaving(pavedApron,path,wet)
       const green=corkscrewMaterial(settings),extent=corkscrewPaint.at(-1)[0]-corkscrewPaint[0][0]
       ribbon(green,edge(shoulderWidth),wall,-.006,-.008,extent,(point,index)=>point.greenApron&&get(index+1).greenApron,null,1,apronEdge).name='monterey-green'
       const trap=(point,across,height)=>across===wall?barrier(point,across,height):offset(point,edge(lagunaGravelEdge(point,side)),height)

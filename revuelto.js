@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,blend,at,marking,liftingWing,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,tailVane,flankDuct} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,blend,at,marking,liftingWing,honeycomb,roadHandle,roadWindow,lampGlass,lampHousing,tailVane,flankDuct,smokedPane,lightPipe,panelOutlets} from './coachkit.js'
 
 const body=[
   [-2.47,0.812,0.447,0.517,0.061],[-2.35,0.878,0.518,0.592,0.069],[-2.074,0.947,0.579,0.718,0.068],
@@ -16,9 +16,22 @@ const reach=depth=>0.888-0.135*ease((depth-0.363)/0.863)
 const windowUV=(along,ratio)=>[mix(-0.266-0.968*ratio+0.063*ratio**11,0.398+0.48*ratio-0.112*ratio**7,along),mix(0.07,0.963-0.228*along**4,ratio)]
 export function revuelto(config){
   const {paint,black,glass,silver,red,white,low}=config
-  const kit=coachkit(config,{body,floor:0.107,front:0.334,back:0.186,
+  const kit=coachkit(config,{body,floor:0.107,front:0.334,back:0.186,tailRoll:.014,
+    rearOutlets(panel,profile,tools){
+      const screen=low?tools.inlet:honeycomb(106)
+      screen.userData.panelFollower=true
+      const holes=[-1,1].map(side=>{
+        const shape=(along,up)=>{
+          const span=side<0?1-along:along
+          const across=mix(.391+.104*up,.913-.094*up,span)
+          return tools.face(1,side*across,.493+.016*span+(.051-.017*span)*up,.008)
+        }
+        return {axis:2,depth:.051,shape,bounds:side<0?[.034,.32,.494,.602]:[.68,.966,.494,.602]}
+      })
+      panelOutlets(tools,panel,profile,holes,paint,screen,low)
+    },
     opening:depth=>low?0:reach(depth)*ease((depth-cowl+0.076)/0.076)*ease((divider-depth+0.102)/0.102),
-    glazing:{windowUV,columns:61,rows:23,road:true,color:0x1b3044,opacity:0.387,metalness:0.354,roughness:0.089},
+    glazing:{windowUV,columns:61,rows:23,road:true,tinted:true,color:0x1b3044,opacity:0.387,metalness:0.354,roughness:0.089},
     crease:(depth,ratio)=>0.031*hump((ratio-0.413-0.22*(depth+2.47))*42)*hump((depth+1.889)*1.74)-0.023*hump((ratio-0.661)*12)*hump((depth-0.899)*1.59),
     scallop:(depth,level)=>hump(depth*1.064)*(0.027*hump((level-0.316-depth*0.241)*20)-0.051*hump((level-0.412-depth*0.222)*9)),
     fascia:(end,level,ratio)=>end<0?0.056*hump(ratio*2.338)-0.053*hump((level-0.256)*8.143):-0.071*hump((level-0.455)*4.84)
@@ -55,7 +68,7 @@ export function revuelto(config){
   grid(black,15,13,emblem);border(bronze,0.0017,emblem,15,13)
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...windowUV(along,ratio),low?0.01:0)
-    grid(glass,61,23,window);border(black,0.009,window,54,23)
+    smokedPane(grid(glass,61,23,window),low,true);border(black,0.009,window,54,23)
     frames.post(kit,pillar,side,0.3565,0.4795,0.057,carbon)
     trim(paint,0.017,along=>roof(side,mix(-1.343,0.54,along),0.999,0.003),57)
     trim(black,0.005,along=>roof(side,mix(-1.347,-0.323,along),0.957,0.004),37)
@@ -149,11 +162,25 @@ export function revuelto(config){
     for(const [finish,level] of [[0.031,0.626],[0.919,0.149],[0.963,0.869]]){
       const branch=(along,push)=>rear(mix(0.633,finish,along),mix(0.541,level,along),push)
       trim(inlet,0.018,along=>branch(along,0.018),21)
-      trim(red,0.009,along=>branch(along,0.036),21)
-      if(!low)for(let step=0;step<14;step++)trim(red,0.005,ratio=>branch((step+0.146+0.725*ratio)/14,0.044),4)
+      if(low)trim(red,.009,along=>branch(along,.036),21)
+      else{
+        const normal=level<.5?1:finish<.5?0:-1
+        lightPipe(grid,red,32,(along,up,reach)=>{
+          const width=1-.26*along**3
+          const across=mix(.633,finish,along)+normal*.006*up*width
+          const rise=mix(.541,level,along)+.009*up*width/(.109+.074*across)
+          return rear(across,rise,.036+.006*reach)
+        })
+        for(let step=0;step<14;step++){
+          const flute=(along,ratio)=>{
+            const point=branch((step+.146+.725*along)/14,.042+.004*wave(ratio))
+            point[1]+=.009*(ratio-.5)
+            return point
+          }
+          grid(red,4,6,flute).name='revuelto-prism'
+        }
+      }
     }
-    const grille=(along,ratio)=>face(1,side*(0.422+0.096*ratio+along*(0.469-0.059*ratio)),0.528+0.026*along+0.051*ratio,0.011)
-    grid(wire,24,6,grille);border(paint,0.006,grille,24,6)
     const exhaust=(index,ratio,offset=0)=>{
       const angle=index*Math.PI/3
       return face(1,side*(0.157+0.151*ratio*Math.cos(angle)),0.686+0.094*ratio*Math.sin(angle),0.097+offset)

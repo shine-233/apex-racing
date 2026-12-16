@@ -1,5 +1,5 @@
 export const quayStart=1880,quayEnd=2950
-export const marinaStart=3500,marinaEnd=4493,marinaWall=32.05
+export const marinaStart=3500,marinaEnd=4493,flyerEnd=4585,marinaWall=32.05
 export const yasStart=3690,yasEnd=4240,yasWall=38
 
 function smooth(start,end,value){
@@ -17,7 +17,7 @@ export function yasBasin(east,south){
 
 export const harborBanks={
   MC:{first:quayStart,last:quayEnd,sides:[-1]},
-  SG:{first:marinaStart,last:marinaEnd,sides:[-1,1],span:marinaWall,water:marinaBay},
+  SG:{first:marinaStart,last:flyerEnd,leftEnd:marinaEnd,sides:[-1,1],span:marinaWall,water:marinaBay},
   AE:{first:yasStart,last:yasEnd,sides:[1],span:yasWall,water:yasBasin}
 }
 

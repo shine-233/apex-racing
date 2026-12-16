@@ -1279,31 +1279,30 @@ export function rainReflections(renderer,vehicles=[],path=null,roadReflections=t
       gain*=1.-smoothstep(.235,.3,length(fract(grid)-center));
       return (offset+rise*normal.xz/normal.y)/max(radius,.01)*band*gain*exposure*(1.-smoothstep(.006,.028,footprint));
     }
-    vec3 filterNeighbor(vec2 texel,vec2 colorUV,vec3 center,float reference,float tolerance){
-      vec4 neighbor=texture2D(image,colorUV);
-      #ifdef PRECISE_FILTER
-        float weight=smoothstep(.68,.96,neighbor.a);
-      #else
-        float weight=smoothstep(.992,1.,neighbor.a);
-      #endif
-      #ifndef FAST_FILTER
-        float difference=abs(depthAt(texel)-reference);
-        weight*=1.-smoothstep(tolerance,tolerance*2.,difference);
-      #endif
+    vec3 filterNeighbor(vec2 texel,vec3 center,float reference,float tolerance){
+      vec4 neighbor=texture2D(image,texel);
+      float difference=abs(depthAt(texel)-reference);
+      float weight=smoothstep(.68,.96,neighbor.a)*(1.-smoothstep(tolerance,tolerance*2.,difference));
       return mix(center,neighbor.rgb,weight);
     }
     vec3 reflectionTap(vec2 uv,vec3 center,float reference,float tolerance){
       vec2 sampleCoord=uv/pixelSize;
       vec2 texel=(floor(sampleCoord)+.5)*pixelSize;
-      #ifdef PRECISE_FILTER
-        vec3 nearest=filterNeighbor(texel,texel,center,reference,tolerance);
-        float offset=fract(sampleCoord.y)-.5;
-        if(abs(offset)<.0625)return nearest;
-        vec2 adjacent=texel+vec2(0.,sign(offset)*pixelSize.y);
-        return mix(nearest,filterNeighbor(adjacent,adjacent,center,reference,tolerance),abs(offset));
-      #else
-        return filterNeighbor(texel,uv,center,reference,tolerance);
+      vec3 nearest=filterNeighbor(texel,center,reference,tolerance);
+      #ifndef FAST_FILTER
+        vec2 offset=fract(sampleCoord)-.5;
+        vec2 stepUV=sign(offset)*pixelSize;
+        vec2 blend=abs(offset);
+        if(blend.y>.0625)nearest=mix(nearest,filterNeighbor(texel+vec2(0.,stepUV.y),center,reference,tolerance),blend.y);
+        #ifdef PRECISE_FILTER
+          if(blend.x>.0625){
+            vec3 adjacent=filterNeighbor(texel+vec2(stepUV.x,0.),center,reference,tolerance);
+            if(blend.y>.0625)adjacent=mix(adjacent,filterNeighbor(texel+stepUV,center,reference,tolerance),blend.y);
+            nearest=mix(nearest,adjacent,blend.x);
+          }
+        #endif
       #endif
+      return nearest;
     }
     vec3 sampleReflection(vec2 uv,vec3 center,float hitDepth,float travel,float water,float grazing){
       float roughness=mix(.26,.097,water);

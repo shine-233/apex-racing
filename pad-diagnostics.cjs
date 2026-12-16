@@ -142,6 +142,9 @@ async function pollDiagnostics(){
     secondary.index=3;secondary.connected=true;controller.connected=true
     assert.equal(frame().steer,0)
     actions.length=0
+    clock+=34
+    press(9,1);frame();assert.deepEqual(actions,[])
+    clock++;frame();assert.deepEqual(actions,[])
     for(const index of [9,3,2,1,14])press(index,0)
     frame()
     for(const index of [9,3,2,1,14])press(index,1)
@@ -319,6 +322,7 @@ async function pollDiagnostics(){
     secondary.buttons[7].value=0;secondary.connected=true;frame()
     secondary.buttons[7].value=1;assert.equal(frame().throttle,0)
     assert(pairPedals(-1));assert.equal(frame().throttle,0)
+    clock+=35;assert.equal(frame().throttle,0)
     console.log('Split pedal calibration, release gating, unplug, layout change, keyboard and return to primary passed')
     const combined={...pedals,id:'Combined HID',axes:[1]}
     storage.set('apex5.pad.Combined HID',{throttle:'f0',brake:'r0',throttleRange:{rest:0.625,full:1},brakeRange:{rest:0.375,full:1},throttleExpo:2,brakeExpo:2})
@@ -342,6 +346,7 @@ async function pollDiagnostics(){
     navigator.getGamepads=()=>[lever]
     const travel=value=>{lever.axes[1]=value;return frame()}
     assert.equal(travel(-0.5).handTravel,0)
+    clock+=35
     assert.equal(travel(0.5).handTravel,0);assert.equal(travel(0.32).handTravel,0)
     assert(Math.abs(travel(-0.1).handTravel-0.5)<1e-7)
     assert.deepEqual(travel(-0.5),{...neutral,handTravel:1})
@@ -349,6 +354,7 @@ async function pollDiagnostics(){
     assert.equal(travel(-0.5).handTravel,0);travel(0.5);assert.equal(travel(-0.5).handTravel,1)
     lever.connected=false;assert.deepEqual(frame(),neutral)
     lever.connected=true;assert.equal(frame().handTravel,0)
+    clock+=35
     travel(0.5);assert.equal(travel(-0.5).handTravel,1)
     console.log('Calibrated analog handbrake, dead zone, Space, invalid input and reconnect passed')
     const shortPedals={...pedals,id:'Short pedals',axes:[-0.6,0.6]}
@@ -370,6 +376,7 @@ async function pollDiagnostics(){
       return frame().steer
     }
     assert.equal(turn(1,0),0)
+    clock+=35
     assert.equal(turn(0,0),0)
     const beforeTurn=actions.length
     assert.equal(turn(1,0),-1)
@@ -386,6 +393,7 @@ async function pollDiagnostics(){
     assert.equal(turn(0,1),0)
     assert.equal(turn(1,0),0)
     keys.add('KeyD');assert.equal(turn(1,0),1);keys.clear()
+    clock+=35
     assert.equal(turn(0,0),0)
     assert.equal(turn(0,1),1)
     console.log('Button-only steering, keyboard priority, simultaneous turn buttons, menu suppression and reconnect passed')
@@ -402,9 +410,13 @@ async function pollDiagnostics(){
     secondary.connected=false;frame();secondary.connected=true
     secondary.buttons[12].value=0;secondary.buttons[13].value=0
     navigator.getGamepads=()=>[secondary]
-    frame();clock+=16
+    frame()
+    assert.equal(paddle(clock+16,1,0),undefined)
+    assert.equal(paddle(clock+19,1,0),undefined)
+    assert.equal(paddle(clock+16,0,0),undefined)
+    clock+=16
     assert.equal(paddle(clock,1,0)?.direction,1)
-    console.log('First paddle press after a neutral reconnect sample was accepted')
+    console.log('Paddle held through reconnect stayed blocked until its first fresh press after neutral')
     secondary.buttons[12].value=0
     recenter()
     for(const sign of [-1,1])for(const mode of ['held','released','reversed','returned','keyboard','stopped','deadline','late']){
@@ -2052,8 +2064,9 @@ async function diagnostics(){
     await input({buttons:{[index]:0}})
   }
   const text=selector=>page.locator(selector).textContent()
-  const choose=(label,value)=>page.locator(`[aria-label="${label}"]`).selectOption(value)
-  const read=label=>page.locator(`[aria-label="${label}"]`).inputValue()
+  const dropdown=label=>page.locator(`select[aria-label="${label}"]`)
+  const choose=(label,value)=>dropdown(label).selectOption(value)
+  const read=label=>dropdown(label).inputValue()
   const learned=field=>page.waitForSelector(`#learn${field}[aria-pressed="false"]`,{timeout:16000})
   const expectMotorResult=async (selector,message)=>{
     await page.waitForSelector(`${selector}:enabled`,{timeout:4000})
@@ -2482,7 +2495,10 @@ async function diagnostics(){
     assert.deepEqual(responses.pulse,{complete:2,rejected:0,timeout:0,preempted:0,recovered:1})
     await page.click('#sensorPanel summary')
     await page.evaluate(()=>{window.testPad.vibrationActuator=null})
-    const directional=[['轮圈冲击',22,46],['路肩',35,73],['轮胎失压',46,70],['轮圈受损',26,46],['胎面磨平',20,36],['后视镜擦碰',19,39]]
+    const directional=[
+      ['路肩',35,73],['草地',57,87],['植草砖',24,40],['砂石',28,48],['缓冲区',36,60],
+      ['轮圈冲击',22,46],['轮胎失压',46,70],['轮圈受损',26,46],['胎面磨平',20,36],['后视镜擦碰',19,39]
+    ]
     const wheelPulses=directional.flatMap(([name,left,right])=>[['左'+name,left],['右'+name,right]])
     for(const [source,duration] of [['向左跑偏',20],['向右跑偏',50],['左侧碰撞',84],['右侧碰撞',136],...wheelPulses]){
       await page.selectOption('#pulseType',source)
@@ -2584,12 +2600,12 @@ async function diagnostics(){
     }
     const previews=await page.locator('#pulseType option').evaluateAll(options=>options.map(option=>option.value))
     assert.deepEqual(await page.locator('#pulseType optgroup').evaluateAll(groups=>groups.map(group=>[group.label,group.children.length])),[
-      ['路面',8],['转向与悬架',8],['加速与制动',10],['抓地与侧滑',5],['轮胎与轮圈',12],['擦碰与撞击',7]
+      ['路面',16],['转向与悬架',8],['加速与制动',11],['抓地与侧滑',5],['轮胎与轮圈',12],['擦碰与撞击',7]
     ])
     assert.deepEqual(previews,[
-      '路肩','左路肩','右路肩','草地','植草砖','砂石','缓冲区','水膜',
+      ...['路肩','草地','植草砖','砂石','缓冲区'].flatMap(name=>[name,'左'+name,'右'+name]),'水膜',
       '转向回正','方向盘打满','向左跑偏','向右跑偏','悬架触底','车轮落地','坡底增载','坡顶卸载',
-      '换挡','DRS 就绪','起步空转','牵引力控制','倒车牵引力控制','ABS','抱死','稳定辅助减压','制动盘水膜','制动热衰减',
+      '换挡','DRS 就绪','起步空转','驱动轮空转','牵引力控制','倒车牵引力控制','ABS','抱死','稳定辅助减压','制动盘水膜','制动热衰减',
       '滑移','前轮侧滑','后轮侧滑','恢复抓地','胎面泥沙',
       ...['轮圈冲击','轮圈受损','轮胎失压','胎面磨平'].flatMap(name=>[name,'左'+name,'右'+name]),
       '擦墙','左后视镜擦碰','右后视镜擦碰','碰撞','左侧碰撞','右侧碰撞','缓冲墙碰撞'
@@ -2625,7 +2641,9 @@ async function diagnostics(){
     assert.equal((await previewEffect('坡底增载')).duration,86)
     assert.equal((await previewEffect('坡顶卸载')).duration,42)
     const reverseCue=await previewEffect('倒车牵引力控制')
-    for(const source of ['制动盘水膜','制动热衰减']){
+    const spinCue=await previewEffect('驱动轮空转')
+    assert(spinCue.rightTrigger>0);assert.equal(spinCue.leftTrigger,0)
+    for(const source of ['水膜','制动盘水膜','制动热衰减']){
       const cue=await previewEffect(source)
       assert(cue.leftTrigger>0);assert.equal(cue.rightTrigger,0)
     }
@@ -2810,7 +2828,7 @@ async function diagnostics(){
     await page.waitForFunction(()=>document.querySelector('#meterthrottle').textContent==='异常')
     assert.equal(await text('#meterbrake'),'0%')
     await page.evaluate(()=>{window.secondPad.connected=false});await input({})
-    assert.match(await text('#sensorSnapshot'),/分体踏板.*油门 异常.*刹车 0%/)
+    assert.match(await text('#sensorSnapshot'),/分体踏板.*油门 信号异常，输出已归零.*刹车 0%/)
     const invalidSnapshot=await saveReport(true)
     assert.equal(invalidSnapshot.pedals.inputs.throttle.status,'invalid')
     assert.equal(invalidSnapshot.pedals.inputs.throttle.output,null)
@@ -2822,7 +2840,7 @@ async function diagnostics(){
     await page.waitForFunction(()=>document.querySelector('#meterthrottle').textContent==='缺失')
     assert.equal(await text('#meterbrake'),'0%')
     await page.evaluate(()=>{window.secondPad.connected=false});await input({})
-    assert.match(await text('#sensorSnapshot'),/分体踏板.*油门 缺失.*刹车 0%/)
+    assert.match(await text('#sensorSnapshot'),/分体踏板.*油门 当前布局缺少该输入.*刹车 0%/)
     const missingSnapshot=await saveReport(true)
     assert.equal(missingSnapshot.pedals.inputs.throttle.status,'unavailable')
     assert.equal(missingSnapshot.pedals.inputs.throttle.output,null)

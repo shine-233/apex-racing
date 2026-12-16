@@ -3,6 +3,7 @@ import {mergeGeometries,mergeVertices} from 'three/addons/utils/BufferGeometryUt
 import {TessellateModifier} from 'three/addons/modifiers/TessellateModifier.js'
 import {alloyFinish,compoundColors,contactPatch,formulaCompound,frictionTrack,lockFinish,markFitting,sidewallFlex,wheelSurface} from './wheelSurface.js'
 import {brakeBell,formulaCaliper,formulaShield} from './wheelBrake.js'
+import {racingCarbon} from './brakes.js'
 import {tyreShell} from './roadTyre.js'
 
 const turn=Math.PI*2
@@ -382,9 +383,10 @@ export function slick(pivot,axle,side,depth,radius,front,car){
   }
   const surface=mesh(makeTread(false),compound,0,0,0,holder)
   surface.rotation.z=-side*Math.PI/2
-  const rotor=legacy?(front?0.139:0.133):(front?0.164:0.14)
+  const brakes=racingCarbon[car.id]
+  const rotor=brakes.disc[front?0:1]/2000
   const rotorPlane=legacy?face-0.092:face-0.097
-  const thickness=legacy&&!front?0.028:0.032
+  const thickness=brakes.thick[front?0:1]/1000
   const vents={columns:front?210:180,rows:legacy&&front?7:5,
     opening:legacy?0.00125:0.0015,spacing:legacy?0.0035:0.0045,center:side*(rotorPlane-thickness/2)}
   const disc=material(0x554f47,0.22,0.63),caliper=material(0x84796e,0.68,0.38)

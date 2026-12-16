@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,blend,roadDuct,coupeWing,wingEndplate,lampHousing,lampGlass,coveredProjector,diffuserBlade,wrappedTail,roofSpoiler,serviceCover} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,blend,roadDuct,coupeWing,wingEndplate,lampHousing,lampGlass,coveredProjector,diffuserBlade,wrappedTail,roofSpoiler,serviceCover,flankDuct,hoodLouvers} from './coachkit.js'
 
 const civic={
   body:[
@@ -73,7 +73,7 @@ export function compact(config){
       return point
     }
   })
-  const {carbon,grate,inlet,lens,grid,trim,oval,border,duct,outlet,cap,wall,face,cabin,mirror,nose,tail}=kit
+  const {carbon,grate,inlet,lens,grid,trim,oval,border,outlet,cap,wall,face,cabin,mirror,nose,tail}=kit
   const ruby=steel(0x7a0b16,0.491,0.173),smoke=steel(0x293038,0.68,0.143),amber=steel(0xd56d11,0.274,0.193)
   const clear=config.low?null:lampGlass(0xceedfd,.139),garnet=config.low?null:lampGlass(0xb82337,.18)
   const {roof,pillar,doorJoints}=cabin(spec.roof,[[spec.roof[0][0],front,black],[front,header,glass],[header,header+0.034,black],[header+0.034,rear,paint],[rear,rear+0.032,black],[rear+0.032,base,glass],[base,spec.roof.at(-1)[0],paint]],depth=>0.211*hump((depth-front)*2.543)-(city?0.086:0.119)*hump((depth-base+0.211)*2.353),depth=>0.889-(city?0.016:0.105)*ease((depth-1.139)/0.68),0.052)
@@ -105,12 +105,11 @@ export function compact(config){
     const upperGrille=(along,ratio,push=0)=>face(-1,(2*along-1)*(0.367+0.116*ratio),0.531+0.205*ratio,0.016+push)
     roadDuct(kit,mesh,upperGrille,39,13,.017,.023,.066,paint,black)
     if(!config.low){
-      marking(grid,silver,'TYPE',(along,ratio)=>upperGrille(0.82-0.173*along,0.622-0.176*ratio,0.013))
-      marking(grid,ruby,'R',(along,ratio)=>upperGrille(0.635-0.09*along+0.016*ratio,0.679-0.266*ratio,0.014))
+      marking(grid,silver,'TYPE',(along,ratio)=>upperGrille(0.89-0.173*along,0.622-0.176*ratio,0.013))
+      marking(grid,ruby,'R',(along,ratio)=>upperGrille(0.705-0.09*along+0.016*ratio,0.679-0.266*ratio,0.014))
     }
-    const vent=(along,ratio)=>cap(along<0.5?-1:1,-1.729+0.253*ratio,Math.abs(2*along-1)*(0.326-0.062*ratio),0.009)
-    grid(inlet,48,19,vent);border(carbon,0.012,vent,43,13)
-    for(let index=1;index<=4;index++)trim(grate,0.008,along=>vent(along,index/5),35)
+    const vent=(along,ratio)=>cap(ratio<.5?-1:1,-1.729+.253*along,Math.abs(2*ratio-1)*(.326-.062*along),.009)
+    hoodLouvers(kit,{name:'civic',low:config.low,surface:vent,count:4,height:.014,finish:carbon,frame:carbon,rim:grate,gauge:.009})
     coupeWing(kit,config,wing,{span:.769,tip:.012,camber:.018,post:.481,base:.481,chord:[.289,.698],depth:[1.952,2.103]})
     const diffuser=(across,ratio)=>face(1,across,.121+.224*ratio+.079*across**4,.021)
     const divider=.31
@@ -235,9 +234,23 @@ export function compact(config){
         const optic=(angle,radius,lift=0)=>eye(offset+0.079*radius*Math.cos(2*Math.PI*angle),0.445+0.317*radius*Math.sin(2*Math.PI*angle),0.012+lift)
         kit.headlamp(optic,white,false,config.low?0:.017)
       }
-      const corner=(along,ratio,push=0)=>face(-1,side*(0.723+0.208*along+(sport?-0.078:0.018)*ratio),0.194+0.036*along+(sport?0.279:0.224)*ratio,0.012+push)
-      duct(corner,7,8,carbon,0.009)
-      trim(sport?grate:white,0.012,along=>corner(along,0.311,0.014),18)
+      const corner=(along,ratio,push=0)=>{
+        const start=sport?.746-.073*ratio:.862-.155*ratio
+        const end=sport?.947-.078*ratio:.953-.035*ratio
+        return face(-1,side*mix(start,end,along),.194+.036*along+(sport?.279:.224)*ratio,.014+push)
+      }
+      const intake=roadDuct(kit,mesh,corner,24,26,.021,.068,.049,carbon,grate)
+      if(sport){
+        grid(grate,20,8,(along,reach)=>intake(along,.291+.037*reach,.067+.872*reach))
+        trim(grate,.007,along=>intake(along,.328,.939),24)
+      }else{
+        const running=(along,up,reach=0)=>intake(.083+.831*along,.299+.081*up,.632+reach)
+        grid(white,21,6,(along,up)=>running(along,up,.148*wave(up))).name='corolla-daylight'
+        if(!config.low){
+          const panel=(along,up,reach)=>intake(.046+.906*along,.263+.156*up,reach)
+          lampHousing(kit,'corolla-day',24,8,clear,(along,up)=>panel(along,up,1.047+.062*wave(up)),(along,up)=>panel(along,up,-1.13),{frame:grate,bead:.0018})
+        }
+      }
     }
     trim(black,0.003,along=>cap(side,mix(nose,front,along),0.497+0.217*along,0.003),36)
     const lamp=(along,ratio,push=0)=>face(1,side*((sport?0.23:0.388)+(sport?0.744:0.586)*along),0.773+0.036*along+0.047*wave(along)+(sport?0.133:0.147)*ratio,0.015+push)
@@ -257,8 +270,9 @@ export function compact(config){
     if(sport){
       const tab=(along,ratio)=>[side*.768,1.218+.109*ratio+.025*along,1.956+.235*along-.027*ratio*(1-along)]
       wingEndplate(kit,'civic',side,tab,carbon,grate,17,11,.008,config.low)
-      const slat=(along,ratio)=>wall(side,-0.994+0.074*along+0.043*ratio,0.281+0.394*ratio,0.013)
-      grid(inlet,9,26,slat);border(carbon,0.007,slat,9,19)
+      const slat=(along,ratio,push=0)=>wall(side,-.973+.064*along+.038*ratio,.281+.394*ratio,.011+push)
+      const vent=flankDuct(kit,slat,12,29,.014,carbon,config.low)
+      grid(grate,28,5,(along,reach)=>vent(.573-.218*reach,along,.188+.756*reach))
     }
   }
 }

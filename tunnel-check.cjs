@@ -699,6 +699,7 @@ function prepare(){
   }
   function flatSix(){
     const path=route(tracks.find(track=>track.id==='IT'))
+    const {powertrain}=window.modules
     return cars.filter(car=>[15,33,60,61].includes(car.id)).map(car=>{
       const driver=new Drive(path,car,{...settings,wet:false})
       Object.assign(driver,{started:true,gear:4,speed:driver.setup.gears[3]*car.limit*.98/3.6,rev:1,throttle:1,clock:1})
@@ -706,10 +707,20 @@ function prepare(){
       const {profile,engine,boost,targets}=original
       const frequency=targets.get(engine[0].frequency)*profile.pulses
       const level=targets.get(engine[0].gain)
-      driver.shift=.038;driver.clock+=.01;sound(driver,true)
-      const loss=(level-targets.get(engine[0].gain))/(.29*profile.level)
+      const dt=.01
+      powertrain(driver,dt,1,false,1)
+      sound(driver,true)
+      driver.clock+=dt
+      powertrain(driver,dt,1,false)
+      sound(driver,true)
+      const torque=driver.setup.shiftTorque
+      const expectedLoad=torque*driver.setup.densityRatio
+      const cut=(1-torque)*-Math.expm1(-dt/.006)
+      const shifted=targets.get(engine[0].gain)
+      const expectedGain=profile.level*((.12+driver.rev*.074)*(1-.57*cut)+expectedLoad*.29)
+      const gear=driver.gear,load=original.driveLoad,fuelCut=original.fuelCut
       sound(null,false)
-      return {id:car.id,boxer:profile.boxer,angle:profile.banks.slice(0,6),boost:targets.get(boost.gain),frequency,expected:car.rpm/20,loss,torque:driver.setup.shiftTorque}
+      return {id:car.id,boxer:profile.boxer,angle:profile.banks.slice(0,6),boost:targets.get(boost.gain),frequency,expected:car.rpm/20,level,gear,load,expectedLoad,fuelCut,cut,shifted,expectedGain}
     })
   }
   function turboVent(){
@@ -1001,9 +1012,16 @@ function prepare(){
         if(center.pan>.5&&right.level>left.level)starboard++
         maximum=Math.max(maximum,center.level)
       }
+      let extension=0
+      if(id==='SG')for(let station=4530;station<=4580;station+=10){
+        const front=frame(station),reverse=frame(station,0,Math.PI)
+        const left=frame(station,-5),right=frame(station,5)
+        if(front.pan>.5&&front.level>.001&&front.foam>0&&right.level>left.level)extension++
+        reversal=Math.max(reversal,Math.abs(front.pan+reverse.pan))
+      }
       driver.clock+=.5
-      const released=!frame(4600)
-      return {outside,audible,stereo,starboard,reversal,maximum,released}
+      const released=!frame(id==='SG'?4630:4600)
+      return {outside,audible,stereo,starboard,reversal,maximum,extension,released}
     }finally{sound(null,false)}
   }
   function quaySound(){
@@ -1081,9 +1099,10 @@ function prepare(){
     const path=route(tracks.find(track=>track.id==='IT'))
     const driver=new Drive(path,sim.car,{...settings,wet:false})
     Object.assign(driver.damage,{total:.85,right:.85})
-    function frame(speed,draft,enabled){
+    function frame(speed,draft,enabled,yawRate=0){
       driver.speed=speed;driver.draft=draft;driver.settings.damage=enabled
       driver.tick(1/120,{throttle:0.4})
+      driver.yawRate=yawRate
       driver.draft=draft
       sound(driver,true)
       const [left,right]=original.sides
@@ -1092,8 +1111,9 @@ function prepare(){
         whistle:voice?original.targets.get(voice.gain):0,onlyRight:!left.whistle}
     }
     const slow=frame(6,0,true),fast=frame(65,0,true),behind=frame(65,1,true),disabled=frame(65,0,false)
+    const turning=frame(65,0,false,.4),opposite=frame(65,0,false,-.4)
     sound(null,false)
-    return {slow,fast,behind,disabled,clean:original.sides.every(side=>!side.whistle)}
+    return {slow,fast,behind,disabled,turning,opposite,clean:original.sides.every(side=>!side.whistle)}
   }
   function collisionLayers(){
     const track=route(tracks.find(track=>track.id==='IT'))
@@ -1404,7 +1424,7 @@ function prepare(){
       particles.dispose();sound(null,false)
       return result
     }
-    const dry={clear:trial(0,0),edge:trial(.25,0),grass:trial(1,0),street:trial(1,0,true),inner:trial(0,.25),kerb:trial(0,1)}
+    const dry={clear:trial(0,0),edge:trial(.25,0),grass:trial(1,0),streetEdge:trial(.5,0,true),street:trial(1,0,true),inner:trial(0,.25),kerb:trial(0,1)}
     const wet={...testSettings,wet:true}
     dry.split=[0,1].map(corner=>{
       const scene=new THREE.Scene(),particles=effects(scene,path,wet),driver=new Drive(path,sim.car,wet)
@@ -1528,11 +1548,17 @@ function prepare(){
       if(original.sides[1].pavers)throw Error('Left paver contact reached right channel')
       return {gain:original.targets.get(left.pavers.gain),pitch:original.targets.get(left.pavers.frequency)}
     }
+    const curved=paverSound(25.75,1)
+    const radius=1/crest.curve
+    const wheelRate=100*(radius+front.offset)/(radius-runner.side)
+    if(Math.abs(curved.pitch-wheelRate)>.01)throw Error('Paver cadence on bend '+JSON.stringify({curved,wheelRate}))
+    runner.road.curve=0
     const half=paverSound(25.75,.5),whole=paverSound(51.5,1)
     if(Math.abs(half.pitch-100)>.01||Math.abs(whole.pitch-200)>.01||Math.abs(half.gain/whole.gain-.5)>.001)throw Error('Paver cadence or contact width mismatch')
     if(paverSound(0,1).gain||paverSound(36,1,0).gain)throw Error('Paver rumble at rest or airborne')
     paverSound(40,1);sound(null,false)
     if(left.pavers)throw Error('Paver voice left active after pause')
+    runner.road.curve=crest.curve
     const paving=gravelTrap(outside,outside)
     if(paving.count)throw Error('Paver ejected gravel')
     front.road='asphalt';front.paverShare=0
@@ -1581,7 +1607,11 @@ function prepare(){
       const scene=new THREE.Scene(),particles=effects(scene,path,testSettings)
       const rubber=scene.children.find(mesh=>mesh.geometry.attributes.treadMark).geometry
       Object.assign(driver,{started:true,speed:field==='grade'?63:46,brake:1,totalIndex:start,index:start})
-      for(const wheel of driver.wheels)Object.assign(wheel,{slip:0.63,steer:wheel.front?0.09:0})
+      for(const wheel of driver.wheels){
+        const steer=wheel.front?.09:0,hubSpeed=driver.speed*Math.cos(steer)
+        roll(wheel,hubSpeed*.37)
+        Object.assign(wheel,{hubSpeed,slip:.63,slipRatio:-.63,steer,water:0})
+      }
       for(let frame=0;frame<55;frame++){
         const phase=start+frame*driver.speed*0.016/path.step,index=Math.floor(phase)
         const point=path.get(index),next=path.get(index+1)
@@ -1603,7 +1633,10 @@ function prepare(){
       const point=path.get(start)
       Object.assign(driver,{x:point.x,z:point.z,index:start,totalIndex:start,yaw:point.yaw,speed:49,clock:1})
       driver.locate()
-      for(const wheel of driver.wheels)Object.assign(wheel,{water:1.25,slip:0})
+      for(const wheel of driver.wheels){
+        roll(wheel,driver.speed)
+        Object.assign(wheel,{water:1.25,slip:0,slipRatio:0,steer:0})
+      }
       camera.position.set(driver.x,driver.y+2,driver.z)
       for(let frame=0;frame<10;frame++){
         driver.clock+=0.05;mist.update(driver,camera,.05)
@@ -1646,14 +1679,15 @@ function prepare(){
     }
     sound(driver,true)
     const first=new THREE.Vector3(),second=new THREE.Vector3(),third=new THREE.Vector3()
-    let minimumArea=Infinity
+    const footprints=driver.wheels.map(wheel=>wheel.contactLength*driver.lat*.02).sort((first,second)=>first-second)
+    const areas=[]
     for(let segment=0;segment<rubber.drawRange.count/6;segment++){
       first.fromBufferAttribute(rubber.attributes.position,segment*4)
       second.fromBufferAttribute(rubber.attributes.position,segment*4+1).sub(first)
       third.fromBufferAttribute(rubber.attributes.position,segment*4+2).sub(first)
-      minimumArea=Math.min(minimumArea,second.cross(third).length())
+      areas.push(Math.abs(second.cross(third).y))
     }
-    const result={minimumArea,count:rubber.drawRange.count/6,smoke:smoke.instanceCount,gain:original.targets.get(original.sides[0].squeal.gain)}
+    const result={footprints,areas:areas.sort((first,second)=>first-second),smoke:smoke.instanceCount,gain:original.targets.get(original.sides[0].squeal.gain)}
     particles.dispose();sound(null,false)
     return result
   }
@@ -1775,7 +1809,7 @@ function prepare(){
         phase:flat.getX(2)-flat.getX(0),flat:flat.getY(2),
         from:rubber.attributes.uv.getX(0),to:rubber.attributes.uv.getX(1),
         intensity:track.getY(1)-track.getY(0),grooves:track.getZ(1)-track.getZ(0),
-        travel:rubber.attributes.uv.getY(2),left:target(left.squeal.gain),right:target(right.squeal.gain),road:target(left.road.gain),spray:target(left.spray.gain)}
+        travel:rubber.attributes.uv.getY(2)-rubber.attributes.uv.getY(0),left:target(left.squeal.gain),right:target(right.squeal.gain),road:target(left.road.gain),spray:target(left.spray.gain)}
       particles.dispose();sound(null,false)
       return result
     }
@@ -2079,7 +2113,8 @@ function prepare(){
         sound(bridge,true)
         const ratios=original.sides.map(({glassRain},channel)=>original.targets.get(glassRain.gain)/clear[channel])
         difference=Math.max(difference,Math.abs(ratios[0]-ratios[1]))
-        peakError=Math.max(peakError,Math.abs((ratios[0]+ratios[1])*.5-field.mean))
+        const combined=ratios[0]*field.leftShare+ratios[1]*(1-field.leftShare)
+        peakError=Math.max(peakError,Math.abs(combined-field.mean),Math.abs(ratios[0]-field.leftExposure),Math.abs(ratios[1]-field.rightExposure))
         partial++
       }
       if(bridge.roofPoints?.length!==2||bridge.roofPoints.some(pair=>pair.length!==2||pair[0].along<=pair[1].along))throw Error('Missing 911 roof samples')
@@ -2457,8 +2492,11 @@ async function check(){
     assert.deepEqual(voices.map(voice=>voice.id),[15,33,60,61])
     for(const voice of voices){
       assert.ok(voice.boxer&&voice.angle==='010101'&&voice.boost===0)
-      assert.ok(Math.abs(voice.frequency-voice.expected)<.01&&Math.abs(voice.loss+voice.torque-1)<.0001)
+      assert.ok(Math.abs(voice.frequency-voice.expected)<.01&&voice.gear===5,JSON.stringify(voice))
+      assert.ok(Math.abs(voice.load-voice.expectedLoad)<.0001&&Math.abs(voice.fuelCut-voice.cut)<.0001,JSON.stringify(voice))
+      assert.ok(voice.shifted<voice.level&&Math.abs(voice.shifted-voice.expectedGain)<.0001,JSON.stringify(voice))
     }
+    if(process.argv.includes('--flat-six'))return
     const vent=await page.evaluate(()=>race.turboVent())
     assert.ok(!vent.empty&&!vent.flat&&vent.road.level>vent.small.level&&vent.road.frequency>vent.small.frequency)
     assert.ok(vent.classic.duration>vent.road.duration)
@@ -2498,7 +2536,7 @@ async function check(){
       const rub=await page.evaluate(([rain,sign])=>race.scrapeWall(rain,sign,sign<0),[wet,side])
       assert.ok(rub.idle&&rub.gain>0&&rub.pan*side>0&&rub.fading&&rub.released)
       assert.ok(rub.sparks.count>0&&rub.along*side>0&&rub.offset*side>0.65,JSON.stringify(rub))
-      const carbon=await page.evaluate(sign=>race.scrapeWall(false,sign,sign<0,true),side)
+      const carbon=await page.evaluate(([rain,sign])=>race.scrapeWall(rain,sign,sign<0,true),[wet,side])
       assert.ok(carbon.count>0&&!carbon.sparks.count&&carbon.released,JSON.stringify(carbon))
       if(wet)assert.ok(!rub.sparks.hot&&!rub.sparks.rebounds&&rub.sparks.duration<=.136)
     }
@@ -2511,6 +2549,7 @@ async function check(){
     const bay=await page.evaluate(()=>race.baySound())
     console.log('Singapore Marina Bay audio',bay)
     assert.ok(!bay.outside&&bay.released&&bay.audible===50&&bay.stereo===50&&bay.maximum<.1&&bay.reversal<.0001)
+    assert.equal(bay.extension,6)
     const yas=await page.evaluate(()=>race.baySound('AE'))
     console.log('Yas Marina audio',yas)
     assert.ok(!yas.outside&&yas.released&&yas.audible===28&&yas.starboard===28&&yas.maximum<.1&&yas.reversal<.0001)
@@ -2544,6 +2583,8 @@ async function check(){
     assert.ok(airflow.fast.whistle>0&&airflow.fast.onlyRight&&airflow.fast.right>airflow.fast.left)
     assert.ok(airflow.behind.right<airflow.fast.right&&airflow.slow.whistle===0&&airflow.clean)
     assert.ok(airflow.disabled.drag===0&&airflow.disabled.whistle===0&&airflow.disabled.right===airflow.disabled.left)
+    assert.ok(airflow.turning.left>airflow.turning.right&&airflow.opposite.left<airflow.opposite.right,JSON.stringify(airflow))
+    assert.ok(!airflow.turning.whistle&&!airflow.opposite.whistle)
     const intact=await page.evaluate(()=>{
       const random=Math.random
       try{Math.random=()=>.75;return race.rivalCrash(false,1,false)}finally{Math.random=random}
@@ -2582,7 +2623,9 @@ async function check(){
       assert.ok(near.wind<wake.clean[index].wind&&near.cutoff<wake.clean[index].cutoff)
     }
     const contact=await page.evaluate(()=>race.partialContact())
-    assert.deepEqual(contact.clear,contact.street)
+    for(const street of [contact.streetEdge,contact.street])assert.equal(street.count+street.outer+street.kerb,0)
+    assert.ok(contact.street.road>contact.clear.road&&contact.street.road<contact.grass.road)
+    assert.ok(Math.abs(contact.streetEdge.road-(contact.clear.road+contact.street.road)*.5)<1e-6)
     assert.ok(contact.edge.count>0&&contact.edge.count<contact.grass.count)
     assert.equal(contact.edge.outer,contact.edge.count)
     for(const split of contact.split)assert.ok(split.drops&&split.clouds&&split.mud&&!split.misplaced)
@@ -2602,7 +2645,12 @@ async function check(){
     console.log('Monaco dry smoke and spark brightness',shade)
     assert.ok(shade.open>shade.tunnel&&shade.tunnel>0&&shade.spark>0&&Math.abs(shade.inside/shade.spark-1)<.1)
     assert.equal(shade.interior,0)
-    assert.ok(slide.count===36&&slide.smoke>=20&&slide.gain>0.2&&slide.minimumArea>0.04)
+    assert.equal(slide.areas.length,36)
+    assert.ok(slide.smoke>=20&&slide.gain>0.2)
+    for(const [index,area] of slide.areas.entries()){
+      const expected=slide.footprints[Math.floor(index/9)]
+      assert.ok(expected>0&&Math.abs(area/expected-1)<.01,`Sideways tyre imprint ${index}: ${area} m², expected ${expected} m²`)
+    }
     const tyres=await page.evaluate(()=>race.tyreHeat())
     const residue=await page.evaluate(()=>race.wheelResidue())
     assert.ok(!residue.static.count&&!residue.static.marks&&!residue.air.count&&!residue.air.left&&!residue.air.marks)

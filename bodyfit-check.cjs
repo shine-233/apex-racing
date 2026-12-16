@@ -186,12 +186,12 @@ function porscheDeck(parent,car,report,Vector3,Raycaster){
   }
 }
 
-const roadIntakes={26:3,28:2,29:2,32:2,36:2,37:3,38:3,39:1,44:4,45:3,46:4,47:3,48:3,49:3,50:3,51:3,52:4,53:3,54:5,55:2,56:1,57:2,58:1,59:1}
+const roadIntakes={26:3,28:2,29:2,32:2,36:4,37:3,38:3,39:1,44:4,45:3,46:6,47:3,48:3,49:3,50:3,51:3,52:4,53:3,54:5,55:4,56:1,57:2,58:1,59:3}
 const roadVanes={44:4,45:4,46:4,48:6,49:4,50:7,51:4,52:4,53:4,54:4,55:6}
 const tailVaneCounts={24:8,25:6,26:2,27:7,29:4,30:10,32:6,35:6}
 
 function bodyIntakes(parent,car,report,Vector3,Raycaster,side=false){
-  const flank=side&&[24,25,26,35].includes(car.id)
+  const flank=side&&[24,25,26,27,35,44,46,55].includes(car.id)
   const road=!flank&&car.id in roadIntakes,roadster=car.id===39,coupe=road&&!roadster
   const rally=car.type==='R',classic=car.type==='C',flared=rally||classic||road||side
   const prefix=flank?'flank-duct-':coupe?'road-duct-':roadster?'mx5-duct-':classic?'classic-duct-':rally?'rally-duct-':car.type==='P'?'prototype-vent-':'gt-vent-'
@@ -367,10 +367,10 @@ function gtCanards(parent,car,report,Vector3,Raycaster){
 }
 
 function bonnetLouvers(parent,car,report,Vector3,engine=false){
-  const rally=car.type==='R',classic=car.type==='C',prefix=engine?'engine-louver-':classic?'classic-louver-':rally?'rally-louver-':'gt-louver-'
+  const rally=car.type==='R',classic=car.type==='C',civic=car.id===55,prefix=engine?'engine-louver-':civic?'civic-louver-':classic?'classic-louver-':rally?'rally-louver-':'gt-louver-'
   const [beds,blades,walls,undersides,lips]=['bed','top','wall','bottom','lip'].map(key=>parent.children.filter(mesh=>mesh.name===prefix+key))
-  assert.equal(beds.length,classic?car.id===14?1:2:rally?car.id===41?0:2:4)
-  assert.equal(blades.length,engine?18:classic?[10,12,5][car.id-12]:2*(rally?[3,0,7,5][car.id-40]:[8,8,9,6,8,7,8,9][car.id-15]))
+  assert.equal(beds.length,civic?1:classic?car.id===14?1:2:rally?car.id===41?0:2:4)
+  assert.equal(blades.length,civic?4:engine?18:classic?[10,12,5][car.id-12]:2*(rally?[3,0,7,5][car.id-40]:[8,8,9,6,8,7,8,9][car.id-15]))
   assert.equal(walls.length,blades.length*2)
   assert.equal(undersides.length,report.low?0:blades.length)
   assert.equal(lips.length,undersides.length)
@@ -498,6 +498,174 @@ function prototypeLights(parent,car,report,Vector3,Raycaster){
     const hit=ray.intersectObjects(solids,false)[0]
     assert.ok(hit?.object===lens,`${car.name} light ${index} behind ${hit?.object.name}`)
     report.prototypeLights=(report.prototypeLights??0)+1
+  }
+}
+
+function sennaPanes(parent,report,Vector3,Raycaster){
+  const parts=name=>parent.children.filter(mesh=>mesh.name==='senna-'+name)
+  const [fixed,sliders,quarters,seals]=['fixed','slider','quarter','seal'].map(parts)
+  assert.deepEqual([fixed.length,sliders.length,quarters.length,seals.length],report.low?[0,0,0,0]:[6,2,2,6])
+  const ray=new Raycaster(new Vector3(),new Vector3(),0,.201)
+  const read=(target,mesh,index)=>target.fromBufferAttribute(mesh.geometry.attributes.position,index).applyMatrix4(mesh.matrixWorld)
+  const point=new Vector3(),joint=new Vector3()
+  const body=parent.children.filter(mesh=>mesh.isMesh&&!mesh.isInstancedMesh)
+  for(const [index,slider] of sliders.entries()){
+    const upper=fixed[index*3+1],leading=fixed[index*3+2]
+    const cols=slider.geometry.userData.gridColumns,rows=slider.geometry.attributes.position.count/cols
+    for(let along=0;along<cols+rows;along++){
+      const top=along<cols,step=top?along:along-cols
+      read(point,slider,top?step:step*cols)
+      read(joint,top?upper:leading,top?upper.geometry.attributes.position.count-cols+step:leading.geometry.userData.gridColumns*(step+1)-1)
+      assert.ok(Math.abs(point.distanceTo(joint)-.005)<1e-6,'Senna slider offset')
+      report.sliderEdges=(report.sliderEdges??0)+1
+    }
+  }
+  for(const pane of [...fixed,...sliders,...quarters]){
+    assert.ok(pane.material.transparent&&!pane.material.depthWrite)
+    const cols=pane.geometry.userData.gridColumns,rows=pane.geometry.attributes.position.count/cols
+    for(let row=3;row<rows-3;row+=3)for(let col=4;col<cols-4;col+=4){
+      read(ray.ray.origin,pane,row*cols+col)
+      ray.ray.direction.set(-Math.sign(ray.ray.origin.x),0,0)
+      ray.ray.origin.addScaledVector(ray.ray.direction,-.2)
+      const hit=ray.intersectObjects(body,false)[0]
+      assert.equal(hit?.object.uuid,pane.uuid,`Senna ${pane.name} ${row}/${col} masked by ${hit?.object.name}`)
+      report.paneSightlines=(report.paneSightlines??0)+1
+    }
+  }
+}
+
+function emitterClearance(parent,car,report,Vector3,Raycaster,model){
+  const covers=parent.children.filter(mesh=>mesh.name===model+'-head-lens')
+  const emitters=parent.children.filter(mesh=>mesh.name==='headlamp-emitter')
+  assert.equal(emitters.length,car.id===28?2:car.id===23?4:[26,35].includes(car.id)?6:8)
+  assert.equal(covers.length,2)
+  for(const cover of covers)assert.ok(cover.material.transparent&&cover.material.opacity<.25&&!cover.material.depthWrite)
+  const direction=car.id===27?new Vector3(0,0,1):new Vector3(0,-1,0)
+  const ray=new Raycaster(new Vector3(),direction,0,.0451)
+  const body=parent.children.filter(mesh=>mesh.isMesh&&!mesh.isInstancedMesh)
+  const guides=body.filter(mesh=>mesh.name==='daylight-guide')
+  assert.equal(guides.length,car.id===26?6:car.id===24?10:0)
+  for(const [index,guide] of guides.entries()){
+    const position=guide.geometry.attributes.position
+    for(let vertex=0;vertex<position.count;vertex++){
+      ray.ray.origin.fromBufferAttribute(position,vertex).applyMatrix4(guide.matrixWorld).addScaledVector(direction,-.045)
+      const cover=ray.intersectObjects(covers,false)[0]
+      assert.ok(cover&&cover.distance<.044,`${car.name} running light ${index}/${vertex} gap ${.045-cover?.distance}`)
+      report.guideSightlines=(report.guideSightlines??0)+1
+      report.minGuideGapMm=Math.min(report.minGuideGapMm??Infinity,Math.round((.045-cover.distance)*1e4)/10)
+    }
+  }
+  for(const [index,emitter] of emitters.entries()){
+    const position=emitter.geometry.attributes.position,cols=emitter.geometry.userData.gridColumns
+    for(const row of [0,4,6])for(let col=0;col<cols-1;col+=row?3:cols){
+      ray.ray.origin.fromBufferAttribute(position,row*cols+col).applyMatrix4(emitter.matrixWorld).addScaledVector(direction,-.045)
+      const hit=ray.intersectObjects(body,false)[0]
+      assert.ok(covers.includes(hit?.object),`${car.name} cell ${index} ${row}/${col} blocked by ${hit?.object.name}`)
+      const gap=.045-hit.distance
+      assert.ok(gap>.001,`${car.name} cell ${index} clearance ${gap}`)
+      report.minEmitterGapMm=Math.min(report.minEmitterGapMm??Infinity,Math.round(gap*1e4)/10)
+      report.emitterSightlines=(report.emitterSightlines??0)+1
+    }
+  }
+}
+
+function tintedPanes(parent,car,report,Vector3,Raycaster){
+  const panes=parent.children.filter(mesh=>mesh.name==='tinted-door')
+  const screens=parent.children.filter(mesh=>mesh.name==='tinted-screen')
+  assert.equal(panes.length,2)
+  assert.equal(screens.length,car.id===35?2:4)
+  const glass=panes[0].material
+  assert.equal(glass.transparent,!report.low)
+  assert.equal(glass.depthWrite,report.low)
+  assert.ok(glass.vertexColors)
+  const ray=new Raycaster(new Vector3(),new Vector3(),0,.15)
+  const body=parent.children.filter(mesh=>mesh.isMesh&&!mesh.isInstancedMesh)
+  for(const mesh of body.filter(mesh=>mesh.material===glass)){
+    const {position,color}=mesh.geometry.attributes,cols=mesh.geometry.userData.gridColumns
+    const rows=position.count/cols
+    assert.equal(color.count,position.count)
+    assert.ok(color.getY(Math.floor(rows/2)*cols+Math.floor(cols/2))>.64)
+    assert.ok(color.getY(0)<.15)
+    if(screens.includes(mesh)){
+      const opposite=screens.find(other=>other!==mesh&&other.geometry.attributes.position.getZ(0)===position.getZ(0))
+      assert.ok(opposite)
+      for(let col=0;col<cols;col++){
+        assert.equal(color.getY(col),opposite.geometry.attributes.color.getY(col))
+        assert.ok(Math.abs(position.getX(col))<1e-7)
+        report.tintJoints=(report.tintJoints??0)+1
+      }
+    }else{
+      for(const along of [.34,.44,.54,.64])for(const rise of [.28,.42,.56,.68]){
+        const vertex=Math.round((rows-1)*rise)*cols+Math.round((cols-1)*along)
+        ray.ray.origin.fromBufferAttribute(position,vertex).applyMatrix4(mesh.matrixWorld)
+        ray.ray.direction.set(-Math.sign(ray.ray.origin.x),0,0)
+        ray.ray.origin.addScaledVector(ray.ray.direction,-.149)
+        const hit=ray.intersectObjects(body,false)[0]
+        assert.ok(hit?.object===mesh,`${car.name} side glass ${along}/${rise} blocked by ${hit?.object.name}`)
+        report.tintViews=(report.tintViews??0)+1
+      }
+    }
+  }
+  if(car.id!==32)return
+  const pixels=body.filter(mesh=>mesh.name==='nevera-pixel')
+  assert.equal(pixels.length,report.low?6:24)
+  if(report.low)return
+  ray.ray.direction.set(0,-1,0)
+  for(const pixel of pixels){
+    const position=pixel.geometry.attributes.position
+    for(let vertex=0;vertex<position.count;vertex++){
+      ray.ray.origin.fromBufferAttribute(position,vertex).applyMatrix4(pixel.matrixWorld).y+=.04
+      const hit=ray.intersectObjects(body,false)[0]
+      assert.ok(hit?.object.name==='hyper-head-lens'&&hit.distance<.039,`${car.name} matrix lamp ${vertex} masked by ${hit?.object.name}`)
+      report.matrixViews=(report.matrixViews??0)+1
+    }
+  }
+}
+
+function pipeClearance(parent,car,report,Vector3,Raycaster){
+  const pipes=parent.children.filter(mesh=>mesh.name==='tail-light-pipe')
+  const caps=parent.children.filter(mesh=>mesh.name==='tail-light-cap')
+  const joined=car.id===27,loop=car.id===28||car.id===29
+  const covers=parent.children.filter(mesh=>mesh.name===(joined?'chiron':car.id===28?'laferrari':car.id===46?'blackwing':'hyper')+'-tail-lens')
+  assert.equal(pipes.length,report.low?0:[24,26,35,46].includes(car.id)?6:2)
+  assert.equal(caps.length,pipes.length*(loop?0:joined?1:2))
+  if(report.low)return
+  assert.equal(covers.length,2)
+  for(const cover of covers)assert.ok(cover.material.transparent&&cover.material.opacity<.25&&!cover.material.depthWrite)
+  const ray=new Raycaster(new Vector3(),new Vector3(0,0,-1),0,.05)
+  const read=(target,mesh,index)=>target.fromBufferAttribute(mesh.geometry.attributes.position,index).applyMatrix4(mesh.matrixWorld)
+  const point=new Vector3(),joint=new Vector3()
+  let cursor=0
+  const prisms=parent.children.filter(mesh=>mesh.name==='revuelto-prism')
+  assert.equal(prisms.length,car.id===35?84:0)
+  for(const [index,pipe] of [...pipes,...prisms].entries()){
+    const cols=pipe.geometry.userData.gridColumns
+    for(let vertex=0;vertex<pipe.geometry.attributes.position.count;vertex++){
+      read(ray.ray.origin,pipe,vertex).z+=.05
+      const cover=ray.intersectObjects(covers,false)[0]
+      assert.ok(cover&&cover.distance<.049,`${car.name} pipe ${index}/${vertex} gap ${.05-cover?.distance}`)
+      report.minPipeGapMm=Math.min(report.minPipeGapMm??Infinity,Math.round((.05-cover.distance)*1e4)/10)
+      report.pipeSightlines=(report.pipeSightlines??0)+1
+    }
+    if(index>=pipes.length)continue
+    if(loop){
+      for(let row=0;row<13;row++){
+        read(point,pipe,row*cols)
+        read(joint,pipe,(row+1)*cols-1)
+        assert.ok(point.distanceTo(joint)<1e-6,`${car.name} loop closure`)
+        report.pipeJoints=(report.pipeJoints??0)+1
+      }
+      continue
+    }
+    for(const end of [0,1]){
+      const cap=joined&&!end?pipes[1-index]:caps[cursor++]
+      for(let row=0;row<13;row++){
+        read(point,pipe,row*cols+end*(cols-1))
+        read(joint,cap,joined&&!end?row*cols:row*2+1)
+        assert.ok(point.distanceTo(joint)<1e-6,`${car.name} pipe end gap`)
+        report.pipeJoints=(report.pipeJoints??0)+1
+      }
+    }
   }
 }
 
@@ -2059,6 +2227,266 @@ function velocityStacks(parent,car,report,Vector3,Raycaster){
   }
 }
 
+function performanceIntakes(parent,car,report,Vector3,Raycaster){
+  const parts=name=>parent.children.filter(mesh=>mesh.name===name)
+  const point=new Vector3(),other=new Vector3()
+  const read=(target,part,index)=>target.fromBufferAttribute(part.geometry.attributes.position,index).applyMatrix4(part.matrixWorld)
+  const check=(first,index,second,otherIndex)=>{
+    read(point,first,index)
+    read(other,second,otherIndex)
+    assert.ok(point.distanceTo(other)<1e-6,`${car.name} ${first.name}/${second.name} seam ${index}`)
+    report.shutterSeams=(report.shutterSeams??0)+1
+  }
+  if(car.id===56){
+    const walls=parts('golf-hex-wall'),lips=parts('golf-hex-lip')
+    assert.equal(parts('golf-air-guide').length,2)
+    assert.equal(parts('golf-fog-emitter').length,10)
+    assert.equal(walls.length,report.low?0:83)
+    assert.equal(lips.length,walls.length)
+    for(const [index,wall] of walls.entries())for(let col=0;col<13;col++)check(wall,39+col,lips[index],col)
+  }else if(car.id===46||car.id===51){
+    const count=report.low?0:car.id===46?6:10
+    const blades=parts('airflow-blade'),ends=parts('airflow-end')
+    assert.equal(blades.length,2*count)
+    assert.equal(ends.length,blades.length)
+    for(let index=0;index<count;index++)for(const upper of [0,1]){
+      const blade=blades[2*index+upper]
+      for(const edge of [0,1])for(let row=0;row<=10;row++)check(blade,row*39+38*edge,ends[2*index+edge],row*4+3*upper)
+      if(upper)for(const row of [0,10])for(let col=0;col<39;col++)check(blade,row*39+col,blades[2*index],row*39+col)
+    }
+    if(car.id===51){
+      const lip=parts('ioniq-lip'),edge=parts('ioniq-lip-edge')[0]
+      assert.equal(lip.length,2)
+      const cols=edge.geometry.userData.gridColumns
+      const panel=parent.children.find(mesh=>mesh.userData.frontPanel)
+      const ray=new Raycaster()
+      for(const side of [0,1])for(let col=0;col<cols;col++){
+        const rowEnd=lip[side].geometry.attributes.position.count-cols+col
+        check(lip[side],rowEnd,edge,(edge.geometry.attributes.position.count-cols)*side+col)
+        read(other,lip[side],col)
+        ray.ray.origin.copy(point)
+        if(col*2===cols-1)ray.ray.origin.x+=1e-6
+        ray.ray.direction.subVectors(other,point).normalize()
+        ray.far=point.distanceTo(other)
+        const hit=ray.intersectObject(panel,false)[0]
+        assert.ok(hit&&hit.distance>0,`${car.name} detached lip ${side}/${col}`)
+        report.lipMounts=(report.lipMounts??0)+1
+      }
+    }
+  }
+  if(report.low)return
+  const [emitter,cover,count,direction]={46:['blackwing-daylight','blackwing-drl-lens',34,1],51:['ioniq-prism','ioniq-tail-lens',44,-1],56:['golf-fog-emitter','golf-fog-lens',10,1],59:['corolla-daylight','corolla-day-lens',2,1]}[car.id]
+  const emitters=parts(emitter),covers=parts(cover)
+  assert.equal(emitters.length,count)
+  assert.equal(covers.length,car.id===56?10:2)
+  const ray=new Raycaster(new Vector3(),new Vector3(0,0,direction),0,.04)
+  for(const [index,mesh] of emitters.entries())for(let vertex=0;vertex<mesh.geometry.attributes.position.count;vertex++){
+    read(ray.ray.origin,mesh,vertex).z-=.04*direction
+    const hit=ray.intersectObject(covers[Math.floor(index*covers.length/count)],false)[0]
+    assert.ok(hit&&hit.distance<.039,`${car.name} ${emitter} ${index} lens clearance ${.04-hit?.distance}`)
+    report.lensSamples=(report.lensSamples??0)+1
+    report.minLensMm=Math.min(report.minLensMm??Infinity,Math.round((.04-hit.distance)*10000)/10)
+  }
+}
+
+function rolledQuarters(parent,car,report,Vector3){
+  const parts=name=>parent.children.filter(mesh=>mesh.name===name)
+  const stride=mesh=>mesh.geometry.userData.gridColumns
+  const read=(target,mesh,col,row)=>target.fromBufferAttribute(mesh.geometry.attributes.position,col+row*stride(mesh)).applyMatrix4(mesh.matrixWorld)
+  const point=new Vector3(),other=new Vector3()
+  const quarters=parts('rolled-quarter'),rearPanel=parent.children.find(mesh=>mesh.userData.rearPanel)
+  assert.equal(quarters.length,2)
+  for(const [index,quarter] of quarters.entries()){
+    const rows=quarter.geometry.attributes.position.count/stride(quarter)
+    for(let row=0;row<rows;row++){
+      const column=stride(quarter)-1,edge=index*(stride(rearPanel)-1)
+      read(point,quarter,column,row)
+      read(other,rearPanel,edge,rows-1-row)
+      assert.ok(point.distanceTo(other)<1e-6,`${car.name} rear panel seam ${index}/${row}`)
+      point.fromBufferAttribute(quarter.geometry.attributes.normal,row*stride(quarter)+column)
+      other.fromBufferAttribute(rearPanel.geometry.attributes.normal,(rows-1-row)*stride(rearPanel)+edge)
+      assert.ok(point.dot(other)*(2*index-1)>.99999&&other.z>0,`${car.name} rear panel shading ${index}/${row}`)
+      report.cornerJoints=(report.cornerJoints??0)+1
+    }
+  }
+}
+
+function quarterOutlets(parent,car,report,Vector3,Raycaster){
+  const pieces=key=>parent.children.filter(mesh=>mesh.name==='quarter-outlet-'+key)
+  const [screens,walls,rims]=['screen','lining','flare'].map(pieces)
+  const panels=parent.children.filter(mesh=>mesh.userData.ports)
+  const count=car.id===29&&!report.low?10:2
+  assert.deepEqual([screens.length,walls.length,rims.length],[count,count*4,count*4])
+  const solids=[...panels,...walls,...rims]
+  const stride=mesh=>mesh.geometry.userData.gridColumns
+  const read=(target,mesh,col,row)=>target.fromBufferAttribute(mesh.geometry.attributes.position,col+row*stride(mesh)).applyMatrix4(mesh.matrixWorld)
+  const point=new Vector3(),joint=new Vector3(),ray=new Raycaster(new Vector3(),new Vector3(),0,.145)
+  let index=0
+  for(const panel of panels)for(const {left,right,bottom,top,axis} of panel.userData.ports){
+    const screen=screens[index],columns=right-left,rows=top-bottom
+    assert.equal(stride(screen),columns+1)
+    assert.equal(screen.geometry.attributes.position.count,(rows+1)*(columns+1))
+    for(const edge of [0,1])for(const vertical of [false,true]){
+      const strip=index*4+2*edge+Number(vertical),wall=walls[strip],rim=rims[strip]
+      const thickness=vertical?stride(wall):wall.geometry.attributes.position.count/stride(wall)
+      const readWall=(target,mesh,along,reach)=>read(target,mesh,vertical?reach:along,vertical?along:reach)
+      for(let along=0;along<=(vertical?rows:columns);along++){
+        const col=vertical?columns*edge:along,row=vertical?along:rows*edge
+        read(point,screen,col,row)
+        readWall(joint,wall,along,0)
+        assert.ok(point.distanceTo(joint)<1e-6,`${car.name} screen seam ${index}/${along}`)
+        readWall(point,wall,along,thickness-1)
+        readWall(joint,rim,along,0)
+        assert.ok(point.distanceTo(joint)<1e-6,`${car.name} outlet edge ${index}/${along}`)
+        readWall(point,rim,along,thickness-1)
+        read(joint,panel,left+col,bottom+row)
+        assert.ok(point.distanceTo(joint)<1e-6,`${car.name} outlet skin ${index}/${along}`)
+        report.outletSeams=(report.outletSeams??0)+3
+      }
+    }
+    for(let row=1;row<rows;row+=2)for(let col=1;col<columns;col+=2){
+      read(point,screen,col,row)
+      ray.ray.direction.set(0,0,0).setComponent(axis,Math.sign(point.getComponent(axis)))
+      ray.ray.origin.copy(point).addScaledVector(ray.ray.direction,.00001)
+      const hit=ray.intersectObjects(solids,false)[0]
+      assert.ok(!hit,`${car.name} outlet ${index}/${col}/${row} hidden by ${hit?.object.name}`)
+      report.outletViews=(report.outletViews??0)+1
+    }
+    index++
+  }
+  assert.equal(index,count)
+}
+
+function ductedCooling(parent,car,report,Vector3,Raycaster){
+  const parts=name=>parent.children.filter(mesh=>mesh.name===name)
+  const stride=mesh=>mesh.geometry.userData.gridColumns
+  const read=(target,mesh,col,row)=>target.fromBufferAttribute(mesh.geometry.attributes.position,col+row*stride(mesh)).applyMatrix4(mesh.matrixWorld)
+  const point=new Vector3(),other=new Vector3()
+  const ray=new Raycaster(new Vector3(),new Vector3(),0,.145)
+  const classic=car.type==='C',nismo=car.id===36,style=classic?'classic':'side'
+  const panels=parts(nismo?'coach-deck':style+'-door')
+  assert.equal(panels.length,nismo?2:10)
+  if(nismo)assert.equal(parts('nismo-slot-foil').length,report.low?0:16)
+  else assert.equal(parts(style+'-intake-blade').length,report.low?0:car.id===13?12:car.id===50?18:4)
+  for(const rear of [false,true]){
+    if(rear&&(!classic||car.id===12))continue
+    const prefix=rear?'classic-rear-':nismo?'nismo-slot-':style+'-intake-'
+    const [screens,walls,lips]=['screen','lining','flare'].map(label=>parts(prefix+label))
+    const count=rear?1:nismo?8:2
+    assert.deepEqual([screens.length,walls.length,lips.length],[count,count*4,count*4])
+    const solids=rear?parts('classic-valance'):[...panels,...walls,...lips]
+    for(const [index,screen] of screens.entries()){
+      const columns=stride(screen),rows=screen.geometry.attributes.position.count/columns
+      const skin=nismo?panels[Math.floor(index/4)]:null
+      const start=nismo?(report.low?10:28)+index%4*(report.low?2:5):0
+      for(const edge of [0,1])for(const vertical of [false,true]){
+        const strip=2*edge+Number(vertical),wall=walls[index*4+strip],lip=lips[index*4+strip]
+        const span=vertical?stride(wall):wall.geometry.attributes.position.count/stride(wall)
+        const panel=panels[5*index+1+strip]
+        const section=(target,mesh,along,reach)=>read(target,mesh,vertical?reach:along,vertical?along:reach)
+        for(let station=0;station<(vertical?rows:columns);station++){
+          read(point,screen,vertical?(columns-1)*edge:station,vertical?station:(rows-1)*edge)
+          section(other,wall,station,0)
+          assert.ok(point.distanceTo(other)<1e-6,`${car.name} ${prefix}screen joint`)
+          section(point,wall,station,span-1)
+          section(other,lip,station,0)
+          assert.ok(point.distanceTo(other)<1e-6,`${car.name} ${prefix}rim joint`)
+          if(!rear){
+            section(point,lip,station,span-1)
+            if(nismo){
+              const startRow=report.low?10:28
+              read(other,skin,start+(vertical?(columns-1)*edge:station),startRow+(vertical?station:(rows-1)*edge))
+            }else read(other,panel,station,0)
+            assert.ok(point.distanceTo(other)<1e-6,`${car.name} ${prefix}opening joint`)
+            report.intakeJoints=(report.intakeJoints??0)+3
+          }else report.rearGrilleJoints=(report.rearGrilleJoints??0)+2
+        }
+      }
+      const endColumn=nismo?columns:columns-1
+      for(let col=1;col<endColumn;col+=nismo?1:2)for(let row=1;row<rows-1;row+=2){
+        read(point,screen,col,row)
+        if(nismo){
+          read(other,screen,col-1,row)
+          point.lerp(other,.5)
+          ray.ray.direction.set(0,1,0)
+        }else ray.ray.direction.set(rear?0:Math.sign(point.x),0,rear?1:0)
+        ray.ray.origin.copy(point).addScaledVector(ray.ray.direction,.00001)
+        const block=ray.intersectObjects(solids,false)[0]
+        assert.ok(!block,`${car.name} ${prefix}blocked at ${col}/${row} by ${block?.object.name}`)
+        report.coolingViews=(report.coolingViews??0)+1
+      }
+    }
+  }
+  if(car.id===50){
+    const skirts=parts('accent-skirt'),stripes=parts('skirt-stripe'),foils=parts('epnine-splitter')
+    assert.deepEqual([skirts.length,stripes.length,foils.length],[2,2,4])
+    for(const [index,stripe] of stripes.entries()){
+      const columns=stride(stripe),rows=stripe.geometry.attributes.position.count/columns
+      for(let slot=1;slot<columns-1;slot++)for(let row=0;row<rows;row++){
+        read(ray.ray.origin,stripe,slot,row)
+        ray.ray.direction.set(-Math.sign(ray.ray.origin.x),0,0)
+        const hit=ray.intersectObject(skirts[index],false)[0]
+        assert.ok(hit&&hit.distance<.006,`EP9 ${index} skirt accent gap ${slot}/${row} ${hit?.distance}`)
+        report.stripeMounts=(report.stripeMounts??0)+1
+      }
+      const lower=foils[2*index],upper=foils[2*index+1]
+      const width=stride(lower),height=lower.geometry.attributes.position.count/width
+      for(let col=0;col<width;col++)for(let row=0;row<height;row++){
+        if(col&&row&&col!==width-1&&row!==height-1)continue
+        read(point,lower,col,row)
+        read(other,upper,col,row)
+        assert.ok(point.distanceTo(other)<1e-6,`EP9 splitter seam ${index}/${col}/${row}`)
+        report.sideFoilJoints=(report.sideFoilJoints??0)+1
+      }
+    }
+  }
+  if(!classic)return
+  if(car.id===12){
+    assert.equal(parts('gearbox-rib').length,report.low?0:16)
+    const joints=parts('truss-joint'),braces=parts('truss-brace')
+    assert.equal(joints.length,16)
+    assert.equal(braces.length,20)
+    const jointCenters=joints.map(joint=>{
+      const {position}=joint.geometry.attributes
+      return new Vector3().fromBufferAttribute(position,0).lerp(other.fromBufferAttribute(position,position.count-1),.5).applyMatrix4(joint.matrixWorld)
+    })
+    for(const brace of braces){
+      const {position}=brace.geometry.attributes,columns=position.count/2
+      for(const edge of [0,1]){
+        point.set(0,0,0)
+        for(let index=0;index<columns-1;index++)point.add(other.fromBufferAttribute(position,edge*columns+index).applyMatrix4(brace.matrixWorld))
+        point.divideScalar(columns-1)
+        assert.ok(jointCenters.some(center=>center.distanceTo(point)<.001),`917 K detached truss at ${point.toArray()}`)
+        report.trussEnds=(report.trussEnds??0)+1
+      }
+    }
+    return
+  }
+  if(car.id===13){
+    const feet=parts('ford-tail-foot')
+    assert.equal(feet.length,4)
+    const panel=parts('classic-valance')[0]
+    ray.ray.direction.set(0,0,-1)
+    for(const part of feet)for(let row=0;row<part.geometry.attributes.position.count/stride(part);row++){
+      read(ray.ray.origin,part,0,row)
+      const hit=ray.intersectObject(panel,false)[0]
+      read(point,part,stride(part)-1,row)
+      assert.ok(hit&&hit.point.z>point.z,`GT40 tail bracket gap ${row}`)
+      report.tailFeet=(report.tailFeet??0)+1
+    }
+  }
+  const [warp,weft,pins]=['warp','weft','fastener'].map(label=>parts('classic-rear-'+label))
+  const expected=car.id===13?[81,23,10]:[64,17,10]
+  assert.deepEqual([warp.length,weft.length,pins.length],report.low?[0,0,0]:expected)
+  for(const [col,vertical] of warp.entries())for(const [row,horizontal] of weft.entries()){
+    read(point,vertical,2*(row+1),1)
+    read(other,horizontal,2*(col+1),1)
+    const gap=(point.z-other.z)*((col+row)%2?-1:1)
+    assert.ok(Math.hypot(point.x-other.x,point.y-other.y)<1e-6&&gap>.0006&&gap<.002,`${car.name} rear crossing ${col}/${row}`)
+    report.rearWeave=(report.rearWeave??0)+1
+  }
+}
+
 function raceNumbers(parent,car,report,Vector3,Raycaster){
   const parts=name=>parent.children.filter(mesh=>mesh.name===name)
   const ray=new Raycaster(new Vector3(),new Vector3(),0,.06),point=new Vector3()
@@ -2273,6 +2701,44 @@ function fixedWing(parent,car,report,Vector3,Raycaster){
       const ceiling=ray.intersectObject(upper,false)[0],floor=ray.intersectObject(lower,false)[0]
       assert.ok(ceiling&&floor&&ceiling.point.y>=point.y&&floor.point.y<=point.y,`${car.name} upright ${cursor}`)
       report[`${group}Mounts`]++
+    }
+  }
+}
+
+function roofAccessories(parent,car,report,Vector3,Raycaster){
+  const parts=name=>parent.children.filter(mesh=>mesh.name===name)
+  const wagon=car.id===45
+  const skins=parts(wagon?'avant-rail-deck':'m3-lip-skin')
+  const walls=parts(wagon?'avant-rail-side':'m3-lip-edge')
+  const caps=parts(wagon?'avant-rail-cap':'m3-lip-tip')
+  const mounts=parts(wagon?'hatch-roof':'coach-deck')
+  assert.deepEqual([skins.length,walls.length,caps.length,mounts.length],[4,4,wagon?4:2,2])
+  if(!wagon)assert.equal(parts('m3-cowl-vane').length,8)
+  const stride=mesh=>mesh.geometry.userData.gridColumns
+  const point=new Vector3(),other=new Vector3()
+  const ray=new Raycaster(new Vector3(),new Vector3(0,1,0),0,.023)
+  const read=(target,mesh,col,row)=>target.fromBufferAttribute(mesh.geometry.attributes.position,row*stride(mesh)+col).applyMatrix4(mesh.matrixWorld)
+  const joint=(surface,col,row,face,otherCol,up)=>{
+    const height=face.geometry.attributes.position.count/stride(face)
+    read(point,surface,col,row)
+    read(other,face,otherCol,(height-1)*up)
+    assert.ok(point.distanceTo(other)<1e-6,`${car.name} rail/lip seam ${col}/${row}`)
+    report.accessoryJoints=(report.accessoryJoints??0)+1
+  }
+  for(const [index,surface] of skins.entries()){
+    const cols=stride(surface),rows=surface.geometry.attributes.position.count/cols
+    const up=index%2,offset=index-up
+    for(const end of [0,1]){
+      for(let col=0;col<cols;col++)joint(surface,col,(rows-1)*end,walls[offset+end],col,up)
+      if(!wagon&&!end)continue
+      for(let row=0;row<rows;row++)joint(surface,(cols-1)*end,row,caps[wagon?offset+end:offset/2],row,up)
+    }
+    if(up)continue
+    for(let col=1;col<cols-1;col++)for(const row of wagon?[0,rows-1]:[0]){
+      read(ray.ray.origin,surface,col,row)
+      const hit=ray.intersectObjects(mounts,false)[0]
+      assert.ok(hit,`${car.name} loose roof accessory ${index}/${col}/${row}`)
+      report.accessoryMounts=(report.accessoryMounts??0)+1
     }
   }
 }
@@ -2941,13 +3407,26 @@ async function check(){
     if(tailVaneCounts[car.id])tailVanes(parent,car,report,Vector3,Raycaster)
     if(car.id===26)jeskoFins(parent,report,Vector3,Raycaster)
     if([24,25,26].includes(car.id))scoopFit(parent,car,report,Vector3,Raycaster)
-    if([24,25,26,35].includes(car.id))bodyIntakes(parent,car,report,Vector3,Raycaster,true)
+    if([24,25,26,35,44,46,55].includes(car.id))bodyIntakes(parent,car,report,Vector3,Raycaster,true)
+    if(car.id===55)bonnetLouvers(parent,car,report,Vector3)
+    if([12,13,14,26,32,35,38,50,56].includes(car.id))rolledQuarters(parent,car,report,Vector3)
+    if([26,29,32,35].includes(car.id))quarterOutlets(parent,car,report,Vector3,Raycaster)
+    if(car.type==='C'||[36,38,50].includes(car.id))ductedCooling(parent,car,report,Vector3,Raycaster)
+    if([46,51,56,59].includes(car.id))performanceIntakes(parent,car,report,Vector3,Raycaster)
+    if(car.id===25)sennaPanes(parent,report,Vector3,Raycaster)
+    if([28,29,32,35].includes(car.id))tintedPanes(parent,car,report,Vector3,Raycaster)
+    if([24,25,26,27,28,29,32,35,46].includes(car.id))pipeClearance(parent,car,report,Vector3,Raycaster)
+    if(car.id===27){
+      assert.equal(parent.children.filter(mesh=>mesh.name==='chiron-rib').length,low?0:6)
+      if(!low)bodyIntakes(parent,car,report,Vector3,Raycaster,true)
+    }
     if([23,24,25].includes(car.id))pivotWingFit(parent,car,report,Vector3,Raycaster)
     if([27,28,29,32,35,48,50,53].includes(car.id))liftingWingFit(parent,car,report,Vector3,Raycaster)
     if(!low&&car.id===30)lampHousings(parent,car,report,Vector3,Raycaster,false,'huayra-tail')
     if(car.id===23)assert.equal(parent.children.filter(mesh=>mesh.name==='valkyrie-led').length,18)
     if(!low&&[23,24,25,26,27,28,29,32,35].includes(car.id)){
       const model=car.id===23?'valkyrie':car.id===27?'chiron':'hyper'
+      if(car.id!==32)emitterClearance(parent,car,report,Vector3,Raycaster,car.id===29?'spyder':model)
       lampHousings(parent,car,report,Vector3,Raycaster,true,car.id===29?'spyder-head':model+'-head')
       lampHousings(parent,car,report,Vector3,Raycaster,false,car.id===28?'laferrari-tail':model+'-tail')
     }
@@ -3016,6 +3495,7 @@ async function check(){
       gtSideSkirts(parent,car,report,Vector3,Raycaster)
     }
     if(car.id===33||car.id===61)porscheWing(parent,car,report,Vector3,Raycaster)
+    if([44,45].includes(car.id))roofAccessories(parent,car,report,Vector3,Raycaster)
     if(car.id===60)touringSpoiler(parent,report,Vector3,Raycaster)
     if([19,40,41].includes(car.id))raisedVent(parent,car,report,Vector3,Raycaster)
     if(car.id===41)raisedVent(parent,car,report,Vector3,Raycaster,'hood-scoop')

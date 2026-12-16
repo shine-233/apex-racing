@@ -14,8 +14,12 @@ const canopy=[
   [-0.213,0.937,0.462],[0.093,0.918,0.467],[0.294,0.87,0.454],[0.478,0.782,0.428],[0.609,0.645,0.393],[0.658,0.549,0.364]
 ]
 
-export const kurzheckProfile={body,floor:0.096,front:0.137,back:0.044,
+export const kurzheckProfile={body,floor:0.096,front:0.137,back:0.044,tailRoll:.008,
   crease:(depth,ratio)=>-0.026*hump((ratio-0.45)*12.81)*hump((depth+1.151)/0.629)+0.052*hump((ratio-0.565)*12)*hump((depth-1.594)/0.737)
+}
+
+export function kurzheckMirror(side,cap){
+  return {anchor:cap(side,-0.909,0.932),center:[side*0.944,0.822,-0.865],lens:[side*0.944,0.822,-0.781],radiusX:0.059,radiusY:0.041,exponent:1,size:1}
 }
 
 export function kurzheck(config){
@@ -26,7 +30,7 @@ export function kurzheck(config){
     scallop:(depth,level)=>-0.038*hump(depth/0.767)*hump((level-0.204)*13.657),
     fascia:(end,level)=>end<0?0.031*hump((level-0.227)*12.383):-0.073*hump((level-0.291)*8.863)
   })
-  const {inlet,lens,grate,grid,trim,line,oval,border,outlet,cap,wall,face,cabin,nose,tail}=kit
+  const {inlet,lens,grate,grid,trim,line,oval,border,outlet,cap,face,cabin,nose,tail}=kit
   const lampPane=lampGlass(0x70808a,.167)
   const bronze=low?null:steel(0xad8455,.766,.324)
   const orange=steel(0xf9680b,0.19,0.277),enamel=steel(0xf8f5ea,0.136,0.291),gasket=steel(0x111319,0.11,0.56),amber=steel(0xf1801c,0.431,0.177)
@@ -50,7 +54,31 @@ export function kurzheck(config){
     const angle=around*2*Math.PI,span=1-ratio*0.461
     return [Math.cos(angle)*span*0.154,0.317+Math.sin(angle)*span*0.152,tail-0.063+ratio*0.152+lift]
   }
-  grid(grate,46,11,housing);oval(grate,[0,0.317,tail+0.091],[0.082,0.082,0.036])
+  const upper=[0,.512,tail+.058],lower=[0,.162,tail+.029]
+  for(const point of [upper,lower]){
+    line(grate,.018,point,[point[0],point[1],tail-.085])
+    oval(grate,point,[.021,.021,.021]).name='truss-joint'
+  }
+  grid(grate,48,16,housing).name='gearbox-housing';oval(grate,[0,0.317,tail+0.091],[0.082,0.082,0.036])
+  if(!low){
+    const casting=steel(0x726c63,.596,.46)
+    for(let index=0;index<16;index++){
+      const rib=(along,up)=>{
+        const around=index/16+.005*(2*up-1),ratio=.327+.616*along
+        const point=housing(around,ratio),radius=.009*wave(up)*wave(along)**.4
+        point[0]+=radius*Math.cos(2*Math.PI*around)
+        point[1]+=radius*Math.sin(2*Math.PI*around)
+        return point
+      }
+      grid(casting,14,6,rib).name='gearbox-rib'
+    }
+    const plug=(around,along)=>{
+      const radius=along<.62?.023:.021
+      return [radius*Math.cos(2*Math.PI*around),.317+radius*Math.sin(2*Math.PI*around),tail+.122+.012*along]
+    }
+    grid(casting,6,4,plug)
+    grid(casting,6,1,(around,radius)=>blend([0,.317,tail+.134],plug(around,1),radius))
+  }
   for(const ratio of [0.188,0.472,0.816,0.984])trim(silver,0.005,around=>housing(around,ratio,0.006),38)
   for(let stud=0;stud<8;stud++)oval(silver,housing(stud/8,1,0.012),[0.009,0.009,0.011])
   const fan=(around,ratio,lift=0)=>{
@@ -112,10 +140,9 @@ export function kurzheck(config){
     const threshold=depth=>0.184+0.027*((depth-kit.startDoor)/(kit.endDoor-kit.startDoor))**4
     doorJoints(side,threshold,[[-0.681,-0.504,-1.051,0.017],[0.171,0.337,0.459,-0.006]])
     interior.latch(kit,side,0.173,0.424,0.082)
-    const mirror=[side*0.944,0.822,-0.865]
-    const mount=cap(side,-0.909,0.932)
-    ovalMirror(kit,config,side,orange,mount,mirror,[side*0.944,0.822,-0.781],[0.068,0.046,0.094],[0.059,0.041],{sweep:0.276})
-    line(silver,0.011,mount,mirror)
+    const mirror=kurzheckMirror(side,cap)
+    ovalMirror(kit,config,side,orange,mirror.anchor,mirror.center,mirror.lens,[0.068,0.046,0.094],[mirror.radiusX,mirror.radiusY],{sweep:0.276})
+    line(silver,0.011,mirror.anchor,mirror.center)
     const lensCover=(along,ratio,lift=0)=>cap(side,-1.995+0.347*along+0.026*ratio,0.569+0.033*along+(0.361-0.035*along)*ratio,0.011+lift)
     grid(lens,36,28,lensCover).name='covered-head-bed';border(silver,0.007,lensCover,36,28)
     grid(lampPane,36,28,(along,ratio)=>lensCover(along,ratio,.066*(wave(along)*wave(ratio))**.337)).name='covered-head-cover'
@@ -130,8 +157,7 @@ export function kurzheck(config){
     classicGrille(kit,config,ductSide,paint,7,4,.014)
     classicMarker(kit,config,side,amber,.814,.282,.056,.021)
     shoulderDuct(kit,config,side)
-    const sideVent=(along,ratio)=>wall(side,mix(0.231+0.163*ratio,0.735,along),0.187+0.167*ratio+0.042*along,0.008)
-    grid(inlet,25,14,sideVent);border(paint,0.01,sideVent,23,13)
+    interior.intake(kit,side)
     const bay=(along,ratio)=>cap(side,0.768+0.661*along,0.273+ratio*0.151,0.015)
     grid(inlet,38,12,bay).name='stack-seat';border(grate,0.007,bay,33,12)
     const pipe=(along,ratio,lift)=>{
@@ -170,18 +196,38 @@ export function kurzheck(config){
     const ramp=(along,ratio)=>cap(side,1.689+0.324*along,0.557+0.408*ratio,0.005+0.054*along**2)
     classicSpoiler(kit,config,(across,along)=>ramp(along,across),.054,25,23)
     for(const edge of [0,1])trim(paint,.008,along=>ramp(along,edge),23)
-    for(const diag of [-1,1]){
-      const start=face(1,side*0.029,0.338+0.178*diag,0.039),end=face(1,side*0.626,0.386-0.217*diag,0.046)
-      if(diag<0)line(grate,0.019,start,end)
-      else{
-        const elbow=face(1,side*0.348,0.141,0.044)
-        line(grate,0.019,start,elbow);line(grate,0.019,elbow,end)
-        oval(grate,elbow,[0.019,0.019,0.019])
+    const node=(across,up,reach)=>{
+      const center=[side*across,up,tail+reach]
+      oval(grate,center,[.018,.018,.018]).name='truss-joint'
+      return center
+    }
+    const strutMount=node(.558,.513,.034),heel=node(.552,.168,.029),elbow=node(.321,.141,.033)
+    const anchor=node(.673,.531,.014),cross=node(.183,.301,.054)
+    const mid=node(.126,.368,.055),tie=node(.433,.442,.041)
+    for(const [first,second] of [[upper,mid],[mid,cross],[cross,elbow],[elbow,heel],[lower,cross],[cross,tie],[tie,strutMount],[strutMount,anchor]]){
+      line(grate,.016,first,second).name='truss-brace'
+    }
+    line(grate,.011,mid,tie).name='truss-brace'
+    line(silver,.009,heel,anchor).name='truss-brace'
+    for(const point of [heel,strutMount,anchor]){
+      line(grate,.014,point,[point[0],point[1],tail-.12])
+      if(!low){
+        oval(silver,[point[0],point[1],point[2]+.016],[.008,.008,.004])
+        oval(grate,[point[0],point[1],point[2]+.019],[.003,.003,.002])
       }
     }
+    if(!low){
+      const support=(along,rise)=>face(1,side*(.637+.294*along),.509+.163*rise,.019+.006*wave(along))
+      grid(grate,22,9,support);border(gasket,.004,support)
+      for(const station of [.056,.944])oval(silver,support(station,.164),[.006,.006,.005])
+      const cooler=(along,rise,reach=0)=>face(1,side*(.729+.175*along),.213+.224*rise,.021+reach)
+      grid(inlet,18,22,cooler).name='transaxle-cooler'
+      border(grate,.007,cooler,18,22)
+      for(let row=1;row<17;row++)grid(grate,18,3,(along,across)=>cooler(along,(row+.297*(across-.5))/17,.002+.003*wave(across)))
+      for(const station of [.148,.852])trim(grate,.003,along=>cooler(station,along,.005),24)
+      kit.path(grate,.008,[cooler(.158,.986),face(1,side*.639,.46,.032),tie,[side*.227,.407,tail-.069]],20)
+    }
     outlet(face(1,side*0.414,0.266,0.119),0.069,0.069,silver,null,.172,true)
-    line(grate,0.013,face(1,side*0.228,0.446,0.056),face(1,side*0.65,0.438,0.057))
-    line(silver,0.009,face(1,side*0.629,0.175,0.054),face(1,side*0.759,0.516,0.062))
     const lamp=(along,ratio,push=0)=>face(1,side*(0.677+0.231*along),0.568+0.095*ratio,0.043+push)
     lampHousing(kit,'classic-tail',24,8,gasket,lamp,(along,ratio)=>lamp(along,ratio,low?-.057:-.049),{frame:silver,bead:.005})
     const cell=(along,ratio)=>lamp(along,0.073+0.854*ratio,0.004+0.004*wave(ratio))

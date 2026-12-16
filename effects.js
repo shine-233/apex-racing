@@ -4,7 +4,7 @@ import {lagunaShoulder,lagunaStripe,lipBands,lipProfile} from './laguna.js'
 import {clamp} from './catalog.js'
 import {sampleRoad} from './drive.js'
 import {abrasiveContact,brakeSteam,coveredSection,damagedFlow,deckPlanes,gravelContact,kerbContact,paverContact,rainfallWind,releaseWater,sampleKerb,sampleSpray,shelter,unpaved,wakeSpread,waterFlux,wheelspin} from './weather-cover.js'
-import {collisionComposite,contactWater,exposedTyre,frictionSpeed,grazeStrength,impactBody,impactMark,impactRise,lampPower,oppositeContact,parallelTyre,plankContact,plankCooling,plankSparkOffset,scrapeContact,scrapePulse,shoulderShare,tyreShoulder,vehicleImpactPoint,wallStrikeRise,wallStrikeSpeed} from './scrape.js'
+import {collisionComposite,contactWater,exposedTyre,frictionSpeed,grazeStrength,impactBody,impactMark,impactRise,lampPower,oppositeContact,parallelTyre,plankContact,plankCooling,plankSparkOffset,poolDepth,poolExitDepth,scrapeContact,scrapePulse,shoulderShare,tyreShoulder,vehicleImpactPoint,wallStrikeRise,wallStrikeSpeed} from './scrape.js'
 import {headLamps,tailLamps} from './reflection-hulls.js'
 import {kerbScale,raisedKerb,roadProfile,wheelRoad,worldFootprint} from './tyres.js'
 import {roadHeight as surfaceHeight,kerbDivisions,kerbProfile,shoulderLevel,railInset,paddedSpan,pitShoulder,concreteWall,speedwayWall} from './surface.js'
@@ -277,6 +277,8 @@ function shoulderOffset(trim,right){
   return right?1-2*Math.max(0,trim):-1-2*Math.min(0,trim)
 }
 
+const wetTreadLife=4.4,dryTreadLife=25
+
 function rubber(layer,capacity,tyres,wet){
   const geometry=layer.own(new T.BufferGeometry()),count=capacity*4
   const owners=new Uint8Array(capacity)
@@ -285,7 +287,9 @@ function rubber(layer,capacity,tyres,wet){
   const residue=dynamic(geometry,'treadDirt',1,count)
   const flat=dynamic(geometry,'treadFlat',2,count)
   const attributes=[position,uv,marks,residue,flat]
-  const clock={value:0},lifetime={value:wet?4.4:25}
+  const water=wet?dynamic(geometry,'treadWater',2,count):null
+  if(water)attributes.push(water)
+  const clock={value:0},lifetime={value:wet?wetTreadLife:dryTreadLife}
   const expiry=wet?new Float64Array(capacity):null
   const triangles=[]
   for(let offset=0;offset<count;offset+=4)triangles.push(offset,offset+1,offset+2,offset+2,offset+1,offset+3)
@@ -294,12 +298,26 @@ function rubber(layer,capacity,tyres,wet){
   const material=layer.own(new T.MeshBasicMaterial({color:0x242320,map,transparent:true,depthWrite:false,
     side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}))
   material.forceSinglePass=true
+  if(wet)material.defines={...material.defines,WET_TREAD:1}
   material.onBeforeCompile=shader=>{
     shader.uniforms.treadClock=clock;shader.uniforms.treadLife=lifetime
-    shader.vertexShader='attribute vec4 treadMark; attribute float treadDirt; attribute vec2 treadFlat; varying vec2 spot; varying float deposit; uniform float treadClock,treadLife; varying vec2 tread;\n'+shader.vertexShader.replace('#include <color_vertex>',`#include <color_vertex>
+    shader.vertexShader=`attribute vec4 treadMark; attribute float treadDirt; attribute vec2 treadFlat;
+      #ifdef WET_TREAD
+        attribute vec2 treadWater;
+      #endif
+      varying vec2 spot; varying float deposit; uniform float treadClock,treadLife; varying vec2 tread;
+    `+shader.vertexShader.replace('#include <color_vertex>',`#include <color_vertex>
       deposit=treadDirt;
       spot=treadFlat;
-      tread=vec2(treadMark.y*clamp(2.6*(1.0-(treadClock-treadMark.x)/(treadLife*max(.1,treadMark.w))),0.0,1.0),treadMark.z);`)
+      float treadDistance=distance((modelMatrix*vec4(position,1.)).xz,cameraPosition.xz);
+      float treadVisibility=1.-smoothstep(58.,84.,treadDistance);
+      float age=(treadClock-treadMark.x)/treadLife;
+      float rubber=treadMark.y*clamp(2.6*(1.-age/max(.1,treadMark.w)),0.,1.);
+      #ifdef WET_TREAD
+        float water=treadWater.x*clamp(2.6*(1.-age/max(.1,treadWater.y)),0.,1.);
+        rubber=max(rubber,water);
+      #endif
+      tread=vec2(treadVisibility*rubber,treadMark.z);`)
     shader.fragmentShader='varying vec2 spot; varying float deposit; varying vec2 tread;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
       vec4 impression=texture2D(map,vMapUv);
       float flatten=spot.y*mix(pow(.5+.5*cos(spot.x),6.),.22558594,smoothstep(.81,3.14,fwidth(spot.x)));
@@ -317,6 +335,7 @@ function rubber(layer,capacity,tyres,wet){
     if(first*second<0)return
     owners[cursor]=tyres.owner
     const offset=cursor*4
+    let death=-Infinity
     for(let corner=0;corner<4;corner++){
       const sample=corner<2?previous:next
       const shoulder=shoulderOffset(sample.trim,corner%2)
@@ -324,15 +343,22 @@ function rubber(layer,capacity,tyres,wet){
       uv.setXY(offset+corner,(shoulder+1)*.5,sample.run)
       const pressure=1+shoulder*sample.pressureBias
       const grooves=clamp(sample.grooves+shoulder*sample.grooveBias)
-      marks.setXYZW(offset+corner,sample.time,clamp(sample.intensity*pressure),grooves,sample.persistence)
-      residue.setX(offset+corner,sample.dirt)
+      const strength=sample.intensity*pressure
+      const coverage=water&&sample.strength>0?strength/sample.strength:0
+      const rubber=water?coverage*sample.deposit:strength
+      marks.setXYZW(offset+corner,sample.time,clamp(rubber),grooves,sample.persistence)
+      if(water){
+        const imprint=coverage*sample.imprint
+        water.setXY(offset+corner,clamp(imprint),sample.waterLife)
+        const life=Math.max(rubber>1/255?marks.getW(offset+corner):0,imprint>1/255?water.getY(offset+corner):0)
+        if(life)death=Math.max(death,marks.getX(offset+corner)+lifetime.value*Math.max(.1,life))
+      }
+      residue.setX(offset+corner,sample.treadDirt)
       flat.setXY(offset+corner,sample.phase,sample.flat)
     }
     if(expiry){
-      const first=marks.getX(offset)+lifetime.value*Math.max(.1,marks.getW(offset))
-      const last=marks.getX(offset+2)+lifetime.value*Math.max(.1,marks.getW(offset+2))
-      expiry[cursor]=Math.max(first,last)
-      nextExpiry=Math.min(nextExpiry,expiry[cursor])
+      expiry[cursor]=death
+      nextExpiry=Math.min(nextExpiry,death)
     }
     used=Math.min(used+1,capacity);cursor=(cursor+1)%capacity;written++
   }
@@ -402,7 +428,13 @@ function rubber(layer,capacity,tyres,wet){
     clock.value=0;reclaimAt=0;nextExpiry=Infinity
     for(const buffer of attributes)buffer.clearUpdateRanges()
   }
-  return {mark,update,reset,shiftTime,remove}
+  function pressure(time){
+    if(used<capacity*.65)return 0
+    const first=(cursor-used+capacity)%capacity
+    const oldest=marks.getX(first*4+2)
+    return T.MathUtils.smoothstep(used/capacity,.65,.96)*(1-T.MathUtils.smoothstep(time-oldest,1.25,4))
+  }
+  return {mark,update,reset,shiftTime,remove,pressure}
 }
 
 const shellMask=`
@@ -487,11 +519,19 @@ const vehicleMask=`
       vec3 nearSide=min(start,finish),farSide=max(start,finish);
       return min(1.,min(min(farSide.x,farSide.y),farSide.z))-max(0.,max(max(nearSide.x,nearSide.y),nearSide.z));
     }
-    float beamVisibility(int emitter,vec3 lamp,vec3 point,float gap){
-      if(carCount<=1||gap<.46)return 1.;
+    float beamScatter(int emitter,vec3 lamp,vec3 point,float gap,bool drop){
+      bool shadow=carCount>1&&gap>=.46;
+      if(!shadow&&!drop)return 1.;
       vec4 axis=vehicles[emitter];
       vec2 offset=axis.zw*lamp.x+vec2(-axis.w,axis.z)*lamp.z;
       vec3 start=vec3(axis.x+offset.x,lamp.y+dot(roadPlane[emitter].xyz,vec3(offset,1.)),axis.y+offset.y);
+      float phase=1.;
+      if(drop){
+        vec3 incoming=point-start,outgoing=cameraPosition-point;
+        float facing=dot(incoming,outgoing)*inversesqrt(max(.000001,dot(incoming,incoming)*dot(outgoing,outgoing)));
+        phase=.54+1.32*smoothstep(.26,.98,facing);
+      }
+      if(!shadow)return phase;
       vec2 ray=start.xz-point.xz;
       float lengthSq=max(dot(ray,ray),.0001);
       float reachSq=dot(carSize.xy,carSize.xy)+1.;
@@ -512,7 +552,7 @@ const vehicleMask=`
         shade=max(shade,max(lower,upper)*gap);
         if(shade>=.28)return 0.;
       }
-      return 1.-smoothstep(0.,.28,shade);
+      return phase*(1.-smoothstep(0.,.28,shade));
     }
   #endif
   float vehicleExposure(vec3 point,bool lit,bool drop,out vec2 glow,bool clipPlayer){
@@ -561,6 +601,7 @@ const vehicleMask=`
         float reflected=0.;
         if(rear){
           vec4 axis=beamAxis[index];
+          float peak=0.;
           for(int slot=0;slot<3;slot++){
             vec4 lamp=lampShape[3*index+slot];
             float gap=behind-lamp.z;
@@ -575,8 +616,11 @@ const vehicleMask=`
             float localX=clamp(across,lamp.x-lamp.w,lamp.x+lamp.w);
             float power=mix(brakeGlow[index].x,brakeGlow[index].y,smoothstep(-.12,.12,localX));
             float contribution=power*beam*(1.-smoothstep(2.,4.,gap))/(1.+gap*gap*.72);
-            if(contribution>reflected)reflected=max(reflected,contribution*beamVisibility(index,lamp.xyz,point,gap));
+            float energy=contribution*beamScatter(index,lamp.xyz,point,gap,drop);
+            reflected+=energy;
+            peak=max(peak,energy);
           }
+          reflected=mix(peak,reflected,.18);
         }else{
           vec4 axis=beamAxis[index];
           for(int side=0;side<2;side++){
@@ -588,19 +632,15 @@ const vehicleMask=`
             delta=mat2(axis.z,-axis.w,axis.w,axis.z)*delta;
             delta-=(side==0?headTilt[index].xy:headTilt[index].zw)*gap;
             delta.y+=.025*gap;
-            vec2 offset=max(abs(delta)-source,vec2(0.))/(vec2(.21,.17)+gap*vec2(.32,.15));
-            float beam=1.-smoothstep(.08,1.,dot(offset,offset));
+            vec2 spread=source+vec2(.21,.17)+gap*vec2(.32,.15);
+            vec2 footprint=delta/spread;
+            float radial=dot(footprint,footprint);
+            float beam=(1.-smoothstep(.62,1.18,radial))*(.76+.24*exp(-3.2*radial));
             if(beam<=0.)continue;
-            reflected+=beamShape[index][2+side]*beam*beamVisibility(index,lamp.xyz,point,gap)*(1.-smoothstep(4.5,8.,gap))/(1.+gap*gap*.19);
+            reflected+=beamShape[index][2+side]*beam*beamScatter(index,lamp.xyz,point,gap,drop)*(1.-smoothstep(4.5,8.,gap))/(1.+gap*gap*.19);
           }
         }
         if(reflected<=0.)continue;
-        if(drop){
-          vec3 incoming=vec3(relative.x,height-.45*carSize.z,relative.y);
-          vec3 outgoing=cameraPosition-point;
-          float facing=dot(incoming,outgoing)/max(.001,length(incoming)*length(outgoing));
-          reflected*=.54+1.32*smoothstep(.26,.98,facing);
-        }
         if(rear)glow.x+=reflected;
         else glow.y+=reflected;
       #endif
@@ -956,7 +996,7 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
   const wet=settings.wet
   const owners=new Uint8Array(capacity)
   const volume=wet&&settings.race?new Float32Array(capacity):null
-  const priority=volume?new Uint8Array(capacity):null
+  const priority=settings.race?new Uint8Array(capacity):null
   const geometry=layer.own(new T.InstancedBufferGeometry())
   geometry.setAttribute('position',new T.Float32BufferAttribute([-1,-1,0,1,-1,0,-1,1,0,1,1,0],3))
   geometry.setIndex([0,1,2,2,1,3]);geometry.instanceCount=0
@@ -991,19 +1031,53 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
   const mesh=new T.Mesh(geometry,material)
   motion.bind(mesh)
   mesh.visible=false;mesh.frustumCulled=false;mesh.renderOrder=2;layer.add(mesh)
-  let cursor=0,written=0,end=0,mistEnd=0,reclaimAt=0,nextExpiry=Infinity
+  let cursor=0,written=0,end=0,mistEnd=0,reclaimAt=0,nextExpiry=Infinity,expired=0
   let order,scores,ranked=false,focusX=0,focusZ=0,firstChange=capacity,lastChange=-1,pressure=0
+  const look=new T.Vector3()
+  let cameraX=0,cameraZ=0,forwardX=0,forwardZ=0,washReach=0
   const ordinaryWeight=2
+  const washWeight=3
   function proximity(east,south,weight){
-    const distanceSq=(east-focusX)**2+(south-focusZ)**2
-    return weight/(1+distanceSq/(23*23))
+    const deltaX=east-focusX,deltaZ=south-focusZ
+    const distanceSq=deltaX*deltaX+deltaZ*deltaZ
+    if(weight===washWeight&&distanceSq<225){
+      const ahead=deltaX*forwardX+deltaZ*forwardZ
+      const lateral=Math.abs(deltaX*forwardZ-deltaZ*forwardX)
+      const crossing=T.MathUtils.smoothstep(ahead,-washReach-2,-washReach)*(1-T.MathUtils.smoothstep(ahead,4,7))
+      weight+=5*crossing*(1-T.MathUtils.smoothstep(lateral,1.2,3.6))
+    }
+    const eyeX=cameraX-east,eyeZ=cameraZ-south
+    const behind=eyeX*look.x+eyeZ*look.z
+    const nearest=volume?Math.min(distanceSq,eyeX*eyeX+eyeZ*eyeZ):distanceSq
+    const obscured=T.MathUtils.smoothstep(behind,2,16)*T.MathUtils.smoothstep(nearest,36,324)
+    return weight*(1-.65*obscured)/(1+nearest/(23*23))
   }
-  function valueAt(east,south,birth,death,weight){
+  function valueAt(east,south,birth,duration,death,weight,velocityX,velocityZ,radius,streak,bounceX,bounceZ){
     if(death<=clock.value)return 0
+    const age=Math.max(0,clock.value-birth),air=Math.min(duration,age)
+    if(streak<0&&air>-streak){
+      east+=bounceX*(air+streak)-velocityX*streak
+      south+=bounceZ*(air+streak)-velocityZ*streak
+    }else if(Math.abs(radius)<=.05){
+      const travel=air+(age-air)*.08
+      east+=velocityX*travel;south+=velocityZ*travel
+    }else{
+      const drift=air*air/duration,travel=air-.41*drift
+      east+=velocityX*travel;south+=velocityZ*travel
+      const entrance=uniforms.entrance?.value,exit=uniforms.exitPlane?.value
+      let wind=drift*.67
+      if(entrance&&exit&&entrance.z*entrance.z+entrance.w*entrance.w>=.5){
+        const before=(entrance.x-east)*entrance.z+(entrance.y-south)*entrance.w
+        const after=(east-exit.x)*exit.z+(south-exit.y)*exit.w
+        wind*=.16+.84*T.MathUtils.smoothstep(Math.max(before,after),-4,4)
+      }
+      east+=rainfallWind.east*wind;south+=rainfallWind.south*wind
+    }
     return proximity(east,south,weight)*(death-clock.value)/(death-birth)
   }
-  function acceptsDrop(position){
-    return !ranked||proximity(position.x,position.z,ordinaryWeight)>scores[order[0]]
+  function acceptsDrop(position,birth,east,south){
+    const age=Math.max(0,clock.value-birth)
+    return !ranked||proximity(position.x+age*east,position.z+age*south,ordinaryWeight)>scores[order[0]]
   }
   function sink(slot){
     const index=order[slot]
@@ -1014,20 +1088,24 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
     }
     order[slot]=index
   }
-  function replace(east,south,birth,death,weight){
+  function replace(east,south,birth,duration,death,weight,velocityX,velocityZ,radius,streak,road){
     if(!ranked){
       order??=new Uint16Array(capacity)
       scores??=new Float32Array(capacity)
+      expired=0
       for(let index=0;index<capacity;index++){
-        const start=timing.getX(index),finish=start+timing.getY(index)-Math.min(0,surface.getZ(index))
-        scores[index]=valueAt(origin.getX(index),origin.getZ(index),start,finish,priority[index])
+        const start=timing.getX(index),life=timing.getY(index),finish=start+life-Math.min(0,surface.getZ(index))
+        if(finish<=clock.value)expired++
+        scores[index]=valueAt(origin.getX(index),origin.getZ(index),start,life,finish,priority[index],
+          speed.getX(index),speed.getZ(index),timing.getZ(index),speed.getW(index),surface.getX(index),surface.getY(index))
         order[index]=index
       }
       for(let slot=(capacity>>1)-1;slot>=0;slot--)sink(slot)
       ranked=true
     }
-    const index=order[0],score=valueAt(east,south,birth,death,weight)
+    const index=order[0],score=valueAt(east,south,birth,duration,death,weight,velocityX,velocityZ,radius,streak,road?.x,road?.z)
     if(score<=scores[index])return -1
+    if(expired&&scores[index]===0)expired--
     scores[index]=score;sink(0)
     firstChange=Math.min(firstChange,index);lastChange=Math.max(lastChange,index)
     return index
@@ -1047,7 +1125,7 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
   function reclaim(time,removed=0){
     const count=geometry.instanceCount
     const first=count===capacity?cursor:0
-    const crowded=volume&&count>=capacity*.82
+    const crowded=priority&&count>=capacity*.82
     reclaimAt=time+(crowded?.12:wet?.24:.48)
     retained??=new Uint16Array(capacity)
     let live=0
@@ -1062,18 +1140,18 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
       if(volume&&origin.getW(index)>.5)mistEnd=Math.max(mistEnd,death)
     }
     if(!live)return reset()
+    expired=0
     if(live===count)return
     if(!removed&&live>count*(crowded?.84:.6)){
+      expired=count-live
       nextExpiry=time
       return
     }
     let start=0
     if(!first)while(start<live&&retained[start]===start)start++
     for(const buffer of attributes)compact(buffer.array,buffer.itemSize,live,first,start)
-    if(volume){
-      compact(volume,1,live,first,start)
-      compact(priority,1,live,first,start)
-    }
+    if(volume)compact(volume,1,live,first,start)
+    if(priority)compact(priority,1,live,first,start)
     compact(owners,1,live,first,start)
     written=live-Math.min(start,Math.max(0,count-written))
     cursor=live;geometry.instanceCount=live
@@ -1082,10 +1160,10 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
     time=Math.fround(time);duration=Math.fround(duration)
     const death=time+duration+Math.max(0,-Math.fround(height))
     if(death<=clock.value)return
-    const weight=transient?6:!tyres.owner?4:rivalMist?3:ordinaryWeight
+    const weight=!tyres.owner?(transient?9:4):transient?6:rivalMist&&water>0?washWeight:ordinaryWeight
     let index=cursor
-    if(volume&&geometry.instanceCount===capacity){
-      index=replace(position.x,position.z,time,death,weight)
+    if(priority&&geometry.instanceCount===capacity){
+      index=replace(position.x,position.z,time,duration,death,weight,east,south,radius,streak,road)
       if(index<0)return
     }else{
       geometry.instanceCount=Math.min(capacity,geometry.instanceCount+1)
@@ -1102,20 +1180,29 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
     else if(height<0)surface.setXYZ(index,road.x,road.y,height)
     else if(road)surface.setXYZ(index,road.grade*road.rz-road.bank*road.rx,-road.grade*road.rx-road.bank*road.rz,height)
     else surface.setXYZ(index,0,0,0)
+    if(priority)priority[index]=weight
     if(volume){
       if(rivalMist)mistEnd=Math.max(mistEnd,time+duration)
-      volume[index]=water;priority[index]=weight
+      volume[index]=water
     }
     end=Math.max(end,death)
   }
-  function expire(time,sim){
+  function expire(time,focus,view){
     const elapsed=Math.max(0,time-clock.value)
     clock.value=time=Math.fround(time)
-    ranked=false;focusX=sim.x;focusZ=sim.z
+    ranked=false;focusX=focus.x;focusZ=focus.z
+    cameraX=view.position.x;cameraZ=view.position.z
+    if(view.quaternion)look.set(0,0,-1).applyQuaternion(view.quaternion)
+    else look.set(0,0,0)
+    if(volume){
+      forwardX=Math.sin(focus.yaw);forwardZ=-Math.cos(focus.yaw)
+      washReach=Math.min(12,Math.max(0,focus.speed)*elapsed)
+      coverSpray(focus.progress)
+    }
     if(geometry.instanceCount&&time>=end)reset()
     else if(time>=reclaimAt&&time>=nextExpiry&&(wet||geometry.instanceCount>=capacity*.5))reclaim(time)
     if(volume){
-      const target=T.MathUtils.smoothstep(geometry.instanceCount/capacity,.72,1)
+      const target=T.MathUtils.smoothstep((geometry.instanceCount-expired)/capacity,.72,1)
       pressure=target>=pressure?target:target+(pressure-target)*Math.exp(-elapsed/.24)
     }
   }
@@ -1137,7 +1224,7 @@ function particles(layer,capacity,settings,weather,glass,motion,path,tyres){
   function shiftTime(seconds){clock.value-=seconds;end-=seconds;mistEnd-=seconds;reclaimAt-=seconds;nextExpiry-=seconds;shiftBirths(timing,geometry.instanceCount,seconds)}
   function reset(){
     mesh.visible=false;geometry.instanceCount=0;cursor=0;written=0;end=0;mistEnd=0;reclaimAt=0;nextExpiry=Infinity
-    ranked=false;firstChange=capacity;lastChange=-1;pressure=0
+    ranked=false;firstChange=capacity;lastChange=-1;pressure=0;expired=0
     for(const buffer of attributes)buffer.clearUpdateRanges()
   }
   return {emit,expire,update,reset,shiftTime,acceptsDrop,remove(mask){if(geometry.instanceCount)reclaim(clock.value,mask)},
@@ -1751,7 +1838,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
   const trails=rubber(layer,low?1024:2048,tyres,settings.wet),spray=particles(layer,capacity,settings,weather.uniforms,glass,motion,path,tyres)
   const ricochet=new T.Vector3(),landingSlope=new T.Vector2()
   function debris(index,position,birth,east,lift,south,gradient,radius,color,opacity,streak,bouncing,height=0.067,lifetime=Infinity,quench=0,transient=false){
-    if(color===drop&&!transient&&!spray.acceptsDrop(position))return
+    if(color===drop&&!transient&&!spray.acceptsDrop(position,birth,east,south))return
     const glowing=color===sparkHot||color===sparkCool
     if(glowing&&quench>0){
       lifetime*=1-.63*quench
@@ -1809,7 +1896,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     if(right-left>.15)point.dy=(point.rightY-point.leftY)/(right-left)
     point.y=(point.leftY+point.rightY-(left+right)*point.dy)*.5
   }
-  function burnPatch(position,wheel,station,time){
+  function burnPatch(position,wheel,station,time,amount){
     const extent=clamp((wheel.contactLength??wheel.load/(wheel.treadWidth*215000))*.5,.012,.134)
     const length=Math.hypot(position.dx,position.dz)
     const road=path.get(position.index)
@@ -1826,11 +1913,12 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if(Math.abs(reach)<.01)return
         reach*=.5
       }
-      sample.run=(reach+extent)/(Math.PI*(wheel.rollingRadius??wheel.radius))
+      const angle=reach/(wheel.rollingRadius??wheel.radius)
+      sample.run=(-wheel.spin/Math.PI)%1+angle/Math.PI
       sample.time=time
-      sample.flat=0
+      sample.phase=position.phase-angle
       sample.grooves*=.28;sample.grooveBias*=.28
-      sample.intensity=.57*sample.strength*Math.sqrt(sample.coverage)
+      sample.intensity=amount*sample.strength*Math.sqrt(sample.coverage)
       contactHeight(sample)
     }
     trails.mark(samples[0],samples[1])
@@ -1850,11 +1938,16 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     const fraction=clamp(.5+.5*limit/Math.max(.001,Math.abs(halfSpan)))
     return Math.sign(across)*(halfSpan<0?-1:1)*(outside?-1:1)*fraction
   }
+  function treadPersistence(point){
+    const cover=point.deposit?shelter(path.track,point.station,point.across):0
+    point.persistence=point.wash/(1-cover*(1-wetTreadLife/dryTreadLife))
+  }
   function treadSurface(point,station,wheel,band){
     const first=path.get(point.index),next=path.get(point.index+1),phase=station/path.step-point.index
     const east=point.x-first.x-(next.x-first.x)*phase,south=point.z-first.z-(next.z-first.z)*phase
     const normalX=first.rx+(next.rx-first.rx)*phase,normalZ=first.rz+(next.rz-first.rz)*phase
     const across=east*normalX+south*normalZ
+    point.across=across
     const road=wheelRoad(path,first,station,treadProbe)
     const edge=Math.abs(across)-(road.width??path.track.width)
     if(edge<-wheel.treadWidth*.5){point.trim=0;point.coverage=1;return band==='road'}
@@ -1878,7 +1971,65 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     point.index=Math.floor(point.station/path.step)
     return treadSurface(point,point.station,wheel,band)
   }
-  function treadSample(point,previous,current,phase,paved=true){
+  function rollingTiming(start,end,distance,elapsed){
+    if(!elapsed||Math.abs(end-start)<.4)return 0
+    const progress=(distance/elapsed-start)/(end-start)
+    return clamp(1-2*progress,-.99,.99)
+  }
+  function rollingSpeedAt(start,end,phase,timing){
+    return start+(end-start)*rollingProgress(phase,timing)
+  }
+  function rollingProgress(phase,timing){
+    return clamp((phase-Math.max(0,timing))/(1-Math.abs(timing)))
+  }
+  function rollingDistance(start,end,phase,timing){
+    const elapsed=Math.max(0,phase-Math.max(0,timing))
+    const duration=1-Math.abs(timing)
+    const time=elapsed<duration?elapsed*elapsed/(2*duration):elapsed-duration*.5
+    return start*phase+(end-start)*time
+  }
+  function dryDeposit(point,rubber,transfer){
+    const mud=transfer*(1-rubber)
+    point.strength=rubber+mud
+    point.treadDirt=point.strength?Math.sqrt(point.dirt)*mud/point.strength:0
+  }
+  function treadRotation(point,previous,current,phase){
+    const start=previous.rim,end=current.rim,interval=current.time-previous.time
+    const timing=current.spinTiming
+    const distance=rollingDistance(start,end,phase,timing)
+    const total=start+(end-start)*(.5-.5*timing)
+    if(start*end<0){
+      const corrected=interval*(distance-phase*total)/current.radius+phase*(previous.spin-current.spin)
+      point.run=previous.run+corrected/Math.PI
+      if(point.flat)point.phase=previous.phase-corrected+phase*(current.phase-previous.phase+previous.spin-current.spin)
+    }else if(start||end){
+      const rotation=total?distance/total:phase
+      point.run=previous.run+(current.run-previous.run)*rotation
+      point.phase=previous.phase+(current.phase-previous.phase)*rotation
+    }
+    if(timing&&!current.crossingSlip&&Math.max(previous.dragged,current.dragged,previous.driveSlip,current.driveSlip)>.25){
+      const progress=rollingProgress(phase,timing)
+      const travel=progress+(phase-progress)*Math.max(previous.drift,current.drift)
+      point.grooves=previous.grooves+(current.grooves-previous.grooves)*travel
+      point.grooveBias=previous.grooveBias+(current.grooveBias-previous.grooveBias)*travel
+      const transfer=previous.transfer+(current.transfer-previous.transfer)*phase
+      const rubber=previous.rubber+(current.rubber-previous.rubber)*travel
+      dryDeposit(point,rubber,transfer)
+    }else if(current.crossingSlip){
+      const first=previous.rim-previous.hub,last=current.rim-current.hub
+      const along=rollingSpeedAt(start,end,phase,timing)-previous.hub-(current.hub-previous.hub)*phase
+      const across=previous.slide+(current.slide-previous.slide)*phase
+      const expected=Math.hypot(first,previous.slide)*(1-phase)+Math.hypot(last,current.slide)*phase
+      const contact=expected?clamp(Math.hypot(along,across)/expected):1
+      const transfer=previous.transfer+(current.transfer-previous.transfer)*phase
+      const rubber=contact*(previous.rubber+(current.rubber-previous.rubber)*phase)
+      dryDeposit(point,rubber,transfer)
+      point.grooves+=(point.rollingGrooves-point.grooves)*(1-contact)
+      const bias=previous.rollingBias+(current.rollingBias-previous.rollingBias)*phase
+      point.grooveBias+=(bias-point.grooveBias)*(1-contact)
+    }
+  }
+  function treadSample(point,previous,current,phase,paved=true,motion=false){
     point.y=previous.y+(current.y-previous.y)*phase
     point.dy=previous.dy+(current.dy-previous.dy)*phase
     point.run=previous.run+(current.run-previous.run)*phase
@@ -1886,11 +2037,22 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     point.grooves=previous.grooves+(current.grooves-previous.grooves)*phase
     point.grooveBias=previous.grooveBias+(current.grooveBias-previous.grooveBias)*phase
     point.pressureBias=previous.pressureBias+(current.pressureBias-previous.pressureBias)*phase
-    point.persistence=previous.persistence+(current.persistence-previous.persistence)*phase
+    if(settings.wet){
+      point.deposit=previous.deposit+(current.deposit-previous.deposit)*phase
+      point.imprint=previous.imprint+(current.imprint-previous.imprint)*phase
+      point.waterLife=previous.waterLife+(current.waterLife-previous.waterLife)*phase
+      point.wash=previous.wash+(current.wash-previous.wash)*phase
+      if(paved)treadPersistence(point)
+    }else point.persistence=1
     point.dirt=previous.dirt+(current.dirt-previous.dirt)*phase
+    point.treadDirt=previous.treadDirt+(current.treadDirt-previous.treadDirt)*phase
     point.phase=previous.phase+(current.phase-previous.phase)*phase
     point.flat=previous.flat+(current.flat-previous.flat)*phase
     point.time=previous.time+(current.time-previous.time)*phase
+    if(motion){
+      point.rollingGrooves=previous.rollingGrooves+(current.rollingGrooves-previous.rollingGrooves)*phase
+      treadRotation(point,previous,current,phase)
+    }
     if(!paved)return
     point.intensity=point.strength*Math.sqrt(point.coverage)
     contactHeight(point)
@@ -1908,14 +2070,41 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     if(inside.time<outside.time)trails.mark(inside,treadCut)
     else trails.mark(treadCut,inside)
   }
-  function treadPath(previous,current,distance,wheel){
+  function leastSlip(previous,current){
+    const timing=current.spinTiming
+    let start=0,along=previous.rim-previous.hub,across=previous.slide
+    let end=timing>0?timing:1+timing
+    let minimum=Infinity,phase=0
+    for(;;){
+      const longitudinal=rollingSpeedAt(previous.rim,current.rim,end,timing)-previous.hub-(current.hub-previous.hub)*end
+      const lateral=previous.slide+(current.slide-previous.slide)*end
+      const delta=longitudinal-along,side=lateral-across
+      const change=delta*delta+side*side
+      const part=change?clamp(-(along*delta+across*side)/change):0
+      const slip=(along+delta*part)**2+(across+side*part)**2
+      if(slip<minimum){minimum=slip;phase=start+(end-start)*part}
+      if(end===1)return phase
+      start=end;end=1;along=longitudinal;across=lateral
+    }
+  }
+  function treadPath(previous,current,distance,wheel,pavedBoundary=false){
     const nearEdge=previous.nearEdge||current.nearEdge,band=current.band
-    const steps=Math.ceil(distance/(nearEdge?.48:1.75))
-    let from=previous,paved=previous!==boundary
+    const motion=current.motionSample&&previous!==boundary&&current!==boundary
+    const steps=Math.max(Math.ceil(distance/(nearEdge?.48:1.75)),motion?Math.min(current.motionLimit,Math.ceil(distance/current.motionStep)):1)
+    let peakStep=0,peakPhase=0
+    if(motion&&steps>1&&(current.crossingSlip||current.spinTiming||previous.rim*current.rim<0)){
+      const timing=current.spinTiming
+      if(current.crossingSlip)peakPhase=leastSlip(previous,current)
+      else if(previous.rim*current.rim<0)peakPhase=Math.max(0,timing)+(1-Math.abs(timing))*previous.rim/(previous.rim-current.rim)
+      else peakPhase=timing>0?timing:1+timing
+      peakStep=Math.round(peakPhase*steps)
+      if(peakPhase*distance>.015&&(1-peakPhase)*distance>.015)peakStep=clamp(peakStep,1,steps-1)
+    }
+    let from=previous,paved=previous!==boundary||pavedBoundary,fromPhase=0
     for(let step=1;step<=steps;step++){
-      const point=step===steps?current:samples[step%2],phase=step/steps
-      const valid=step===steps?current!==boundary:treadPoint(point,previous,current,phase,wheel,band)
-      if(step!==steps&&(paved||valid))treadSample(point,previous,current,phase,valid)
+      const point=step===steps?current:samples[step%2],phase=step===peakStep&&step<steps?peakPhase:step/steps
+      const valid=step===steps?current!==boundary||pavedBoundary:treadPoint(point,previous,current,phase,wheel,band)
+      if(step!==steps&&(paved||valid))treadSample(point,previous,current,phase,valid,motion)
       if(paved&&valid){
         if(!nearEdge||treadPoint(treadMiddle,from,point,.5,wheel,band))trails.mark(from,point)
         else{
@@ -1925,32 +2114,119 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         }
       }else if(paved)treadEnd(from,point,wheel,band)
       else if(valid){
-        if(from!==previous)treadSample(from,previous,current,(step-1)/steps,false)
+        if(from!==previous)treadSample(from,previous,current,fromPhase,false,motion)
         treadEnd(point,from,wheel,band)
       }
-      from=point;paved=valid
+      from=point;paved=valid;fromPhase=phase
     }
   }
-  function treadBoundary(inside,outside,station,spin,time,wheel,speed){
+  function treadBoundary(inside,outside,station,spin,time,wheel,speed,fade=false,pending=0,recovery=false,impact=0){
     const travelX=outside.x-inside.x,travelZ=outside.z-inside.z
     const distance=Math.hypot(travelX,travelZ),interval=Math.abs(time-inside.time)
     const limit=Math.min(26,speed*Math.min(interval,.15)*1.7+.69)
     if(distance<.015||distance>=limit||Math.abs(station-inside.station)>=limit*1.6||!Number.isFinite(spin))return
-    boundary.x=outside.x;boundary.z=outside.z;boundary.y=outside.y
+    let reach=.24+speed*.025
+    if(recovery){
+      const slip=Math.hypot(inside.rim-inside.hub,inside.slide)
+      const work=clamp((slip-1.4)/Math.max(1.4,slip))
+      reach=Math.min(reach,(wheel.contactLength??.15)*.5+speed*Math.min(.025,interval)*work)
+    }
+    const amount=fade&&!impact?Math.min(1,(pending+reach)/distance):1
+    boundary.x=inside.x+travelX*amount;boundary.z=inside.z+travelZ*amount
+    boundary.y=inside.y+(outside.y-inside.y)*amount
     boundary.dx=inside.dx;boundary.dy=inside.dy;boundary.dz=inside.dz
     boundary.axisX=inside.axisX;boundary.axisZ=inside.axisZ
-    boundary.grooves=inside.grooves;boundary.grooveBias=inside.grooveBias
-    boundary.pressureBias=inside.pressureBias;boundary.strength=inside.strength
-    boundary.persistence=inside.persistence;boundary.dirt=inside.dirt
+    boundary.grooves=recovery?inside.rollingGrooves:inside.grooves;boundary.grooveBias=recovery?inside.rollingBias:inside.grooveBias
+    boundary.pressureBias=inside.pressureBias;boundary.strength=fade?0:inside.strength
+    boundary.persistence=inside.persistence;boundary.dirt=inside.dirt;boundary.treadDirt=inside.treadDirt
+    if(impact){
+      boundary.strength=Math.max(impact,inside.strength)
+      boundary.treadDirt*=inside.strength/boundary.strength
+      boundary.grooves=Math.min(inside.grooves,inside.rollingGrooves*(1-clamp(impact/.68)))
+      if(inside.grooves)boundary.grooveBias*=boundary.grooves/inside.grooves
+    }
+    if(settings.wet){
+      boundary.deposit=fade?0:inside.deposit;boundary.imprint=fade?0:inside.imprint
+      boundary.waterLife=inside.waterLife;boundary.wash=inside.wash
+    }
     boundary.flat=inside.flat;boundary.band=inside.band
-    boundary.station=station
-    boundary.nearEdge=true
-    boundary.time=time
-    const rotation=spin-inside.spin
+    boundary.station=inside.station+(station-inside.station)*amount
+    boundary.index=Math.floor(boundary.station/path.step)
+    boundary.nearEdge=!fade||inside.nearEdge
+    boundary.time=inside.time+(time-inside.time)*amount
+    const rotation=(spin-inside.spin)*amount
     boundary.run=inside.run-rotation/Math.PI
     boundary.phase=inside.phase+rotation
-    if(time>inside.time)treadPath(inside,boundary,distance,wheel)
-    else treadPath(boundary,inside,distance,wheel)
+    const paved=fade&&treadSurface(boundary,boundary.station,wheel,inside.band)
+    if(paved){
+      boundary.intensity=boundary.strength*Math.sqrt(boundary.coverage)
+      if(boundary.trim)boundary.nearEdge=true
+      contactHeight(boundary)
+    }else boundary.nearEdge=true
+    if(time>inside.time)treadPath(inside,boundary,distance*amount,wheel,paved)
+    else treadPath(boundary,inside,distance*amount,wheel,paved)
+  }
+  function liftTread(state,wheel,time){
+    if(!state.active||!state.rolling||state.burns||state.previous.time>=time)return
+    const speed=Math.hypot(state.jet.rollingSpeed,state.jet.slide)
+    const pending=Math.hypot(state.previous.x-state.contact.x,state.previous.z-state.contact.z)
+    treadBoundary(state.previous,state.contact,state.station,state.contactSpin,time,wheel,speed,true,pending)
+  }
+  const landingPatch={},onsetPatch={}
+  function rememberRoll(state,position,wheel,station,rolling,slide,slope){
+    state.cleanRoll=treadCoverage(wheel)>0
+    if(!state.cleanRoll)return
+    state.contact.copy(position);state.contactSpin=wheel.spin
+    state.cleanRim=wheel.rimSpeed??rolling
+    state.cleanAxisX=position.axisX;state.cleanAxisZ=position.axisZ
+    state.cleanRolling=rolling;state.cleanSlide=slide
+    state.cleanPressure=-Math.sign(wheel.offset)*(wheel.shoulderBias||0)*.75
+    state.station=station;state.band=treadBand(wheel)
+    state.contactIndex=position.index;state.heightReady=!!position.heightReady
+    state.patch.set(position.axisX,slope,position.axisZ).multiplyScalar(wheel.treadWidth*.46)
+  }
+  function onsetTread(position,state,wheel,elapsed,speed,timing){
+    const distance=Math.hypot(position.x-state.contact.x,position.z-state.contact.z)
+    if(distance<.015||distance>=Math.min(26,speed*Math.min(elapsed,.15)*1.7+.69))return
+    Object.assign(onsetPatch,position)
+    onsetPatch.x=state.contact.x;onsetPatch.y=state.contact.y;onsetPatch.z=state.contact.z
+    onsetPatch.axisX=state.patch.x;onsetPatch.axisZ=state.patch.z
+    const width=Math.hypot(onsetPatch.axisX,onsetPatch.axisZ)
+    if(!width)return
+    onsetPatch.axisX/=width;onsetPatch.axisZ/=width
+    const sign=onsetPatch.axisX*position.dx+onsetPatch.axisZ*position.dz<0?-1:1
+    const radius=sign*Math.hypot(position.dx,position.dz)
+    onsetPatch.dx=radius*onsetPatch.axisX;onsetPatch.dz=radius*onsetPatch.axisZ
+    onsetPatch.dy=radius*state.patch.y/width
+    onsetPatch.pressureBias=sign*state.cleanPressure
+    onsetPatch.station=state.station;onsetPatch.index=state.contactIndex
+    const paved=treadSurface(onsetPatch,state.station,wheel,position.band)
+    if(!paved){
+      treadBoundary(position,state.contact,state.station,state.contactSpin,position.time-elapsed,wheel,speed)
+      return
+    }
+    onsetPatch.nearEdge=position.nearEdge||onsetPatch.coverage<1
+    onsetPatch.intensity=onsetPatch.strength=onsetPatch.rubber=onsetPatch.transfer=0
+    onsetPatch.grooves=position.rollingGrooves;onsetPatch.grooveBias=position.rollingBias
+    onsetPatch.time=position.time-elapsed;onsetPatch.spin=state.contactSpin
+    onsetPatch.rim=state.cleanRim;onsetPatch.drift=onsetPatch.dragged=onsetPatch.driveSlip=0
+    onsetPatch.run=position.run+(position.spin-state.contactSpin)/Math.PI
+    onsetPatch.phase=position.phase+state.contactSpin-position.spin
+    contactHeight(onsetPatch)
+    position.motionSample=true;position.spinTiming=timing
+    treadPath(onsetPatch,position,distance,wheel)
+  }
+  function landingTread(position,wheel,speed,elapsed,rolling,slide,impact){
+    if(speed*elapsed<.015)return
+    const east=rolling*position.axisZ+slide*position.axisX
+    const south=slide*position.axisZ-rolling*position.axisX
+    const road=path.get(position.index)
+    const along=east*road.rz-south*road.rx
+    landingPatch.x=position.x-elapsed*east
+    landingPatch.z=position.z-elapsed*south
+    landingPatch.y=position.y-elapsed*(along*road.grade-road.bank*(east*road.rx+south*road.rz))
+    const spin=position.spin+elapsed*(wheel.rotationRate||0)
+    treadBoundary(position,landingPatch,position.station-elapsed*along,spin,position.time-elapsed,wheel,speed,true,0,false,impact)
   }
   const smoke=new T.Color(0xc5c8ca),water=new T.Color(0xd4dfe7),dust=new T.Color(0xbea47d),soil=new T.Color(0x997e55)
   const mud=new T.Color(0x745436),stone=new T.Color(0x978571),grass=new T.Color(0x797739)
@@ -2086,10 +2362,18 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     return start+(end-start)*progress/spinning
   }
   function slipAt(previous,progress){
-    const tread=spinAt(previous.discharge,outlet.discharge,progress,outlet.spinning)
+    const tread=outlet.spinTiming==null?spinAt(previous.discharge,outlet.discharge,progress,outlet.spinning):
+      rollingSpeedAt(previous.discharge,outlet.discharge,progress,outlet.spinTiming)
     const along=previous.hubSpeed+(outlet.hubSpeed-previous.hubSpeed)*progress
     const across=previous.slide+(outlet.slide-previous.slide)*progress
     return Math.hypot(along-tread,across)
+  }
+  function smokeProgress(previous,phase){
+    if(!outlet.spinTiming)return phase
+    const spin=rollingProgress(phase,outlet.spinTiming)
+    const weight=Math.max(previous.locked,outlet.locked,previous.driveSmoke,outlet.driveSmoke)
+    const sideways=Math.max(previous.sideSmoke,outlet.sideSmoke)
+    return phase+(spin-phase)*weight*(1-sideways)
   }
   function waterEjection(rolling,sliding,squeeze,spin){
     return Math.max(rolling,squeeze*sliding,spin*.32)
@@ -2113,6 +2397,8 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     jet.discharge=spinAt(previous.discharge,outlet.discharge,1-lag,outlet.spinning)
     jet.release=outlet.release+(previous.release-outlet.release)*lag
     jet.locked=outlet.locked+(previous.locked-outlet.locked)*lag
+    jet.driveSmoke=outlet.driveSmoke+(previous.driveSmoke-outlet.driveSmoke)*lag
+    jet.sideSmoke=outlet.sideSmoke+(previous.sideSmoke-outlet.sideSmoke)*lag
     jet.quench=outlet.quench+(previous.quench-outlet.quench)*lag
     jet.churn=outlet.churn+(previous.churn-outlet.churn)*lag
     jet.silt=outlet.silt+(previous.silt-outlet.silt)*lag
@@ -2135,12 +2421,23 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     jet.washGain=outlet.washGain+(previous.washGain-outlet.washGain)*lag
     return jet
   }
-  const wheels=Array.from({length:24},()=>({previous:{},next:{},contact:new T.Vector3(),patch:new T.Vector3(),margin:0,drainage:0,dustyShare:0,rolling:false,surfaceKind:null,active:false,vapor:0,mud:0,drops:0,grit:0,dirt:0,steam:0,braking:0,depth:0,mistRate:0,dropRate:0,steamRate:0,boiling:0,airTime:0}))
+  const wheels=Array.from({length:24},()=>({previous:{},next:{},disc:{active:false},contact:new T.Vector3(),patch:new T.Vector3(),margin:0,drainage:0,dustyShare:0,rolling:false,surfaceKind:null,active:false,vapor:0,mud:0,drops:0,grit:0,dirt:0,braking:0,depth:0,mistRate:0,dropRate:0,airTime:0}))
   function waterLag(fraction,start,end){
     fraction=clamp(fraction)
     if(!fraction||start===end)return fraction
     const local=Math.sqrt((1-fraction)*end*end+fraction*start*start)
     return fraction*(start+end)/(end+local)
+  }
+  function emissionLag(remaining,total,first,last,profile,steps,elapsed){
+    if(!total)return 0
+    if(!steps)return waterLag(remaining/total,first,last)
+    let pending=Math.min(total,remaining)*steps/elapsed
+    for(let index=steps;index>0;index--){
+      const start=profile[index-1],end=profile[index],amount=(start+end)*.5
+      if(amount>0&&pending<=amount+1e-8)return (steps-index+waterLag(pending/amount,start,end))/steps
+      pending-=amount
+    }
+    return 1
   }
   function spinDuration(turns,radius,dt,start,end){
     if(!dt)return 0
@@ -2206,24 +2503,24 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     return previous+(depth-previous)*progress
   }
   function poolAt(state,depth,lag,count=0){
-    return clamp((depthAt(state.depth,depth,1-lag,count)-.84)/1.45)
+    return clamp((depthAt(state.depth,depth,1-lag,count)-poolDepth)/1.45)
   }
   function poolEntry(state,depth,count,linked){
-    if(!linked){state.inPool=depth>=.84;return -1}
+    if(!linked){state.inPool=depth>=poolDepth;return -1}
     let entry=-1,previous=state.depth
     const steps=count||1
     for(let step=1;step<=steps;step++){
       const current=depthAt(state.depth,depth,step/steps,count)
-      if(current<=.55)state.inPool=false
-      else if(current>=.84&&!state.inPool){
+      if(current<=poolExitDepth)state.inPool=false
+      else if(current>=poolDepth&&!state.inPool){
         state.inPool=true
-        if(previous<.84)entry=1-(step-1+(.84-previous)/(current-previous))/steps
+        if(previous<poolDepth)entry=1-(step-1+(poolDepth-previous)/(current-previous))/steps
       }
       previous=current
     }
     return entry
   }
-  const carryProbe={},carryProfile=new Float64Array(17),carryGravel=new Float64Array(17)
+  const carryProbe={},carryProfile=new Float64Array(17),carryGravel=new Float64Array(17),carryWater=new Float64Array(17)
   const smokeProfile=new Float64Array(17),smokeFlow=new Float64Array(17)
   function surfaceSample(position,state,station,progress){
     const along=state.station+(station-state.station)*progress
@@ -2249,6 +2546,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     for(let sample=1;sample<count;sample++){
       carryProfile[sample]=surfaceSample(position,state,station,sample/count)
       carryGravel[sample]=clamp(carryProbe.gravelShare||0,0,1-carryProfile[sample])
+      carryWater[sample]=clamp(carryProfile[sample]-.65*carryProbe.paverShare)
       smokeProfile[sample]=clamp(carryProfile[sample]-carryProbe.paverShare)
     }
     return count
@@ -2299,22 +2597,29 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       patchSource(position,state,lag,at,at)
     }else patchSource(position,state,lag,drainage+edge*span,state.drainage+edge*(1-state.dustyShare))
     const wetStation=outlet.tunnelEdge?outlet.waterStation+(outlet.previousStation-outlet.waterStation)*lag:0
-    if(rotating)return !outlet.tunnelEdge||shelter(path.track,wetStation)<1
-    const direction=clamp(groundDischarge(sample)/2,-1,1)
-    const along=sample.contactLength*direction*(sample.squeeze-.5)*(.6+.4*Math.random())
-    source.x+=along*sample.axisZ;source.z-=along*sample.axisX
-    source.y+=along*sample.grade
-    if(acrossSteps||outlet.tunnelEdge){
+    if(!rotating){
+      const direction=clamp(groundDischarge(sample)/2,-1,1)
+      const along=sample.contactLength*direction*(sample.squeeze-.5)*(.6+.4*Math.random())
+      source.x+=along*sample.axisZ;source.z-=along*sample.axisX
+      source.y+=along*sample.grade
+    }
+    const nearShoulder=!path.track.city&&(acrossSteps||span<1||lag&&state.hardShare<1)
+    if(nearShoulder||outlet.tunnelEdge){
       const location=lag?station+(state.station-station)*lag:station
-      const point=path.get(Math.floor(location/path.step))
-      const nextStation=location+along*(point.rz*sample.axisZ+point.rx*sample.axisX)
-      if(outlet.tunnelEdge){
-        if(shelter(path.track,wetStation+(nextStation-location))>=1)return false
-        if(!acrossSteps)return true
-      }
+      const centerEast=lag?position.x+(state.contact.x-position.x)*lag:position.x
+      const centerSouth=lag?position.z+(state.contact.z-position.z)*lag:position.z
+      const segment=Math.floor(location/path.step),point=path.get(segment),end=path.get(segment+1)
+      const blend=location/path.step-segment
+      const nextStation=location+(source.x-centerEast)*(point.rz+(end.rz-point.rz)*blend)
+        -(source.z-centerSouth)*(point.rx+(end.rx-point.rx)*blend)
       const phase=nextStation/path.step,index=Math.floor(phase),part=phase-index
       const first=path.get(index),next=path.get(index+1)
-      const across=(source.x-first.x-(next.x-first.x)*part)*first.rx+(source.z-first.z-(next.z-first.z)*part)*first.rz
+      const across=(source.x-first.x-(next.x-first.x)*part)*(first.rx+(next.rx-first.rx)*part)
+        +(source.z-first.z-(next.z-first.z)*part)*(first.rz+(next.rz-first.rz)*part)
+      if(outlet.tunnelEdge){
+        if(shelter(path.track,wetStation+(nextStation-location),across)>=1)return false
+        if(!nearShoulder)return true
+      }
       const road=wheelRoad(path,first,nextStation,carryProbe)
       const distance=Math.abs(across)-(road.width??path.track.width)
       if(distance>0){
@@ -2404,14 +2709,19 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       0.012+Math.random()*0.029,color,0.78,0,!wet&&color===stone)
   }
   const smokeProbe={}
-  function smokeSource(state,station,wheel,sample,lag,landing){
+  function smokeSource(state,station,wheel,sample,lag,landing,age,sourceShoulder){
     const span=sample.contactLength*.5
     const travel=clamp(sample.rollingSpeed/Math.max(1,Math.abs(sample.slide)),-1,1)
-    const reach=span*(landing?2*Math.random()-1:-travel*Math.random())
+    const direction=travel+(Math.sign(sample.discharge)-travel)*sample.driveSmoke
+    const seed=Math.random()
+    const trail=-direction*(1-(1-seed)*(1-.55*sample.driveSmoke))
+    const reach=span*(trail+(2*seed-1-trail)*landing)
     source.x+=reach*sample.axisZ;source.z-=reach*sample.axisX
     const location=lag?station+(state.station-station)*lag:station
     const road=path.get(Math.floor(location/path.step))
-    const local=location+reach*(road.rz*sample.axisZ+road.rx*sample.axisX)
+    const along=road.rz*sample.axisZ+road.rx*sample.axisX
+    const lateral=road.rz*sample.axisX-road.rx*sample.axisZ
+    const local=location+(reach-age*sample.rollingSpeed)*along+(sourceShoulder-age*sample.slide)*lateral
     const phase=local/path.step,index=Math.floor(phase),first=path.get(index),next=path.get(index+1)
     const part=phase-index
     const across=(source.x-first.x-(next.x-first.x)*part)*(first.rx+(next.rx-first.rx)*part)
@@ -2426,79 +2736,135 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     source.y=roadHeight(index,source.x,source.z,source.y+reach*sample.grade)
     return first
   }
-  function tyreSmoke(state,position,wheel,station,linked,dt,rate,burn,rival,landing,span,outside,steps){
+  function tyreSmoke(state,position,wheel,station,linked,dt,rate,burn,rival,landing,span,outside,steps,cleanStart,contactTime){
     const center=-outside*(1-span)
-    const bias=-Math.sign(wheel.offset)*(wheel.shoulderBias||0)
-    const previousRate=linked?state.smokeRate*state.smokeSpan:0
-    const currentRate=rate*span
+    const bias=clamp(-Math.sign(wheel.offset)*(wheel.shoulderBias||0)-Math.sign(outlet.slide)*outlet.sideSmoke*.42,-.95,.95)
+    const pressure=-Math.sign(wheel.offset)*(wheel.shoulderBias||0)*.75
+    const previousRate=linked?state.smokeRate*state.smokeSpan*(1+state.smokePressure*state.smokeCenter):0
+    const shoulderLoad=1+pressure*center
+    const currentRate=rate*span*shoulderLoad
+    landing=clamp(landing*shoulderLoad)
     if(!linked)state.smokeCount=0
     if(currentRate||previousRate||landing||steps&&rate){
-      const onsetTime=landing?Math.min(dt,1/120):Math.min(dt,Math.max(1/120,Math.min(.025,dt*.5)))
+      const onsetTiming=cleanStart?state.onsetTiming:0
+      const onsetSpan=onsetTiming?dt:Math.min(dt,.05)
+      const onsetTail=cleanStart&&onsetTiming<0?-onsetTiming*onsetSpan:0
+      const onsetTime=landing?contactTime:cleanStart?onsetSpan*(.5-.5*onsetTiming):Math.min(dt,Math.max(1/120,Math.min(.025,dt*.5)))
       let amount=linked?dt*(previousRate+currentRate)*.5:onsetTime*currentRate
-      if(steps){
-        smokeProfile[0]=state.smokeSpan;smokeProfile[steps]=span
-        smokeFlow[0]=previousRate;smokeFlow[steps]=currentRate
+      const previous=state.jet
+      const turning=linked&&(outlet.sideSmoke||previous.sideSmoke)&&previous.slide*outlet.slide<0
+      const reversing=linked&&outlet.spinTiming!=null&&previous.discharge*outlet.discharge<0
+      const braking=linked&&(previous.locked||outlet.locked||previous.driveSmoke||outlet.driveSmoke)&&
+        (outlet.spinning<1||Math.abs(outlet.spinTiming)>.12||(previous.discharge-previous.hubSpeed)*(outlet.discharge-outlet.hubSpeed)<0)
+      const stopping=linked&&previousRate&&!currentRate&&Math.hypot(outlet.rollingSpeed,outlet.slide)<1.9
+      const resample=turning||braking||stopping||reversing
+      const flowSteps=steps||(resample?8:0)
+      if(flowSteps){
+        const initial=linked&&resample?slipAt(previous,0):0
+        const final=linked&&resample?slipAt(previous,1):0
+        if(steps){smokeProfile[0]=state.smokeSpan;smokeProfile[steps]=span}
+        smokeFlow[0]=previousRate;smokeFlow[flowSteps]=currentRate
         let sum=(previousRate+currentRate)*.5
-        for(let sample=1;sample<steps;sample++){
-          smokeFlow[sample]=(state.smokeRate+(rate-state.smokeRate)*sample/steps)*smokeProfile[sample]
+        for(let sample=1;sample<flowSteps;sample++){
+          const phase=sample/flowSteps
+          const width=steps?smokeProfile[sample]:state.smokeSpan+(span-state.smokeSpan)*phase
+          const midpoint=width<1?-shoulderSide(state,outside,1-phase)*(1-width):0
+          const weight=1+midpoint*(state.smokePressure+(pressure-state.smokePressure)*phase)
+          const progress=braking||reversing?smokeProgress(previous,phase):phase
+          const expected=initial+(final-initial)*progress
+          const measured=resample?slipAt(previous,phase):0
+          const recovery=resample&&expected>0?clamp(measured/expected):1
+          smokeFlow[sample]=(state.smokeRate+(rate-state.smokeRate)*progress)*width*weight*recovery
+          if(stopping&&initial>1.4)smokeFlow[sample]*=clamp((measured-1.4)/Math.min(2.4,initial-1.4))
+          else if(reversing&&measured<2.4)smokeFlow[sample]*=clamp((measured-.6)/1.8)
           sum+=smokeFlow[sample]
         }
-        amount=sum*dt/steps
+        amount=sum*dt/flowSteps
       }
-      state.smokeCount+=amount+Math.round(landing*(rival?2:4)*scale)
+      const burst=landing*(rival?2:4)*scale
+      state.smokeCount+=amount+burst
       const ending=amount>0&&!currentRate
-      while(state.smokeCount>=1||ending&&state.smokeCount>.12){
+      const flush=ending||burst||cleanStart&&state.slipOnset
+      while(state.smokeCount>=1||flush&&state.smokeCount>.12){
         const fraction=Math.min(1,state.smokeCount)
         state.smokeCount-=fraction
-        const remaining=fraction<1?Math.min(amount*.5,fraction*.5):state.smokeCount
-        let lag=linked&&amount>0?waterLag(remaining/amount,previousRate,currentRate):0
+        const impact=burst?clamp((state.smokeCount+fraction-amount)/fraction):0
+        const currentShare=Math.min(fraction*(1-impact),Math.max(0,amount-state.smokeCount))
+        const remaining=burst?Math.min(amount,state.smokeCount+currentShare*.5):
+          fraction<1?currentShare*(1-.5*currentShare/fraction):state.smokeCount
+        const lag=linked?emissionLag(remaining,amount,previousRate,currentRate,smokeFlow,flowSteps,dt):0
         let localSpan=span
         if(steps&&amount){
-          let pending=Math.min(amount,remaining)*steps/dt
-          for(let sample=steps;sample>0;sample--){
-            const first=smokeFlow[sample-1],last=smokeFlow[sample],flow=(first+last)*.5
-            if(flow>0&&pending<=flow+1e-8){
-              const phase=waterLag(pending/flow,first,last)
-              lag=(steps-sample+phase)/steps
-              localSpan=smokeProfile[sample]+(smokeProfile[sample-1]-smokeProfile[sample])*phase
-              break
-            }
-            pending-=flow
-          }
+          const phase=(1-lag)*steps,index=Math.min(steps-1,Math.floor(phase))
+          localSpan=smokeProfile[index]+(smokeProfile[index+1]-smokeProfile[index])*(phase-index)
           if(!localSpan)continue
         }
-        const age=linked||landing?lag*dt:Math.min(onsetTime,remaining/currentRate)
-        const energy=Math.max(landing,lag?burn+(state.smokeHeat-burn)*lag:burn)
+        const trailAge=linked?lag*dt:!currentRate?0:cleanStart&&remaining>onsetTail*currentRate?
+          onsetTail+2*(onsetTime-onsetTail)*waterLag((remaining-onsetTail*currentRate)/(amount-onsetTail*currentRate),0,currentRate):Math.min(onsetTime,remaining/currentRate)
+        const age=trailAge+(onsetTime-trailAge)*impact
+        const offset=cleanStart?age/dt:lag
+        const sequence=lag&&(braking||reversing)?1-smokeProgress(previous,1-lag):lag
+        const heat=sequence?burn+(state.smokeHeat-burn)*sequence:burn
+        const energy=heat+Math.max(0,landing-heat)*impact
         const lateral=Math.random()*2-1
-        const weighted=lateral+.5*bias*(1-lateral*lateral)
+        const localBias=lag?bias+(state.smokeBias-bias)*lag:bias
+        const weighted=lateral+.5*(steps?localBias*localSpan:bias*span)*(1-lateral*lateral)
         const edge=steps?localSpan*weighted-shoulderSide(state,outside,lag)*(1-localSpan):center+span*weighted
-        const previousEdge=lag&&!steps?state.smokeCenter+state.smokeSpan*(lateral+.5*state.smokeBias*(1-lateral*lateral)):edge
-        patchSource(position,state,lag,edge,previousEdge)
-        const sample=sampleJet(state.jet,lag)
-        const road=smokeSource(state,station,wheel,sample,lag,landing)
+        const previousEdge=lag&&!steps?state.smokeCenter+state.smokeSpan*(lateral+.5*state.smokeBias*state.smokeSpan*(1-lateral*lateral)):edge
+        patchSource(position,state,offset,edge,previousEdge)
+        let sample=sampleJet(state.jet,lag)
+        if(cleanStart&&offset&&state.slipOnset){
+          sample=Object.assign(jet,outlet)
+          const progress=rollingProgress(1-offset,onsetTiming)
+          const axisX=outlet.axisX+(state.cleanAxisX-outlet.axisX)*offset
+          const axisZ=outlet.axisZ+(state.cleanAxisZ-outlet.axisZ)*offset
+          const length=Math.hypot(axisX,axisZ)
+          if(length>.01){sample.axisX=axisX/length;sample.axisZ=axisZ/length}
+          sample.rollingSpeed+=(state.cleanRolling-sample.rollingSpeed)*offset
+          sample.slide+=(state.cleanSlide-sample.slide)*offset
+          sample.discharge=state.cleanRim+(outlet.discharge-state.cleanRim)*progress
+          sample.locked*=progress;sample.driveSmoke*=progress
+          sample.release=sample.rollingSpeed+(outlet.release-outlet.rollingSpeed)*progress
+        }else if(lag&&outlet.spinTiming!=null){
+          const discharge=rollingSpeedAt(previous.discharge,outlet.discharge,1-lag,outlet.spinTiming)
+          sample.locked=outlet.locked+(previous.locked-outlet.locked)*sequence
+          sample.driveSmoke=outlet.driveSmoke+(previous.driveSmoke-outlet.driveSmoke)*sequence
+          const released=outlet.release+(previous.release-outlet.release)*sequence
+          const interpolated=outlet.discharge+(previous.discharge-outlet.discharge)*sequence
+          sample.release=released+(discharge-interpolated)*Math.max(sample.locked,sample.driveSmoke)
+          sample.discharge=discharge
+        }
+        if(landing&&age){
+          source.x-=age*(sample.rollingSpeed*sample.axisZ+sample.slide*sample.axisX)
+          source.z-=age*(sample.slide*sample.axisZ-sample.rollingSpeed*sample.axisX)
+          source.y-=age*(sample.rollingSpeed*sample.grade+sample.slide*sample.bank)
+        }
+        const sourceShoulder=(edge+(previousEdge-edge)*offset)*wheel.treadWidth*.46
+        const road=smokeSource(state,station,wheel,sample,offset,impact,landing?age:0,sourceShoulder)
         if(!road)continue
+        const drive=sample.driveSmoke,drift=sample.sideSmoke
         const face=sample.locked&&Math.random()<sample.locked?Math.sign(weighted):Math.sign(wheel.offset)
-        const spread=face*(.32+Math.random()*1.37+sample.locked*.39)-sample.slide*.047
-        const drag=(.012+Math.random()*.073)*sample.release
-        const lift=.48+Math.random()*.87+energy*.62
-        const alpha=(.128+energy*.147)*(rival?.75:1)*(1-.53*sample.quench)*fraction
-        const lifetime=(.78+energy*.37+Math.random()*.39)*(1-.55*sample.quench)
+        const spread=face*(.32+Math.random()*1.37+sample.locked*.39)-sample.slide*(.047+.125*drift)
+        const drag=(.012+Math.random()*.073)*sample.release+.048*drive*sample.discharge
+        const lift=(.48+Math.random()*.87+energy*.62)*(1+.27*drive-.24*sample.locked)
+        const alpha=(.128+energy*.147)*(rival?.75:1)*(1-.53*sample.quench)*fraction*(1+.11*drive-.13*drift)
+        const lifetime=(.78+energy*.37+Math.random()*.39+.21*drive-.17*sample.locked)*(1-.55*sample.quench)
         spray.emit(source,time-age,spread*sample.axisX-drag*sample.axisZ,lift-drag*sample.grade+spread*sample.bank,
-          spread*sample.axisZ+drag*sample.axisX,lifetime,.46+Math.random()*.44,smoke,alpha,0,0,0,false,road,.067,false,true)
+          spread*sample.axisZ+drag*sample.axisX,lifetime,.46+Math.random()*.44+.14*drift,smoke,alpha,0,0,0,false,road,.067,false,true)
       }
     }
     state.smokeRate=rate;state.smokeHeat=burn
-    state.smokeCenter=center;state.smokeSpan=span;state.smokeBias=bias
+    state.smokeCenter=center;state.smokeSpan=span;state.smokeBias=bias;state.smokePressure=pressure
     if(!currentRate)state.smokeCount=0
   }
-  function discEvaporation(state,wheel,direct,linked,elapsed,flux){
+  function discEvaporation(state,wheel,linked,elapsed,rinse,groundShare){
     const temperature=wheel.brakeTemp||0
     const film=wheel.rotorFilm>.0001?clamp(wheel.rotorFilm):0
     const previousFilm=linked?state.rotorFilm:0
     state.rotorFilm=film
     const previous=linked?state.discWater:0
-    if(temperature<=100||!previous&&!(direct&&flux)&&previousFilm<=film){
-      state.discWater=0
+    if(temperature<=100||!previous&&!rinse&&previousFilm<=film){
+      state.discWater=state.landingSteam=0
       return 0
     }
     const boiling=clamp((temperature-100)/95)
@@ -2507,13 +2873,128 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     const speed=Math.abs(wheel.rollingSpeed||0)
     const loss=.08+speed*.019+drying+sweep
     const evaporated=Math.max(0,previousFilm-film)*drying/loss
-    const rinse=direct*clamp(flux/3)*6
     const exchange=rinse+loss
-    const stored=previous+(rinse/exchange-previous)*-Math.expm1(-elapsed*exchange)
+    const contact=groundShare<1?previous*Math.exp(-elapsed*(1-groundShare)*loss):previous
+    const stored=contact+(rinse/exchange-contact)*-Math.expm1(-elapsed*groundShare*exchange)
+    if(groundShare<1)state.landingSteam=Math.min(state.residual,boiling*clamp(contact+3*evaporated/elapsed))
     state.discWater=stored>.002?stored:0
-    return boiling*clamp(evaporated*3/elapsed+(previous+stored)*.5)
+    return boiling*clamp(evaporated*3/elapsed+(contact+stored)*.5)
+  }
+  const steamFlow=new Float64Array(33),steamTime=new Float64Array(33)
+  function steamInterval(index,end,firstSpray,lastSpray,firstFilm,lastFilm){
+    const first=firstSpray-firstFilm,last=lastSpray-lastFilm
+    if(first*last<0){
+      const split=first/(first-last)
+      steamTime[index+1]=steamTime[index]+(end-steamTime[index])*split
+      steamFlow[++index]=firstFilm+(lastFilm-firstFilm)*split
+    }
+    steamTime[++index]=end
+    steamFlow[index]=Math.max(lastSpray,lastFilm)
+    return index
+  }
+  function steamLag(amount,count){
+    for(let index=count;index>0;index--){
+      const start=steamFlow[index-1],end=steamFlow[index]
+      const duration=steamTime[index]-steamTime[index-1]
+      const emitted=(start+end)*.5*duration
+      if(emitted&&amount<=emitted+1e-8)return 1-steamTime[index]+duration*waterLag(amount/emitted,start,end)
+      amount-=emitted
+    }
+    return 1
+  }
+  function rinseDuration(before,depth,segments){
+    if(!segments)return (depth-.45)/(depth-before)
+    let previous=before
+    for(let index=1;index<=segments;index++){
+      const current=depthAt(before,depth,index/segments,segments)
+      if(current>.45)return (segments-index+(current-.45)/(current-previous))/segments
+      previous=current
+    }
+    return 1
+  }
+  function discPose(disc,position,hubY,station,sample){
+    disc.axisX=sample.axisX;disc.axisZ=sample.axisZ;disc.grade=sample.grade;disc.bank=sample.bank
+    disc.discharge=sample.discharge;disc.slide=sample.slide;disc.rollingSpeed=sample.rollingSpeed
+    disc.x=position.x;disc.z=position.z;disc.hubY=hubY;disc.station=station
+  }
+  function discSteam(disc,wheel,position,station,sample,dt,visibility,direct=0,feed=0,flux=0,segments=0,groundShare=1){
+    const linked=disc.active
+    const elapsed=linked?dt:Math.min(dt*groundShare,1/120)
+    const pickup=direct*clamp(flux/3)*6
+    const landing=linked&&groundShare<1
+    if(linked&&(wheel.airborne||!wheel.load)){
+      disc.pickup=disc.direct=disc.rinse=0
+      disc.rate=disc.reserve
+    }
+    const rinseRate=landing?pickup*.5:linked?meanFlow(disc.pickup,pickup,segments):pickup
+    const residual=discEvaporation(disc,wheel,linked,elapsed,rinseRate,linked?groundShare:1)
+    const boiling=Math.max(direct,residual)
+    const rinse=feed*direct*14,reserve=visibility*residual*11
+    const rate=Math.max(rinse,reserve),before=linked?disc.rate:rate
+    let mean=(before+rate)*.5,count=0
+    steamFlow[0]=before
+    if(landing){
+      const atLanding=visibility*disc.landingSteam*11
+      steamFlow[0]=disc.reserve
+      steamFlow[1]=atLanding;steamTime[1]=1-groundShare
+      count=steamInterval(1,1,0,rinse,atLanding,reserve)
+    }else if(linked&&(segments||(disc.rinse-disc.reserve)*(rinse-reserve)<0)){
+      let previousSpray=disc.rinse,previousFilm=disc.reserve
+      for(let index=1;index<segments;index++){
+        const spray=(disc.rinse+(rinse-disc.rinse)*waterProfile[index])*waterExposure[index]
+        const stored=disc.reserve+(reserve-disc.reserve)*index/segments
+        count=steamInterval(count,index/segments,previousSpray,spray,previousFilm,stored)
+        previousSpray=spray;previousFilm=stored
+      }
+      count=steamInterval(count,1,previousSpray,rinse,previousFilm,reserve)
+    }
+    if(count){
+      mean=0
+      for(let index=1;index<=count;index++)mean+=(steamFlow[index-1]+steamFlow[index])*.5*(steamTime[index]-steamTime[index-1])
+    }
+    const evaporation=elapsed*mean
+    disc.pending=(linked?disc.pending:0)+evaporation
+    const threshold=rate?clamp(rate*.32,.24,1):before?.08:1
+    while(disc.pending>=threshold){
+      const fraction=Math.min(1,disc.pending)
+      disc.pending-=fraction
+      const remaining=fraction<1?Math.min(evaporation,fraction)*.5:disc.pending
+      const lag=linked&&evaporation?count?steamLag(Math.min(remaining/elapsed,mean),count):waterLag(remaining/evaporation,before,rate):0
+      const contactHeat=landing?direct*clamp(1-lag/groundShare):lag?depthAt(disc.direct,direct,1-lag,segments):direct
+      let storedHeat=lag?residual+(disc.residual-residual)*lag:residual
+      if(landing)storedHeat=lag<=groundShare?residual+(disc.landingSteam-residual)*lag/groundShare:
+        disc.landingSteam+(disc.residual-disc.landingSteam)*(lag-groundShare)/(1-groundShare)
+      const heat=lag?Math.max(contactHeat,storedHeat):boiling
+      const rolling=lag?sample.rollingSpeed+(disc.rollingSpeed-sample.rollingSpeed)*lag:sample.rollingSpeed
+      const slide=lag?sample.slide+(disc.slide-sample.slide)*lag:sample.slide
+      const rotation=clamp(Math.abs(lag?sample.discharge+(disc.discharge-sample.discharge)*lag:sample.discharge)/15)
+      const grade=lag?sample.grade+(disc.grade-sample.grade)*lag:sample.grade
+      const bank=lag?sample.bank+(disc.bank-sample.bank)*lag:sample.bank
+      const yaw=lag?Math.atan2(disc.axisZ*sample.axisX-disc.axisX*sample.axisZ,disc.axisX*sample.axisX+disc.axisZ*sample.axisZ)*lag:0
+      const cosine=Math.cos(yaw),sine=Math.sin(yaw)
+      const axisX=sample.axisX*cosine-sample.axisZ*sine,axisZ=sample.axisZ*cosine+sample.axisX*sine
+      const ventilation=clamp(Math.abs(rolling)/48)*(1-.3*clamp(wheel.suspensionDamage||0))
+      const arc=(.5+(Math.random()-.5)*(.52+.48*rotation))*Math.PI,radius=wheel.radius*(wheel.front?.49:.42)
+      const side=Math.sign(wheel.offset),across=side*((wheel.tyreWidth??wheel.treadWidth)*.5+.016),along=Math.cos(arc)*radius
+      source.x=position.x+(lag?(disc.x-position.x)*lag:0)+across*axisX+along*axisZ
+      source.z=position.z+(lag?(disc.z-position.z)*lag:0)+across*axisZ-along*axisX
+      source.y=position.hubY+(lag?(disc.hubY-position.hubY)*lag:0)+Math.sin(arc)*radius+across*bank+along*grade-.058
+      const segment=Math.floor((station+(lag?(disc.station-station)*lag:0))/path.step)
+      const road=path.get(segment),height=source.y+.058-roadHeight(segment,source.x,source.z,road.y)
+      const spread=side*(.51+Math.random()*.74)*(.26+.74*rotation)-slide*.037,drag=rolling*(.02+.046*Math.random())*(1+.38*ventilation)
+      const rise=.68+.84*heat+Math.random()*.48
+      const lifetime=(.38+Math.random()*.31+.16*(1-rotation))*(1-.33*ventilation)
+      if(height>.02)spray.emit(source,time-lag*dt,spread*axisX-drag*axisZ,rise-drag*grade+spread*bank,spread*axisZ+drag*axisX,
+        lifetime,.22+Math.random()*.16,steam,(.11+heat*.12)*fraction,0,0,0,false,road,height,false,true)
+    }
+    if(!rate)disc.pending=0
+    disc.active=!!(rate||disc.rotorFilm||disc.discWater)
+    if(!disc.active)return
+    disc.rate=rate;disc.reserve=reserve;disc.rinse=rinse;disc.direct=direct;disc.residual=residual;disc.pickup=pickup
+    discPose(disc,position,position.hubY,station,sample)
   }
   function disconnect(state,airTurns){
+    state.cleanRoll=false
     state.treadFilm=state.treadDrops=0
     state.dryTime=0
     if(airTurns===undefined){state.airFilm=state.airDrops=0;state.airSpin=undefined}
@@ -2532,14 +3013,14 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       state.stoneCarry=state.grassCarry=state.stoneCount=state.grassCount=0
       state.carryFlight=false
     }
-    state.rotorFilm=state.discWater=0
+    if(airTurns===undefined)state.disc.active=false
     state.smokeRate=state.smokeHeat=state.smokeCount=0
-    state.mistRate=state.dropRate=state.steamRate=state.boiling=state.depth=0
+    state.mistRate=state.dropRate=state.depth=0
     if(state.rolling){
       state.vapor=state.mud=state.drops=state.grit=0
       state.surfaceKind=null
     }
-    state.active=false;state.rolling=false;state.dirt=0;state.steam=0;state.burns=0;state.gravel=false;state.braking=0
+    state.active=false;state.rolling=false;state.dirt=0;state.burns=0;state.gravel=false;state.braking=0
   }
   function disconnectTyres(driver,body){
     for(let corner=0;corner<4;corner++){
@@ -2556,11 +3037,11 @@ function createEffects(layer,scene,path,settings,rig,opponents){
     resetContact(collisions[driver],body)
     disconnectTyres(driver,body)
   }
-  function disconnectAll(sim){
+  function disconnectAll(sim,restart=false){
     for(let index=0;index<collisions.length;index++){
       const body=index?sim?.rivals[index-1]:sim
       disconnectDriver(index,body)
-      collisions[index].lastEast=undefined
+      if(restart)collisions[index].lastEast=undefined
       if(rain&&body)for(const wheel of body.wheels)releaseWater(wheel,sim.clock,0,settings.wear,false)
     }
   }
@@ -2615,7 +3096,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       motion.update(sim,null,0)
       if(rain)spray.update(0,sim)
     }
-    disconnectAll(sim)
+    disconnectAll(sim,true)
     for(const state of wheels){
       state.vapor=Math.random();state.drops=Math.random();state.grit=Math.random();state.mud=0
       state.mistPhase=state.vapor;state.dropPhase=state.drops
@@ -2665,13 +3146,13 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if(state.burns)state.lastBurn-=shift
       }
     }
-    spray.expire(time,sim)
+    spray.expire(time,wet?sim:view.position,view)
     if(elapsed<=0){
       disconnectAll(sim)
       return updateLayers(sim)
     }
     sparkPairs.clear()
-    const pressure=spray.pressure
+    const pressure=spray.pressure,trailPressure=trails.pressure(time)
     for(let driver=0;driver<=rivals.length;driver++){
       const rival=rivals[driver-1],body=rival||sim
       const here=body.road,side=body.side
@@ -2712,7 +3193,12 @@ function createEffects(layer,scene,path,settings,rig,opponents){
       const speed=wet?Math.hypot(body.speed,rival?rival.sideSpeed:sim.lat):0
       const station=rival?rival.distance:sim.progress,index=Math.floor(station/path.step)
       const centerY=rival?here.y-here.bank*side:sim.y
-      const range=rival&&wet?Math.sqrt(rangeSq):0
+      const eyeRangeSq=wet&&rival?(centerX-view.position.x)**2+(centerZ-view.position.z)**2:rangeSq
+      const range=rival?Math.sqrt(Math.min(rangeSq,eyeRangeSq)):0
+      const smokeDetail=rival?1-.72*T.MathUtils.smoothstep(range,32,84):1
+      const spacing=rival?T.MathUtils.smoothstep(range,12,76)*(.52+.86*trailPressure):0
+      const motionStep=.16+.44*spacing+.08*trailPressure
+      const motionLimit=Math.max(2,8-Math.round(3*spacing+2*trailPressure))
       const detail=rival&&wet?1-T.MathUtils.smoothstep(range,13,44):1
       const dropDetail=detail*(1-pressure*(.25+.5*(1-detail)))
       const mistDetail=rival&&wet?1-.67*T.MathUtils.smoothstep(range,23,80-pressure*36):1
@@ -3009,6 +3495,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const shortTurns=shortFlight*Math.abs(wheel.rotationRate||0)/(2*Math.PI)
         const shortFilm=wet&&shortFlight?state.treadFilm*Math.exp(-shortFlight*6-shortTurns*1.55):0
         const shortDrops=shortFilm?state.treadDrops:state.dropPhase
+        if(!interrupted&&(shortFlight||wheel.airborne||!wheel.load))liftTread(state,wheel,time-dt)
         if(interrupted||landingSerial<state.landingSerial)disconnect(state)
         else if(state.landingSerial!==landingSerial&&!state.airTime)disconnect(state,shortFlight||state.carryFlight?shortTurns:undefined)
         state.landingSerial=landingSerial
@@ -3024,9 +3511,10 @@ function createEffects(layer,scene,path,settings,rig,opponents){
             state.airX=state.contact.x;state.airZ=state.contact.z
             state.airHub=state.hubY;state.airStation=state.station
             state.airYaw=Math.atan2(state.jet.axisZ,state.jet.axisX)
+            state.airGrade=state.jet.grade;state.airBank=state.jet.bank
             state.airDischarge=state.jet.discharge;state.airSpeed=state.jet.rollingSpeed;state.airSlide=state.jet.slide
           }
-          if(flight&&(state.airFilm>0||carryingSoil)){
+          if(flight&&(state.airFilm>0||carryingSoil||state.disc.active)){
             const radius=wheel.rollingRadius??wheel.radius,rim=wheel.rotationRate*radius
             const reversal=state.airDischarge*rim<0?state.airDischarge/(state.airDischarge-rim):0
             const travelTurns=reversal?reversalAngle(state.airDischarge,rim,reversal,dt,radius)/(2*Math.PI):turns
@@ -3055,14 +3543,22 @@ function createEffects(layer,scene,path,settings,rig,opponents){
             const forwardSpeed=centerSpeed-offset*yawRate,crossSpeed=centerSlide+wheel.arm*yawRate
             const rollingSpeed=forwardSpeed*steerCos+crossSpeed*steerSin
             const slide=crossSpeed*steerCos-forwardSpeed*steerSin
+            const grade=forwardSlope*steerCos+sideSlope*steerSin
+            const bank=sideSlope*steerCos-forwardSlope*steerSin
+            if(state.disc.active){
+              const position=state.next
+              position.x=hubX;position.z=hubZ;position.hubY=hub
+              jet.axisX=Math.cos(wheelYaw);jet.axisZ=Math.sin(wheelYaw)
+              jet.rollingSpeed=rollingSpeed;jet.slide=slide;jet.discharge=rim
+              jet.grade=grade;jet.bank=bank
+              discSteam(state.disc,wheel,position,location,jet,dt,visibility)
+            }
             if(state.airDrops>=1||state.stoneCount>=1||state.grassCount>=1){
               const yawDelta=Math.atan2(Math.sin(state.airYaw-wheelYaw),Math.cos(state.airYaw-wheelYaw))
               const startSpeed=Math.abs(state.airDischarge),endSpeed=Math.abs(rim)
               const spinning=spinDuration(turns,radius,dt,startSpeed,endSpeed)
-              const grade=forwardSlope*steerCos+sideSlope*steerSin
-              const bank=sideSlope*steerCos-forwardSlope*steerSin
-              const hubLift=clamp((hub-state.airHub)/dt-rollingSpeed*grade-slide*bank,-7,7)
-              jet.grade=grade;jet.bank=bank;jet.squeeze=0
+              const verticalSpeed=(hub-state.airHub)/dt
+              jet.squeeze=0
               while(state.airDrops>=1||state.stoneCount>=1||state.grassCount>=1){
                 const liquid=state.airDrops>=1,stoneChip=!liquid&&state.stoneCount>=1
                 const fraction=clamp(liquid?--state.airDrops/amount:stoneChip?--state.stoneCount/stones:--state.grassCount/blades)
@@ -3075,6 +3571,9 @@ function createEffects(layer,scene,path,settings,rig,opponents){
                 jet.axisX=axisX;jet.axisZ=axisZ
                 jet.rollingSpeed=rollingSpeed+(state.airSpeed-rollingSpeed)*lag
                 jet.slide=slide+(state.airSlide-slide)*lag
+                jet.grade=grade+(state.airGrade-grade)*lag
+                jet.bank=bank+(state.airBank-bank)*lag
+                const hubLift=clamp(verticalSpeed-jet.rollingSpeed*jet.grade-jet.slide*jet.bank,-7,7)
                 jet.discharge=spinAt(state.airDischarge,rim,1-lag,spinning)
                 const angle=liquid?.82+Math.random()*1.14:.38+Math.random()*1.12
                 const back=radius*Math.sin(angle)*Math.sign(jet.discharge)
@@ -3082,7 +3581,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
                 const edge=wheel.treadWidth*.46*(liquid?state.wetMargin+face*(.36+Math.random()*.64)*state.wetSpan:carriedEdge(state,stoneChip))
                 source.x=hubX+(state.airX-hubX)*lag-back*axisZ+edge*axisX
                 source.z=hubZ+(state.airZ-hubZ)*lag+back*axisX+edge*axisZ
-                source.y=hub+(state.airHub-hub)*lag-radius*Math.cos(angle)-back*grade+edge*bank-.058
+                source.y=hub+(state.airHub-hub)*lag-radius*Math.cos(angle)-back*jet.grade+edge*jet.bank-.058
                 const height=source.y+.058-roadHeight(segment,source.x,source.z,centerY)
                 if(height<=.02)continue
                 if(liquid)treadDrop(segment,time-lag*dt,jet,face,angle,height,hubLift)
@@ -3091,6 +3590,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
             }
             state.airX=hubX;state.airZ=hubZ;state.airHub=hub
             state.airStation=location;state.airYaw=wheelYaw
+            state.airGrade=grade;state.airBank=bank
             state.airDischarge=rim;state.airSpeed=rollingSpeed;state.airSlide=slide
           }
           state.airSpin=wheel.airborne?wheel.spin:undefined
@@ -3111,6 +3611,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           }
         }
         const flight=state.airTime?state.airTime+landingGap:shortFlight
+        const contactTime=shortFlight?dt-shortFlight:Math.min(dt,1/120)
         const landingFilm=state.airTime?state.airFilm*.54:shortFilm
         const landingDrops=state.airTime?state.airDrops:shortDrops
         state.airTime=state.airFilm=state.airDrops=0;state.airSpin=undefined
@@ -3124,29 +3625,40 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const landingHeat=touchDown?Math.max(0,wheel.landingHeat||0):0
         const scrubSpeed=Math.abs((wheel.rimSpeed||0)-(wheel.hubSpeed||0))
         const scuff=clamp((scrubSpeed-1.4)/10)*clamp((wheel.tyreHeat||0)/(wheel.staticLoad*3.8))
-        const resting=wheelSpeed<1.9&&!spin&&!treadSpin&&!landingHeat&&!scuff
+        const slowing=!wet&&state.active&&state.previous.dragged>0&&hub<=1.9&&hub>.12&&rim<hub*.18&&
+          (wheel.handLocked||wheel.brakeSlipPower>0||wheel.brakeHeat>0)
+        const resting=wheelSpeed<1.9&&!spin&&!treadSpin&&!landingHeat&&!scuff&&!slowing
         const smokePending=state.smokeRate>0&&state.smokeSpan>0||landingHeat>0
         const carrying=state.stoneCarry>0||state.grassCarry>0||wet&&(state.treadFilm>0||landingFilm>0)
         if(resting&&!wet&&!state.active&&!smokePending&&!carrying){disconnect(state);continue}
         const loose=path.track.city?0:wheel.looseShare??unpaved(wheel),curb=kerbContact(wheel),paver=paverContact(wheel)
         const brakingRim=wheel.landingSlip&&!wheel.releaseDirection?Math.abs(wheel.rimSpeed-wheel.landingSlip):rim
-        const brakingSlip=hub>1.9?clamp(1-brakingRim/hub):0
+        const brakingSlip=hub>1.9||slowing?clamp(1-brakingRim/hub):0
         const locked=clamp((brakingSlip-.28)/.62)
+        const slideWork=wet?0:clamp((wheel.tyreHeat||0)/Math.max(wheel.load,wheel.staticLoad*.25)/3.8)
+        const dragged=wet?0:locked*(slowing?.26*clamp((hub-brakingRim-.12)/1.78):clamp((hub-brakingRim-.8)/4.2))
+        const reverseSpin=wheel.rimSpeed*wheel.hubSpeed<0
+        const driveSlip=wet?0:reverseSpin?treadSpin*Math.sqrt(slideWork):spin
         const brakePower=(wheel.brakeHeat||0)+(wheel.brakeSlipPower||0)-(wheel.rotorLoss||0)
         const effort=brakePower>0&&brakingSlip>0?clamp(brakePower/(wheel.load*hub)):0
+        const absRelief=!wet&&wheel.abs?clamp(wheel.absRelease||0)*(1-locked):0
         const braking=effort*clamp((brakingSlip-.023)/.067)
-        state.braking=braking>0?Math.max(braking,state.braking*Math.exp(-dt*17)):0
-        const brake=state.braking*(wheel.abs?.46:.32)
+        state.braking=braking>0?Math.max(braking,state.braking*Math.exp(-dt*(17+absRelief*38))):0
+        const brake=state.braking*(wheel.abs?.46:.32)*(1-.55*absRelief)
         const steerSin=Math.sin(wheel.steer),steerCos=Math.cos(wheel.steer)
         const rollingSpeed=forwardSpeed*steerCos+crossSpeed*steerSin
         const slidingSpeed=crossSpeed*steerCos-forwardSpeed*steerSin
-        const sideways=clamp((Math.abs(slidingSpeed)-Math.abs(rollingSpeed)*0.34-1.6)/8)
+        const sideSpeed=Math.abs(slidingSpeed),alongSpeed=Math.abs(rollingSpeed)
+        const sideways=clamp((sideSpeed-alongSpeed*.34-1.6)/8)
+        const drift=wet?0:clamp((sideSpeed-alongSpeed*.084-.6)/5.5)*Math.sqrt(slideWork)
         const scrub=wet||!brake?0:state.braking*clamp(((wheel.tyreHeat||0)/wheel.load-.52)/1.78)*.36
-        const skid=Math.max(locked,scrub,clamp((Math.max(wheel.slip,sideways,spin)-0.12)*1.45))
-        const smokeSlip=Math.max(skid,scuff*Math.max(locked,treadSpin))
+        const tractionRelief=!wet&&wheel.tc?clamp(wheel.tcRelease||0)*(1-treadSpin):0
+        const rollingSlip=clamp((scrubSpeed-1.4)/3.2)*(1-Math.max(absRelief,tractionRelief))
+        const slipping=wet?wheel.slip:wheel.slip*Math.max(rollingSlip,clamp((sideSpeed-alongSpeed*.084-.6)/3.2))
+        const skid=Math.max(wet?locked:dragged,scrub,clamp((Math.max(slipping,drift,driveSlip,sideways,spin)-.12)*1.45))
+        const smokeSlip=Math.max(skid,scuff*Math.max(locked,wet?treadSpin:driveSlip),drift)
         state.dirt=Math.max(loose,paver*.19,wheel.dirt||0)
-        const idleTread=!wet&&!brake&&!smokeSlip&&!state.dirt&&!curb&&!carrying
-        if(idleTread&&!state.active&&!smokePending){disconnect(state);continue}
+        const idleTread=!wet&&!effort&&!smokeSlip&&!state.dirt&&!curb&&!carrying
         const contact=Math.sqrt(clamp(wheel.load/wheel.staticLoad,0,1.44))
         const forward=(wheel.front?1:-1)*car.base/2
         const position=state.next,previous=state.previous
@@ -3161,6 +3673,15 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const wheelBaseY=centerY+forward*forwardSlope+offset*sideSlope
         position.y=wheelBaseY+.013
         position.hubY=wheelBaseY+.008+hubHeight(wheel)
+        if(idleTread&&!state.active&&!smokePending){
+          disconnect(state)
+          rememberRoll(state,position,wheel,contactStation,rollingSpeed,slidingSpeed,sideSlope*steerCos-forwardSlope*steerSin)
+          continue
+        }
+        const cleanStart=state.cleanRoll&&!wet&&state.contact.distanceToSquared(position)<(wheelSpeed*dt*1.7+.69)**2
+        state.slipOnset=cleanStart&&Math.max(dragged,driveSlip)>.25&&state.cleanRim*wheel.rimSpeed>=0&&Number.isFinite(state.contactSpin)&&Number.isFinite(wheel.spin)
+        state.onsetTiming=state.slipOnset?rollingTiming(state.cleanRim,wheel.rimSpeed,(state.contactSpin-wheel.spin)*(wheel.rollingRadius??wheel.radius),dt):0
+        state.cleanRoll=false
         const gravel=loose>0&&(wheel.gravelShare!=null?wheel.gravelShare>0:gravelContact(path,here,station,side,wheel,forwardSin,forwardCos))
         const gravelShare=gravel?clamp(wheel.gravelShare??loose,0,loose):0
         const grassShare=loose-gravelShare
@@ -3169,7 +3690,8 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const surfaceKind=waterFilm?'water':loose?(gravel?'gravel':'soil'):paver?'paver':'road'
         const sameWheel=state.rolling&&state.contact.distanceToSquared(position)<(wheelSpeed*dt*1.7+.69)**2
         const linked=sameWheel&&state.surfaceKind===surfaceKind
-        const discCarry=wet&&sameWheel&&(state.discWater>0||state.rotorFilm>0||state.steamRate>0)
+        if(!sameWheel&&!flight)state.disc.active=false
+        const discCarry=wet&&state.disc.active
         const inactive=!smokePending&&!discCarry&&!carrying&&(resting&&!waterFilm||idleTread)
         if(inactive&&!state.active){disconnect(state);continue}
         if(wet)releaseWater(wheel,sim.clock,wheelSpeed,settings.wear,sameWheel)
@@ -3177,7 +3699,6 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if(state.rolling&&!linked){
           state.mud=state.grit=0
           if(!sameWheel){state.vapor=state.drops=0;state.active=false}
-          if(!discCarry)state.steam=0
           state.burns=0
         }
         const sampleStation=wheel.waterStation??((rival?.previousDistance??station)+wheel.arm*forwardCos-offset*forwardSin)
@@ -3205,42 +3726,79 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const motion=Math.max(rollingFlow,locked*slidingFlow,spin*(wet?.32:1))
         const heat=clamp((wheel.temperature-sim.setup.optimum+12)/55)
         const treadLoad=clamp(wheel.load/wheel.staticLoad)
-        const support=Math.min(contact,treadLoad*2)*(1-clamp(wheel.hydro||0))
-        const intensity=motion*clamp(brake+skid*(0.78+heat*0.11+locked*0.16))*support
+        const footprint=wet||!wheel.hotPressureKPa||wheel.contactArea==null?1:
+          clamp(wheel.contactArea*wheel.hotPressureKPa*1164/wheel.staticLoad)
+        const support=Math.min(contact,treadLoad*2)*(1-clamp(wheel.hydro||0))*(.68+.32*footprint)
+        const slidingMotion=Math.max(motion,dragged,driveSlip,drift)
+        const rubberStrength=wet?.78+heat*.11+locked*.16:.61+heat*.11+slideWork*.14+dragged*.24+driveSlip*.1
+        const landingScuff=wet?0:clamp(landingHeat/(wheel.staticLoad*12))*clamp((wheelSpeed-1.2)/5.8)*.68*support*.68
+        const intensity=slidingMotion*clamp(brake+skid*rubberStrength)*support
         const asphalt=treadCoverage(wheel)
         position.band=treadBand(wheel)
         position.dirt=clamp(wheel.dirt||0)
         const transfer=position.dirt*motion*support*(wet?.46:.37)
-        const deposit=Math.max(intensity*(wet?0.21:0.68),transfer)
+        const rubberDeposit=intensity*(wet?.21:.68)
+        if(wet){position.strength=Math.max(rubberDeposit,transfer);position.treadDirt=position.dirt}
+        else dryDeposit(position,rubberDeposit,transfer)
+        const deposit=position.strength
         const clearing=waterFilm?clamp((roadDepth-.045)/.34)*.105:0
         const imprint=waterFilm?Math.max(clearing,clamp(residue/.28)*.19)*clamp((wheelSpeed-1.9)/5)*support*detail:0
         position.strength=Math.max(deposit,imprint)
         position.intensity=Math.sqrt(asphalt)*position.strength
         if(state.active&&(!asphalt||position.band!==previous.band)){
-          if(position.strength>.016)treadBoundary(previous,position,contactStation,wheel.spin,time,wheel,wheelSpeed)
+          const leavingWater=wet&&sameWheel&&state.depth>0&&previous.strength>.016
+          if(position.strength>.016||leavingWater)treadBoundary(previous,position,contactStation,wheel.spin,time,wheel,wheelSpeed)
           state.active=false;state.burns=0
         }
         const record=position.intensity>(state.active?.016:.028)
+        const landingMark=landingScuff*Math.sqrt(asphalt)>.028
         const distance=state.active?Math.hypot(previous.x-position.x,previous.z-position.z):0
-        const burning=record&&!wet&&wheelSpeed<1.9&&spin>(state.burns?.2:.3)
+        const burning=record&&!wet&&wheelSpeed<1.9&&driveSlip>(state.burns?.2:.3)
         const waterShare=imprint>0?imprint/(imprint+deposit):0
         const waterStep=.32+(.43+(1-detail)*.7)*(1-clamp(residue/.06))
-        const traceStep=burning||state.burns ? .12 : .24+(waterStep-.24)*waterShare
-        const taper=!record&&state.active&&asphalt>0&&!state.burns&&distance>.015&&distance<=.24
-        let trace=taper||record&&(!state.active||distance>traceStep)
+        const traceSpacing=spacing&&asphalt===1&&Math.abs(side+across)<(here.width??path.track.width)-.6
+          ?spacing*(1-T.MathUtils.smoothstep(Math.abs(here.curve||0),.003,.03)):0
+        const traceStep=slowing?clamp(wheel.contactLength??.15,.06,.18):burning||state.burns ? .12 : Math.min(1.7,.24+(waterStep-.24)*waterShare+traceSpacing)
+        const recovery=!wet&&!record&&state.active&&sameWheel&&asphalt>0&&rim>1.4&&scrubSpeed<Math.max(1.4,hub*.12)&&sideSpeed<alongSpeed*.14+1.6
+        const rollOut=recovery&&!state.burns&&distance>motionStep&&time-previous.time<=.075&&
+          Math.max(previous.dragged,previous.driveSlip)>.25&&Math.abs(previous.rim-wheel.rimSpeed)>.28*Math.max(1,rim,Math.abs(previous.rim))
+        if(!record&&!rollOut&&state.active&&sameWheel&&asphalt>0&&distance>(state.burns?(wheel.contactLength??.15)*.5:.015)){
+          const pending=Math.hypot(previous.x-state.contact.x,previous.z-state.contact.z)
+          treadBoundary(previous,position,contactStation,wheel.spin,time,wheel,wheelSpeed,true,pending,recovery)
+        }
+        const changingSide=!wet&&state.active&&previous.slide*slidingSpeed<0&&Math.max(previous.drift,drift)>.14
+        const change=!wet&&state.active&&distance>motionStep*.5&&(changingSide||
+          Math.abs(previous.intensity-position.intensity)>.16||Math.abs(previous.drift-drift)>.2||
+          Math.abs(previous.dragged-dragged)>.22||Math.abs(previous.driveSlip-driveSlip)>.22)
+        const launch=state.burns&&!burning&&distance>.015
+        let trace=rollOut||landingMark||record&&(!state.active||distance>traceStep||change||launch)
         if(trace||burning||state.active&&asphalt<1){
+          position.drift=drift;position.dragged=dragged;position.driveSlip=driveSlip
+          position.transfer=transfer;position.rubber=rubberDeposit
           position.flat=settings.wear===false?0:wheel.flatSpot||0
           position.phase=position.flat?(wheel.spin-wheel.flatAngle)%(2*Math.PI):0
-          const dragging=Math.max(sideways,locked,treadSpin)
-          const pattern=slick?0:1-.85*dragging
-          position.grooves=pattern*(1-(settings.wear===false?0:wheel.wear)*0.73)
-          position.persistence=wet?1-0.65*clamp((roadDepth-0.4)/1.75):1
-          position.persistence*=1-waterShare*(.63-.52*clamp(residue/.19))
-          const steer=yaw+(sideways?Math.atan2(crossSpeed,forwardSpeed):wheel.steer)
-          const shoulder=sideways?sideSign*Math.cos(steer-yaw-wheel.steer):sideSign
+          const dragging=wet?.85*Math.max(sideways,locked,treadSpin):Math.max(.97*dragged,.74*driveSlip,.87*drift,.85*sideways)
+          const pattern=slick?0:1-dragging
+          position.rollingGrooves=slick?0:1-(settings.wear===false?0:wheel.wear)*.73
+          position.grooves=pattern*position.rollingGrooves
+          position.persistence=1
+          if(wet){
+            const wash=1-.65*clamp((roadDepth-.4)/1.75)
+            position.deposit=deposit;position.imprint=imprint
+            position.wash=wash;position.station=contactStation;position.across=side+across
+            treadPersistence(position)
+            position.waterLife=wash*(.37+.52*clamp(residue/.19))
+          }
+          const follow=wet?0:Math.max(drift,sideways,clamp((sideSpeed-alongSpeed*.14)/Math.max(.1,sideSpeed)))
+          const slipHeading=wet&&sideways?Math.atan2(crossSpeed,forwardSpeed)-wheel.steer:
+            follow?Math.atan2(rollingSpeed<0?-slidingSpeed:slidingSpeed,alongSpeed)*follow:0
+          const steer=yaw+wheel.steer+slipHeading
+          const aligned=Math.cos(slipHeading),shoulder=sideSign*aligned
           position.pressureBias=-shoulder*(wheel.shoulderBias||0)*.75
-          position.grooveBias=shoulder*pattern*wearGap*.73
-          const treadWidth=width*(0.46-0.13*sideways)*(.75+.25*Math.sqrt(treadLoad))
+          position.rollingBias=slick?0:shoulder*wearGap*.73
+          position.grooveBias=position.rollingBias*pattern
+          const halfWidth=follow?Math.hypot(width*.46*aligned,(wheel.contactLength??.15)*.5*Math.sin(slipHeading)):width*(.46-.13*sideways)
+          const treadWidth=halfWidth*(.75+.25*Math.sqrt(treadLoad))
           position.dx=Math.cos(steer)*treadWidth;position.dz=Math.sin(steer)*treadWidth
           position.dy=here.grade*(position.dx*here.rz-position.dz*here.rx)-here.bank*(position.dx*here.rx+position.dz*here.rz)
           const halfSpan=position.dx*here.rx+position.dz*here.rz
@@ -3248,12 +3806,28 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           if(Math.abs(position.trim)>=1){trace=false;state.active=false;state.burns=0}
         }
         if(burning&&Math.abs(position.trim)<1){
-          if(!trace){previous.spin=wheel.spin;previous.time=time}
-          if(!state.burns||Math.hypot(position.x-state.burnX,position.z-state.burnZ)>.135){
-            state.burnX=position.x;state.burnZ=position.z;state.burns=0
+          if(!trace){
+            previous.run=(previous.run+(previous.spin-wheel.spin)/Math.PI)%1
+            previous.spin=wheel.spin;previous.time=time
+            previous.rim=wheel.rimSpeed||0;previous.hub=wheel.hubSpeed||0;previous.slide=slidingSpeed
+            previous.phase=position.phase;previous.flat=position.flat
+            previous.grooves=position.grooves;previous.grooveBias=position.grooveBias
           }
-          if(!state.burns||time-state.lastBurn>(state.burns<3?.21:8)){
-            burnPatch(position,wheel,contactStation,time)
+          const patchLength=clamp(wheel.contactLength??.15,.05,.24)
+          const along=(position.x-state.burnX)*headingEast-(position.z-state.burnZ)*headingWest
+          const acrossPatch=(position.x-state.burnX)*headingWest+(position.z-state.burnZ)*headingEast
+          if(!state.burns||Math.abs(along)>patchLength*.8||Math.abs(acrossPatch)>width*.6){
+            state.burnX=position.x;state.burnZ=position.z;state.burns=0
+            state.burnTurns=0
+          }
+          const radius=wheel.rollingRadius??wheel.radius
+          const turns=measuredSpin?travelAngle/(2*Math.PI):rim*Math.min(dt,1/120)/(2*Math.PI*radius)
+          const scrubTurns=Math.max(0,turns-hub*dt/(2*Math.PI*radius))
+          state.burnTurns+=scrubTurns*driveSlip*support
+          const refresh=time-state.lastBurn>dryTreadLife*.5
+          if(!state.burns||state.burns<3&&state.burnTurns>=.95||refresh&&state.burnTurns>0){
+            burnPatch(position,wheel,contactStation,time,state.burns?.57:.33+.24*clamp(state.burnTurns/.95))
+            state.burnTurns=state.burns<2?Math.max(0,state.burnTurns-.95):0
             state.lastBurn=time;state.burns++
           }
         }else state.burns=0
@@ -3262,7 +3836,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           position.nearEdge=asphalt<1||Math.abs(side+across)>(here.width??path.track.width)-.6
           if(state.active&&previous.dx*position.dx+previous.dz*position.dz<0){
             position.dx*=-1;position.dy*=-1;position.dz*=-1
-            position.pressureBias*=-1;position.grooveBias*=-1
+            position.pressureBias*=-1;position.grooveBias*=-1;position.rollingBias*=-1
             position.trim*=-1
           }
           contactHeight(position)
@@ -3271,18 +3845,33 @@ function createEffects(layer,scene,path,settings,rig,opponents){
           const limit=Math.min(26,wheelSpeed*Math.min(interval,.15)*1.7+0.69)
           const linked=state.active&&distance<limit&&Math.abs(previous.station-contactStation)<limit*1.6
           position.spin=wheel.spin
-          if(linked&&position.flat)previous.phase=position.phase+(previous.spin-position.spin)
-          position.run=linked?previous.run+(previous.spin-position.spin)/Math.PI:0
+          position.rim=wheel.rimSpeed||0;position.radius=wheel.rollingRadius??wheel.radius
+          position.hub=wheel.hubSpeed||0;position.slide=slidingSpeed
+          position.crossingSlip=!wet&&linked&&(changingSide||(previous.rim-previous.hub)*(position.rim-position.hub)<0&&
+            Math.max(Math.abs(previous.rim-previous.hub),scrubSpeed)>1.4)
+          position.motionStep=motionStep;position.motionLimit=motionLimit
+          position.motionSample=!wet&&linked&&interval>0&&interval<=.18&&distance>motionStep&&(
+            position.crossingSlip||previous.rim*position.rim<0||Math.abs(position.rim-previous.rim)>.28*Math.max(1,rim,Math.abs(previous.rim)))
+          if(position.motionSample)position.spinTiming=rollingTiming(previous.rim,position.rim,(previous.spin-position.spin)*position.radius,interval)
+          if(linked&&position.flat){
+            const expected=position.phase+previous.spin-position.spin
+            if(previous.flat)previous.phase+=Math.round((expected-previous.phase)/(2*Math.PI))*2*Math.PI
+            else previous.phase=expected
+          }
+          position.run=linked?previous.run+(previous.spin-position.spin)/Math.PI:wet?0:(-position.spin/Math.PI)%1
           if(linked)treadPath(previous,position,distance,wheel)
-          else if(record&&sameWheel&&(!state.asphalt||state.band!==position.band)){
-            treadBoundary(position,state.contact,state.station,state.contactSpin,time-dt,wheel,wheelSpeed)
+          else if(!wet&&touchDown&&landingHeat&&!burning)landingTread(position,wheel,wheelSpeed,contactTime,rollingSpeed,slidingSpeed,landingScuff)
+          else if(state.slipOnset&&state.band===position.band&&!burning)onsetTread(position,state,wheel,dt,wheelSpeed,state.onsetTiming)
+          else if(record&&(sameWheel||cleanStart)&&!state.active&&!burning){
+            const fade=(cleanStart||state.asphalt>0)&&state.band===position.band
+            treadBoundary(position,state.contact,state.station,state.contactSpin,time-dt,wheel,wheelSpeed,fade)
           }
           position.run%=1
           state.previous=position;state.next=previous;state.active=record
         }else if(!record)state.active=false
-        if(inactive){disconnect(state);continue}
-        if(!wet&&!smokeSlip&&!state.dirt&&!curb&&!smokePending&&!carrying){
-          state.rolling=false;state.vapor=state.mud=state.grit=0
+        if(inactive&&!record){
+          disconnect(state)
+          if(idleTread&&!resting)rememberRoll(state,position,wheel,contactStation,rollingSpeed,slidingSpeed,sideSlope*steerCos-forwardSlope*steerSin)
           continue
         }
         const rollingSlope=forwardSlope*steerCos+sideSlope*steerSin
@@ -3294,6 +3883,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         outlet.hubSpeed=hubSpeed
         outlet.tread=car.type==='F'?rimSpeed:0
         outlet.spinning=measuredSpin?spinDuration(rotation/(2*Math.PI),wheel.rollingRadius??wheel.radius,dt,Math.abs(state.jet.discharge),rim):1
+        outlet.spinTiming=!wet&&measuredSpin?rollingTiming(state.jet.discharge,rimSpeed,(state.contactSpin-wheel.spin)*(wheel.rollingRadius??wheel.radius),dt):null
         outlet.spin=treadSpin
         outlet.squeeze=squeeze
         outlet.contactLength=wheel.contactLength??.15
@@ -3311,8 +3901,10 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const dustyShare=wet?loose:clamp(loose+paver)
         const margin=dustyShare>0?outside*(1-dustyShare):0
         const drainage=-outside*dustyShare
+        const reach=halfPatch+.5*outlet.contactLength
         const tunnelEdge=tunnel&&sameWheel&&((cover===1)!==(state.cover===1))
-        outlet.tunnelEdge=tunnel&&(tunnelEdge||cover>.94||state.cover>.94)
+        outlet.tunnelEdge=tunnel&&(tunnelEdge||cover>1-reach/5||sameWheel&&state.cover>1-state.jet.reach/5)
+        outlet.reach=reach
         outlet.waterStation=sampleStation;outlet.previousStation=previousStation
         const displaced=roadDepth?clamp(Math.sqrt(roadDepth/.52*clamp(width/.27,.65,1.54))+wheel.hydro,0,1.65)*clamp(roadDepth/.16):0
         const pool=waterFilm?poolAt(state,roadDepth,0):0
@@ -3326,6 +3918,8 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const roadRinse=clamp(roadDepth/.55)
         const dryGrip=waterFilm?(1-cooling*treadLoad)*(1-cooling)*(1-wheel.hydro):1
         outlet.locked=locked;outlet.quench=1-dryGrip
+        outlet.driveSmoke=driveSlip*(1-locked)
+        outlet.sideSmoke=drift*(1-.72*locked)
         const churn=clamp(Math.abs(slidingSpeed)*.086+treadSpin*.64+locked*.37)
         outlet.release=releaseSpeed;outlet.churn=churn
         outlet.soilLoad=clamp(position.dirt+grassShare*.62+gravelShare*.22)
@@ -3335,15 +3929,22 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const mist=(9+15*trailing)*(0.68+pace*0.87)
         const mistRate=waterFilm?density*mist*mistDetail/dt:0
         const hardShare=1-loose,hardMargin=-outside*loose
+        if((waterLink||waterFilm)&&hardShare<1){
+          carryProbe.treadWidth=width;carryProbe.contactLength=wheel.contactLength
+        }
         const shoulder=sameWheel&&!path.track.city&&Math.abs(roadSide)>(wheel.surface?.width??here.width??path.track.width)+.94
         const sweptShoulder=shoulder&&(hardShare>0||state.hardShare>0)&&state.contact.distanceToSquared(position)>.52
         let crossing=sameWheel&&(state.hardShare!==hardShare||state.contactGravel!==gravelShare)
         const smokeCrossing=sameWheel&&(smokePending||friction&&dryGrip)&&state.paver!==paver
-        const surfaceSteps=crossing||sweptShoulder||smokeCrossing?carrySurface(position,state,contactStation,wheel,hardShare,gravelShare):1
+        const wetPavers=waterLink&&!path.track.city&&state.paver!==paver
+        const surfaceSteps=crossing||sweptShoulder||smokeCrossing||wetPavers?carrySurface(position,state,contactStation,wheel,hardShare,gravelShare):1
         let changedWidth=sameWheel&&state.hardShare!==hardShare
-        if(sweptShoulder&&!changedWidth){
+        const firstWater=state.hardShare-.65*state.paver,lastWater=hardShare-.65*paver
+        let changedWater=wetPavers
+        if(sweptShoulder){
           for(let probe=1;probe<surfaceSteps;probe++){
             if(carryProfile[probe]!==hardShare)changedWidth=true
+            if(carryWater[probe]!==lastWater)changedWater=true
             if(changedWidth||carryGravel[probe]!==gravelShare)crossing=true
           }
         }
@@ -3352,13 +3953,15 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if(tunnel){
           if(waterLink)segments=tunnelProfile(previousStation,sampleStation,acrossSteps,state.cover,cover)
           state.waterStation=sampleStation
-        }else if(acrossSteps){
-          segments=acrossSteps
-          const narrowest=Math.min(state.hardShare,hardShare)
-          const constantWidth=state.hardShare===hardShare
-          for(let sample=0;sample<=segments;sample++){
-            waterProfile[sample]=constantWidth?sample/segments:clamp((carryProfile[sample]-state.hardShare)/(hardShare-state.hardShare))
-            waterExposure[sample]=carryProfile[sample]<narrowest?carryProfile[sample]/narrowest:1
+        }else if(waterLink&&(changedWidth||changedWater)){
+          segments=surfaceSteps
+          const minimum=Math.min(firstWater,lastWater),maximum=Math.max(.35,firstWater,lastWater)
+          waterProfile[0]=0;waterProfile[segments]=1
+          waterExposure[0]=waterExposure[segments]=1
+          for(let sample=1;sample<segments;sample++){
+            const paving=carryWater[sample]
+            waterProfile[sample]=firstWater===lastWater?sample/segments:clamp((paving-firstWater)/(lastWater-firstWater))
+            waterExposure[sample]=paving<minimum?paving/minimum:paving>maximum?paving/maximum:1
           }
         }
         if(wet){
@@ -3397,16 +4000,18 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         }
         outlet.pace=pace;outlet.mistGain=mistGain;outlet.washGain=washGain
         if(smokePending||friction&&dryGrip){
-          const burn=smokeSlip*(.43*heat+.32*friction+.25*locked)*(1+.26*abrasiveContact(wheel))*dryGrip
-          const smokeMotion=Math.max(motion,scuff,clamp((Math.abs(slidingSpeed)-1.6)/8))
+          const rubberContact=wet?1:1-position.dirt*(1-.5*slideWork)
+          const burn=smokeSlip*(.43*heat+.32*friction+.25*locked)*(1+.26*abrasiveContact(wheel))*dryGrip*rubberContact
+          const smokeMotion=Math.max(slidingMotion,scuff,clamp((sideSpeed-1.6)/8))
           const smokeSpan=clamp(1-loose-paver)
-          const smokeRate=sprayRate/dt*smokeMotion*contact*dryGrip*clamp(friction*4)*(smokeSlip*31+burn*27)
+          const smokeRate=sprayRate/dt*smokeMotion*(wet?contact:support)*dryGrip*clamp(friction*4)*(smokeSlip*rubberContact*31+burn*27)*smokeDetail
           const landingSmoke=clamp(landingHeat/(wheel.staticLoad*12))*smokeSpan*support*dryGrip
-          tyreSmoke(state,position,wheel,contactStation,sameWheel,dt,smokeRate,burn,rival,landingSmoke,smokeSpan,outside,surfaceSteps>1?surfaceSteps:0)
+          tyreSmoke(state,position,wheel,contactStation,sameWheel,dt,smokeRate,burn,rival,landingSmoke,smokeSpan,outside,surfaceSteps>1?surfaceSteps:0,cleanStart,contactTime)
         }else{
           state.smokeRate=state.smokeHeat=state.smokeCount=0
           state.smokeSpan=clamp(1-loose-paver);state.smokeCenter=-outside*(1-state.smokeSpan)
           state.smokeBias=-sideSign*(wheel.shoulderBias||0)
+          state.smokePressure=state.smokeBias*.75
         }
         state.vapor+=vapor
         state.mud=muddyMist?state.mud+muddyMist:0
@@ -3446,46 +4051,21 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         if(!wet)state.vapor=0
         state.dustRate=dustRate;state.shedDust=shedDust
         state.mistRate=mistRate
-        const flux=roadDepth&&(detail>0||state.steamRate||state.dropRate)?waterFlux(wheel,wheelSpeed,contact)*exposure:0
-        if((waterFilm||discCarry)&&(detail>0||sameWheel&&(state.steamRate||state.dropRate))){
+        const flux=roadDepth&&(detail>0||discCarry||state.dropRate)?waterFlux(wheel,wheelSpeed,contact)*exposure:0
+        if(waterFilm&&detail>0||discCarry){
           const direct=roadDepth?brakeSteam(wheel,sim.clock)*exposure:0
           const thrown=direct&&treadSpin?treadSpin*waterFlux(wheel,rim,contact)*exposure:0
-          const discTime=sameWheel?dt:flowTime
-          const residual=discEvaporation(state,wheel,direct,sameWheel,discTime,Math.max(flux,thrown))
-          const boiling=Math.max(direct,residual)
-          const residualRate=scale*(rival?.58:1)*residual*11
-          const steamRate=Math.max(Math.max(density,rate*.65)*direct*14/dt,residualRate)*detail
-          const evaporation=discTime*(sameWheel?meanFlow(state.steamRate,steamRate,segments):steamRate)
-          state.steam+=evaporation
-          const finishing=sameWheel&&state.steamRate>0&&!steamRate
-          const threshold=finishing?.08:steamRate>0?clamp(steamRate*.32,.24,1):1
-          while(state.steam>=threshold){
-            const fraction=Math.min(1,state.steam)
-            state.steam-=fraction
-            const remaining=fraction<1?Math.min(evaporation,fraction)*.5:state.steam
-            const lag=sameWheel&&evaporation?flowLag(remaining/evaporation,state.steamRate,steamRate,segments):0
-            const localBoiling=boiling+(state.boiling-boiling)*lag
-            particleSource(position,state,lag)
-            const road=path.get(jetSegment(state,contactStation,contactIndex,lag))
-            const {axisX,axisZ,grade,bank,slide,rollingSpeed:rolling,discharge}=sampleJet(state.jet,lag)
-            const rotation=clamp(Math.abs(discharge)/15)
-            const ventilation=clamp(Math.abs(rolling)/48)*(1-.3*clamp(wheel.suspensionDamage||0))
-            const arc=(.5+(Math.random()-.5)*(.52+.48*rotation))*Math.PI,disc=wheel.radius*(wheel.front?.49:.42)
-            const across=sideSign*((wheel.tyreWidth??width)*.5+.016),along=Math.cos(arc)*disc
-            source.x+=across*axisX+along*axisZ;source.z+=across*axisZ-along*axisX
-            const height=position.hubY+(lag?(state.hubY-position.hubY)*lag:0)-source.y+Math.sin(arc)*disc
-            source.y+=height-.058+across*bank+along*grade
-            const spread=sideSign*(.51+Math.random()*.74)*(.26+.74*rotation)-slide*.037,drag=rolling*(.02+.046*Math.random())*(1+.38*ventilation)
-            const rise=.68+.84*localBoiling+Math.random()*.48
-            const lifetime=(.38+Math.random()*.31+.16*(1-rotation))*(1-.33*ventilation)
-            spray.emit(source,time-lag*dt,spread*axisX-drag*axisZ,rise-drag*grade+spread*bank,spread*axisZ+drag*axisX,
-              lifetime,.22+Math.random()*.16,steam,(.11+localBoiling*.12)*fraction,0,0,0,false,road,height,false,true)
+          const feed=Math.max(density,rate*.65)*detail/dt
+          if(direct&&sameWheel&&!discCarry){
+            const disc=state.disc
+            discPose(disc,state.contact,state.hubY,state.station,state.jet)
+            disc.rate=disc.reserve=disc.rinse=disc.direct=disc.residual=0
+            disc.discWater=disc.rotorFilm=disc.pending=disc.pickup=0
+            disc.active=true
           }
-          if(!steamRate)state.steam=0
-          state.steamRate=steamRate;state.boiling=boiling
-        }else if(wet){
-          state.rotorFilm=state.discWater=0
-          state.steam=state.steamRate=state.boiling=0
+          const enteringWater=direct&&!state.disc.direct&&sameWheel&&state.depth<=.45&&roadDepth>.45
+          const rinseShare=enteringWater?rinseDuration(state.depth,roadDepth,segments):1-(shortFlight||landingGap)/dt
+          discSteam(state.disc,wheel,position,contactStation,outlet,dt,scale*(rival?.58:1)*detail,direct,feed,Math.max(flux,thrown),segments,rinseShare)
         }
         const entry=wet?poolEntry(state,roadDepth,segments,waterLink):-1
         if(waterFilm&&detail>0||waterLink&&state.dropRate){
@@ -3532,7 +4112,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
             state.treadFilm=Math.min(Math.max(landingFilm,roadDepth),capacity)
             state.treadDrops=landingFilm?landingDrops:state.dropPhase
             if(roadDepth>=landingFilm){state.wetMargin=drainage;state.wetSpan=hardShare}
-          }else if(state.depth>=capacity&&roadDepth>=capacity&&!acrossSteps){
+          }else if(state.depth>=capacity&&roadDepth>=capacity&&!segments){
             state.treadFilm=capacity
             state.wetMargin=drainage;state.wetSpan=hardShare
           }else if(!travelAngle&&!segments&&state.depth===roadDepth){

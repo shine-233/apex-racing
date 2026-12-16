@@ -53,6 +53,10 @@ const floorWidth=(pattern,index)=>(pattern.halfGaps?.[index]??pattern.halfGap??0
 const narrowDrains=[47,118],wideDrains=[41,104,140]
 const slickLabels={slick:'DRY   GT3',prototype:'ENDURANCE',historic:'RACING   DRY'}
 const pilot4s='MICHELIN   PILOT SPORT 4S'
+const pilotSlot=index=>(index+0.375+Math.sin(index*Math.PI/4)*0.126)*width/64
+const electSlot=index=>(index+0.084*Math.sin(index*Math.PI/4))*width/64
+const acousticSlot=index=>(index+Math.sin(index*Math.PI/3)*0.063)*width/72
+const slotRings=[[-3.7,0],[-2.45,0.04],[-1.25,1],[1.25,1],[2.45,0.04],[3.7,0]]
 const patterns=new Map([
   ['MICHELIN   PILOT SUPER SPORT',superSport],
   ['BRIDGESTONE   POTENZA RE070',re070],
@@ -324,7 +328,7 @@ function mould(maps,label,kind,supplier,pattern,radius,rainSide=0,wide=false){
       brush.lineWidth=1.15;brush.strokeStyle='#0a0a0b';brush.stroke()
     }
     for(let index=-2;index<=72;index++){
-      const start=(index+Math.sin(index*Math.PI/3)*0.063)*width/72
+      const start=acousticSlot(index)
       line([start,47],[start-1,85],[start+6,inside],4.7)
       for(const offset of [10,18])line([start+offset,65],[start+offset,93],[start+offset+6,inside],2.5)
       line([start+5,inside-28],[start+18,inside-28],[start+27,inside-28],1.55)
@@ -440,7 +444,7 @@ function mould(maps,label,kind,supplier,pattern,radius,rainSide=0,wide=false){
     const [inside,inner,outer,outside]=ribs.map(rowAt)
     brush.fillStyle='#09091027';brush.fillRect(0,outside,width,422-outside)
     for(let index=-1;index<=64;index++){
-      const start=(index+Math.sin(index*Math.PI/4)*0.126)*width/64
+      const start=pilotSlot(index)
       taper(start+11,50,start+3,86,start,inside-14,3.7)
       taper(start,inside+5,start-5,inside+16,start-10,inside+27,2.2)
       taper(start+10,inner-4,start+16,inner-17,start+21,inner-28,2.3)
@@ -456,7 +460,7 @@ function mould(maps,label,kind,supplier,pattern,radius,rainSide=0,wide=false){
     brush.fillStyle='#15151827';brush.fillRect(0,outside,width,422-outside)
     brush.fillStyle='#0b0c0d';brush.fillRect(0,rowAt(0.638)-1,width,2)
     for(let index=-2;index<=64;index++){
-      const start=(index+0.084*Math.sin(index*Math.PI/4))*width/64
+      const start=electSlot(index)
       line([start,45],[start+8,78],[start+9,inside-20],4.6)
       line([start+9,inside-20],[start+8,inside-10],[start+6,inside],1.5)
       line([start+7,inside],[start+6,inside+14],[start+12,inner],1.65)
@@ -576,14 +580,15 @@ function mould(maps,label,kind,supplier,pattern,radius,rainSide=0,wide=false){
     brush.fillStyle='#101113';brush.fillRect(0,row+1.4,width,1)
   }
   brush.textAlign='center';brush.textBaseline='middle'
+  const embossedRace=supplier==='EP9   SLICK'
   function stamp(text,center,size,limit=228){
     brush.font=`italic 900 ${size}px Arial, sans-serif`
     brush.fillStyle='#0b0b0d';brush.fillText(text,center+1,467,limit)
-    if(kind==='road'){
+    if(kind==='road'||embossedRace){
       brush.lineWidth=1.1;brush.strokeStyle='#48484b'
       brush.strokeText(text,center-0.33,464.5,limit)
     }
-    brush.fillStyle=slickLabels[kind]?'#dbd8bf':kind==='classic'?'#c9c3ac':pattern===asphaltRA&&text!==label?'#f6ce53':'#38383b';brush.fillText(text,center,465,limit)
+    brush.fillStyle=slickLabels[kind]&&!embossedRace?'#dbd8bf':kind==='classic'?'#c9c3ac':pattern===asphaltRA&&text!==label?'#f6ce53':'#38383b';brush.fillText(text,center,465,limit)
   }
   function checker(center,interval){
     brush.fillStyle='#0b0b0c'
@@ -613,6 +618,10 @@ function mould(maps,label,kind,supplier,pattern,radius,rainSide=0,wide=false){
     }
     brush.font='bold 9px Arial, sans-serif';brush.fillStyle='#343437'
     brush.fillText('RADIAL       TUBELESS',center,484,190)
+    if(!interval&&label.endsWith(' T1')){
+      brush.beginPath();brush.arc(1019,465,4.1,0,Math.PI*2)
+      brush.fillStyle='#98372e';brush.fill()
+    }
   }
   for(const interval of [0,width/2]){
     if(kind==='road'&&pattern===eagleF1){
@@ -766,7 +775,8 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
     return mesh
   }
   const swappable=kind==='prototype'||kind==='slick'
-  const profileKey=[kind,radius,rim,bead,face,supplier].join('|')
+  const plaid=id===49
+  const profileKey=[kind,radius,rim,bead,face,supplier,plaid].join('|')
   if(!swappable&&set.profiles.has(profileKey)){
     install(set.profiles.get(profileKey))
     return compound
@@ -787,7 +797,13 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   const tread=rallyTreads[id]
   const shoulderInset=tread?face-tread/2:0.026
   const bend=tread?shoulderInset*0.75:0.014
-  section.push([radius-0.036,-face,33],
+  const raceShoulder=id===50?[[0.036,0,33],[0.025,0.0008,40],[0.018,0.002,44],[0.012,0.0041,48],
+    [0.007,0.0074,52],[0.0036,0.012,55],[0.0018,0.0175,58],[0.001,0.026,62]]:null
+  if(raceShoulder)for(const [drop,inset,row] of raceShoulder)section.push([radius-drop,-face+inset,row])
+  else if(plaid)section.push([radius-0.035,-face+0.0004,33],[radius-0.025,-face+0.002,40],
+    [radius-0.016,-face+0.005,46],[radius-0.009,-face+0.009,50],[radius-0.0045,-face+0.015,54],
+    [radius-0.002,-face+0.021,58],[radius-0.001,-face+0.029,62])
+  else section.push([radius-0.036,-face,33],
     [radius-0.021,-face+0.004,44],[radius-0.006,-face+bend,52],[radius-0.001,-face+shoulderInset,62])
   if(kind==='road')for(const [index,band] of pattern.ribs.entries()){
     const center=face*band,row=rowAt(band),gap=floorWidth(pattern,index)
@@ -806,18 +822,61 @@ export function roadTyre(axle,rubber,side,radius,rim,face,inches,kind='road',bea
   if(kind==='classic')section.push([radius-0.013,face-0.017,421],[radius-0.033,face-0.005,434],[radius-0.045,face-0.002,445],
     [(radius+rim)/2,face,465],[rim+0.032,face-(face-bead)*0.25,486],[rim+0.018,(bead+face)/2,497],[rim-0.004,bead,512])
   else{
-    section.push([radius-0.001,face-shoulderInset,414],[radius-0.006,face-bend,422],[radius-0.02,face-0.003,433],
+    if(raceShoulder){
+      for(const [drop,inset,row] of raceShoulder.reverse())section.push([radius-drop,face-inset,476-row])
+      section.push([middle,face,469])
+    }else if(pattern===allSeason4){
+      const [size,start,row]=section.at(-1)
+      const shoulder=face-(end?0.025:0.027)
+      section.at(-1).push(4.45,0)
+      for(const [band,shift,drop] of [[348,5,0.0031],[357,6,0.005],[373,7.9,0.0053],[388,9.3,0.0053],[404,10.6,0.0045]]){
+        const ratio=(band-row)/(414-row)
+        section.push([size-0.001*ratio**2,start+ratio*(shoulder-start),band,shift,drop])
+      }
+      section.push([radius-0.001,shoulder,414,11.3,0.0035],[radius-0.0024,shoulder+0.006,418,11.5,0.003],
+        [radius-0.005,face-0.013,422,11.7,0.0023],[radius-0.009,face-0.008,426,11.9,0.0012],
+        [radius-0.014,face-0.0048,429,12,0],[radius-0.023,face-0.002,437],[radius-0.034,face-0.0006,448],[middle,face,469])
+    }else if(pattern===pz4Elect){
+      const [size,start,row]=section.at(-1)
+      section.at(-1).push(11.6,0,11,0)
+      for(const [band,shift,depth,shortShift,shortDepth] of [[347,11.2,0.003,11.4,0],[356,10.5,0.0048,11.6,0],
+        [371,9.3,0.0051,10.8,0],[382,8.4,0.0051,8,0],[388,7.9,0.0051,7,0.0003],[393,7.4,0.0051,6.6,0.0035],
+        [403,6.4,0.0046,5.5,0.0031],[411,5.5,0.004,4.3,0.0027]]){
+        const ratio=(band-row)/(414-row)
+        section.push([size-0.001*ratio**2,start+ratio*(face-0.023-start),band,shift,depth,shortShift,shortDepth])
+      }
+      section.push([radius-0.001,face-0.023,414,5.2,0.0036,3.8,0.0024],[radius-0.0023,face-0.016,417,4.8,0.003,3.2,0.0018],
+        [radius-0.005,face-0.01,420,4.4,0.002,2.6,0.001],[radius-0.009,face-0.006,423,4,0.0006,2,0.0004],
+        [radius-0.013,face-0.0041,428,4,0,2,0],[radius-0.019,face-0.0024,433],[radius-0.028,face-0.0008,446],[middle,face,469])
+    }else if(plaid){
+      const shoulder=face-(end?0.022:0.024)
+      const [size,start,row]=section.at(-1)
+      section.at(-1).push(2.4,0)
+      for(const [band,shift,drop] of [[344,2,0.0028],[351,1.3,0.004],[363,0.2,0.0048],[370,-0.3,0.0048],[378,-1.9,0.0048],
+        [390,-3.2,0.0045],[403,-3.5,0.004]]){
+        const ratio=(band-row)/(414-row)
+        section.push([size-0.001*ratio**2,start+ratio*(shoulder-start),band,shift,drop])
+      }
+      section.push([radius-0.001,shoulder,414,-2.9,0.0034],[radius-0.002,shoulder+0.006,417,-2.6,0.0028],[radius-0.004,face-0.012,420,-2.3,0.0017],
+        [radius-0.008,face-0.007,423,-2,0.0005],[radius-0.012,face-0.0048,427,-2,0],[radius-0.017,face-0.003,431],
+        [radius-0.023,face-0.0019,436],[radius-0.024,face-0.0024,438],[radius-0.025,face-0.0016,440],
+        [radius-0.032,face-0.0006,448],[middle,face,469])
+    }else section.push([radius-0.001,face-shoulderInset,414],[radius-0.006,face-bend,422],[radius-0.02,face-0.003,433],
       [radius-0.03,face-0.0005,447],[middle,face,469])
     if(kind==='road'){
       const bulge=face-bead
-      section.push([rim+(middle-rim)*0.72,face-bulge*0.066,483],[rim+0.019,bead+bulge*0.8,490],
+      if(plaid)section.push([rim+0.031,face-0.0008,482],[rim+0.022,face-0.002,488],
+        [rim+0.019,face-0.0022,490],[rim+0.017,face-0.0006,493],[rim+0.015,face-0.0003,496],
+        [rim+0.013,face-0.001,499],[rim+0.011,bead+0.008,502],[rim+0.009,bead+0.006,504])
+      else section.push([rim+(middle-rim)*0.72,face-bulge*0.066,483],[rim+0.019,bead+bulge*0.8,490],
         [rim+0.017,face-Math.min(bulge*0.09,0.001),494],[rim+0.014,face-Math.min(bulge*0.11,0.0014),498],
         [rim+0.011,bead+bulge*0.67,502],[rim+0.009,bead+bulge*0.51,504])
     }else if(flare)section.push([rim+0.033,face+flare*0.47,483],[rim+0.018,face+flare*0.85,491])
     else section.push([rim+0.015,face-0.002,491])
     section.push([rim-0.004,bead,512])
   }
-  const mesh=install(shapeTyre(section,kind,radius,pattern))
+  const slot=plaid?pilotSlot:pattern===pz4Elect?electSlot:pattern===allSeason4?acousticSlot:null
+  const mesh=install(slot?tyreShell(section,(slot===acousticSlot?72:64)*slotRings.length,{radius,grooveDepth:pattern.depth,slot}):shapeTyre(section,kind,radius,pattern))
   if(!swappable)set.profiles.set(profileKey,mesh.geometry)
   else{
     const wide=widthMM>=320
@@ -839,7 +898,7 @@ function shapeTyre(section,kind,radius,pattern){
   return kind==='road'?tyreShell(section,wearStations*20,{radius,grooveDepth:pattern.depth}):tyreShell(section,128)
 }
 
-export function tyreShell(section,segments,{radius=0,grooveDepth=0,treadWidth=0}={}){
+export function tyreShell(section,segments,{radius=0,grooveDepth=0,treadWidth=0,slot}={}){
   const stride=section.length,count=(segments+1)*stride
   const tyre=new T.BufferGeometry()
   const position=new T.BufferAttribute(new Float32Array(count*3),3)
@@ -858,9 +917,10 @@ export function tyreShell(section,segments,{radius=0,grooveDepth=0,treadWidth=0}
   })
   tyre.parameters={segments,points:section.map(([size,offset])=>new T.Vector2(size,offset))}
   const direction=new T.Vector3()
+  const pitch=segments/wearStations
   let cursor=0
   for(let ring=0;ring<=segments;ring++){
-    const station=ring%20-10
+    const station=ring%pitch-pitch/2
     let fraction=ring/segments
     if(radius>0&&Math.abs(station)<=2){
       const offset=Math.abs(station)===2?wearBase:wearPlateau
@@ -870,7 +930,7 @@ export function tyreShell(section,segments,{radius=0,grooveDepth=0,treadWidth=0}
     const lift=Math.abs(station)<=1?wearHeight:0
     const incline=Math.abs(station)<=2?Math.sign(station)*wearHeight/(2*(wearBase-wearPlateau)):0
     for(let point=0;point<stride;point++){
-      const index=ring*stride+point,[size,offset]=section[point]
+      const index=ring*stride+point,[size,offset,,shift,drop,shortShift,shortDepth]=section[point]
       const {radial,axial,channel,wall,across}=profile[point]
       const slope=channel?incline:0,distance=channel?size+lift:size
       direction.set(radial*(sine+slope*cosine),axial,radial*(cosine-slope*sine))
@@ -879,9 +939,29 @@ export function tyreShell(section,segments,{radius=0,grooveDepth=0,treadWidth=0}
       position.setXYZ(index,distance*sine,offset,distance*cosine)
       normals.setXYZ(index,direction.x,direction.y,direction.z)
       uv.setXY(index,treadWidth?fraction:1-fraction,across)
+      if(shift!==undefined&&ring>0&&ring<segments){
+        const [tangent,recess]=slotRings[(ring-1)%slotRings.length]
+        const groove=segments/slotRings.length-1-Math.floor((ring-1)/slotRings.length)
+        const short=shortShift!==undefined&&groove%2===1
+        const column=slot(groove)+(short?shortShift-0.53*tangent:shift-tangent)
+        const phase=(1-column/width)*Math.PI*2,reach=size-(short?shortDepth:drop)*recess
+        position.setXYZ(index,reach*Math.sin(phase),offset,reach*Math.cos(phase))
+        uv.setX(index,column/width)
+      }
       if(ring===segments||point===stride-1)continue
       indices[cursor++]=index;indices[cursor++]=index+stride;indices[cursor++]=index+1
       indices[cursor++]=index+stride+1;indices[cursor++]=index+1;indices[cursor++]=index+stride
+    }
+  }
+  const slotStart=section.findIndex(point=>point.length>3)
+  if(slotStart!==-1){
+    const around=new T.Vector3(),lateral=new T.Vector3()
+    for(let point=slotStart+1;section[point][4]>0;point++)for(let ring=1;ring<segments;ring++){
+      const index=ring*stride+point
+      around.fromBufferAttribute(position,index+stride).sub(direction.fromBufferAttribute(position,index-stride))
+      lateral.fromBufferAttribute(position,index+1).sub(direction.fromBufferAttribute(position,index-1))
+      direction.crossVectors(around,lateral).normalize()
+      normals.setXYZ(index,direction.x,direction.y,direction.z)
     }
   }
   tyre.setIndex(new T.BufferAttribute(indices,1))

@@ -421,7 +421,9 @@ export function landmarks(scene,path,settings={}){
     bankingDeck.instanceMatrix.needsUpdate=true
     bankingDeck.computeBoundingSphere()
   }
+  let monzaConcrete
   function bankingConcrete(){
+    if(monzaConcrete)return monzaConcrete
     const width=512,height=128,buffer=new Uint8Array(width*height*4),noise=generator(1948)
     const film=settings.wet?new Uint8Array(width*height*2):null
     const drips=new Float32Array(width)
@@ -458,7 +460,8 @@ export function landmarks(scene,path,settings={}){
     const map=coating(buffer,T.RGBAFormat),roughnessMap=film?coating(film,T.RGFormat):null
     const cleanup=scene.userData.dispose
     scene.userData.dispose=()=>{map.dispose();roughnessMap?.dispose();cleanup?.()}
-    return new T.MeshStandardMaterial({vertexColors:true,map,roughnessMap,roughness:settings.wet?.62:.93,bumpMap:map,bumpScale:.016,envMapIntensity:settings.wet?.46:.16})
+    monzaConcrete=new T.MeshStandardMaterial({vertexColors:true,map,roughnessMap,roughness:settings.wet?.62:.93,bumpMap:map,bumpScale:.016,envMapIntensity:settings.wet?.46:.16})
+    return monzaConcrete
   }
   function bankingWings(span){
     bankingFrame=frame.clone()
@@ -767,11 +770,50 @@ export function landmarks(scene,path,settings={}){
     scene.userData.dispose=()=>{coating.dispose();cleanup?.()}
     return panels
   }
+  function towerFooting(edge){
+    if(!detail)return box(edge,-.93,0,4.38,2.46,4.45,stone)
+    const support=new T.BoxGeometry(4.38,2.46,4.45,1,2,1)
+    const {position,normal,uv}=support.attributes,colors=[]
+    for(let vertex=0;vertex<position.count;vertex++){
+      const top=normal.getY(vertex)>.5,down=uv.getY(vertex)
+      uv.setXY(vertex,.125+uv.getX(vertex)*.75,top?.23+down*.52:Math.max(.001,2*down-1))
+      const tint=new T.Color(stone).multiplyScalar(top?.83:down>.5?1:.5)
+      colors.push(tint.r,tint.g,tint.b)
+    }
+    support.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    support.translate(edge,-.93,0).applyMatrix4(frame)
+    const pedestal=new T.Mesh(support,bankingConcrete())
+    pedestal.name='monza-tower-footing';pedestal.castShadow=true;pedestal.receiveShadow=true
+    scene.add(pedestal)
+  }
+  function towerDrains(edge){
+    for(const side of sides){
+      const ledge=edge+side*2.085
+      box(ledge,.306,0,.168,.014,3.747,0x171c21)
+      for(const rim of sides)box(ledge+rim*.084,.319,0,.015,.029,3.767,steel)
+      for(let bar=-19;bar<=19;bar++)box(ledge,.318,bar*.097,.164,.025,.023,0x849096)
+      for(const joint of [-1,0,1]){
+        box(edge+joint*1.46,-.19,side*2.227,.016,.972,.008,0x766f64)
+        box(edge+side*2.192,-.19,joint*1.48,.008,.972,.016,0x766f64)
+      }
+      for(const end of sides){
+        const across=edge+side*1.77,forward=end*1.74
+        box(across,.499,forward,.353,.043,.344,slate)
+        for(const pin of sides){
+          box(across+pin*.126,.535,forward+pin*.116,.078,.031,.077,steel)
+          box(across+pin*.126,.564,forward+pin*.116,.045,.036,.043,0x939693)
+        }
+        box(edge+side*2.084,.317,end*2.062,.147,.034,.381,0x182026)
+        box(edge+side*2.084,-.012,end*2.249,.131,.641,.088,slate)
+        for(const up of [.188,-.216])box(edge+side*2.084,up,end*2.252,.176,.041,.111,steel)
+      }
+    }
+  }
   function clock(){
     site(monzaTower.station)
     const edge=-(sample(monzaTower.station).width??track.width)-monzaTower.offset
     box(edge,5.82,0,3.32,15.43,3.39,slate)
-    box(edge,-.93,0,4.38,2.46,4.45,stone)
+    towerFooting(edge)
     box(edge,.39,0,3.96,.18,3.98,steel)
     box(edge-1.68,1.57,0,.17,2.22,1.21,steel)
     box(edge-1.78,2.5,0,.06,.15,1.07,red)
@@ -818,6 +860,7 @@ export function landmarks(scene,path,settings={}){
     for(let index=0;index<3;index++)box(edge+1.86,8.048,(index-1)*1.015,.09,9.816,1.015,italian[index])
     const silhouette=transforms.length
     if(detail){
+      towerDrains(edge)
       for(const [across,along] of stanchions){
         box(across,3.004,along,.177,.032,.168,slate)
         for(const corner of sides)box(across+corner*.059,3.028,along+corner*.054,.029,.019,.03,steel)
@@ -861,7 +904,7 @@ export function landmarks(scene,path,settings={}){
     }
   }
   function chalet(){
-    const edge=-site(864)-6.21
+    const edge=-site(864)-6.21,woodDoor=0x4e3524
     box(edge,1.83,0,7.76,8.31,11.6,0xb89a7d)
     for(const side of sides){
       box(edge+side*2.2,7.03,0,5.22,0.32,12.92,slate,-side*0.5)
@@ -884,6 +927,20 @@ export function landmarks(scene,path,settings={}){
     for(const up of [1.64,4.35]){
       for(let col=-1;col<=1;col++){
         const east=edge+col*2.31
+        if(up<2&&col===0){
+          box(edge,1.273,-5.856,1.427,2.431,.184,0x303f37)
+          box(edge,1.29,-5.963,.094,2.426,.089,woodDoor)
+          for(const side of sides){
+            box(edge+side*.747,1.294,-5.997,.112,2.471,.084,white)
+            box(edge+side*.354,1.744,-5.961,.557,1.163,.056,0x607686)
+            box(edge+side*.354,.629,-5.961,.531,.793,.066,woodDoor)
+            box(edge+side*.354,.639,-6.001,.418,.643,.041,0x32473c)
+            box(edge+side*.125,1.048,-6.038,.044,.251,.099,0xd2b381)
+          }
+          for(const rail of [.116,1.109,2.398])box(edge,rail,-5.996,1.509,.091,.073,woodDoor)
+          box(edge,2.543,-5.984,1.775,.145,.27,stone)
+          continue
+        }
         box(east,up,-5.82,1.42,1.78,.19,slate)
         box(east,up+.46,-5.93,1.37,.69,.05,0x607686)
         for(const post of [-1,0,1])box(east+post*.73,up,-5.997,.083,1.91,.076,white)
@@ -918,7 +975,138 @@ export function landmarks(scene,path,settings={}){
       box(edge+3.97*end,1.92,-5.96,.149,7.59,.139,steel)
       if(detail)for(const up of [.39,2.14,3.74,5.29])box(edge+3.97*end,up,-5.96,.201,.067,.19,slate)
     }
+    const silhouette=transforms.length
+    if(detail){
+      const wood=[0x754a30,0x644331,0x805a40,0x73523e]
+      for(let index=-19;index<=19;index++){
+        const across=index*.18,top=8.16-.55*Math.abs(across)
+        box(edge+across,(top+6.19)/2,-5.836,.174,top-6.19,.104,wood[Math.abs(index)%4])
+      }
+      for(const end of sides){
+        beam([edge+end*4.42,5.77,-6.457],[edge,8.22,-6.457],.207,wood[1],.182)
+        beam([edge+end*4.42,5.9,-6.495],[edge,8.35,-6.495],.071,0xc7bba2,.181)
+        beam([edge+end*2.41,6.29,-5.897],[edge+end*.64,7.62,-5.897],.13,0x422d20,.126)
+        box(edge+end*.622,6.896,-5.923,.11,1.19,.124,wood[1])
+      }
+      box(edge,6.91,-5.911,1.193,1.119,.079,0x291f18)
+      for(let slat=0;slat<8;slat++)box(edge,6.41+slat*.137,-5.991,1.161,.069,.183,wood[slat%4],0,0,.37)
+      for(const up of [6.332,7.493])box(edge,up,-5.977,1.355,.102,.175,wood[0])
+      for(const up of [1.64,4.35]){
+        for(let col=-1;col<=1;col++){
+          const east=edge+col*2.31
+          for(const end of sides){
+            const hinge=east+.926*end
+            box(hinge,up,-5.854,.273,1.83,.103,0x35554b)
+            for(let strip=0;strip<11;strip++)box(hinge,up-.768+strip*.153,-5.932,.251,.122,.086,strip%2?0x406452:0x3b5c4d,0,0,.32)
+            for(const height of [-.684,.684])box(hinge,up+height,-5.986,.274,.034,.022,slate)
+          }
+        }
+        for(let col=-2;col<=2;col++){
+          const along=col*2.23
+          box(edge+3.961,up+.992,along,.193,.11,1.821,wood[2])
+          box(edge+4.09,up+.976,along,.184,.042,1.893,slate,0,0,-.155)
+          for(const end of sides)box(edge+4.139,up-.813,along+end*.575,.395,.383,.061,steel)
+        }
+      }
+    }
+    const house=flush()
+    house.name='eau-rouge-chalet'
+    if(detail){
+      for(const up of [1.64,4.35]){
+        for(const row of [-1,1]){
+          const center=up+(row<0?-.426:.494),height=row<0?.901:.767
+          const tint=row<0?0x2e4140:0x6c7d83
+          for(let col=-1;col<=1;col++){
+            if(up<2&&col===0)box(edge+row*.354,1.744,-5.99,.557,1.163,.015,0x4d635f)
+            else box(edge+col*2.31,center,-5.964,1.402,height,.015,tint)
+          }
+          for(let col=-2;col<=2;col++)box(edge+4.013,center,col*2.23,.015,height,1.402,tint)
+        }
+      }
+      const panes=flush(),total=house.count,origin=sample(864),update=scene.userData.update
+      panes.name='eau-rouge-glazing'
+      panes.castShadow=false
+      panes.material=new T.MeshStandardMaterial({roughness:settings.wet?.093:.144,metalness:.43,envMapIntensity:1.48})
+      scene.userData.update=sim=>{
+        update?.(sim)
+        const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
+        if(distance<124**2){house.count=total;panes.visible=true}
+        else if(distance>145**2){house.count=silhouette;panes.visible=false}
+      }
+    }
     scene.userData.fitRaidillonFlags=surface=>{
+      const positionAt=sample(864)
+      site(864)
+      function ground(across,ahead){
+        const base=position.set(edge+across,0,ahead).applyMatrix4(frame)
+        return surface(base.x,base.z)-positionAt.y
+      }
+      for(const side of sides){
+        const across=side*2.19,along=side*5.81
+        const bottom=Math.min(ground(across,5.93),ground(side*3.9,5.93),ground(side*.97,5.93))-.38
+        box(edge+across,(bottom+.438)/2,-5.86,3.365,.438-bottom,.182,0x626359)
+        box(edge+across,.484,-5.885,3.387,.111,.194,stone)
+        const base=Math.min(ground(3.935,along),ground(3.935,0))-.34
+        box(edge+3.914,(base+.433)/2,along*.5,.149,.433-base,5.8,0x67685d)
+        box(edge+3.937,.491,along*.5,.181,.127,5.8,stone)
+      }
+      const rise=.086,bottom=ground(0,6.94),steps=Math.max(1,Math.ceil((rise-bottom)/.175))
+      const tread=steps===1?0:(rise-bottom)/steps
+      for(let step=0;step<steps;step++){
+        const along=step?6.69+step*.319:6.327,top=rise-step*tread
+        const base=Math.min(top-.22,ground(-.99,along)-.24,ground(.99,along)-.24)
+        box(edge,(base+top)/2,-along,2.084,top-base,step?.343:1.038,0x807e71)
+        box(edge,top-.041,-along,2.149,.091,step?.358:1.06,stone)
+      }
+      const baseParts=transforms.length
+      if(detail){
+        const random=generator(73726),masonry=[0x777266,0x807968,0x958d80,0x857e73,0x726e62]
+        for(const side of sides){
+          const across=edge+side*.965
+          const along=6.69+(steps-1)*.319,drop=(steps-1)*tread
+          for(const lift of [.468,.911]){
+            beam([across,rise+lift,-5.95],[across,rise+lift,-6.69],.048,slate)
+            if(steps>1)beam([across,rise+lift,-6.69],[across,rise+lift-drop,-along],.048,slate)
+          }
+          const upright=(depth,top)=>{
+            box(across,top+.467,-depth,.049,.932,.047,slate)
+            box(across,top+.027,-depth,.126,.055,.117,steel)
+            box(across,top+.916,-depth,.071,.071,.068,steel)
+          }
+          upright(6.041,rise)
+          for(let step=0;step<steps;step++)upright(6.69+step*.319,rise-step*tread)
+          for(let row=0;row<8;row++){
+            let start=1.024
+            const top=.432-.226*row
+            while(start<3.854){
+              const width=row%2&&start===1.024?.259:.428+random()*.256
+              const end=start+width>3.69?3.858:start+width
+              const center=(start+end)/2*side
+              if(top>ground(center,5.994)-.08)box(edge+center,top-.108,-5.965,end-start,.214,.039+.026*random(),masonry[Math.floor(random()*5)])
+              start=end+.013
+            }
+          }
+        }
+        for(let row=0;row<7;row++){
+          const top=.432-.226*row
+          let start=-5.813
+          while(start<5.805){
+            const end=Math.min(5.806,start+.39+random()*.26)
+            const along=(start+end)*.5
+            if(top>ground(4.018,along)-.08)box(edge+3.996,top-.108,-along,.038+.028*random(),.214,end-start,masonry[Math.floor(random()*5)])
+            start=end+.012
+          }
+        }
+      }
+      const foundation=flush()
+      foundation.name='eau-rouge-foundation'
+      if(detail){
+        const update=scene.userData.update
+        scene.userData.update=sim=>{
+          update?.(sim)
+          foundation.count=house.count===silhouette?baseParts:foundation.instanceMatrix.count
+        }
+      }
       for(let index=0;index<9;index++){
         const edge=site(1009+index*12,0,0,true,true)+1.45
         const anchor=position.set(edge,0,0).applyMatrix4(frame)
@@ -1462,8 +1650,8 @@ export function landmarks(scene,path,settings={}){
   function spaFacilities(){
     const valley=track.landmarks[1].distance
     const spread=site(valley+24)
-    box(0,-1.18,0,spread*2+3.2,0.14,2.42,0x4e7180)
-    box(0,-1.04,0,spread*2+3.5,0.12,0.34,0x7f8884)
+    box(0,-1.18,0,spread*2+3.2,0.14,2.42,0x536562)
+    box(0,-1.04,0,spread*2+3.5,0.12,0.34,0x836c53)
     for(const side of sides){
       box(side*(spread+0.86),-0.16,0,0.72,1.84,3.12,0x858884)
       box(side*(spread+1.24),0.81,0,0.12,0.18,3.34,0xe4e7e2)
@@ -1476,6 +1664,43 @@ export function landmarks(scene,path,settings={}){
         box(finish,-.94,tip,.53,1.48,.51,stone)
         if(detail)for(const lift of [.23,.51])beam([start,lift,joint],[finish,lift-.47,tip],.054,steel)
         for(const ratio of [0,.5,1])box(T.MathUtils.lerp(start,finish,ratio),.292-.47*ratio,T.MathUtils.lerp(joint,tip,ratio),.071,.61,.071,steel)
+      }
+    }
+    const silhouette=transforms.length
+    if(detail)for(const side of sides){
+      const exterior=side*(spread+1.22)
+      for(const end of sides){
+        const start=side*(spread+1.03),finish=side*(spread+3.74),forward=end*1.41
+        for(const ratio of [0,.5,1]){
+          const across=T.MathUtils.lerp(start,finish,ratio),along=T.MathUtils.lerp(forward,end*3.27,ratio)
+          const up=.186-.47*ratio
+          box(across,up,along,.168,.036,.164,slate)
+          for(const corner of sides)box(across+corner*.054,up+.026,along+corner*.051,.026,.022,.031,steel)
+          for(const lift of [.23,.51])box(across,lift-.47*ratio,along,.098,.087,.094,0x849294)
+        }
+        box(finish,-.164,end*3.27,.582,.096,.571,0x8a7961)
+        for(const up of [-.34,-.73,-1.12])box(finish+side*.268,up,end*3.27,.011,.014,.499,0x574c3e)
+      }
+      for(const forward of [-1.04,0,1.04]){
+        box(exterior,.209,forward,.045,.473,.132,slate)
+        box(exterior+side*.026,.171,forward,.026,.359,.109,0x191e1c)
+        for(let slat=0;slat<5;slat++)box(exterior+side*.047,.024+slat*.074,forward,.039,.022,.116,0x848175)
+        box(exterior+side*.037,-.035,forward,.125,.042,.164,0x92512c)
+      }
+      for(let panel=-2;panel<=2;panel++){
+        box(exterior,.708,panel*.632,.115,.042,.617,panel%2?0x786a56:0x948873)
+        box(exterior+side*.067,.809,panel*.632,.024,.074,.072,steel)
+      }
+    }
+    const culvert=flush()
+    culvert.name='eau-rouge-crossing'
+    if(detail){
+      const origin=sample(valley+24),update=scene.userData.update,total=culvert.count
+      scene.userData.update=sim=>{
+        update?.(sim)
+        const distance=(origin.x-sim.x)**2+(origin.z-sim.z)**2
+        if(distance<108**2)culvert.count=total
+        else if(distance>126**2)culvert.count=silhouette
       }
     }
   }

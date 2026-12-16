@@ -1,4 +1,4 @@
-import {Group,Mesh,MeshBasicMaterial,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,ShaderLib,Vector3,Color,Triangle,Euler,Quaternion} from 'three'
+import {Group,Mesh,MeshBasicMaterial,MeshPhysicalMaterial,MeshStandardMaterial,BufferGeometry,Float32BufferAttribute,ShaderLib,Vector3,Matrix3,Color,Triangle,Euler,Quaternion} from 'three'
 import {deformation} from './crumple.js'
 import {vehicleFinish,finishMoisture,wetFinish,updateWetFinish} from './vehicle-finish.js'
 import {coveredSection,kerbPeak,sampleKerb,shelter} from './weather-cover.js'
@@ -461,12 +461,13 @@ export function checkScreenMesh(body,car,damage,renderer,firstOffset=-.46,second
 export function checkLampSurface(body,car,low,damage,renderer){
   const result={samples:0,misses:[],error:0,replayed:0}
   const point=new Vector3(),closest=new Vector3(),triangle=new Triangle()
-  const normal=new Vector3(),basis=new Vector3(),phases=new Map()
+  const normal=new Vector3(),basis=new Vector3(),phases=new Map(),restFrames=new Map(),repairs=[]
+  const restPoint=new Vector3(),restEast=new Vector3(),restUp=new Vector3(),weights=new Vector3(),restTriangle=new Triangle()
   const state={total:.95,front:.81,rear:.83,left:.57,right:.64,corners:[.9,.89,.87,.91],contact:{serial:1,right:.28,forward:car.length*.38,paintRise:.035}}
   const initial={...state},frames=new Map()
   function frame(shader){
     const {uniforms}=shader
-    return JSON.stringify([uniforms.lampHits??uniforms.coverHits,uniforms.lampAcross??uniforms.coverAcross,uniforms.lampRise??uniforms.coverRise,uniforms.lampAngles??uniforms.coverAngles])
+    return JSON.stringify([uniforms.lampHits??uniforms.coverHits,uniforms.lampAcross??uniforms.coverAcross,uniforms.lampRise??uniforms.coverRise,uniforms.lampAngles??uniforms.coverAngles,uniforms.lampFrame??uniforms.coverFrame])
   }
   for(const repeat of [false,true]){
     if(repeat)Object.assign(state,{front:1,rear:1,left:.99,right:1,contact:{serial:2,right:-.71,forward:-car.length*.41,paintRise:-.025}})
@@ -488,6 +489,12 @@ export function checkLampSurface(body,car,low,damage,renderer){
       const across=shader.uniforms.lampAcross?.value??shader.uniforms.coverAcross.value
       const rise=shader.uniforms.lampRise?.value??shader.uniforms.coverRise.value
       const angles=shader.uniforms.lampAngles?.value??shader.uniforms.coverAngles.value
+      const bindings=(shader.uniforms.lampFrame??shader.uniforms.coverFrame).value
+      const water=shader.uniforms.lampMoisture?.value??shader.uniforms.coverMoisture?.value
+      const power=shader.uniforms.coverPower?.value
+      if(repeat)repairs.push({hits,across,rise,angles,frames:bindings,water,power})
+      if(!repeat)restFrames.set(material,bindings.map(binding=>binding.clone()))
+      else if(bindings.some((binding,index)=>!binding.equals(restFrames.get(material)[index])))throw Error(car.name+' lamp fracture changed material coordinates')
       if(!repeat)phases.set(material,angles.clone())
       else if(!angles.equals(phases.get(material)))throw Error(car.name+' lamp crack rotated within the surface after a second impact')
       if(repeat)frames.set(material,frame(shader))
@@ -496,24 +503,36 @@ export function checkLampSurface(body,car,low,damage,renderer){
         result.samples++
         point.copy(hit)
         const east=across[slot],up=rise[slot]
+        const frame=bindings[slot].elements
+        restPoint.fromArray(frame,0);restEast.fromArray(frame,3);restUp.fromArray(frame,6)
+        if(Math.abs(restEast.lengthSq()-1)+Math.abs(restUp.lengthSq()-1)+Math.abs(restEast.dot(restUp))>1e-6)throw Error(car.name+' invalid initial lamp crack basis at '+slot)
         if(!(Math.abs(east.lengthSq()-1)+Math.abs(up.lengthSq()-1)+Math.abs(east.dot(up))<1e-6))throw Error(car.name+' invalid lamp crack basis at '+slot)
         basis.crossVectors(east,up)
-        let error=Infinity,tangent=0
+        let error=Infinity,tangent=0,drift=Infinity
         for(const mesh of body.children){
           if(mesh.material!==material)continue
           const vertices=mesh.geometry.attributes.position.array
+          const rest=mesh.geometry.attributes.panelRest?.array
+          if(!rest)throw Error(car.name+' missing lamp rest coordinates')
           for(let offset=0;offset<vertices.length;offset+=9){
             triangle.a.fromArray(vertices,offset);triangle.b.fromArray(vertices,offset+3);triangle.c.fromArray(vertices,offset+6)
             if(!triangle.getArea())continue
             triangle.closestPointToPoint(point,closest)
             const distance=closest.distanceTo(point)
-            if(distance<1e-6)tangent=Math.max(tangent,Math.abs(triangle.getNormal(normal).dot(basis)))
+            if(distance<1e-6){
+              tangent=Math.max(tangent,Math.abs(triangle.getNormal(normal).dot(basis)))
+              restTriangle.a.fromArray(rest,offset);restTriangle.b.fromArray(rest,offset+3);restTriangle.c.fromArray(rest,offset+6)
+              if(triangle.getBarycoord(closest,weights)){
+                closest.copy(restTriangle.a).multiplyScalar(weights.x).addScaledVector(restTriangle.b,weights.y).addScaledVector(restTriangle.c,weights.z)
+                drift=Math.min(drift,closest.distanceTo(restPoint))
+              }
+            }
             error=Math.min(error,distance)
           }
         }
         result.error=Math.max(result.error,error)
         const front=material.userData.lampCover?slot<2:!!material.userData.headLight
-        if(!(error<.000001&&tangent>1-1e-6)||(hit.x>0)!==!!(slot%2)||(hit.z<0)!==front)result.misses.push({low,repeat,slot,front,error,tangent})
+        if(!(error<.000001&&drift<.000001&&tangent>1-1e-6)||(hit.x>0)!==!!(slot%2)||(hit.z<0)!==front)result.misses.push({low,repeat,slot,front,error,tangent,drift})
       })
     }
   }
@@ -526,6 +545,15 @@ export function checkLampSurface(body,car,low,damage,renderer){
     result.replayed+=(shader.uniforms.lampHits??shader.uniforms.coverHits).value.filter(anchor=>anchor.w).length
   }
   damage.restore()
+  if(body.children.some(mesh=>mesh.geometry?.attributes.panelRest))throw Error(car.name+' retained lamp coordinates after repair')
+  for(const {hits,across,rise,angles,frames,water,power} of repairs){
+    if(hits.some(hit=>hit.lengthSq()))throw Error(car.name+' retained a lamp fracture anchor after repair')
+    if(frames.some(frame=>!frame.equals(new Matrix3())))throw Error(car.name+' retained a lamp fracture frame after repair')
+    if(across?.some(vector=>vector.distanceTo(new Vector3(1,0,0))>1e-7)||rise?.some(vector=>vector.distanceTo(new Vector3(0,1,0))>1e-7))throw Error(car.name+' retained a lamp fracture axis after repair')
+    if(angles?.toArray().some(value=>value!==0))throw Error(car.name+' retained a lamp fracture phase after repair')
+    if(water?.toArray().some(Boolean))throw Error(car.name+' retained lens moisture after repair')
+    if(power?.toArray().some(value=>value!==1))throw Error(car.name+' retained lamp dimming after repair')
+  }
   if(result.samples!==8)result.misses.push({low,samples:result.samples})
   if(result.replayed!==4)result.misses.push({low,replayed:result.replayed})
   return result
@@ -1197,12 +1225,13 @@ function sprayLocation(car){
     material.onBeforeCompile(shader);trim.onBeforeCompile(trimShader)
     for(const program of [shader,trimShader]){
       const spray=program.uniforms.damageSpray
-      if(spray!==finishMoisture(material).spray||spray.value[0]!==left||spray.value[1]!==1-left||!program.fragmentShader.includes('localWater(scuffMoisture,panelPoint)'))throw Error('Paint or trim grooves missed spray')
+      if(spray!==finishMoisture(material).spray||spray.value[0]!==left||spray.value[1]!==1-left||!program.fragmentShader.includes('localWater(scuffMoisture,sprayPoint)'))throw Error('Paint or trim grooves missed spray')
+      if(!program.vertexShader.includes('panelPoint=panelRest;')||!program.vertexShader.includes('sprayPoint=position.xz;'))throw Error('Spray and scratch coordinates mixed after deformation')
     }
     if(car.type!=='F'){
       const glassShader={...ShaderLib.physical,uniforms:{}}
       glass.onBeforeCompile(glassShader)
-      if(glassShader.uniforms.damageSpray!==shader.uniforms.damageSpray||!glassShader.fragmentShader.includes('localWater(crackMoisture,glassPosition)'))throw Error('Window cracks missed spray')
+      if(glassShader.uniforms.damageSpray!==shader.uniforms.damageSpray||!glassShader.fragmentShader.includes('localWater(crackMoisture,glassPosition.xz)'))throw Error('Window cracks missed spray')
       if(glassShader.uniforms.scuffMoisture||glassShader.fragmentShader.match(/uniform vec2 damageSpray;/g)?.length!==1)throw Error('Paint shader incorrectly applied to glazing')
     }
     const paints=shader.uniforms.wallPigments.value
@@ -1279,7 +1308,27 @@ function lampSpray(car){
     if(covered?rear.z||rear.w:rear.x||rear.y)throw Error('Front lamp spray reached rear lights')
     sim.settings.wet=false;damage.dent(state,sim)
     if(nose.lengthSq()||rear.lengthSq())throw Error('Dry session retained individual lamp spray')
+    damage.restore()
+    sim.settings.wet=true
+    for(const side of [-1,1]){
+      spray.set(side<0?[1,0]:[0,1])
+      const corners=[0,0,0,0],slot=side<0?0:1
+      corners[slot]=.97
+      damage.dent({front:.8,total:.8,corners,contact:{serial:1,right:side*.64,forward:front}},sim)
+      const lens=covered?cover:head,shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      lens.onBeforeCompile(shader)
+      const {uniforms}=shader,frames=(uniforms.lampFrame??uniforms.coverFrame).value
+      const wet=(uniforms.lampMoisture??uniforms.coverMoisture).value
+      const matrix=new Matrix3()
+      if(wet.getComponent(slot)!==1||wet.getComponent(1-slot)!==0)throw Error('Same-clock lamp repair reused old moisture')
+      if(frames[slot].equals(matrix)||!frames[1-slot].equals(matrix))throw Error('Same-clock lamp repair carried a fracture across sides')
+      damage.restore()
+      if(wet.lengthSq()||frames.some(frame=>!frame.equals(matrix)))throw Error('Same-clock repair retained lamp data')
+    }
     spray.fill(0)
+    sim.settings.wet=false
+    damage.dent(state,sim)
+    const bridgeWater=moisture(covered?cover:head)
     sim.path.track={id:'JP',length:5807}
     sim.road={yaw:0}
     const [station,depth,turn]=coveredSection(sim.path.track,2610)
@@ -1290,9 +1339,9 @@ function lampSpray(car){
       for(const lap of [0,1]){
         sim.progress=entrance-front*Math.cos(yaw)+lap*sim.path.track.length
         sim.settings.wet=true;sim.clock+=.5;damage.dent(state,sim)
-        if((nose.x-nose.y)*Math.cos(yaw)<=0)throw Error('Diagonal bridge shadow ignored headlamp orientation')
-        if(first&&first.some((amount,index)=>Math.abs(amount-nose.getComponent(index))>1e-6))throw Error('Diagonal bridge shadow changed across laps')
-        first=nose.toArray()
+        if((bridgeWater.x-bridgeWater.y)*Math.cos(yaw)<=0)throw Error('Diagonal bridge shadow ignored headlamp orientation')
+        if(first&&first.some((amount,index)=>Math.abs(amount-bridgeWater.getComponent(index))>1e-6))throw Error('Diagonal bridge shadow changed across laps')
+        first=bridgeWater.toArray()
         sim.settings.wet=false;damage.dent(state,sim)
       }
     }
@@ -1598,24 +1647,29 @@ function stackedContacts(car){
   const body=new Group(),material=new MeshPhysicalMaterial(),east=car.width*.5
   const geometry=surface(body,material,[east,.31,0,east,.42,.015,east,.33,.041])
   const damage=deformation(body,car)
-  const dent=(total,paintRise)=>damage.dent({right:total,total,contact:{right:east,forward:0,paintRise}})
+  const dent=(total,paintRise,slideUp=0,slideForward=10)=>damage.dent({right:total,total,contact:{right:east,forward:0,paintRise,slideUp,slideForward}})
   for(const direction of [-1,1]){
     dent(.27,0)
     const shader={uniforms:{},vertexShader:'',fragmentShader:''}
     material.onBeforeCompile(shader)
     const offset=shader.uniforms.panelSize.value.z*.18*direction
     damage.restore()
-    dent(.27,-offset);dent(.54,offset)
+    dent(.27,-offset,1.5*direction);dent(.54,offset,1.2*direction,-10)
     const split={uniforms:{},vertexShader:'',fragmentShader:''}
     material.onBeforeCompile(split)
-    const {panelRise,secondaryRise,secondaryDamage}=split.uniforms
+    const {panelRise,secondaryRise,secondaryDamage,panelSlope,secondarySlope,panelSlide,secondarySlide}=split.uniforms
     const near=(value,target)=>Math.abs(value-target)<1e-6
     if(!near(panelRise.value.w,-offset)||!near(secondaryRise.value.w,offset)||!near(secondaryDamage.value.w,.27))throw Error('Stacked contacts merged into a central dent')
+    if(!near(panelSlope.value.w,-.15*direction)||!near(secondarySlope.value.w,.12*direction))throw Error('Stacked contacts lost their sliding angles')
+    if(panelSlide.value.w!==-1||secondarySlide.value.w!==1)throw Error('Stacked contacts lost opposing scrape directions')
     dent(.81,-offset*.8)
     if(!near(panelRise.value.w,-offset*.9)||!near(secondaryRise.value.w,offset)||!near(secondaryDamage.value.w,.27))throw Error('Lower contact moved the upper dent')
     dent(.9,offset*.6)
     if(!near(panelRise.value.w,-offset*.9)||!near(secondaryRise.value.w,offset*.9)||!near(secondaryDamage.value.w,.36))throw Error('Upper contact moved the lower dent')
+    if(!near(panelSlope.value.w,-.075*direction)||!near(secondarySlope.value.w,.09*direction))throw Error('Incorrect weighted sliding angles')
+    if(!near(secondarySlide.value.w,.5))throw Error('Opposing slides ignored damage weights')
     damage.restore()
+    if(panelSlope.value.lengthSq()||secondarySlope.value.lengthSq()||panelSlide.value.lengthSq()||secondarySlide.value.lengthSq())throw Error('Repair retained sliding angles or direction')
   }
   geometry.dispose();material.dispose()
 }

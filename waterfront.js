@@ -3,7 +3,7 @@ import {texture} from './models.js'
 import {generator,spectators} from './materials.js'
 import {rainfallWind} from './weather-cover.js'
 import {roadHeight} from './surface.js'
-import {harborFlow,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,marinaWall,marinaBay,yasStart,yasEnd,yasWall,yasBasin} from './harbor-wave.js'
+import {harborFlow,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,flyerEnd,marinaWall,marinaBay,yasStart,yasEnd,yasWall,yasBasin} from './harbor-wave.js'
 
 const smooth=(start,end,value)=>T.MathUtils.smoothstep(value,start,end)
 export function siteSeed(east,south,zone=0){
@@ -1632,7 +1632,7 @@ function retainingWall(scene,path,block,{shoreline:level,groundAt},settings){
   surface.receiveShadow=true;scene.add(surface)
 }
 
-function harborContact(scene,land,settings){
+function harborContact(scene,land,settings,name='hercules-water-contact'){
   const batches=new Map(),level=land.shoreline+.072,timer={value:0}
   const reach=settings.wet?137:205
   const material=new T.MeshBasicMaterial({transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true})
@@ -1724,7 +1724,7 @@ function harborContact(scene,land,settings){
       shape.computeBoundingSphere()
       const {center,radius}=shape.boundingSphere
       const mesh=new T.Mesh(shape,material)
-      mesh.name='hercules-water-contact';mesh.renderOrder=-1
+      mesh.name=name;mesh.renderOrder=-1
       mesh.onBeforeRender=(_renderer,_scene,camera)=>{
         const view=camera.matrixWorld.elements
         const squared=(view[12]-center.x)**2+(view[13]-center.y)**2+(view[14]-center.z)**2
@@ -1792,7 +1792,7 @@ function yachtClub(land,block,settings,contact){
   const detail=settings.quality>.8,high=settings.quality>=2,level=land.shoreline+1.824
   const {center:site,tiers,heading}=land.site.club
   const {x:east,y:south,z:rx,w:rz}=site
-  const positions=[],indices=[],colors=[],fine=[],glazing=[],shade=new T.Color()
+  const positions=[],indices=[],colors=[],fine=[],cladding=[],glazing=[],shade=new T.Color()
   const toWorld=(out,along,up)=>[east-rx*out+rz*along,level+up,south-rz*out-rx*along]
   function beam(out,along,up,width,length,height,color){
     block(...toWorld(out,along,up),width,height,length,color,heading)
@@ -1865,6 +1865,22 @@ function yachtClub(land,block,settings,contact){
     }
     cap(rows[0][0],rows[0][1],0xc4c8bf)
     if(!detail)return
+    for(const start of [0,straight+arc]){
+      for(let section=start;section<start+straight+arc;){
+        const end=section<start+straight?Math.min(start+straight,section+2):section+1
+        const left=path[section],right=path[end%path.length]
+        const reveal=(top,bottom,tint)=>panel(cladding,tint,point(left,bottom,-.026),point(right,bottom,-.026),
+          point(right,top,-.026),point(left,top,-.026))
+        reveal(height-.063,height-.138,0x475259)
+        if(high)reveal(height+.009,height-.05,0xa68058)
+        if(high&&section<start+straight){
+          const seam=[left[0],left[1]+Math.sign(left[0])*.023]
+          panel(cladding,0x888f92,point(left,height-.337,-.012),point(seam,height-.337,-.012),
+            point(seam,height-.141,-.012),point(left,height-.141,-.012))
+        }
+        section=end
+      }
+    }
     for(const base of [straight,2*straight+arc])for(let side=base;side<base+arc;side++){
       const left=path[side],right=path[(side+1)%path.length]
       for(const rise of [.58,1.07])panel(fine,0xe8e8da,point(left,height+rise-.034),point(right,height+rise-.034),
@@ -1911,9 +1927,21 @@ function yachtClub(land,block,settings,contact){
     }
   }
   for(const sign of [-1,1]){
-    beam(-2.84+sign*2.04,-11,16.64,4,20,.25,0x304152)
-    for(const along of [-20.61,-11,-1.39])beam(-2.84+sign*2.04,along,16.46,3.84,.12,.14,0x616e77)
-    if(high)for(let line=0;line<=10;line++)beam(-2.84+sign*2.04,-21+line*2,16.774,4,.063,.032,0x8d9ea6)
+    const bank=-2.84+sign*2.04
+    beam(bank,-11,16.64,4,20,.25,0x304152)
+    for(const along of [-20.61,-11,-1.39])beam(bank,along,16.46,3.84,.12,.14,0x616e77)
+    if(high){
+      for(let line=0;line<=10;line++){
+        const along=-21+line*2
+        panel(cladding,0x8d9ea6,[bank-2,along-.0315,16.79],[bank+2,along-.0315,16.79],
+          [bank+2,along+.0315,16.79],[bank-2,along+.0315,16.79])
+      }
+      for(const offset of [-1.97,-1,0,1,1.97]){
+        const column=bank+offset
+        panel(cladding,0xb1bcc0,[column-.022,-21,16.781],[column+.022,-21,16.781],
+          [column+.022,-1,16.781],[column-.022,-1,16.781])
+      }
+    }
   }
   beam(-2.82,10,23.33,.38,.43,14.07,0xe9efeb)
   beam(-2.82,10,26.8,8.82,.21,.13,0xc2cbd2)
@@ -1956,7 +1984,8 @@ function yachtClub(land,block,settings,contact){
   const shape=new T.BufferGeometry()
   shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
   shape.setAttribute('color',new T.BufferAttribute(Uint8Array.from(colors,value=>Math.round(value*255)),3,true))
-  shape.setIndex(indices.concat(fine));packHarborNormals(shape);shape.computeBoundingSphere()
+  shape.setIndex(indices.concat(fine,cladding));packHarborNormals(shape);shape.computeBoundingSphere()
+  if(detail)shape.userData.claddingStart=indices.length+fine.length
   if(detail)glassMask(shape,glazing)
   const mesh=new T.Mesh(shape,harborGlass(settings))
   mesh.name='hercules-yacht-club';mesh.receiveShadow=true;mesh.castShadow=high
@@ -3720,19 +3749,20 @@ export function waterShadows(scene,shadows,coastMask){
 }
 
 const fittingRange=settings=>settings.quality>=2?135:95
+const walkwayLampRange=settings=>settings.quality>=2?245:185
 
-function quayFittings(scene,fixtures,settings){
-  if(!fixtures.length)return
-  const rubber=0x1d272e,edge=0x33404a,steel=0x889598,paint=0x273843
+function quayProfiles(){
   const positions=[],colors=[],indices=[],tone=new T.Color()
-  function turn(profile,steps,across=0,along=0,stretch=1){
+  function turn(profile,steps,across=0,along=0,stretch=1,axisHeight=null){
     let last
     for(const [height,radius,tint] of profile){
       const start=positions.length/3
       tone.setHex(tint)
       for(let index=0;index<steps;index++){
         const phase=index*Math.PI*2/steps
-        positions.push(across+Math.cos(phase)*radius,height,along+Math.sin(phase)*radius*stretch)
+        const radial=Math.cos(phase)*radius
+        if(axisHeight===null)positions.push(across+radial,height,along+Math.sin(phase)*radius*stretch)
+        else positions.push(across+height,axisHeight-radial,along+Math.sin(phase)*radius*stretch)
         colors.push(tone.r,tone.g,tone.b)
         if(last!==undefined){
           const next=(index+1)%steps
@@ -3742,6 +3772,27 @@ function quayFittings(scene,fixtures,settings){
       last=start
     }
   }
+  function place(scene,name,fixtures,material,radius,plain=indices.length){
+    const shape=new T.BufferGeometry()
+    shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+    shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+    shape.setIndex(indices);packHarborNormals(shape)
+    const fittings=new T.InstancedMesh(shape,material,fixtures.length),pivot=new T.Object3D()
+    fittings.name=name;fittings.receiveShadow=true
+    fixtures.forEach(([east,height,south,yaw],index)=>{
+      pivot.position.set(east,height,south);pivot.rotation.y=yaw
+      pivot.updateMatrix();fittings.setMatrixAt(index,pivot.matrix)
+    })
+    const full=shape.index.count
+    nearbyInstances(scene,fittings,1,radius,plain<full?distance=>shape.setDrawRange(0,distance<56**2?full:plain):null)
+  }
+  return {turn,place,indices}
+}
+
+function quayFittings(scene,fixtures,settings){
+  if(!fixtures.length)return
+  const rubber=0x1d272e,edge=0x33404a,steel=0x889598,paint=0x273843
+  const {turn,place}=quayProfiles()
   const fine=settings.quality>=2
   turn([[-.012,.27,0x161d21],[.034,.27,paint],[.058,.251,edge],[.059,.175,edge],
     [.1,.138,paint],[.287,.129,paint],[.364,.164,paint],[.387,.219,paint],[.45,.221,edge],
@@ -3756,28 +3807,78 @@ function quayFittings(scene,fixtures,settings){
     sleeve.push([height,.194,rubber],[height+.027,.204,edge],[height+.059,.204,edge],[height+.08,.194,rubber])
   }
   sleeve.push([-.37,.194,rubber],[-.31,.174,edge],[-.27,.067,rubber],[-.27,.042,steel])
-  turn(sleeve,fine?16:10,.176)
-  turn([[-.275,.036,steel],[-.19,.036,steel],[-.18,0,edge]],8,.176)
-  const bracket=new T.BoxGeometry(.259,.082,.148).translate(.09,-.209,0)
-  const start=positions.length/3
-  positions.push(...bracket.attributes.position.array)
-  tone.setHex(paint)
-  for(let index=0;index<bracket.attributes.position.count;index++)colors.push(tone.r,tone.g,tone.b)
-  for(const index of bracket.index.array)indices.push(index+start)
-  bracket.dispose()
-  const shape=new T.BufferGeometry()
-  shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
-  shape.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-  shape.setIndex(indices);packHarborNormals(shape)
+  const reach=.218
+  turn(sleeve,fine?16:10,reach)
+  turn([[-.283,.048,steel],[-.254,.048,steel],[-.25,.032,edge],[-.188,.032,steel],[-.18,0,edge]],8,reach)
+  turn([[-.03,.12,paint],[.022,.12,edge],[.032,.107,steel],[.032,.074,paint],
+    [.065,.049,paint],[reach+.017,.049,edge],[reach+.04,.031,steel],[reach+.042,0,steel]],fine?16:8,0,0,1.33,-.184)
+  if(fine)for(const side of [-1,1]){
+    turn([[.029,.023,edge],[.053,.023,steel],[.058,0,steel]],6,0,.115*side,1,-.184)
+  }
   const material=new T.MeshStandardMaterial({vertexColors:true,metalness:.14,roughness:settings.wet?.34:.71})
-  const fittings=new T.InstancedMesh(shape,material,fixtures.length),pivot=new T.Object3D()
-  fittings.name='promenade-fittings';fittings.receiveShadow=true
-  fixtures.forEach(([east,height,south,yaw],index)=>{
-    pivot.position.set(east,height,south);pivot.rotation.y=yaw
-    pivot.updateMatrix();fittings.setMatrixAt(index,pivot.matrix)
-  })
-  nearbyInstances(scene,fittings,1,fittingRange(settings))
+  material.customProgramCacheKey=()=>'promenade-fittings'
+  material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      float bareSteel=smoothstep(.058,.258,diffuseColor.g);
+      roughnessFactor*=1.-.49*bareSteel;`).replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
+      metalnessFactor=mix(metalnessFactor,.77,bareSteel);`)
+  }
+  place(scene,'promenade-fittings',fixtures,material,fittingRange(settings))
 }
+
+function quayLighting(settings){
+  const finish=new T.MeshStandardMaterial({vertexColors:true,metalness:.27,roughness:settings.wet?.32:.56})
+  finish.customProgramCacheKey=()=>'quay-lighting'
+  finish.onBeforeCompile=shader=>{
+    shader.uniforms.lampPower={value:settings.wet?1.26:.45}
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform float lampPower;`).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+      totalEmissiveRadiance+=lampPower*vec3(1.,.91,.73)*smoothstep(.76,.92,diffuseColor.g);`)
+  }
+  return finish
+}
+
+function yasServices(scene,lamps,services,settings){
+  if(!lamps.length)return
+  const pole=quayProfiles(),cabinet=quayProfiles(),fine=settings.quality>=2
+  const trim=0x596a70,alloy=0x9ca5a5,top=0xded7c7,teal=0x116374,seal=0x233640,lens=0xfff9dd
+  const finish=quayLighting(settings)
+  pole.turn([[-.025,.206,trim],[.039,.206,trim],[.062,.172,alloy],[.076,.125,trim],[.53,.1,alloy],
+    [.55,.104,trim],[.57,.087,alloy],[4.57,.062,alloy],[4.6,.137,trim],[4.75,.145,trim]],fine?16:10)
+  pole.turn([[4.635,.12,seal],[4.638,.157,trim],[4.596,.248,lens],[4.596,.527,lens],[4.63,.628,seal],
+    [4.67,.66,trim],[4.716,.667,alloy],[4.79,.596,top],[4.842,.362,top],[4.87,0,alloy]],fine?24:12,0,0,.42)
+  const basePole=pole.indices.length
+  if(fine)for(const side of [-1,1]){
+    pole.turn([[.09,.036,trim],[.137,.036,alloy],[.147,0,alloy]],8,0,0,1.7,.34+side*.093)
+    for(const along of [-.105,.105])pole.turn([[.043,.022,trim],[.077,.022,alloy],[.081,0,alloy]],6,.123*side,along)
+  }
+  pole.place(scene,'yas-promenade-lights',lamps,finish,walkwayLampRange(settings),basePole)
+  cabinet.turn([[-.014,.226,seal],[.082,.226,trim],[.108,.211,alloy],[.116,.201,trim],[.15,.202,top],
+    [.735,.202,top],[.751,.208,seal],[.766,.217,teal],[.998,.217,teal],[1.016,.208,seal],
+    [1.052,.208,top],[1.116,.208,top],[1.127,.211,trim],[1.13,.221,lens],[1.18,.221,lens],
+    [1.191,.226,seal],[1.228,.226,top],[1.252,.189,top],[1.26,0,top]],fine?24:12,0,0,1.38)
+  const baseCabinet=cabinet.indices.length
+  for(const side of [-1,1]){
+    const cap=side===1?0x2a608e:0xae4934
+    cabinet.turn([[.154,.083,seal],[.221,.083,seal],[.227,.079,alloy],[.23,.067,teal],
+      [.247,.069,cap],[.261,.061,cap],[.266,0,cap]],fine?16:8,0,.111*side,1,.882)
+    if(fine){
+      cabinet.turn([[.198,.016,trim],[.235,.016,alloy],[.236,0,trim]],8,0,.111*side,2.1,.954)
+      cabinet.turn([[.219,.014,seal],[.269,.014,cap],[.272,0,cap]],8,0,.111*side,1.83,.819)
+    }
+  }
+  if(fine)for(let louver=0;louver<6;louver++){
+    const height=.252+.041*louver
+    cabinet.turn([[.175,.012,trim],[.211,.012,trim],[.213,0,seal]],12,0,0,10,height)
+  }
+  cabinet.place(scene,'yas-quay-services',services,finish,fittingRange(settings),baseCabinet)
+}
+
+const promenadeWash=sampler=>`
+  vec2 foamUv=samplePos+vec2(.09,-.055)*waveTime;
+  float foamPatch=texture2D(${sampler},foamUv*.72).r-.5;
+  float scatter=texture2D(${sampler},foamUv*.21+vec2(.086,-.043)*waveTime).r-.5;
+  float breakup=smoothstep(.14,.86,.53*swell+.2*glint+.28*wave+1.5*scatter-.7*foamPatch);`
 
 function promenadeReflection(scene,land,wall,settings,clock){
   const {position,uv,mooringDelta,waterContact}=wall.attributes
@@ -3801,7 +3902,26 @@ function promenadeReflection(scene,land,wall,settings,clock){
     }
     indices.push(start,start+1,start+2,start+1,start+3,start+2)
   }
+  const plazaOffset=indices.length
+  for(let first=wall.userData.plazaStart??position.count;first<position.count;first+=4){
+    if(waterContact.getX(first)<.28&&waterContact.getX(first+2)<.28)continue
+    const start=sites.length/3
+    for(const index of [first,first+2]){
+      const east=position.getX(index),south=position.getZ(index)
+      const across=position.getX(index+1)-east,along=position.getZ(index+1)-south
+      const width=Math.hypot(across,along),rise=position.getY(index)-shoreline
+      const fraction=rise/(position.getY(index)-position.getY(index+1))
+      for(const offset of [fraction,0]){
+        sites.push(east+across*offset,shoreline,south+along*offset)
+        directions.push(across/width,along/width)
+        coordinates.push(uv.getX(index),uv.getY(index+1)*offset,offset?0:rise,rise)
+        moorings.push(8,0)
+      }
+    }
+    indices.push(start,start+1,start+2,start+1,start+3,start+2)
+  }
   const shape=new T.BufferGeometry()
+  shape.userData.plazaOffset=plazaOffset
   shape.setAttribute('position',new T.Float32BufferAttribute(sites,3))
   shape.setAttribute('quayPlane',new T.Float32BufferAttribute(directions,2))
   shape.setAttribute('quayTile',new T.Float32BufferAttribute(coordinates,4))
@@ -3865,13 +3985,11 @@ function promenadeReflection(scene,land,wall,settings,clock){
       tint=mix(tint,vec3(.016,.027,.035),rubber*fixtureFade);
       diffuseColor.rgb=tint*(1.-.39*grout+.15*glint);
       float fade=(1.-smoothstep(tile.w*.67,tile.w,height))*(1.-smoothstep(tile.w*.83,tile.w,tile.z));
-      vec2 foamUv=reflectionPoint+vec2(.09,-.055)*waveTime;
-      float foamPatch=texture2D(foamGrain,foamUv*.72).r-.5;
-      float scatter=texture2D(foamGrain,foamUv*.21+vec2(.086,-.043)*waveTime).r-.5;
+      ${promenadeWash('foamGrain')}
       float wash=tile.z-.079*swell-.052*wave-.038*crossWave-.083*foamPatch;
       float width=max(.012,.65*fwidth(wash));
       float lace=1.-smoothstep(.013,.046+width,abs(wash-.088));
-      float foam=lace*smoothstep(.14,.86,.53*swell+.2*glint+.28*wave+1.5*scatter-.7*foamPatch)*(1.-smoothstep(.032,.125,width));
+      float foam=lace*breakup*(1.-smoothstep(.032,.125,width));
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.58,.74,.7),foam);
       diffuseColor.a=mooringSite.w/scale*fade*(${settings.wet?'.34':'.46'}*(.88+.12*wave)+foam*.24);`)
     shorelineClip(shader,land.coastMask,'reflectionPoint')
@@ -3880,7 +3998,7 @@ function promenadeReflection(scene,land,wall,settings,clock){
   mesh.name='promenade-reflection';mesh.renderOrder=-4;scene.add(mesh)
 }
 
-function marinaMasonry(scene,land,wall,settings,paving,fixtures){
+function marinaMasonry(scene,land,wall,settings,paving,fixtures,lamps=[],services=[]){
   const surfaceOptions={vertexColors:true,side:T.DoubleSide}
   const material=settings.quality>.8?new T.MeshStandardMaterial({...surfaceOptions,bumpMap:quayAggregate(),bumpScale:.038,roughness:.86}):new T.MeshLambertMaterial(surfaceOptions)
   const surface=new T.Mesh(wall,material)
@@ -3890,48 +4008,64 @@ function marinaMasonry(scene,land,wall,settings,paving,fixtures){
   wall.setAttribute('uv',new T.Float32BufferAttribute(paving,2))
   const {position}=wall.attributes,exposure=new Float32Array(position.count)
   const fixturesAt=new Float32Array(position.count*3)
+  const bases=lamps.concat(services),basesAt=bases.length?new Float32Array(position.count*4):null
   const endSize=wall.userData.capSize
-  for(let first=0;first<position.count;){
-    const count=first===0||first===position.count-endSize?endSize:4
+  function localFrame(first,count,sites,output,stride){
     const east=(position.getX(first)+position.getX(first+count-1))*.5
     const south=(position.getZ(first)+position.getZ(first+count-1))*.5
-    let closest=Infinity,fixture
-    for(const item of fixtures){
+    let closest=Infinity,nearest=0
+    for(let index=0;index<sites.length;index++){
+      const item=sites[index]
       const range=(east-item[0])**2+(south-item[2])**2
-      if(range<closest){closest=range;fixture=item}
+      if(range<closest){closest=range;nearest=index}
     }
-    const [across,height,depth,yaw]=fixture
+    const [across,height,depth,yaw]=sites[nearest]
     const sine=Math.sin(yaw),cosine=Math.cos(yaw)
     for(let index=first;index<first+count;index++){
       const deltaEast=position.getX(index)-across,deltaSouth=position.getZ(index)-depth
-      exposure[index]=land.waterAt(position.getX(index),position.getZ(index))
-      fixturesAt[index*3]=deltaEast*cosine-deltaSouth*sine
-      fixturesAt[index*3+1]=position.getY(index)-height
-      fixturesAt[index*3+2]=deltaEast*sine+deltaSouth*cosine
+      output[index*stride]=deltaEast*cosine-deltaSouth*sine
+      output[index*stride+1]=position.getY(index)-height
+      output[index*stride+2]=deltaEast*sine+deltaSouth*cosine
+      if(stride===4)output[index*stride+3]=Number(nearest>=lamps.length)
     }
+  }
+  for(let index=0;index<position.count;index++)exposure[index]=land.waterAt(position.getX(index),position.getZ(index))
+  for(let first=0;first<position.count;){
+    const count=first===0||first===position.count-endSize?endSize:4
+    localFrame(first,count,fixtures,fixturesAt,3)
+    if(basesAt)localFrame(first,count,bases,basesAt,4)
     first+=count
   }
+  if(basesAt)wall.setAttribute('serviceDelta',new T.BufferAttribute(basesAt,4))
   wall.setAttribute('waterContact',new T.BufferAttribute(exposure,1))
   wall.setAttribute('mooringDelta',new T.BufferAttribute(fixturesAt,3))
   const update=scene.userData.update,clock={value:0}
   scene.userData.update=sim=>{update?.(sim);clock.value=sim.clock??0}
+  const bridge=scene.getObjectByName('flyer-footbridge')
+  bridge?.updateMatrix()
   if(settings.reflections!==false)promenadeReflection(scene,land,wall,settings,clock)
-  material.customProgramCacheKey=()=>`marina-masonry-${!!settings.wet}`
+  material.customProgramCacheKey=()=>`marina-masonry-${!!settings.wet}-${!!basesAt}-${!!bridge}`
   material.onBeforeCompile=shader=>{
+    if(bridge)shader.uniforms.bridgeSpace={value:bridge.matrix.clone().invert()}
     shader.uniforms.wallClock=clock
     shader.uniforms.wallLevel={value:land.shoreline}
     shader.uniforms.mooringRange={value:fittingRange(settings)}
+    if(basesAt)shader.uniforms.walkwayRange={value:walkwayLampRange(settings)}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      ${basesAt?'attribute vec4 serviceDelta; varying vec4 serviceSite;':''}
       attribute float waterContact;
       attribute vec3 mooringDelta;
       varying vec3 berthSite;
       varying vec4 wallSite;`).replace('#include <begin_vertex>',`#include <begin_vertex>
       berthSite=mooringDelta;
+      ${basesAt?'serviceSite=serviceDelta;':''}
       wallSite=vec4(position,waterContact);`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
       uniform float wallClock;
       uniform float wallLevel;
       uniform float mooringRange;
+      ${bridge?'uniform mat4 bridgeSpace;':''}
+      ${basesAt?'uniform float walkwayRange; varying vec4 serviceSite;':''}
       varying vec3 berthSite;
       varying vec4 wallSite;`).replace('#include <color_fragment>',`#include <color_fragment>
       vec2 samplePos=wallSite.xz;
@@ -3946,24 +4080,40 @@ function marinaMasonry(scene,land,wall,settings,paving,fixtures){
       float pavingFade=1.-smoothstep(.11,.61,max(pixel.x,pixel.y));
       diffuseColor.rgb*=1.+pavingFade*(.16*slabTone-.52*joint+.63*grain);
       float waveTime=wallClock;
-      ${harborFlow}
-      float surge=sin(wavePhase)*(1.-smoothstep(1.2,4.7,fwidth(wavePhase)));
-      float swell=sin(crest+.62*surge)*(1.-smoothstep(1.2,4.7,fwidth(crest)));
+      ${reflectionRipples}
+      float swell=sin(crest+.62*wave)*(1.-smoothstep(1.2,4.7,fwidth(crest)));
+      ${promenadeWash('bumpMap')}
       float height=wallSite.y-wallLevel;
-      float wetEdge=height-(.034*surge+.066*swell)*${settings.wet?'1.16':'.86'};
+      float wetEdge=height-(.034*wave+.066*swell)*${settings.wet?'1.16':'.86'};
       float coast=smoothstep(.58,.7,wallSite.w);
       float damp=coast*(1.-smoothstep(.08,.57,wetEdge-.065*grain));
       ${settings.wet?`float rain=sin(slab.x*.61+slab.y*.37)+.53*cos(slab.y*.64-slab.x*.85);
       damp=max(damp,clamp(.29+.52*smoothstep(.16,1.33,rain-.64*grain)+.31*joint,0.,1.));`:''}
       float width=max(.013,fwidth(wetEdge));
-      float foam=coast*(1.-smoothstep(.017,.041+width,abs(wetEdge-.04)))*smoothstep(-.45,.96,swell+.49*surge);
+      float froth=abs(wetEdge-.033-.071*foamPatch-.029*glint-.052*grain);
+      float foam=coast*(1.-smoothstep(.012,.049+width,froth))*breakup;
+      float tide=height+.12*grain-.047*slabTone-.052*joint;
+      float growth=coast*(1.-smoothstep(.095,.39,tide))*smoothstep(-.22,.21,.08+grain+.11*joint);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.39,.66,.42),growth);
       diffuseColor.rgb*=mix(vec3(1.),vec3(.43,.57,.55),damp);
       diffuseColor.rgb+=vec3(.29,.36,.37)*foam*(1.-smoothstep(.065,.22,width));
       float base=length(vec3(berthSite.x+.56,berthSite.y*2.,berthSite.z*.88));
       float rubber=length(vec3(berthSite.x, max(abs(berthSite.y+.88)-.48,0.),berthSite.z));
       float contact=.62*(1.-smoothstep(.19,.51,base))+.48*(1.-smoothstep(.085,.39,rubber));
       float detail=1.-smoothstep(mooringRange-34.,mooringRange-4.,length(vViewPosition));
-      diffuseColor.rgb*=1.-detail*contact*(1.-smoothstep(.18,.57,fwidth(berthSite.z)));`)
+      diffuseColor.rgb*=1.-detail*contact*(1.-smoothstep(.18,.57,fwidth(berthSite.z)));
+      ${bridge?`vec3 bridgePoint=(bridgeSpace*vec4(wallSite.xyz,1.)).xyz;
+      vec3 distanceToDeck=max(abs(bridgePoint)-vec3(6.7,.225,4.07),vec3(0.));
+      float seamDistance=length(distanceToDeck);
+      float seamShadow=.48*(1.-smoothstep(.012,.24,seamDistance));
+      float shelter=.24*(1.-smoothstep(.13,1.85,seamDistance))*smoothstep(-.19,.51,-bridgePoint.y);
+      diffuseColor.rgb*=1.-seamShadow-shelter;`:''}
+      ${basesAt?`float reach=mix(walkwayRange,mooringRange,serviceSite.w);
+      float radius=mix(.206,.226,serviceSite.w);
+      float footprint=length(serviceSite.xyz*vec3(1.,2.,mix(1.,.725,serviceSite.w)));
+      float baseFade=(1.-smoothstep(reach-34.,reach-4.,length(vViewPosition)))*(1.-smoothstep(.18,.57,fwidth(footprint)));
+      float occlusion=.42*(1.-smoothstep(radius-.02,radius+.072,footprint))+.29*(1.-smoothstep(radius,radius+.24,footprint));
+      diffuseColor.rgb*=1.-baseFade*occlusion;`:''}`)
       .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,.32,damp);`)
   }
@@ -3984,7 +4134,7 @@ function promenadeStrip(paving,from,to,station,next){
 }
 
 function yasWalk(scene,land,path,block,settings){
-  const positions=[],indices=[],colors=[],paint=new T.Color(),paving=[],fixtures=[],strips=[]
+  const positions=[],indices=[],colors=[],paint=new T.Color(),paving=[],fixtures=[],strips=[],lamps=[],services=[]
   const first=Math.round(yasStart/path.step),last=Math.round(yasEnd/path.step),water=land.shoreline
   const tiles=[0xada08c,0xbeb599,0xddd1b8,0xdac8ab,0xd5cabc,0xc4bbb4,0x859599,0x404f56]
   let previous,distance=0
@@ -4026,15 +4176,13 @@ function yasWalk(scene,land,path,block,settings){
       fixture(37.32,deck+.24,.39,.48,.45,0x35464e)
       fixture(37.32,deck+.51,.56,.13,.57,0xbebcb1)
     }
-    if(index%7===0){
+    if(index%7===0&&settings.quality>.8)lamps.push([...coordinates(19.3,up-.293),-point.yaw])
+    else if(index%7===0){
       fixture(19.3,up+2.04,.14,4.79,.15,0x838988)
       fixture(19.3,up+4.52,1.33,.15,.47,0xd5d3c3)
       fixture(19.3,up+4.41,1.29,.13,.43,0x445361)
     }
-    if(settings.quality>0.8&&index%4===2){
-      fixture(32.76,deck+.61,.42,1.22,.59,0xded7c7)
-      fixture(32.76,deck+.88,.45,.23,.62,0x116374)
-    }
+    if(settings.quality>0.8&&(index-first)%4===1&&index<last)services.push([...coordinates(32.76,deck),-point.yaw])
     if(index<last){
       const next=path.get(index+1),nextUp=next.y-next.bank*((next.width??path.track.width)+5.52)
       const from=coordinates(22.28,up+.76),to=[next.x+next.rx*22.28,nextUp+.76,next.z+next.rz*22.28]
@@ -4048,8 +4196,9 @@ function yasWalk(scene,land,path,block,settings){
   wall.setIndex(indices);wall.computeVertexNormals()
   wall.userData.capSize=10
   wall.userData.strips=strips
-  marinaMasonry(scene,land,wall,settings,paving,fixtures).receiveShadow=true
+  marinaMasonry(scene,land,wall,settings,paving,fixtures,lamps,services).receiveShadow=true
   quayFittings(scene,fixtures,settings)
+  yasServices(scene,lamps,services,settings)
 }
 
 function yasSlips(land,block,settings){
@@ -5118,27 +5267,146 @@ function bakuQuay(land,block,settings){
   crescentHotel(land,block,settings)
 }
 
+function flyerFootbridge(scene,anchor,settings,block){
+  const east=anchor.x+anchor.rx*38,south=anchor.z+anchor.rz*38
+  const center=anchor.y-.64
+  if(settings.quality<=.8){
+    block(east,center,south,13.4,.45,8.14,0xcac6b8,-anchor.yaw)
+    return
+  }
+  const shape=new T.BoxGeometry(13.4,.45,8.14)
+  const {position,uv,normal}=shape.attributes
+  for(let index=0;index<position.count;index++){
+    const across=normal.getX(index)?position.getZ(index):position.getX(index)
+    const along=normal.getY(index)?position.getZ(index):position.getY(index)
+    uv.setXY(index,across,along)
+  }
+  const material=new T.MeshStandardMaterial({color:0xcac6b8,bumpMap:quayAggregate(),bumpScale:.044,roughness:settings.wet?.38:.78})
+  material.customProgramCacheKey=()=>'flyer-footbridge'
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec3 bridgePoint;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+      bridgePoint=position;`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      varying vec3 bridgePoint;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 deck=bridgePoint.xz;
+      vec2 slabs=deck/vec2(.81,.54);
+      vec2 span=max(fwidth(slabs),vec2(.0001));
+      vec2 gap=abs(fract(slabs+.5)-.5);
+      vec2 mortar=(1.-smoothstep(vec2(.004),vec2(.013)+span*.55,gap))*(1.-smoothstep(.06,.24,span));
+      float drain=abs(abs(deck.y)-3.61);
+      float grate=1.-smoothstep(.088,.096+fwidth(drain),drain);
+      float slot=abs(fract(deck.x/.054)-.5);
+      float slots=(1.-smoothstep(.16,.23,slot))*(1.-smoothstep(.012,.052,fwidth(deck.x)));
+      float joint=min(abs(deck.x+5.52),abs(deck.x-2.01));
+      float seal=1.-smoothstep(.025,.047+fwidth(deck.x),joint);
+      float grain=texture2D(bumpMap,vBumpMapUv).r-.5;
+      float rail=abs(abs(deck.y)-3.92);
+      float foot=length(vec2(rail,abs(fract(deck.x/1.62+.5)-.5)*1.62));
+      float panel=.08*(fract(dot(floor(slabs),vec2(.272,.641)))-.5);
+      float facing=smoothstep(.216,.224,bridgePoint.y);
+      float tone=1.+.48*grain+panel-.47*max(mortar.x,mortar.y);
+      tone*=1.-.61*seal-.16*(1.-smoothstep(.06,.21,joint));
+      tone*=1.-grate*(.48+.42*slots);
+      tone*=1.-.53*(1.-smoothstep(.05,.23,foot));
+      float edge=.67+.45*grain-.25*(1.-smoothstep(.02,.05,abs(bridgePoint.y-.11)));
+      diffuseColor.rgb*=mix(edge,tone,facing);`)
+  }
+  const deck=new T.Mesh(shape,material)
+  deck.name='flyer-footbridge';deck.receiveShadow=true
+  deck.position.set(east,center,south);deck.rotation.y=-anchor.yaw
+  scene.add(deck)
+  for(const sign of [-1,1])for(let post=-4;post<=4;post++){
+    const offset=post*1.62,along=sign*3.92
+    const height=offset>2.1?anchor.y-.39:anchor.y-.405
+    block(east+offset*anchor.rx-along*anchor.rz,height,south+offset*anchor.rz+along*anchor.rx,.191,.036,.195,0x485b63,-anchor.yaw)
+  }
+}
+
+function flyerPromenade(scene,paving,anchor,settings,block){
+  const {x:east,y:middle,z:south}=paving.position,level=middle+.14
+  const interval=Math.PI/16,entry=Math.atan2(-anchor.rx,-anchor.rz)
+  const lamps=[],markers=[]
+  for(let index=0;index<32;index++){
+    const phase=entry+(index+.5)*interval
+    const across=east+Math.sin(phase)*50.6,depth=south+Math.cos(phase)*50.6
+    if(settings.quality>.8){
+      const batch=index%2?markers:lamps
+      batch.push([across,level,depth,phase])
+    }else{
+      block(across,level+.45,depth,.77,.91,.76,0x647b69,phase)
+      if(index%2)continue
+      block(across,level+2.68,depth,.16,5.26,.16,0x728080,phase)
+      block(across,level+5.41,depth,.66,.39,.67,0xdce1df,phase)
+    }
+  }
+  if(!lamps.length)return
+  const finish=quayLighting(settings),fine=settings.quality>=2
+  const frame=0x456565,steel=0x8e9da0,seal=0x273b42,light=0xfffaeb
+  const foot=[[-.02,.37,seal],[.064,.37,seal],[.099,.342,steel],[.11,.335,frame],[.695,.309,frame],
+    [.735,.322,steel],[.752,.322,seal],[.766,.305,light],[.838,.305,light],[.849,.324,seal],[.887,.324,steel]]
+  const tall=quayProfiles(),low=quayProfiles()
+  low.turn([...foot,[.924,.259,frame],[.932,0,frame]],fine?20:12)
+  tall.turn([...foot,[.919,.177,frame],[1.13,.098,steel],[5.074,.061,steel],[5.14,.161,frame],
+    [5.193,.262,seal],[5.21,.273,steel],[5.232,.244,light],[5.469,.298,light],[5.483,.342,seal],
+    [5.527,.342,frame],[5.615,.196,steel],[5.638,0,frame]],fine?20:12)
+  const plain=tall.indices.length
+  if(fine)for(let post=0;post<8;post++){
+    const phase=post*Math.PI/4
+    tall.turn([[5.194,.016,frame],[5.483,.016,frame]],6,Math.cos(phase)*.285,Math.sin(phase)*.285)
+  }
+  tall.place(scene,'flyer-promenade-lights',lamps,finish,walkwayLampRange(settings),plain)
+  low.place(scene,'flyer-promenade-markers',markers,finish,fittingRange(settings))
+  const material=paving.material
+  material.bumpMap=quayAggregate();material.bumpScale=.034
+  const {uv,position}=paving.geometry.attributes
+  for(let index=0;index<uv.count;index++)uv.setXY(index,position.getX(index),position.getZ(index))
+  material.customProgramCacheKey=()=>`flyer-promenade-${!!settings.wet}`
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.entryAngle={value:entry}
+    shader.uniforms.lightReach={value:new T.Vector2(walkwayLampRange(settings),fittingRange(settings))}
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform float entryAngle;
+      uniform vec2 lightReach;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 site=vBumpMapUv;
+      float radius=length(site);
+      float station=(atan(site.x,site.y)-entryAngle)*(16./PI);
+      vec2 tile=vec2(station*10.,(radius-50.6)/.62);
+      vec2 span=max(fwidth(tile),vec2(.0001));
+      tile.x+=.5*mod(floor(tile.y),2.);
+      vec2 line=abs(fract(tile+.5)-.5);
+      vec2 joint=(1.-smoothstep(vec2(.003),vec2(.013)+span*.64,line))*(1.-smoothstep(.05,.21,span));
+      float shelf=smoothstep(19.,22.,radius);
+      float stripe=1.-smoothstep(.089,.122+fwidth(radius),abs(radius-49.68));
+      float grain=texture2D(bumpMap,site).r-.5;
+      float tint=fract(dot(floor(tile),vec2(.3125,.663)))-.5;
+      diffuseColor.rgb*=1.+grain*.53+shelf*(.126*tint-.43*max(joint.x,joint.y)-.35*stripe);
+      float distanceToBase=length(vec2(radius-50.6,(fract(station)-.5)*9.935));
+      float reach=mix(lightReach.x,lightReach.y,mod(floor(station),2.));
+      float fade=1.-smoothstep(reach-32.,reach-4.,length(vViewPosition));
+      diffuseColor.rgb*=1.-.63*fade*(1.-smoothstep(.34,.66,distanceToBase));`)
+  }
+}
+
 function bayWalk(scene,land,path,block,settings){
   const positions=[],colors=[],indices=[],tone=new T.Color(),fixtures=[],strips=[]
   const anchor=path.get(Math.round(4475/path.step)),flyerEast=anchor.x+anchor.rx*92,flyerSouth=anchor.z+anchor.rz*92
   const plazaLevel=anchor.y-0.4,foundation=plazaLevel-land.shoreline+2
-  const plaza=new T.Mesh(new T.CylinderGeometry(52,53,foundation,72),new T.MeshLambertMaterial({color:0x919791}))
-  plaza.position.set(flyerEast,plazaLevel-foundation/2-0.27,flyerSouth);scene.add(plaza)
-  const paving=new T.Mesh(new T.CylinderGeometry(51.85,52,0.28,72),new T.MeshLambertMaterial({color:0xd8d5c8}))
-  paving.position.set(flyerEast,plazaLevel-0.14,flyerSouth);scene.add(paving)
-  block(anchor.x+anchor.rx*38,plazaLevel-0.24,anchor.z+anchor.rz*38,13.4,0.45,8.14,0xcac6b8,-anchor.yaw)
-  for(let lamp=0;lamp<32;lamp++){
-    const phase=lamp*Math.PI/16
-    const across=flyerEast+Math.sin(phase)*50.6,depth=flyerSouth+Math.cos(phase)*50.6
-    block(across,plazaLevel+0.46,depth,0.77,0.91,0.76,0x647b69,phase)
-    if(lamp%2)continue
-    block(across,plazaLevel+2.68,depth,0.16,5.26,0.16,0x728080,phase)
-    block(across,plazaLevel+5.41,depth,0.66,0.39,0.67,0xdce1df,phase)
+  if(settings.quality<=.8){
+    const plaza=new T.Mesh(new T.CylinderGeometry(52,53,foundation,72),new T.MeshLambertMaterial({color:0x919791}))
+    plaza.position.set(flyerEast,plazaLevel-foundation/2-.27,flyerSouth);scene.add(plaza)
   }
+  const finish=settings.quality>.8?new T.MeshStandardMaterial({color:0xd8d5c8,roughness:settings.wet?.39:.82}):new T.MeshLambertMaterial({color:0xd8d5c8})
+  const paving=new T.Mesh(new T.CylinderGeometry(51.85,52,.28,settings.quality>=2?192:72),finish)
+  paving.name='flyer-promenade';paving.receiveShadow=true
+  paving.position.set(flyerEast,plazaLevel-0.14,flyerSouth);scene.add(paving)
+  flyerFootbridge(scene,anchor,settings,block)
+  flyerPromenade(scene,paving,anchor,settings,block)
   const section=[[26.94,-0.45],[31.54,-0.52,0xb9b9ae],[31.54,-0.42,0x959994],[32.24,-0.42,0xe8e4d6],
     [32.24,-0.82,0xbac0bf],[marinaWall,-0.82,0x535e63],[marinaWall,null,0x7c8383],[marinaWall,null,0x485d61]]
-  const firstSample=Math.round(marinaStart/path.step),lastSample=Math.round(marinaEnd/path.step),pavement=[]
+  const firstSample=Math.round(marinaStart/path.step),pavement=[]
   for(const sign of [-1,1]){
+    const lastSample=Math.round((sign>0?flyerEnd:marinaEnd)/path.step)
     let previous,distance=0
     for(let index=firstSample;index<=lastSample;index++){
       const sample=path.get(index),station=index*path.step
@@ -5170,17 +5438,44 @@ function bayWalk(scene,land,path,block,settings){
         indices.push(first,first+1,first+2,first,first+2,first+3)
       }
       previous=frame
-      if(index%3===0&&settings.quality>.8)fixtures.push([...frame[3],-sample.yaw+(sign<0?Math.PI:0)])
-      else if(index%3===0){
-        const [across,up,depth]=frame[3]
-        block(across,up-0.91,depth,0.28,1.47,0.55,0x354549,-sample.yaw)
+      if(index%3===0&&station<=marinaEnd+2){
+        const [east,level,south]=frame[3]
+        const fromBridge=(east-anchor.x)*anchor.rz-(south-anchor.z)*anchor.rx
+        const offset=(east-anchor.x)*anchor.rx+(south-anchor.z)*anchor.rz
+        const move=sign>0&&Math.abs(fromBridge)<4.5&&Math.abs(offset-38)<7.4
+        const site=move?path.get(index+(fromBridge<0?-1:1)):sample
+        const across=move?site.x+site.rx*section[3][0]:east,depth=move?site.z+site.rz*section[3][0]:south
+        const up=move?site.y+section[3][1]:level
+        if(settings.quality>.8)fixtures.push([across,up,depth,-site.yaw+(sign<0?Math.PI:0)])
+        else block(across,up-.91,depth,.28,1.47,.55,0x354549,-site.yaw)
       }
+    }
+  }
+  const plazaStart=positions.length/3
+  if(settings.quality>.8){
+    const segments=settings.quality>=2?192:72
+    const length=Math.hypot(foundation,1)
+    tone.setHex(0x919791)
+    for(let segment=0;segment<segments;segment++){
+      const start=positions.length/3
+      for(const index of [segment,segment+1]){
+        const phase=index*2*Math.PI/segments,across=Math.sin(phase),along=Math.cos(phase)
+        const station=index*274*1.2/segments
+        for(const lower of [0,1]){
+          const radius=52+lower
+          positions.push(flyerEast+across*radius,plazaLevel-.27-lower*foundation,flyerSouth+along*radius)
+          colors.push(tone.r,tone.g,tone.b)
+          pavement.push(station,lower*length)
+        }
+      }
+      indices.push(start,start+1,start+2,start+2,start+1,start+3)
     }
   }
   const wall=new T.BufferGeometry()
   wall.setAttribute('position',new T.Float32BufferAttribute(positions,3));wall.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   wall.setIndex(indices);wall.computeVertexNormals()
   wall.userData.capSize=4
+  wall.userData.plazaStart=plazaStart
   wall.userData.strips=strips
   marinaMasonry(scene,land,wall,settings,pavement,fixtures)
   quayFittings(scene,fixtures,settings)
@@ -5300,33 +5595,108 @@ function bayPavilions(scene,block,settings){
   scene.add(new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,roughness:0.17,metalness:0.46,side:T.DoubleSide})))
 }
 
+const helixLength=285
 export function helixRoute(path){
   const anchor=path.get(Math.round(4440/path.step))
   const east=anchor.x+anchor.rx*30.67,south=anchor.z+anchor.rz*30.67
   const endEast=-376,endSouth=567,across=endEast-east,along=endSouth-south
-  const chord=Math.hypot(across,along),bend=Math.sqrt(Math.max(0,(280-chord)*4*chord))/Math.PI
-  return new T.CubicBezierCurve3(new T.Vector3(east,anchor.y-.43,south),
-    new T.Vector3(east+across/3+along/chord*bend*1.33,5.61,south+along/3-across/chord*bend*1.33),
-    new T.Vector3(east+2*across/3+along/chord*bend*1.33,5.61,south+2*along/3-across/chord*bend*1.33),
+  const chord=Math.hypot(across,along)
+  const curve=new T.CubicBezierCurve3(new T.Vector3(east,anchor.y-.43,south),
+    new T.Vector3(),new T.Vector3(),
     new T.Vector3(endEast,-.071,endSouth))
+  let bend=Math.sqrt(Math.max(0,(helixLength-chord)*2*chord/3))
+  for(let pass=0;pass<4;pass++){
+    curve.v1.set(east+across/3+along/chord*bend,5.61,south+along/3-across/chord*bend)
+    curve.v2.set(east+2*across/3+along/chord*bend,5.61,south+2*along/3-across/chord*bend)
+    curve.updateArcLengths()
+    bend*=Math.sqrt((helixLength-chord)/(curve.getLength()-chord))
+  }
+  return curve
+}
+
+export const helixPierRatios=[45,110,175,240].map(station=>station/helixLength)
+
+function helixPiers(scene,land,settings,sites){
+  const contact=harborContact(scene,land,settings,'helix-pier-contact')
+  const segments=settings.quality>=2?40:24
+  const profile=[[1.29,0],[1.29,.83],[1.315,.837],[1.315,.879],[1.29,.885],[1.29,.912],
+    [1.43,.951],[1.45,.957],[1.45,.986],[1.4,1],[0,1]]
+  const shape=new T.LatheGeometry(profile.map(([radius,rise])=>new T.Vector2(radius,rise)),segments)
+  const finish=new T.MeshStandardMaterial({color:0xa5a6a0,roughness:settings.wet?.52:.87,bumpMap:quayAggregate(),bumpScale:.056})
+  finish.customProgramCacheKey=()=>`helix-piers-${!!settings.wet}`
+  finish.onBeforeCompile=shader=>{
+    shader.uniforms.waveTime=contact.timer
+    shader.uniforms.basinLevel={value:land.shoreline}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      varying vec4 pierSite;`).replace('#include <uv_vertex>',`#include <uv_vertex>
+      vec3 point=(instanceMatrix*vec4(position,1.)).xyz;
+      pierSite=vec4(point,position.y);
+      vBumpMapUv=vec2(uv.x*8.,point.y);`)
+    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+      uniform float waveTime;
+      uniform float basinLevel;
+      varying vec4 pierSite;`).replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 samplePos=pierSite.xz;
+      ${reflectionRipples}
+      float swell=sin(crest+.62*wave)*(1.-smoothstep(1.2,4.7,fwidth(crest)));
+      ${promenadeWash('bumpMap')}
+      vec2 slab=vBumpMapUv*vec2(1.,.83);
+      vec2 edge=abs(fract(slab+.5)-.5);
+      vec2 width=max(fwidth(slab),vec2(.0001));
+      vec2 joint=(1.-smoothstep(vec2(.003),.014+.41*width,edge))*(1.-smoothstep(.018,.12,width));
+      float grain=texture2D(bumpMap,vBumpMapUv).r-.5;
+      float drain=texture2D(bumpMap,vBumpMapUv*vec2(.42,.056)).r-.5;
+      float height=pierSite.y-basinLevel;
+      float tide=height-.034*wave-.066*swell;
+      float damp=1.-smoothstep(.04,.52,tide+.09*grain+.23*drain);
+      float lace=1.-smoothstep(.011,.048+fwidth(tide),abs(tide-.067*foamPatch-.054));
+      float seam=max(joint.x,joint.y);
+      float collar=smoothstep(.815,.837,pierSite.w)*(1.-smoothstep(.88,.903,pierSite.w));
+      diffuseColor.rgb*=1.+.55*grain+.41*drain-.38*seam-.42*collar;
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.32,.51,.42),damp);
+      diffuseColor.rgb+=vec3(.38,.44,.43)*lace*breakup*(1.-smoothstep(.05,.21,fwidth(height)));`)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,.29,damp);`)
+  }
+  const columns=new T.InstancedMesh(shape,finish,sites.length),pose=new T.Matrix4()
+  columns.name='helix-piers';columns.receiveShadow=true
+  sites.forEach(([foot,top],index)=>{
+    columns.setMatrixAt(index,pose.makeScale(1,top.y-foot.y,1).setPosition(foot))
+    const ring=[]
+    for(let slice=0;slice<segments;slice++){
+      const phase=slice*2*Math.PI/segments,across=Math.sin(phase),along=Math.cos(phase)
+      ring.push([foot.x+across*1.286,foot.z+along*1.286,across*.94,along*.94])
+    }
+    contact.strip(ring,245,true)
+  })
+  scene.add(columns);contact.draw()
 }
 
 function helixBridge(scene,land,path,settings){
   const detailed=settings.quality>.8,curve=helixRoute(path)
-  const members=[],matrix=new T.Object3D(),up=new T.Vector3(0,1,0),delta=new T.Vector3()
+  const members=[],piers=[],matrix=new T.Object3D(),up=new T.Vector3(0,1,0),delta=new T.Vector3()
   const positions=[],colors=[],indices=[],paint=new T.Color(),circle=Math.PI*2
+  const deckCoords=[]
   function rod(start,end,radius,tint){
     delta.subVectors(end,start)
-    matrix.position.lerpVectors(start,end,.5);matrix.scale.set(radius,delta.length+.036,radius)
+    matrix.position.lerpVectors(start,end,.5);matrix.scale.set(radius,delta.length()+.036,radius)
     matrix.quaternion.setFromUnitVectors(up,delta.normalize());matrix.updateMatrix()
     members.push([matrix.matrix.clone(),tint])
   }
-  function face(first,second,third,fourth,tint){
+  function face(first,second,third,fourth,tint,band=0,station=0,side=1,coords){
     const base=positions.length/3;paint.setHex(tint)
     for(const vertex of [first,second,third,fourth]){
       vertex.toArray(positions,positions.length);paint.toArray(colors,colors.length)
     }
     indices.push(base,base+1,base+2,base+2,base+1,base+3)
+    if(detailed&&coords){
+      for(const [across,along] of coords)deckCoords.push(across,along,band)
+      return
+    }
+    if(detailed){
+      const left=band===1?-3.03:0,right=band===1?3.03:band===2?2.7*side:.93
+      for(const distance of [station-step,station])for(const offset of [left,right])deckCoords.push(offset,distance,band)
+    }
   }
   function frame(station){
     const ratio=station/280,point=curve.getPointAt(ratio),direction=curve.getTangentAt(ratio)
@@ -5338,11 +5708,12 @@ function helixBridge(scene,land,path,settings){
   let previous=frame(0)
   for(let index=1;index<=count;index++){
     const station=index*step,current=frame(station),start=previous.offset,end=current.offset
-    face(start(-3.03,0),start(3.03,0),end(-3.03,0),end(3.03,0),station%12<6?0xbebdb2:0xc6c6bf)
-    const phase=station*circle/56,lastPhase=(station-step)*circle/56
+    face(start(-3.03,0),start(3.03,0),end(-3.03,0),end(3.03,0),station%12<6?0xbebdb2:0xc6c6bf,1,station)
+    face(start(-3.03,-.61),start(3.03,-.61),end(-3.03,-.61),end(3.03,-.61),0x505d63)
+    const phase=station*circle/56+Math.PI/2,lastPhase=(station-step)*circle/56+Math.PI/2
     for(const side of [-1,1]){
       const base=side===1?0:Math.PI
-      rod(previous.rim(lastPhase+base),current.rim(phase+base),.235,0xd7dcdf)
+      rod(previous.rim(lastPhase+base),current.rim(phase+base),.1365,0xd7dcdf)
       rod(previous.rim(lastPhase+base+.29),current.rim(phase+base+.29),.126,0x92a1a5)
       if(station%4===0)rod(current.rim(phase+base),current.rim(phase+base+.29),.091,0xa4aeb5)
       face(start(3.03*side,0),start(3.03*side,-.61),end(3.03*side,0),end(3.03*side,-.61),0x6e7d82)
@@ -5350,43 +5721,151 @@ function helixBridge(scene,land,path,settings){
       if(!opening){
         rod(start(2.91*side,1.21),end(2.91*side,1.21),.073,0xcdd7db)
         if(station%2===0)rod(end(2.91*side,0),end(2.91*side,1.21),.05,0x758489)
-        if(detailed)face(start(2.91*side,.17),start(2.91*side,1.1),end(2.91*side,.17),end(2.91*side,1.1),0x547584)
+        if(detailed)face(start(2.91*side,.17),start(2.91*side,1.1),end(2.91*side,.17),end(2.91*side,1.1),0x7597a0,3,station)
       }
       if(station%56>=10&&station%56<=44){
-        face(start(0,5.5),start(2.7*side,4.62),end(0,5.5),end(2.7*side,4.62),station%4===0?0xb5c4c9:0x7797a3)
+        face(start(0,5.5),start(2.7*side,4.62),end(0,5.5),end(2.7*side,4.62),station%4===0?0xb5c4c9:0x7797a3,2,station,side)
+        rod(start(2.7*side,4.62),end(2.7*side,4.62),.051,0xb6c5ca)
+        if(station%4===0)rod(end(0,5.5),end(2.7*side,4.62),.064,0xc5ced1)
       }
     }
     if(station%8===0){
       const sides=detailed?22:14
-      for(let edge=0;edge<sides;edge++)rod(current.rim(edge*circle/sides),current.rim((edge+1)*circle/sides),.109,0xbac5ce)
-      rod(end(-4.12,-.48),end(4.12,-.48),.17,0x748286)
-    }
-    if(station%56===0&&station<280){
-      const foot=end(0,land.shoreline-current.point.y-1)
-      const junction=end(0,-2.6)
-      rod(foot,junction,1.29,0x929997)
-      for(const side of [-1,1])rod(junction,end(side*3,-.42),.52,0x9ea8aa)
+      const gap=station%56-28
+      const ring=station<224&&Math.abs(gap)===4?frame(station+Math.sign(gap)*2):current
+      for(let edge=0;edge<sides;edge++)rod(ring.rim(edge*circle/sides),ring.rim((edge+1)*circle/sides),.109,0xbac5ce)
+      rod(ring.offset(-4.12,-.48),ring.offset(4.12,-.48),.17,0x748286)
+      if(station%56>=10&&station%56<=44)for(const side of [-1,1]){
+        rod(ring.offset(2.7*side,4.62),ring.rim(side===1?Math.PI/4:3*Math.PI/4),.071,0x99afb7)
+      }
     }
     previous=current
   }
+  for(const ratio of helixPierRatios){
+    const {offset,point}=frame(ratio*280)
+    const foot=offset(0,land.shoreline-point.y-1),junction=offset(0,-2.6)
+    if(detailed)piers.push([foot,junction])
+    else rod(foot,junction,1.29,0x929997)
+    for(const side of [-1,1])rod(junction,offset(side*3,-.42),.52,0x9ea8aa)
+  }
+  if(detailed)helixPiers(scene,land,settings,piers)
   for(const station of [28,84,140,196]){
     const {offset}=frame(station)
     const rim=(angle,height)=>frame(station+4.3*Math.cos(angle)).offset(2.96+7.6*Math.sin(angle),height)
-    const toe=angle=>frame(station+4.3*Math.cos(angle)).offset(2.94,-.026)
+    const toe=(angle,height)=>frame(station+4.3*Math.cos(angle)).offset(2.94,height)
+    const tile=(angle,outer)=>[outer?2.96+7.6*Math.sin(angle):2.94,station+4.3*Math.cos(angle)]
+    for(const side of [-1,1]){
+      const neck=frame(station+4*side).offset
+      rod(neck(2.91,1.21),rim(side===1?0:Math.PI,1.21),.073,0xcdd7db)
+    }
     for(let edge=0;edge<24;edge++){
       const angle=edge*Math.PI/24,next=(edge+1)*Math.PI/24
-      face(toe(angle),rim(angle,0),toe(next),rim(next,0),0xb1af9f)
+      face(toe(angle,-.014),rim(angle,0),toe(next,-.014),rim(next,0),0xb9b7ae,1,0,1,
+        [tile(angle,false),tile(angle,true),tile(next,false),tile(next,true)])
+      face(toe(angle,-.52),rim(angle,-.52),toe(next,-.52),rim(next,-.52),0x475d62)
       face(rim(angle,0),rim(next,0),rim(angle,-.52),rim(next,-.52),0x72838b)
       rod(rim(angle,1.21),rim(next,1.21),.084,0xbbcace)
-      if(edge%2===0)rod(rim(angle,0),rim(angle,1.21),.083,0x8b9ea4)
-      if(edge%6===3)rod(offset(1.86,-1.42),rim(angle,-.48),.128,0xa4b5b8)
+      if(detailed){
+        face(rim(angle,.17),rim(angle,1.1),rim(next,.17),rim(next,1.1),0x7597a0,3,0,1,
+          [[0,edge],[.93,edge],[0,edge+1],[.93,edge+1]])
+        rod(rim(angle,.13),rim(next,.13),.042,0x70868b)
+      }
+      if(edge%2===0){
+        rod(rim(angle,0),rim(angle,1.21),.083,0x8b9ea4)
+        if(detailed)rod(rim(angle,-.014),rim(angle,.082),.119,0x4e6268)
+      }
+      if(edge%6===3){
+        rod(offset(1.86,-1.42),rim(angle,-.48),.128,0xa4b5b8)
+        if(detailed)rod(offset(1.86,-.56),rim(angle,-.58),.089,0x64717b)
+      }
     }
+    rod(offset(1.86,-.54),offset(1.86,-1.42),.143,0x829298)
+    for(const side of [-1,1])rod(offset(1.86,-1.42),offset(side*2.64,-.53),.094,0x647782)
+    rod(rim(Math.PI,0),rim(Math.PI,1.21),.083,0x8b9ea4)
   }
   const deck=new T.BufferGeometry()
   deck.setAttribute('position',new T.Float32BufferAttribute(positions,3));deck.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   deck.setIndex(indices);deck.computeVertexNormals()
-  scene.add(new T.Mesh(deck,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})))
-  const tubes=new T.InstancedMesh(new T.CylinderGeometry(1,1,1,detailed?8:5),new T.MeshStandardMaterial({roughness:.38,metalness:.49}),members.length)
+  const damp=detailed&&settings.wet
+  const finish=damp?new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.68}):new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
+  if(detailed){
+    deck.setAttribute('helixSite',new T.Float32BufferAttribute(deckCoords,3))
+    const wind=new T.Vector2(rainfallWind.east,rainfallWind.south)
+    if(damp){
+      const travel=new Float32Array(deckCoords.length),directions=new Map()
+      for(let index=0;index<deckCoords.length;index+=3){
+        if(deckCoords[index+2]!==1)continue
+        const station=deckCoords[index+1]
+        if(!directions.has(station))directions.set(station,curve.getTangentAt(station/280))
+        directions.get(station).toArray(travel,index)
+      }
+      deck.setAttribute('helixDirection',new T.BufferAttribute(travel,3))
+      finish.onBeforeRender=()=>wind.set(rainfallWind.east,rainfallWind.south)
+    }
+    finish.customProgramCacheKey=()=>`helix-surface-${!!settings.wet}`
+    finish.onBeforeCompile=shader=>{
+      shader.uniforms.granite={value:quayAggregate()}
+      if(damp)shader.uniforms.helixWind={value:wind}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute vec3 helixSite;
+        ${damp?'attribute vec3 helixDirection; varying vec2 deckWind; uniform vec2 helixWind;':''}
+        varying vec3 panelSite;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        ${damp?`vec2 axis=helixDirection.xz/max(.01,dot(helixDirection.xz,helixDirection.xz));
+        float along=dot(axis,helixWind);
+        deckWind=vec2(dot(axis.yx*vec2(1.,-1.),helixWind),along*280./285.)/max(1.,7.655+helixDirection.y*along);`:''}
+        panelSite=helixSite;`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        uniform sampler2D granite;
+        ${damp?'varying vec2 deckWind;':''}
+        varying vec3 panelSite;`).replace('#include <color_fragment>',`#include <color_fragment>
+        ${damp?'float deckFilm=0.;':''}
+        vec2 lane=panelSite.xy;
+        vec2 span=max(fwidth(lane),vec2(.0001));
+        if(panelSite.z>.5&&panelSite.z<1.5){
+          vec2 slab=lane*vec2(1.65,1.);
+          slab.y+=.5*mod(floor(slab.x),2.);
+          vec2 seam=abs(fract(slab+.5)-.5);
+          vec2 joint=(1.-smoothstep(vec2(.002),.012+span*.52,seam))*(1.-smoothstep(.029,.17,span));
+          float drain=1.-smoothstep(.036,.057+span.x,abs(abs(lane.x)-2.69));
+          float slot=.5+.5*cos(lane.y*164.)*(1.-smoothstep(.01,.04,span.y));
+          float foot=length(vec2(abs(lane.x)-2.91,mod(lane.y+1.,2.)-1.));
+          float rail=1.-smoothstep(.03,.18,foot);
+          float shadow=1.-smoothstep(.09,.47,abs(abs(lane.x)-2.91));
+          float grain=texture2D(granite,lane).r-.5;
+          float stone=fract(dot(floor(slab),vec2(.37,.78)))-.5;
+          diffuseColor.rgb*=1.+.4*grain+.08*stone-.43*max(joint.x,joint.y)-.41*rail-.18*shadow;
+          diffuseColor.rgb*=1.-drain*(.45+.33*slot);
+          ${damp?`float pitch=.88/2.7;
+          float flank=sign(lane.x-5.5*deckWind.x)*pitch;
+          float roofHeight=clamp((5.5-flank*lane.x)/max(.01,1.-flank*deckWind.x),4.62,5.5);
+          vec2 roofHit=lane-roofHeight*deckWind;
+          float endGap=abs(mod(roofHit.y+1.5,56.)-28.)-17.5;
+          float sideGap=abs(roofHit.x)-2.7;
+          float fringe=.24+min(.75,max(span.x,span.y));
+          float exposure=.26+.74*smoothstep(-fringe,fringe,max(sideGap,endGap)+.13*grain);
+          float drips=(1.-smoothstep(.035,.22+span.x,abs(sideGap)))*(1.-smoothstep(-.1,.1,endGap));
+          float pooled=.5+.5*cos(1.7*lane.x+.43*lane.y+grain);
+          deckFilm=clamp(exposure*(.61+.32*pooled)+.36*drips+.23*max(joint.x,joint.y)+.19*drain,0.,1.);
+          diffuseColor.rgb*=1.-.34*deckFilm;`:''}
+        }else if(panelSite.z>1.5){
+          float roof=1.-step(2.5,panelSite.z);
+          float pitch=mix(.039,.081,roof);
+          vec2 pattern=lane/pitch;
+          float clarity=1.-smoothstep(.18,.75,max(span.x,span.y)/pitch);
+          float mask=1.-smoothstep(.22,.34,length(fract(pattern)-.5));
+          float mesh=mix(.26,mask,clarity);
+          float border=1.-smoothstep(.025,.053+span.y,abs(mod(lane.y+1.,2.)-1.));
+          diffuseColor.rgb*=1.22-.6*mesh+.29*border;
+          if(mask>.65&&clarity>.64&&border<.5)discard;
+        }`)
+      if(damp)shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+        roughnessFactor=mix(roughnessFactor,.19,deckFilm);`)
+    }
+  }
+  const surface=new T.Mesh(deck,finish)
+  surface.name='helix-walkway';surface.receiveShadow=true;scene.add(surface)
+  const tubes=new T.InstancedMesh(new T.CylinderGeometry(1,1,1,detailed?8:5),new T.MeshStandardMaterial({roughness:settings.wet?.24:.38,metalness:.49}),members.length)
+  tubes.name='helix-truss';tubes.receiveShadow=true
   members.forEach(([transform,tint],index)=>{tubes.setMatrixAt(index,transform);tubes.setColorAt(index,paint.setHex(tint))})
   scene.add(tubes)
 }

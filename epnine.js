@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadInterior,liftingWing,honeycomb,marking,roadDuct,roadDiffuser,lampGlass,lampHousing,wrappedTail} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadInterior,liftingWing,honeycomb,marking,roadDuct,roadDiffuser,lampGlass,lampHousing,wrappedTail,ductedDoor} from './coachkit.js'
 
 const body=[
   [-2.382,0.874,0.456,0.512,0.07],[-2.267,0.951,0.507,0.589,0.078],[-2.012,1.043,0.542,0.73,0.085],
@@ -15,10 +15,17 @@ const canopy=[
 
 export function epnine(config){
   const {paint,black,glass,silver,white,red,low}=config
+  const cyan=steel(0x00dec5,0.32,0.214)
   const windowUV=(along,ratio)=>[mix(-0.288-0.793*ratio+0.061*ratio**6,0.219+0.613*ratio-0.089*ratio**7,along),mix(0.054,0.942-0.177*along**6,ratio)]
   const interior=roadInterior(config,windowUV,58,24)
+  const sideSlot=(along,up)=>{
+    const leading=.087+.389*up+.025*wave(up),trailing=.934+.043*up
+    const round=(2*along-1)**8*(2*up-1)**8
+    return [mix(leading,trailing,along)-.037*(2*along-1)*round,.253+.302*up+.168*along-.023*(2*up-1)*round]
+  }
+  const {doorPanel,intake:sideIntake}=ductedDoor(config,{opening:sideSlot,depth:.104,lip:.035,split:-.187,blades:9,vertical:true,finish:kit=>kit.carbon,scale:64})
   const rearFloor=across=>.162+.099*(1-ease((Math.abs(across)-.58)/.327))+.023*wave(Math.abs(across)*1.3)
-  const kit=coachkit(config,{body,floor:0.098,front:0.216,back:0.109,
+  const kit=coachkit(config,{body,floor:0.098,front:0.216,back:0.109,doorPanel,tailRoll:.019,sillTrim:cyan,
     rearFloor,
     ...interior,
     crease:(depth,ratio)=>-0.047*hump((ratio-0.473)*11)*hump((depth+1.542)/0.743)-0.055*hump((ratio-0.534)*9.28)*hump((depth-1.219)/0.768),
@@ -26,7 +33,7 @@ export function epnine(config){
     fascia:(end,level,ratio)=>end<0?0.038*hump(ratio*4.322)-0.086*hump((level-0.273)*7.42):-0.077*hump((level-0.405)*6.411)
   })
   const {inlet,grate,carbon,lens,grid,trim,border,cap,face,wall,cabin,mirror,nose,tail}=kit
-  const ruby=steel(0x650509,0.461,0.176),cyan=steel(0x00dec5,0.32,0.214)
+  const ruby=steel(0x650509,0.461,0.176)
   const screen=low?inlet:honeycomb(56)
   const clear=low?null:lampGlass(0xddecfa,.135),garnet=low?null:lampGlass(0xab1125,.173)
   const {roof,pillar,doorJoints}=cabin(canopy,[[-1.31,-1.196,black],[-1.196,-0.343,glass],[-0.343,0.519,carbon],[0.519,1.453,glass],[1.453,1.864,carbon]],depth=>0.244*hump((depth+1.115)*2.122)-0.109*hump((depth-1.347)*2.541),depth=>0.903-0.197*ease((depth-0.489)/0.967),0.062)
@@ -80,12 +87,16 @@ export function epnine(config){
     mirror(side,pillar(side,-0.671,0.879),[1.069*side,0.939,-0.598],0.914,carbon)
     const sill=depth=>0.193+0.397*ease((depth+0.555)/0.89)
     doorJoints(side,sill,[[-0.914,-0.794,-1.02,0.023],[0.315,0.374,windowUV(0.708,1)[0],0.009]])
-    const scoop=(along,ratio,push=0)=>wall(side,mix(-0.516+0.851*ratio,0.947+0.057*ratio,along),0.192+0.387*ratio+0.17*along,0.014+push)
-    grid(inlet,46,23,scoop);border(carbon,0.008,scoop,41,21)
-    if(!low)for(let slat=0;slat<9;slat++)trim(grate,0.005,ratio=>scoop(0.366+0.073*slat,ratio,0.009),17)
-    const spear=(along,ratio)=>scoop(along,0.617*along+0.201*ratio,0.028+0.067*wave(ratio))
-    grid(paint,44,13,spear);trim(carbon,0.014,along=>spear(along,0),38)
-    trim(cyan,0.006,along=>wall(side,-0.948+1.897*along,0.144+0.107*along**4,0.023),43)
+    const mouth=sideIntake(kit,side)
+    const spear=(along,chord,upper)=>{
+      const rise=.185+.376*along+.046*wave(along)+.094*chord
+      const point=mouth(along,rise,1-.142*chord)
+      point[0]+=side*wave(along)*(.067+.036*wave(chord))
+      point[1]+=upper*.012*wave(chord)**.63*wave(along)
+      return point
+    }
+    for(const upper of [-1,1])grid(upper>0?paint:carbon,52,12,(along,chord)=>spear(along,chord,upper)).name='epnine-splitter'
+    trim(carbon,.006,along=>spear(along,0,1),52)
     const port=(along,ratio,push=0)=>face(-1,side*mix(0.478+0.156*ratio,0.959,along),0.147+0.229*ratio+0.073*along,0.015+push)
     roadDuct(kit,screen,port,29,11,.022,.043,.047,carbon,grate)
     for(const offset of [0.31,0.623])trim(grate,0.012,along=>port(along,offset,0.022),19)

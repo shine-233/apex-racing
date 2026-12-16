@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,marking,honeycomb,blend,roadDuct,roofSpoiler,lampGlass,lampHousing,diffuserBlade,serviceCover} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,marking,honeycomb,blend,roadDuct,roofSpoiler,lampGlass,lampHousing,diffuserBlade,serviceCover,flankDuct} from './coachkit.js'
 
 const sedan=[
   [-2.396,0.834,0.791,0.778,0.086],[-2.331,0.891,0.814,0.844,0.09],[-2.062,0.936,0.839,0.894,0.069],
@@ -23,6 +23,51 @@ const wagonRoof=[
   [0.532,1.468,0.646],[1.012,1.461,0.641],[1.514,1.442,0.659],[1.923,1.416,0.665],[2.112,1.379,0.667],
   [2.287,1.184,0.703],[2.422,0.992,0.719]
 ]
+function avantRails(kit,roof,side,low){
+  const {grid,trim,carbon,grate}=kit
+  const rail=(along,across,up)=>{
+    const run=mix(-.054,1.929,along)
+    const crown=ease(along/.086)*ease((1-along)/.117)
+    const taper=.38+.62*crown
+    const width=.875+.011*wave(along)+(.046-.013*up)*across*taper
+    const height=mix(-.007,.003+crown*(.043+.003*(1-across**2)),up)
+    return roof(side,run,width,height)
+  }
+  for(const edge of [0,1]){
+    grid(carbon,76,8,(along,span)=>rail(along,span*2-1,edge)).name='avant-rail-deck'
+    grid(carbon,76,6,(along,up)=>rail(along,edge*2-1,up)).name='avant-rail-side'
+    grid(grate,8,6,(span,up)=>rail(edge,span*2-1,up)).name='avant-rail-cap'
+  }
+  if(low)return
+  trim(grate,.0018,along=>rail(along,.912,1),76)
+  trim(grate,.0025,along=>rail(along,1,.279),76)
+  for(const station of [.127,.818]){
+    const hatch=(along,span)=>{
+      const point=rail(station+.049*along,.891*(span*2-1),1)
+      point[1]+=.0018
+      return point
+    }
+    grid(grate,7,7,hatch)
+    kit.border(carbon,.001,hatch,7,7)
+  }
+}
+
+function m3Lip(kit,side){
+  const {grid,trim,carbon,grate,cap,tail}=kit
+  const blade=(along,chord,up)=>{
+    const taper=1-.67*along**8
+    const depth=tail-.121+chord*(.106-.037*along**7)
+    const lift=.003+.032*chord**1.46*taper+.004*wave(chord)
+    return cap(side,depth,.904*along,mix(lift-.011-.005*wave(chord),lift,up))
+  }
+  for(const edge of [0,1]){
+    grid(carbon,54,16,(along,chord)=>blade(along,chord,edge)).name='m3-lip-skin'
+    grid(carbon,54,5,(along,up)=>blade(along,edge,up)).name='m3-lip-edge'
+  }
+  grid(carbon,16,5,(chord,up)=>blade(1,chord,up)).name='m3-lip-tip'
+  trim(grate,.0021,along=>blade(along,1,1),54)
+}
+
 export function touring(config){
   const {paint,black,glass,silver,red,white,car}=config
   const wagon=car.id===45
@@ -94,7 +139,7 @@ export function touring(config){
     }
   }
   if(!config.low){
-    sportBadge(1,wagon?-0.571:0.583,0.658,0.02)
+    sportBadge(1,wagon?-.606:.607,.674,.02)
     const recess=(along,ratio)=>face(1,(2*along-1)*(0.411+0.069*ratio),0.483+0.192*ratio,0.006)
     border(grate,0.003,recess,46,14)
     trim(carbon,0.008,along=>recess(0.36+0.28*along,1),17)
@@ -112,7 +157,7 @@ export function touring(config){
     }
     trim(paint,0.016,along=>roof(side,mix(-0.897,wagon?2.018:1.838,along),0.99,0.004),65)
     trim(black,0.006,along=>roof(side,mix(-0.881,wagon?2.022:1.825,along),0.957,0.004),64)
-    if(wagon)trim(carbon,0.016,along=>roof(side,mix(-0.049,1.922,along),0.878,0.007+0.027*wave(along)**0.412),52)
+    if(wagon)avantRails(kit,roof,side,config.low)
     mirror(side,pillar(side,-0.602,0.922),[side*(wagon?1.022:1.006),wagon?1.077:1.027,-0.511],1.021,wagon?silver:carbon)
     doorJoints(side,0.226,[[-0.817,-0.817,-0.782],[0.344,0.344,wagon?0.351:0.326],[1.009,wagon?1.234:1.132,wagon?1.273:1.123,0.078]])
     for(const depth of [0.096,wagon?0.936:0.873]){
@@ -135,9 +180,13 @@ export function touring(config){
         oval(smoke,kidney(0.92,0.42,0.024),[0.018,0.018,0.009])
         if(side<0)sportBadge(-1,-0.204,0.628,0.048)
       }
-      const vent=(along,ratio)=>wall(side,-0.982+0.091*along+0.042*ratio,0.469+along*0.113+ratio*0.216,0.01)
-      grid(inlet,17,9,vent);border(carbon,0.007,vent,15,8)
-      trim(silver,0.007,along=>vent(along,0.743),13)
+      const vent=(along,ratio,push=0)=>wall(side,-.997+.108*along+.036*ratio,.474+along*.096+ratio*.226,.01+push)
+      const exit=flankDuct(kit,vent,18,27,.022,carbon,config.low)
+      for(const level of [.281,.453,.625,.797]){
+        const slat=(along,reach)=>exit(along,level+.045*reach,.087+.806*reach)
+        grid(grate,18,5,slat).name='m3-cowl-vane'
+        trim(level===.797?silver:carbon,.0027,along=>slat(along,1),18)
+      }
     }
     const head=(along,ratio,push=0)=>{
       const east=wagon?0.681+0.242*along+ratio*(0.108*along-0.066):0.412+0.482*along+0.071*ratio*along-0.022*wave(ratio)
@@ -237,8 +286,7 @@ export function touring(config){
       trim(black,0.004,along=>face(1,side*0.744,0.471+along*0.512,0.006),19)
     }else{
       for(const across of [0.481,0.658])outlet(face(1,side*across,0.227,0.091),0.067,0.067,smoke,null,.169)
-      const spoiler=(along,ratio)=>cap(side,tail-0.117+0.086*ratio,along*0.884,0.009+0.023*ratio)
-      grid(carbon,37,7,spoiler);border(carbon,0.009,spoiler,32,8)
+      m3Lip(kit,side)
     }
     const start=kit.arches[1].center+kit.arches[1].size+.033
     const underside=(along,across)=>{

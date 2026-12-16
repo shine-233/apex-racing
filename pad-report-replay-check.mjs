@@ -76,7 +76,7 @@ assert.doesNotMatch(badStats,/Private ID|接替|拒绝|超时/)
 console.log('Vibration advice distinguishes disabled output, driver failures and successful fallback without device data')
 
 const gripAdvice=lastCommand=>feedbackNotes({lastCommand})
-for(const type of ['trigger-rumble','dual-rumble'])for(const name of ['路肩','轮圈冲击','轮圈受损','轮胎失压','胎面磨平','后视镜擦碰','侧碰撞'])for(const left of [true,false]){
+for(const type of ['trigger-rumble','dual-rumble'])for(const name of ['路肩','草地','植草砖','砂石','缓冲区','轮圈冲击','轮圈受损','轮胎失压','胎面磨平','后视镜擦碰','侧碰撞'])for(const left of [true,false]){
   const source=(left?'左':'右')+name
   const sample={type,source,strongMagnitude:left?0.6:0.3,weakMagnitude:left?0.3:0.6}
   if(name==='后视镜擦碰'||name==='侧碰撞'){
@@ -525,19 +525,25 @@ for(const release of [0,null,1]){
 }
 console.log('Handbrake short pulls expire at 120 ms and cancel on missing data or shared throttle movement')
 
-for(const field of ['throttle','brake'])for(const analog of [true,false])for(const shared of [true,false]){
-  const label=`${field} / ${analog?'analog':'switch'} / ${shared?'shared':'separate'}`
+for(const field of ['throttle','brake'])for(const analog of [true,false])for(const route of ['shared','separate','split']){
+  const label=`${field} / ${analog?'analog':'switch'} / ${route}`
+  const shared=route==='shared'
   const pressure=[0,0.6,0.38,0,0],pull=[0,0,0,0.8,0]
   const values=shared?[0,0.6,0.38,-0.8,0]:pressure
   const hand=shared?values:pull.map(value=>-value)
-  const source=report([-35,-33,-32,-30,0],{[field]:'p3',hand:shared?'n3':'n4'},{[field]:pedal},
+  const source=report([-35,-33,-32,-30,0],{[field]:'p3',hand:route==='separate'?'n4':'n3'},{[field]:pedal},
     {[field]:values},{[field]:pressure})
+  if(route==='split'){
+    source.pedals={bindings:{[field]:'p3'},inputs:source.inputs,raw:source.trace.raw,output:source.trace.output}
+    source.bindings[field]='-';source.inputs={};source.trace.raw={};source.trace.output={}
+  }
   if(analog){
     source.inputs.hand=pedal
     source.trace.raw.hand=hand
     source.trace.output.hand=pull
   }else source.switches={hand}
   const replay=await replayReport(source,{steps:true,detail:true})
+  assert.equal(replay.splitPedals,route==='split',label)
   const steps=replay.timeline.at(-1).steps
   assert.deepEqual(steps.map(input=>input[field]),[shared?0:0.6,0,0,0],label)
   assert.deepEqual(steps.map(input=>input.handTravel??input.hand),analog?[0.8,0,0,0]:[true,false,false,false],label)
@@ -551,6 +557,46 @@ const sharedButtonReplay=await replayReport(sharedButton,{steps:true,detail:true
 assert.equal(sharedButtonReplay.steps.pedalTaps?.throttle??0,0)
 assert.deepEqual(sharedButtonReplay.steps.handSwitch,{active:0,taps:0})
 console.log('Handbrake direction reversals cancel pending pedal taps only on a shared channel')
+for(const field of ['throttle','brake'])for(const analog of [false,true])for(const fault of ['before','during','after','shared']){
+  const other=field==='brake'?'throttle':'brake'
+  const label=`${field} ${analog?'analog':'switch'} fault ${fault}`
+  const pressure=[0,0.65,0,0,0],axis=[0,0,0,0,0]
+  if(fault==='shared')axis[1]=0.65
+  axis[fault==='before'?0:fault==='during'?1:2]=null
+  const independent=fault==='shared'?Array(5).fill(0):pressure
+  const source=report([-35,-33,-31,-30,0],{[field]:'b7',[other]:'p3',hand:'n3'},{[field]:pedal,[other]:pedal},
+    {[field]:independent,[other]:axis},{[field]:independent,[other]:axis})
+  if(analog){
+    source.inputs.hand=pedal
+    source.trace.raw.hand=axis
+    source.trace.output.hand=axis.map(value=>value===null?null:0)
+  }else source.switches={hand:axis}
+  const replay=await replayReport(source,{steps:true,detail:true})
+  const steps=replay.timeline.at(-1).steps
+  assert.deepEqual(steps.map(input=>input[field]),[independent[1],0,0,0],label)
+  assert(steps.every(input=>!input[other]&&!input.hand&&!input.handTravel),label)
+  assert.equal(replay.steps.pedalTaps?.[field]??0,Number(fault!=='shared'),label)
+}
+console.log('16 shared handbrake dropouts cancel only the affected channel and preserve an independent pedal tap')
+
+for(const split of [false,true]){
+  const offsetMs=[-48,-40,-32,-24,-16,-8,0]
+  const brake=[0.6,0,0.03,0.029,null,0,0.52],hand=[0.5,0,0.03,0.55,0.7,0,0.61]
+  const source=report(offsetMs,{brake:'p1',hand:'p2'},{brake:pedal,hand:pedal},{hand,brake},{hand,brake})
+  if(split){
+    source.pedals={bindings:{brake:'p2'},inputs:{brake:pedal},raw:{brake},output:{brake}}
+    source.trace.raw.brake=source.trace.output.brake=offsetMs.map(()=>0)
+  }
+  const replay=await replayReport(source,{detail:true,advice:true,steps:true})
+  assert.deepEqual(replay.combinedBraking,{samples:6,simultaneous:3,latest:{offsetMs:0,brake:0.52,handTravel:0.61},split})
+  assert.equal(replay.steps.combinedBraking,2)
+  assert.equal(replay.steps.combinedBraking,replay.timeline.flatMap(row=>row.steps).filter(step=>step.brake>=0.03&&step.handTravel>=0.03).length)
+  assert.match(replay.advice.join('\n'),/脚刹与模拟手刹.*3 帧.*2 步/)
+  const disconnected=await replayReport({...source,pedalsDisconnected:true},{steps:true})
+  assert.equal(disconnected.combinedBraking,undefined)
+  assert.equal(disconnected.steps.combinedBraking,undefined)
+}
+console.log('Brake and handbrake overlap distinguishes calibrated samples from guarded physics updates on both pedal layouts')
 
 const triggerSignal=[0,0.8,0.8,0,1],switchSignal=[true,true,true,false,true]
 const triggerStats={...stats,times:[100,120,140,160,180],now:180,values:[[],triggerSignal,[]],raw:[NaN,1,NaN],pressed:{b0:switchSignal},pedals:null}
@@ -876,6 +922,8 @@ function sampleInput(time,values){
 }
 sampleInput(10,[0,-1,1,0]);sampleInput(30,[0.7,1,-1,1]);sampleInput(50,[NaN,NaN,NaN,NaN])
 const lost=controllerReport(capture,custom,sensors)
+assert.deepEqual(lost.combinedBraking,{samples:2,simultaneous:1,latest:{offsetMs:-20,brake:1,handTravel:1},split:false})
+assert.deepEqual((await replayReport(lost)).combinedBraking,lost.combinedBraking)
 for(const field of channels){
   assert.equal(lost.inputs[field].status,'invalid')
   assert.equal(lost.inputs[field].raw,null)
@@ -883,6 +931,8 @@ for(const field of channels){
   assert.equal(lost.trace.output[field].at(-1),null)
 }
 const shared=controllerReport({...capture,pedals:{profile:combined,values:{throttle:capture.values[0],brake:capture.values[0]}}},custom,sensors)
+assert.equal(shared.combinedBraking.split,true)
+assert.deepEqual((await replayReport(shared)).combinedBraking,shared.combinedBraking)
 for(const field of ['throttle','brake']){
   assert.equal(shared.pedals.inputs[field].status,'invalid')
   assert.equal(shared.pedals.inputs[field].output,null)
@@ -899,6 +949,8 @@ const resumed=controllerReport(capture,custom,sensors)
 assert.equal(resumed.timing.interruptions,1)
 assert.deepEqual(resumed.trace.offsetMs,[-75,-55,-20,0])
 const restarted=await replayReport(resumed,{detail:true})
+assert.deepEqual(resumed.combinedBraking,{samples:4,simultaneous:2,latest:{offsetMs:0,brake:1,handTravel:1},split:false})
+assert.deepEqual(restarted.combinedBraking,resumed.combinedBraking)
 for(const [index,field] of channels.entries()){
   assert.equal(resumed.inputs[field].status,'sampling')
   assert.equal(resumed.inputs[field].invalid,0)
@@ -909,6 +961,7 @@ for(const [index,field] of channels.entries()){
 console.log('Invalid raw input, recovered zero, post-interruption window and playback passed')
 
 const disconnected=controllerReport({...capture,pedalsDisconnected:true},custom,sensors)
+assert.equal(disconnected.combinedBraking,undefined)
 assert.equal(disconnected.trace.output.throttle.at(-1),1)
 assert.equal(disconnected.trace.output.brake.at(-1),1)
 const blocked=await replayReport(disconnected,{detail:true,advice:true})
@@ -923,6 +976,9 @@ console.log('Disconnected split pedal reports do not replay primary pedal values
 
 for(const [brake,status] of [['-','unassigned'],['b2','unavailable']]){
   const solo={...stats.pedals,profile:{...combined,brake},layout:{axes:1,buttons:0}}
+  const partialBrake=controllerReport({...capture,pedals:{...solo,values:{throttle:capture.values[0],brake:capture.values[3]}}},custom,sensors)
+  assert.equal(partialBrake.combinedBraking,undefined,status)
+  assert.equal(controllerReport(capture,{...custom,brake},sensors).combinedBraking,undefined,status)
   const partial=controllerReport({...stats,pedals:solo},primary,wheel)
   assert.equal(partial.pedals.inputs.brake.status,status)
   assert.equal(partial.pedals.inputs.brake.output,null)

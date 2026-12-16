@@ -111,15 +111,37 @@ export const cars=data.split('\n').map((row,id)=>{
   if(id===49)profile.wheels=[[1.672,0.265,0.35945],[1.642,0.295,0.3552]]
   if(id===50)Object.assign(profile,{drag:1.22,down:24019/(0.612*(313/3.6)**2),finalDrive:4.283,wheelTorque:6334,wheels:[[1.860,0.320,0.3525],[1.825,0.320,0.3525]]})
   if(id===51)Object.assign(profile,{turnRadius:(40.7*0.3048-0.275)/2,wheels:[[1.66624,0.275,0.36295],[1.67132,0.275,0.36295]]})
+  if(id===52)Object.assign(profile,{turnRadius:(38.7*0.3048-0.285)/2,rearSteer:[-0.1,0.046],rearLock:Math.PI/60})
   if(id===55)profile.wheels=[[1.625,0.265,0.3208],[1.615,0.265,0.3208]]
   if(id===56)profile.wheels=[[1.504,0.235,0.32355],[1.504,0.235,0.32355]]
   if(id===57)profile.wheels=[[1.479,0.215,0.3146],[1.479,0.215,0.3146]]
+  if(id===58)profile.turnRadius=(35.1*0.3048-0.185)/2
+  if(id===59)profile.turnRadius=(35.6*0.3048-0.225)/2
   if(id===60||id===61)Object.assign(profile,{base:2.457,length:4.573,width:1.852,height:1.279,grip:1.29,drag:id===61?0.715:0.71,down:id===61?0.708:0.48,wheels:[[1.601,0.255,0.34325],[1.553,0.315,0.3612]]})
   fitWheels(profile)
   return profile
 })
 export const clamp=(value,min=0,max=1)=>Math.min(max,Math.max(min,value))
 export const wrap=(index,count)=>(index%count+count)%count
+function segmentDistance(firstStart,firstEnd,secondStart,secondEnd){
+  const firstEast=firstEnd.x-firstStart.x,firstSouth=firstEnd.z-firstStart.z
+  const secondEast=secondEnd.x-secondStart.x,secondSouth=secondEnd.z-secondStart.z
+  const offsetEast=firstStart.x-secondStart.x,offsetSouth=firstStart.z-secondStart.z
+  const firstLength=firstEast*firstEast+firstSouth*firstSouth
+  const secondLength=secondEast*secondEast+secondSouth*secondSouth
+  const mixed=firstEast*secondEast+firstSouth*secondSouth
+  const firstOffset=firstEast*offsetEast+firstSouth*offsetSouth
+  const secondOffset=secondEast*offsetEast+secondSouth*offsetSouth
+  if(firstLength<1e-12||secondLength<1e-12)return null
+  const denominator=firstLength*secondLength-mixed*mixed
+  let alongFirst=denominator>1e-12?clamp((mixed*secondOffset-firstOffset*secondLength)/denominator):clamp(-firstOffset/firstLength)
+  let alongSecond=(mixed*alongFirst+secondOffset)/secondLength
+  if(alongSecond<0){alongSecond=0;alongFirst=clamp(-firstOffset/firstLength)}
+  else if(alongSecond>1){alongSecond=1;alongFirst=clamp((mixed-firstOffset)/firstLength)}
+  const east=offsetEast+alongFirst*firstEast-alongSecond*secondEast
+  const south=offsetSouth+alongFirst*firstSouth-alongSecond*secondSouth
+  return {distance:Math.hypot(east,south),alongFirst,alongSecond}
+}
 export function route(track){
   const nodes=[]
   for(const point of track.points)if(!nodes.length||point.distanceTo(nodes.at(-1))>1.5)nodes.push(point)
@@ -142,9 +164,16 @@ export function route(track){
     point.width=track.widthAt?.(index/count)??track.width
   })
   for(let first=0;first<count;first++)for(let second=first+35;second<count+first-35&&second<count;second++){
-    const one=get(first),two=get(second)
-    if(Math.abs(one.x-two.x)>2||Math.abs(one.z-two.z)>2||Math.abs(one.y-two.y)>8)continue
-    const offset=8.5-Math.abs(one.y-two.y),higher=one.y>two.y?first:second
+    const one=get(first),nextOne=get(first+1),two=get(second),nextTwo=get(second+1)
+    if(Math.max(one.x,nextOne.x)+2<Math.min(two.x,nextTwo.x)||Math.max(two.x,nextTwo.x)+2<Math.min(one.x,nextOne.x)||
+      Math.max(one.z,nextOne.z)+2<Math.min(two.z,nextTwo.z)||Math.max(two.z,nextTwo.z)+2<Math.min(one.z,nextOne.z))continue
+    const closest=segmentDistance(one,nextOne,two,nextTwo)
+    if(!closest||closest.distance>2)continue
+    const firstHeight=one.y+(nextOne.y-one.y)*closest.alongFirst
+    const secondHeight=two.y+(nextTwo.y-two.y)*closest.alongSecond
+    if(Math.abs(firstHeight-secondHeight)>8)continue
+    const offset=8.5-Math.abs(firstHeight-secondHeight)
+    const higher=Math.round(firstHeight>secondHeight?first+closest.alongFirst:second+closest.alongSecond)
     for(let shift=-48;shift<=48;shift++)get(higher+shift).y+=offset*(1+Math.cos(Math.PI*shift/48))/2
   }
   points.forEach((point,index)=>{

@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct,coupeWing} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,coupeCabin,marking,honeycomb,roadWindow,lampGlass,lampHousing,coveredProjector,roadDuct,coupeWing,ductedDoor} from './coachkit.js'
 
 const body=[
   [-2.222,0.793,0.453,0.468,0.054],[-2.141,0.813,0.51,0.549,0.055],[-1.93,0.848,0.594,0.664,0.059],
@@ -15,12 +15,22 @@ const windowUV=(along,ratio)=>[mix(-0.186-0.834*ratio+0.053*ratio**7,0.469+0.677
 const cowl=-0.829,divider=0.518
 export function nsxr(config){
   const {paint,black,silver,glass,red,white,low}=config
+  const sideSlot=(along,up)=>{
+    const leading=.461+.102*up-.013*wave(up),trailing=.637+.092*up+.026*wave(up)
+    const round=(2*along-1)**8*(2*up-1)**8
+    return [mix(leading,trailing,along)-.023*round*(2*along-1),.351+.257*up+.019*along-.019*round*(2*up-1)]
+  }
+  const {doorPanel,intake}=ductedDoor(config,{opening:sideSlot,depth:.066,lip:.024,split:.211,blades:2,vertical:true,scale:96})
   const widthAtVent=depth=>(0.262+0.109*ease((depth+1.851)*2.601))*ease((depth+1.851)*26)*ease((-1.451-depth)*21)
-  const kit=coachkit(config,{body,floor:0.147,front:0.196,back:0.109,
+  const kit=coachkit(config,{body,floor:0.147,front:0.196,back:0.109,doorPanel,tailRoll:.013,
     opening:depth=>widthAtVent(depth)+(low?0:0.873*ease((depth-cowl+0.081)/0.081)*ease((divider-depth+0.071)/0.071)),
     glazing:{windowUV,columns:63,rows:26,road:true,sensors:false,color:0x1e3441,opacity:0.366,metalness:0.347,roughness:0.094,frame:black},
     crease:(depth,ratio)=>0.013*hump((ratio-0.512)*19)*hump((depth+1.543)/0.619)+0.033*ease((depth-1.624)*3.7)*ease((ratio-0.672)*5.9),
-    scallop:(depth,level)=>0.013*hump((level-0.501-depth*0.041)*52)-0.038*hump((depth-0.271)/0.563)*hump((level-0.361)*6.63),
+    scallop:(depth,level)=>{
+      const ramp=ease((depth+.257)/.74)*ease((.739-depth)/.171)
+      const trough=hump((level-.465-.065*depth)*8.51)
+      return .013*hump((level-.501-depth*.041)*52)*(1-ramp)-.038*hump((depth-.271)/.563)*hump((level-.361)*6.63)-.057*ramp*trough+.019*ramp*hump((level-.334-.038*depth)*34)
+    },
     fascia:(end,level,across)=>end<0?0.04*hump((level-0.359)*10):0.046*hump((level-0.47)*11)-0.029*hump((level-0.488)*13)*ease((0.379-across)*9)
   })
   const {carbon,inlet,lens,grate,grid,trim,oval,border,outlet,cap,wall,face,mirror,cabin,nose}=kit
@@ -92,14 +102,7 @@ export function nsxr(config){
       const shape=value=>Math.sign(value)*Math.abs(value)**0.55
       return wall(side,0.898+0.086*shape(Math.cos(2*Math.PI*around)),0.763+0.058*shape(Math.sin(2*Math.PI*around)),0.004)
     },42)
-    const sidevent=(along,ratio,push=0)=>{
-      const depth=mix(0.159+0.072*ratio,0.645+0.112*ratio+0.047*wave(ratio),along)
-      return wall(side,depth,0.358+ratio*0.277+0.027*along,0.008+push)
-    }
-    grid(inlet,41,13,sidevent);border(paint,0.009,sidevent,36,12)
-    grid(paint,39,12,(along,ratio)=>sidevent(along*0.711,ratio,0.003+0.015*along**2*wave(ratio)))
-    trim(paint,0.014,along=>sidevent(along,0.017,0.009),33)
-    for(const fin of [0.818,0.957])trim(grate,0.004,ratio=>sidevent(fin,ratio,0.006),13)
+    intake(kit,side)
     trim(black,0.0028,along=>cap(side,mix(nose,-1.078,along),0.389+0.249*along,0.004),42)
     const head=(along,ratio,lift=0)=>cap(side,nose+0.024+0.062*along+ratio*(0.192+0.128*along),0.448+0.487*along+ratio*(0.143-0.111*along),0.007+lift)
     grid(reflector,42,24,head).name='covered-head-bed'

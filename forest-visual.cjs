@@ -3,10 +3,11 @@ const esbuild=require('esbuild')
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
 async function capture(page,spec,mobile){
-  const [track,distance,pan='0',weather]=spec.split('-')
-  const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet'])
+  const [track,distance,pan='0',weather,vehicle='34']=spec.split('-')
+  const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet',Number(vehicle)])
   await page.screenshot({path:'wood-'+spec+(mobile?'-mobile':'')+'.jpg',quality:94})
   assert.ok(info)
+  if(info.mirrors)assert.equal(info.mapOverlap,0,JSON.stringify(info))
   if(weather==='wet'){
     assert.equal(info.rainSky.width,2048)
     if(process.argv.includes('--byte'))assert.ok(info.rainSky.filtered)
@@ -20,13 +21,20 @@ async function capture(page,spec,mobile){
     assert.equal(info.launchSamples,pan==='15'?0:48)
     assert.equal(info.tyreSamples,pan==='15'?0:48)
     assert.ok(info.gridWearContrast>180)
+    assert.ok(info.aggregateContrast>160)
+    if(pan==='17')assert.ok(info.aggregatePixels>(weather?.025:.08),JSON.stringify(info))
+    if(pan==='18')assert.ok(info.wheelChanges.every(count=>count>15),JSON.stringify(info))
   }
   if(track==='US9'){
     assert.equal(info.landmarkOaks,3)
     assert.equal(info.raineyOaks,28)
     assert.equal(info.tenthOak,1)
     assert.equal(info.crestOaks,55)
-    assert.equal(info.sixthOaks,35)
+    assert.equal(info.infieldOaks,48)
+    assert.equal(info.eleventhOaks,48)
+    assert.equal(info.fifthOaks,92)
+    assert.equal(info.sixthOaks,83)
+    assert.equal(info.rahalOaks,32)
     assert.ok(info.seam<.001,JSON.stringify(info))
     assert.ok(info.trimmed>0,JSON.stringify(info))
   }
@@ -56,8 +64,8 @@ async function run(){
   const entry=fs.readFileSync('main.js','utf8')+`
   import {environmentSource} from './graphics-recovery.js'
   import {gridPosition as startingSlot} from './grid-position.js'
-  import {corkscrewOaks,crestOaks,sixthOaks,raineyOaks,tenthOak,woodlandClearance} from './woodland.js'
-  window.inspection=(location,distance,pan,wet)=>{
+  import {corkscrewOaks,crestOaks,infieldOaks,fifthOaks,sixthOaks,rahalOaks,raineyOaks,tenthOak,eleventhOaks,woodlandClearance} from './woodland.js'
+  window.inspection=(location,distance,pan,wet,vehicle)=>{
     renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
       const details=[vertex,fragment].map(shader=>{
         const source=gl.getShaderSource(shader)
@@ -68,7 +76,7 @@ async function run(){
     }
     if(photographing)photoMode(false)
     if(sim)garage()
-    showCar(34);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false,grid:pan!==15});resize();start()
+    showCar(vehicle);showTrack(tracks.findIndex(item=>item.id===location));Object.assign(settings,{cam:pan===3?1:0,line:false,sound:false,wet,quality:2,race:false,grid:pan!==15});resize();start()
     return new Promise((resolve,reject)=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
       try{
       if(!sim)return resolve(false)
@@ -133,6 +141,40 @@ async function run(){
         view.lookAt(point.x+side*point.rx*aim+point.rz*reach,point.y+3.9,point.z+side*point.rz*aim-point.rx*reach)
         renderer.render(scene,view)
       }
+      if(location==='BE'&&(pan===30||pan===31)){
+        const seats=[]
+        scene.traverse(mesh=>{if(mesh.geometry?.name==='raidillon-seat'&&mesh.visible)seats.push(mesh)})
+        if(!seats.length)throw Error('Missing Raidillon seats')
+        const matrix=new T.Matrix4()
+        seats[0].getMatrixAt(0,matrix)
+        const point=(across,up,along)=>new T.Vector3(across,up,along).applyMatrix4(matrix)
+        view.position.copy(pan===31?point(-4,2.4,1):point(-6,4,-9))
+        view.lookAt(pan===31?point(.37,1.21,5):point(3.4,2.7,2))
+        get('hud').hidden=true
+        if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
+        else renderer.render(scene,view)
+      }
+      if(location==='BE'&&pan>=26&&pan<=29){
+        if(pan<=27){
+          const portal=scene.getObjectByName(pan===26?'eau-rouge-portal--1':'eau-rouge-portal-1')
+          const position=portal.geometry.attributes.position
+          const point=index=>new T.Vector3().fromBufferAttribute(position,index)
+          const end=portal.geometry.attributes.uv?352:160
+          const arch=point(0).lerp(point(end+1),.5),rear=point(3).lerp(point(end+2),.5)
+          view.position.copy(arch).addScaledVector(arch.clone().sub(rear).normalize(),13)
+          view.position.y+=2.2
+          view.lookAt(arch.x,arch.y+.72,arch.z)
+        }else{
+          const house=scene.getObjectByName('eau-rouge-chalet'),transform=new T.Matrix4()
+          house.getMatrixAt(0,transform)
+          const point=(east,up,south)=>new T.Vector3(east/7.76,(up-1.83)/8.31,south/11.6).applyMatrix4(transform)
+          view.position.copy(pan===28?point(11,4.8,18):point(1,1.6,14))
+          view.lookAt(pan===28?point(1.2,4.4,2):point(0,1,5.84))
+        }
+        get('hud').hidden=true
+        if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
+        else renderer.render(scene,view)
+      }
       if(pan===9){
         const point=sim.path.get(sim.index),edge=point.width+5.52-(point.railInsetLeft??0)
         const focus=point.y+edge*point.bank
@@ -140,14 +182,34 @@ async function run(){
         view.lookAt(point.x-point.rx*edge+point.rz*1.42,focus+.62,point.z-point.rz*edge-point.rx*1.42)
         renderer.render(scene,view)
       }
+      function drawGridView(){
+        if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
+        else renderer.render(scene,view)
+      }
+      if(pan===19){
+        const point=sim.path.get(sim.index),edge=point.width+4.6
+        const target=new T.Vector3(point.x+point.rx*edge,point.y-point.bank*edge,point.z+point.rz*edge)
+        view.position.copy(target).add(new T.Vector3(-point.rz*7,7.2,point.rx*7))
+        view.lookAt(target)
+        rig.root.visible=false;get('hud').hidden=true
+        drawGridView()
+      }
+      if(pan===18){
+        const point=sim.path.get(0)
+        view.position.set(point.x,point.y+2.1,point.z)
+        view.up.set(point.rz,0,-point.rx)
+        view.lookAt(point.x,point.y,point.z)
+        rig.root.visible=false
+        drawGridView()
+        view.up.set(0,1,0)
+      }
       if(pan===16||pan===17){
         const point=sim.path.get(sim.index)
         const side=pan===17?2.83:2,along=pan===17?.6:1.4
         view.position.set(point.x+point.rx*side,point.y+(pan===17?.92:4.8),point.z+point.rz*side)
         view.lookAt(point.x+point.rx*side+point.rz*along,point.y,point.z+point.rz*side-point.rx*along)
         rig.root.visible=false
-        if(reflections)reflections.render(scene,view,sim.clock,sim.progress,sim.speed,sim)
-        else renderer.render(scene,view)
+        drawGridView()
       }
       const stats={...renderer.info.render}
       if(pan===16||pan===17){
@@ -167,11 +229,63 @@ async function run(){
         road.material.onBeforeCompile(shader)
         stats.showGrid=shader.fragmentShader.includes('gridLaunch[slot]')
         if(!shader.fragmentShader.includes('textureGrad(finishGrid'))throw Error('Missing start line')
-        const slots=shader.uniforms.gridSlots?.value??[],pigment=shader.uniforms.gridWear.value.image.data
+        const slots=shader.uniforms.gridSlots?.value??[],wear=shader.uniforms.gridWear.value,pigment=wear.image.data
         if(!stats.showGrid&&(shader.uniforms.gridSlots||shader.uniforms.gridLaunch||/gridSlots|gridLaunch|gridCoverage/.test(shader.fragmentShader)))throw Error('Inactive grid still present')
-        let low=255,high=0
-        for(const value of pigment){low=Math.min(low,value);high=Math.max(high,value)}
+        if(wear.format!==T.RGFormat)throw Error('Missing aggregate channel')
+        let low=255,high=0,dark=255,light=0
+        for(let index=0;index<pigment.length;index+=2){
+          low=Math.min(low,pigment[index]);high=Math.max(high,pigment[index])
+          dark=Math.min(dark,pigment[index+1]);light=Math.max(light,pigment[index+1])
+        }
         stats.gridWearContrast=high-low
+        stats.aggregateContrast=light-dark
+        if(pan===17||pan===18){
+          const probe=document.createElement('canvas')
+          probe.width=renderer.domElement.width;probe.height=renderer.domElement.height
+          const context=probe.getContext('2d',{willReadFrequently:true})
+          const sample=()=>{
+            context.drawImage(renderer.domElement,0,0)
+            return context.getImageData(0,0,probe.width,probe.height).data
+          }
+          const original=sample()
+          if(pan===17){
+            const flat=pigment.slice()
+            for(let index=1;index<flat.length;index+=2)flat[index]=128
+            wear.image.data=flat;wear.needsUpdate=true
+            drawGridView()
+            const plain=sample()
+            wear.image.data=pigment;wear.needsUpdate=true
+            drawGridView()
+            let changed=0
+            for(let index=1;index<original.length;index+=4)if(Math.abs(original[index]-plain[index])>1)changed++
+            stats.aggregatePixels=changed/(probe.width*probe.height)
+          }else{
+            const compile=road.material.onBeforeCompile,key=road.material.customProgramCacheKey
+            road.material.onBeforeCompile=program=>{
+              compile(program)
+              program.fragmentShader=program.fragmentShader.replace('rubberSweep=max(rubberSweep,launchSweep);','')
+            }
+            road.material.customProgramCacheKey=()=>key()+'-without-grid-crossing'
+            road.material.needsUpdate=true
+            drawGridView()
+            const plain=sample()
+            road.material.onBeforeCompile=compile;road.material.customProgramCacheKey=key;road.material.needsUpdate=true
+            drawGridView()
+            const row=sim.path.get(0),slot=slots[18],imprint=shader.uniforms.gridLaunch.value[18]
+            const drift=imprint.y*((slot.z-slot.y)/imprint.x)**2
+            stats.wheelChanges=[-1,1].map(side=>{
+              const across=slot.x+side*slot.w+drift
+              const center=new T.Vector3(row.x+row.rx*across,row.y-row.bank*across,row.z+row.rz*across).project(view)
+              const column=Math.round((1+center.x)*probe.width/2),line=Math.round((1-center.y)*probe.height/2)
+              let changed=0
+              for(let depth=-10;depth<=10;depth++)for(let lateral=-10;lateral<=10;lateral++){
+                const offset=4*((line+depth)*probe.width+column+lateral)+1
+                if(Math.abs(original[offset]-plain[offset])>1)changed++
+              }
+              return changed
+            })
+          }
+        }
         const entrants=cars.filter(car=>car.type==='G')
         stats.gridSamples=0;stats.launchSamples=0;stats.tyreSamples=0
         for(let serial=0;serial<slots.length;serial++){
@@ -285,14 +399,17 @@ async function run(){
               if(rect.right<=map.left||rect.left>=map.right||rect.bottom<=map.top||rect.top>=map.bottom)return
               throw Error('Cockpit map overlaps '+name+': '+JSON.stringify({map,rect}))
             }
-            for(const selector of ['.top','#corner','#heat','.touch button'])for(const panel of document.querySelectorAll(selector)){
+            for(const selector of ['.top','#corner','#heat','.speed','.touch button','.actions button'])for(const panel of document.querySelectorAll(selector)){
               const rect=panel.getBoundingClientRect()
               if(rect.width&&rect.height)checkMap(selector,rect)
+              if(!panel.matches('.actions button,.touch button')||!rect.width||!rect.height)continue
+              const hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)
+              if(!panel.contains(hit))throw Error('Button blocked '+(panel.id||panel.dataset.key))
             }
             const point=new T.Vector3(),layer=document.createElement('canvas')
             layer.width=canvas.width;layer.height=canvas.height
             const mirrorMask=layer.getContext('2d',{willReadFrequently:true})
-            stats.mirrors=0
+            stats.mirrors=0;stats.mapRect=map.toJSON();stats.lenses=[]
             cabin.root.traverseVisible(mesh=>{
               if(!mesh.name.endsWith('-mirror-lens'))return
               const vertices=mesh.geometry.attributes.position,triangles=mesh.geometry.index,projected=[]
@@ -307,6 +424,13 @@ async function run(){
               }
               if(rect.right<0||rect.left>innerWidth||rect.bottom<0||rect.top>innerHeight)return
               stats.mirrors++
+              stats.lenses.push({name:mesh.name,...rect})
+              if(mesh.name==='interior-mirror-lens')for(const button of document.querySelectorAll('.actions button')){
+                const bounds=button.getBoundingClientRect()
+                if(bounds.right>rect.left&&bounds.left<rect.right&&bounds.bottom>rect.top&&bounds.top<rect.bottom){
+                  throw Error(button.id+' covers mirror '+JSON.stringify({bounds,rect}))
+                }
+              }
               if(rect.right<=map.left||rect.left>=map.right||rect.bottom<=map.top||rect.top>=map.bottom)return
               const vertex=index=>projected[triangles?triangles.getX(index):index]
               for(let index=0;index<(triangles?.count??vertices.count);index+=3){
@@ -321,7 +445,6 @@ async function run(){
             const overlap=mirrorMask.getImageData(0,0,canvas.width,canvas.height).data
             stats.mapOverlap=0
             for(let index=3;index<overlap.length;index+=4)if(overlap[index])stats.mapOverlap++
-            if(stats.mapOverlap)throw Error('Map covers '+stats.mapOverlap+' mirror pixels')
           }
           stats.contrast=Math.min(Math.max(...chase)-Math.min(...chase),Math.max(...cockpitPixels)-Math.min(...cockpitPixels))
           stats.changed=cockpitPixels.filter((value,index)=>Math.abs(value-chase[index])>15).length/cockpitPixels.length
@@ -350,8 +473,12 @@ async function run(){
         stats.trees=0;stats.minGap=Infinity
         const openSite=location==='US9'?woodlandClearance(sim.path):null
         const approach=openSite?crestOaks(sim.path):[]
+        const fifth=openSite?fifthOaks(sim.path):[]
         const sixth=openSite?sixthOaks(sim.path):[]
-        const survey=[...approach,...sixth]
+        const rahal=openSite?rahalOaks(sim.path):[]
+        const infield=openSite?infieldOaks(sim.path):[]
+        const eleventh=openSite?eleventhOaks(sim.path):[]
+        const survey=[...approach,...infield,...fifth,...sixth,...rahal,...eleventh]
         const landmarks=openSite?[...corkscrewOaks,...raineyOaks,tenthOak].map(oak=>{
           const row=sim.path.get(Math.round(oak.station/sim.path.step))
           const corkscrew=corkscrewOaks.includes(oak),edge=corkscrew?-oak.offset:oak.offset
@@ -376,7 +503,11 @@ async function run(){
         stats.raineyOaks=landmarks.filter(oak=>!oak.corkscrew&&!oak.tenth&&oak.found).length
         stats.tenthOak=landmarks.filter(oak=>oak.tenth&&oak.found).length
         stats.crestOaks=approach.filter(oak=>oak.found).length
+        stats.infieldOaks=infield.filter(oak=>oak.found).length
+        stats.eleventhOaks=eleventh.filter(oak=>oak.found).length
+        stats.fifthOaks=fifth.filter(oak=>oak.found).length
         stats.sixthOaks=sixth.filter(oak=>oak.found).length
+        stats.rahalOaks=rahal.filter(oak=>oak.found).length
       }
       resolve(stats)
       }catch(error){reject(new Error(location+' '+distance+' view '+pan+': '+error.message))}
@@ -387,11 +518,13 @@ async function run(){
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
   try{
     const mobile=process.argv.includes('--mobile')
+    const size=process.argv.find(value=>/^--size=\d+x\d+$/.test(value))?.slice(7).split('x').map(Number)
+    const viewport=size?{width:size[0],height:size[1]}:mobile?{width:844,height:390}:{width:1152,height:648}
     const reuse=process.argv.includes('--reuse')
     let page
     for(const spec of process.argv.slice(2).filter(value=>!value.startsWith('--'))){
       if(!page){
-        page=await browser.newPage({viewport:mobile?{width:844,height:390}:{width:1152,height:648},isMobile:mobile,hasTouch:mobile})
+        page=await browser.newPage({viewport,isMobile:mobile,hasTouch:mobile})
         if(process.argv.includes('--byte'))await page.evaluate(()=>{
           const prototype=WebGL2RenderingContext.prototype,original=prototype.getExtension
           prototype.getExtension=function(name){

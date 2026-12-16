@@ -828,7 +828,14 @@ export function roadDoors(config,{grid,trim},{cap,wall,deck,arches,roof,pillar,r
         const level=mix(height(foot),deck(top,1),along)
         const natural=mix(foot,top,along)+bow*wave(along)
         const depth=Math.min(limit(arches[1],level),Math.max(limit(arches[0],level),natural))+offset
-        return wall(side,depth,mix(height(foot),deck(depth,1),along),push)
+        const up=mix(height(foot),deck(depth,1),along)
+        if(config.car.id===52&&depth>0){
+          const arch=arches[1]
+          const arc=Math.acos(clamp((arch.center-depth)/arch.size))/Math.PI
+          const base=arch.level+arch.size*wave(arc)+arch.relief(arc)
+          push+=arch.spread(arc)*(1-ease((up-base)/(deck(depth,1)-base)))
+        }
+        return wall(side,depth,up,push)
       }
       trim(black,0.00245,along=>door(along),42).name='door-edge'
       if(!low)for(const edge of [-1,1])grid(paint,3,41,(across,along)=>{
@@ -999,6 +1006,35 @@ export function lampGlass(color,opacity){
   return cover
 }
 
+export function smokedPane(mesh,low,side=false){
+  const {geometry,material}=mesh,cols=geometry.userData.gridColumns
+  const {position}=geometry.attributes,rows=position.count/cols
+  const colors=new T.Uint8BufferAttribute(position.count*3,3,true)
+  for(let vertex=0;vertex<position.count;vertex++){
+    const across=vertex%cols/(cols-1),ratio=Math.floor(vertex/cols)/(rows-1)
+    const clearance=side?Math.min(across,1-across,ratio*.39,(1-ratio)*.39):Math.min(across,1-across,1-ratio)
+    const edge=ease(clearance/(low?.072:.034))
+    const crown=side?1-ratio:across
+    const tint=low?.37+.43*wave(.094+.757*crown):.82+.17*wave(.12+.791*crown)
+    const shade=mix(.112,tint,edge)
+    colors.setXYZ(vertex,shade*.89,shade,shade*(.91+.08*edge))
+  }
+  geometry.setAttribute('color',colors)
+  material.vertexColors=true
+  mesh.name=side?'tinted-door':'tinted-screen'
+}
+
+export function lightPipe(grid,red,segments,profile,{joined=false,loop=false}={}){
+  const section=(along,around,radius=1)=>{
+    const angle=Math.PI*2*around
+    const axis=value=>radius*Math.sign(value)*Math.abs(value)**.68
+    return profile(along,axis(Math.cos(angle)),axis(Math.sin(angle)))
+  }
+  grid(red,segments,12,section).name='tail-light-pipe'
+  if(loop)return
+  for(const end of joined?[1]:[0,1])grid(red,1,12,(radius,around)=>section(end,around,radius)).name='tail-light-cap'
+}
+
 export function coveredProjector(parent,tools,material,light,ring,depth,period=false){
   const first=parent.children.length
   tools.headlamp(ring,light,period)
@@ -1166,6 +1202,19 @@ export function classicGrille(kit,config,profile,frame,bars,rails,depth,vertical
   sideDuct(kit,'classic-duct-',columns,rows,screen,mouth,shoulder,()=>paint,frame)
   if(low)return
   const [across,down]=bars<10?[21,7]:bars===31?[75,16]:bars===24?[67,9]:[81,11]
+  wovenScreen(grid,mouth,across,down,depth,-1,'grille-')
+  for(const vertical of [true,false]){
+    const count=vertical?bars:rails
+    for(let index=1;index<count;index++){
+      const station=index/count
+      const rib=vertical&&verticalRib?verticalRib(mouth,station,depth):(along,reach)=>vertical?mouth(station,along,reach*.58):mouth(along,station,.53+.23*reach)
+      grid(grate,vertical?rows:columns,2,rib).name=vertical?'classic-upright':'classic-rib'
+      trim(grate,vertical?.0017:.0013,along=>rib(along,1),vertical?rows:columns).name='classic-rib'
+    }
+  }
+}
+
+function wovenScreen(grid,mouth,across,down,depth,direction,prefix){
   const wire=steel(0x555456,.761,.396)
   wire.userData.panelFollower=true
   for(const vertical of [true,false]){
@@ -1175,20 +1224,38 @@ export function classicGrille(kit,config,profile,frame,bars,rails,depth,vertical
         const step=strand+.058*(ratio-.5)
         const over=Math.cos(Math.PI*(along*span+strand))*(vertical?1:-1)
         const point=mouth(vertical?step/count:along,vertical?along:step/count,.00285/depth)
-        point[2]-=.00059*over+.00033*wave(ratio)
+        point[2]+=direction*(.00059*over+.00033*wave(ratio))
         return point
       })
-      mesh.name=vertical?'grille-warp':'grille-weft'
+      mesh.name=prefix+(vertical?'warp':'weft')
     }
   }
-  for(const vertical of [true,false]){
-    const count=vertical?bars:rails
-    for(let index=1;index<count;index++){
-      const station=index/count
-      const rib=vertical&&verticalRib?verticalRib(mouth,station,depth):(along,reach)=>vertical?mouth(station,along,reach*.58):mouth(along,station,.53+.23*reach)
-      grid(grate,vertical?rows:columns,2,rib).name=vertical?'classic-upright':'classic-rib'
-      trim(grate,vertical?.0017:.0013,along=>rib(along,1),vertical?rows:columns).name='classic-rib'
-    }
+}
+
+export function classicRearGrille(kit,{car,paint,low},surface){
+  const {grid,trim,inlet,grate}=kit
+  const ford=car.id===13,depth=ford?.018:.025
+  const mouth=(along,up,reach)=>{
+    const taper=1-reach
+    return surface(.5+(along-.5)*(1-.018*taper),.5+(up-.5)*(1-.057*taper),reach*depth)
+  }
+  const frame=(rim,edge,vertical,along,reach)=>{
+    const across=vertical?edge:along,up=vertical?along:edge
+    const point=blend(rim,surface(across,up,-.021),reach)
+    point[0]+=.009*(2*across-1)*reach
+    point[1]+=.008*(2*up-1)*reach
+    point[2]+=.005*wave(reach)
+    return point
+  }
+  const finish=ford?grate:paint
+  sideDuct(kit,'classic-rear-',80,28,inlet,mouth,frame,()=>finish,finish)
+  if(ford)trim(grate,.011,along=>mouth(along,.396,.77),64)
+  if(low)return
+  wovenScreen(grid,mouth,ford?82:65,ford?24:18,depth,1,'classic-rear-')
+  for(const up of [.029,.971])for(const station of [.053,.236,.5,.764,.947]){
+    const pad=(around,radius,offset)=>mouth(station+radius*Math.cos(2*Math.PI*around)*.004,up+radius*Math.sin(2*Math.PI*around)*.015,offset)
+    grid(grate,12,3,(around,radius)=>pad(around,radius,.54+.12*wave(radius))).name='classic-rear-fastener'
+    grid(grate,12,1,(around,along)=>pad(around,1,.54*along))
   }
 }
 
@@ -1205,6 +1272,39 @@ export function sideDuct(tools,prefix,cols,rows,screen,mouth,shoulder,finish,bea
     panel('flare',finish(edge,vertical),(along,ratio)=>shoulder(lining(along,1),edge,vertical,along,ratio))
     trim(bead,.005,along=>lining(along,1),vertical?rows:cols).name=prefix+'bead'
   }
+}
+
+export function panelOutlets(kit,panel,profile,holes,finish,screen,low){
+  const geometry=panel.geometry,columns=geometry.userData.gridColumns-1
+  const rows=geometry.attributes.position.count/(columns+1)-1
+  const cells=new Uint8Array(columns*rows)
+  for(const {shape,axis,depth,bounds} of holes){
+    const [left,right,bottom,top]=bounds.map((value,index)=>Math.round(value*(index<2?columns:rows)))
+    for(let row=bottom;row<top;row++)cells.fill(1,row*columns+left,row*columns+right)
+    const width=right-left,height=top-bottom
+    const outer=(along,rise)=>profile(mix(left,right,along)/columns,mix(bottom,top,rise)/rows)
+    const mouth=(along,rise,reach)=>{
+      const taper=1-reach
+      const point=shape(.5+(along-.5)*(1-.178*taper),.5+(rise-.5)*(1-.168*taper))
+      point[axis]-=Math.sign(point[axis])*depth*taper
+      return point
+    }
+    const flare=(rim,edge,vertical,along,reach)=>{
+      const start=outer(vertical?edge:along,vertical?along:edge)
+      const point=blend(rim,start,reach)
+      point[axis]+=Math.sign(point[axis])*.006*wave(reach)
+      return point
+    }
+    const cols=low?Math.floor(width/.345):width,lines=low?Math.floor(height/.365):height
+    sideDuct(kit,'quarter-outlet-',cols,lines,screen,mouth,flare,()=>finish)
+    const meshes=panel.userData.ports??=[]
+    meshes.push({left,right,bottom,top,axis})
+  }
+  const indices=[]
+  for(let cell=0;cell<cells.length;cell++)if(!cells[cell]){
+    for(let corner=0;corner<6;corner++)indices.push(geometry.index.array[6*cell+corner])
+  }
+  geometry.setIndex(indices)
 }
 
 export function roadDuct(kit,screen,profile,cols,rows,depth,width,height,paint,bead){
@@ -1353,7 +1453,8 @@ export function coachTools({parent,silver,low}){
       trim(light,0.0023,around=>cup(around,0.623,0.0065),48)
     }else{
       grid(lens,43,9,(around,ratio)=>project(around,0.711*ratio,0.008+0.007*(1-ratio**2)))
-      grid(light,36,7,(around,ratio)=>project(around,0.443*ratio,0.015+0.003*(1-ratio**2)))
+      const emitter=grid(light,36,7,(around,ratio)=>project(around,0.443*ratio,0.015+0.003*(1-ratio**2)))
+      if(depth)emitter.name='headlamp-emitter'
       trim(silver,0.0016,around=>project(around,0.694,0.009),38)
       trim(light,0.0018,along=>project(0.116+0.265*along,0.574,0.011),17)
     }
@@ -1585,13 +1686,31 @@ export function coachCap(car,options,radius=car.wheelRadius??0.35){
   const frontSweep=Math.min(0.67,-nose-axle-(car.wheels?.[0]?.[2]??radius)-0.061)
   const rearSweep=Math.min(0.675,tail-axle-(car.wheels?.[1]?.[2]??radius)-0.061)
   const frontBend=Math.min(front,frontSweep*0.591),rearBend=Math.min(back,rearSweep*0.591)
-  const sweep=(depth,ratio)=>depth+(frontBend*ease((nose+frontSweep-depth)/frontSweep)-rearBend*ease((depth-tail+rearSweep)/rearSweep))*(0.57*ratio**2+0.43*ratio**7)
+  const roll=options.tailRoll
+  const corner=(depth,ratio)=>roll?roll*clamp(1-(tail-depth+widthAt(tail)*(1-ratio))/(roll*5))**2:0
+  const sweep=(depth,ratio)=>depth+(frontBend*ease((nose+frontSweep-depth)/frontSweep)-rearBend*ease((depth-tail+rearSweep)/rearSweep))*(0.57*ratio**2+0.43*ratio**7)-corner(depth,ratio)
   const deck=(depth,ratio)=>{
     const drop=1-Math.sqrt(1-clamp((ratio-0.791)/0.209)**2)
     return mix(at(body,depth,2),at(body,depth,3),ease((ratio-0.345)/0.464))-drop*at(body,depth,4)+crease(depth,ratio)
   }
-  const cap=(side,depth,ratio,lift=0)=>[side*widthAt(depth)*ratio,deck(depth,ratio)+lift,sweep(depth,ratio)]
-  return {nose,tail,axle,widthAt,sweep,deck,cap}
+  const cap=(side,depth,ratio,lift=0)=>[side*(widthAt(depth)*ratio-corner(depth,ratio)),deck(depth,ratio)+lift,sweep(depth,ratio)]
+  return {nose,tail,axle,widthAt,sweep,deck,cap,corner}
+}
+
+function stitchQuarter(side,quarter,rear){
+  const cols=quarter.geometry.userData.gridColumns,width=rear.geometry.userData.gridColumns
+  const {position,normal}=quarter.geometry.attributes,other=rear.geometry.attributes
+  const rows=position.count/cols,first=new T.Vector3(),second=new T.Vector3()
+  for(let row=0;row<rows;row++){
+    const slot=(row+1)*cols-1,edge=(rows-1-row)*width+(side>0?width-1:0)
+    first.fromBufferAttribute(other.position,edge)
+    position.setXYZ(slot,first.x,first.y,first.z)
+    first.fromBufferAttribute(normal,slot).multiplyScalar(side)
+    second.fromBufferAttribute(other.normal,edge).add(first).normalize()
+    other.normal.setXYZ(edge,second.x,second.y,second.z)
+    normal.setXYZ(slot,side*second.x,side*second.y,side*second.z)
+  }
+  quarter.name='rolled-quarter'
 }
 
 export function coachkit(config,options){
@@ -1603,7 +1722,7 @@ export function coachkit(config,options){
     Object.assign(config.glass,{transparent:true,depthWrite:false,forceSinglePass:true,opacity,metalness,roughness})
     config.glass.color.set(color)
   }
-  const {nose,tail,axle,widthAt,sweep,deck,cap}=coachCap(car,options,radius)
+  const {nose,tail,axle,widthAt,sweep,deck,cap,corner}=coachCap(car,options,radius)
   if(!config.low)parent.userData.bonnet={nose,cap,widthAt,opening}
   const chassis=parent.children.find(mesh=>mesh.geometry?.type==='BoxGeometry'&&mesh.geometry.parameters.depth>2.5)
   const frontInside=car.id===14||car.id===43?0.437:0.456
@@ -1616,24 +1735,26 @@ export function coachkit(config,options){
     return widthAt(depth)-taper
   }
   const wall=(side,depth,level,push=0)=>{
-    const point=[side*(wallWidth(depth,level)+push),level,sweep(depth,1)]
+    const point=[side*(wallWidth(depth,level)-corner(depth,1)+push),level,sweep(depth,1)]
     return options.bumperShape?options.bumperShape(point,depth,1):point
   }
   const face=(end,across,level,push=0)=>{
     const depth=end<0?nose:tail,ratio=Math.abs(across)
     const edge=wallWidth(depth,level),crown=deck(depth,ratio)
     const bow=fascia(end,level,ratio)*ease((crown-level)*12)*(1-ratio**5)
-    const point=[across*edge,level,sweep(depth,ratio)+end*(push+bow)]
+    const point=[across*edge-Math.sign(across)*corner(depth,ratio),level,sweep(depth,ratio)+end*(push+bow)]
     return options.bumperShape?options.bumperShape(point,depth,ratio):point
   }
   let rearPanel
   for(const end of [-1,1]){
     const depth=end<0?nose:tail
-    const panel=grid(paint,102,42,(along,ratio)=>{
+    const fasciaPanel=(along,ratio)=>{
       const across=along*2-1
       const base=end===1&&options.rearFloor?options.rearFloor(across):floor
       return face(end,across,mix(base,deck(depth,Math.abs(across)),ratio))
-    })
+    }
+    const panel=grid(paint,102,42,fasciaPanel)
+    if(end===1)options.rearOutlets?.(panel,fasciaPanel,{...tools,face})
     if(end===1)rearPanel=panel
     panel.userData[end===1?'rearPanel':'frontPanel']=true
     if(end===1&&[12,13,14].includes(car.id))panel.name='classic-valance'
@@ -1647,37 +1768,44 @@ export function coachkit(config,options){
     grid(carbon,74,4,lip);trim(carbon,0.017,along=>lip(along,0),62)
   }
   const shoulderRise={
-    0:[9,22],12:[9],24:[18],25:[18],26:[18],27:[29],30:[14],37:[22],39:[12],40:[33],41:[18],42:[35,5],
-    43:[9,6],46:[22],48:[15],50:[45,10],51:[31],52:[43],53:[34],54:[19],55:[34,5],58:[11],59:[6]
+    0:[9,22],12:[9],24:[18],25:[18],26:[18],27:[29],29:[8],30:[14],37:[22],39:[12],40:[33],41:[18],42:[35,5],
+    43:[9,6],46:[22],48:[15],50:[45,10],51:[31],52:[46,29],53:[34],54:[19],55:[34,5],58:[11],59:[6]
   }[car.id]
   const arches=[-1,1].map((end,index)=>{
     const level=car.wheels?.[index]?.[2]??radius
     const lift=(shoulderRise?.[index]??0)/1000
     const relief=along=>lift*ease(wave(along)/0.64)*(1-0.39*ease((wave(along)-0.84)/0.16))
     const taper=index===0&&[27,37,42,46,51,52,55].includes(car.id)
-    const spread=along=>Math.min(lift*0.54,0.019)*ease(wave(along)/0.49)*ease((1-wave(along))/0.19)*(taper?ease((along-0.186)/0.486):1)
+    const crown=car.id===52&&index===1?.008:0
+    const spread=along=>mix(crown,Math.min(lift*.54,.019),ease((1-wave(along))/.19))*ease(wave(along)/.49)*(taper?ease((along-.186)/.486):1)
     return {center:end*axle,level,size:level+0.037,relief,spread}
   })
   const wellAllowance=car.type==='R'?0.135:car.type==='U'?0.111:['G','C'].includes(car.type)?0.029:car.id===50?0.074:0.069
   const startDoor=arches[0].center+arches[0].size,endDoor=arches[1].center-arches[1].size
   for(const side of [-1,1]){
-    grid(paint,196,44,(along,ratio)=>{
+    const skin=grid(paint,196,44,(along,ratio)=>{
       const depth=mix(nose,tail,along)
       return cap(side,depth,mix(opening(depth),1,1-(1-ratio)**1.625))
-    }).name='coach-deck'
+    })
+    skin.name='coach-deck'
+    options.deckVents?.(skin.geometry,tools,side,cap)
     for(const [start,end] of [[nose,-axle-arches[0].size],[startDoor,endDoor],[axle+arches[1].size,tail]]){
       if(start===startDoor&&options.doorPanel){
         options.doorPanel({side,start,end,deck,wall,floor,grid})
         continue
       }
-      const panel=grid(paint,Math.ceil((end-start)*48),30,(along,ratio)=>{
+      const rolled=options.tailRoll&&end===tail
+      const sidePanel=(along,ratio)=>{
         const depth=mix(start,end,along)
         return wall(side,depth,mix(deck(depth,1),floor,ratio))
-      })
+      }
+      const panel=grid(paint,Math.ceil((end-start)*(rolled?86:48)),rolled?42:30,sidePanel)
+      if(rolled)stitchQuarter(side,panel,rearPanel)
+      if(end===tail)options.quarterOutlets?.(panel,sidePanel,{...tools,wall},side)
       if(start===nose&&car.type==='G')panel.name='gt-dive-mount'
       if(start===startDoor&&car.type==='G')panel.name='gt-side-panel'
       if(start===startDoor&&car.type==='C')panel.name='classic-door'
-      if(start===startDoor&&[24,25,26,35].includes(car.id))panel.name='flank-mount'
+      if(start===startDoor&&[24,25,26,27,35,44,46,55].includes(car.id))panel.name='flank-mount'
       if(start===axle+arches[1].size&&[44,45].includes(car.id))panel.name='touring-quarter'
       if([44,45,46,48,51,52,53,54,55,56,57,58,59].includes(car.id))panel.userData.servicePanel=true
     }
@@ -1732,7 +1860,16 @@ export function coachkit(config,options){
       const depth=mix(startDoor,endDoor,along),point=wall(side,depth,floor+0.077*(1-ratio)+0.027*along**4,0.004)
       point[0]+=side*(0.043*ratio+0.019*wave(ratio));point[1]-=0.01*ratio;return point
     }
-    grid(carbon,54,9,sill);trim(carbon,0.012,along=>sill(along,1),44)
+    const skirt=grid(carbon,54,9,sill)
+    if(options.sillTrim){
+      skirt.name='accent-skirt'
+      grid(options.sillTrim,54,3,(along,up)=>{
+        const point=sill(along,.673+.105*up)
+        point[0]+=side*(.0016+.001*wave(up))
+        return point
+      }).name='skirt-stripe'
+    }
+    trim(carbon,0.012,along=>sill(along,1),44)
   }
   let reflectiveGlass
   function mirror(side,anchor,center,size=1,material=paint){
@@ -1786,6 +1923,7 @@ export function coachkit(config,options){
     for(const side of [-1,1]){
       for(const [start,end,material] of bands){
         const panel=grid(material,Math.max(4,Math.ceil((end-start)*46)),26,(along,ratio)=>roof(side,mix(start,end,along),ratio))
+        if(material===config.glass&&options.glazing?.tinted)smokedPane(panel,config.low)
         if(car.type==='R'&&material===paint)panel.name='rally-roof'
         if([45,51,52,53,54,56,57,58].includes(car.id)&&start<0&&end>0)panel.name='hatch-roof'
       }
@@ -2170,6 +2308,70 @@ function classicSpoke(id){
   return new T.ExtrudeGeometry(arm,{curveSegments:12,depth:.0034,bevelSize:.0005,bevelThickness:.0005,bevelSegments:2})
 }
 
+function classicIntake(config){
+  const {car}=config
+  const [startBase,startTop,endBase,endTop,base,height,rise,depth,lip]=[
+    [.242,.404,.72,.736,.19,.167,.042,.044,.013],
+    [.461,.296,.794,.652,.302,.259,.043,.074,.037],
+    [.237,.506,.749,.684,.191,.27,.046,.066,.029]
+  ][car.id-12]
+  const opening=(along,up)=>{
+    const station=mix(mix(startBase,startTop,up),mix(endBase,endTop,up),along)
+    const rounding=.017*(2*along-1)**9*(2*up-1)**8
+    return [station-rounding,base+height*up+rise*along-.009*(2*up-1)**9*(2*along-1)**8]
+  }
+  return ductedDoor(config,{opening,depth,lip,split:.129,blades:car.id===13?6:2,vertical:car.id===13,prefix:'classic'})
+}
+
+export function ductedDoor({paint,low},{opening,depth,lip,split,blades,vertical,prefix='side',finish,scale=85}){
+  const columns=60,rows=32
+  function doorPanel({side,start,end,deck,wall,floor,grid}){
+    grid(paint,47,rows,(along,up)=>{
+      const position=mix(start,split,along)
+      return wall(side,position,mix(floor,deck(position,1),up))
+    }).name=prefix+'-door'
+    for(const edge of [0,1])for(const upright of [false,true]){
+      const bridge=(along,reach)=>{
+        const station=upright?edge:along,up=upright?along:edge
+        const [inner,level]=opening(station,up),outer=mix(split,end,station)
+        const position=mix(inner,outer,reach)
+        return wall(side,position,mix(level,mix(floor,deck(position,1),up),reach))
+      }
+      grid(paint,upright?rows:columns,23,bridge).name=prefix+'-door'
+    }
+  }
+  const screen=low?null:honeycomb(scale,'zy')
+  if(screen)screen.userData.panelFollower=true
+  function intake(kit,side){
+    const {wall,grid,grate,trim,inlet}=kit
+    const mouth=(along,up,reach)=>{
+      const inset=1-reach
+      const station=mix(.052+.168*inset,.949-.043*inset,along)
+      const level=mix(.069+.075*inset,.932-.075*inset,up)
+      const [position,height]=opening(station,level)
+      return wall(side,position,height,lip*(.26+.74*along)*reach-depth*inset)
+    }
+    const shoulder=(rim,edge,vertical,along,reach)=>{
+      const station=vertical?edge:along,up=vertical?along:edge
+      const point=blend(rim,wall(side,...opening(station,up)),reach)
+      point[0]+=side*(.002+.006*station)*wave(reach)
+      return point
+    }
+    const trimMaterial=finish?finish(kit):paint
+    sideDuct(kit,prefix+'-intake-',columns,rows,screen??inlet,mouth,shoulder,()=>trimMaterial,trimMaterial)
+    if(!low)for(let index=1;index<=blades;index++){
+      const blade=(along,reach)=>{
+        const station=index/(blades+1)
+        return vertical?mouth(station-.056*reach,along,.09+.785*reach):mouth(along,station+.028*reach,.035+.317*reach)
+      }
+      grid(grate,vertical?rows:columns,6,blade).name=prefix+'-intake-blade'
+      trim(grate,.002,along=>blade(along,1),32)
+    }
+    return mouth
+  }
+  return {doorPanel,intake}
+}
+
 export function historicInterior(config,windowUV,columns,rows){
   const {car,low,black,white,silver}=config
   const {id}=car
@@ -2305,7 +2507,7 @@ export function historicInterior(config,windowUV,columns,rows){
     finishWheel()
     classicShift(config,kit,skin,seatDepth-.137)
   }
-  return {opening,glazing,fit,post:frames.post,latch,slider}
+  return {opening,glazing,fit,post:frames.post,latch,slider,...classicIntake(config)}
 }
 
 export function roadWindow({black,low},windowUV,columns,rows){

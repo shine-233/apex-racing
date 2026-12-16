@@ -4,8 +4,9 @@ const esbuild=require('esbuild')
 async function preview(){
   const id=Number(process.argv[2]??34)
   const mobile=process.argv.includes('--mobile')
+  const low=process.argv.includes('--low')
   const viewport=mobile?{width:844,height:390}:{width:1280,height:768}
-  const viewsRequested=process.argv.slice(3).filter(option=>option!=='--mobile')
+  const viewsRequested=process.argv.slice(3).filter(option=>!['--mobile','--low'].includes(option))
   const bundle=esbuild.buildSync({stdin:{resolveDir:process.cwd(),contents:`
     import * as three from 'three'
     import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js'
@@ -27,10 +28,12 @@ async function preview(){
     const floor=new three.Mesh(new three.PlaneGeometry(40,40),new three.MeshStandardMaterial({color:0x77797d,roughness:0.8}))
     floor.rotation.x=-Math.PI/2
     const car=cars[${id}]
-    const rig=vehicle(car,car.color)
+    window.noseDistance=car.length/2
+    const rig=vehicle(car,car.color,${low})
     scene.add(sky,sun,floor,rig.root)
     window.pose=(angle,elevation,distance,focus,brake=false,target=0,height=0.61,speed=brake?45:0)=>{
-      rig.animate(0,0,brake,null,0,0,speed)
+      const trim=[23,24,25].includes(car.id)&&speed>0&&!brake?1:0
+      rig.animate(0,0,brake,null,trim,0,speed)
       camera.position.set(distance*Math.sin(angle),elevation,distance*Math.cos(angle))
       camera.lookAt(target,height,focus)
       renderer.render(scene,camera)
@@ -65,6 +68,15 @@ async function preview(){
     const views={rear:[0,0.53,4.63,1],chase:[0.19,2.01,5.8,1.17,true],quarter:[-0.59,1.04,5.94,0.72],front:[Math.PI,0.91,4.97,-1.41],top:[Math.PI-0.41,2.69,5.21,-1.3],side:[Math.PI/2,0.85,5.83,0]}
     if(process.argv.includes('door'))views.door=[0.994,0.51,1.63,-0.19,false,0.839,0.236]
     if(process.argv.includes('doorLeft'))views.doorLeft=[-2.1,0.39,1.77,-0.19,false,-0.839,0.236]
+    if(viewsRequested.includes('intake'))views.intake=[1.536,.56,1.86,.5,false,.84,.379]
+    if(viewsRequested.includes('fender'))views.fender=[2.389,1.51,2.06,-1.423,false,.81,.87]
+    if(viewsRequested.includes('valance'))views.valance=[-.073,.371,4.19,1.93,false,0,.413]
+    if(viewsRequested.includes('outlet'))views.outlet=[.798,.612,3.41,2.211,false,.816,.461]
+    if(viewsRequested.includes('engine'))views.engine=[.147,2.694,2.276,1.269,false,0,.921]
+    if(viewsRequested.includes('bumper')){
+      const nose=await page.evaluate(()=>window.noseDistance)
+      views.bumper=[Math.PI-.12,.45,nose+1.13,-nose,false,.445,.368]
+    }
     if(viewsRequested.includes('wing')){
       console.log('Wing pixels',await page.evaluate(()=>window.checkWing()))
       views.wing=[-0.59,1.04,5.94,0.72,false,0,0.61,55]
@@ -73,7 +85,7 @@ async function preview(){
     for(const [name,settings] of Object.entries(views)){
       if(viewsRequested.length&&!viewsRequested.includes(name))continue
       const triangles=await page.evaluate(values=>window.pose(...values),settings)
-      await page.screenshot({path:'body-preview-'+id+'-'+name+(mobile?'-mobile':'')+'.jpg',quality:95})
+      await page.screenshot({path:'body-preview-'+id+'-'+name+(mobile?'-mobile':'')+(low?'-low':'')+'.jpg',quality:95})
       console.log(name,triangles)
     }
   }finally{await browser.close()}

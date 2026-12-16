@@ -1,4 +1,14 @@
-import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,roadDuct,lampGlass,lampHousing,roofSpoiler,roadDiffuser,serviceCover} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,roadHandle,roadInterior,honeycomb,marking,roadDuct,lampGlass,lampHousing,roofSpoiler,roadDiffuser,serviceCover,lightPipe,flankDuct} from './coachkit.js'
+
+function airflowBlade(kit,mouth,station,span,rise,finish){
+  const {grid,grate}=kit
+  const profile=(along,chord,upper)=>{
+    const thickness=.014*wave(chord)**.58*(1-.32*chord)
+    return mouth(along,station+rise*(chord-.5)+.006*wave(chord)+upper*thickness,.171+span*chord)
+  }
+  for(const upper of [-1,1])grid(upper<0?grate:finish,38,10,(along,chord)=>profile(along,chord,upper)).name='airflow-blade'
+  for(const edge of [0,1])grid(grate,3,10,(through,chord)=>profile(edge,chord,2*through-1)).name='airflow-end'
+}
 
 const blackwing={
   body:[
@@ -54,11 +64,30 @@ export function sedan(config){
   const {roof,pillar,doorJoints}=cabin(shape.roof,[[shape.roof[0][0],wind,black],[wind,header,glass],[header,header+0.034,black],[header+0.034,visor,electric?carbon:paint],[visor,visor+0.034,black],[visor+0.034,hatch,glass],[hatch,shape.roof.at(-1)[0],paint]],depth=>0.196*hump((depth-wind)*2.441)-0.093*hump((depth-hatch+0.167)*2.517),depth=>0.899-(electric?0.032:0.113)*ease((depth-1.196)/0.683),0.051)
   interior.fit(kit,roof,pillar)
   const grille=(along,ratio,push=0)=>face(-1,(2*along-1)*(electric?0.61-0.136*ratio:0.415+0.166*ratio),(electric?0.214:0.408)+(electric?0.202:0.281)*ratio+(electric?0.002:0.031)*(1-wave(along)),0.016+push)
-  roadDuct(kit,screen,grille,52,18,electric?.018:.027,.026,.052,carbon,grate)
+  const grilleMouth=roadDuct(kit,screen,grille,52,18,electric?.024:.027,.026,.052,carbon,grate)
   if(electric){
     grid(carbon,54,9,(along,ratio)=>face(-1,(along*2-1)*(0.837-0.131*ratio),0.431+0.174*ratio,0.012))
-    for(let slat=1;slat<7;slat++)trim(grate,0.005,along=>grille(along,slat/7,0.006),32)
-    for(const station of [0.121,0.344,0.656,0.879])trim(black,0.008,ratio=>grille(station,ratio,0.01),11)
+    for(let slat=1;slat<7;slat++){
+      if(low)trim(grate,.005,along=>grilleMouth(along,slat/7,.45),32)
+      else airflowBlade(kit,grilleMouth,slat/7,.694,-.053,carbon)
+    }
+    for(const station of [.121,.344,.656,.879]){
+      trim(black,.006,ratio=>grilleMouth(station,ratio,.785),20)
+      if(!low)grid(grate,5,18,(along,ratio)=>grilleMouth(station,ratio,.078+.707*along)).name='flap-hinge'
+    }
+    const splitter=(along,reach,edge=0)=>{
+      const across=along*2-1
+      return face(-1,across*.984,.154+.039*across**6+.005*reach+.015*edge,-.011+.066*reach*(1-.241*across**8))
+    }
+    for(const edge of [0,1])grid(carbon,84,6,(along,reach)=>splitter(along,reach,edge)).name='ioniq-lip'
+    grid(orange,84,4,(along,up)=>splitter(along,1,up)).name='ioniq-lip-edge'
+    for(const edge of [0,1])grid(carbon,6,4,(reach,up)=>splitter(edge,reach,up))
+  }else if(!low){
+    for(let index=1;index<18;index++){
+      const foil=(up,reach)=>grilleMouth(index/18+.005*wave(up)*reach,up,.093+.497*reach)
+      grid(grate,20,5,foil).name='blackwing-reed'
+      trim(smoke,.0018,up=>foil(up,1),20)
+    }
   }
   const rear=(across,ratio,push=0)=>face(1,across,mix(rearFloor(across),shape.floor+.236+.061*across**6,ratio),.022+push)
   roadDiffuser(kit,low,rear,{
@@ -80,7 +109,6 @@ export function sedan(config){
     for(const end of [-1,1]){
       const panel=(along,ratio)=>face(end,(2*along-1)*0.976,(end<0?0.617:0.856)+0.147*ratio,0.013)
       grid(smoke,57,11,panel);border(black,0.008,panel,52,11)
-      if(end<0)trim(orange,0.011,along=>face(end,2*along-1,0.169+0.039*(2*along-1)**6,0.042),57)
       const center=end<0?0.806:0.731
       trim(silver,0.005,around=>face(end,0.081*Math.cos(2*Math.PI*around),center+0.035*Math.sin(2*Math.PI*around),0.036),33)
       for(const side of [-1,1])trim(silver,0.005,ratio=>face(end,0.037*side+0.024*ratio-0.012,center-0.021+0.042*ratio,0.036),9)
@@ -143,7 +171,7 @@ export function sedan(config){
       const outside=electric?0.934-0.144*ratio:0.916+0.028*ratio
       return face(-1,side*mix(inside,outside,along),0.204+(electric?0.224:0.327)*ratio+0.019*along,0.017+push)
     }
-    roadDuct(kit,screen,port,18,22,.018,.051,.042,carbon,grate)
+    const sideMouth=roadDuct(kit,screen,port,18,22,.018,.051,.042,carbon,grate)
     if(electric){
       trim(orange,0.011,along=>wall(side,mix(kit.startDoor,kit.endDoor,along),0.189+0.041*along**5,0.046),46)
       for(const offset of [0.534,0.782]){
@@ -171,13 +199,22 @@ export function sedan(config){
       }
       for(let col=0;col<9;col++)for(let row=0;row<3;row++){
         const cell=(along,ratio,push=0)=>face(1,side*(0.391+0.061*(col+0.78*along)),0.883+0.034*(row+0.776*ratio),0.027+push)
-        grid(row===1&&col>1&&col<7?inlet:red,3,2,cell).name='ioniq-pixel'
+        const off=row===1&&col>1&&col<7
+        grid(off?inlet:red,3,2,cell).name='ioniq-pixel'
+        if(!low&&!off){
+          const inset=(along,ratio)=>cell(.093+.814*along,.127+.746*ratio,.001+.0028*wave(along)*wave(ratio))
+          grid(red,7,5,inset).name='ioniq-prism'
+          for(const fold of [.29,.5,.71])trim(ruby,.00062,ratio=>inset(fold,ratio),6)
+        }
         if(!low)for(const edge of [0,1]){
           grid(ruby,3,1,(along,reach)=>cell(along,edge,-.016*reach)).name='ioniq-pixel-wall'
           grid(ruby,2,1,(along,reach)=>cell(edge,along,-.016*reach)).name='ioniq-pixel-wall'
         }
       }
-      for(const edge of [0.339,0.66])trim(carbon,0.014,along=>port(along,edge,0.014),16)
+      for(const edge of [.339,.66]){
+        if(low)trim(carbon,.009,along=>sideMouth(along,edge,.744),16)
+        else airflowBlade(kit,sideMouth,edge,.789,.048,smoke)
+      }
       kit.reflector(along=>face(1,side*(0.668+0.216*along),0.459,0.019),0.009)
     }else{
       const eye=(along,ratio,push=0)=>{
@@ -195,21 +232,37 @@ export function sedan(config){
         const optic=(angle,radius,lift=0)=>eye(offset+0.073*radius*Math.cos(2*Math.PI*angle),0.488+0.341*radius*Math.sin(2*Math.PI*angle),0.009+lift)
         kit.headlamp(optic,white,false,low?0:.012)
       }
-      const brake=(along,ratio,push=0)=>face(-1,side*mix(0.437+0.048*ratio,0.742-0.118*ratio,along),0.173+0.151*ratio,0.021+push)
-      grid(inlet,19,8,brake);border(carbon,0.009,brake)
-      for(const level of [0.253,0.539,0.794])trim(grate,0.005,along=>brake(along,level,0.008),14)
+      const brake=(along,ratio,push=0)=>face(-1,side*mix(.468+.029*ratio,.716-.104*ratio,along),.177+.148*ratio,.016+push)
+      const brakeMouth=roadDuct(kit,screen,brake,27,14,.021,.057,.073,carbon,grate)
+      for(const level of [.253,.539,.794]){
+        if(low)trim(grate,.005,along=>brakeMouth(along,level,.571),14)
+        else airflowBlade(kit,brakeMouth,level,.703,-.071,grate)
+      }
       const drl=(along,ratio,push=0)=>face(-1,side*(0.823+0.061*along+0.053*ratio),0.249+0.313*ratio,0.033+push)
-      grid(black,9,19,drl);border(carbon,0.005,drl,8,17);trim(white,0.012,ratio=>drl(0.568,ratio,0.009),17)
+      grid(black,9,19,drl);border(carbon,0.005,drl,8,17)
+      if(low)trim(white,.012,ratio=>drl(.568,ratio,.009),17)
+      else{
+        lampHousing(kit,'blackwing-drl',18,39,clear,(along,ratio)=>drl(along,ratio,.023+.005*wave(along)),(along,ratio)=>drl(along,ratio,-.023),{frame:smoke,bead:.002})
+        for(let cell=0;cell<17;cell++){
+          const diode=(along,ratio)=>drl(.296+.471*along,.032+.055*(cell+.916*ratio),.013+.004*wave(along)+.002*wave(ratio))
+          grid(white,7,6,diode).name='blackwing-daylight'
+        }
+      }
       const lamp=(along,ratio,push=0)=>face(1,side*(0.683+0.236*along+0.041*ratio),0.594+0.277*ratio+0.082*along,0.014+push)
       grid(ruby,21,19,lamp);border(smoke,0.009,lamp,16,17)
       if(!low){
         const cover=(along,ratio)=>lamp(along,ratio,.026+.005*wave(along)+.004*wave(ratio))
         lampHousing(kit,'blackwing-tail',32,42,garnet,cover,(along,ratio)=>lamp(along,ratio,-.026),{frame:smoke,bead:.003})
       }
-      for(const col of [0.531,0.776])trim(red,0.011,ratio=>lamp(col,ratio,0.009),22)
-      trim(red,0.012,along=>lamp(along,0.819,0.009),19)
-      const gill=(along,ratio)=>wall(side,-1.036+0.081*along+0.108*ratio,0.283+0.472*ratio,0.008)
-      grid(inlet,11,22,gill);border(carbon,0.009,gill,9,17)
+      for(const col of [.531,.776]){
+        if(low)trim(red,.011,ratio=>lamp(col,ratio,.009),22)
+        else lightPipe(grid,red,52,(along,up,reach)=>lamp(col+.074*up,.063+.729*along,.012+.006*reach))
+      }
+      if(low)trim(red,.012,along=>lamp(along,.819,.009),19)
+      else lightPipe(grid,red,48,(along,up,reach)=>lamp(.061+.877*along,.819+.043*up,.013+.007*reach))
+      const gill=(along,ratio,push=0)=>wall(side,-1.038+.079*along+.104*ratio,.284+.471*ratio,.009+push)
+      const flank=flankDuct(kit,gill,14,33,.011,carbon,low)
+      if(!low)for(const station of [.32,.68])grid(grate,28,5,(along,reach)=>flank(station-.107*reach,along,.146+.738*reach)).name='blackwing-gill'
       for(const across of [.576,.741])outlet(face(1,side*across,.241,.098),.061,.058,silver,null,.182)
     }
   }

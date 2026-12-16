@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,liftingWing,honeycomb,marking,roadWindow,roadDuct,lampHousing,lampGlass,tailVane} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,liftingWing,honeycomb,marking,roadWindow,roadDuct,lampHousing,lampGlass,tailVane,smokedPane,lightPipe,panelOutlets} from './coachkit.js'
 
 const body=[
   [-2.362,0.846,0.546,0.603,0.08],[-2.254,0.899,0.591,0.674,0.075],[-2.018,0.951,0.634,0.771,0.077],
@@ -16,9 +16,22 @@ const reach=depth=>0.891-0.133*ease((depth-0.541)/0.85)
 const sideUV=(along,ratio)=>[mix(-0.206-0.762*ratio+0.048*ratio**8,0.441+0.578*ratio-0.122*ratio**7,along),mix(0.058,0.935-0.231*along**6,ratio)]
 export function nevera(config){
   const {paint,black,glass,silver,red,white,low}=config
-  const kit=coachkit(config,{body,floor:0.115,front:0.239,back:0.154,
+  const screen=low?null:honeycomb(88)
+  if(screen)screen.userData.panelFollower=true
+  const kit=coachkit(config,{body,floor:0.115,front:0.239,back:0.154,tailRoll:.016,
+    rearOutlets(panel,profile,tools){
+      const holes=[-1,1].map(side=>{
+        const shape=(along,up)=>{
+          const span=side<0?1-along:along
+          const across=mix(.346+.015*(1-up)**5,.454+.417*up-.023*up**8,span)
+          return tools.face(1,side*across,.353+.187*up+.017*(1-span),.017)
+        }
+        return {axis:2,depth:.062,shape,bounds:side<0?[.039,.338,.256,.656]:[.662,.961,.256,.656]}
+      })
+      panelOutlets(tools,panel,profile,holes,tools.carbon,screen??tools.inlet,low)
+    },
     opening:depth=>low?0:reach(depth)*ease((depth-cowl+0.084)/0.084)*ease((divider-depth+0.11)/0.11),
-    glazing:{windowUV:sideUV,columns:59,rows:22,road:true,color:0x142839,opacity:0.43,metalness:0.343,roughness:0.091},
+    glazing:{windowUV:sideUV,columns:59,rows:22,road:true,tinted:true,color:0x142839,opacity:0.43,metalness:0.343,roughness:0.091},
     crease:(depth,ratio)=>0.014*hump((ratio-0.217-0.273*(depth+2.154))*22)*hump((depth+1.599)/0.688)-0.013*hump((ratio-0.502)*16)*hump((depth+1.383)/0.591),
     scallop:(depth,level)=>hump(depth/1.107)*(-0.056*hump((level-0.429-0.213*depth)*8.752)+0.026*hump((level-0.247-0.168*depth)*19.523)),
     fascia:(end,level,ratio)=>end<0?0.033*hump(ratio*3.414)-0.034*hump((level-0.251)*7.21):-0.049*hump((level-0.463)*6.895)
@@ -43,7 +56,7 @@ export function nevera(config){
   grid(paint,53,29,bridge)
   grid(carbon,49,8,(along,ratio)=>blend(bridge(along,0),bonnet(along,0.034),ratio))
   trim(midnight,0.004,along=>bridge(along,0),41)
-  neveraTail(config,kit,mesh,ruby)
+  neveraTail(config,kit,ruby)
   const tailgate=(along,ratio)=>{
     const across=2*along-1
     return cap(across<0?-1:1,mix(tail-0.388,tail-0.042,ratio),Math.abs(across)*(0.81+0.129*ratio),0.012+0.052*ratio+0.034*(1-across**2))
@@ -51,7 +64,7 @@ export function nevera(config){
   liftingWing(config,kit,tailgate,{rise:0.162,angle:0.221,start:91,spacing:0.232,edge:carbon,light:[0.008,0.314]})
   for(const side of [-1,1]){
     const window=(along,ratio)=>pillar(side,...sideUV(along,ratio),low?0.009:0)
-    grid(glass,59,22,window);border(black,0.011,window,55,19)
+    smokedPane(grid(glass,59,22,window),low,true);border(black,0.011,window,55,19)
     trim(paint,0.016,along=>roof(side,mix(-1.011,1.627,along),0.994,0.004),53)
     trim(black,0.007,along=>roof(side,mix(-1.016,-0.276,along),0.948,0.004),33)
     frames.post(kit,pillar,side,0.4085,0.6055,0.069)
@@ -103,7 +116,7 @@ export function nevera(config){
     const lamp=(along,ratio,lift=0)=>cap(side,nose+0.046+0.301*along**1.468+ratio*(0.071+0.104*wave(along)),0.403+0.47*along+0.034*ratio,0.009+lift)
     grid(lens,42,12,lamp);border(black,0.008,lamp,36,11)
     if(!low){
-      const cover=(along,ratio)=>lamp(along,ratio,.003+.016*ease(ratio/.179)+.005*wave(along)*wave(ratio))
+      const cover=(along,ratio)=>lamp(along,ratio,.003+.019*ease(ratio/.151)+.005*wave(along)*wave(ratio))
       lampHousing(kit,'hyper-head',66,23,clear,cover,(along,ratio)=>lamp(along,ratio,-.026),{frame:grate,bead:.002})
     }
     trim(white,0.007,along=>lamp(0.036+0.938*along,0.771+0.082*wave(along),0.009),41)
@@ -119,7 +132,7 @@ export function nevera(config){
       const count=low?1:4
       for(let diode=0;diode<count;diode++){
         const optic=(along,ratio)=>cell((diode+0.081+0.838*along)/count,0.08+0.84*ratio,0.004+0.004*wave(along)*wave(ratio))
-        grid(white,5,4,optic)
+        grid(white,5,4,optic).name='nevera-pixel'
       }
     }
     const intake=(along,ratio,push=0)=>face(-1,side*mix(0.424+0.159*ratio+0.041*wave(ratio),0.967-0.021*ratio,along),0.131+0.029*along+ratio*(0.254+0.079*along),0.014+push)
@@ -136,8 +149,14 @@ export function nevera(config){
       const cover=(along,ratio)=>light(along,ratio,.021+.006*wave(along)*wave(ratio))
       lampHousing(kit,'hyper-tail',60,19,garnet,cover,(along,ratio)=>light(along,ratio,-.049),{frame:grate,bead:.002})
     }
-    trim(red,0.009,along=>light(along*0.839,0.179,0.008),34)
-    trim(red,0.009,ratio=>light(0.838+0.132*ratio,0.179+0.764*ratio,0.008),17)
+    const ribbon=(along,up,reach)=>{
+      const turn=ease((along-.713)/.158)
+      const sweep=mix(.023+.986*along,.838+.128*(along-.827)/.173,turn)
+      const rise=.179+.718*ease((along-.762)/.286)
+      return light(sweep-.013*turn*up,rise+(.094-.047*turn)*up,.011+.005*reach)
+    }
+    if(low)trim(red,.009,along=>ribbon(along,0,0),51)
+    else lightPipe(grid,red,86,ribbon)
     trim(ruby,0.005,along=>light(0.846*along,0.367,0.008),27)
     if(!low)for(let diode=0;diode<26;diode++){
       const facet=(along,ratio)=>light(0.021+diode*0.03+0.024*along+0.022*ratio,0.211+0.114*ratio,0.004+0.005*wave(along))
@@ -149,15 +168,24 @@ export function nevera(config){
   if(!low)neveraCabin(kit,{silver,midnight,roof,pillar,black})
 }
 
-function neveraTail({black,silver,low},{grid,trim,border,face,wall,carbon,inlet,grate,lens,showPlate},mesh,ruby){
+function neveraTail({black,silver,low},{grid,trim,border,face,wall,carbon,inlet,grate,lens,showPlate},ruby){
   const rear=(along,ratio,push=0)=>{
     const across=2*along-1
     return face(1,across*(0.952+0.031*ratio),0.583+0.046*across**2+ratio*(0.123+0.066*across**2),0.018+push)
   }
   grid(lens,69,16,rear);border(carbon,0.007,rear,57,16)
   trim(grate,0.003,along=>rear(along,0.144,0.004),47)
-  const vent=(along,ratio,push=0)=>face(1,(2*along-1)*(0.446+0.436*ratio),0.351+0.184*ratio+0.016*wave(along),0.023+push)
-  grid(mesh,64,17,vent);border(carbon,0.005,vent,59,17)
+  const socket=(along,up,push=0)=>face(1,(2*along-1)*(.347+.016*(1-up)**5),.292+.299*up,.021+push)
+  grid(carbon,42,16,socket)
+  border(grate,.004,socket,42,16)
+  if(!low){
+    const led=steel(0xe3efff,.122,.158)
+    for(const side of [-1,1]){
+      const header=(along,up,lift=0)=>socket(.5+side*(.19+.123*along),.802+.047*up,.029+.016*wave(up)+lift)
+      grid(grate,16,8,header)
+      grid(led,18,4,(along,up)=>header(.071+.858*along,.211+.517*up,.002))
+    }
+  }
   const plate=(along,ratio)=>face(1,(along-0.5)*0.522,0.387+0.123*ratio,0.069)
   showPlate(plate,grate,0.005)
   const diffuser=(along,ratio,push=0)=>{

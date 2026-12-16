@@ -93,6 +93,33 @@ function porscheLetters(){
   return curvedLetters(shapes)
 }
 
+function audiCeramicLetters(){
+  const shapes=[]
+  function glyph(origin,outline,counter){
+    const path=points=>points.map(([level,reach])=>new T.Vector2(origin+level,reach))
+    const shape=new T.Shape(path(outline))
+    if(counter)shape.holes.push(new T.Path(path(counter)))
+    shapes.push(shape)
+  }
+  glyph(-57,[[0,-6],[5,6],[8,6],[13,-6],[10,-6],[8.9,-3.1],[4.1,-3.1],[3,-6]],[[5,-0.9],[6.5,3.1],[8,-0.9]])
+  glyph(-43,[[0,3],[2.4,3],[2.4,-2.2],[3,-3.4],[4.3,-3.8],[6.4,-3.3],[6.4,3],[8.9,3],[8.9,-6],[6.6,-6],[6.6,-5.2],[4.3,-6.1],[2.1,-5.9],[0.6,-4.7],[0,-3]])
+  glyph(-32.6,[[9.8,6.4],[9.8,-6],[7.4,-6],[7.4,-5.2],[5,-6.2],[2.5,-5.9],[0.6,-4.2],[0,-1.6],[0.5,0.9],[2.2,2.6],[4.8,3.2],[7.3,2.5],[7.3,6.4]],
+    [[7.3,-3.2],[7.3,0.1],[5,0.8],[3.2,0.2],[2.6,-1.6],[3.2,-3.3],[5,-3.9]])
+  for(const [origin,width,height] of [[-20.9,2.5,3],[42,1.3,1.3]]){
+    glyph(origin,[[0,-6],[0,height],[width,height],[width,-6]])
+    glyph(origin,[[0,height+1.3],[0,height+3.2],[width,height+3.2],[width,height+1.3]])
+  }
+  glyph(-17,[[0,-9],[6,9],[23,9],[17,-9]],[[1.3,-8],[6.6,8],[21.7,8],[16.4,-8]])
+  for(const origin of [3.7,45])glyph(origin,[[6,1],[4,1.6],[2.1,1.3],[0.6,0],[0,-2.2],[0.6,-4.5],[2.1,-5.8],[4,-6.2],[6,-5.6],[6,-4.4],[4,-5],[2.5,-4.6],[1.4,-3.5],[1.4,-1],[2.5,0.2],[4,0.4],[6,-0.2]])
+  glyph(11,[[6.5,-4.3],[6.5,-5.5],[4.4,-6.2],[2,-5.8],[0.5,-4.5],[0,-2.2],[0.6,0],[2.1,1.3],[4,1.6],[6,0.9],[6.8,-0.9],[6.8,-2.7],[1.3,-2.7],[2,-4.3],[4.2,-5]],
+    [[1.4,-1.6],[2.2,0],[3.8,0.5],[5.1,-0.1],[5.5,-1.6]])
+  glyph(19.5,[[0,-6],[0,1.4],[1.2,1.4],[1.2,0.4],[2.6,1.4],[4.3,1.5],[4.3,0.1],[2.8,0.1],[1.3,-1],[1.3,-6]])
+  glyph(24.5,[[0.6,1],[3.6,1.6],[5.4,1.1],[6.3,-0.3],[6.3,-6],[5.1,-6],[5.1,-5.3],[3,-6.2],[1.1,-5.9],[0,-4.6],[0,-3.2],[1.2,-2],[5,-1.4],[4.8,-0.2],[3.4,0.5],[0.6,-0.1]],
+    [[5,-2.5],[1.8,-2.9],[1.2,-4.1],[2.1,-5],[3.4,-5],[5,-4.1]])
+  glyph(32.5,[[0,-6],[0,1.4],[1.2,1.4],[1.2,0.8],[3,1.6],[4.6,0.6],[6.1,1.6],[7.9,1.1],[8.6,-0.4],[8.6,-6],[7.4,-6],[7.4,-0.8],[6.3,0.4],[5,-0.5],[5,-6],[3.7,-6],[3.7,-0.6],[2.6,0.4],[1.2,-0.5],[1.2,-6]])
+  return curvedLetters(shapes,0.0011)
+}
+
 function bugattiLetters(){
   const shapes=[]
   function outline(offset,points,holes=[]){
@@ -109,6 +136,48 @@ function bugattiLetters(){
   for(const origin of [11,25])outline(origin,[[0,8],[11,8],[11,5],[7,5],[7,-8],[4,-8],[4,5],[0,5]])
   outline(41,[[0,8],[3,8],[3,-8],[0,-8]])
   return curvedLetters(shapes)
+}
+
+export function nEmblem(){
+  return new T.Shape([[-19,-10],[-13,9],[-6,9],[7,-3],[11,9],[17,9],[11,-10],[5,-10],[-9,2],[-13,-10]]
+    .map(([horizontal,vertical])=>new T.Vector2(horizontal/1000,vertical/1000)))
+}
+
+function svLetters(){
+  const rim=new T.Shape()
+  rim.absarc(0,0,16,0,Math.PI*2)
+  const inner=new T.Path()
+  inner.absarc(0,0,14.5,0,Math.PI*2,true)
+  rim.holes.push(inner)
+  const stroke=points=>new T.Shape(points.map(([level,reach])=>new T.Vector2(level,reach)))
+  const mark=stroke([[-11,-5],[-9.5,-2.8],[-1,-2.8],[-0.3,-2.1],[-1,-1.2],[-7,-1.2],[-9,0],[-9.5,2],[-8,4],
+    [-6,5],[-0.1,5],[1.1,2.8],[-6,2.8],[-6.8,2.1],[-6.3,1.2],[0,1.2],[2,0],[2.5,-2],[2,-3.5],[0,-5]])
+  const vee=stroke([[1,5],[3.7,5],[6,-1.4],[9.4,5],[12,5],[6.9,-5],[5,-5]])
+  return new T.ShapeGeometry([rim,mark,vee],26).scale(0.001,0.001,1).rotateX(Math.PI/2).rotateZ(Math.PI/2).translate(0,0,-0.008)
+}
+
+function nextevLetters(){
+  const shapes=[]
+  function glyph(origin,outline){
+    const vertices=[]
+    for(const [index,[level,reach]] of outline.entries()){
+      const [nextLevel,nextReach]=outline[(index+1)%outline.length]
+      const segments=Math.max(1,Math.ceil(Math.abs(nextLevel-level)/3))
+      for(let step=0;step<segments;step++){
+        const height=(origin+2.5+T.MathUtils.lerp(level,nextLevel,step/segments))*0.001
+        const radius=T.MathUtils.lerp(reach,nextReach,step/segments)*0.001-0.008-2.4*height*height
+        vertices.push(new T.Vector2(height,radius))
+      }
+    }
+    shapes.push(new T.Shape(vertices))
+  }
+  glyph(-50,[[0,-6],[0,6],[2.5,6],[10,-2.3],[10,6],[12.5,6],[12.5,-6],[10,-6],[2.5,2.3],[2.5,-6]])
+  for(const origin of [-33.5,14])glyph(origin,[[0,-6],[0,6],[11.5,6],[11.5,3.6],[2.6,3.6],[2.6,1.2],[10,1.2],
+    [10,-1.2],[2.6,-1.2],[2.6,-3.6],[11.5,-3.6],[11.5,-6]])
+  glyph(-18,[[0,6],[3.4,6],[7,1.9],[10.6,6],[14,6],[8.7,0],[14,-6],[10.6,-6],[7,-1.9],[3.4,-6],[0,-6],[5.3,0]])
+  glyph(-2,[[0,6],[12,6],[12,3.6],[7.3,3.6],[7.3,-6],[4.7,-6],[4.7,3.6],[0,3.6]])
+  glyph(29,[[0,6],[3,6],[7.5,-2.8],[12,6],[15,6],[8.7,-6],[6.3,-6]])
+  return new T.ShapeGeometry(shapes).rotateX(Math.PI/2).rotateZ(Math.PI/2)
 }
 
 function lamborghiniLetters(){
@@ -190,6 +259,36 @@ export function worksBadge(red=false){
         const [left,bottom]=points[segment-1],[right,upper]=points[segment]
         const length=Math.hypot(right-left,upper-bottom),along=(right-left)/length*0.69,rise=(upper-bottom)/length*0.69
         polygon([[left-along-rise,bottom-rise+along],[right+along-rise,upper+rise+along],[right+along+rise,upper+rise-along],[left-along+rise,bottom-rise-along]])
+      }
+    }
+  }
+  return shapes
+}
+
+export function ultraBadge(supplier=false){
+  const shapes=[]
+  function glyph(origin,outline,counter){
+    const path=points=>points.map(([level,reach])=>new T.Vector2(origin+level,reach+(supplier?4:0)))
+    const shape=new T.Shape(path(outline))
+    if(counter)shape.holes.push(new T.Path(path(counter)))
+    shapes.push(shape)
+  }
+  glyph(-48,[[0,-6],[6,0],[0,6],[5,6],[9,2.1],[13,6],[18,6],[12,0],[18,-6],[13,-6],[9,-2.1],[5,-6]])
+  for(const origin of [-27,44])glyph(origin,[[0,-6],[0,6],[3.6,6],[3.6,-6]])
+  glyph(-20,[[1,6],[12,6],[14,5.6],[15.5,4.2],[16,2],[16,-6],[4,-6],[1.4,-5.6],[0,-4],[0,-0.7],[1.4,1],[4,1.5],[12.5,1.5],[12,2.6],[11,3],[1,3]],
+    [[4.6,-3.1],[12.5,-3.1],[12.5,-1.2],[4.6,-1.2],[3.6,-1.7],[3.6,-2.6]])
+  glyph(-0.5,[[0,1],[0.7,4],[2.8,5.6],[5,6],[11,6],[13.6,5.6],[15.4,4],[16,1],[16,-1],[15.4,-4],[13.6,-5.6],[11,-6],[5,-6],[2.8,-5.6],[0.7,-4],[0,-1]],
+    [[3.6,1],[4,2.5],[5.6,3],[10.4,3],[12,2.5],[12.4,1],[12.4,-1],[12,-2.5],[10.4,-3],[5.6,-3],[4,-2.5],[3.6,-1]])
+  glyph(19,[[0,-6],[0,6],[16,6],[18.7,5.5],[20.2,3.7],[20.8,0.8],[20.8,-6],[17.2,-6],[17.2,0.7],[16.8,2.3],[15.4,3],[12.2,3],[12.2,-6],[8.6,-6],[8.6,3],[3.6,3],[3.6,-6]])
+  if(supplier){
+    const glyphs={a:'44 04 00 40 44',k:'06 00|44 02 40',e:'02 42 44 04 00 40',b:'06 00 40 44 04',o:'44 04 00 40 44',n:'00 04 34 43 40'}
+    for(const [index,letter] of [...'akebono'].entries())for(const stroke of glyphs[letter].split('|')){
+      const path=stroke.split(' ').map(point=>new T.Vector2(-25+index*7.2+1.1*point[0]+0.42*point[1],-11+1.3*point[1]))
+      for(let vertex=1;vertex<path.length;vertex++){
+        const start=path[vertex-1],end=path[vertex],along=end.clone().sub(start).setLength(0.71)
+        const cross=new T.Vector2(-along.y,along.x)
+        shapes.push(new T.Shape([start.clone().sub(along).add(cross),end.clone().add(along).add(cross),
+          end.clone().add(along).sub(cross),start.clone().sub(along).sub(cross)]))
       }
     }
   }
@@ -532,7 +631,7 @@ function ventilation(axle,steel,side,plane,rotor,thickness,shell,drilled,slotted
   return {count,inner,outer,width,sections,curved,drilled}
 }
 
-export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,drilled,dimpled=false,pairedSlots=0,castBridge=false,bellBolts=12,steel,silver,black,accent,dark,profile}){
+export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,drilled,dimpled=false,pairedSlots=0,castBridge=false,casting,bellBolts=12,steel,silver,black,accent,dark,profile}){
   const plane=face-(rotor<0.14?0.089:0.085),hat=rotor*0.47
   if(carbonVents){
     pivot.userData.brakeFit.vents=carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark.clone(),profile)
@@ -567,6 +666,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   const pistons=pistonCount??(front?6:4),floating=pistons===1
   const covers=floating?0:pistons/2
   const compact=covers<=1,longBody=covers>=4
+  const sport=casting==='sport-sv',cayenne=casting==='cayenne',urus=casting==='urus'
   steel.userData.caliperShade.value.z=(compact?0.082:longBody?0.125:0.116)/0.205
   Object.assign(pivot.userData.brakeFit,{pistons,thickness,plane})
   const boltLevel=compact?0.069:longBody?0.11:0.102
@@ -588,6 +688,18 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
     outline.moveTo(-shoulder,-0.03)
     if(competition){
       for(const [level,reach] of [[-0.114,0],[-0.082,0.02],[-0.035,0.033],[-0.021,0.025],[0.021,0.025],[0.035,0.033],[0.082,0.02],[0.114,0],[shoulder,-0.03]])outline.lineTo(level,reach)
+    }else if(sport){
+      outline.quadraticCurveTo(-0.123,-0.018,-0.107,-0.003)
+      outline.lineTo(-0.073,0.018);outline.lineTo(-0.046,0.029)
+      outline.quadraticCurveTo(0,0.038,0.046,0.029)
+      outline.lineTo(0.073,0.018);outline.lineTo(0.107,-0.003)
+      outline.quadraticCurveTo(0.123,-0.018,0.116,-0.03)
+    }else if(cayenne){
+      outline.lineTo(-0.119,-0.005);outline.lineTo(-0.105,0.006)
+      outline.lineTo(-0.085,0.007);outline.lineTo(-0.07,0.018)
+      outline.quadraticCurveTo(0,0.042,0.07,0.018)
+      outline.lineTo(0.085,0.007);outline.lineTo(0.105,0.006)
+      outline.lineTo(0.119,-0.005);outline.lineTo(0.125,-0.03)
     }else{
       outline.quadraticCurveTo(-shoulder-0.011,-0.011,-shoulder+0.007,0.008)
       outline.bezierCurveTo(-0.059,0.044,0.056,0.044,shoulder-0.007,0.008)
@@ -648,9 +760,38 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   }
   let letters,redLetters
   if(castBridge){
-    const bridge=arcSection(0.154,0.194,0,compact?0.657:0.91,0.005,0.0035)
+    const bridge=arcSection(sport?0.15:0.154,cayenne?0.19:sport?0.198:0.194,0,compact?0.657:sport?0.66:urus?1.032:0.91,0.005,0.0035)
     fixed(bridge,accent,0.032,0,0)
-    letters=castBridge.startsWith('porsche')?porscheLetters():castBridge==='bugatti'?bugattiLetters():castBridge==='lamborghini'?lamborghiniLetters():castBridge==='works'?curvedLetters(worksBadge(),0.00094):castLettering()
+    if(cayenne||sport||urus){
+      const ribs=cayenne?[-0.51,-0.358,0.358,0.51]:sport?[-0.434,-0.288,0.288,0.434]:[-0.397,-0.201,0,0.201,0.397]
+      for(const angle of ribs){
+        const edge=cayenne?0.188:sport?0.193:0.192
+        const reach=Math.abs(angle)>0.42?0.205:0.21
+        fixed(arcSection(edge,reach,angle,sport?0.086:0.043,0.004,0.0014),accent,0.0335,0,0)
+      }
+      if(sport)for(const sign of [-1,1]){
+        fixed(arcSection(0.149,0.186,sign*0.414,0.126,0.004,0.0022),accent,0.032,0,0)
+      }
+    }
+    if(castBridge==='audi-ceramic'){
+      for(const angle of [-0.396,-0.198,0,0.198,0.396]){
+        const lobe=new T.LatheGeometry([[0,0],[0.018,0],[0.0188,-0.001],[0.019,-0.003],[0.019,-0.008]].reverse()
+          .map(pair=>new T.Vector2(...pair)),28).rotateZ(-Math.PI/2)
+        fixed(lobe,accent,0.0372,0.191*Math.sin(angle),0.191*Math.cos(angle)-0.182)
+      }
+      letters=audiCeramicLetters()
+    }else if(castBridge==='ultra'){
+      for(const angle of [-0.456,-0.295,-0.13,0.13,0.295,0.456]){
+        const rib=arcSection(0.191,0.208,angle,0.026,0.004,0.0013)
+        fixed(rib,accent,0.0332,0,0)
+      }
+      letters=curvedLetters(ultraBadge(true),0.00094)
+    }else if(castBridge==='ioniq'){
+      letters=new T.ShapeGeometry(nEmblem()).scale(1.88,1.56,1).translate(0.0019,0.0008,0)
+      letters.rotateX(Math.PI/2).rotateZ(Math.PI/2).translate(0,0,-0.008)
+    }else if(castBridge==='nextev')letters=nextevLetters()
+    else if(castBridge==='sport-sv')letters=svLetters()
+    else letters=castBridge.startsWith('porsche')?porscheLetters():castBridge==='bugatti'?bugattiLetters():castBridge==='lamborghini'?lamborghiniLetters():castBridge==='works'?curvedLetters(worksBadge(),0.00094):castLettering()
     fixed(letters,accent,0.04072,0,0)
     if(castBridge==='works'){
       redLetters=curvedLetters(worksBadge(true),0.00094)
@@ -672,7 +813,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
     fixed(recessedBolt(0.006,0.006),silver,0.031,end*boltLevel,-0.019)
     fixed(new T.CylinderGeometry(0.0028,0.0028,0.002,6).rotateZ(Math.PI/2),dark,0.0344,end*boltLevel,-0.019)
   }
-  const bridges=compact?[-0.046,0.046]:competition?[-0.078,-0.031,0.031,0.078]:[-0.08,0,0.08]
+  const bridges=compact?[-0.046,0.046]:competition?[-0.078,-0.031,0.031,0.078]:cayenne?[-0.098,-0.052,0.052,0.098]:sport?[-0.079,-0.029,0.029,0.079]:[-0.08,0,0.08]
   for(const level of bridges){
     const angle=Math.asin(level/0.218)
     const sweep=competition?0.072:compact?0.091:0.104
@@ -685,8 +826,9 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
       material.vertexColors=true
       const light=castBridge!=='brembo'
       const pigment=light?material.color.clone():new T.Color(1,1,1)
+      material.userData.enamelTint=pigment
       if(light)material.color.setHex(0xffffff)
-      const ink=castBridge==='bugatti'?[194,201,212]:castBridge==='lamborghini'||castBridge==='porsche-black'?[3,4,5]:light?[247,247,239]:[250,8,6]
+      const ink=castBridge==='bugatti'?[194,201,212]:castBridge==='lamborghini'||castBridge==='porsche-black'||castBridge==='ultra'||castBridge==='sport-sv'?[3,4,5]:light?[247,247,239]:[250,8,6]
       for(const part of parts){
         const colors=new Uint8Array(part.attributes.position.count*3)
         const tone=part===letters?ink:part===redLetters?[222,4,6]:pigment.toArray().map(channel=>Math.round(channel*255))

@@ -42,6 +42,25 @@ function measure(car,wet=false,frequency=120){
   return results
 }
 
+if(process.argv.includes('--urus')){
+  const car=cars[52]
+  for(const frequency of [60,120,240]){
+    const stand=new Drive(path,car,{race:true})
+    for(const driver of [stand,stand.rivals[0]])for(const rpm of [2250,3600,4500,6000]){
+      const redline=driver.setup.gears[3]*car.limit/3.6
+      Object.assign(driver,{gear:4,manualHold:1,boost:1,rev:rpm/car.rpm,speed:redline*rpm/car.rpm})
+      const force=powertrain(driver,1/frequency,1,false)/driver.setup.efficiency
+      const torque=force*redline*30/(Math.PI*car.rpm)
+      if(rpm===6000)assert(Math.abs(force*driver.speed-478000)<1e-6)
+      else assert(Math.abs(torque-850)<1e-6)
+    }
+    const [first,second,distance,peak]=measure(car,false,frequency)
+    assert(Math.abs(first-3.6)<0.15&&Math.abs(second-12.8)<0.55)
+    assert(Math.abs(distance-33.7)<1.6&&Math.abs(peak-305)<2)
+  }
+  process.exit()
+}
+
 if(process.argv.includes('--formula-power')){
   for(const [id,peakRpm] of [[1,11400],[2,11200],[4,11300]]){
     const car=cars[id],bench=new Drive(path,car,{stability:true})
@@ -526,6 +545,15 @@ if(process.argv.includes('--cvt')){
     const {torque,variator,gears}=sim.setup
     const {low,high,finalDrive,radius,peak,reverse}=variator
     assert.deepEqual([low,high,finalDrive,peak,reverse],fit?[2.53,0.41,4.62,6600,2.71]:[2.48,0.40,4.76,6100,2.60])
+    assert(Math.abs(sim.setup.trackFront/0.0254-(fit?58.1:60.3))<1e-9)
+    assert(Math.abs(sim.setup.trackRear/0.0254-(fit?57.7:61))<1e-9)
+    for(const direction of [-1,1]){
+      const steering=new Drive(path,car,{stability:true})
+      for(let frame=0;frame<2*frequency;frame++)steering.tick(dt,{steer:direction,wheelSteer:true})
+      const outside=steering.wheels[Number(direction<0)]
+      const diameter=car.base*2/Math.sin(outside.steer*direction)+outside.tyreWidth
+      assert(Math.abs(diameter/0.3048-(fit?35.1:35.6))<1e-6)
+    }
     assert.equal(gears.length,1)
     checkRatedPower(car,torque,fit?153.2:170.8)
     const power=torque.find(([rpm])=>rpm===peak)[1]*peak*Math.PI/30
@@ -552,6 +580,20 @@ if(process.argv.includes('--cvt')){
     assert(sim.cvtRatio>before&&sim.cvtRatio<before+0.1)
     assert(hold(-7,0.7,true)<0)
     assert(Math.abs(sim.rev*car.rpm-7*reverse*finalDrive*30/(Math.PI*radius))<0.01)
+    for(const venue of ['MX','IT','AZ']){
+      const bench=new Drive({...path,track:{...runway,id:venue}},car,{stability:true})
+      for(const [rpm,value] of torque){
+        const speed=rpm*Math.PI*radius/(30*reverse*finalDrive)
+        if(rpm<car.rpm*0.24||speed>=12)continue
+        Object.assign(bench,{speed:-speed,rev:rpm/car.rpm})
+        const output=-powertrain(bench,dt,0.25,true)
+        const available=value*reverse*finalDrive*bench.setup.efficiency*bench.setup.densityRatio/radius
+        const limit=Math.min(available,car.mass*4.2)*0.25*Math.min(1,(12-speed)/2)
+        assert(Math.abs(output-limit)<1e-7)
+      }
+      bench.speed=-12
+      assert(powertrain(bench,dt,1,true)===0)
+    }
     sim.reset(true)
     assert.equal(sim.cvtRatio,low)
     for(const wet of [false,true]){
@@ -582,6 +624,52 @@ if(process.argv.includes('--sport-sv')){
   assert.equal(torque.find(([rpm])=>rpm===1800)[1],750)
   const peak=torque.find(([rpm])=>rpm===7000)[1]*7000*Math.PI/30
   assert(Math.abs(peak/735.5-sport.hp)<0.2)
+  for(const frequency of [60,120,240]){
+    const sim=new Drive(path,sport,{race:true}),dt=1/frequency
+    const {trackFront,trackRear,gears,efficiency}=sim.setup
+    assert(Math.abs(trackFront-67.5*0.0254)<1e-9&&Math.abs(trackRear-67.8*0.0254)<1e-9)
+    const launchRpm=sport.rpm*0.528
+    const torqueScale=gears[0]*sport.limit/3.6*30/(Math.PI*sport.rpm*efficiency)
+    for(const id of ['MX','ZA','IT']){
+      const track={...path,track:{...runway,id}}
+      const assisted=new Drive(track,sport,{race:true}),plain=new Drive(track,sport,{race:true})
+      for(const [active,base] of [[assisted,plain],[assisted.rivals[0],plain.rivals[0]]]){
+        base.launchAssist=-1
+        for(let frame=0;frame<frequency;frame++){
+          const normal=powertrain(base,dt,1,false),boosted=powertrain(active,dt,1,false)
+          assert(Math.abs((boosted-normal)*torqueScale-50)<1e-6)
+        }
+      }
+    }
+    for(const driver of [sim,sim.rivals[0]]){
+      Object.assign(driver,{speed:0,rev:launchRpm/sport.rpm,boost:1})
+      for(let frame=0;frame<frequency*3;frame++){
+        const age=frame*dt
+        const expected=750+50*Math.min(1,Math.max(0,(2-age)/0.25))
+        const measured=powertrain(driver,dt,1,false)*torqueScale
+        assert(Math.abs(measured-expected)<1e-6)
+      }
+      powertrain(driver,dt,0,false)
+      driver.speed=2;driver.boost=1;driver.rev=0.528
+      assert(Math.abs(powertrain(driver,dt,1,false)*torqueScale-750)<1e-6)
+      driver.speed=0
+      powertrain(driver,dt,1,false)
+      for(const rpm of [4000,4500,5000]){
+        driver.rev=rpm/sport.rpm;driver.speed=gears[0]*sport.limit/3.6*driver.rev
+        const expected=750+50*(5000-rpm)/1000
+        assert(Math.abs(powertrain(driver,dt,1,false)*torqueScale-expected)<1e-6)
+      }
+      powertrain(driver,dt,1,false,1)
+      assert.equal(driver.gear,2);assert.equal(driver.launchAssist,0)
+      driver.gear=1;driver.shift=0;driver.speed=0
+      powertrain(driver,dt,1,false)
+      assert(driver.launchAssist>0)
+      assert(powertrain(driver,dt,1,true)<0&&driver.launchAssist===0)
+    }
+    powertrain(sim,dt,1,false)
+    sim.reset(true)
+    assert.equal(sim.launchAssist,0)
+  }
   const trials=[60,120,240].map(frequency=>measure(sport,false,frequency))
   for(const trial of trials){
     assert(trial[0]>3.1&&trial[0]<4.5&&trial[3]>270)
@@ -1647,6 +1735,31 @@ for(const frequency of [60,120,240]){
   assert(Math.abs(sim.setup.trackRear-65.8*0.0254)<1e-9)
   assert(sim.wheels.every(wheel=>wheel.tyreWidth===0.275&&Math.abs(wheel.radius-0.36295)<1e-9))
   assert(Math.abs((sim.car.turnRadius*2+sim.wheels[0].tyreWidth)/0.3048-40.7)<1e-9)
+  const motorTest=new Drive(path,cars[51],{race:true})
+  const boostSpeed=260/3.6*0.322,torqueForce=478000*0.956/boostSpeed/770
+  for(const driver of [motorTest,motorTest.rivals[0]])for(const boost of [true,false]){
+    const power=boost?478000:448000,torque=boost?770:740
+    for(const speed of [0,10,22,22.9,23.3,32,56])for(const temperature of [32,61])for(const soc of [0.8,0.05]){
+      Object.assign(driver.energy,{attack:boost?9:0,cooldown:12,soc,temperature})
+      driver.speed=speed
+      const output=powertrain(driver,dt,1,false)
+      const expected=Math.min(torque*torqueForce,power*0.956/speed)*driver.energy.derate
+      assert(Math.abs(output-expected)<1e-6)
+    }
+  }
+  for(const lifted of [true,false]){
+    const test=new Drive(path,cars[51],{race:true}),opponent=test.rivals[0]
+    test.rivals.length=1;test.traffic=[opponent,test.player];test.clock=1;test.limits.fill(0)
+    Object.assign(opponent,{distance:90,speed:25,side:0,target:0,plan:5})
+    if(lifted)for(const wheel of opponent.wheels)if(!wheel.front)wheel.bump=0.14
+    test.updateOpponents(dt)
+    assert.equal(opponent.wheels.some(wheel=>wheel.abs),lifted)
+    const regen=opponent.wheels.reduce((total,wheel)=>total+wheel.recoveryForce,0)/(opponent.car.mass*9.81)
+    assert(lifted?regen>0&&regen<=0.2+1e-8:regen>0.2&&regen<=0.6+1e-8)
+    test.limits.fill(120)
+    test.updateOpponents(dt)
+    assert(opponent.wheels.every(wheel=>!wheel.abs))
+  }
   sim.rivals.length=1;sim.traffic=[rival,sim.player];sim.clock=1
   sim.limits.fill(120)
   Object.assign(rival,{side:0,target:0,plan:25})
@@ -1728,7 +1841,7 @@ for(const frequency of [60,120,240]){
   assert(Math.abs(sprintTest.clock-7.1)<0.16)
   console.log(`EP9 ${frequency} Hz | 0–200 km/h ${sprintTest.clock.toFixed(3)} s | maximum trim load ${ep9.downforce.toFixed(0)} N`)
 }
-console.log('IONIQ 5 N 10 s boost / 10 s rest, Nevera 300 kW wheel recovery and EV power limits passed at 60/120/240 Hz')
+console.log('IONIQ 5 N 740/770 Nm, 10 s boost / 10 s rest, rival ABS recovery, Nevera 300 kW wheel recovery and EV power limits passed at 60/120/240 Hz')
 for(const level of [0.42,1]){
   const sim=new Drive(path,cars[51],{stability:true})
   sim.speed=21

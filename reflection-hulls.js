@@ -3,6 +3,7 @@ import {roadPatterns} from './roadTyre.js'
 
 const limit=6
 const localPoint=new T.Vector3(),identity=new T.Matrix4()
+const identityTint=new T.Color(1,1,1)
 const lightBounds=Array.from({length:3},()=>new T.Box3())
 const lampSpan=new Int32Array(322)
 const barCoverage=new Uint32Array(64)
@@ -12,7 +13,8 @@ const headPositions=new WeakMap()
 const envelopes=new WeakMap()
 const brakeColors=new Set([0xd41020,0xff3611,0xb40916])
 const hoodSlope=.26,deckSlope=.17,windowSlope=.3
-const rimSize=256,rimScale=.45
+const rimSize=256,rimScale=.45,rimRaster=rimSize*3
+const castingWidth=160,castingHeight=80,castingScale=100
 const lampColumns=96,lampRows=32
 const deckColumns=65,deckCenter=32,deckStep=.025
 
@@ -30,7 +32,7 @@ function rasterTriangle(mask,width,rows,left,top,right,bottom,corner,height){
   }
 }
 
-function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
+function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false,casting=null){
   const {mask,point}=scratch,center=(width-1)*.5
   mask.fill(0,0,width*rows)
   for(const {geometry,matrix} of parts){
@@ -42,9 +44,13 @@ function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
     for(let vertex=0;vertex<position.count;vertex++){
       point.fromBufferAttribute(position,vertex).applyMatrix4(matrix)
       if(lamp){
-        projected[2*vertex]=lampColumns*(1+(point.x-lamp.x)/lamp.w)-.5
+        projected[2*vertex]=width*.5*(1+(point.x-lamp.x)/lamp.w)-.5
         depths[vertex]=(point.z-edge)*(front?-1:1)
-        projected[2*vertex+1]=lampRows-.5+(point.y-lamp.y)*scale
+        projected[2*vertex+1]=rows*.5-.5+(point.y-lamp.y)*scale
+      }else if(casting){
+        projected[2*vertex]=center+point.y*scale
+        projected[2*vertex+1]=point.z*casting.direction*scale-rows*.5-.5
+        depths[vertex]=(point.x*scratch.side-casting.plane)*casting.face
       }else{
         projected[2*vertex]=center+point.y*scale
         projected[2*vertex+1]=center+point.z*scale
@@ -57,7 +63,7 @@ function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
       const left=projected[first],top=projected[first+1]
       const right=projected[second],bottom=projected[second+1]
       const corner=projected[third],height=projected[third+1]
-      if(!lamp){
+      if(!lamp&&!casting){
         const across=(left+right+corner)/3-center,vertical=(top+bottom+height)/3-center
         const reach=(across*across+vertical*vertical)/(width*width*rimScale*rimScale)
         if(reach>.42*.42&&reach<.84*.84){
@@ -67,7 +73,7 @@ function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
           scratch.spokeArea+=area
         }
       }
-      if(!lamp||depths[first/2]>=0&&depths[second/2]>=0&&depths[third/2]>=0){
+      if(!lamp&&!casting||depths[first/2]>=0&&depths[second/2]>=0&&depths[third/2]>=0){
         rasterTriangle(mask,width,rows,left,top,right,bottom,corner,height)
         continue
       }
@@ -91,18 +97,24 @@ function projectFaces(parts,scratch,width,rows,scale,lamp=null,front=false){
 function projectLens(group,slot,scratch,data,stride,origin,front){
   const lamp=group.lamps[slot],height=group.heights.getComponent(slot)
   const enabled=lamp.w&&height&&group.profiles[slot].w>0
-  const {mask}=scratch,width=lampColumns*2,rows=lampRows*2
+  const {mask,counts}=scratch,width=lampColumns*4,rows=lampRows*4
   let contrast=0,changed=false
   if(enabled){
-    projectFaces(group.parts,scratch,width,rows,lampRows/height,lamp,front)
+    projectFaces(group.parts,scratch,width,rows,rows*.5/height,lamp,front)
     let covered=0
-    for(let index=0;index<width*rows;index++)covered+=mask[index]
+    for(let row=0;row<lampRows;row++)for(let column=0;column<lampColumns;column++){
+      const source=4*(row*width+column)
+      let alpha=0
+      for(let line=source;line<source+4*width;line+=width)alpha+=mask[line]+mask[line+1]+mask[line+2]+mask[line+3]
+      counts[row*lampColumns+column]=alpha
+      covered+=alpha
+    }
     contrast=T.MathUtils.smoothstep(covered/(width*rows),.015,.11)
   }
   for(let row=0;row<lampRows;row++)for(let column=0;column<lampColumns;column++){
-    const index=origin+2*((rimSize-lampRows+row)*stride+column)+1,source=2*(row*width+column)
-    const alpha=mask[source]+mask[source+1]+mask[source+width]+mask[source+width+1]
-    const value=Math.round((4-alpha)*63.75*contrast)
+    const index=origin+2*((rimSize-lampRows+row)*stride+column)+1
+    const alpha=counts[row*lampColumns+column]
+    const value=Math.round((16-alpha)*255/16*contrast)
     if(data[index]!==value){data[index]=value;changed=true}
   }
   return changed
@@ -131,8 +143,24 @@ function projectLamps(hull,vehicle,scratch,atlas,renderer){
   renderer.copyTextureToTexture(atlas,atlas,region,region.min)
 }
 
+function projectCasting(wheel,scratch,data,stride,origin){
+  const pivot=wheel.axle.parent,fit=pivot.userData.brakeFit
+  const casting={plane:fit.plane-fit.thickness*.5,direction:pivot.position.z<0?1:-1,face:1}
+  const {mask}=scratch,width=castingWidth*2
+  for(const face of [1,-1]){
+    casting.face=face
+    projectFaces([wheel.caliper],scratch,width,castingHeight*2,castingScale*2/fit.rotor,null,false,casting)
+    const offset=origin+2*((face>0?16:144)*stride+48)+1
+    for(let row=0;row<castingHeight;row++)for(let column=0;column<castingWidth;column++){
+      const source=2*(row*width+column)
+      const alpha=mask[source]+mask[source+1]+mask[source+width]+mask[source+width+1]
+      data[offset+2*(row*stride+column)]=Math.round(alpha*255/4)
+    }
+  }
+}
+
 function projectRim(wheel,scratch,data,stride,origin){
-  const size=rimSize*2,scale=size*rimScale/wheel.rim
+  const size=rimRaster,scale=size*rimScale/wheel.rim
   const {mask,occupied,samples,rings}=scratch
   scratch.side=Math.sign(wheel.axle.parent.position.x)
   scratch.depthBins.fill(0)
@@ -140,9 +168,12 @@ function projectRim(wheel,scratch,data,stride,origin){
   projectFaces(wheel.faces,scratch,size,size,scale)
   occupied.fill(0)
   for(let row=0;row<rimSize;row++)for(let column=0;column<rimSize;column++){
-    const index=origin+2*(row*stride+column),source=2*(row*size+column)
-    const alpha=mask[source]+mask[source+1]+mask[source+size]+mask[source+size+1]
-    data[index]=Math.round(alpha*63.75)
+    const index=origin+2*(row*stride+column),source=3*(row*size+column)
+    const middle=source+size,last=middle+size
+    const alpha=mask[source]+mask[source+1]+mask[source+2]
+      +mask[middle]+mask[middle+1]+mask[middle+2]
+      +mask[last]+mask[last+1]+mask[last+2]
+    data[index]=Math.round(alpha*255/9)
     occupied[rings[row*rimSize+column]]+=data[index]
   }
   for(let ring=0;ring<rimSize;ring++)if(samples[ring])occupied[ring]=Math.round(occupied[ring]/samples[ring])
@@ -155,6 +186,11 @@ function projectRim(wheel,scratch,data,stride,origin){
   const encode=distance=>T.MathUtils.clamp(Math.round(distance*500)+128,0,255)
   data[origin]=encode(brakeFit.plane)
   data[origin+1]=encode(brakeFit.plane-(brakeFit.thickness??0))
+  if(brakeFit.hub){
+    data[origin+7]=Math.round(brakeFit.hub.inner*1000)
+    data[origin+8]=Math.round(brakeFit.hub.outer*1000)
+    data[origin+9]=encode(brakeFit.hub.plane)
+  }
   let cumulative=0
   data[origin+5]=T.MathUtils.clamp(Math.round((brakeFit.barrel??wheel.rim-.017)*1000)-100,0,255)
   for(let bin=0;bin<scratch.depthBins.length;bin++){
@@ -171,6 +207,7 @@ function projectRim(wheel,scratch,data,stride,origin){
     const box=caliper.geometry.boundingBox.clone().applyMatrix4(caliper.matrix)
     data[origin+2]=encode(side>0?box.max.x:-box.min.x)
     data[origin+3]=encode(side>0?box.min.x:-box.max.x)
+    projectCasting(wheel,scratch,data,stride,origin)
   }
 }
 
@@ -184,7 +221,7 @@ function rimAtlas(hulls){
     rings[row*rimSize+column]=ring
     samples[ring]++
   }
-  const scratch={rings,samples,occupied:new Uint32Array(rimSize),depthBins:new Float64Array(256),depths:new Float32Array(0),mask:new Uint8Array(rimSize*rimSize*4),point:new T.Vector3(),projected:new Float32Array(0)}
+  const scratch={rings,samples,occupied:new Uint32Array(rimSize),depthBins:new Float64Array(256),depths:new Float32Array(0),mask:new Uint8Array(rimRaster*rimRaster),point:new T.Vector3(),projected:new Float32Array(0),polygon:new Float32Array(8)}
   hulls.forEach(({wheels},vehicle)=>{
     const origin=2*rimSize*vehicle*width
     wheels.forEach((wheel,index)=>{
@@ -296,13 +333,13 @@ function fitWheelOpenings(hull){
 
 function rimProfile(wheel){
   if(!wheel?.caliper)return wheel?.rim??0
-  const {caliper,rim,brake}=wheel
+  const {caliper,rim}=wheel
   const radius=Math.round(rim/.00635)
-  if(!caliper.visible||!caliper.material.visible||radius>=64||Math.abs(radius*.00635-rim)>.00001)return rim
-  const tint=caliper.material.color,span=brake.material.userData.caliperShade?.value.z??.56
+  if(radius>=64||Math.abs(radius*.00635-rim)>.00001)return rim
+  const {color,vertexColors,userData}=caliper.material
+  const pigment=vertexColors&&userData.enamelTint?userData.enamelTint:identityTint
   const channel=value=>Math.round(Math.sqrt(T.MathUtils.clamp(value,0,1))*31)
-  const width=T.MathUtils.clamp(Math.round((span-.4)/.03),0,7)
-  return -(radius+64*(channel(tint.r)+32*channel(tint.g)+1024*channel(tint.b)+32768*width))
+  return -(radius+64*(channel(color.r*pigment.r)+32*channel(color.g*pigment.g)+1024*channel(color.b*pigment.b)))
 }
 
 function tyreProfile(wheel){
@@ -1131,7 +1168,7 @@ export function reflectionHulls(vehicles){
     wheelMotion:new T.Vector4(),wing:new T.Vector4(0,0,0,0)
   }))
   const uniforms={vehicleHulls:{value:shape},rimAtlas:{value:rimAtlas(hulls)}}
-  const lampScratch={mask:new Uint8Array(lampColumns*lampRows*4),projected:new Float32Array(0),depths:new Float32Array(0),polygon:new Float32Array(8),point:new T.Vector3(),region:new T.Box2()}
+  const lampScratch={mask:new Uint8Array(lampColumns*lampRows*16),counts:new Uint8Array(lampColumns*lampRows),projected:new Float32Array(0),depths:new Float32Array(0),polygon:new Float32Array(8),point:new T.Vector3(),region:new T.Box2()}
   hulls.forEach((hull,index)=>projectLamps(hull,index,lampScratch,uniforms.rimAtlas.value))
   const viewCenter=new T.Vector3(),local=new T.Matrix4(),hub=new T.Vector3(),axis=new T.Vector3(),fromView=new T.Matrix4(),ground=new T.Vector3()
   function update(camera,clock=0,renderer=null){
@@ -1190,10 +1227,12 @@ export function reflectionHulls(vehicles){
           continue
         }
         if(state.rotor){
-          const {brake,rotor}=state,{emissive,visible}=brake.material
+          const {brake,rotor,caliper}=state,{emissive,visible}=brake.material
           const red=Math.round(T.MathUtils.clamp(emissive.r*110,0,255))
           const green=Math.round(T.MathUtils.clamp(emissive.g*700,0,255))
-          current.brakeGlow.setComponent(wheel,brake.visible&&visible?rotor+red*256+green*65536:0)
+          const heat=rotor+red*256+green*65536
+          const exposed=caliper?.visible&&caliper.material.visible
+          current.brakeGlow.setComponent(wheel,brake.visible&&visible?(exposed?heat:-heat):0)
         }
         const sweep=state.tread?.spokeSweep?.value
         if(state.clock!==clock||state.spin!==axle.rotation.x||state.sweep!==sweep){
@@ -1408,6 +1447,16 @@ const lensAndLayers=`
         return mix(textureLod(atlas,(origin+fine)*scale,floor(level)).g,textureLod(atlas,(origin+coarse)*scale,ceil(level)).g,fract(level));
       }
       return textureLod(atlas,(origin+coarse)*scale,level).g;
+    }
+    float castingMask(sampler2D atlas,vec2 tile,vec2 grid,vec2 point,float footprint,bool outside){
+      vec2 size=vec2(${castingWidth}.,${castingHeight}.);
+      vec2 pixel=(point-vec2(0.,.8))*${castingScale}.+.5*size;
+      vec2 margin=min(pixel,size-pixel);
+      float edge=min(margin.x,margin.y);
+      if(edge<=0.)return 0.;
+      vec2 origin=tile*${rimSize}.+vec2(48.,outside?16.:144.);
+      float level=clamp(log2(max(1.,footprint*${castingScale}.)),0.,4.);
+      return smoothstep(0.,8.,edge)*lensMask(atlas,origin,1./(${rimSize}.*grid),size,pixel,level);
     }
     float lensCoverage(sampler2D atlas,vec2 tile,vec2 grid,vec2 local,vec2 radii,float footprint){
       vec2 size=vec2(${lampColumns}.,${lampRows}.);
@@ -1657,16 +1706,22 @@ export const hullIntersection=`
         alloy=mix(alloy,powder,dust*deposit);
       }
       float rotor=mod(heat,256.)/255.;
+      float hotRed=mod(floor(heat/256.),256.)/110.;
+      float hotGreen=floor(heat/65536.)/700.;
+      vec3 emission=vec3(hotRed,hotGreen,.07*hotGreen);
       vec3 discPoint=radial,caliperPoint=radial,spokePoint=radial;
-      float barrel=rimRadius;
+      float barrel=rimRadius,castingDepth=0.;
       if(rotor>0.){
         ivec2 origin=ivec2(tile)*${rimSize};
         vec2 discPlanes=texelFetch(rimAtlas,origin,0).rg*.51-.256;
         vec2 coverPlanes=texelFetch(rimAtlas,origin+ivec2(1,0),0).rg*.51-.256;
         vec2 rimPlanes=texelFetch(rimAtlas,origin+ivec2(2,0),0).rg*vec2(.51,.255)+vec2(-.256,.1);
         bool outside=side*depth>0.;
-        discPoint=behindRim(radial,axis.xyz,dir,depth,side*(outside?discPlanes.x:discPlanes.y));
-        caliperPoint=behindRim(radial,axis.xyz,dir,depth,side*(outside?coverPlanes.x:coverPlanes.y));
+        float discPlane=outside?discPlanes.x:discPlanes.y;
+        float coverPlane=outside?coverPlanes.x:coverPlanes.y;
+        discPoint=behindRim(radial,axis.xyz,dir,depth,side*discPlane);
+        caliperPoint=behindRim(radial,axis.xyz,dir,depth,side*coverPlane);
+        castingDepth=abs(coverPlane-discPlane);
         barrel=rimPlanes.y;
         if(rimPlanes.x>-.255)spokePoint=behindRim(radial,axis.xyz,dir,depth,side*rimPlanes.x);
       }
@@ -1690,9 +1745,18 @@ export const hullIntersection=`
       float spokeReach=length(spokePoint)/rimRadius;
       float spokeAngle=spokeReach>.08?atan(dot(spokePoint,forward),dot(spokePoint,cross(forward,axis.xyz)))-phase:0.;
       float spoke=rimCoverage(rimAtlas,tile,vec2(4.,float(VEHICLE_COUNT)),spokeAngle,spokeReach,footprint/rimRadius,detail);
-      if(rotor>0.&&depth*side>0.&&spoke<1.&&detail>0.&&footprint<rimRadius*.34){
-        float inner=texelFetch(rimAtlas,ivec2(tile)*${rimSize}+ivec2(3,0),0).r*.51-.256;
-        if(inner>-.255){
+      float edge=max(.002,.5*footprint);
+      if(rotor>0.&&depth*side>0.&&spoke<1.){
+        ivec2 origin=ivec2(tile)*${rimSize};
+        vec2 back=texelFetch(rimAtlas,origin+ivec2(3,0),0).rg;
+        if(back.y>0.){
+          vec2 flange=texelFetch(rimAtlas,origin+ivec2(4,0),0).rg;
+          vec3 centerPoint=behindRim(radial,axis.xyz,dir,depth,side*(flange.y*.51-.256));
+          float clearance=min(length(discPoint)-back.y*.255,length(centerPoint)-flange.x*.255);
+          spoke=max(spoke,1.-smoothstep(-edge,edge,clearance));
+        }
+        float inner=back.x*.51-.256;
+        if(inner>-.255&&spoke<1.&&detail>0.&&footprint<rimRadius*.34){
           vec3 backPoint=behindRim(radial,axis.xyz,dir,depth,side*inner);
           float blend=smoothstep(.5*footprint,1.5*footprint,length(backPoint-spokePoint));
           if(blend>0.){
@@ -1713,21 +1777,43 @@ export const hullIntersection=`
       }
       float steel=max(0.,.18*disc-.12*vent);
       vec3 rotorMetal=vec3(.116,.131,.145)*steel;
+      float wall=rotor>0.?smoothstep(barrel-edge,barrel+edge,length(discPoint)):0.;
+      rotorMetal=mix(rotorMetal,alloy*(.075+.055*sheen),wall);
       float cover=0.;
       if(caliper>0.&&rotor>0.&&distanceToEye<14.){
-        float span=.4+.03*floor(caliper/2097152.);
         vec3 fixedForward=normalize(cross(axis.xyz,carrierUp(packedUp)));
-        vec2 fixedPoint=vec2(dot(caliperPoint,cross(fixedForward,axis.xyz)),(rear?-1.:1.)*dot(caliperPoint,fixedForward))/(rimRadius*rotor);
-        float across=abs(fixedPoint.x);
-        float housing=1.-smoothstep(span-.045,span+.045,across);
-        housing*=smoothstep(.58,.67,fixedPoint.y)*(1.-smoothstep(1.02,1.1,fixedPoint.y+.45*across*across));
+        vec3 fixedUp=cross(fixedForward,axis.xyz);
+        if(rear)fixedForward=-fixedForward;
+        vec3 displacement=discPoint-caliperPoint;
+        vec2 delta=vec2(dot(displacement,fixedUp),dot(displacement,fixedForward))/(rimRadius*rotor);
+        vec2 fixedPoint=vec2(dot(caliperPoint,fixedUp),dot(caliperPoint,fixedForward))/(rimRadius*rotor);
+        float spread=footprint/(rimRadius*rotor);
+        float interval=min(.8,.017/max(.001,castingDepth));
+        float separation=smoothstep(.2*spread,.8*spread,length(delta)*interval);
+        vec2 first=fixedPoint+delta*(.15+.5*interval*(1.-separation));
+        float housing=castingMask(rimAtlas,tile,vec2(4.,float(VEHICLE_COUNT)),first,spread,side*depth>0.);
+        if(separation>0.&&housing<1.){
+          vec2 last=first+delta*(interval*separation);
+          housing=max(housing,castingMask(rimAtlas,tile,vec2(4.,float(VEHICLE_COUNT)),last,spread,side*depth>0.));
+        }
         cover=housing*(1.-smoothstep(7.,14.,distanceToEye));
         vec3 enamel=mod(floor(caliper/vec3(64.,2048.,65536.)),32.)/31.;
-        vec3 paint=vec3(.014,.015,.017)+enamel*enamel*(.29-.09*dust);
+        vec3 finish=enamel*enamel;
+        vec3 radiance=vec3(0.);
+        if((heat>=256.||dust>0.)&&cover>0.){
+          float overhang=max(0.,(length(fixedPoint)-1.)*rimRadius*rotor);
+          float gap=length(vec2(overhang,.55*castingDepth));
+          float proximity=1.-smoothstep(.002,.042,gap);
+          float flank=clamp(1.-abs(dot(dir,axis.xyz)),0.,1.);
+          float wet=moisture*(1.-smoothstep(0.,.46,hotRed));
+          vec3 powder=mix(vec3(.026,.022,.018),vec3(.012,.011,.01),wet);
+          finish=mix(finish,powder,dust*(.18+.25*proximity+.12*flank));
+          radiance=emission*proximity*(.018+.145*flank)*(.34+.66*finish);
+        }
+        vec3 paint=vec3(.014,.015,.017)+.29*finish+radiance;
         rotorMetal=mix(rotorMetal,paint,cover);
       }
       if(rotor>0.){
-        float edge=max(.002,.5*footprint);
         float aperture=1.-smoothstep(barrel-edge,barrel+edge,length(radial));
         if(side*depth<0.)spoke*=1.-max(disc,cover);
         else aperture*=1.-smoothstep(barrel-edge,barrel+edge,length(spokePoint));
@@ -1736,9 +1822,7 @@ export const hullIntersection=`
       vec3 radialMetal=rotorMetal*(1.-spoke)+alloy*(rim+.29*hub+.22*spoke*spokeBand*(1.-hub));
       if(heat>=256.){
         float band=smoothstep(.44,.62,contact)*(1.-smoothstep(.87,1.04,contact));
-        float red=mod(floor(heat/256.),256.)/110.;
-        float green=floor(heat/65536.)/700.;
-        rubber+=vec3(red,green,green*.07)*cap*band*(1.-spoke)*.61*(1.-.76*vent)*(1.-cover);
+        rubber+=emission*cap*band*(1.-spoke)*.61*(1.-.76*vent)*(1.-cover)*(1.-wall);
       }
       return rubber+cap*radialMetal*(.64+.36*sheen);
     }
@@ -1953,7 +2037,8 @@ export const hullIntersection=`
           float contact=1.-smoothstep(.0,.24,nearest);
           float weight=visibility*(1.-smoothstep(11.,18.,nearest))*smoothstep(.0,.035,tread.y-tread.x);
           float motion=hull.wheelMotion[wheel];
-          vec3 tire=wheelFinish(offset+nearest*dir,dir,axis,hub.w,motion,rimRadius,-rimProfile,hull.translation.w,hull.headHeight.w,hull.brakeGlow[wheel],hull.axes[wheel].w,hub.z>0.,sign(hub.x),length(origin)+nearest,vec2(wheel,index));
+          float heat=hull.brakeGlow[wheel];
+          vec3 tire=wheelFinish(offset+nearest*dir,dir,axis,hub.w,motion,rimRadius,heat>0.?-rimProfile:0.,hull.translation.w,hull.headHeight.w,abs(heat),hull.axes[wheel].w,hub.z>0.,sign(hub.x),length(origin)+nearest,vec2(wheel,index));
           if(shoulderLight!=0.){
             float face=smoothstep(.92,1.,abs(dot(offset+nearest*dir,axis.xyz))/axis.w);
             tire*=1.+.64*face*min(0.,shoulderLight);

@@ -49,10 +49,17 @@ const specials={
 }
 
 const types={F:'modern',P:'endurance',G:'gt',D:'auto8',U:'auto8',B:'street'}
-const eightSpeedGears={
+const quattroRatios=[4.71,3.14,2.11,1.67,1.28,1,0.84,0.67]
+const gtiRatios=[3.400*4.166,2.750*3.125,1.766*3.125,0.924*4.166,0.704*4.166,0.754*3.125,0.634*3.125]
+const modelGears={
   37:redlineSpeeds([5.25,3.36,2.172,1.72,1.316,1,0.822,0.64],3.154,0.328,7000,250),
   44:redlineSpeeds([5,3.20,2.14,1.72,1.31,1,0.82,0.64],3.15,0.331,7200,290),
-  45:redlineSpeeds([4.71,3.14,2.11,1.67,1.28,1,0.84,0.67],3.20,0.354,6800,305)
+  45:redlineSpeeds(quattroRatios,3.20,0.354,6800,305),
+  52:redlineSpeeds(quattroRatios,3.56,0.382,6800,305),
+  53:redlineSpeeds([4.71,3.14,2.11,1.67,1.29,1,0.84,0.67],2.95,0.38,6800,305),
+  54:redlineSpeeds([5.50,3.52,2.20,1.72,1.32,1,0.82,0.64],3.73,0.389,7200,290),
+  56:redlineSpeeds(gtiRatios,1,0.316,6700,250),
+  57:redlineSpeeds([14.96,8.78,5.46,3.79,2.97,2.35,1.90],1,0.308,6500,242)
 }
 const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
 const variators={
@@ -61,7 +68,8 @@ const variators={
 }
 
 export function variableDrive(sim,dt,throttle,reverse){
-  const {car,setup}=sim,{low,high,finalDrive,radius,peak}=setup.variator
+  const {car,setup}=sim,{low,high,finalDrive,peak}=setup.variator
+  const radius=setup.variator.radius*rollingGearScale(sim)
   const inputSpeed=Math.abs(sim.speed)*finalDrive*30/(Math.PI*radius)
   const targetRpm=car.rpm*0.24+(peak-car.rpm*0.24)*throttle
   const target=clamp(targetRpm/Math.max(1,inputSpeed),high,low)
@@ -73,6 +81,31 @@ export function variableDrive(sim,dt,throttle,reverse){
   const reduction=reverse?setup.variator.reverse:sim.cvtRatio
   return car.rpm*Math.PI*radius/(30*finalDrive*reduction)
 }
+
+export function rollingGearScale(sim){
+  if(!sim.car.cyl||sim.energy||!sim.wheels?.length)return 1
+  const front=sim.setup.drivenFront
+  let excess=0
+  for(const wheel of sim.wheels){
+    if(wheel.rollingRadius===wheel.radius||!(wheel.rollingRadius>0&&wheel.radius>0))continue
+    excess+=(wheel.front?front:1-front)*(wheel.radius/wheel.rollingRadius-1)*0.5
+  }
+  return clamp(1/(1+excess),0.86,1.08)
+}
+
+export function gearRecovery(sim){
+  const {energy,wheels}=sim
+  if(energy?.type!=='ERS'||energy.frontMotor||energy.road?.shared||!(energy.regenKW>0))return 0
+  let rear=0,total=0
+  for(const wheel of wheels){
+    const power=Math.abs((wheel.recoveryForce||0)*(wheel.signedSpeed||0))
+    total+=power
+    if(!wheel.front)rear+=power
+  }
+  if(!rear)return 0
+  return Math.sqrt(clamp(energy.regenKW*1000*rear/(total*sim.car.hp*735.5)))
+}
+
 const gtDiff={front:0,rear:0.55,coast:0.30,preload:0.6}
 const classicDiff={front:0,rear:0.42,coast:0.21,preload:0.47}
 const electronicDiffs={
@@ -130,11 +163,11 @@ export function frontDrive(sim,setup=sim.setup){
     const response=active?1.85:3.9
     return nominal+center*(preferred+(1-unloaded)*Math.tanh(excess/(response+0.085*Math.abs(sim.speed))))
   }
-  if(sim.car.id===45){
+  if(sim.car.id===45||sim.car.id===52){
     const wheels=sim.wheels
     const front=Math.abs(wheels[0].slipRatio+wheels[1].slipRatio)/2
     const rear=Math.abs(wheels[2].slipRatio+wheels[3].slipRatio)/2
-    return clamp(setup.drivenFront+1.5*(rear-front),0.15,0.70)
+    return clamp(setup.drivenFront+1.5*(rear-front),sim.car.id===52?0.13:0.15,0.70)
   }
   if(sim.car.id===36){
     const launch=clamp(1-Math.abs(sim.speed)/33)
@@ -163,38 +196,67 @@ const turboIds={
   rally:[40],impreza:[41],road:[36,37,44,45,52,53,54,55,56,57],hyper:[25,26,27,30]
 }
 
+function compressionWork(turbo,atmosphere){
+  if(!turbo||!atmosphere)return 1
+  const {densityRatio=1,temperatureRatio=1}=atmosphere
+  if(densityRatio===1&&temperatureRatio===1)return 1
+  const pressureRatio=1/(1-turbo[1])
+  const target=pressureRatio/(densityRatio*temperatureRatio)
+  return temperatureRatio*(target**(2/7)-1)/(pressureRatio**(2/7)-1)
+}
+
+function manifoldPressure(pressure,supply,target,spoolTime,dt){
+  const rising=supply===pressure?target>pressure:supply>pressure
+  let response=rising?0.072:0.045
+  if((supply-pressure)*(supply-target)>0){
+    const rate=spoolTime/response-1
+    const gap=(supply-pressure)/(supply-target)
+    const turn=spoolTime*(Math.abs(rate)<1e-8?gap:Math.log1p(rate*gap)/rate)
+    if(turn<dt){
+      supply=target+(supply-target)*Math.exp(-turn/spoolTime)
+      pressure=supply
+      response=rising?0.045:0.072
+      dt-=turn
+    }
+  }
+  const decay=Math.exp(-dt/response)
+  const residual=Math.abs(spoolTime-response)<1e-9?decay*dt/response:
+    spoolTime*(Math.exp(-dt/spoolTime)-decay)/(spoolTime-response)
+  return clamp(target+(pressure-target)*decay+(supply-target)*residual)
+}
+
 export function boostFactor(sim,dt,throttle){
   if(!sim.setup.turbo)return 1
   const [lag,share,knee,retention]=sim.setup.turbo
+  const rise=lag*(sim.setup.compressionWork??1)
   if(sim.setup.gearbox==='mp4'){
     const rotation=clamp((sim.rev-0.28)/(knee-0.28))
     const flow=rotation*rotation*(3-2*rotation)
     const opening=sim.shift>0?throttle*0.08:throttle
     const demand=flow*(retention+(1-retention)*Math.sqrt(opening))
-    const spoolTime=demand>sim.turbine?lag*(1.7-0.74*flow):0.45
-    const pressureTime=opening>sim.boost?0.072:0.045
-    const spoolDecay=Math.exp(-dt/spoolTime),pressureDecay=Math.exp(-dt/pressureTime)
+    const spoolTime=demand>sim.turbine?rise*(1.7-0.74*flow):0.45
     const inlet=clamp(opening*2)
-    const residual=(sim.turbine-demand)*spoolTime*(spoolDecay-pressureDecay)/(spoolTime-pressureTime)
-    sim.boost=clamp(sim.boost*pressureDecay+inlet*(demand*(1-pressureDecay)+residual))
-    sim.turbine=demand+(sim.turbine-demand)*spoolDecay
+    sim.boost=manifoldPressure(sim.boost,inlet*sim.turbine,inlet*demand,spoolTime,dt)
+    sim.turbine=demand+(sim.turbine-demand)*Math.exp(-dt/spoolTime)
     return 1-share*(1-sim.boost)
   }
   const rotation=clamp((sim.rev-0.09)/(knee-0.09))
   const vane=throttle*(sim.shift>0?0.45:1)
   const demand=rotation*(retention+(1-retention)*Math.sqrt(vane))
-  const response=lag*(demand>sim.boost?1.75-0.84*rotation:0.72)
+  const response=demand>sim.boost?rise*(1.75-0.84*rotation):lag*0.72
   sim.boost+=(demand-sim.boost)*(1-Math.exp(-dt/response))
   return 1-share*(1-sim.boost)
 }
 
-export function transmission(car){
+export function transmission(car,atmosphere){
   const gearbox=specials[car.id]??(!car.cyl?'electric':types[car.type]??'super')
   const [shiftTime,shiftTorque,defaultGears]=profiles[gearbox]
-  const gears=eightSpeedGears[car.id]??defaultGears
+  const gears=modelGears[car.id]??defaultGears
   const charger=Object.keys(turboIds).find(key=>turboIds[key].includes(car.id))
+  const turbo=chargers[charger]
+  const aspiration=!car.cyl?'electric':turbo?'turbo':car.id===46?'supercharged':'natural'
   const rallyDiff=rallyDiffs[car.id]
   const axleDiff=gearbox==='gt'?gtDiff:car.type==='C'?classicDiff:electronicDiffs[car.id]??rallyDiff
-  const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45?0.40:rallyDiff?.nominal??0.44
-  return {gearbox,shiftTime,shiftTorque,gears,variator:variators[car.id],turbo:chargers[charger],prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
+  const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45||car.id===52?0.40:rallyDiff?.nominal??0.44
+  return {gearbox,shiftTime,shiftTorque,gears,variator:variators[car.id],turbo,aspiration,compressionWork:compressionWork(turbo,atmosphere),prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
 }

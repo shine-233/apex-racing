@@ -154,9 +154,13 @@ export function suv(config){
     const sill=(along,ratio)=>wall(side,mix(kit.startDoor,kit.endDoor,along),floor+0.116*ratio+0.051*along**3,0.008+0.041*wave(ratio))
     grid(carbon,49,10,sill);trim(grate,0.01,along=>sill(along,0.731),44)
     for(const end of [-1,1]){
-      const radius=car.wheels?.[end===1?1:0]?.[2]??config.radius
-      const arch=(along,ratio)=>wall(side,end*car.base/2-(radius+0.041+0.031*ratio)*Math.cos(along*Math.PI),radius+(radius+0.041+0.031*ratio)*wave(along),0.009+0.009*wave(ratio))
-      grid(rover?paint:carbon,61,6,arch)
+      const {center,level,size,relief,spread}=kit.arches[end===1?1:0]
+      const arch=(along,ratio)=>{
+        const radius=size+.004+.031*ratio
+        return wall(side,center-radius*Math.cos(along*Math.PI),level+radius*wave(along)+(bull?relief(along):0),.009+.009*wave(ratio)+(bull?spread(along):0))
+      }
+      const surround=grid(rover?paint:carbon,61,6,arch)
+      if(bull)surround.name='urus-fender-trim'
     }
     const port=(along,ratio,push=0)=>{
       const start=bull?0.659-0.195*ease(ratio/0.578):rover?0.621+0.047*(1-ratio)**5:0.621

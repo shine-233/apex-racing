@@ -354,6 +354,33 @@ try{
   assert.equal(triggerAt(484,0.029),undefined)
   assert.equal(triggerAt(485,0.029)?.candidate,thresholdPad)
   console.log('Calibrated trigger release must remain strictly below 3% for 35 ms regardless of the initial offset')
+  for(const [rest,full,pressedAtRest] of [[0,1,false],[0.05,0.8,false],[0.42,0.76,true],[0.9,0.1,true]]){
+    const button={value:rest,pressed:true}
+    const entry={key:'trigger',index:0,slot:1,pad:{axes:[],buttons:[button]}}
+    const hints=[]
+    const find=searchByControl([entry],0,message=>hints.push(message),()=>({brake:'b0',brakeRange:{rest,full}}))
+    const sample=(time,value,pressed)=>{
+      Object.assign(button,{value,pressed})
+      return find([entry],time)
+    }
+    assert.equal(sample(5,rest,true),undefined)
+    if(!pressedAtRest){
+      assert.match(hints.at(-1),/仍报告按下/)
+      for(const time of [20,130,240,350])assert.equal(sample(time,full,true),undefined)
+      for(const time of [360,399])assert.equal(sample(time,rest,true),undefined)
+      for(const time of [400,435])assert.equal(sample(time,rest,false),undefined)
+    }
+    for(const time of [450,560,670,780])assert.equal(sample(time,full,true),undefined)
+    assert.match(hints.at(-1),/请完全松开 B0/)
+    if(!pressedAtRest){
+      assert.equal(sample(800,rest,false),undefined)
+      for(const time of [830,870])assert.equal(sample(time,rest,true),undefined)
+    }
+    assert.equal(sample(880,rest,pressedAtRest),undefined)
+    assert.equal(sample(914,rest,pressedAtRest),undefined)
+    assert.equal(sample(915,rest,pressedAtRest)?.candidate,entry)
+  }
+  console.log('Device selection waits for the pressed flag to clear except for offset or reversed calibrated triggers')
   for(const [mode,rest,full] of [['p',0.42,0.52],['n',0.54,0.43],['f',0.68,0.58],['r',0.34,0.46]]){
     const value=position=>mode==='p'?position:mode==='n'?-position:mode==='f'?2*position-1:1-2*position
     const axis={key:'short',slot:1,index:1,pad:{axes:[value(full)],buttons:[]}}

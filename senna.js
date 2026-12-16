@@ -1,8 +1,8 @@
-import {coachkit,steel,mix,hump,wave,ease,at,blend,aperture,hingedWing,honeycomb,marking,roadWindow,lampHousing,lampGlass,tailVane,wingShell,roofScoop,flankDuct} from './coachkit.js'
+import {coachkit,steel,mix,hump,wave,ease,at,blend,aperture,hingedWing,honeycomb,marking,roadWindow,lampHousing,lampGlass,tailVane,wingShell,roofScoop,flankDuct,lightPipe} from './coachkit.js'
 
 const body=[
   [-2.31,0.861,0.469,0.505,0.081],[-2.198,0.898,0.497,0.596,0.085],[-2.012,0.947,0.533,0.697,0.086],
-  [-1.733,0.966,0.576,0.786,0.074],[-1.342,0.973,0.635,0.833,0.073],[-1.126,0.947,0.654,0.794,0.074],
+  [-1.733,0.962,0.576,0.786,0.074],[-1.342,0.969,0.635,0.833,0.073],[-1.126,0.947,0.654,0.794,0.074],
   [-0.873,0.909,0.682,0.709,0.078],[-0.621,0.881,0.711,0.711,0.072],[-0.135,0.885,0.752,0.75,0.066],
   [0.394,0.917,0.782,0.796,0.064],[0.728,0.955,0.819,0.872,0.067],[1.041,0.973,0.841,0.927,0.074],
   [1.341,0.979,0.867,0.954,0.089],[1.754,0.968,0.862,0.93,0.078],[2.025,0.935,0.844,0.896,0.084],
@@ -18,6 +18,48 @@ const doorUV=(along,ratio)=>[mix(-0.615-0.148*ratio+0.027*ratio**8,0.061+0.288*r
 const windowUV=(along,ratio)=>[mix(-0.289-0.789*ratio+0.074*ratio**7,0.227+0.457*ratio-0.075*ratio**6,along),mix(0.064,0.952-0.196*along**5,ratio)]
 const skylightUV=(along,ratio)=>[-0.259+0.539*along+0.073*ratio,0.452+0.471*ratio]
 const cowl=-0.898,bulkhead=0.644
+
+function sidePanes(kit,window,glass,black,low){
+  const {grid,trim,border,inlet}=kit
+  const divider=ratio=>.816-.151*ratio
+  const leading=ratio=>.236+.053*ratio
+  const header=along=>.622-.057*wave(along)
+  const fixed=(along,ratio)=>window(along*divider(ratio),ratio)
+  const slider=(along,ratio,offset=0)=>{
+    const height=mix(header(along),1,ratio)
+    return window(mix(leading(ratio),divider(height),along),height,offset)
+  }
+  border(black,.012,window,54,24)
+  if(low){
+    grid(glass,62,24,window)
+    trim(black,.011,ratio=>window(divider(ratio),ratio,.006),25)
+    trim(black,.007,along=>slider(along,0,.006),23)
+    trim(black,.008,ratio=>slider(0,ratio,.006),14)
+    return
+  }
+  const split=leading(0)/divider(header(0))
+  grid(glass,16,16,(along,ratio)=>fixed(split*along,.622*ratio)).name='senna-fixed'
+  grid(glass,32,16,(along,ratio)=>{
+    const height=header(along)
+    return window(mix(leading(0),divider(height),along)*divider(height*ratio)/divider(height),height*ratio)
+  }).name='senna-fixed'
+  grid(glass,16,12,(along,ratio)=>window(leading(ratio)*along,mix(.622,1,ratio))).name='senna-fixed'
+  grid(glass,32,12,(along,ratio)=>slider(along,ratio,-.005)).name='senna-slider'
+  grid(glass,18,28,(along,ratio)=>window(mix(divider(ratio),1,along),ratio)).name='senna-quarter'
+  const gasket=(path,segments,width)=>{
+    const rim=(along,around)=>{
+      const angle=Math.PI*2*around,cosine=Math.cos(angle),sine=Math.sin(angle)
+      const edge=Math.sign(cosine)*Math.abs(cosine)**.51
+      return path(along,width*edge,-.003+.012*Math.sign(sine)*Math.abs(sine)**.51)
+    }
+    grid(black,segments,16,rim).name='senna-seal'
+    for(const slot of [.092,.408])trim(inlet,.0017,along=>rim(along,slot),segments)
+  }
+  gasket((ratio,delta,push)=>window(divider(ratio)+delta,ratio,push),36,.01)
+  gasket((along,delta,push)=>window(mix(leading(0),divider(header(along)),along),header(along)+delta,push),32,.021)
+  gasket((ratio,delta,push)=>window(leading(ratio)+delta,mix(.622,1,ratio),push),14,.006)
+  trim(inlet,.006,along=>slider(along,1,-.005),32)
+}
 
 export function senna(config){
   const {paint,black,glass,white,silver,low}=config
@@ -87,17 +129,11 @@ export function senna(config){
   })
   for(const side of [-1,1]){
     const window=(along,ratio,push=0)=>pillar(side,...windowUV(along,ratio),(low?0.01:0)+push)
-    grid(glass,62,24,window);border(black,0.012,window,54,24)
-    const divider=ratio=>0.816-0.151*ratio
-    for(const offset of low?[0.006]:[0.006,-0.009]){
-      trim(black,0.011,ratio=>window(divider(ratio),ratio,offset),25)
-      trim(black,0.007,along=>window(mix(0.236,divider(0.622),along),0.622-0.057*wave(along),offset),23)
-      trim(black,0.008,ratio=>window(0.236+0.053*ratio,0.622+0.378*ratio,offset),14)
-    }
+    sidePanes(kit,window,glass,black,low)
     trim(black,0.016,along=>roof(side,mix(-1.193,0.531,along),0.987,0.004),49)
     const skylight=(along,ratio)=>roof(side,...skylightUV(along,ratio),low?0.005:0)
     grid(glass,26,19,skylight);border(black,0.007,skylight)
-    mirror(side,pillar(side,-0.791,0.882),[0.976*side,0.914,-0.628],0.912,carbon)
+    mirror(side,cap(side,-.753,.933),[.97345*side,.914,-.714],.912,carbon)
     const door=(along,ratio,push=0)=>wall(side,...doorUV(along,ratio),(low?0.012:0)+push)
     grid(glass,48,21,door);border(carbon,0.021,door,41,16)
     trim(grate,0.005,along=>door(along,0.048,0.005),28)
@@ -141,7 +177,7 @@ export function senna(config){
     const eye=(along,ratio,lift=0)=>cap(side,-2.305+0.367*along+ratio*0.033,0.423+0.278*along+ratio*(0.533-0.299*along),0.009+lift)
     grid(lens,33,21,eye);border(carbon,0.011,eye,29,22)
     if(!low){
-      const cover=(along,ratio)=>eye(along,ratio,.004+.021*ease(along/.52)+.006*wave(along)*wave(ratio))
+      const cover=(along,ratio)=>eye(along,ratio,.004+.024*ease(along/.52)+.006*wave(along)*wave(ratio))
       lampHousing(kit,'hyper-head',56,32,clear,cover,(along,ratio)=>eye(along,ratio,-.024),{frame:grate,bead:.0024})
     }
     trim(white,0.007,ratio=>corner(0.067+0.851*ratio,0.932-0.043*wave(ratio),0.019),31)
@@ -224,7 +260,8 @@ function sennaTail({red,silver,black,low},{grid,trim,border,wall,face,carbon,inl
       const cover=(along,ratio)=>lamp(along,ratio,.019+.004*wave(along)*wave(ratio))
       lampHousing({grid,trim,carbon},'hyper-tail',67,12,garnet,cover,(along,ratio)=>lamp(along,ratio,-.085),{frame:grate,bead:.0019})
     }
-    trim(red,0.008,along=>lamp(0.017+0.971*along,0.462,0.009),43)
+    if(low)trim(red,0.008,along=>lamp(0.017+0.971*along,0.462,0.009),43)
+    else lightPipe(grid,red,67,(along,up,reach)=>lamp(.017+.971*along,.448+.216*up,.009+.005*reach))
     if(!low)for(let point=0;point<24;point++)trim(red,0.0023,along=>lamp((point+0.25+0.565*along)/24,0.709,0.006),4)
     const lip=(along,ratio)=>face(1,side*mix(0.251,0.998,along),0.641+0.043*ratio+0.013*wave(along),0.035+0.062*wave(ratio))
     grid(carbon,41,12,lip);trim(grate,0.003,along=>lip(along,0.398),35)

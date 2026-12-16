@@ -123,6 +123,22 @@ function measure({id,wet,quality,gpu,offline},environment=globalThis.environment
     if(mesh.isInstancedMesh&&finish.isMeshLambertMaterial&&!finish.map&&!finish.vertexColors&&finish.side===0&&mesh.name!=='parking-shells')paint.add(finish)
   })
   if(!tiles.length)throw Error(id+' missing terrain')
+  const {shoreWet,position:ground}=tiles[0].attributes
+  if(!!shoreWet!==(quality>.8&&id!=='US8'))throw Error(id+' unexpected shoreline data')
+  if(shoreWet){
+    if(!shoreWet.normalized||shoreWet.itemSize!==2)throw Error(id+' invalid shoreline encoding')
+    record.shore={submerged:0,exposed:0}
+    for(let index=0;index<shoreWet.count;index++){
+      if(shoreWet.getX(index)<.05)continue
+      const progress=Math.max(0,Math.min(1,(ground.getZ(index)+378)/30))
+      const datum=id==='US9'?(wet?-8.8:-9.6):-35.8+3.9*progress*progress*(3-2*progress)+(wet?.62:0)
+      const rise=shoreWet.getY(index)*32767/512
+      if(Math.abs(rise-ground.getY(index)+datum)>.001)throw Error(id+' shoreline datum mismatch')
+      if(rise<-.02)record.shore.submerged++
+      if(rise>.02&&rise<.55)record.shore.exposed++
+    }
+    if(!record.shore.exposed||!record.shore.submerged)throw Error(id+' missing shoreline transition')
+  }
   const used=new Uint8Array(tiles[0].attributes.position.count)
   for(const tile of tiles)for(const index of tile.index.array){
     if(index>=used.length)throw Error(id+' invalid terrain index')
@@ -342,7 +358,8 @@ function harborView({wet,id,quality}){
     const wall=scene.getObjectByName('marina-promenade')
     const {position,waterContact}=wall.geometry.attributes
     let anchor=-1,wettest=-1
-    for(let sample=0;sample<position.count;sample++){
+    const plazaStart=wall.geometry.userData.plazaStart??position.count
+    for(let sample=0;sample<plazaStart;sample++){
       if(position.getY(sample)>=level||waterContact.getX(sample)<=wettest)continue
       anchor=sample;wettest=waterContact.getX(sample)
     }
@@ -356,6 +373,8 @@ function harborView({wet,id,quality}){
     camera.position.set(target.x+(target.x-nearest.x)*5/range,level+.7,target.z+(target.z-nearest.z)*5/range)
     camera.lookAt(target)
     const mirror=scene.getObjectByName('promenade-reflection')
+    const plazaOffset=mirror.geometry.userData.plazaOffset
+    mirror.geometry.setDrawRange(0,plazaOffset)
     water.visible=false;mirror.visible=true
     const reflected=frame(2),rippled=frame(2.72),restored=frame(2)
     let mirrorMotion=0,mirrorDrift=0
@@ -386,10 +405,184 @@ function harborView({wet,id,quality}){
     camera.position.y+=160
     frame(2)
     const distant=fittings.count
+    let plazaMotion=0,plazaDrift=0,bankMotion=0,bankDrift=0,flyer,helix
+    if(id==='SG'){
+      const paving=scene.getObjectByName('flyer-promenade')
+      let site=plazaStart+1
+      for(let sample=site;sample<position.count;sample+=2){
+        if(waterContact.getX(sample)>waterContact.getX(site))site=sample
+      }
+      target.fromBufferAttribute(position,site).setY(level+.15)
+      const radial=target.clone().sub(paving.position).setY(0).normalize()
+      camera.position.copy(target).addScaledVector(radial,4.5);camera.position.y+=.43
+      camera.lookAt(target)
+      const still=frame(2),rolling=frame(2.72),repeated=frame(2)
+      for(let offset=1;offset<still.length;offset+=4){
+        if(Math.abs(still[offset]-rolling[offset])>1)plazaMotion++
+        if(still[offset]!==repeated[offset])plazaDrift++
+      }
+      mirror.geometry.setDrawRange(plazaOffset,mirror.geometry.index.count-plazaOffset)
+      wall.visible=false;mirror.visible=true
+      const calm=frame(2),swash=frame(2.72),replay=frame(2)
+      for(let offset=1;offset<calm.length;offset+=4){
+        if(Math.abs(calm[offset]-swash[offset])>1)bankMotion++
+        if(calm[offset]!==replay[offset])bankDrift++
+      }
+      mirror.visible=false;wall.visible=true
+      const deck=scene.getObjectByName('flyer-footbridge')
+      deck.updateMatrix()
+      const compare=(mesh,uniform,frameMatrix,eye,aim)=>{
+        const finish=mesh.material,compile=finish.onBeforeCompile
+        let entry
+        finish.customProgramCacheKey=()=>`flyer-test-${uniform}-${wet}`
+        finish.onBeforeCompile=shader=>{
+          compile.call(finish,shader)
+          entry=shader.uniforms[uniform]
+          if(uniform==='wheelOcclusion'){
+            entry=shader.uniforms.wheelOcclusion={value:1}
+            shader.fragmentShader='uniform float wheelOcclusion;\n'+shader.fragmentShader.replace('1.-helixBlocking*','1.-wheelOcclusion*helixBlocking*')
+          }
+          if(uniform==='platform'){
+            entry=shader.uniforms.showPlatform={value:1}
+            shader.fragmentShader='uniform float showPlatform;\n'+shader.fragmentShader.replace('if(segment%2==1','if(showPlatform>.5&&segment%2==1')
+          }
+        }
+        finish.needsUpdate=true
+        camera.position.set(...eye).applyMatrix4(frameMatrix)
+        camera.lookAt(target.set(...aim).applyMatrix4(frameMatrix))
+        const lit=frame(2),reference=entry.value.clone?.()??entry.value
+        if(uniform==='rainBounds')entry.value.x+=2000
+        else if(uniform==='helixSun')entry.value.multiplyScalar(-1)
+        else if(typeof reference==='number')entry.value=0
+        else entry.value.elements[12]+=2000
+        const plain=frame(2)
+        if(typeof reference==='number')entry.value=reference
+        else entry.value.copy(reference)
+        const replay=frame(2)
+        let pixels=0,drift=0
+        for(let offset=1;offset<lit.length;offset+=4){
+          if(Math.abs(lit[offset]-plain[offset])>2)pixels++
+          if(lit[offset]!==replay[offset])drift++
+        }
+        return {uniform,pixels,drift}
+      }
+      flyer=[compare(wall,'bridgeSpace',deck.matrix,[-2.3,-1.12,-4.9],[-5.95,-.4,-3.5])]
+      wall.visible=false;water.visible=true
+      finish.onBeforeCompile=compile
+      flyer.push(compare(water,'flyerBridge',deck.matrix,[-2,.65,-10],[-1,-3,0]))
+      finish.onBeforeCompile=compile
+      const wheel=deck.matrix.clone().makeRotationY(deck.rotation.y-.83).setPosition(paving.position)
+      flyer.push(compare(water,'flyerWheel',wheel,[36,18,115],[0,-88,0]))
+      const columns=scene.getObjectByName('helix-piers')
+      columns.getMatrixAt(0,pose)
+      const pier=deck.matrix.clone().makeTranslation(pose.elements[12],level,pose.elements[14])
+      finish.onBeforeCompile=compile
+      flyer.push(compare(water,'helixSun',pier,[3,19,11],[-3,0,0]))
+      finish.onBeforeCompile=compile
+      flyer.push(compare(water,'wheelOcclusion',pier,[-18,7,-22],[0,0,0]))
+      finish.onBeforeCompile=compile
+      const walkway=scene.getObjectByName('helix-walkway'),spans=walkway.geometry.attributes
+      let outermost=0
+      for(let index=0;index<spans.helixSite.count;index++){
+        if(spans.helixSite.getX(index)>spans.helixSite.getX(outermost))outermost=index
+      }
+      const lookout=pose.clone().makeTranslation(spans.position.getX(outermost),level,spans.position.getZ(outermost))
+      flyer.push(compare(water,'platform',lookout,[4,13,-8],[0,0,0]))
+      if(wet){
+        finish.onBeforeCompile=compile
+        flyer.push(compare(water,'rainBounds',deck.matrix,[-1,-.4,-.22],[-.7,-4,-.36]))
+        water.visible=false;walkway.visible=true
+        const site=spans.helixSite.array.findIndex((value,index)=>index%3===1&&value===20&&spans.helixSite.array[index+1]===1)
+        const start=(site-1)/3
+        const axis=new Vector3().fromBufferAttribute(spans.helixDirection,start)
+        target.fromBufferAttribute(spans.position,start).lerp(new Vector3().fromBufferAttribute(spans.position,start+1),.5)
+        camera.position.copy(target).addScaledVector(axis,-5);camera.position.y+=2.4
+        camera.lookAt(target)
+        const original=walkway.material.onBeforeRender,forward=frame(2)
+        walkway.material.onBeforeRender=()=>original().negate()
+        const reversed=frame(2)
+        walkway.material.onBeforeRender=original
+        const restored=frame(2)
+        let pixels=0,drift=0
+        for(let offset=1;offset<forward.length;offset+=4){
+          if(Math.abs(forward[offset]-reversed[offset])>2)pixels++
+          if(forward[offset]!==restored[offset])drift++
+        }
+        flyer.push({uniform:'helixWind',pixels,drift})
+        walkway.visible=false
+      }
+      water.visible=false
+      target.setFromMatrixPosition(pose).setY(level+.044)
+      camera.position.copy(target).add(new Vector3(2.6,.51,1.63))
+      camera.lookAt(target)
+      helix=[]
+      for(const name of ['helix-piers','helix-pier-contact']){
+        scene.traverse(mesh=>{if(mesh.name===name)mesh.visible=true})
+        const calm=frame(2),crest=frame(2.53),restored=frame(2)
+        let motion=0,drift=0
+        for(let offset=1;offset<calm.length;offset+=4){
+          if(Math.abs(calm[offset]-crest[offset])>1)motion++
+          if(calm[offset]!==restored[offset])drift++
+        }
+        scene.traverse(mesh=>{if(mesh.name===name)mesh.visible=false})
+        helix.push({name,motion,drift})
+      }
+    }
+    const bases=[]
+    if(id==='AE')for(const name of ['yas-promenade-lights','yas-quay-services']){
+      const mesh=scene.getObjectByName(name),local=wall.geometry.attributes.serviceDelta
+      mesh.getMatrixAt(0,pose)
+      mesh.visible=true
+      camera.position.set(1.83,1.54,-1).applyMatrix4(pose)
+      camera.lookAt(target.set(0,.23,0).applyMatrix4(pose))
+      const shaded=frame(2),saved=local.array.slice()
+      const full=mesh.geometry.index.count/3
+      for(let index=0;index<local.count;index++)local.setY(index,5)
+      local.needsUpdate=true
+      const unshaded=frame(2)
+      local.array.set(saved);local.needsUpdate=true
+      let contact=0
+      for(let offset=1;offset<shaded.length;offset+=4)if(unshaded[offset]-shaded[offset]>1)contact++
+      camera.position.y+=67
+      frame(2)
+      const reduced=Math.min(full,mesh.geometry.drawRange.count/3)
+      camera.position.y+=193
+      frame(2)
+      bases.push({name,contact,full,reduced,distant:mesh.count})
+      mesh.visible=false
+    }
     scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
-    return {id,quality,wet,visible,motion,affected,drift,wallMotion,wallDrift,mirrorMotion,mirrorDrift,fittingPixels,active,total,distant,pixels:width*height}
+    return {id,quality,wet,visible,motion,affected,drift,wallMotion,wallDrift,mirrorMotion,mirrorDrift,fittingPixels,active,total,distant,bases,plazaMotion,plazaDrift,bankMotion,bankDrift,flyer,helix,pixels:width*height}
   }
   water.visible=false
+  const club=scene.getObjectByName('hercules-yacht-club')
+  const clubAnchor=path.get(Math.round(1958/path.step)),exit=path.get(Math.round(1870/path.step))
+  const clubAxis=clubAnchor.width+5.5+4.4+4.32+14.9
+  const clubCenter=new Vector3(clubAnchor.x-clubAxis*clubAnchor.rx,level+1.824,clubAnchor.z-clubAxis*clubAnchor.rz)
+  const clubDetail=[]
+  club.visible=true
+  for(const view of ['exit','roof']){
+    if(view==='exit'){
+      camera.position.copy(exit);camera.position.y+=1
+      camera.lookAt(clubCenter.clone().add(new Vector3(0,9,0)))
+    }else{
+      const roof=clubCenter.clone().add(new Vector3(2.84*clubAnchor.rx-11*clubAnchor.rz,16.79,2.84*clubAnchor.rz+11*clubAnchor.rx))
+      camera.position.copy(roof).add(new Vector3(0,14,4));camera.lookAt(roof)
+    }
+    const renderClub=club.onBeforeRender
+    const clad=frame(2)
+    club.onBeforeRender=()=>club.geometry.setDrawRange(0,club.geometry.userData.claddingStart)
+    const plain=frame(2)
+    club.onBeforeRender=renderClub
+    const restored=frame(2)
+    let pixels=0,drift=0
+    for(let offset=1;offset<clad.length;offset+=4){
+      if(Math.abs(clad[offset]-plain[offset])>3)pixels++
+      if(clad[offset]!==restored[offset])drift++
+    }
+    clubDetail.push({view,pixels,drift})
+  }
+  club.visible=false
   const hull=scene.getObjectByName('yacht-hulls')
   hull.visible=true
   const points=hull.geometry.attributes.position
@@ -414,11 +607,11 @@ function harborView({wet,id,quality}){
   windowNormal.y=0;windowNormal.normalize()
   camera.position.copy(pane).addScaledVector(windowNormal,1.12);camera.position.y+=.61
   camera.lookAt(pane)
-  const reflection=frame(2),ripple=frame(2.57),returnedGlare=frame(2)
+  const reflection=frame(2),ripples=[frame(2.57),frame(3.5),frame(5)],returnedGlare=frame(2)
   let glareMotion=0,glareDrift=0
   for(let row=height/2-6;row<height/2+6;row++)for(let column=width/2-16;column<width/2+16;column++){
     const offset=(row*width+column)*4+1
-    if(Math.abs(reflection[offset]-ripple[offset])>1)glareMotion++
+    if(ripples.some(pixels=>Math.abs(reflection[offset]-pixels[offset])>1))glareMotion++
     if(reflection[offset]!==returnedGlare[offset])glareDrift++
   }
   const windows=hull.geometry.attributes.coating.array.indexOf(0)+16
@@ -541,7 +734,7 @@ function harborView({wet,id,quality}){
   }
   scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
   return {id,quality,wet,visible,motion,affected,drift,washMotion,washDrift,foamMotion,foamDrift,quayMotion,quayDrift,mastPixels,mastMotion,mastDrift,reflectionMotion,reflectionDrift,
-    stoneMotion,stoneDrift,glareMotion,glareDrift,cabinPixels,lamps,panels,active,triangles,flutter,potDrift,pixels:width*height}
+    stoneMotion,stoneDrift,glareMotion,glareDrift,cabinPixels,clubDetail,lamps,panels,active,triangles,flutter,potDrift,pixels:width*height}
 }
 
 function reliefView(sample){
@@ -1641,6 +1834,9 @@ function checkYachtClub(scene,path,quality,groundAt,Raycaster,ShaderLib,wet){
     for(const point of path.points)clearance=Math.min(clearance,Math.hypot(point.x-east,point.z-south)-point.width-5.52)
   }
   assert(clearance>5&&burial>.5,`club ground ${clearance} ${burial}`)
+  const cladding=(shape.index.count-(shape.userData.claddingStart??shape.index.count))/3
+  assert.equal(cladding>0,quality>.8)
+  assert(cladding<1500)
   if(quality>.8){
     const mask=shape.attributes.glazing
     windows=checkBlinds(shape,club.material,quality)
@@ -1655,6 +1851,7 @@ function checkYachtClub(scene,path,quality,groundAt,Raycaster,ShaderLib,wet){
     const camera={matrixWorld:club.matrixWorld.clone().makeTranslation(center.x+345,center.y,center.z)}
     club.onBeforeRender(null,scene,camera)
     distant=shape.drawRange.count/3
+    assert(shape.drawRange.count<shape.userData.claddingStart)
     assert(distant<shape.index.count/3)
     camera.matrixWorld.makeTranslation(center.x,center.y,center.z)
     club.onBeforeRender(null,scene,camera)
@@ -1701,7 +1898,7 @@ function checkYachtClub(scene,path,quality,groundAt,Raycaster,ShaderLib,wet){
   rays.far=hit.distance-.05
   const blocked=rays.intersectObjects(obstacles,false)[0]
   assert(!blocked,`club view blocked by ${blocked?.object.name} at ${blocked?.distance}`)
-  return {panelArea,burial,clearance,nearby:shape.index.count/3,distant,hit:hit.distance,windows,footings,stays}
+  return {panelArea,burial,clearance,nearby:shape.index.count/3,distant,cladding,hit:hit.distance,windows,footings,stays}
 }
 
 function checkFurnitureShadows(scene,lamps,Raycaster){
@@ -2559,7 +2756,7 @@ function harborGeometry(environment,wet,quality,reflections,layout){
       ridges++
     }
     if(mesh.name!=='terrain-embankment')return
-    const {position,normal}=mesh.geometry.attributes
+    const {position,normal,uv}=mesh.geometry.attributes
     pairs+=position.count/2;segments+=mesh.geometry.index.count/6
     const local=new Set()
     for(let index=0;index<position.count;index+=2){
@@ -2569,6 +2766,7 @@ function harborGeometry(environment,wet,quality,reflections,layout){
       local.add(corner)
       assert(Math.abs(position.getY(index)-coast.get(corner)-.014)<.0001)
       assert(position.getY(index+1)<coast.get(corner))
+      for(const site of [index,index+1])assert(Math.abs(uv.getY(site)*11-position.getY(site)+coast.get(corner))<.0001)
       assert(Math.abs(Math.hypot(across,along)-1)<.0001)
       assert.equal(across,normal.getX(index+1));assert.equal(along,normal.getZ(index+1))
       if(edges.has(corner)){
@@ -2775,7 +2973,7 @@ function checkHullWash(scene,ShaderLib,clock){
   }
 }
 
-function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Raycaster},id,wet,quality,reflections=true){
+function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Raycaster,helixRoute,rainfallWind,Vector3},id,wet,quality,reflections=true){
   const scene=new Scene(),path=route(tracks.find(track=>track.id===id))
   scene.fog=new FogExp2(wet?0x899ca9:0x9bb0c2,wet?.0041:.00217)
   terrain(scene,path,{quality,wet,reflections})
@@ -2784,6 +2982,231 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     const {position,uv,waterContact,mooringDelta}=wall.geometry.attributes
     const fittings=scene.getObjectByName('promenade-fittings')
     assert.equal(!!fittings,quality>.8)
+    const service=wall.geometry.attributes.serviceDelta
+    assert.equal(!!service,id==='AE'&&quality>.8)
+    if(id==='SG'){
+      const plaza=scene.getObjectByName('flyer-promenade'),bridge=path.get(Math.round(4475/path.step))
+      assert.equal(!!plaza.material.bumpMap,quality>.8)
+      plaza.updateMatrixWorld(true)
+      const ray=new Raycaster(),pose=plaza.matrix.clone(),anchor=plaza.position.clone()
+      ray.ray.direction.set(0,-1,0)
+      const channel=scene.getObjectByName('terrain-water')
+      channel.updateMatrixWorld(true)
+      const palms=scene.getObjectByName('flyer-palms')
+      assert(palms.count>=15&&palms.instanceMatrix.array.every(Number.isFinite))
+      const helix=scene.getObjectByName('helix-truss')
+      assert(helix.count>1100&&helix.instanceMatrix.array.every(Number.isFinite))
+      const curve=helixRoute(path)
+      assert(Math.abs(curve.getLength()-285)<.01)
+      const walkway=scene.getObjectByName('helix-walkway').geometry.attributes
+      assert.equal(!!walkway.helixSite,quality>.8)
+      assert.equal(!!walkway.helixDirection,quality>.8&&wet)
+      if(walkway.helixDirection){
+        for(let index=0;index<walkway.position.count;index++){
+          if(walkway.helixSite.getZ(index)!==1)continue
+          const direction=curve.getTangentAt(walkway.helixSite.getY(index)/280)
+          assert(direction.distanceTo(anchor.fromBufferAttribute(walkway.helixDirection,index))<.00001)
+        }
+      }
+      if(walkway.helixSite)assert.equal(walkway.helixSite.count,walkway.position.count)
+      for(const station of [28,84,140,196]){
+        const center=curve.getPointAt(station/280),direction=curve.getTangentAt(station/280)
+        for(const reach of [3.12,6,10.42]){
+          ray.ray.origin.copy(center).add(anchor.set(direction.z*reach,.5,-direction.x*reach))
+          const hits=ray.intersectObject(scene.getObjectByName('helix-walkway'),false)
+          assert(hits.some(hit=>Math.abs(hit.distance-.5)<.03))
+          assert(hits.some(hit=>Math.abs(hit.distance-1.02)<.01))
+        }
+        for(let offset=-3.5;offset<=3.5;offset+=.5){
+          const position=curve.getPointAt((station+offset)/280)
+          const side=curve.getTangentAt((station+offset)/280)
+          ray.ray.direction.set(side.z,0,-side.x).normalize()
+          for(const eye of [.24,.8,1.4,1.8,2.16]){
+            ray.ray.origin.copy(position);ray.ray.origin.y+=eye
+            ray.far=5.8
+            assert(!ray.intersectObject(helix,false).length,`blocked helix platform ${station} offset ${offset} height ${eye}`)
+          }
+        }
+        ray.far=Infinity;ray.ray.direction.set(0,-1,0)
+      }
+      let piers=0,primary=0
+      const railSites=[]
+      for(let index=0;index<helix.count;index++){
+        helix.getMatrixAt(index,pose)
+        const axes=pose.elements
+        const length=Math.hypot(axes[4],axes[5],axes[6])
+        assert(length>.04&&length<10,`helix member ${index} length ${length}`)
+        const diameter=2*Math.hypot(axes[0],axes[1],axes[2])
+        if(Math.abs(diameter-.273)<1e-6)primary++
+        if(Math.abs(diameter-.166)<1e-6&&Math.abs(axes[5])>1)railSites.push(new Vector3(axes[12],axes[13],axes[14]))
+        if(diameter>2){
+          piers++
+          assert(Math.abs(axes[13]-length/2+1.018-channel.geometry.attributes.position.getY(0))<.001)
+        }
+      }
+      for(const station of [28,84,140,196]){
+        for(const side of [-1,1]){
+          const ratio=(station+side*4.3)/280
+          const direction=curve.getTangentAt(ratio)
+          const opening=curve.getPointAt(ratio).add(new Vector3(direction.z*2.96,.605,-direction.x*2.96))
+          assert(railSites.some(site=>site.distanceTo(opening)<.002),`platform railing gap at ${station} side ${side}`)
+        }
+      }
+      assert.equal(piers,quality>.8?0:4)
+      assert.equal(primary,quality>.8?560:280)
+      const columns=scene.getObjectByName('helix-piers')
+      assert.equal(!!columns,quality>.8)
+      if(columns){
+        assert.equal(columns.count,4)
+        const contacts=[]
+        scene.traverse(mesh=>{if(mesh.name==='helix-pier-contact')contacts.push(mesh)})
+        const faces=quality>=2?40:24
+        assert.equal(contacts.reduce((sum,mesh)=>sum+mesh.geometry.index.count,0),4*faces*6)
+        const shader={...ShaderLib.standard,uniforms:{}},foam={...ShaderLib.basic,uniforms:{}}
+        columns.material.onBeforeCompile(shader);contacts[0].material.onBeforeCompile(foam)
+        assert.equal(shader.uniforms.waveTime,foam.uniforms.waveTime)
+        for(let index=0;index<columns.count;index++){
+          columns.getMatrixAt(index,pose)
+          anchor.setFromMatrixPosition(pose)
+          const expected=curve.getPointAt([45,110,175,240][index]/285)
+          assert(Math.hypot(anchor.x-expected.x,anchor.z-expected.z)<.001)
+          assert(Math.abs(anchor.y+1-channel.geometry.attributes.position.getY(0))<.001)
+          assert(pose.elements[5]>2)
+          let aligned=0
+          for(const mesh of contacts){
+            const rim=mesh.geometry.attributes.position
+            for(let site=0;site<rim.count;site+=2){
+              const gap=Math.hypot(anchor.x-rim.getX(site),anchor.z-rim.getZ(site))
+              if(Math.abs(gap-1.286)<.001)aligned++
+            }
+          }
+          assert.equal(aligned,faces)
+        }
+      }
+      if(quality>.8){
+        const shader={...ShaderLib.standard,uniforms:{}}
+        channel.material.onBeforeCompile(shader)
+        assert.equal(!!shader.uniforms.basinHeights,reflections)
+        assert.equal(!!shader.uniforms.rainScreen,wet)
+        if(wet){
+          const mask=shader.uniforms.rainScreen.value,bounds=shader.uniforms.rainBounds.value
+          const {data,width,height}=mask.image
+          const value=point=>{
+            const column=Math.floor((point.x-bounds.x)*bounds.z*width)
+            const row=Math.floor((point.z-bounds.y)*bounds.w*height)
+            return data[row*width+column]
+          }
+          const original=data.slice(),version=mask.version
+          const {east,south}=rainfallWind
+          const tick=()=>scene.userData.update({...bridge,clock:2})
+          tick();assert.equal(mask.version,version)
+          try{
+            for(const sign of [1,-1]){
+              rainfallWind.east=sign*east;rainfallWind.south=sign*south
+              tick()
+              for(let station=2;station<=278;station+=2){
+                const center=curve.getPointAt(station/280),direction=curve.getTangentAt(station/280)
+                const fall=(center.y-channel.geometry.attributes.position.getY(0))/7.655
+                center.x+=fall*rainfallWind.east;center.z+=fall*rainfallWind.south
+                assert.equal(value(center),255,`deck rain leak ${station}`)
+                center.x-=8*direction.z;center.z+=8*direction.x
+                assert.equal(value(center),0,`open water blocked ${station}`)
+              }
+              if(sign<0)assert(data.some((pixel,index)=>pixel===255&&!original[index]))
+            }
+          }finally{rainfallWind.east=east;rainfallWind.south=south;tick()}
+          assert.deepEqual(data,original)
+          assert.equal(mask.version,version+2)
+        }
+        if(reflections){
+          const pixels=shader.uniforms.basinHeights.value.image.data
+          assert(pixels.some((value,index)=>index%4===1&&value>pixels[index-1]+20))
+        }
+      }
+      let treeCount=0
+      scene.traverse(mesh=>{
+        if(mesh.name!=='terrain-woodland')return
+        assert(mesh.instanceMatrix.array.every(Number.isFinite))
+        treeCount+=mesh.count
+      })
+      assert(treeCount>36,`Flyer woodland panels ${treeCount}`)
+      for(let station=4475;station<=4565;station+=3){
+        const row=path.get(Math.round(station/path.step))
+        for(const side of [8,34,40,46]){
+          ray.ray.origin.set(row.x+row.rx*side,row.y+2,row.z+row.rz*side)
+          assert.equal(!!ray.intersectObject(channel,false)[0],side>8,`Flyer channel at ${station} m, offset ${side} m`)
+        }
+      }
+      const deck=scene.getObjectByName('flyer-footbridge')
+      assert.equal(!!deck,quality>.8)
+      if(deck){
+        deck.updateMatrixWorld(true)
+        assert(deck.material.bumpMap===plaza.material.bumpMap)
+        assert(deck.geometry.attributes.uv.array.every(Number.isFinite))
+        const segments=quality>=2?192:72,start=position.count-segments*4
+        assert.equal(wall.geometry.userData.plazaStart,start)
+        for(let index=start;index<position.count;index+=4){
+          anchor.fromBufferAttribute(position,index)
+          assert(Math.abs(Math.hypot(anchor.x-plaza.position.x,anchor.z-plaza.position.z)-52)<.001)
+          assert(Math.abs(anchor.y-plaza.position.y+.13)<.001)
+          const next=index+4===position.count?start:index+4
+          assert(ray.ray.origin.fromBufferAttribute(position,index+2).distanceTo(anchor.fromBufferAttribute(position,next))<.001)
+        }
+        assert(Math.abs(uv.getX(position.count-1)/1.2-274)<.001)
+        for(const side of [-1,1])for(let post=-4;post<=4;post++){
+          ray.ray.origin.set(post*1.62,1,side*3.92).applyMatrix4(deck.matrixWorld)
+          const hit=ray.intersectObjects([plaza,deck],false)[0]
+          assert(hit&&Math.abs(hit.point.y-bridge.y+(post>=2?.4:.415))<.001)
+        }
+      }
+      let clearance=Infinity
+      for(const name of ['flyer-promenade-lights','flyer-promenade-markers']){
+        const mesh=scene.getObjectByName(name)
+        assert.equal(!!mesh,quality>.8)
+        if(!mesh)continue
+        assert.equal(mesh.count,16)
+        for(let index=0;index<mesh.count;index++){
+          mesh.getMatrixAt(index,pose)
+          anchor.setFromMatrixPosition(pose)
+          ray.ray.origin.copy(anchor);ray.ray.origin.y+=.14
+          const hit=ray.intersectObject(plaza,false)[0]
+          assert(hit&&Math.abs(hit.point.y-anchor.y)<.001,`${name} unsupported base ${index}`)
+          const east=anchor.x-plaza.position.x,south=anchor.z-plaza.position.z
+          assert(Math.abs(Math.hypot(east,south)-50.6)<.001)
+          if(east*bridge.rx+south*bridge.rz<0)clearance=Math.min(clearance,Math.abs(east*bridge.rz-south*bridge.rx)-.37-4.07)
+        }
+      }
+      if(quality>.8)assert(clearance>.49&&clearance<.55)
+      if(fittings)for(let index=0;index<fittings.count;index++){
+        fittings.getMatrixAt(index,pose)
+        anchor.setFromMatrixPosition(pose)
+        const east=anchor.x-bridge.x,south=anchor.z-bridge.z
+        const side=east*bridge.rx+south*bridge.rz-38,depth=east*bridge.rz-south*bridge.rx
+        assert(Math.abs(side)>7.4||Math.abs(depth)>4.5,`mooring ${index} intersects Flyer bridge`)
+      }
+    }
+    if(id==='AE')for(const name of ['yas-promenade-lights','yas-quay-services']){
+      const mesh=scene.getObjectByName(name)
+      assert.equal(!!mesh,quality>.8)
+      if(!mesh)continue
+      assert(mesh.count>20&&mesh.instanceMatrix.array.every(Number.isFinite))
+      const body=mesh.geometry
+      assert(body.index.count/3>290&&body.attributes.position.array.every(Number.isFinite))
+      assert.equal(body.attributes.normal.count,body.attributes.position.count)
+      const ray=new Raycaster(),pose=wall.matrix.clone(),anchor=wall.position.clone()
+      ray.ray.direction.set(0,-1,0)
+      for(let index=0;index<mesh.count;index++){
+        mesh.getMatrixAt(index,pose)
+        anchor.setFromMatrixPosition(pose)
+        ray.ray.origin.copy(anchor);ray.ray.origin.y+=.14
+        const hit=ray.intersectObject(wall,false)[0]
+        assert(hit&&Math.abs(hit.point.y-anchor.y)<.02,`${name} unsupported base ${index}`)
+        const corner=hit.face.a
+        assert.equal(service.getW(corner),Number(name==='yas-quay-services'))
+        const offset=anchor.fromBufferAttribute(position,corner).applyMatrix4(pose.invert())
+        assert(offset.distanceTo(ray.ray.origin.fromBufferAttribute(service,corner))<.001,`${name} detached shadow ${index}`)
+      }
+    }
     const mirror=scene.getObjectByName('promenade-reflection')
     assert.equal(!!mirror,quality>.8&&reflections)
     if(mirror){
@@ -2794,6 +3217,17 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
       assert.equal(mirrorShader.uniforms.waveTime,wallShader.uniforms.wallClock)
       assert.equal(mirrorShader.uniforms.mooringRange.value,wallShader.uniforms.mooringRange.value)
       assert.equal(mirrorShader.uniforms.mooringRange.value,quality>=2?135:95)
+      const plazaOffset=mirror.geometry.userData.plazaOffset
+      assert.equal(plazaOffset<mirror.geometry.index.count,id==='SG')
+      if(id==='SG'){
+        const center=scene.getObjectByName('flyer-promenade').position
+        const radial=index=>Math.hypot(position.getX(index)-center.x,position.getZ(index)-center.z)
+        for(let index=plazaOffset/6*4;index<position.count;index+=2){
+          assert(Math.abs(radial(index+1)-52)<.001)
+          assert(radial(index)>52&&radial(index)<53)
+          assert.equal(quayMooring.getX(index),8)
+        }
+      }
       assert(position.count>20)
       for(const attribute of [position,quayTile,quayPlane,quayMooring]){
         assert.equal(attribute.count,position.count)
@@ -2823,6 +3257,13 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
         ray.ray.origin.copy(foot);ray.ray.origin.y+=.14
         const hit=ray.intersectObject(wall,false)[0]
         assert(hit&&Math.abs(hit.point.y-foot.y)<.02,`${id} unsupported bollard ${index}`)
+      }
+      for(let index=0;index<fittings.count;index++){
+        fittings.getMatrixAt(index,pose)
+        ray.ray.origin.set(.3,-.184,0).applyMatrix4(pose)
+        ray.ray.direction.set(-1,0,0).transformDirection(pose)
+        const hit=ray.intersectObject(wall,false)[0]
+        assert(hit&&Math.abs(hit.distance-.3)<.03,`${id} unsupported fender ${index}`)
       }
       assert.equal(uv.count,position.count)
       assert.equal(mooringDelta.count,position.count)
@@ -2910,10 +3351,11 @@ async function offlineGeometry(){
   const {terrain}=await import('./terrain.js'),{tracks,route}=await import('./catalog.js')
   const {roadHeight}=await import('./surface.js'),{dispose}=await import('./models.js')
   const {Scene,Vector3,FogExp2,ShaderLib,Raycaster}=await import('three')
-  const {herculesDocks,waterShadows,waterfront}=await import('./waterfront.js')
+  const {herculesDocks,waterShadows,waterfront,helixRoute}=await import('./waterfront.js')
+  const {rainfallWind}=await import('./weather-cover.js')
   const {landmarks}=await import('./landmarks.js')
   const {trackside}=await import('./trackside.js')
-  const environment={terrain,tracks,route,roadHeight,dispose,Scene,Vector3,FogExp2,ShaderLib,Raycaster,herculesDocks,landmarks,waterShadows,waterfront,trackside}
+  const environment={terrain,tracks,route,roadHeight,dispose,Scene,Vector3,FogExp2,ShaderLib,Raycaster,herculesDocks,landmarks,waterShadows,waterfront,trackside,helixRoute,rainfallWind}
   shadowCoverage(environment)
   flatProjection()
   const layout=new Map()
@@ -2963,6 +3405,28 @@ async function run(){
           assert(sample.active>0&&sample.active<sample.total)
           assert(sample.fittingPixels>100)
           assert.equal(sample.distant,0)
+          if(id==='SG'){
+            assert.equal(sample.helix.length,2)
+            for(const probe of sample.helix){
+              assert(probe.motion>40,`${probe.name} motion ${probe.motion}`)
+              assert.equal(probe.drift,0)
+            }
+            assert.equal(sample.flyer.length,wet?8:6)
+            for(const probe of sample.flyer){
+              assert(probe.pixels>30,`${probe.uniform} pixels ${probe.pixels}`)
+              assert.equal(probe.drift,0)
+            }
+            assert(sample.plazaMotion>40)
+            assert.equal(sample.plazaDrift,0)
+            assert(sample.bankMotion>40)
+            assert.equal(sample.bankDrift,0)
+          }
+          assert.equal(sample.bases.length,id==='AE'?2:0)
+          for(const base of sample.bases){
+            assert(base.contact>150)
+            assert.equal(base.distant,0)
+            if(quality>=2)assert(base.reduced<base.full)
+          }
           continue
         }
         assert(sample.washMotion>sample.pixels*.001)
@@ -2970,6 +3434,11 @@ async function run(){
         assert(sample.glareMotion>4)
         assert.equal(sample.glareDrift,0)
         assert(sample.cabinPixels.every(count=>count>60))
+        assert.equal(sample.clubDetail.length,2)
+        for(const probe of sample.clubDetail){
+          assert(probe.pixels>40,`${probe.view} cladding pixels ${probe.pixels}`)
+          assert.equal(probe.drift,0)
+        }
         assert(sample.foamMotion>30)
         assert.equal(sample.foamDrift,0)
         assert(sample.quayMotion>40)

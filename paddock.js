@@ -47,7 +47,7 @@ function distantSeats(balcony){
   return {strip,viewer,geometry}
 }
 
-function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
+function firstRow(variant,track,rain=false,boxSeats=false,balcony=false,ridgeColumns=0){
   const monza=track.id==='IT'
   const random=generator(7511+variant*7351+track.index*53),vertices=[],colors=[],indices=[],motion=[]
   const middle=monza?[]:null,distant=monza?distantSeats(balcony):null
@@ -361,10 +361,11 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       middle.push(front,front+quarter,front+quarter*2,front,front+quarter*2,front+quarter*3)
     }
   }
-  const seats=balcony?14:boxSeats?23:17
+  const seats=ridgeColumns||(balcony?14:boxSeats?23:17)
+  let occupied=0
   for(let seat=0;seat<seats;seat++){
-    const east=(seat+0.5-seats/2)*(balcony?.786:boxSeats?.96:.659)+(balcony?(random()-.5)*.119:0)
-    const chair=!boxSeats&&!balcony
+    const east=(seat+0.5-seats/2)*(ridgeColumns?11.25/seats:balcony?.786:boxSeats?.96:.659)+(balcony?(random()-.5)*.119:0)
+    const chair=!boxSeats&&!balcony&&!ridgeColumns
     if(chair)limb([east,0,-0.097],[east,0.462,-0.098],0.088,0.084,0x46535d)
     const empty=random()<(balcony?.23:boxSeats?.194:.096)
     if(chair)bucket(east,empty)
@@ -372,6 +373,7 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
       if(chair)distant?.strip(seatPaint,-.082,[[east,.39,.222],[east,.874,.215]],.29)
       continue
     }
+    occupied++
     phase=random()*Math.PI*2
     const hair=choose([0x48342b,0x322526,0x232128,0x855445,0xd6ae73]),skin=choose(skins),cloth=choose(shirts)
     const pose=random(),standing=balcony||!boxSeats&&pose>0.54,level=balcony?.83+.16*random():standing?0.91:boxSeats?.57:0.54,high=level+0.51+random()*0.093
@@ -500,6 +502,10 @@ function firstRow(variant,track,rain=false,boxSeats=false,balcony=false){
   geometry.setAttribute('gesture',new T.Float32BufferAttribute(motion,4))
   geometry.setIndex(indices);geometry.computeVertexNormals()
   geometry.userData.drawDistance=103;geometry.userData.seats=true;geometry.userData.rain=rain
+  if(ridgeColumns){
+    geometry.name='raidillon-audience'
+    Object.assign(geometry.userData,{drawDistance:46,columns:ridgeColumns,occupied,close:true,front:true})
+  }
   if(middle){
     const simpler=new T.BufferGeometry()
     for(const [key,attribute] of Object.entries(geometry.attributes))simpler.setAttribute(key,attribute)
@@ -521,6 +527,66 @@ function frontSeats(piece,track,wet){
   proxy.translate(0,0.82,0)
   const boxRows=[]
   const balconyRows=[]
+  const ridgeRows=new Map()
+  function ridgeAudience(point,east,height,forward,width,side,columns,index,row){
+    const front=row<=2,close=row<6,variant=(row*7+index*3+Math.floor(row/3))%(front?3:5),key=columns*10+variant+(front?2000:close?1000:0)
+    let audience=ridgeRows.get(key)
+    if(front&&!audience){
+      audience=firstRow(key,track,false,false,false,columns)
+      ridgeRows.set(key,audience)
+    }
+    if(!audience){
+      const random=generator(82743+key),shape=distantSeats(false)
+      const shirts=[0x223345,0xe6e4dc,0xc53528,0x315d93,0xcd8b32,0x485759,0x263045,0x93211c,0x318176]
+      const skin=[0xc98253,0xd6a17a,0x90593d,0xedbf98,0xce9768,0x774537]
+      const caps=[0x42281b,0x191612,0xbd2c29,0x252b37,0xaba079,0x19385e,0xffb324]
+      const choose=palette=>palette[Math.floor(random()*palette.length)]
+      const gestures=[]
+      let occupied=0
+      for(let column=0;column<columns;column++){
+        if(random()<.091)continue
+        const center=(column+.5-columns/2)*11.25/columns
+        const standing=random()<.31,hips=standing?.9:.508,shoulder=hips+.454+random()*.137
+        const lean=random()*.066-.033,wave=random()<.108,phase=random()*Math.PI*2
+        const shirt=choose(shirts),face=choose(skin),hair=choose(caps),neck=center+lean,head=center+lean*1.23
+        function strip(color,depth,rows,turn=0,arm=0){
+          shape.strip(color,depth,rows)
+          for(const [index] of rows.entries())for(let vertex=0;vertex<3;vertex++){
+            gestures.push(phase,arm*index/(rows.length-1),center,turn)
+          }
+        }
+        const rise=shoulder+.046
+        if(close){
+          for(const flank of [-1,1]){
+            const ankle=center+.122*flank,knee=center+.096*flank
+            strip(0x273847,standing?.081:.266,[[ankle,.03,.052],[knee,.421,.087],[center+.084*flank,hips,.084]])
+            strip(0x182129,standing?.134:.311,[[ankle,.002,.064],[ankle,.084,.052]])
+          }
+        }else strip(0x273847,.073,[[center,.017,.134],[center,hips,.168]])
+        strip(shirt,.104,[[center,hips-.05,.166],[neck,shoulder-.103,.183],[neck,shoulder-.033,.204],[neck,shoulder+.01,.104]],.12)
+        strip(face,.135,[[head,shoulder,.063],[head,rise,.074],[head,rise+.087,.106],[head,rise+.166,.094]],.81)
+        strip(hair,.138,[[head,rise+.133,.117],[head,rise+.196,.096],[head,rise+.219,.047]],.81)
+        if(close){
+          if(column%3!==1)strip(hair,.229,[[head,rise+.14,.106],[head,rise+.159,.086]],.81)
+          if(column%5===2)strip(0x141e27,.193,[[head,rise+.079,.082],[head,rise+.113,.089]],.81)
+          for(const flank of [-1,1]){
+            const arm=wave&&flank===1,elbow=neck+flank*.219,end=shoulder+(arm?.116:-.276)
+            strip(shirt,.117,[[neck+.148*flank,shoulder-.03,.056],[elbow,end,.057]],.16)
+            strip(face,.157,[[elbow,end,.045],[center+flank*(arm?.237:.123),end+(arm?.236:-.178),.042]],.16,arm?.56:0)
+          }
+        }else if(wave){
+          strip(face,.129,[[neck+.167,shoulder-.089,.053],[neck+.214,shoulder+.423,.044]],.16,.56)
+        }
+        occupied++
+      }
+      audience=shape.geometry()
+      audience.name='raidillon-audience'
+      audience.setAttribute('gesture',new T.Float32BufferAttribute(gestures,4))
+      Object.assign(audience.userData,{seats:true,drawDistance:69,columns,occupied,close})
+      ridgeRows.set(key,audience)
+    }
+    piece(audience,material,point,east,height,forward,width/11.25,1,1,0xffffff,-side*Math.PI/2)
+  }
   function guests(point,edge,up,section,upper){
     const variant=(section+8+Number(upper)*2)%5
     const row=balconyRows[variant]??=firstRow(variant+9,track,false,false,true)
@@ -634,6 +700,7 @@ function frontSeats(piece,track,wet){
     for(const row of rainRows)row?.dispose()
     for(const row of balconyRows)row?.dispose()
     for(const row of boxRows)row.dispose()
+    for(const row of ridgeRows.values())row.dispose()
     boxProxy?.dispose()
     material.dispose();distant?.dispose();proxy.dispose()
   }
@@ -652,7 +719,7 @@ function frontSeats(piece,track,wet){
       if(entries.value===field.value.length)break
     }
   }
-  return {place,boxRow,guests,animate,material,distant,proxy,dispose,field,entries}
+  return {place,boxRow,guests,ridgeAudience,animate,material,distant,proxy,dispose,field,entries}
 }
 
 function pitWallData(release){
@@ -3665,7 +3732,40 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
     if(detail)person(point,edge(.83),top,.96,-side,0xd6af4b,1)
   }
   const terraceSpan=bay
-  let support
+  let support,raidillonSeat
+  function upperSeats(point,index,row,side,east,height,bay,gap,paint){
+    if(!raidillonSeat){
+      const profile=new T.Shape()
+      profile.moveTo(-.242,.404)
+      profile.lineTo(-.237,.461)
+      profile.lineTo(.108,.463)
+      profile.lineTo(.157,.513)
+      profile.lineTo(.225,.906)
+      profile.lineTo(.282,.914)
+      profile.lineTo(.21,.432)
+      profile.lineTo(.151,.398)
+      profile.closePath()
+      raidillonSeat=new T.ExtrudeGeometry(profile,{depth:.456,bevelEnabled:false})
+      raidillonSeat.translate(0,0,-.228)
+      raidillonSeat.name='raidillon-seat'
+      raidillonSeat.userData.drawDistance=96
+      release.push(raidillonSeat)
+    }
+    const columns=gap?18:index===1||index===9&&row%4===0?22:21
+    const pitch=(bay-gap-.317)/columns
+    fans.ridgeAudience(point,east,height+.067,gap*.5,pitch*columns,side,columns,index,row)
+    const trim={...point,closeTrim:true}
+    for(let column=1;column<columns;column+=4){
+      const forward=gap*.5+(column+.5-columns*.5)*pitch
+      block(trim,east+side*.162,height+.193,forward,.091,.271,.084,slate)
+      block(trim,east+side*.162,height+.095,forward,.228,.062,.165,nickel)
+    }
+    for(let column=0;column<columns;column++){
+      const forward=gap*.5+(column+.5-columns*.5)*pitch
+      const tint=new T.Color(paint).multiplyScalar(.88+.053*((row*7+column*3+index)%5))
+      piece(raidillonSeat,structure,point,east,height,forward,side,1,side,tint)
+    }
+  }
   function mediaCamera(point,stage,shift,back,platform,side){
     const rise=platform+.554
     block(stage,shift(back+1.692),platform+.326,0,2.232,.456,2.208,slate,0,0,true)
@@ -3727,12 +3827,13 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       support.userData.terraceSupport=true
     }
   }
-  function terrace(point,side,index,count,number,title,rows,bay=terraceSpan){
+  function terrace(point,side,index,count,number,title,rows,bay=terraceSpan,cover=null){
     terraceSupport()
     const stepped=!point.ramp&&Math.abs(point.grade)*bay>0.19
     if(stepped)point=Object.assign(point.clone(),point,{grade:0})
     const shift=dist=>side*(wall+dist),back=2.97+rows*0.83,highest=2.12+rows*0.46
     const spa=track.id==='BE',suzuka=track.id==='JP',silverstone=track.id==='GB',lemans=track.id==='FR',imola=track.id==='IT2',austin=track.id==='US'
+    const raidillon=spa&&number===3
     const covered=spa&&number!==2||silverstone||lemans&&number==='T9'||track.id==='HU'&&number===1||track.id==='BR'&&number==='M'||track.id==='US6'&&number==='E'
     const deck=austin&&(number===12||number===15)&&!accessibleSections.has(number)
     const access=(track.id==='US9'||track.id==='US5'&&number!=='I')&&index===count-1
@@ -3935,12 +4036,20 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       const landing=deck&&row>=rows-3,span=landing?1.7:bay
       block(point,east,height,(span-bay)/2,0.839,0.136,span,stone)
       const central=aisle?1.65:0
-      const gap=monza?central:0
+      const gap=monza||spa?central:0
       block(point,east+side*0.36,height+0.23,(span-bay+gap)/2,0.091,0.46,span-gap,seat)
+      if(raidillon&&detail&&row>0){
+        block(point,east+side*.201,height+.366,gap*.5,.246,.096,bay-gap-.25,slate)
+        upperSeats(point,index,row,side,east,height,bay,gap,seat)
+      }
       if(aisle){
         const lane=.85-beamSpan
         block(point,east+side*.177,height+.181,lane,.398,.231,1.43,0xb3b2ab)
         for(const step of [0,1])block(point,east+side*(step*.394-.371),height+.076+step*.23,lane,.067,.014,1.42,0xf4c352)
+        if(spa&&detail){
+          for(const step of [0,1])block(point,east+side*(step*.394-.281),height+.074+step*.23,lane,.049,.013,1.407,black)
+          block(point,east+side*.393,height+.377,lane,.053,.203,1.434,0xa5a9a7)
+        }
         if(row%3===0||row===rows-1)for(const edge of [.143,1.57]){
           const lane=edge-beamSpan
           if(railing){
@@ -3951,7 +4060,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       }
       if(landing)continue
       if(row===0)fans.place(point,east,height+0.062,bay-central-0.38,side,central/2,exposed)
-      else decal(point,east,height+0.784,central/2,bay-central-0.48,1.54,exposed?rainy:crowd,side,new T.Color().setScalar(0.87+row*0.014))
+      else if(!raidillon||!detail)decal(point,east,height+0.784,central/2,bay-central-0.48,1.54,exposed?rainy:crowd,side,new T.Color().setScalar(0.87+row*0.014))
     }
     if(aisle)for(const edge of [.143,1.57]){
       const lane=edge-beamSpan
@@ -4077,7 +4186,7 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         }
       }
     }
-    if(spa&&number===3){
+    if(raidillon){
       const front=1.49,rear=back+1.31,span=rear-front,roof=highest+4.34
       const slope=1.72/span,level=distance=>roof+(rear-distance)*slope
       const charcoal=0x333f45,trim=0x969f9e
@@ -4088,6 +4197,21 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       block(point,shift(front),level(front)-.439,0,.394,1.171,bay,charcoal)
       block(point,shift(front-.218),level(front)+.098,0,.092,.167,bay,ivory)
       block(point,shift(rear+.23),roof-.293,0,.396,.278,bay,slate)
+      if(detail){
+        const trimPoint={...point,closeTrim:true}
+        for(let panel=0;panel<4;panel++){
+          const along=(panel+.5)*bay/4-beamSpan
+          block(point,shift(2.314),-2.327,along,.041,7.428,bay/4-.046,panel%2?0x898b8c:0x828689)
+          block(point,shift(2.293),-2.326,along-bay/8,.052,7.427,.036,charcoal)
+          for(const end of [-1,1])for(const height of [.951,-1.21,-3.27,-5.44]){
+            block(trimPoint,shift(2.275),height,along+end*(bay/8-.177),.051,.079,.078,trim)
+          }
+        }
+        for(const height of [.297,-1.893,-4.126])block(point,shift(2.273),height,0,.064,.053,bay-.013,charcoal)
+        for(const offset of [1.34,4.81,8.33,11.83,15.31]){
+          block(point,shift(front+offset),level(front+offset)-.239,0,.112,.166,bay-.017,slate)
+        }
+      }
       for(const along of [-beamSpan+.18,0]){
         beam(point,[shift(front),level(front)-.89,along],[shift(rear),roof-2.17,along],.276,charcoal)
         for(let rib=0;rib<10;rib++){
@@ -4098,6 +4222,11 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
         if(detail){
           block(point,shift(front+.58),level(front)-.82,along+bay*.25,.331,.183,3.72,slate)
           block(point,shift(front+.58),level(front)-.933,along+bay*.25,.254,.049,3.47,ivory,0,0,false,display)
+          for(const end of [-1,1]){
+            const depth=along+bay*.25+end*1.507
+            block(point,shift(front+.58),level(front)-.482,depth,.052,.533,.041,trim)
+            for(const drop of [.241,.71])block(point,shift(front+.58),level(front)-drop,depth,.204,.079,.118,nickel)
+          }
         }
       }
       if(index===0||index===count-1){
@@ -4115,22 +4244,34 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       }
     }else if(covered){
       const rear=back+0.52,front=1.89,span=rear-front,roof=highest+3.96
-      const end=roof+1.42
-      block(point,shift(rear),highest/2-0.22,0,0.42,highest+4.91,bay+0.08,slate,0,0,true)
-      block(point,shift((rear+front)/2),roof+0.71,0,Math.hypot(span,1.42)+0.66,0.29,bay+0.09,0xb4bebb,-side*Math.atan2(1.42,span),0,true,roofMetal)
-      for(const along of [-beamSpan+0.14,0]){
+      const end=roof+1.42,canopy=cover??point,length=cover?.span??bay
+      const backing=spa?roof-.14:highest+2.235
+      block(canopy,shift(rear),(backing-2.675)/2,0,0.42,backing+2.675,length+0.08,slate,0,0,true)
+      block(canopy,shift((rear+front)/2),roof+0.71,0,Math.hypot(span,1.42)+0.66,0.29,length+0.09,0xb4bebb,-side*Math.atan2(1.42,span),0,true,roofMetal)
+      for(const along of [-length/2+0.14,0]){
         const peak=[shift(rear),roof-0.18,along]
-        beam(point,[shift(rear),-2.52,along],peak,0.32,nickel)
-        beam(point,peak,[shift(front),end-0.16,along],0.25,slate)
-        beam(point,[shift(rear),highest+1.55,along],[shift(front+1.47),end-0.32,along],0.19,slate)
+        beam(canopy,[shift(rear),-2.52,along],peak,0.32,nickel)
+        beam(canopy,peak,[shift(front),end-0.16,along],0.25,slate)
+        beam(canopy,[shift(rear),highest+1.55,along],[shift(front+1.47),end-0.32,along],0.19,slate)
         for(let brace=1;brace<5;brace++){
           const ratio=brace/5,across=shift(rear-(span-1.47)*ratio)
-          beam(point,[across,highest+1.55+ratio*3.51,along],[across,roof-0.18+ratio*1.31,along],0.113,nickel)
+          beam(canopy,[across,highest+1.55+ratio*3.51,along],[across,roof-0.18+ratio*1.31,along],0.113,nickel)
         }
       }
-      block(point,shift(front),end-0.27,0,0.28,0.84,bay+0.16,slate)
-      block(point,shift(front-0.16),end-0.54,0,0.055,0.147,bay+0.11,rosso)
-      for(let lamp=-1;lamp<=1;lamp++)block(point,shift(front+0.73),end-0.58,lamp*bay/3,0.45,0.15,2.81,ivory,0,0,false,display)
+      block(canopy,shift(front),end-0.27,0,0.28,0.84,length+0.16,slate)
+      block(canopy,shift(front-0.16),end-0.54,0,0.055,0.147,length+0.11,rosso)
+      for(let lamp=-1;lamp<=1;lamp++){
+        const center=lamp*length/3
+        block(canopy,shift(front+0.73),end-0.58,center,0.45,0.15,2.81,ivory,0,0,false,display)
+        if(spa&&detail){
+          block(canopy,shift(front+.73),end-.472,center,.479,.097,2.963,slate)
+          for(const edge of [-1,1]){
+            const along=center+edge*1.147
+            block(canopy,shift(front+.73),end-.314,along,.058,.278,.057,nickel)
+            block(canopy,shift(front+.73),end-.214,along,.217,.087,.167,slate)
+          }
+        }
+      }
     }
     if(index%4===0){
       const panelKey=number||title

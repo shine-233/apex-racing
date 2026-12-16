@@ -1,4 +1,4 @@
-import {coachkit,steel,mix,ease,hump,wave,coupeCabin,hingedWing,roadWindow,roadHandle,lampHousing,lampGlass,tailVane,wingShell,roofScoop,socketScrew,flankDuct} from './coachkit.js'
+import {coachkit,steel,mix,ease,hump,wave,coupeCabin,hingedWing,roadWindow,roadHandle,lampHousing,lampGlass,tailVane,wingShell,roofScoop,socketScrew,flankDuct,lightPipe} from './coachkit.js'
 
 const body=[
   [-2.27,0.854,0.425,0.447,0.073],[-2.179,0.922,0.484,0.563,0.084],[-1.954,0.96,0.549,0.674,0.096],
@@ -147,10 +147,10 @@ export function amgone(config){
     const lamp=(along,ratio,lift=0)=>cap(side,-2.162+0.131*along+ratio*(0.093+0.154*along),0.454+0.41*along+0.018*ratio,0.011+lift)
     grid(lens,41,19,lamp);border(carbon,0.012,lamp,35,15)
     if(!low){
-      const cover=(along,ratio)=>lamp(along,ratio,.004+.024*ease(ratio/.295)+.006*wave(along)*wave(ratio))
+      const cover=(along,ratio)=>lamp(along,ratio,.004+.025*ease(ratio/.168)+.006*wave(along)*wave(ratio))
       lampHousing(kit,'hyper-head',62,28,clear,cover,(along,ratio)=>lamp(along,ratio,-.023),{frame:grate,bead:.0025})
     }
-    trim(white,0.009,along=>lamp(along,0.911,0.008),28)
+    trim(white,0.007,along=>lamp(.043+.923*along,0.865,0.008),28).name='daylight-guide'
     for(let element=0;element<4;element++){
       const base=0.077+element*0.227
       if(low)grid(silver,7,6,(along,ratio)=>lamp(base+0.159*along,0.264+ratio*0.437,0.005))
@@ -162,7 +162,7 @@ export function amgone(config){
         kit.headlamp(projector,white,false,.011)
         for(let chip=0;chip<4;chip++)grid(silver,3,2,(along,ratio)=>lamp(base+0.037+0.026*chip+along*0.019,0.716+0.06*ratio,0.006))
       }
-      trim(white,0.006,along=>lamp(base+0.163*along,0.756-0.591*wave(along)**0.43,0.013),17)
+      trim(white,0.006,along=>lamp(base+0.163*along,0.756-0.591*wave(along)**0.43,0.013),17).name='daylight-guide'
     }
     const louver=(along,ratio,lift=0)=>cap(side,-1.603+along*0.489,0.665+0.243*ratio,0.009+lift)
     grid(inlet,29,15,louver);border(carbon,0.009,louver)
@@ -195,7 +195,8 @@ export function amgone(config){
     for(let segment=0;segment<3;segment++){
       const start=0.053+segment*0.302
       grid(ruby,12,6,(along,ratio)=>tailLamp(start+along*0.266,0.183+0.669*ratio,0.005))
-      trim(red,0.008,along=>tailLamp(start+along*0.266,0.674,0.012),13)
+      if(low)trim(red,0.008,along=>tailLamp(start+along*0.266,0.674,0.012),13)
+      else lightPipe(grid,red,18,(along,up,reach)=>tailLamp(start+along*.266,.674+.119*up,.012+.005*reach))
     }
     outlet([side*.049,.231,2.349],.027,.027,silver,null,.173)
     trim(black,0.005,ratio=>cap(side,tail-0.276,ratio,0.004),29)

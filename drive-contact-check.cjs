@@ -443,9 +443,11 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|vo
       const accelerationLimit=car.mass*car.grip*(wet?0.73:1)*6.1*rival.pace
       Object.assign(rival,{distance:90,side:0,target:0,plan:60})
       assert.equal(rival.gear,1)
+      let peakSpeed=0
       for(let frame=0;frame<frequency*accelerationTime;frame++){
         rival.distance=90
         sim.speed=rival.speed
+        peakSpeed=Math.max(peakSpeed,rival.speed*3.6)
         const force=runtime.exports.powertrain(sim,dt,1,false)*rival.pace
         sim.updateOpponents(dt)
         sim.clock+=dt
@@ -463,8 +465,16 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|vo
         frames++
       }
       const topGear=sim.setup.gears.length
-      if((sports||road||car.id===3&&wet)&&rival.gear<topGear){
-        assert(rival.gear>=topGear-(car.id===37?2:1),car.name)
+      if(road){
+        const thresholds=sim.setup.gears.slice(0,-1).map(ratio=>ratio*car.limit*0.984)
+        const expectedAt=speed=>1+thresholds.filter(threshold=>speed>threshold).length
+        assert.equal(rival.gear,expectedAt(peakSpeed),car.name)
+        const fullSpeed=new Drive(runway,car,{race:true,wet}).rivals[0]
+        fullSpeed.speed=car.limit/3.6
+        for(let frame=0;frame<frequency*2;frame++)runtime.exports.powertrain(fullSpeed,dt,1,false)
+        assert.equal(fullSpeed.gear,expectedAt(car.limit),car.name)
+      }else if((sports||car.id===3&&wet)&&rival.gear<topGear){
+        assert(rival.gear>=topGear-1,car.name)
         assert(rival.speed*3.6<=sim.setup.gears[rival.gear-1]*car.limit*0.984,car.name)
       }else assert.equal(rival.gear,topGear,car.name)
       expectedDownshifts+=rival.gear-1
@@ -1546,6 +1556,25 @@ function laneTarget(wet){
 }
 assert.equal(laneTarget(false),0)
 assert(laneTarget(true)>0.5)
+function laneMerge(wet,sign,curve=0,sideLoad=0){
+  const path=straight()
+  for(const point of path.points)point.curve=curve
+  const sim=new Drive(path,cars[33],{race:true,wet})
+  sim.rivals.length=2
+  const [driver,merging]=sim.rivals
+  sim.traffic=[driver,merging,sim.player];sim.clock=2
+  sim.player.distance=-1000
+  Object.assign(driver,{distance:90,speed:30,side:0,target:0,plan:0,lane:0})
+  Object.assign(merging,{distance:102,speed:20,side:0,sideSpeed:0,target:sign*3,plan:99,lateral:sideLoad,capacity:10})
+  sim.updateOpponents(1/120)
+  return driver.target
+}
+for(const wet of [false,true])for(const sign of [-1,1]){
+  const target=laneMerge(wet,sign)
+  assert(sign*target<-.5,`${wet?'wet':'dry'} merge target ${sign} ${target}`)
+  const loaded=laneMerge(wet,sign,0.001,7)
+  assert(sign*loaded<-.5,`${wet?'wet':'dry'} loaded merge target ${sign} ${loaded}`)
+}
 console.log(`${cars.length} vehicles passed wall contacts, sideswipes and ${impacts} randomized impacts. Road interpolation, wet line choice and downhill assistance passed on car 33.`)
 
 function finishLine(track){

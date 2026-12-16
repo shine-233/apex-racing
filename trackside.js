@@ -4,9 +4,9 @@ import {texture} from './models.js'
 import {generator} from './materials.js'
 import {flags} from './flags.js'
 import {pitShoulder,pitSide,pitBounds,hasCatchFence,glenBootClearance,glenTurnIn,glenPost,glenCrown,glenTies,railInset,paddedBarrier,roadHeight,concreteWall,speedwayWall,lagunaGravel} from './surface.js'
-import {kerbZones} from './tyres.js'
+import {kerbZones,raisedKerb} from './tyres.js'
 import {drsLines} from './aero.js'
-import {lagunaMarkers,markerInterval,lagunaGravelEdge} from './laguna.js'
+import {lagunaMarkers,markerInterval,lagunaGravelEdge,lagunaShoulder} from './laguna.js'
 import {roadContact,barrierContactHeight,hubHeight} from './effects.js'
 import {wallTyre} from './wheel-contact.js'
 import {blueFlagGap} from './lap-results.js'
@@ -337,6 +337,38 @@ function marshalPost(){
     disc(steel,1.35,3.874,-0.745,0.026,1.301,0.026)
     box(white,1.35,4.302,-0.745,0.063,0.24,0.237)
   })
+}
+
+function marshalFoundations(scene,posts,wet){
+  if(!posts.length)return
+  const fitRoots=scene.userData.fitWoodlandRoots
+  scene.userData.fitWoodlandRoots=(surface,shadeGrove)=>{
+    delete scene.userData.fitWoodlandRoots
+    fitRoots?.(surface,shadeGrove)
+    const supports=[],sample=new T.Vector3(),top=-.6
+    for(const {base} of posts){
+      let low=Infinity
+      for(const edge of [-1,1])for(let tick=-4;tick<=4;tick++){
+        for(const lateral of [false,true]){
+          if(lateral&&Math.abs(tick)===4)continue
+          sample.set(1.65*(lateral?edge:tick/4),0,1.155*(lateral?tick/4:edge)).applyMatrix4(base)
+          const ground=surface(sample.x,sample.z)
+          if(Number.isFinite(ground))low=Math.min(low,ground-sample.y)
+        }
+      }
+      if(low>-.62)continue
+      const bottom=low-.12
+      const local=new T.Matrix4().makeScale(3.3,top-bottom,2.31).setPosition(0,(top+bottom)/2,0)
+      supports.push(local.premultiply(base))
+    }
+    if(!supports.length)return
+    const material=new T.MeshStandardMaterial({color:wet?0x515858:0x727979,roughness:wet?.62:.93})
+    const mesh=new T.InstancedMesh(new T.BoxGeometry(),material,supports.length)
+    mesh.name='marshal-foundations'
+    mesh.receiveShadow=true
+    supports.forEach((pose,index)=>mesh.setMatrixAt(index,pose))
+    scene.add(mesh)
+  }
 }
 
 function postFlags(scene,track,posts,{quality,wet}){
@@ -2228,18 +2260,34 @@ function wallFinish(wet){
     shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
       vec2 wallAnchor=instanceMatrix[3].xz-instanceMatrix[2].xz*${compressionPivot};
       float phase=dot(wallAnchor,vec2(.14142,.22173));
+      #if defined(USE_BUMPMAP) && defined(USE_ROUGHNESSMAP)
+        float treadPhase=fract(phase*1.731+floor(max(0.,position.y+.018)/.208)*.362);
+        vBumpMapUv.x+=treadPhase;
+        vRoughnessMapUv.x+=treadPhase;
+      #endif
       vMapUv=vec2(fract(phase)+position.x*.226+position.z*.058,clamp(position.y*.86+.04,0.,1.));`)
   }
   return material
 }
 
 function gravelFringe(scene,path,settings,contact){
-  if(!contact||settings.quality<=.8)return
+  if(!contact)return
   const {track,points,get}=path,glen=track.id==='US5'
   const random=generator(glen?8511:9508),tiles=[]
-  const geometry=new T.IcosahedronGeometry(1),material=new T.MeshStandardMaterial({roughness:settings.wet?.68:.94})
-  const tint=new T.Color(),stone=new T.Matrix4(),shades=[0x897a62,0xbeaf91,0xac9577,0x7f725e,0xd4c7a6,0xa28e78]
-  const reach=settings.quality===2?48:34
+  const {quality,wet}=settings,low=quality<=.8
+  const reach=low?19:quality===2?48:34,density=low?3:quality===2?13:7
+  const geometry=new T.IcosahedronGeometry(1),vertices=geometry.attributes.position
+  const colors=new T.BufferAttribute(new Float32Array(vertices.count*3),3)
+  for(let index=0;index<vertices.count;index++){
+    const light=.56+.44*T.MathUtils.smoothstep(vertices.getY(index),-.18,.72)
+    colors.setXYZ(index,light,light,light)
+  }
+  geometry.setAttribute('color',colors)
+  const finish={color:wet?0xbcb7b3:0xffffff,vertexColors:true}
+  const material=low?new T.MeshLambertMaterial(finish):new T.MeshStandardMaterial({...finish,roughness:wet?.68:.94})
+  const tint=new T.Color(),stone=new T.Matrix4(),orientation=new T.Quaternion(),yaw=new T.Quaternion()
+  const slope=new T.Vector2(),normal=new T.Vector3(),up=new T.Vector3(0,1,0)
+  const shades=[0x897a62,0xbeaf91,0xac9577,0x7f725e,0xd4c7a6,0xa28e78]
   for(const side of [-1,1]){
     const samples=[]
     function flush(){
@@ -2251,9 +2299,10 @@ function gravelFringe(scene,path,settings,contact){
         mesh.setColorAt(slot,color)
       }
       mesh.computeBoundingSphere()
-      mesh.receiveShadow=true
+      mesh.receiveShadow=!low
+      mesh.visible=false
       const {center,radius}=mesh.boundingSphere
-      tiles.push({mesh,center,limit:(radius+reach)**2})
+      tiles.push({mesh,center,enter:(radius+reach)**2,leave:(radius+reach+5)**2})
       scene.add(mesh)
       samples.length=0
     }
@@ -2265,28 +2314,32 @@ function gravelFringe(scene,path,settings,contact){
       const start=glen?row.gravelEdge:lagunaGravelEdge(row,side),end=glen?next.gravelEdge:lagunaGravelEdge(next,side)
       const first=row.width+start,last=next.width+end
       const length=Math.hypot(next.x-row.x+side*(next.rx*last-row.rx*first),next.z-row.z+side*(next.rz*last-row.rz*first))
-      const amount=Math.ceil(length*(settings.quality===2?13:7))
+      const amount=Math.ceil(length*density)
       for(let serial=0;serial<amount;serial++){
         const fraction=(serial+random())/amount,offset=(random()-.36)*random()**2*.78
         const margin=T.MathUtils.lerp(start,end,fraction)+offset
         const rail=5.52-T.MathUtils.lerp(railInset(row,side),railInset(next,side),fraction)
         if(margin<1.69||margin>rail-1.03||!glen&&offset<.06)continue
+        if(glen&&margin>T.MathUtils.lerp(row.gravelOuter,next.gravelOuter,fraction)-.02)continue
         const from=side*(first+offset),to=side*(last+offset)
         const east=T.MathUtils.lerp(row.x+row.rx*from,next.x+next.rx*to,fraction)
         const south=T.MathUtils.lerp(row.z+row.rz*from,next.z+next.rz*to,fraction)
-        const ground=contact.roadHeight(index,east,south,NaN)-.009
+        const ground=contact.roadHeight(index,east,south,NaN,slope)-.009
         if(!Number.isFinite(ground))continue
-        const radius=.006+random()**1.5*.014
-        stone.makeRotationY(random()*Math.PI).scale(scale.set(radius,radius*(.46+random()*.32),radius*(.62+random()*.57)))
-        stone.setPosition(east,ground+.001,south)
-        tint.setHex(shades[Math.floor(random()*shades.length)]).multiplyScalar((settings.wet?.56:.91)*(.84+random()*.32))
+        const radius=low?.012+random()*.008:.006+random()**1.5*.014
+        normal.set(-slope.x,1,-slope.y).normalize()
+        orientation.setFromUnitVectors(up,normal)
+        yaw.setFromAxisAngle(up,random()*Math.PI)
+        orientation.multiply(yaw)
+        stone.compose(center.set(east,ground+.001,south),orientation,scale.set(radius,radius*(.46+random()*.32),radius*(.62+random()*.57)))
+        tint.setHex(shades[Math.floor(random()*shades.length)]).multiplyScalar(.91*(.84+random()*.32))
         samples.push({pose:stone.clone(),color:tint.clone()})
       }
     }
     flush()
   }
   return sim=>{
-    for(const {mesh,center,limit} of tiles)mesh.visible=(center.x-sim.x)**2+(center.z-sim.z)**2<limit
+    for(const {mesh,center,enter,leave} of tiles)mesh.visible=(center.x-sim.x)**2+(center.z-sim.z)**2<(mesh.visible?leave:enter)
   }
 }
 
@@ -2369,6 +2422,25 @@ function distantModels(tires,buffer,post,photo,van){
   return models
 }
 
+function glenBoardHeader(detail){
+  const header=model(({box,disc})=>{
+    box(0x252b31,0,1.688,-.047,1.902,.866,.079)
+    box(0xbc4326,0,1.688,-.002,1.867,.823,.021)
+    for(const side of [-1,1]){
+      box(0x555e64,side*.58,1.622,-.116,.058,.991,.074)
+      if(!detail)continue
+      box(0x42494d,0,1.688+side*.422,-.038,1.902,.027,.112)
+      box(0x9aa6ac,side*.58,1.275,-.157,.095,.199,.018)
+      for(const height of [1.345,2.031]){
+        disc(0x613528,side*.886,height,.011,.042,.009,.042,Math.PI/2)
+        disc(steel,side*.886,height,.018,.027,.01,.027,Math.PI/2)
+      }
+    }
+  })
+  header.name='glen-board-header'
+  return header
+}
+
 function distanceFrame(detail,mounted=false,italian=false,hinged=false){
   return model(({box,disc})=>{
     if(mounted){
@@ -2430,6 +2502,163 @@ function distanceFrame(detail,mounted=false,italian=false,hinged=false){
       for(const side of [-1,1])box(steel,side*.934,.63,-.038,.026,1.197,.085)
     }
   })
+}
+
+function vergeContact(path,aprons){
+  const {track,get,step}=path,wall=track.width+5.52
+  const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0))
+  const hit=new T.Vector3(),normal=new T.Vector3()
+  const nearStart=new T.Vector3(),farStart=new T.Vector3(),nearEnd=new T.Vector3(),farEnd=new T.Vector3()
+  function edge(vertex,row,across,rise){
+    vertex.set(row.x+across*row.rx,roadHeight(row,across,wall)+rise,row.z+across*row.rz)
+  }
+  function triangle(first,second,third,slope){
+    if(!ray.intersectTriangle(first,second,third,false,hit))return false
+    if(slope){
+      T.Triangle.getNormal(first,second,third,normal)
+      slope.set(-normal.x/normal.y,-normal.z/normal.y)
+    }
+    return true
+  }
+  const shifts=[0,-1,1,-2,2]
+  return (index,side,point,slope)=>{
+    ray.origin.set(point.x,point.y+4,point.z)
+    if(aprons){
+      let top=-Infinity
+      for(const shift of shifts){
+        const faces=aprons.get((index+shift)*2+Number(side>0))
+        if(!faces)continue
+        for(const face of faces){
+          if(!ray.intersectTriangle(face.a,face.b,face.c,false,hit)||hit.y<=top)continue
+          top=hit.y
+          if(slope){
+            face.getNormal(normal)
+            slope.set(-normal.x/normal.y,-normal.z/normal.y)
+          }
+        }
+      }
+      if(Number.isFinite(top))return top
+    }
+    for(const shift of shifts){
+      const segment=index+shift,first=get(segment),last=get(segment+1)
+      const station=((segment%path.count)+path.count)%path.count*step
+      const pit=pitShoulder(track,station,side)
+      const inner=pit?0:1.56
+      edge(nearStart,first,side*(first.width+inner),pit?-.006:-.008)
+      edge(farStart,first,side*(first.width+5.52),-.016)
+      edge(nearEnd,last,side*(last.width+inner),pit?-.006:-.008)
+      edge(farEnd,last,side*(last.width+5.52),-.016)
+      if(triangle(nearStart,farStart,nearEnd,slope)||triangle(farStart,farEnd,nearEnd,slope))return hit.y
+    }
+  }
+}
+
+function fitBoard(base,index,side,verge,across,inner,front,rear,sole){
+  function sample(lateral,depth){
+    center.set(lateral,sole,depth).applyMatrix4(base)
+    return verge(index,side,center)??center.y
+  }
+  const leftFront=sample(-across,front),leftRear=sample(-across,rear)
+  const rightFront=sample(across,front),rightRear=sample(across,rear)
+  const forward=(leftRear+rightRear-leftFront-rightFront)/(2*(front-rear))
+  const lateral=(rightRear+rightFront-leftRear-leftFront)/(4*across)
+  const pitch=Math.atan(forward),roll=Math.atan2(lateral,Math.hypot(1,forward))
+  base.multiply(matrix.makeRotationX(pitch)).multiply(matrix.makeRotationZ(roll))
+  let clearance=Infinity
+  for(const foot of [-across,-inner,inner,across])for(const depth of [rear,front]){
+    const ground=sample(foot,depth)
+    clearance=Math.min(clearance,ground-center.y)
+  }
+  base.elements[13]+=clearance-.001
+  return pitch
+}
+
+function roadsideDrains(scene,path,settings,tunnel){
+  const {track,count,get,step}=path
+  const oval=stockOval(track),low=settings.quality<=.8
+  if(!track.city&&!concreteRail(track)&&!oval&&track.id!=='US5')return
+  const stride=Math.max(1,Math.round(18/step)),wall=track.width+5.52
+  const edge=oval?5.52:track.id==='US9'?lagunaShoulder:1.56
+  const shoulder=oval?1.84:1.16
+  const instances=[],vertices=[],colors=[],indices=[]
+  const near=new T.Vector3(),far=new T.Vector3(),end=new T.Vector3(),outer=new T.Vector3()
+  const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0)),hit=new T.Vector3()
+  function corner(point,row,side,margin,rise){
+    const across=side*(row.width+margin)
+    point.set(row.x+row.rx*across,roadHeight(row,across,wall)+rise,row.z+row.rz*across)
+  }
+  function ground(index,side,point){
+    ray.origin.copy(point);ray.origin.y+=1
+    if(ray.intersectTriangle(near,far,end,false,hit)||ray.intersectTriangle(far,outer,end,false,hit))return hit.y
+  }
+  const random=generator(19837+track.index),puddle=new T.Vector3()
+  function film(base,index,side,slope){
+    const start=vertices.length/3,span=.48+random()*.32,offset=(random()-.5)*.29
+    const depth=(.16+random()*.27)*(1-.55*slope/.038)
+    for(let row=0;row<=12;row++){
+      const phase=row/6-1,reach=depth*Math.sqrt(1-phase*phase)*(.75+random()*.25)
+      for(const fraction of [0,.46,1]){
+        puddle.set(-side*(.148+reach*fraction),0,offset+phase*span).applyMatrix4(base)
+        const level=ground(index,side,puddle)
+        if(level===undefined){vertices.length=start*3;colors.length=start*4;return}
+        vertices.push(puddle.x,level+.002,puddle.z)
+        colors.push(1,1,1,fraction===1?0:(1-phase**6)*(1-.41*fraction))
+      }
+    }
+    for(let row=0;row<12;row++)for(let strip=0;strip<2;strip++){
+      const current=start+row*3+strip
+      if(side>0)indices.push(current,current+1,current+3,current+3,current+1,current+4)
+      else indices.push(current,current+3,current+1,current+3,current+4,current+1)
+    }
+  }
+  for(const side of [-1,1])for(let index=side<0?0:Math.floor(stride/2);index<count;index+=stride){
+    const row=get(index),next=get(index+1),station=(index+.5)*step
+    if(low&&Math.floor(index/stride)%2||tunnel(station)||pitShoulder(track,index*step,side))continue
+    if(raisedKerb(track,row,station,side)||row.kerbMask&(side<0?4:8)||row.lip||next.lip||row.rightDrain||next.rightDrain)continue
+    if(Math.max(railInset(row,side),railInset(next,side))>5.52-shoulder-.45)continue
+    if(kerbZones[track.id]?.some(zone=>{
+      const turn=track.landmarks[zone.turn-1]
+      return zone.side===side&&station>=turn.distance+zone.start-1&&station<=(zone.end===undefined?turn.exit+zone.exit:turn.distance+zone.end)+1
+    }))continue
+    corner(near,row,side,0,oval?-.007:-.006)
+    corner(far,row,side,edge,oval?-.014:-.006)
+    corner(end,next,side,0,oval?-.007:-.006)
+    corner(outer,next,side,edge,oval?-.014:-.006)
+    const lateral=shoulder/edge
+    const first=near.clone().lerp(far,lateral),last=end.clone().lerp(outer,lateral)
+    const heading=-Math.atan2(last.x-first.x,first.z-last.z)
+    const pose=new T.Matrix4().makeRotationY(heading).setPosition(first.lerp(last,.5))
+    const grade=fitBoard(pose,index,side,ground,.151,0,.77,-.77,0)
+    instances.push(pose)
+    const cross=side*(row.bank+next.bank)*.5,slope=Math.hypot(cross,grade)
+    if(settings.wet&&!low&&cross>=0&&slope<.038&&random()<.62)film(pose,index,side,slope)
+  }
+  if(!instances.length)return
+  const geometry=model(({box})=>{
+    box(0x171c20,0,-.004,0,.27,.014,1.52)
+    const ribs=low?3:settings.quality>=2?9:6
+    for(let rib=-ribs;rib<=ribs;rib++)box(steel,0,.005,.73*rib/ribs,.281,.008,.03)
+    for(const flank of [-1,1])box(0x4d5559,flank*.142,.003,0,.018,.014,1.54)
+  })
+  const material=new T.MeshStandardMaterial({vertexColors:true,color:settings.wet?0xbcc7cc:0xe4e5e2,roughness:settings.wet?.27:.56,metalness:.62})
+  const mesh=new T.InstancedMesh(geometry,material,instances.length)
+  mesh.name='roadside-drain-grates'
+  mesh.receiveShadow=true
+  instances.forEach((pose,index)=>mesh.setMatrixAt(index,pose))
+  scene.add(mesh)
+  let water
+  if(indices.length){
+    const layer=new T.BufferGeometry()
+    layer.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+    layer.setAttribute('color',new T.Float32BufferAttribute(colors,4))
+    layer.setIndex(indices);layer.computeVertexNormals()
+    water=new T.Mesh(layer,new T.MeshStandardMaterial({color:0x273642,roughness:.115,transparent:true,opacity:.76,vertexColors:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}))
+    water.name='roadside-standing-water'
+    water.receiveShadow=true
+    scene.add(water)
+  }
+  const release=scene.userData.dispose
+  scene.userData.dispose=()=>{geometry.dispose();material.dispose();water?.geometry.dispose();water?.material.dispose();release?.()}
 }
 
 function mistralAprons(scene,path,wet){
@@ -2541,7 +2770,7 @@ function rejoinWear(track,zones){
 
 function escapeAprons(scene,path,turns,wet){
   const {track,step,get}=path,wall=track.width+5.52
-  const positions=[],uv=[],shades=[],indices=[]
+  const positions=[],uv=[],shades=[],indices=[],aprons=new Map()
   const random=generator(track.index+9286),color=new T.Color()
   const map=texture(512,512,ctx=>{
     ctx.fillStyle='#f0eeeb';ctx.fillRect(0,0,512,512)
@@ -2594,6 +2823,16 @@ function escapeAprons(scene,path,turns,wet){
           const current=span+row*(cuts+1)+strip,previous=current-cuts-1
           if(side>0)indices.push(previous-1,previous,current-1,current-1,previous,current)
           else indices.push(previous-1,current-1,previous,current-1,current,previous)
+          const segment=Math.floor((begin+(rows[row-1]+offset)/2)/step)
+          const key=segment*2+Number(side>0)
+          if(!aprons.has(key))aprons.set(key,[])
+          for(let slot=indices.length-6;slot<indices.length;slot+=3){
+            const face=new T.Triangle()
+            face.a.fromArray(positions,indices[slot]*3)
+            face.b.fromArray(positions,indices[slot+1]*3)
+            face.c.fromArray(positions,indices[slot+2]*3)
+            aprons.get(key).push(face)
+          }
         }
       }
     }
@@ -2614,6 +2853,7 @@ function escapeAprons(scene,path,turns,wet){
     }
   }
   apronSurface(scene,map,wet,positions,uv,shades,indices,wear)
+  return aprons
 }
 
 function escapeChevron(direction,base=white,paint=red){
@@ -2770,7 +3010,7 @@ function foldingSupports(scene,sites,contact,wet,quality){
   return {place,update}
 }
 
-function brakeMarkers(scene,boards,sites,settings,atlas,contact){
+function brakeMarkers(scene,boards,sites,settings,atlas,contact,verge){
   if(!sites.length)return
   const {quality,wet}=settings
   const hinged=sites.filter(marker=>marker.segment!==undefined)
@@ -2824,11 +3064,23 @@ function brakeMarkers(scene,boards,sites,settings,atlas,contact){
     let clearance=Infinity
     function foot(across,height,depth){
       support.set(across,height,depth).applyMatrix4(pose)
-      const ground=contact.roadHeight(marker.segment,support.x,support.z,NaN)-.009
+      const ground=marker.segment!==undefined?contact.roadHeight(marker.segment,support.x,support.z,NaN)-.009:verge(marker.index,marker.flank,support)
       if(Number.isFinite(ground))clearance=Math.min(clearance,support.y-ground)
     }
     for(const flank of [-1,1]){
-      if(marker.side<0){
+      if(marker.order===boards.length){
+        const depth=marker.side<0?-.031:.031
+        foot(flank*.8385,.12,depth)
+        foot(flank*.8385,.956,depth)
+        for(const end of [-.5965,.1225])foot(flank*.6375,.0005,end)
+        if(marker.side>0)foot(flank*.797,.161,.046)
+      }else if(marker.segment===undefined){
+        foot(flank*.9525,.024,marker.side<0?-.119:-.015)
+        foot(flank*.9405,1.1985,marker.side<0?-.0915:.0235)
+        foot(flank*.9405,1.2395,marker.side<0?-.0915:.0235)
+        for(const end of [-.7925,.0705])foot(flank*.71,-.05,end)
+        if(marker.side>0)foot(flank*.886,.086,.014)
+      }else if(marker.side<0){
         foot(flank*.9525,.024,-.119)
         foot(flank*.9445,1.2285,-.0955)
         foot(flank*.6755,.0285,-.159)
@@ -2886,23 +3138,20 @@ function brakeMarkers(scene,boards,sites,settings,atlas,contact){
         const ratio=Math.min(1,marker.elapsed/marker.duration),progress=1-(1-ratio)**2
         const bounce=Math.max(0,marker.elapsed-marker.duration)
         const recoil=.13*Math.abs(Math.sin(bounce*20))*Math.exp(-bounce*7)
-        const grounded=marker.segment!==undefined
-        const pitch=marker.side*(progress*(Math.PI/2-(grounded ? .021 : .055))-recoil)
+        const folding=marker.segment!==undefined
+        const pitch=marker.side*(progress*(Math.PI/2-.021)-recoil)
         const slide=Math.min(1,marker.elapsed/Math.max(.01,marker.slideTime))
         const travel=marker.side*marker.slide*slide*(2-slide)
-        const localGrade=marker.fitted?0:marker.grade
-        const rise=.082*progress+.075*Math.sin(ratio*Math.PI)-travel*localGrade
+        const rise=.082*progress+.075*Math.sin(ratio*Math.PI)
         const twist=marker.spin*(1-(1-slide)**2)
-        pose.makeRotationX(localGrade*progress).multiply(turn.makeRotationY(twist)).multiply(turn.makeRotationX(pitch))
+        pose.makeRotationY(twist).multiply(turn.makeRotationX(pitch))
         pose.setPosition(travel*twist*.34,rise,travel).premultiply(marker.base)
-        const lateral=grounded?protectWall(marker,travel,twist):0
-        if(grounded){
-          const clearance=settle(marker)
-          pose.elements[13]+=Math.max(0,-clearance)+T.MathUtils.smoothstep(progress,.45,1)*(recoil*.14-Math.max(0,clearance))
-        }
+        const lateral=folding?protectWall(marker,travel,twist):0
+        if(!folding)pose.scale(scale.set(1,1,1/(1+13*Math.abs(Math.sin(pitch)))))
+        const clearance=settle(marker)
+        pose.elements[13]+=Math.max(0,-clearance)+T.MathUtils.smoothstep(progress,.45,1)*(recoil*.14-Math.max(0,clearance))
         mesh.setMatrixAt(index,pose)
-        if(grounded)fold.place(marker,pose,travel,twist,lateral)
-        else pose.scale(scale.set(1,1,1/(1+13*Math.abs(Math.sin(pitch)))))
+        if(folding)fold.place(marker,pose,travel,twist,lateral)
         marker.frame.setMatrixAt(marker.slot,pose)
         marker.frame.instanceMatrix.needsUpdate=true
         marker.done=bounce>.58&&slide===1
@@ -2992,14 +3241,14 @@ function brakingZones(path,turns){
         continue
       }
       if(track.id==='US5'&&turn.turn==='4A'){
-        for(const side of [-1,1])zones.push({entry:turn.entry,side,available:152.4})
+        for(const side of [-1,1])zones.push({entry:turn.entry,side,available:152.4,innerLoop:true})
         continue
       }
       if(turn.radius>170)continue
       const previous=turns.at(index-1)
       const approach=turn.entry-previous.exit+(index?0:track.length)
       if(approach<65||turn.radius>110&&approach<235)continue
-      zones.push({entry:turn.entry,side:turn.side,available:approach-14})
+      zones.push({entry:turn.entry,side:turn.side,available:approach-14,turn:turn.turn})
     }
   }else{
     let previous=-260
@@ -3322,7 +3571,7 @@ export function trackside(scene,path,settings,boards){
   function add(geometry,place,angle,color=0xffffff,lateral=1,tilt=0){
     const {row,east,south,up}=place
     const tileSpan=glen&&geometry===tires?54:235
-    const tile=geometry===arrow||geometry===reverseArrow||geometry===nameplate||geometry===drsBoard?0:Math.floor(east/tileSpan)*30000+Math.floor(south/tileSpan)
+    const tile=geometry===arrow||geometry===reverseArrow||geometry===nameplate||geometry===drsBoard||geometry===boardHeader?0:Math.floor(east/tileSpan)*30000+Math.floor(south/tileSpan)
     const key=geometry.id+'_'+tile
     if(!batches.has(key))batches.set(key,{geometry,instances:[]})
     quaternion.setFromEuler(rotation.set(tilt,angle-row.yaw,0,'YXZ'))
@@ -3330,12 +3579,14 @@ export function trackside(scene,path,settings,boards){
     batches.get(key).instances.push([transform,new T.Color(color)])
     return transform
   }
-  let drsBoard
+  let drsBoard,boardHeader
   const glen=track.id==='US5',laguna=track.id==='US9'
   const frame=distanceFrame(true,glen,monza&&settings.quality>.8,laguna&&!!boards),boardSites=new Map(),glenMarkers=[]
   const contact=laguna||glen?roadContact(path,settings.quality):null
+  const aprons=kerbZones[track.id]&&escapeAprons(scene,path,turns,settings.wet)
+  const verge=contact?(index,side,point)=>contact.roadHeight(index,point.x,point.z,point.y+.009)-.009:vergeContact(path,aprons)
   const interval=laguna||glen?markerInterval:50
-  for(const {entry,side,available} of brakingZones(path,turns)){
+  for(const {entry,side,available,innerLoop,turn} of brakingZones(path,turns)){
     for(let order=0;order<(glen?5:laguna?4:3);order++){
       const distance=(order+1)*interval
       if(distance>available)break
@@ -3345,13 +3596,17 @@ export function trackside(scene,path,settings,boards){
       const inset=glen?0:-1.66
       const board=position(index*step,side,inset,!laguna),next=position((index+1)*step,side,inset,!laguna)
       if(!laguna&&!glen&&(railInset(board.row,side)||railInset(next.row,side)))continue
-      const lesmo=monza&&entry>=turns[5].entry&&entry<=turns[6].entry
-      const slope=laguna||lesmo?Math.atan2(next.up-board.up,Math.hypot(next.east-board.east,next.south-board.south)):0
+      const slope=laguna?Math.atan2(next.up-board.up,Math.hypot(next.east-board.east,next.south-board.south)):0
       board.east+=(next.east-board.east)*ratio
       board.up+=(next.up-board.up)*ratio
       board.south+=(next.south-board.south)*ratio
       const delta=next.row.yaw-board.row.yaw
-      const angle=-ratio*Math.atan2(Math.sin(delta),Math.cos(delta))
+      let angle=-ratio*Math.atan2(Math.sin(delta),Math.cos(delta))
+      const underLamp=glen&&turn===10&&order===0&&side===1
+      if(innerLoop||underLamp){
+        const approach=get(Math.round((station-75)/step))
+        angle=board.row.yaw+Math.atan2(approach.x-board.east,approach.z-board.south)
+      }
       if(glen){
         const heading=board.row.yaw-angle
         board.east-=side*1.035*Math.cos(heading)+.131*Math.sin(heading)
@@ -3362,14 +3617,22 @@ export function trackside(scene,path,settings,boards){
       obstacles.push({...board,radius:1.28})
       if(glen&&!order)glenMarkers.push({side,station,angle,place:{...board,up:board.up-1.042}})
       const base=add(frame,board,angle,0xffffff,1,slope)
+      if(innerLoop||underLamp){
+        const heightScale=underLamp?.635:.74
+        base.multiply(matrix.makeScale(1,heightScale,1).setPosition(0,-.121*(1-heightScale),0))
+        if(side>0){
+          boardHeader??=glenBoardHeader(settings.quality>.8)
+          add(boardHeader,board,angle).copy(base)
+        }
+      }
+      const grade=laguna?slope:glen?board.row.grade:fitBoard(base,index,side,verge,.71,.574,.0705,-.7925,-.05)
       if(boards){
-        const {grade,bank,curve}=board.row
+        const {bank,curve}=board.row
         const gravel=laguna?lagunaGravel(path,index,side):Math.sign(curve)===-side&&Math.abs(curve)>.004
         const drag=track.city?0.54:gravel||track.desert?0.93:0.76
-        const cross=laguna||lesmo?Math.atan(T.MathUtils.lerp(bank,next.row.bank,ratio)+(lesmo?side*.008/3.96:0)):bank
-        if(!glen)base.multiply(new T.Matrix4().makeRotationZ(-cross))
-        if(lesmo)base.elements[13]+=.05-.016-inset*.008/3.96-.001
         if(laguna){
+          const cross=Math.atan(T.MathUtils.lerp(bank,next.row.bank,ratio))
+          base.multiply(matrix.makeRotationZ(-cross))
           let clearance=Infinity
           for(const foot of [-.642,.642])for(const edge of [-.068,.068])for(const end of [-.7925,.0705]){
             center.set(foot+edge,-.05,end).applyMatrix4(base)
@@ -3378,9 +3641,9 @@ export function trackside(scene,path,settings,boards){
           }
           base.elements[13]+=clearance-.001
         }
-        const site={base,order,grade:laguna||lesmo?slope:grade,drag,mounted:glen,fitted:laguna||lesmo}
+        const site={base,order,grade,drag,mounted:glen,index,flank:side}
         if(laguna){
-          site.segment=index;site.flank=side;site.wall=[]
+          site.segment=index;site.wall=[]
           let from=position((index-2)*step,side,0)
           for(let offset=-1;offset<=3;offset++){
             const to=position((index+offset)*step,side,0)
@@ -3506,7 +3769,6 @@ export function trackside(scene,path,settings,boards){
       rejoin=rejoinSignal(scene,track.length,spot.station,add(housing,spot,-.14))
     }
   }
-  if(kerbZones[track.id])escapeAprons(scene,path,turns,settings.wet)
   if(track.id==='RU'){
     const right=escapeChevron(1,orange,carbon),left=escapeChevron(-1,orange,carbon)
     springSigns.set(right,.585);springSigns.set(left,.585)
@@ -3588,8 +3850,8 @@ export function trackside(scene,path,settings,boards){
         if(obstacles.some(item=>(place.east-item.east)**2+(place.south-item.south)**2<(item.radius+1.13)**2))continue
         obstacles.push({...place,radius:1.17})
         const base=add(drsBoard,place,-side*.071)
-        base.multiply(new T.Matrix4().makeRotationZ(-row.bank))
-        if(boards)boardSites.set(base,{base,order:boards.length,grade:row.grade,drag:track.city?.54:track.desert?.93:.76})
+        const grade=fitBoard(base,index,side,verge,.6375,.4345,.1225,-.5965,.0005)
+        if(boards)boardSites.set(base,{base,order:boards.length,grade,drag:track.city?.54:track.desert?.93:.76,index,flank:side})
         else atlas.place(turns.length+1,base,0,.538,.035,1.639,.802)
       }
     }
@@ -3710,7 +3972,9 @@ export function trackside(scene,path,settings,boards){
     if(!glen&&track.id!=='DE2'&&track.id!=='US7'&&!(laguna&&(mark.turn===7||mark.turn==='8A'))&&(entry-lastSign>137||corkscrew)){
       const place=site(entry-(corkscrew?146:feature?87:74),side,-2.211,1.682,shifts)
       if(place){
-        atlas.place(index,add(nameplate,place,-side*0.119),0,1.845,0.053,3.268,0.806)
+        const base=add(nameplate,place,-side*0.119)
+        if(!stockOval(track))fitBoard(base,Math.round(place.station/step),side,verge,1.144,1.05,.035,-.035,-.017)
+        atlas.place(index,base,0,1.845,0.053,3.268,0.806)
         lastSign=entry
       }
     }
@@ -3737,7 +4001,10 @@ export function trackside(scene,path,settings,boards){
     if(glen||(mark.radius??0)>202||track.id==='US7'||track.id==='DE2'||track.id==='FR2'||laguna&&[7,8,'8A',11].includes(mark.turn)||kerbZones[track.id]?.some(zone=>zone.turn===mark.serial))continue
     for(const offset of feature?[-6,0,6,12]:[0,9,18]){
       const place=site(entry+offset,side,-1.397,0.675)
-      if(place)add(side<0?arrow:reverseArrow,place,-side*0.413)
+      if(place){
+        const base=add(side<0?arrow:reverseArrow,place,-side*0.413)
+        if(!stockOval(track))fitBoard(base,Math.round(place.station/step),side,verge,.162,0,.141,-.141,-.0185)
+      }
     }
   }
   const limits=[ahead-110,...posts.map(post=>post.position),track.length-behind+110].sort((first,second)=>first-second)
@@ -3756,6 +4023,7 @@ export function trackside(scene,path,settings,boards){
     }
   }
   posts.sort((first,second)=>first.position-second.position)
+  if(glen||laguna||monza||track.id==='BE')marshalFoundations(scene,posts,settings.wet)
   posts.forEach((post,index)=>atlas.number(post,index))
   const blocked=new Set()
   const tireGrade=new T.Vector2(),tireBank=new T.Matrix4()
@@ -3823,18 +4091,17 @@ export function trackside(scene,path,settings,boards){
         const group=Math.floor(serial++/(rubber?6:3))
         const shade=rubber?(group%3===0?0x515558:0x2c3036):eifelProtection?0xb04335:monza?palette[group%3]:degner?[0x008453,white,red][group%3]:group%2?white:red
         const color=new T.Color(shade).multiplyScalar(0.81+random()*0.174)
-        if(glen||laguna){
-          tireGrade.set(0,0)
-          place.up=contact.roadHeight(station,place.east,place.south,place.up,tireGrade)-.009
-          const rise=tireGrade.x*cosine-tireGrade.y*sine,bank=tireGrade.x*sine+tireGrade.y*cosine
-          const pitch=-Math.atan(bank),roll=Math.atan2(rise,Math.hypot(1,bank))
-          if(steepWall){
-            const setback=.278*(1-Math.cos(pitch))-.42*Math.sin(pitch)*Math.cos(roll)
-            place.east+=setback*sine;place.south+=setback*cosine
-            place.up=contact.roadHeight(station,place.east,place.south,place.up+.009)-.009
-          }
-          add(rubber?tires:buffer,place,angle,color,1,pitch).multiply(tireBank.makeRotationZ(roll)).scale(scale.set(width/(rubber?.67:1.37),1,1))
-        }else add(rubber?tires:buffer,place,angle,color,width/(rubber?0.67:1.37))
+        tireGrade.set(0,0)
+        if(contact)place.up=contact.roadHeight(station,place.east,place.south,place.up,tireGrade)-.009
+        else place.up=verge(station,side,center.set(place.east,place.up,place.south),tireGrade)??place.up-.016
+        const rise=tireGrade.x*cosine-tireGrade.y*sine,bank=tireGrade.x*sine+tireGrade.y*cosine
+        const pitch=-Math.atan(bank),roll=Math.atan2(rise,Math.hypot(1,bank))
+        if(steepWall){
+          const setback=.278*(1-Math.cos(pitch))-.42*Math.sin(pitch)*Math.cos(roll)
+          place.east+=setback*sine;place.south+=setback*cosine
+          place.up=contact.roadHeight(station,place.east,place.south,place.up+.009)-.009
+        }
+        add(rubber?tires:buffer,place,angle,color,1,pitch).multiply(tireBank.makeRotationZ(roll)).scale(scale.set(width/(rubber?.67:1.37),1,1))
         placed=true
       }
       if(placed){
@@ -3909,6 +4176,8 @@ export function trackside(scene,path,settings,boards){
       rubberFinish.bumpScale=settings.wet?.008:.013
     }
     const mesh=new T.InstancedMesh(geometry,tread?rubberFinish:protection&&worn?worn:finish,instances.length)
+    if(geometry===post)mesh.name='marshal-posts'
+    if(geometry===boardHeader)mesh.name=geometry.name
     if(glen&&geometry===tires)mesh.name='glen-tire-wall'
     if(laguna&&protection)mesh.name=geometry===tires?'laguna-tire-wall':'laguna-pad-wall'
     instances.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
@@ -3939,11 +4208,12 @@ export function trackside(scene,path,settings,boards){
     scene.add(mesh)
   }
   atlas.finish(scene)
-  const topple=boards&&brakeMarkers(scene,boards,Array.from(boardSites.values()),settings,atlas,contact)
+  const topple=boards&&brakeMarkers(scene,boards,Array.from(boardSites.values()),settings,atlas,contact,verge)
   const scuffs=settings.quality>.8&&settings.damage!==false?wallScuffs(scene,tiles,tires,buffer,path):null
   const platform=settings.race?finishStand(scene,path):null
   const slowZones=sarthe?sartheSlowZones(scene,posts,track.length,pitExit):null
   const signals=incidentSignals(scene,rescueStations,posts,lamps,track.length,scuffs,platform,beacons,slowZones,settings),wind=postFlags(scene,track,posts,settings)
+  roadsideDrains(scene,path,settings,tunnel)
   const follow=photographers(scene,tiles,photo,tower,settings.quality),traffic=trackTraffic()
   const joints=closeRailJoints(scene,path,settings)
   const stones=gravelFringe(scene,path,settings,contact)

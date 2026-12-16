@@ -205,6 +205,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
   if(steps&&paddles)summary.steps.paddles={up:0,down:0}
   if(steps&&handSwitch)summary.steps.handSwitch={active:0,taps:0}
   if(steps&&pads[0].profile.analogHand)summary.steps.handTravel={active:0,taps:0,peak:0}
+  if(steps&&summary.steps.handTravel&&pads.at(-1).profile.brake!=='-')summary.steps.combinedBraking=0
   if(pedalsDisconnected)summary.pedalsDisconnected=true
   if(detail)summary.timeline=[]
   for(const {field} of channels)summary.channels[field]={invalid:0,zeroed:0,mismatches:0,peak:0,firstNonzeroMs:null}
@@ -259,6 +260,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
           if(handSwitch&&hand)totals.handSwitch.active++
           if(totals.handTravel&&result.handTravel>0){
             totals.handTravel.active++
+            if(result.handTravel>=0.03&&result.brake>=0.03)totals.combinedBraking++
             if(controls.keys.handSample?.input===result)totals.handTravel.taps++
             totals.handTravel.peak=Math.max(totals.handTravel.peak,result.handTravel)
           }
@@ -350,7 +352,7 @@ function vibrationAdvice(vibration){
   }
   const labels={'trigger-rumble':'扳机接口','dual-rumble':'握把双马达',pulse:'单马达'}
   const {source,type,strongMagnitude,weakMagnitude,preview}=vibration.lastCommand??{}
-  const directional=typeof source==='string'&&(/^[左右](路肩|轮圈冲击|轮圈受损|轮胎失压|胎面磨平)$/.test(source)||preview===true&&/^[左右](后视镜擦碰|侧碰撞)$/.test(source))
+  const directional=typeof source==='string'&&(/^[左右](路肩|草地|植草砖|砂石|缓冲区|轮圈冲击|轮圈受损|轮胎失压|胎面磨平)$/.test(source)||preview===true&&/^[左右](后视镜擦碰|侧碰撞)$/.test(source))
   if((type==='dual-rumble'||type==='trigger-rumble')&&directional&&within(strongMagnitude,0,1)&&within(weakMagnitude,0,1)){
     const expectStrong=(source[0]==='左')!==(vibration.lastCommand.reverseRoad===true)
     if(expectStrong?strongMagnitude<=weakMagnitude:weakMagnitude<=strongMagnitude){
@@ -445,6 +447,11 @@ function playerAdvice(summary,decoded,vibration){
   if(summary.handSwitch?.invalid)tips.push(`开关手刹有 ${summary.handSwitch.invalid} 帧缺少有效读数。恢复信号后请先松开，再拉起。`)
   if(summary.steps?.handSwitch?.taps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.handSwitch.taps} 次手刹短按在松开后补入一次更新。`)
   if(summary.steps?.handTravel?.taps)tips.push(`按 120 Hz 重放时，模拟手刹有 ${summary.steps.handTravel.taps} 次短拉在松开后补入一次更新。可用 --steps --detail 对照每步的 handTravel 行程。`)
+  if(summary.combinedBraking?.simultaneous||summary.steps?.combinedBraking){
+    const {split,simultaneous}=summary.combinedBraking??{split:summary.splitPedals,simultaneous:0}
+    const steps=summary.steps?`按 120 Hz 重放时两路同时达到阈值的有 ${summary.steps.combinedBraking} 步。`:''
+    tips.push(`${split?'分体':''}脚刹与模拟手刹的校准行程同时达到 3% 的采样有 ${simultaneous} 帧。${steps}若未主动同时制动，请检查松开位置和轴映射。`)
+  }
   if(summary.steps?.paddles){
     const missed=summary.paddles.up+summary.paddles.down-summary.steps.paddles.up-summary.steps.paddles.down
     if(missed>0)tips.push(`有 ${missed} 次换挡请求在送达前取消、过期或超出采样窗口。请用 --steps --detail 对照拨片记录。`)
@@ -536,6 +543,19 @@ async function replay(report,{detail=false,advice=false,steps=false}={}){
   const digital=turnKeys&&await run({times,channels:[],pads:[turnKeys.buttons],turns:turnKeys.turns,pedalsDisconnected},detail||advice||mixed)
   const summary=channels.length||decoded.drs||decoded.paddles||decoded.handSwitch?await run(decoded,detail||advice||mixed):digital
   summary.splitPedals=!pedalsDisconnected&&(decoded.pads.length===2||decoded.absent.some(input=>input.paired))
+  const brake=channels.find(channel=>channel.field==='brake')?.output
+  const hand=channels.find(channel=>channel.field==='hand')?.output
+  if(brake&&hand){
+    const combined={samples:0,simultaneous:0,latest:null,split:summary.splitPedals}
+    for(const [index,offsetMs] of times.entries()){
+      if(brake[index]===null||hand[index]===null)continue
+      combined.samples++
+      if(brake[index]<0.03||hand[index]<0.03)continue
+      combined.simultaneous++
+      combined.latest={offsetMs,brake:brake[index],handTravel:hand[index]}
+    }
+    if(combined.samples)summary.combinedBraking=combined
+  }
   const intervals=times.slice(1).map((time,index)=>time-times[index])
   const interruptions=report.timing?.interruptions
   summary.timing={duplicates:intervals.filter(interval=>interval===0).length,longGaps:intervals.filter(interval=>interval>250).length,

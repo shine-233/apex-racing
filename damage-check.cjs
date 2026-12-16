@@ -326,14 +326,58 @@ async function snapshots(cars,meshChecks){
       if(!low)assert(edge.rim.every(tip=>Number.isFinite(tip.lensEast+tip.lensUp)),car.name+' missing mirror rim coordinates')
       if(!low)for(const direction of [-1,1]){
         const tip=edge.rim.reduce((best,vertex)=>direction*(vertex.lensUp-best.lensUp)>0?vertex:best)
-        const strike={after:0,load:.75,forward:-tip.z,lensEast:tip.lensEast,lensUp:tip.lensUp}
-        const damage={front:0,rear:0,left:0,right:0,total:0,mirrorStrikes:{[side]:strike}}
-        model.dent(damage)
-        checkMirrorOrigin(body,side,strike,damage.mirrorHits.pattern[side],car.name+' '+side+' '+direction)
-        model.restore();origins++
+        const adjacent=edge.rim[edge.rim.indexOf(tip)+1]
+        for(const fraction of [0,.5]){
+          const interpolate=field=>tip[field]+fraction*(adjacent[field]-tip[field])
+          const strike={after:0,load:.75,forward:-interpolate('z'),lensEast:interpolate('lensEast'),lensUp:interpolate('lensUp')}
+          const damage={front:0,rear:0,left:0,right:0,total:0,mirrorStrikes:{[side]:strike}}
+          model.dent(damage)
+          checkMirrorOrigin(body,side,strike,damage.mirrorHits.pattern[side],car.name+' '+side+' '+direction+' '+fraction,fraction)
+          const bent=edge.deflected(strike),pane=body.getObjectByName('exterior-mirror-fracture')
+          const vertices=pane.geometry.attributes.position,actual=new Vector3()
+          assert(bent===edge.deflected(strike)&&bent.rim!==edge.rim,'Missing independent deflected rim '+car.name)
+          for(let index=0;index<bent.rim.length-1;index++){
+            const vertex=bent.rim[index]
+            assert(vertex.lensEast===edge.rim[index].lensEast&&vertex.lensUp===edge.rim[index].lensUp,'Mirror deflection shifted fracture coordinates '+car.name)
+            assert(bent.rim.bounds.containsPoint(vertex),'Deflected rim exceeds bounds '+car.name)
+            let closest=Infinity
+            for(let cursor=0;cursor<vertices.count;cursor++)closest=Math.min(closest,actual.fromBufferAttribute(vertices,cursor).distanceToSquared(vertex))
+            assert(closest<1e-12,'Deflected rim disagrees with rendered mirror '+car.name)
+          }
+          model.restore();origins++
+        }
       }
     }
     if(!traffic)return
+    if(car.id===44){
+      let cases=0,contacts=0,interior=0
+      for(const side of [-1,1])for(const speed of [-1,1])for(const slope of [-1,0,1])for(const sweep of [-.04,0,.04]){
+        for(const along of [-1.34,-.25,.48,1.27])for(const clearance of [-.05,.035,.1]){
+          const station=along-.25*speed,height=.975-.025*slope,lateral=side*(car.width*.5+clearance-.5*sweep)
+          const advance=.5*speed,lift=.05*slope,drift=side*sweep
+          const hit={depth:0},back={depth:0}
+          traffic.sweep(station,height,lateral,advance,lift,drift,hit)
+          traffic.sweep(station+advance,height+lift,lateral+drift,-advance,-lift,-drift,back)
+          const detail=[side,speed,slope,sweep,along,clearance]
+          assert(Math.abs(hit.depth-back.depth)<1e-9,'Asymmetric traffic profile crossing '+detail)
+          const penetration=part=>{
+            const forward=station+advance*part,across=lateral+drift*part
+            return Math.min(car.length*.5-Math.abs(forward),traffic(forward,height+lift*part,across)-Math.abs(across))
+          }
+          let deepest=0
+          for(let sample=0;sample<4096;sample++)deepest=Math.max(deepest,penetration((sample+.5)/4096))
+          assert(Math.abs(deepest-hit.depth)<.00007,'Traffic profile missed occupied cell '+detail)
+          if(hit.depth){
+            assert(hit.part>=0&&hit.part<=1,'Contact outside physical step '+detail)
+            if(penetration(0)<=0&&penetration(1)<=0)interior++
+            contacts++
+          }
+          cases++
+        }
+      }
+      assert(contacts>0&&contacts<cases&&interior>0,'Missing intermediate traffic contact')
+      console.log('Mirror traffic sweeps',cases,'contacts',contacts,'intermediate only',interior)
+    }
     const material=new MeshBasicMaterial({side:DoubleSide})
     const shell=body.children.filter(mesh=>mesh.material?.isMeshStandardMaterial&&!mesh.geometry.index).map(mesh=>new Mesh(mesh.geometry,material))
     const raycaster=new Raycaster()
@@ -405,7 +449,7 @@ async function snapshots(cars,meshChecks){
     assert(maxReads<=80,'Swept rim projection exceeded route lookup budget')
     console.log('Swept mirror rim',cases,'heights,',tests,'direction and wall cases, maximum route reads',maxReads)
   }
-  function checkMirrorOrigin(body,side,strike,pattern,detail){
+  function checkMirrorOrigin(body,side,strike,pattern,detail,fraction=0){
     const pane=body.getObjectByName('exterior-mirror-fracture')
     assert(pane?.visible&&pane.userData.side===side,'Missing visible cracked mirror '+detail)
     const spec=body.userData.bonnet.mirrors[side],map=pane.material.map
@@ -420,7 +464,10 @@ async function snapshots(cars,meshChecks){
       const firstU=uv.getX(vertex+1)-originU,firstV=uv.getY(vertex+1)-originV
       const lastU=uv.getX(vertex+2)-originU,lastV=uv.getY(vertex+2)-originV
       for(let corner=vertex;corner<vertex+3;corner++){
-        nearest=Math.min(nearest,Math.hypot(uv.getX(corner)-contactU,uv.getY(corner)-contactV))
+        const next=vertex+(corner-vertex+1)%3
+        const east=uv.getX(corner)*(1-fraction)+uv.getX(next)*fraction
+        const up=uv.getY(corner)*(1-fraction)+uv.getY(next)*fraction
+        nearest=Math.min(nearest,Math.hypot(east-contactU,up-contactV))
       }
       const determinant=firstU*lastV-firstV*lastU
       if(Math.abs(determinant)<1e-12)continue
@@ -610,6 +657,89 @@ async function snapshots(cars,meshChecks){
       for(const point of points)point.bank=0
       points[11].wallInsetLeft=points[11].wallInsetRight=.3
       console.log('Straight wall crown sweeps on cross slopes',crown)
+      let sprung=0
+      points[11].wallInsetLeft=points[11].wallInsetRight=0
+      for(const id of ['IT','US9'])for(const side of [-1,1])for(const speed of [-40,40])for(const yawRate of [-3,0,3]){
+        track.id=id
+        const sim=new Drive(path,car,{damage:true}),duration=1/120
+        const point={x:side*1.08,y:1.012,z:-.4,lensEast:side*.4,lensUp:.1}
+        const inner={x:side*.94,y:1.05,z:-.32,lensEast:-side*.4,lensUp:.4}
+        const rim=[point,inner,point]
+        rim.bounds={center:new Vector3(side*1.01,1.031,-.36),radius:.085}
+        sim.mirrorEdges={threshold:.23,[side]:Object.assign([point,inner],{rim})}
+        for(const [heave,pitch,roll] of [[.005,0,0],[0,.012,0],[0,0,side*.005],[.003,.004,side*.003]]){
+          const project=direction=>{
+            const tip=new Vector3(point.x,point.y,point.z).applyEuler(new Euler(direction*pitch,0,direction*roll))
+            tip.y+=direction*heave
+            return tip
+          }
+          const from=project(-1),to=project(1),part=(to.y-point.y)/(to.y-from.y)
+          const lat=side*5,rewind=duration*part
+          const contact=to.clone().applyEuler(new Euler(0,yawRate*rewind,0))
+          contact.addScaledVector(from.sub(to).applyEuler(new Euler(0,yawRate*duration,0)),part)
+          for(const delta of [-.000025,.000025])for(const moving of [false,true]){
+            const x=side*(track.width+5.48+delta)+lat*rewind-contact.x
+            Object.assign(sim,{x,z:-10.5*step,index:10,totalIndex:10,speed,lat,yawRate,heave,pitch,roll,clock:1,damage:{front:0,rear:0,left:0,right:0,total:0}})
+            if(moving)sim.locate(duration,-heave,-pitch,-roll)
+            else sim.locate(duration)
+            const strike=sim.damage.mirrorStrikes?.[side],detail=[id,side,speed,yawRate,heave,pitch,roll,delta,moving]
+            assert(!sim.damage.contact,'Body touched in suspension sweep '+detail)
+            assert.equal(!!strike,moving&&delta>0,'Suspension wall clearance '+detail)
+            if(strike){
+              assert(Math.abs(strike.paintRise+point.y-1.02)<1e-8,'Suspension mirror contact height '+detail)
+              assert.equal(strike.lensEast,point.lensEast,'Suspension damage missed outer edge '+detail)
+            }
+            sprung++
+          }
+        }
+      }
+      console.log('Mirror wall crown sweeps during suspension travel',sprung)
+      let sway=0
+      for(const id of ['IT','US9'])for(const side of [-1,1])for(const speed of [-40,40])for(const angle of [-.005,.005]){
+        track.id=id
+        const sim=new Drive(path,car,{damage:true}),duration=1/120
+        const reach=1.08,height=1.012/Math.cos(angle),heave=-2*reach*Math.sin(angle)
+        const roll=side*angle,lat=2*side*(height-.3*reach)*Math.sin(angle)/duration
+        const lower={x:side*(reach-.012),y:height-.04,z:-.4,lensEast:side*.2,lensUp:-.35}
+        const upper={x:side*(reach+.012),y:height+.04,z:-.4,lensEast:side*.4,lensUp:.15}
+        for(const flip of [false,true])for(const delta of [-.000003,.000003])for(const part of [0,.2,1]){
+          const rim=flip?[upper,lower,upper]:[lower,upper,lower]
+          sim.mirrorEdges={threshold:.23,[side]:Object.assign([lower,upper],{rim})}
+          const x=side*(track.width+5.48+delta-reach*Math.cos(angle))+lat*duration/2
+          Object.assign(sim,{x,z:-10.5*step,index:10,totalIndex:10,speed,lat,heave,roll,clock:1,damage:{front:0,rear:0,left:0,right:0,total:0}})
+          sim.locate(duration*part,heave*(1-2*part),0,roll*(1-2*part))
+          const strike=sim.damage.mirrorStrikes?.[side],detail=[id,side,speed,angle,flip,delta,part]
+          assert(!sim.damage.contact,'Chassis touched during roll '+detail)
+          assert.equal(!!strike,part===1&&delta>0,'Mirror rim grazing during roll '+detail)
+          if(strike)assert(Math.abs(strike.lensEast-side*.3)+Math.abs(strike.lensUp+.1)<1e-8,'Mirror rim shifted during roll '+detail)
+          sway++
+        }
+      }
+      console.log('Mirror rim grazing wall crown during roll without yaw',sway)
+      let bouncing=0
+      for(const id of ['IT','US9'])for(const player of [true,false])for(const side of [-1,1])for(const direction of [-1,1])for(const lift of [-.002,.002]){
+        track.id=id
+        const sim=new Drive(path,car,{race:!player,damage:true,stability:false})
+        const body=player?sim:sim.rivals[0],offset=side*(track.width+5.48-1.08-.00025)
+        const tip={x:side*1.08,y:1.012,z:0,lensEast:side*.4,lensUp:.1}
+        sim.mirrorEdges={threshold:.23,[side]:[tip]}
+        body.heave=lift
+        for(const wheel of body.wheels){wheel.bump=lift;wheel.bumpVelocity=direction*1.4}
+        if(player){
+          Object.assign(sim,{started:true,x:offset,z:-30,index:10,totalIndex:10,speed:40,lat:side*.35,clock:1})
+          sim.tick(1/120,{throttle:0,brake:0,steer:0})
+        }else{
+          sim.rivals.length=1;sim.traffic=[body,sim.player]
+          Object.assign(body,{distance:30,side:offset,sideSpeed:side*.35,speed:40})
+          sim.progress=90;sim.clock=1;sim.updateOpponents(1/120)
+        }
+        const detail=[id,player,side,direction,lift],strike=body.damage.mirrorStrikes?.[side]
+        assert(!body.damage.contact&&direction*body.heave>0,'Unexpected suspension motion '+detail)
+        assert.equal(!!strike,direction<0||lift<0,'Missed suspension movement '+detail)
+        if(direction>0&&lift<0)assert(Math.abs(strike.paintRise+tip.y-1.02)<1e-8,'Suspension did not cross wall crown '+detail)
+        bouncing++
+      }
+      console.log('Player and rival mirror response to wheel bounce',bouncing)
       let doubleCrown=0
       for(const id of ['IT','US9'])for(const side of [-1,1])for(const speed of [-40,40])for(const yawRate of [-5,5]){
         track.id=id
@@ -635,6 +765,41 @@ async function snapshots(cars,meshChecks){
       }
       for(const point of points)Object.assign(point,{bank:0,y:0,grade:0})
       console.log('Mirror tip double wall crown crossings and controls',doubleCrown)
+      let crownGrazes=0
+      for(const slope of [-.12,0,.12])for(const side of [-1,1]){
+        const bank=side*slope,margin=track.width+5.48,reach=side*1.08,forward=.45,time=1/240
+        const surface=new Euler(Math.atan(slope),0,Math.atan2(-bank,Math.hypot(1,slope)),'YXZ')
+        const inverse=new Quaternion().setFromEuler(surface).invert()
+        for(const row of points)Object.assign(row,{bank,y:-row.z*slope,grade:slope/Math.hypot(1,slope)})
+        for(const id of ['IT','US9'])for(const speed of [-40,40])for(const yawRate of [-4,4]){
+          track.id=id
+          const sim=new Drive(path,car,{damage:true}),change=.08-slope*.05
+          const lat=yawRate*(.024*slope*reach-side*change*forward)/(side*change+.024*bank)
+          for(const size of slope?[1,.015]:[1])for(const delta of [-.000008,.000008]){
+            const offset=side*(margin+delta)-reach,height=1.02-.008-bank*(side*margin-offset)+slope*forward
+            const ends=[-1,1].map(direction=>{
+              const scale=direction*size
+              const vertex=new Vector3(reach+scale*side*.012,height+scale*.04,-forward-scale*.025)
+              vertex.applyEuler(new Euler(0,-yawRate*time,0)).applyQuaternion(inverse)
+              return Object.assign(vertex,{lensEast:side*(.35+direction*.05),lensUp:-.1+direction*.2})
+            })
+            const x=offset+lat*time,z=-10.5*step+forward-speed*time
+            for(const flip of [false,true])for(const elapsed of [0,1/600,1/120]){
+              const rim=flip?[ends[1],ends[0],ends[1]]:[ends[0],ends[1],ends[0]]
+              sim.mirrorEdges={threshold:.23,[side]:Object.assign(ends,{rim})}
+              Object.assign(sim,{x,z,index:10,totalIndex:10,speed,lat,yawRate,clock:1,damage:{front:0,rear:0,left:0,right:0,total:0}})
+              sim.locate(elapsed)
+              const strike=sim.damage.mirrorStrikes?.[side],detail=[slope,id,side,speed,yawRate,delta,flip,elapsed,size]
+              assert(!sim.damage.contact,'Body touched during crown graze '+detail)
+              assert.equal(!!strike,delta>0&&elapsed===1/120,'Incorrect tangential rim clearance '+detail)
+              if(strike)assert(Math.abs(strike.lensEast-side*.35)+Math.abs(strike.lensUp+.1)<1e-8,'Crown graze moved '+detail)
+              crownGrazes++
+            }
+          }
+        }
+      }
+      for(const row of points)Object.assign(row,{bank:0,y:0,grade:0})
+      console.log('Tangential mirror rim sweeps across wall crowns',crownGrazes)
       let grazes=0
       for(const slope of [-.02,0,.02]){
         points[10].wallInsetLeft=points[10].wallInsetRight=.1+slope*step/2
@@ -770,12 +935,13 @@ async function snapshots(cars,meshChecks){
         for(const point of points)Object.assign(point,{y:-point.z*slope,bank,grade:slope/Math.hypot(1,slope),width:track.width,wallInsetLeft:0,wallInsetRight:0})
         const sim=new Drive(path,car,{damage:true})
         deformation(rig.body,car,sim)
-        for(const sign of [-1,1])for(const yaw of [0,Math.PI])for(const heave of [-.09,0,.13]){
-          const side=yaw?-sign:sign,edge=sign*(track.width+5.48),offset=edge-sign*(car.width*.5+.022)
+        for(const sign of [-1,1])for(const travel of [1,-1])for(const turn of [-.027,-.012,0,.012,.027])for(const heave of [-.09,0,.13]){
+          const yaw=(travel<0?Math.PI:0)+turn
+          const side=travel*sign,edge=sign*(track.width+5.48),offset=sign*(wallClearance(path,car,10,0,sign,yaw).margin-.022)
           const top=id==='US7'||id==='US8'?sign>0?1.244:.921:1.02
           const pitch=.012,roll=-.026*sign
-          const travel=yaw?-1:1
-          const surface=new Euler(Math.atan(travel*slope),-yaw,Math.atan2(-travel*bank,Math.hypot(1,slope)),'YXZ')
+          const forward=slope*Math.cos(yaw)-bank*Math.sin(yaw),across=-bank*Math.cos(yaw)-slope*Math.sin(yaw)
+          const surface=new Euler(Math.atan(forward),-yaw,Math.atan2(across,Math.hypot(1,forward)),'YXZ')
           const body=new Euler(pitch,0,roll)
           let deepest=0,expected,previous
           for(const tip of sim.mirrorEdges[side].rim){
@@ -915,6 +1081,224 @@ async function snapshots(cars,meshChecks){
         assert.equal(Boolean(rival.damage.mirrorStrikes?.[-side]),elapsed>0,'Rival mirror swept past player')
         assert(!sim.damage.contact&&!rival.damage.contact,'Swept mirror applied chassis impulse')
       }
+      let register=0
+      for(const side of [-1,1])for(const slope of [-.12,0,.12])for(const bank of [-.15,0,.15])for(const heading of [-.025,.025]){
+        for(const row of points)Object.assign(row,{bank,y:-row.z*slope,grade:slope/Math.hypot(1,slope)})
+        const sim=new Drive(path,car,{race:true,damage:true}),rival=sim.rivals[0],spacing=side*2.14
+        const point=new Vector3(side*1.08,.962,-.43)
+        const edge=[point],samples=[]
+        edge.bounds={center:point,radius:0}
+        sim.mirrorEdges={threshold:.23,[side]:edge,traffic:(station,height,lateral)=>{samples.push([station,height,lateral]);return 0}}
+        sim.rivals.length=1;sim.traffic=[rival,sim.player]
+        Object.assign(sim,{clock:1,speed:32,lat:0,progress:30,yaw:heading,roll:side*.033,pitch:-.026,heave:.023})
+        Object.assign(rival,{distance:30.17,side:spacing,speed:20,plan:2,target:spacing})
+        sim.updateOpponents(0)
+        const detail=[side,slope,bank,heading]
+        assert.equal(samples.length,1,'Missed traffic pose '+detail)
+        function pose(vehicle,yaw){
+          const cosine=Math.cos(yaw),sine=Math.sin(yaw)
+          const grade=slope*cosine-bank*sine,cross=-slope*sine-bank*cosine
+          return {
+            road:new Quaternion().setFromEuler(new Euler(Math.atan(grade),-yaw,Math.atan2(cross,Math.hypot(1,grade)),'YXZ')),
+            suspension:new Quaternion().setFromEuler(new Euler(vehicle.pitch,0,vehicle.roll))
+          }
+        }
+        const source=pose(sim,heading),target=pose(rival,rival.heading)
+        const world=point.clone().applyQuaternion(source.suspension)
+        world.y+=sim.heave
+        world.applyQuaternion(source.road).sub(new Vector3(spacing,.17*slope-spacing*bank,-.17)).applyQuaternion(target.road.invert())
+        world.y-=rival.heave
+        world.applyQuaternion(target.suspension.invert())
+        const [station,height,lateral]=samples[0]
+        assert(Math.hypot(station+world.z,height-world.y,lateral-world.x)<1e-8,'Traffic mirror pose disagrees with mesh '+detail)
+        register++
+      }
+      console.log('Side contacts matched rendered vehicle transforms',register)
+      for(const row of points)Object.assign(row,{bank:0,y:0,grade:0})
+      let paired=0
+      for(const side of [-1,1])for(const speed of [20,45])for(const source of [-.009,0,.009])for(const target of [-.009,0,.009]){
+        const sim=new Drive(path,car,{race:true,damage:true}),rival=sim.rivals[0],spacing=side*2.14
+        const point=new Vector3(side*1.08,.962,-.43),edge=[point],samples=[]
+        edge.bounds={center:point,radius:0}
+        const traffic=()=>0
+        traffic.sweep=(station,height,lateral,advance,lift,drift)=>{samples.push({height,lift});return false}
+        sim.mirrorEdges={threshold:.23,[side]:edge,traffic}
+        sim.rivals.length=1;sim.traffic=[rival,sim.player]
+        Object.assign(sim,{clock:1,speed,progress:30,heave:0})
+        Object.assign(rival,{distance:30.17,side:spacing,speed:20,plan:2,target:spacing,heave:target})
+        sim.updateOpponents(1/120,source,0,0)
+        const detail=[side,speed,source,target]
+        assert.equal(samples.length,1,'Missed suspension in traffic '+detail)
+        assert(Math.abs(samples[0].height+samples[0].lift-point.y-source+target)<1e-8,'Wrong relative suspension travel '+detail)
+        paired++
+      }
+      console.log('Paired mirror suspension sweeps',paired)
+      let narrow=0
+      for(const side of [-1,1]){
+        const sim=new Drive(path,car,{race:true,damage:true}),rival=sim.rivals[0]
+        deformation(rig.body,car,sim)
+        const {traffic}=sim.mirrorEdges,reach=1.08,spacing=2.14
+        const outside=(station,level)=>traffic(station,level,-side)+reach-spacing
+        let best=0,middle,height
+        for(let row=66;row<=94;row++)for(let column=12;column<80;column++){
+          const level=row/80,station=column/80,depth=outside(station,level)
+          if(depth<=best||outside(station-.075,level)>=0||outside(station+.075,level)>=0)continue
+          best=depth;middle=station;height=level
+        }
+        assert(best>.005,'Missing protrusion for narrow traffic feature '+side)
+        const ends=[-1,1].map(direction=>Object.assign(new Vector3(side*reach,height,-.4-direction*.075),{lensEast:side*.3,lensUp:.4*direction}))
+        const edge=[...ends]
+        edge.bounds={center:new Vector3(side*reach,height,-.4),radius:.075}
+        sim.mirrorEdges={threshold:.23,[side]:edge,traffic}
+        sim.rivals.length=1;sim.traffic=[rival,sim.player]
+        Object.assign(sim,{clock:1,speed:60,progress:30})
+        Object.assign(rival,{distance:30.4-middle,side:side*spacing,speed:20,plan:2,target:side*spacing})
+        sim.updateOpponents(0)
+        assert(!sim.damage.mirrorStrikes,'Mirror traffic endpoints were not clear')
+        let origin
+        for(const flip of [true,false]){
+          edge.rim=flip?[ends[1],ends[0],ends[1]]:[ends[0],ends[1],ends[0]]
+          sim.player.damage=sim.damage={front:0,rear:0,left:0,right:0,total:0}
+          sim.updateOpponents(0)
+          const strike=sim.damage.mirrorStrikes?.[side]
+          assert(strike&&Math.abs(strike.lensUp)<.4,'Missing interior contact on rim in traffic '+[side,flip])
+          assert(Math.abs(strike.forward-.4-.075*strike.lensUp/.4)<1e-8,'Traffic fracture detached from edge')
+          if(origin)assert(Math.abs(origin.lensUp-strike.lensUp)+Math.abs(origin.lensEast-strike.lensEast)<1e-8,'Traffic fracture shifted with vertex order')
+          origin=strike
+          assert(!sim.damage.contact&&!rival.damage.contact,'Mirror-only edge hit moved chassis')
+          narrow++
+        }
+      }
+      console.log('Narrow traffic features touching only edge interiors',narrow)
+      let separated=0
+      for(const side of [-1,1])for(const lap of [0,1])for(const elapsed of [0,1/600,1/120])for(const direction of [-1,1]){
+        const sim=new Drive(path,car,{race:true,damage:true}),rival=sim.rivals[0],spacing=car.width+.56
+        deformation(rig.body,car,sim)
+        sim.rivals.length=1;sim.traffic=[rival,sim.player]
+        Object.assign(sim,{clock:1,speed:72,lat:-side*direction*(spacing-2.08)*120,progress:lap*track.length})
+        Object.assign(rival,{distance:-.45-12*elapsed,side:side*spacing,speed:12,plan:2,target:side*spacing})
+        sim.updateOpponents(elapsed)
+        const detail=[side,lap,elapsed,direction]
+        assert.equal(!!sim.damage.mirrorStrikes?.[side],elapsed===1/120&&direction===1,'Lateral mirror sweep missed after separation '+detail)
+        assert(!sim.damage.contact&&!rival.damage.contact,'Separated mirror contact moved chassis '+detail)
+        separated++
+      }
+      console.log('Mirror traffic lateral separation and controls',separated)
+      let tilted=0
+      for(const side of [-1,1])for(const id of ['IT','US9']){
+        track.id=id
+        const sim=new Drive(path,car,{damage:true}),model=deformation(rig.body,car,sim)
+        const edge=sim.mirrorEdges[side],bent=edge.deflected({load:.81})
+        const reach=shape=>Math.max(...shape.rim.map(point=>side*point.x))
+        const clean=reach(edge),deflected=reach(bent)
+        assert(Math.abs(clean-deflected)>1e-6,'No lateral mirror deflection')
+        const offset=side*(track.width+5.48-.5*(clean+deflected))
+        for(const damaged of [false,true]){
+          const damage={front:0,rear:0,left:0,right:0,total:0}
+          if(damaged)damage.mirrorStrikes={[side]:{load:.81,clock:0,lastTouch:0,pulse:.81,resetSerial:sim.resetSerial}}
+          Object.assign(sim,{x:offset,z:-30,index:10,totalIndex:10,speed:40,lat:side*3,clock:1,damage,heave:-.23})
+          sim.locate()
+          const strike=damage.mirrorStrikes?.[side]
+          assert.equal(strike?.lastTouch===1,damaged?deflected>clean:clean>deflected,'Wrong collision boundary after deflection '+[id,side,damaged])
+          assert(!damage.contact&&!damage.total,'Mirror repair probe hit chassis')
+          if(damaged)assert.equal(strike.settledLoad,.81,'Lost permanent deflection')
+          tilted++
+        }
+        assert.equal(reach(edge),clean,'Mirror deflection contaminated other drivers')
+        model.restore()
+      }
+      console.log('Deflected and restored mirror wall contacts',tilted)
+      let transferred=0
+      for(const side of [-1,1])for(const id of ['IT','US9'])for(const direct of [false,true])for(const batched of [false,true]){
+        track.id=id
+        const sim=new Drive(path,car,{damage:true}),model=deformation(rig.body,car,sim)
+        const offset=side*(track.width+5.48-car.width*.5),edge=sim.mirrorEdges[side]
+        if(direct){
+          Object.assign(sim,{x:offset-side*.008,z:-30,index:10,totalIndex:10,speed:24,lat:side*2,clock:.5})
+          sim.locate()
+          assert(sim.damage.mirrorStrikes?.[side],'Missing initial mirror shock')
+          if(!batched)model.dent(sim.damage,sim)
+        }
+        for(const clock of [1,2]){
+          Object.assign(sim,{x:offset+side*.025,z:-30,index:10,totalIndex:10,speed:12,lat:side*15,clock,yawRate:0,heave:.45})
+          sim.locate()
+          if(!batched)model.dent(sim.damage,sim)
+        }
+        if(batched)model.dent(sim.damage,sim)
+        const state=sim.damage.mirrorWear?.[side],detail=[side,id,direct,batched]
+        assert(state?.load>.23&&!sim.damage.mirrorWear[-side],'Side impact did not tilt the mirror '+detail)
+        assert(Math.abs(sim.damage.mirrorHits[side]-state.load)<1e-9,'Visible mirror tilt and collision load disagree '+detail)
+        assert(edge.deflected(state)!==edge,'Missing mirror deflection after side impact '+detail)
+        model.restore();transferred++
+      }
+      console.log('Mirror transfer after individual and batched flank impacts',transferred)
+      let originsPreserved=0
+      for(const side of [-1,1])for(const contacts of [3,5,8]){
+        const sim=new Drive(path,car,{damage:true}),model=deformation(rig.body,car,sim)
+        const first={serial:1,sideShock:side*.34,right:side*.7,forward:0,slideForward:14,mirrorLoad:{}}
+        sim.damage={front:0,rear:0,left:.34,right:.34,total:.34,contact:first}
+        model.dent(sim.damage,sim)
+        const initial=sim.damage.mirrorHits.pattern[side],history=[]
+        for(let index=2;index<=contacts;index++){
+          history.push({front:sim.damage.front,rear:sim.damage.rear,left:sim.damage.left,right:sim.damage.right,total:sim.damage.total,corners:sim.damage.corners?.slice(),contact:sim.damage.contact})
+          sim.damage.contact={serial:index,sideShock:side*.8,right:side*.72,forward:-.35,slideForward:-17,mirrorLoad:{}}
+          sim.damage.total=Math.min(.99,sim.damage.total+.002)
+        }
+        Object.defineProperty(sim.damage,'priorContacts',{value:history})
+        model.dent(sim.damage,sim)
+        assert.equal(sim.damage.mirrorHits.pattern[side].seed,initial.seed,'Dense impact history moved first mirror fracture '+[side,contacts])
+        assert(Math.abs(sim.damage.mirrorHits.pattern[side].east-initial.east)+Math.abs(sim.damage.mirrorHits.pattern[side].up-initial.up)<1e-12,'Dense contact relocated first crack')
+        model.restore();originsPreserved++
+      }
+      console.log('First mirror fracture retained through dense contacts',originsPreserved)
+      let projectedCenters=0
+      for(const side of [-1,1])for(const ratio of [0,.12,.49,.72,.91])for(const yaw of [0,Math.PI]){
+        track.id='IT'
+        const plain=wallClearance(path,car,10,ratio,side,yaw)
+        track.id='US9'
+        const projected=wallClearance(path,car,10,ratio,side,yaw)
+        assert(Math.abs(projected.station-plain.station)+Math.abs(projected.projection-plain.projection)+Math.abs(projected.wallOffset)<1e-8,'Projected flat wall moved contact center')
+        projectedCenters++
+      }
+      console.log('Parallel flat wall contact centers',projectedCenters)
+      let gradedCenters=0
+      for(const side of [-1,1])for(const ratio of [0,.14,.48,.87])for(const numerator of [-.035,0,.035])for(const travel of [-1,1]){
+        const spacing=[-5.9,-3.4,-1.1,0,1.65,3.08,5.7],origin=ratio*spacing[4]
+        for(const [index,station] of spacing.entries()){
+          const row=points[index+7]
+          row.z=-30-station
+          row.width=track.width+numerator*station
+        }
+        const yaw=Math.atan(side*numerator)+(travel<0?Math.PI:0)
+        const hit=wallClearance(path,car,10,ratio,side,yaw)
+        const expected=-numerator*car.width*.5/Math.hypot(1,numerator)
+        const position=expected+origin,segment=spacing.findIndex(station=>station>=position)
+        const part=(position-spacing[segment-1])/(spacing[segment]-spacing[segment-1])
+        const station=(segment-4+part-ratio)*step
+        const detail=[side,ratio,numerator,travel]
+        assert(Math.abs(hit.station-expected)<1e-8,'Projected center on unequal wall spans '+detail)
+        assert(Math.abs(hit.wallOffset-station)<1e-8,'Projected scrape shifted across unequal wall spans '+detail)
+        assert(Math.abs(hit.projection-side*car.width*.5/Math.hypot(1,numerator))<1e-8,'Projected scrape tilted '+detail)
+        gradedCenters++
+      }
+      console.log('Parallel tapered wall contacts on unequal spans',gradedCenters)
+      let aligned=0
+      for(const side of [-1,1])for(const ratio of [0,.14,.48,.87])for(const slope of [-.075,-.035,.035,.075])for(const travel of [-1,1]){
+        for(const [index,row] of points.entries()){
+          row.z=-index*step;row.width=track.width+slope*(index-10)*step
+        }
+        const yaw=Math.atan(side*slope)+(travel<0?Math.PI:0)
+        track.id='US9'
+        const projected=wallClearance(path,car,10,ratio,side,yaw)
+        track.id='IT'
+        const reference=wallClearance(path,car,10,ratio,side,yaw)
+        const detail=[side,ratio,slope,travel]
+        for(const field of ['margin','projection','station','taper']){
+          assert(Math.abs(projected[field]-reference[field])<1e-8,'Parallel contact discrepancy '+field+' '+detail)
+        }
+        aligned++
+      }
+      console.log('Aligned ordinary and projected tapered walls',aligned)
     }
     if(screenMesh&&!low){
       const offset=car.width*.5
@@ -1481,6 +1865,9 @@ async function check(){
       if(marks[3].z!==raised.z)throw Error('Suspension rebound moved the paint')
       run.damage.contact={...impact,paintRise:.065}
       damage.dent(run.damage,run)
+      if(marks[7].w||marks[3].z!==raised.z)throw Error('Duplicate contact deposited a second paint layer')
+      run.damage.contact={...impact,serial:impact.serial+1,clock:run.clock,paintRise:.065}
+      damage.dent(run.damage,run)
       if(marks[7].z!==raised.z||Math.abs(marks[3].z-restHeight-.065)>1e-6)throw Error('Separated vertical scrapes collapsed')
       damage.restore()
     }
@@ -1740,15 +2127,16 @@ async function check(){
       camera.position.copy(target).addScaledVector(axis,.34)
       camera.lookAt(target)
       sun.position.copy(axis).multiplyScalar(4).add(new Vector3(2,1,-.4))
-      const bevel={value:0},moisture={value:0}
+      const bevel={value:0},moisture={value:0},core={value:1}
       material.onBeforeCompile=function(shader,renderer){
         compile.call(this,shader,renderer)
         shader.uniforms.bevelWeight=bevel
+        shader.uniforms.coreWeight=core
         shader.uniforms.crackMoisture=moisture
-        shader.fragmentShader='uniform float bevelWeight;\\n'+shader.fragmentShader.replace('vec3 deflection=facet','vec3 deflection=bevelWeight*facet')
+        shader.fragmentShader='uniform float bevelWeight,coreWeight;\\n'+shader.fragmentShader.replace('vec3 deflection=facet','vec3 deflection=bevelWeight*facet').replace('impactCore*=fracture','impactCore*=coreWeight*fracture')
       }
       const image=document.createElement('canvas'),context=image.getContext('2d')
-      const width=720,height=450,counts=[]
+      const width=720,height=450,counts=[],coreCounts=[]
       image.width=2*width;image.height=2*height
       renderer.setSize(width,height,false)
       scene.add(rig.root)
@@ -1761,9 +2149,14 @@ async function check(){
         }
         const pixels=column=>context.getImageData(column*width,row*height,width,height).data
         counts.push(changedPixels(pixels(0),pixels(1)))
+        const original=render(rig.root)
+        core.value=0
+        coreCounts.push(changedPixels(original,render(rig.root)))
+        core.value=1
+        scene.add(rig.root)
       }
       scene.remove(rig.root);damage.restore();dispose(rig.root)
-      return {counts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
+      return {counts,coreCounts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
     window.checkLampSurfaces=ids=>cars.filter(car=>ids.includes(car.id)).map(car=>{
       if(car.type==='F')return {id:car.id,name:car.name,samples:0,misses:[],error:0}
@@ -1869,13 +2262,14 @@ async function check(){
         renderer.setSize(viewport.width,viewport.height,false)
         camera.aspect=viewport.width/viewport.height
       }
-      camera.fov=viewport?360/Math.PI*Math.atan(Math.tan(23*Math.PI/360)*1.6/camera.aspect):23
+      camera.fov=23
+      camera.zoom=Math.min(1,camera.aspect/1.6)
       camera.updateProjectionMatrix()
       camera.position.copy(focus).add(new Vector3(.028,.015,.42));camera.lookAt(focus)
       const save=(column,row)=>{
-        const scale=Math.min(384/renderer.domElement.width,240/renderer.domElement.height)
-        const width=renderer.domElement.width*scale,height=renderer.domElement.height*scale
-        sheet.drawImage(renderer.domElement,384*column+(384-width)/2,240*row+(240-height)/2,width,height)
+        const canvas=renderer.domElement,scale=Math.min(canvas.width/384,canvas.height/240)
+        const width=384*scale,height=240*scale
+        sheet.drawImage(canvas,(canvas.width-width)/2,(canvas.height-height)/2,width,height,384*column,240*row,384,240)
       }
       renderer.shadowMap.enabled=true;sun.castShadow=true;sun.position.copy(focus).add(new Vector3(-1,2,2))
       scene.add(sun.target);sun.target.position.copy(focus)
@@ -1919,9 +2313,10 @@ async function check(){
       const vehicleView=new PerspectiveCamera(65,camera.aspect,.06,600)
       function seated(time,amount,quality){
         sim.settings.quality=quality;sim.damage={left:0,right:0,front:0,rear:0,total:0,mirrorHits:amount?mirrorHits:null,mirrorStrikes:amount?hit.mirrorStrikes:null}
-        cabin.update(sim);cabin.renderMirror(renderer,rear,vehicleView,rig.root,time,null,null,sim)
+        cabin.update(sim)
         const unit=lens.parent
         camera.position.copy(unit.position).add(new Vector3(0,0,.42).applyQuaternion(unit.quaternion));camera.lookAt(unit.position)
+        cabin.renderMirror(renderer,rear,vehicleView,rig.root,time,null,viewport?camera:null,sim)
         return render(cabin.root)
       }
       const clean=seated(100,false,1.5);save(0,1)
@@ -1933,7 +2328,14 @@ async function check(){
       const broken=seated(500,true,1.5);save(1,1);save(2,3)
       const shared=seated(600,true,1);save(2,1)
       const reset=seated(700,false,1.5)
-      const counts=[changedPixels(before,after),changedPixels(after,flat),changedPixels(after,shadow),changedPixels(clean,broken),changedPixels(shared,broken),changedPixels(shadow,unshaded),changedPixels(before,repair),changedPixels(clean,reset)]
+      function repairDifference(original,repaired){
+        const base=new Uint32Array(original.buffer),result=new Uint32Array(repaired.buffer)
+        if(base.length!==result.length)throw Error('Mirror repair changed canvas size')
+        let count=0
+        for(let pixel=0;pixel<base.length;pixel++)if(base[pixel]!==result[pixel])count++
+        return count
+      }
+      const counts=[changedPixels(before,after),changedPixels(after,flat),changedPixels(after,shadow),changedPixels(clean,broken),changedPixels(shared,broken),changedPixels(shadow,unshaded),repairDifference(before,repair),repairDifference(clean,reset)]
       sim.settings.wet=true;sim.clock=2
       const wet=seated(800,true,1.5);save(0,2)
       const drops=lens.getObjectByName('mirror-droplets')
@@ -2009,7 +2411,7 @@ async function check(){
               compile.call(this,shader,renderer)
               if(fold){
                 shader.uniforms.foldWeight=override
-                shader.fragmentShader='uniform float foldWeight;\\n'+shader.fragmentShader.replace('grooveSlope+=foldSlope','grooveSlope+=foldWeight*foldSlope')
+                shader.fragmentShader='uniform float foldWeight;\\n'+shader.fragmentShader.replace('float creaseValley=', 'crease*=foldWeight; float creaseValley=')
               }else{
                 shader.uniforms.scuffMoisture=override
                 if(spray)shader.uniforms.damageSpray=mist
@@ -2028,6 +2430,107 @@ async function check(){
       if(wet)wetFinish([rig],false)
       scene.remove(rig.root);dispose(rig.root)
       return {counts,image:image.toDataURL('image/jpeg',.96).split(',')[1]}
+    }
+    window.wetGrooves=()=>{
+      const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
+      const paint=rig.finish[1],nose=car.length*.5
+      renderer.setSize(1024,640,false)
+      camera.position.set(.14,.7,-nose-.44);camera.lookAt(.16,.56,-nose+.26)
+      sun.position.set(.1,2,-4)
+      wetFinish([rig],true);updateWetFinish(rig,1,0,0)
+      damage.dent({front:.82,total:.82,contact:{wall:true,right:.29,forward:nose,speed:9,normalForward:1,normalRight:0,slideForward:-9,slideRight:38}})
+      const compile=paint.onBeforeCompile,mode={value:new Vector3(0,1,1)}
+      let moisture
+      paint.onBeforeCompile=function(shader,renderer){
+        compile.call(this,shader,renderer)
+        moisture=shader.uniforms.scuffMoisture
+        if(moisture!==shader.uniforms.finishWet||shader.uniforms.damageSpray!==shader.uniforms.finishSpray)throw Error('Paint and damage use different water inputs')
+        moisture.value=.54;moisture.spray.value.set([0,1])
+        shader.uniforms.grooveTest=mode
+        shader.fragmentShader='uniform vec3 grooveTest;\\n'+shader.fragmentShader
+          .replace('float grooveFilm=', 'if(grooveTest.x==1.)grooveWater=localWater(scuffMoisture,panelPoint.xz); if(grooveTest.x==2.)grooveWater=mix(finishWet,1.,sprayDensity()); float grooveFilm=')
+          .replace('float filledGrooves=grooveFilm','float filledGrooves=grooveTest.y*grooveFilm')
+          .replace('float waterShare=waterCoat','float waterShare=grooveTest.y*waterCoat')
+          .replace('#include <dithering_fragment>','#include <dithering_fragment>\\nif(grooveTest.z>.5)gl_FragColor=vec4(vec3(64.*grooveFilm*abs(grooveWater-mix(finishWet,1.,sprayDensity()))),1.);')
+      }
+      function frame(sample,highlight=1,diagnostic=1){
+        mode.value.set(sample,highlight,diagnostic)
+        return render(rig.root)
+      }
+      const film=frame(0),offset=changedPixels(film,frame(1)),mismatch=changedPixels(film,frame(2))
+      moisture.value=1;moisture.spray.value.fill(0)
+      const wet=changedPixels(frame(0,0,0),frame(0,1,0))
+      wetFinish([rig],false)
+      const dry=changedPixels(frame(0,0,0),frame(0,1,0))
+      damage.restore();dispose(rig.root)
+      return {offset,mismatch,wet,dry}
+    }
+    window.cornerFinish=()=>{
+      const car=cars[44],rig=vehicle(car,'#d6d1c0'),damage=deformation(rig.body,car)
+      const paint=rig.finish[1],half=car.width*.5,nose=car.length*.5
+      renderer.setSize(768,480,false)
+      function cornerView(){
+        camera.position.set(half+.48,.49,-nose-.46);camera.lookAt(half*.86,.46,-nose*.89)
+      }
+      cornerView()
+      const clean=render(rig.root)
+      function strike(){
+        damage.dent({front:.92,right:.89,total:.98,contact:{serial:1,right:half,forward:nose,paintColor:0xe04017,speed:12,slideRight:8,slideForward:9,slideUp:.72}})
+      }
+      strike()
+      const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      paint.onBeforeCompile(shader,renderer)
+      const {transferStreaks,transferPigments}=shader.uniforms
+      if(!transferStreaks.value.some(streak=>streak.w))throw Error('Corner paint transfer missing')
+      const slope=shader.uniforms.panelSlope.value
+      if(Math.abs(slope.x-.09)>1e-6||Math.abs(slope.w+.08)>1e-6||slope.y||slope.z)throw Error('Wrong corner scrape angles')
+      const direction=shader.uniforms.panelSlide.value
+      if(!(direction.x>.9&&direction.w<-.9&&!direction.y&&!direction.z))throw Error('Wrong corner damage direction')
+      const compile=paint.onBeforeCompile,enabled={value:new Vector3(1,1,1)}
+      paint.onBeforeCompile=function(program,renderer){
+        compile.call(this,program,renderer)
+        program.uniforms.finishEnabled=enabled
+        program.fragmentShader='uniform vec3 finishEnabled;\\n'+program.fragmentShader
+          .replace('endFold+sideFold','finishEnabled.x*endFold+finishEnabled.y*sideFold')
+          .replace('float metalGrain=', 'float metalGrain=finishEnabled.z*')
+      }
+      const counts=[]
+      for(let channel=0;channel<3;channel++){
+        if(channel===2){
+          camera.position.set(half*.68,.46,-nose-.13);camera.lookAt(half*.63,.45,-nose+.23)
+        }
+        const damaged=render(rig.root)
+        enabled.value.setComponent(channel,0)
+        counts.push(changedPixels(damaged,render(rig.root)))
+        enabled.value.setComponent(channel,1)
+      }
+      cornerView()
+      const tilted=render(rig.root)
+      slope.set(0,0,0,0)
+      counts.push(changedPixels(tilted,render(rig.root)))
+      slope.set(.09,0,0,-.08)
+      const edged=render(rig.root)
+      direction.set(-direction.x,-direction.y,-direction.z,-direction.w)
+      counts.push(changedPixels(edged,render(rig.root)))
+      direction.set(-direction.x,-direction.y,-direction.z,-direction.w)
+      function repair(){
+        if(transferStreaks.value.some(streak=>streak.lengthSq())||transferPigments.value.some(color=>color.getHex()!==0xffffff))throw Error('Repair retained donor paint')
+        for(const key of ['panelCenters','secondaryCenters','panelDamage','secondaryDamage','panelRise','secondaryRise','panelSlope','secondarySlope','panelSlide','secondarySlide']){
+          if(shader.uniforms[key].value.lengthSq())throw Error('Stale '+key)
+        }
+        const restored=render(rig.root)
+        if(clean.some((value,index)=>value!==restored[index]))throw Error('Corner repair changed clean pixels')
+      }
+      damage.restore();repair()
+      for(const disabled of [false,true]){
+        strike()
+        if(changedPixels(tilted,render(rig.root)))throw Error('Repeated impact changed repaired corner finish')
+        if(disabled)damage.dent({total:.98},{settings:{damage:false}})
+        else damage.dent({total:0})
+        repair()
+      }
+      dispose(rig.root)
+      return counts
     }
     window.captureStacked=()=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
@@ -2250,6 +2753,7 @@ async function check(){
       }
       unchanged({front:0.001,total:0.001},'minor contact')
       for(const state of cases){
+        for(const {geometry} of meshes)rotated.delete(geometry)
         const start=performance.now()
         damage.dent(state)
         const delay=performance.now()-start
@@ -2283,6 +2787,7 @@ async function check(){
               expected.fromArray(original[group].normals,vertex).applyQuaternion(rotation)
               actual.fromArray(facing,vertex)
               const error=expected.distanceToSquared(actual)
+              if(error>.00001&&examples.length<4)examples.push({group,index,vertex,step:cases.indexOf(state),error,area,expected:expected.toArray(),actual:actual.toArray(),vertices:Array.from(original[group].positions.slice(index,index+9)),deformed:Array.from(positions.slice(index,index+9)),mirror:!!geometry.userData.mirrorParts})
               if(!Number.isFinite(error)||actual.lengthSq()<1e-10)invalid++
               else maxNormalError=Math.max(maxNormalError,error)
               if(facing!==normals){
@@ -2399,12 +2904,16 @@ async function check(){
       page.on('console',message=>{if(message.type()==='error')errors.push(message.text())})
       await page.addScriptTag({content:bundle.outputFiles[0].text})
       if(process.argv.includes('--mirror-render')){
-        const {counts,pans,image}=await page.evaluate(()=>window.captureMirror())
-        assert.deepEqual(errors,[])
-        require('node:fs').writeFileSync('damage-mirrors.jpg',Buffer.from(image,'base64'))
-        console.log('Exterior, shard normals, shadow, interior, shared, shard shadow, two repairs, wet refraction, trapped beads, shared refraction, interior and exterior flex and recovery',counts)
-        console.log('Mirror stereo balance in dB',pans)
-        assert(counts.slice(0,6).every(value=>value>30)&&counts.slice(6,8).every(value=>value===0)&&counts.slice(8).every(value=>value>0))
+        function verifyMirror(result,name){
+          const {counts,image}=result
+          assert.deepEqual(errors,[])
+          require('node:fs').writeFileSync(name,Buffer.from(image,'base64'))
+          assert(counts.slice(0,6).every(value=>value>30)&&counts.slice(6,8).every(value=>value===0)&&counts.slice(8).every(value=>value>0))
+        }
+        const desktop=await page.evaluate(()=>window.captureMirror())
+        console.log('Exterior, shard normals, shadow, interior, shared, shard shadow, two repairs, wet refraction, trapped beads, shared refraction, interior and exterior flex and recovery',desktop.counts)
+        console.log('Mirror stereo balance in dB',desktop.pans)
+        verifyMirror(desktop,'damage-mirrors.jpg')
         if(process.argv.includes('--mobile'))for(const viewport of [{width:390,height:844},{width:844,height:390}]){
           const mobile=await browser.newPage({viewport,isMobile:true,hasTouch:true})
           mobile.on('pageerror',error=>errors.push(error.stack||error.message))
@@ -2412,19 +2921,19 @@ async function check(){
           await mobile.addScriptTag({content:bundle.outputFiles[0].text})
           const result=await mobile.evaluate(size=>window.captureMirror(size),viewport)
           await mobile.close()
-          assert.deepEqual(errors,[])
-          const pixels=result.counts
-          console.log('Mobile mirror rendering',viewport,pixels)
-          assert(pixels.slice(0,6).every(value=>value>30)&&pixels.slice(6,8).every(value=>value===0)&&pixels.slice(8).every(value=>value>0))
+          console.log('Mobile mirror rendering',viewport,result.counts)
+          verifyMirror(result,'damage-mirrors-'+viewport.width+'x'+viewport.height+'.jpg')
         }
         return
       }
       if(process.argv.includes('--bevel')){
-        const {image,counts}=await page.evaluate(()=>window.captureBevel())
+        const {image,counts,coreCounts}=await page.evaluate(()=>window.captureBevel())
         assert.deepEqual(errors,[])
         require('node:fs').writeFileSync('damage-bevel.jpg',Buffer.from(image,'base64'))
         console.log('Dry and wet glass edge pixels',counts)
+        console.log('Dry and wet impact core pixels',coreCounts)
         assert(counts.every(count=>count>80))
+        assert(coreCounts.every(count=>count>0))
         return
       }
       if(process.argv.includes('--lamps')){
@@ -2449,6 +2958,20 @@ async function check(){
         console.log(spray?'Right spray':wet?'Water film':barrier?'Barrier coating':fold?'Metal fold':'Wall scrape','pixels on right, front, rear',counts)
         if(spray)assert(counts[0]>=80&&counts[1]>=80&&!counts[2])
         else assert(counts.every(count=>count>=80))
+        return
+      }
+      if(process.argv.includes('--wet-grooves')){
+        const counts=await page.evaluate(()=>window.wetGrooves())
+        assert.deepEqual(errors,[])
+        console.log('Groove film 64x error mask vs rest and paint coordinates, wet and dry highlight pixels',counts)
+        assert(counts.offset>80&&counts.mismatch===0&&counts.wet>80&&counts.dry===0)
+        return
+      }
+      if(process.argv.includes('--corner-finish')){
+        const counts=await page.evaluate(()=>window.cornerFinish())
+        assert.deepEqual(errors,[])
+        console.log('Corner front and side folds, bare metal grain, sliding angle and direction pixels',counts,'and three clean repairs')
+        assert(counts.every(count=>count>=80))
         return
       }
       if(process.argv.includes('--stacked')){

@@ -52,6 +52,8 @@ LaFerrari 的轮圈参考 [Gooding 2015 款拍卖图录](https://www.goodingco.c
 
 Valkyrie 的七辐带双侧加强筋，458 Italia 的五角星轮辐带一条浅脊。两车后轮中心的凹入量均较前轮大。NSX-R 使用白色七辐和轮心减重凹点，GR Supra 使用不等角双臂和银色切面。凹入量、表面切削形状、开孔及轮辐宽度均为程序估算。
 
+GR Supra 3.0 自动挡采用前 348 × 36、后 345 × 24 mm 通风盘。该车、Model S Plaid 和 IONIQ 5 N 的制动盘尺寸及跨市场适用范围见[制动盘规格](brake-hardware-notes.md)。
+
 根据[法拉利官网](https://www.ferrari.com/en-EN/auto/458-italia)和 [Car and Driver 的 458 配置表](https://www.caranddriver.com/ferrari/458/specs)，458 Italia 轮圈安装宽度前 8.5 英寸、后 10.5 英寸，轮胎分别为 235/35 ZR20、295/35 ZR20。
 
 [McLaren F1 技术规格](https://www.supercars.net/blog/mclaren-f1/)给出前 9、后 11.5 英寸宽的 17 英寸轮圈，前胎 P235/45 ZR17、后胎 P315/45 ZR17。按 Gooding 的[底盘 029 图录](https://www.goodingco.com/lot/1995-mclaren-f1-1/)前轮近照绘制 Goodyear 和 Eagle F1 胎侧字样及肩部交替横槽，后轮照片可见五道纵沟和中央肋条短切槽。前轮内侧花纹参照后胎比例推算。沟底宽 7、6、6、5.5、4.5 毫米，沟深 7 毫米，每周 52 组切槽和卡钳、中锁颜色均为目测估算。
@@ -195,7 +197,7 @@ MX-5 Club 配 205/45 R17 轮胎和前后 11 英寸盘式制动器，盘径取整
 |[MINI Cooper S](https://www.caranddriver.com/mini/cooper-hardtop)|215/40 R18|215/40 R18|335、279|
 |[Toyota Corolla 混动轿车](https://www.caranddriver.com/toyota/corolla-2024)|225/40 R18|225/40 R18|274、259|
 
-M3 和 CT5-V 按媒体试车的打孔碳陶瓷制动盘绘制。IONIQ 5 N 使用前后通风盘，按 Hyundai N 原厂资料配前四活塞、后单活塞卡钳；2024 澳大利亚及同代规格书给出的盘厚为前 34、后 20 mm，热模型已采用。Civic、GTI、MINI 和 Corolla 采用前通风盘，后盘按资料中未标注通风的盘式结构绘制为实心盘。表中数据对应特定年份、配置和市场的测试样车，可能与车库设定存在差别。
+M3 和 CT5-V 按媒体试车的打孔碳陶瓷制动盘绘制。IONIQ 5 N 使用前后通风盘，按 Hyundai N 原厂资料配前四活塞、后单活塞卡钳。2024 澳大利亚及同代规格书给出的盘厚为前 34、后 20 mm，热模型已采用。[大众美国 2022 年规格表](https://media.vw.com/assets/documents/original/14657-2022GolfGTITechnicalSpecsFinalv2.pdf)确认 GTI 前后均为通风盘，按英寸换算并取整后为 340 × 30、310 × 23 mm。Civic、MINI 和 Corolla 采用前通风盘，后盘按资料中未标注通风的盘式结构绘制为实心盘。表中数据对应特定年份、配置和市场的测试样车，可能与车库设定存在差别。
 
 下表胎壁标记采用上述各车的试车记录，另有资料的车型附上链接。前后胎不同的车型在等级栏分别列出。Taycan 按厂商资料另加 XL。规格字样按程序绘制，字形、位置和字间距是近似值。专项脚本读取生成胎壁纹理时使用的规格文字，核对扁平比、轮圈直径、速度与负荷等级及配套标记。
 

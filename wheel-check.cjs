@@ -56,14 +56,26 @@ async function checkVanes(){
       }
       if(id===29||id===33||id===48||id===53||id===60||id===61)assert.equal(options.castBridge,id<60?'porsche-black':'porsche-white')
       if(id===45)assert.equal(options.castBridge,front?'audi-ceramic':false)
+      if(id===46){
+        assert.equal(options.castBridge,'blackwing')
+        assert.equal(options.pistonCount,front?6:4)
+        assert.equal(rotor,front?0.1995:0.1855)
+      }
       if(id===47)assert.equal(options.castBridge,'ultra')
       if(id===50)assert.equal(options.castBridge,'nextev')
       if(id===52)assert.equal(options.castBridge,front?'lamborghini':false)
       if(id===54)assert.equal(options.castBridge,'sport-sv')
-      if(id===51){
-        assert.equal(rotor,front?0.2:0.18)
+      if(id===37||id===49||id===51){
         assert.equal(options.pistonCount,front?4:1)
         assert.equal(vented,true)
+      }
+      if(id===56){
+        assert.equal(rotor,front?0.17:0.155)
+        assert.equal(thickness,front?0.030:0.023)
+        assert.equal(vented,true)
+      }
+      if(id===51){
+        assert.equal(rotor,front?0.2:0.18)
         assert.equal(options.castBridge,front?'ioniq':false)
       }
       if(id===57)assert.equal(options.castBridge,front?'works':false)
@@ -113,6 +125,23 @@ async function checkVanes(){
     const {vanes,plane,machining}=pivot.userData.brakeFit
     const ray=new Raycaster(),origin=new Vector3(),direction=new Vector3()
     checkCaliperBolts(pivot,side,options.front??true,false,ray,origin,direction)
+    if(id===49){
+      const pads=pivot.children.find(part=>part.material===dark)
+      const backing=pivot.children.find(part=>part.material===black)
+      const expected=options.front?0.0105:0.0085
+      ray.far=0.018
+      for(const end of [-1,1]){
+        const face=plane-(end<0?thickness:0)
+        ray.set(origin.set(side*face,0.003,(options.front?1:-1)*rotor*0.87),direction.set(side*end,0,0))
+        const hits=ray.intersectObject(pads,false)
+        const plate=ray.intersectObject(backing,false)[0]
+        assert.equal(hits.length,2)
+        assert(Math.abs(hits[0].distance-0.0003)<1e-6)
+        assert(Math.abs(hits[1].distance-hits[0].distance-expected)<1e-6)
+        assert(Math.abs(plate.distance-hits[1].distance)<1e-6)
+      }
+      ray.far=Infinity
+    }
     if(id===55){
       assert.equal(options.castBridge,options.front?'brembo-white':false)
       assert.equal(options.bellBolts,options.front?10:12)
@@ -146,7 +175,18 @@ async function checkVanes(){
         assert(bridge&&Math.abs(bridge.distance-0.00022)<1e-6,'missing casting under lettering '+[side,options.front,index,bridge?.distance])
         letters++
       }
-      if(id===51)assert.equal(letters,10)
+      if(id===46){
+        assert(letters>=60)
+        const scale=rotor/0.205*(options.front?0.00108:0.00084)
+        for(const [level,reach,ink] of [[-40,6,true],[-9,4,false],[16,4,false],[2,4,true],[-17,-1,false],[9,-1,false],[-22,-7,false],[4,-7,false]]){
+          const rise=(level+2.5)*scale
+          const radius=rotor/0.205*0.174+reach*scale-2.4*rise**2*0.205/rotor
+          const end=options.front?1:-1
+          ray.set(origin.set(side*(plane+0.05),side*end*rise,end*radius),direction.set(-side,0,0))
+          const mark=ray.intersectObject(casting,false)[0]
+          assert.ok(mark&&Math.abs(mark.distance-(ink?0.00928:0.0095))<1e-6,'V-Series inlay '+[level,reach,mark?.distance])
+        }
+      }else if(id===51)assert.equal(letters,10)
       else assert(letters>(id===27?70:100))
       ray.near=0
     }
@@ -783,6 +823,63 @@ async function checkDistant(){
       assert.equal(center.geometry.attributes.color.count,center.geometry.attributes.position.count)
       axle.updateMatrixWorld(true)
       caster.ray.direction.set(-side,0,0)
+      if(car.id===24||car.id===26){
+        const amg=car.id===24
+        for(let arm=0;arm<fit.spokes;arm++){
+          const angle=arm*2*Math.PI/fit.spokes
+          const tests=amg?[[0.178,0.36,true],[0.178,0.54,false],[fit.rim-0.026,Math.PI/10,false]]:
+            [[0.119,Math.PI/5,false],[0.14,Math.PI/5,!front],[0.212,Math.PI/5+0.38,!front]]
+          if(!amg&&!front)tests.push([0.24,Math.PI/5,arm!==0])
+          for(const [radius,offset,expected] of tests){
+            const phase=angle+(amg?1:side)*offset
+            caster.ray.origin.set(side*0.5,radius*Math.cos(phase),radius*Math.sin(phase))
+            assert.equal(caster.intersectObject(center).length>0,expected,car.name+' distant panel '+[side,front,arm,radius,offset])
+          }
+        }
+      }
+      if(car.id===25||car.id===31){
+        const tests=car.id===25?[[64,0,false],[64,0.21,true],[64,0.345,false],[94,0,true],[165,0.038,true],[165,0.06,false]]:
+          [[122,0,true],[155,0,true],[163,0,false],[174,0,false],[174,0.1,true],[174,0.22,false],[186,0,false],[195,0,true]]
+        for(let arm=0;arm<fit.spokes;arm++)for(const [radius,offset,expected] of tests)for(const flank of offset?[-1,1]:[0]){
+          const angle=arm*2*Math.PI/fit.spokes+flank*offset
+          caster.ray.origin.set(side*0.5,radius/1000*Math.cos(angle),radius/1000*Math.sin(angle))
+          const visible=caster.intersectObject(center).some(hit=>side*hit.point.x>fit.hub.plane)
+          assert.equal(visible,expected,car.name+' distant opening '+[side,arm,radius,flank])
+        }
+      }
+      if([23,27,28,30,34,36,37,38].includes(car.id)){
+        const marks={23:[[133,10,true],[133,15,false]],27:[[97,-25,true],[153,-2,true],[153,9,false],[153,22,true],[153,-22,false],[216,22,true],[216,-2,true]],
+          28:[[141,14,true],[141,18,false]],30:[97,142,211].flatMap(reach=>[-24,-12,0,12,24].map(offset=>[reach,offset,Math.abs(offset)===12])),34:[[153,15,true],[153,19,false]],
+          36:[[165,0,true],[165,14,false]],37:[[182,-12,true],[182,23,false],[182,66,true]],38:[[154,12,true],[154,21,false]]}[car.id]
+        if(car.id<36){
+          caster.ray.origin.set(side*0.5,0.019,0.003)
+          const cap=caster.intersectObject(center)[0].face.a,color=center.geometry.attributes.color
+          const red=color.getX(cap),blue=color.getZ(cap)
+          assert(car.id===23?blue>red*5:car.id===34?red>blue*5:red<0.2&&blue<0.2,car.name+' distant hub color')
+        }
+        if(car.id===38)for(const [along,rise,letter] of [[1,2,true],[0,9,false],[10,8,true],[-10,8,true],[0,-7,false],[0,20,false]]){
+          caster.ray.origin.set(side*0.5,rise/1000,-side*along/1000)
+          const color=center.geometry.attributes.color,vertex=caster.intersectObject(center)[0].face.a
+          const red=color.getX(vertex),green=color.getY(vertex),blue=color.getZ(vertex)
+          assert(letter?red>green*2&&red>blue*2:Math.min(red,green,blue)>0.9,car.name+' distant H mark '+[side,along,rise])
+        }
+        for(let group=0;group<fit.spokes;group++)for(const [reach,offset,occupied] of marks){
+          const angle=group*2*Math.PI/fit.spokes+side*Math.atan2(offset,reach),distance=Math.hypot(reach,offset)/1000
+          caster.ray.origin.set(side*0.5,distance*Math.cos(angle),distance*Math.sin(angle))
+          assert.equal(caster.intersectObject(center).length>0,occupied,car.name+' distant forging '+[side,reach,offset])
+        }
+      }
+      if(car.id===45||car.id===46){
+        const avant=car.id===45
+        for(let group=0;group<5;group++){
+          const base=(group+(avant?0:0.5))*2*Math.PI/5
+          for(const flank of [-1,1])for(const [reach,offset,occupied] of avant?[[145,0,true],[190,0,false],[222,56,true],[222,28,false]]:[[158,0,false],[158,24,true],[158,45,false],[175,73,true]]){
+            const angle=base+flank*Math.atan2(offset,reach),distance=Math.hypot(reach,offset)/1000
+            caster.ray.origin.set(side*0.5,distance*Math.cos(angle),distance*Math.sin(angle))
+            assert.equal(caster.intersectObject(center).length>0,occupied,car.name+' distant fork '+[side,reach,offset])
+          }
+        }
+      }
       for(let index=0;index<24;index++){
         const angle=(index+0.31)*Math.PI/12,band=fit.rotor*0.417
         caster.ray.origin.set(side*0.5,band*Math.cos(angle),band*Math.sin(angle))
@@ -956,10 +1053,52 @@ function rimMeasurements({Vector3,Raycaster}){
       if(id===43&&index%5===0&&!sample(index*arc,0.102))throw Error(name+' missing central rally disc')
     }
     if(count!==arms)throw Error(name+' expected '+arms+' distinct spokes but measured '+count)
+    if([23,28,34].includes(id)){
+      const marks=id===23?[[0,29,11],[0,15,1],[11,2,14],[1,1,1]]:id===28?[[0,15,1],[1,-2,14]]:[[0,27,1],[0,20,7],[1,-2,1]]
+      for(const [along,rise,finish] of marks){
+        if(!sample(Math.atan2(-side*along,rise),Math.hypot(along,rise)/1000)||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==finish)throw Error(name+' center cap '+[along,rise,finish])
+      }
+      const scale=new Vector3().setFromMatrixScale(axle.matrixWorld).x
+      function distance(angle,radius){
+        if(!sample(angle,radius))throw Error(name+' missing wheel face '+[angle,radius])
+        return hits[0].distance/scale
+      }
+      for(let group=0;group<arms;group++){
+        const angle=group*2*Math.PI/arms,offset=id===23?0.0085:id===28?0.012:0.013
+        const crest=distance(angle,0.154)
+        for(const flank of [-1,1]){
+          const flankDistance=distance(angle+flank*Math.atan2(offset,0.154),Math.hypot(offset,0.154))
+          if((flankDistance-crest)*(id===23?-1:1)<0.00085)throw Error(name+' spoke relief '+[angle,flank])
+        }
+      }
+      const rim=axle.parent.userData.brakeFit.rim,groove=distance(0,rim-0.0045),lip=distance(0,rim-0.003)
+      if(groove-lip<0.0012||groove-lip>0.0016)throw Error(name+' wheel lip recess')
+    }
+    if([36,37,38].includes(id)){
+      const badge=id===36?[[0,16.3,2],[0,10,1],[-8.55,0,1],[0,3.7,2]]:id===37?[[0,14,2],[20,0,2],[5.3,0,2],[0,-5.5,1]]:[[0,0,10],[0,7,0],[0,15,10]]
+      const finish=()=>wheel.geometry.attributes.fitting.getX(hits[0].face.a)
+      for(const [along,rise,kind] of badge){
+        if(!sample(Math.atan2(-side*along,rise),Math.hypot(along,rise)/1000)||finish()!==kind)throw Error(name+' incorrect center cap '+[along,rise,kind])
+      }
+      if(id===36)for(const [offset,kind] of [[-24,12],[-14,12],[0,12],[14,10],[18,0]]){
+        if(!sample(Math.PI/3-side*offset/244,0.244)||finish()!==kind)throw Error(name+' incorrect wheel lip script '+[offset,kind])
+      }
+      const marks=id===37?[[142,-7,2],[182,-12,2],[182,23,-1],[182,66,0]]:id===36?[[165,8,0],[165,12,-1]]:[[154,12,0],[154,16,-1]]
+      const groups=id===37?5:arms
+      for(let index=0;index<groups;index++)for(const [reach,offset,kind] of marks){
+        const angle=index*2*Math.PI/groups+side*Math.atan2(offset,reach)
+        const surface=sample(angle,Math.hypot(reach,offset)/1000)?finish():-1
+        if(surface!==kind)throw Error(name+' incorrect forged face '+[side,reach,offset,surface])
+      }
+    }
     if(id===45){
       for(const ring of [-1.5,-0.5,0.5,1.5])for(const rise of [-0.0064,0,0.0064]){
         const lateral=-side*ring*0.0101
         if(!sample(Math.atan2(lateral,rise),Math.hypot(lateral,rise))||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==(rise?14:1))throw Error(name+' missing Audi hub rings')
+        if(rise){
+          const crown=hits[0].distance,edge=Math.sign(rise)*0.00719
+          if(!sample(Math.atan2(lateral,edge),Math.hypot(lateral,edge))||hits[0].distance-crown<0.00012||hits[0].distance-crown>0.0003)throw Error(name+' missing Audi ring bevel')
+        }
       }
       for(let group=0;group<5;group++){
         const angle=group*2*Math.PI/5
@@ -1391,7 +1530,7 @@ async function check(){
      const environment=new RoomEnvironment(),pmrem=new PMREMGenerator(renderer),map=pmrem.fromScene(environment)
      scene.environment=map.texture
      const paint=()=>new MeshStandardMaterial()
-     for(const id of [24,26,27,29,30,33,35,39,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59])for(const front of [true,false]){
+     for(const id of [23,24,26,27,28,29,30,33,34,35,36,37,38,39,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59])for(const front of [true,false]){
        const car=cars[id],pivot=new Group(),axle=new Group(),side=front?-1:1
        const [,width,radius]=car.wheels[front?0:1]
        pivot.add(axle);scene.add(pivot)
@@ -1518,6 +1657,32 @@ async function check(){
    }
    if(preview==='distant-gl'){
      const results=[]
+     for(const id of [24,26])for(const front of [true,false])for(const side of [-1,1]){
+       const car=cars[id],mount=new Group(),axle=new Group(),stage=new Scene()
+       const [,width,radius]=car.wheels[front?0:1],rubber=new MeshStandardMaterial()
+       mount.add(axle)
+       lowWheel(mount,axle,side,width,radius,front,id,{rubber})
+       for(const piece of axle.children)piece.visible=piece.material.name==='wheel-alloy'
+       for(const piece of mount.children)piece.visible=piece===axle
+       stage.add(mount,new AmbientLight(0xffffff,4))
+       camera.position.set(side*1.25,0,0);camera.lookAt(0,0,0)
+       camera.zoom=2;camera.updateProjectionMatrix()
+       renderer.render(stage,camera)
+       gl.readPixels(0,0,96,96,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
+       const {rim,spokes}=mount.userData.brakeFit
+       for(let arm=0;arm<spokes;arm++){
+         const angle=arm*2*Math.PI/spokes
+         const samples=id===24?[[0.178,0.36,true],[0.178,0.536,false],[rim-0.026,Math.PI/10,false]]:
+           [[0.115,Math.PI/5,false],[0.165,Math.PI/5,!front],[0.21,Math.PI/5+0.33,!front]]
+         if(id===26&&!front)samples.push([0.239,Math.PI/5,arm!==0])
+         for(const [reach,offset,filled] of samples){
+           const phase=angle+(id===24?1:side)*offset
+           const column=Math.floor(48-side*192*reach*Math.sin(phase)),row=Math.floor(48+192*reach*Math.cos(phase))
+           if((pixels[(row*96+column)*4+3]>128)!==filled)throw Error(car.name+' distant panel pixel '+[front,side,arm,reach,offset])
+         }
+       }
+       dispose(mount);rubber.dispose()
+     }
      for(const id of [1,4,31,36,37,50]){
        const car=cars[id],mount=new Group(),axle=new Group(),stage=new Scene()
        const front=id!==4,side=id===4?-1:1
@@ -1587,7 +1752,7 @@ async function check(){
    const shouldersView=preview==='shoulders'
    const electricTyres=preview==='electric-tyres'
    const raceTyres=preview==='race-tyres'||electricTyres
-   const wheelDetails=preview==='suv-wheels'||preview==='sedan-wheels'
+   const wheelDetails=preview==='suv-wheels'||preview==='sedan-wheels'||preview==='japan-wheels'||preview==='supercar-wheels'
    const roadWheels=preview==='road-wheels'||preview==='performance-wheels'||preview==='electric-wheels'||wheelDetails
    const views={
      'road-wheels':[39,44,55,25,27,29,31,32,35],
@@ -1595,6 +1760,8 @@ async function check(){
      'electric-wheels':[48,47,49,50,51,32,56,57,58],
      'suv-wheels':[52,53,54],
      'sedan-wheels':[46,45,59],
+     'japan-wheels':[36,37,38],
+     'supercar-wheels':[23,28,34],
      'electric-tyres':[48,49,51],
      vents:[6,7,8,9],calipers:[4,25,48],'race-tyres':[24,25,29],shoulders:[1,15,33],hubs:[4,14,15,33,34,36,39,45,61],
      dust:[15,38,60],brakes:[4,15,36],pressure:[4,15,48],conditions:[1,36,61],details:[23,34,37,38,40,41,42,43,60]
@@ -2519,7 +2686,9 @@ async function check(){
          weights++
        }
        if(kind===1&&inset<0.025&&radial>rim-0.034)rubber++
-       if(kind===7&&id!==29&&id!==35&&id!==46&&id!==48&&id!==52&&id!==53){
+       if(kind===7&&id===34){
+         if(inset<0.00499||inset>0.00901||radial>0.02601)throw Error(name+' displaced yellow center cap')
+       }else if(kind===7&&id!==29&&id!==35&&id!==46&&id!==48&&id!==52&&id!==53){
          if(inset<0.00349||inset>0.00441||radial<rim-0.00901||radial>rim-0.00559)throw Error(name+' displaced lip stripe')
          stripe++
        }
@@ -3481,7 +3650,7 @@ async function check(){
    const page=await browser.newPage()
    page.on('pageerror',error=>console.error(error))
    await page.addScriptTag({content:bundle})
-   const mode=['alloy-gl','disc-gl','groove-gl','distant-gl','brakes','pressure','conditions','details','preview','dust','hubs','shoulders','race-tyres','electric-tyres','road-wheels','performance-wheels','electric-wheels','suv-wheels','sedan-wheels','calipers','vents'].find(option=>process.argv.includes('--'+option))
+   const mode=['alloy-gl','disc-gl','groove-gl','distant-gl','brakes','pressure','conditions','details','preview','dust','hubs','shoulders','race-tyres','electric-tyres','road-wheels','performance-wheels','electric-wheels','suv-wheels','sedan-wheels','japan-wheels','supercar-wheels','calipers','vents'].find(option=>process.argv.includes('--'+option))
    const {results,caliperBuffers,expandedBuffers,reflections,rotating,profiles,archSections,preview}=await page.evaluate(enabled=>window.validate(enabled),mode)
    if(mode==='alloy-gl'||mode==='disc-gl'||mode==='distant-gl'||mode==='groove-gl'){
      console.log(mode==='alloy-gl'?'Wheel finishes WebGL':mode==='disc-gl'?'Brake machining WebGL':mode==='distant-gl'?'Distant wheel WebGL pixel changes':'Near tyre WebGL groove wall slopes')
@@ -3489,7 +3658,7 @@ async function check(){
      return
    }
    if(preview)require('node:fs').writeFileSync('wheel-'+mode+'.png',Buffer.from(preview.split(',')[1],'base64'))
-   if(mode==='road-wheels'||mode==='performance-wheels'||mode==='electric-wheels'||mode==='suv-wheels'||mode==='sedan-wheels')return console.table(results)
+   if(mode?.endsWith('-wheels'))return console.table(results)
    console.log('Wheel geometry: fitted tyres, axle spin, steering, fixed calipers and load states')
    console.table(results)
    console.log('918 Spyder static camber: rotating wheel envelope below arch crown')

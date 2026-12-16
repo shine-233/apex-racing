@@ -8,7 +8,7 @@ import {roadFrame,fitWheelbase,wheelDeckOffsets,mountedCamera,driverPitch} from 
 import {chaseLimit,chaseDistance,chaseYaw,chaseAim,chaseFraming,chaseRatio,chaseSpeedFov,leaveChase,photoClearance} from './chase-camera.js'
 import {beginTimedSession,timedPracticeSection,completeLapRecord,reverseMotion,practiceCorner,practiceWindow,practiceLaunch,practicePreviewHistory,practiceTargetInfo,practiceOutcome,finalCornerApproach,raceRunIn,raceFieldSize,raceFinishPosition,raceFinishTime,recordRaceLap,recordRaceLeader,recordTimeSplit,nextTimedSplit,raceReview,lapFeedback,formatRaceTime as format} from './lap-results.js'
 import {configureEnvironment,configureShowroomMirror,releaseContextResources} from './graphics-recovery.js'
-import {drawMap,practiceGoal} from './race-map.js'
+import {clearRaceMap,drawMap,practiceGoal} from './race-map.js'
 import {deformation} from './crumple.js'
 import {rainReflections,paintProbe} from './reflections.js'
 import {effects} from './effects.js'
@@ -18,7 +18,7 @@ import {brakeCapacity} from './brakes.js'
 import {vehicle,dispose} from './models.js'
 import {hasSpecialBody} from './sculpt.js'
 import {showroom,racetrack} from './world.js'
-import {get,read,save,keys,poll,hasDrivingPad,menuPadLabels,menuPadHeld,garagePickerHint,orbitPadHint,launchHint,drivingHint,resetHint,pauseHint,sampleRoadFeedback,feedback,padInstructions,padSettings,soundOn,sound} from './controls.js'
+import {get,read,save,keys,poll,hasDrivingPad,splitPedalsMissing,menuPadLabels,menuPadHeld,garagePickerHint,orbitPadHint,launchHint,drivingHint,resetHint,pauseHint,sampleRoadFeedback,feedback,padInstructions,padSettings,soundOn,sound} from './controls.js'
 
 const icons={pad:'M6 6h12q3 0 4 10t-6 0H8q-7 10-6 0T6 6M6 11h4M8 9v4M15 12h.2M18 10h.2',sound:'M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8M19 5q7 7 0 14',mute:'M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6',full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',orbit:'M19 8q4 1 4 4t-11 4T1 12q0-3 7-4m-3-3 3 3-3 3',reset:'M4 11a8 8 0 1 1 2 7M4 5v6h6',pause:'M8 5v14M16 5v14',cam:'M3 7h5l2-3h4l2 3h5v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0'}
 const svg=name=>`<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.9"><path d="${icons[name]}"/></svg>`
@@ -73,7 +73,6 @@ function touchHelp(){
 function setTouchHands(){
   if(touchContacts.size)clearTouchControls()
   if(touchRow.contains(drivingFocus))drivingFocus=null
-  if(sim&&paused&&resumeInputs.has(sim))resumeInputs.get(sim).layout||='左右手布局已切换'
   const [left,right,brake,gas]=touchButtons
   const center=touchRow.querySelector('.push')
   if(touchSwapped)touchRow.replaceChildren(brake,gas,center,left,right)
@@ -101,7 +100,10 @@ function setTouchVisibility(){
   hud.style.setProperty('--controls',!visible?'0px':extras?'calc(var(--key-height) + 44px + 2 * var(--gap))':'calc(var(--key-height) + var(--gap))')
   hud.style.setProperty('--key-height','max(var(--pedal),2.25rem)')
   const help=get('pauseTouchHelp')
-  if(help)help.hidden=!visible
+  if(help){
+    help.hidden=!visible
+    if(visible)text('pauseTouchHelp',touchHelp())
+  }
   const layout=get('pauseTouchLayout')
   const extra=get('pauseTouchExtras')
   const select=get('pauseTouchMode')
@@ -155,6 +157,7 @@ const physicalDrivingKeys=new Map()
 let lastKeyboardDrive=0,lastScreenDrive=0
 let touchConflict='',touchConflictSince=0
 let touchHandOwners=0,touchHandSource='',touchHandReleased=0,touchShiftBlocked=false
+let touchShiftHeld=false,touchShiftRetry=null
 let touchShiftRequest=null
 function pressTouchKey(code,owner,timeStamp){
   keys.add(code,owner,timeStamp)
@@ -165,14 +168,21 @@ function pressTouchKey(code,owner,timeStamp){
   touchShiftRequest={paddle:queued.paddle,target:sim.gear+queued.paddle.direction,stationary:sim.speed<=0||sim.reversing,serial:sim.resetSerial,until:performance.now()+850}
 }
 function touchShiftHint(){
-  const request=touchShiftRequest
+  let request=touchShiftRequest
+  if(!request){
+    const queued=keys.paddles.at(-1)
+    if(queued?.heldKey==='KeyQ'||queued?.heldKey==='KeyE'){
+      request=touchShiftRequest={paddle:queued.paddle,target:sim.gear+queued.paddle.direction,stationary:sim.speed<=0||sim.reversing,serial:sim.resetSerial,until:performance.now()+850}
+    }
+  }
   if(!request)return ''
-  if(paused||sim.finished||request.serial!==sim.resetSerial||performance.now()>=request.until||!showTouchExtras()){
+  const applied=request.paddle===sim.lastPaddle
+  if(paused||sim.finished||request.serial!==sim.resetSerial||performance.now()>=request.until||!showTouchExtras()||!applied&&!keys.paddles.some(entry=>entry.paddle===request.paddle)){
     touchShiftRequest=null
     return ''
   }
-  if(request.stationary&&(sim.speed<=0||sim.reversing))return '向前行驶后再换挡'
-  if(request.paddle!==sim.lastPaddle||sim.speed<=0||sim.reversing)return ''
+  if(!applied)return ''
+  if(sim.speed<=0||sim.reversing)return request.stationary?'向前行驶后再换挡':''
   const reason=shiftLabels[shiftCaption(sim)]
   if(reason)return `未换挡 · ${reason}`
   if(sim.gear===request.target&&manualGear(sim))return `手动 ${sim.gear} 挡`
@@ -191,7 +201,17 @@ function rememberPausedInputs(){
   const pending=rememberScreenInputs()
   for(const code of resumeKeys.keys())if(keys.has(code)||physicalDrivingKeys.has(code))pending.held.add(code)
   pending.interrupted=disconnected||pending.reconnect
-  pending.connected=hasDrivingPad()
+  pending.touchVisible=touchVisible()
+  pending.touchSwapped=touchSwapped
+  pending.touchExtras=showTouchExtras()
+}
+function pausedLayoutChange(pending){
+  if(pending.layout)return pending.layout
+  if(pending.touchVisible!==touchVisible())return touchVisible()?'已显示屏幕驾驶键':'已隐藏屏幕驾驶键'
+  if(!pending.touchVisible)return ''
+  if(pending.touchSwapped!==touchSwapped)return '左右手布局已切换'
+  if(pending.touchExtras!==showTouchExtras())return showTouchExtras()?'已显示附加驾驶键':'已收起附加驾驶键'
+  return ''
 }
 function pendingRelease(pending){
   if(!pending.held.size&&!pending.fingers.size)return ''
@@ -205,6 +225,12 @@ function pendingRelease(pending){
   }
   return names.join('、')
 }
+function brakingWithThrottle(){
+  return sim.speed<0&&(sim.reversing||sim.reverseCoast)
+}
+function reverseStopHint(){
+  return touchVisible()?'按屏幕制动键或 W 刹停':'按 W 刹停'
+}
 function resumeInputHint(){
   const pending=resumeInputs.get(sim)
   if(!pending||paused||sim.finished)return ''
@@ -216,7 +242,7 @@ function resumeInputHint(){
     pending.connectedUntil=0
   }
   const now=performance.now()
-  if(pending.reconnect&&hasDrivingPad()){
+  if(pending.reconnect&&hasDrivingPad()&&!splitPedalsMissing()){
     pending.reconnect=false
     pending.connectedUntil=now+4800
   }
@@ -224,13 +250,15 @@ function resumeInputHint(){
     const release=pendingRelease(pending)
     if(release)return `请先松开${release}，再重新操作`
   }
-  if(now<pending.connectedUntil){
+  if(now<pending.connectedUntil&&hasDrivingPad()&&!splitPedalsMissing()){
     if(touchContacts.size||physicalDrivingKeys.size)return '手柄已连接　·　切换前请先松开触屏和键盘'
     if(pending.connectedUntil-now>2200)return '手柄已连接　·　请回正转向，松开踏板后再操作'
     return sim.started?`手柄已连接　·　${drivingHint()}`:launchHint()
   }
   if(pending.reconnect&&now<pending.until){
     if(touchContacts.size||physicalDrivingKeys.size)pending.until=0
+    else if(brakingWithThrottle())return `倒车中　·　${reverseStopHint()}`
+    else if(hasDrivingPad()&&splitPedalsMissing())return touchVisible()?'分体踏板已断开　·　可用屏幕油门和刹车':'分体踏板已断开　·　W / S 加速和刹车'
     else return touchVisible()?'可用触屏继续　·　'+touchHands():'可用键盘继续　·　A / D 转向，W / S 加速和刹车'
   }
   if(!pending.reconnect&&!pending.fingers.size)resumeInputs.delete(sim)
@@ -238,7 +266,15 @@ function resumeInputHint(){
 }
 function bindResumeInputs(){
   const releasedTouches=new Map()
+  let inputAfter=0
+  const stale=event=>{
+    if(event.timeStamp>=inputAfter)return false
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    return true
+  }
   window.addEventListener('keydown',event=>{
+    if(stale(event))return
     const pending=resumeInputs.get(sim)
     if(!sim||sim.finished||document.hidden||!document.hasFocus()||!resumeKeys.has(event.code)||event.isComposing||event.ctrlKey||event.altKey||event.metaKey)return
     if(event.timeStamp<physicalDrivingKeys.get(event.code))return
@@ -252,15 +288,16 @@ function bindResumeInputs(){
     else if(!event.repeat)pending.held.delete(event.code)
   },true)
   window.addEventListener('keyup',event=>{
-    if(event.timeStamp<physicalDrivingKeys.get(event.code))return
+    if(stale(event)||event.timeStamp<physicalDrivingKeys.get(event.code))return
     physicalDrivingKeys.delete(event.code)
     resumeInputs.get(sim)?.held.delete(event.code||event.key)
   },true)
   for(const type of ['pointerup','pointercancel','pointerdown'])window.addEventListener(type,event=>{
+    if(stale(event))return
     const pending=resumeInputs.get(sim)
     const cancelled=cancelledDrivePointers.get(event.pointerId)
     const held=hudPresses.get(event.pointerId)
-    if(event.timeStamp<cancelled||event.timeStamp<held?.start||event.timeStamp<touchContacts.get(event.pointerId)?.time)return
+    if(event.timeStamp<cancelled||event.timeStamp<releasedTouches.get(event.pointerId)?.time||event.timeStamp<held?.start||event.timeStamp<touchContacts.get(event.pointerId)?.time)return
     if(type==='pointerdown'&&event.timeStamp===cancelled)return
     if(type==='pointerdown'){
       hudPresses.delete(event.pointerId)
@@ -270,14 +307,18 @@ function bindResumeInputs(){
       }
     }else if(held){
       const {pointerId}=event
-      if(type==='pointercancel')hudPresses.delete(pointerId)
+      if(type==='pointercancel'){
+        hudPresses.delete(pointerId)
+        cancelDrivePointer(pointerId,event.timeStamp)
+        setTimeout(()=>{if(cancelledDrivePointers.get(pointerId)===event.timeStamp)cancelledDrivePointers.delete(pointerId)},600)
+      }
       else setTimeout(()=>{if(hudPresses.get(pointerId)===held)hudPresses.delete(pointerId)},600)
     }
     if(type!=='pointercancel')cancelledDrivePointers.delete(event.pointerId)
     if(type==='pointerdown')releasedTouches.delete(event.pointerId)
     if(!pending?.fingers.delete(event.pointerId)&&cancelled===undefined)return
     if(type==='pointerup'){
-      const {pointerId}=event,released=performance.now()
+      const {pointerId}=event,released={time:event.timeStamp,until:performance.now()+600}
       releasedTouches.set(pointerId,released)
       setTimeout(()=>{
         if(releasedTouches.get(pointerId)===released)releasedTouches.delete(pointerId)
@@ -285,25 +326,28 @@ function bindResumeInputs(){
     }
   },true)
   window.addEventListener('click',event=>{
+    if(stale(event))return
     const held=hudPresses.get(event.pointerId)
+    const released=releasedTouches.get(event.pointerId)
+    const cancelled=cancelledDrivePointers.get(event.pointerId)
+    if(event.timeStamp<held?.start||event.timeStamp<released?.time||event.timeStamp<cancelled){
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return
+    }
     if(held){
-      if(event.timeStamp<held.start){
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        return
-      }
       hudPresses.delete(event.pointerId)
       if(hudPressMoved(held,touchViewport())||!held.button.contains(event.target))cancelDrivePointer(event.pointerId,held.start)
     }
-    if(!releasedTouches.has(event.pointerId)&&!cancelledDrivePointers.has(event.pointerId))return
-    const released=releasedTouches.get(event.pointerId)
+    if(!released&&!cancelledDrivePointers.has(event.pointerId))return
     cancelledDrivePointers.delete(event.pointerId)
     releasedTouches.delete(event.pointerId)
-    if(released!==undefined&&performance.now()-released>600||!event.target.closest?.('#dialog,#hud'))return
+    if(released&&performance.now()>released.until||!event.target.closest?.('#dialog,#hud'))return
     event.preventDefault()
     event.stopImmediatePropagation()
   },true)
-  const forget=()=>{
+  const forget=event=>{
+    inputAfter=Math.max(inputAfter,event.timeStamp)
     physicalDrivingKeys.clear()
     const pending=resumeInputs.get(sim)
     pending?.held.clear()
@@ -311,6 +355,7 @@ function bindResumeInputs(){
   }
   window.addEventListener('blur',forget)
   window.addEventListener('pagehide',forget)
+  window.addEventListener('pageshow',event=>{if(event.persisted)forget(event)})
   document.addEventListener('freeze',forget)
   document.addEventListener('visibilitychange',forget)
 }
@@ -340,27 +385,38 @@ function touchReading(group,label='',color='#ffffff'){
   group.line.style.color=color
 }
 function touchRelease(group,input,now){
-  if(now-group.released>=120){
-    let takeover=''
-    if(group===touchTurn){
-      if(input.steerNeutral)takeover='转向抵消'
-      else if(input.steer)takeover=input.steer<0?'左转接管':'右转接管'
-    }else if(input.throttle||input.brake){
-      takeover=input.throttle&&input.brake?'双踏板接管':(input.brake?touchBrake:touchGas).textContent+'接管'
+  const steering=group===touchTurn
+  const first=keys.held(steering?'turnLeft':'brake'),second=keys.held(steering?'turnRight':'throttle')
+  const keyboard=first||second
+  let takeover=''
+  if(steering){
+    if(input.steerNeutral||first&&second&&!input.steer)takeover='转向抵消'
+    else if(input.steer)takeover=input.steer<0?'左转接管':'右转接管'
+    else if(first||second)takeover=first?'左转接管':'右转接管'
+  }else{
+    const braking=input.brake>0||first
+    const accelerating=input.throttle>0||second
+    if(braking||accelerating)takeover=braking&&accelerating?'双踏板接管':(braking?touchBrake:touchGas).textContent+'接管'
+  }
+  if(takeover){
+    if(group.takeover!==takeover){
+      group.takeover=takeover
+      group.takeoverSince=now
     }
-    if(takeover){
-      if(!group.takeoverSince)group.takeoverSince=now
-      if(now-group.takeoverSince>=40)return touchReading(group,takeover,'#ffd79d')
-      if(!group.outside&&now-group.released>=520)return touchReading(group,group.name+'松开','#d3e0f8')
-    }else if(group.takeoverSince){
-      group.takeoverSince=0
+    if(keyboard||now-group.takeoverSince>=40)return touchReading(group,takeover,'#ffd79d')
+    if(!group.outside&&now-group.released>=520)return touchReading(group,group.name+'松开','#d3e0f8')
+  }else if(group.takeover){
+    if(group.label===group.takeover){
       group.released=now
       group.tap=''
       group.cancelled=false
+      group.bothReleased=false
     }
+    group.takeover=''
   }
   if(group.outside)return touchReading(group,group.name+'滑出','#ffd79d')
   if(group.cancelled&&now-group.released<520)return touchReading(group,group.name+'中断','#ffd79d')
+  if(group.bothReleased&&now-group.released<280)return touchReading(group,group===touchTurn?'左右松开':'双踏板松开','#d3e0f8')
   if(group.tap&&now-group.released<280)return touchReading(group,'点按'+group.tap,'#d3e0f8')
   if(group===touchTurn&&Math.abs(sim.steer)>0.01&&now-group.released<750){
     if(sim.steerAssist)return touchReading(group,'辅助转向','#a9d9ff')
@@ -379,6 +435,9 @@ function touchHandover(group,resume,now){
   group.resume=resume
   group.handover=now+(resume==='恢复'?180:360)
 }
+function touchOwnerLabel(group){
+  return group.owners>1?`${group.pressedLabel}×${group.owners}`:group.resume+group.pressedLabel
+}
 function syncTouchReadout(input,pedals,steering){
   if(!input||paused||sim.finished||!touchVisible()){
     for(const group of touchGroups)touchReading(group)
@@ -394,7 +453,7 @@ function syncTouchReadout(input,pedals,steering){
     touchTurn.sampled=true
     const angle=Math.round(Math.abs(sim.steer)*180/Math.PI)
     if(steering)touchReading(touchTurn,'左右抵消','#ffd79d')
-    else if(now<touchTurn.handover)touchReading(touchTurn,touchTurn.resume+touchTurn.pressedLabel,'#ffd79d')
+    else if(now<touchTurn.handover)touchReading(touchTurn,touchOwnerLabel(touchTurn),'#ffd79d')
     else if(!input.steer)touchReading(touchTurn,'转向回正')
     else if(angle&&Math.sign(sim.steer)!==Math.sign(input.steer))touchReading(touchTurn,input.steer<0?'向左回正':'向右回正')
     else touchReading(touchTurn,(input.steer<0?'左':'右')+'转 '+angle+'°','#a9d9ff')
@@ -402,7 +461,8 @@ function syncTouchReadout(input,pedals,steering){
   if(touchDrive.held){
     touchDrive.sampled=true
     const gas=keys.has('TouchKeyW'),status=pedalStatus(sim)
-    const braking=gas?(sim.reverseCoast||sim.reversing)&&sim.speed<0:!sim.reversing||!reverseRequested(sim)
+    if(touchDrive.active)touchDrive.pressedLabel=(gas?touchGas:touchBrake).textContent
+    const braking=gas?brakingWithThrottle():!sim.reversing||!reverseRequested(sim)
     const demand=Math.round((braking?brakeRequest(sim):driveRequest(sim))*100)+'%'
     const label=braking?'制动':sim.reversing?'倒车':'油门'
     if(pedals)touchReading(touchDrive,'双踏板','#ffd79d')
@@ -411,21 +471,20 @@ function syncTouchReadout(input,pedals,steering){
     else if(!gas&&sim.slopeBrake&&sim.speed===0)touchReading(touchDrive,'坡停重按','#ffd79d')
     else if(!braking&&status==='0%')touchReading(touchDrive,'电量耗尽','#ffd79d')
     else if(status==='RMAX'||status==='RLIM')touchReading(touchDrive,'倒车限速','#ffd79d')
-    else if(gas&&status==='BAS')touchReading(touchDrive,'辅助制动','#ffd79d')
+    else if(status==='BAS')touchReading(touchDrive,'辅助制动','#ffd79d')
     else if(gas&&status==='CUT')touchReading(touchDrive,'油门切断','#ffd79d')
     else if(gas&&status==='LIM')touchReading(touchDrive,'限油 '+demand,'#ffd79d')
-    else if(now<touchDrive.handover&&touchDrive.pressedLabel===(gas?touchGas:touchBrake).textContent)touchReading(touchDrive,touchDrive.resume+touchDrive.pressedLabel,'#ffd79d')
+    else if(now<touchDrive.handover)touchReading(touchDrive,touchOwnerLabel(touchDrive),'#ffd79d')
     else touchReading(touchDrive,label+' '+demand,braking?'#ffb6a8':'#79ffda')
   }else if(touchDrive.released)touchRelease(touchDrive,input,now)
 }
 function syncTouchButtons(cancelled=false){
   const now=performance.now()
   if(touchContacts.size&&!cancelled)lastScreenDrive=now
-  let owners=0,hands=0,source=''
+  let owners=0,source=''
   for(const [owner,contact] of touchContacts){
     if(contact.code!=='TouchSpace')continue
     owners++
-    if(contact.touch)hands++
     if(typeof owner==='string')source=owner==='NumpadEnter'?'小键盘回车':'回车键'
     else source=contact.pointerType==='mouse'?'鼠标左键':contact.pointerType==='pen'?'触控笔':'屏幕手刹'
   }
@@ -433,15 +492,18 @@ function syncTouchButtons(cancelled=false){
   else if(owners>touchHandOwners)touchHandReleased=0
   touchHandOwners=owners
   touchHandSource=owners>1?'多处手刹':source
-  if(hands>1)touchPedal(touchHand,`手刹×${hands}`,`${hands} 处按住手刹，全部松开后释放`)
+  const handSize=owners>=10?'10px':owners>1?'11px':'14px'
+  if(touchHand.style.fontSize!==handSize)touchHand.style.fontSize=handSize
+  if(owners>1)touchPedal(touchHand,`手刹×${owners}`,`${owners} 处按住手刹，全部松开后释放`)
   else touchPedal(touchHand,'手刹','按住拉手刹，松开释放')
   const down=keys.has('TouchKeyQ'),up=keys.has('TouchKeyE')
-  if((down||up)&&keys.paddleConflict()){
+  if((down||up||touchShiftHeld)&&keys.paddleConflict()){
     touchShiftBlocked=true
     touchShiftRequest=null
   }else if(cancelled&&touchShiftRequest&&touchShiftRequest.paddle!==sim?.lastPaddle&&!keys.paddles.some(entry=>entry.paddle===touchShiftRequest.paddle)){
     touchShiftRequest=null
   }
+  touchShiftHeld=down||up
   for(const button of touchButtons){
     const pressed=String(keys.has('Touch'+button.dataset.key))
     if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed)
@@ -454,9 +516,12 @@ function syncTouchButtons(cancelled=false){
       if(group.codes.includes(contact.code))owners++
       else if(!contact.code&&group.codes.includes('Touch'+contact.button.dataset.key))outside=true
     }
-    if(!held&&(group.held||group.outside&&!outside)){
+    const leftOutside=group.outside&&!outside&&!group.takeover
+    if(!held&&(group.held||leftOutside)){
       group.released=now
-      group.cancelled=cancelled
+      group.takeover=''
+      group.cancelled=cancelled&&group.held
+      group.bothReleased=!cancelled&&group.held&&!outside&&now<group.bothUntil
       group.tap=group.held&&!group.sampled&&!outside&&!cancelled&&now-group.started<120?group.pressedLabel:''
     }
     if(!active)group.handover=0
@@ -464,14 +529,17 @@ function syncTouchButtons(cancelled=false){
     else if(group.active&&active!==group.active)touchHandover(group,'切为',now)
     else if(!group.held&&group.outside)touchHandover(group,'恢复',now)
     else if(owners<group.owners)touchHandover(group,'仍按',now)
+    else if(owners>1&&owners>group.owners)touchHandover(group,'仍按',now)
     else if(owners>group.owners)group.handover=0
     if(held){
       group.released=0
-      group.takeoverSince=0
+      group.takeover=''
       if(!group.held){
         group.started=now
         group.sampled=false
+        group.bothUntil=0
       }else if(!active||active!==group.active)group.sampled=true
+      if(!group.active&&group.held&&active)group.bothUntil=cancelled||outside?0:now+40
       group.pressedLabel=!active?'':group===touchTurn?(first?'左转':'右转'):(first?touchBrake:touchGas).textContent
     }else group.conflict=false
     group.active=active
@@ -497,13 +565,22 @@ function preferTouchHints(){
 }
 function touchConflictHint(input){
   const recovery=resumeInputHint()
-  if(!keys.paddleConflict())touchShiftBlocked=false
+  if(!keys.paddleConflict()){
+    if(touchShiftBlocked)touchShiftRetry={until:performance.now()+650,paddle:sim.lastPaddle,serial:sim.resetSerial}
+    touchShiftBlocked=false
+  }
   else if(keys.has('TouchKeyQ')||keys.has('TouchKeyE')){
     touchShiftBlocked=true
     touchShiftRequest=null
   }
-  const shift=touchShiftHint()
-  const touchHandoff=touchHandReleased>0&&performance.now()-touchHandReleased<2400&&!keys.has('Space')&&(input?.hand||input?.handTravel>=0.045)
+  if(touchShiftRetry){
+    const retry=touchShiftRetry
+    const shifting=touchShiftHeld||keys.has('KeyQ')||keys.has('KeyE')||keys.paddles.length||sim.lastPaddle!==retry.paddle
+    if(shifting||!showTouchExtras()||!touchCanShift()||sim.resetSerial!==retry.serial||performance.now()>=retry.until)touchShiftRetry=null
+  }
+  const shift=touchShiftRetry?'换挡键已松开　·　可重新换挡':touchShiftHint()
+  const spaceHeld=keys.has('Space')
+  const touchHandoff=touchHandReleased>0&&(spaceHeld||input?.hand||input?.handTravel>=0.045)
   const handHeld=touchHandOwners>0||touchHandoff
   if(!handHeld)touchHandReleased=0
   if(!touchContacts.size&&!touchTurn.released&&!touchDrive.released&&!touchShiftBlocked&&!handHeld){
@@ -511,26 +588,35 @@ function touchConflictHint(input){
     return recovery||shift
   }
   const gas=keys.has('TouchKeyW'),brake=keys.has('TouchKeyS')
+  const braking=brake||input?.brake>0||keys.held('brake')
   const pedals=gas&&(input?.brake>0||keys.held('brake'))||brake&&(input?.throttle>0||keys.held('throttle'))
   const steering=keys.has('TouchKeyA')&&keys.held('turnRight')||keys.has('TouchKeyD')&&keys.held('turnLeft')
   syncTouchReadout(input,pedals,steering)
-  if(touchShiftBlocked)return '升降挡冲突　·　请同时松开两侧再换挡'
+  if(touchShiftBlocked){
+    const up=keys.has('KeyE'),down=keys.has('KeyQ')
+    if(!keys.has('TouchKeyQ')&&!keys.has('TouchKeyE')&&up!==down)return `升降挡冲突　·　请先松开 ${up?'E':'Q'} 键`
+    return '升降挡冲突　·　请松开全部换挡键后重试'
+  }
   let conflict=''
   if(pedals){
     if(gas&&brake)conflict='两个踏板同时按下　·　请松开一个'
     else conflict=gas?'请先松开另一设备的刹车':'请先松开另一设备的油门'
-  }else if(brake&&sim.speed===0&&sim.handTravel>=0.045){
-    if(touchHandOwners+Number(keys.has('Space'))>1)conflict='多处按住手刹　·　请全部松开再倒车'
-    else conflict='要倒车请先松开'+(keys.has('Space')?'空格键':touchHandSource||'手刹')
+  }else if(braking&&sim.speed===0&&sim.handTravel>=0.045){
+    if(touchHandOwners+Number(spaceHeld)>1)conflict='多处按住手刹　·　请全部松开再倒车'
+    else conflict='要倒车请先松开'+(spaceHeld?'空格键':touchHandSource||'手刹')
   }
   else if(steering)conflict='左右转向相互抵消　·　请松开一侧'
-  else if(handHeld)conflict=touchHandOwners?`${touchHandSource}仍按住　·　松开可释放手刹`:keys.has('Space')?'空格仍按住　·　松开可释放手刹':'另一设备的手刹仍在生效'
+  else if(handHeld){
+    if(touchHandOwners+Number(spaceHeld)>1)conflict='多处按住手刹　·　全部松开可释放手刹'
+    else if(touchHandOwners)conflict=`${touchHandSource}仍按住　·　松开可释放手刹`
+    else conflict=spaceHeld?'空格仍按住　·　松开可释放手刹':'另一设备的手刹仍在生效'
+  }
   if(conflict!==touchConflict){
     touchConflict=conflict
     touchConflictSince=performance.now()
   }
   if(conflict)return performance.now()-touchConflictSince>=250?conflict:''
-  return sim.slopeBrake&&sim.speed===0&&brake?'':recovery||shift
+  return sim.slopeBrake&&sim.speed===0&&braking?'':recovery||shift
 }
 function syncTouchPedals(){
   const singleGear=!touchCanShift()
@@ -548,7 +634,7 @@ function syncTouchPedals(){
       button.hidden=singleGear
     }
   }
-  const backing=(sim.reversing||sim.reverseCoast)&&sim.speed<0
+  const backing=brakingWithThrottle()
   if(reverseRequested(sim)){
     if(sim.reversing)touchPedal(touchBrake,'倒车','倒车，松开停止加力，车辆仍可能滑行')
     else touchPedal(touchBrake,'挂挡','挂挡中，继续按住倒车，松开取消')
@@ -575,11 +661,12 @@ function clearTouchControls(pointerId){
     cancelledTouchLayout=null
     touchHandReleased=0
     touchShiftBlocked=false
+    touchShiftRetry=null
     touchShiftRequest=null
     for(const group of touchGroups){
       group.released=0
       group.handover=0
-      group.takeoverSince=0
+      group.takeover=''
       group.tap=''
       group.cancelled=false
       touchReading(group)
@@ -613,6 +700,7 @@ function touchLayoutShift(contact,viewport){
   if(previous.angle!==viewport.angle)return '屏幕方向已改变'
   if(previous.width!==viewport.width||previous.height!==viewport.height)return '窗口大小已改变'
   if(previous.left!==viewport.left||previous.top!==viewport.top||previous.scale!==viewport.scale)return '屏幕可见区域已改变'
+  if(!contact.button.isConnected||contact.target&&!contact.target.isConnected)return '屏幕驾驶键已收起'
   const bounds=touchLayoutBounds(contact.button)
   if(!touchVisible()||touchExtraRow.contains(contact.button)&&!showTouchExtras()||!bounds.width||!bounds.height)return '屏幕驾驶键已收起'
   if(buttonMoved(bounds,contact.bounds))return '屏幕驾驶键的位置已改变'
@@ -650,6 +738,9 @@ function activeDrivingContact(pointer,contact){
 }
 function pauseInterruptedTouch(pointer,contact,released){
   if(!contact.touch||!contact.code||contact.code==='TouchKeyQ'||contact.code==='TouchKeyE')return false
+  for(const [owner,other] of touchContacts){
+    if(owner!==pointer&&other.code===contact.code&&activeDrivingContact(owner,other))return false
+  }
   if(!pauseForTouchLayout('触屏操作已中断'))return false
   if(released)resumeInputs.get(sim)?.fingers.delete(pointer)
   return true
@@ -693,10 +784,18 @@ function bindTouchControls(){
   const visibleRowsChanged=()=>{
     pauseForTouchLayout()
     setTouchVisibility()
+    releaseMovedKeys()
   }
   touchScreen.addEventListener?.('change',visibleRowsChanged)
   touchExtraSpace.addEventListener?.('change',visibleRowsChanged)
   const driving=()=>sim&&!sim.finished&&!paused&&!loading&&!graphicsLost&&!document.hidden&&document.hasFocus()&&!dialog.open
+  const releaseMovedKeys=(rotated=false)=>{
+    if(!touchContacts.size)return
+    const viewport=touchViewport()
+    for(const [owner,contact] of touchContacts){
+      if(typeof owner==='string'&&(rotated||touchLayoutShift(contact,viewport)))clearTouchControls(owner)
+    }
+  }
   const pedals=button=>button===touchGas||button===touchBrake
   const hit=(event,button)=>{
     const target=document.elementFromPoint(event.clientX,event.clientY)?.closest('#hud .touch [data-key]')
@@ -722,8 +821,9 @@ function bindTouchControls(){
     }
     pauseForTouchLayout()
     if(touchExtras==='auto'&&showTouchExtras()!==(touchExtraRow.style.display==='flex'))setTouchVisibility()
+    releaseMovedKeys()
     for(const [pointer,contact] of touchContacts){
-      if(typeof pointer!=='number')continue
+      if(!contact.touch)continue
       if(hit(contact,contact.button)!==contact.target){
         if(!pauseForTouchLayout('屏幕驾驶键的位置已改变'))clearTouchControls(pointer)
         break
@@ -732,6 +832,7 @@ function bindTouchControls(){
   }
   const rotate=()=>{
     pauseForTouchLayout('屏幕方向已改变')
+    releaseMovedKeys(true)
     layoutChanged()
   }
   if(window.screen?.orientation?.addEventListener)window.screen.orientation.addEventListener('change',rotate)
@@ -745,26 +846,46 @@ function bindTouchControls(){
     observer.observe(touchRow)
     for(const button of touchButtons)observer.observe(button)
   }
+  const releaseHoveringPointer=event=>{
+    const {pointerId,pointerType,timeStamp}=event
+    if((pointerType!=='pen'&&pointerType!=='mouse')||event.buttons&1)return
+    if(touchContacts.has(pointerId)||!(timeStamp>=cancelledDrivePointers.get(pointerId)))return
+    const fingers=resumeInputs.get(sim)?.fingers
+    if(fingers?.get(pointerId)===pointerType)fingers.delete(pointerId)
+  }
+  window.addEventListener('pointermove',releaseHoveringPointer,true)
   const releaseContact=event=>{
     const {pointerId,timeStamp}=event
     const contact=touchContacts.get(pointerId)
-    if(!contact||timeStamp<contact.start||event.pointerType&&event.pointerType!==contact.pointerType)return
-    if(event.type==='lostpointercapture'&&contact.button.hasPointerCapture(pointerId))return
-    if(pauseForTouchLayout()){
-      if(event.type!=='lostpointercapture')resumeInputs.get(sim)?.fingers.delete(pointerId)
+    const lost=event.type==='lostpointercapture'
+    if(!contact){
+      if(lost)releaseHoveringPointer(event)
       return
     }
-    if(event.type!=='pointerup'||!driving()||!keys.acceptsDrivingEvent(contact.start)||timeStamp<contact.time){
-      if(event.type!=='pointerup'&&driving()){
-        if(pauseInterruptedTouch(pointerId,contact,event.type==='pointercancel'))return
+    if(timeStamp<contact.time||event.pointerType&&event.pointerType!==contact.pointerType)return
+    if(lost&&contact.button.hasPointerCapture(pointerId))return
+    const source=event.target.closest?.('#hud .touch [data-key]')
+    if(source&&source!==contact.button&&contact.button.hasPointerCapture(pointerId))return
+    contact.time=timeStamp
+    const released=!lost||(contact.pointerType==='pen'||contact.pointerType==='mouse')&&!(event.buttons&1)
+    if(pauseForTouchLayout()){
+      if(released)resumeInputs.get(sim)?.fingers.delete(pointerId)
+      return
+    }
+    const interrupted=lost||event.type==='pointercancel'
+    if(interrupted||!driving()||!keys.acceptsDrivingEvent(contact.start)){
+      if(interrupted&&driving()){
+        if(pauseInterruptedTouch(pointerId,contact,released))return
         rememberCancelledLayout(contact)
       }
       clearTouchControls(pointerId)
       return
     }
     touchContacts.delete(pointerId)
+    if(event.type==='pointermove'&&contact.button.hasPointerCapture(pointerId))contact.button.releasePointerCapture(pointerId)
     if(!contact.code){syncTouchButtons();return}
-    const outside=contact.touch&&hit(event,contact.button)!==contact.target
+    const shift=contact.code==='TouchKeyQ'||contact.code==='TouchKeyE'
+    const outside=(contact.touch||shift)&&hit(event,contact.button)!==contact.target
     keys.delete(contact.code,outside,pointerId,timeStamp)
     syncTouchButtons(outside)
   }
@@ -777,7 +898,7 @@ function bindTouchControls(){
     const available=()=>driving()&&touchVisible()&&!button.hidden&&(!extra||showTouchExtras())&&(!shift||touchCanShift())
     const press=(event,owner)=>{
       if(!available()||!keys.acceptsDrivingEvent(event.timeStamp)||touchContacts.has(owner))return
-      touchContacts.set(owner,{button,code,start:event.timeStamp})
+      touchContacts.set(owner,{button,code,start:event.timeStamp,viewport:touchViewport(),bounds:touchLayoutBounds(button)})
       pressTouchKey(code,owner,event.timeStamp)
       syncTouchButtons()
     }
@@ -785,16 +906,20 @@ function bindTouchControls(){
       const contact=touchContacts.get(owner)
       if(contact?.button!==button||event.timeStamp<contact.start)return
       touchContacts.delete(owner)
-      keys.delete(code,!driving(),owner,event.timeStamp)
-      syncTouchButtons()
+      const cancelled=!driving()||!!touchLayoutShift(contact,touchViewport())
+      keys.delete(code,cancelled,owner,event.timeStamp)
+      syncTouchButtons(cancelled)
     }
     button.onkeydown=event=>{
-      if(event.key!=='Enter'||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||!driving())return
+      if(event.key!=='Enter'||event.isComposing||!driving())return
       event.preventDefault()
+      if(event.altKey||event.ctrlKey||event.metaKey)return
       event.stopPropagation()
       if(!event.repeat)press(event,event.code||'Enter')
     }
-    button.onkeyup=event=>{if(event.key==='Enter')release(event,event.code||'Enter')}
+    button.onkeyup=event=>{
+      if(event.key==='Enter'||event.code==='Enter'||event.code==='NumpadEnter')release(event,event.code||'Enter')
+    }
     button.onblur=()=>{
       for(const [owner,contact] of touchContacts){
         if(typeof owner==='string'&&contact.button===button)clearTouchControls(owner)
@@ -806,28 +931,31 @@ function bindTouchControls(){
       release(event,button)
     }
     button.oncontextmenu=event=>{
-      if(!driving()||event.pointerType==='mouse')return
-      for(const contact of touchContacts.values()){
-        if(contact.touch&&(contact.button===button||contact.code===code)){
-          event.preventDefault()
-          return
-        }
+      if(!driving())return
+      for(const [owner,contact] of touchContacts){
+        if(contact.button!==button&&contact.code!==code)continue
+        const keyboardHeld=typeof owner==='string'&&contact.button===button&&document.activeElement===button
+        if(event.pointerType&&event.pointerType!==contact.pointerType&&!keyboardHeld)continue
+        if(!contact.touch&&!keyboardHeld&&!(contact.pointerType==='mouse'&&(event.buttons&1)))continue
+        event.preventDefault()
+        return
       }
     }
-    button.onpointerdown=event=>{
+    const beginContact=event=>{
       const {pointerId,timeStamp}=event
+      const previous=touchContacts.get(pointerId)
+      if(previous&&timeStamp<=previous.time)return
       if(timeStamp<=cancelledDrivePointers.get(pointerId)||!available()||event.button!==0||!keys.acceptsDrivingEvent(timeStamp)||pauseForTouchLayout())return
+      if(previous)clearTouchControls(pointerId)
       if(hit(event,button)!==button){
         event.preventDefault()
         cancelDrivePointer(pointerId,timeStamp)
         return
       }
       cancelledTouchLayout=null
-      const previous=touchContacts.get(pointerId)
-      if(previous&&timeStamp<=previous.time)return
-      if(previous)clearTouchControls(pointerId)
       try{button.setPointerCapture(pointerId)}catch{return}
       if(!button.hasPointerCapture(pointerId))return
+      if(previous)cancelledDrivePointers.delete(pointerId)
       if(event.cancelable&&(touchContacts.has('Enter')||touchContacts.has('NumpadEnter')))event.preventDefault()
       const touch=event.pointerType==='touch'||event.pointerType==='pen'
       const viewport=touchViewport(),bounds=touchLayoutBounds(button)
@@ -835,10 +963,22 @@ function bindTouchControls(){
       pressTouchKey(code,pointerId,timeStamp)
       syncTouchButtons()
     }
+    button.onpointerdown=beginContact
     button.onpointermove=event=>{
       const {pointerId,timeStamp}=event
       const contact=touchContacts.get(pointerId)
+      const primaryChange=(event.pointerType==='mouse'||event.pointerType==='pen')&&event.button===0
+      if(!contact&&primaryChange&&(event.buttons&1)&&(event.buttons&~1)){
+        beginContact(event)
+        return
+      }
       if(contact?.button!==button||timeStamp<contact.time||event.pointerType!==contact.pointerType)return
+      if(primaryChange&&!(event.buttons&1)&&activeDrivingContact(pointerId,contact)){
+        releaseContact(event)
+        return
+      }
+      const since=contact.time
+      contact.time=timeStamp
       if(pauseForTouchLayout())return
       if(!driving()){
         clearTouchControls(pointerId)
@@ -849,11 +989,9 @@ function bindTouchControls(){
         clearTouchControls(pointerId)
         return
       }
-      const since=contact.time
-      contact.time=timeStamp
       contact.clientX=event.clientX
       contact.clientY=event.clientY
-      if(!contact.touch)return
+      if(!contact.touch&&!shift)return
       const history=event.getCoalescedEvents?.()
       if(contact.pointerType==='pen'&&history?.some(sample=>sample.timeStamp>since&&sample.timeStamp<=timeStamp&&sample.buttons!==undefined&&!(sample.buttons&1))){
         if(pauseInterruptedTouch(pointerId,contact,false))return
@@ -862,20 +1000,28 @@ function bindTouchControls(){
       }
       const target=hit(event,button)
       if(shift&&target!==button){clearTouchControls(pointerId);return}
+      let entered=timeStamp,exited
+      if(target&&history?.length){
+        const bounds=target.getBoundingClientRect()
+        for(const sample of history){
+          if(sample.timeStamp<=since||sample.timeStamp>timeStamp)continue
+          if(sample.clientX<bounds.left||sample.clientX>=bounds.right||sample.clientY<bounds.top||sample.clientY>=bounds.bottom){
+            exited??=sample.timeStamp
+            entered=timeStamp
+          }else entered=Math.min(entered,sample.timeStamp)
+        }
+      }
       if(target===contact.target){
-        if(!target)return
-        if(!history||history.length<2)return
-        const bounds=contact.targetBounds??contact.bounds
-        const exit=history.find(sample=>sample.timeStamp>=since&&sample.timeStamp<=timeStamp&&
-          (sample.clientX<bounds.left||sample.clientX>=bounds.left+bounds.width||sample.clientY<bounds.top||sample.clientY>=bounds.top+bounds.height))
-        if(!exit)return
+        if(exited===undefined)return
         if(shift){clearTouchControls(pointerId);return}
-        keys.delete(contact.code,true,pointerId,exit.timeStamp)
-        keys.add(contact.code,pointerId,timeStamp)
+        keys.delete(contact.code,true,pointerId,exited)
+        keys.add(contact.code,pointerId,entered)
+        const group=touchGroups.find(group=>group.codes.includes(contact.code))
+        if(group?.active===contact.code&&group.owners===1)touchHandover(group,'恢复',performance.now())
         return
       }
       const next=target?'Touch'+target.dataset.key:null
-      if(next)keys.add(next,pointerId,timeStamp)
+      if(next)keys.add(next,pointerId,entered)
       else keys.delete(contact.code,true,pointerId,timeStamp)
       contact.target=target
       contact.targetBounds=target&&target!==button?touchLayoutBounds(target):null
@@ -894,27 +1040,38 @@ let seatComparison=null
 let drivingFocus=null
 let adjustmentInterrupted=false
 let seatPending=false
-const temporarySeats=new Map()
+let updateStoredSeat=null
+const temporarySeats=new WeakMap()
 function showSeatSaveStatus(message=''){
   const retry=get('seatRetry')
   if(!retry)return
-  const temporary=temporarySeats.has(car.id)
-  text('seatStorage',message||(temporary?'浏览器未能保存坐姿。本次游戏换车后仍会保留，刷新页面会丢失。':''))
+  const temporary=temporarySeats.has(car)
+  const canRetry=temporary&&identifiableCar(car)
+  const conflict=vehicleDrafts.seat.get(car)?.conflict
+  if(conflict)message='本机坐姿已变化。当前坐姿仅在本页暂存，可载入本机坐姿或确认覆盖。'
+  if(!message&&temporary)message=canRetry?'浏览器未能保存坐姿。本次游戏换车后仍会保留，刷新页面会丢失。':'无法唯一识别车型，坐姿仅在本页暂存。'
+  text('seatStorage',message)
   text('seatDone',temporary?'仅本次使用':'完成')
   const done=get('seatDone')
   retry.setAttribute('aria-describedby','seatStorage')
   done.setAttribute('aria-describedby','seatStorage')
-  if(!temporary&&document.activeElement===retry)done.focus({preventScroll:true})
-  retry.hidden=!temporary
+  if(document.activeElement===retry&&(!canRetry||conflict&&retry.dataset.conflict!==conflict)){
+    if(pausePadFocus?.field===retry)clearPausePadFocus()
+    restoreMenuField(canRetry?get('lift'):done)
+  }
+  retry.hidden=!canRetry
+  retry.dataset.conflict=conflict??''
+  retry.textContent=conflict?'用当前坐姿覆盖本机':'重试保存'
 }
-function commitSeat(){
+function commitSeat(overwrite=false){
   if(!seatPending)return
-  const retry=temporarySeats.has(car.id)
-  const saved=saveVehiclePreference('seat',car,seat)
-  if(saved)temporarySeats.delete(car.id)
-  else temporarySeats.set(car.id,{...seat})
+  const retry=temporarySeats.has(car)
+  const saved=saveVehiclePreference('seat',car,seat,overwrite===true)
+  if(saved)temporarySeats.delete(car)
+  else temporarySeats.set(car,{...seat})
   seatPending=false
   showSeatSaveStatus(saved&&retry?'已保存这辆车的坐姿。':'')
+  updateStoredSeat?.()
 }
 const seatAxes=[
   {axis:'lift',label:'座椅高度',min:-4,max:9,step:1,unit:'cm',less:'降低',more:'升高'},
@@ -931,9 +1088,21 @@ function seatDescription({unit,less,more},value){
 }
 function describeSeat(button){
   const changes=seatAxes.filter(({axis})=>seat[axis]).map(field=>field.label+seatDescription(field,seat[field.axis]))
-  const summary=(changes.length?changes.join('，'):'当前使用默认坐姿')+(temporarySeats.has(car.id)?'。仅本次游戏有效。':'')
+  const summary=(changes.length?changes.join('，'):'当前使用默认坐姿')+(temporarySeats.has(car)?'。'+seatDraftNotice():'')
   button.title=summary
   button.setAttribute('aria-description',summary)
+}
+function seatDraftNotice(){
+  if(!temporarySeats.has(car))return ''
+  if(!identifiableCar(car))return '无法唯一识别车型，坐姿仅本页暂存。'
+  return vehicleDrafts.seat.get(car)?.conflict?'本机坐姿已变化，本页坐姿仅暂存。可在暂停菜单调整坐姿时选择载入或覆盖。':'坐姿仅本页暂存。可在暂停菜单调整坐姿时重试保存。'
+}
+function updateGarageSeat(){
+  const status=get('garageSeatStatus')
+  if(!status)return
+  const message=seatDraftNotice()
+  status.hidden=!message
+  status.textContent=message
 }
 const signalLabels={nextSlow:'前方慢行区　准备减速',slow80:'慢行区　限速 80 km/h',doubleYellow:'双黄旗　减速，准备停车',yellow:'黄旗　减速，禁止超车',green:'绿旗　赛道恢复畅通',blue:'蓝旗　留意接近的快车',chequered:'方格旗　冲线'}
 function displaySignal(signal){
@@ -961,11 +1130,22 @@ const legacyCarKeys=[
   'Toyota|GR Yaris Rally1','Subaru|Impreza WRC','Audi|Quattro S1','Lancia|Delta Integrale','BMW|M3 Competition','Audi|RS 6 Avant','Cadillac|CT5-V Blackwing','Xiaomi|SU7 Ultra','Porsche|Taycan Turbo GT','Tesla|Model S Plaid',
   'NIO|EP9','Hyundai|IONIQ 5 N','Lamborghini|Urus','Porsche|Cayenne Turbo GT','Range Rover|Sport SV','Honda|Civic Type R','Volkswagen|Golf GTI','MINI|Cooper S','Honda|Fit','Toyota|Corolla','Porsche|911 GT3 Touring','Porsche|911 GT3 PDK'
 ]
-const carKeys=new Map(),carsByIdentity=new Map()
+const legacyCarIds=new Map(legacyCarKeys.map((key,index)=>[key,index]))
+const garageBrandNames={
+  'Red Bull':'红牛',Ferrari:'法拉利',McLaren:'迈凯伦','Mercedes-AMG':'梅赛德斯奔驰AMG',Lotus:'路特斯',Porsche:'保时捷',Toyota:'丰田',Peugeot:'标致',
+  Audi:'奥迪',Mazda:'马自达',Ford:'福特',BMW:'宝马',Lamborghini:'兰博基尼',Nissan:'日产',Chevrolet:'雪佛兰','Aston Martin':'阿斯顿马丁',
+  Koenigsegg:'科尼赛克',Bugatti:'布加迪',Pagani:'帕加尼',Rimac:'里马克',Honda:'本田',Subaru:'斯巴鲁',Lancia:'蓝旗亚',Cadillac:'凯迪拉克',
+  Xiaomi:'小米',Tesla:'特斯拉',NIO:'蔚来',Hyundai:'现代','Range Rover':'路虎揽胜',Volkswagen:'大众',MINI:'迷你'
+}
+const carKeys=new Map(),carsByIdentity=new Map(),modelCounts=new Map()
 const modelKey=vehicle=>`${vehicle.brand}|${vehicle.name}`
 for(const vehicle of cars){
   const model=modelKey(vehicle)
-  const duplicate=cars.some(other=>other!==vehicle&&modelKey(other)===model)
+  modelCounts.set(model,(modelCounts.get(model)??0)+1)
+}
+for(const vehicle of cars){
+  const model=modelKey(vehicle)
+  const duplicate=modelCounts.get(model)>1
   const key=duplicate?[model,vehicle.type,vehicle.drive,vehicle.hp,vehicle.mass,vehicle.cyl,vehicle.rpm].join('|'):model
   carKeys.set(vehicle,key)
   carsByIdentity.set(key,carsByIdentity.has(key)?null:vehicle)
@@ -977,16 +1157,58 @@ function resolveSavedCar(value){
 function identifiableCar(item){
   return resolveSavedCar(carIdentity(item))===item
 }
-function readVehiclePreference(field,item,fallback){
-  if(!identifiableCar(item))return fallback
+const lastVehiclePreferences={seat:new WeakMap(),color:new WeakMap()}
+function readVehiclePreference(field,item,fallback,unavailable){
+  if(!identifiableCar(item))return unavailable===undefined?fallback:unavailable
   const identity=carIdentity(item)
-  const stored=read(`${field}.${identity}`,null,fallback)
-  if(stored!==null)return stored
-  const legacyId=legacyCarKeys.indexOf(identity)
-  return legacyId<0?fallback:read(`${field}.${legacyId}`,fallback)
+  let stored=read(`${field}.${identity}`,null,unavailableCarPreference)
+  const legacyId=legacyCarIds.get(identity)
+  if(stored===null&&legacyId!==undefined)stored=read(`${field}.${legacyId}`,null,unavailableCarPreference)
+  const cache=lastVehiclePreferences[field]
+  if(stored===unavailableCarPreference)return unavailable===undefined?cache.get(item)??fallback:unavailable
+  cache.set(item,stored??fallback)
+  return stored??fallback
 }
-function saveVehiclePreference(field,item,value){
-  return identifiableCar(item)&&save(`${field}.${carIdentity(item)}`,value)
+const vehicleDrafts={seat:new WeakMap(),color:new WeakMap()}
+function preferenceSnapshot(field,item,value){
+  if(value===null)return null
+  if(field==='seat')return JSON.stringify(seatPosition(value))
+  return typeof value==='string'&&paintPalette(item).has(value.toLowerCase())?value.toLowerCase():item.color.toLowerCase()
+}
+function saveVehiclePreference(field,item,value,overwrite=false){
+  if(!identifiableCar(item))return false
+  const drafts=vehicleDrafts[field]
+  const fallback=field==='seat'?{}:item.color
+  const latest=preferenceSnapshot(field,item,readVehiclePreference(field,item,fallback,null))
+  const draft=drafts.get(item)??{baseline:latest??preferenceSnapshot(field,item,lastVehiclePreferences[field].get(item)??null),conflict:null}
+  drafts.set(item,draft)
+  if(latest===null){
+    draft.conflict=null
+    return false
+  }
+  if(latest===preferenceSnapshot(field,item,value)){
+    drafts.delete(item)
+    return true
+  }
+  if(latest!==draft.baseline&&(!overwrite||draft.conflict!==latest)){
+    draft.conflict=latest
+    return false
+  }
+  draft.conflict=null
+  if(!save(`${field}.${carIdentity(item)}`,value))return false
+  drafts.delete(item)
+  lastVehiclePreferences[field].set(item,field==='seat'?{...value}:value)
+  return true
+}
+function reconcileVehicleDraft(field,item,pending){
+  const draft=vehicleDrafts[field].get(item)
+  const stored=readVehiclePreference(field,item,field==='seat'?{}:item.color,null)
+  const latest=preferenceSnapshot(field,item,stored)
+  if(latest!==null&&latest===preferenceSnapshot(field,item,pending.get(item))){
+    pending.delete(item)
+    vehicleDrafts[field].delete(item)
+  }else if(draft)draft.conflict=latest===draft.baseline?null:latest
+  return latest
 }
 function normalizeDrivenCar(value){
   if(typeof value==='string'&&value.trim())return value
@@ -996,9 +1218,16 @@ function normalizeDrivenCar(value){
 const unavailableCarPreference=Symbol('unavailable car preference')
 const savedCarPreference=read('car',null,unavailableCarPreference)
 const restoredCar=resolveSavedCar(savedCarPreference)
-let carPreferenceUnavailable=savedCarPreference===unavailableCarPreference
-let carPreferenceUnresolved=!carPreferenceUnavailable&&savedCarPreference!==null&&!restoredCar
-let renderer,car=restoredCar||resolveSavedCar(33)||cars[0],track=restoredTrack||tracks[3],unsavedCarSelection=false,unsavedTrackSelection=false
+function selectionStatus(preference){
+  if(preference===unavailableCarPreference)return 'unavailable'
+  if(preference!==null&&!resolveSavedCar(preference))return 'unresolved'
+  return 'ready'
+}
+let carPreferenceStatus=selectionStatus(savedCarPreference)
+let changedCarPreference=null
+let pendingCarBaseline=null
+let lastCarPreference=savedCarPreference
+let renderer,car=restoredCar||resolveSavedCar(33)||cars[0],track=restoredTrack||tracks[3],unsavedTrackSelection=false
 const orbitPointers=new Map()
 let photoPreviewHeld=false,photoPreviewTimer=null
 let photoToolbarFocus=null
@@ -1072,22 +1301,34 @@ function updateRaceBest(seconds){
   return improved&&!unavailable
 }
 const garagePositions=new WeakMap(),temporaryPaint=new WeakMap()
-function carPaint(item){
+function paintPalette(item){
   const factory=item.color.toLowerCase()
   const palette=new Map([[factory,'原厂'],['#1646e5','蓝色'],['#ffc127','金黄'],item===resolveSavedCar(33)?['#e51322','红色']:['#e9edf2','银白'],['#414854','灰色'],['#161821','黑色']])
   palette.set(factory,'原厂')
-  const saved=temporaryPaint.get(item)??readVehiclePreference('color',item,factory)
+  return palette
+}
+function carPaint(item,retainOnFailure=false){
+  const factory=item.color.toLowerCase(),palette=paintPalette(item)
+  const stored=temporaryPaint.get(item)??readVehiclePreference('color',item,factory,null)
+  if(stored===null&&retainOnFailure)return null
+  const saved=stored??lastVehiclePreferences.color.get(item)??factory
   const color=typeof saved==='string'&&palette.has(saved.toLowerCase())?saved.toLowerCase():factory
-  return {palette,color,name:palette.get(color),custom:color!==factory}
+  return {palette,color,name:palette.get(color),custom:color!==factory,unreadable:stored===null&&identifiableCar(item)}
 }
 function updatePaintLabel(retrying=false){
   const selected=get('swatches').querySelector('[aria-pressed="true"]')
   const status=temporaryPaint.has(car)?' · 本页暂存':''
+  const canRetry=!!status&&identifiableCar(car)
+  const conflict=vehicleDrafts.color.get(car)?.conflict
   get('swatches').setAttribute('aria-label',`车漆，当前${selected.dataset.name}${status}，方向键换色，Home 恢复原厂`)
   const pending=get('paintPending')
   if(pending){
     pending.hidden=!status&&!retrying
-    text('paintPending',status?retrying?'重试失败，车漆仍仅本页暂存':'车漆仅本页暂存，再选可重试保存':retrying?'已保存当前车漆。':'')
+    let notice=retrying?'已保存当前车漆。':''
+    if(status)notice='无法唯一识别车型，车漆仅在本页暂存。'
+    if(canRetry)notice=retrying?'重试失败，车漆仍仅本页暂存':'车漆仅本页暂存，再选可重试保存'
+    if(conflict)notice=`本机车漆已改为 ${conflict}，本页暂存未覆盖它。进入车辆细看可选择覆盖或载入。`
+    text('paintPending',notice)
     for(const swatch of get('swatches').children){
       if(swatch===selected&&!pending.hidden)swatch.setAttribute('aria-describedby',pending.id)
       else swatch.removeAttribute('aria-describedby')
@@ -1098,11 +1339,19 @@ function updatePaintLabel(retrying=false){
     const retry=get('retryPaint')
     button.textContent=`车漆 · ${selected.dataset.name}${status}`
     button.title=`${selected.title}${status}，按 P 换色，Shift + P 上一色`
-    if(status)get('leave').setAttribute('aria-description','车漆仍在本页暂存，刷新或关闭页面会丢失。可先重试保存车漆。')
+    if(status)get('leave').setAttribute('aria-description',conflict?'本机车漆已变化，可选择载入或覆盖。本页暂存将在刷新或关闭页面后丢失。':canRetry?'车漆仍在本页暂存，刷新或关闭页面会丢失。可先重试保存车漆。':'无法唯一识别车型，刷新或关闭页面会丢失车漆。')
     else get('leave').removeAttribute('aria-description')
-    if(!status&&document.activeElement===retry)button.focus({preventScroll:true})
-    retry.hidden=!status
-    text('retryPaint',status&&retrying?'车漆未保存，再次重试':'重试保存车漆')
+    if(document.activeElement===retry&&(!canRetry||conflict&&retry.dataset.conflict!==conflict))button.focus({preventScroll:true})
+    retry.hidden=!canRetry
+    retry.dataset.conflict=conflict??''
+    text('retryPaint',conflict?`用${selected.dataset.name}覆盖本机${paintPalette(car).get(conflict)}`:status&&retrying?'车漆未保存，再次重试':'重试保存车漆')
+    const load=get('loadPaint')
+    if(load){
+      if(document.activeElement===load&&(!conflict||load.dataset.conflict!==conflict))button.focus({preventScroll:true})
+      load.dataset.conflict=conflict??''
+      load.hidden=!conflict
+      if(conflict)load.textContent=`载入本机车漆 · ${paintPalette(car).get(conflict)}`
+    }
     if(inspecting&&document.activeElement===button)button.scrollIntoView({block:'nearest',inline:'nearest'})
   }
   nextOrbitHint=0
@@ -1112,33 +1361,122 @@ function cyclePaint(step){
   const active=colors.findIndex(button=>button.getAttribute('aria-pressed')==='true')
   colors[wrap(active+step,colors.length)].click()
 }
-function updateCarSelection(persist){
+function markPaint(swatches,button){
+  for(const other of swatches.children){
+    other.setAttribute('aria-pressed',other===button)
+    other.tabIndex=other===button?0:-1
+  }
+  if(swatches.contains(document.activeElement))button.focus({preventScroll:true})
+}
+function syncGaragePreference(field){
+  if(!rig||sim||loading||graphicsLost)return
+  if(field==='seat'&&!temporarySeats.has(car)&&!seatPending){
+    const position=readVehiclePreference('seat',car,{},null)
+    if(position!==null)seat=seatPosition(position)
+  }
+  if(field!=='color'||temporaryPaint.has(car))return
+  const paint=carPaint(car,true)
+  if(paint)applyGaragePaint(paint.color)
+}
+function applyGaragePaint(color){
+  const swatches=get('swatches')
+  const button=Array.from(swatches.children).find(option=>option.dataset.color===color)
+  if(!button||button.getAttribute('aria-pressed')==='true')return
+  markPaint(swatches,button)
+  rig.paint(color)
+  updatePaintLabel()
+  dirty=true
+}
+function preferenceChanged(key,field,item){
+  if(key===null)return true
+  const identity=carIdentity(item)
+  if(key.endsWith(`.${field}.${identity}`))return true
+  const index=legacyCarIds.get(identity)
+  return index!==undefined&&key.endsWith(`.${field}.${index}`)
+}
+function refreshVehiclePreferences(key){
+  for(const field of ['seat','color']){
+    if(key!==null&&!key.includes(`.${field}.`))continue
+    const pending=field==='seat'?temporarySeats:temporaryPaint
+    for(const item of cars){
+      if(!pending.has(item)||!preferenceChanged(key,field,item))continue
+      reconcileVehicleDraft(field,item,pending)
+      if(field==='seat')garagePicker?.updateSeat?.(item)
+      if(item!==car)continue
+      if(field==='color')updatePaintLabel()
+      else if(adjusting)showSeatSaveStatus(pending.has(item)?'':'本机已保存相同的坐姿。')
+      else if(sim&&get('seat'))describeSeat(get('seat'))
+      else updateGarageSeat()
+    }
+    if(!preferenceChanged(key,field,car))continue
+    syncGaragePreference(field)
+    if(field==='seat')updateStoredSeat?.()
+  }
+}
+window.addEventListener('storage',event=>refreshVehiclePreferences(event.key))
+window.addEventListener('pageshow',event=>{
+  if(!event.persisted||!rig)return
+  refreshVehiclePreferences(null)
+  const selection=read('car',null,unavailableCarPreference)
+  if(selection!==lastCarPreference)receiveCarSelection(selection)
+})
+function seatPosition(position){
+  return Object.fromEntries(seatAxes.map(field=>[field.axis,seatValue(position?.[field.axis],field)]))
+}
+function updateCarSelection(persist,baseline=undefined){
   if(persist){
     const key=carIdentity(car)
-    carPreferenceUnresolved=!identifiableCar(car)
-    unsavedCarSelection=!carPreferenceUnresolved&&!save('car',key)
-    carPreferenceUnavailable=false
+    const previous=baseline===undefined?read('car',null,unavailableCarPreference):baseline
+    carPreferenceStatus=!identifiableCar(car)?'unresolved':save('car',key)?'ready':'pending'
+    pendingCarBaseline=carPreferenceStatus==='pending'?previous:null
+    lastCarPreference=carPreferenceStatus==='ready'?key:previous
+    changedCarPreference=null
   }
   const number=cars.indexOf(car)+1
   text('carCount',`${String(number).padStart(2,'0')} / ${cars.length}`)
   const notice=carPreferenceNotice()
   get('pickCar').title=notice
   get('pickCar').setAttribute('aria-label',`选择车辆，当前 ${car.brand} ${car.name}，第 ${number} 辆，共 ${cars.length} 辆${notice?'，'+notice:''}`)
+  garagePicker?.updateStoredCar?.(notice)
 }
+function receiveCarSelection(preference){
+  if(preference===unavailableCarPreference)return
+  lastCarPreference=preference
+  const stored=resolveSavedCar(preference)
+  if(carPreferenceStatus==='pending'&&stored!==car&&preference===pendingCarBaseline)return
+  carPreferenceStatus=selectionStatus(preference)
+  if(carPreferenceStatus==='ready'&&stored!==car)carPreferenceStatus=stored?'changed':'cleared'
+  pendingCarBaseline=null
+  changedCarPreference=stored
+  updateCarSelection(false)
+}
+window.addEventListener('storage',event=>{
+  if(event.key!==null&&!event.key.endsWith('.car'))return
+  const selection=read('car',null,unavailableCarPreference)
+  if(selection!==lastCarPreference)receiveCarSelection(selection)
+})
 function carPreferenceNotice(){
-  if(carPreferenceUnresolved)return '本机存档无法匹配唯一车型，已保留原存档。选择车辆可更新存档。'
-  if(carPreferenceUnavailable)return '无法读取本机选车存档，暂用默认车辆。再次打开选车可重读，选定车辆会更新存档。'
-  if(unsavedCarSelection)return '当前车辆仅在本页生效，再次打开选车可重试保存。'
+  if(carPreferenceStatus==='unresolved')return '本机存档无法匹配唯一车型，已保留原存档。选择车辆可更新存档。'
+  if(carPreferenceStatus==='cleared')return '其他页面已清除选车存档。本页仍使用当前车辆，选定车辆可保存。'
+  if(carPreferenceStatus==='changed'){
+    const number=cars.indexOf(changedCarPreference)+1
+    return `其他页面已选择 ${changedCarPreference.brand} ${changedCarPreference.name}，搜索 #${number} 可找到它。本页仍使用当前车辆，重新选定可更新存档。`
+  }
+  if(carPreferenceStatus==='unavailable')return '无法读取本机选车存档，暂用默认车辆。再次打开选车可重读，选定车辆会更新存档。'
+  if(carPreferenceStatus==='pending')return '当前车辆仅在本页生效，再次打开选车可重试保存。'
   return ''
 }
 function retryCarPreference(){
-  if(unsavedCarSelection)return updateCarSelection(true)
-  if(!carPreferenceUnavailable)return
+  if(carPreferenceStatus!=='pending'&&carPreferenceStatus!=='unavailable')return
   const preference=read('car',null,unavailableCarPreference)
   if(preference===unavailableCarPreference)return
-  carPreferenceUnavailable=false
+  if(carPreferenceStatus==='pending'){
+    if(resolveSavedCar(preference)===car||preference!==pendingCarBaseline)return receiveCarSelection(preference)
+    return updateCarSelection(true,preference)
+  }
+  carPreferenceStatus=selectionStatus(preference)
+  lastCarPreference=preference
   const previous=resolveSavedCar(preference)
-  carPreferenceUnresolved=preference!==null&&!previous
   if(previous&&previous!==car)showCar(cars.indexOf(previous),Number.isInteger(preference))
   else updateCarSelection(!!previous&&Number.isInteger(preference))
 }
@@ -1150,8 +1488,9 @@ function showCar(index,persistPreference=true){
   if(rig&&!inspecting)garagePositions.set(car,{angle,elevation,zoom})
   if(rig)dispose(rig.root)
   car=cars[wrap(index,cars.length)]
-  const position=temporarySeats.get(car.id)??readVehiclePreference('seat',car,{})
-  seat=Object.fromEntries(seatAxes.map(field=>[field.axis,seatValue(position?.[field.axis],field)]))
+  const position=temporarySeats.get(car)??readVehiclePreference('seat',car,{})
+  seat=seatPosition(position)
+  updateGarageSeat()
   const {color,palette}=carPaint(car)
   const savedView=garagePositions.get(car)
   rig=vehicle(car,color);studio.add(rig.root)
@@ -1173,16 +1512,13 @@ function showCar(index,persistPreference=true){
   swatches.setAttribute('role','group')
   for(const [value,name] of palette){
     const button=document.createElement('button')
-    button.dataset.name=name;button.style.background=value;button.title=`${name}车漆 ${value}`
+    button.dataset.name=name;button.dataset.color=value;button.style.background=value;button.title=`${name}车漆 ${value}`
     button.setAttribute('aria-pressed',value===color)
     button.tabIndex=value===color?0:-1
     button.setAttribute('aria-label',button.title)
     button.onclick=()=>{
       if(sim||graphicsLost||loading||dialog.open)return
-      for(const other of swatches.children){
-        other.setAttribute('aria-pressed',other===button)
-        other.tabIndex=other===button?0:-1
-      }
+      markPaint(swatches,button)
       rig.paint(value)
       const retrying=temporaryPaint.get(car)===value
       if(saveVehiclePreference('color',car,value))temporaryPaint.delete(car)
@@ -1200,7 +1536,6 @@ function showCar(index,persistPreference=true){
     if(event.repeat)return
     if(step)cyclePaint(step)
     else (event.key==='Home'?swatches.firstElementChild:swatches.lastElementChild).click()
-    swatches.querySelector('[aria-pressed="true"]').focus({preventScroll:true})
   }
   updatePaintLabel()
   if(hadPaintFocus)swatches.querySelector('[aria-pressed="true"]').focus({preventScroll:true})
@@ -1420,10 +1755,18 @@ function garagePickerStatus(){
     garageHint.hidden=!message
   }
 }
-let unsavedDrives=null,lastDrivenHistory=null
+let unsavedDrives=null,lastDrivenHistory=null,driveWrite=null,drivenRevision=0
+const drivenHistoryKey='apex6.recentDrives'
 window.addEventListener('storage',event=>{
-  if(event.key!==null&&!event.key.endsWith('.recentDrives'))return
-  if(event.newValue===null)lastDrivenHistory=null
+  if(event.key!==null&&event.key!==drivenHistoryKey)return
+  try{if(event.storageArea&&event.storageArea!==localStorage)return}catch{return}
+  if(event.newValue===null){
+    lastDrivenHistory=null
+    unsavedDrives=null
+    drivenRevision++
+    driveWrite?.controller.abort()
+    driveWrite=null
+  }
   garagePicker?.reloadDrives()
 })
 function drivenHistory(){
@@ -1446,7 +1789,7 @@ function drivenHistory(){
   const circuits=ids('tracks',value=>tracks.find(item=>item.id===value)?.id)
   return {cars:vehicles,tracks:circuits,unavailable:saved===null}
 }
-function retryDrivenHistory(){
+function storeDrivenHistory(){
   const history=drivenHistory()
   if(unsavedDrives&&!history.unavailable){
     const merged={cars:history.cars,tracks:history.tracks}
@@ -1458,17 +1801,40 @@ function retryDrivenHistory(){
   }
   return history
 }
+async function writeDrivenHistory(signal){
+  try{
+    if(navigator.locks?.request)return await navigator.locks.request(drivenHistoryKey,{signal},()=>signal.aborted?null:storeDrivenHistory())
+  }catch{}
+  return signal.aborted?null:storeDrivenHistory()
+}
+function retryDrivenHistory(){
+  if(!unsavedDrives)return Promise.resolve(drivenHistory())
+  if(driveWrite){
+    const active=driveWrite
+    return active.promise.then(data=>unsavedDrives&&drivenRevision!==active.revision?retryDrivenHistory():data)
+  }
+  const request={controller:new AbortController(),revision:drivenRevision}
+  request.promise=writeDrivenHistory(request.controller.signal).finally(()=>{
+    if(driveWrite===request)driveWrite=null
+  })
+  driveWrite=request
+  return request.promise
+}
 function rememberDriven(vehicle,circuit){
   const recent=(values=[],id)=>[id,...values.filter(value=>value!==id)].slice(0,12)
+  const pickerAtRequest=garagePicker
+  drivenRevision++
   unsavedDrives={cars:recent(unsavedDrives?.cars,carIdentity(vehicle)),tracks:recent(unsavedDrives?.tracks,circuit.id)}
-  retryDrivenHistory()
+  retryDrivenHistory().then(()=>{
+    if(pickerAtRequest&&garagePicker===pickerAtRequest&&pickerAtRequest.list.isConnected)pickerAtRequest.reloadDrives()
+  })
 }
 function picker(isCar,fromPad=false,session={}){
   garagePicker?.dispose()
   if(isCar)retryCarPreference()
   const items=isCar?cars:tracks,selected=isCar?car:track,choose=isCar?showCar:showTrack
   const kind=isCar?'车辆':'赛道',unit=isCar?'辆':'条',key=isCar?'Car':'Track'
-  const fields=isCar?'品牌、型号、类别、驱动方式、动力、挡位、功率和质量':'中外文名称、代号、类型、原创或演绎、弯名、弯号如 T1、圈长'
+  const fields=isCar?'中英文品牌、型号、类别、驱动方式、动力、挡位、功率、质量、车漆和最近驾驶':'中外文名称、代号、类型、原创或演绎、弯名、弯号如 T1、圈长'
   get('pick'+key).focus({preventScroll:true})
   open('选择'+kind,`<div class="buttons">
     <input type="search" id="search" placeholder="${isCar?'品牌、型号、动力':'名称、代号、弯名'}或 #编号" aria-label="搜索${fields}或 #编号" aria-controls="list" aria-description="用上下方向键浏览结果，只有一项时按回车直接选择。">
@@ -1481,7 +1847,7 @@ function picker(isCar,fromPad=false,session={}){
     <button id="current${key}">定位当前${kind}</button><button id="clear${key}s">恢复全部</button><button id="retryDrives" aria-describedby="driveStatus" hidden></button><small id="driveStatus" role="status" hidden></small><button id="switchPicker">${isCar?'选赛道':'选车'}</button><small role="status" id="${key.toLowerCase()}Results"></small>
     </div><div class="list" id="list"></div>`)
   const search=get('search'),filter=get('filter'),list=get('list'),order=get(isCar?'carOrder':'trackOrder')
-  const examples=isCar?'可组合搜索，例如「后驱 ≥500PS <1500kg」「混动 7挡」或「自选车漆」。':'可组合搜索，例如「街道 <5km」或「≥3000米 T1」。'
+  const examples=isCar?'可组合搜索，例如「保时捷911」「最近驾驶 后驱」「上次驾驶」「≥500PS <1500kg」「混动 7挡」或「自选车漆」。':'可组合搜索，例如「街道 <5km」或「≥3000米 T1」。'
   search.title=examples
   search.setAttribute('aria-description',`${examples}用上下方向键浏览结果，只有一项时按回车直接选择。`)
   list.style.gridTemplateColumns='repeat(auto-fill,minmax(min(100%,max(17rem,48%)),1fr))'
@@ -1491,6 +1857,7 @@ function picker(isCar,fromPad=false,session={}){
   const detailLabels=new Map([['',`不限${detailName}`]])
   const driveNames={RWD:'后驱',FWD:'前驱',AWD:'四驱'}
   const driveLabel=drive=>driveNames[drive]?`${driveNames[drive]} ${drive}`:drive
+  const driveSearchTerms={RWD:'后轮驱动',FWD:'前轮驱动',AWD:'四轮驱动 全轮驱动'}
   const powerFilter=isCar?document.createElement('select'):null
   const powerLabels={'':'不限动力与换挡',燃油:'燃油',混动:'混动',纯电:'纯电',shift:'可手动换挡',fixed:'单速或无级变速'}
   if(isCar){
@@ -1514,7 +1881,46 @@ function picker(isCar,fromPad=false,session={}){
   for(const [value,label] of detailLabels)detailFilter.add(new Option(label,value))
   const current=get('current'+key),reset=get('clear'+key+'s'),results=get(key.toLowerCase()+'Results')
   const other=get('switchPicker'),close=get('close')
+  const storedCar=isCar?document.createElement('button'):null
+  function updateStoredCar(notice){
+    if(!storedCar)return
+    const focused=document.activeElement
+    const offset=list.contains(focused)?focused.getBoundingClientRect().top-dialog.querySelector('.bar').getBoundingClientRect().bottom:null
+    if(notice!==undefined){
+      clearPending()
+      const status=get('carPreferenceStatus')
+      status.hidden=!notice
+      status.textContent=notice
+    }
+    const selected=carPreferenceStatus==='changed'?changedCarPreference:null
+    if(document.activeElement===storedCar)current.focus({preventScroll:true})
+    storedCar.hidden=!selected
+    storedCar.textContent=selected?`定位本机选车 · ${selected.brand} ${selected.name}`:''
+    if(offset!==null)navigation.restore(focused,offset)
+  }
+  if(storedCar){
+    storedCar.id='storedCar'
+    storedCar.type='button'
+    storedCar.setAttribute('aria-controls','list')
+    storedCar.title='定位其他页面已选择的车辆，确认该车后才切换。'
+    storedCar.onclick=()=>{
+      if(carPreferenceStatus!=='changed')return
+      const target=entries.find(entry=>entry.item===changedCarPreference)
+      if(!target)return
+      if(!list.contains(target.button)){
+        rememberFilters()
+        search.value='#'+target.number
+        for(const field of [filter,detailFilter,powerFilter,lapFilter])field.value=''
+        fill()
+      }
+      navigation.restore(target.button,null)
+    }
+    current.after(storedCar)
+    updateStoredCar()
+  }
   const previewPaint=isCar?document.createElement('button'):null
+  const pendingPaint=isCar?document.createElement('button'):null
+  const retryPaintBatch=isCar?document.createElement('button'):null
   if(previewPaint){
     previewPaint.id='previewPaint'
     previewPaint.type='button'
@@ -1524,6 +1930,7 @@ function picker(isCar,fromPad=false,session={}){
       if(loading||graphicsLost||sim||!dialog.open)return
       lastField=previewPaint
       rememberPicker()
+      session[key].paintPreview={item:car,color:get('swatches').querySelector('[aria-pressed="true"]').dataset.color,visible:list.contains(activeEntry.button)}
       dialog.close()
       inspect(true,session)
       const button=get('viewerPaint')
@@ -1536,6 +1943,40 @@ function picker(isCar,fromPad=false,session={}){
       }
     }
     current.after(previewPaint)
+    pendingPaint.id='pendingPaint'
+    pendingPaint.type='button'
+    pendingPaint.setAttribute('aria-controls','list')
+    pendingPaint.title='查看所有仅在本页暂存车漆的车辆，可返回原筛选。'
+    retryPaintBatch.id='retryPaintBatch'
+    retryPaintBatch.type='button'
+    retryPaintBatch.setAttribute('aria-controls','list')
+    retryPaintBatch.title='只重试保存本机车漆未变化的车辆，冲突时保留本页暂存。'
+    retryPaintBatch.onclick=event=>{
+      if(event.detail>1||retryPaintBatch.hidden)return
+      let saved=0,conflicts=0,failed=0
+      for(const item of cars){
+        if(!temporaryPaint.has(item))continue
+        if(saveVehiclePreference('color',item,temporaryPaint.get(item))){
+          temporaryPaint.delete(item)
+          saved++
+        }else if(vehicleDrafts.color.get(item)?.conflict)conflicts++
+        else failed++
+      }
+      updatePaintLabel()
+      rememberPicker()
+      session[key].paintBatch={saved,conflicts,failed}
+      picker(true,false,session)
+    }
+    pendingPaint.onclick=()=>{
+      rememberFilters(false,true)
+      search.value='暂存车漆'
+      for(const field of [filter,detailFilter,powerFilter,lapFilter])field.value=''
+      remembered=null
+      fill()
+      navigation.restore(list.querySelector('[tabindex="0"]')??emptyTarget,null)
+    }
+    previewPaint.after(pendingPaint)
+    reset.after(retryPaintBatch)
   }
   const relax=document.createElement('button')
   relax.type='button'
@@ -1547,6 +1988,23 @@ function picker(isCar,fromPad=false,session={}){
   current.before(relax)
   reset.before(undo)
   const compareLaps=isCar?document.createElement('button'):null
+  const recentOnly=isCar?document.createElement('button'):null
+  if(recentOnly){
+    recentOnly.id='recentOnly'
+    recentOnly.type='button'
+    recentOnly.setAttribute('aria-controls','list')
+    recentOnly.title='只看符合当前筛选条件的近期驾驶车辆，可返回原筛选。'
+    recentOnly.onclick=()=>{
+      rememberFilters()
+      search.value=['最近驾驶',search.value.trim()].filter(Boolean).join(' ')
+      remembered=null
+      fill()
+      const target=list.querySelector('[tabindex="0"]')??emptyTarget
+      target.focus({preventScroll:true})
+      navigation.reveal(target)
+    }
+    undo.before(recentOnly)
+  }
   if(compareLaps){
     compareLaps.id='compareLaps'
     compareLaps.type='button'
@@ -1598,11 +2056,12 @@ function picker(isCar,fromPad=false,session={}){
   retryDrives.before(refreshLaps)
   refreshLaps.onclick=()=>{
     rememberPicker()
-    session[key].refresh=resultPosition()
+    session[key].refresh={...resultPosition(),paint:paintChanged||paintUnavailable,laps:lapsChanged||lapsUnavailable}
     session[key].lapContext=lapConditions()
     picker(isCar,false,session)
   }
-  let history=null,recentRanks=null
+  let history=null,recentRanks=null,driveQuery=false
+  const needsHistory=()=>order.value==='recent'||driveQuery
   const recentKey=isCar?carIdentity:item=>item.id
   function showDrives(data){
     history=data
@@ -1612,7 +2071,14 @@ function picker(isCar,fromPad=false,session={}){
     }
   }
   function driveNotice(retried=false){
-    const unreadable=history?.unavailable&&order.value==='recent'
+    if(retryDrives.hasAttribute('aria-busy'))return
+    if(driveWrite){
+      retryDrives.hidden=true
+      driveStatus.hidden=false
+      driveStatus.textContent='正在保存驾驶记录…'
+      return
+    }
+    const unreadable=history?.unavailable&&needsHistory()
     retryDrives.hidden=!unsavedDrives&&!unreadable
     driveStatus.hidden=retryDrives.hidden&&!retried
     if(driveStatus.hidden)return
@@ -1622,14 +2088,17 @@ function picker(isCar,fromPad=false,session={}){
     }else if(unreadable)driveStatus.textContent='无法读取本机驾驶记录，请允许浏览器访问存储后重试。'
     else driveStatus.textContent='已更新本机驾驶记录。'
   }
-  retryDrives.onclick=()=>{
-    showDrives(retryDrivenHistory())
-    fill()
-    driveNotice(true)
-    if(retryDrives.hidden)order.focus({preventScroll:true})
+  retryDrives.onclick=async()=>{
+    if(retryDrives.hasAttribute('aria-busy'))return
+    retryDrives.setAttribute('aria-busy','true')
+    driveStatus.textContent=unsavedDrives?'正在保存驾驶记录…':'正在重读驾驶记录…'
+    let data
+    try{data=await retryDrivenHistory()}
+    finally{retryDrives.removeAttribute('aria-busy')}
+    reloadDrives(data)
   }
   const pickerFields=[search,filter,detailFilter,powerFilter,order,lapFilter].filter(Boolean)
-  const pickerActions=[relax,current,previewPaint,resume,compareLaps,undo,reset,refreshLaps,retryDrives].filter(Boolean)
+  const pickerActions=[relax,current,previewPaint,pendingPaint,storedCar,resume,recentOnly,compareLaps,undo,reset,retryPaintBatch,refreshLaps,retryDrives].filter(Boolean)
   let remembered=null,lastField=null,returnToResult=false
   let resultOffset=null,locateConflicts=[],confirmLocate=false
   let previousFilters=session[key]?.previousFilters??null
@@ -1645,9 +2114,9 @@ function picker(isCar,fromPad=false,session={}){
     navigation.restore(target,list.contains(target)?snapshot.offset:null)
     return retained||!original?'':list.contains(target)?`原选项已不在结果中，已定位到第 ${Array.prototype.indexOf.call(list.children,target)+1} 项。`:'原选项已不在结果中。'
   }
-  function rememberFilters(temporary=false){
-    const prior=!undo.hidden&&(temporary||previousFilters?.temporary)?previousFilters:null
-    previousFilters={values:pickerFields.map(field=>field.value),...resultPosition(),prior,temporary}
+  function rememberFilters(temporary=false,pendingPaint=false){
+    const prior=!undo.hidden&&(temporary||pendingPaint||previousFilters?.temporary||previousFilters?.pendingPaint)?previousFilters:null
+    previousFilters={values:pickerFields.map(field=>field.value),...resultPosition(),prior,temporary,pendingPaint}
   }
   undo.onclick=()=>{
     const snapshot=previousFilters
@@ -1675,7 +2144,9 @@ function picker(isCar,fromPad=false,session={}){
     const anchor=lastField??remembered
     const offset=anchor?.isConnected?anchor.getBoundingClientRect().top-dialog.querySelector('.bar').getBoundingClientRect().bottom:null
     session[key]={query:search.value,category:filter.value,detail:detailFilter.value,power:powerFilter?.value,sort:order.value,lap:lapFilter.value,
-      position:entries.findIndex(entry=>entry.button===remembered),field:lastField?.id,offset,previousFilters}
+      position:entries.findIndex(entry=>entry.button===remembered),field:lastField?.id,offset,previousFilters,
+      recovery:lastField===relax?relax.textContent:null,
+      selection:lastField===search?[search.selectionStart,search.selectionEnd,search.selectionDirection]:null}
   }
   function switchPicker(usingPad=false){
     rememberPicker()
@@ -1702,12 +2173,20 @@ function picker(isCar,fromPad=false,session={}){
     const energy=powerStorage(item,track.id),box=transmission(item)
     const power=energy?.type==='EV'?'纯电':energy?.type==='ERS'?'混动':'燃油'
     const aspiration=({natural:'自然吸气',turbo:'涡轮增压',supercharged:'机械增压'})[box.aspiration]
+    const aspirationTerms=({natural:'自然吸气 自吸 NA Naturally aspirated',turbo:'涡轮增压 Turbo',supercharged:'机械增压 Supercharger Supercharged'})[box.aspiration]
     const variable=box.variator||box.gearbox==='cvt'
     const shiftable=!variable&&box.gears.length>1
     const gears=variable?'CVT':shiftable?`${box.gears.length} 挡`:'单速'
     const summary=[power,aspiration,gears].filter(Boolean).join(' · ')
-    const labels=[power,aspiration,gears,variable?'无级变速':shiftable?'手动换挡 手动挡 拨片':'单挡'].filter(Boolean)
+    const powerTerms=energy?.type==='EV'?'纯电 电动 纯电动':energy?.type==='ERS'?'混动 混合动力 油电混合':'燃油'
+    const labels=[powerTerms,aspirationTerms,gears,variable?'无级变速 CVT':shiftable?'手动换挡 手动挡 手动档 拨片换挡 拨片':'单挡 单速'].filter(Boolean)
     return {power,shiftable,summary,labels,energy:energy?.type,gearCount:variable?null:box.gears.length}
+  }
+  const pickerSeatMarks=new Map()
+  function updateSeat(item){
+    const mark=pickerSeatMarks.get(item)
+    if(!mark)return
+    mark.textContent=!temporarySeats.has(item)?'':vehicleDrafts.seat.get(item)?.conflict?' · 坐姿暂存，本机已变化':' · 坐姿暂存'
   }
   const entries=items.map((item,index)=>{
     const button=document.createElement('button'),active=item===selected
@@ -1718,7 +2197,8 @@ function picker(isCar,fromPad=false,session={}){
     const source=item.original?'原创':'演绎',category=type(item)
     const practice=isCar?null:trackPracticeInfo(item)
     const specs=isCar?carSpecs(item):null
-    const labels=isCar?[item.brand+item.name,category,item.drive,driveNames[item.drive]??'',...specs.labels]:[item.title,item.name,item.id,category,source,trackDistance(item),`${Math.round(item.length)} m`]
+    const labels=isCar?[item.brand+item.name,category,item.drive,driveNames[item.drive]??'',driveSearchTerms[item.drive]??'',...specs.labels]:[item.title,item.name,item.id,category,source,trackDistance(item),`${Math.round(item.length)} m`]
+    if(isCar&&garageBrandNames[item.brand])labels.push(garageBrandNames[item.brand]+item.name)
     const cornerNames=practice?.corners.map(corner=>({...corner,label:compact(corner.mark.name??''),turn:compact(`T${corner.mark.turn??''}`)}))
     let matchedCorner=null
     const prefix=`#${String(index+1).padStart(2,'0')} ${active?'当前 · ':''}`
@@ -1745,19 +2225,30 @@ function picker(isCar,fromPad=false,session={}){
       preview.style.maxWidth='100%';preview.style.alignSelf='center'
       drawMap(preview,item,active)
     }
-    let comparison=null,powerGap=0
+    let comparison=null,powerGap=0,paintUnreadable=false,paintColor=null,paintConflict=null,paintPending=false
     if(isCar){
-      const {name,color,custom}=carPaint(item)
+      const {name,color,custom,unreadable}=carPaint(item)
+      paintUnreadable=unreadable
+      paintColor=color
       const temporary=temporaryPaint.has(item)
+      paintPending=temporary
+      paintConflict=vehicleDrafts.color.get(item)?.conflict??null
       const paint=document.createElement('span')
       paint.style.cssText=`display:inline-block;width:.85em;height:.85em;border-radius:50%;box-shadow:inset 0 0 0 1px #0003,0 0 0 1px #fff6;margin-right:.45em;background:${color}`
-      paint.title=`${name}车漆 ${color}`
+      paint.title=`${name}车漆 ${color}${unreadable?'（暂时无法读取本机车漆）':''}`
       paint.setAttribute('role','img')
       paint.setAttribute('aria-label',paint.title)
       button.querySelector('b').prepend(paint)
-      if(custom||temporary)button.firstElementChild.append(` · ${name}${temporary?'（暂存）':''}`)
+      if(custom||temporary)button.firstElementChild.append(` · ${name}${paintConflict?'（暂存，本机为'+paintPalette(item).get(paintConflict)+'）':temporary?'（暂存）':''}`)
       labels.push(`${name}车漆`,color,custom?'自选车漆':'原厂车漆')
-      if(temporary)labels.push('暂存')
+      if(temporary)labels.push('暂存车漆')
+      if(paintConflict)labels.push('车漆冲突')
+      if(temporarySeats.has(item)){
+        const mark=document.createElement('span')
+        pickerSeatMarks.set(item,mark)
+        updateSeat(item)
+        button.firstElementChild.append(mark)
+      }
       powerGap=Math.abs(powerPerTon(item)-referencePower)
       comparison=document.createElement('small')
       comparison.style.fontVariantNumeric='tabular-nums'
@@ -1773,26 +2264,35 @@ function picker(isCar,fromPad=false,session={}){
     button.onclick=()=>{
       dialog.close()
       if(!active)choose(index)
-      else if(isCar&&(carPreferenceUnresolved||carPreferenceUnavailable||unsavedCarSelection))updateCarSelection(true)
+      else if(isCar&&carPreferenceStatus!=='ready')updateCarSelection(true)
       if(practice)pickedPractice=practice.suggestion??(active?lastPractice:null)
     }
-    return {button,item,category,lap,entryKey,unavailable,lapSource,pending,comparison,powerGap,practice,specs,cornerNames,matchedCorner,label:labels.map(compact).join(' '),number:index+1}
+    return {button,item,category,lap,entryKey,unavailable,paintUnreadable,paintColor,paintConflict,paintPending,lapSource,pending,comparison,powerGap,practice,specs,cornerNames,matchedCorner,label:labels.map(compact).join(' '),number:index+1}
   })
-  if(isCar&&carPreferenceNotice()){
+  if(isCar){
     const notice=document.createElement('small')
+    notice.id='carPreferenceStatus'
     notice.setAttribute('role','status')
     notice.textContent=carPreferenceNotice()
+    notice.hidden=!notice.textContent
     get('pickerPendingLaps').parentElement.after(notice)
   }
   if(entries.some(entry=>entry.pending))get('pickerPendingLaps').textContent=' · 暂存成绩参与比较，与已读取的本地成绩取较快值。刷新或关闭前，可在车库的「辅助与圈速暂存」中重试保存。'
-  if(entries.some(entry=>entry.unavailable)){
+  const paintUnavailable=entries.some(entry=>entry.paintUnreadable),lapsUnavailable=entries.some(entry=>entry.unavailable)
+  const refreshSubject=(paint,laps)=>paint?laps?'车漆和圈速纪录':'车漆':'圈速纪录'
+  if(paintUnavailable||lapsUnavailable){
     refreshLaps.hidden=false
-    refreshLaps.textContent='重读圈速纪录'
+    refreshLaps.textContent='重读'+refreshSubject(paintUnavailable,lapsUnavailable)
     lapNotice.hidden=false
-    lapNotice.textContent='本地纪录读取不完整，请允许浏览器访问存储后重试。'
+    lapNotice.textContent=paintUnavailable?'部分车漆无法读取，暂按上次读取的颜色或原厂色显示和筛选。请允许浏览器访问存储后重试。':'本地纪录读取不完整，请允许浏览器访问存储后重试。'
     if(entries.some(entry=>entry.unavailable&&entry.lap===null))lapFilter.add(new Option('读取失败','unavailable'))
   }
   const activeEntry=entries.find(entry=>entry.item===selected)
+  const pendingPaintCount=isCar?entries.filter(entry=>temporaryPaint.has(entry.item)).length:0
+  if(pendingPaint){
+    pendingPaint.textContent=`查看暂存车漆（${pendingPaintCount} 辆）`
+    retryPaintBatch.textContent=`重试保存暂存车漆（${pendingPaintCount} 辆）`
+  }
   const referenceLap=activeEntry.lap
   function gapLabel(seconds,reference){
     const gap=Math.abs(seconds-reference)
@@ -1828,7 +2328,7 @@ function picker(isCar,fromPad=false,session={}){
   }
   let emptyTarget=reset,recoveryField=null,composing=false,lastQuery='',hint=null
   current.parentElement.addEventListener('keydown',event=>{
-    if(list.childElementCount||event.target!==emptyTarget||event.key!=='ArrowUp'||event.defaultPrevented||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return
+    if(list.childElementCount||event.target!==emptyTarget||event.key!=='ArrowUp'||event.defaultPrevented||composing||event.isComposing||event.keyCode===229||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!activePicker())return
     event.preventDefault()
     if(event.repeat)return
     search.focus({preventScroll:true})
@@ -1858,7 +2358,23 @@ function picker(isCar,fromPad=false,session={}){
       return value===expected
     }
   }
-  function offerRecovery(queryEntries,matchesLap,matchesDetail){
+  function offerRecovery(queryEntries,matchesLap,matchesDetail,withoutHistory,lastDrivenOnly){
+    if(driveQuery){
+      const recovered=withoutHistory.filter(entry=>(!filter.value||entry.category===filter.value)&&matchesPower(entry)&&matchesDetail(entry,detailFilter.value)&&matchesLap(entry))
+      if(recovered.length){
+        const recentCount=lastDrivenOnly?recovered.filter(entry=>recentRanks.has(carIdentity(entry.item))).length:0
+        relax.textContent=recentCount?`改看最近驾驶（${recentCount} 辆）`:`取消驾驶记录限制（${recovered.length} 辆）`
+        emptyTarget=relax
+        relax.onclick=()=>{
+          rememberFilters()
+          search.value=[recentCount?'最近驾驶':'',withoutDriveTerms()].filter(Boolean).join(' ')
+          fill()
+          const target=list.querySelector('[tabindex="0"]')??emptyTarget
+          navigation.restore(target,null)
+        }
+        return
+      }
+    }
     const querySet=new Set(queryEntries)
     const conditions=[lapFilter,detailFilter,filter,search]
     const names=['纪录',detailName,'类别','关键词']
@@ -1875,7 +2391,6 @@ function picker(isCar,fromPad=false,session={}){
     if(!mask)return
     const affected=(field,index)=>mask&(1<<index)
     relax.textContent=`取消${names.filter(affected).join('、')}（${options.get(mask)} ${unit}）`
-    relax.hidden=false
     emptyTarget=relax
     relax.onclick=()=>{
       rememberFilters()
@@ -1885,6 +2400,8 @@ function picker(isCar,fromPad=false,session={}){
       target.focus({preventScroll:true})
     }
   }
+  const driveTerm=term=>isCar&&(term==='最近驾驶'||term==='上次驾驶')
+  const withoutDriveTerms=()=>search.value.trim().split(/\s+/).filter(word=>!driveTerm(compact(word))).join(' ')
   function fill(){
     const missingSort=order.selectedIndex<0
     if(missingSort)order.value=isCar&&recorded>=2?'best':'0'
@@ -1892,21 +2409,30 @@ function picker(isCar,fromPad=false,session={}){
     if(restoredRead)lapFilter.value=''
     recoveryField=null
     lastQuery=search.value
-    const query=search.value.normalize('NFKC').trim(),number=query.match(/^#\s*(\d+)$/)
-    const words=query.replace(/([<>≤≥=])\s+(?=\d)/g,'$1').replace(/(\d)\s+(?=(?:ps|马力|kg|千克|挡|档|km|公里|m|米)(?:\s|$))/gi,'$1').split(/\s+/)
+    const query=search.value.normalize('NFKC').trim(),number=isCar?null:query.match(/^#\s*(\d+)$/)
+    const words=query.replace(/([#<>≤≥=])\s+(?=\d)/g,'$1').replace(/(\d)\s+(?=(?:ps|马力|kg|千克|挡|档|km|公里|m|米)(?:\s|$))/gi,'$1').split(/\s+/)
     const terms=[],constraints=[]
+    driveQuery=false
+    let lastDrivenOnly=false
     for(const word of words){
       const condition=numericTerm(word),term=compact(word)
-      if(condition)constraints.push(condition)
+      if(isCar&&/^#[a-f\d]{6}$/i.test(word))constraints.push(entry=>entry.paintColor===word.toLowerCase())
+      else if(isCar&&/^#\d+$/.test(word))constraints.push(entry=>entry.number===Number(word.slice(1)))
+      else if(condition)constraints.push(condition)
+      else if(driveTerm(term)){
+        driveQuery=true
+        lastDrivenOnly||=term==='上次驾驶'
+      }
       else if(isCar&&(term==='ev'||term==='ers'))constraints.push(entry=>entry.specs.energy===term.toUpperCase())
       else if(term)terms.push(term)
     }
+    if(needsHistory()&&!recentRanks)showDrives(drivenHistory())
     const turnNumber=term=>!isCar&&/^t[1-9]\d*[a-z]?$/.test(term)
-    const queryEntries=entries.filter(entry=>{
+    const withoutHistory=entries.filter(entry=>{
       entry.named=null
       if(number)return entry.number===Number(number[1])
       if(!query)return true
-      if(!terms.length&&!constraints.length||!constraints.every(condition=>condition(entry)))return false
+      if(!driveQuery&&!terms.length&&!constraints.length||!constraints.every(condition=>condition(entry)))return false
       const missing=[]
       for(const term of terms){
         if(codes?.has(term)){
@@ -1917,6 +2443,7 @@ function picker(isCar,fromPad=false,session={}){
       entry.named=entry.cornerNames?.filter(candidate=>missing.every(term=>turnNumber(term)?candidate.turn===term:candidate.label.includes(term)))
       return !!entry.named?.length
     })
+    const queryEntries=driveQuery?withoutHistory.filter(entry=>lastDrivenOnly?recentRanks.get(carIdentity(entry.item))===0:recentRanks.has(carIdentity(entry.item))):withoutHistory
     const candidates=queryEntries.filter(entry=>!filter.value||entry.category===filter.value)
     const matchesLap=entry=>{
       if(!lapFilter.value)return true
@@ -1930,7 +2457,8 @@ function picker(isCar,fromPad=false,session={}){
     }
     const missingQuery=!queryEntries.includes(activeEntry)
     locateConflicts=[]
-    if(missingQuery)locateConflicts.push([search,'关键词'])
+    if(missingQuery&&driveQuery&&withoutHistory.includes(activeEntry))locateConflicts.push([search,'驾驶记录',withoutDriveTerms()])
+    else if(missingQuery)locateConflicts.push([search,'关键词'])
     if(filter.value&&activeEntry.category!==filter.value)locateConflicts.push([filter,'类别'])
     if(!matchesDetail(activeEntry,detailFilter.value,missingQuery))locateConflicts.push([detailFilter,detailName])
     if(!matchesPower(activeEntry))locateConflicts.push([powerFilter,'动力或换挡'])
@@ -1963,15 +2491,15 @@ function picker(isCar,fromPad=false,session={}){
       compareLaps.textContent=`${withLap>=2?'对比最佳圈速':'只看有纪录'}（${withLap} 辆）`
       compareLaps.onclick=()=>showRecorded(withLap)
     }
-    if(order.value==='recent'&&!recentRanks)showDrives(drivenHistory())
     driveNotice()
     if(!isCar)for(const entry of matches){
       const corners=entry.named??entry.practice.corners
       entry.matchingCorners=corners.filter(corner=>corner[detailFilter.value||'all'])
     }
     emptyTarget=reset
-    relax.hidden=true
-    if(!matches.length)offerRecovery(queryEntries,matchesLap,matchesDetail)
+    if(!matches.length)offerRecovery(queryEntries,matchesLap,matchesDetail,withoutHistory,lastDrivenOnly)
+    relax.hidden=emptyTarget!==relax
+    if(relax.hidden)relax.onclick=null
     if(!isCar)order.querySelector('[value="corners"]').textContent=({left:'可练左弯多优先',right:'可练右弯多优先',timed:'计时弯段多优先'})[detailFilter.value]||'可练弯道多优先'
     if(lapOrder())matches.sort((first,second)=>(first.lap??Infinity)-(second.lap??Infinity)||first.number-second.number)
     else if(order.value==='recent'){
@@ -1992,7 +2520,7 @@ function picker(isCar,fromPad=false,session={}){
       entry.button.tabIndex=entry===target?0:-1
       if(entry.comparison){
         const compareTime=(leader||againstCurrent)&&entry.lap!==null
-        const lastDrive=order.value==='recent'?recentRanks.get(recentKey(entry.item)):undefined
+        const lastDrive=order.value==='recent'||driveQuery&&order.value==='0'?recentRanks.get(recentKey(entry.item)):undefined
         entry.comparison.hidden=lastDrive===undefined&&!compareTime&&!carComparisons.includes(order.value)
         if(lastDrive!==undefined){
           entry.comparison.textContent=lastDrive===0?'上次驾驶':'最近驾驶 · 第 '+(lastDrive+1)+' 辆'
@@ -2039,18 +2567,26 @@ function picker(isCar,fromPad=false,session={}){
       }
       return entry.button
     }))
+    const missingDrives=isCar&&needsHistory()?history.cars.length-recentRanks.size:0
     if(matches.length){
       results.textContent=`显示 ${matches.length} / ${items.length} ${unit}`
       if(order.value==='recent'){
         const recentMatches=matches.filter(entry=>recentRanks.has(recentKey(entry.item))).length
-        const missing=isCar?history.cars.length-recentRanks.size:0
+        if(recentOnly){
+          recentOnly.hidden=driveQuery||!recentMatches||recentMatches===matches.length
+          recentOnly.textContent=`只看最近驾驶（${recentMatches} 辆）`
+        }
         if(recentMatches)results.textContent+=` · 前 ${recentMatches} 项按最近实际起步排序`
         else if(history.unavailable)results.textContent+=' · 暂按编号显示'
         else if(recentRanks.size)results.textContent+=' · 当前条件下没有近期驾驶记录，按编号显示'
-        else results.textContent+=missing?' · 暂按编号显示':' · 起步后会记录最近驾驶，暂按编号显示'
-        if(missing)results.textContent+=` · ${missing} 辆暂时无法匹配，已保留记录`
+        else results.textContent+=missingDrives?' · 暂按编号显示':' · 起步后会记录最近驾驶，暂按编号显示'
       }
     }
+    else if(isCar&&query==='暂存车漆'&&!pendingPaintCount)results.textContent='当前没有仅在本页暂存车漆的车辆。'
+    else if(driveQuery&&history.unavailable&&!recentRanks.size)results.textContent='暂时无法读取驾驶记录，请重试。'
+    else if(driveQuery&&!history.cars.length)results.textContent='本机还没有驾驶记录，实际起步后即可按最近驾驶筛选。'
+    else if(lastDrivenOnly&&!recentRanks.has(history.cars[0])&&recentRanks.size)results.textContent='上次驾驶的车型暂时无法匹配，已保留记录。搜索「最近驾驶」可查看其他记录。'
+    else if(driveQuery&&!recentRanks.size)results.textContent='近期驾驶的车型暂时无法匹配，已保留记录。'
     else if(!candidates.length)results.textContent=`没有匹配的${kind}，请更换关键词或调整类别。${query?examples:''}`
     else if(powerFilter?.value)results.textContent=`没有同时符合「${powerLabels[powerFilter.value]}」和其他条件的车辆。`
     else{
@@ -2058,6 +2594,13 @@ function picker(isCar,fromPad=false,session={}){
       if(available.length)suggestions.push(`不限纪录可显示 ${available.length} ${unit}`)
       if(unrestricted)suggestions.push(`不限${detailName}可显示 ${unrestricted} ${unit}`)
       results.textContent=suggestions.length?suggestions.join('，或改为')+'。':`同时取消${detailName}和纪录筛选可显示 ${candidates.length} ${unit}。`
+    }
+    if(missingDrives&&!lastDrivenOnly&&(matches.length||recentRanks.size))results.textContent+=` · ${missingDrives} 辆暂时无法匹配，已保留记录`
+    if(recentOnly&&(!matches.length||order.value!=='recent'))recentOnly.hidden=true
+    if(pendingPaint){
+      const retry=query==='暂存车漆'&&!filter.value&&!detailFilter.value&&!powerFilter.value&&!lapFilter.value
+      pendingPaint.hidden=!pendingPaintCount||retry
+      retryPaintBatch.hidden=!pendingPaintCount||!retry
     }
     if(leader){
       const fastest=tied>1?`${tied} 辆并列最快`:`最快 ${leader.item.brand} ${leader.item.name}`
@@ -2097,9 +2640,9 @@ function picker(isCar,fromPad=false,session={}){
     reset.hidden=!search.value&&!filter.value&&!detailFilter.value&&!powerFilter?.value&&!lapFilter.value&&order.value==='0'
     const sameFilters=previousFilters&&pickerFields.every((field,index)=>field.value===previousFilters.values[index])
     const sameTarget=previousFilters&&entries[previousFilters.position]?.button===target?.button
-    undo.hidden=!previousFilters||sameFilters&&(!previousFilters.temporary||sameTarget&&!previousFilters.prior)
-    undo.textContent=previousFilters?.temporary?'返回原筛选（退出圈速对比）':previousFilters?.prior?.temporary?'返回圈速对比':'返回原筛选'
-    if(!matches.length&&previousFilters?.temporary&&!undo.hidden)emptyTarget=undo
+    undo.hidden=!previousFilters||sameFilters&&(!previousFilters.temporary&&!previousFilters.pendingPaint||sameTarget&&!previousFilters.prior)
+    undo.textContent=previousFilters?.prior?.pendingPaint?'返回暂存车漆':previousFilters?.prior?.temporary?'返回圈速对比':previousFilters?.temporary?'返回原筛选（退出圈速对比）':'返回原筛选'
+    if(!matches.length&&(previousFilters?.temporary||previousFilters?.pendingPaint)&&!undo.hidden)emptyTarget=undo
     if(resume)resume.hidden=query===lastPractice.query&&detailFilter.value===lastPractice.detail
     if(!dialog.contains(document.activeElement)||document.activeElement===search)dialog.scrollTop=0
     if(hint)status(hasDrivingPad())
@@ -2136,19 +2679,21 @@ function picker(isCar,fromPad=false,session={}){
         return
       }
       rememberFilters()
-      for(const [field] of locateConflicts)field.value=''
+      for(const [field,,replacement=''] of locateConflicts)field.value=replacement
       fill()
     }
     activeEntry.button.focus({preventScroll:true})
     navigation.reveal(activeEntry.button)
   }
+  const activePicker=()=>garagePicker?.list===list&&dialog.open&&list.isConnected
   search.oncompositionstart=()=>{composing=true}
   search.oncompositionend=()=>{
     composing=false
-    if(search.value!==lastQuery||order.value==='recent'&&!recentRanks)fill()
+    if(!activePicker())return
+    if(search.value!==lastQuery||needsHistory()&&!recentRanks)fill()
   }
   search.oninput=event=>{
-    if(!event.isComposing&&!composing&&search.value!==lastQuery)fill()
+    if(!event.isComposing&&!composing&&activePicker()&&search.value!==lastQuery)fill()
   }
   function changeField(field){
     lastField=field
@@ -2158,7 +2703,7 @@ function picker(isCar,fromPad=false,session={}){
   }
   for(const field of pickerFields)if(field!==search)field.onchange=()=>changeField(field)
   fill()
-  const navigation=pickerNavigation(search,list,()=>emptyTarget)
+  const navigation=pickerNavigation(search,list,()=>emptyTarget,()=>activePicker()&&!composing)
   hint=document.createElement('small')
   hint.setAttribute('role','status')
   hint.style.cssText='display:block;font:normal clamp(11px,1.5vw,12px)/1.45 sans-serif;margin-top:4px;text-wrap:balance;overflow-wrap:anywhere'
@@ -2229,37 +2774,69 @@ function picker(isCar,fromPad=false,session={}){
     return false
   }
   const gestures=new AbortController()
-  window.addEventListener('storage',event=>{
-    if(event.key!==null&&!entries.some(entry=>event.key.endsWith('.'+entry.entryKey)))return
+  let paintChanged=false,lapsChanged=false
+  function announcePickerChanges(paint,laps){
+    if(!paint&&!laps)return
+    paintChanged||=paint
+    lapsChanged||=laps
+    const changed=refreshSubject(paintChanged,lapsChanged)
     const focused=document.activeElement
     const offset=list.contains(focused)?focused.getBoundingClientRect().top-dialog.querySelector('.bar').getBoundingClientRect().bottom:null
     clearPending()
     refreshLaps.hidden=false
-    refreshLaps.textContent='更新圈速纪录'
+    refreshLaps.textContent='更新'+refreshSubject(paintChanged||paintUnavailable,lapsChanged||lapsUnavailable)
     lapNotice.hidden=false
-    lapNotice.textContent='其他页面已更改圈速纪录，更新后将按当前条件重新排列。'
+    lapNotice.textContent=`其他页面已更改${changed}，更新后将按当前条件重新排列。`
     if(offset!==null)navigation.restore(focused,offset)
+  }
+  function changedPaint(entry){
+    if(entry.paintPending!==temporaryPaint.has(entry.item))return true
+    if(entry.paintConflict!==(vehicleDrafts.color.get(entry.item)?.conflict??null))return true
+    const paint=carPaint(entry.item)
+    return paint.color!==entry.paintColor||paint.unreadable!==entry.paintUnreadable
+  }
+  window.addEventListener('storage',event=>{
+    const paint=isCar&&entries.some(entry=>preferenceChanged(event.key,'color',entry.item)&&changedPaint(entry))
+    const laps=event.key===null||entries.some(entry=>event.key.endsWith('.'+entry.entryKey))
+    announcePickerChanges(paint,laps)
+  },{signal:gestures.signal})
+  window.addEventListener('pageshow',event=>{
+    if(!event.persisted)return
+    if(isCar)announcePickerChanges(entries.some(changedPaint),false)
+    reloadDrives()
   },{signal:gestures.signal})
   dialog.addEventListener('keydown',event=>{
-    if(event.repeat&&event.key==='Enter'&&event.target.tagName==='BUTTON'){
-      event.preventDefault()
+    if(!activePicker()||event.defaultPrevented)return
+    if((event.key==='Enter'||event.key===' ')&&event.target.tagName==='BUTTON'&&!event.ctrlKey&&!event.altKey&&!event.metaKey){
+      if(composing||event.isComposing||event.keyCode===229)return
+      if(event.repeat||event.target!==close&&navigation.revealIfHidden(event.target))event.preventDefault()
       return
     }
-    if(event.key!=='Enter'||!event.ctrlKey||event.shiftKey||event.altKey||event.metaKey||composing||event.isComposing||event.defaultPrevented)return
+    if(event.key!=='Enter'||!event.ctrlKey||event.shiftKey||event.altKey||event.metaKey||composing||event.isComposing||event.keyCode===229||event.defaultPrevented||!activePicker())return
     event.preventDefault()
     if(!event.repeat)current.click()
   },{signal:gestures.signal})
-  function reloadDrives(){
-    history=null
+  function reloadDrives(retryResult=null){
+    if(!activePicker())return
+    history=retryResult
     recentRanks=null
-    if(order.value!=='recent'||composing||!dialog.open||!list.isConnected)return
-    clearPending()
     const focused=document.activeElement
+    if(!needsHistory()||composing){
+      driveNotice(!!retryResult)
+      if(focused===retryDrives&&retryDrives.hidden)navigation.restore(order,null)
+      return
+    }
+    clearPending()
     const result=list.contains(focused)
-    const offset=result?focused.getBoundingClientRect().top-dialog.querySelector('.bar').getBoundingClientRect().bottom:null
+    const recovery=focused===relax?relax.textContent:null
+    const snapshot=result?resultPosition():null
+    if(snapshot)snapshot.offset=focused.getBoundingClientRect().top-dialog.querySelector('.bar').getBoundingClientRect().bottom
     fill()
-    if(result&&list.contains(focused))navigation.restore(focused,offset)
-    else if(focused===retryDrives&&retryDrives.hidden)order.focus({preventScroll:true})
+    if(retryResult)driveNotice(true)
+    if(snapshot){
+      const message=restoreResult(snapshot)
+      if(message)results.textContent+=' · '+message
+    }else if(pickerActions.includes(focused)&&focused.hidden||focused===relax&&recovery!==relax.textContent)navigation.restore(order,null)
   }
   const shortWindow=window.matchMedia('(max-height:420px)')
   const titleBar=dialog.querySelector('.bar')
@@ -2277,7 +2854,7 @@ function picker(isCar,fromPad=false,session={}){
   window.addEventListener('blur',()=>{clearPending();resetLocate()},{signal:gestures.signal})
   document.addEventListener('visibilitychange',()=>{if(document.hidden)resetLocate()},{signal:gestures.signal})
   let hadPad=false
-  const returnShortcut=()=>!undo.hidden&&(previousFilters?.temporary||previousFilters?.prior?.temporary)
+  const returnShortcut=()=>!undo.hidden&&(previousFilters?.temporary||previousFilters?.prior?.temporary||previousFilters?.pendingPaint||previousFilters?.prior?.pendingPaint)
   function status(connected){
     if(connected)hadPad=true
     else{filterShortcut=false;clearPending()}
@@ -2325,13 +2902,7 @@ function picker(isCar,fromPad=false,session={}){
       navigation.reveal(focused)
     }
     if(type===confirm){
-      if(selected>=0||fields.includes(focused)&&focused!==close){
-        const bounds=focused.getBoundingClientRect()
-        if(bounds.bottom<=dialog.querySelector('.bar').getBoundingClientRect().bottom||bounds.top>=dialog.getBoundingClientRect().bottom){
-          navigation.reveal(focused)
-          return
-        }
-      }
+      if((selected>=0||fields.includes(focused)&&focused!==close)&&navigation.revealIfHidden(focused))return
       if(focused===other){switchPicker(true);return}
       if(focused===reset){clear();focus(list.querySelector('[tabindex="0"]'));return}
       if(focused.tagName==='SELECT'&&fields.includes(focused)){adjust(1);return}
@@ -2374,21 +2945,47 @@ function picker(isCar,fromPad=false,session={}){
     else if(selected>=0)focus(buttons[wrap(selected+direction,buttons.length)])
     else focus(target||emptyTarget)
   }
-  garagePicker={list,action,status,dispose,held,reloadDrives}
+  garagePicker={list,action,status,dispose,held,reloadDrives,updateSeat,updateStoredCar}
+  if(driveWrite)driveWrite.promise.then(data=>{if(data)reloadDrives()})
   hint.hidden=true
   status(hasDrivingPad())
   const restored=[...pickerFields,...pickerActions].find(field=>field.id===saved?.field&&!field.hidden&&!field.disabled)
-  if(saved?.refresh){
+  const paintPreview=saved?.paintPreview
+  if(saved?.paintBatch){
+    const {saved:count,conflicts,failed}=saved.paintBatch
+    delete saved.paintBatch
+    const messages=[`已保存 ${count} 辆车的车漆`]
+    if(conflicts)messages.push(`${conflicts} 辆的本机车漆已变化，保留本页暂存。选车后进入细看可载入或覆盖`)
+    if(failed)messages.push(`${failed} 辆仍未保存`)
+    results.textContent+=` · ${messages.join('。')}。`
+    navigation.restore(list.querySelector('[tabindex="0"]')??emptyTarget,null)
+  }else if(paintPreview){
+    delete saved.paintPreview
+    const swatch=get('swatches').querySelector('[aria-pressed="true"]')
+    const changed=paintPreview.item!==car||paintPreview.color!==swatch.dataset.color
+    const filtered=paintPreview.visible&&!list.contains(activeEntry.button)
+    if(changed||filtered){
+      const status=temporaryPaint.has(car)?'（本页暂存）':''
+      results.textContent+=` · 当前车 ${currentName} · ${swatch.dataset.name}车漆${status}`
+      if(filtered)results.textContent+='，已不符合原筛选。可用「定位当前车辆」查看。'
+    }
+    lastField=filtered?emptyTarget===undo&&!list.childElementCount?undo:current:previewPaint
+    navigation.restore(lastField,filtered?null:saved.offset)
+  }else if(saved?.refresh){
     const message=restoreResult(saved.refresh)
+    const subject=refreshSubject(saved.refresh.paint,saved.refresh.laps)
     delete saved.refresh
-    const update=entries.some(entry=>entry.unavailable)?'已重读，仍有部分纪录无法读取。':'已更新圈速纪录。'
+    const update=paintUnavailable||lapsUnavailable?`已重读${subject}，部分${refreshSubject(paintUnavailable,lapsUnavailable)}仍无法读取。`:`已更新${subject}。`
     const action=emptyTarget===undo?'可返回原筛选。':''
     const condition=saved.lapContext===lapConditions()?'':`纪录条件已变为${lapConditions()}。`
     results.textContent+=` · ${update}${condition}${message}${action}`
+  }else if(saved?.field===relax.id&&(relax.hidden||saved.recovery!==relax.textContent)){
+    navigation.restore(order,null)
   }else if(restored&&(restored!==search||!fromPad&&!touchScreen.matches)){
     lastField=restored
     returnToResult=pickerFields.includes(restored)
     navigation.restore(restored,saved.offset)
+    if(restored===search&&saved.selection)search.setSelectionRange(...saved.selection)
   }
   else if(saved&&remembered&&list.contains(remembered))navigation.restore(remembered,saved.field?null:saved.offset)
   else if(fromPad&&saved)(list.querySelector('[tabindex="0"]')||emptyTarget).focus({preventScroll:true})
@@ -2412,7 +3009,7 @@ function picker(isCar,fromPad=false,session={}){
   }
   dialog.addEventListener('close',finishPicker)
 }
-function pickerNavigation(search,list,emptyTarget){
+function pickerNavigation(search,list,emptyTarget,canNavigate){
   const plainKey=event=>!event.defaultPrevented&&!event.isComposing&&event.keyCode!==229&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey
   const buttons=list.children
   const counter=document.createElement('small')
@@ -2420,7 +3017,7 @@ function pickerNavigation(search,list,emptyTarget){
   counter.setAttribute('aria-hidden','true')
   get('title').append(counter)
   search.onkeydown=event=>{
-    if(!plainKey(event)||!['ArrowDown','ArrowUp','Enter'].includes(event.key))return
+    if(!canNavigate()||!plainKey(event)||!['ArrowDown','ArrowUp','Enter'].includes(event.key))return
     event.preventDefault()
     if(event.repeat)return
     if(!buttons.length){emptyTarget().focus({preventScroll:true});return}
@@ -2429,6 +3026,12 @@ function pickerNavigation(search,list,emptyTarget){
     else (list.querySelector('[tabindex="0"]')??buttons[0]).focus({preventScroll:true})
   }
   const bar=dialog.querySelector('.bar')
+  const revealIfHidden=field=>{
+    const bounds=field.getBoundingClientRect()
+    if(bounds.top>=bar.getBoundingClientRect().bottom&&bounds.bottom<=dialog.getBoundingClientRect().bottom)return false
+    reveal(field)
+    return true
+  }
   const reveal=button=>{
     const bounds=button.getBoundingClientRect()
     const top=bar.getBoundingClientRect().bottom+4,bottom=dialog.getBoundingClientRect().bottom-4
@@ -2458,7 +3061,7 @@ function pickerNavigation(search,list,emptyTarget){
     event.target.style.outline='';event.target.style.outlineOffset=''
   })
   list.onkeydown=event=>{
-    if(!plainKey(event)||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'].includes(event.key))return
+    if(!canNavigate()||!plainKey(event)||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'].includes(event.key))return
     event.preventDefault()
     const index=Array.prototype.indexOf.call(buttons,event.target)
     const columns=buttons.length>1&&buttons[0].offsetTop===buttons[1].offsetTop?2:1
@@ -2470,7 +3073,7 @@ function pickerNavigation(search,list,emptyTarget){
     if(dialog.open&&(list.contains(document.activeElement)||rows.some(row=>row.contains(document.activeElement))))reveal(document.activeElement)
   })
   observer?.observe(bar);observer?.observe(dialog)
-  return {reveal,restore,dispose:()=>observer?.disconnect()}
+  return {reveal,revealIfHidden,restore,dispose:()=>observer?.disconnect()}
 }
 function measuredFov(height,distance){
   if(!Number.isFinite(height)||height<5||height>400||!Number.isFinite(distance)||distance<10||distance>600)return 0
@@ -3436,6 +4039,7 @@ function options(){
 }
 function garage(){
   endAdjustment()
+  clearRaceMap(get('map'))
   dialog.close();sound(null,false);keys.clear();rig.root.removeFromParent()
   damageModel?.restore();particles?.dispose();reflections?.dispose();damageModel=particles=reflections=null
   probe?.dispose();probe=null
@@ -3445,6 +4049,9 @@ function garage(){
   if(scene){scene.userData.dispose?.();scene.traverse(item=>{if(item.isInstancedMesh)item.dispose()});dispose(scene)}
   sim=null;scene=null;opponents=[];paused=false;get('garage').hidden=false;get('hud').hidden=true
   studio.add(rig.root);rig.root.position.set(0,0,0);rig.root.rotation.set(0,0,0);rig.body.rotation.set(0,0,0);rig.body.position.y=0;rig.animate(0,0,false)
+  syncGaragePreference('color')
+  syncGaragePreference('seat')
+  updateGarageSeat()
   updateGarageLap()
   dirty=true;view.clearViewOffset();resize()
 }
@@ -3534,6 +4141,7 @@ function endAdjustment(returnToMenu=true){
   if(seatComparison){seatComparison=null;dirty=true}
   cancelMenuPress()
   clearPausePadFocus()
+  updateStoredSeat=null
   commitSeat()
   if(settings.cam!==seatEntryCamera){
     settings.cam=seatEntryCamera
@@ -3578,7 +4186,10 @@ function adjustSeat(){
   const comparisonStatus=document.createElement('small')
   comparisonStatus.hidden=true
   comparisonStatus.style.gridColumn='1 / -1'
-  comparisonStatus.textContent='预览原坐姿 · '+seatAxes.map(field=>field.label+seatDescription(field,openingSeat[field.axis])).join('，')+'。滑杆保留当前设置。'
+  function describeBaseline(){
+    comparisonStatus.textContent='预览原坐姿 · '+seatAxes.map(field=>field.label+seatDescription(field,openingSeat[field.axis])).join('，')+'。滑杆保留当前设置。'
+  }
+  describeBaseline()
   panel.prepend(comparisonStatus)
   const actions=panel.querySelector('.buttons')
   actions.style.gridColumn='1 / -1'
@@ -3621,6 +4232,7 @@ function adjustSeat(){
   panel.append(announcement)
   const resets=[]
   let returningAfterSave=false
+  let baselineName='打开时'
   const undo=document.createElement('button')
   undo.type='button'
   undo.id='seatUndo'
@@ -3639,7 +4251,7 @@ function adjustSeat(){
   }
   compare.onclick=()=>{
     compareSeat(!seatComparison)
-    announcement.textContent=seatComparison?'正在预览打开面板时的坐姿，继续调整或完成会返回当前坐姿。':'已返回当前坐姿。'
+    announcement.textContent=seatComparison?'正在预览原坐姿，继续调整或完成会返回当前坐姿。':'已返回当前坐姿。'
     if(panel.contains(document.activeElement))revealMenuField(document.activeElement)
   }
   function preview(){
@@ -3711,14 +4323,69 @@ function adjustSeat(){
     seatPending=true;commitSeat();preview()
   }
   const cancelSeat=get('seatCancel')
+  const loadSeat=document.createElement('button')
+  loadSeat.id='loadSeat'
+  loadSeat.type='button'
+  loadSeat.textContent='载入本机坐姿'
+  const storedHint=document.createElement('small')
+  storedHint.id='storedSeatHint'
+  storedHint.setAttribute('role','status')
+  storedHint.style.gridColumn='1 / -1'
+  loadSeat.setAttribute('aria-describedby',storedHint.id)
+  cancelSeat.before(loadSeat)
+  actions.after(storedHint)
+  let offeredSeat=null
+  updateStoredSeat=()=>{
+    const conflict=vehicleDrafts.seat.get(car)?.conflict
+    const saved=temporarySeats.has(car)&&!conflict||seatPending?null:readVehiclePreference('seat',car,{},null)
+    const latest=saved===null?null:seatPosition(saved)
+    const changed=latest&&seatAxes.some(({axis})=>latest[axis]!==seat[axis])
+    const offer=changed?JSON.stringify(latest):null
+    if(offer!==offeredSeat&&document.activeElement===loadSeat){
+      if(pausePadFocus?.field===loadSeat){
+        adjustmentInterrupted=true
+        focusPadField(get('lift'))
+      }else restoreMenuField(get('lift'))
+    }
+    offeredSeat=offer
+    loadSeat.hidden=storedHint.hidden=!changed
+    loadSeat.title=changed?seatAxes.map(field=>field.label+seatDescription(field,latest[field.axis])).join('，'):''
+    storedHint.textContent=changed?`本机坐姿为${loadSeat.title}。${conflict?'载入将放弃本页暂存。':'载入后以新坐姿为调整起点，直接调整将覆盖本机设置。'}`:''
+    return changed?latest:null
+  }
+  loadSeat.onclick=()=>{
+    const offered=offeredSeat
+    const latest=updateStoredSeat()
+    if(!latest)return
+    if(offered!==offeredSeat){
+      storedHint.textContent+='本机坐姿又有变化，请确认后重新载入。'
+      return
+    }
+    resets.length=0
+    temporarySeats.delete(car)
+    vehicleDrafts.seat.delete(car)
+    showSeatSaveStatus('已载入本机坐姿。')
+    Object.assign(seat,latest)
+    Object.assign(openingSeat,latest)
+    baselineName='载入时'
+    panel.dataset.loaded='true'
+    describeBaseline()
+    text('seatRestore','恢复载入时坐姿')
+    cancelSeat.title='恢复刚载入的坐姿并返回暂停菜单（Shift + Esc）'
+    compare.title='按 V 切换载入时与当前坐姿。对比只改变预览。'
+    preview()
+    updateStoredSeat()
+    announcement.textContent='已载入本机坐姿，取消后会恢复刚载入的坐姿。'
+  }
+  updateStoredSeat()
   cancelSeat.setAttribute('aria-keyshortcuts','Shift+Escape')
   cancelSeat.title='恢复进入面板时的坐姿并返回暂停菜单（Shift + Esc）'
   click('seatCancel',()=>{
     const fromPad=pausePadFocus?.field===cancelSeat
     restoreOpeningSeat()
-    if(temporarySeats.has(car.id)){
+    if(temporarySeats.has(car)&&identifiableCar(car)){
       returningAfterSave=true
-      showSeatSaveStatus('已恢复打开时的坐姿，但未能写入浏览器。请重试保存或选择仅本次使用。')
+      showSeatSaveStatus(`已恢复${baselineName}的坐姿，但未能写入浏览器。请重试保存或选择仅本次使用。`)
       restoreMenuField(get('seatRetry'))
       return
     }
@@ -3727,7 +4394,7 @@ function adjustSeat(){
   })
   click('seatRestore',()=>{
     restoreOpeningSeat()
-    announcement.textContent='已恢复打开面板时的坐姿。可撤销重置。'
+    announcement.textContent='已恢复原坐姿。可撤销重置。'
     restoreMenuField(undo)
   })
   click('seatReset',()=>{
@@ -3751,6 +4418,10 @@ function adjustSeat(){
     }
   }
   panel.onkeydown=event=>{
+    if(event.repeat&&(event.target===loadSeat||event.target===get('seatRetry'))&&['Enter',' '].includes(event.key)){
+      event.preventDefault()
+      return
+    }
     if(event.key==='Escape'&&event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.isComposing){
       event.preventDefault()
       if(event.repeat)return
@@ -3785,8 +4456,8 @@ function adjustSeat(){
   click('seatRetry',()=>{
     const fromPad=pausePadFocus?.field===get('seatRetry')
     seatPending=true
-    commitSeat()
-    if(temporarySeats.has(car.id))showSeatSaveStatus('重试失败。请允许浏览器存储数据，或选择仅本次使用。')
+    commitSeat(!!vehicleDrafts.seat.get(car)?.conflict)
+    if(temporarySeats.has(car))showSeatSaveStatus('重试失败。请允许浏览器存储数据，或选择仅本次使用。')
     else if(returningAfterSave){
       endAdjustment()
       if(fromPad&&hasDrivingPad())focusPadField(get('seat'))
@@ -3851,10 +4522,12 @@ function seatPadHint(connected,controls){
   if(connected&&adjustmentInterrupted)return '请先松开手柄按键，再继续调整坐姿。'
   const {increase,decrease,select,hint,labels}=controls
   const exit=[labels.pause,labels.mode].filter(Boolean).join('或')
-  const done=exit?`${exit}完成。`:'选择「完成」退出。'
+  const baseline=get('seatPanel').dataset.loaded?'载入时':'打开时'
+  const finish=get('seatDone').textContent
+  const done=exit?`${exit}${finish}。`:`选择「${finish}」退出。`
   if(seatComparison){
     const back=connected&&increase?`${select}选择「看当前坐姿」，${increase}返回。`:'选「看当前坐姿」或按 V 返回。'
-    return `正在预览打开时的坐姿。${back}继续调整或完成也会返回。`
+    return `正在预览${baseline}的坐姿。${back}继续调整或完成也会返回。`
   }
   if(!connected||!increase){
     const undo=get('seatUndo').hidden?'':'Ctrl / ⌘ + Z 撤销重置。'
@@ -3877,8 +4550,9 @@ function seatPadHint(connected,controls){
   }
   const axis=seatAxes.find(item=>item.axis+'Value'===current.id)
   if(current.id==='seatDone')return `${select}${increase}确认「${current.textContent}」并返回暂停菜单。`
-  if(current.id==='seatCancel')return `${select}${increase}恢复打开时的坐姿并退出。`
-  if(current.id==='seatRestore')return `${select}${increase}恢复打开时的坐姿，留在面板内继续调整。`
+  if(current.id==='loadSeat')return `${select}${increase}载入本机坐姿（${current.title}）。${temporarySeats.has(car)?'载入会放弃本页暂存。':''}`
+  if(current.id==='seatCancel')return `${select}${increase}恢复${baseline}的坐姿并退出。`
+  if(current.id==='seatRestore')return `${select}${increase}恢复${baseline}的坐姿，留在面板内继续调整。`
   return select+(axis?`${increase}恢复${axis.label}默认值。`:`${increase}确认“${current.textContent}”。`)+done
 }
 function lapClock(){
@@ -4295,13 +4969,11 @@ function refreshPauseBindings(){
   pausePadHandled=false
   const panel=get('pauseBindings')
   if(!panel)return
-  const pending=resumeInputs.get(sim)
   const connected=hasDrivingPad()
   if(pausePadConnected!==connected){
     const interrupted=pausePadConnected!==null
     pausePadConnected=connected
     if(adjusting&&interrupted)adjustmentInterrupted=true
-    if(pending)pending.connected=connected
     cancelMenuPress()
     const moveFocus=interrupted&&!adjusting&&guardedMenuActions.has(document.activeElement?.id)
     clearPausePadFocus()
@@ -4370,8 +5042,10 @@ function refreshResumeInputs(connected){
   const pending=resumeInputs.get(sim),button=get('resume')
   if(!pending||!button)return
   const release=pendingRelease(pending)
-  const handoff=disconnected||pending.interrupted
-  const offerTouch=handoff&&!connected&&!touchVisible()&&touchAvailable.matches
+  const layoutChange=pausedLayoutChange(pending)
+  const missingPedals=splitPedalsMissing()
+  const handoff=disconnected||pending.interrupted||missingPedals
+  const offerTouch=handoff&&(!connected||missingPedals)&&!touchVisible()&&touchAvailable.matches
   const shortcut=get('resumeTouchControls')
   if(offerTouch&&!shortcut){
     const show=document.createElement('button')
@@ -4380,9 +5054,12 @@ function refreshResumeInputs(connected){
     show.onclick=()=>{
       const select=get('pauseTouchMode')
       if(!select||!paused||!dialog.open)return
+      const fromPad=pausePadFocus?.field===show
       select.value='show'
       select.dispatchEvent(new Event('change',{bubbles:true}))
-      if(document.activeElement===show)restoreMenuField(button)
+      if(document.activeElement!==show)return
+      if(fromPad)focusPadField(button)
+      else restoreMenuField(button)
     }
     button.after(show)
   }else if(!offerTouch&&shortcut){
@@ -4391,20 +5068,28 @@ function refreshResumeInputs(connected){
   }
   let advice=''
   if(release)advice=`请松开${release}，恢复驾驶后再重新按下。`
-  else if(handoff&&!connected)advice=touchVisible()?`点「继续驾驶」后，${touchHands()}。也可按 Esc 后用 WASD 驾驶。`:offerTouch?'点「显示屏幕驾驶键」可启用触屏操作，也可按 Esc 后用 WASD 驾驶。':'按 Esc 继续，W / S 控制踏板，A / D 转向。'
-  else if(handoff&&connected)advice='切回手柄前请松开键盘和触屏，回正转向并松开踏板。下方可查看手柄分配。'
-  if((handoff||pending.layout)&&Math.abs(sim.speed)>=0.14){
+  else if(handoff&&!connected){
+    if(touchVisible())advice=layoutChange?'点「继续驾驶」即可使用触屏，也可按 Esc 后用 WASD 驾驶。':`点「继续驾驶」后，${touchHands()}。也可按 Esc 后用 WASD 驾驶。`
+    else if(offerTouch)advice='点「显示屏幕驾驶键」可启用触屏操作，也可按 Esc 后用 WASD 驾驶。'
+    else advice=brakingWithThrottle()?'按 Esc 继续，A / D 转向。':'按 Esc 继续，W / S 控制踏板，A / D 转向。'
+  }
+  else if(missingPedals){
+    advice='请先回正转向。'
+    if(!brakingWithThrottle())advice+=touchVisible()?'可用屏幕踏板或 W / S 控制油门和刹车。':'可用 W / S 控制油门和刹车。'
+    if(offerTouch)advice+='点「显示屏幕驾驶键」可启用触屏操作。'
+  }else if(handoff&&connected)advice='切回手柄前请松开键盘和触屏，回正转向并松开踏板。下方可查看手柄分配。'
+  if((handoff||layoutChange)&&(Math.abs(sim.speed)>=0.14||brakingWithThrottle())){
     const velocity=Math.round(Math.abs(sim.speed)*3.6)
     const reversing=sim.speed<0
-    const reverseBrake=reversing&&(sim.reversing||sim.reverseCoast)
-    const keyboard=reverseBrake?'W':'S'
-    const touch=touchVisible()?(reverseBrake?' 或制动键':' 或刹车键'):''
-    const stop=connected&&!pending.layout?'':`恢复后可按 ${keyboard}${touch} 减速。`
-    advice=`暂停时正以 ${velocity} km/h ${reversing?'后退':'前进'}。${stop}${advice}`
+    const brake=brakingWithThrottle()?reverseStopHint():touchVisible()?'按屏幕刹车键或 S 减速':'按 S 减速'
+    const stop=connected&&!missingPedals&&!layoutChange?'':`恢复后可${brake}。`
+    const motion=velocity?`暂停时正以 ${velocity} km/h ${reversing?'后退':'前进'}。`:'暂停时车辆仍在缓慢后退。'
+    advice=motion+(release?advice+stop:stop+advice)
   }
-  if(pending.layout){
-    const layout=touchVisible()?`${touchHands()}。`:'当前屏幕驾驶键已隐藏，可在下方重新显示。'
-    advice=`${pending.layout}，已暂停驾驶。${layout}${advice||'确认按键位置后再继续驾驶。'}`
+  if(layoutChange){
+    const layout=touchVisible()?`${touchHands()}。`:pending.layout?'当前屏幕驾驶键已隐藏，可在下方重新显示。':'可在下方重新显示。'
+    const fallback=touchVisible()?'确认按键位置后再继续驾驶。':'可用键盘继续驾驶。'
+    advice=`${layoutChange}，已暂停驾驶。${layout}${advice||fallback}`
   }
   let note=get('resumeAdvice')
   if(!advice){
@@ -4638,11 +5323,12 @@ function resume(){
   last=performance.now()
   const pending=resumeInputs.get(sim)
   if(pending){
-    const handoff=pending.interrupted||disconnected
+    const missingPedals=splitPedalsMissing()
+    const handoff=pending.interrupted||disconnected||missingPedals
     pending.layout=''
     if(handoff)lastScreenDrive=lastKeyboardDrive=0
     pending.serial=sim.resetSerial
-    pending.reconnect=handoff&&!hasDrivingPad()
+    pending.reconnect=handoff&&(!hasDrivingPad()||missingPedals)
     pending.connectedUntil=handoff&&!pending.reconnect?last+3200:0
     pending.until=last+4000
     pending.interrupted=false
@@ -5475,7 +6161,7 @@ function rotateOrbit(horizontal,vertical){
 }
 const orbitDirections={prev:'左转',next:'右转',pickCar:'抬高',pickTrack:'降低',trackPrev:'缩小',trackNext:'放大'}
 const orbitPhotoTools={shutter:'保存照片',lens:'切换焦距',grid:'切换网格',resetView:'复位构图',preview:'预览 3 秒',download:'下载上一张 PNG'}
-const orbitViewerTools={viewNext:'下一视角',viewPrev:'上一视角',wingTrim:'尾翼模式',viewReset:'恢复透视',paint:'切换车漆',retryPaint:'重试保存车漆'}
+const orbitViewerTools={viewNext:'下一视角',viewPrev:'上一视角',wingTrim:'尾翼模式',viewReset:'恢复透视',paint:'切换车漆',retryPaint:'重试保存车漆',overwritePaint:'用当前车漆覆盖本机',loadPaint:'载入本机车漆'}
 const orbitPressed=new Set()
 const orbitExitDuration=2200
 let orbitPadLeaving=false,orbitPage=0,orbitHold=null
@@ -5508,7 +6194,8 @@ function orbitPadLayout(){
     if(available.length>1)missing.push('viewPrev')
     if(!get('wing').hidden)missing.push('wingTrim')
     missing.push('viewReset')
-    if(temporaryPaint.has(car))missing.push('retryPaint')
+    if(vehicleDrafts.color.get(car)?.conflict)missing.push('loadPaint','overwritePaint')
+    else if(temporaryPaint.has(car)&&identifiableCar(car))missing.push('retryPaint')
   }
   const pages=1+Math.ceil(missing.length/available.length)
   orbitPage%=pages
@@ -5545,7 +6232,7 @@ function orbitPadAction(type){
     orbitPressed.add(type)
     if(orbitPointers.size)return true
     if(layout.single){
-      orbitHold={field:type,operation:layout.mapping[type],started:performance.now(),exporting:cancelPhotoExport}
+      orbitHold={field:type,operation:layout.mapping[type],started:performance.now(),exporting:cancelPhotoExport,paintDecision:shownPaintDecision}
       nextOrbitHint=0
       return true
     }
@@ -5582,9 +6269,12 @@ function cycleViewerControl(selector,step){
 }
 function applyOrbitOperation(operation){
   if(inspecting&&Object.hasOwn(orbitViewerTools,operation)){
+    if((operation==='loadPaint'||operation==='overwritePaint')&&(!shownPaintDecision||shownPaintDecision!==vehicleDrafts.color.get(car)?.conflict))return
     if(operation==='viewReset')activateViewerButton(get('viewer').querySelector('[data-angle]'))
     else if(operation==='paint')activateViewerButton(get('viewerPaint'))
-    else if(operation==='retryPaint')get('retryPaint').click()
+    else if(operation==='retryPaint'||operation==='overwritePaint'){
+      if((operation==='overwritePaint')===!!vehicleDrafts.color.get(car)?.conflict)get('retryPaint').click()
+    }else if(operation==='loadPaint')get('loadPaint').click()
     else if(operation==='wingTrim'){
       if(get('wing').hidden)return
       if(!wingView)activateViewerButton(get('wing'))
@@ -5614,7 +6304,7 @@ function applyOrbitOperation(operation){
     case 'trackNext':setOrbitZoom(zoom/1.08);break
   }
 }
-let orbitHintMode='',nextOrbitHint=0
+let orbitHintMode='',nextOrbitHint=0,shownPaintDecision=null
 function orbitOperationLabel(operation){
   if(operation==='trackNext'&&zoom===(inspecting?0.4:0.6))return '已放至最大'
   if(operation==='trackPrev'&&zoom===1.65)return '已缩至最小'
@@ -5627,6 +6317,8 @@ function orbitOperationLabel(operation){
   if(operation==='lens')return `切换焦距（${get('photoLens').value} mm）`
   if(operation==='grid')return get('photoGrid').hidden?'显示网格':'隐藏网格'
   if(operation==='paint')return `换色（${get('swatches').querySelector('[aria-pressed="true"]').dataset.name}）`
+  if(operation==='loadPaint')return get('loadPaint').textContent
+  if(operation==='overwritePaint')return get('retryPaint').textContent
   if(operation==='wingTrim'){
     if(!wingView)return '尾翼特写'
     return `尾翼模式（${get('aeroModes').querySelector('.active').textContent}）`
@@ -5636,11 +6328,11 @@ function orbitOperationLabel(operation){
 function orbitPadStatus(){
   orbitPadLeaving=false
   const mode=photographing?'photo':inspecting?'viewer':''
-  if(!mode){orbitHold=null;orbitPressed.clear();orbitHintMode='';orbitPage=0;return}
+  if(!mode){orbitHold=null;orbitPressed.clear();orbitHintMode='';orbitPage=0;shownPaintDecision=null;return}
   for(const field of orbitPressed)if(!menuPadHeld(field))orbitPressed.delete(field)
   const now=performance.now()
   if(orbitHold){
-    const {field,operation,started,exporting}=orbitHold,held=menuPadHeld(field)
+    const {field,operation,started,exporting,paintDecision}=orbitHold,held=menuPadHeld(field)
     if(held!==true){
       orbitHold=null
       nextOrbitHint=0
@@ -5654,7 +6346,7 @@ function orbitPadStatus(){
             return
           }
           if(now-started>=menuHoldDuration)advanceOrbitPage(layout)
-          else if(operation!=='shutter'||exporting===cancelPhotoExport)applyOrbitOperation(operation)
+          else if((operation!=='shutter'||exporting===cancelPhotoExport)&&(!['loadPaint','overwritePaint'].includes(operation)||paintDecision===shownPaintDecision))applyOrbitOperation(operation)
         }
       }
     }
@@ -5663,6 +6355,7 @@ function orbitPadStatus(){
   orbitHintMode=mode;nextOrbitHint=now+250
   const hint=get(`${mode}PadHint`)
   const layout=orbitPadLayout()
+  shownPaintDecision=inspecting&&layout&&Object.values(layout.mapping).some(operation=>operation==='loadPaint'||operation==='overwritePaint')?vehicleDrafts.color.get(car)?.conflict:null
   let bindings=''
   if(layout){
     const {labels,pages,mapping,page,back,single}=layout
@@ -5844,6 +6537,11 @@ function bindOrbitControls(){
   pending.id='paintPending'
   pending.setAttribute('role','status')
   get('swatches').after(pending)
+  const seatStatus=document.createElement('small')
+  seatStatus.id='garageSeatStatus'
+  seatStatus.setAttribute('role','status')
+  pending.after(seatStatus)
+  updateGarageSeat()
   const paint=document.createElement('button')
   paint.id='viewerPaint';paint.type='button'
   paint.setAttribute('aria-keyshortcuts','P Shift+P')
@@ -5854,15 +6552,29 @@ function bindOrbitControls(){
   retry.setAttribute('aria-live','polite')
   retry.onclick=()=>{
     if(!inspecting||!available()||!temporaryPaint.has(car))return
-    cyclePaint(0)
+    if(saveVehiclePreference('color',car,temporaryPaint.get(car),!!vehicleDrafts.color.get(car)?.conflict))temporaryPaint.delete(car)
+    updatePaintLabel(true)
   }
-  get('further').after(paint,retry)
+  const load=document.createElement('button')
+  load.id='loadPaint';load.type='button';load.hidden=true
+  load.onclick=()=>{
+    const offered=vehicleDrafts.color.get(car)?.conflict
+    if(!offered||!inspecting||!available()||!temporaryPaint.has(car))return
+    const latest=reconcileVehicleDraft('color',car,temporaryPaint)
+    if(latest===offered){
+      temporaryPaint.delete(car)
+      vehicleDrafts.color.delete(car)
+      applyGaragePaint(latest)
+    }
+    updatePaintLabel()
+  }
+  get('further').after(paint,retry,load)
   updatePaintLabel()
   const navigation=viewer.querySelector('nav')
   navigation.setAttribute('aria-label','观察视角、缩放和车漆')
   navigation.addEventListener('focusin',event=>event.target.scrollIntoView({block:'nearest',inline:'nearest'}))
   navigation.addEventListener('keydown',event=>{
-    if(event.repeat&&(event.target===paint||event.target===retry)&&['Enter',' '].includes(event.key))event.preventDefault()
+    if(event.repeat&&(event.target===paint||event.target===retry||event.target===load)&&['Enter',' '].includes(event.key))event.preventDefault()
   })
   viewer.firstElementChild.style.minWidth='0'
   get('inspectTitle').style.overflowWrap='anywhere'
@@ -6254,6 +6966,8 @@ async function init(){
   graphicsRecovery()
   renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.09
   renderer.shadowMap.type=T.PCFSoftShadowMap
-  await document.fonts.ready;showCar(cars.indexOf(car),!!restoredCar&&Number.isInteger(savedCarPreference));showTrack(tracks.indexOf(track));refresh();events();drawGarage();get('loading').hidden=true;requestAnimationFrame(frame)
+  await document.fonts.ready
+  const migrateCar=!!restoredCar&&Number.isInteger(savedCarPreference)&&read('car',null)===savedCarPreference
+  showCar(cars.indexOf(car),migrateCar);showTrack(tracks.indexOf(track));refresh();events();drawGarage();get('loading').hidden=true;requestAnimationFrame(frame)
 }
 init().catch(error=>{console.error(error);text('loadingText','载入失败。请使用支持 WebGL 2 的 Chrome 或 Edge，并开启硬件加速。')})

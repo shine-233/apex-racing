@@ -166,7 +166,7 @@ async function glenGravel(path){
       driver.locate()
       driver.tick(1/120,{steer:0,throttle:0,brake:0})
       assert.ok(!driver.damage.contact)
-      const share=2*branch.halfWidth/wheel.treadWidth
+      const share=2*branch.halfWidth/(wheel.treadWidth*Math.cos(wheel.staticToe))
       assert.ok(Math.abs(wheel.paintShare-share)<1e-7,`${car.id} ${station} ${wheel.corner}: ${wheel.paintShare} vs ${share}`)
       assert.ok(Math.abs(groundGrip(driver,wheel)-(1-.11*share))<1e-7)
       stripeContacts++

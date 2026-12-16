@@ -518,10 +518,28 @@ function tunnelFinish(paint){
 
 const gt3Eye={height:1,depth:0.064}
 const driverEyes={
+  6:{height:0.738,depth:-0.166},
+  7:{height:0.743,depth:-0.069},
+  8:{height:0.833,depth:-0.105},
+  9:{height:0.863,depth:-0.124},
+  10:{height:0.733,depth:-0.174},
+  11:{height:0.768,depth:-0.133},
   33:gt3Eye,
   36:{height:1.113,depth:0.137},
   38:{height:0.903,depth:0.012},
   39:{height:1.032,depth:0.397},
+  40:{height:1.107,depth:0.095},
+  41:{height:1.078,depth:0.044},
+  42:{height:1.053,depth:0.121},
+  43:{height:1.060,depth:0.062},
+  15:{height:0.991,depth:-0.186},
+  16:{height:0.978,depth:0.296},
+  17:{height:1.048,depth:0.119},
+  18:{height:0.915,depth:-0.134},
+  19:{height:0.854,depth:-0.203},
+  20:{height:1.103,depth:0.117},
+  21:{height:0.910,depth:-0.072},
+  22:{height:1.070,depth:0.057},
   60:gt3Eye,
   61:gt3Eye
 }
@@ -1195,6 +1213,13 @@ function drilledSpokes(wheel,finish,switches,kurzheck){
   for(const angle of switches?[0.079,Math.PI-0.079]:[0.079,Math.PI-0.079,-Math.PI/2])add(wheel,spoke,finish,0,0,-thickness).rotation.z=angle
 }
 
+function dialLens(radius){
+  return new T.LatheGeometry(Array.from({length:11},(_,sample)=>{
+    const ratio=1-sample/10
+    return new T.Vector2(radius*ratio,0.0085+0.004*(1-ratio**2))
+  }),64)
+}
+
 function rimThickness(level,inside,slim){
   const grip=1-T.MathUtils.smoothstep(Math.abs(level),0.29,0.57)
   const thumb=Math.exp(-((level-0.265)**2)/0.006)*Math.max(0,-inside)**2
@@ -1760,8 +1785,8 @@ function bladeTouches(blade,across,height,bead=0,sector=blade){
   return end*end+Math.max(0,blade.inner-along,along-blade.outer)**2<=reach*reach
 }
 
-function sweepPhase(blade,across,height){
-  const angle=Math.atan2(height,across)-Math.asin(blade.contact/Math.hypot(across,height))
+function sweepPhase(blade,across,height,contact=blade.contact){
+  const angle=Math.atan2(height,across)-Math.asin(contact/Math.hypot(across,height))
   const stroke=T.MathUtils.clamp((angle+blade.angle)/blade.angleSpan,0,1)
   return Math.asin(Math.sqrt(stroke))/Math.PI
 }
@@ -1831,7 +1856,7 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
   const sheet=new T.Mesh(undefined,film)
   sheet.name='windshield-spray';sheet.renderOrder=-0.6;sheet.visible=false;root.add(sheet)
   sheet.frustumCulled=false
-  let position,layer,sweeps,fade,viewWeight,priorLayer,hasWater=false,viewArea=0,residual=0,cleanupArmed=true
+  let position,layer,sweeps,fade,viewWeight,priorLayer,parkedSides,hasWater=false,viewArea=0,residual=0,cleanupArmed=true
   let viewEast,viewUp,viewWidth,viewHeight,forwardWeight,forwardArea=0
   const sweptGlass=[]
   const columns=105,rows=45
@@ -1863,21 +1888,31 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
     }
     residual=obstructionLevel(obstruction,squared)
   }
-  function sweepTable(blade){
+  function sweepTable(blade,slot){
     const texture=new Float32Array(position.count)
-    const phases=new Float32Array(position.count)
+    const outgoing=new Float32Array(position.count),returning=new Float32Array(position.count)
     for(let index=0;index<position.count;index++){
       const across=blade.direction*(blade.arm.position.x-position.getX(index)),height=position.getY(index)-blade.arm.position.y
+      const along=across*blade.parked.startCos+height*blade.parked.startSin
+      if(along>=blade.inner&&along<=blade.outer){
+        const offset=height*blade.parked.startCos-across*blade.parked.startSin-blade.contact
+        parkedSides[index]|=(offset>0?1:2)<<(slot*2)
+      }
       const radius=Math.hypot(across,height)
       if(radius>=blade.innerRadius-blade.rubber&&radius<=blade.outerRadius+blade.rubber){
-        const phase=phases[index]=sweepPhase(blade,across,height)
+        const phase=sweepPhase(blade,across,height)
+        outgoing[index]=sweepPhase(blade,across,height,blade.contact-blade.rubber)
+        returning[index]=sweepPhase(blade,across,height,blade.contact+blade.rubber)
         texture[index]=0.018+0.091*Math.pow(Math.sin(radius*62.6+Math.sin(radius*194.6)),6)
         if(phase>0&&phase<0.5&&fade[index]&&viewWeight[index]===0){
           sweptGlass.push(index);viewWeight[index]=1
         }
       }
     }
-    return {blade,texture,phases,contact:new Uint8Array(position.count)}
+    return {blade,texture,outgoing,returning,contact:new Uint8Array(position.count)}
+  }
+  function sampleLayer(index,blocked){
+    return blocked&&(parkedSides[index]&blocked)?0:priorLayer[index]
   }
   function clear(){
     film.uniforms.flow.value.set(0,0)
@@ -1887,7 +1922,7 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
     residual=0;cleanupArmed=true
     hasWater=sheet.visible=false
   }
-  function update(fresh,delta,mist,sideFlow,lift,speed,passes){
+  function update(fresh,delta,mist,sideFlow,lift,speed,repeatSweep){
     const flow=film.uniforms.flow.value
     if(fresh)clear()
     if(mist<0.012&&!sheet.visible){if(hasWater)clear();return}
@@ -1896,7 +1931,10 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
       position=surface.attributes.position
       layer=new T.BufferAttribute(new Float32Array(position.count),1).setUsage(T.DynamicDrawUsage)
       fade=new Float32Array(position.count)
-      if(wipers.length)viewWeight=new Float32Array(position.count)
+      if(wipers.length){
+        viewWeight=new Float32Array(position.count)
+        parkedSides=new Uint8Array(position.count)
+      }
       for(let index=0;index<position.count;index++)fade[index]=T.MathUtils.smoothstep(edgeDistance(position.getX(index),position.getY(index)),0,0.09)
       sheet.geometry.setIndex(surface.index).setAttribute('position',position).setAttribute('layer',layer)
     }
@@ -1910,6 +1948,7 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
     flow.x+=travelEast;flow.y+=travelUp
     const offsetEast=-travelEast*(columns-1)/2.26,offsetDown=travelUp*(rows-1)/0.936
     const moving=!fresh&&sheet.visible&&Math.abs(offsetEast)+Math.abs(offsetDown)>0.0001
+    const parked=moving&&parkedSides&&wipers[0].start===wipers[0].end&&wipers[0].start===wipers[0].parked.start
     if(moving){
       priorLayer??=new Float32Array(position.count)
       priorLayer.set(layer.array)
@@ -1929,39 +1968,46 @@ function sprayFilm(root,wipers,material,localWash,visor,edgeDistance,sinceSweep)
         if(column<0||column>=columns-1||row<0||row>=rows-1)previous=0
         else{
           const start=row*columns+column,end=start+columns
-          const upper=T.MathUtils.lerp(priorLayer[start],priorLayer[start+1],horizontal)
-          const lower=T.MathUtils.lerp(priorLayer[end],priorLayer[end+1],horizontal)
+          const sides=parked?parkedSides[index]:0
+          const blocked=((sides&0x55)<<1)|((sides&0xaa)>>1)
+          const upper=T.MathUtils.lerp(sampleLayer(start,blocked),sampleLayer(start+1,blocked),horizontal)
+          const lower=T.MathUtils.lerp(sampleLayer(end,blocked),sampleLayer(end+1,blocked),horizontal)
           previous=Math.min(fade[index],T.MathUtils.lerp(upper,lower,vertical))
         }
       }
       let value=fresh?amount:previous+(amount-previous)*(amount>previous?arrival:drain)
-      let elapsed=Infinity,residue=1,priorTime=Infinity,priorResidue=1,covered=false
-      for(const {blade,texture,phases,contact} of sweeps){
+      let elapsed=Infinity,residue=1,priorTime=Infinity,priorResidue=1,covered=false,released=delta
+      for(const {blade,texture,outgoing,returning,contact} of sweeps){
         if(!texture[index])continue
         const across=blade.direction*(blade.arm.position.x-east),height=up-blade.arm.position.y
         const wasCovered=contact[index]
         if(!bladeTouches(blade,across,height)){contact[index]=0;continue}
         const underBlade=bladeContact(blade,across,height,blade.rubber)
         contact[index]=underBlade
-        if(wasCovered&&passes<=1){
+        if(wasCovered&&!repeatSweep){
           covered||=underBlade
+          if(!underBlade)released=Math.min(released,sinceSweep(outgoing[index],returning[index],0,true))
           continue
         }
-        const since=underBlade?0:sinceSweep(phases[index])
+        const since=underBlade?0:sinceSweep(outgoing[index],returning[index])
         if(since<elapsed){
-          priorTime=elapsed;priorResidue=residue
+          if(elapsed>since+0.012){priorTime=elapsed;priorResidue=residue}
           elapsed=since;residue=texture[index]
-        }else if(since<priorTime){priorTime=since;priorResidue=texture[index]}
-        if(passes>1&&delta>0.012){
-          const earlier=sinceSweep(phases[index],since+0.012)
+        }else if(since>elapsed+0.012&&since<priorTime){priorTime=since;priorResidue=texture[index]}
+        if(repeatSweep&&delta>0.012&&outgoing[index]<0.5&&returning[index]>0){
+          const earlier=sinceSweep(outgoing[index],returning[index],since+0.012)
           if(earlier<priorTime){priorTime=earlier;priorResidue=texture[index]}
         }
       }
-      if(covered)value=Math.min(value,previous*(1-drain))
+      if(released<delta){
+        previous*=Math.exp(-(delta-released)*runoff)
+        value=amount+(previous-amount)*Math.exp(-released*(amount>previous?5.2:runoff))
+      }
+      if(covered)value=Math.min(value,previous*Math.exp(-released*runoff))
       else if(elapsed===0&&priorTime===Infinity)value*=residue
-      else if(elapsed<Infinity){
-        let interval=delta
-        if(priorTime<Infinity&&priorTime>elapsed+0.012){
+      else if(elapsed<=released){
+        let interval=released
+        if(priorTime<=released&&priorTime>elapsed+0.012){
           const before=amount+(previous-amount)*Math.exp(-Math.max(0,interval-priorTime)*(amount>previous?5.2:runoff))
           previous=before*priorResidue;interval=priorTime
         }
@@ -2388,9 +2434,10 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     refraction.value=true;material.uniformsNeedUpdate=true
   }
   let previous=-1,lastSweep=-1,seed=91831,phase=0,parkTime=0,moisture=0,sideFlow=0,lift=0,leftWash=0,rightWash=0,sky=0
-  let wash,rain,stroke=0,mist=0,intensity=0,leftLow=0,leftHigh=0,rightLow=0,rightHigh=0,sweepMode=0
+  let wash,rain,peakRain=0,stroke=0,mist=0,intensity=0,leftLow=0,leftHigh=0,rightLow=0,rightHigh=0,sweepMode=0
   const random=()=>{seed=seed*16807%2147483647;return seed/2147483647}
   let positions,sizes,cells,ridges,bins,chain,cracked=false
+  let mergeEnabled=false,mergeStarted=-Infinity
   let obscuredTime=0,shelteredTime=0,automaticMode=false
   function dropCoverage(elapsed){
     if(!retained||!cells)return 0
@@ -2411,22 +2458,34 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     }
     return 2.6*coverage/(sightWidth*sightHeight)
   }
+  function waterBin(cell){
+    return Math.floor((cell.east+1.25)*50)+128*Math.floor((cell.up+0.34)*50)
+  }
   function coalesce(index){
     const cell=cells[index]
-    const key=Math.floor((cell.east+1.25)*50)+128*Math.floor((cell.up+0.34)*50)
+    const key=waterBin(cell)
     for(let row=key-128;row<=key+128;row+=128){
-      for(let bucket=row-1;bucket<=row+1;bucket++)for(let other=bins[bucket];other>=0;other=chain[other]){
+      for(let bucket=row-1;bucket<=row+1;bucket++)for(let prior=-1,other=bins[bucket];other>=0;prior=other,other=chain[other]){
         const neighbor=cells[other]
         const reach=(cell.radius+neighbor.radius)*0.00068
         const across=cell.east-neighbor.east,rise=cell.up-neighbor.up
         if(across*across+rise*rise>reach*reach)continue
         const volume=cell.radius**3+neighbor.radius**3,ratio=cell.radius**3/volume
-        neighbor.east+=ratio*across;neighbor.up+=ratio*rise
+        const east=neighbor.east+ratio*across,up=neighbor.up+ratio*rise
+        const radius=Math.min(13.5,Math.cbrt(volume))
+        if(swept(east,up,radius,null,0))continue
+        neighbor.east=east;neighbor.up=up
+        const next=waterBin(neighbor)
+        if(next!==bucket){
+          if(prior<0)bins[bucket]=chain[other]
+          else chain[prior]=chain[other]
+          chain[other]=bins[next];bins[next]=other
+        }
         neighbor.tailEast+=(cell.tailEast-neighbor.tailEast)*ratio
         neighbor.tailUp+=(cell.tailUp-neighbor.tailUp)*ratio
         neighbor.tailTime+=(cell.tailTime-neighbor.tailTime)*ratio
         neighbor.life=Math.max(neighbor.life,cell.life)
-        neighbor.radius=Math.min(13.5,Math.cbrt(volume))
+        neighbor.radius=radius
         neighbor.slide=Math.min(1,Math.max(cell.slide,neighbor.slide)+0.14*ratio*(1-ratio))
         if(neighbor.radius>5.4&&neighbor.slide>0.43)trimTrail(neighbor)
         cell.life=0
@@ -2441,22 +2500,33 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
   let passCount=0,waterTime=0,waterDelta=0
   function recordPass(from,to,until,rate){
     if(from===to||previous<0||until-previous>0.68)return
+    const last=passCount?passes[passCount-1].until:previous
+    const begin=until-(to-from)/rate
     const pass=passes[passCount++]??={}
+    pass.begin=begin-last<=1e-8?last:begin
     pass.from=from;pass.to=to;pass.until=until;pass.rate=rate
   }
-  function sinceSweep(target,earlierThan=0){
+  function repeatedSweep(){
+    for(let index=1;index<passCount;index++){
+      if(passes[index].from===0.5||passes[index].from===0)return true
+    }
+    return false
+  }
+  function sinceSweep(outgoing,returning,earlierThan=0,release=false){
     for(let index=passCount-1;index>=0;index--){
       const pass=passes[index]
-      const crossing=pass.from>=0.5?1-target:target
+      const crossing=pass.from>=0.5?1-returning:outgoing
       if(crossing<pass.from||crossing>pass.to)continue
       const elapsed=Math.max(0,waterTime-pass.until+(pass.to-crossing)/pass.rate)
       if(elapsed>=earlierThan)return elapsed
     }
+    if(release)return passCount?Math.max(0,waterTime-passes[0].begin):waterDelta
     return earlierThan?Infinity:0
   }
   function spill(blade,cell,across,height,born){
     const elapsed=waterTime-born
     if(cell.radius<2.8||cell.age-elapsed<0.1||cell.life+elapsed<0.08)return
+    if(edgeDistance(blade.arm.position.x-blade.direction*across,blade.arm.position.y+height)<0)return
     const ridge=ridges[nextRidge]
     nextRidge=(nextRidge+1)%ridgeCount
     const contactAngle=Math.atan2(height,across)-Math.asin(blade.contact/Math.hypot(across,height))
@@ -2518,17 +2588,17 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
       for(let index=0;index<passCount&&cursor<hit.time;index++){
         const pass=passes[index]
         if(pass.until<=cursor)continue
-        const begin=pass.until-(pass.to-pass.from)/pass.rate
+        const begin=pass.begin
         if(begin-cursor>1e-8&&movingContact(blade,across,height,bead,active,moveAcross,moveUp,travel,0,0,cursor,begin)){
           cursor=begin;break
         }
         cursor=Math.max(cursor,begin)
-        const from=pass.from+(cursor-begin)*pass.rate
+        const from=Math.min(pass.to,pass.from+(cursor-begin)*pass.rate)
         const touched=movingContact(blade,across,height,bead,active,moveAcross,moveUp,travel,from,pass.to,cursor,pass.until)
         cursor=pass.until
         if(touched)break
       }
-      if(cursor<waterTime&&cursor<hit.time)movingContact(blade,across,height,bead,active,moveAcross,moveUp,travel,0,0,cursor,waterTime)
+      if(waterTime-cursor>1e-8&&cursor<hit.time)movingContact(blade,across,height,bead,active,moveAcross,moveUp,travel,0,0,cursor,waterTime)
       if(!cell&&hit.time!==Infinity)return true
     }
     if(cell&&hit.blade&&hit.blade.end-hit.blade.start>0.001)spill(hit.blade,cell,hit.across,hit.height,hit.time)
@@ -2558,7 +2628,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     return (east+eyeOffset)/(car.width*(0.31-0.05*height))
   }
   function localRain(east,up){
-    if(rain.peak===sky)return sky
+    if(peakRain===sky)return sky
     const height=rainHeight(up)
     return rain.at(rainAcross(east,up,height),height)
   }
@@ -2598,7 +2668,8 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     cell.tailEast=cell.tailUp=cell.tailTime=0
     cell.slide=random()**3;cell.age=0
   }
-  let sweepReset,sweepStarted,sweepPlayer,sweepPath,lowStroke=0,highStroke=0,pendingDraw=false,priorSky=0,retained=false,washAt=-1
+  let sweepSession,sweepReset,sweepStarted,sweepPlayer,sweepPath,lowStroke=0,highStroke=0,pendingDraw=false,priorSky=0,retained=false,washAt=-1
+  let deferredWater=null
   const sweepPose={},waterSlope={}
   const down=new T.Vector3(),bodyTilt=new T.Euler(),tiltInverse=new T.Quaternion()
   let generation=0,sweepWindEast,sweepWindSouth
@@ -2613,6 +2684,8 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
   }
   function resetWater(){
     generation++
+    deferredWater=null
+    mergeEnabled=false;mergeStarted=-Infinity
     passCount=waterTime=obscuredTime=shelteredTime=0
     automaticMode=false
     focusDriver()
@@ -2621,7 +2694,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     clearDrops();film.clear()
     refraction.value=false
     phase=parkTime=stroke=lowStroke=highStroke=moisture=intensity=mist=sideFlow=lift=sweepMode=0
-    leftWash=rightWash=leftLow=leftHigh=rightLow=rightHigh=sky=priorSky=0
+    leftWash=rightWash=leftLow=leftHigh=rightLow=rightHigh=peakRain=sky=priorSky=0
     for(const blade of wipers)blade.arm.rotation.z=blade.direction*blade.angle
     cloud.visible=false
   }
@@ -2643,8 +2716,18 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
   }
   function updateWipers(sim,inCabin=true){
     const changed=recordCabinPose(sweepPose,sim)
-    if(sweepPose.moved||sweepReset!==sim.resetSerial||sweepPlayer!==sim.player||sweepPath!==sim.path||lastSweep>sim.clock||sim.started===false&&sweepStarted===true)resetWater()
-    sweepReset=sim.resetSerial;sweepStarted=sim.started;sweepPlayer=sim.player;sweepPath=sim.path
+    const newRun=sweepSession!==sim||sweepPlayer!==sim.player||sweepPath!==sim.path||lastSweep>sim.clock||sim.started===false&&sweepStarted===true
+    const recovery=!newRun&&sweepReset!==sim.resetSerial&&sweepStarted&&sim.started&&sim.driverResetLap!=null&&sim.driverResetLap===sim.lap&&lastSweep>=0&&sim.settings.wet
+    if(recovery){
+      if(deferredWater?.clock===lastSweep&&previous<lastSweep)advanceWater(deferredWater,false)
+      wash=sprayWash(sim);washAt=-1
+      leftWash=wash.left;rightWash=wash.right
+      updateWash(sim.clock)
+      if(retained)for(const cell of cells)if(cell.age<0)cell.life=0
+      sideFlow=lift=obscuredTime=shelteredTime=0
+      automaticMode=false;pendingDraw=true
+    }else if(newRun||sweepPose.moved||sweepReset!==sim.resetSerial)resetWater()
+    sweepSession=sim;sweepReset=sim.resetSerial;sweepStarted=sim.started;sweepPlayer=sim.player;sweepPath=sim.path
     if(!sim.settings.wet){
       sim.wiperPhase=0;sim.wiperWet=0
       sim.wiperReturnAt=sim.wiperReverseAt=null
@@ -2652,9 +2735,19 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
       if(lastSweep>=0)resetWater()
       return 0
     }
+    if(deferredWater?.clock===lastSweep&&previous<lastSweep){
+      const detailChanged=(deferredWater.settings.quality>=1.5)!==(sim.settings.quality>=1.5)
+      if(detailChanged||sim.clock-previous>0.68&&sim.clock-lastSweep<=0.68)advanceWater(deferredWater,false)
+    }
+    if(!recovery&&lastSweep!==sim.clock)wash=sprayWash(sim)
     const flowChanged=sweepPose.speed!==sim.speed||sweepPose.lat!==sim.lat||sweepPose.yawRate!==sim.yawRate
-    if(changed||flowChanged||lastSweep!==sim.clock||sweepWindEast!==rainfallWind.east||sweepWindSouth!==rainfallWind.south){
-      rain=windscreenRain(sim,screenSample)
+    if(recovery||changed||flowChanged||lastSweep!==sim.clock||sweepWindEast!==rainfallWind.east||sweepWindSouth!==rainfallWind.south){
+      const nextRain=windscreenRain(sim,screenSample)
+      if(deferredWater?.clock===lastSweep&&previous<lastSweep){
+        const nextMist=updateWash(sim.clock,false)
+        if(nextRain.mean!==sky||nextRain.peak!==peakRain||mist<0.012&&nextMist>=0.012||nextMist-mist>0.18)advanceWater(deferredWater,false)
+      }
+      rain=nextRain;peakRain=rain.peak
       sweepPose.speed=sim.speed;sweepPose.lat=sim.lat;sweepPose.yawRate=sim.yawRate
       sweepWindEast=rainfallWind.east;sweepWindSouth=rainfallWind.south
       sky=rain.mean
@@ -2670,9 +2763,10 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     lastSweep=sim.clock
     const speed=Math.min(1,Math.abs(sim.speed)/84)
     const response=fresh?1:1-Math.exp(-delta*9)
-    wash=sprayWash(sim)
-    leftWash+=(wash.left-leftWash)*response
-    rightWash+=(wash.right-rightWash)*response
+    if(!recovery){
+      leftWash+=(wash.left-leftWash)*response
+      rightWash+=(wash.right-rightWash)*response
+    }
     const priorMist=mist,localMist=updateWash(sim.clock,!inCabin)
     const spray=wipers.length?Math.max(leftWash,rightWash,localMist*0.68):Math.max(leftWash,rightWash)
     const driver=driverRain(sim),directRain=driver*(0.36+speed*0.53)
@@ -2738,7 +2832,16 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     if(!inCabin){
       const transition=sky!==priorSky&&(sky===0||priorSky===0||sky===1||priorSky===1||Math.abs(sky-priorSky)>0.2)
       const splash=priorMist<0.012&&mist>=0.012||mist-priorMist>0.18
-      if(fresh||previous<0||passCount>0||sim.clock-previous>=0.1||transition||splash)advanceWater(sim,false)
+      const strokeBoundary=passCount>0&&(sim.wiperReturnAt>previous||sim.wiperReverseAt>previous)
+      if(fresh||previous<0||strokeBoundary||sim.clock-previous>=0.1||transition||peakRain!==sky||splash)advanceWater(sim,false)
+      else{
+        deferredWater??={road:{},settings:{}}
+        deferredWater.clock=sim.clock;deferredWater.settings.quality=sim.settings.quality
+        deferredWater.speed=sim.speed;deferredWater.yaw=sim.yaw;deferredWater.lat=sim.lat
+        deferredWater.yawRate=sim.yawRate;deferredWater.lateral=sim.lateral;deferredWater.accel=sim.accel
+        deferredWater.pitch=sim.pitch;deferredWater.roll=sim.roll
+        deferredWater.road.grade=sim.road?.grade;deferredWater.road.bank=sim.road?.bank;deferredWater.road.yaw=sim.road?.yaw
+      }
     }
     return stroke
   }
@@ -2762,7 +2865,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     const delta=fresh?0:sim.clock-previous
     previous=waterTime=sim.clock;waterDelta=delta;priorSky=sky
     const speed=Math.min(1,Math.abs(sim.speed)/84),cover=1-sky
-    const breeze=(rainfallWind.east*Math.cos(sim.yaw)+rainfallWind.south*Math.sin(sim.yaw))*sky
+    const breeze=(sweepWindEast*Math.cos(sim.yaw)+sweepWindSouth*Math.sin(sim.yaw))*sky
     const across=breeze-sim.lat-sim.yawRate*0.85
     const slope=Number.isFinite(sim.road?.grade+sim.road?.bank+sim.road?.yaw+sim.yaw)?roadFrame(sim.road,sim.yaw,waterSlope):null
     const pitch=slope?.pitch??0,roll=slope?.roll??0,level=Math.cos(pitch)
@@ -2778,7 +2881,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     sideFlow+=(drift-sideFlow)*response;lift+=(climb-lift)*response
     if(visible)wash=sampledWash(sim)??wash
     updateWash(sim.clock)
-    bonnet?.weather(sim,cover,wash)
+    if(sim!==deferredWater)bonnet?.weather(sim,cover,wash)
     if(fresh){lowStroke=highStroke=stroke;passCount=0}
     for(const blade of wipers){
       const first=blade.angleSpan*lowStroke-blade.angle,last=blade.angleSpan*highStroke-blade.angle
@@ -2789,10 +2892,10 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
       blade.currentCos=Math.cos(current);blade.currentSin=Math.sin(current)
     }
     lowStroke=highStroke=stroke
-    film.update(fresh,delta,mist,sideFlow,lift,speed,passCount)
+    film.update(fresh,delta,mist,sideFlow,lift,speed,repeatedSweep())
     const rainRate=0.36+speed*0.53,sprayRate=0.84
-    const peakRate=rain.peak*rainRate+mist*sprayRate
-    const arrival=fresh?Math.min(1,rain.peak+mist):-Math.expm1(-delta*peakRate*5)
+    const peakRate=peakRain*rainRate+mist*sprayRate
+    const arrival=fresh?Math.min(1,peakRain+mist):-Math.expm1(-delta*peakRate*5)
     if(!arrival&&(fresh||!retained)){
       passCount=0
       if(fresh){clearDrops();pendingDraw=true}
@@ -2807,6 +2910,9 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
     let merges=0
     const trailBlend=-Math.expm1(-delta/0.106)
     const mergeDrops=sim.settings.quality>=1.5
+    if(mergeDrops&&!mergeEnabled)mergeStarted=fresh?-Infinity:waterTime
+    mergeEnabled=mergeDrops
+    const mergeGroups=Math.min(16,1+Math.floor((waterTime-mergeStarted)*60))
     if(mergeDrops){
       bins??=new Int16Array(128*64);chain??=new Int16Array(total)
       bins.fill(-1)
@@ -2829,7 +2935,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
         active=cell.age/supply;cell.age=0
       }
       cell.life-=active;cell.age+=active
-      if(cell.life<=0)continue
+      if(cell.life<=0&&(!passCount||cell.life+active<0.08||cell.radius<2.8))continue
       const mobility=cell.slide*(cell.radius*0.037+0.036),movement=active*mobility
       const sideways=(cell.east+eyeOffset)*lateralFlow+sideFlow
       const vertical=formula?lift*(1-0.63*Math.min(1,cell.east**2)):lift
@@ -2842,9 +2948,11 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
       const moveUp=movement*vertical,moveEast=movement*sideways
       cell.up+=moveUp
       cell.east+=moveEast
+      const contact=swept(cell.east,cell.up,cell.radius,cell,active,moveEast,moveUp)
+      if(cell.life<=0)continue
       if(Math.abs(cell.east)>1.15||cell.up< -0.25||cell.up>0.72){cell.life=0;continue}
       if(sloped&&edgeDistance(cell.east,cell.up)<0){cell.life=0;continue}
-      if(swept(cell.east,cell.up,cell.radius,cell,active,moveEast,moveUp)){
+      if(contact){
         if(!arrival){cell.life=0;continue}
         drop(cell)
         if(localRain(cell.east,cell.up)+localWash(cell.east,cell.up)<0.001){cell.life=0;continue}
@@ -2852,7 +2960,7 @@ function windshield(root,wipers,formula,bonnet,car,eyeOffset,shape,screenSample,
         continue
       }
       retained=true
-      if(mergeDrops&&cell.age>=0.17&&cell.life>=0.2&&coalesce(index)){merges++;continue}
+      if(mergeDrops&&(index&15)<mergeGroups&&cell.age>=0.17&&cell.life>=0.2&&coalesce(index)){merges++;continue}
       if(cell.radius>5.4&&cell.slide>0.43)trimTrail(cell)
     }
     cloud.userData.merges=merges
@@ -5314,13 +5422,13 @@ function cabinLight(root,open){
         vec2 alongSpoke=vec2(.996881*abs(local.x)+.078918*local.y,.996881*local.y-.078918*abs(local.x));
         bool lower=local.y<0.&&abs(local.x)<abs(alongSpoke.y);
         if(lower)alongSpoke=vec2(-local.y,local.x);
-        float spokeGap=abs(alongSpoke.y)-abs(wheelShape.w);
-        if(wheelShape.w<0.&&lower)spokeGap=1.;
+        float spokeGap=abs(alongSpoke.y)-wheelShape.w;
         #ifdef SPOKE_PORTS
           for(int port=0;port<3;port++){
             vec4 openingShape=spokePorts[port];
             vec2 delta=alongSpoke-vec2(clamp(alongSpoke.x,openingShape.x,openingShape.y),0.);
-            spokeGap=max(spokeGap,(lower?openingShape.w:openingShape.z)-length(delta));
+            float aperture=lower?openingShape.w:openingShape.z;
+            if(aperture>0.)spokeGap=max(spokeGap,aperture-length(delta));
           }
         #endif
         float gap=min(rimGap,max(radius-wheelShape.x,min(spokeGap,radius-wheelShape.z)));
@@ -5350,7 +5458,7 @@ function cabinLight(root,open){
           offset.multiply(node.parent.matrix).multiply(node.matrix)
           const ports=Array.from({length:3},()=>new T.Vector4(0,0,0,0))
           const layout=wheel.userData.spokePorts
-          const shape=new T.Vector4(radius,rimThickness(1,1,slim),wheel.userData.hubRadius??0.049,layout?.switches?-0.018:0.018).multiplyScalar(scale)
+          const shape=new T.Vector4(radius,rimThickness(1,1,slim),wheel.userData.hubRadius??0.049,0.018).multiplyScalar(scale)
           if(layout?.slot){
             const [start,end,radius]=layout.slot
             ports[0].set(start,end,radius,radius).multiplyScalar(scale)
@@ -7268,6 +7376,8 @@ export function cockpit(car,bonnet){
     cluster.position.set(0,-0.157,-0.596)
     pad(cluster,carbon,0,-0.006,-0.041,0.351,0.216,0.065,0.022)
     pad(cluster,black,0,-0.008,-0.014,0.221,0.108,0.023,0.01)
+    const crystal=new T.MeshBasicMaterial({name:'dial-crystal',color:0x293744,transparent:true,opacity:0.14,depthWrite:false,toneMapped:false})
+    screen.userData.behindCrystal=true
     for(const upper of [false,true]){
       const width=upper?0.237:0.124,height=upper?0.034:0.03,rise=upper?0.117:0.006
       const body=new T.Group();body.name=upper?'mp44-tach':'mp44-lcd';cluster.add(body)
@@ -7277,6 +7387,7 @@ export function cockpit(car,bonnet){
       const display=new T.PlaneGeometry(width,height),uv=display.attributes.uv
       for(let index=0;index<uv.count;index++)uv.setY(index,(Number(upper)+uv.getY(index))*0.5)
       add(body,display,screen,0,0,0.00325)
+      add(cluster,new T.PlaneGeometry(width,height),crystal,0,rise,0.0045)
       batch(body)
     }
     pad(cluster,carbon,0,0.068,-0.027,0.255,0.063,0.041,0.007)
@@ -7545,6 +7656,8 @@ export function cockpit(car,bonnet){
     batch(cluster)
   }else if(panel.rallyDials){
     const scale=0.000284
+    const crystal=new T.MeshBasicMaterial({name:'dial-crystal',color:0x778999,transparent:true,opacity:0.12,depthWrite:false,toneMapped:false})
+    screen.userData.behindCrystal=true
     cluster.position.set(0,-0.161,-0.592)
     pad(cluster,rubber,0,-0.014,-0.039,0.455,0.161,0.069,0.012)
     for(const dial of panel.rallyDials){
@@ -7553,7 +7666,9 @@ export function cockpit(car,bonnet){
       for(let vertex=0;vertex<uv.count;vertex++)uv.setXY(vertex,(east+2*radius*(uv.getX(vertex)-0.5))/1440,0.5+2*radius*(uv.getY(vertex)-0.5)/416)
       disc(cluster,black,across,0,-0.004,(radius+8)*scale,0.016)
       add(cluster,discFace,screen,across,0,0.0045)
-      add(cluster,new T.TorusGeometry((radius+2)*scale,0.0016,8,64),anodized,across,0,0.0055)
+      add(cluster,dialLens(radius*scale),crystal,across,0,0).rotation.x=Math.PI/2
+      add(cluster,new T.TorusGeometry((radius+2)*scale,0.0016,8,64),anodized,across,0,0.0078)
+      add(cluster,new T.CylinderGeometry((radius+2)*scale,(radius+2)*scale,0.004,64,1,true),anodized,across,0,0.0058).rotation.x=Math.PI/2
       dial.needle=pointer(title.toLowerCase()+'-needle',across,(radius-22)*scale,0xff4a1b)
       dial.needle.userData.scaleRadius=(radius-15)*scale
     }
@@ -7591,11 +7706,7 @@ export function cockpit(car,bonnet){
       const dial=new T.CircleGeometry(radius*scale,80),uv=dial.attributes.uv
       for(let vertex=0;vertex<uv.count;vertex++)uv.setXY(vertex,(720+offset+(uv.getX(vertex)-0.5)*2*radius)/1440,0.5+(uv.getY(vertex)-0.5)*2*radius/416)
       add(cluster,dial,face,east,0,0.0045)
-      const lens=new T.LatheGeometry(Array.from({length:11},(_,sample)=>{
-        const ratio=1-sample/10
-        return new T.Vector2(radius*scale*ratio,0.0085+0.004*(1-ratio**2))
-      }),64)
-      add(cluster,lens,crystal,east,0,0).rotation.x=Math.PI/2
+      add(cluster,dialLens(radius*scale),crystal,east,0,0).rotation.x=Math.PI/2
       const lip=(radius+5)*scale
       add(cluster,new T.TorusGeometry(lip,0.0021,10,64),f1?anodized:alloy,east,0,0.0078)
       add(cluster,new T.CylinderGeometry(lip,lip,0.004,64,1,true),anodized,east,0,0.0058).rotation.x=Math.PI/2

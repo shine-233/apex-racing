@@ -1,7 +1,8 @@
 const assert=require('node:assert/strict')
 
 const banksOnly=process.argv.includes('--banks')
-const geometryOnly=process.argv.includes('--geometry')
+const seamsOnly=process.argv.includes('--seams')
+const geometryOnly=seamsOnly||process.argv.includes('--geometry')
 const bundle=geometryOnly?null:require('esbuild').buildSync({
   stdin:{contents:`${banksOnly?"export {racetrack} from './world.js';":''}export {terrain} from './terrain.js';export {tracks,route} from './catalog.js';export {roadHeight} from './surface.js';export {dispose} from './models.js';export {Scene,Vector3,FogExp2,PerspectiveCamera,OrthographicCamera,WebGLRenderer,HemisphereLight,DirectionalLight} from 'three'`,resolveDir:__dirname},
   bundle:true,write:false,format:'iife',globalName:'environment',target:'es2022'
@@ -19,9 +20,9 @@ function measure({id,wet,quality,gpu,offline},environment=globalThis.environment
   const tiles=[],boxes=new Set(),leaves=new Set(),paint=new Set(),stones=new Set()
   const record={id,wet,quality,triangles:0,instances:0,vehicles:0,wheels:0,contactError:0,woodland:0,understory:0}
   if(id==='US5')record.campers=[0,0]
-  record.foothills=0;record.rootGap=0
+  record.foothills=0;record.rootGap=0;record.understoryGap=0
   const banks=new Map(),period=Math.round(path.count*path.step/12)
-  record.cuttings={rows:0,segments:0,borders:0,heightError:0,oldError:0}
+  record.cuttings={rows:0,segments:0,borders:0,heightError:0,oldError:0,maxWidthRate:0,maxTintRate:0}
   const bytes=set=>Array.from(set).reduce((sum,buffer)=>sum+buffer.byteLength,0)
   scene.traverse(mesh=>{
     if(!mesh.isMesh)return
@@ -64,18 +65,18 @@ function measure({id,wet,quality,gpu,offline},environment=globalThis.environment
         record.contactError=Math.max(record.contactError,Math.abs(level-groundAt(east,south)))
       }
     }
-    if(mesh.name==='terrain-woodland'){
-      record.woodland+=count
-      if(id!=='US8'){
-        const axes=mesh.instanceMatrix.array
-        for(let base=0;base<axes.length;base+=16){
-          const segments=Math.max(2,Math.ceil(Math.hypot(axes[base],axes[base+2])/4))
-          for(let index=0;index<=segments;index++){
-            const fraction=index/segments-.5
-            const ground=groundAt(axes[base+12]+axes[base]*fraction,axes[base+14]+axes[base+2]*fraction)
-            const bottom=axes[base+13]-axes[base+5]*.5+axes[base+1]*fraction
-            record.rootGap=Math.max(record.rootGap,bottom-ground)
-          }
+    if(mesh.name==='terrain-woodland'||mesh.name==='terrain-understory'){
+      const canopy=mesh.name==='terrain-woodland',key=canopy?'rootGap':'understoryGap'
+      if(canopy)record.woodland+=count
+      else record.understory+=count
+      const axes=mesh.instanceMatrix.array
+      for(let base=0;base<axes.length;base+=16){
+        const segments=Math.max(2,Math.ceil(Math.hypot(axes[base],axes[base+2])/.25))
+        for(let index=0;index<=segments;index++){
+          const fraction=index/segments-.5
+          const ground=groundAt(axes[base+12]+axes[base]*fraction,axes[base+14]+axes[base+2]*fraction)
+          const bottom=axes[base+13]-axes[base+5]*.5+axes[base+1]*fraction
+          record[key]=Math.max(record[key],bottom-ground)
         }
       }
     }
@@ -89,12 +90,19 @@ function measure({id,wet,quality,gpu,offline},environment=globalThis.environment
       }
       record.foothills+=position.count
     }
-    if(mesh.name==='terrain-understory')record.understory+=count
     if(mesh.name==='terrain-tile')tiles.push(shape)
     if(mesh.name==='terrain-cutting'){
       const {position,uv,normal}=shape.attributes,stats=record.cuttings
       stats.segments+=shape.index.count/24
       stats.rows+=position.count/5
+      const tint=shape.attributes.color
+      for(let corner=0;corner<shape.index.count;corner+=24){
+        const row=shape.index.array[corner],next=row+5
+        const deltaWidth=12*Math.abs(uv.getX(next+2)-uv.getX(row+2))
+        const deltaTint=Math.abs(tint.getX(next)-tint.getX(row))/Math.max(.0001,tint.getX(row))
+        stats.maxWidthRate=Math.max(stats.maxWidthRate,deltaWidth/path.step)
+        stats.maxTintRate=Math.max(stats.maxTintRate,deltaTint/path.step)
+      }
       for(let row=0;row<position.count;row+=5){
         const index=Math.round(uv.getY(row)*path.count/period)%path.count,point=path.get(index)
         const east=position.getX(row)-point.x,south=position.getZ(row)-point.z
@@ -145,11 +153,53 @@ function measure({id,wet,quality,gpu,offline},environment=globalThis.environment
     used[index]=1
   }
   if(used.includes(0))throw Error(id+' unreferenced terrain vertices')
+  if(id!=='US8'){
+    const pitch=quality>.8?2:3,edges=new Map(),seam=new Set()
+    for(const tile of tiles){
+      const indices=tile.index.array
+      for(let index=0;index<indices.length;index+=3){
+        for(let corner=0;corner<3;corner++){
+          const first=indices[index+corner],last=indices[index+(corner+1)%3]
+          const east=ground.getX(first)-ground.getX(last),south=ground.getZ(first)-ground.getZ(last)
+          if(Math.abs(Math.hypot(east,south)-pitch)>.001)continue
+          const key=Math.min(first,last)*ground.count+Math.max(first,last)
+          edges.set(key,(edges.get(key)??0)+1)
+          const third=indices[index+(corner+2)%3]
+          const area=Math.abs(east*(ground.getZ(third)-ground.getZ(first))-south*(ground.getX(third)-ground.getX(first)))
+          if(area>pitch*pitch*2)seam.add(key)
+        }
+      }
+    }
+    if(!seam.size||[...edges.values()].some(count=>count!==2))throw Error(id+' open or overlapping wetland edge')
+    record.shoreEdges=seam.size
+    for(const key of seam){
+      const index=Math.floor(key/ground.count)
+      if(Math.abs(ground.getY(index)-groundAt(ground.getX(index),ground.getZ(index)))>.001)throw Error(id+' disconnected wetland')
+    }
+  }
   record.terrainVertices=used.length
   for(const tile of tiles)for(const [name,attribute] of Object.entries(tiles[0].attributes)){
     if(tile.attributes[name]!==attribute)throw Error(id+' copied terrain '+name)
   }
   const visible=[]
+  const stride=wet?320:480,reach=wet?540:960
+  record.earlyCulls=0
+  for(const mesh of meshes){
+    if(mesh.name!=='terrain-tile')continue
+    const {boundingBox,index}=mesh.geometry,corner=index.array[0]
+    const east=(Math.floor(ground.getX(corner)/stride)+.5)*stride
+    const south=(Math.floor(ground.getZ(corner)/stride)+.5)*stride
+    const dx=(east-boundingBox.min.x>boundingBox.max.x-east?boundingBox.min.x:boundingBox.max.x)-east
+    const dz=(south-boundingBox.min.z>boundingBox.max.z-south?boundingBox.min.z:boundingBox.max.z)-south
+    const radius=Math.hypot(dx,dz)
+    if(radius+15<=stride*.71)continue
+    record.earlyCulls++
+    for(const advance of [100,15,-.1]){
+      const offset=1+(reach+advance)/radius
+      scene.userData.update({x:east+dx*offset,y:0,z:south+dz*offset,clock:0})
+    }
+    if(!mesh.parent.visible)throw Error(id+' tile hidden inside draw range')
+  }
   let renderer,camera
   if(gpu){
     renderer=window.terrainRenderer??=new environment.WebGLRenderer({antialias:false})
@@ -280,7 +330,12 @@ function harborView({wet,id,quality}){
   terrain(scene,path,{wet,quality,reflections:true})
   const water=scene.getObjectByName('terrain-water'),level=water.geometry.attributes.position.getY(0)
   const pots=scene.getObjectByName('monaco-balcony-flowers'),mount=pots?.instanceMatrix.array.slice(0,16)
-  scene.traverse(mesh=>{if(mesh.isMesh||mesh.isLine||mesh.isPoints)mesh.visible=mesh===water})
+  const harborObjects=[]
+  scene.traverse(mesh=>{
+    if(!mesh.isMesh&&!mesh.isLine&&!mesh.isPoints)return
+    if((id==='MC'||id==='SG')&&mesh.visible)harborObjects.push(mesh)
+    mesh.visible=mesh===water
+  })
   const camera=new PerspectiveCamera(45,width/height,.1,560)
   const [east,south]=id==='MC'?[352,103]:id==='SG'?[-870,525]:[-620,800]
   camera.position.set(east,level+4.6,south)
@@ -405,7 +460,7 @@ function harborView({wet,id,quality}){
     camera.position.y+=160
     frame(2)
     const distant=fittings.count
-    let plazaMotion=0,plazaDrift=0,bankMotion=0,bankDrift=0,flyer,helix
+    let plazaMotion=0,plazaDrift=0,bankMotion=0,bankDrift=0,flyer,helix,drive
     if(id==='SG'){
       const paving=scene.getObjectByName('flyer-promenade')
       let site=plazaStart+1
@@ -431,10 +486,12 @@ function harborView({wet,id,quality}){
       mirror.visible=false;wall.visible=true
       const deck=scene.getObjectByName('flyer-footbridge')
       deck.updateMatrix()
+      let comparison=0
       const compare=(mesh,uniform,frameMatrix,eye,aim)=>{
         const finish=mesh.material,compile=finish.onBeforeCompile
         let entry
-        finish.customProgramCacheKey=()=>`flyer-test-${uniform}-${wet}`
+        const cacheKey=`flyer-test-${uniform}-${wet}-${comparison++}`
+        finish.customProgramCacheKey=()=>cacheKey
         finish.onBeforeCompile=shader=>{
           compile.call(finish,shader)
           entry=shader.uniforms[uniform]
@@ -488,6 +545,25 @@ function harborView({wet,id,quality}){
       }
       const lookout=pose.clone().makeTranslation(spans.position.getX(outermost),level,spans.position.getZ(outermost))
       flyer.push(compare(water,'platform',lookout,[4,13,-8],[0,0,0]))
+      const glass=scene.getObjectByName('marina-crystal-pavilions'),truss=scene.getObjectByName('helix-truss')
+      for(const east of [-678,-531]){
+        const building=pose.clone().makeTranslation(east,0,532)
+        finish.onBeforeCompile=compile
+        flyer.push(compare(water,'bayPower',building,[0,level+9,-48],[0,2*level-7,0]))
+        water.visible=false;glass.visible=true
+        flyer.push(compare(glass,'bayPower',building,[7,8,-39],[0,7,0]))
+        glass.visible=false;water.visible=true
+      }
+      finish.onBeforeCompile=compile
+      flyer.push(compare(water,'bayPower',pier,[-18,10,-22],[0,-8,0]))
+      water.visible=false;truss.visible=true
+      flyer.push(compare(truss,'bayPower',pier,[-18,12,-22],[0,8,0]))
+      truss.visible=false;walkway.visible=true
+      const marker=spans.helixSite.array.findIndex((value,index)=>index%3===1&&value===17&&spans.helixSite.array[index+1]===1)
+      const corner=(marker-1)/3
+      const center=new Vector3().fromBufferAttribute(spans.position,corner).lerp(new Vector3().fromBufferAttribute(spans.position,corner+1),.5)
+      flyer.push(compare(walkway,'markerPower',pose.clone().makeTranslation(center.x,center.y,center.z),[0,4,1],[0,0,0]))
+      walkway.visible=false;water.visible=true
       if(wet){
         finish.onBeforeCompile=compile
         flyer.push(compare(water,'rainBounds',deck.matrix,[-1,-.4,-.22],[-.7,-4,-.36]))
@@ -527,6 +603,17 @@ function harborView({wet,id,quality}){
         scene.traverse(mesh=>{if(mesh.name===name)mesh.visible=false})
         helix.push({name,motion,drift})
       }
+      drive=[]
+      for(const mesh of harborObjects)mesh.visible=true
+      mirror.geometry.setDrawRange(0,mirror.geometry.index.count)
+      for(const [station,mesh] of [[3880,glass],[4360,truss]]){
+        const eye=path.get(Math.round(station/path.step)),ahead=path.get(Math.round((station+38)/path.step))
+        camera.position.copy(eye);camera.position.y+=1.08
+        camera.lookAt(ahead.x,ahead.y+1.08,ahead.z)
+        frame(2)
+        const probe=compare(mesh,'bayPower',pose.clone().identity(),camera.position.toArray(),[ahead.x,ahead.y+1.08,ahead.z])
+        drive.push({station,pixels:probe.pixels,drift:probe.drift})
+      }
     }
     const bases=[]
     if(id==='AE')for(const name of ['yas-promenade-lights','yas-quay-services']){
@@ -552,7 +639,7 @@ function harborView({wet,id,quality}){
       mesh.visible=false
     }
     scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
-    return {id,quality,wet,visible,motion,affected,drift,wallMotion,wallDrift,mirrorMotion,mirrorDrift,fittingPixels,active,total,distant,bases,plazaMotion,plazaDrift,bankMotion,bankDrift,flyer,helix,pixels:width*height}
+    return {id,quality,wet,visible,motion,affected,drift,wallMotion,wallDrift,mirrorMotion,mirrorDrift,fittingPixels,active,total,distant,bases,plazaMotion,plazaDrift,bankMotion,bankDrift,flyer,helix,drive,pixels:width*height}
   }
   water.visible=false
   const club=scene.getObjectByName('hercules-yacht-club')
@@ -583,6 +670,28 @@ function harborView({wet,id,quality}){
     clubDetail.push({view,pixels,drift})
   }
   club.visible=false
+  const flybridges=harborObjects.filter(mesh=>mesh.geometry.userData.flybridgeStart!==undefined)
+  const drive=[]
+  for(const mesh of harborObjects)mesh.visible=true
+  finish.onBeforeCompile=compile;finish.customProgramCacheKey=()=>key;finish.needsUpdate=true
+  for(const station of [2380,2420,2460]){
+    const eye=path.get(Math.round(station/path.step)),target=path.get(Math.round((station+57)/path.step))
+    camera.position.copy(eye);camera.position.y+=1.08
+    camera.lookAt(target.x,target.y+1.08,target.z)
+    frame(2)
+    const whole=frame(2),callbacks=flybridges.map(mesh=>mesh.onBeforeRender)
+    for(const mesh of flybridges)mesh.onBeforeRender=()=>mesh.geometry.setDrawRange(0,mesh.geometry.userData.flybridgeStart)
+    const bare=frame(2)
+    flybridges.forEach((mesh,index)=>{mesh.onBeforeRender=callbacks[index]})
+    const restored=frame(2)
+    let pixels=0,drift=0
+    for(let offset=1;offset<whole.length;offset+=4){
+      if(Math.abs(whole[offset]-bare[offset])>3)pixels++
+      if(whole[offset]!==restored[offset])drift++
+    }
+    drive.push({station,pixels,drift})
+  }
+  for(const mesh of harborObjects)mesh.visible=false
   const hull=scene.getObjectByName('yacht-hulls')
   hull.visible=true
   const points=hull.geometry.attributes.position
@@ -591,6 +700,35 @@ function harborView({wet,id,quality}){
   beam.y=level+.18
   camera.position.copy(beam).addScaledVector(across,2.6)
   camera.lookAt(beam)
+  const heave=[]
+  const measureHeave=mesh=>{
+    const probe={vertexShader:'#include <common>',fragmentShader:'#include <common>',uniforms:{}}
+    mesh.material.onBeforeCompile(probe)
+    const heights=probe.uniforms.boatRise.value
+    const slopes=probe.uniforms.boatTilt.value
+    const update=scene.userData.update
+    const reference=frame(2.57)
+    scene.userData.update=sim=>{
+      update(sim)
+      heights.fill(0)
+    }
+    const staticFrame=frame(2.57)
+    scene.userData.update=sim=>{
+      update(sim)
+      for(let slot=2;slot<slopes.length;slot+=4)slopes[slot]=slopes[slot+1]=0
+    }
+    const levelFrame=frame(2.57)
+    scene.userData.update=update
+    const replay=frame(2.57)
+    let pixels=0,tilt=0,drift=0
+    for(let offset=1;offset<reference.length;offset+=4){
+      if(reference[offset]!==staticFrame[offset])pixels++
+      if(reference[offset]!==levelFrame[offset])tilt++
+      if(reference[offset]!==replay[offset])drift++
+    }
+    heave.push({name:mesh.name,pixels,tilt,drift})
+  }
+  measureHeave(hull)
   const wash=frame(2),rising=frame(2.57),returned=frame(2)
   let washMotion=0,washDrift=0
   for(let offset=1;offset<wash.length;offset+=4){
@@ -640,6 +778,10 @@ function harborView({wet,id,quality}){
   hull.visible=false
   const foam=[]
   scene.traverse(mesh=>{if(mesh.name==='hercules-water-contact'){foam.push(mesh);mesh.visible=true}})
+  beam.y=level+.072
+  camera.position.copy(beam).addScaledVector(across,1.6);camera.position.y+=2.1
+  camera.lookAt(beam)
+  measureHeave(foam.find(mesh=>mesh.geometry.attributes.hullSlide))
   const foamSite=foam.find(mesh=>mesh.geometry.attributes.uv.array.includes(210)).geometry.attributes
   const firstFoam=(foamSite.uv.array.indexOf(210)-1)/2
   const froth=new Vector3().fromBufferAttribute(foamSite.position,firstFoam)
@@ -688,6 +830,7 @@ function harborView({wet,id,quality}){
   const mastHeight=masts.instanceMatrix.array[5]
   camera.position.copy(anchor).add(new Vector3(-5,mastHeight*.5,28))
   camera.lookAt(anchor.clone().lerp(camera.position,.55).setY(anchor.y))
+  measureHeave(masts)
   const mastStart=frame(.75),mastFollow=frame(1.41),mastReturn=frame(.75)
   let mastPixels=0,mastMotion=0,mastDrift=0
   for(let offset=1;offset<mastStart.length;offset+=4){
@@ -701,6 +844,7 @@ function harborView({wet,id,quality}){
   const reflectionCenter=new Vector3().fromArray(reflections.instanceMatrix.array,12)
   camera.position.copy(reflectionCenter).add(new Vector3(-38,6.7,70))
   camera.lookAt(reflectionCenter.clone().lerp(camera.position,.27).setY(reflectionCenter.y))
+  measureHeave(reflections)
   const near=frame(.75),later=frame(1.41),paused=frame(.75)
   let reflectionMotion=0,reflectionDrift=0
   for(let offset=1;offset<near.length;offset+=4){
@@ -708,6 +852,12 @@ function harborView({wet,id,quality}){
     if(near[offset]!==paused[offset])reflectionDrift++
   }
   reflections.visible=false
+  const shadow=hull.parent.children.find(mesh=>mesh.name==='boat-shadows')
+  shadow.visible=true
+  camera.position.copy(beam).addScaledVector(across,2.3);camera.position.y+=3.8
+  camera.lookAt(beam)
+  measureHeave(shadow)
+  shadow.visible=false
   const balconies=scene.getObjectByName('monaco-balconies')
   const lining=scene.getObjectByName('monaco-balcony-lining')
   balconies.visible=true;lining.visible=true
@@ -734,7 +884,7 @@ function harborView({wet,id,quality}){
   }
   scene.userData.dispose?.();dispose(scene);renderer.renderLists.dispose()
   return {id,quality,wet,visible,motion,affected,drift,washMotion,washDrift,foamMotion,foamDrift,quayMotion,quayDrift,mastPixels,mastMotion,mastDrift,reflectionMotion,reflectionDrift,
-    stoneMotion,stoneDrift,glareMotion,glareDrift,cabinPixels,clubDetail,lamps,panels,active,triangles,flutter,potDrift,pixels:width*height}
+    stoneMotion,stoneDrift,glareMotion,glareDrift,cabinPixels,clubDetail,drive,lamps,panels,active,triangles,flutter,potDrift,heave,pixels:width*height}
 }
 
 function reliefView(sample){
@@ -819,6 +969,7 @@ function checkGeometry(sample){
   assert.equal(sample.wheels,quality>.8?sample.vehicles*4:0)
   assert(sample.contactError<.0001)
   assert(sample.cuttings.heightError<.0001)
+  assert(sample.cuttings.maxWidthRate<.022&&sample.cuttings.maxTintRate<.045)
   if(id!=='US8'){
     assert(sample.cuttings.rows<sample.cuttings.segments*1.25)
     assert(sample.cuttings.borders>0)
@@ -826,6 +977,8 @@ function checkGeometry(sample){
   assert.equal(sample.understory>0,quality>.8&&id!=='US8')
   assert.equal(sample.foothills>0,!wet&&id!=='US8')
   assert(sample.rootGap<.001)
+  assert(sample.understoryGap<.001)
+  assert(sample.earlyCulls>0)
   assert(sample.minVisible>0&&sample.maxVisible<=sample.meshes)
   if(id!=='US8')assert(sample.minVisible<sample.meshes)
 }
@@ -1163,11 +1316,32 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
     if(mesh.name==='hercules-water-contact')ribbons.push(mesh)
     if(mesh.name==='yacht-hulls')hulls.push(mesh.geometry)
   })
-  if(quality<=.8){assert.equal(ribbons.length,0);return null}
+  const motion={...ShaderLib.basic,uniforms:{}}
+  scene.getObjectByName('yacht-hulls').material.onBeforeCompile(motion)
+  const {boatRise:lift,boatTilt:tilt,boatLevel:water}=motion.uniforms
+  if(quality<=.8){
+    assert.equal(ribbons.length,0)
+    assert(!lift&&!tilt&&!water)
+    return null
+  }
   assert(ribbons.length>0)
+  if(reflectionShader){
+    assert.equal(reflectionShader.uniforms.boatRise,lift)
+    assert.equal(reflectionShader.uniforms.boatTilt,tilt)
+  }
+  scene.userData.update({x:0,y:0,z:0,clock:2.57})
   const shore=scene.getObjectByName('hercules-quay').geometry.attributes.position
   const foundation=scene.getObjectByName('hercules-yacht-club').geometry.attributes.position
   const level=boats.values().next().value[13]+.03,expected=[]
+  const moved=(vessel,east,up,south)=>{
+    const centerEast=tilt.value[4*vessel],centerSouth=tilt.value[4*vessel+1]
+    const roll=tilt.value[4*vessel+2],pitch=tilt.value[4*vessel+3]
+    const norm=Math.hypot(roll,pitch),angle=Math.asin(norm)
+    if(!norm)return [east,up+lift.value[vessel],south]
+    const across=(east-centerEast)*(roll/norm)+(south-centerSouth)*(pitch/norm)
+    const shift=across*(Math.cos(angle)-1)-(up-water.value)*norm
+    return [east+shift*roll/norm,water.value+lift.value[vessel]+norm*across+Math.cos(angle)*(up-water.value),south+shift*pitch/norm]
+  }
   const footings=new Set()
   let eastSum=0,southSum=0
   for(let site=0;site<foundation.count;site++){
@@ -1185,8 +1359,15 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
       if(points.getY(bottom)>=level||points.getY(top)<=level)continue
       const next=hull.index.array[site+2]
       for(const foot of [bottom,next]){
-        const ratio=(level-points.getY(foot))/(points.getY(top)-points.getY(foot))
-        expected.push([points.getX(foot)*(1-ratio)+points.getX(top)*ratio,points.getZ(foot)*(1-ratio)+points.getZ(top)*ratio])
+        const vessel=hull.attributes.vesselId.getX(foot)
+        assert.equal(vessel,hull.attributes.vesselId.getX(top))
+        const lower=moved(vessel,points.getX(foot),points.getY(foot),points.getZ(foot))
+        const upper=moved(vessel,points.getX(top),points.getY(top),points.getZ(top))
+        const ratio=(level-lower[1])/(upper[1]-lower[1])
+        assert(ratio>0&&ratio<1)
+        const edgeLength=Math.hypot(points.getX(foot)-points.getX(top),points.getY(foot)-points.getY(top),points.getZ(foot)-points.getZ(top))
+        assert(Math.abs(Math.hypot(...upper.map((point,index)=>point-lower[index]))-edgeLength)<1e-8)
+        expected.push([lower[0]*(1-ratio)+upper[0]*ratio,lower[2]*(1-ratio)+upper[2]*ratio])
       }
     }
   }
@@ -1197,7 +1378,15 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
   }
   const hullSamples=[]
   for(const mesh of ribbons){
-    const shape=mesh.geometry,{position,uv}=shape.attributes
+    const shape=mesh.geometry,{position,uv,hullSlide}=shape.attributes
+    if(hullSlide){
+      const foam={...ShaderLib.basic,uniforms:{}}
+      mesh.material.onBeforeCompile(foam)
+      assert.equal(foam.uniforms.boatRise,lift)
+      assert.equal(foam.uniforms.boatTilt,tilt)
+      assert.equal(hullSlide.count,position.count)
+      bytes+=hullSlide.array.byteLength
+    }
     assert(uv.normalized&&position.array.every(Number.isFinite))
     assert(shape.index.array.every(index=>index<position.count))
     triangles+=shape.index.count/3
@@ -1216,7 +1405,18 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
       assert(width>.2&&width<1.62)
       assert.equal(uv.getX(site),0);assert.equal(uv.getX(site+1),1)
       const amount=uv.array[site*2+1]
-      if(amount===143){boatsides++;hullSamples.push([east,south])}
+      if(amount===143){
+        const vessel=hullSlide.getX(site)
+        assert(vessel>0&&vessel<lift.value.length)
+        const roll=tilt.value[4*vessel+2],pitch=tilt.value[4*vessel+3]
+        const along=-hullSlide.getZ(site),across=-hullSlide.getY(site)
+        const cosine=Math.sqrt(1-roll*roll-pitch*pitch)
+        const projection=roll*across+pitch*along
+        const origin=moved(vessel,east,level,south)
+        const shift=(level-origin[1])/(cosine+projection)
+        boatsides++
+        hullSamples.push([origin[0]+shift*(across-roll*(1+projection/(1+cosine))),origin[2]+shift*(along-pitch*(1+projection/(1+cosine)))])
+      }
       else if(amount===201){
         const liner=scene.getObjectByName('hercules-passenger-ship')
         assert(liner&&Math.abs(width-1.17)<.0001)
@@ -1247,7 +1447,7 @@ function contactGeometry(scene,boats,quality,wet,ShaderLib,reflectionShader){
     }
     error=Math.max(error,nearest)
   }
-  assert(error<.0002&&piers>0)
+  assert(error<.0002&&piers>0,`floating waterline error ${error}`)
   const {vertexShader,fragmentShader}=ShaderLib.basic,shader={vertexShader,fragmentShader,uniforms:{}}
   ribbons[0].material.onBeforeCompile(shader)
   for(const name of ['monaco-palace-cypresses','monaco-rock-pines']){
@@ -2086,6 +2286,33 @@ function checkStandingRigging(flag,Raycaster){
   assert(error<.0002,`standing rigging attachment ${error}`)
 }
 
+function checkShorePower(scene,quality,docks,level){
+  const services=scene.getObjectByName('hercules-shore-power')
+  assert.equal(!!services,quality>.8)
+  if(!services)return
+  const positions=services.instanceMatrix.array.slice(),matrixWorld=scene.matrixWorld.clone()
+  let index=0
+  for(const dock of docks){
+    if(!dock.slips)continue
+    for(let station=13;station<dock.length-1;station+=28){
+      const start=16*index++
+      assert(Math.abs(positions[start+12]-dock.east-station)<.0001)
+      assert(Math.abs(positions[start+13]-level-1.76)<.0001)
+      assert(Math.abs(positions[start+14]-dock.south)<.0001)
+      assert(Math.abs(positions[start]+1)<.0001)
+    }
+  }
+  assert.equal(services.count,index)
+  return {count:index,checkRange(){
+    for(const height of [900,62,0]){
+      matrixWorld.makeTranslation(positions[12],positions[13]+height,positions[14])
+      scene.onBeforeRender(null,scene,{matrixWorld})
+      assert.equal(services.count>0,height<900)
+      assert.equal(services.geometry.drawRange.count===services.geometry.index.count,height===0)
+    }
+  }}
+}
+
 function checkCapstans(scene,quality,boats,Raycaster){
   const gear=scene.getObjectByName('yacht-capstans')
   assert.equal(!!gear,quality>=2)
@@ -2472,7 +2699,7 @@ function harborGeometry(environment,wet,quality,reflections,layout){
   const connected=[],berthEntries=[],bollards=[]
   const reflection=scene.getObjectByName('yacht-reflections'),boats=new Map()
   const mastReflection=scene.getObjectByName('sailboat-mast-reflections'),poles=new Map()
-  const hulls={vertices:0,triangles:0,bytes:0,express:0,fenders:0,cleats:0,posts:0,portlights:0,helms:0}
+  const hulls={vertices:0,triangles:0,bytes:0,express:0,fenders:0,cleats:0,posts:0,portlights:0,helms:0,flybridges:0}
   let unmasked=0
   const key=(points,index)=>`${points.getX(index)},${points.getZ(index)}`
   let pairs=0,segments=0,ridges=0,borders=0
@@ -2630,6 +2857,28 @@ function harborGeometry(environment,wet,quality,reflections,layout){
     if(mesh.name==='yacht-hulls'){
       const {attributes,index}=mesh.geometry,{position,color,normal}=attributes
       const {coating,cabinStation}=attributes
+      const start=mesh.geometry.userData.flybridgeStart
+      if(start!==undefined){
+        const count=(index.count-start)/(62*3)
+        assert(Number.isInteger(count)&&count>0)
+        hulls.flybridges+=count
+        if(coating){
+          let panes=0
+          for(let corner=start;corner<index.count;corner++){
+            const vertex=index.getX(corner)
+            if(coating.getX(vertex)!==2)continue
+            assert.equal(cabinStation.getX(vertex),255)
+            panes++
+          }
+          assert.equal(panes,count*12)
+        }
+        const camera={matrixWorld:mesh.matrixWorld.clone().makeTranslation(1200,0,700)}
+        mesh.onBeforeRender(null,scene,camera)
+        assert.equal(mesh.geometry.drawRange.count,start)
+        camera.matrixWorld.makeTranslation(113,0,-327)
+        mesh.onBeforeRender(null,scene,camera)
+        assert.equal(mesh.geometry.drawRange.count,index.count)
+      }
       assert.equal(!!coating,quality>=2)
       assert.equal(!!cabinStation,quality>=2)
       if(coating){
@@ -2650,7 +2899,7 @@ function harborGeometry(environment,wet,quality,reflections,layout){
         mesh.material.onBeforeCompile(shader)
         assert(shader.vertexShader.includes('attribute float coating;'))
         assert(shader.vertexShader.includes('float heading=(coating-3.)'))
-        assert(shader.vertexShader.includes('vec3 ray=reflect(normalize(position-cameraPosition),normal)'))
+        assert(shader.vertexShader.includes('vec3 ray=reflect(normalize(transformed-cameraPosition),normalize(normal+tiltShift('))
         assert(shader.fragmentShader.includes('float skyline=smoothstep(.11-boardWidth.x'))
         assert(shader.fragmentShader.includes('vec3 cabinNormal=inverseTransformDirection(vNormal,viewMatrix)'))
         assert(shader.fragmentShader.includes('offset=-cabinEye*(.57/max(.32,incidence))'))
@@ -2816,7 +3065,10 @@ function harborGeometry(environment,wet,quality,reflections,layout){
   tunnel.fixtures={posts,ladders,lamps:checkPromenade(scene,quay,berthEntries,quality,wet,ShaderLib,Raycaster)}
   tunnel.fixtures.rings=checkLifeRings(scene,rings,quality,wet)
   assert(hulls.express>0&&hulls.express<boats.size)
+  const services=checkShorePower(scene,quality,herculesDocks,position.getY(0))
   hulls.capstans=checkCapstans(scene,quality,boats.size,Raycaster)
+  services?.checkRange()
+  tunnel.fixtures.power=services?.count??0
   assert.equal(tunnel.masts,4)
   assert.equal(hulls.fenders,quality>=2?(boats.size-tunnel.masts)*4:0)
   assert.equal(hulls.cleats,quality>.8?(boats.size-tunnel.masts)*2:0)
@@ -2824,6 +3076,7 @@ function harborGeometry(environment,wet,quality,reflections,layout){
   assert(boats.size>0)
   assert(unmasked>0&&unmasked<=boats.size)
   assert(hulls.triangles>boats.size*500)
+  assert.equal(hulls.flybridges>0,quality>.8)
   assert.equal(!!reflection,mirrored)
   assert.equal(!!mastReflection,mirrored)
   const {vertexShader,fragmentShader}=ShaderLib.basic,shader={vertexShader,fragmentShader,uniforms:{}}
@@ -2878,7 +3131,7 @@ function harborGeometry(environment,wet,quality,reflections,layout){
     assert(projected.vertexShader.includes('mastPoint=')&&projected.fragmentShader.includes('mastFade*stroke'))
     const ripples=projected.fragmentShader.match(/vec2 drift=sin[\s\S]*?fwidth\(crossPhase\)\)\);/)
     assert(ripples&&shader.fragmentShader.includes(ripples[0]))
-    assert(projected.vertexShader.includes('dot(right,pennantTip.xz)'))
+    assert(projected.vertexShader.includes('tip=pennantTip+tiltShift(')&&projected.vertexShader.includes('dot(right,tip.xz)'))
     assert(projected.fragmentShader.includes('shifted.x-.5*ensignReach.x'))
     assert(projected.fragmentShader.includes('length(vec2(.145,.225)*mastView.xy)*taper'))
     const tips=mastReflection.geometry.attributes.pennantTip,flags=[]
@@ -2954,7 +3207,7 @@ function checkHullWash(scene,ShaderLib,clock){
   const water=scene.getObjectByName('terrain-water').geometry.attributes.position.getY(0)
   assert(Math.abs(shader.uniforms.hullLevel.value-water)<.0001)
   if(clock)assert.equal(shader.uniforms.waveTime,clock)
-  assert(shader.vertexShader.includes('position.y-hullLevel'))
+  assert(shader.vertexShader.includes('transformed.y-hullLevel'))
   assert(shader.fragmentShader.includes('vec2 samplePos=splashSite.xy;'))
   assert(shader.fragmentShader.includes('dot(localFlow,vec2(2.17,4.13))+waveTime*1.1'))
   assert(shader.fragmentShader.includes('sin(crest+surge*.62)'))
@@ -2967,10 +3220,73 @@ function checkHullWash(scene,ShaderLib,clock){
     assert(flow.length>150&&mirror.fragmentShader.includes(flow))
   }
   assert(shader.fragmentShader.includes('roughnessFactor,.12,splash)'))
-  for(const tick of [1.25,3.68,0]){
+  const {boatRise:rise,boatTilt:tilt}=shader.uniforms
+  assert.equal(tilt.value.length,rise.value.length*4)
+  let first,initialTilt
+  for(const tick of [1.25,3.68,1.25,0]){
     scene.userData.update({x:0,y:0,z:0,clock:tick})
     assert.equal(shader.uniforms.waveTime.value,tick)
+    assert.equal(rise.value[0],0)
+    assert(rise.value.every(height=>Math.abs(height)<.09))
+    assert(rise.value.some(height=>Math.abs(height)>.017))
+    assert(tilt.value.every(Number.isFinite))
+    assert(tilt.value.slice(0,4).every(value=>value===0))
+    let peak=0
+    for(let slot=6;slot<tilt.value.length;slot+=4)peak=Math.max(peak,Math.hypot(tilt.value[slot],tilt.value[slot+1]))
+    assert(peak>.001&&peak<.01045)
+    if(!first){first=rise.value.slice();initialTilt=tilt.value.slice()}
+    else if(tick===1.25){assert.deepEqual(first,rise.value);assert.deepEqual(initialTilt,tilt.value)}
+    else{assert.notDeepEqual(first,rise.value);assert.notDeepEqual(initialTilt,tilt.value)}
   }
+  const hulls=new Set()
+  scene.traverse(mesh=>{
+    if(!mesh.name.startsWith('yacht-')&&!['boat-shadows','sailboat-mast-reflections','sailboat-masts','hercules-sail-ensign'].includes(mesh.name))return
+    const probe={...(mesh.material.isMeshStandardMaterial?ShaderLib.standard:ShaderLib.basic),uniforms:{}}
+    mesh.material.onBeforeCompile(probe)
+    assert.equal(probe.uniforms.boatRise,rise,mesh.name)
+    assert.equal(probe.uniforms.boatTilt,tilt,mesh.name)
+    const {vesselId,lineWeight}=mesh.geometry.attributes
+    if(vesselId){
+      assert(vesselId.array.every(index=>index>0&&index<rise.value.length))
+      if(mesh.name==='yacht-hulls')for(const index of vesselId.array)hulls.add(index)
+    }
+    if(lineWeight){
+      assert.equal(lineWeight.count,vesselId.count)
+      if(mesh.name==='yacht-rigging'){
+        const {position,tetherCurve,tetherAxis}=mesh.geometry.attributes
+        assert.equal(tetherCurve.count,position.count)
+        assert.equal(tetherAxis.count,position.count)
+        assert(tetherCurve.array.every(Number.isFinite)&&tetherAxis.array.every(Number.isFinite))
+        const rig={...ShaderLib.basic,uniforms:{}}
+        mesh.material.onBeforeCompile(rig)
+        assert(rig.vertexShader.includes('attribute float tetherCurve;'))
+        assert(rig.vertexShader.includes('float tension=clamp(-4.2*axialMotion,-.11,.11);'))
+        for(let index=0;index<lineWeight.count;index+=2){
+          const start=lineWeight.getX(index),end=lineWeight.getX(index+1)
+          if(start===end)continue
+          assert(start>end)
+          for(const vertex of [index,index+1]){
+            const amount=lineWeight.getX(vertex)
+            assert(Math.abs(tetherCurve.getX(vertex)-Math.sin(Math.PI*amount))<1e-6)
+            assert(Math.abs(Math.hypot(tetherAxis.getX(vertex),tetherAxis.getY(vertex),tetherAxis.getZ(vertex))-1)<1e-5)
+          }
+          if(end>0){
+            assert.equal(tetherCurve.getX(index+1),tetherCurve.getX(index+2))
+          }else assert.equal(tetherCurve.getX(index+1),0)
+        }
+      }
+      for(let index=0;index<lineWeight.count;index+=2){
+        assert.equal(vesselId.getX(index),vesselId.getX(index+1))
+        if(lineWeight.getX(index+1)===0){
+          for(let span=0;span<5;span++){
+            assert.equal(lineWeight.array[index-2*span],51*(span+1))
+            assert.equal(lineWeight.array[index-2*span+1],51*span)
+          }
+        }
+      }
+    }
+  })
+  assert.equal(hulls.size,rise.value.length-1)
 }
 
 function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Raycaster,helixRoute,rainfallWind,Vector3},id,wet,quality,reflections=true){
@@ -2996,6 +3312,19 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
       assert(palms.count>=15&&palms.instanceMatrix.array.every(Number.isFinite))
       const helix=scene.getObjectByName('helix-truss')
       assert(helix.count>1100&&helix.instanceMatrix.array.every(Number.isFinite))
+      const lights=helix.geometry.attributes.litStation
+      const facade=scene.getObjectByName('marina-crystal-pavilions').geometry.attributes
+      assert.equal(!!lights,quality>.8)
+      assert.equal(!!facade.pavilionSurface,quality>.8)
+      if(lights){
+        assert.equal(lights.count,helix.count)
+        const stations=new Uint8Array(281)
+        for(const site of lights.array)if(site>=0)stations[site]++
+        assert(stations.every((count,site)=>count===(site?4:0)))
+        assert.equal(facade.pavilionSurface.count,facade.position.count)
+        assert(facade.position.array.every(Number.isFinite))
+        assert(facade.pavilionSurface.array.includes(1)&&facade.pavilionSurface.array.includes(2))
+      }
       const curve=helixRoute(path)
       assert(Math.abs(curve.getLength()-285)<.01)
       const walkway=scene.getObjectByName('helix-walkway').geometry.attributes
@@ -3285,8 +3614,18 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     }
   }
   const posts=new Map(),lines=[]
-  let hulls=0,boats=0,fenders=0,knots=0,stanchions=0
+  let hulls=0,boats=0,fenders=0,knots=0,stanchions=0,waterlines=0
   scene.traverse(mesh=>{
+    if(mesh.name==='yacht-water-contact'){
+      const {position,hullSlide}=mesh.geometry.attributes
+      assert(hullSlide.count===position.count&&hullSlide.array.every(Number.isFinite))
+      for(let vertex=0;vertex<position.count;vertex+=128){
+        const boat=hullSlide.getX(vertex)
+        assert(boat>0)
+        for(let site=vertex;site<vertex+128;site++)assert.equal(hullSlide.getX(site),boat)
+        waterlines++
+      }
+    }
     if(mesh.name==='boat-shadows')boats+=mesh.count
     if(mesh.name==='yacht-fenders')fenders+=checkFenders(mesh,scene)
     if(mesh.name==='yacht-rails')stanchions+=checkRails(mesh,scene,quality)
@@ -3305,6 +3644,7 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
     }
   })
   assert(boats>0&&hulls>boats*300)
+  assert.equal(waterlines,quality>.8?boats:0)
   const capstans=checkCapstans(scene,quality,boats,Raycaster)
   assert.equal(stanchions,quality>.8?boats*15:0)
   const reflection=scene.getObjectByName('yacht-reflections')
@@ -3335,7 +3675,96 @@ function marinaGeometry({terrain,route,tracks,Scene,FogExp2,dispose,ShaderLib,Ra
   }else assert.equal(lines.length,0)
   assert.equal(fenders,quality>=2?knots*2:0)
   scene.userData.dispose?.();dispose(scene)
-  return {id,wet,quality,reflections,boats,hulls,fenders,knots,stanchions,capstans}
+  return {id,wet,quality,reflections,boats,hulls,fenders,knots,stanchions,capstans,waterlines}
+}
+
+function landscapeSeams({terrain,route,tracks,Scene,FogExp2,Vector3,ShaderLib,Raycaster,dispose},id,wet,quality){
+  const scene=new Scene(),path=route(tracks.find(track=>track.id===id))
+  scene.fog=new FogExp2(0xa0b1c2,.002)
+  scene.userData.sunOffset=new Vector3(75,51,-31)
+  let groundAt
+  scene.userData.fitWoodlandRoots=sample=>{groundAt=sample}
+  terrain(scene,path,{wet,quality,reflections:true})
+  const record={id,wet,quality,woodland:0,margin:Infinity,stones:0,stoneError:0}
+  scene.traverse(mesh=>{
+    if(mesh.name!=='terrain-woodland')return
+    if(!record.woodland&&quality>.8){
+      const shader={...ShaderLib.basic,uniforms:{}}
+      mesh.material.onBeforeCompile(shader)
+      assert(shader.vertexShader.includes('min(1.,uv.y*2.)'))
+    }
+    record.woodland+=mesh.count
+    const poses=mesh.instanceMatrix.array
+    for(let base=0;base<poses.length;base+=16){
+      const segments=Math.ceil(Math.hypot(poses[base],poses[base+2])/.33)
+      for(let sample=0;sample<=segments;sample++){
+        const fraction=sample/segments-.5
+        const bottom=poses[base+13]-.5*poses[base+5]+fraction*poses[base+1]
+        const height=groundAt(poses[base+12]+poses[base]*fraction,poses[base+14]+poses[base+2]*fraction)
+        record.margin=Math.min(record.margin,height-bottom)
+      }
+    }
+  })
+  assert(record.woodland>0&&record.margin>.023,`${id} roots margin ${record.margin}`)
+  if(id==='IT'||id==='BE'){
+    const river=id==='IT'?'lambro':'eau-rouge'
+    const bank=scene.getObjectByName(river+'-bank'),water=scene.getObjectByName(river+'-stream')
+    const rocks=scene.getObjectByName(river+'-rocks'),points=bank.geometry.attributes.position
+    assert.equal(bank.parent,water.parent)
+    assert.equal(!!rocks,quality>.8)
+    const faces=bank.geometry.index.array,edges=new Map()
+    for(let first=0;first<faces.length;first+=3){
+      const from=faces[first],to=faces[first+1],last=faces[first+2]
+      const area=(points.getX(to)-points.getX(from))*(points.getZ(last)-points.getZ(from))-
+        (points.getX(last)-points.getX(from))*(points.getZ(to)-points.getZ(from))
+      assert(area<-.0001,`${id} folded bank at ${first}`)
+      for(const [start,end] of [[from,to],[to,last],[last,from]]){
+        const key=Math.min(start,end)*points.count+Math.max(start,end)
+        edges.set(key,(edges.get(key)??0)+1)
+      }
+    }
+    record.bankEdges=0
+    const portals=[-1,1].map(side=>scene.getObjectByName('eau-rouge-portal-'+side)).filter(Boolean)
+    for(const [key,count] of edges){
+      if(count===2)continue
+      assert.equal(count,1)
+      const first=Math.floor(key/points.count),last=key%points.count
+      const atMouth=last-first===1&&portals.some(mesh=>{
+        const rim=mesh.geometry.attributes.position
+        return Math.hypot(points.getX(first)-rim.getX(0),points.getZ(first)-rim.getZ(0))<26
+      })
+      if(atMouth)continue
+      record.bankEdges++
+      for(let sample=0;sample<=32;sample++){
+        const value=read=>(read.call(points,first)*(32-sample)+read.call(points,last)*sample)/32
+        const cover=groundAt(value(points.getX),value(points.getZ))-value(points.getY)
+        assert(cover>.075,`${id} riverbank cover ${cover} at ${first} to ${last}`)
+      }
+    }
+    assert(record.bankEdges>100)
+    if(rocks){
+      const cast=new Raycaster(new Vector3(),new Vector3(0,-1,0)),poses=rocks.instanceMatrix.array
+      record.stones=rocks.count
+      assert(record.stones>50)
+      for(let base=0;base<poses.length;base+=16){
+        cast.ray.origin.set(poses[base+12],poses[base+13]+2,poses[base+14])
+        const [hit]=cast.intersectObject(bank,false)
+        assert(hit,`${id} stone ${base/16} outside riverbank`)
+        record.stoneError=Math.max(record.stoneError,Math.abs(2-hit.distance-poses[base+5]*.18))
+      }
+      assert(record.stoneError<.0005,`${id} bank error ${record.stoneError}`)
+    }
+    for(const end of [0,points.count-1])for(let bearing=0;bearing<8;bearing++){
+      const radius=wet?540:960,angle=bearing*Math.PI/4
+      const x=points.getX(end)+Math.cos(angle)*radius,z=points.getZ(end)+Math.sin(angle)*radius
+      scene.userData.update({x,z,clock:0})
+      assert(bank.parent.visible,`${id} stream culled too soon`)
+    }
+    scene.userData.update({x:1e5,z:1e5,clock:0})
+    assert(!bank.parent.visible)
+  }
+  scene.userData.dispose?.();dispose(scene)
+  return record
 }
 
 async function offlineGeometry(){
@@ -3356,6 +3785,12 @@ async function offlineGeometry(){
   const {landmarks}=await import('./landmarks.js')
   const {trackside}=await import('./trackside.js')
   const environment={terrain,tracks,route,roadHeight,dispose,Scene,Vector3,FogExp2,ShaderLib,Raycaster,herculesDocks,landmarks,waterShadows,waterfront,trackside,helixRoute,rainfallWind}
+  if(seamsOnly){
+    for(const id of ['BE','IT','AT','JP','PT','NL'])for(const wet of [false,true])for(const quality of [2,1.35,.8]){
+      console.log(JSON.stringify(landscapeSeams(environment,id,wet,quality)))
+    }
+    return
+  }
   shadowCoverage(environment)
   flatProjection()
   const layout=new Map()
@@ -3406,12 +3841,16 @@ async function run(){
           assert(sample.fittingPixels>100)
           assert.equal(sample.distant,0)
           if(id==='SG'){
+            for(const probe of sample.drive){
+              assert(probe.pixels>0,`unlit landmark from ${probe.station}`)
+              assert.equal(probe.drift,0)
+            }
             assert.equal(sample.helix.length,2)
             for(const probe of sample.helix){
               assert(probe.motion>40,`${probe.name} motion ${probe.motion}`)
               assert.equal(probe.drift,0)
             }
-            assert.equal(sample.flyer.length,wet?8:6)
+            assert.equal(sample.flyer.length,wet?15:13)
             for(const probe of sample.flyer){
               assert(probe.pixels>30,`${probe.uniform} pixels ${probe.pixels}`)
               assert.equal(probe.drift,0)
@@ -3430,11 +3869,18 @@ async function run(){
           continue
         }
         assert(sample.washMotion>sample.pixels*.001)
+        for(const probe of sample.heave){
+          assert(probe.pixels>0,`${probe.name} did not respond to vessel heave`)
+          assert(probe.tilt>0,`${probe.name} did not respond to vessel tilt`)
+          assert.equal(probe.drift,0)
+        }
         assert.equal(sample.washDrift,0)
         assert(sample.glareMotion>4)
         assert.equal(sample.glareDrift,0)
         assert(sample.cabinPixels.every(count=>count>60))
         assert.equal(sample.clubDetail.length,2)
+        assert(sample.drive.some(view=>view.pixels>10))
+        assert(sample.drive.every(view=>view.drift===0))
         for(const probe of sample.clubDetail){
           assert(probe.pixels>40,`${probe.view} cladding pixels ${probe.pixels}`)
           assert.equal(probe.drift,0)

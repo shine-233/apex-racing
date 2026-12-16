@@ -5,6 +5,8 @@ function redlineSpeeds(ratios,finalDrive,radius,rpm,limit){
   return ratios.map(ratio=>speed/ratio)
 }
 
+const gr6={ratios:[4.056,2.301,1.595,1.248,1.001,0.796],reverse:3.383,finalDrive:3.700,radius:0.351}
+
 const profiles={
   modern:[0.039,0.72,[0.317,0.405,0.498,0.591,0.694,0.807,0.922,1.027]],
   mp4:[0.156,0.07,redlineSpeeds([4,2.94,2.29,1.85,1.55,1.33],3.30,0.321,12300,333)],
@@ -22,14 +24,14 @@ const profiles={
   blackwing:[0.224,0.018,redlineSpeeds([2.29,1.61,1.21,1,0.82,0.54],3.73,0.324,6600,322)],
   civicFL5:[0.238,0.018,redlineSpeeds([3.625,2.115,1.529,1.125,0.911,0.734],3.842,0.313,7000,275)],
   f1road:[0.192,0.018,redlineSpeeds([3.23,2.19,1.71,1.39,1.16,0.93],2.37,0.350,7500,386)],
-  double6:[0.105,0.586,redlineSpeeds([4.056,2.301,1.595,1.248,1.001,0.796],3.70,0.351,7100,315)],
+  double6:[0.105,0.586,redlineSpeeds(gr6.ratios,gr6.finalDrive,gr6.radius,7100,315)],
   chiron:[0.113,0.456,[0.238,0.352,0.478,0.644,0.772,0.917,1.074]],
   nsxr:[0.187,0.016,redlineSpeeds([3.066,1.956,1.428,1.125,0.914,0.717],4.235,0.318,8450,280)],
   mx5:[0.247,0.014,redlineSpeeds([5.087,2.991,2.035,1.594,1.286,1],2.866,0.300,7500,219)],
   auto8:[0.159,0.41,[0.211,0.32,0.471,0.596,0.766,0.912,1.07,1.236]],
   rally5:[0.066,0.17,[0.333,0.466,0.617,0.794,1.035]],
-  rally6:[0.094,0.19,[0.281,0.402,0.537,0.68,0.84,1.04]],
-  quattro:[0.184,0.026,[0.281,0.402,0.537,0.68,0.84,1.04]],
+  rally6:[0.094,0.19,redlineSpeeds([38/13,34/16,30/18,28/21,25/23,25/28],28/22*31/8,0.318,7900,214)],
+  quattro:[0.184,0.026,redlineSpeeds([28/8,25/11,29/17,29/22,26/25,24/27],34/7,0.323,8500,227)],
   rallyOld:[0.186,0.02,redlineSpeeds([3.18,2.46,1.875,1.473,1.238,1.043],3.75,0.303,7800,220)],
   street:[0.168,0.31,[0.246,0.362,0.501,0.635,0.779,0.94,1.147]],
   pdk:[0.083,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.54,0.353,9000,296)],
@@ -70,6 +72,10 @@ const variators={
 export function variableDrive(sim,dt,throttle,reverse){
   const {car,setup}=sim,{low,high,finalDrive,peak}=setup.variator
   const radius=setup.variator.radius*rollingGearScale(sim)
+  if(reverse||sim.reverseCoast&&sim.speed<0){
+    sim.cvtRatio=low
+    return car.rpm*Math.PI*radius/(30*finalDrive*setup.variator.reverse)
+  }
   const inputSpeed=Math.abs(sim.speed)*finalDrive*30/(Math.PI*radius)
   const targetRpm=car.rpm*0.24+(peak-car.rpm*0.24)*throttle
   const target=clamp(targetRpm/Math.max(1,inputSpeed),high,low)
@@ -77,18 +83,23 @@ export function variableDrive(sim,dt,throttle,reverse){
   const response=target>ratio?0.156:0.235
   const requested=target+(ratio-target)*Math.exp(-dt/response)
   const maximum=clamp(car.rpm*0.99/Math.max(1,inputSpeed),high,low)
-  sim.cvtRatio=reverse?low:Math.min(maximum,requested)
-  const reduction=reverse?setup.variator.reverse:sim.cvtRatio
-  return car.rpm*Math.PI*radius/(30*finalDrive*reduction)
+  sim.cvtRatio=Math.min(maximum,requested)
+  return car.rpm*Math.PI*radius/(30*finalDrive*sim.cvtRatio)
+}
+
+function rotationScale(wheel){
+  if(wheel.rollingRadius===wheel.radius||!(wheel.rollingRadius>0&&wheel.radius>0))return 1
+  return wheel.radius/wheel.rollingRadius
 }
 
 export function rollingGearScale(sim){
   if(!sim.car.cyl||sim.energy||!sim.wheels?.length)return 1
-  const front=sim.setup.drivenFront
+  const nominal=sim.setup.drivenFront
+  const engagement=rearCoupling(sim.setup,sim.handTravel)
+  const front=engagement===1?nominal:nominal/(nominal+(1-nominal)*engagement)
   let excess=0
   for(const wheel of sim.wheels){
-    if(wheel.rollingRadius===wheel.radius||!(wheel.rollingRadius>0&&wheel.radius>0))continue
-    excess+=(wheel.front?front:1-front)*(wheel.radius/wheel.rollingRadius-1)*0.5
+    excess+=(wheel.front?front:1-front)*(rotationScale(wheel)-1)*0.5
   }
   return clamp(1/(1+excess),0.86,1.08)
 }
@@ -136,10 +147,11 @@ export function rearCoupling(setup,hand){
 
 export function drivenSpin(sim){
   const front=frontDrive(sim),rear=(1-front)*rearCoupling(sim.setup,sim.handTravel)
+  const rolling=sim.car.cyl&&!sim.energy
   let excess=0,share=0
   for(const wheel of sim.wheels){
     if(!wheel.load||wheel.handLocked)continue
-    const weight=wheel.front?front:rear
+    const weight=(wheel.front?front:rear)*(rolling?rotationScale(wheel):1)
     excess+=weight*Math.max(0,Math.min(wheel.overspeed,wheel.rimSpeed-wheel.hubSpeed))
     share+=weight
   }
@@ -152,6 +164,12 @@ export function prototypeFrontDrive(speed,id){
   return axle[1]*engage*engage*(3-2*engage)
 }
 
+function axleSlip(left,right){
+  const leftSlip=left.load===0||left.handLocked?0:left.slipRatio
+  const rightSlip=right.load===0||right.handLocked?0:right.slipRatio
+  return (leftSlip+rightSlip)/2
+}
+
 export function frontDrive(sim,setup=sim.setup){
   if(setup.rallyDiff?.center){
     const {nominal,center,active}=setup.rallyDiff
@@ -160,19 +178,20 @@ export function frontDrive(sim,setup=sim.setup){
     const front=(frontLeft.capacity??0)+(frontRight.capacity??0),rear=(rearLeft.capacity??0)+(rearRight.capacity??0)
     const unloaded=clamp(1-4*Math.min(front,rear)/(front+rear||1))
     const preferred=Math.sign(front-rear)*unloaded
-    const response=active?1.85:3.9
+    const response=active?3.2:3.9
     return nominal+center*(preferred+(1-unloaded)*Math.tanh(excess/(response+0.085*Math.abs(sim.speed))))
   }
   if(sim.car.id===45||sim.car.id===52){
     const wheels=sim.wheels
-    const front=Math.abs(wheels[0].slipRatio+wheels[1].slipRatio)/2
-    const rear=Math.abs(wheels[2].slipRatio+wheels[3].slipRatio)/2
+    const front=Math.abs(axleSlip(wheels[0],wheels[1]))
+    const rear=Math.abs(axleSlip(wheels[2],wheels[3]))
     return clamp(setup.drivenFront+1.5*(rear-front),sim.car.id===52?0.13:0.15,0.70)
   }
   if(sim.car.id===36){
     const launch=clamp(1-Math.abs(sim.speed)/33)
     const load=clamp((sim.longTransfer??sim.acceleration??0)/9.81)
-    const slip=clamp((sim.wheels[2].slipRatio+sim.wheels[3].slipRatio)*5)
+    const backing=sim.reversing||sim.reverseCoast&&sim.speed<0
+    const slip=clamp(axleSlip(sim.wheels[2],sim.wheels[3])*(backing?-10:10))
     return clamp(0.082+0.326*launch+0.184*slip-0.045*load,0.055,0.5)
   }
   return setup.prototypeAxle?prototypeFrontDrive(sim.speed,sim.car.id):setup.drivenFront
@@ -252,11 +271,12 @@ export function transmission(car,atmosphere){
   const gearbox=specials[car.id]??(!car.cyl?'electric':types[car.type]??'super')
   const [shiftTime,shiftTorque,defaultGears]=profiles[gearbox]
   const gears=modelGears[car.id]??defaultGears
+  const reverseRedline=car.id===36?car.rpm*Math.PI*gr6.radius/(30*gr6.finalDrive*gr6.reverse):14
   const charger=Object.keys(turboIds).find(key=>turboIds[key].includes(car.id))
   const turbo=chargers[charger]
   const aspiration=!car.cyl?'electric':turbo?'turbo':car.id===46?'supercharged':'natural'
   const rallyDiff=rallyDiffs[car.id]
   const axleDiff=gearbox==='gt'?gtDiff:car.type==='C'?classicDiff:electronicDiffs[car.id]??rallyDiff
   const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45||car.id===52?0.40:rallyDiff?.nominal??0.44
-  return {gearbox,shiftTime,shiftTorque,gears,variator:variators[car.id],turbo,aspiration,compressionWork:compressionWork(turbo,atmosphere),prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
+  return {gearbox,shiftTime,shiftTorque,gears,reverseRedline,variator:variators[car.id],turbo,aspiration,compressionWork:compressionWork(turbo,atmosphere),prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
 }

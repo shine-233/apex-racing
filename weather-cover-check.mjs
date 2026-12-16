@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {buildSync} from 'esbuild'
 import {cars,route,tracks} from './catalog.js'
+import {chassis,footprint} from './tyres.js'
 import {coveredSection,deckPlanes,displacedWater,rainfallWind,rainShelter,releaseWater,sampledWash,sampleSpray,shelter,sprayWash,waterFilm,windscreenRain} from './weather-cover.js'
 
 const winds=[[2.215,.7],[-2.215,-.7],[0,0],[0,4],[0,-4]]
@@ -66,6 +67,18 @@ function compareCurved(){
         else sample.mean+=cover/128
       }
     }
+  }
+  export function visibilityRun(path,station,side,start=side,wind=0){
+    Object.assign(rainfallWind,{east:wind,south:0})
+    const frame=rainFrame(path,coveredSection(path.track,station)),deck=frame.tunnelSpray
+    const source=trackPosition(frame.path,station,side,{}),target=trackPosition(frame.path,station,0,{})
+    const points=[target.x,target.z,target.y+1.75]
+    const origin=trackPosition(frame.path,station,start,{}),age=.4,duration=.8,flight=age*(1-.41*age/duration)
+    const wake={east:source.x+wind*.67*age**2/duration*.16,level:source.y+1.75,south:source.z,
+      startX:origin.x,height:origin.y+1.75,startZ:origin.z,rateX:(source.x-origin.x)/flight,
+      lift:(source.y-origin.y)/flight,rateZ:(source.z-origin.z)/flight,flight}
+    const mask=plumeMask({deck,entrance:frame.entrance,exit:frame.exit},wake,source,.65,duration)
+    return plumeVisibility(deck,wake,points,0,source,.65,mask)
   }`,resolveDir:fileURLToPath(new URL('.',import.meta.url))},write:false,bundle:true,platform:'node',format:'cjs'})
   const module={exports:{}}
   Function('module',bundle.outputFiles[0].text)(module)
@@ -90,6 +103,27 @@ function compareCurved(){
     console.log(id,'128-band geometry',{samples,mean:error/samples,single:single/samples,peak,highMean:above/(samples/2),highSingle:aboveSingle/(samples/2)})
     assert.ok(error<single*.65&&peak<.08,`${id} rain projection`)
     assert.ok(above<aboveSingle*.7,`${id} high elevation projection`)
+  }
+  const path=route(tracks.find(track=>track.id==='MC')),sample=module.exports.visibilityRun
+  for(const wind of [-3,0,3]){
+    assert.equal(sample(path,1695,-11,-11,wind),1)
+    assert.equal(sample(path,1695,-8,-11,wind),1)
+    assert.equal(sample(path,1692,-8,-11,wind),0)
+    assert.equal(sample(path,1695,8,11,wind),0)
+    for(const [station,hand] of [[1692,-1],[1695,1]]){
+      const visibility=[]
+      for(let tick=0;tick<=60;tick++){
+        const side=(8+tick*.05)*hand
+        visibility.push(sample(path,station,side,side,wind))
+      }
+      assert.equal(visibility[0],1)
+      assert.equal(visibility.at(-1),0)
+      assert.ok(visibility.some(value=>value>0&&value<1),`Tunnel spray has no partial side-wall visibility at ${station} m`)
+      for(let index=1;index<visibility.length;index++){
+        const step=visibility[index-1]-visibility[index]
+        assert.ok(step>=0&&step<=.25,`Tunnel spray visibility step ${step} at ${station} m`)
+      }
+    }
   }
 }
 
@@ -209,6 +243,37 @@ function waterFilmBoundary(path){
   console.log(path?'Monaco route at 45 m/s':'Flat tunnel at 45 m/s',{maximumStep,maximumSkyStep,difference})
 }
 
+function tunnelIngress(){
+  const path=route(tracks.find(track=>track.id==='MC')),station=1695
+  const point=path.get(Math.round(station/path.step)),wind=cross=>({east:point.rx*cross,south:point.rz*cross})
+  const film=(at,across)=>waterFilm(path,at,across,45)
+  Object.assign(rainfallWind,wind(0))
+  const calm=film(station,-5)
+  Object.assign(rainfallWind,wind(-7))
+  const outward=film(station,-5)
+  Object.assign(rainfallWind,wind(7))
+  const inward=film(station,-5),inside=film(station,-3),pillar=film(1692,-5),entrance=film(1580,-5)
+  assert.equal(calm,0)
+  assert.equal(outward,0)
+  assert.ok(inward>0&&inward<=.25&&inside===0)
+  assert.equal(pillar,0)
+  assert.equal(entrance,0)
+  assert.ok(film(1581,-5)>0&&film(1581,-5)<inward)
+  for(const side of [-5,-4,-3])assert.equal(film(station+path.track.length,side),film(station,side))
+  let maximum=0
+  for(const cross of [0,3,5,7]){
+    Object.assign(rainfallWind,wind(cross))
+    let previous=film(station,-8)
+    for(let tick=1;tick<=120;tick++){
+      const current=film(station,-8+tick*.05)
+      maximum=Math.max(maximum,Math.abs(current-previous))
+      previous=current
+    }
+  }
+  assert.ok(maximum<.04,`Tunnel film changed by ${maximum} over 5 cm`)
+  console.log('Monaco tunnel wind ingress',{outward,inward,inside,pillar,entrance,maximum})
+}
+
 function waterFilmTrails(){
   const track={id:'MC',length:3300,width:8}
   const cases=[
@@ -267,7 +332,232 @@ function reverseSpray(){
   assert.ok(launch(-1,.25)<launch(-1,.5)&&launch(-1,.5)<launch(-1,1))
 }
 
+function recordedWater(){
+  const car=cars[33],pace=45,age=.2,lead=age*pace+car.length*.5
+  const crossing=(station,depths,current,launch=pace,loaded=true,skip=false,profile={},wear=true)=>{
+    const trail={index:0,count:0,data:new Float64Array(16)}
+    const wheel={front:true,offset:0,arm:0,staticLoad:3000,hydro:0,radius:.33,waterTrail:trail,...profile}
+    for(const [index,water] of depths.entries()){
+      const phase=(index/(depths.length-1)-.5)*.04,clock=1-age+phase
+      const at=station+phase*pace
+      if(Array.isArray(profile))Object.assign(wheel,profile[index])
+      Object.assign(wheel,{water,waterStation:at,load:loaded?3000:0})
+      trail.index=(index+3)%4;trail.count++
+      trail.data.set([at,0,water>0&&loaded?1:0,clock],trail.index*4)
+      if(!skip||index!==1)releaseWater(wheel,clock,launch,wear,index>0)
+    }
+    Object.assign(wheel,{water:current,waterStation:station+age*pace,load:3000,rollingRadius:.4,contactLength:.25,wear:.99})
+    const rival={distance:station+age*pace,side:0,speed:pace,wheels:[wheel],road:{...flat.get(0),z:-station-age*pace}}
+    const driver={car,path:flat,side:0,started:true,speed:pace,settings:{wet:true},rivals:[rival]}
+    place(driver,rival.distance-lead,1)
+    return sprayWash(driver).right
+  }
+  Object.assign(rainfallWind,{east:0,south:0})
+  const open=crossing(100,[1,1],0),bridge=crossing(1611,[1,1],0)
+  assert.ok(open>bridge&&bridge>0)
+  assert.equal(crossing(100,[1,1],2),open)
+  assert.equal(crossing(100,[0,0],2),0)
+  assert.equal(crossing(100,[1,1],2,12),0)
+  assert.equal(crossing(100,[1,1],2,pace,false),0)
+  assert.ok(Math.abs(crossing(100,[.5,1.5],0)-open)<1e-12)
+  assert.ok(Math.abs(crossing(100,[.5,1,1.5],2,pace,true,true)-open)<1e-12)
+  assert.equal(crossing(100,[1,0,1],2,pace,true,true),0)
+  assert.ok(Math.abs((bridge/open)**2-waterFilm(flat,1611,0,pace))<1e-12)
+  assert.ok(Math.abs(crossing(1611+flat.track.length,[1,1],0)-bridge)<1e-11)
+  assert.ok(Math.abs(crossing(flat.track.length-.5,[1,1],0)-open)<1e-11)
+  const profile={rollingRadius:.298,contactLength:.17,wear:.4,innerWear:.8,outerWear:.2,shoulderBias:.5}
+  for(const wear of [true,false]){
+    const sample=crossing(1611,[1,1,1],2,pace,true,true,profile,wear)
+    assert.ok(Math.abs((sample/open)**2-waterFilm(flat,1611,0,pace,profile,wear))<1e-7)
+  }
+  const before={rollingRadius:.34,contactLength:.07,wear:.1}
+  const after={rollingRadius:.32,contactLength:.18,wear:.16}
+  const change=crossing(1611,[1,1,1],2,pace,true,true,[before,{},after])
+  const midpoint={rollingRadius:2/(1/(.34*(1-.68*.1))+1/(.32*(1-.68*.16))),contactLength:.125}
+  assert.ok(Math.abs((change/open)**2-waterFilm(flat,1611,0,pace,midpoint))<1e-7)
+  const shoulder={rollingRadius:.31,treadWidth:.27,contactLength:.195,wear:.45,innerWear:.7,outerWear:.2,shoulderBias:-.35,side:1}
+  for(const sign of [-1,1]){
+    const history=[{...shoulder,steer:.08*sign},{slipAngle:-.18*sign},{slipAngle:-.28*sign}]
+    const regular=crossing(1612.5,[1,1,1],0,pace,true,false,history)
+    const sparse=crossing(1612.5,[1,1,1],0,pace,true,true,history)
+    const expected=waterFilm(flat,1612.5,0,pace,{...shoulder,steer:.18*sign})
+    assert.ok(Math.abs((sparse/open)**2-expected)<1e-7)
+    assert.ok(Math.abs(regular-sparse)<1e-8)
+  }
+  console.log('Historical spray',{open,bridge})
+}
+
+function tyreFilm(){
+  const sample=(wheel,wear=true,station=1611,speed=45)=>waterFilm(flat,station,0,speed,wheel,wear)
+  const baseline=sample()
+  assert.equal(sample({}),baseline)
+  assert.equal(sample({rollingRadius:NaN,radius:-1,contactLength:Infinity,wear:NaN}),baseline)
+  assert.equal(sample({radius:.33,rollingRadius:0}),baseline)
+  assert.ok(sample({radius:.38,rollingRadius:.27})<baseline&&sample({radius:.38})>baseline)
+  const biased={wear:.5,innerWear:.8,outerWear:.2,shoulderBias:.75}
+  assert.ok(sample(biased)<sample({...biased,shoulderBias:-.75}))
+  assert.equal(sample(biased,false),baseline)
+  let count=0,minimum=1,maximum=0
+  for(const car of cars){
+    const {wheels}=chassis(car,true,'IT')
+    for(const wheel of wheels){
+      const fresh=sample(wheel)
+      minimum=Math.min(minimum,fresh);maximum=Math.max(maximum,fresh)
+      for(const loss of [0,.45,.8]){
+        wheel.leakRate=loss
+        wheel.lostCharge=loss*wheel.startPressureKPa/(wheel.gasTemp+273.15)
+        footprint(wheel)
+        wheel.wear=.55;wheel.innerWear=.8;wheel.outerWear=.3;wheel.shoulderBias=.4
+        for(const enabled of [false,true]){
+          const factor=enabled?1-.68*.65:1
+          const decay=1/(2*Math.PI*1.13*wheel.rollingRadius*factor)+2.4/45
+          const longitudinal=wheel.contactLength*Math.cos(wheel.steer)/Math.sqrt(12)
+          const transverse=.84*wheel.treadWidth*Math.sin(wheel.steer)/Math.sqrt(12)
+          const near=Math.abs(longitudinal+transverse),far=Math.abs(longitudinal-transverse)
+          const expected=(Math.exp(-decay*(2.6-near))+Math.exp(-decay*(2.6-far)))*.5
+          const film=sample(wheel,enabled)
+          assert.ok(Math.abs(film-expected)<1e-10,`${car.id} wheel ${wheel.corner}, ${loss}, ${film} vs ${expected}`)
+          assert.equal(sample(wheel,enabled,1611,-45),film)
+          assert.equal(sample(wheel,enabled,100),1)
+          count++
+        }
+      }
+    }
+  }
+  assert.ok(maximum>minimum)
+  const tunnel={...flat,track:{id:'MC',length:3300,width:8}}
+  const reading=length=>waterFilm(tunnel,1815,0,45,{contactLength:length})
+  const wide=reading(.22),narrow=reading(.08)
+  assert.ok(wide<narrow&&narrow<reading(0))
+  console.log('Tyre-specific film',{count,minimum,maximum})
+}
+
+function patchReference(){
+  let maximum=0,total=0,pointError=0,count=0
+  for(const id of ['IT','MC','FR','SG']){
+    const path=route(tracks.find(track=>track.id===id))
+    const station={IT:1611,MC:1695,FR:759}[id]??path.track.landmarks[0].entry-68
+    const [center,width]=coveredSection(path.track,station)
+    for(const direction of [-1,1]){
+      Object.assign(rainfallWind,{east:direction*3.5,south:direction*1.6})
+      for(const length of [.06,.22]){
+        const tyre={rollingRadius:.315,contactLength:length,wear:.48}
+        const point={...tyre,contactLength:0}
+        for(let index=-30;index<=30;index++){
+          const position=center+direction*(width*.5+index*.1),speed=direction*48
+          let reference=0
+          for(let slot=0;slot<64;slot++){
+            const along=length*((slot+.5)/64-.5)
+            reference+=waterFilm(path,position+along,1.2,speed,point)/64
+          }
+          const sample=waterFilm(path,position,1.2,speed,tyre)
+          const error=Math.abs(sample-reference)
+          maximum=Math.max(maximum,error)
+          total+=error
+          pointError+=Math.abs(waterFilm(path,position,1.2,speed,point)-reference)
+          count++
+        }
+      }
+    }
+  }
+  console.log('Contact patch vs 64 points',{count,maximum,mean:total/count,centerOnly:pointError/count})
+  assert.ok(maximum<.004&&total<pointError*.25)
+}
+
+function shoulderFilm(){
+  Object.assign(rainfallWind,{east:0,south:0})
+  const station=1612.5
+  let count=0,maximum=0
+  for(const id of [1,33,35,36])for(const wheel of chassis(cars[id],true,'IT').wheels){
+    for(const loss of [0,.8]){
+      wheel.leakRate=loss
+      wheel.lostCharge=loss*wheel.startPressureKPa/(wheel.gasTemp+273.15)
+      footprint(wheel)
+      Object.assign(wheel,{wear:.5,innerWear:.85,outerWear:.15,shoulderBias:-.4})
+      for(const heading of [-.4,-.12,.12,.4]){
+        wheel.steer=heading*.6
+        const sample=waterFilm(flat,station,0,45,wheel,true,heading*.4)
+        const mirrored=waterFilm(flat,station,0,-45,{...wheel,side:-wheel.side,steer:-heading},true)
+        assert.ok(Math.abs(sample-mirrored)<1e-12)
+        const narrow={...wheel,treadWidth:0,contactLength:0,steer:0}
+        let wet=0,total=0
+        for(const shoulder of [-1,1]){
+          const inner=shoulder!==wheel.side
+          const weight=(inner?.6:1.4)*(1-.68*(inner?.85:.15))
+          const lateral=shoulder*.84*wheel.treadWidth/Math.sqrt(12)
+          for(let step=0;step<32;step++){
+            const along=wheel.contactLength*((step+.5)/32-.5)
+            const point=station+along*Math.cos(heading)-lateral*Math.sin(heading)
+            wet+=waterFilm(flat,point,0,45,narrow)*weight
+            total+=weight
+          }
+        }
+        maximum=Math.max(maximum,Math.abs(sample-wet/total))
+        count++
+      }
+    }
+  }
+  assert.ok(maximum<.0001)
+  console.log('Rotated wet shoulders',{count,maximum})
+}
+
+function longFrameDrainage(){
+  const simulate=(start,end,steps,measured,worn)=>{
+    const wheel={load:3000,staticLoad:3000,water:.1,wear:0,radius:.34,rollingRadius:.319}
+    let retained
+    for(let index=0;index<=steps;index++){
+      const phase=index/steps,clock=.15*phase
+      wheel.rotationRate=start+phase*(end-start)
+      if(worn)wheel.wear=(1-1/(1+phase*.6))/.68
+      if(measured)wheel.spin=clock*(start+wheel.rotationRate)*.5
+      retained=releaseWater(wheel,clock,Math.abs(wheel.rotationRate)*wheel.rollingRadius,true,index>0)
+      wheel.water=0
+    }
+    return retained
+  }
+  let count=0,maximum=0
+  for(const start of [-140,0,110])for(const end of [-80,0,165])for(const measured of [false,true])for(const worn of [false,true]){
+    const reference=simulate(start,end,18,measured,worn)
+    const single=simulate(start,end,1,measured,worn)
+    maximum=Math.max(maximum,Math.abs(reference-single))
+    assert.ok(Math.abs(reference-single)<1e-9,JSON.stringify({start,end,measured,worn,reference,single}))
+    count++
+  }
+  console.log('150 ms drainage vs 120 Hz',{count,maximum})
+}
+
+function filmCrossings(){
+  let samples=0,maximum=0
+  for(const id of ['IT','MC','FR','SG','BE','CA','JP']){
+    const path=route(tracks.find(track=>track.id===id))
+    const station={IT:1611,MC:1695,FR:759,BE:1387,CA:1740,JP:2610}[id]??path.track.landmarks[0].entry-68
+    if(id==='JP'){
+      assert.ok(waterFilm(path,2610,0,45)<.1)
+      assert.equal(waterFilm(path,4691,0,45),1)
+    }
+    const [center,width]=coveredSection(path.track,station)
+    for(const direction of [-1,1])for(const pace of [0,45,95]){
+      const at=center+direction*width*.5
+      let previous=waterFilm(path,at-8*direction,0,pace)
+      for(let tick=-79;tick<=80;tick++){
+        const point=at+tick*direction*.1
+        const film=waterFilm(path,point,0,pace)
+        assert.ok(film>=0&&film<=1)
+        assert.equal(film,waterFilm(path,point,0,-pace))
+        assert.ok(Math.abs(film-waterFilm(path,point+path.track.length,0,pace))<1e-9)
+        maximum=Math.max(maximum,Math.abs(film-previous))
+        previous=film
+        samples++
+      }
+      assert.equal(previous,1)
+    }
+  }
+  assert.ok(maximum<.12,`Film discontinuity ${maximum}`)
+  console.log('Bidirectional film',{samples,maximum})
+}
+
 function sprayGust(){
+  Object.assign(rainfallWind,{east:2.215,south:.7})
   const driver={car:cars[33],path:flat,side:0,started:true,speed:25,settings:{wet:true},rivals:[{wheels:[]}]}
   const geometry={attributes:{timing:{version:0}},instanceCount:0}
   place(driver,100,1)
@@ -298,6 +588,17 @@ function followingSpray(){
   driver.yawRate=-.92
   assert.equal(sprayWash(driver).left,turning.right)
   driver.yawRate=0
+  driver.pitch=.06
+  const pitched=sprayWash(driver)
+  assert.ok(pitched.left>0&&pitched.left!==fast.left)
+  driver.pitch=0
+  driver.roll=.09
+  const rolled=sprayWash(driver)
+  assert.ok(rolled.left>0&&rolled.right>0&&rolled.left!==rolled.right)
+  driver.roll=-.09
+  assert.equal(sprayWash(driver).right,rolled.left)
+  driver.roll=0
+  assert.deepEqual(sprayWash(driver),fast)
   rainfallWind.east=4
   const starboard=sprayWash(driver)
   rainfallWind.east=-4
@@ -312,6 +613,20 @@ function followingSpray(){
   driver.resetSerial=1
   assert.equal(sprayWash(driver).left,0)
   console.log('Following spray',{slow:slow.left,fast:fast.left,turning:turning.left,headwind:headwind.left,tailwind:tailwind.left})
+}
+
+function zeroTimeSprayReset(){
+  const car=cars[33],pace=45,lead=car.length*.7
+  const arrival=(lead-car.length*.5)/pace,rise=Math.min(.12,car.length/pace)
+  const read=reaction=>{
+    const driver={car,path:flat,started:true,settings:{wet:true},speed:25,side:0,
+      rivals:[{speed:pace,distance:100+lead,side:0,reaction,wheels:Array.from({length:4},(_,slot)=>({
+        load:3600,staticLoad:3600,water:1.5,hydro:0,front:slot<2,offset:slot%2?.78:-.78})),road:{...flat.get(0),z:-100-lead}}]}
+    place(driver,100,arrival+rise*.5)
+    return sprayWash(driver)
+  }
+  const reset=read(0),continuous=read(undefined)
+  for(const key of Object.keys(reset))assert.ok(reset[key]>0&&Math.abs(2*reset[key]-continuous[key])<1e-12)
 }
 
 function passingSpray(){
@@ -331,6 +646,295 @@ function passingSpray(){
   rainfallWind.east=-6
   const toward=sprayWash(driver)
   assert.ok(away.right<fast.right&&toward.right>away.right)
+  for(const east of [-6,0,6]){
+    rainfallWind.east=east
+    let previous=0
+    for(let tick=0;tick<=100;tick++){
+      const gap=driver.car.length*(tick*.005-.5)
+      const passing={...rival,distance:100+gap,road:{...rival.road,z:-100-gap}}
+      const current=sprayWash({...driver,rivals:[passing]}).right
+      assert.ok(current>=previous-1e-12&&current-previous<.015,`Rearward wash changed by ${current-previous}`)
+      previous=current
+    }
+    assert.ok(previous>0)
+  }
+}
+
+function highSpeedWake(){
+  const car=cars[33],pace=82
+  const lane={...flat,get:index=>({...flat.get(index),z:index>flat.track.length/6?flat.track.length-index*3:-index*3})}
+  const sample=(gap,width,wind,wet=0,side=0,recorded=false)=>{
+    const wheels=[-1,1].map(hand=>{
+      const offset=hand*(width-.28)*.5,water=!wet||wet===hand?1.5:0
+      const wheel={offset,front:true,load:3000,staticLoad:3000,water,hydro:0,radius:.33,treadWidth:.28}
+      if(recorded){
+        const station=car.length*.5,age=(gap-station)/pace
+        const trail=wheel.waterTrail={index:0,count:0,data:new Float64Array(8)}
+        for(const index of [0,1]){
+          const delta=index-.5,clock=1-age+delta/pace
+          wheel.waterStation=station+delta+lane.track.length
+          trail.index=index;trail.count++
+          trail.data.set([wheel.waterStation,offset,water?1:0,clock],index*4)
+          releaseWater(wheel,clock,pace,true,index>0)
+        }
+        wheel.water=0
+      }
+      return wheel
+    })
+    const rival={distance:gap,side,speed:pace,wheels,road:{...lane.get(0),z:-gap}}
+    const driver={car,path:lane,side:0,started:true,speed:pace,settings:{wet:true},rivals:[rival]}
+    place(driver,0,1)
+    Object.assign(rainfallWind,{east:wind,south:0})
+    return sprayWash(driver)
+  }
+  for(const recorded of [false,true]){
+    const left=sample(14,2,0,-1,0,recorded),right=sample(14,2,0,1,0,recorded)
+    assert.ok(left.left>left.right&&right.right>right.left)
+    assert.ok(Math.abs(left.left-right.right)<1e-12)
+    const paired=sample(14,2,0,0,0,recorded)
+    assert.ok(Math.abs(paired.left-left.left-right.left)<1e-12)
+    assert.ok(Math.abs(paired.right-left.right-right.right)<1e-12)
+    const close=sample(8,2,0,0,0,recorded),far=sample(31,2,0,0,0,recorded)
+    assert.ok(close.left>far.left&&far.left>0)
+    const blown=sample(31,2,5,0,0,recorded),reversed=sample(31,2,-5,0,0,recorded)
+    assert.ok(blown.right>blown.left&&Math.abs(blown.right-reversed.left)<1e-12)
+  }
+  assert.ok(sample(12,2.2,0,0,1.9).right>sample(12,1.6,0,0,1.9).right)
+  const rival={speed:pace,distance:12,side:0,wheels:[{load:3000,staticLoad:3000,water:1,hydro:0}],road:{...lane.get(0),z:-12}}
+  const driver={car,path:lane,side:0,started:true,speed:pace,settings:{wet:true},rivals:[rival]}
+  place(driver,lane.track.length-1,1)
+  assert.ok(sprayWash(driver).right>0)
+  place(driver,1,1+2/pace)
+  assert.ok(sprayWash(driver).right>0)
+  rival.distance=lane.track.length*.5
+  assert.equal(sprayWash({...driver}).right,0)
+}
+
+function crossingDiscontinuity(){
+  const station=coveredSection(flat.track,1611)[0]
+  const driver={car:cars[33],path:flat,side:0,started:true,speed:100}
+  Object.assign(rainfallWind,{east:0,south:0})
+  place(driver,station-5,1)
+  windscreenRain(driver,screen)
+  place(driver,station+5,1.1)
+  driver.progress=station+42
+  assert.equal(windscreenRain(driver,screen).mean,1)
+  const path=route(tracks.find(track=>track.id==='JP'))
+  driver.path=path
+  place(driver,2610,2)
+  assert.equal(windscreenRain(driver,screen).mean,0)
+  place(driver,4691,2.04)
+  assert.equal(windscreenRain(driver,screen).mean,1)
+  place(driver,2617,2.08)
+  const returned=windscreenRain(driver,screen).mean
+  assert.equal(returned,windscreenRain({...driver},screen).mean)
+  place(driver,2610,2.16)
+  assert.equal(windscreenRain({...driver},screen).mean,0)
+  driver.path=flat
+  place(driver,station-5,3)
+  assert.equal(windscreenRain(driver,screen).mean,1)
+  place(driver,100,3.05)
+  assert.equal(windscreenRain(driver,screen).mean,1)
+  place(driver,station+5,3.1)
+  assert.equal(windscreenRain(driver,screen).mean,1)
+}
+
+function overlapSpray(){
+  const car=cars[33],speed=55
+  const rival=(gap,side,amount=.7)=>({speed,distance:100+gap,side,road:{...flat.get(0),z:-100-gap},
+    wheels:[-1,1].map(hand=>({offset:hand*.75,front:true,load:3000,staticLoad:3000,water:amount,hydro:0}))})
+  const sample=(rivals,path=flat,station=100)=>{
+    const driver={car,path,started:true,settings:{wet:true},speed,side:0,rivals}
+    place(driver,station,1)
+    return sprayWash(driver)
+  }
+  const near=rival(9,-.5),far=rival(20,.9),third=rival(27,0)
+  const driver={car,path:flat,started:true,settings:{wet:true},speed,side:0,rivals:[near,far]}
+  place(driver,100,1)
+  const original=sprayWash(driver)
+  driver.rivals.reverse()
+  assert.deepEqual(sprayWash(driver),original)
+  driver.rivals.unshift(third)
+  const inserted=sprayWash(driver)
+  for(const key of Object.keys(inserted))assert.ok(Math.abs(inserted[key]-original[key])<1e-12)
+  driver.rivals=[near]
+  assert.deepEqual(sprayWash(driver),sample([near]))
+  const renewed=rival(9,-.5),retained=rival(20,.9)
+  const convoy={car,path:flat,started:true,settings:{wet:true},speed,side:0,rivals:[renewed,retained]}
+  place(convoy,100,1)
+  assert.deepEqual(sprayWash(convoy),original)
+  renewed.resetSerial=1
+  assert.deepEqual(sprayWash(convoy),sample([retained]))
+  let maximumReturn=0,last=sample([retained])
+  for(let frame=1;frame<=30;frame++){
+    const delta=frame*speed/120,station=100+delta
+    place(convoy,station,1+frame/120)
+    for(const [gap,leader] of [[9,renewed],[20,retained]]){
+      leader.distance=station+gap
+      leader.road.z=-leader.distance
+    }
+    convoy.rivals.reverse()
+    const age=(9-.5*car.length)/speed
+    const baseline=sample([retained],flat,station),full=sample(convoy.rivals,flat,station)
+    const actual=sprayWash(convoy)
+    for(const key of Object.keys(actual)){
+      if(frame/120<age)assert.ok(Math.abs(actual[key]-baseline[key])<1e-12)
+      if(frame/120>=age+car.length/speed)assert.ok(Math.abs(actual[key]-full[key])<1e-12)
+      assert.ok(actual[key]>=last[key]-1e-12&&actual[key]<=full[key]+1e-12)
+      maximumReturn=Math.max(maximumReturn,actual[key]-last[key])
+    }
+    last=actual
+  }
+  assert.ok(maximumReturn>0&&maximumReturn<.035,`Convoy reset jump ${maximumReturn}`)
+  const passing=rival(2,2)
+  passing.wheels[0].waterTrail={count:2,index:1,data:[100,.82,1,.78,101,.82,1,.8]}
+  let count=0,maximum=0
+  for(const east of [-4,0,4]){
+    Object.assign(rainfallWind,{east,south:0})
+    for(const leaders of [[near,far],[near,far,third],[passing,near,third]]){
+      const combined=sample(leaders),reverse=sample([...leaders].reverse())
+      const singles=leaders.map(leader=>sample([leader]))
+      for(const key of Object.keys(combined)){
+        const expected=1-singles.reduce((dry,field)=>dry*(1-field[key]),1)
+        assert.ok(Math.abs(expected-combined[key])<1e-12&&Math.abs(reverse[key]-combined[key])<1e-12)
+        assert.ok(combined[key]>=0&&combined[key]<=1)
+        count++
+      }
+      assert.ok(combined.left>Math.max(...singles.map(field=>field.left)))
+    }
+    let previous
+    for(let tick=0;tick<=140;tick++){
+      const gap=car.length*(.48+tick*.004),beside=rival(gap,1.7)
+      beside.wheels[0].waterTrail=passing.wheels[0].waterTrail
+      const current=sample([near,beside]).right
+      if(previous!==undefined)maximum=Math.max(maximum,Math.abs(previous-current))
+      previous=current
+    }
+  }
+  assert.ok(maximum<.025,`Overtake discontinuity ${maximum}`)
+  console.log('Overlapping wakes',{count,maximum,maximumReturn})
+  Object.assign(rainfallWind,{east:0,south:0})
+  const curve=(radius,sideSpeed)=>{
+    const path={...flat,get:index=>{
+      const yaw=(index*3-102)/radius,rx=Math.cos(yaw),rz=Math.sin(yaw)
+      return {x:radius*(1-rx),y:0,z:-radius*rz,yaw,rx,rz}
+    }}
+    const lead=rival(27,sideSpeed*.42)
+    lead.distance=129;lead.sideSpeed=sideSpeed;lead.road=path.get(43)
+    return sample([lead],path,102)
+  }
+  for(const radius of [32,48,85,200])for(const slide of [-4,0,4]){
+    const clockwise=curve(radius,slide),counter=curve(-radius,-slide)
+    assert.ok(clockwise.left>0&&clockwise.right>0)
+    assert.ok(Math.abs(clockwise.left-counter.right)<1e-10&&Math.abs(clockwise.right-counter.left)<1e-10)
+  }
+}
+
+function mistEdges(){
+  const car=cars[33],open={z:0,w:0}
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  const sample=(wind,lateral,count=2,elapsed=.12,diagonal=0)=>{
+    const hand=diagonal||1
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:lateral&&!diagonal?0:46,lat:lateral?25*hand:0,
+      rivals:[{wheels:[]},{wheels:[]}]}
+    const origin=attribute(lateral?(car.width*.31-1)*hand:0,car.height*.61+.008,-100-car.base*.28+(lateral&&!diagonal?0:1.8))
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,.8,.24)},instanceCount:count}
+    const water=[.9,.9]
+    Object.assign(rainfallWind,{east:lateral?wind*hand:0,south:lateral&&!diagonal?0:wind})
+    place(driver,100-driver.speed*elapsed,1)
+    driver.x=-driver.lat*elapsed
+    sampleSpray(driver,geometry,water,.4-elapsed,open,open)
+    place(driver,100,1+elapsed)
+    sampleSpray(driver,geometry,water,.4,open,open)
+    return sampledWash(driver)
+  }
+  let maximum=0,peak=0
+  for(const lateral of [false,true])for(const elapsed of [.05,.1,.12,.15]){
+    let prior
+    for(let tick=-100;tick<=100;tick++){
+      const wind=tick*.02,current=sample(wind,lateral,2,elapsed),single=sample(wind,lateral,1,elapsed)
+      if(!tick)assert.ok(current.right>0,`Vanishing spray at ${elapsed} s`)
+      for(const key of Object.keys(current)){
+        assert.ok(Math.abs(current[key]-single[key]*(2-single[key]))<1e-12)
+        if(prior)maximum=Math.max(maximum,Math.abs(current[key]-prior[key]))
+        peak=Math.max(peak,current[key])
+      }
+      prior=current
+    }
+  }
+  for(const elapsed of [.05,.1,.12,.15]){
+    let prior
+    for(let tick=-100;tick<=100;tick++){
+      const wind=tick*.02,right=sample(wind,true,2,elapsed,1),left=sample(wind,true,2,elapsed,-1)
+      const single=sample(wind,true,1,elapsed,1)
+      for(const suffix of ['','Low','High']){
+        const key='right'+suffix
+        assert.ok(Math.abs(right[key]-left['left'+suffix])<1e-12)
+        assert.ok(Math.abs(right[key]-single[key]*(2-single[key]))<1e-12)
+        if(prior)maximum=Math.max(maximum,Math.abs(right[key]-prior[key]))
+      }
+      if(!tick)assert.ok(right.right>0)
+      prior=right
+    }
+  }
+  assert.ok(peak>.01&&maximum<.01,`Spray edge peak ${peak}, jump ${maximum}`)
+  console.log('Overlapping particles along glass edges',{maximum,peak})
+}
+
+function mistClock(){
+  const car=cars[33],open={z:0,w:0},age=.375,elapsed=.125
+  const sample=(shift,volume,previous=false)=>{
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:45,lat:0,rivals:[{wheels:[]},{wheels:[]}]}
+    const origin={getX:index=>index?.31:-.31,getY:()=>car.height*.61+.008,getZ:()=>-100-car.base*.28+2}
+    const timing={version:0,getX:()=>birth,getY:()=>.8,getZ:()=>.6}
+    const geometry={attributes:{origin,speed:{getX:()=>0,getY:()=>0,getZ:()=>0},timing},instanceCount:2}
+    const time=.0625
+    let birth=shift+time-age
+    place(driver,100-driver.speed*elapsed,1)
+    sampleSpray(driver,geometry,volume,shift+time-elapsed,open,open)
+    place(driver,100,1+elapsed)
+    if(previous)driver.resetSerial=1
+    birth-=shift
+    timing.version++
+    sampleSpray(driver,geometry,volume,time,open,open)
+    return sampledWash(driver)
+  }
+  let count=0
+  for(const east of [-3,0,3])for(const south of [-3,0,3]){
+    Object.assign(rainfallWind,{east,south})
+    for(const level of [1e-20,.01,.5]){
+      const water=[level,.8*level],normal=sample(0,water),wrapped=sample(512,water),reset=sample(512,water,true)
+      assert.deepEqual(wrapped,normal)
+      assert.ok(wrapped.left>0&&wrapped.right>0)
+      assert.ok(Object.values(reset).every(value=>value===0))
+      count++
+    }
+  }
+  console.log('Mist across 512-second clock shift',{count})
+}
+
+function mistExpiry(){
+  const car=cars[33],open={z:0,w:0},duration=.75,elapsed=.125
+  const origin={getX:index=>index?.31:-.31,getY:()=>car.height*.61+.008,getZ:()=>-100-car.base*.28+2}
+  const timing={getX:()=>0,getY:()=>duration,getZ:()=>.6}
+  const geometry={attributes:{origin,speed:{getX:()=>0,getY:()=>0,getZ:()=>0},timing},instanceCount:2}
+  const water=[.8,.8]
+  const sample=age=>{
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:45,lat:0,rivals:[{wheels:[]},{wheels:[]}]}
+    place(driver,100-driver.speed*elapsed,1)
+    sampleSpray(driver,geometry,water,age-elapsed,open,open)
+    place(driver,100,1+elapsed)
+    sampleSpray(driver,geometry,water,age,open,open)
+    return sampledWash(driver)
+  }
+  for(const east of [-1,0,1]){
+    Object.assign(rainfallWind,{east,south:0})
+    const initial=sample(duration-elapsed),late=sample(duration-.001),last=sample(duration-.0001),ended=sample(duration)
+    for(const key of Object.keys(initial)){
+      assert.ok(initial[key]>0&&late[key]>0&&last[key]>0&&ended[key]===0)
+      assert.ok(last[key]<late[key]*.02&&late[key]<initial[key]*.001,`Mist expiry step at ${key}: ${last[key]}`)
+    }
+  }
 }
 
 function sprayAgreement(){
@@ -540,6 +1144,26 @@ function timings(){
   }
 }
 
+function particleTimings(){
+  const open={z:0,w:0},count=960,volume=new Float32Array(count).fill(.08)
+  const driver={car:cars[33],path:flat,started:true,settings:{wet:true},speed:48,side:0,rivals:[{wheels:[]},{wheels:[]}]}
+  const origin={getX:index=>index%17*.22-1.8,getY:index=>.1+index%11*.07,getZ:index=>driver.z+4-index%93*.25}
+  const timing={getX:index=>driver.clock-.042-index%31*.019,getY:()=>.8,getZ:()=>.42}
+  const speed={getX:index=>index%2?1:-1,getY:()=>1.3,getZ:()=>2.4}
+  const geometry={instanceCount:count,attributes:{origin,speed,timing}}
+  for(const rate of [60,120]){
+    let start,total=0
+    for(let frame=-100;frame<400;frame++){
+      if(!frame)start=performance.now()
+      place(driver,500+frame*driver.speed/rate,5+frame/rate)
+      sampleSpray(driver,geometry,volume,driver.clock,open,open)
+      total+=sampledWash(driver).right
+    }
+    assert.ok(total>0&&total<=500)
+    console.log('Rain spray contact',{count,rate,meanMicroseconds:(performance.now()-start)*2.5})
+  }
+}
+
 const original={...rainfallWind}
 try{
   compareBands()
@@ -549,12 +1173,26 @@ try{
   tunnelApertures()
   waterFilmBoundary()
   waterFilmBoundary(route(tracks.find(track=>track.id==='MC')))
+  tunnelIngress()
   waterFilmTrails()
   directionalFilm()
+  filmCrossings()
+  recordedWater()
+  tyreFilm()
+  patchReference()
+  shoulderFilm()
+  longFrameDrainage()
   reverseSpray()
   sprayGust()
   followingSpray()
+  zeroTimeSprayReset()
   passingSpray()
+  highSpeedWake()
+  crossingDiscontinuity()
+  overlapSpray()
+  mistEdges()
+  mistClock()
+  mistExpiry()
   sprayAgreement()
   sprayBarrier()
   reverseBridge()
@@ -563,5 +1201,6 @@ try{
   compareCurved()
   crossings()
   Object.assign(rainfallWind,original)
+  particleTimings()
   timings()
 }finally{Object.assign(rainfallWind,original)}

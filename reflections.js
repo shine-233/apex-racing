@@ -30,9 +30,11 @@ function tyreWake(path){
   let time=-1,center=0,lastPrint=-1,age=0,ageScale=1
   function trace(vehicle,position,angle,dt){
     if(!vehicle.wheels)return
-    const sine=Math.sin(angle),cosine=Math.cos(angle),speed=Math.abs(vehicle.speed)
+    const sine=Math.sin(angle),cosine=Math.cos(angle)
+    const lateralSpeed=vehicle.lat??0,turn=vehicle.yawRate??0
     const delta=position-center,local=center+delta-length*Math.round(delta/length)
     for(const wheel of vehicle.wheels){
+      const speed=Math.hypot(vehicle.speed-turn*wheel.offset,lateralSpeed+turn*wheel.arm)
       if(Math.abs(local-center)>span/2+4||!(wheel.load>0&&wheel.water>0&&speed>.3)){
         history.delete(wheel)
         continue
@@ -41,11 +43,16 @@ function tyreWake(path){
       const across=vehicle.side+wheel.arm*sine+wheel.offset*cosine-.5*vehicle.road.curve*along*along
       const width=wheel.surface?.width??vehicle.road.width??path.track.width
       const column=(.5+.5*across/width)*columns-.5,row=(local+along)*rows/span-.5
-      const radius=.25*columns*wheel.treadWidth/width
-      const contact=Math.min(1,Math.sqrt(wheel.load/wheel.staticLoad))*(1-wheel.looseShare)*(1-wheel.hydro)
+      const heading=angle+(wheel.steer??0)
+      const projectedWidth=wheel.treadWidth*Math.cos(heading)
+      const footprintWidth=wheel.contactLength>0?Math.hypot(projectedWidth,wheel.contactLength*Math.sin(heading)):wheel.treadWidth
+      const radius=.25*columns*footprintWidth/width
+      const bias=footprintWidth>0?-.75*Math.sign(wheel.offset)*(wheel.shoulderBias??0)*projectedWidth/footprintWidth:0
+      const paving=path.track.city?1:1-(wheel.looseShare??0)
+      const contact=Math.min(1,Math.sqrt(wheel.load/wheel.staticLoad))*paving*(1-wheel.hydro)
       const pressure=163*contact*Math.min(1,speed/8)*Math.min(1,wheel.water/.38)
       const previous=history.get(wheel)
-      if(!previous){history.set(wheel,{column,row,radius,pressure,time});continue}
+      if(!previous){history.set(wheel,{column,row,radius,pressure,bias,time});continue}
       const lateral=column-previous.column,longitudinal=row-previous.row
       const distance=Math.hypot(lateral*2*width/columns,longitudinal*span/rows)
       const steps=distance<.6+dt*(speed*1.6+10)?Math.ceil(Math.max(Math.abs(lateral),Math.abs(longitudinal)*2)):0
@@ -54,10 +61,13 @@ function tyreWake(path){
         if(Math.abs((station+.5)*span/rows-center)>=span/2-.5)continue
         const offset=(station&(rows-1))*columns,middle=previous.column+lateral*ratio
         const footprint=previous.radius+(radius-previous.radius)*ratio
+        if(!(footprint>0))continue
+        const gradient=(previous.bias+(bias-previous.bias)*ratio)*.5/footprint
         const force=(previous.pressure+(pressure-previous.pressure)*ratio)*Math.exp(-dt*(1-ratio)*2.4)
         const first=Math.max(0,Math.ceil(middle-footprint-.5)),last=Math.min(columns-1,Math.floor(middle+footprint+.5))
         for(let index=first;index<=last;index++){
-          const displaced=force*Math.min(1,footprint+.5-Math.abs(index-middle))
+          const start=Math.max(-footprint,index-middle-.5),end=Math.min(footprint,index-middle+.5)
+          const displaced=force*(end-start)*(1+gradient*(start+end))
           const cell=offset+index
           if(displaced*ageScale>amounts[cell]){
             amounts[cell]=displaced*ageScale
@@ -66,7 +76,7 @@ function tyreWake(path){
         }
         if(first<=last)lastPrint=time
       }
-      previous.column=column;previous.row=row;previous.radius=radius;previous.pressure=pressure;previous.time=time
+      previous.column=column;previous.row=row;previous.radius=radius;previous.pressure=pressure;previous.bias=bias;previous.time=time
     }
   }
   function update(clock,sim){

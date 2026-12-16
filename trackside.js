@@ -45,7 +45,7 @@ const circuitLamps={
   GB:[[-8,-1],[194,-1],[681,-1],[871,1],[1024,1],[1384,1],[1627,1],[1971,-1],[2350,-1],[2994,-1],[3528,-1],[4013,1],[4249,-1],[4456,1],[4826,-1],[5197,1],[5483,-1]],
   AT:[[-22,1],[232,-1],[438,-1],[660,-1],[1053,1],[1384,-1],[1544,-1],[1801,1],[2098,-1],[2339,-1],[2513,1],[2888,-1],[3218,1],[3413,-1],[3557,-1],[3831,-1]],
   CA:[[6,-1],[399,-1],[544,-1],[781,1],[927,-1],[1180,1],[1420,-1],[1618,-1],[1860,-1],[2094,1],[2539,1],[2840,-1],[3084,1],[3818,-1],[4131,1]],
-  IT:[[-10,-1],[320,-1],[537,-1],[765,1],[1005,-1],[1194,-1],[1591,1],[2019,-1],[2494,-1],[2830,1],[3180,1],[3336,-1],[3460,1],[4102,1],[4670,-1],[5065,-1],[5414,-1]],
+  IT:[[-10,-1],[320,-1],[537,-1],[780,1],[1005,-1],[1194,-1],[1591,1],[2019,-1],[2494,-1],[2830,1],[3180,1],[3336,-1],[3460,1],[4102,1],[4670,-1],[5065,-1],[5414,-1]],
   CN:[[292,-1],[624,-1],[760,-1],[919,-1],[1054,1],[1207,-1],[1447,-1],[1640,1],[2019,1],[2236,-1],[2610,1],[2834,1],[2894,1],[3027,-1],[3212,-1],[3705,-1],[4308,-1],[4712,-1],[4959,1],[5418,-1]],
   JP:[[43,-1],[521,-1],[757,-1],[1074,1],[1367,1],[1547,-1],[1723,1],[2015,1],[2341,-1],[2482,-1],[2807,1],[2953,1],[3269,-1],[3490,-1],[3622,1],[3873,1],[4159,1],[4375,1],[4536,1],[4760,1],[5161,-1],[5364,-1]],
   BE:[[0,1],[149,1],[423,-1],[746,-1],[976,-1],[1397,-1],[2160,-1],[2598,-1],[2800,-1],[3057,-1],[3411,1],[3715,1],[4098,-1],[4465,1],[4628,-1],[5041,-1],[5474,-1],[5683,-1],[6233,1],[6493,-1],[6744,1]],
@@ -414,6 +414,29 @@ function postFlags(scene,track,posts,{quality,wet}){
   }
 }
 
+const monzaReach=1.37
+const monzaPairs=[['M0.2','M0.3',377],['M6','M6.1',2200],['M10','M10.1',3828],['M11.6','M11.8',5500]]
+
+function monzaLightArm(detail){
+  const arm=model(({box,disc})=>{
+    box(steel,0,1.835,0,.133,2.16,.133)
+    box(0x798689,0,2.675,.707,.137,.132,1.534)
+    box(steel,0,2.32,.625,.079,.082,1.26,-.55)
+    box(ink,0,2.762,monzaReach,.258,.067,.253)
+    for(const height of [1.02,1.88,2.664]){
+      box(0x576166,0,height,.02,.217,.127,.189)
+      if(detail)for(const side of [-1,1])disc(steel,side*.071,height,.121,.029,.032,.029,Math.PI/2)
+    }
+    if(!detail)return
+    box(ink,0,2.928,0,.156,.034,.156)
+    box(0x434d51,0,2.746,.646,.061,.027,1.105)
+    for(const offset of [.237,.699,1.114])box(steel,0,2.691,offset,.152,.164,.029)
+    for(const side of [-1,1])box(0x525e64,side*.079,2.663,1.326,.024,.207,.298)
+  })
+  arm.name='monza-light-arm'
+  return arm
+}
+
 function signalHousing(square=false,distant=false){
   return model(({box,disc})=>{
     const span=square ? .508 : .954,height=square ? .508 : .715,foot=span*.32
@@ -699,11 +722,14 @@ function signalZone(posts,{incident,clear,blocked},length,approachLimit,exitLimi
     if(approach<behind){warning=post;behind=approach}
     if(length-approach<ahead){clearance=post;ahead=length-approach}
   }
-  if(warning){
-    warning.warningUntil=Math.max(warning.warningUntil??-1,clear)
-    if(blocked)warning.blockedUntil=Math.max(warning.blockedUntil??-1,clear)
+  const warn=post=>{
+    post.warningUntil=Math.max(post.warningUntil??-1,clear)
+    if(blocked)post.blockedUntil=Math.max(post.blockedUntil??-1,clear)
   }
+  if(warning)warn(warning)
+  if(warning?.opposite)warn(warning.opposite)
   if(clearance)clearance.greenUntil=Math.max(clearance.greenUntil??-1,clear)
+  if(clearance?.opposite)clearance.opposite.greenUntil=Math.max(clearance.opposite.greenUntil??-1,clear)
 }
 
 function blueFlags(posts,lamps,length){
@@ -731,6 +757,7 @@ function blueFlags(posts,lamps,length){
     if(!nearest||nearest.blue)return
     nearest.blue=true
     active.push(nearest)
+    if(nearest.opposite){nearest.opposite.blue=true;active.push(nearest.opposite)}
   }
   function update(sim){
     state.player=state.visible=false
@@ -1267,6 +1294,7 @@ function hazardPanels(scene,posts,lamps,length,slowZones,settings){
   const panels=twin?new T.InstancedMesh(new T.CircleGeometry(.145,24),amberLens(),lamps.length*2):
     new T.InstancedMesh(new T.PlaneGeometry(width,height),ledMaterial(false),lamps.length)
   if(twin)panels.name='glen-caution-lenses'
+  if(lamps[0].monza)panels.name='monza-signal-panels'
   const spill=twin&&settings.quality>.8?amberSpill(scene,panels,settings.wet):null
   const doubleYellow=[-1,1].map(side=>new T.Matrix4().makeScale(.49,1,1).setPosition(side*width*.255,0,0))
   const transform=new T.Matrix4()
@@ -2010,9 +2038,9 @@ function railMark(path,station,side,projector,angles,size,rails){
   return decal
 }
 
-function wallScuffs(scene,tiles,tires,buffer,path){
+function wallScuffs(scene,tiles,tires,buffer,path,steelWall){
   const rails=scene.userData.glenRails,dents=rails?glenDents(path,rails):null
-  const walls=tiles.filter(tile=>tile.geometry===tires||tile.geometry===buffer)
+  const walls=tiles.filter(tile=>tile.geometry===tires||tile.geometry===buffer||tile.geometry===steelWall)
   const map=texture(256,64,ctx=>{
     const random=generator(93431)
     for(let mark=0;mark<184;mark++){
@@ -2115,15 +2143,17 @@ function wallScuffs(scene,tiles,tires,buffer,path){
     projector.x+=gap*contact.rz;projector.z-=gap*contact.rx;projector.y+=gap*contact.grade
     size.set(streak,.18+.26*force,.48)
     angles.set(0,-contact.yaw-side*Math.PI/2,-side*contact.grade,'YXZ')
-    if(sim.path.track.id==='US5'||sim.path.track.id==='US9'||concrete&&!guarded){
+    if(sim.path.track.id==='US5'||sim.path.track.id==='US9'||sim.path.track.id==='NL'&&guarded||concrete&&!guarded){
       const segment=Math.floor(position),ratio=position-segment
       const start=sim.path.get(segment),end=sim.path.get(segment+1)
       const field=side<0?'wallInsetLeft':'wallInsetRight'
       const face=guarded?5.52:concrete?5.506:5.445
       const from=side*(start.width+face-(guarded?start[field]:railInset(start,side)))
       const to=side*(end.width+face-(guarded?end[field]:railInset(end,side)))
-      const east=start.x+start.rx*from,south=start.z+start.rz*from,up=start.y-start.bank*from
-      const across=end.x+end.rx*to-east,along=end.z+end.rz*to-south,rise=end.y-end.bank*to-up
+      const limit=sim.path.track.width+5.52
+      const altitude=(row,edge)=>steelWall?roadHeight(row,edge,limit):row.y-row.bank*edge
+      const east=start.x+start.rx*from,south=start.z+start.rz*from,up=altitude(start,from)
+      const across=end.x+end.rx*to-east,along=end.z+end.rz*to-south,rise=altitude(end,to)-up
       projector.set(east+across*ratio,up+rise*ratio+height,south+along*ratio)
       angles.set(0,-Math.atan2(across,-along)-side*Math.PI/2,-side*Math.atan2(rise,Math.hypot(across,along)),'YXZ')
     }
@@ -2162,7 +2192,7 @@ function wallScuffs(scene,tiles,tires,buffer,path){
         const depth=(rubber ? .39 : .225)*Math.min(1,force)*Math.exp(-delta*.44)
         strike(key,previous,tile,index,rubber,depth,time)
         const entry={tile,mark,key}
-        if(sim.path.track.id==='US5'||sim.path.track.id==='US9'){
+        if(sim.path.track.id==='US5'||sim.path.track.id==='US9'||sim.path.track.id==='NL'){
           entry.projections=new Map([[tile.geometry,decal]])
           entry.base=active.get(key).base
           entry.at=projector.clone();entry.rotation=angles.clone();entry.extent=size.clone()
@@ -2270,9 +2300,10 @@ function wallFinish(wet){
   return material
 }
 
-function gravelFringe(scene,path,settings,contact){
-  if(!contact)return
-  const {track,points,get}=path,glen=track.id==='US5'
+function gravelFringe(scene,path,settings,contact,verge){
+  const {track,points,get}=path,glen=track.id==='US5',dunes=track.id==='NL'
+  if(!contact&&!dunes)return
+  const traps=dunes?[track.landmarks[1],track.landmarks[6],track.landmarks[12]]:null
   const random=generator(glen?8511:9508),tiles=[]
   const {quality,wet}=settings,low=quality<=.8
   const reach=low?19:quality===2?48:34,density=low?3:quality===2?13:7
@@ -2308,10 +2339,11 @@ function gravelFringe(scene,path,settings,contact){
     }
     for(const [index,row] of points.entries()){
       const next=get(index+1)
-      const gravel=glen?row.gravelSide===side&&next.gravelSide===side:lagunaGravel(path,index,side)
+      const gravel=dunes?side===-1&&row.curve>.004&&traps.some(mark=>index*path.step>=mark.entry&&index*path.step<mark.exit):
+        glen?row.gravelSide===side&&next.gravelSide===side:lagunaGravel(path,index,side)
       if(!gravel||index%20===0)flush()
       if(!gravel)continue
-      const start=glen?row.gravelEdge:lagunaGravelEdge(row,side),end=glen?next.gravelEdge:lagunaGravelEdge(next,side)
+      const start=dunes?1.65:glen?row.gravelEdge:lagunaGravelEdge(row,side),end=dunes?1.65:glen?next.gravelEdge:lagunaGravelEdge(next,side)
       const first=row.width+start,last=next.width+end
       const length=Math.hypot(next.x-row.x+side*(next.rx*last-row.rx*first),next.z-row.z+side*(next.rz*last-row.rz*first))
       const amount=Math.ceil(length*density)
@@ -2324,7 +2356,7 @@ function gravelFringe(scene,path,settings,contact){
         const from=side*(first+offset),to=side*(last+offset)
         const east=T.MathUtils.lerp(row.x+row.rx*from,next.x+next.rx*to,fraction)
         const south=T.MathUtils.lerp(row.z+row.rz*from,next.z+next.rz*to,fraction)
-        const ground=contact.roadHeight(index,east,south,NaN,slope)-.009
+        const ground=dunes?verge(index,side,center.set(east,row.y,south),slope):contact.roadHeight(index,east,south,NaN,slope)-.009
         if(!Number.isFinite(ground))continue
         const radius=low?.012+random()*.008:.006+random()**1.5*.014
         normal.set(-slope.x,1,-slope.y).normalize()
@@ -2341,6 +2373,67 @@ function gravelFringe(scene,path,settings,contact){
   return sim=>{
     for(const {mesh,center,enter,leave} of tiles)mesh.visible=(center.x-sim.x)**2+(center.z-sim.z)**2<(mesh.visible?leave:enter)
   }
+}
+
+function zandvoortRunoff(scene,path,turns,settings){
+  const {track,step,get}=path,wall=track.width+5.52
+  const {wet,quality}=settings,random=generator(19992020)
+  const positions=[],uv=[],colors=[],indices=[],tint=new T.Color()
+  const grain=texture(512,512,context=>{
+    context.fillStyle='#e5e4df';context.fillRect(0,0,512,512)
+    for(let speck=0;speck<36000;speck++){
+      context.fillStyle=random()<.58?'#23231f48':'#ffffffba'
+      context.fillRect(random()*512,random()*512,.4+random()*1.6,.5+random()*1.7)
+    }
+    for(let band=0;band<4;band++){
+      const offset=47+band*128+random()*28
+      for(let scratch=0;scratch<24;scratch++){
+        const start=random()*512,margin=offset+random()*16
+        context.strokeStyle='#1a19171d';context.lineWidth=.5+random()*1.6
+        context.beginPath();context.moveTo(margin,start)
+        context.lineTo(margin+random()*4,start+random()*120);context.stroke()
+      }
+    }
+  })
+  grain.wrapS=grain.wrapT=T.RepeatWrapping
+  const shoulder=[1.56,5.52],stripe=[1.09,1.45]
+  function segment(index,side,paint=false){
+    const initial=positions.length/3
+    tint.setHex(paint?(index%2?0xc52f25:0xefece2):0x85837d).multiplyScalar(.95+random()*.05)
+    for(const rowIndex of [index,index+1]){
+      const row=get(rowIndex)
+      for(const edge of paint?stripe:shoulder){
+        const across=side*(row.width+edge)
+        const height=paint?-.002:edge===shoulder[0]?-.005:-.013
+        positions.push(row.x+row.rx*across,roadHeight(row,across,wall)+height,row.z+row.rz*across)
+        uv.push(edge*.37,rowIndex*step*.37)
+        colors.push(tint.r,tint.g,tint.b)
+      }
+    }
+    if(side>0)indices.push(initial,initial+1,initial+2,initial+1,initial+3,initial+2)
+    else indices.push(initial,initial+2,initial+1,initial+1,initial+2,initial+3)
+  }
+  for(const [index,row] of path.points.entries()){
+    if(row.apronMask&1)segment(index,-1)
+    if(row.apronMask&2)segment(index,1)
+  }
+  const [,gerlach,,,,,,masters,ninth,tenth,,,kumho]=turns
+  for(const [bend,begin,end] of [[gerlach,gerlach.entry-10,gerlach.exit+15],[masters,masters.exit-28,ninth.entry-6],
+    [tenth,tenth.exit-25,tenth.exit+30],[kumho,kumho.exit-24,kumho.exit+28]]){
+    for(let index=Math.round(begin/step);index<Math.round(end/step);index++)segment(index,bend.side,true)
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  geometry.setIndex(indices);geometry.computeVertexNormals()
+  const material=new T.MeshStandardMaterial({map:grain,vertexColors:true,roughness:wet?.51:.91,color:wet?0xc3c5c5:0xffffff,
+    bumpMap:quality>.8?grain:null,bumpScale:.009,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
+  const mesh=new T.Mesh(geometry,material)
+  mesh.name='zandvoort-runoff';mesh.receiveShadow=true
+  scene.add(mesh)
+  const release=scene.userData.dispose
+  scene.userData.dispose=()=>{grain.dispose();release?.()}
 }
 
 function tireStack(quality){
@@ -2380,6 +2473,25 @@ function barrier(){
   })
 }
 
+function zandvoortSteelWall(detail){
+  return model(({box,disc})=>{
+    box(0x4b5256,0,.506,-.121,1.367,1.056,.373)
+    if(!detail){
+      box(0xe0e3e1,0,.522,.199,1.374,1.076,.242)
+      return
+    }
+    for(const shift of [-.441,.441])box(0x383d43,shift,.541,.054,.162,1.014,.101)
+    for(let band=0;band<5;band++){
+      const up=.091+band*.216
+      box(band?0xe4e5e2:0xc8ccca,0,up,.207,1.374,.209,.225)
+      box(0xa3a8a8,0,up-.102,.315,1.374,.009,.012)
+    }
+    box(0xecede8,0,1.06,.128,1.374,.04,.41)
+    box(0x888e8c,.663,.53,.324,.027,1.047,.01)
+    for(const up of [.118,.54,.944])disc(steel,.637,up,.333,.035,.009,.035,Math.PI/2)
+  })
+}
+
 function distantModels(tires,buffer,post,photo,van){
   const models=new Map()
   models.set(tires,model(({box})=>{
@@ -2394,9 +2506,21 @@ function distantModels(tires,buffer,post,photo,van){
     box(steel,0,0.59,0,3.31,2.596,2.33)
     box(ink,0,2.446,-0.277,3.042,1.978,1.346)
     for(const side of [-1,1]){
+      box(white,side*1.451,2.446,-0.277,.083,1.978,1.405)
+      box(steel,side*0.512,2.446,-0.277,.045,1.978,1.402)
+      box(0x879195,side*1.466,.72,0,.092,.079,2.31)
+      for(const level of [1.69,2.18])box(0x889397,side*1.466,level,0,.089,.043,2.31)
+    }
+    box(steel,0,1.391,1.177,2.841,.083,.066)
+    box(ink,0,1.774,1.188,2.791,.62,.034)
+    for(let stripe=-5;stripe<=5;stripe++)box(0xb5bec0,stripe*.242,1.774,1.211,.022,.528,.013)
+    box(0x293742,0,2.101,1.188,2.827,.039,.045)
+    for(const side of [-1,1]){
       box(white,side*1.512,2.026,1.03,0.093,2.59,0.093)
       box(orange,side*0.579,2.028,0.623,0.4,0.839,0.288)
       box(white,side*0.579,2.519,0.624,0.246,0.234,0.246)
+      box(0xd6dcda,side*1.512,.827,1.03,.097,.077,.106)
+      for(let vent=0;vent<4;vent++)box(0x919a9b,side*1.511,.966+vent*.096,1.05,.062,.018,.018)
     }
     box(white,0,3.298,0,3.644,0.194,2.888)
     box(orange,0,3.389,1.465,3.653,0.206,0.051)
@@ -2420,6 +2544,36 @@ function distantModels(tires,buffer,post,photo,van){
     for(const end of [-1,1])box(carbon,0,0.394,end*1.741,2.191,0.787,0.707)
   }))
   return models
+}
+
+const spaMarkers={1:[150,100,50],5:[250,200,150],8:[150,100],18:[150,100,50]}
+
+function spaFenceBoard(detail){
+  const board=model(({box,disc})=>{
+    box(steel,0,2.231,0,.105,2.642,.105)
+    box(0x555f63,1.113,2.796,-.011,1.859,1.043,.069)
+    for(const side of [-1,1]){
+      const level=2.796+side*.362
+      box(steel,.952,level,-.082,1.984,.053,.068)
+      box(0x3a454b,0,level,-.041,.154,.125,.161)
+      if(!detail)continue
+      box(0x6e777d,1.113,2.796+side*.509,-.006,1.853,.025,.086)
+      box(0xafb7bb,1.113+side*.91,2.796,-.007,.03,1.015,.087)
+      box(0x9fa9ab,1.113+side*.619,2.796,-.128,.044,.992,.038)
+      box(0xa0a6a4,0,level,.046,.15,.12,.014)
+      for(const edge of [-1,1]){
+        disc(ink,edge*.046,level,.057,.025,.014,.025,Math.PI/2)
+        disc(0x686e71,1.113+edge*.851,level,.03,.034,.011,.034,Math.PI/2)
+      }
+    }
+    if(detail){
+      box(steel,.479,1.98,-.077,1.167,.046,.052,0,0,.635)
+      box(ink,0,3.56,0,.116,.021,.116)
+      for(const level of [1.05,1.65])box(0x606e74,0,level,0,.169,.112,.164)
+    }
+  })
+  board.name='spa-fence-board'
+  return board
 }
 
 function glenBoardHeader(detail){
@@ -2856,6 +3010,59 @@ function escapeAprons(scene,path,turns,wet){
   return aprons
 }
 
+function silverstoneTurnBoard(turn,detail){
+  const symbol=new T.Shape()
+  if(turn===16){
+    symbol.moveTo(.236,.076);symbol.lineTo(.236,.285)
+    symbol.quadraticCurveTo(.236,.407,.108,.407);symbol.lineTo(-.124,.407)
+    symbol.quadraticCurveTo(-.39,.407,-.39,.676);symbol.lineTo(-.39,.783)
+    symbol.lineTo(-.493,.783);symbol.lineTo(-.299,.987);symbol.lineTo(-.105,.783);symbol.lineTo(-.208,.783)
+    symbol.lineTo(-.208,.682);symbol.quadraticCurveTo(-.208,.581,-.106,.581);symbol.lineTo(.115,.581)
+    symbol.quadraticCurveTo(.419,.581,.419,.301);symbol.lineTo(.419,.076)
+  }else{
+    const direction=turn===9?1:-1
+    symbol.moveTo(-direction*.418,.107);symbol.lineTo(-direction*.418,.506)
+    symbol.quadraticCurveTo(-direction*.418,.833,-direction*.111,.833)
+    symbol.lineTo(direction*.178,.833);symbol.lineTo(direction*.178,.954)
+    symbol.lineTo(direction*.493,.739);symbol.lineTo(direction*.178,.524);symbol.lineTo(direction*.178,.645)
+    symbol.lineTo(-direction*.096,.645);symbol.quadraticCurveTo(-direction*.227,.645,-direction*.227,.502)
+    symbol.lineTo(-direction*.227,.107)
+  }
+  symbol.closePath()
+  const arrow=new T.ShapeGeometry(symbol,detail?12:5)
+  const board=model(({piece,box,disc})=>{
+    box(0xd1d2ca,0,.541,-.043,1.345,1.022,.083)
+    box(0xfffef9,0,.541,.002,1.337,1.013,.014)
+    piece(arrow,0x111417,0,0,.012,1,1,1)
+    for(const side of [-1,1]){
+      box(0x353835,side*.486,.015,-.161,.193,.06,.473)
+      if(!detail)continue
+      box(0x848780,side*.486,.392,-.102,.041,.752,.042)
+      box(0x747670,side*.486,.237,-.233,.032,.499,.037,.51)
+      for(const height of [.093,.989])disc(0x6a6d6a,side*.598,height,.015,.028,.017,.028,Math.PI/2)
+    }
+  })
+  arrow.dispose()
+  board.name='silverstone-turn-'+turn
+  return board
+}
+
+function silverstoneBollard(detail){
+  const bollard=model(({disc})=>{
+    disc(carbon,0,.024,0,.217,.056,.217)
+    disc(0x212421,0,.229,0,.103,.404,.103)
+    disc(0xf7f7eb,0,.644,0,.103,.426,.103)
+    disc(0x242622,0,.893,0,.103,.072,.103)
+    if(!detail)return
+    disc(0x525655,0,.086,0,.14,.085,.14)
+    for(const height of [.135,.163,.191])disc(ink,0,height,0,.117,.016,.117)
+    disc(0xeeeeec,0,.931,0,.097,.012,.097)
+    for(const side of [-1,1])disc(steel,side*.088,.058,0,.017,.014,.017)
+  })
+  bollard.name='silverstone-brooklands-bollard'
+  return bollard
+}
+
 function escapeChevron(direction,base=white,paint=red){
   return model(({box})=>{
     box(base,0,.344,0,1.17,.665,.19)
@@ -3244,6 +3451,10 @@ function brakingZones(path,turns){
         for(const side of [-1,1])zones.push({entry:turn.entry,side,available:152.4,innerLoop:true})
         continue
       }
+      if(track.id==='BE'&&spaMarkers[turn.turn]){
+        zones.push({entry:turn.entry,side:-1,fence:spaMarkers[turn.turn]})
+        continue
+      }
       if(turn.radius>170)continue
       const previous=turns.at(index-1)
       const approach=turn.entry-previous.exit+(index?0:track.length)
@@ -3429,7 +3640,8 @@ function eifelSignals(path,site,add,distant){
 
 function signs(track,turns,sections){
   const symbols='0123456789M.ABCD',symbolRows=Math.ceil(symbols.length/2)
-  const rows=Math.ceil((turns.length+2)/2)+symbolRows
+  const distances=track.id==='BE'?[50,100,150,200,250]:[]
+  const rows=Math.ceil((turns.length+2+distances.length)/2)+symbolRows
   const map=texture(1024,rows*128,ctx=>{
     ctx.textBaseline='middle';ctx.textAlign='center'
     sections.forEach((mark,index)=>{
@@ -3467,6 +3679,13 @@ function signs(track,turns,sections){
     ctx.strokeStyle='#12181c';ctx.lineWidth=5;ctx.strokeRect(8,6,496,116)
     ctx.scale(1.9,1);ctx.fillStyle='#12181c';ctx.font='900 112px Arial';ctx.fillText('DRS',256/1.9,70,232)
     ctx.restore()
+    for(const [order,distance] of distances.entries()){
+      const slot=turns.length+2+order
+      ctx.save();ctx.translate((slot%2)*512,Math.floor(slot/2)*128)
+      ctx.fillStyle='#f7f7f0';ctx.fillRect(0,0,512,128)
+      ctx.fillStyle='#171c1d';ctx.scale(2.13,1);ctx.font='900 125px Arial'
+      ctx.fillText(String(distance),256/2.13,71,213);ctx.restore()
+    }
     for(let digit=0;digit<symbols.length;digit++){
       const down=(rows-symbolRows+Math.floor(digit/2))*128,left=(digit%2)*512
       ctx.fillStyle='#181d22';ctx.fillRect(left,down,512,128)
@@ -3515,7 +3734,10 @@ function signs(track,turns,sections){
       else place(symbol,post.base,across,1.37,1.123,width,.44)
     }
   }
-  return {place,number,finish,map,drsFace}
+  function fenceDistance(base,distance){
+    place(turns.length+2+distances.indexOf(distance),base,1.113,2.796,.025,1.787,.986)
+  }
+  return {place,number,finish,map,drsFace,fenceDistance}
 }
 
 export function trackside(scene,path,settings,boards){
@@ -3571,7 +3793,7 @@ export function trackside(scene,path,settings,boards){
   function add(geometry,place,angle,color=0xffffff,lateral=1,tilt=0){
     const {row,east,south,up}=place
     const tileSpan=glen&&geometry===tires?54:235
-    const tile=geometry===arrow||geometry===reverseArrow||geometry===nameplate||geometry===drsBoard||geometry===boardHeader?0:Math.floor(east/tileSpan)*30000+Math.floor(south/tileSpan)
+    const tile=geometry===arrow||geometry===reverseArrow||geometry===nameplate||geometry===drsBoard||geometry===boardHeader||geometry===fenceBoard||geometry===lightArm?0:Math.floor(east/tileSpan)*30000+Math.floor(south/tileSpan)
     const key=geometry.id+'_'+tile
     if(!batches.has(key))batches.set(key,{geometry,instances:[]})
     quaternion.setFromEuler(rotation.set(tilt,angle-row.yaw,0,'YXZ'))
@@ -3579,29 +3801,43 @@ export function trackside(scene,path,settings,boards){
     batches.get(key).instances.push([transform,new T.Color(color)])
     return transform
   }
-  let drsBoard,boardHeader
+  let drsBoard,boardHeader,fenceBoard,lightArm
   const glen=track.id==='US5',laguna=track.id==='US9'
   const frame=distanceFrame(true,glen,monza&&settings.quality>.8,laguna&&!!boards),boardSites=new Map(),glenMarkers=[]
   const contact=laguna||glen?roadContact(path,settings.quality):null
   const aprons=kerbZones[track.id]&&escapeAprons(scene,path,turns,settings.wet)
+  const dunes=track.id==='NL'
+  if(dunes)zandvoortRunoff(scene,path,turns,settings)
+  const steelWall=dunes?zandvoortSteelWall(settings.quality>.8):null
   const verge=contact?(index,side,point)=>contact.roadHeight(index,point.x,point.z,point.y+.009)-.009:vergeContact(path,aprons)
   const interval=laguna||glen?markerInterval:50
-  for(const {entry,side,available,innerLoop,turn} of brakingZones(path,turns)){
-    for(let order=0;order<(glen?5:laguna?4:3);order++){
-      const distance=(order+1)*interval
-      if(distance>available)break
+  for(const {entry,side,available,innerLoop,turn,fence} of brakingZones(path,turns)){
+    for(let order=0;order<(fence?.length??(glen?5:laguna?4:3));order++){
+      const distance=fence?.[order]??(order+1)*interval
+      if(!fence&&distance>available)break
       const station=(entry-distance+track.length)%track.length
       if(tunnel(station)||pitShoulder(track,station,side))continue
       const index=Math.floor(station/step),ratio=station/step-index
-      const inset=glen?0:-1.66
+      const inset=glen||fence?0:-1.66
       const board=position(index*step,side,inset,!laguna),next=position((index+1)*step,side,inset,!laguna)
-      if(!laguna&&!glen&&(railInset(board.row,side)||railInset(next.row,side)))continue
+      if(!laguna&&!glen&&!fence&&(railInset(board.row,side)||railInset(next.row,side)))continue
       const slope=laguna?Math.atan2(next.up-board.up,Math.hypot(next.east-board.east,next.south-board.south)):0
       board.east+=(next.east-board.east)*ratio
       board.up+=(next.up-board.up)*ratio
       board.south+=(next.south-board.south)*ratio
       const delta=next.row.yaw-board.row.yaw
       let angle=-ratio*Math.atan2(Math.sin(delta),Math.cos(delta))
+      if(fence){
+        if(!roadClear(board.east,board.south,2.45))continue
+        const eye=get(Math.round((station-78)/step))
+        const heading=Math.atan2(eye.x-board.east,eye.z-board.south)
+        fenceBoard??=spaFenceBoard(settings.quality>.8)
+        const base=add(fenceBoard,board,board.row.yaw+heading)
+        atlas.fenceDistance(base,distance)
+        center.set(1.113,0,0).applyMatrix4(base)
+        obstacles.push({...board,east:center.x,south:center.z,radius:1.21})
+        continue
+      }
       const underLamp=glen&&turn===10&&order===0&&side===1
       if(innerLoop||underLamp){
         const approach=get(Math.round((station-75)/step))
@@ -3701,6 +3937,28 @@ export function trackside(scene,path,settings,boards){
     }
   }
   const springSigns=new Map([[arrow,.055],[reverseArrow,.055]])
+  if(track.id==='GB'){
+    for(const [turn,lead] of [[6,27],[9,31],[16,29]]){
+      const bend=turns[turn-1],station=bend.entry-lead
+      const place=site(station,bend.side,2.63-5.52,.739,[0,-3,3],1.26)
+      if(!place)continue
+      const board=silverstoneTurnBoard(turn,settings.quality>.8)
+      springSigns.set(board,.673)
+      const eye=get(Math.round((place.station-51)/step))
+      const angle=place.row.yaw+Math.atan2(eye.x-place.east,eye.z-place.south)
+      const base=add(board,place,angle)
+      fitBoard(base,Math.round(place.station/step),bend.side,verge,.5825,.3895,.0755,-.3975,-.015)
+    }
+    const brooklands=turns[5],bollard=silverstoneBollard(settings.quality>.8)
+    springSigns.set(bollard,.054)
+    for(const offset of [-6,0,6]){
+      const station=brooklands.distance+offset,side=-brooklands.side
+      const place=site(station,side,1.788-5.52,.116,[0],.65)
+      if(!place)continue
+      const base=add(bollard,place,0)
+      fitBoard(base,Math.round(place.station/step),side,verge,.1085,0,.1085,-.1085,-.004)
+    }
+  }
   if(track.id==='FR'||track.id==='JP'||glen&&!settings.race){
     const taper=new T.CylinderGeometry(.039,.15,.684,16)
     const pad=glen?model(({box,disc})=>{
@@ -3899,6 +4157,7 @@ export function trackside(scene,path,settings,boards){
   }
   if(mappedLamps&&!glen){
     housing=signalHousing(square)
+    if(monza)lightArm=monzaLightArm(settings.quality>.8)
     const bracket=track.id==='MC'&&model(({box,disc})=>{
       box(steel,-1.261,3.43,0,.107,1.12,.706,0,-.445)
       box(ink,0,3.118,.091,.35,.266,.05)
@@ -3910,26 +4169,40 @@ export function trackside(scene,path,settings,boards){
       }
     })
     const mast=model(({box})=>{
-      box(steel,0,1.38,0,.114,4.18,.114)
-      box(ink,0,.73,0,.184,1.56,.184)
+      if(monza){
+        box(steel,0,3.067,0,.112,.612,.112)
+        box(0x48525b,0,2.824,0,.181,.077,.181)
+        box(steel,0,3.118,.077,.398,.308,.031)
+      }else{
+        box(steel,0,1.38,0,.114,4.18,.114)
+        box(ink,0,.73,0,.184,1.56,.184)
+        for(const up of [1.61,2.84])box(0x5c6369,0,up,0,.156,.078,.168)
+      }
       box(steel,0,3.31,0,.92,.115,.124)
       for(const end of [-1,1])box(white,end*.202,3.126,0,.049,.57,.066,0,0,-end*.72)
       box(ink,0,3.118,.091,.35,.266,.05)
-      for(const up of [1.61,2.84])box(0x5c6369,0,up,0,.156,.078,.168)
     })
     let lampNumber=0
     if(square)mappedLamps.sort(([first],[second])=>first-second)
     for(const [distance,side,number] of mappedLamps){
       const station=(distance+track.length)%track.length
       const inside=tunnel(station)
-      const place=position(station,side,inside?-2.31:.56)
+      const place=position(station,side,inside?-2.31:monza?0:.56)
       if(inside)place.up=place.row.y
-      const base=add(inside?bracket:mast,place,-side*.445)
+      let angle=-side*.445
+      if(monza){
+        const arm=add(lightArm,place,-side*Math.PI/2)
+        center.set(0,0,monzaReach).applyMatrix4(arm)
+        place.east=center.x;place.south=center.z
+        const eye=get(Math.round((station-48)/step))
+        angle=place.row.yaw+Math.atan2(eye.x-place.east,eye.z-place.south)
+      }
+      const base=add(inside?bracket:mast,place,angle)
       lampNumber=number??lampNumber+1
       atlas.number({base},lampNumber-1,true)
-      const panel=add(housing,{...place,up:place.up+(square?3.903:4.006)},-side*.445)
+      const panel=add(housing,{...place,up:place.up+(square?3.903:4.006)},angle)
       const screen=panel.clone().multiply(new T.Matrix4().makeTranslation(0,0,.119))
-      lamps.push({position:station,screen,clear:-1,square})
+      lamps.push({position:station,screen,clear:-1,square,monza})
       obstacles.push({...place,radius:.71})
     }
   }
@@ -3944,11 +4217,19 @@ export function trackside(scene,path,settings,boards){
     const candidates=circuitMarshals[track.id].slice().sort(([first],[second])=>Number(first.includes('.'))-Number(second.includes('.')))
     for(const [code,station,side] of candidates){
       if(posts.some(post=>{
+        if(monza&&post.side!==side&&monzaPairs.some(([first,second])=>first==='M'+code&&second===post.code||second==='M'+code&&first===post.code))return false
         const difference=Math.abs(post.position-station)
         return Math.min(difference,track.length-difference)<88
       }))continue
-      const place=site(station,side,3.03,2.52,[0,-5,5,-10,10,-16,16])
+      const britishPost=track.id==='GB'&&['6','9','15.7','17.4'].includes(code)
+      const place=site(station,side,3.03,2.52,monza||britishPost?[0,-5,5,-10,10,-16,16,-22,22]:[0,-5,5,-10,10,-16,16])
       if(place)addPost(place,side,'M'+code)
+    }
+    if(monza)for(const [first,second,station] of monzaPairs){
+      const left=posts.find(post=>post.code===first),right=posts.find(post=>post.code===second)
+      if(!left||!right)continue
+      left.signalPosition=right.signalPosition=station
+      left.opposite=right;right.opposite=left
     }
   }
   if(track.id==='NL'){
@@ -3970,7 +4251,9 @@ export function trackside(scene,path,settings,boards){
     const feature=monza&&index===0
     const corkscrew=laguna&&mark.turn===8
     if(!glen&&track.id!=='DE2'&&track.id!=='US7'&&!(laguna&&(mark.turn===7||mark.turn==='8A'))&&(entry-lastSign>137||corkscrew)){
-      const place=site(entry-(corkscrew?146:feature?87:74),side,-2.211,1.682,shifts)
+      const fence=track.id==='BE'&&spaMarkers[mark.turn]
+      const britishBoard=track.id==='GB'&&[6,9,16].includes(mark.turn)
+      const place=site(entry-(britishBoard?9:fence?23:corkscrew?146:feature?87:74),side,-2.211,1.682,britishBoard?[0,3,-3]:fence?[0,6,-6]:shifts)
       if(place){
         const base=add(nameplate,place,-side*0.119)
         if(!stockOval(track))fitBoard(base,Math.round(place.station/step),side,verge,1.144,1.05,.035,-.035,-.017)
@@ -4023,7 +4306,7 @@ export function trackside(scene,path,settings,boards){
     }
   }
   posts.sort((first,second)=>first.position-second.position)
-  if(glen||laguna||monza||track.id==='BE')marshalFoundations(scene,posts,settings.wet)
+  if(glen||laguna||monza||track.id==='BE'||track.id==='GB')marshalFoundations(scene,posts,settings.wet)
   posts.forEach((post,index)=>atlas.number(post,index))
   const blocked=new Set()
   const tireGrade=new T.Vector2(),tireBank=new T.Matrix4()
@@ -4061,6 +4344,9 @@ export function trackside(scene,path,settings,boards){
     if(stockOval(track)||(mark.radius??0)>220||eifelProtection&&!eifelProtection.has(mark.name))continue
     const steepWall=laguna&&corkscrewWalls[mark.turn]
     const tireWall=steepWall||glen&&glenTireWalls[mark.turn]
+    const spaWall=track.id==='BE'&&(mark.turn===1||mark.turn===8)
+    const finalWall=dunes&&mark.turn===14
+    const dutchTires=dunes&&(mark.turn===1||mark.turn===7)
     if(glen&&!tireWall)continue
     const first=monza&&index===0
     const start=Math.round((tireWall?tireWall[0]:Math.max(entry-(first?52:18),distance-76,ahead))/step)
@@ -4078,7 +4364,8 @@ export function trackside(scene,path,settings,boards){
       if(!glen&&!angled&&(railInset(from.row,side)||railInset(to.row,side)))continue
       const across=to.east-from.east,along=to.south-from.south,span=Math.hypot(across,along)
       if(span<1.33||span>(steepWall?14:angled?11.8:glen&&mark.turn===7?8.1:6.51)||Math.abs(to.up-from.up)>(steepWall?.3*span:.63))continue
-      const rubber=glen||angled||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance))
+      const rubber=dunes?dutchTires||(mark.turn===2||mark.turn===8||mark.turn===11||mark.turn===13)&&station*step<distance:
+        !spaWall&&(glen||angled||(eifelProtection?mark.name==='Aremberg'||mark.name==='Wehrseifen':!track.city&&(first?station*step<604:index%3===1&&station*step<distance)))
       const units=Math.round(span/(rubber?0.681:1.374)),width=span/units
       const angle=-Math.atan2(across,-along)+from.row.yaw-side*Math.PI/2
       const heading=angle-from.row.yaw,cosine=Math.cos(heading),sine=Math.sin(heading)
@@ -4089,7 +4376,7 @@ export function trackside(scene,path,settings,boards){
         if(!roadClear(place.east,place.south,2.24))continue
         if(obstacles.some(item=>item.radius<1.6&&(item.east-place.east)**2+(item.south-place.south)**2<(item.radius+0.437)**2))continue
         const group=Math.floor(serial++/(rubber?6:3))
-        const shade=rubber?(group%3===0?0x515558:0x2c3036):eifelProtection?0xb04335:monza?palette[group%3]:degner?[0x008453,white,red][group%3]:group%2?white:red
+        const shade=finalWall?white:spaWall?(Math.floor((serial-1)/7)%2?0xf3c51d:0xd2281e):rubber?(group%3===0?0x515558:0x2c3036):eifelProtection?0xb04335:monza?palette[group%3]:degner?[0x008453,white,red][group%3]:group%2?white:red
         const color=new T.Color(shade).multiplyScalar(0.81+random()*0.174)
         tireGrade.set(0,0)
         if(contact)place.up=contact.roadHeight(station,place.east,place.south,place.up,tireGrade)-.009
@@ -4101,7 +4388,7 @@ export function trackside(scene,path,settings,boards){
           place.east+=setback*sine;place.south+=setback*cosine
           place.up=contact.roadHeight(station,place.east,place.south,place.up+.009)-.009
         }
-        add(rubber?tires:buffer,place,angle,color,1,pitch).multiply(tireBank.makeRotationZ(roll)).scale(scale.set(width/(rubber?.67:1.37),1,1))
+        add(finalWall?steelWall:rubber?tires:buffer,place,angle,color,1,pitch).multiply(tireBank.makeRotationZ(roll)).scale(scale.set(width/(rubber?.67:1.37),1,1))
         placed=true
       }
       if(placed){
@@ -4150,7 +4437,13 @@ export function trackside(scene,path,settings,boards){
       const barrier=position(station-2.5,side,-.193-inset)
       const onRail=track.id==='IT'
       const backing=onRail?barrier:guide
-      add(marker,{...backing,up:backing.up+(onRail ? .559 : 1.962)},angle)
+      const board=add(marker,{...backing,up:backing.up+(onRail ? .559 : 1.962)},angle)
+      if(onRail){
+        const before=position(station-2.5-step,side,-.193-inset)
+        const after=position(station-2.5+step,side,-.193-inset)
+        const delta=Math.atan2(after.up-before.up,Math.hypot(after.east-before.east,after.south-before.south))
+        board.multiply(matrix.makeRotationZ(-side*delta))
+      }
       if(!onRail)add(access,{...barrier,up:barrier.up+.533},angle)
     }
   }
@@ -4159,14 +4452,15 @@ export function trackside(scene,path,settings,boards){
   const pitExit=sarthe?sarthePitExit(scene,position,add):null
   const tiles=[],postsToAnimate=[]
   const middleTires=glen&&settings.quality>.8?tireStack(.8):null
+  if(steelWall)distant.set(steelWall,zandvoortSteelWall(false))
   distant.set(frame,distanceFrame(false,glen,false,laguna&&!!boards))
   let worn,rubberFinish
   if(tower)distant.set(tower,mediaTower(false))
   if(housing)distant.set(housing,signalHousing(square,true))
   for(const {geometry,instances} of batches.values()){
-    const protection=geometry===tires||geometry===buffer
+    const protection=geometry===tires||geometry===buffer||geometry===steelWall
     if(protection&&settings.quality>.8)worn??=wallFinish(settings.wet)
-    const tread=geometry===tires&&worn&&(glen||laguna)
+    const tread=geometry===tires&&worn&&(glen||laguna||dunes)
     if(tread&&!rubberFinish){
       const relief=tireWallRelief()
       rubberFinish=worn.clone()
@@ -4177,8 +4471,13 @@ export function trackside(scene,path,settings,boards){
     }
     const mesh=new T.InstancedMesh(geometry,tread?rubberFinish:protection&&worn?worn:finish,instances.length)
     if(geometry===post)mesh.name='marshal-posts'
-    if(geometry===boardHeader)mesh.name=geometry.name
+    if(geometry.name.startsWith('silverstone-'))mesh.name=geometry.name
+    if(geometry===boardHeader||geometry===fenceBoard||geometry===lightArm)mesh.name=geometry.name
+    if(monza&&geometry===housing)mesh.name='monza-light-housing'
+    if(track.id==='BE'&&geometry===buffer)mesh.name='spa-pad-wall'
     if(glen&&geometry===tires)mesh.name='glen-tire-wall'
+    if(dunes&&geometry===tires)mesh.name='zandvoort-tire-wall'
+    if(geometry===steelWall)mesh.name='zandvoort-steel-wall'
     if(laguna&&protection)mesh.name=geometry===tires?'laguna-tire-wall':'laguna-pad-wall'
     instances.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
     if(springSigns.has(geometry))postsToAnimate.push(flexiblePosts(mesh,instances,springSigns.get(geometry)))
@@ -4209,14 +4508,14 @@ export function trackside(scene,path,settings,boards){
   }
   atlas.finish(scene)
   const topple=boards&&brakeMarkers(scene,boards,Array.from(boardSites.values()),settings,atlas,contact,verge)
-  const scuffs=settings.quality>.8&&settings.damage!==false?wallScuffs(scene,tiles,tires,buffer,path):null
+  const scuffs=settings.quality>.8&&settings.damage!==false?wallScuffs(scene,tiles,tires,buffer,path,steelWall):null
   const platform=settings.race?finishStand(scene,path):null
   const slowZones=sarthe?sartheSlowZones(scene,posts,track.length,pitExit):null
   const signals=incidentSignals(scene,rescueStations,posts,lamps,track.length,scuffs,platform,beacons,slowZones,settings),wind=postFlags(scene,track,posts,settings)
   roadsideDrains(scene,path,settings,tunnel)
   const follow=photographers(scene,tiles,photo,tower,settings.quality),traffic=trackTraffic()
   const joints=closeRailJoints(scene,path,settings)
-  const stones=gravelFringe(scene,path,settings,contact)
+  const stones=gravelFringe(scene,path,settings,contact,verge)
   const update=scene.userData.update,dispose=scene.userData.dispose
   let lastEast=Infinity,lastSouth=Infinity,driver
   scene.userData.update=sim=>{

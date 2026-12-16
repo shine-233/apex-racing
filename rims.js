@@ -7,7 +7,7 @@ import {driveNut,formulaChannels,spokeGeometry} from './slick.js'
 import {alloyFinish,brakeGlow,discFinish,distantTyre,frictionTrack,lockFinish,markFitting,wheelSurface} from './wheelSurface.js'
 
 const tau=2*Math.PI
-function airBlade(rim,face,side){
+function airBlade(rim,face,side,distant=false){
   const rows=[
     [0.148,0.083,0.386,0.017,0.001],
     [0.151,0.039,0.453,0.015,0.002],
@@ -20,19 +20,21 @@ function airBlade(rim,face,side){
     [rim-0.024,-0.025,0.096,0.015,0.001],
     [rim-0.015,-0.025,0.041,0.015,0.001]
   ]
+  if(distant)return aeroPanel([rows[0],rows[3],rows[5],rows[7],rows[9]],face,side,3,false,0,true)
   return aeroPanel(rows,face,side,12,false)
 }
 
-function absolutPanel(rim,face,side,valve){
+function absolutPanel(rim,face,side,valve,distant=false){
   const rows=[
     [0.127,0.166,0.019,0.001],[0.129,0.134,0.017,0.001],[0.135,0.107,0.014,0.0016],
     [0.154,0.088,0.011,0.002],[0.189,0.067,0.009,0.002],[rim-0.046,0.059,0.008,0.002],
     [rim-0.032,0.066,0.008,0.0016],[rim-0.025,0.079,0.009,0.001],[rim-0.023,0.086,0.011,0.001]
   ].map(([radius,edge,inset,rise])=>[radius,edge,tau/5-edge,inset,rise])
+  if(distant)return aeroPanel([rows[0],rows[3],rows[5],rows[8]],face,side,8,true,valve?rim-0.022:0,true)
   return aeroPanel(rows,face,side,24,true,valve?rim-0.022:0)
 }
 
-function aeroPanel(rows,face,side,segments,symmetric,valve=0){
+function aeroPanel(rows,face,side,segments,symmetric,valve=0,distant=false){
   const points=[],indices=[],span=segments+1
   for(const [radius,start,end,inset,rise] of rows){
     const first=points.length/3
@@ -48,19 +50,21 @@ function aeroPanel(rows,face,side,segments,symmetric,valve=0){
       }
     }
   }
-  const count=points.length/3
-  for(let index=0;index<count;index++)points.push(points[index*3]-side*0.0024,points[index*3+1],points[index*3+2])
-  for(let index=indices.length-1;index>=0;index--)indices.push(indices[index]+count)
-  function edge(first,last){
-    indices.push(first,last,first+count,first+count,last,last+count)
-  }
-  for(let column=0;column<segments;column++){
-    edge(column,column+1)
-    edge(count-span+column+1,count-span+column)
-  }
-  for(let row=span;row<count;row+=span){
-    edge(row,row-span)
-    edge(row-1,row+segments)
+  if(!distant){
+    const count=points.length/3
+    for(let index=0;index<count;index++)points.push(points[index*3]-side*0.0024,points[index*3+1],points[index*3+2])
+    for(let index=indices.length-1;index>=0;index--)indices.push(indices[index]+count)
+    function edge(first,last){
+      indices.push(first,last,first+count,first+count,last,last+count)
+    }
+    for(let column=0;column<segments;column++){
+      edge(column,column+1)
+      edge(count-span+column+1,count-span+column)
+    }
+    for(let row=span;row<count;row+=span){
+      edge(row,row-span)
+      edge(row-1,row+segments)
+    }
   }
   if(side<0)indices.reverse()
   const geometry=new T.BufferGeometry()
@@ -273,8 +277,8 @@ const profiles={
   34:{...roadDiscs[34],inch:[20,20],breadth:[8.5,10.5],spokes:5,shape:'star',bolts:5,finish:0xc4cbd2,caliper:0xf2ba18},
   35:{...hyperDiscs[35],inch:[20,21],breadth:[9.5,12],pistons:[10,4],spokes:5,shape:'revuelto',bolts:5,finish:0x252729,caliper:0xb5b6b9},
   36:{...roadDiscs[36],inch:[20,20],breadth:[10,10.5],spokes:9,shape:'nismo',bolts:5,finish:0x27282b,caliper:0xeec22b},
-  37:{...roadDiscs[37],inch:[19,19],breadth:[9,10],spokes:5,shape:'twin',bolts:5,finish:0x656975,caliper:0xb01118,drilled:false},
-  38:{...roadDiscs[38],inch:[17,17],breadth:[7,9],spokes:7,shape:'forged',bolts:5,finish:0xe1e3df,caliper:0x55565c,drilled:false,pairedSlots:6},
+  37:{...roadDiscs[37],inch:[19,19],breadth:[9,10],spokes:5,shape:'supra',bolts:5,finish:0x303236,caliper:0xb01118,drilled:false},
+  38:{...roadDiscs[38],inch:[17,17],breadth:[7,9],spokes:7,shape:'nsxr',bolts:5,finish:0xe1e3df,caliper:0x55565c,drilled:false,pairedSlots:6},
   39:{...compactBrakes[39],inch:[17,17],breadth:[7,7],pistons:[2,2],spokes:8,shape:'mx5',bolts:4,finish:0x33353a,caliper:0x7b8084,drilled:false},
   40:{inch:[18,18],disc:rallyDiscs[40],pistons:[4,4],spokes:15,shape:'rally',bolts:5,finish:0xa9abae,caliper:0x535253,drilled:false},
   41:{inch:[18,18],breadth:[8,8],disc:rallyDiscs[41],pistons:[6,4],spokes:10,shape:'rally',bolts:5,finish:0xb4934a,caliper:0x7f7770,drilled:false},
@@ -282,10 +286,10 @@ const profiles={
   43:{inch:[17,17],breadth:[9,9],disc:rallyDiscs[43],pistons:[4,2],spokes:16,shape:'disc',bolts:4,finish:0xe8e7dd,caliper:0x54504a,drilled:false},
   44:{...roadDiscs[44],inch:[19,20],breadth:[9.5,10.5],spokes:5,shape:'g80',bolts:5,finish:0x25262a,caliper:0xb69351},
   45:{...roadDiscs[45],inch:[22,22],pistons:[10,4],spokes:5,shape:'avant',bolts:5,finish:0x343539,caliper:0xac222a},
-  46:{...roadDiscs[46],inch:[19,19],breadth:[10,11],spokes:5,shape:'blackwing',bolts:5,finish:0x6b5749,caliper:0xad2522},
+  46:{...roadDiscs[46],inch:[19,19],breadth:[10,11],pistons:[6,4],spokes:5,shape:'blackwing',bolts:5,finish:0x6b5749,caliper:0xad2522},
   47:{...roadDiscs[47],inch:[21,21],pistons:[6,4],spokes:5,shape:'ultra',bolts:5,finish:0x333439,caliper:0xf6c512},
   48:{...roadDiscs[48],inch:[21,21],breadth:[9.5,11.5],pistons:[10,4],spokes:5,shape:'taycan',bolts:5,finish:0x757779,caliper:0xcda65e},
-  49:{...roadDiscs[49],inch:[21,21],breadth:[9.5,10.5],pistons:[4,2],spokes:5,shape:'arachnid',bolts:5,finish:0x505054,caliper:0x343638,drilled:false},
+  49:{...roadDiscs[49],inch:[21,21],breadth:[9.5,10.5],spokes:5,shape:'arachnid',bolts:5,finish:0x505054,caliper:0x343638,drilled:false},
   50:{...roadDiscs[50],inch:[19,19],breadth:[13,13],supplier:'EP9   SLICK',pistons:[6,6],spokes:5,shape:'ep9',bolts:0,finish:0x53565b,caliper:0x292b30,drilled:false},
   51:{...roadDiscs[51],inch:[21,21],breadth:[9.5,9.5],pistons:[4,1],spokes:5,shape:'ioniq',bolts:5,finish:0x16181d,caliper:0xd33c22,drilled:false},
   52:{...roadDiscs[52],inch:[21,21],breadth:[9.5,10.5],pistons:[10,1],spokes:5,shape:'alcione',bolts:5,finish:0xb9bdc2,caliper:0xf6c221},
@@ -309,9 +313,9 @@ export function brakePackage(id,front){
   const tyreKind=prototype?'prototype':competition?'slick':spec.shape==='classic'||spec.shape==='historic'?spec.shape:'road'
   return {spec,drum,lining,prototype,rotor,thickness,vented,competition,tyreKind,carbonVents:spec.carbonVents,
     casting:id===52&&front?'urus':id===53&&front?'cayenne':id===54?'sport-sv':null,
-    pistonCount:spec.pistons?.[end],drilled:spec.drilled!==false,dimpled:spec.dimpled,pairedSlots:spec.pairedSlots,
+    pistonCount:spec.pistons?.[end],padThickness:spec.pad?spec.pad[end]/1000:undefined,drilled:spec.drilled!==false,dimpled:spec.dimpled,pairedSlots:spec.pairedSlots,
     castBridge:id===29||id===33||id===48||id===53?'porsche-black':id===60||id===61?'porsche-white':
-      id===31?'brembo':id===27?'bugatti':id===35||id===52&&front?'lamborghini':id===45&&front?'audi-ceramic':id===47?'ultra':id===50?'nextev':
+      id===31?'brembo':id===27?'bugatti':id===35||id===52&&front?'lamborghini':id===45&&front?'audi-ceramic':id===46?'blackwing':id===47?'ultra':id===50?'nextev':
       id===51&&front?'ioniq':id===54?'sport-sv':id===55&&front?'brembo-white':id===57&&front?'works':false,bellBolts:id===55&&front?10:12}
 }
 
@@ -388,21 +392,132 @@ function slottedStar(side,face,front){
   return geometry
 }
 
-function distantSpokes(rim,face,spokes,shape){
-  const fork=['fork','twin','blade','ep9','avant','milled','touring','endurance','ultra','spyder','chiron','huayra','nevera','revuelto','g80','mx5','rs','taycan','gti','works','ioniq','arachnid','sport-sv','blackwing','nightshade'].includes(shape)
-  const sweep=shape==='swept'?0.163:shape==='blade'?0.088:shape==='aero'?-0.04:0
-  const width=shape==='senna'||shape==='mx5'?0.0085:shape==='fl5'?0.011:shape==='laferrari'?0.015:shape==='absolut'?0.014:Math.min(fork?0.013:0.021,(fork?0.084:0.142)/spokes)
+const roadForgings={
+  aero:[{
+    depth:20,
+    path:[[43,0,14,29],[92,0,11,15],[146,-2,9,6],[166,-3,10,5],[-45,-5,10,4],[-12,-9,16,7]]
+  }],
+  nismo:[{
+    depth:21,
+    path:[[58,0,24,27,5],[69,0,23,23,5],[77,0,19,19,4],[87,0,14,16,3],[101,0,11,12,2],
+      [129,0,10,7,1],[165,0,9.1,4],[205,0,9.3,3],[222,0,10,3.4],[232,0,12,4.4],[241,0,21,7]]
+  }],
+  supra:[{
+    depth:21,
+    path:[[35,0,17,24,5],[51,0,17,19,5],[67,0,21,15,4],[83,-1,23,11,3],[97,-2,21,8.5,2],
+      [112,-3,18,6,1],[142,-7,13,4],[182,-12,10,3],[211,-15,9.5,2.6],[221,-16,10,3],[230,-17,16,5]],
+    cut:[[67,9,1,14.6,4],[83,6,5,10.6,3],[97,3,7,8.1,2],[112,-1,8,5.6,1],[142,-7,7.8,3.6],
+      [182,-12,6.7,2.6],[211,-15,6.5,2.2],[221,-16,7,2.6],[230,-17,11,4.6]]
+  },{
+    depth:17,
+    path:[[42,11,11,26,5],[55,15,9,21,4],[70,19,8,17,3],[82,23,8,13,2],[96,29,8,10,1],
+      [127,42,7.5,7],[159,56,7,5.4],[191,70,7,4],[211,79,7.5,4.5],[216,81,10,6]]
+  }],
+  nsxr:[{
+    depth:20,
+    path:[[53,0,23,23,5],[68,0,22,17,4],[78,0,19,13,3],[93,0,16,9,2],[121,0,14,5.4,1],
+      [154,0,13.5,3],[177,0,14,2.6],[190,0,15,3],[198,0,17.5,4],[205,0,23,6]]
+  }],
+  magnesium:[{
+    depth:18,
+    path:[[40,0,19,31,4],[56,0,19,24,5],[71,0,18,18,5],[94,0,15,12,4],[133,0,12,8,2],
+      [177,0,11,5,1],[-45,0,10,3.8],[-26,0,13,4],[-14,0,21,6]]
+  }],
+  star:[{
+    depth:20,
+    path:[[46,0,31,31,3],[61,0,30,22,5],[74,0,27,15,6],[90,0,22,11,5],[115,0,18,8,3],
+      [153,0,16,4,1],[185,0,16,2],[214,0,18,1.8],[-32,0,19,2],[-20,0,23,3],[-10,0,30,6]]
+  }],
+  laferrari:[{
+    depth:21,
+    path:[[52,0,36,21,5],[61,0,31,17,5],[67,0,26,15,5],[74,0,22,13,5],[87,0,19,11,5],
+      [110,0,17,8.5,2.5],[141,0,15.5,4.6,1.35],[180,0,13.6,2],[-37,0,13,1.5],
+      [-24,0,13.6,1.8],[-14,0,16,3],[-6,0,24,6]]
+  }],
+  chiron:[{
+    depth:19,polish:0.8,
+    path:[[32,22,9,21,4],[55,22,9,17,4],[84,22,8,13,4],[122,22,8,8],[167,22,9,4],
+      [-32,22,11,2],[-19,22,12,2],[-12,22,14,3],[-6,22,21,4]]
+  },{
+    depth:15,polish:0.53,
+    path:[[56,-47,6,22,4],[61,-55,5.5,16,4],[96,-25,5,11],[117,-8,5,8],
+      [125,-4,5,7],[133,-2,5,6],[-34,-2,5,4],[-12,-2,6,6]]
+  }],
+  huayra:[-1,1].map(flank=>({
+    depth:18,polish:0.79,
+    path:[[42,10,10,20,4],[55,12,12,16,4],[62,12,11,14,4],[66,12,8.5,13,4],[73,12,6.8,12,4],[107,12,5.6,9],
+      [157,12,5.3,4],[-48,12,5.4,2],[-31,12,5.9,2],[-23,12,7,2.5],[-17,12,11,3],[-14,12,12,3],[-9,12,12,4]]
+      .map(([reach,sweep,half,inset,dish])=>[reach,sweep*flank,half,inset,dish])
+  })),
+  senna:[...[-1,1].map(flank=>({
+    depth:15,
+    path:[[48,16.5,6.8,26],[56,16,5,22],[63,13,4.7,20],[74,7,4.5,17],[80,5,4.9,16],[88,3.5,5.8,15]]
+      .map(([reach,sweep,half,inset])=>[reach,sweep*flank,half,inset,4])
+  })),{
+    depth:16,
+    path:[[80,0,4,18,4],[89,0,9,15,4],[97,0,9.5,13,4],[122,0,9,9],[165,0,7.5,5],
+      [205,0,7,3],[227,0,7.5,3],[235,0,9,3.5],[-11,0,16,6]]
+  }]
+}
+
+const distantSlots=[
+  {depth:21,path:[[39,0,29,24,5],[81,0,44,9,2],[158,0,22,3]]},
+  ...[-1,1].map(flank=>({depth:21,path:[[158,flank*11,11,3],[174,flank*18,7,3.4],[190,flank*19,19,4.9]]})),
+  {depth:21,path:[[190,0,38,4.9],[194,0,45,6],[201,0,56,8]]}
+]
+
+function distantSpokes(rim,face,spokes,shape,front){
+  const fork=['fork','blade','ep9','milled','touring','endurance','ultra','spyder','nevera','revuelto','g80','mx5','rs','taycan','gti','works','ioniq','arachnid','sport-sv','nightshade'].includes(shape)
+  const sweep=shape==='swept'?0.163:shape==='blade'?0.088:0
+  const width=shape==='mx5'?0.0085:shape==='fl5'?0.011:shape==='absolut'?0.014:Math.min(fork?0.013:0.021,(fork?0.084:0.142)/spokes)
   const root=shape==='disc'?0.122:0.043,tip=rim-0.012
   const vertices=[],indices=[]
-  for(let index=0;index<spokes;index++)for(const branch of fork?[-1,1]:[0]){
+  function connect(base){
+    for(let cell=base;cell<base+8;cell++){
+      const next=cell%4===3?cell-3:cell+1
+      indices.push(cell,cell+4,next,next,cell+4,next+4)
+    }
+  }
+  const forgings=shape==='slotted'?distantSlots:roadForgings[shape]
+  if(forgings){
+    for(let index=0;index<spokes;index++){
+      const angle=index*tau/spokes,cosine=Math.cos(angle),sine=Math.sin(angle)
+      for(const {path,depth} of forgings){
+        const start=vertices.length/3
+        const base=shape==='chiron'?path[1]:shape==='huayra'?path[2]:path[0]
+        for(const [reach,sweep,half,inset,dish=0] of [base,path[Math.floor(path.length/2)],path.at(-1)]){
+          const radius=reach<0?rim*1000+reach:reach
+          for(const [edge,back] of [[-1,0],[1,0],[1,depth],[-1,depth]]){
+            const tangent=sweep+edge*(reach<0?path.at(shape==='huayra'?-4:-2)[2]:half)
+            vertices.push(face-(inset+back+(front?0:dish))/1000,(radius*cosine-tangent*sine)/1000,(radius*sine+tangent*cosine)/1000)
+          }
+        }
+        connect(start)
+      }
+    }
+  }else if(shape==='avant'||shape==='blackwing'){
+    const avant=shape==='avant'
+    const stem=avant?[[42,0,18,18],[134,0,11,5],[179,0,16,3]]:[[40,21,10,23],[94,26,11,13],[226,24,10,5]]
+    const branch=avant?[[166,6,7,3],[194,28,9,2],[254,88,12,8]]:[[99,30,6,13],[136,46,5,9],[207,95,6,6]]
+    for(let index=0;index<spokes;index++){
+      const angle=(index+(avant?0:0.5))*tau/spokes
+      const cosine=Math.cos(angle),sine=Math.sin(angle)
+      for(const path of [stem,branch])for(const flank of avant&&path===stem?[0]:[-1,1]){
+        const start=vertices.length/3
+        for(const [reach,sweep,half,inset] of path)for(const [edge,back] of [[-1,0],[1,0],[1,16],[-1,16]]){
+          const tangent=flank*sweep+edge*half
+          vertices.push(face-(inset+back)/1000,(reach*cosine-tangent*sine)/1000,(reach*sine+tangent*cosine)/1000)
+        }
+        connect(start)
+      }
+    }
+  }else for(let index=0;index<spokes;index++)for(const branch of fork?[-1,1]:[0]){
     const base=vertices.length/3
     const spread=Math.min(0.225,1.15/spokes)
-    for(const step of shape==='rs'?[0,0.34,1]:shape==='taycan'?[0,0.175,1]:shape==='arachnid'?[0,0.225,1]:shape==='avant'?[0,0.56,1]:[0,0.48,1]){
+    for(const step of shape==='rs'?[0,0.34,1]:shape==='taycan'?[0,0.175,1]:shape==='arachnid'?[0,0.225,1]:[0,0.48,1]){
       const radial=T.MathUtils.lerp(root,tip,step)
       const offset=shape==='arachnid'?branch*(step===0?0.03:step===1?0.417:0.185):
-        shape==='avant'?branch*(step===0?0.16:step===1?0.34:0.036):
         shape==='nightshade'?branch*(step===0?0.075:step===1?0.361:0.476):
-        shape==='blackwing'?Math.PI/5+branch*(step===0?0.56:step===1?0.191:0.115):
         shape==='sport-sv'?branch*(step===0?0.08:step===1?0.257:0.286):
         shape==='milled'?Math.PI/5+branch*(step===0?0.61:step===1?0.359:0.225):
         shape==='ep9'?branch*(step===0?0.157:step===1?0.188:0.282):
@@ -410,19 +525,16 @@ function distantSpokes(rim,face,spokes,shape){
         shape==='works'?branch*(step===0?0.165:step===1?0.191:0.289):
         shape==='gti'?(step===0?0.06:step===1?-0.445+branch*0.16:-0.303+branch*0.139):
         shape==='taycan'?branch*(step===1?0.412:0.14):
-        shape==='chiron'?(branch<0?step===0?0.63:0.012:-0.022/radial):branch*(shape==='ultra'?0.277+0.06*step:shape==='g80'?Math.PI/10:shape==='spyder'?0.103+0.06*step:spread*(0.32+0.68*step))
-      const angle=index*tau/spokes+sweep*step*step+(shape==='rs'?branch*(step===0?0.32:step===1?0.238:0.039):shape==='mx5'?Math.PI/8+offset:shape==='huayra'?branch*0.012/radial:shape==='nevera'?branch*0.269-0.105*step:shape==='revuelto'?branch*(step===1?0.372:0.048):offset)
-      const half=shape==='avant'?(step===0?0.013:step===1?0.011:0.008):shape==='ep9'?(step===0?0.015:step===1?0.009:0.012):shape==='arachnid'?(step===0?0.017:step===1?0.025:0.016):shape==='rs'?0.007:shape==='taycan'?(step===0?0.015:step===1?0.006:0.011):shape==='huayra'?(step===0?0.012:0.007):shape==='chiron'?(branch<0?0.005:0.011):shape==='slotted'?(step===0?0.042:step===1?0.037:0.025):width*(step===0?1.37:step===1?1.19:0.82)
+        branch*(shape==='ultra'?0.277+0.06*step:shape==='g80'?Math.PI/10:shape==='spyder'?0.103+0.06*step:spread*(0.32+0.68*step))
+      const angle=index*tau/spokes+sweep*step*step+(shape==='rs'?branch*(step===0?0.32:step===1?0.238:0.039):shape==='mx5'?Math.PI/8+offset:shape==='nevera'?branch*0.269-0.105*step:shape==='revuelto'?branch*(step===1?0.372:0.048):offset)
+      const half=shape==='ep9'?(step===0?0.015:step===1?0.009:0.012):shape==='arachnid'?(step===0?0.017:step===1?0.025:0.016):shape==='rs'?0.007:shape==='taycan'?(step===0?0.015:step===1?0.006:0.011):width*(step===0?1.37:step===1?1.19:0.82)
       const depth=face-(step===0?0.026:step===1?0.005:0.009)
       const cosine=Math.cos(angle),sine=Math.sin(angle)
       for(const [offset,inset] of [[-half,0],[half,0],[half,0.016],[-half,0.016]]){
         vertices.push(depth-inset,radial*cosine-offset*sine,radial*sine+offset*cosine)
       }
     }
-    for(let cell=base;cell<base+8;cell++){
-      const next=cell%4===3?cell-3:cell+1
-      indices.push(cell,cell+4,next,next,cell+4,next+4)
-    }
+    connect(base)
   }
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
@@ -485,34 +597,53 @@ function distantParts(depth,radius,front,id){
   const hoop=turn([[rim,-bead],[rim,lip-0.005],[rim-0.007,lip],[rim-0.017,lip-0.006],[rim-0.017,-bead],[rim,-bead]])
   const inner=rotor*0.42
   fit.hub={inner:inner+0.004,outer:0.058,plane:face-0.035}
+  const cap={magnesium:[0.026,[8,80,250]],star:[0.025,[250,165,8]],laferrari:[0.023,24],senna:[0.033,46],slotted:[0.022,9],chiron:[0.021,12],huayra:[0.029,15],absolut:[0.016,[255,67,2]],aero:[0.016,32],nsxr:[0.031,[255,252,247]]}[spec.shape]
   const hub=turn([[0,plane-thickness-0.002],[fit.hub.inner,plane-thickness-0.002],[fit.hub.inner,plane+0.001],
     [inner-0.004,plane+0.005],[0.042,face-0.044],[fit.hub.outer,fit.hub.plane],[fit.hub.outer,face-0.017],
-    [0.035,face-0.011],[0.029,face+0.003],[0,face+0.003]],12)
+    [0.035,face-0.011],[cap?.[0]??0.029,face+0.003],[0,face+0.003]],12)
   const pieces=[hoop,hub]
+  if(spec.shape==='nsxr'){
+    const outline=[[-14,14],[-9,14],[-6,3],[6,3],[9,14],[14,14],[12,-14],[7,-14],[6,-3],[-6,-3],[-7,-14],[-12,-14]]
+    const badge=new T.ShapeGeometry(new T.Shape(outline.map(([along,rise])=>new T.Vector2(along/1000,rise/1000))))
+    badge.deleteAttribute('uv')
+    pieces.push(badge.rotateY(Math.PI/2).translate(face+0.0033,0,0))
+  }
   const panel=spec.shape==='absolut'&&!front
-  if(panel)pieces.push(turn([[0.127,face-0.019],[0.134,face-0.014],[rim-0.032,face-0.008],[rim-0.023,face-0.011]]))
-  if(spec.shape==='aero')pieces.push(turn([[0.149,face-0.016],[0.158,face-0.01],[rim-0.048,face-0.009],[rim-0.036,face-0.014]],30))
+  if(panel||spec.shape==='aero'){
+    const blades=Array.from({length:spokes},(_,index)=>{
+      const blade=panel?absolutPanel(rim,face,1,!index,true):airBlade(rim,face,1,true)
+      return blade.rotateX(index*tau/spokes)
+    })
+    pieces.push(mergeGeometries(blades))
+  }
   if(covered)pieces.push(turn([[rim-0.012,face-0.012],[rim-0.04,face-0.005],[0.066,face-0.004],[0.033,face-0.012]]))
   if(spec.shape==='disc')pieces.push(turn([[0.049,face-0.018],[0.076,face-0.006],[0.131,face-0.007],[0.135,face-0.021]]))
-  if(spokes)pieces.push(distantSpokes(rim,face,spokes,modern?'solid':spec.shape))
+  if(spokes)pieces.push(distantSpokes(rim,face,spokes,modern?'solid':spec.shape,front))
   const alloy=pack(mergeGeometries(pieces))
   const shades=new Uint8Array(alloy.attributes.position.count*3).fill(255)
   let cursor=0
   function shade(section,values){
-    for(let index=0;index<section.attributes.position.count;index++,cursor+=3)shades.fill(values[index%values.length],cursor,cursor+3)
+    for(let index=0;index<section.attributes.position.count;index++,cursor+=3){
+      const tint=values[index%values.length]
+      if(Array.isArray(tint))shades.set(tint,cursor)
+      else shades.fill(tint,cursor,cursor+3)
+    }
   }
-  shade(hoop,[68,214,255,198,34,56])
-  shade(hub,[31,64,93,134,49,112,225,167,255,186])
-  if(panel)shade(pieces[2],[121,167,225,126])
-  if(spec.shape==='aero')shade(pieces[2],[54,98,88,38])
+  const supra=spec.shape==='supra'
+  const machined=spec.shape==='chiron'||spec.shape==='huayra'
+  shade(hoop,machined?[18,242,255,65,9,12]:supra?[28,204,248,67,19,34]:[68,214,255,198,34,56])
+  shade(hub,[31,64,93,134,49,112,225,spec.shape==='slotted'?[190,138,92]:167,cap?.[1]??255,cap?.[1]??186])
+  if(spec.shape==='nsxr')shade(pieces[2],[[214,26,38]])
+  if(panel)shade(pieces[2],[97,132,176,201,223,201,176,132,97])
+  if(spec.shape==='aero')shade(pieces[2],[38,65,88,115])
   if(covered)shade(pieces[2],[112,244,209,128])
   if(spec.shape==='disc')shade(pieces[2],[93,231,250,159])
-  if(spokes)shade(pieces.at(-1),[174,174,58,58,248,248,91,91,220,220,78,78])
+  if(spokes)shade(pieces.at(-1),machined?[145,145,10,10,253,253,14,14,241,241,17,17]:supra?[29,29,16,16,233,233,28,28,255,255,39,39,21,21,9,9,34,34,14,14,29,29,16,16]:[174,174,58,58,248,248,91,91,220,220,78,78])
   alloy.setAttribute('color',new T.BufferAttribute(shades,3,true))
   const disc=pack(turn([[inner,plane-thickness],[rotor,plane-thickness],[rotor,plane],[inner,plane],[inner,plane-thickness]],24))
   const caliper=covered||drum?null:pack(distantCaliper(fit,options.pistonCount))
-  const twoTone=spec.shape==='gti'||spec.shape==='works'||spec.shape==='ioniq'
-  const finish=new T.MeshStandardMaterial({name:'wheel-alloy',color:covered?0x2d3036:modern?0x42474c:twoTone?0x80838a:spec.finish,vertexColors:true,metalness:covered?0.2:0.7,roughness:0.32,side:T.DoubleSide})
+  const twoTone=supra||spec.shape==='gti'||spec.shape==='works'||spec.shape==='ioniq'
+  const finish=new T.MeshStandardMaterial({name:'wheel-alloy',color:covered?0x2d3036:modern?0x42474c:machined?0xa6acb2:twoTone?0x80838a:spec.finish,vertexColors:true,metalness:covered?0.2:0.7,roughness:0.32,side:T.DoubleSide})
   const paint=new T.MeshStandardMaterial({name:'wheel-caliper',color:modern?0x777775:spec.caliper,metalness:0.21,roughness:0.38})
   const channels=modern?formulaChannels(front):roadChannels(id,front,half,options.tyreKind)
   return {fit,tyre,alloy,disc,caliper,finish,paint,channels}
@@ -529,7 +660,8 @@ export function lowWheel(pivot,axle,side,depth,radius,front,id,{rubber}){
   if(!fit.drum)discFinish(brake,id)
   for(const [shape,material] of [[tyre,casing],[alloy,finish],[disc,brake]]){
     const mesh=new T.Mesh(shape,material)
-    if(side<0)mesh.rotation.y=Math.PI
+    if(side<0&&fit.shape==='aero'&&shape===alloy)mesh.scale.x=-1
+    else if(side<0)mesh.rotation.y=Math.PI
     axle.add(mesh)
   }
   if(!fit.drum&&fit.spokes){
@@ -586,13 +718,37 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   const tread=roadTyre(axle,rubber,side,radius,rim,halfWidth,inches,tyreKind,bead,id,end,spec.supplier)
   const {spokes,bolts,shape}=spec
   const mountingAngle=tau/spokes
-  const valve=shape==='arachnid'||shape==='milled'||shape==='nightshade'?0:shape==='gti'?-side*1.02:mountingAngle*(shape==='mx5'?4:shape==='swept'?0.57:shape==='blade'?0.59:shape==='aero'?0.65:0.5)
+  const valve=shape==='arachnid'||shape==='milled'||shape==='nightshade'?0:shape==='gti'?-side*1.02:shape==='supra'?side*0.158:mountingAngle*(shape==='mx5'?4:shape==='swept'?0.57:shape==='blade'?0.59:shape==='aero'?0.65:0.5)
   if(competition)tread.userData.witness={value:new T.Vector3(Math.cos(valve),Math.sin(valve),side*(Math.PI/2-valve)/tau)}
   const damage=alloyFinish(alloy,rim,side,spec.shape==='milled'||italia||spec.shape==='touring'||shape==='taycan',front,lip,tread,steel)
   profile(black,[[rim+0.005,lip-0.008],[rim+0.007,lip-0.003],[rim+0.01,lip-0.004]])
   profile(alloy,[[rim-0.017,-lip],[rim-0.017,lip-0.016],[rim-0.011,lip-0.005],[rim,lip-0.004],[rim+0.002,lip-0.012],[rim,-lip],[rim-0.017,-lip]])
-  profile(alloy,[[rim-0.006,lip-0.005],[rim-0.003,lip-0.003],[rim,lip-0.006]])
-  if(shape==='ep9')profile(alloy,[[rim-0.008,lip-0.0046],[rim-0.007,lip-0.0038],[rim-0.003,lip-0.0027],[rim-0.0008,lip-0.0046],[rim,lip-0.006]],128,2)
+  if(shape==='magnesium'||italia||shape==='laferrari'){
+    const shoulder=italia?0.011:shape==='magnesium'?0.009:0.012
+    profile(alloy,[[rim-shoulder-0.003,lip-0.012],[rim-shoulder,lip-0.0045],[rim-shoulder+0.001,lip-0.0036],
+      [rim-0.006,lip-0.0033],[rim-0.005,lip-0.0039],[rim-0.004,lip-0.0039],[rim-0.003,lip-0.0025],
+      [rim-0.001,lip-0.003],[rim,lip-0.006]],128)
+  }else profile(alloy,[[rim-0.006,lip-0.005],[rim-0.003,lip-0.003],[rim,lip-0.006]])
+  if(shape==='ep9'||shape==='supra')profile(alloy,[[rim-0.008,lip-0.0046],[rim-0.007,lip-0.0038],[rim-0.003,lip-0.0027],[rim-0.0008,lip-0.0046],[rim,lip-0.006]],128,2)
+  if(shape==='nismo'){
+    const letter=(outline,finish=12,hole)=>{
+      const contour=points=>points.map(([along,rise])=>{
+        const angle=mountingAngle*1.5-side*(along+0.24*rise)/244
+        const reach=(244+rise)/1000
+        return new T.Vector2(reach*Math.cos(angle),reach*Math.sin(angle))
+      })
+      const badge=new T.Shape(contour(outline))
+      if(hole)badge.holes.push(new T.Path(contour(hole)))
+      const patch=new T.ShapeGeometry(badge).rotateX(Math.PI/2).rotateZ(Math.PI/2)
+      fitting(patch,finish,face-0.0032)
+    }
+    profile(alloy,[[rim-0.016,face-0.012],[rim-0.014,face-0.004],[rim-0.006,face-0.004]],128)
+    letter([[-25,-3],[-25,3],[-18,3],[-17,2],[-17,-3],[-19,-3],[-19,1.4],[-23,1.4],[-23,-3]])
+    letter([[-15,-3],[-15,3],[-12.6,3],[-12.6,-3]])
+    letter([[-11,-3],[-11,-1.5],[-5.5,-1.5],[-5.5,-0.7],[-10,-0.7],[-11,0],[-11,2],[-10,3],[-3,3],[-3,1.5],[-8.8,1.5],[-8.8,0.8],[-4,0.8],[-3,0],[-3,-2],[-4,-3]])
+    letter([[-1,-3],[-1,3],[10,3],[11,2],[11,-3],[8.6,-3],[8.6,1.4],[6.2,1.4],[6.2,-3],[3.8,-3],[3.8,1.4],[1.4,1.4],[1.4,-3]])
+    letter([[13,-2],[13,2],[14,3],[22,3],[23,2],[23,-2],[22,-3],[14,-3]],10,[[15.4,-1.4],[20.6,-1.4],[20.6,1.4],[15.4,1.4]])
+  }
   if(shape==='ultra'){
     const stripe=[[rim-0.009,lip-0.0044],[rim-0.0086,lip-0.0038],[rim-0.006,lip-0.0035],[rim-0.0056,lip-0.0044]]
     fitting(new T.LatheGeometry(stripe.map(point=>new T.Vector2(...point)),128),7,0).rotation.z=-side*Math.PI/2
@@ -619,9 +775,18 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   }else wheelBrake({pivot,axle,side,face,barrel:rim-0.017,front,steel,silver,black,accent,dark,profile,...brakes})
   function spoke(angle,points,finish=alloy,thickness=0.02,inlay=false){
     const vertices=[]
+    const section=shape==='avant'?[[-1,0.006],[-0.67,0.0007],[-0.58,0],[0.58,0],[0.67,0.0007],[1,0.006],[0.93,0.02],[-0.93,0.02]]:
+      shape==='magnesium'?[[-1,0.005],[-0.76,0],[-0.49,0.002],[0.49,0.002],[0.76,0],[1,0.005],[0.8,0.02],[-0.8,0.02]]:
+      shape==='star'?[[-1,0.006],[-0.82,0.0015],[-0.12,0],[0.12,0],[0.82,0.0015],[1,0.006],[0.86,0.02],[-0.86,0.02]]:
+      shape==='laferrari'?[[-1,0.006],[-0.89,0.002],[-0.54,0],[0.54,0],[0.89,0.002],[1,0.006],[0.85,0.02],[-0.85,0.02]]:
+      shape==='nismo'?[[-1,0.005],[-0.81,0],[-0.53,0.0002],[0.53,0.0002],[0.81,0],[1,0.005],[0.79,0.02],[-0.79,0.02]]:
+      shape==='supra'?[[-1,0.008],[-0.81,0.001],[-0.72,0],[0.72,0],[0.81,0.001],[1,0.008],[0.89,0.02],[-0.89,0.02]]:
+      shape==='nsxr'?[[-1,0.008],[-0.88,0.002],[-0.76,0],[0.76,0],[0.88,0.002],[1,0.008],[0.94,0.02],[-0.94,0.02]]:
+      shape==='blackwing'?[[-1,0.006],[-0.86,0.0017],[-0.69,0],[0.69,0],[0.86,0.0017],[1,0.006],[0.91,0.02],[-0.91,0.02]]:
+      [[-1,0.003],[-0.81,0],[0.81,0],[1,0.003],[1,0.017],[0.81,0.02],[-0.81,0.02],[-1,0.017]]
     for(const [distance,sweep,width,offset,twist=0] of points){
       const cosine=Math.cos(angle+twist),sine=Math.sin(angle+twist)
-      for(const [edge,inset] of [[-1,0.003],[-0.81,0],[0.81,0],[1,0.003],[1,0.017],[0.81,0.02],[-0.81,0.02],[-1,0.017]]){
+      for(const [edge,inset] of section){
         const tangent=sweep+edge*width
         vertices.push((face-offset-inset*thickness/0.02)*side,distance*cosine-tangent*sine,distance*sine+tangent*cosine)
       }
@@ -728,7 +893,8 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     }else if(shape==='avant'){
       const depth=front?0.017:0.022
       spoke(angle,[[0.033,0,0.026,depth+0.004],[0.046,0,0.02,depth],[0.062,0,0.016,depth-0.005],[0.082,0,0.014,0.009],
-        [0.121,0,0.012,0.005],[0.152,0,0.011,0.003],[0.162,0,0.0125,0.002],[0.173,0,0.016,0.002],[0.18,0,0.016,0.003]],alloy,0.025)
+        [0.121,0,0.012,0.005],[0.152,0,0.011,0.003],[0.162,0,0.0125,0.002],[0.173,0,0.016,0.002],
+        [0.178,0,0.015,0.003],[0.18,0,0.012,0.005],[0.181,0,0.01,0.009]],alloy,0.025)
       for(const arm of [-1,1]){
         spoke(angle,[[0.161,arm*0.006,0.006,0.003],[0.17,arm*0.008,0.008,0.0023],[0.178,arm*0.012,0.01,0.002],
           [0.187,arm*0.021,0.009,0.002],[0.222,arm*0.056,0.008,0.003],[0.241,arm*0.075,0.008,0.004],
@@ -743,28 +909,17 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
       for(const flank of [-1,1]){
         spoke(angle,path.map(([radius,width,inset])=>[radius,flank*width*0.58,width*0.25,inset-0.0016]),alloy,0.005)
       }
-    }else if(shape==='star'){
-      const depth=front?0.015:0.021
-      spoke(angle,[[0.046,0,0.031,0.031],[0.074,0,0.027,depth],[0.115,0,0.018,depth*0.53],[0.185,0,0.016,0.003],[rim-0.032,0,0.019,0.002],[rim-0.01,0,0.03,0.006]])
-      spoke(angle,[[0.071,0,0.005,depth],[0.12,0,0.004,depth*0.42],[0.185,0,0.002,0.001],[rim-0.029,0,0.001,0.002]],alloy,0.005)
-    }else if(shape==='magnesium'){
-      const depth=front?0.018:0.023
-      spoke(angle,[[0.04,0,0.019,0.031],[0.071,0,0.018,depth],[0.133,0,0.011,0.009],[rim-0.045,0,0.01,0.005],[rim-0.014,0,0.021,0.006]])
-      for(const edge of [-1,1])spoke(angle,[[0.058,0.012*edge,0.0025,depth+0.002],[0.132,0.008*edge,0.002,0.006],[rim-0.042,0.006*edge,0.002,0.003],[rim-0.017,0.012*edge,0.003,0.005]],alloy,0.008)
-    }else if(shape==='twin'){
-      const offset=front?0.014:0.019
-      for(const arm of [-1,1]){
-        const sweep=arm>0?0.01:0
-        spoke(angle,[[0.045,arm*0.01,0.013,0.03],[0.083,arm*0.016,0.011,offset],[0.14,arm*0.025+sweep,0.009,0.009],[0.192,arm*0.039+sweep,0.008,0.004],[rim-0.017,arm*0.047+sweep,0.013,0.006]])
-        spoke(angle,[[0.097,arm*0.018+sweep*0.25,0.005,offset-0.003],[0.14,arm*0.025+sweep,0.004,0.008],[0.192,arm*0.039+sweep,0.003,0.003],[rim-0.018,arm*0.046+sweep,0.006,0.005]],silver,0.003)
+    }else if(roadForgings[shape]){
+      const convert=([reach,sweep,width,inset,dish=0])=>[reach<0?rim+reach/1000:reach/1000,(shape==='aero'?1:side)*sweep/1000,width/1000,(inset+(front?0:dish))/1000]
+      for(const {path,cut,depth,polish} of roadForgings[shape]){
+        const points=path.map(convert)
+        spoke(angle,points,alloy,depth/1000)
+        if(polish)spoke(angle,points.map(([reach,sweep,width,inset])=>[reach,sweep,width*polish,inset-(shape==='huayra'?0.0004:0.0003)]),alloy,0.001,2)
+        if(cut)spoke(angle,cut.map(convert),alloy,0.002,2)
       }
-    }else if(shape==='forged'){
-      spoke(angle,[[0.044,0,0.022,0.031],[0.07,0,0.019,0.02],[0.105,0,0.013,0.011],[0.153,0,0.012,0.005],[rim-0.03,0,0.014,0.003],[rim-0.011,0,0.021,0.007]])
-      const recess=angle+Math.PI/spokes
-      disk(dark,0.005,face-0.023,0.004,16,0.058*Math.cos(recess),0.058*Math.sin(recess))
-    }else if(shape==='aero'){
-      spoke(angle,[[0.043,0,0.014,0.029],[0.092,0,0.011,0.015],[0.146,-0.002,0.009,0.006],
-        [0.166,-0.003,0.01,0.005],[rim-0.045,-0.005,0.01,0.004],[rim-0.012,-0.009,0.016,0.007]])
+      if(!index&&shape==='huayra')profile(alloy,[[rim,face-0.005],[rim-0.001,face-0.0026],[rim-0.013,face-0.0024],[rim-0.015,face-0.0035],[rim-0.015,face-0.012]],112,2)
+      if(!index&&shape==='chiron')profile(alloy,[[rim-0.001,face-0.004],[rim-0.002,face-0.0028],[rim-0.004,face-0.0028],[rim-0.005,face-0.004]],120,2)
+      if(shape!=='aero')continue
       spoke(angle,[[0.057,0.0105,0.0016,0.024],[0.092,0.009,0.002,0.015],[0.141,0.0055,0.0015,0.0066],
         [0.15,0.005,0.0006,0.0056]],alloy,0.011,13)
       fitting(airBlade(rim,face,side),5,0).rotation.x=angle
@@ -884,14 +1039,6 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
       }
       spoke(angle,[[0.072,0,0.0045,0.019],[0.083,0,0.0062,0.016],[0.098,0,0.008,0.0135],
         [0.12,0,0.014,0.01],[0.147,0,0.022,0.007],[0.163,0,0.028,0.006]],alloy,0.004,6)
-    }else if(shape==='nismo'){
-      const basin=front?0.023:0.027
-      spoke(angle,[[0.044,0,0.021,0.032],[0.072,0,0.017,basin],[0.103,0,0.011,0.014],
-        [0.167,0,0.009,0.006],[rim-0.036,0,0.01,0.004],[rim-0.013,0,0.019,0.008]])
-      for(const flank of [-1,1]){
-        spoke(angle,[[0.072,0.011*flank,0.003,basin-0.001],[0.103,0.007*flank,0.0023,0.012],
-          [0.167,0.0058*flank,0.002,0.004],[rim-0.036,0.0061*flank,0.002,0.002],[rim-0.019,0.009*flank,0.003,0.006]],alloy,0.006)
-      }
     }else if(shape==='spyder'){
       const dish=front?0.016:0.021
       const path=[[0.053,0.012,0.007,0.03],[0.068,0.013,0.0068,dish+0.003],[0.083,0.014,0.006,dish],
@@ -938,21 +1085,6 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
         [0.226,-side*0.041,0.0035,0.004],[0.241,-side*0.052,0.006,0.006]],alloy,0.012)
       spoke(angle,[[0.158,-side*0.054,0.005,0.008],[0.18,-side*0.058,0.004,0.006],
         [0.207,-side*0.046,0.0035,0.005],[0.234,-side*0.024,0.0035,0.004],[0.243,-side*0.015,0.006,0.006]],alloy,0.012)
-    }else if(shape==='huayra'){
-      const dish=front?0.016:0.02
-      const section=[[0.042,0.01,0.01,dish+0.004],[0.055,0.012,0.012,dish],[0.062,0.012,0.011,dish-0.002],
-        [0.066,0.012,0.0085,dish-0.003],[0.073,0.012,0.0068,dish-0.004],[0.107,0.012,0.0056,0.009],
-        [0.157,0.012,0.0053,0.004],[rim-0.048,0.012,0.0054,0.002],[rim-0.031,0.012,0.0059,0.002],
-        [rim-0.023,0.012,0.007,0.0025],[rim-0.017,0.012,0.011,0.003],[rim-0.014,0.012,0.012,0.003],[rim-0.009,0.012,0.012,0.004]]
-      for(const flank of [-1,1]){
-        const points=section.map(([radius,offset,width,depth])=>[radius,offset*flank,width,depth])
-        spoke(angle,points,alloy,0.018)
-        spoke(angle,points.map(([radius,offset,width,depth])=>[radius,offset,width*0.79,depth-0.0004]),alloy,0.001,2)
-      }
-      if(!index){
-        const lipBand=new T.LatheGeometry([[rim,face-0.005],[rim-0.001,face-0.0026],[rim-0.013,face-0.0024],[rim-0.015,face-0.0035],[rim-0.015,face-0.012]].map(point=>new T.Vector2(...point)),112)
-        fitting(lipBand,2,0).rotation.z=-side*Math.PI/2
-      }
     }else if(shape==='absolut'){
       const blade=front?0.019:0.012
       spoke(angle,[[0.045,0,0.032,0.027],[0.071,0,0.026,0.016],[0.099,0,blade+0.003,0.009],
@@ -961,38 +1093,6 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
       spoke(angle,[[0.069,0,0.006,0.016],[0.1,0,0.0045,0.007],[0.13,0,0.004,0.003],
         [0.16,0,0.003,0.001],[rim-0.047,0,0.0024,0.0008],[rim-0.021,0,0.002,0.004]],alloy,0.005)
       if(!front)fitting(absolutPanel(rim,face,side,index===0),8,0).rotation.x=angle
-    }else if(shape==='chiron'){
-      const dish=front?0.017:0.021
-      const primary=[[0.032,0.022,0.009,dish+0.004],[0.055,0.022,0.009,dish],[0.084,0.022,0.008,dish-0.004],
-        [0.122,0.022,0.008,0.008],[0.167,0.022,0.009,0.004],[rim-0.032,0.022,0.011,0.002],
-        [rim-0.019,0.022,0.012,0.002],[rim-0.012,0.022,0.014,0.003],[rim-0.006,0.022,0.021,0.004]]
-      const strut=[[0.056,-0.047,0.006,dish+0.005],[0.061,-0.055,0.0055,dish-0.001],[0.096,-0.025,0.005,0.011],[0.117,-0.008,0.005,0.008],
-        [0.125,-0.004,0.005,0.007],[0.133,-0.002,0.005,0.006],[rim-0.034,-0.002,0.005,0.004],[rim-0.012,-0.002,0.006,0.006]]
-      for(const path of [primary,strut]){
-        const points=path.map(([radius,shift,width,depth])=>[radius,shift*side,width,depth])
-        spoke(angle,points,alloy,path===primary?0.019:0.015)
-        spoke(angle,points.map(([radius,shift,width,depth])=>[radius,shift,width*(path===primary?0.8:0.53),depth-0.0003]),alloy,0.001,2)
-      }
-      if(!index){
-        const lipBand=new T.LatheGeometry([[rim-0.001,face-0.004],[rim-0.002,face-0.0028],[rim-0.004,face-0.0028],[rim-0.005,face-0.004]].map(point=>new T.Vector2(...point)),120)
-        fitting(lipBand,2,0).rotation.z=-side*Math.PI/2
-      }
-    }else if(shape==='laferrari'){
-      const basin=front?0.017:0.022
-      spoke(angle,[[0.052,0,0.036,basin+0.004],[0.061,0,0.031,basin],[0.067,0,0.026,basin-0.002],
-        [0.074,0,0.022,basin-0.004],[0.087,0,0.019,basin-0.006],[0.11,0,0.017,basin*0.5],
-        [0.141,0,0.0155,basin*0.27],[0.18,0,0.0136,0.002],[rim-0.037,0,0.013,0.0015],
-        [rim-0.024,0,0.0136,0.0018],[rim-0.014,0,0.016,0.003],[rim-0.006,0,0.024,0.006]],alloy,0.021)
-    }else if(shape==='senna'){
-      const dish=front?0.022:0.026
-      for(const flank of [-1,1]){
-        spoke(angle,[[0.048,flank*0.0165,0.0068,dish+0.004],[0.056,flank*0.016,0.005,dish],
-          [0.063,flank*0.013,0.0047,dish-0.002],[0.074,flank*0.007,0.0045,dish-0.005],
-          [0.08,flank*0.005,0.0049,dish-0.006],[0.088,flank*0.0035,0.0058,dish-0.007]],alloy,0.015)
-      }
-      spoke(angle,[[0.08,0,0.004,dish-0.004],[0.089,0,0.009,dish-0.007],[0.097,0,0.0095,dish-0.009],
-        [0.122,0,0.009,0.009],[0.165,0,0.0075,0.005],[0.205,0,0.007,0.003],[0.227,0,0.0075,0.003],
-        [0.235,0,0.009,0.0035],[0.243,0,0.016,0.006]],alloy,0.016)
     }else if(shape==='mx5'){
       const axis=angle+Math.PI/8
       spoke(axis,[[0.038,0,0.015,0.027],[0.054,0,0.014,0.02],[0.067,0,0.015,0.014],[0.078,0,0.013,0.011]],alloy,0.018)
@@ -1032,7 +1132,10 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
         for(const path of [primary,brace]){
           spoke(center,path.map(([reach,shift,width,inset])=>[reach,shift*flank,width,inset]),alloy,path===primary?0.02:0.014)
         }
-        spoke(center,primary.map(([reach,shift,width,inset])=>[reach,flank*(shift-width*0.51),width*0.23,inset-0.0012]),alloy,0.004)
+        const ridge=[[0.056,0.019,0.001,root+0.001],[0.075,0.021,0.002,root-0.003],[0.09,0.022,0.0028,root-0.006],
+          [0.112,0.023,0.0027,0.006],[0.127,0.023,0.002,0.004],[0.158,0.022,0.0018,0.0023],
+          [0.199,0.022,0.0016,0.0012],[0.217,0.022,0.0015,0.0022],[0.226,0.022,0.001,0.006]]
+        spoke(center,ridge.map(([reach,shift,width,inset])=>[reach,flank*shift,width,inset]),alloy,0.004)
       }
     }else if(shape==='nightshade'){
       spoke(angle,[[0.031,0,0.017,0.021],[0.042,0,0.016,0.017],[0.054,0,0.016,0.0135],[0.067,0,0.011,0.011]],alloy,0.02)
@@ -1087,7 +1190,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
       disk(dark,width+0.003,face-0.022,0.005,24,level,south)
       disk(shape==='avant'?black:silver,width+0.001,face-0.019,0.002,18,level,south)
       const hex=fastenerHead(width,closed)
-      const head=part(axle,hex,hub?.capped||['revuelto','alcione','taycan','milled','gti','works','ultra','sport-sv','blackwing','nightshade','avant'].includes(shape)?black:silver,face,level,south)
+      const head=part(axle,hex,hub?.capped||['revuelto','alcione','taycan','milled','gti','works','ultra','sport-sv','blackwing','nightshade','avant','supra','nismo'].includes(shape)?black:silver,face,level,south)
       head.rotation.set(angle,-Math.PI/2,-side*Math.PI/2,'XZY')
       if(!closed){
         disk(dark,0.006,face-0.013,0.002,18,level,south)
@@ -1095,7 +1198,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
         part(axle,stud,black,face-0.0112,level,south).rotation.z=-side*Math.PI/2
       }
     }
-  }else if((!competition||historic)&&!porscheLock&&!recessedLock&&shape!=='slotted'&&shape!=='huayra'&&!senna&&!laferrari){
+  }else if((!competition||historic)&&!porscheLock&&!recessedLock&&shape!=='slotted'&&shape!=='huayra'&&!senna&&!laferrari&&shape!=='magnesium'){
     disk(silver,0.035,face-0.013,0.016,12)
     disk(black,0.031,face-0.008,0.011,12)
   }
@@ -1115,6 +1218,17 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     profile(black,[[0.024,face-0.005],[0.024,face+0.003],[0.022,face+0.004],[0,face+0.004]],48)
     profile(silver,[[0.02,face+0.003],[0.019,face+0.0045],[0.018,face+0.0045],[0.017,face+0.003]],48)
     part(axle,centreInscription(side),silver,face+0.00415)
+  }else if(shape==='magnesium'){
+    profile(alloy,[[0.046,face-0.024],[0.046,face-0.018],[0.043,face-0.014],[0.039,face-0.012],[0.036,face-0.013]],72)
+    fitting(driveNut(side,face-0.003),11,0)
+    profile(alloy,[[0.0228,face-0.005],[0.0228,face],[0.0218,face+0.001],[0.02,face+0.001],[0.019,face],[0,face]],64,1)
+    const wing=new T.Shape([[-18,4],[-6,4],[-4,5],[4,5],[6,4],[18,4],[15,0],[6,-2],[0,-5],[-6,-2],[-15,0]].map(([along,rise])=>new T.Vector2(along/1000,rise/1000)))
+    fitting(new T.ShapeGeometry(wing),14,face+0.0002).rotation.y=side*Math.PI/2
+    fitting(new T.PlaneGeometry(0.012,0.003),1,face+0.0004,0.001).rotation.y=side*Math.PI/2
+  }else if(italia){
+    profile(alloy,[[0.039,face-0.026],[0.039,face-0.016],[0.035,face-0.012],[0.031,face-0.011],[0.03,face-0.012]],72)
+    profile(alloy,[[0.0298,face-0.012],[0.0298,face-0.009],[0.028,face-0.006],[0.026,face-0.006],[0.025,face-0.008]],64,1)
+    profile(alloy,[[0.026,face-0.009],[0.026,face-0.006],[0.025,face-0.005],[0,face-0.005]],64,7)
   }else if(laferrari){
     profile(alloy,[[0.064,face-0.026],[0.066,face-0.023],[0.065,face-0.02],[0.061,face-0.016],
       [0.057,face-0.013],[0.052,face-0.012],[0.046,face-0.012],[0.044,face-0.013],[0.042,face-0.016]],80)
@@ -1126,7 +1240,7 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
     }
     profile(black,[[0.044,face-0.017],[0.044,face-0.012],[0.043,face-0.011],[0.041,face-0.011],[0.04,face-0.012],[0.04,face-0.016]],64)
     part(axle,driveNut(side,face+0.001),black,0)
-    profile(black,[[0.023,face],[0.023,face+0.003],[0.022,face+0.004],[0.02,face+0.005],[0.017,face+0.0056],[0,face+0.0056]],48)
+    profile(alloy,[[0.023,face],[0.023,face+0.003],[0.022,face+0.004],[0.02,face+0.005],[0.017,face+0.0056],[0,face+0.0056]],48,1)
   }else if(senna){
     profile(alloy,[[0.051,face-0.035],[0.054,face-0.03],[0.054,face-0.024],[0.052,face-0.019],
       [0.049,face-0.016],[0.046,face-0.015],[0.043,face-0.016],[0.04,face-0.02],[0.035,face-0.024]],72)
@@ -1192,17 +1306,42 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
   }else if(shape==='avant'){
     profile(alloy,[[0.039,face-0.027],[0.039,face-0.015],[0.034,face-0.012],[0.031,face-0.011],[0.03,face-0.0115]],72)
     profile(alloy,[[0.03,face-0.014],[0.03,face-0.011],[0.028,face-0.01],[0,face-0.01]],64,1)
-    fitting(new T.RingGeometry(0.0266,0.0283,64),14,face-0.00985).rotation.y=side*Math.PI/2
+    profile(alloy,[[0.0285,face-0.0104],[0.0282,face-0.0097],[0.0268,face-0.0097],[0.0265,face-0.0101]],64,14)
+    const section=[[7.25,-0.1],[7.2,0.24],[6.99,0.43],[5.84,0.43],[5.6,0.23],[5.57,-0.1]]
     for(const index of [-1.5,-0.5,0.5,1.5]){
-      const ring=new T.RingGeometry(0.0056,0.0072,36)
-      fitting(ring,14,face-0.0096+index*0.00005,0,-side*index*0.0101).rotation.y=side*Math.PI/2
+      const ring=new T.LatheGeometry(section.map(([reach,height])=>new T.Vector2(reach/1000,height/1000)),36)
+      fitting(ring,14,face-0.01+index*0.00005,0,-side*index*0.0101).rotation.z=-side*Math.PI/2
     }
-  }else if(shape==='blackwing'||shape==='nightshade'){
-    const toyota=shape==='nightshade'
-    const seat=toyota?0.028:0.032
+  }else if(shape==='nismo'){
+    profile(alloy,[[0.042,face-0.028],[0.041,face-0.022],[0.038,face-0.019],[0.0345,face-0.018],[0.033,face-0.02]],64)
+    profile(alloy,[[0.0335,face-0.021],[0.0335,face-0.015],[0.0315,face-0.012],[0.029,face-0.012],[0.028,face-0.014],
+      [0.026,face-0.014],[0.025,face-0.012],[0,face-0.012]],64,1)
+    profile(alloy,[[0.018,face-0.012],[0.0175,face-0.0108],[0.0155,face-0.0108],[0.015,face-0.012]],64,2)
+    const badge=new T.Shape([[-21,-4],[-20,4],[-17,5],[17,5],[20,4],[21,-4],[17,-5],[-17,-5]].map(([along,rise])=>new T.Vector2(along/1000,rise/1000)))
+    fitting(new T.ShapeGeometry(badge),2,face-0.0106).rotation.y=side*Math.PI/2
+    const alphabet={
+      N:[[0,-2.4],[0,2.4],[1,2.4],[3.5,-1],[3.5,2.4],[4.4,2.4],[4.4,-2.4],[3.4,-2.4],[0.9,1],[0.9,-2.4]],
+      I:[[0,-2.4],[0,2.4],[0.9,2.4],[0.9,-2.4]],
+      S:[[0,-2.4],[0,-1.5],[3.3,-1.5],[3.3,-0.4],[0.6,-0.4],[0,0.2],[0,1.8],[0.6,2.4],[4.2,2.4],[4.2,1.5],[0.9,1.5],[0.9,0.5],[3.6,0.5],[4.2,-0.1],[4.2,-1.8],[3.6,-2.4]],
+      A:[[0,-2.4],[2,2.4],[3,2.4],[5,-2.4],[4,-2.4],[3.5,-1.3],[1.5,-1.3],[1,-2.4]]
+    }
+    for(const [letter,shift] of [['N',-15],['I',-9],['S',-6.5],['S',-1],['A',4.5],['N',11]]){
+      const path=points=>points.map(([along,rise])=>new T.Vector2((along+shift)/1000,rise/1000))
+      const glyph=new T.Shape(path(alphabet[letter]))
+      if(letter==='A')glyph.holes.push(new T.Path(path([[1.9,-0.45],[3.1,-0.45],[2.5,1.05]])))
+      fitting(new T.ShapeGeometry(glyph),1,face-0.01042).rotation.y=side*Math.PI/2
+    }
+  }else if(shape==='nsxr'){
+    profile(alloy,[[0.041,face-0.028],[0.039,face-0.017],[0.035,face-0.013],[0.031,face-0.012],[0.03,face-0.014]],64)
+    profile(alloy,[[0.03,face-0.015],[0.03,face-0.012],[0.028,face-0.011],[0,face-0.011]],64)
+    fitting(centreInscription(side,'fl5').scale(1,1.16,1.16),10,face-0.0107)
+  }else if(shape==='blackwing'||shape==='nightshade'||shape==='supra'){
+    const toyota=shape!=='blackwing'
+    const seat=shape==='supra'?0.026:toyota?0.028:0.032
     profile(alloy,[[seat+0.009,face-0.026],[seat+0.008,face-0.015],[seat+0.004,face-0.01],[seat,face-0.009],[seat,face-0.011]],72)
     profile(alloy,[[seat,face-0.012],[seat,face-0.009],[seat-0.002,face-0.008],[0,face-0.008]],64,1)
-    fitting(new T.RingGeometry(seat-0.0022,seat-0.0011,64),14,face-0.0079).rotation.y=side*Math.PI/2
+    if(toyota)fitting(new T.RingGeometry(seat-0.0022,seat-0.0011,64),14,face-0.0079).rotation.y=side*Math.PI/2
+    else profile(alloy,[[0.0313,face-0.009],[0.0311,face-0.008],[0.0307,face-0.0077],[0.0299,face-0.0077],[0.0296,face-0.0081]],64,14)
     const glyph=(outline,kind,depth)=>{
       const points=outline.map(([horizontal,vertical])=>new T.Vector2(horizontal/1000,vertical/1000))
       fitting(new T.ShapeGeometry(new T.Shape(points)),kind,face-0.0078+depth).rotation.y=side*Math.PI/2
@@ -1310,9 +1449,19 @@ export function forgedWheel(pivot,axle,side,depth,radius,front,id,{silver,black,
         if(shape==='fl5')fitting(emblem,10,face+0.00215)
         else part(axle,emblem,silver,face+0.00215)
       }
-    }else profile(italia?metal(spec.caliper,0.21):alloy,[[0.0215,face-0.001],[0.0215,face],[0.0208,face+0.0006],[0.016,face+0.0014],[0.009,face+0.002],[0,face+0.0023]],48)
+    }else profile(alloy,[[0.0215,face-0.001],[0.0215,face],[0.0208,face+0.0006],[0.016,face+0.0014],[0.009,face+0.002],[0,face+0.0023]],48)
   }else{
     disk(black,0.026,face-0.006,0.007);disk(alloy,0.017,face-0.001,0.005,24)
+  }
+  if(italia||laferrari){
+    const size=italia?0.001:0.00075
+    const outline=[[-9,12],[-7,16],[-7,18],[-5,16],[-3,18],[-3,16],[1,14],[-1,14],[2,11],[0,11],
+      [1,8],[1,5],[6,0],[9,0],[12,5],[14,6],[12,2],[13,0],[15,-1],[13,-3],[10,-2],[8,-3],
+      [8,-6],[5,-9],[9,-11],[7,-16],[4,-16],[6,-12],[2,-10],[1,-8],[-1,-11],[2,-15],[1,-18],
+      [-3,-18],[-1,-16],[-4,-11],[-2,-6],[0,-4],[-4,1],[-6,0],[-10,3],[-13,0],[-15,1],[-11,6],
+      [-6,4],[-6,6],[-10,8],[-13,6],[-15,7],[-11,11],[-5,9],[-4,12],[-6,12],[-9,10],[-11,11]]
+    const horse=new T.Shape(outline.map(([along,rise])=>new T.Vector2(along*size,rise*size)))
+    fitting(new T.ShapeGeometry(horse),italia?1:14,face+(italia?-0.0048:0.0058)).rotation.y=side*Math.PI/2
   }
   if(shape==='spyder'||shape==='taycan'||shape==='milled'){
     const size=shape==='spyder'?0.001:0.002

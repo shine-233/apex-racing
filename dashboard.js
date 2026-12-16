@@ -80,7 +80,7 @@ function emptyBattery(sim){
 const pedalSamples=new WeakMap()
 const shiftRequests=new WeakMap()
 function clearPedalSample(sim){
-  const sample={serial:sim.resetSerial,player:sim.player,car:sim.car,setup:sim.setup,released:true}
+  const sample={serial:sim.resetSerial,player:sim.player,car:sim.car,setup:sim.setup,path:sim.path,clock:sim.clock,released:true}
   pedalSamples.set(sim,sample)
   shiftRequests.delete(sim)
   return sample
@@ -108,8 +108,7 @@ export function previewPedals(sim,input){
   sample.steerPending=mode!==sample.steerMode||Math.sign(steer)!==Math.sign(sample.steer)||
     (Math.abs(steer)>=1)!==(Math.abs(sample.steer)>=1)||!!cancelAssist
   const cancel=!!(sim.reversing||sim.reverseTime>0)&&(input.throttle>0||travel>=0.045||brake<=(sim.reversing?0.015:0.35))
-  sample.powerPending=cancel||(input.brake>0)!==(sample.appliedBrake>0)||(input.throttle>0)!==(sample.appliedThrottle>0)||
-    (travel>0)!==(sample.appliedHand>0)||(travel>=0.045)!==(sample.appliedHand>=0.045)
+  sample.powerPending=cancel||throttle!==sample.appliedThrottle||brake!==sample.appliedBrake||hand!==sample.appliedHand
   const cancelWing=input.drs===false&&(sim.drsRequest===true||!!sim.drsReady&&sim.drsRequest!==false)
   if(throttle===sample.throttle&&brake===sample.brake&&hand===sample.hand&&cancel===sample.cancelReverse&&cancelWing===sample.cancelWing)return
   sample.throttle=throttle
@@ -137,6 +136,8 @@ export function rememberPedals(sim,input,dt){
   sample.player=sim.player
   sample.car=sim.car
   sample.setup=sim.setup
+  sample.path=sim.path
+  sample.clock=sim.clock
   sample.released=false
   sample.steerMode=steeringMode(input)
   sample.steer=input.steer||0
@@ -160,8 +161,14 @@ export function rememberPedals(sim,input,dt){
 }
 function pedalSample(sim){
   const sample=pedalSamples.get(sim)
-  if(!sample||sample.serial!==sim.resetSerial)return null
-  if(sample.player!==sim.player||sample.car!==sim.car||sample.setup!==sim.setup)return clearPedalSample(sim)
+  if(!sample)return null
+  if(sample.serial!==sim.resetSerial){
+    pedalSamples.delete(sim)
+    shiftRequests.delete(sim)
+    return null
+  }
+  if(sample.player!==sim.player||sample.car!==sim.car||sample.setup!==sim.setup||
+    sample.path!==sim.path||sample.clock>sim.clock)return clearPedalSample(sim)
   return sample
 }
 function rememberTraction(sim,sample){
@@ -284,7 +291,13 @@ function secondaryHold(sim,status){
   return !!status&&status!=='OFF'&&status!=='HOLD'&&sim.hillHold>0&&sim.speed===0
 }
 function reverseBrakeHint(sim,status){
-  return status==='HOLD'&&!sim.reversing&&sim.slopeBrake&&brakeTravel(sim)>0.35&&!driveRequest(sim)&&handTravel(sim)<0.045
+  if(status!=='HOLD'||sim.reversing||sim.speed!==0)return ''
+  const sample=pedalSample(sim)
+  if(sample){
+    if(sample.powerPending||sample.throttle||!(sample.brake>0.35))return ''
+  }else if(sim.reverseCoast||driveRequest(sim)||brakeTravel(sim)<=0.35)return ''
+  if(handTravel(sim)>=0.045)return 'FOR R · RELEASE HANDBRAKE'
+  return sim.slopeBrake?'FOR R · RELEASE & REAPPLY BRAKE':''
 }
 function reverseSpeedLimit(sim){
   if(!sim.reversing||!reverseRequested(sim))return ''
@@ -295,6 +308,7 @@ export function pedalStatus(sim){
   if(sim.finished)return ''
   if(pedalsReleased(sim))return emptyBattery(sim)?'0%':''
   if(sim.reversing){
+    if(!reverseRequested(sim))return sim.speed<0?'BWD':'OFF'
     if(emptyBattery(sim))return '0%'
     return reverseSpeedLimit(sim)
   }
@@ -308,10 +322,13 @@ export function pedalStatus(sim){
 }
 function digitalPedalStatus(sim){
   if(!sim.finished&&pedalsReleased(sim))return 'OFF'
-  if(!sim.finished&&sim.reversing&&!reverseRequested(sim))return sim.speed<0?'BWD':'OFF'
   const status=pedalStatus(sim)
   if(status==='GAS'||!status&&!sim.finished&&sim.hillHold>0&&sim.speed===0)return 'HOLD'
   return status
+}
+function analogPedalStatus(sim){
+  if(!sim.finished&&pedalsReleased(sim)&&(sim.reversing||sim.reverseCoast&&sim.speed<0))return 'OFF'
+  return pedalStatus(sim)
 }
 export function digitalAbs(sim){
   if(!sim.abs||sim.finished||pedalsReleased(sim))return false
@@ -420,6 +437,9 @@ function steeringTrack(ctx,sim,east,down,width,size){
   }
   label(ctx,`${value>0?'+':''}${value.toFixed(1)}°`,east+width*0.405,down,size,light,700,false,width*0.18)
 }
+function reversePercent(sim){
+  return Math.min(99,Math.floor(sim.reverseTime*100/0.42))
+}
 function pedalLevel(sim,status){
   if(status==='HB'||status==='LOCK'||status==='HBL'||status==='HBR')return handTravel(sim)
   if(status==='ESC')return stabilityRelease(sim)
@@ -431,7 +451,7 @@ function pedalLevel(sim,status){
     }
     return peak
   }
-  if(status==='R…')return sim.reverseTime/0.42
+  if(status==='R…')return reversePercent(sim)/100
   if(status==='BWD')return brakeRequest(sim)
   if(status==='BAS')return brakeAssistDemand(sim)
   if(status==='CUT')return 1
@@ -445,13 +465,20 @@ function pedalLevel(sim,status){
   return 0
 }
 function driveLabel(sim,normal='GAS'){
-  if(sim.finished||pedalsReleased(sim)||sim.reversing&&!reverseRequested(sim))return 'OFF'
-  if(sim.reversing)return 'REV'
+  if(sim.finished||pedalsReleased(sim))return 'OFF'
+  if(sim.reversing){
+    if(!reverseRequested(sim))return sim.speed<0?'BWD':'OFF'
+    return reverseSpeedLimit(sim)||emptyBattery(sim)?'R IN':'REV'
+  }
   if(sim.reverseCoast&&sim.speed<0)return 'BWD'
   return throttleLimited(sim)?sim.throttle?'LIM':'CUT':normal
 }
+function brakingWithGas(sim,sample=pedalSample(sim)){
+  return !!(sim.reverseCoast&&!sim.reversing&&sample&&!sample.released&&sample.throttle>sample.brake)
+}
 function brakeLabel(sim,normal='BRK'){
   if(sim.finished||pedalsReleased(sim))return 'OFF'
+  if(brakingWithGas(sim))return 'G→B'
   return assistedBraking(sim)?'BAS':normal
 }
 export function upshiftLight(sim,threshold=0.95){
@@ -678,7 +705,7 @@ function appendDriverLamps(lamps,sim,digital,notice){
   if(sim.finished)return
   const hand=digital?digitalHandbrake(sim):handbrakeLabel(sim)
   if(hand)lamps.push([hand,red,handTravel(sim)])
-  const status=digital?digitalPedalStatus(sim):pedalStatus(sim)
+  const status=digital?digitalPedalStatus(sim):analogPedalStatus(sim)
   if(status)lamps.push([status,pedalTint(status)])
   if(digital&&secondaryHold(sim,status))lamps.push(['HOLD',pedalTint('HOLD')])
   if((status==='BAS'||digital&&status==='0%')&&throttleLimited(sim))lamps.push([sim.throttle?'LIM':'CUT','#ffbe41'])
@@ -775,6 +802,8 @@ function tyreSamplesChanged(sim,previous,sameClock){
     if(tyreHeatLevel(sim,wheel.innerTemp??wheel.temperature)!==sample.innerLevel||tyreHeatLevel(sim,wheel.outerTemp??wheel.temperature)!==sample.outerLevel)return true
     if(Number.isFinite(wheel.pressureKPa)!==Number.isFinite(sample.pressureKPa)||Number.isFinite(wheel.brakeTemp)!==Number.isFinite(sample.brakeTemp))return true
     return sameClock&&(!Object.is(wheel.temperature,sample.temperature)||!Object.is(wheel.brakeTemp,sample.brakeTemp)||!Object.is(wheel.pressureKPa,sample.pressureKPa)||
+      waterLevel(sim,wheel)&&!Object.is(wheel.hydro,sample.hydro)||
+      sim.settings?.wear!==false&&(!Object.is(wheel.wear,sample.wear)||!Object.is(wheel.innerWear,sample.innerWear)||!Object.is(wheel.outerWear,sample.outerWear))||
       !Object.is(wheel.innerTemp,sample.innerTemp)||!Object.is(wheel.outerTemp,sample.outerTemp))
   })
 }
@@ -795,7 +824,7 @@ function panelRefresh(period,steering=false,tyres=false){
   let lastCue,lastSteer,lastDesired,lastMode,lastPending
   let lastSpeed,lastRev,lastShiftTime,lastManualHold
   let lastInterventions,lastBlend,lastMixedFlow
-  let lastSim,lastSample,lastReleased,lastPreview,lastReverseTime,lastHold,lastReverseHint,lastCoast,lastInput,lastStopped
+  let lastSim,lastSample,lastReleased,lastPreview,lastReversePercent,lastReverseLimit,lastHold,lastReverseHint,lastCoast,lastInput,lastStopped
   let previous=-Infinity,lastGear,lastHand,lastLock,lastShift,lastManual,lastStatus,lastReset,lastWing,lastShiftTarget
   let lastDrive,lastBrake,lastRegen,lastLimited,lastBattery,lastBoost,lastUpshift,lastNotice,lastFullInput,lastPowerLimit,lastRecoveryLimit,lastPack
   let lastLap,lastValid,lastFinish,lastGuide,lastFaults,lastSector,lastTime,lastStarted,lastSpeedLimit,lastCrawl,lastFlow,lastThermal
@@ -817,12 +846,13 @@ function panelRefresh(period,steering=false,tyres=false){
     const steeringChanged=lastCue!==cue||steering&&(lastMode!==sample?.steerMode||lastPending!==sample?.steerPending||
       Math.sign(lastDesired||0)!==Math.sign(sim.steerTarget||0)||Math.sign(lastSteer||0)!==Math.sign(sim.steer||0)||
       !sim.started&&(lastSteer!==sim.steer||lastDesired!==sim.steerTarget))
-    const fullInput=(sample?.throttle===1?1:0)+(sample?.brake===1?2:0)+(handTravel(sim)===1?4:0)
+    const fullInput=(sample?.throttle===1?1:0)+(sample?.brake===1?2:0)+(handTravel(sim)===1?4:0)+(brakingWithGas(sim,sample)?8:0)
     const limited=throttleLimited(sim),energy=sim.energy
     const mixedFlow=sim.car?.id===51&&energy&&axlePower(sim,sample).mode
     const flow=energy&&Number.isFinite(energy.driveKW)&&Number.isFinite(energy.regenKW)?powerBand(energy.driveKW-energy.regenKW):null
     const thermal=energy&&temperatureBand(energy)
-    const reverseTime=status==='R…'?sim.reverseTime:0
+    const reverseProgress=status==='R…'?reversePercent(sim):0
+    const reverseLimit=status==='0%'?reverseSpeedLimit(sim):''
     const hold=sim.speed===0?sim.hillHold:0,reverseHint=reverseBrakeHint(sim,status)
     const battery=energy&&chargeText(energy.soc,energy)
     const powerLimit=energy&&deploymentLimit(sim),recovery=energy&&recoveryLimit(sim)
@@ -833,7 +863,8 @@ function panelRefresh(period,steering=false,tyres=false){
     const driveResampled=sim.clock===previous&&(lastSpeed!==sim.speed||lastRev!==sim.rev||lastShiftTime!==sim.shift||lastManualHold!==sim.manualHold)
     const indicatorsChanged=driveResampled||lastBattery!==battery||lastPack!==energy||lastPowerLimit!==powerLimit||lastRecoveryLimit!==recovery||lastBoost!==boost||lastUpshift!==upshift||lastNotice!==notice||lastShiftTarget!==target||lastStopped!==stopped||lastSpeedLimit!==speedLimit||lastCrawl!==crawl||lastFlow!==flow||lastThermal!==thermal
     const pedalsChanged=mixedFlow!==lastMixedFlow||blendMode!==lastBlend||sample!==lastSample||released!==lastReleased||fullInput!==lastFullInput||lock!==lastLock||limited!==lastLimited||regen!==lastRegen||sim.reverseCoast!==lastCoast||!!drive!==!!lastDrive||!!brake!==!!lastBrake||
-      !!hold!==!!lastHold||reverseHint!==lastReverseHint||(sample?.preview||lastPreview||sim.clock===previous)&&(hand!==lastHand||drive!==lastDrive||brake!==lastBrake||reverseTime!==lastReverseTime||hold!==lastHold||sample?.throttle!==lastInput)
+      !!hold!==!!lastHold||reverseHint!==lastReverseHint||reverseLimit!==lastReverseLimit||reverseProgress!==lastReversePercent||
+      (sample?.preview||lastPreview||sim.clock===previous)&&(hand!==lastHand||drive!==lastDrive||brake!==lastBrake||hold!==lastHold||sample?.throttle!==lastInput)
     const valid=lapValid(sim),sector=guide?guide.sector:timedSector(sim),time=lapTime(sim)
     const timeChanged=time<lastTime||(sim.finished||sim.clock===previous)&&time!==lastTime
     const lapChanged=sim.lap!==lastLap||valid!==lastValid||sim.finished!==lastFinish||sim.driverResetLap!==lastDriverReset||sector!==lastSector||sim.started!==lastStarted||timeChanged
@@ -861,6 +892,7 @@ function panelRefresh(period,steering=false,tyres=false){
         sample.innerLevel=tyreHeatLevel(sim,wheel.innerTemp??wheel.temperature)
         sample.outerLevel=tyreHeatLevel(sim,wheel.outerTemp??wheel.temperature)
         sample.temperature=wheel.temperature;sample.innerTemp=wheel.innerTemp;sample.outerTemp=wheel.outerTemp
+        sample.hydro=wheel.hydro;sample.wear=wheel.wear;sample.innerWear=wheel.innerWear;sample.outerWear=wheel.outerWear
         sample.pressureKPa=wheel.pressureKPa;sample.brakeTemp=wheel.brakeTemp
       })
     }
@@ -871,8 +903,8 @@ function panelRefresh(period,steering=false,tyres=false){
     lastWing=wing;lastShiftTarget=target
     lastBattery=battery;lastBoost=boost;lastUpshift=upshift;lastNotice=notice;lastStopped=stopped
     lastPack=energy;lastPowerLimit=powerLimit;lastRecoveryLimit=recovery
-    lastSim=sim;lastSample=sample;lastReleased=released;lastPreview=sample?.preview;lastReverseTime=reverseTime
-    lastHold=hold;lastReverseHint=reverseHint;lastCoast=sim.reverseCoast
+    lastSim=sim;lastSample=sample;lastReleased=released;lastPreview=sample?.preview;lastReversePercent=reverseProgress
+    lastHold=hold;lastReverseHint=reverseHint;lastReverseLimit=reverseLimit;lastCoast=sim.reverseCoast
     lastInput=sample?.throttle;lastFullInput=fullInput
     lastDrive=drive;lastBrake=brake;lastRegen=regen;lastLimited=limited
     lastGuide=guide;lastSpeedLimit=speedLimit
@@ -1313,14 +1345,15 @@ function mechanicalPanel(car){
       }
       map.needsUpdate=true
     }
-    const status=pedalStatus(sim),manual=manualGear(sim)&&!pedalsReleased(sim)
+    const status=analogPedalStatus(sim),manual=manualGear(sim)&&!pedalsReleased(sim)
     const absActive=digitalAbs(sim),tcActive=digitalTc(sim),esc=Math.ceil(digitalEsc(sim)*40)
     const hand=sim.finished?0:handbrakeLevel(sim),lock=hand?handbrakeLabel(sim):''
     const signal=(sim.reversing?1:manual?2:0)+(absActive?4:0)+(tcActive?8:0)+
       (lock==='LOCK'||lock==='HBL'?16:0)+(lock==='LOCK'||lock==='HBR'?32:0)+(status==='BAS'&&throttleLimited(sim)?64:0)
     const abs=absActive?Math.round(pedalLevel(sim,'ABS')*40):0
     const traction=tcActive?Math.round(pedalLevel(sim,'TC')*40):0
-    const level=hand+128*(abs+64*(traction+64*(esc+64*Math.round(pedalLevel(sim,status)*40))))
+    const progress=status==='R…'?reversePercent(sim):Math.round(pedalLevel(sim,status)*40)
+    const level=hand+128*(abs+64*(traction+64*(esc+64*progress)))
     if(previousSignal!==signal||previousStatus!==status||previousLevel!==level){
       previousSignal=signal;previousStatus=status;previousLevel=level
       screen.drawImage(original,0,0,184,42,100,315,184,42)
@@ -1962,7 +1995,7 @@ function spyderPanel(car){
   }
   return digitalSurface(1440,416,0.032,(screen,sim,speed)=>{
     screen.drawImage(face,0,0)
-    const braking=brakeRequest(sim)>0.01
+    const braking=brakeRequest(sim)>0
     const battery=sim.energy,net=netBatteryPower(sim)
     const tint=battery?net===null?subtle:net<0?'#49eeb2':'#b9f947':braking?red:'#b9f947'
     const status=energyLimit(sim)
@@ -2055,12 +2088,12 @@ function routeStatus(sim,motion){
   }
   if(sim.finished)return 'FINISH'
   if(routeWarnings[motion])return routeWarnings[motion]
-  if(motion==='已挂倒挡')return reverseRequested(sim)?'R SELECTED':'R SELECTED · OFF'
+  if(motion==='已挂倒挡'&&sim.speed>=-.035)return reverseRequested(sim)?'R SELECTED':'R SELECTED · OFF'
   if(pedalsReleased(sim)&&(sim.reversing||sim.reverseCoast&&sim.speed<0))return 'BWD · OFF'
   if(sim.reversing)return reverseRequested(sim)?'REVERSE':'REVERSE COAST'
+  if(reverseRequested(sim))return 'R…'
   if(sim.reverseCoast&&sim.speed<0)return brakeRequest(sim)>0?'REVERSE BRAKING':'REVERSE COAST'
-  if(rollingBack(sim))return 'ROLLING BACK'
-  return reverseRequested(sim)?'R…':''
+  return rollingBack(sim)?'ROLLING BACK':''
 }
 
 function slowZoneEnd(sim,zones){
@@ -2202,7 +2235,7 @@ function direction(ctx,east,down,side,scale,color){
 function roadGuide(sim){
   const motion=sim.finished?'':reverseMotion(sim)
   const route=routeStatus(sim,motion),turn=route?null:upcoming(sim),flag=cautionLabel(sim,route)
-  const warning=!!route&&!sim.finished&&(!sim.reversing||!!routeWarnings[motion])
+  const warning=!!route&&!sim.finished&&route!=='R…'&&(!sim.reversing||!!routeWarnings[motion])
   const sector=timedSector(sim)
   const timing=timingApproach(sim,sector,turn)
   const wet=turn?.wet
@@ -2296,26 +2329,26 @@ function guidePedalLabel(word){
   return word
 }
 
-function guidePedalAmount(level,reduction){
-  if(!reduction||!(level>0))return percentText(level)
+function guidePedalAmount(word,level){
+  if(word==='R…')return Math.round(level*100)+'%'
+  if(word!=='LIM'&&word!=='RLIM'||!(level>0))return percentText(level)
   if(level<0.01)return '>−1%'
   if(level>0.99&&level<1)return '<−99%'
   return '−'+percentText(level)
 }
 
-function guidePedals(sim,status){
+function guidePedals(sim,status,projection=false){
   if(sim.finished)return []
   if(pedalsReleased(sim))return [{word:'OFF',tint:subtle}]
   const rows=[]
   const manual=manualBraking(sim)
-  const sample=pedalSample(sim)
-  const coastBrake=sim.reverseCoast&&sample&&sample.throttle>sample.brake
-  if(status&&status!=='BAS')rows.push({word:status,tint:pedalTint(status),level:status==='BWD'?0:pedalLevel(sim,status)})
-  const reverse=sim.reversing&&reverseRequested(sim)&&status!=='0%'&&status!=='RMAX'?
-    driveRequest(sim)*(status==='RLIM'?1-pedalLevel(sim,status):1):0
-  if(reverse>0)rows.push({word:'REV',level:reverse,tint:'#75caff',amount:true})
+  if(status&&status!=='BAS')rows.push({word:status,tint:pedalTint(status),level:status==='BWD'?0:pedalLevel(sim,status),amount:status==='R…'})
+  const forward=!sim.reversing&&(projection||rollingBack(sim)||status==='HOLD')?driveRequest(sim):0
+  if(forward>0)rows.push({word:'GAS',level:forward,tint:'#62e6b0',amount:true})
+  const reverse=sim.reversing?driveRequest(sim):0
+  if(reverse>0)rows.push({word:driveLabel(sim),level:reverse,tint:'#75caff',amount:true})
   if(assistedBraking(sim))rows.push({word:'BAS',level:brakeAssistDemand(sim),tint:pedalTint('BAS'),amount:true})
-  if(manual>0)rows.push({word:coastBrake?'G→B':'BRK',level:manual,tint:red,amount:true})
+  if(manual>0)rows.push({word:brakingWithGas(sim)?'G→B':'BRK',level:manual,tint:red,amount:true})
   const hand=handTravel(sim)
   if(hand)rows.push({word:digitalHandbrake(sim),level:hand,tint:red})
   if((status==='BAS'||status==='0%')&&throttleLimited(sim)){
@@ -2343,7 +2376,7 @@ function projectionPedals(ctx,sim,offset,gear,upshift,shifting,rows){
     const reduction=word==='LIM'||word==='RLIM'
     if(amount||reduction){
       label(ctx,guidePedalLabel(word),offset+29,down,Math.min(21,font),tint,800,false,41)
-      label(ctx,guidePedalAmount(level,reduction),offset+75,down,Math.min(21,font),light,700,false,46)
+      label(ctx,guidePedalAmount(word,level),offset+75,down,Math.min(21,font),light,700,false,46)
     }else label(ctx,guidePedalLabel(word),offset+53,down,font,tint,700,false,88)
     if(level>0){
       const base=down+step*0.39
@@ -2372,7 +2405,7 @@ function electricHud(showGear=false){
     const offset=turn||approach||route||flag||interrupted||alerts.length||energy?0:167
     const gear=indicatedGear(sim,showGear||manual?'D':sim.gear)
     if(showGear||steppedDrive(sim)||sim.reversing||sim.reverseCoast&&brakeRequest(sim)>0||status||hand||sim.finished){
-      projectionPedals(ctx,sim,offset,gear,upshift,shifting,guidePedals(sim,status))
+      projectionPedals(ctx,sim,offset,gear,upshift,shifting,guidePedals(sim,status,true))
     }else{
       label(ctx,gear,offset+53,27,43,'#a8f3d4',700,false,90)
       for(const [braking,word,level,tint] of [[false,driveLabel(sim),driveRequest(sim),'#62e6b0'],[true,brakeLabel(sim),brakeRequest(sim),red]]){
@@ -2424,7 +2457,7 @@ function electricHud(showGear=false){
     if(energyBelowSpeed){
       energyWarnings(ctx,sim,offset+269,144,320,25)
     }else if(reverseHint){
-      label(ctx,'FOR R · RELEASE & REAPPLY BRAKE',offset+269,145,20,'#ffbe41',700,false,329)
+      label(ctx,reverseHint,offset+269,145,20,'#ffbe41',700,false,329)
     }else if(lowerRow){
       const controls=[abs&&'ABS',tc&&'TC',esc&&'ESC',hold&&'HOLD'].filter(Boolean)
       const reserved=notice?112:0
@@ -3291,16 +3324,18 @@ function rallyGauges(car){
   const read={SPEED:speedKmh,RPM:sim=>car.rpm*sim.rev/1000,BOOST:sim=>100*sim.boost,
     TYRE:sim=>peakWheelTemperature(sim,'temperature')??0,BRAKE:sim=>peakWheelTemperature(sim,'brakeTemp')??0}
   const rallyDials=dials.map(([east,radius,title])=>({east,radius,title,angle:sim=>-phase(T.MathUtils.clamp(read[title](sim)/scales[title][0],0,1))}))
-  let previousGear=null,previousHand,previousLock,previousStatus,previousShift
+  let previousGear=null,previousHand,previousLock,previousStatus,previousShift,previousReverse
   return {map,rallyDials,update(sim){
     for(const dial of rallyDials)dial.needle.rotation.z=dial.angle(sim)
     const released=pedalsReleased(sim)
     const gear=indicatedGear(sim,manualGear(sim)?'D':sim.gear)
-    const hand=handbrakeLevel(sim),status=pedalStatus(sim)
+    const hand=handbrakeLevel(sim),status=analogPedalStatus(sim)
+    const reverse=status==='R…'?reversePercent(sim):0
     const shift=upshiftLight(sim)?2:!released&&changingGear(sim)?1:0
     const lock=hand?handbrakeLabel(sim):''
-    if(gear===previousGear&&hand===previousHand&&lock===previousLock&&status===previousStatus&&shift===previousShift)return
+    if(gear===previousGear&&hand===previousHand&&lock===previousLock&&status===previousStatus&&shift===previousShift&&reverse===previousReverse)return
     previousGear=gear;previousHand=hand;previousLock=lock;previousStatus=status;previousShift=shift
+    previousReverse=reverse
     screen.drawImage(face,0,0)
     label(screen,gear,tach,316,39,shift===2?red:shift?'#ffffff':accent,600,false,58)
     if(hand){
@@ -3308,6 +3343,7 @@ function rallyGauges(car){
       line(screen,[tach-78,332],[tach-78+36*hand/100,332],red,4)
     }
     if(status)label(screen,status,tach+63,316,status.length>3?17:21,pedalTint(status),700)
+    if(reverse)line(screen,[tach+45,332],[tach+45+36*reverse/100,332],pedalTint(status),4)
     glint(screen,1440,416);map.needsUpdate=true
   }}
 }
@@ -3328,7 +3364,7 @@ function rallyPedals(ctx,sim,notice){
     const measure=amount||reduction
     const color=word==='BRK'||word==='G→B'||word==='BAS'||word==='CUT'||word==='LIM'?'#a12a19':'#182834'
     label(ctx,guidePedalLabel(word),across,measure?23:38,measure?28:35,color,800,true,span-8)
-    if(measure)label(ctx,guidePedalAmount(level,reduction),across,51,25,'#182834',700,true,span-8)
+    if(measure)label(ctx,guidePedalAmount(word,level),across,51,25,'#182834',700,true,span-8)
     if(index)line(ctx,[across-span/2,12],[across-span/2,60],'#a2aaaf',2)
   }
   return true
@@ -3342,14 +3378,15 @@ function rallyNotes(){
     line(ctx,[67,0],[67,450],'#cf7360',3)
     const notice=shiftCaption(sim)
     const reference=!route&&!flag&&sectorReference(sim,sector)
+    const reverseHint=!route&&!flag&&reverseBrakeHint(sim,digitalPedalStatus(sim))
     if(!rallyPedals(ctx,sim,notice)){
       const title=reference?`REF L${reference}`:turn&&turnLabel(turn)||'ROAD BOOK'
       label(ctx,title,226,39,40,'#182834',700,true,350)
     }
     const station=sim.finished?sim.path.track.length:T.MathUtils.euclideanModulo(sim.progress,sim.path.track.length)
-    const detail=turn&&(approach?.reset?compactGuide(route,turn,flag,approach):turnDetail(turn,approach))||`${(station/1000).toFixed(2)} km`
+    const detail=reverseHint||turn&&(approach?.reset?compactGuide(route,turn,flag,approach):turnDetail(turn,approach))||`${(station/1000).toFixed(2)} km`
     if(flag){ctx.fillStyle='#ffce59';ctx.fillRect(457,5,414,63)}
-    label(ctx,flag||detail,665,39,turn?.reference?38:45,flag?'#a12a19':'#293a47',700,true,382)
+    label(ctx,flag||detail,665,39,reverseHint?26:turn?.reference?38:45,flag||reverseHint?'#a12a19':'#293a47',700,true,382)
     if(turn){
       const next=sim.path.track.landmarks.length>1?upcoming(sim,1):null
       const grade=corner=>Number.isFinite(corner.radius)?[28,48,78,123,192].filter(bound=>Math.abs(corner.radius)>bound).length+1:''

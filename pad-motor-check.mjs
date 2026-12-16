@@ -1057,6 +1057,56 @@ try{
     }
   }
   console.log('Damaged wheels follow independent rotation angles over 16 forward and reverse sequences')
+  for(const mode of ['speed','angular','interrupted'])for(const direction of [-1,1])for(const side of [-1,1])for(const tyre of [false,true]){
+    const issue=tyre?{pressureLoss:.84,leakRate:.033}:{rimDamage:.85}
+    const slow={...issue,side,front:true,load:3000,staticLoad:3000,radius:.35,rollingRadius:.33}
+    const fast={...slow,side:-side,load:1100,rollingRadius:.31}
+    const state={}
+    const sample=(wheel,period,frame)=>{
+      const rate=direction*2*Math.PI/period
+      const item={...wheel,rimSpeed:rate*wheel.rollingRadius}
+      if(mode==='angular'){item.rotationRate=rate;item.rimSpeed=direction*6}
+      if(mode==='interrupted'&&frame%11>3)item.spin=-rate*frame/100
+      return item
+    }
+    for(let frame=0;frame<=120;frame++){
+      const wheels=[sample(slow,.30,frame),sample(fast,.20,frame)]
+      if(frame%2)wheels.reverse()
+      const sim={speed:10*direction,wheels,clock:frame/100}
+      const pulse=drivingPulse(sim,state,frame*10,1)
+      const expected=frame%30&&frame%20?undefined:tyre?'轮胎失压':'轮圈受损'
+      assert.equal(pulse?.source,expected,`${mode}, ${direction}, ${side}, ${frame}`)
+      if(pulse)assert.equal(Math.sign(pulse.weak-pulse.strong),frame%30?-side:side)
+    }
+  }
+  console.log('24 dual-wheel sequences preserve independent periods through missing angles and reordered samples')
+  for(const direction of [-1,1])for(const side of [-1,1]){
+    const wheel={side,front:true,load:3000,staticLoad:3000,radius:.35,rollingRadius:.33,pressureLoss:.84,leakRate:.033}
+    const sim={wheels:[wheel],speed:direction*12},state={}
+    const crossings=[]
+    for(let frame=0;frame<=100;frame++){
+      wheel.rotationRate=direction*2*Math.PI*(3+frame*.04)
+      sim.clock=frame/100
+      if(drivingPulse(sim,state,10*frame,1))crossings.push(frame)
+    }
+    assert.deepEqual(crossings,[0,29,50,69,86,100])
+    wheel.rotationRate=direction*10*Math.PI
+    const signal=changes=>drivingPulse({...sim,wheels:[{...wheel,...changes}]},{},0,1)
+    const hard=signal({loadedRadius:.342}),soft=signal({loadedRadius:.315})
+    const channel=side<0?'strong':'weak'
+    assert(hard[channel]<soft[channel])
+    assert.equal(signal({rotationRate:0,rimSpeed:18}),null)
+    const phases={}
+    const sample=(time,changes={})=>drivingPulse({...sim,clock:time/1000,wheels:[{...wheel,...changes}]},phases,time,1)
+    assert.equal(sample(0).source,'轮胎失压')
+    assert.equal(sample(210,{airborne:true}),null)
+    assert.notEqual(sample(250)?.source,'轮胎失压')
+    assert.equal(sample(400).source,'轮胎失压')
+    assert.equal(sample(510,{pressureLoss:0}),null)
+    assert.equal(sample(520).source,'轮胎失压')
+    assert.equal(sample(620,{rimDamage:.6}),null)
+  }
+  console.log('Loaded sidewall pulses track angular acceleration, air time, repair and combined rim damage')
   for(const tyre of [false,true])for(const side of [-1,1])for(const direction of [-1,1])for(const unloaded of [false,true])for(const turns of [1,2,3]){
     const issue=tyre?{pressureLoss:0.84,leakRate:0.03}:{rimDamage:0.85}
     const wheel={...issue,side,load:3000,staticLoad:3000,radius:0.35,rimSpeed:direction*18,spin:0}
@@ -2036,7 +2086,7 @@ try{
   console.log('14 mirror retry boundaries discard stale side, damage and impact cues')
 
   for(const tyre of [false,true])for(const side of [-1,1])for(const sign of [-1,1])for(const restore of [false,true]){
-    for(const mode of ['steady','airborne','unloaded','reversed','stopped','disabled','repaired','removed','turned','unrelated','light','slow','barelyDamaged','reduced','shifted','sameSide']){
+    for(const mode of ['steady','airborne','unloaded','reversed','stopped','disabled','repaired','removed','turned','unrelated','light','slow','barelyDamaged','reduced','shifted','sameSide','estimatedTurn','estimatedPartial','lostSpin','clockRewind']){
       const sent=[]
       let refuse
       pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
@@ -2046,6 +2096,7 @@ try{
       },async pulse(level,duration){sent.push(['pulse',duration]);return true}}
       const issue=tyre?{pressureLoss:0.84,leakRate:0.03}:{rimDamage:0.85}
       const initial={...issue,side,spin:0,airborne:false,load:3000,staticLoad:3000,rimSpeed:sign*21,radius:0.35}
+      if(mode.startsWith('estimated'))delete initial.spin
       const wheel={...initial},wheels=[wheel]
       if(mode==='shifted'||mode==='sameSide')wheels.push({...initial,side:mode==='shifted'?-side:side,load:1500})
       if(mode==='unrelated')wheels.push({...initial,side:-side,load:100,rimDamage:0.36,rimSpeed:sign*(tyre?18:2),pressureLoss:tyre?0:0.18,leakRate:0.03})
@@ -2068,6 +2119,10 @@ try{
       if(mode==='turned')wheel.spin=-sign*2*Math.PI
       if(mode==='unrelated')wheels[1].airborne=true
       now+=1000/60;sim.clock+=1/120
+      if(mode==='lostSpin')delete wheel.spin
+      if(mode==='estimatedTurn'||mode==='lostSpin')sim.clock=2*Math.PI/60
+      if(mode==='estimatedPartial')sim.clock=0.08
+      if(mode==='clockRewind')sim.clock=-1/120
       if(restore){
         sampleRoadFeedback(sim,1/120)
         Object.assign(wheel,initial);sim.wheels=wheels;sim.settings.damage=true;sim.clock+=1/120
@@ -2075,7 +2130,7 @@ try{
         poll(()=>{});feedback(sim)
       }
       refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
-      const valid=mode==='steady'||mode==='unrelated'||mode==='reduced'||mode==='sameSide'
+      const valid=mode==='steady'||mode==='unrelated'||mode==='reduced'||mode==='sameSide'||mode==='estimatedPartial'
       assert.equal(sent.length,valid?2:1,`tyre ${tyre} ${mode} restore ${restore}`)
       if(valid)assert.deepEqual(sent[1],['pulse',duration+side*(tyre?12:10)])
       now+=16;sim.clock+=0.016;sim.impact=0.8
@@ -2083,7 +2138,47 @@ try{
       assert.deepEqual(sent.at(-1),['dual',110])
     }
   }
-  console.log('256 damaged rim and deflating tyre retries respect rotation, contact, direction and damage changes')
+  console.log('320 damaged rim and deflating tyre retries respect rotation, contact, direction and damage changes')
+  for(const type of ['dual-rumble','trigger-rumble','pulse'])for(const mode of ['pending','callback','accepted','cooldown']){
+    const label=`${type} ${mode}`
+    const session=await import(`./controls.js?motorRollback=${type}-${mode}`)
+    const sent=[]
+    let resolveOld
+    const success=type==='pulse'?true:'complete'
+    const send=duration=>{
+      sent.push(duration)
+      if(mode==='cooldown'&&sent.length<=2)return false
+      if(sent.length===1&&(mode==='pending'||mode==='callback'))return new Promise(resolve=>{resolveOld=resolve})
+      return success
+    }
+    pad.vibrationActuator={effects:[type],reset(){sent.push('reset')}}
+    if(type==='pulse')pad.vibrationActuator.pulse=(strength,duration)=>send(duration)
+    else pad.vibrationActuator.playEffect=(effect,command)=>send(command.duration)
+    pad.hapticActuators=[]
+    const sim={started:true,clock:0,speed:20,wheels:[{load:100,staticLoad:100,abs:true}]}
+    const step=async elapsed=>{
+      now+=elapsed;sim.clock+=1/120
+      session.poll(()=>{},undefined,1)
+      session.feedback(sim)
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    await step(3000)
+    if(mode==='cooldown')await step(750)
+    const first=sent[0]
+    assert(first>0,label)
+    if(mode==='callback'){
+      now-=500
+      resolveOld(false)
+      await new Promise(resolve=>setImmediate(resolve))
+      await step(1)
+    }else await step(-500)
+    if(mode==='pending'){
+      resolveOld(false)
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    assert.deepEqual(sent,mode==='cooldown'?[first,first,first]:[first,'reset',first],label)
+  }
+  console.log('12 motor clock regressions cancel stale requests and cooldowns while accepting fresh braking pulses')
 
   if(process.argv.includes('--barriers')){
     const {Scene,Texture}=await import('three')

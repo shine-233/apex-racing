@@ -2,7 +2,7 @@ import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {generator} from './materials.js'
 import {texture} from './models.js'
-import {waterfront,cityscape,waterShadows,rahmah,jiadingPlots,caspianTower,crescentSite,siteSeed,helixRoute,helixPierRatios,outerLoopCamp,harborSignal,linerSite} from './waterfront.js'
+import {waterfront,cityscape,waterShadows,rahmah,jiadingPlots,caspianTower,crescentSite,siteSeed,helixRoute,helixPierRatios,outerLoopCamp,harborSignal,linerSite,bayIllumination,bayPower} from './waterfront.js'
 import {rainfallWind} from './weather-cover.js'
 import {marinaStart,marinaEnd,flyerEnd} from './harbor-wave.js'
 import {roadHeight} from './surface.js'
@@ -107,23 +107,30 @@ class TerrainBatch{
 
 function zones(scene,settings){
   const stride=settings.wet?320:480,reach=settings.wet?540:960
+  const advance=16,cutoff=(reach+stride*.71)**2
   const cells=new Map(),key=(east,south)=>Math.floor(east/stride)*65536+Math.floor(south/stride)
   const group=(east,south)=>{
     const id=key(east,south)
     if(!cells.has(id)){
       const root=new T.Group()
-      cells.set(id,{root,east:(Math.floor(east/stride)+0.5)*stride,south:(Math.floor(south/stride)+0.5)*stride})
+      cells.set(id,{root,east:(Math.floor(east/stride)+0.5)*stride,south:(Math.floor(south/stride)+0.5)*stride,cutoff})
       scene.add(root)
     }
     return cells.get(id).root
   }
-  const update=scene.userData.update,cutoff=(reach+stride*0.71)**2
+  group.include=(east,south,box)=>{
+    const cell=cells.get(key(east,south))
+    const across=Math.max(cell.east-box.min.x,box.max.x-cell.east)
+    const along=Math.max(cell.south-box.min.z,box.max.z-cell.south)
+    cell.cutoff=Math.max(cell.cutoff,(reach+advance+Math.hypot(across,along))**2)
+  }
+  const update=scene.userData.update
   let lastEast=Infinity,lastSouth=Infinity
   scene.userData.update=sim=>{
     update?.(sim)
-    if((lastEast-sim.x)**2+(lastSouth-sim.z)**2<16*16)return
+    if((lastEast-sim.x)**2+(lastSouth-sim.z)**2<advance*advance)return
     lastEast=sim.x;lastSouth=sim.z
-    for(const cell of cells.values())cell.root.visible=(sim.x-cell.east)**2+(sim.z-cell.south)**2<cutoff
+    for(const cell of cells.values())cell.root.visible=(sim.x-cell.east)**2+(sim.z-cell.south)**2<cell.cutoff
   }
   return group
 }
@@ -1308,20 +1315,21 @@ export function toeMowing(material){
 
 function tiledGround(land,group,track,shoreline,site,settings,castle){
   const byRegion=new Map(),positions=land.attributes.position.array,triangles=land.index.array
-  for(let start=0;start<triangles.length;start+=6){
+  const stride=track.id==='US5'||track.id==='US9'?3:6
+  for(let start=0;start<triangles.length;start+=stride){
     const corner=triangles[start]*3,region=group(positions[corner],positions[corner+2])
     if(!byRegion.has(region))byRegion.set(region,{count:0,high:0,cursor:0})
     const section=byRegion.get(region)
-    section.count+=6
-    section.high=Math.max(section.high,triangles[start+5])
+    section.count+=stride
+    for(let offset=0;offset<stride;offset++)section.high=Math.max(section.high,triangles[start+offset])
   }
   for(const section of byRegion.values()){
     const Index=section.high<65535?Uint16Array:Uint32Array
     section.indices=new Index(section.count)
   }
-  for(let start=0;start<triangles.length;start+=6){
+  for(let start=0;start<triangles.length;start+=stride){
     const corner=triangles[start]*3,section=byRegion.get(group(positions[corner],positions[corner+2]))
-    for(let offset=0;offset<6;offset++)section.indices[section.cursor++]=triangles[start+offset]
+    for(let offset=0;offset<stride;offset++)section.indices[section.cursor++]=triangles[start+offset]
   }
   const material=new T.MeshLambertMaterial({vertexColors:true,map:soilMap(track.desert)})
   if(site?.greens)fairways(material,site)
@@ -1345,6 +1353,7 @@ function tiledGround(land,group,track,shoreline,site,settings,castle){
     const surface=new T.BufferGeometry(),box=new T.Box3()
     for(const [name,attribute] of Object.entries(land.attributes))surface.setAttribute(name,attribute)
     for(const index of indices)box.expandByPoint(point.fromArray(positions,index*3))
+    group.include(positions[indices[0]*3],positions[indices[0]*3+2],box)
     surface.setIndex(new T.BufferAttribute(indices,1));surface.boundingBox=box;surface.boundingSphere=box.getBoundingSphere(new T.Sphere())
     const mesh=new T.Mesh(surface,material)
     mesh.name='terrain-tile';mesh.renderOrder=1;region.add(mesh)
@@ -1480,7 +1489,7 @@ function wetlandGrid({width,height,left,top,total},spacing,[west,north,east,sout
   const first=Math.floor((west-left)/spacing),last=Math.ceil((east-left)/spacing)
   const start=Math.floor((north-top)/spacing),end=Math.ceil((south-top)/spacing)
   const split=4,columns=(last-first)*split+1,rows=(end-start)*split+1
-  return {columns,rows,total:total+columns*rows,pitch:spacing/split,
+  return {columns,rows,total:total+columns*rows,pitch:spacing/split,split,first,last,start,end,
     west:left+first*spacing,north:top+start*spacing,east:left+last*spacing,south:top+end*spacing,
     includes:(col,row)=>col>first&&col<=last&&row>start&&row<=end,
     sample:(values,col,row,size,channel)=>gridSample(values,first+col/split,start+row/split,width,height,size,channel)}
@@ -1488,29 +1497,53 @@ function wetlandGrid({width,height,left,top,total},spacing,[west,north,east,sout
 
 function groundIndices({width,height,total,distances},reach,ponds){
   const limit=reach*reach
+  const border=new Map()
+  if(ponds){
+    const {first,last,start,end,columns,split}=ponds
+    const bind=(col,row)=>border.set(row*width+col,total+((row-start)*columns+col-first)*split)
+    for(let col=first;col<=last;col++){bind(col,start);bind(col,end)}
+    for(let row=start+1;row<end;row++){bind(first,row);bind(last,row)}
+  }
   let count=ponds?(ponds.rows-1)*(ponds.columns-1):0
   for(let row=1;row<height;row++)for(let col=1;col<width;col++){
     if(distances[row*width+col]<limit&&!ponds?.includes(col,row))count++
   }
   const Index=(ponds?.total??total)<65536?Uint16Array:Uint32Array
-  const indices=new Index(count*6)
+  const indices=new Index(count*6+(ponds?border.size*(ponds.split-1)*3:0))
   let cursor=0
   function quad(site,stride){
     const prior=site-stride
     indices[cursor++]=prior-1;indices[cursor++]=site-1;indices[cursor++]=prior
     indices[cursor++]=prior;indices[cursor++]=site-1;indices[cursor++]=site
   }
+  function fan(first,last,corner){
+    const step=(last-first)/ponds.split
+    for(let vertex=first;vertex!==last;vertex+=step){
+      indices[cursor++]=vertex;indices[cursor++]=vertex+step;indices[cursor++]=corner
+    }
+  }
+  function joint(first,second,third){
+    if(first>=total&&second>=total)fan(first,second,third)
+    else if(second>=total&&third>=total)fan(second,third,first)
+    else if(third>=total&&first>=total)fan(third,first,second)
+    else{indices[cursor++]=first;indices[cursor++]=second;indices[cursor++]=third}
+  }
   for(let row=1;row<height;row++)for(let col=1;col<width;col++){
     const site=row*width+col
-    if(distances[site]<limit&&!ponds?.includes(col,row))quad(site,width)
+    if(distances[site]>=limit||ponds?.includes(col,row))continue
+    if(!ponds||col<ponds.first||col>ponds.last+1||row<ponds.start||row>ponds.end+1){quad(site,width);continue}
+    const northWest=border.get(site-width-1)??site-width-1,northEast=border.get(site-width)??site-width
+    const southWest=border.get(site-1)??site-1,southEast=border.get(site)??site
+    joint(northWest,southWest,northEast)
+    joint(northEast,southWest,southEast)
   }
   if(ponds)for(let row=1;row<ponds.rows;row++)for(let col=1;col<ponds.columns;col++){
     quad(total+row*ponds.columns+col,ponds.columns)
   }
-  return indices
+  return indices.subarray(0,cursor)
 }
 
-function fillWetland(grid,harbor,noise,{positions,colors,uv,mist,waterline,distances,altitude,lakeShore}){
+function fillWetland(grid,harbor,noise,{positions,colors,uv,mist,waterline,distances,altitude,lakeShore,crop}){
   const {columns,rows,west,north,pitch,sample}=grid
   const dryLake=harbor.site.summerMargin>0
   const mud=new T.Color(dryLake?0x6c553d:0x635542),grass=new T.Color(dryLake?0xb69356:0x797e49),tone=new T.Color()
@@ -1519,12 +1552,18 @@ function fillWetland(grid,harbor,noise,{positions,colors,uv,mist,waterline,dista
     const site=altitude.length+row*columns+col,east=west+col*pitch,south=north+row*pitch
     const margin=harbor.bank(east,south)+1.45*(noise(east,south,5)-.5)
     const distance=Math.sqrt(sample(distances,col,row,1,0))
-    const weight=(1-smooth(dryLake?12:5,dryLake?24:17,margin))*smooth(48,56,distance)
+    const blend=smooth(0,grid.split,Math.min(col,row,columns-1-col,rows-1-row))
+    const shoreWeight=(1-smooth(dryLake?12:5,dryLake?24:17,margin))*smooth(48,56,distance)
+    const weight=shoreWeight*blend
     const shore=harbor.site.levelAt?.(east,south)??harbor.waterHeight
     const level=shore+Math.max(-3.85,margin*(dryLake?.8/harbor.site.summerMargin:.17))
     const base=sample(altitude,col,row,1,0)
     positions[site*3]=east;positions[site*3+1]=T.MathUtils.lerp(base,level,weight);positions[site*3+2]=south
-    waterline[site]=weight*T.MathUtils.clamp(.58-margin*.09,0,1)
+    waterline[site]=T.MathUtils.lerp(sample(waterline,col,row,1,0),shoreWeight*T.MathUtils.clamp(.58-margin*.09,0,1),blend)
+    if(crop){
+      for(let channel=0;channel<3;channel++)crop[site*3+channel]=sample(crop,col,row,3,channel)
+      crop[site*3+2]*=1-weight
+    }
     if(dryLake){
       const previous=margin-harbor.site.summerMargin
       if(lakeShore)lakeShore[site]=weight*(1-smooth(.5,3,previous))
@@ -3077,6 +3116,35 @@ function hills(scene,path,settings,noise,group){
     const across=T.MathUtils.clamp((east-left)/spacing,0,width-1),down=T.MathUtils.clamp((south-top)/spacing,0,height-1)
     return gridSample(samples,across,down,width,height)
   }
+  function groundMinimum(east,south,across,along,rise=0){
+    let low=Infinity
+    function sample(fraction){
+      const ground=groundAt(east+across*fraction,south+along*fraction)
+      low=Math.min(low,ground-rise*fraction)
+    }
+    function crossings(start,delta,pitch){
+      const end=start+delta
+      for(let index=Math.floor(Math.min(start,end)/pitch)+1;index*pitch<Math.max(start,end);index++){
+        sample((index*pitch-start)/delta)
+      }
+    }
+    const fine=ponds&&Math.max(east,east+across)>=ponds.west&&Math.min(east,east+across)<=ponds.east&&
+      Math.max(south,south+along)>=ponds.north&&Math.min(south,south+along)<=ponds.south
+    const pitch=fine?ponds.pitch:spacing
+    sample(0);sample(1)
+    crossings(east-left,across,pitch)
+    crossings(south-top,along,pitch)
+    crossings(east-left+south-top,across+along,pitch)
+    return low
+  }
+  function settleRoots(matrix){
+    const axes=matrix.elements
+    const east=axes[12]-axes[0]*.5,south=axes[14]-axes[2]*.5
+    const base=axes[13]-(axes[5]+axes[1])*.5
+    const gap=Math.max(0,base-groundMinimum(east,south,axes[0],axes[2],axes[1])+.025)
+    axes[13]-=gap*.5
+    axes[5]+=gap
+  }
   const berthHeading=({AE:0.36,SG:1.46})[track.id]
   function mooring(east,south){
     const axis=harborSite.heading?harborSite.heading(east,south):berthHeading
@@ -3095,11 +3163,12 @@ function hills(scene,path,settings,noise,group){
   }
   function footing(east,south,span,length,angle){
     const cosine=Math.cos(angle),sine=Math.sin(angle)
+    const widthEast=span*cosine,widthSouth=-span*sine,depthEast=length*sine,depthSouth=length*cosine
     let low=groundAt(east,south)
-    for(let side=-2;side<=2;side++)for(let edge=-2;edge<=2;edge++){
-      if(Math.max(Math.abs(side),Math.abs(edge))<2)continue
-      const across=side*span*0.25,along=edge*length*0.25
-      low=Math.min(low,groundAt(east+across*cosine+along*sine,south+along*cosine-across*sine))
+    for(const sign of [-.5,.5]){
+      low=Math.min(low,
+        groundMinimum(east+sign*depthEast-widthEast*.5,south+sign*depthSouth-widthSouth*.5,widthEast,widthSouth),
+        groundMinimum(east+sign*widthEast-depthEast*.5,south+sign*widthSouth-depthSouth*.5,depthEast,depthSouth))
     }
     return low-1.3
   }
@@ -3437,7 +3506,7 @@ function hills(scene,path,settings,noise,group){
   }
   const lakeShore=monterey&&settings.quality>.8&&!settings.wet?new Float32Array(vertices):null
   if(ponds){
-    fillWetland(ponds,harborSite,noise,{positions,colors,uv,mist,waterline,distances,altitude,lakeShore})
+    fillWetland(ponds,harborSite,noise,{positions,colors,uv,mist,waterline,distances,altitude,lakeShore,crop})
     pondHeight=new Float32Array(ponds.columns*ponds.rows)
     for(let index=0;index<pondHeight.length;index++)pondHeight[index]=positions[(total+index)*3+1]
     pondWater=waterline.subarray(total)
@@ -3609,7 +3678,7 @@ function hills(scene,path,settings,noise,group){
   const clearance=(east,south)=>groundAt(east,south,distances)
   if(monterey)harborSite.site.onRoad=(east,south)=>speedwayDistance(east,south,true)<5.5
   if(estate)oilPalms(estate,groundAt,clearance,shadeGrove,group,settings,harborSite.bank,scene)
-  return {...resources,groves,plots,forest,berths,marina:harborSite?.marina,docks:harborSite?.docks,lakeside:!!surface,shoreline,groundAt,waterAt,clearance,coastMask,footing,shadeGrove,site:harborSite?.site,group,castle,camps}
+  return {...resources,groves,plots,forest,berths,marina:harborSite?.marina,docks:harborSite?.docks,lakeside:!!surface,shoreline,groundAt,groundMinimum,settleRoots,waterAt,clearance,coastMask,footing,shadeGrove,site:harborSite?.site,group,castle,camps}
 }
 
 function stoneFields(stones,groundAt,group,gravel){
@@ -3777,6 +3846,28 @@ function streamBed(scene,land,settings){
       if(connect&&index)batch.indices.push(current-count-1,current-1,current,current-count-1,current,current-count)
     }
   }
+  const pending=[]
+  function bedrock(batch,side,shift,travel){
+    pending.push({batch,side,shift,travel,pose:matrix.matrix.clone(),paint:tone.clone()})
+  }
+  function settleRocks(row,connected){
+    const count=row.length,first=banks.points.length/3-count
+    if(connected)for(const {batch,side,shift,travel,pose,paint} of pending){
+      const target=row[side<0?4:5][0]+side*shift
+      let column=0
+      while(column<count-2&&target>row[column+1][0])column++
+      const lateral=(target-row[column][0])/(row[column+1][0]-row[column][0])
+      const corner=(first+column)*3,previous=corner-count*3
+      const lower=Math.min(lateral,travel),upper=Math.max(lateral,travel)
+      const middle=travel>lateral?corner:previous+3
+      for(let axis=0;axis<3;axis++){
+        pose.elements[12+axis]=banks.points[previous+axis]*(1-upper)+banks.points[middle+axis]*(upper-lower)+banks.points[corner+3+axis]*lower
+      }
+      pose.elements[13]-=pose.elements[5]*.18
+      batch.push([pose,paint])
+    }
+    pending.length=0
+  }
   const portals=[]
   const stations=new Set()
   for(let distance=start;distance<end;distance+=settings.quality>.8?2:4)stations.add(distance)
@@ -3792,37 +3883,63 @@ function streamBed(scene,land,settings){
       }
     }
   }
-  let adjacent=false
-  for(const distance of [...stations].sort((first,second)=>first-second)){
+  function joinGround(first,second){
+    const points=banks.points
+    const east=points[first],south=points[first+2],height=points[first+1]
+    const low=land.groundMinimum(east,south,points[second]-east,points[second+2]-south,points[second+1]-height)
+    const gap=Math.max(0,height-low+.08)
+    points[first+1]-=gap;points[second+1]-=gap
+  }
+  function bankRow(distance,row,connect,light,bury=false){
+    strip(banks,distance,row,connect,light)
+    const stride=row.length*3,last=banks.points.length-3,first=banks.points.length-stride
+    if(connect){
+      joinGround(first-stride,first)
+      joinGround(last-stride,last)
+    }
+    if(bury)for(let index=first;index<last;index+=3)joinGround(index,index+3)
+  }
+  function taper(distance,row,connect,light){
+    const next=distance+(connect?1.5:-1.5)
+    const edge=row.map(([offset])=>{
+      const [east,south]=sample(next,offset)
+      return [offset,land.groundAt(east,south)-.18,moss]
+    })
+    bankRow(next,edge,connect,light,true)
+  }
+  const sections=[...stations].sort((first,second)=>first-second).map(distance=>{
     const [east,south]=sample(distance,0)
     const clearance=Math.sqrt(land.clearance(east,south)),surface=level(distance)
     const portal=portals.find(mouth=>mouth.side*distance>0)
     const exit=portal?(distance-portal.station)*portal.side:Infinity
-    if(exit< -4||clearance<53||land.groundAt(east,south)>surface+.7){adjacent=false;continue}
+    if(exit< -4||clearance<53||land.groundAt(east,south)>surface+.7)return
+    return {distance,clearance,surface,portal,exit}
+  })
+  for(const [index,section] of sections.entries()){
+    if(!section||(!sections[index-1]&&!sections[index+1]))continue
+    const {distance,clearance,surface,portal,exit}=section
+    const adjacent=!!sections[index-1],opening=!adjacent&&exit!==-4,closing=!sections[index+1]&&exit!==-4
     const inlet=Math.min(1,smooth(53,83,clearance),smooth(start,start+23,distance),1-smooth(end-24,end,distance))
     const span=T.MathUtils.lerp(2.19,width(distance)*inlet+.1,smooth(1,15,exit))
     const light=.11+.89*smooth(-3.8,4.7,exit)
     const bankside=[],edges=[]
     const shallows=[]
     for(const side of [-1,1]){
-      const edge=riverDetail?span+smooth(0,4,exit)*(.14*Math.cos(distance*1.64+side)+.062*Math.sin(distance*4.3+side*2)):span
+      const edge=riverDetail?Math.max(.09,span+smooth(0,4,exit)*(.14*Math.cos(distance*1.64+side)+.062*Math.sin(distance*4.3+side*2))):span
       edges.push(edge+.3)
       const lip=edge+1.2+.55*Math.sin(distance*.32+side)
       const [landEast,landSouth]=sample(distance,18*side)
       const ground=land.groundAt(landEast,landSouth)
-      const shore=[[edge*side,surface-.18,weathered],[(edge+.36)*side,surface+.13,gravel],
+      const shore=[[edge*side,surface+(opening||closing?.09:-.18),weathered],[(edge+.36)*side,surface+.13,gravel],
         [lip*side,surface+.4+.09*Math.cos(distance+side),gravel],[side*Math.max(9,lip+2.4),surface+.93,moss],[side*18,ground-.67,moss]]
       bankside.push(...(side<0?shore.reverse():shore))
       if(riverDetail&&exit>0&&exit<=22)for(let index=0;index<6;index++){
-        const shift=.055+pebble()*.69,station=distance+pebble()*.33
-        const [east,south]=sample(station,(edge+shift)*side),size=.056+pebble()**2*.19
-        const rise=shift<.36?shift*.86-.18:.13+(shift-.36)*.27/(lip-edge-.36)
-        matrix.position.set(east,level(station)+rise-.021,south)
+        const shift=.055+pebble()*.69,travel=pebble(),size=.056+pebble()**2*.19
         matrix.rotation.set(pebble()*.29,Math.PI*pebble(),pebble()*.39-.21)
         matrix.scale.set(size,size*(.27+pebble()*.33),size*.72)
         matrix.updateMatrix()
         tone.setHex(index%2?0x545450:0x89837a).lerp(oxide,pebble()*.55).multiplyScalar(light)
-        riverGravel.push([matrix.matrix.clone(),tone.clone()])
+        bedrock(riverGravel,side,shift,travel)
       }
       const outcrop=settings.quality>.8&&inlet>.61&&exit>5&&random()<(riverDetail&&exit<=22?.16:.56)
       const churn=portal?.side===1?smooth(0,3,exit)*(1-smooth(4,14,exit)):0
@@ -3830,29 +3947,29 @@ function streamBed(scene,land,settings){
       if(outcrop){
         const count=2+Math.floor(random()*4)
         for(let index=0;index<count;index++){
-          const station=distance+random()*1.83,offset=random()*.91-.14
-          const [stoneEast,stoneSouth]=sample(station,(width(station)*inlet+.1+offset)*side)
+          const travel=random(),offset=random()*.91-.14
           const size=.14+random()**2*.73
-          matrix.position.set(stoneEast,level(station)+offset*.38-.055,stoneSouth)
           matrix.scale.set(size*(1+random()*.47),size*((rouge?.24:.41)+random()*.39),size*.84)
           matrix.rotation.set(.19*random(),Math.PI*random(),random()*.38-.19)
           matrix.updateMatrix()
           tone.copy(gravel).lerp(weathered,random()).multiplyScalar(.59+.52*smooth(0,.65,offset))
           if(rouge&&index%2===0)tone.setHex(index===0?0x565555:0x807d78).lerp(oxide,.21*(1-smooth(.08,.6,offset)))
-          stones.push([matrix.matrix.clone(),tone.clone()])
+          bedrock(stones,side,offset,travel)
         }
       }
     }
-    strip(banks,distance,bankside,adjacent,light)
+    if(opening)taper(distance,bankside,false,light)
+    bankRow(distance,bankside,adjacent||opening,light)
+    settleRocks(bankside,adjacent)
+    if(closing)taper(distance,bankside,true,light)
     strip(water,distance,[[-edges[0],surface,shallow],[0,surface+.017,deep],[edges[1],surface,shallow]],adjacent,light)
     shoals.push(shallows[0],0,shallows[1])
-    adjacent=true
   }
   if(!water.indices.length)return
   let rocks
   if(stones.length||riverGravel.length){
     rocks=new T.InstancedMesh(new T.DodecahedronGeometry(),new T.MeshStandardMaterial({roughness:.67}),stones.length+riverGravel.length)
-    if(rouge)rocks.name='eau-rouge-rocks'
+    rocks.name=rouge?'eau-rouge-rocks':'lambro-rocks'
     stones.concat(riverGravel).forEach(([transform,tint],index)=>{rocks.setMatrixAt(index,transform);rocks.setColorAt(index,tint)})
     land.group(apex.x,apex.z).add(rocks)
   }
@@ -3862,8 +3979,12 @@ function streamBed(scene,land,settings){
     const material=batch===water?new T.MeshStandardMaterial({vertexColors:true,roughness:riverDetail?.19:.31,metalness:.15,side:T.DoubleSide,bumpMap:ripples(),bumpScale:riverDetail?.087:.041}):
       new T.MeshLambertMaterial({vertexColors:true,map:soilMap(false),side:T.DoubleSide})
     const surface=new T.Mesh(mesh,material)
-    if(rouge)surface.name=batch===water?'eau-rouge-stream':'eau-rouge-bank'
+    surface.name=(rouge?'eau-rouge':'lambro')+(batch===water?'-stream':'-bank')
     land.group(apex.x,apex.z).add(surface)
+    if(batch===banks){
+      mesh.computeBoundingBox()
+      land.group.include(apex.x,apex.z,mesh.boundingBox)
+    }
     if(batch===water){
       mesh.setAttribute('surf',new T.Float32BufferAttribute(shoals,1))
       const flow=settings.quality>.8?crossRipples(material,null,true,settings.wet):null
@@ -4008,6 +4129,8 @@ function cuttings(path,land,settings){
   if(track.city||track.oval)return
   const wall=track.width+5.52,sections=new Map(),joins=[]
   const length=points.length*step,repeat=length/Math.round(length/12)
+  const frequency=rate=>Math.round(length*rate/tau)*tau/length
+  const drainage=frequency(.061),patch=frequency(.135),flecks=frequency(.719)
   const tones=(track.id==='US9'?[0xc9a466,0xb29557,0x826344,0xb19a69,0xc4a568]:track.desert?[0xe8c794,0xc8ac8d,0xb59b7a,0xd0b087,0xd9b580]:[0x809362,0x617247,0x594f39,0x768056,0x788953]).map(value=>new T.Color(value))
   const wetness=settings.wet?.74:1
   function contour(point,side,station){
@@ -4021,7 +4144,7 @@ function cuttings(path,land,settings){
     if(land.clearance(east,south)<35**2||land.clearance(toeEast,toeSouth)<34**2||land.waterAt(toeEast,toeSouth)>.08)return
     const low=land.groundAt(toeEast,toeSouth)
     if(low>high+2.7||low<high-12)return
-    const width=1.45+.34*Math.sin(station*.061+side)
+    const width=1.45+.34*Math.sin(station*drainage+side)
     const lip=high-.14,ditch=Math.min(high-.39,T.MathUtils.lerp(high,low,.29))
     const rise=T.MathUtils.lerp(high,low,.53)-.14
     const shape=[[0,high],[.72,lip],[width,ditch],[3.94,rise],[9,low-.42]]
@@ -4030,7 +4153,7 @@ function cuttings(path,land,settings){
   function append(section,sample,side,station){
     const {positions,colors,uv}=section,start=positions.length/3
     const {east,south,across,along,shape}=sample
-    const variation=1+.084*Math.sin(sample.station*.135+side)+.038*Math.sin(sample.station*.719)
+    const variation=1+.084*Math.sin(sample.station*patch+side)+.038*Math.sin(sample.station*flecks)
     shape.forEach(([offset,height],strip)=>{
       positions.push(east+across*offset,height,south+along*offset)
       uv.push(offset/12,station/repeat)
@@ -4345,10 +4468,14 @@ function monacoReflection(shader,{docks,club,liner}){
       float coverage=(clubHit?1.:smoothstep(0.,26.,min(margin.x,margin.y)))*(1.-smoothstep(78.,157.,dockDistance));
       outgoingLight=mix(outgoingLight,dockColor,dockOpacity*coverage);
       float crest=sin(dot(bayWorld.xz,vec2(1.11,1.42))+crossHeight*192.);
-      float waterGap=sqrt(dockSquared)+dockInterior+.23*crest;
+      float edgeGap=sqrt(dockSquared)+dockInterior;
+      float waterGap=edgeGap+.23*crest;
       outgoingLight*=.47+.53*smoothstep(.23,5.9,waterGap);
       float dockSheen=1.-smoothstep(.03,.32,abs(waterGap-.5));
-      outgoingLight+=vec3(.031,.044,.043)*dockSheen*(1.-smoothstep(55.,132.,length(bayWorld-cameraPosition)));
+      float nearDock=1.-smoothstep(55.,132.,length(bayWorld-cameraPosition));
+      float undercut=1.-smoothstep(.04,.54,edgeGap+.056*crest);
+      outgoingLight*=1.-.32*undercut*nearDock;
+      outgoingLight+=vec3(.031,.044,.043)*dockSheen*nearDock;
     }`
 }
 
@@ -4775,12 +4902,14 @@ function olympicReflection(shader,{profile,stadium,arena}){
 }
 
 function flyerReflection(shader,landmark,wet){
+  shader.uniforms.bayPower={value:bayPower(wet)}
   shader.uniforms.helixNodes={value:landmark.helix}
   shader.uniforms.helixPiers={value:new T.Vector4(...helixPierRatios)}
   shader.uniforms.helixSun={value:landmark.slope}
   shader.uniforms.flyerBridge={value:landmark.bridge}
   shader.uniforms.flyerWheel={value:landmark.wheel}
   shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+    ${bayIllumination}
     uniform vec3 helixNodes[11];
     uniform vec4 helixPiers;
     uniform vec2 helixSun;
@@ -4899,6 +5028,10 @@ function shoreReflection(shader,district,landmark,terrainField,wet){
       float domeHeight=bayWorld.y+bayRay.y*(approach-sqrt(max(0.,radiusGap)));
       float domeMask=smoothstep(-12.,18.,radiusGap)*smoothstep(0.,2.,approach)*smoothstep(-1.,.2,domeHeight);
       vec3 domeColor=mix(vec3(.035,.11,.157),vec3(.42,.61,.74),smoothstep(.1,17.,domeHeight));
+      if(domeMask>.001&&approach<298.){
+        float haze=1.-smoothstep(84.,298.,approach);
+        domeColor+=domeLight(domeHeight,.006*approach)*haze;
+      }
       outgoingLight=mix(outgoingLight,domeColor,.43*domeMask);
       float toPrism=dot(prismDelta,bayRay.xz)/max(.001,dot(bayRay.xz,bayRay.xz));
       float prismSide=length(prismDelta-bayRay.xz*toPrism);
@@ -4906,6 +5039,11 @@ function shoreReflection(shader,district,landmark,terrainField,wet){
       float wall=(1.-smoothstep(13.8,16.7,prismSide))*smoothstep(0.,3.,toPrism);
       float roof=1.-smoothstep(20.,24.,prismHeight+.52*prismSide);
       vec3 glazing=mix(vec3(.062,.13,.18),vec3(.28,.43,.54),smoothstep(12.,16.,prismHeight));
+      if(wall*roof>.001&&toPrism<298.){
+        float haze=1.-smoothstep(84.,298.,toPrism);
+        float front=prismHeight-bayRay.y*sqrt(max(0.,225.-prismSide*prismSide))/max(.08,length(bayRay.xz));
+        glazing+=prismLight(front,.011*toPrism)*haze*smoothstep(-.3,.12,front);
+      }
       outgoingLight=mix(outgoingLight,glazing,.38*wall*roof);
       if(bayWorld.x> -528.&&bayWorld.x< -49.){
         vec3 steel=vec3(0.);
@@ -4986,6 +5124,7 @@ function shoreReflection(shader,district,landmark,terrainField,wet){
           float coverage=max(max(deck,pillar),max(coil,canopy));
           if(coverage<.015)continue;
           steel=mix(vec3(.045,.076,.089),vec3(.42,.47,.49),max(coil,.62*canopy));
+          steel+=helixLight(phase)*coil*.91;
           helixTravel=reach;helixBlocking=coverage;
         }
         outgoingLight*=1.-shade*${wet?'.23':'.44'};
@@ -5437,13 +5576,13 @@ function canopyMap(pines){
   })
   canopyMaps.set(pines,map);return map
 }
-function crownBreeze(scene,material,settings,mixed,grounded){
+function crownBreeze(scene,material,settings,mixed){
   const update=scene.userData.update,time={value:0}
   const breeze={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(settings.wet?.036:.019)}
   const moving=settings.quality>.8
   const sun=(scene.userData.sunOffset?.clone()??new T.Vector3(75,51,-31)).normalize()
   if(moving)scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
-  material.customProgramCacheKey=()=>`grove-wind-${moving}-${mixed}-${grounded}`
+  material.customProgramCacheKey=()=>`grove-wind-${moving}-${mixed}`
   material.onBeforeCompile=shader=>{
     if(mixed){
       shader.uniforms.forestSlope={value:new T.Vector2(sun.x,sun.z)}
@@ -5484,7 +5623,7 @@ function crownBreeze(scene,material,settings,mixed,grounded){
       float crownArch=(1.-lateral*lateral)*(.64+.36*uv.y);
       float tipOffset=sin(uv.x*7.89+groveSeed*24.)*.084+sin(uv.x*3.49-groveSeed*8.3)*.063;
       grovePoint.y+=tipOffset*uv.y*instanceMatrix[1].y;
-      grovePoint.xyz+=groveFront*crownArch*instanceMatrix[1].y*(groveSeed-.5)*.41${grounded?'*min(1.,uv.y*2.)':''};
+      grovePoint.xyz+=groveFront*crownArch*instanceMatrix[1].y*(groveSeed-.5)*.41*min(1.,uv.y*2.);
       float towards=dot(groveFront,viewToTree)>0.?-1.:1.;
       vec3 crownNormal=normalize(groveSide*lateral+groveFront*crownArch*towards+vec3(0.,uv.y-.36,0.));
       float direct=max(0.,dot(crownNormal,crownSun.xyz));
@@ -5529,6 +5668,7 @@ function watkinsUnderstory(scene,land,settings,noise){
         frame.rotation.set(0,rotation,0);frame.scale.set(span,height,1)
         frame.position.set(across,Math.min(level,(left+right)*.5)+height*.38,along);frame.updateMatrix()
         frame.matrix.elements[1]=right-left
+        land.settleRoots(frame.matrix)
         sections.get(region).append(frame.matrix,tone)
       }
     }
@@ -5579,6 +5719,7 @@ function corkscrewGrass(scene,land,settings,noise){
       frame.rotation.set(0,angle,0);frame.scale.set(span,height,1)
       frame.position.set(across,(left+right)*.5+height*.32,along);frame.updateMatrix()
       frame.matrix.elements[1]=right-left
+      land.settleRoots(frame.matrix)
       batch.append(frame.matrix,tone)
     }
   }
@@ -5712,19 +5853,6 @@ function coastOaks(scene,settings,group,land){
   return {grow,draw}
 }
 
-function settleCanopy(matrix,groundAt){
-  const axes=matrix.elements,bottom=axes[13]-axes[5]*.5
-  const segments=Math.max(2,Math.ceil(Math.hypot(axes[0],axes[2])/4))
-  let gap=0
-  for(let index=0;index<=segments;index++){
-    const fraction=index/segments-.5
-    const east=axes[12]+axes[0]*fraction,south=axes[14]+axes[2]*fraction
-    gap=Math.max(gap,bottom+axes[1]*fraction-groundAt(east,south)+.025)
-  }
-  axes[13]-=gap*.5
-  axes[5]+=gap
-}
-
 function woodland(scene,group,land,settings,track){
   const {groves,forest,plots,groundAt,waterAt,lakeside,footprints,shadeGrove,castle,clearance}=land
   if(!groves.length)return
@@ -5772,13 +5900,13 @@ function woodland(scene,group,land,settings,track){
   const segments=settings.quality>.8?2:1
   const geometry=!temperate&&segments===2?(land.leafShape??=new T.PlaneGeometry(1,1,2,2)):new T.PlaneGeometry(1,1,temperate?segments*2:segments,segments)
   const material=new T.MeshBasicMaterial({map:canopyMap(pines),alphaTest:0.41,side:T.DoubleSide})
-  const grounded=track.id==='US9'||track.id==='US5'
-  crownBreeze(scene,material,settings,typeof pines==='number',grounded||!!park)
-  if(grounded&&!settings.wet)foothillHaze(material)
+  const foothills=track.id==='US9'||track.id==='US5'
+  crownBreeze(scene,material,settings,typeof pines==='number')
+  if(foothills&&!settings.wet)foothillHaze(material)
   const picker=generator(16482+track.index*61),slots=Math.min(groves.length,settings.quality>.8?4700:2100)
   const oaks=track.id==='US9'&&settings.quality>.8?coastOaks(scene,settings,group,land):null
   const sections=new Map(),transform=new T.Object3D()
-  if(grounded&&!settings.wet&&settings.quality>.8){
+  if(foothills&&!settings.wet&&settings.quality>.8){
     const mapped=landUse(track,'rows'),random=generator(412635+track.index*87),watkins=track.id==='US5'
     const [west,north,east,south]=watkins?[-649,-1001,1418,2030]:[-1493,-1186,920,1162]
     const patch=field(9847+track.index*39)
@@ -5798,7 +5926,7 @@ function woodland(scene,group,land,settings,track){
       transform.scale.set(span,height,1)
       transform.position.set(center,Math.min(level,(from+to)/2)+height*.34,depth)
       transform.rotation.y=heading;transform.updateMatrix();transform.matrix.elements[1]=rise
-      settleCanopy(transform.matrix,groundAt)
+      land.settleRoots(transform.matrix)
       const region=group(center,depth),color=tint(...tones,random())
       if(!sections.has(region))sections.set(region,new TerrainBatch())
       sections.get(region).append(transform.matrix,color)
@@ -5844,7 +5972,7 @@ function woodland(scene,group,land,settings,track){
       transform.position.set(east,Math.max(center,level-panelHeight*0.17)+panelHeight*0.37,south)
       transform.rotation.y=rotation;transform.updateMatrix()
       transform.matrix.elements[1]=rise
-      if(grounded||park)settleCanopy(transform.matrix,groundAt)
+      land.settleRoots(transform.matrix)
       sections.get(region).append(transform.matrix,color)
     }
   }

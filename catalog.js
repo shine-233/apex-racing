@@ -202,6 +202,11 @@ export function route(track){
       for(let index=Math.round(begin/step);index<Math.round(end/step);index++)get(index)[field]|=mask
     }
   }
+  if(track.id==='NL'){
+    const [tarzan,,hugenholtz,,slotemaker,,,masters,ninth,,hans,,,arie]=track.landmarks
+    markSections('apronMask',1,[[tarzan.entry-58,tarzan.exit+20],[masters.exit-28,ninth.entry+12],[hans.entry-18,hans.distance+12],[arie.entry,arie.exit]])
+    markSections('apronMask',2,[[hugenholtz.entry-22,hugenholtz.exit+18],[slotemaker.distance+12,slotemaker.distance+60]])
+  }
   if(track.id==='US5'||track.id==='US9'){
     for(const point of points){
       point.kerbMask=0

@@ -1597,6 +1597,10 @@ function rallyLaunch(id,frequency,wet,gravel){
     contactPatch(sim,dt,surface,powertrain(sim,dt,1,false),0,0,0)
     if(sim.gear===1){
       const clutch=sim.setup.torque?0.528:0.433
+      if(id===41&&gravel&&frame>frequency*1.7){
+        const rearDelta=Math.abs(sim.wheels[2].overspeed-sim.wheels[3].overspeed)
+        assert(rearDelta<0.1,`Impreza rear wheel oscillation ${frequency} Hz ${wet?'wet':'dry'} ${rearDelta} m/s`)
+      }
       const roadRev=sim.speed*3.6/(sim.setup.gears[0]*sim.car.limit)
       peakSpin=Math.max(peakSpin,(sim.rev-Math.max(clutch,roadRev))*sim.car.rpm)
       assert(sim.rev<=1)
@@ -1652,7 +1656,7 @@ for(const id of [40,41,42,43]){
   assert(Math.max(...speeds)-Math.min(...speeds)<0.25)
   for(const condition of ['dry','wet']){
     const spins=trials.map(trial=>trial[condition].peakSpin)
-    assert(Math.max(...spins)-Math.min(...spins)<40)
+    assert(Math.max(...spins)-Math.min(...spins)<(id===41?10:40),`${cars[id].name} ${condition} spin ${spins.join('/')} rpm`)
   }
   console.log(`${cars[id].name} | rear spin front share ${(launch*100).toFixed(1)}% | gravel grip scale ${slow.toFixed(3)} to ${fast.toFixed(3)} | 2 s gravel launch ${speeds.map(speed=>speed.toFixed(2)).join('/')} km/h | dry/wet spin ${Math.round(trials[1].dry.peakSpin)}/${Math.round(trials[1].wet.peakSpin)} rpm`)
 }

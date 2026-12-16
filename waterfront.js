@@ -3,7 +3,7 @@ import {texture} from './models.js'
 import {generator,spectators} from './materials.js'
 import {rainfallWind} from './weather-cover.js'
 import {roadHeight} from './surface.js'
-import {harborFlow,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,flyerEnd,marinaWall,marinaBay,yasStart,yasEnd,yasWall,yasBasin} from './harbor-wave.js'
+import {harborFlow,quayWave,quayStart,quayEnd,quaySpan,marinaStart,marinaEnd,flyerEnd,marinaWall,marinaBay,yasStart,yasEnd,yasWall,yasBasin} from './harbor-wave.js'
 
 const smooth=(start,end,value)=>T.MathUtils.smoothstep(value,start,end)
 export function siteSeed(east,south,zone=0){
@@ -1644,7 +1644,7 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
       varying vec2 washProfile;
       varying float washFade;
       uniform float washReach;`).replace('#include <begin_vertex>',`#include <begin_vertex>
-      washSite=position.xz;
+      washSite=transformed.xz;
       washProfile=uv;
       vec3 separation=position-cameraPosition;
       float extent=washReach*(.71+.29*uv.y);
@@ -1664,21 +1664,26 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
       float width=max(.032,.66*fwidth(band));
       float foamLine=.19+.15*swell+.088*surge+.031*glint;
       float lace=1.-smoothstep(.02,.083+width,abs(band-foamLine));
-      float shade=1.-smoothstep(0.,.72,band);
+      float shade=1.-smoothstep(.036,.78,band+.046*surge-.055*swell);
+      float edge=1.-smoothstep(.023,.185+width,band);
       float flecks=smoothstep(.24,.92,swell+.22*glint+.19*surge);
       float froth=lace*flecks*(1.-smoothstep(.12,.65,width));
       diffuseColor.rgb=mix(vec3(.012,.055,.064),vec3(.57,.76,.71),froth);
-      diffuseColor.a=washFade*washProfile.y*(.24*shade+.41*froth)*(1.-smoothstep(.64,1.,band));`)
+      diffuseColor.a=washFade*washProfile.y*(.26*shade+.24*edge+.41*froth)*(1.-smoothstep(.64,1.,band));`)
     shorelineClip(shader,land.coastMask,'washSite')
   }
-  function strip(points,intensity,loop=false){
+  function strip(points,intensity,loop=false,boat=0){
     const [east,south]=points[0],zone=land.group(east,south)
-    if(!batches.has(zone))batches.set(zone,{positions:[],uv:[],indices:[]})
-    const {positions,uv,indices}=batches.get(zone),first=positions.length/3
-    for(const [east,south,across,along] of points){
+    if(!batches.has(zone))batches.set(zone,{positions:[],uv:[],indices:[],slides:[]})
+    const {positions,uv,indices,slides}=batches.get(zone),first=positions.length/3
+    for(const [east,south,across,along,slopeEast=0,slopeSouth=0] of points){
       const site=positions.length/3
       positions.push(east,level,south,east+across,level,south+along)
       uv.push(0,intensity,255,intensity)
+      if(boat){
+        while(slides.length<site*3)slides.push(0)
+        slides.push(boat,slopeEast,slopeSouth,boat,slopeEast,slopeSouth)
+      }
       if(site!==first)indices.push(site-2,site-1,site,site,site-1,site+1)
     }
     const last=positions.length/3-2
@@ -1695,11 +1700,13 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
     }
     strip(points,slips?184:255,true)
   }
-  function vessel(positions,base,sections,scale){
+  function vessel(positions,base,sections,scale,boat){
     const rim=[]
     function intersection(low,high){
       const ratio=(level-positions[low+1])/(positions[high+1]-positions[low+1])
-      rim.push([T.MathUtils.lerp(positions[low],positions[high],ratio),T.MathUtils.lerp(positions[low+2],positions[high+2],ratio)])
+      const depth=positions[high+1]-positions[low+1]
+      rim.push([T.MathUtils.lerp(positions[low],positions[high],ratio),T.MathUtils.lerp(positions[low+2],positions[high+2],ratio),
+        (positions[low]-positions[high])/depth,(positions[low+2]-positions[high+2])/depth])
     }
     for(let station=0;station<sections;station++){
       const low=base+station*6,next=base+(station+1)%sections*6
@@ -1711,19 +1718,40 @@ function harborContact(scene,land,settings,name='hercules-water-contact'){
       const before=rim.at(station-1),after=rim[(station+1)%rim.length]
       const across=after[1]-before[1],along=before[0]-after[0]
       const width=reach/Math.hypot(across,along)
-      rim[station].push(across*width,along*width)
+      rim[station].splice(2,0,across*width,along*width)
     }
-    strip(rim,143,true)
+    strip(rim,143,true,boat)
   }
   function draw(){
-    for(const [zone,{positions,uv,indices}] of batches){
+    let floating
+    for(const [zone,{positions,uv,indices,slides}] of batches){
       const shape=new T.BufferGeometry()
       shape.setAttribute('position',new T.Float32BufferAttribute(positions,3))
       shape.setAttribute('uv',new T.BufferAttribute(new Uint8Array(uv),2,true))
       shape.setIndex(indices)
       shape.computeBoundingSphere()
       const {center,radius}=shape.boundingSphere
-      const mesh=new T.Mesh(shape,material)
+      if(slides.length){
+        const data=new Float32Array(positions.length)
+        data.set(slides)
+        shape.setAttribute('hullSlide',new T.BufferAttribute(data,3))
+        if(!floating){
+          floating=material.clone()
+          floating.customProgramCacheKey=()=>`water-contact-floating-${timer.boatRise.value.length}`
+          floating.onBeforeCompile=shader=>{
+            material.onBeforeCompile(shader)
+            shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+              attribute vec3 hullSlide;
+              ${vesselMotion(shader,timer.boatRise)}`).replace('#include <begin_vertex>',`#include <begin_vertex>
+              int vessel=int(hullSlide.x);
+              vec3 edge=vec3(-hullSlide.y,1.,-hullSlide.z);
+              vec3 offset=vesselShift(position,vessel);
+              vec3 rotated=edge+tiltShift(edge,boatTilt[vessel].zw);
+              transformed.xz+=offset.xz-rotated.xz*(offset.y/rotated.y);`)
+          }
+        }
+      }
+      const mesh=new T.Mesh(shape,slides.length?floating:material)
       mesh.name=name;mesh.renderOrder=-1
       mesh.onBeforeRender=(_renderer,_scene,camera)=>{
         const view=camera.matrixWorld.elements
@@ -2432,7 +2460,7 @@ export const harborSignal=`
 
 function hercules(scene,block,level,random,settings,docks,contact){
   const berths=[],revetment=[],stone=generator(63567),matrix=new T.Object3D()
-  const positions=[],colors=[],indices=[],signals=[]
+  const positions=[],colors=[],indices=[],signals=[],services=[]
   const redCenter=new T.Vector3(),greenCenter=new T.Vector3()
   function beacon(east,south,angle,light){
     const steps=settings.quality>=2?24:12,shade=new T.Color()
@@ -2487,8 +2515,7 @@ function hercules(scene,block,level,random,settings,docks,contact){
       block(endEast,level+1.35,endSouth,4.41,0.31,0.22,0x303b40,angle)
       if(settings.quality>0.8)for(let station=13+access;station<length-1;station+=28){
         const [across,depth]=edge(station,0)
-        block(across,level+2.32,depth,0.61,1.12,0.41,0xe0dfd4,angle)
-        block(across,level+2.81,depth,0.65,0.19,0.46,0x176480,angle)
+        services.push([across,level+1.76,depth,angle+Math.PI/2])
       }
       if(settings.quality>.8&&access>6)for(const side of [-1,1]){
         const sections=Math.ceil((access-4)/4.2),span=(access-4)/sections
@@ -2534,6 +2561,7 @@ function hercules(scene,block,level,random,settings,docks,contact){
     }
   }
   for(const dock of docks)pier(dock)
+  if(services.length)shorePower(scene,'hercules-shore-power',services,settings,quayLighting(settings))
   if(revetment.length){
     const rocks=new T.InstancedMesh(new T.DodecahedronGeometry(1),tidalStone(scene,level,settings.wet?1.16:.86,contact?.timer),revetment.length)
     rocks.name='hercules-breakwater-stone'
@@ -2580,6 +2608,95 @@ function hercules(scene,block,level,random,settings,docks,contact){
   return berths
 }
 
+function vesselMotion(shader,rise){
+  shader.uniforms.boatRise=rise
+  shader.uniforms.boatTilt=rise.tilt
+  shader.uniforms.boatLevel=rise.level
+  return `
+    uniform float boatRise[${rise.value.length}];
+    uniform vec4 boatTilt[${rise.value.length}];
+    uniform float boatLevel;
+    vec3 tiltShift(vec3 delta,vec2 slope){
+      float cosine=sqrt(1.-dot(slope,slope));
+      float lift=dot(slope,delta.xz);
+      vec2 slide=-slope*(delta.y+lift/(1.+cosine));
+      return vec3(slide.x,lift+(cosine-1.)*delta.y,slide.y);
+    }
+    vec3 vesselShift(vec3 point,int vessel){
+      vec4 attitude=boatTilt[vessel];
+      vec3 pivot=vec3(attitude.x,boatLevel,attitude.y);
+      return tiltShift(point-pivot,attitude.zw)+vec3(0.,boatRise[vessel],0.);
+    }`
+}
+
+function floatMaterial(material,rise,mode='mesh',vessel=0){
+  const compile=material.onBeforeCompile,key=material.customProgramCacheKey()
+  const matrix=mode==='instance'?'instanceMatrix':mode==='flag'?'modelMatrix':null
+  const selector=mode==='flag'?'ensignVessel':'int(vesselId)'
+  material.customProgramCacheKey=()=>`${key}-float-${mode}-${rise.value.length}`
+  material.onBeforeCompile=shader=>{
+    compile.call(material,shader)
+    if(mode==='flag')shader.uniforms.ensignVessel={value:vessel}
+    shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+      ${vesselMotion(shader,rise)}
+      ${mode==='flag'?'uniform int ensignVessel;':'attribute float vesselId;'}
+      ${mode==='rig'?'attribute float lineWeight;\n      attribute float tetherCurve;\n      attribute vec3 tetherAxis;':''}`).replace('#include <defaultnormal_vertex>',`#include <defaultnormal_vertex>
+      vec3 worldNormal=transpose(mat3(viewMatrix))*transformedNormal;
+      transformedNormal+=mat3(viewMatrix)*tiltShift(worldNormal,boatTilt[${selector}].zw);`)
+      .replace('#include <begin_vertex>',`#include <begin_vertex>
+      ${matrix?`mat3 basis=mat3(${matrix});
+      vec3 movement=vesselShift(basis*transformed+${matrix}[3].xyz,${selector});
+      transformed+=(movement*basis)/vec3(dot(basis[0],basis[0]),dot(basis[1],basis[1]),dot(basis[2],basis[2]));`
+      :mode==='rig'?`vec3 cableMove=vesselShift(transformed,${selector})*lineWeight;
+      transformed+=cableMove;
+      float axialMotion=dot(cableMove,tetherAxis);
+      float tension=clamp(-4.2*axialMotion,-.11,.11);
+      transformed.y+=tetherCurve*tension;`
+      :`transformed+=vesselShift(transformed,${selector});`}`)
+  }
+}
+
+function vesselWaves(scene,shadows,rise,wet){
+  const tilt=rise.tilt.value
+  const samples=shadows.map(([east,,south,angle,scale,,,beamFactor],index)=>{
+    const cos=Math.cos(angle),sin=Math.sin(angle),beam=3.7*beamFactor*scale
+    const bow=14.8*scale,stern=12.9*scale
+    tilt[4*index+4]=east;tilt[4*index+5]=south
+    const length=bow+stern
+    const tau=T.MathUtils.clamp(.46+length*.018,.58,1.12)
+    const step=tau*.23,weights=[]
+    let total=0
+    for(let sample=1;sample<=5;sample++){
+      const lag=sample*step,weight=lag*Math.exp(-lag/tau)
+      weights.push([lag,weight]);total+=weight
+    }
+    for(const weight of weights)weight[1]/=total
+    return {east,south,cos,sin,beam,bow,stern,gain:(wet?1.16:.86)/(scale*.46+.59),floor:.072-.229*scale,weights}
+  })
+  const update=scene.userData.update
+  scene.userData.update=sim=>{
+    update?.(sim)
+    const time=sim.clock??0
+    for(let index=0;index<samples.length;index++){
+      const {east,south,cos,sin,beam,bow,stern,gain,floor,weights}=samples[index]
+      let waveHeight=0,across=0,along=0
+      for(const [lag,weight] of weights){
+        const delayed=time-lag
+        waveHeight+=weight*quayWave(east,south,delayed)
+        across+=weight*(quayWave(east+beam*cos,south-beam*sin,delayed)-quayWave(east-beam*cos,south+beam*sin,delayed))
+        along+=weight*(quayWave(east+stern*sin,south+stern*cos,delayed)-quayWave(east-bow*sin,south-bow*cos,delayed))
+      }
+      const height=Math.max(floor,.48*gain*waveHeight)
+      const roll=T.MathUtils.clamp(.32*gain*across/(2*beam),-.01,.01)
+      const pitch=T.MathUtils.clamp(.29*gain*along/(bow+stern),-.003,.003)
+      const limit=Math.min(1,(height-floor)/Math.max(.00001,Math.abs(roll)*beam+Math.abs(pitch)*bow))
+      rise.value[index+1]=height
+      tilt[4*index+6]=limit*(roll*cos+pitch*sin)
+      tilt[4*index+7]=limit*(pitch*cos-roll*sin)
+    }
+  }
+}
+
 function yachtBasins(scene,land,berths,settings,contact){
   if(!berths.length)return
   const basins=new Map(),shadows=[]
@@ -2587,11 +2704,15 @@ function yachtBasins(scene,land,berths,settings,contact){
   const matrix=new T.Object3D(),color=new T.Color()
   const fender=settings.quality>=2&&berths.some(berth=>berth[5]!==undefined)?berthFender():null
   const timer=contact?.timer??{value:0}
-  if(!contact&&settings.quality>.8){
-    const update=scene.userData.update
-    scene.userData.update=sim=>{update?.(sim);timer.value=sim.clock??0}
-  }
+  const rise=settings.quality>.8?{value:new Float32Array(berths.length+1),
+    tilt:{value:new Float32Array(4*(berths.length+1))},level:{value:land.shoreline}}:null
+  timer.boatRise=rise
   const finish=yachtFinish(settings,land.shoreline,timer)
+  if(rise){
+    floatMaterial(finish,rise)
+    floatMaterial(paint,rise,'instance')
+    if(fender)floatMaterial(fender.paint,rise,'instance')
+  }
   for(const berth of berths){
     const region=land.group(berth[0],berth[2])
     if(!basins.has(region))basins.set(region,[])
@@ -2599,12 +2720,13 @@ function yachtBasins(scene,land,berths,settings,contact){
   }
   for(const [region,boats] of basins){
     const transforms=[]
-    function fitting(east,up,south,width,height,depth,tint,angle){
-      transforms.push([east,up,south,width,height,depth,angle,tint])
+    function fitting(east,up,south,width,height,depth,tint,angle,boat){
+      transforms.push([east,up,south,width,height,depth,angle,tint,boat])
     }
-    const batch=yachts(region,boats,fitting,settings,land.coastMask,contact,fender,finish)
+    const batch=yachts(region,boats,fitting,settings,land.coastMask,contact,fender,finish,rise,shadows.length)
     shadows.push(...batch)
-    const details=new T.InstancedMesh(shape,paint,transforms.length)
+    const details=new T.InstancedMesh(rise?shape.clone():shape,paint,transforms.length)
+    if(rise)details.geometry.setAttribute('vesselId',new T.InstancedBufferAttribute(Uint8Array.from(transforms,row=>row[8]),1))
     details.name='yacht-fittings'
     transforms.forEach(([east,up,south,width,height,depth,angle,tint],index)=>{
       matrix.position.set(east,up,south);matrix.rotation.y=angle;matrix.scale.set(width,height,depth);matrix.updateMatrix()
@@ -2613,18 +2735,23 @@ function yachtBasins(scene,land,berths,settings,contact){
     region.add(details)
   }
   const masts=shadows.map(shadow=>shadow[8]).filter(Boolean)
+  if(rise)vesselWaves(scene,shadows,rise,settings.wet)
   if(masts.length&&settings.quality>.8){
     const pole=new T.CylinderGeometry(.26,.5,1,settings.quality>=2?16:10)
+    pole.setAttribute('vesselId',new T.InstancedBufferAttribute(Uint8Array.from(masts,mast=>mast[8]),1))
     const surface=new T.MeshStandardMaterial({color:0x36404b,roughness:settings.wet?.21:.39,metalness:.42})
+    floatMaterial(surface,rise,'instance')
     const columns=new T.InstancedMesh(pole,surface,masts.length)
     masts.forEach(([east,level,south,foot,tip,scale,angle],index)=>{
+      const flag=masts[index][7],vessel=masts[index][8]
+      floatMaterial(flag.material,rise,'flag',vessel)
       matrix.position.set(east,level-.065+(foot+tip)*.5,south)
       matrix.rotation.y=angle;matrix.scale.set(.29*scale,tip-foot,.45*scale)
       matrix.updateMatrix();columns.setMatrixAt(index,matrix.matrix)
     })
     columns.name='sailboat-masts';scene.add(columns)
   }
-  if(settings.quality>=2)bowHardware(scene,shadows,settings.wet)
+  if(settings.quality>=2)bowHardware(scene,shadows,settings.wet,rise)
   if(settings.quality>0.8&&settings.reflections!==false)waterReflection(scene,shadows,settings.wet,land.coastMask,timer,masts)
 }
 
@@ -2858,7 +2985,7 @@ function sailingHelms(point,part,positions,indices,shade,beam,deck){
   wheel.dispose();spoke.dispose();hub.dispose()
 }
 
-function bowHardware(scene,shadows,wet){
+function bowHardware(scene,shadows,wet,rise){
   const positions=[],colors=[],indices=[],shade=new T.Color()
   const profile=[[-.035,.275,0x39434b],[.036,.275,0x65727b],[.052,.236,0xe9edf1],
     [.096,.221,0xc3cbd2],[.12,.151,0x617583],[.273,.143,0x98a8ac],[.318,.193,0xbfc8cf],
@@ -2892,6 +3019,8 @@ function bowHardware(scene,shadows,wet){
   }
   shape.setIndex(indices);shape.setDrawRange(0,full)
   const material=new T.MeshStandardMaterial({vertexColors:true,metalness:.66,roughness:wet?.21:.33})
+  floatMaterial(material,rise,'instance')
+  shape.setAttribute('vesselId',new T.InstancedBufferAttribute(Uint8Array.from(shadows,(_,index)=>index+1),1,false,3).setUsage(T.DynamicDrawUsage))
   const mesh=new T.InstancedMesh(shape,material,shadows.length*3),matrix=new T.Matrix4()
   let count=0
   for(const [east,level,south,angle,scale,,,beam,,cabin] of shadows){
@@ -2916,6 +3045,7 @@ function nearbyInstances(scene,mesh,groupSize,radius,updateDetail){
   const range=radius*radius,stride=groupSize*16,center=12+16*Math.floor(groupSize/2)
   mesh.computeBoundingSphere()
   const original=mesh.instanceMatrix.array.slice(),lastEye=new T.Vector3(Infinity,0,0)
+  const boat=mesh.geometry.attributes.vesselId
   mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
   const before=scene.onBeforeRender
   scene.onBeforeRender=function(renderer,world,camera,target){
@@ -2930,10 +3060,12 @@ function nearbyInstances(scene,mesh,groupSize,radius,updateDetail){
       const squared=(view[12]-original[slot])**2+(view[13]-original[slot+1])**2+(view[14]-original[slot+2])**2
       if(squared>=range)continue
       distance=Math.min(distance,squared)
+      if(boat)boat.setX(active/stride,start/stride+1)
       for(let offset=0;offset<stride;offset++)poses[active++]=original[start+offset]
     }
     mesh.count=active/16
     if(active){
+      if(boat)boat.needsUpdate=true
       mesh.instanceMatrix.clearUpdateRanges()
       mesh.instanceMatrix.addUpdateRange(0,active)
       mesh.instanceMatrix.needsUpdate=true
@@ -2959,7 +3091,7 @@ function yachtFinish(settings,level,timer){
       varying vec3 yachtSurface;
       varying vec2 cabinPhase;
       varying vec2 teakBoards;`).replace('#include <begin_vertex>',`#include <begin_vertex>
-      splashSite=vec3(position.xz,position.y-hullLevel);
+      splashSite=vec3(transformed.xz,transformed.y-hullLevel);
       float portlight=step(251.5,coating);
       float deck=step(2.5,coating)-portlight;
       yachtSurface=vec3(1.-step(.5,coating)+step(1.5,coating)-deck,deck,portlight);
@@ -2972,8 +3104,9 @@ function yachtFinish(settings,level,timer){
       }else if(portlight>.5){
         teakBoards=vec2(step(253.5,coating),mod(coating,2.));
       }else if(yachtSurface.x>.5){
-        vec3 ray=reflect(normalize(position-cameraPosition),normal);
+        vec3 ray=reflect(normalize(transformed-cameraPosition),normalize(normal+tiltShift(normal,boatTilt[int(vesselId)].zw)));
         teakBoards=vec2(ray.y,coating*.5);
+        if(coating>1.5&&cabinStation>254.5)teakBoards.y=2.;
         float phase=cabinStation*(6.28318531/256.);
         cabinPhase=vec2(cos(phase),sin(phase));
       }`)
@@ -2998,6 +3131,9 @@ function yachtFinish(settings,level,timer){
         float salt=coverage*(1.-smoothstep(.008,.033+.56*waterPixel,abs(contact-.092)));
         diffuseColor.rgb*=mix(vec3(1.),vec3(.57,.72,.74),splash);
         diffuseColor.rgb+=vec3(.057,.071,.068)*salt;
+        float washLine=1.-smoothstep(.018,.055+waterPixel,abs(contact+.103));
+        float sparkle=smoothstep(.24,.94,.56*swell+.61*surge);
+        diffuseColor.rgb+=vec3(.15,.21,.23)*washLine*coverage*sparkle;
       }
       float portTrim=0.;
       float glassCoverage=0.;
@@ -3021,7 +3157,8 @@ function yachtFinish(settings,level,timer){
         diffuseColor.rgb*=1.-clarity*(.38*seal+.29*smoothstep(.63,.91,teakBoards.y));
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.48,.54,.56),portTrim);
       }else if(yachtSurface.x>.5){
-        float border=min(teakBoards.y,1.-teakBoards.y);
+        bool windscreen=teakBoards.y>1.5;
+        float border=windscreen?.5:min(teakBoards.y,1.-teakBoards.y);
         float pixel=max(.003,boardWidth.y);
         float clarity=1.-smoothstep(.08,.37,pixel);
         float rim=1.-smoothstep(.011,.026+pixel*.41,abs(border-.028));
@@ -3031,7 +3168,7 @@ function yachtFinish(settings,level,timer){
         float cloud=smoothstep(.32,.83,teakBoards.x);
         vec3 exterior=mix(vec3(.011,.029,.041),vec3(.115,.198,.267),skyline);
         exterior+=cloud*vec3(.068,.104,.146);
-        if(border>.022&&clarity>.02){
+        if(!windscreen&&border>.022&&clarity>.02){
           vec3 cabinEye=inverseTransformDirection(vViewPosition,viewMatrix);
           vec3 cabinNormal=inverseTransformDirection(vNormal,viewMatrix);
           float incidence=abs(dot(cabinEye,cabinNormal));
@@ -3092,8 +3229,9 @@ function yachtFinish(settings,level,timer){
   return finish
 }
 
-function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
+function yachts(scene,berths,block,settings,coastMask,contact,fender,finish,rise,firstBoat){
   const indices=[]
+  const flybridge=coastMask?.monaco&&settings.quality>.8?[]:null
   const shadows=[],ropes=[],rails=[],lifelines=[],fenders=[],ties=[],shade=new T.Color()
   const cleat=new T.Vector3(),postAnchor=new T.Vector3(),knot=new T.Vector3()
   const {sections,standard,cruiser}=settings.quality>.8?fineHull:coarseHull
@@ -3117,7 +3255,10 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     this.length+=3
   }}
   const paint=[0x2b4051,0x455567,0x65777b,0xd3d6d3,0xe8e6dc,0xe3e9e8]
+  const ranges=[],lineWeights=[]
   for(const [east,level,south,direction,size,postEast,postSouth,sailing,postHeight=2.43] of berths){
+    const boat=firstBoat+shadows.length+1
+    if(rise)ranges.push([positions.length/3,rails.length/3,lifelines.length/3,ropes.length/3,ties.length/3,fenders.length/4])
     const seed=siteSeed(east,south)
     const random=generator(1+seed%2147483646),styles=generator(1+(seed+924412)%2147483646)
     const angle=direction??(east>200?0.71:1.13)+(random()-0.5)*1.21,scale=size??0.53+random()*0.77
@@ -3147,6 +3288,7 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
         cleat.set(east+scale*(across*cos+along*sin),level+2.135*scale,south+scale*(along*cos-across*sin))
         knot.copy(cleat)
         for(let segment=1;segment<=5;segment++){
+          lineWeights.push(ropes.length/3,6-segment,5-segment)
           knot.toArray(ropes,ropes.length)
           knot.lerpVectors(cleat,postAnchor,segment/5)
           knot.y-=Math.sin(Math.PI*segment/5)*.14
@@ -3155,7 +3297,7 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
       }
     }
     function part(side,up,along,width,height,length,color,turn=0){
-      block(east+(side*cos+along*sin)*scale,level+scale*up,south+scale*(along*cos-side*sin),width*scale,height*scale,length*scale,color,angle+turn)
+      block(east+(side*cos+along*sin)*scale,level+scale*up,south+scale*(along*cos-side*sin),width*scale,height*scale,length*scale,color,angle+turn,boat)
     }
     function point(target,side,up,along){
       target.push(east+(side*cos+along*sin)*scale,level+scale*(up+sheer(along)),south+scale*(along*cos-side*sin))
@@ -3193,7 +3335,7 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     }
     const waterline=positions.length
     ring(-14.8,12.9,3.7*beamFactor,[[-1,0.79],[0.23,0.92,0x1c333d],[1.3,1,trim],[1.46,1.01,glass],[1.83,1.02,deck],[1.83,0,0xb9a583]])
-    contact?.vessel(coordinates,waterline,sections,scale)
+    contact?.vessel(coordinates,waterline,sections,scale,boat)
     if(settings.quality>0.8)for(let station=0;station<sections;station++){
       const [lateral,ratio]=outline[station],[nextLateral,nextRatio]=outline[(station+1)%sections]
       const side=3.7*beamFactor*lateral,along=-14.8+27.7*ratio
@@ -3326,12 +3468,52 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
         const anchor=[east+sin*mast*scale,level+(height-.64)*scale,south+cos*mast*scale]
         const ensign=harborEnsign(anchor,contact?.timer,settings.wet,scale)
         reflection[8][7]=ensign
+        reflection[8][8]=boat
         scene.add(ensign)
       }
       continue
     }
     const mast=0.62+design()*1.7,bridge=1.84+design()*0.65,dome=0.37+design()*0.18
     const reach=coupe?1.37:1.58,high=settings.quality>0.8
+    if(flybridge&&postSouth< -150&&scale>=.85){
+      const roof=top+bridge-.01,beam=2.19*beamFactor,front=mast-3.84
+      const facet=(color,...corners)=>{
+        const first=positions.length/3
+        shade.setHex(color);finishIndex=color===glass?2:1
+        for(const [across,up,along] of corners){
+          if(coating&&color===glass)stations.push(positions.length/3,255)
+          point(positions,across,up-sheer(along),along)
+        }
+        flybridge.push(first,first+1,first+2,first+2,first+1,first+3)
+      }
+      const canopy=[[front,.64,-.08],[front+.69,.95,.01],[mast,1,.05],[mast+2.06,.91,-.035]]
+      for(let section=1;section<canopy.length;section++){
+        const [start,width,rise]=canopy[section-1],[end,nextWidth,nextRise]=canopy[section]
+        for(const side of [-1,1]){
+          const edge=side*width*beam,next=side*nextWidth*beam
+          facet(deck,[0,roof+rise+.09,start],[edge,roof+rise,start],[0,roof+nextRise+.09,end],[next,roof+nextRise,end])
+          facet(0x394751,[edge,roof+rise,start],[edge,roof+rise-.16,start],[next,roof+nextRise,end],[next,roof+nextRise-.16,end])
+        }
+        facet(0x988974,[-width*beam,roof+rise-.16,start],[width*beam,roof+rise-.16,start],
+          [-nextWidth*beam,roof+nextRise-.16,end],[nextWidth*beam,roof+nextRise-.16,end])
+      }
+      for(const [along,width,rise] of [canopy[0],canopy.at(-1)]){
+        for(const side of [-1,1])facet(deck,[0,roof+rise+.09,along],[side*width*beam,roof+rise,along],
+          [0,roof+rise-.16,along],[side*width*beam,roof+rise-.16,along])
+      }
+      for(const side of [-1,1]){
+        const outside=side*beam*.72
+        const pillar=[outside-side*.065,outside+side*.065].map(across=>[
+          [across,top-.04,front+1.31],[across,top-.04,front+1.61],
+          [across,roof-.1,front+.41],[across,roof-.1,front+.66]
+        ])
+        for(const face of pillar)facet(deck,...face)
+        for(const end of [0,1])facet(deck,pillar[0][end],pillar[1][end],pillar[0][end+2],pillar[1][end+2])
+        const foot=[outside,top-.035,front+1.34],head=[outside,top+.86,front+.93]
+        facet(glass,[0,top-.035,front+.24],foot,[0,top+.86,front+.69],head)
+        facet(0x85949e,[0,top+.86,front+.69],head,[0,top+.93,front+.69],[outside,top+.93,front+.93])
+      }
+    }
     part(0,top+bridge,mast,3.67,0.23,0.72,deck)
     part(0,top+bridge+0.69,mast,0.34,1.4,0.41,deck)
     part(0,top+bridge+2.43,mast,0.088,2.96,0.094,glass)
@@ -3364,7 +3546,18 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
       }
     }
   }
+  function assignBoats(shape,slot,total,extra=0){
+    if(!rise)return
+    const ids=new Uint8Array(total+extra)
+    for(let index=0;index<ranges.length;index++){
+      const boat=firstBoat+index+1,next=ranges[index+1]
+      ids.fill(boat,ranges[index][slot],next?.[slot]??total)
+      if(extra)ids.fill(boat,total+ranges[index][slot+1],total+(next?.[slot+1]??extra))
+    }
+    shape.setAttribute('vesselId',slot===5?new T.InstancedBufferAttribute(ids,1):new T.BufferAttribute(ids,1))
+  }
   const hull=new T.BufferGeometry()
+  assignBoats(hull,0,positions.length/3)
   hull.setAttribute('position',new T.BufferAttribute(coordinates.slice(0,positions.length),3))
   hull.setAttribute('color',new T.BufferAttribute(colors.slice(0,positions.length),3,true))
   if(coating){
@@ -3373,13 +3566,26 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     hull.setAttribute('cabinStation',new T.BufferAttribute(cabinStation,1))
     hull.setAttribute('coating',new T.BufferAttribute(coating.slice(0,positions.length/3),1))
   }
+  if(flybridge?.length){
+    hull.userData.flybridgeStart=indices.length
+    indices.push(...flybridge)
+  }
   hull.setIndex(indices);packHarborNormals(hull)
   const vessels=new T.Mesh(hull,finish)
   vessels.name='yacht-hulls'
+  if(flybridge?.length){
+    const range=settings.wet?206:285
+    vessels.onBeforeRender=(_renderer,_scene,camera)=>{
+      const view=camera.matrixWorld.elements
+      const distance=Math.hypot(Math.max(0,Math.abs(view[12]-278)-78),Math.max(0,Math.abs(view[14]+215)-72))
+      hull.setDrawRange(0,distance<range?hull.index.count:hull.userData.flybridgeStart)
+    }
+  }
   scene.add(vessels)
   let showFenders
   if(fenders.length){
-    const amount=fenders.length/4,fixtures=new T.InstancedMesh(fender.shape,fender.paint,amount),matrix=new T.Matrix4()
+    const amount=fenders.length/4,fixtures=new T.InstancedMesh(fender.shape.clone(),fender.paint,amount),matrix=new T.Matrix4()
+    assignBoats(fixtures.geometry,5,amount)
     for(let index=0;index<amount;index++){
       const base=index*4,size=fenders[base+3]
       matrix.makeScale(size,size,size).setPosition(fenders[base],fenders[base+1],fenders[base+2])
@@ -3400,6 +3606,8 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     const railings=new T.BufferGeometry()
     railings.setAttribute('position',new T.Float32BufferAttribute(rails.concat(lifelines),3))
     const mesh=new T.LineSegments(railings,new T.LineBasicMaterial({color:0xc6cbca,transparent:true,opacity:0.55,depthWrite:false}))
+    assignBoats(railings,1,rails.length/3,lifelines.length/3)
+    floatMaterial(mesh.material,rise)
     mesh.name='yacht-rails'
     railings.computeBoundingSphere()
     const {center,radius}=railings.boundingSphere,near=rails.length/3,all=railings.attributes.position.count
@@ -3414,13 +3622,31 @@ function yachts(scene,berths,block,settings,coastMask,contact,fender,finish){
     const lines=new T.BufferGeometry()
     lines.setAttribute('position',new T.Float32BufferAttribute(ropes.concat(ties),3))
     const rigging=new T.LineSegments(lines,new T.LineBasicMaterial({color:0x5f5a4a,transparent:true,opacity:0.48,depthWrite:false}))
+    assignBoats(lines,3,ropes.length/3,ties.length/3)
+    const weights=new Uint8Array(lines.attributes.position.count).fill(255)
+    const curve=new Float32Array(lines.attributes.position.count),axis=new Float32Array(lines.attributes.position.count*3)
+    for(let index=0;index<lineWeights.length;index+=3){
+      const start=lineWeights[index]
+      weights[start]=lineWeights[index+1]*51;weights[start+1]=lineWeights[index+2]*51
+      const position=lines.attributes.position,dx=position.getX(start+1)-position.getX(start)
+      const dy=position.getY(start+1)-position.getY(start),dz=position.getZ(start+1)-position.getZ(start)
+      const distance=Math.hypot(dx,dy,dz)||1
+      for(const vertex of [start,start+1]){
+        curve[vertex]=Math.sin(Math.PI*(vertex===start?lineWeights[index+1]:lineWeights[index+2])/5)
+        axis[vertex*3]=dx/distance;axis[vertex*3+1]=dy/distance;axis[vertex*3+2]=dz/distance
+      }
+    }
+    lines.setAttribute('lineWeight',new T.BufferAttribute(weights,1,true))
+    lines.setAttribute('tetherCurve',new T.BufferAttribute(curve,1))
+    lines.setAttribute('tetherAxis',new T.BufferAttribute(axis,3))
+    floatMaterial(rigging.material,rise,'rig')
     if(showFenders){
       const permanent=ropes.length/3,all=lines.attributes.position.count
       rigging.onBeforeRender=(_renderer,_scene,camera)=>lines.setDrawRange(0,showFenders(camera)?all:permanent)
     }
     rigging.name='yacht-rigging';scene.add(rigging)
   }
-  waterShadows(scene,shadows,coastMask)
+  waterShadows(scene,shadows,coastMask,rise,firstBoat)
   return shadows
 }
 
@@ -3458,11 +3684,14 @@ const reflectionRipples=`
 
 function mastReflections(scene,masts,timer,wet,coastMask){
   const material=new T.MeshBasicMaterial({color:0x283a48,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true})
+  material.customProgramCacheKey=()=>`mast-reflection-${timer.boatRise.value.length}`
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
     shader.uniforms.mastReach={value:wet?218:329}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       uniform float mastReach;
+      ${vesselMotion(shader,timer.boatRise)}
+      attribute float vesselId;
       attribute vec3 pennantTip;
       varying vec3 ensignReach;
       varying vec2 mastPoint;
@@ -3476,12 +3705,14 @@ function mastReflections(scene,masts,timer,wet,coastMask){
       if(range>=mastReach||above<=.12){gl_Position=vec4(2.,2.,2.,1.);return;}
       mastFade=(1.-smoothstep(mastReach*.42,mastReach,range))*smoothstep(.12,1.,above);
       float mirror=mix(length(instanceMatrix[0].xz),instanceMatrix[1].y,uv.y);
-      float ratio=max(.1,above)/(max(.1,above)+mirror);
+      vec3 offset=vesselShift(origin+vec3(0.,mirror-.065,0.),int(vesselId));
+      float ratio=max(.1,above)/(max(.1,above)+mirror+offset.y);
       vec2 right=vec2(ray.y,-ray.x)/max(range,.01);
       float scale=length(instanceMatrix[2].xz);
-      ensignReach=vec3(dot(right,pennantTip.xz),pennantTip.y,-.64-.065/scale);
+      vec3 tip=pennantTip+tiltShift(pennantTip,boatTilt[int(vesselId)].zw);
+      ensignReach=vec3(dot(right,tip.xz),tip.y,-.64-.065/scale);
       mastView=vec3(dot(normalize(instanceMatrix[0].xz),right),dot(instanceMatrix[2].xz,right)/scale,instanceMatrix[1].y/scale);
-      mastPoint=cameraPosition.xz+(ray+right*position.x*scale*6.6)*ratio;
+      mastPoint=cameraPosition.xz+(ray+offset.xz+right*position.x*scale*6.6)*ratio;
       mastUv=vec3(position.x*6.6,mirror/scale,1.)*ratio;
       vec4 mvPosition=viewMatrix*vec4(mastPoint.x,origin.y,mastPoint.y,1.);
       gl_Position=projectionMatrix*mvPosition;`)
@@ -3518,6 +3749,7 @@ function mastReflections(scene,masts,timer,wet,coastMask){
     shorelineClip(shader,coastMask,'mastPoint')
   }
   const mesh=new T.InstancedMesh(new T.PlaneGeometry(),material,masts.length)
+  mesh.geometry.setAttribute('vesselId',new T.InstancedBufferAttribute(Uint8Array.from(masts,mast=>mast[8]),1))
   const tips=new T.InstancedBufferAttribute(new Float32Array(3*masts.length),3).setUsage(T.DynamicDrawUsage)
   mesh.geometry.setAttribute('pennantTip',tips)
   const tip=new T.Vector3(),versions=[]
@@ -3556,6 +3788,7 @@ function reflectionSections(outline){
 
 function waterReflection(scene,shadows,wet,coastMask,timer,masts){
   const material=new T.MeshBasicMaterial({color:0xc4d9db,transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true,polygonOffset:true,polygonOffsetFactor:-1})
+  material.customProgramCacheKey=()=>`yacht-reflection-${timer.boatRise.value.length}`
   material.onBeforeCompile=shader=>{
     shader.uniforms.waveTime=timer
     shader.uniforms.harborReach={value:wet?218:329}
@@ -3564,6 +3797,8 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       attribute vec4 cabinProfile;
       attribute vec4 cabinReduction;
+      ${vesselMotion(shader,timer.boatRise)}
+      varying float keelOffset;
       uniform vec4 yachtStations[17];
       uniform vec4 cruiserStations[17];
       varying vec2 waterlineEnds;
@@ -3587,7 +3822,9 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
       float longitudinalReach=dot(longitudinal,right);
       float transverseReach=abs(dot(instanceMatrix[0].xz,right));
       float cabinReach=transverseReach/max(.01,length(instanceMatrix[0].xz))*length(longitudinal);
-      float waterHeight=.065/length(longitudinal);
+      int vessel=gl_InstanceID+1;
+      float waterHeight=(.065-boatRise[vessel])/length(longitudinal);
+      float tiltAlong=dot(boatTilt[vessel].zw,right)/length(longitudinal);
       vec2 rail=vec2(0.),line=vec2(0.),cabin=vec2(0.);
       vec2 middle=vec2(0.),upper=vec2(0.);
       float tiers=clamp((instanceMatrix[1].y/length(longitudinal)-4.54)/2.04,0.,2.);
@@ -3596,7 +3833,8 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
       for(int station=0;station<17;station++){
         vec4 section=mix(yachtStations[station],cruiserStations[station],cabinProfile.w);
         vec2 width=section.x*transverseReach+vec2(-1.,1.)*section.y*longitudinalReach;
-        line=max(line,width*(section.z+waterHeight*section.w));
+        vec2 localHeight=waterHeight-vec2(-1.,1.)*width*tiltAlong;
+        line=max(line,width*(section.z+localHeight*section.w));
         rail=max(rail,width*1.02);
         vec2 directionAlong=vec2(-1.,1.)*longitudinalReach;
         float lateral=section.x*cabinReach/3.7;
@@ -3613,12 +3851,14 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
       hullContour=vec4(rail*axis,cabin*axis);
       upperContour=vec4(middle*axis,upper*axis);
       float above=max(0.1,cameraPosition.y-origin.y);
-      boatHeight=instanceMatrix[1].y;
+      vec2 samplePoint=origin.xz+right*position.x*beam*2.55;
+      vec3 offset=vesselShift(vec3(samplePoint.x,origin.y+uv.y*instanceMatrix[1].y,samplePoint.y),vessel);
+      keelOffset=offset.y/length(longitudinal);
+      boatHeight=instanceMatrix[1].y+offset.y;
       vesselHeight=boatHeight/max(.01,length(longitudinal));
       float mirrored=uv.y*boatHeight*step(.001,hullVisibility);
       float ratio=above/(above+mirrored);
-      vec2 samplePoint=origin.xz+right*position.x*beam*2.55;
-      vec2 projected=mix(cameraPosition.xz,samplePoint,ratio);
+      vec2 projected=mix(cameraPosition.xz,samplePoint+offset.xz,ratio);
       harborPosition=vec3(projected.x,origin.y,projected.y);
       reflectionUv=vec2(uv.x,uv.y)*ratio;
       vec4 mvPosition=viewMatrix*vec4(harborPosition,1.);
@@ -3629,6 +3869,7 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
       varying vec4 hullContour;
       varying vec4 upperContour;
       varying vec2 windshieldRake;
+      varying float keelOffset;
       varying vec2 reflectionUv;
       varying vec3 harborPosition;
       varying float hullVisibility;
@@ -3645,7 +3886,7 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
       float swell=sin(shape.x*22.8+shape.y*44.3+waveTime*1.7+ripple);
       float variation=swell*(1.-smoothstep(1.1,4.6,dot(footprint,vec2(22.8,44.3))));
       shape.y+=.026*wave+.026*glint+.024*crossWave+.016*variation;
-      float level=shape.y*vesselHeight;
+      float level=shape.y*vesselHeight-keelOffset;
       float cabinLevel=smoothstep(1.51,2.13,level);
       vec2 hull=mix(waterlineEnds,hullContour.xy,smoothstep(0.,1.41,level));
       vec2 contour=mix(hull,hullContour.zw,cabinLevel);
@@ -3664,6 +3905,9 @@ function waterReflection(scene,shadows,wet,coastMask,timer,masts){
       float decks=mix(.51,smoothstep(-.46,.4,cos(phase-.54)),contrast);
       vec3 cabin=mix(vec3(0.017,0.045,0.075),vec3(.71,.76,.82),decks);
       diffuseColor.rgb=mix(diffuseColor.rgb,cabin,smoothstep(1.25,1.84,level));
+      float waterline=smoothstep(.01,.07,level)*(1.-smoothstep(.14,.29+pixelHeight*vesselHeight,level));
+      float flicker=smoothstep(.24,.96,.55*glint+.63*crossWave);
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.41,.55,.57),waterline*flicker*contrast);
       diffuseColor.a=.31*body*(1.-smoothstep(.08,.92,shape.y))*(.74+.11*crossWave+.081*glint+.069*variation);
       diffuseColor.a*=hullVisibility;`)
     shorelineClip(shader,coastMask,'harborPosition.xz')
@@ -3717,7 +3961,7 @@ function keelShade(){
 }
 
 let hullShade
-export function waterShadows(scene,shadows,coastMask){
+export function waterShadows(scene,shadows,coastMask,rise,firstBoat=0){
   hullShade??=keelShade()
   const material=new T.MeshBasicMaterial({map:hullShade,color:0x0c202d,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1})
   const open=coastMask?.monaco?new Uint8Array(shadows.length):null
@@ -3729,8 +3973,17 @@ export function waterShadows(scene,shadows,coastMask){
   })
   const masked=!!coastMask&&!open?.every(Boolean)
   if(masked&&open)mesh.geometry.setAttribute('waterOnly',new T.InstancedBufferAttribute(open,1))
-  material.customProgramCacheKey=()=>`hull-shadow-${masked}-${!!open}`
+  material.customProgramCacheKey=()=>`hull-shadow-${masked}-${!!open}-${rise?.value.length??0}`
   material.onBeforeCompile=shader=>{
+    if(rise){
+      shader.uniforms.firstVessel={value:firstBoat+1}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        ${vesselMotion(shader,rise)}
+        uniform int firstVessel;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        float heave=vesselShift((instanceMatrix*vec4(position,1.)).xyz,firstVessel+gl_InstanceID).y;
+        float scale=length(instanceMatrix[1].xz)/43.;
+        transformed.xy*=1.-.12*heave/max(.2,scale);`)
+    }
     shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`diffuseColor.a*=texture2D(map,vMapUv).r;`)
     if(masked){
       shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
@@ -3840,8 +4093,8 @@ function quayLighting(settings){
 
 function yasServices(scene,lamps,services,settings){
   if(!lamps.length)return
-  const pole=quayProfiles(),cabinet=quayProfiles(),fine=settings.quality>=2
-  const trim=0x596a70,alloy=0x9ca5a5,top=0xded7c7,teal=0x116374,seal=0x233640,lens=0xfff9dd
+  const pole=quayProfiles(),fine=settings.quality>=2
+  const trim=0x596a70,alloy=0x9ca5a5,top=0xded7c7,seal=0x233640,lens=0xfff9dd
   const finish=quayLighting(settings)
   pole.turn([[-.025,.206,trim],[.039,.206,trim],[.062,.172,alloy],[.076,.125,trim],[.53,.1,alloy],
     [.55,.104,trim],[.57,.087,alloy],[4.57,.062,alloy],[4.6,.137,trim],[4.75,.145,trim]],fine?16:10)
@@ -3853,6 +4106,12 @@ function yasServices(scene,lamps,services,settings){
     for(const along of [-.105,.105])pole.turn([[.043,.022,trim],[.077,.022,alloy],[.081,0,alloy]],6,.123*side,along)
   }
   pole.place(scene,'yas-promenade-lights',lamps,finish,walkwayLampRange(settings),basePole)
+  shorePower(scene,'yas-quay-services',services,settings,finish)
+}
+
+function shorePower(scene,name,services,settings,finish){
+  const cabinet=quayProfiles(),fine=settings.quality>=2
+  const trim=0x596a70,alloy=0x9ca5a5,top=0xded7c7,teal=0x116374,seal=0x233640,lens=0xfff9dd
   cabinet.turn([[-.014,.226,seal],[.082,.226,trim],[.108,.211,alloy],[.116,.201,trim],[.15,.202,top],
     [.735,.202,top],[.751,.208,seal],[.766,.217,teal],[.998,.217,teal],[1.016,.208,seal],
     [1.052,.208,top],[1.116,.208,top],[1.127,.211,trim],[1.13,.221,lens],[1.18,.221,lens],
@@ -3871,7 +4130,7 @@ function yasServices(scene,lamps,services,settings){
     const height=.252+.041*louver
     cabinet.turn([[.175,.012,trim],[.211,.012,trim],[.213,0,seal]],12,0,0,10,height)
   }
-  cabinet.place(scene,'yas-quay-services',services,finish,fittingRange(settings),baseCabinet)
+  cabinet.place(scene,name,services,finish,fittingRange(settings),baseCabinet)
 }
 
 const promenadeWash=sampler=>`
@@ -5529,12 +5788,38 @@ function bayWalk(scene,land,path,block,settings){
   scene.add(trees)
 }
 
+export const bayIllumination=`
+  uniform float bayPower;
+  vec3 helixLight(float phase){
+    float accent=.5+.5*cos(phase*.4+.31);
+    return bayPower*mix(vec3(.042,.38,1.19),vec3(.76,.071,.57),accent);
+  }
+  vec3 domeLight(float height,float blur){
+    float angle=asin(clamp((height-3.57)/15.,-.99,.991));
+    float row=(angle+.235)/.151;
+    float focus=1.-smoothstep(.23,.89,blur);
+    float ring=1.-smoothstep(.025,.091+.17*blur,abs(fract(row+.5)-.5));
+    float oculus=smoothstep(1.39,1.43,angle);
+    return bayPower*mix(vec3(1.,.64,.32)*(.073+.88*mix(.12,ring,focus)),vec3(.47,.62,.81),oculus);
+  }
+  vec3 prismLight(float height,float blur){
+    float band=abs(mod(height+.64,3.64)-1.82);
+    float led=1.-smoothstep(.075,.18+.18*blur,band);
+    return bayPower*vec3(.28,.69,1.)*(.062+.75*mix(.08,led,1.-smoothstep(.32,1.6,blur)));
+  }`
+
+export const bayPower=wet=>wet?.94:.53
+
 function bayPavilions(scene,block,settings){
   const dome=-678,prism=-531,south=532,positions=[],colors=[],indices=[],shade=new T.Color()
-  function panel(points,tone){
+  const surfaces=[]
+  function panel(points,tone,kind=0){
     const start=positions.length/3
     shade.setHex(tone)
-    for(const point of points){positions.push(...point);colors.push(shade.r,shade.g,shade.b)}
+    for(const point of points){
+      positions.push(...point);colors.push(shade.r,shade.g,shade.b)
+      if(settings.quality>.8)surfaces.push(kind)
+    }
     for(let index=2;index<points.length;index++)indices.push(start,start+index-1,start+index)
   }
   for(const center of [dome,prism]){
@@ -5563,8 +5848,8 @@ function bayPavilions(scene,block,settings){
       const low=-.235+row*.151,high=low+.151
       for(let part=0;part<parts;part++){
         const first=start+part*Math.PI/(5*parts),last=first+Math.PI/(5*parts)
-        panel([globe(first,low),globe(first,high),globe(last,high),globe(last,low)],row<2?0x386074:row<6?0x528095:0x89b5c8)
-        panel([globe(first,low,15.026),globe(first,low+.015,15.026),globe(last,low+.015,15.026),globe(last,low,15.026)],0xc2ccca)
+        panel([globe(first,low),globe(first,high),globe(last,high),globe(last,low)],row<2?0x386074:row<6?0x528095:0x89b5c8,1)
+        panel([globe(first,low,15.026),globe(first,low+.015,15.026),globe(last,low+.015,15.026),globe(last,low,15.026)],0xc2ccca,1)
       }
       panel([globe(start,low,15.055),globe(start,high,15.055),globe(start+.012,high,15.055),globe(start+.012,low,15.055)],0xdbe0d9)
     }
@@ -5572,7 +5857,7 @@ function bayPavilions(scene,block,settings){
   for(let quadrant=0;quadrant<4;quadrant++){
     const cap=[globe(0,Math.PI/2)]
     for(let step=0;step<=parts*2.5;step++)cap.push(globe(quadrant*Math.PI/2+step*Math.PI/(5*parts),1.426))
-    panel(cap,quadrant%2?0xc8e4e6:0xa9cfd5)
+    panel(cap,quadrant%2?0xc8e4e6:0xa9cfd5,1)
   }
   const frame=[[-16.7,-5.3,16.6],[-6.8,-16.4,18.8],[10.9,-11.7,21.4],[16.4,2.9,14.5],[8.1,14.7,11.1],[-11.4,12.8,13.6]]
   const point=([across,along,up],ratio)=>[prism+across*(0.85+ratio*.15)-ratio*.8,.04+up*ratio,south+along*(0.85+ratio*.15)]
@@ -5583,16 +5868,51 @@ function bayPavilions(scene,block,settings){
     const count=settings.quality>0.8?8:4
     for(let column=0;column<count;column++){
       const at=column/count,to=(column+1)/count
-      panel([interpolate(0,at),interpolate(1,at),interpolate(1,to),interpolate(0,to)],column%2?0x386177:0x416a7f)
+      panel([interpolate(0,at),interpolate(1,at),interpolate(1,to),interpolate(0,to)],column%2?0x386177:0x416a7f,2)
       panel([interpolate(1,at),ridge,interpolate(1,to)],column%2?0x94aeb8:0x7a9dac)
       const outside=position=>[prism+(position[0]-prism)*1.003,position[1],south+(position[2]-south)*1.003]
       panel([outside(interpolate(0,at)),outside(interpolate(1,at)),outside(interpolate(1,at+.008)),outside(interpolate(0,at+.008))],0xadbec4)
+      if(settings.quality>.8&&column%2===0){
+        const sill=(fraction,up,reach)=>{
+          const height=left[2]+fraction*(right[2]-left[2])
+          const [east,level,depth]=interpolate((up-.04)/height,fraction)
+          const scale=1+reach/Math.hypot(east-prism,depth-south)
+          return [prism+(east-prism)*scale,level,south+(depth-south)*scale]
+        }
+        const end=(column+2)/count
+        for(let up=1.18;up<Math.min(left[2],right[2])-.28;up+=3.64){
+          panel([sill(at,up,0),sill(end,up,0),sill(end,up,.26),sill(at,up,.26)],0x84979c)
+          panel([sill(at,up,.26),sill(end,up,.26),sill(end,up-.12,.26),sill(at,up-.12,.26)],0xbfdde7,2)
+        }
+      }
     }
   }
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   geometry.setIndex(indices);geometry.computeVertexNormals()
-  scene.add(new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,roughness:0.17,metalness:0.46,side:T.DoubleSide})))
+  const finish=new T.MeshStandardMaterial({vertexColors:true,roughness:0.17,metalness:0.46,side:T.DoubleSide})
+  if(surfaces.length){
+    geometry.setAttribute('pavilionSurface',new T.BufferAttribute(new Uint8Array(surfaces),1))
+    finish.customProgramCacheKey=()=>'marina-pavilion-lighting'
+    finish.onBeforeCompile=shader=>{
+      shader.uniforms.bayPower={value:bayPower(settings.wet)}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute float pavilionSurface;
+        varying vec2 gallery;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        gallery=vec2(position.y,pavilionSurface);`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying vec2 gallery;
+        ${bayIllumination}`).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        float heightPixel=fwidth(gallery.x);
+        if(gallery.y>.5){
+          vec3 windowLight=gallery.y<1.5?domeLight(gallery.x,heightPixel*.61):prismLight(gallery.x,heightPixel);
+          float grazing=abs(dot(normalize(vNormal),normalize(vViewPosition)));
+          totalEmissiveRadiance+=windowLight*mix(.42,1.,grazing);
+        }`)
+    }
+  }
+  const buildings=new T.Mesh(geometry,finish)
+  buildings.name='marina-crystal-pavilions';scene.add(buildings)
 }
 
 const helixLength=285
@@ -5677,11 +5997,11 @@ function helixBridge(scene,land,path,settings){
   const members=[],piers=[],matrix=new T.Object3D(),up=new T.Vector3(0,1,0),delta=new T.Vector3()
   const positions=[],colors=[],indices=[],paint=new T.Color(),circle=Math.PI*2
   const deckCoords=[]
-  function rod(start,end,radius,tint){
+  function rod(start,end,radius,tint,station=-1){
     delta.subVectors(end,start)
     matrix.position.lerpVectors(start,end,.5);matrix.scale.set(radius,delta.length()+.036,radius)
     matrix.quaternion.setFromUnitVectors(up,delta.normalize());matrix.updateMatrix()
-    members.push([matrix.matrix.clone(),tint])
+    members.push([matrix.matrix.clone(),tint,station])
   }
   function face(first,second,third,fourth,tint,band=0,station=0,side=1,coords){
     const base=positions.length/3;paint.setHex(tint)
@@ -5713,8 +6033,8 @@ function helixBridge(scene,land,path,settings){
     const phase=station*circle/56+Math.PI/2,lastPhase=(station-step)*circle/56+Math.PI/2
     for(const side of [-1,1]){
       const base=side===1?0:Math.PI
-      rod(previous.rim(lastPhase+base),current.rim(phase+base),.1365,0xd7dcdf)
-      rod(previous.rim(lastPhase+base+.29),current.rim(phase+base+.29),.126,0x92a1a5)
+      rod(previous.rim(lastPhase+base),current.rim(phase+base),.1365,0xd7dcdf,station)
+      rod(previous.rim(lastPhase+base+.29),current.rim(phase+base+.29),.126,0x92a1a5,station)
       if(station%4===0)rod(current.rim(phase+base),current.rim(phase+base+.29),.091,0xa4aeb5)
       face(start(3.03*side,0),start(3.03*side,-.61),end(3.03*side,0),end(3.03*side,-.61),0x6e7d82)
       const opening=side===1&&Math.abs((station-step*.5)%56-28)<4.2&&station<240
@@ -5805,6 +6125,7 @@ function helixBridge(scene,land,path,settings){
     finish.customProgramCacheKey=()=>`helix-surface-${!!settings.wet}`
     finish.onBeforeCompile=shader=>{
       shader.uniforms.granite={value:quayAggregate()}
+      shader.uniforms.markerPower={value:bayPower(settings.wet)}
       if(damp)shader.uniforms.helixWind={value:wind}
       shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
         attribute vec3 helixSite;
@@ -5816,11 +6137,13 @@ function helixBridge(scene,land,path,settings){
         panelSite=helixSite;`)
       shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
         uniform sampler2D granite;
+        uniform float markerPower;
         ${damp?'varying vec2 deckWind;':''}
         varying vec3 panelSite;`).replace('#include <color_fragment>',`#include <color_fragment>
         ${damp?'float deckFilm=0.;':''}
         vec2 lane=panelSite.xy;
         vec2 span=max(fwidth(lane),vec2(.0001));
+        vec3 markerLight=vec3(0.);
         if(panelSite.z>.5&&panelSite.z<1.5){
           vec2 slab=lane*vec2(1.65,1.);
           slab.y+=.5*mod(floor(slab.x),2.);
@@ -5835,6 +6158,27 @@ function helixBridge(scene,land,path,settings){
           float stone=fract(dot(floor(slab),vec2(.37,.78)))-.5;
           diffuseColor.rgb*=1.+.4*grain+.08*stone-.43*max(joint.x,joint.y)-.41*rail-.18*shadow;
           diffuseColor.rgb*=1.-drain*(.45+.33*slot);
+          vec2 symbol=vec2(abs(lane.x)-1.63,mod(lane.y,5.)-2.5);
+          float blur=max(span.x,span.y);
+          if(dot(symbol,symbol)<.076&&blur<.16){
+            float radius=length(symbol);
+            float disc=1.-smoothstep(.22,.23+blur*.4,radius);
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.018,.032,.043),.88*disc);
+            float rim=abs(radius-.201);
+            float stroke;
+            if(mod(floor(lane.y/5.),2.)<.5){
+              stroke=abs(radius-.117);
+              if(symbol.x>.024&&abs(symbol.y)<.049)stroke=.22;
+              if(lane.x>0.)stroke=min(stroke,max(abs(symbol.x-.076)-.04,abs(symbol.y+.006)));
+            }else if(lane.x<0.){
+              stroke=max(abs(abs(symbol.x)+.43*symbol.y-.056),abs(symbol.y)-.123);
+              stroke=min(stroke,max(abs(symbol.x)-.081,abs(symbol.y+.053)));
+            }else{
+              stroke=min(max(abs(symbol.x),abs(symbol.y)-.122),max(abs(symbol.x)-.104,abs(symbol.y-.11)));
+            }
+            float ink=1.-smoothstep(.013,.023+.52*blur,min(stroke,rim));
+            markerLight=markerPower*disc*ink*(lane.x<0.?vec3(1.66,.045,.017):vec3(.037,1.36,.42));
+          }
           ${damp?`float pitch=.88/2.7;
           float flank=sign(lane.x-5.5*deckWind.x)*pitch;
           float roofHeight=clamp((5.5-flank*lane.x)/max(.01,1.-flank*deckWind.x),4.62,5.5);
@@ -5857,7 +6201,8 @@ function helixBridge(scene,land,path,settings){
           float border=1.-smoothstep(.025,.053+span.y,abs(mod(lane.y+1.,2.)-1.));
           diffuseColor.rgb*=1.22-.6*mesh+.29*border;
           if(mask>.65&&clarity>.64&&border<.5)discard;
-        }`)
+        }`).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        totalEmissiveRadiance+=markerLight;`)
       if(damp)shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
         roughnessFactor=mix(roughnessFactor,.19,deckFilm);`)
     }
@@ -5866,6 +6211,24 @@ function helixBridge(scene,land,path,settings){
   surface.name='helix-walkway';surface.receiveShadow=true;scene.add(surface)
   const tubes=new T.InstancedMesh(new T.CylinderGeometry(1,1,1,detailed?8:5),new T.MeshStandardMaterial({roughness:settings.wet?.24:.38,metalness:.49}),members.length)
   tubes.name='helix-truss';tubes.receiveShadow=true
+  if(detailed){
+    tubes.geometry.setAttribute('litStation',new T.InstancedBufferAttribute(Int16Array.from(members,member=>member[2]),1))
+    tubes.material.customProgramCacheKey=()=>'marina-helix-lighting'
+    tubes.material.onBeforeCompile=shader=>{
+      shader.uniforms.bayPower={value:bayPower(settings.wet)}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        attribute float litStation;
+        varying float lightPhase;`).replace('#include <begin_vertex>',`#include <begin_vertex>
+        lightPhase=(litStation+position.y-.5)*(PI/28.);`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying float lightPhase;
+        ${bayIllumination}`).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        if(lightPhase>=0.){
+          float face=abs(dot(normalize(vNormal),normalize(vViewPosition)));
+          totalEmissiveRadiance+=helixLight(lightPhase)*(.37+.78*face*face);
+        }`)
+    }
+  }
   members.forEach(([transform,tint],index)=>{tubes.setMatrixAt(index,transform);tubes.setColorAt(index,paint.setHex(tint))})
   scene.add(tubes)
 }
@@ -6702,8 +7065,9 @@ export function cityscape(scene,land,path,settings){
       offshoreBoats(land,berths)
       portLiner(scene,land,settings,contact)
     }
-    yachtBasins(scene,land,berths,settings,contact)
-    contact?.draw()
+    const wash=contact??(settings.quality>.8&&berths.length?harborContact(scene,land,settings,'yacht-water-contact'):null)
+    yachtBasins(scene,land,berths,settings,wash)
+    wash?.draw()
   }
   if(track.id==='AZ'||track.id==='CN')towers(scene,track.id==='AZ',land,block,settings)
   if(track.id==='AZ')bakuQuay(land,block,settings)

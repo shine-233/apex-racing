@@ -3037,8 +3037,13 @@ async function diagnostics(){
     assert.match(await text('#steerNote'),/左 0\.800.*中 0\.200.*右 -0\.600/)
     await page.click('#steerLeft');assert.match(await text('#steerNote'),/打满/)
     await jumpAndClick(1,'#steerLeft');assert.match(await text('#steerNote'),/还不稳定/)
-    await input({axes:[0,0.5,1,0]});await page.waitForSelector('#steerLeft:enabled');await disconnectedClick('#steerLeft')
-    await input({});assert.match(await text('#steerNote'),/左 0\.800/)
+    for(const [button,axis] of [['steerLeft',1],['steerRight',-1],['zero',0.35]]){
+      await input({axes:[0,0.5,axis,0]})
+      await page.waitForSelector(`#${button}:enabled`)
+      await disconnectedClick(`#${button}`)
+      await input({})
+      assert.match(await text('#steerNote'),/左 0\.800.*中 0\.200.*右 -0\.600/)
+    }
     await input({axes:[0,0.5,0.8,0]});await page.click('#steerLeft');await input({})
     assert.equal(await text('#outsteer'),'-100%')
     await jumpAndClick(-1,'#steerRight');assert.match(await text('#steerNote'),/还不稳定/)

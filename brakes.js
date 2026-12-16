@@ -33,7 +33,7 @@ const gt3Iron={disc:[408,380],thick:[34,30]}
 export const compactBrakes={
   39:{disc:[279,279],thick:[35,12],solidRear:true},
   55:{disc:[351,305],thick:[35,12],solidRear:true},
-  56:{disc:[340,310],thick:[35,12],solidRear:true},
+  56:{disc:[340,310],thick:[30,23]},
   57:{disc:[335,279],thick:[35,12],solidRear:true},
   58:{disc:[262,201],thick:[21,55],drumRear:true},
   59:{disc:[274,259],thick:[35,12],solidRear:true}
@@ -42,9 +42,9 @@ export const roadDiscs={
   0:{disc:[410,390],thick:[35,29],iron:true},
   31:{disc:[332,305],thick:[35,29],iron:true},32:{disc:[390,390],thick:[35,29]},
   33:{disc:[410,390],thick:[35,29]},34:{disc:[398,360],thick:[35,29]},36:{disc:[410,390],thick:[35,29]},
-  37:{disc:[348,345],thick:[36,24],iron:true},38:{disc:[298,303],thick:[35,29],iron:true},
+  37:{disc:[348,345],thick:[36,24],pistons:[4,1],iron:true},38:{disc:[298,303],thick:[35,29],iron:true},
   44:{disc:[399,381],thick:[35,29]},45:{disc:[440,370],thick:[40,30]},46:{disc:[399,371],thick:[35,29]},
-  47:{disc:[430,410],thick:[35,29]},48:{disc:[420,410],thick:[40,32]},49:{disc:[380,365],thick:[32,28],iron:true},
+  47:{disc:[430,410],thick:[35,29]},48:{disc:[420,410],thick:[40,32]},49:{disc:[380,365],thick:[32,28],pistons:[4,1],pad:[10.5,8.5],iron:true},
   50:{disc:[408,408],thick:[40,36]},51:{disc:[400,360],thick:[34,20],iron:true},
   52:{disc:[440,370],thick:[40,30]},53:{disc:[441,410],thick:[40,32]},
   54:{disc:[440,390],thick:[35,29]},60:gt3Iron,61:gt3Iron
@@ -55,31 +55,76 @@ export const historicDiscs={
 }
 const carbonReference={disc:[355,345],thick:[36,32]}
 const stefanBoltzmann=5.670374419e-8
-const discArea=diameter=>Math.PI*0.5*(diameter/1000)**2*(1-0.47**2)
+export const hatRatio=0.47,faceRatio=0.285
+export function discVanes(radius,count=radius>=0.16?44:36){
+  const pitch=2*Math.PI/count,outer=radius-0.00075,inner=radius*0.54
+  const width=Math.min(0.0044,inner*pitch*0.33)
+  return {pitch,inner,outer,width,count}
+}
+const discArea=diameter=>Math.PI*0.5*(diameter/1000)**2*(1-hatRatio**2)
 const defaultArea=discArea(350)
-const fullFilmLatentHeat=0.008*2.257e6
-const ironCurve=[[700,34.60],[800,37.85],[900,43.00],[1000,54.35],[1042,83.68],
-  [1100,46.40],[1200,40.77],[1300,38.68],[1400,38.50],[1500,39.26]]
-  .map(([kelvin,capacity])=>({temperature:kelvin-273.15,ratio:capacity/34.60,slope:0,energy:0}))
-for(let index=1;index<ironCurve.length;index++){
-  const current=ironCurve[index],previous=ironCurve[index-1]
-  const span=current.temperature-previous.temperature
-  previous.slope=(current.ratio-previous.ratio)/span
-  current.energy=previous.energy+span*(current.ratio+previous.ratio)*0.5
+const waterLatentKJ=[2381.948,2369.834,2357.65,2345.384,2333.035,2320.57,2308.008,2295.315,2282.491,2269.521,2256.404,2243.116]
+function filmLatentHeat(temperature){
+  const position=clamp((temperature-50)/5,0,waterLatentKJ.length-1)
+  const index=Math.min(waterLatentKJ.length-2,Math.floor(position))
+  const difference=waterLatentKJ[index+1]-waterLatentKJ[index]
+  return 0.008*1000*(waterLatentKJ[index]+difference*(position-index))
 }
 
-function ironTemperature(initial,increment){
+function boilingPoint(pressure){
+  const beta=(pressure/1000)**0.25
+  const leading=beta**2-17.073846940092*beta+14.91510861353
+  const linear=1167.0521452767*beta**2+12020.82470247*beta-4823.2657361591
+  const constant=-724213.16703206*beta**2-3232555.0322333*beta+405113.40542057
+  const root=2*constant/(-linear-Math.sqrt(linear**2-4*leading*constant))
+  const pole=650.17534844798
+  return (pole+root-Math.sqrt((pole-root)**2+4*0.23855557567849))/2
+}
+const seaBoiling=boilingPoint(101.325)
+const boilingOffsets=new Map([[101.325,0]])
+
+function boilingShift(pressure){
+  if(!(pressure>=0.611213&&pressure<=22064))return 0
+  let shift=boilingOffsets.get(pressure)
+  if(shift===undefined){
+    shift=seaBoiling-boilingPoint(pressure)
+    boilingOffsets.set(pressure,shift)
+  }
+  return shift
+}
+
+function capacityCurve(reference,points){
+  const curve=points.map(([kelvin,capacity])=>({temperature:kelvin-273.15,ratio:capacity/reference,slope:0,energy:0}))
+  for(let index=1;index<curve.length;index++){
+    const current=curve[index],previous=curve[index-1]
+    const span=current.temperature-previous.temperature
+    previous.slope=(current.ratio-previous.ratio)/span
+    current.energy=previous.energy+span*(current.ratio+previous.ratio)*0.5
+  }
+  return curve
+}
+
+const ironCurve=capacityCurve(34.60,[[700,34.60],[800,37.85],[900,43.00],[1000,54.35],[1042,83.68],
+  [1100,46.40],[1200,40.77],[1300,38.68],[1400,38.50],[1500,39.26]])
+const carbonCurve=capacityCurve(14.623,[[250,6.816],[298.15,8.517],[300,8.581],[350,10.241],[400,11.817],
+  [450,13.289],[500,14.623],[600,16.844],[700,18.537],[800,19.827],[900,20.824],[1000,21.610],
+  [1100,22.244],[1200,22.766],[1300,23.204],[1400,23.578],[1500,23.904]])
+
+const ceramicCurve=capacityCurve(38.59,[[298,26.74],[300,26.93],[400,34.11],[500,38.59],[600,41.72],
+  [700,44.02],[800,45.77],[900,47.16],[1000,48.32],[1100,49.29],[1200,50.12],[1300,50.83],[1400,51.45],[1500,52.01]])
+
+function discTemperature(curve,initial,increment){
   if(increment===0)return initial
-  const start=ironCurve[0].temperature
-  if(initial<=start&&initial+increment<=start)return initial+increment
+  const start=curve[0].temperature,baseline=curve[0].ratio
+  if(initial<=start&&initial+increment/baseline<=start)return initial+increment/baseline
   let index=0
-  while(index+1<ironCurve.length&&ironCurve[index+1].temperature<=initial)index++
-  const entry=ironCurve[index],rise=initial-entry.temperature
+  while(index+1<curve.length&&curve[index+1].temperature<=initial)index++
+  const entry=curve[index],rise=initial-entry.temperature
   const energy=entry.energy+rise*(entry.ratio+0.5*entry.slope*Math.max(0,rise))+increment
-  if(energy<=0)return start+energy
-  while(index>0&&ironCurve[index].energy>energy)index--
-  while(index+1<ironCurve.length&&ironCurve[index+1].energy<=energy)index++
-  const exit=ironCurve[index],remaining=energy-exit.energy
+  if(energy<=0)return start+energy/baseline
+  while(index>0&&curve[index].energy>energy)index--
+  while(index+1<curve.length&&curve[index+1].energy<=energy)index++
+  const exit=curve[index],remaining=energy-exit.energy
   return exit.temperature+2*remaining/(exit.ratio+Math.sqrt(exit.ratio**2+2*exit.slope*remaining))
 }
 
@@ -101,10 +146,20 @@ function sizedBrakes({disc,thick,solidRear,drumRear},base,material){
 }
 
 const gt3Brakes=sizedBrakes(gt3Iron,gtReference,rotor.ironRace)
+const supraBrakes={...sizedBrakes(roadDiscs[37],gtReference,rotor.iron),fadeRecovery:0.65,pressureReserve:0.18,
+  drying:{wipers:true,speed:10,period:14,duration:0.6,deceleration:0.065}}
+const plaidBrakes={...sizedBrakes(roadDiscs[49],gtReference,rotor.iron),fadeRecovery:0.55,wetRecovery:0.2,pressureReserve:0.15,
+  drying:{cold:5,speed:8,period:12,duration:0.5,deceleration:0.05}}
 const compactReference={disc:[275,260],thick:[35,12]}
 
 function compactSystem(spec){
   const system=sizedBrakes(spec,compactReference,rotor.compact)
+  if(!spec.solidRear&&!spec.drumRear){
+    const {count,width,outer,inner}=discVanes(spec.disc[1]/2000)
+    const vaneArea=count*width*(outer-inner)
+    const ringArea=system.rearArea/2
+    system.rearVolume*=2*faceRatio+(1-2*faceRatio)*vaneArea/ringArea
+  }
   if(!spec.drumRear)return system
   const bore=spec.disc[1],depth=spec.thick[1],shell=bore+16
   const reference=compactReference.disc[1]
@@ -122,6 +177,8 @@ export function brakeSystem(car){
   const classic=classicDiscs[car.id],hyper=hyperDiscs[car.id],historic=historicDiscs[car.id]
   const road=roadDiscs[car.id]
   if(road===gt3Iron)return gt3Brakes
+  if(road===roadDiscs[37])return supraBrakes
+  if(road===roadDiscs[49])return plaidBrakes
   if(road?.iron)return sizedBrakes(road,gtReference,rotor.iron)
   if(compactBrakes[car.id])return compactSystem(compactBrakes[car.id])
   if(hyper||road)return sizedBrakes(hyper??road,hyperReference,rotor.ceramic)
@@ -139,10 +196,16 @@ export function brakeSystem(car){
   return rotor.iron
 }
 
+const waterRetention=temperature=>clamp((145-temperature)/90)
+
 export function brakeCapacity(system,wheel){
   const factor=clamp((wheel.brakeTemp-system.fade)/system.range)
   const thermal=1-system.loss*factor*factor*(3-2*factor)
-  return thermal*(1-0.16*(wheel.rotorFilm??0))
+  const filmLoss=0.16*(wheel.rotorFilm??0),capacity=thermal*(1-filmLoss)
+  if(!system.pressureReserve)return capacity
+  const wetFade=(system.wetRecovery??0)*waterRetention(wheel.brakeTemp)
+  const target=system.fadeRecovery*(1-thermal)*(1-filmLoss)+wetFade*filmLoss
+  return capacity+Math.min(system.pressureReserve*capacity,target)
 }
 
 export function brakingEfficiency(system,wheels){
@@ -153,6 +216,32 @@ export function brakingEfficiency(system,wheels){
     support+=wheel.capacity
   }
   return support>0?braking/support:0
+}
+
+function wipersActive(driver){
+  const {wheels,clock,wiperPhase,glassRainClock}=driver
+  const observed=Number.isFinite(wiperPhase)&&Number.isFinite(glassRainClock)&&clock>=glassRainClock&&clock-glassRainClock<0.25
+  return observed?wiperPhase>0||driver.wiperReturnAt!=null&&clock>=driver.wiperReturnAt&&clock-driver.wiperReturnAt<1.32:
+    Math.max(wheels[0].water,wheels[1].water)>0.1
+}
+
+export function discDrying(driver,dt,braking){
+  const control=driver.setup.brakes.drying
+  if(!control)return 0
+  driver.dryingForce=0
+  const weather=control.wipers?driver.settings.wet&&wipersActive(driver):driver.settings.wet||driver.setup.roadTemperature<=control.cold
+  if(!weather||driver.speed<control.speed||braking||driver.finished){
+    driver.discDryTime=0
+    return 0
+  }
+  if(dt<=0)return 0
+  const {period,duration,deceleration}=control
+  const previous=driver.discDryTime??0,next=previous+dt
+  driver.discDryTime=next%period
+  const overlap=Math.max(0,Math.min(period,next)-Math.max(previous,period-duration))
+  if(overlap<=1e-10||!driver.wheels.some(wheel=>wheel.rotorFilm>0.01))return 0
+  driver.dryingForce=driver.car.mass*deceleration*overlap/dt
+  return driver.dryingForce
 }
 
 export function brakeCooling(sim,dt,wheel,spray=0){
@@ -167,6 +256,7 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   const speed=wheel.rollingSpeed
   const rimSpeed=Math.abs(wheel.rimSpeed??speed)
   const spinRate=rimSpeed/(wheel.rollingRadius??wheel.radius??0.33)
+  const airSpeed=sim.draft>0?speed*Math.sqrt(1-0.28*clamp(sim.draft)):speed
   const deposit=drum?0:frictionPower/(brakes.material==='ceramic'?8.8e6:brakes.material==='carbon'?5.7e6:4.2e6)
   const rinse=sim.settings.wet?clamp(wheel.load/wheel.staticLoad)*clamp(wheel.water/1.2)*speed/580:0
   const rate=deposit+rinse
@@ -175,27 +265,32 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   const film=wheel.rotorFilm??0
   let evaporation=0
   if(film||spray){
-    const pickup=spray*clamp(speed/28)*clamp((145-wheel.brakeTemp)/90)*(drum?0.058:0.58)
+    const pickup=spray*clamp(speed/28)*waterRetention(wheel.brakeTemp)*(drum?0.058:0.58)
     const wetArea=drum?brakes.liningArea:radiatingArea
     const sweep=drum?1.05:brakes.material==='carbon'?1.4:brakes.material==='ceramic'?1.5:1.6
     const wipe=Math.min(clamp(frictionPower/(wheel.staticLoad*12)*Math.min(1.3,Math.max(1,defaultArea/wetArea)))*14,spinRate*sweep/(2*Math.PI))
-    const vaporRate=clamp((wheel.brakeTemp-60)/100)*3.1
-    const shedding=drum?speed*0.005:speed*0.008+rimSpeed*0.011
+    const shift=boilingShift(sim.setup.atmosphereKPa)
+    const vaporRate=clamp((wheel.brakeTemp+shift-60)/100)*3.1
+    const shedding=drum?airSpeed*0.005:airSpeed*0.008+rimSpeed*0.011
     const exchange=pickup+0.08+shedding+vaporRate+wipe
     const equilibrium=pickup/exchange,response=-Math.expm1(-exchange*dt)
     wheel.rotorFilm=clamp(film+(equilibrium-film)*response)
     const filmSeconds=equilibrium*dt+(film-equilibrium)*response/exchange
-    evaporation=vaporRate*filmSeconds*wetArea*fullFilmLatentHeat
+    if(vaporRate){
+      const filmTemperature=Math.min(wheel.brakeTemp,seaBoiling-shift-273.15)
+      evaporation=vaporRate*filmSeconds*wetArea*filmLatentHeat(filmTemperature)
+    }
   }
   const flow=(1-0.3*wheel.suspensionDamage)*(sim.setup.densityRatio??1)*(drum?0.62:1)
   const rotorPumping=(wheel.front?brakes.frontPump:brakes.rearPump)??0.09625
-  const airflow=Math.hypot(speed,spinRate*rotorPumping)
+  const airflow=Math.hypot(airSpeed,spinRate*rotorPumping)
   const forcedFlow=airflow>0?45*(airflow/45)**0.8:0
   const cooling=areaScale*(wheel.brakeTemp-roadTemperature)*(16+brakes.cooling*forcedFlow*flow*(1+0.18*spray))
   const radiation=stefanBoltzmann*brakes.emissivity*radiatingArea*((wheel.brakeTemp+273.15)**4-(roadTemperature+273.15)**4)
   const conduction=(wheel.brakeTemp-wheel.temperature)*1.04
   const increment=(dt*(heat-cooling-radiation-conduction)-evaporation)/(brakes.capacity*rotorSize)
-  const next=brakes.material==='carbon'||brakes.material==='ceramic'?wheel.brakeTemp+increment:ironTemperature(wheel.brakeTemp,increment)
+  const curve=brakes.material==='carbon'?carbonCurve:brakes.material==='ceramic'?ceramicCurve:ironCurve
+  const next=discTemperature(curve,wheel.brakeTemp,increment)
   wheel.brakeTemp=clamp(next,roadTemperature,1190)
   return conduction
 }

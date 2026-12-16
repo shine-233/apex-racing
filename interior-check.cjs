@@ -342,7 +342,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(open<16||Math.max(dark,rim,center)>=open*0.65)throw Error('Missing reflected wheel on '+car.name+' '+[dark,open,rim,center])
         const ports={5:[0.074,0.105,0.134],11:[0.081,0.109,0.137],12:[0.077,0.115],13:[0.081,0.102,0.117],14:[0.074,0.105,0.134],41:[0.081,0.109,0.137],42:[0.081,0.109,0.137],43:[0.081,0.109,0.137]}
         for(const distance of ports[car.id]??[])for(const angle of [0.079,Math.PI-0.079,-Math.PI/2]){
-          const solid=car.id===11&&angle<0
+          const solid=(car.id===11||car.type==='R')&&angle<0
           const value=sample(distance*wheel.scale.x,turn,angle+0.72)
           if(solid?value>open*0.65:value<open*0.8)throw Error('Reflected spoke opening on '+car.name+' '+[angle,distance,value,open])
         }
@@ -597,7 +597,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       })
       const count=wet.drawRange.count
       if(sim.glassRainClock!==sim.clock||sim.glassRainField?.mean!==1)throw Error('Missing exposed rain field on '+car.name)
-      if(!droplets.userData.trails||count<=droplets.userData.trails||count>wet.attributes.position.count||!fracture.visible)throw Error('Missing windscreen trails on '+car.name)
+      if(droplets.userData.trails!==0||count<=0||count>wet.attributes.position.count||!fracture.visible)throw Error('Initial windscreen droplets on '+car.name)
       function advance(frames){
         for(let frame=0;frame<frames;frame++){
           placeOnCenterline(sim,sim.progress+sim.speed/30);sim.clock+=1/30
@@ -609,8 +609,12 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         }
       }
       advance(10)
+      if(!droplets.userData.trails||wet.drawRange.count<=droplets.userData.trails)throw Error('Missing windscreen trails on '+car.name)
       if(!droplets.userData.ridges)throw Error('Wiper spill on '+car.name)
-      sim.progress=1581;advance(132)
+      const exposedBeads=fracture.geometry.drawRange.count
+      sim.progress=1581;advance(30)
+      if(!fracture.visible||fracture.geometry.drawRange.count>=exposedBeads)throw Error('Missing gradual crack drainage on '+car.name)
+      advance(159)
       if(sim.glassRainClock!==sim.clock||sim.glassRainField?.mean!==0)throw Error('Stale sheltered rain field on '+car.name)
       if(arm.rotation.z!==park||sim.wiperPhase!==0||sim.wiperWet>0.01||fracture.visible||wet.drawRange.count>=count/2)throw Error('Tunnel shelter on '+car.name)
       if(car.id===44&&!(surface?.color.r<0.76))throw Error('Tunnel screen adaptation on '+car.name)
@@ -636,7 +640,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       dispose(cabin.root);cabin.dispose()
     }
     function checkGrip(cabin,sim,car){
-      const originalSteer=sim.steer,originalGear=sim.gear
+      const originalSteer=sim.steer,originalGear=sim.gear,originalShift=sim.shift
       const lever=cabin.root.getObjectByName('gear-lever')
       if(!lever)throw Error('Missing gear lever on '+car.name)
       if(car.id===5){
@@ -774,7 +778,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         }
         if(minimum<0||gripping&&minimum>0.0025)throw Error('Shift finger gap on '+car.name+' at '+sim.clock+'s: '+minimum)
       }
-      sim.steer=0.102;sim.gear=2;sim.clock+=0.75;cabin.update(sim)
+      sim.steer=0.102;sim.gear=2;sim.shift=0;sim.clock+=0.75;cabin.update(sim)
       sim.clock+=0.51;cabin.update(sim)
       pose(0,0)
       hand.parent.updateMatrix()
@@ -852,7 +856,12 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         if(positions.size!==sim.setup.gears.length)throw Error('Overlapping H-pattern slots on '+car.name)
         if([42,43].includes(car.id)&&(sim.gear!==6||Math.abs(lever.rotation.x-0.17)>1e-5||Math.abs(lever.rotation.z+0.15)>1e-5))throw Error('Missing H-pattern sixth gear on '+car.name)
       }
-      sim.gear=originalGear;sim.clock+=0.1;cabin.update(sim);sim.clock+=0.5;cabin.update(sim)
+      sim.gear=sim.gear===3?2:3;sim.shift=duration;sim.clock+=0.6;cabin.update(sim)
+      sim.clock+=duration*.7;sim.shift=duration*.3;cabin.update(sim)
+      pose(0,1);checkContact(true)
+      sim.clock+=duration*.3+.15;sim.shift=0;cabin.update(sim)
+      pose(0,0)
+      sim.gear=originalGear;sim.shift=originalShift;sim.clock+=0.1;cabin.update(sim);sim.clock+=0.5;cabin.update(sim)
     }
     function checkSignals(cabin,sim){
       const speed=sim.speed,prior=sim.slowZoneDistance,steer=sim.steer
@@ -1296,17 +1305,23 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const {reverseTime,speed,gear,steer}=sim
       const readout=cabin.root.getObjectByName('steering-readout').material.map.image.getContext('2d')
       const fill=context.fillText,draw=readout.fillText
-      let panelGear,overlayGear
+      let panelGear,overlayGear,caption
       context.fillText=function(text,east,down,...args){
         if(east===112&&down===221)panelGear=String(text)
         fill.call(this,text,east,down,...args)
       }
-      readout.fillText=function(text,...args){overlayGear=text.split(' ')[0];draw.call(this,text,...args)}
+      readout.fillText=function(text,east,down,...args){
+        if(down===48)overlayGear=text.split(' ')[0]
+        if(down===102)caption=text
+        draw.call(this,text,east,down,...args)
+      }
       try{
         sim.gear=1;sim.steer=0.3
         for(const [velocity,reverseDelay,expected] of [[-1.3,0,'1'],[0,0.43,'R'],[-1.3,0,'1']]){
+          panelGear=overlayGear=caption=undefined
           sim.speed=velocity;sim.reverseTime=reverseDelay;sim.clock+=0.13;cabin.update(sim)
           if(panelGear!==expected||overlayGear!==expected)throw Error('Driver display reverse mismatch on '+car.name+' read '+panelGear+' and '+overlayGear+' expected '+expected)
+          if(velocity<0&&caption!=='车辆后溜')throw Error('Missing rollback warning on '+car.name)
         }
       }finally{
         delete context.fillText;delete readout.fillText
@@ -1314,10 +1329,11 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
       const thumb=cabin.root.getObjectByName('drs-thumb'),button=wheel.getObjectByName('drs-switch')
       sim.drsRequest=undefined
-      for(const [ready,ratio,tint] of [[true,0,0xffdf74],[true,1,0x62ffaa],[false,0,0x43454b]]){
+      for(const [ready,ratio] of [[true,0],[true,1],[false,0]]){
+        const tint=ready&&!sim.settings.wet?(ratio?0x62ffaa:0xffdf74):ratio?0xffdf74:0x43454b
         sim.drsReady=ready;sim.trim=ratio;sim.clock+=0.08;cabin.update(sim)
         const [red,green]=context.getImageData(253,260,1,1).data
-        if(indicator?.material.color.getHex()!==tint||(!ready?green>48:ratio?green-red<90:red-green<12))throw Error('DRS indication on '+car.name)
+        if(indicator?.material.color.getHex()!==tint||(tint===0x43454b?green>48:tint===0x62ffaa?green-red<90:red-green<12))throw Error('DRS indication on '+car.name)
         if(button.position.z!==0||thumb.children.some(mesh=>mesh.morphTargetInfluences.some(Boolean)))throw Error('Automatic DRS moved the hand on '+car.name)
       }
       sim.drsRequest=true;sim.clock+=0.055;cabin.update(sim)
@@ -1404,8 +1420,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         sim.settings.damage=enabled;sim.clock+=0.08;cabin.update(sim)
         for(const wheel of sim.wheels){
           const east=center+wheel.side*(prototype?110:114),down=prototype?wheel.front?255:367:wheel.front?246:369
-          const [red,green]=ctx.getImageData(east+(prototype?98:31),down-14,1,1).data
-          if((red>215)!==(enabled&&(wheel.front||wheel.side<0))||red>215&&(green<135)!==wheel.front)throw Error('Corner damage warning on '+car.name)
+          const [red,green,blue]=ctx.getImageData(east+(prototype?98:31),down-14,1,1).data
+          const warning=red>215&&red-blue>100
+          if(warning!==(enabled&&(wheel.front||wheel.side<0))||warning&&(green<135)!==wheel.front)throw Error('Corner damage warning on '+car.name)
           if(enabled&&wheel.front&&wheel.side<0){
             const [rimRed,rimGreen]=ctx.getImageData(east+(prototype?25:2),down-14,1,1).data
             if(rimRed<215||rimGreen<135)throw Error('Rim severity masked on '+car.name)
@@ -1935,7 +1952,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       sim.steer=steer;cabin.update(sim)
     }
     function checkRallyDials(cabin,sim){
-      const {car,rev,speed,boost,energy,gear}=sim
+      const {car,rev,speed,boost,energy,gear,shift}=sim
       const cluster=cabin.root.getObjectByName('instrument-cluster')
       const map=cluster.children.find(mesh=>mesh.material?.map?.image.width===1440).material.map
       if(car.id===40){
@@ -1951,7 +1968,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
         return
       }
       const temperatures=sim.wheels.map(({temperature,brakeTemp})=>({temperature,brakeTemp}))
-      sim.speed=0;sim.rev=0;cabin.update(sim)
+      sim.gear=3;sim.shift=0;sim.speed=0;sim.rev=0;cabin.update(sim)
+      const nextGear=sim.setup.gears[sim.gear]
       const range=(Math.ceil(car.rpm/1000)+1)*1000
       let version=map.version,shiftLamp=false
       const keys=['rpm','speed','boost']
@@ -1965,14 +1983,14 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           const pointer=cluster.getObjectByName(key+'-needle')
           if(!pointer||Math.abs(pointer.rotation.z+Math.PI*(0.76+1.48*Math.min(1,ratio)))>1e-6)throw Error('Wrong '+key+' pointer on '+car.name)
         }
-        const nextRpm=sim.speed*3.6/car.limit/sim.setup.gears[gear]
+        const nextRpm=sim.speed*3.6/car.limit/nextGear
         const upshift=sim.rev>=0.95&&!sim.finished&&!sim.shift&&!sim.reversing&&nextRpm>0.19&&nextRpm<0.988
         if((map.version!==version)!==(upshift!==shiftLamp))throw Error('Unexpected rally shift lamp refresh on '+car.name)
         version=map.version;shiftLamp=upshift
       }
       sim.rev=0.97
       for(const ratio of [0.12,0.75,1.01,0.74]){
-        sim.speed=ratio*car.limit*sim.setup.gears[gear]/3.6
+        sim.speed=ratio*car.limit*nextGear/3.6
         sim.clock+=0.01;cabin.update(sim)
         const ready=ratio>0.19&&ratio<0.988
         if((map.version!==version)!==(ready!==shiftLamp))throw Error('Rally upshift at next gear ratio '+ratio+' on '+car.name)
@@ -1984,10 +2002,10 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       sim.speed=-24/3.6;sim.clock+=0.01;cabin.update(sim)
       if(map.version===version)throw Error('Missing rally rollback warning on '+car.name)
       const rollingVersion=map.version
-      sim.gear=gear===2?3:2;sim.clock+=0.01;cabin.update(sim)
+      sim.gear=2;sim.clock+=0.01;cabin.update(sim)
       if(map.version===rollingVersion)throw Error('Stale rally gear indicator on '+car.name)
       sim.wheels.forEach((wheel,index)=>Object.assign(wheel,temperatures[index]))
-      Object.assign(sim,{rev,speed,boost,gear});sim.clock+=0.1;cabin.update(sim);sim.clock+=0.5;cabin.update(sim)
+      Object.assign(sim,{rev,speed,boost,gear,shift});sim.clock+=0.1;cabin.update(sim);sim.clock+=0.5;cabin.update(sim)
     }
     function checkLapAllowance(cabin,car){
       const main=cabin.root.getObjectByName('instrument-cluster'),side=cabin.root.getObjectByName('endurance-power')
@@ -2111,11 +2129,26 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const relative=eye.clone().sub(helmet.position)
       if(Math.abs(relative.x)>1e-5||Math.abs(relative.y+.007)>1e-5||Math.abs(relative.z+.07)>1e-5)throw Error('Eye outside helmet on '+car.name)
       const wheel=steeringWheel.position
-      if(Math.abs(eye.x-wheel.x)>1e-5||eye.z-wheel.z<.25||eye.y-wheel.y<.25)throw Error('Eye outside steering position on '+car.name)
-      const across=Math.sign(eye.x)*.5
-      const lower=new T.Vector3(...bonnet.screenSample(across,0)),upper=new T.Vector3(...bonnet.screenSample(across,1))
+      const prototype=car.type==='P',minimumReach={P:.179,G:.203,R:.227}[car.type]??.25
+      const minimumRise={P:.2,G:.15,R:.19}[car.type]??.25
+      if(Math.abs(eye.x-wheel.x)>1e-5||eye.z-wheel.z<minimumReach||eye.y-wheel.y<minimumRise)throw Error('Eye outside steering position on '+car.name)
+      const rim=cabin.root.getObjectByName('steering-wheel'),cluster=cabin.root.getObjectByName('instrument-cluster')
+      if(rim.position.z>=0||rim.position.y>=0||Math.abs(rim.position.x)>1e-5)throw Error('Cockpit steering axis on '+car.name)
+      if(cluster.parent!==rim&&cluster.position.z>=rim.position.z)throw Error('Instrument panel in front of steering wheel on '+car.name)
+      function screenAtEye(level){
+        let left=-1,right=1
+        for(let iteration=0;iteration<16;iteration++){
+          const across=(left+right)*.5
+          if(bonnet.screenSample(across,level)[0]<eye.x)left=across
+          else right=across
+        }
+        const point=new T.Vector3(...bonnet.screenSample((left+right)*.5,level))
+        if(Math.abs(point.x-eye.x)>.0001)throw Error('Eye outside windscreen width on '+car.name)
+        return point
+      }
+      const lower=screenAtEye(0),upper=screenAtEye(1)
       if(eye.y<=lower.y||eye.y>=upper.y||eye.z<=upper.z)throw Error('Eye outside windscreen sightline on '+car.name)
-      const hood=cabin.root.getObjectByName(bonnet.cap?'road-bonnet':'flat-six-bonnet')
+      const hood=cabin.root.getObjectByName(prototype?'endurance-bonnet':bonnet.cap?'road-bonnet':'flat-six-bonnet')
       for(const lift of [-.05,0,.05])for(const reach of [-.08,0,.08]){
         const seat=new T.Vector3(0,lift,reach)
         const exterior=lower.clone().sub(eye).sub(seat)
@@ -2224,6 +2257,9 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
           if(!surface||Math.abs(0.044-surface.distance-level)>0.00007)throw Error('GT40 master switch at '+east+','+up)
         }
         return
+      }
+      if(switches)for(const offset of ports){
+        if(!(depth(0,-offset)<.036))throw Error('Missing solid lower spoke on '+car.name)
       }
       for(const angle of angles)for(const offset of ports){
         const sample=distance=>depth(offset*Math.cos(angle)-distance*Math.sin(angle),offset*Math.sin(angle)+distance*Math.cos(angle))
@@ -2372,8 +2408,8 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       const plate=surround.find(node=>node.material.clearcoat)
       const nose=cabin.root.getObjectByName('formula-nose')
       if(!plate||!nose.children.some(node=>node.material===plate.material))throw Error('Historic cowl paint')
-      for(let index=-10;index<=10;index++){
-        ray.set(cabin.root.getWorldPosition(point),new T.Vector3(index*0.023,-0.16,-1).transformDirection(cabin.root.matrixWorld))
+      for(let index=-10;index<=10;index++)for(const across of index===0?[-1e-8,1e-8]:[index*0.023]){
+        ray.set(cabin.root.getWorldPosition(point),new T.Vector3(across,-0.16,-1).transformDirection(cabin.root.matrixWorld))
         ray.far=1.12
         if(!ray.intersectObjects(surround).length)throw Error('Historic cowl gap at '+index)
       }
@@ -3143,7 +3179,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       }
     }
     const manualCars=[3,5,11,12,13,14,31,38,39,40,41,42,43,46,55]
-    const mirrorCars=[0,2,3,6,7,8,9,10,11,12,13,14,15,23,28,31,32,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,51,55,56,57,58,59,60,61]
+    const mirrorCars=[0,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,28,31,32,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,51,55,56,57,58,59,60,61]
     function checkFov(cabin,car){
       const desktop=cabin.fov(16/9),portrait=cabin.fov(9/16)
       if(!(desktop>=65&&desktop<=70&&cabin.fov(844/390)===65&&Math.abs(portrait-Math.atan(0.58*16/9)*360/Math.PI)<1e-6))throw Error('Cabin framing on '+car.name)
@@ -3405,7 +3441,7 @@ function cabinChecks({T,cars,tracks,route,Drive,aeroLoads,roadFrame,cockpit,clas
       let total=0,drawCalls=0,triangles=0,shifts=0,displays=0,gauges=0,mirrors=0
       for(const car of all?cars:[cars[carId]]){
         if([3,5,11,12,13,14,29,31,36,39,41,42,43].includes(car.id))checkRimReflection(car)
-        const calibrated=[33,36,38,39,60,61].includes(car.id)
+        const calibrated=[6,7,8,9,10,11,15,16,17,18,19,20,21,22,33,36,38,39,40,41,42,43,60,61].includes(car.id)
         const model=exteriors||car.type==='F'||calibrated||[6,13,15,23,25,34,40,42,44,47,54,58].includes(car.id)||car.id===carId?buildVehicle(car,car.color):null
         const bonnet=model?.body.userData.bonnet,cabin=cockpit(car,bonnet)
         checkFov(cabin,car)

@@ -288,7 +288,7 @@ export function accountPower(sim,dt,rearEngagement=1,driveSpeed=sim.speed){
     if(hybrid&&!road&&wheel.front!==energy.frontMotor){wheel.recoverable=0;wheel.recoveryForce=0;continue}
     const assistance=wheel.shaftPower*(road&&!road.shared&&wheel.front?1:share)
     drive+=assistance
-    if(assistance>0){wheel.recoverable=0;continue}
+    if(assistance>0||sim.dryingForce){wheel.recoverable=0;continue}
     const recoveryShare=sim.car.id===48?energy.nominalFrontShare:energy.frontShare
     const axleShare=hybrid?1:wheel.front?recoveryShare:1-recoveryShare
     const peak=road?(wheel.front?frontPower:road.rear*rearEngagement)*0.5:(hybrid?energy.recovery:energy.peak)*axleShare*0.5

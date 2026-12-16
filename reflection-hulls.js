@@ -616,8 +616,23 @@ function updateUndertray({tray}){
   tray.version=vertices.version
 }
 
+function directLampPoints(vertices,matrix){
+  return vertices.itemSize===3&&!vertices.isInterleavedBufferAttribute&&!vertices.isFloat16BufferAttribute&&!vertices.normalized&&matrix.equals(identity)?vertices.array:null
+}
+
+function lampPoint(direct,vertices,index,matrix){
+  if(!direct)return localPoint.fromBufferAttribute(vertices,index).applyMatrix4(matrix)
+  const offset=index*3
+  return localPoint.set(direct[offset],direct[offset+1],direct[offset+2])
+}
+
 function lampEdge(vertices,matrix,front){
   let edge=0
+  const direct=directLampPoints(vertices,matrix)
+  if(direct){
+    for(let offset=2;offset<direct.length;offset+=3)edge=front?Math.min(edge,direct[offset]):Math.max(edge,direct[offset])
+    return edge
+  }
   for(let index=0;index<vertices.count;index++){
     const depth=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(matrix).z
     edge=front?Math.min(edge,depth):Math.max(edge,depth)
@@ -631,9 +646,10 @@ function lampSpanCuts(parts){
   for(const mesh of parts){
     const {index,attributes:{position}}=mesh.geometry
     const edge=lampEdge(position,mesh.matrix,false)*.72
+    const direct=directLampPoints(position,mesh.matrix)
     let left=Infinity,right=-Infinity,base=Infinity,top=-Infinity
     for(let cursor=0;cursor<(index?.count??position.count);cursor++){
-      const point=localPoint.fromBufferAttribute(position,index?index.getX(cursor):cursor).applyMatrix4(mesh.matrix)
+      const point=lampPoint(direct,position,index?index.getX(cursor):cursor,mesh.matrix)
       if(point.z>=edge&&point.y>=.12){
         left=Math.min(left,point.x);right=Math.max(right,point.x)
         base=Math.min(base,point.y);top=Math.max(top,point.y)
@@ -679,8 +695,9 @@ function ringProfile(group,slot,split){
   for(const box of ringBounds)box.makeEmpty()
   for(const mesh of group.parts){
     const vertices=mesh.geometry.attributes.position
+    const direct=directLampPoints(vertices,mesh.matrix)
     for(let index=0;index<vertices.count;index++){
-      const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+      const point=lampPoint(direct,vertices,index,mesh.matrix)
       if(Math.abs(point.x-lamp.x)>lamp.w+.0001||Math.abs(point.y-lamp.y)>.16||Math.abs(point.z-lamp.z)>.29)continue
       ringBounds[split&&point.x*side>split?1:0].expandByPoint(point)
     }
@@ -694,9 +711,10 @@ function ringProfile(group,slot,split){
     let inner=1,sectors=0
     for(const mesh of group.parts){
       const vertices=mesh.geometry.attributes.position,indices=mesh.geometry.index
+      const direct=directLampPoints(vertices,mesh.matrix)
       let firstAcross=0,firstRise=0,previousAcross=0,previousRise=0
       for(let index=0;index<(indices?.count??vertices.count);index++){
-        const point=localPoint.fromBufferAttribute(vertices,indices?indices.getX(index):index).applyMatrix4(mesh.matrix)
+        const point=lampPoint(direct,vertices,indices?indices.getX(index):index,mesh.matrix)
         if(!box.containsPoint(point))continue
         const across=(point.x-center.x)/radius,rise=(point.y-center.y)/height
         const radial=across*across+rise*rise
@@ -729,8 +747,9 @@ function reflectedLenses(group,front){
   offsets.fill(Infinity)
   for(const mesh of group.parts){
     const vertices=mesh.geometry.attributes.position
+    const direct=directLampPoints(vertices,mesh.matrix)
     for(let index=0;index<vertices.count;index++){
-      const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+      const point=lampPoint(direct,vertices,index,mesh.matrix)
       const slot=front?(point.x<0?0:1):tailSlot(group,point)
       const lamp=lamps[slot]
       if(lamp.w<=.035||Math.abs(point.y-lamp.y)>group.heights.getComponent(slot)+.01)continue
@@ -780,7 +799,7 @@ function recordLight(group,mesh){
   const source=group.sources[group.parts.length]??={matrix:new T.Matrix4()}
   source.matrix.copy(mesh.matrix)
   source.vertices=mesh.geometry.attributes.position
-  source.version=source.vertices.version
+  source.version=source.vertices.data?.version??source.vertices.version
   source.indices=mesh.geometry.index
   source.indexVersion=source.indices?.version
   group.parts.push(mesh)
@@ -789,7 +808,7 @@ function recordLight(group,mesh){
 function lightsChanged(group){
   for(let index=0;index<group.parts.length;index++){
     const mesh=group.parts[index],source=group.sources[index]
-    if(source.vertices!==mesh.geometry.attributes.position||source.vertices.version!==source.version)return true
+    if(source.vertices!==mesh.geometry.attributes.position||(source.vertices.data?.version??source.vertices.version)!==source.version)return true
     if(source.indices!==mesh.geometry.index||source.indices?.version!==source.indexVersion)return true
     if(mesh.matrixAutoUpdate)mesh.updateMatrix()
     if(!source.matrix.equals(mesh.matrix))return true
@@ -821,8 +840,9 @@ function separateRoofLight(group,bounds,recessed){
   for(const band of bands)band.makeEmpty()
   for(const mesh of group.parts){
     const vertices=mesh.geometry.attributes.position
+    const direct=directLampPoints(vertices,mesh.matrix)
     for(let index=0;index<vertices.count;index++){
-      const point=localPoint.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+      const point=lampPoint(direct,vertices,index,mesh.matrix)
       if(!bounds[tailSlot(group,point)].containsPoint(point))continue
       bands[point.y>level?1:point.x<0?0:2].expandByPoint(point)
     }
@@ -861,8 +881,9 @@ export function tailLamps(body){
   for(const mesh of group.parts){
     const vertices=mesh.geometry.attributes.position
     const edge=lampEdge(vertices,mesh.matrix,false)
+    const direct=directLampPoints(vertices,mesh.matrix)
     for(let index=0;index<vertices.count;index++){
-      point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+      lampPoint(direct,vertices,index,mesh.matrix)
       if(point.y<.12)continue
       if(point.z<edge*.72){
         if(point.z>edge*.55&&Math.abs(point.x)<.45)recessed.expandByPoint(point)
@@ -878,8 +899,9 @@ export function tailLamps(body){
     for(const band of bands)band.makeEmpty()
     for(const mesh of group.parts){
       const vertices=mesh.geometry.attributes.position
+      const direct=directLampPoints(vertices,mesh.matrix)
       for(let index=0;index<vertices.count;index++){
-        point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+        lampPoint(direct,vertices,index,mesh.matrix)
         const slot=Math.abs(point.x)<center?1:point.x<0?0:2
         if(Math.abs(point.y-bar)<.145&&bounds[slot].containsPoint(point))bands[slot].expandByPoint(point)
       }
@@ -895,8 +917,9 @@ export function tailLamps(body){
     const level=(middle.max.y+middle.min.y)*.5
     for(const mesh of group.parts){
       const vertices=mesh.geometry.attributes.position
+      const direct=directLampPoints(vertices,mesh.matrix)
       for(let index=0;index<vertices.count;index++){
-        point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+        lampPoint(direct,vertices,index,mesh.matrix)
         if(middle.containsPoint(point))(point.y>level?top:bottom).expandByPoint(point)
       }
     }
@@ -941,12 +964,13 @@ export function headLamps(body){
   front.parts.length=0
   recordLight(front,mesh)
   const edge=lampEdge(vertices,mesh.matrix,true)
+  const direct=directLampPoints(vertices,mesh.matrix)
   const tops=[.16,.16]
   const counts=[0,0],exposure=[0,0]
   lightBounds[0].makeEmpty();lightBounds[1].makeEmpty()
   for(let pass=0;pass<2;pass++){
     for(let index=0;index<vertices.count;index++){
-      point.fromBufferAttribute(vertices,index).applyMatrix4(mesh.matrix)
+      lampPoint(direct,vertices,index,mesh.matrix)
       if(point.z>edge*.65||Math.abs(point.x)<.18||point.y<.16||point.y>1.25)continue
       const side=point.x<0?0:1
       if(!pass)tops[side]=Math.max(tops[side],point.y)

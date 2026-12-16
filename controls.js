@@ -23,6 +23,9 @@ function acceptsDrivingTap(){
 function activePedal(throttle,brake){
   return brake>=travelRestLimit?'brake':throttle>=travelRestLimit?'throttle':null
 }
+function steeringDirection(target){
+  return Math.abs(target)<travelRestLimit-steeringTolerance?0:Math.sign(target)
+}
 function drivingEventTime(timeStamp){
   if(!Number.isFinite(timeStamp)||timeStamp<=0)return undefined
   const time=timeStamp>=performance.timeOrigin?timeStamp-performance.timeOrigin:timeStamp
@@ -142,6 +145,7 @@ class DrivingKeys extends Set{
     const field=keyField.get(code)
     const paddle=paddleField.get(code)
     const timed=field||paddle||code==='KeyR'
+    if(timed)this.beginControllerSample(performance.now())
     if(timed&&!this.acceptsDrivingEvent(timeStamp))return this
     if(field==='hand'&&!acceptsDrivingTap())return this
     timeStamp=drivingEventTime(timeStamp)
@@ -197,9 +201,10 @@ class DrivingKeys extends Set{
     return this.paddles[0]?.paddle
   }
   delete(code,cancelled=false,pointer,timeStamp){
-    timeStamp=drivingEventTime(timeStamp)
     const field=keyField.get(code)
     const paddle=paddleField.get(code)
+    if(field||paddle||code==='KeyR')this.beginControllerSample(performance.now())
+    timeStamp=drivingEventTime(timeStamp)
     if((field||paddle)&&pointer!==undefined){
       const pointers=this.pointers.get(code)
       if(timeStamp<pointers?.get(pointer))return false
@@ -245,22 +250,43 @@ class DrivingKeys extends Set{
       else pending.released=true
     }
   }
+  beginControllerSample(now){
+    if(now<this.lastControllerSample){
+      if(this.axisTap)this.axisDirection=0
+      if(this.handSample)this.handActive=false
+      if(this.pedalSample)this.pedalActive=null
+      this.axisTap=this.handSample=this.pedalSample=null
+      this.pedalTap=this.handTap=null
+      if(this.turnTap?.physical)previous.turnLeft=previous.turnRight=false
+      this.turnTap=null
+      this.cancelPaddles()
+      this.acceptFrom=Math.min(this.acceptFrom,now)
+      for(const code of this.pressedAt.keys())this.pressedAt.set(code,now)
+      for(const pointers of this.pointers.values())for(const pointer of pointers.keys())pointers.set(pointer,now)
+      for(const field of ['shiftUp','shiftDown',...shortcutPriority,...Object.keys(menuButtons)])previous[field+'Next']=undefined
+      for(const field of Object.keys(menuButtons))if(previous[field+'OrbitRepeat']!==undefined)previous[field+'OrbitRepeat']=now+360
+    }
+    this.lastControllerSample=now
+  }
   sampleSteering(input,now,enabled){
     if(!enabled||this.turnTap||this.has('KeyR')||previous.resetActive||previous.pauseActive||!acceptsDrivingTap()){
       this.axisTap=null
       this.axisDirection=0
       return
     }
-    const direction=Math.sign(input.steer)
+    const direction=steeringDirection(input.steer)
+    if(this.axisTap&&now-this.axisTap.start>=tapWindow)this.axisTap=null
+    const tap=this.axisTap
     if(direction){
-      if(direction!==this.axisDirection||this.axisTap)this.axisTap={start:now,steer:input.steer}
+      if(tap&&direction===Math.sign(tap.steer)){
+        if(Math.abs(input.steer)>Math.abs(tap.steer))tap.steer=input.steer
+      }else if(direction!==this.axisDirection)this.axisTap={start:now,steer:input.steer}
       this.axisDirection=direction
       return
     }
+    if(input.steer)return
     this.axisDirection=0
-    const tap=this.axisTap
     if(!tap)return
-    if(now-tap.start>=tapWindow){this.axisTap=null;return}
     tap.input=input
     input.steer=tap.steer
   }
@@ -302,7 +328,7 @@ class DrivingKeys extends Set{
     const spans=tap.spans.filter(span=>now-span.start<tapWindow).sort((first,second)=>first.start-second.start||Number(second.field==='brake')-Number(first.field==='brake'))
     const parts=[]
     for(const span of spans){
-      if(span.field==='throttle'&&(input.brake>0||this.held('throttle')))continue
+      if(span.field==='throttle'&&(input.brake>=travelRestLimit||this.held('throttle')))continue
       const last=parts[parts.length-1]
       if(last?.field===span.field&&last.end>=span.start){
         last.end=Math.max(last.end,span.end)
@@ -316,7 +342,7 @@ class DrivingKeys extends Set{
       parts.push({...span})
     }
     let budget=availableSteps||Math.ceil(tapWindow*120/1000)
-    if(budget>1&&input.throttle>0)budget--
+    if(budget>1&&input.throttle>=travelRestLimit)budget--
     const selected=parts.sort((first,second)=>Number(second.field==='brake')-Number(first.field==='brake')||second.start-first.start).slice(0,budget)
     for(const part of selected){
       const desired=Math.max(1,Math.round((part.end-part.start)*120/1000))
@@ -336,18 +362,18 @@ class DrivingKeys extends Set{
     const previousField=this.pedalActive
     this.pedalActive=active
     const field=active??this.pedalSample?.field
-    const conflict=input.brake>0&&input.throttle>0
+    const conflict=input.brake>=travelRestLimit&&input.throttle>=travelRestLimit
     if(conflict)this.pedalConflict=true
-    else if(!active&&!input.brake&&!input.throttle)this.pedalConflict=false
-    const sharedHand=field&&!pedalSource&&(input.handTravel||input.hand)&&inputChannel(config.hand)===inputChannel(config[field])
+    else if(!active)this.pedalConflict=false
+    const sharedHand=field&&!pedalSource&&(input.handTravel>=travelRestLimit||input.hand)&&inputChannel(config.hand)===inputChannel(config[field])
     if(!enabled||this.pedalTap||this.held('throttle')||this.held('brake')||this.has('KeyR')||
       blocked?.includes(field)||sharedHand||previous.resetActive||previous.pauseActive||!acceptsDrivingTap()){
       this.pedalSample=null
       return
     }
     let sample=this.pedalSample
-    if(sample&&(sample.source!==source||now<sample.start||now-sample.start>=tapWindow||
-      releaseRequired.has(sample.field)||input[sample.field==='brake'?'throttle':'brake']>0))sample=this.pedalSample=null
+    if(sample&&(sample.source!==source||now-sample.start>=tapWindow||
+      releaseRequired.has(sample.field)||active&&active!==sample.field))sample=this.pedalSample=null
     if(active){
       if(availableSteps||active===previousField&&!sample)return
       if(this.pedalConflict&&active!=='brake')return
@@ -363,7 +389,7 @@ class DrivingKeys extends Set{
     const tap=this.pedalTap
     if(!tap)return
     if(tap.applied||!acceptsDrivingTap()){this.pedalTap=null;return}
-    if(brake>0){
+    if(brake>=travelRestLimit){
       tap.spans=tap.spans.filter(span=>span.field==='brake')
       for(const [owner,press] of tap.presses)if(press.field==='throttle')tap.presses.delete(owner)
     }
@@ -497,13 +523,13 @@ class DrivingKeys extends Set{
         if(this.paddles.length)input.paddle=this.paddles[0].paddle
       }
     }
-    if(previous.driving){
-      previous.driving.handCovered=this.held('hand')||this.handTap?.input===input
-      previous.driving.hand=Number(input.handTravel??input.hand)
-    }
     if(this.handSample?.input===input){
       if(this.handSample.analog)input.handTravel=this.handSample.fallback
       else input.hand=false
+    }
+    if(previous.driving){
+      previous.driving.handCovered=this.held('hand')||this.handTap?.input===input
+      previous.driving.hand=Number(input.handTravel??input.hand)
     }
     this.handSample=null
     if(this.axisTap?.input===input)input.steer=0
@@ -524,6 +550,7 @@ class DrivingKeys extends Set{
   }
   resetDriving(){
     this.acceptFrom=performance.now()
+    this.lastControllerSample=undefined
     this.clearPaddles()
     this.pedalTap=null
     this.pedalSample=null
@@ -558,15 +585,20 @@ class DrivingKeys extends Set{
     this.acceptFrom=performance.now()
     previous.guardShortcuts=true
     this.clearPaddles()
-    if(previous.pollingPause||previous.takeover||suspended||!activeDeviceReady())return
+    if(previous.pollingPause||previous.takeover||suspended||!pad)return
     const reported=controllerSnapshot()
-    const primary=matchingSnapshot(reported,device,activeIndex,pad,activeLayout)
-    if(!primary)return
+    const primary=activeDeviceReady(true)&&matchingSnapshot(reported,device,activeIndex,pad,activeLayout)
+    if(!primary){
+      resetSteeringGuard()
+      for(const field of gatedInputs)releaseRequired.add(field)
+      beginControllerTakeover()
+      return
+    }
     const pedals=pedalSource?.primary===device&&!pedalSource.disconnected?matchingSnapshot(reported,pedalSource.key,pedalSource.index,pedalSource.pad,pedalSource.layout):null
     const steeringRaw=rawInput(config.steer,primary)
     guardPausedInputs(car,recoveringInputs,steeringRaw,{primary,pedals})
     const ready=steeringReady(steeringRaw,this.acceptFrom,car)
-    this.axisDirection=ready?Math.sign(calibratedInput(config,'steer',steeringRaw)):0
+    this.axisDirection=ready?steeringDirection(wheelTarget(config,car,calibratedInput(config,'steer',steeringRaw))):0
     const hand=calibratedInput(config,'hand',rawInput(config.hand,primary))
     this.handActive=!releaseRequired.has('hand')&&(usesHandAxis(config)?hand>=travelRestLimit:!!previous.hand)
     const profile=pedalSource?.profile??config
@@ -597,13 +629,14 @@ const wheelPresets=[0,180,240,270,360,450,480,540,600,720,810,900,1080,1440,1800
 export const hardwareTravel=Object.freeze([...new Set([...wheelPresets,...cars.map(steeringTravel)])].sort((left,right)=>left-right))
 const travelFields=['throttle','brake','hand']
 const usesHandAxis=profile=>profile.analogHand&&/^[pnfr]/.test(profile.hand)
-let config={...defaults},device='',profileKey='',pad,activeIndex,activeSlot,previous={},selected='',learning=null
+let config={...defaults},device='',profileKey='',pad,activeIndex,activeSlot,activeId,previous={},selected='',learning=null
 let feedbackState={},lastFeedback='',motorSequence=0,cancelVibration=null
 let feedbackRun=new WeakSet()
 let activeEffect='',motorHistory={},lastMotorCommand=null,lastMotorTiming=null
 let previewOwner=null
 const motorRequests=new WeakMap()
 let motorRetries=new WeakMap()
+let lastMotorClock
 const polledDisconnects=new WeakSet()
 const unpluggedPorts=new Map()
 let devices=[],suspended=false,disconnected=false,activeMotor=null,refreshCalibration=null,dirtyList=false,scanNote=''
@@ -620,6 +653,7 @@ const unsavedProfiles=new Map()
 const labels={steer:'转向',turnLeft:'按键左转',turnRight:'按键右转',throttle:'油门',brake:'刹车',hand:'手刹',cam:'切换视角',reset:'赛道复位',pause:'开始 / 暂停',heat:'胎温与磨耗',drs:'按住 DRS',shiftUp:'升挡拨片',shiftDown:'降挡拨片'}
 const turnButtons=['turnLeft','turnRight']
 const holdPress=0.5,holdRelease=0.4,buttonRestLimit=0.1,travelRestLimit=0.03
+const steeringTolerance=1e-12
 const menuButtons={conditions:8,mode:1,prev:14,next:15,trackPrev:4,trackNext:5,pickCar:12,pickTrack:13}
 const shortcutPriority=['pause','cam','heat','reset']
 const shortcuts={14:'上一辆车',15:'下一辆车',4:'上一条赛道',5:'下一条赛道',1:'切换比赛模式',8:'路况与辅助',12:'选择车辆',13:'选择赛道'}
@@ -890,7 +924,7 @@ function padProfileKey(id,slot){
   return 'pad.'+id
 }
 function samePort(entry,item){
-  return entry.index===item.index&&entry.id===item.id&&entry.pad.connected!==false&&matchesLayout(entry.layout,item)
+  return entry.index===item.index&&entry.id===item.id&&entry.pad.index===entry.index&&entry.pad.id===entry.id&&entry.pad.connected!==false&&matchesLayout(entry.layout,item)
 }
 function restoreLayoutSlots(arrivals){
   const counts=new Map()
@@ -956,7 +990,7 @@ function scanDevices(){
     return arrivals.some(other=>other!==item&&other.id===item.id&&reserved.get(other)===slot)
   }
   for(const item of arrivals){
-    const current=devices.find(entry=>entry.pad===item&&entry.index===item.index&&entry.id===item.id)
+    const current=devices.find(entry=>entry.pad===item&&entry.id===item.id)
     if(current&&!reserved.has(item)&&!occupied(item,current.slot))reserved.set(item,current.slot)
   }
   const candidates=new Map()
@@ -1049,7 +1083,8 @@ function releaseInput(){
   if(deviceSearch)endDeviceSearch('已停止查找手柄。')
   resetDiagnostics()
   for(const field of gatedInputs)releaseRequired.add(field)
-  learning?.finish(null,'识别已取消，原分配已保留。')
+  if(learning?.combined)interruptCalibration('共轴油刹')
+  learning?.finish(null,learning.combined?'共轴校准已中止，本次采集未保存。原分配和行程不变。':'识别已取消，原分配已保留。')
   if(get('live'))refreshCalibration?.(true)
 }
 function pauseFeedback(){
@@ -1977,6 +2012,9 @@ export function orbitPadHint(photographing){
 export function hasDrivingPad(){
   return !!pad&&pad.connected!==false&&!disconnected&&!suspended
 }
+export function splitPedalsMissing(){
+  return !!pedalSource&&(!pedalSource.pad||pedalSource.pad.connected===false||!!pedalSource.disconnected)
+}
 export function pauseHint(finished){
   if(!hasDrivingPad())return ''
   const pause=shortcutName('pause'),back=garageShortcut()
@@ -2078,7 +2116,7 @@ export function calibratedInput(profile,field,raw,linear=false){
   if(field==='steer'){
     const travel=raw<profile.center?profile.center-profile.steerLow:profile.steerHigh-profile.center
     const corrected=(raw-profile.center)/Math.max(minimumTravel,travel)
-    if(Math.abs(corrected)<=profile.dead)return 0
+    if(Math.abs(corrected)<=profile.dead+16*Number.EPSILON)return 0
     return (mode==='i'?-1:1)*Math.sign(corrected)*clamp((Math.abs(corrected)-profile.dead)/(1-profile.dead))**profile.expo
   }
   const value=axisValue(mode,raw)
@@ -2529,13 +2567,13 @@ function settlingController(now){
 }
 function steeringCentered(raw,car,target=wheelTarget(config,car,calibratedInput(config,'steer',raw))){
   const travel=raw<config.center?config.center-config.steerLow:config.steerHigh-config.center
-  return Number.isFinite(raw)&&Math.abs(raw-config.center)<=travel*Math.max(0.03,config.dead)&&Math.abs(target)<0.1
+  return Number.isFinite(raw)&&Math.abs(raw-config.center)<=travel*Math.max(travelRestLimit,config.dead)+16*Number.EPSILON&&Math.abs(target)<0.1-steeringTolerance
 }
 function steeringReady(raw,now,car){
   if(previous.steerReady&&Number.isFinite(raw))return true
   previous.steerReady=false
   const centered=steeringCentered(raw,car)
-  if(!centered||now-previous.steerLast>sampleGap)previous.steerSince=undefined
+  if(!centered||now<previous.steerLast||now-previous.steerLast>sampleGap)previous.steerSince=undefined
   if(!centered)return false
   previous.steerLast=now
   previous.steerSince??=now
@@ -2840,18 +2878,23 @@ function invalidateInputReading(){
 export function pairPedals(index){
   const entry=devices.find(item=>item.index===index)
   if(!activeDeviceReady()||deviceSearch||suspended||document.hidden)return false
-  if(index!==-1&&(!entry||entry.pad.connected===false||!matchesLayout(entry.layout,entry.pad)||device===entry.key))return false
+  const reported=controllerSnapshot()
+  if(!matchingSnapshot(reported,device,activeIndex,pad,activeLayout))return false
+  if(index!==-1&&(!entry||device===entry.key||!matchingSnapshot(reported,entry.key,index,entry.pad,entry.layout)))return false
+  if(pedalSource?.key!==entry?.key||pedalSource?.index!==entry?.index)stopMotor()
   if(entry){
     const {key,pad:controller}=entry
     const profile=loadProfile(keyForLayout(key,controller))
     const warning=pedalWarnings(profile,controller)
-    pedalSource={primary:device,key,index,pad:controller,layout:padLayout(controller),profile,warning}
+    pedalSource={primary:device,key,index,id:entry.id,pad:controller,layout:padLayout(controller),profile,warning}
     selected=device
   }else pedalSource=null
+  if(learning?.combined)interruptCalibration('共轴油刹')
   if(learning?.combined||learning?.detectAxis)learning.finish(null,'踏板设备已切换，共轴采集已取消。原分配和行程不变。')
   if(diagnostics)resetDiagnostics()
   keys.pedalSample=null
   keys.pedalActive=null
+  keys.pedalConflict=false
   releaseRequired.add('throttle');releaseRequired.add('brake')
   invalidateInputReading()
   if(get('deviceList'))showDevices()
@@ -2861,7 +2904,7 @@ function checkPedals(){
   if(!pedalSource?.pad)return
   const {key,index,layout,disconnected}=pedalSource
   const connected=devices.find(entry=>entry.key===key&&entry.index===index)
-  if(!disconnected&&!disconnectedSincePoll(pedalSource.pad)&&connected&&matchesLayout(layout,connected.pad)){
+  if(!disconnected&&!disconnectedSincePoll(pedalSource.pad)&&connected&&samePort(connected,pedalSource.pad)&&matchesLayout(layout,connected.pad)){
     pedalSource.pad=connected.pad
     return
   }
@@ -3294,7 +3337,11 @@ function paddleRequest(now,blocked,recovering){
 }
 export function wheelTarget(profile,car,position){
   if(!car||!profile.wheelSteer||!profile.wheelTravel)return position
-  return clamp(position*Math.max(1,profile.wheelTravel/steeringTravel(car)),-1,1)
+  const target=position*Math.max(1,profile.wheelTravel/steeringTravel(car))
+  const magnitude=Math.abs(target)
+  if(magnitude>=1-steeringTolerance)return Math.sign(target)
+  if(Math.abs(magnitude-0.94)<steeringTolerance)return Math.sign(target)*0.94
+  return target
 }
 function showWheelTravel(car){
   const note=get('wheelTravelNote')
@@ -3352,7 +3399,8 @@ export function poll(action,car,availableSteps=0){
   const key=entry?.key||''
   const layoutChanged=entry&&device===key&&activeIndex===entry.index&&!matchesLayout(activeLayout,entry.pad)
   let connectionLost=false
-  if(disconnected||disconnectedSincePoll(pad)||device!==key||activeIndex!==entry?.index||layoutChanged){
+  const moved=pad&&(pad.index!==activeIndex||pad.id!==activeId)
+  if(disconnected||disconnectedSincePoll(pad)||moved||device!==key||activeIndex!==entry?.index||layoutChanged){
     invalidateInputReading()
     if(pad&&!entry&&config.drs!=='-')manualDrsDevice=device
     if(pad){rememberSensors(layoutChanged?'布局变更前':devices.some(item=>item.key===device)?'切换前':'断开前');releaseInput();connectionLost=true}
@@ -3360,6 +3408,7 @@ export function poll(action,car,availableSteps=0){
     if(pedalSource&&selected===pedalSource.primary)pedalSource.pad=null
     else pedalSource=null
     device=key;previous={};disconnected=false;pad=entry?.pad;activeIndex=entry?.index;activeSlot=entry?.slot;lastFeedback='';motorHistory={};lastMotorCommand=null;lastMotorTiming=null
+    activeId=entry?.id
     motorRetries=new WeakMap()
     layoutNotice=layoutChanged?`输入布局已从 ${layoutName(activeLayout)} 改为 ${layoutName(padLayout(pad))}。请重新核对按键与踏板。`:''
     activeLayout=pad?padLayout(pad):null
@@ -3369,7 +3418,9 @@ export function poll(action,car,availableSteps=0){
     get('device').textContent=pad?'手柄已连接':'手柄设置'
     if(get('dialog').open&&get('live')){
       const restoreFocus=get('contents').contains(document.activeElement)
+      const interrupted=get('calibrationInterrupted')?.dataset.label
       padSettings()
+      if(interrupted)interruptCalibration(interrupted)
       if(restoreFocus&&!result?.candidate)get('deviceList').focus()
     }
   }else{
@@ -3392,6 +3443,8 @@ export function poll(action,car,availableSteps=0){
     if(get('resume'))showReconnectStatus(false,true,car)
   }
   const now=performance.now(),steeringRaw=rawInput(config.steer)
+  syncMotorClock(now)
+  keys.beginControllerSample(now)
   const settling=settlingController(now)
   const recovering=recoveringInputs
   const inDialog=get('dialog').open
@@ -3572,7 +3625,7 @@ export function poll(action,car,availableSteps=0){
     const heldTurn=left===lastLeft&&right===lastRight
     keys.sampleButton('turnTap',pressedTurn,heldTurn,now,blockedButtons||keySteering||!turnsReady)
     const channel=pedalSource?null:inputChannel(config.hand)
-    const sharedPedal=channel&&(throttle>0&&channel===inputChannel(config.throttle)||brake>0&&channel===inputChannel(config.brake))
+    const sharedPedal=channel&&(throttle>=travelRestLimit&&channel===inputChannel(config.throttle)||brake>=travelRestLimit&&channel===inputChannel(config.brake))
     keys.sampleHandbrake(hand,analog,now,blockedButtons||blocked?.includes('hand')||sharedPedal)
   }
   const axisSteering=axisReady&&!keySteering&&!left&&!right
@@ -3627,6 +3680,13 @@ export function poll(action,car,availableSteps=0){
   if(paddle)input.paddle=paddle
   return input
 }
+function interruptCalibration(label){
+  const notice=get('calibrationInterrupted')
+  if(!notice)return
+  notice.dataset.label=label
+  notice.hidden=false
+  notice.textContent=`${label}校准已中止，本次采集未保存。请确认设备并重新开始校准。`
+}
 export function padSettings(){
   learning=null;deviceSearch=null
   const expanded=get('sensorPanel')?.open||false
@@ -3645,7 +3705,7 @@ export function padSettings(){
     }
   </style><p id="layoutHint" style="overflow-wrap:anywhere"></p>
     <div class="row"><label for="deviceList">输入设备</label><select id="deviceList" aria-label="输入设备"></select></div><div class="raw" id="live" style="white-space:pre-wrap" aria-live="off"></div><p id="inputRecovery" role="status" hidden></p>
-    <p id="sameModelHint" hidden></p>
+    <p id="sameModelHint" hidden></p><p id="calibrationInterrupted" role="status" hidden></p>
     <div id="pendingProfiles" hidden><p>其他配置尚未保存，刷新后会丢失。备份包含设备标识。</p>
     <div class="row"><label for="pendingProfileList">暂存配置</label><select id="pendingProfileList"></select></div>
     <button id="exportPendingProfile">导出暂存配置</button><p id="pendingProfileNote" role="status"></p></div>
@@ -3667,15 +3727,16 @@ export function padSettings(){
     <label class="row" id="reverseLearnRow">按下时读数变小的扳机（仅油刹识别）<input id="reverseLearn" type="checkbox"></label><div id="bindings"></div>
     <p>先回正并设定转向中点，再分别向左、向右打满并记录。每次保持半秒，等按钮亮起后再点。重新分配输入会清除对应校准。</p>
     <div class="buttons"><button id="zero">设为转向中点</button><button id="steerLeft">记录最左</button><button id="steerRight">记录最右</button><button id="clearSteer">清除转向校准</button></div><p id="steerNote" role="status"></p>
-    <div class="buttons"><button id="startTravel" aria-pressed="false">往返采集左右行程</button><button id="applyTravel" hidden>保存两侧行程</button></div><p id="travelNote" role="status"></p>
+    <div class="buttons"><button id="startTravel" aria-pressed="false">往返采集左右行程</button><button id="applyTravel" aria-describedby="travelNote travelProgress" hidden>保存两侧行程</button></div><p id="travelNote" role="status"></p><output id="travelProgress" aria-live="off" hidden></output>
     <p>松开扳机、踏板或手刹半秒后点击校准。踩到底并保持半秒，再松开半秒，即可核对并保存行程。也可以看到「已采到」后保持踩到底并确认。</p>
-    <div class="buttons"><button id="calibrateThrottle">校准油门</button><button id="calibrateBrake">校准刹车</button><button id="calibrateHand">校准手刹</button><button id="cancelPedal" hidden>取消本次校准</button><button id="clearRanges">清除踏板和手刹校准</button></div><p id="rangeNote" role="status"></p>
+    <p id="rangeHint" hidden></p>
+    <div class="buttons"><button id="calibrateThrottle">校准油门</button><button id="calibrateBrake">校准刹车</button><button id="calibrateHand">校准手刹</button><button id="cancelPedal" hidden>取消本次校准</button><button id="clearRanges">清除踏板和手刹校准</button></div><p id="rangeNote" role="status"></p><output id="rangeProgress" aria-live="off" hidden></output>
     <details id="combinedPedals" hidden><summary style="cursor:pointer">油门与刹车共用一根轴</summary>
     <p>仅适用于踩油门和刹车时同一轴向相反方向移动的设备。分别踩到底，两侧与松开位置的原始差值都要达到 0.20。保存后将覆盖主设备的油门和刹车分配及行程。</p>
     <label class="row">共用轴<select id="combinedAxis"></select></label><output id="combinedReading" aria-live="off"></output>
     <div id="combinedPreview" hidden><label class="row">油门预览<meter min="0" max="1" id="combinedThrottle"></meter><output id="previewThrottle" aria-live="off"></output></label>
     <label class="row">刹车预览<meter min="0" max="1" id="combinedBrake"></meter><output id="previewBrake" aria-live="off"></output></label></div>
-    <div class="buttons"><button id="combinedDetect" aria-pressed="false">识别共用轴</button><button id="combinedStep">开始共轴校准</button><button id="combinedCancel" hidden>取消共轴校准</button></div><p id="combinedNote" role="status"></p></details>
+    <div class="buttons"><button id="combinedDetect" aria-pressed="false">识别共用轴</button><button id="combinedStep" aria-describedby="combinedNote combinedProgress">开始共轴校准</button><button id="combinedCancel" hidden>取消共轴校准</button></div><p id="combinedNote" role="status"></p><output id="combinedProgress" aria-live="off" hidden></output></details>
     <p id="motorInfo"></p><div class="row pulseRow"><label for="pulseType">模拟路感</label><select id="pulseType"></select><div class="buttons"><button id="pulsePreview">体验</button></div></div>
     <div class="buttons"><button id="vibrate">试振</button><button id="defaultPad">恢复默认</button><button id="exportPad">导出当前配置</button><button id="importPad">导入配置</button><button id="undoProfile">撤销覆盖</button><input id="importProfile" type="file" accept="application/json,.json" hidden></div><p id="padNote" role="status"></p>
     <p id="profileNote" role="status" tabindex="-1" style="overflow-wrap:anywhere"></p><div id="profilePreview" hidden><div id="profileDiff" class="raw" style="white-space:pre-wrap"></div>
@@ -3691,19 +3752,42 @@ export function padSettings(){
     layoutHint.textContent=`${layoutName(activeLayout)}。${help}设置按设备和布局单独保存。`
   }
   const discardPreview=backupControls()
+  const bindingNotes={}
+  const saveTarget=profileKey,calibrationPort=activeIndex,saveNote=get('saveNote'),retrySave=get('retryPadSave')
+  const currentPanel=()=>saveNote.isConnected&&get('dialog').open&&saveTarget===profileKey&&calibrationPort===activeIndex
+  const calibrationReady=()=>currentPanel()&&!deviceSearch&&!suspended&&!document.hidden&&activeDeviceReady()
+  const clearCalibrationNotice=steering=>{
+    const notice=get('calibrationInterrupted')
+    if(steering!==undefined&&steering!==(notice.dataset.label==='转向行程'))return
+    delete notice.dataset.label
+    notice.hidden=true;notice.textContent=''
+  }
+  const beginCalibration=()=>{
+    clearCalibrationNotice()
+    discardPreview()
+  }
+  const resetForDeviceChange=()=>{
+    if(learning?.combined)interruptCalibration('共轴油刹')
+    learning?.finish(null);refreshCalibration?.(true);discardPreview()
+  }
   sensorMeters=buildSensorMeters()
   function showWarnings(){
+    for(const note of Object.values(bindingNotes)){
+      if(!note.dataset.conflict||note===learning?.note)continue
+      note.hidden=true;note.textContent='';delete note.dataset.conflict
+    }
     const warnings=get('mappingWarnings')
     warnings.textContent=pad?[layoutNotice,...releaseWarnings(config,!!pedalSource),...mappingWarnings(config,pad,!!pedalSource)].filter(Boolean).join('\n'):''
     warnings.hidden=!warnings.textContent
   }
   showWarnings()
-  get('readInputs').onclick=announceInput
+  get('readInputs').onclick=()=>{if(currentPanel())announceInput()}
   const find=get('findPad')
   find.onclick=()=>{
+    if(!currentPanel())return
     if(deviceSearch){endDeviceSearch('查找已取消，未更改所选手柄。');return}
     if(suspended||document.hidden||dirtyList||disconnected)return
-    learning?.finish(null);refreshCalibration?.(true);discardPreview()
+    resetForDeviceChange()
     deviceSearch=searchByControl(devices,performance.now(),message=>{get('findNote').textContent=message},(key,pad)=>loadProfile(keyForLayout(key,pad)))
     find.textContent='取消查找';find.setAttribute('aria-pressed','true')
     get('padOptions').inert=true
@@ -3711,6 +3795,7 @@ export function padSettings(){
   }
   showDevices()
   get('pedalSource').onchange=event=>{
+    if(!currentPanel())return
     if(!event.target.value){showPedalSource();return}
     const index=Number(event.target.value)
     if(!pairPedals(index)){
@@ -3721,7 +3806,7 @@ export function padSettings(){
       return
     }
     showWarnings()
-    learning?.finish(null);refreshCalibration?.(true);discardPreview()
+    resetForDeviceChange()
   }
   resetDiagnostics()
   const panel=get('sensorPanel')
@@ -3731,12 +3816,14 @@ export function padSettings(){
     if(!panel.open)resetDiagnostics()
   }
   showSnapshot()
-  const sampling=()=>diagnostics&&panel.open&&!suspended&&!document.hidden&&activeDeviceReady()&&performance.now()-diagnostics.now<=sampleGap
+  const sampling=()=>diagnostics&&panel.open&&calibrationReady()&&performance.now()-diagnostics.now<=sampleGap
   get('captureSensors').onclick=()=>{
+    if(!currentPanel())return
     if(sampling())rememberSensors('手动记录')
     else get('reportNote').textContent='采样已中断，请等待新读数后再记录。'
   }
   get('exportSensors').onclick=()=>{
+    if(!currentPanel())return
     const note=get('reportNote'),identity=get('reportIdentity'),includeIdentity=identity.checked
     identity.checked=false
     if(!sampling()){
@@ -3749,7 +3836,7 @@ export function padSettings(){
     }catch{note.textContent='浏览器无法保存报告，请检查文件下载权限。'}
   }
   get('exportSnapshot').onclick=()=>{
-    if(!sensorSnapshot)return
+    if(!currentPanel()||!sensorSnapshot)return
     const note=get('reportNote')
     get('reportIdentity').checked=false
     try{
@@ -3757,8 +3844,11 @@ export function padSettings(){
       note.textContent='已请求下载快照报告，未包含设备标识。'
     }catch{note.textContent='浏览器无法保存报告，请检查文件下载权限。'}
   }
-  get('clearSnapshot').onclick=()=>{sensorSnapshot=null;showSnapshot()}
-  get('resetDiagnostics').onclick=resetDiagnostics
+  get('clearSnapshot').onclick=()=>{
+    if(!currentPanel())return
+    sensorSnapshot=null;showSnapshot()
+  }
+  get('resetDiagnostics').onclick=()=>{if(currentPanel())resetDiagnostics()}
   for(const field of pedalFields){
     const button=get('applyDead'+field)
     button.onclick=()=>{
@@ -3797,11 +3887,14 @@ export function padSettings(){
     const index=monitored.indexOf('steer'),reading=windowStats(diagnostics.values[index],diagnostics.times,performance.now())
     const current=rawInput(config.steer)
     if(!stableCenter(reading)||!Number.isFinite(current)||Math.abs(current-reading.mean)>0.025)return
+    learning?.finish(null)
+    clearCalibrationNotice(true)
     endTravel()
     config.center=reading.mean;resetSteeringGuard();persist();showSteering();resetDiagnostics()
     get('steerNote').textContent='已采用诊断中点 '+config.center.toFixed(3)+'。方向盘端点若不对称，请重新记录左右满行程。'
   }
   get('deviceList').onchange=event=>{
+    if(!currentPanel())return
     endDeviceSearch('')
     if(!event.target.value){showDevices();return}
     if(event.target.value==='-2')return
@@ -3812,14 +3905,13 @@ export function padSettings(){
       get('findNote').textContent='所选接口已断开，保留原选择。请重新选择设备。'
       return
     }
-    learning?.finish(null);refreshCalibration?.(true);discardPreview()
+    resetForDeviceChange()
     get('padOptions').inert=true
     find.disabled=true
     selected=target?.key||''
     if(!target){pendingDevice=null;pedalSource=null}
     dirtyList=true
   }
-  const saveTarget=profileKey,saveNote=get('saveNote'),retrySave=get('retryPadSave')
   function showSaveStatus(retried=false){
     const pending=unsavedProfiles.has(saveTarget)
     retrySave.hidden=!pending
@@ -3828,7 +3920,7 @@ export function padSettings(){
   }
   showSaveStatus()
   retrySave.onclick=()=>{
-    if(!retrySave.isConnected||!get('dialog').open||saveTarget!==profileKey||!unsavedProfiles.has(saveTarget))return
+    if(!currentPanel()||!unsavedProfiles.has(saveTarget))return
     const saved=storeProfile()
     showSaveStatus(true)
     if(saved)saveNote.focus()
@@ -3840,8 +3932,6 @@ export function padSettings(){
     storeProfile()
     showSaveStatus()
   }
-  const calibrationPort=activeIndex
-  const calibrationReady=()=>saveNote.isConnected&&get('dialog').open&&saveTarget===profileKey&&calibrationPort===activeIndex&&!suspended&&!document.hidden&&activeDeviceReady()
   const steeringAxis=()=>calibrationReady()?rawInput(config.steer):undefined
   const points={steer:{},throttle:{},brake:{},hand:{}}
   const axisPoints=[]
@@ -3885,20 +3975,33 @@ export function padSettings(){
     return value
   }
   const reversed=()=>config.steer[0]==='i'
+  function calibrationCountdown(output){
+    let lastState='',lastSeconds=0
+    return (remaining,state='')=>{
+      const seconds=remaining===undefined?0:Math.max(1,Math.ceil(remaining/1000))
+      if(seconds===lastSeconds&&state===lastState)return
+      lastSeconds=seconds;lastState=state
+      output.textContent=seconds?`${state}本步剩余 ${seconds} 秒。`:''
+      output.hidden=!seconds
+    }
+  }
+  const travelCountdown=calibrationCountdown(get('travelProgress')),rangeCountdown=calibrationCountdown(get('rangeProgress'))
   const startTravel=get('startTravel'),applyTravel=get('applyTravel'),travelNote=get('travelNote')
   let travel=null
   function endTravel(message=''){
     travel=null
+    travelCountdown()
     startTravel.setAttribute('aria-pressed','false')
     startTravel.textContent='往返采集左右行程'
-    applyTravel.hidden=true
+    applyTravel.disabled=true;applyTravel.hidden=true
     travelNote.textContent=message
   }
   function updateTravel(){
-    const value=steeringAxis()
-    if(!recordSteeringTravel(travel,value,performance.now())){
-      endTravel('采集超时或信号异常，仍保留原行程。');return
+    const value=steeringAxis(),now=performance.now(),remaining=travel.start+30000-now
+    if(!recordSteeringTravel(travel,value,now)){
+      endTravel(remaining<0?'转向采集已超时，仍保留原行程。':'转向信号异常，仍保留原行程。');return
     }
+    travelCountdown(remaining)
     const left=reversed()?travel.high:travel.low,right=reversed()?travel.low:travel.high
     const recorded=endpoint=>endpoint===travel.center?'待采集':endpoint.toFixed(3)
     let status='向两边打满，各停留半秒。'
@@ -3910,6 +4013,7 @@ export function padSettings(){
     applyTravel.disabled=!travel.ready
   }
   startTravel.onclick=()=>{
+    if(!currentPanel())return
     if(travel){endTravel('已取消采集，原行程不变。');return}
     const center=config.center
     const tolerance=Math.min(0.04,0.1*(center-config.steerLow),0.1*(config.steerHigh-center))
@@ -3917,7 +4021,7 @@ export function padSettings(){
     if(confirmedPoint(point,current,performance.now())===null||Math.min(current,point.low)<center-tolerance||Math.max(current,point.high)>center+tolerance){
       travelNote.textContent='请先回正并保持半秒。若方向盘已回正，请先记录中点。';return
     }
-    learning?.finish(null);showRanges()
+    learning?.finish(null);showRanges();beginCalibration()
     travel={center,low:center,high:center,start:performance.now()}
     startTravel.textContent='取消采集';startTravel.setAttribute('aria-pressed','true')
     applyTravel.hidden=false
@@ -3934,14 +4038,14 @@ export function padSettings(){
   function enableSteeringPoints(enabled){
     for(const id of ['zero','steerLeft','steerRight'])get(id).disabled=!enabled
   }
-  function showSteering(){
-    const available=Number.isFinite(steeringAxis())
+  function showSteering(available=Number.isFinite(steeringAxis())){
     startTravel.disabled=!available
     enableSteeringPoints(available&&points.steer.ready)
     const left=reversed()?config.steerHigh:config.steerLow,right=reversed()?config.steerLow:config.steerHigh
-    get('steerNote').textContent=available?`左 ${left.toFixed(3)}　中 ${config.center.toFixed(3)}　右 ${right.toFixed(3)}`:'请连接手柄并分配转向轴。'
+    get('steerNote').textContent=available?`左 ${left.toFixed(3)}　中 ${config.center.toFixed(3)}　右 ${right.toFixed(3)}`:pad&&config.steer!=='-'?'转向读数暂不可用，请等待信号恢复。':'请连接手柄并分配转向轴。'
   }
   function clearSteering(){
+    clearCalibrationNotice(true)
     endTravel()
     resetSteeringGuard()
     config.center=0;config.steerLow=-1;config.steerHigh=1
@@ -3951,9 +4055,12 @@ export function padSettings(){
   clearSteer.disabled=clearRanges.disabled=!calibrationReady()
   clearSteer.onclick=()=>{
     if(!calibrationReady())return
+    if(learning?.field==='steer')learning.finish(null)
     clearSteering();persist()
   }
   get('zero').onclick=()=>{
+    if(!calibrationReady()){showSteering(false);return}
+    learning?.finish(null)
     endTravel()
     const center=stableSteering()
     if(center===null)return
@@ -3961,9 +4068,12 @@ export function padSettings(){
     if(!fitsSteeringRange(center)){
       get('steerNote').textContent='新中点距已记录端点不足 0.1，原中点和行程已保留。请先回正，或清除旧校准后重新记录。';return
     }
+    clearCalibrationNotice(true)
     config.center=center;resetSteeringGuard();persist();showSteering();resetDiagnostics()
   }
   for(const [id,side] of [['steerLeft',-1],['steerRight',1]])get(id).onclick=()=>{
+    if(!calibrationReady()){showSteering(false);return}
+    learning?.finish(null)
     endTravel()
     if(!Number.isFinite(steeringAxis())){showSteering();return}
     const value=stableSteering(),direction=reversed()?-side:side
@@ -3972,11 +4082,18 @@ export function padSettings(){
       get('steerNote').textContent=`请向${side<0?'左':'右'}打满后再记录。方向不符时，请切换转向轴的正常或反向模式。`
       return
     }
+    clearCalibrationNotice(true)
     config[direction<0?'steerLow':'steerHigh']=value
     persist();showSteering()
   }
   showSteering()
   const pedals={throttle:get('calibrateThrottle'),brake:get('calibrateBrake'),hand:get('calibrateHand')}
+  function clearBindingNote(field){
+    const note=bindingNotes[field]
+    delete note.dataset.conflict
+    note.hidden=true;note.textContent=''
+    if(pedalFields.includes(field))combinedNote.textContent=''
+  }
   const canCalibrate=field=>calibrationReady()&&(field!=='hand'||usesHandAxis(config))&&Number.isFinite(rawInput(config[field]))
   function refreshHandControls(){
     get('adjusthandDead').disabled=!usesHandAxis(config)
@@ -3985,19 +4102,42 @@ export function padSettings(){
   }
   let capture=null
   const cancelPedal=get('cancelPedal')
-  function showRanges(){
-    capture=null
-    cancelPedal.hidden=true
+  const rangeHint=get('rangeHint')
+  let rangeHintReady
+  function showRangeHint(ready=calibrationReady()){
+    rangeHintReady=ready
+    const hints=[]
+    if(!ready)hints.push('请先连接手柄，等待读数恢复。')
+    else for(const field of Object.keys(pedals)){
+      if(config[field]==='-')hints.push(`${labels[field]}尚未分配。`)
+      else if(field==='hand'&&!usesHandAxis(config))hints.push('手刹按开关处理。要校准行程，请分配轴并开启「模拟手刹」。')
+      else if(!Number.isFinite(rawInput(config[field])))hints.push(`${labels[field]}读数异常，请核对分配。`)
+    }
+    rangeHint.textContent=hints.join('')
+    rangeHint.hidden=!hints.length
+  }
+  function showRanges(changedField){
+    const keepCapture=changedField&&capture&&capture.field!==changedField
+    const interrupted=changedField&&capture&&!keepCapture
+    if(!keepCapture){
+      capture=null
+      rangeCountdown()
+      cancelPedal.hidden=true
+    }
+    showRangeHint()
     clearRanges.textContent=sharesFullAxis(config)?'清除行程并解除共轴油刹绑定':'清除踏板和手刹校准'
     const notes=[]
     for(const [field,button] of Object.entries(pedals)){
+      if(keepCapture&&field!==changedField)continue
       const range=config[field+'Range']
+      button.setAttribute('aria-describedby','rangeHint rangeNote rangeProgress')
       button.disabled=!canCalibrate(field)||!points[field].ready
       button.textContent='校准'+labels[field]
       if(field==='hand'&&!usesHandAxis(config))continue
       if(range)notes.push(`${labels[field]} ${Math.round(range.rest*100)}% → ${Math.round(range.full*100)}%`)
     }
-    get('rangeNote').textContent=notes.join('　')
+    if(interrupted)notes.unshift(`${labels[changedField]}已重新分配，本次采集已取消。`)
+    if(!keepCapture)get('rangeNote').textContent=notes.join('　')
   }
   function discardPedal(reason){
     const field=capture.field
@@ -4006,11 +4146,12 @@ export function padSettings(){
     return field
   }
   cancelPedal.onclick=()=>{
-    if(!capture)return
+    if(!capture||!currentPanel())return
     const field=discardPedal('已取消')
     pedals[field].focus()
   }
   for(const [field,button] of Object.entries(pedals))button.onclick=()=>{
+    if(!currentPanel())return
     if(travel)endTravel()
     learning?.finish(null)
     if(!canCalibrate(field)){
@@ -4023,8 +4164,9 @@ export function padSettings(){
     if(capture?.field!==field){
       const rest=confirmedPoint(points[field],value,performance.now())
       if(rest===null){note.textContent=`${labels[field]}读数还不稳定。请完全松开并保持半秒，再点击校准。`;return}
-      showRanges()
+      showRanges();beginCalibration()
       capture={field,rest,deadline:performance.now()+30000}
+      rangeCountdown(30000)
       cancelPedal.hidden=false
       button.textContent='确认'+labels[field]+'满行程'
       note.textContent=`已记录松开位置 ${Math.round(rest*100)}%。请在 30 秒内将${labels[field]}按到底，保持半秒后松开，或直接确认。`
@@ -4052,6 +4194,7 @@ export function padSettings(){
         }
       }
       config[field+'Range']=proposed
+      clearBindingNote(field)
       guardPrimaryInput(field)
       persist();showRanges()
       const warning=auxiliaryOverlap(config,field)
@@ -4060,7 +4203,9 @@ export function padSettings(){
   }
   clearRanges.onclick=()=>{
     if(!calibrationReady())return
+    clearCalibrationNotice(false)
     cancelCombined()
+    if(pedals[learning?.field])learning.finish(null)
     const unpair=sharesFullAxis(config)
     if(unpair){
       for(const field of pedalFields){
@@ -4069,6 +4214,7 @@ export function padSettings(){
       showTriggerMapping()
     }
     for(const field of Object.keys(pedals)){
+      clearBindingNote(field)
       if(config[field+'Range'])guardPrimaryInput(field)
       delete config[field+'Range']
     }
@@ -4081,14 +4227,18 @@ export function padSettings(){
   showRanges()
   const combined=get('combinedPedals'),axis=get('combinedAxis'),step=get('combinedStep'),cancel=get('combinedCancel')
   const detect=get('combinedDetect'),combinedNote=get('combinedNote'),combinedReading=get('combinedReading')
+  const combinedCountdown=calibrationCountdown(get('combinedProgress'))
   if(pad?.axes.length){
     combined.hidden=false
     for(let index=0;index<pad.axes.length;index++)axis.add(new Option('A'+index,index))
     const prior=config.throttle
     if(/^[pnfr]/.test(prior)&&Number(prior.slice(1))<pad.axes.length)axis.value=prior.slice(1)
   }
-  function cancelCombined(){if(learning?.combined||learning?.detectAxis)learning.finish(null)}
-  cancel.onclick=cancelCombined
+  function cancelCombined(){if(currentPanel()&&(learning?.combined||learning?.detectAxis))learning.finish(null)}
+  cancel.onclick=()=>{
+    cancelCombined()
+    step.focus()
+  }
   combined.ontoggle=()=>{if(combined.isConnected&&!combined.open)cancelCombined()}
   axis.onchange=()=>{cancelCombined();combinedNote.textContent=''}
   detect.onclick=()=>{
@@ -4096,13 +4246,15 @@ export function padSettings(){
     if(!calibrationReady())return
     learning?.finish(null)
     if(travel)endTravel()
-    showRanges()
+    showRanges();discardPreview()
     const prompt='只踩油门到底并保持半秒。这里只选择轴号，尚未更改油刹绑定。'
     detect.textContent='取消识别';detect.setAttribute('aria-pressed','true')
     combinedNote.textContent=prompt
     const started=performance.now()
-    learning={detectAxis:true,field:'throttle',...axisBaseline(),buttons:[],note:combinedNote,prompt,lastSample:started,deadline:started+12000,finish(code,message){
+    combinedCountdown(12000)
+    learning={detectAxis:true,field:'throttle',...axisBaseline(),buttons:[],note:combinedNote,prompt,lastSample:started,deadline:started+12000,countdown:combinedCountdown,finish(code,message){
       learning=null
+      combinedCountdown()
       detect.textContent='识别共用轴';detect.setAttribute('aria-pressed','false')
       if(code)axis.value=code.slice(1)
       combinedNote.textContent=message||(code?`已选中 A${axis.value}。请松开油门，确认刹车令读数向相反方向移动，再松开两侧开始校准。`:'已取消识别，原分配不变。')
@@ -4113,38 +4265,47 @@ export function padSettings(){
     if(learning?.combined){learning.advance();return}
     learning?.finish(null)
     if(travel)endTravel()
-    showRanges()
+    showRanges();beginCalibration()
     const index=Number(axis.value),source='A'+index
     const replacesSteering=config.steer!=='-'&&config.steer.slice(1)===axis.value
+    const countdown=combinedCountdown
     let point={},rest,throttle,brake,preview,deadline=performance.now()+30000
     function finish(code,message='共轴校准已取消，原分配和行程不变。'){
       learning=null
+      countdown()
       get('combinedPreview').hidden=true
       axis.disabled=false;detect.disabled=false;cancel.hidden=true;step.disabled=false
       step.textContent='开始共轴校准';combinedNote.textContent=message
     }
+    function showCombinedPreview(value){
+      for(const field of pedalFields){
+        const label=field==='throttle'?'Throttle':'Brake'
+        preview[field+'Dead']=config[field+'Dead'];preview[field+'Expo']=config[field+'Expo']
+        const level=calibratedInput(preview,field,value)
+        const meter=get('combined'+label),output=get('preview'+label)
+        if(meter.value!==level)meter.value=level
+        const percentage=Math.round(level*100)+'%'
+        if(output.textContent!==percentage)output.textContent=percentage
+      }
+    }
     function sample(controller,now){
       const value=controller.axes[index]
+      if(now>deadline){
+        finish(null,`${step.textContent}已超时。请重新开始校准，原分配和行程不变。`);return false
+      }
       if(now-point.last>sampleGap){
         finish(null,'共轴校准采样中断，请松开后重新开始。原分配和行程不变。');return false
       }
-      if(now>deadline||!valid(value,-1,1)){
-        finish(null,'采集超时或轴信号异常，原分配和行程不变。');return false
+      if(!valid(value,-1,1)){
+        finish(null,`${source} 轴信号异常，请核对设备。原分配和行程不变。`);return false
       }
       const steady=stablePedalPoint(point,value,now)
       const released=!preview||Math.abs(value-rest)<=Math.min(0.025,Math.abs(throttle-rest)*0.08,Math.abs(brake-rest)*0.08)
-      if(preview){
-        for(const field of pedalFields){
-          const label=field==='throttle'?'Throttle':'Brake'
-          preview[field+'Dead']=config[field+'Dead'];preview[field+'Expo']=config[field+'Expo']
-          const level=calibratedInput(preview,field,value)
-          const meter=get('combined'+label),output=get('preview'+label)
-          if(meter.value!==level)meter.value=level
-          const percentage=Math.round(level*100)+'%'
-          if(output.textContent!==percentage)output.textContent=percentage
-        }
-      }
-      step.disabled=!steady||!released
+      if(preview)showCombinedPreview(value)
+      const disabled=!steady||!released
+      if(step.disabled!==disabled)step.disabled=disabled
+      const state=!released?'请完全松开油门和刹车':!steady?'等待读数稳定':'读数已稳定'
+      countdown(deadline-now,state+'，')
       return !step.disabled
     }
     function advance(){
@@ -4163,6 +4324,7 @@ export function padSettings(){
         const mapping=combinedPedals(index,rest,throttle,brake)
         if(!mapping){combinedNote.textContent='刹车需向油门的反方向移动，与松开位置相差至少 0.20。请只踩刹车。';return}
         preview={...config,...mapping}
+        showCombinedPreview(pad.axes[index])
         get('combinedPreview').hidden=false
         step.textContent=replacesSteering?'解除此轴转向并保存共轴校准':'保存共轴校准'
         const warning=replacesSteering?`${source} 已用于转向。保存时会解除这根轴的转向绑定，避免踩踏板时车辆转弯。按键转向仍保留。`:''
@@ -4171,9 +4333,11 @@ export function padSettings(){
       }else{
         if(replacesSteering){
           config.steer='-';get('mapsteer').value='-'
+          clearBindingNote('steer')
           clearSteering()
         }
         for(const field of pedalFields){
+          clearBindingNote(field)
           config[field]=preview[field];config[field+'Range']=preview[field+'Range']
           get('map'+field).value=config[field];guardPrimaryInput(field)
         }
@@ -4181,9 +4345,10 @@ export function padSettings(){
         finish(null,`已采用 ${source} 的共轴行程。请核对松开时油门和刹车均为 0%，分别踩到底时达到 100%。`)
         return
       }
-      point={};step.disabled=true;deadline=performance.now()+30000
+      point={};step.disabled=true;deadline=performance.now()+30000;countdown(30000)
     }
     learning={combined:true,advance,sample,finish}
+    countdown(30000)
     axis.disabled=true;detect.disabled=true;cancel.hidden=false;step.disabled=true
     step.textContent='记录松开位置'
     combinedNote.textContent=`请完全松开 ${source} 上的油门和刹车。每一步静置半秒，30 秒内点击记录。`
@@ -4191,14 +4356,14 @@ export function padSettings(){
   refreshCalibration=reset=>{
     const available=!reset&&calibrationReady()
     if(clearSteer.disabled===available)clearSteer.disabled=clearRanges.disabled=!available
-    if(!learning?.combined&&step.disabled===available)step.disabled=!available
-    if(!learning?.combined&&detect.disabled===available)detect.disabled=!available
+    if(!learning?.combined&&(step.disabled===available||detect.disabled===available))step.disabled=detect.disabled=!available
     if(combined.open){
       const value=available?pad.axes[Number(axis.value)]:undefined
       const reading=valid(value,-1,1)?`A${axis.value} 原始读数 ${value.toFixed(3)}`:'当前轴读数不可用'
       if(combinedReading.textContent!==reading)combinedReading.textContent=reading
     }
     const now=performance.now(),steering=reset?undefined:steeringAxis()
+    if(learning?.countdown)learning.countdown(learning.deadline-now)
     if(reset||!pad)axisPoints.length=0
     else for(let index=0;index<pad.axes.length;index++){
       const value=pad.axes[index]
@@ -4209,18 +4374,20 @@ export function padSettings(){
     }
     stablePedalPoint(points.steer,steering,now)
     if(travel){
-      if(reset)endTravel('采集已中止，仍保留原行程。')
+      if(reset){interruptCalibration('转向行程');endTravel('采集已中止，仍保留原行程。')}
       else updateTravel()
     }
-    if(startTravel.disabled===Number.isFinite(steering))showSteering()
+    if(startTravel.disabled===Number.isFinite(steering))showSteering(Number.isFinite(steering))
     else if(get('zero').disabled===points.steer.ready)enableSteeringPoints(points.steer.ready)
     if(capture){
       guardPrimaryInput(capture.field)
+      if(reset)interruptCalibration(labels[capture.field])
       if(reset||!Number.isFinite(rawInput(config[capture.field])))discardPedal('已中止')
       else if(performance.now()>capture.deadline)discardPedal('已超时')
       else if(now-capture.last>sampleGap)discardPedal('采样中断')
       else{
         const {field}=capture,now=performance.now(),value=mappedPedal(field)
+        rangeCountdown(capture.deadline-now)
         samplePedalTravel(capture,value,now)
         const range=returnedPedal(capture,value,now)
         const conflict=capture.positive&&capture.negative
@@ -4238,23 +4405,32 @@ export function padSettings(){
         }
       }
     }
+    let rangeHintChanged=rangeHintReady!==available
     for(const [field,button] of Object.entries(pedals)){
       const available=!reset&&canCalibrate(field)
       const point=points[field]
+      if(point.available!==available){point.available=available;rangeHintChanged=true}
       if(point.code!==config[field]){point.code=config[field];point.count=0}
       const steady=stablePedalPoint(point,available?mappedPedal(field):undefined,now)
       const unavailable=!available||capture?.field!==field&&!steady
       if(unavailable!==button.disabled)button.disabled=unavailable
     }
+    if(rangeHintChanged)showRangeHint(available)
   }
   const reverseLearn=get('reverseLearn')
   get('reverseLearnRow').hidden=!pad?.buttons.length
-  reverseLearn.onchange=()=>{if(pedalFields.includes(learning?.field))learning.finish(null)}
+  reverseLearn.onchange=()=>{if(currentPanel()&&learning?.saveReverse)learning.finish(null)}
   for(const [field,label] of Object.entries(labels)){
     const row=document.createElement('div');row.className='row mappingRow'
     row.innerHTML=`<label for="map${field}">${label}</label><select id="map${field}" aria-label="${label}"></select><button type="button" id="learn${field}" aria-label="识别${label}" aria-pressed="false" style="padding:8px 12px;border-radius:5px;background:var(--ice)">识别</button><output id="out${field}" aria-label="${label}输出" aria-live="off" for="map${field}"></output>`
     const learn=row.querySelector('button'),note=document.createElement('p')
+    bindingNotes[field]=note
     note.setAttribute('role','status');note.hidden=true
+    const progress=document.createElement('output')
+    progress.hidden=true;progress.setAttribute('aria-live','off')
+    note.id='learnNote'+field;progress.id='learnProgress'+field
+    learn.setAttribute('aria-describedby',`${note.id} ${progress.id}`)
+    const countdown=calibrationCountdown(progress)
     learn.disabled=!pad||field==='steer'&&!pad.axes.length||turnButtons.includes(field)&&!pad.buttons.length
     const choice=row.querySelector('select');choice.style.maxWidth='100%';choice.add(new Option(field==='drs'?'自动减阻':'未分配','-'))
     const modes=field==='steer'?{a:'正常',i:'反向'}:turnButtons.includes(field)?{}:{p:'正半轴',n:'负半轴',f:'全轴 −1 → 1',r:'全轴 1 → −1'}
@@ -4269,15 +4445,17 @@ export function padSettings(){
         if(!calibrationReady()||learning?.field!==field||!learning.reverseCapture)return
         const now=performance.now()
         identifyBinding(learning,pad,now)
-        if(!learning||saveReverse.hidden)return
+        if(!learning||saveReverse.hidden){learn.focus();return}
         const capture=learning.reverseCapture,code='b'+capture.index
         const range=returnedPedal(capture,rawInput(code),now)
         if(range&&range.rest-range.full>=0.16-1e-7)learning.finish(code,null,range)
         else saveReverse.hidden=true
+        learn.focus()
       }
     }
     function assign(code,range){
       if(config[field]===code&&!range)return
+      clearBindingNote(field)
       const sameSteerAxis=field==='steer'&&config.steer.slice(1)===code.slice(1)
       if(field==='steer'){
         points.steer={}
@@ -4292,7 +4470,7 @@ export function padSettings(){
         points[field]={}
         if(range)config[field+'Range']=range
         else delete config[field+'Range']
-        showRanges()
+        showRanges(field)
       }
       if(pedalFields.includes(field))showTriggerMapping()
       if(field==='hand')refreshHandControls()
@@ -4305,26 +4483,35 @@ export function padSettings(){
       missing.disabled=true;choice.add(missing);choice.value=code
     }
     choice.disabled=!pad
-    choice.onchange=()=>{learning?.finish(null);note.hidden=true;assign(choice.value)}
+    choice.onchange=()=>{
+      if(!currentPanel())return
+      learning?.finish(null);note.hidden=true;assign(choice.value)
+    }
     learn.onclick=()=>{
-      const cancel=learning?.field===field
+      if(!currentPanel())return
+      const cancel=learning?.note===note
       learning?.finish(null)
       if(cancel||!calibrationReady())return
       if(travel)endTravel()
-      showRanges()
+      showRanges();discardPreview()
       const baseline=monitored.includes(field)||field==='drs'||field==='hand'&&config.analogHand?axisBaseline(field):{axes:Array.from(pad.axes)}
       const buttons=Array.from(pad.buttons,buttonValue)
-      learn.textContent='取消';learn.setAttribute('aria-pressed','true')
+      learn.textContent='取消';learn.setAttribute('aria-pressed','true');learn.setAttribute('aria-label','取消识别'+label)
+      delete note.dataset.conflict
       note.hidden=false
       note.textContent=field==='steer'?'请向右转动方向盘或摇杆并保持。':turnButtons.includes(field)?'请按下转向按键。':'请按下目标按键或将对应轴推到底并保持。'
       if(field==='drs')note.textContent=`先松开至低于 ${buttonRestLimit*100}%，再按下按键或推动轴超过 ${holdPress*100}% 并保持。`
       const reverse=reverseLearn.checked&&pedalFields.includes(field)
       if(reverse)note.textContent=`请先完全松开${label}扳机，等待读数稳定。`
-      const started=performance.now()
-      learning={field,...baseline,buttons,note,reversePoints:reverse?buttons.map(()=>({})):null,saveReverse,analogHand:config.analogHand,prompt:note.textContent,lastSample:started,deadline:started+(reverse?30000:12000),finish(code,message,range){
+      const started=performance.now(),duration=reverse?30000:12000
+      countdown(duration)
+      learning={field,...baseline,buttons,note,reversePoints:reverse?buttons.map(()=>({})):null,saveReverse,analogHand:config.analogHand,prompt:note.textContent,lastSample:started,deadline:started+duration,countdown,finish(code,message,range){
         learning=null
+        countdown()
+        const returnFocus=saveReverse&&document.activeElement===saveReverse
         if(saveReverse)saveReverse.hidden=true
-        learn.textContent='识别';learn.setAttribute('aria-pressed','false')
+        learn.textContent='识别';learn.setAttribute('aria-pressed','false');learn.setAttribute('aria-label','识别'+label)
+        if(returnFocus&&calibrationReady())learn.focus({preventScroll:true})
         if(code&&(!calibrationReady()||!Number.isFinite(rawInput(code)))){
           code=null
           message='识别完成前输入信号已变化，请确认设备后重试。原分配和行程不变。'
@@ -4332,6 +4519,7 @@ export function padSettings(){
         if(code){
           const conflict=learnedAxisConflict(config,field,code,range)
           if(conflict){
+            note.dataset.conflict='true'
             message=conflict+'原分配和行程不变。请核对输入后手动分配。'
             code=null
           }
@@ -4340,15 +4528,18 @@ export function padSettings(){
           assign(code,range)
           const conflicts=Object.keys(labels).filter(other=>other!==field&&config[other]===code&&(!pedalSource||pedalFields.includes(field)===pedalFields.includes(other))).map(other=>labels[other])
           message=`${label}已分配到 ${choice.selectedOptions[0]?.text||code}。`
-          if(range)message+=`已保存反向行程。请核对松开为 0%、满行程为 100%。`
+          if(range)message+='已采用反向行程。请核对松开为 0%、满行程为 100%。'
           else if(pedals[field]&&canCalibrate(field)&&(code[0]!=='b'||pedalFields.includes(field)))message+=`请松开后校准${label}行程，核对松开为 0%、满行程为 100%。`
-          if(conflicts.length)message+=`该输入也用于${conflicts.join('、')}，可手动修改。`
+          if(conflicts.length){
+            note.dataset.conflict='true'
+            message+=`该输入也用于${conflicts.join('、')}，可手动修改。`
+          }
           if(code[0]==='b'&&Object.values(menuButtons).includes(+code.slice(1)))message+='该按键原有的菜单快捷操作已停用。'
         }
         note.hidden=!message;note.textContent=message||''
       }}
     }
-    get('bindings').append(row,note)
+    get('bindings').append(row,note,progress)
     if(saveReverse)get('bindings').append(saveReverse)
     if(field==='turnRight'){
       const tip=document.createElement('small')
@@ -4383,11 +4574,15 @@ export function padSettings(){
       input.setAttribute('aria-valuetext',text)
     }
     input.oninput=()=>{
+      if(!currentPanel())return
       config[field]=max?+input.value:input.checked
       if(field==='analogHand'){
-        learning?.finish(null);delete previous.hand;releaseRequired.add('hand')
+        if(learning?.field==='hand')learning.finish(null)
+        clearBindingNote('hand')
+        delete previous.hand;releaseRequired.add('hand')
         refreshHandControls()
-        showRanges()
+        if(capture?.field==='hand')discardPedal('因手刹模式切换已中止')
+        else showRanges('hand')
       }
       if(field==='wheelSteer')get('adjustwheelTravel').disabled=!config.wheelSteer
       if(field==='rumble'&&!input.checked||field==='strength'&&!config.strength||field.endsWith('TriggerGain')&&!config[field])stopMotor()
@@ -4446,7 +4641,10 @@ export function padSettings(){
       for(const degrees of hardwareTravel)selector.add(new Option(degrees?degrees+'°':'使用完整转向轴',degrees))
       selector.value=config.wheelTravel
       selector.disabled=!config.wheelSteer
-      selector.onchange=()=>{config.wheelTravel=Number(selector.value);persist()}
+      selector.onchange=()=>{
+        if(!currentPanel())return
+        config.wheelTravel=Number(selector.value);persist()
+      }
       const note=document.createElement('small')
       note.id='wheelTravelNote';note.hidden=true
       get('bindings').append(travelRow,note)
@@ -4520,7 +4718,10 @@ export function padSettings(){
       const selector=row.querySelector('select')
       for(const [route,title] of Object.entries(motorRoutes))selector.add(new Option(title,route))
       selector.value=config[key]
-      selector.onchange=()=>{config[key]=selector.value;showTriggerMapping();persist()}
+      selector.onchange=()=>{
+        if(!currentPanel())return
+        config[key]=selector.value;showTriggerMapping();persist()
+      }
       get('bindings').append(row)
     }
     for(const [motor,title] of [['leftTrigger','左扳机'],['rightTrigger','右扳机']]){
@@ -4623,6 +4824,10 @@ async function vibrate(pulse,status){
     cancelVibration=()=>resolve(false)
     timer=setTimeout(()=>{
       if(sequence!==motorSequence)return
+      if(status?.sim&&!suspended&&!document.hidden&&!feedbackDevicesReady(controllerSnapshot())){
+        if(sequence===motorSequence)stopMotor()
+        return
+      }
       if(status)status.timeout=true
       if(motorHistory[activeEffect])motorHistory[activeEffect].timeout++
       stopMotor(false)
@@ -4668,23 +4873,37 @@ function tuneGrip(pulse,profile){
   pulse.weak*=profile.weakGain
   return pulse
 }
-function motorRequestCurrent(sequence,status){
-  if(sequence!==motorSequence)return false
-  if(status?.sim&&pad&&(pad.connected===false||!matchesLayout(activeLayout,pad))){
+function feedbackDevicesReady(reported){
+  if(!pad||disconnected||pedalSource?.disconnected&&pedalSource.pad)return false
+  if(pad.connected===false||pad.index!==activeIndex||pad.id!==activeId||!matchesLayout(activeLayout,pad)||
+    reported&&!matchingSnapshot(reported,device,activeIndex,pad,activeLayout)){
     disconnected=true
     stopMotor()
     return false
   }
-  if(suspended||document.hidden||!activeDeviceReady(!!status?.sim))return false
-  if(status?.owner)return status.owner.isConnected&&get('dialog').open
-  if(status?.sim){
-    if(pedalSource?.pad&&(pedalSource.pad.connected===false||!matchesLayout(pedalSource.layout,pedalSource.pad))){
-      pedalSource.disconnected=true
-      stopMotor()
-      return false
-    }
-    return status.sim.resetSerial===status.resetSerial&&!get('dialog').open
+  if(pedalSource?.pad&&(!samePort(pedalSource,pedalSource.pad)||
+    reported&&!matchingSnapshot(reported,pedalSource.key,pedalSource.index,pedalSource.pad,pedalSource.layout))){
+    pedalSource.disconnected=true
+    stopMotor()
+    return false
   }
+  return true
+}
+function syncMotorClock(now){
+  const reversed=now<lastMotorClock
+  lastMotorClock=now
+  if(reversed){
+    motorRetries=new WeakMap()
+    stopMotor()
+  }
+}
+function motorRequestCurrent(sequence,status){
+  if(sequence===motorSequence&&status?.sim)syncMotorClock(performance.now())
+  if(sequence!==motorSequence||suspended||document.hidden)return false
+  if(status?.sim&&!feedbackDevicesReady(controllerSnapshot()))return false
+  if(!activeDeviceReady(!!status?.sim))return false
+  if(status?.owner)return status.owner.isConnected&&get('dialog').open
+  if(status?.sim)return status.sim.resetSerial===status.resetSerial&&!get('dialog').open
   return true
 }
 async function sendPulse(pulse,sequence,status){
@@ -5152,6 +5371,7 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
     }
   }
   const clock=Number.isFinite(sim.clock)?sim.clock*1000:now
+  if(state&&(!moving||sim.settings?.damage===false))state.rimPhases=null
   const previous=state?.roadSample??state?.lastFrame
   const continuous=moving&&reverse===state.reversePulse&&now>=previous&&now-previous<=sampleGap&&clock>=state.roadClock&&clock-state.roadClock<=sampleGap
   if(state&&!continuous){state.roadPeaks=null;state.suspensionPeaks=null;state.scrape=null}
@@ -5178,10 +5398,10 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
     }
     if(!moving)continue
     const contact=roadContact(wheel)
+    if(sim.settings?.damage!==false)sampleRimPhase(state,wheel,index,clock,contact)
     state.roadPeaks??=new WeakMap()
     let peaks=state.roadPeaks.get(wheel)
     if(!contact){
-      if(state.rimSpins?.has(wheel)&&Number.isFinite(wheel.spin))advanceRimSpin(wheel,state)
       state.suspensionPeaks[index]={}
       if(peaks&&peaks.lifted===undefined){
         if(crest>0&&continuous&&!state.pending&&!(now<state.nextPulse)){
@@ -5296,30 +5516,56 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   state.strikeBias=leftHit||rightHit?(rightHit-leftHit)/strike:undefined
   state.strikeLevel=strike;state.landingLevel=landing;state.stopLevel=stop;state.gripLevel=grip
 }
-function rimPulseReady(wheel,state,now){
-  if(!Number.isFinite(wheel.spin))return !(now<state.nextRim)
-  const previous=state.rimSpins?.get(wheel)
-  return previous===undefined||Math.abs(wheel.spin-previous)>=2*Math.PI-1e-9
+function rimRotation(wheel){
+  if(Number.isFinite(wheel.rotationRate))return wheel.rotationRate
+  const radius=wheel.rollingRadius??wheel.radius
+  return radius>0&&Number.isFinite(wheel.rimSpeed)?wheel.rimSpeed/radius:0
 }
-function rimLevels(wheel,contact,radius){
-  const rate=Math.abs(wheel.rimSpeed||0)/(2*Math.PI*radius)
+function rimTravel(phase,wheel,rate,elapsed){
+  if(Number.isFinite(wheel.spin)&&Number.isFinite(phase.spin))return phase.spin-wheel.spin
+  return (phase.rate+rate)*elapsed/2000
+}
+function sampleRimPhase(state,wheel,index,clock,contact){
+  const slot=wheel.corner??(wheel.side?(wheel.front===false?2:0)+Number(wheel.side>0):index)
+  if(!(wheel.rimDamage>0.12||wheel.pressureLoss>0.12&&wheel.leakRate>0)){
+    if(state.rimPhases)state.rimPhases[slot]=null
+    return
+  }
+  const phases=state.rimPhases??=[]
+  const rate=rimRotation(wheel)
+  const phase=phases[slot]??={angle:0,anchor:null,clock,rate,spin:wheel.spin}
+  const elapsed=clock-phase.clock
+  if(elapsed<0||elapsed>sampleGap)phase.anchor=null
+  else phase.angle+=rimTravel(phase,wheel,rate,elapsed)
+  phase.clock=clock;phase.rate=rate;phase.spin=wheel.spin
+  const turn=2*Math.PI,delta=phase.angle-phase.anchor
+  phase.ready=phase.anchor===null||Math.abs(delta)>=turn-1e-9
+  if(!contact&&phase.anchor!==null&&phase.ready)advanceRimSpin(phase)
+  const samples=state.rimSamples??=new WeakMap()
+  samples.set(wheel,phase)
+}
+function rimLevels(wheel,contact){
+  const rate=Math.abs(rimRotation(wheel))/(2*Math.PI)
   const damage=clamp(((wheel.rimDamage||0)-0.12)/0.73)
   const loss=wheel.leakRate>0?clamp(((wheel.pressureLoss||0)-0.12)/0.72):0
   const support=contact*(1-0.45*clamp(wheel.hydro||0))
   const knock=damage*support*clamp((rate-1.7)/7.4)*(1-loss*0.62)
-  const flex=loss*support*clamp((rate-0.7)/4.5)*(1-0.65*unpaved(wheel))
-  return {rate,knock,flex}
+  const sag=wheel.loadedRadius>0&&wheel.radius>0?clamp((wheel.radius-wheel.loadedRadius)/(0.1*wheel.radius)):1
+  const flex=loss*support*clamp((rate-0.7)/4.5)*(1-0.65*unpaved(wheel))*(0.65+0.35*sag)
+  return {knock,flex}
 }
 function rimContactsCurrent(sim,pulse){
   const speed=groundSpeed(sim)
   if(sim.settings?.damage===false||speed<=1)return false
   const pattern=pulse.source==='轮圈受损'?rimPattern:flexPattern
   let peak=0,left=0,right=0
-  for(const {wheel,direction,spin} of pulse.rimContacts){
+  for(const {wheel,direction,phase,angle} of pulse.rimContacts){
     const contact=roadContact(wheel),radius=wheel.rollingRadius??wheel.radius
-    if(!sim.wheels?.includes(wheel)||!contact||!(radius>0)||direction!==Math.sign(wheel.rimSpeed))return false
-    if(Number.isFinite(spin)&&!(Math.abs(spin-wheel.spin)<2*Math.PI))return false
-    const {knock,flex}=rimLevels(wheel,contact,radius)
+    const rate=rimRotation(wheel)
+    if(!sim.wheels?.includes(wheel)||!contact||!(radius>0)||direction!==Math.sign(rate))return false
+    const elapsed=Number.isFinite(sim.clock)?sim.clock*1000-phase.clock:0
+    if(elapsed<0||elapsed>sampleGap||Math.abs(phase.angle-angle+rimTravel(phase,wheel,rate,elapsed))>=2*Math.PI-1e-9)return false
+    const {knock,flex}=rimLevels(wheel,contact)
     const level=pattern===rimPattern?knock:flex
     if(!level)return false
     peak=Math.max(peak,level)
@@ -5329,13 +5575,13 @@ function rimContactsCurrent(sim,pulse){
   if(pulse.rimBias*(right-left)<0)return false
   return peak*Math.max(pattern.strong,pattern.weak)*clamp((speed-1)/6)>=minimumFeedback
 }
-function advanceRimSpin(wheel,state){
-  state.rimSpins??=new WeakMap()
-  const previous=state.rimSpins.get(wheel)??wheel.spin
+function advanceRimSpin(phase){
+  const previous=phase.anchor??phase.angle
   const turn=2*Math.PI
-  const delta=wheel.spin-previous
+  const delta=phase.angle-previous
   const turns=Math.floor((Math.abs(delta)+1e-9)/turn)
-  state.rimSpins.set(wheel,previous+Math.sign(delta)*turns*turn)
+  phase.anchor=previous+Math.sign(delta)*turns*turn
+  phase.ready=false
 }
 function steeringCue(sim,speed=groundSpeed(sim)){
   if(speed<4)return 0
@@ -5469,8 +5715,10 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
   const discontinuity=state.lastFrame!==undefined&&(now<state.lastFrame||now-state.lastFrame>sampleGap)
   if((state.resetSerial!==undefined&&state.resetSerial!==sim.resetSerial)||discontinuity){
     const next=newFeedbackRun(sim,state)
+    if(now<state.lastFrame){next.retryAt=undefined;next.failures=0}
     if(discontinuity&&state.resetSerial===sim.resetSerial){
-      next.pending=state.pending;next.pendingPulse=state.pendingPulse;next.impact=state.impact;next.physicsClock=state.physicsClock
+      if(now>=state.lastFrame){next.pending=state.pending;next.pendingPulse=state.pendingPulse}
+      next.impact=state.impact;next.physicsClock=state.physicsClock
       next.wetBrakeSent=state.wetBrakeSent
       if(now>=state.lastFrame&&now<state.motorUntil){
         next.motorUntil=state.motorUntil;next.motor=state.motor;next.effect=state.effect
@@ -5536,10 +5784,9 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     if(pulse)pedalFeedback(pulse,sim,state,0,launch*0.32*strength)
     return pulse
   }
-  if(sim.settings?.damage===false){state.rimSpins=null;state.nextRim=0}
   let rimWheels
   let leftRim=0,rightRim=0,leftFlex=0,rightFlex=0
-  let lock=0,serviceLock=0,slip=0,hydro=0,grass=0,gravel=0,runoff=0,paving=0,pavingTravel=0,rim=0,rimRate=0,deflation=0
+  let lock=0,serviceLock=0,slip=0,hydro=0,grass=0,gravel=0,runoff=0,paving=0,pavingTravel=0,rim=0,deflation=0
   let grassSide=0,gravelSide=0,runoffSide=0,pavingSide=0
   let sidedRoad=false
   const abs=state.absLevel,traction=state.tractionLevel,curb=state.curbLevel
@@ -5552,13 +5799,13 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     if(!contact)continue
     const radius=wheel.rollingRadius??wheel.radius
     if((wheel.rimDamage>0.12||wheel.pressureLoss>0.12)&&sim.settings?.damage!==false&&radius>0){
-      const {rate,knock,flex}=rimLevels(wheel,contact,radius)
-      if((knock||flex)&&rimPulseReady(wheel,state,now)){
+      const {knock,flex}=rimLevels(wheel,contact)
+      const phase=state.rimSamples?.get(wheel)
+      if((knock||flex)&&phase?.ready){
         if(wheel.side<0){leftRim=Math.max(leftRim,knock);leftFlex=Math.max(leftFlex,flex)}
         if(wheel.side>0){rightRim=Math.max(rightRim,knock);rightFlex=Math.max(rightFlex,flex)}
-        if(!Number.isFinite(wheel.spin))rimRate=Math.max(rimRate,rate)
         rimWheels??=[]
-        rimWheels.push({wheel,knock,flex})
+        rimWheels.push({wheel,knock,flex,phase})
         rim=Math.max(rim,knock);deflation=Math.max(deflation,flex)
       }
     }
@@ -5696,12 +5943,11 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
     }
   }
   if(rimWheels){
-    for(const {wheel} of rimWheels)if(Number.isFinite(wheel.spin))advanceRimSpin(wheel,state)
+    for(const {phase} of rimWheels)advanceRimSpin(phase)
     if(pulse.source==='轮圈受损'||pulse.source==='轮胎失压'){
       state.rimContacts=rimWheels.filter(({knock,flex})=>pulse.source==='轮圈受损'?knock:flex)
     }
   }
-  if(rimRate)state.nextRim=now+1000/rimRate
   return pulse
 }
 const slipPattern=feedbackPatterns.find(pattern=>pattern.source==='滑移')
@@ -5762,6 +6008,7 @@ function describePulse(pulse,duration=pulse.duration,peak=Math.max(pulse.strong,
   return `${pulse.source}，握把峰值 ${motorPercent(peak)}，持续 ${duration} 毫秒。`
 }
 function activeFeedback(sim){
+  syncMotorClock(performance.now())
   if(!feedbackRun.has(sim)||feedbackState.resetSerial!==sim.resetSerial){
     const state=feedbackState
     if(state.pending||state.motorUntil>performance.now())stopMotor(false)
@@ -5769,7 +6016,7 @@ function activeFeedback(sim){
     feedbackRun=new WeakSet([sim])
     lastFeedback=''
   }
-  return config.rumble&&config.strength&&pad&&!suspended&&!document.hidden&&!get('dialog').open&&actuator()
+  return config.rumble&&config.strength&&!suspended&&!document.hidden&&!get('dialog').open&&feedbackDevicesReady()&&actuator()
 }
 export function sampleRoadFeedback(sim,remainingSeconds){
   if(!sim.started||!Number.isFinite(sim.clock)||!activeFeedback(sim))return
@@ -5841,7 +6088,7 @@ export function feedback(sim){
   if(pulse.source==='转向回正'||pulse.source==='向左跑偏'||pulse.source==='向右跑偏')pulse.steeringCue=steeringCue(sim)
   if(pulse.source==='轮圈受损'||pulse.source==='轮胎失压'){
     pulse.rimBias=pulse.source==='轮圈受损'?state.rimBias:state.flexBias
-    pulse.rimContacts=state.rimContacts.map(({wheel})=>({wheel,direction:Math.sign(wheel.rimSpeed),spin:wheel.spin}))
+    pulse.rimContacts=state.rimContacts.map(({wheel,phase})=>({wheel,direction:Math.sign(rimRotation(wheel)),phase,angle:phase.angle}))
   }
   if(pulse.source==='胎面磨平'){
     pulse.flatContacts=[]

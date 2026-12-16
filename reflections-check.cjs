@@ -2403,7 +2403,8 @@ async function checkTiming(){
     assert.ok(Math.abs(water/frontTyre.water-section.attributes.pavementGradient.getZ(station))<1e-6,'Tunnel water depth should track front tyre exposure')
   }
   section.dispose()
-  const wakeLayer=roadWater({track:{length:5000,width:6}})
+  const wakeTrack={length:5000,width:6}
+  const wakeLayer=roadWater({track:wakeTrack})
   const wakeShader={uniforms:{},vertexShader:'',fragmentShader:''}
   wakeLayer(wakeShader)
   const wakeTexture=wakeShader.uniforms.tyreDisplacement.value
@@ -2443,6 +2444,44 @@ async function checkTiming(){
   wakeLayer.update(.08,wakeCar)
   assert.equal(wakeAt(5003,1),0,'Returning traffic should not displace water while absent')
   wakeCar.rivals=[]
+  function sweptWake(heading,steer,contactLength,speed=40,lat=0){
+    Object.assign(wakeWheel,{steer,contactLength})
+    Object.assign(wakeCar,{progress:4998,yaw:heading,speed,lat,side:-wakeWheel.offset*Math.cos(heading)})
+    wakeLayer.update(0,wakeCar)
+    wakeCar.progress+=4
+    wakeLayer.update(.1,wakeCar)
+    const start=(Math.floor(5000*4)&255)*192
+    const strip=wakeData.subarray(start,start+192)
+    return strip.reduce((sum,level)=>sum+level,0)
+  }
+  const straightWake=sweptWake(0,0,.12)
+  for(const sign of [-1,1]){
+    const sideways=sweptWake(sign*Math.PI/2,0,.12,0,-sign*40)
+    assert.ok(Math.abs(sideways/straightWake-.12/wakeWheel.treadWidth)<.01,'Sideways water displacement should follow the loaded contact length')
+    assert.equal(sweptWake(sign*.4,-sign*.4,.12),straightWake,'Countersteering should align the footprint with the road')
+    const steered=sweptWake(0,sign*.4,.12)
+    assert.ok(steered>sideways&&steered<straightWake,'A turned contact should project both dimensions')
+    assert.ok(sweptWake(sign*Math.PI/2,0,.18,0,-sign*40)>sideways,'A longer contact should wet a wider strip during a slide')
+  }
+  assert.equal(sweptWake(Math.PI,0,.12,-40),straightWake)
+  assert.equal(sweptWake(.4,.2,undefined),straightWake)
+  wakeWheel.looseShare=1
+  assert.equal(sweptWake(0,0,.12),0)
+  wakeTrack.city=true
+  assert.equal(sweptWake(0,0,.12),straightWake,'Paved street runoff should still displace water')
+  wakeWheel.looseShare=0;wakeTrack.city=false
+  for(const sign of [-1,1]){
+    wakeWheel.offset=sign*.8
+    wakeWheel.shoulderBias=.7
+    const biased=sweptWake(0,0,.12)
+    assert.ok(Math.abs(biased-straightWake)<=3,'Transverse pressure should redistribute the wake without adding water')
+    assert.ok(wakeAt(5000,-sign/16)>wakeAt(5000,sign/16),'The loaded inner shoulder should clear more water')
+    wakeWheel.shoulderBias=-.7
+    sweptWake(0,0,.12)
+    assert.ok(wakeAt(5000,-sign/16)<wakeAt(5000,sign/16),'Outer shoulder loading should reverse the wake gradient')
+  }
+  wakeWheel.offset=wakeWheel.shoulderBias=0
+  wakeCar.side=wakeCar.yaw=wakeCar.lat=wakeWheel.steer=0
   for(const fps of [15,24,30,60,90,120,144,165,240]){
     wakeCar.speed=40;wakeCar.progress=4998
     wakeLayer.update(0,wakeCar)

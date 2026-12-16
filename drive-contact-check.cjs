@@ -1369,7 +1369,8 @@ for(const car of cars)for(const wet of [false,true])for(const fraction of [0,0.1
     wheel.load=car.mass*9.81*(wheel.corner===0?fraction:(1-fraction)/3)
   }
   sim.updateOpponents(1/120)
-  near(rival.brakeEfficiency,1-brakes.loss*fraction)
+  const fullFade=1-(1-brakes.loss)*(1+(brakes.pressureReserve??0))
+  near(rival.brakeEfficiency,1-fullFade*fraction)
 }
 console.log(`${cars.length*6} brake fade tests passed on an unloaded, lightly loaded and heavily loaded front corner`)
 
@@ -1385,7 +1386,9 @@ for(const car of cars)for(const wet of [false,true])for(const side of [-1,1]){
     const hot=rival.wheels[Number(hotSide>0)]
     hot.brakeTemp=sim.setup.brakes.fade+sim.setup.brakes.range
     sim.updateOpponents(1/120)
-    near(rival.brakeEfficiency,1-sim.setup.brakes.loss*sim.setup.frontShare*(hotSide===side?0.2:0.8))
+    const {brakes}=sim.setup
+    const fullFade=1-(1-brakes.loss)*(1+(brakes.pressureReserve??0))
+    near(rival.brakeEfficiency,1-fullFade*sim.setup.frontShare*(hotSide===side?0.2:0.8))
     return rival.brakeForce
   }
   assert(fadedStop(side)>fadedStop(-side))
@@ -1684,7 +1687,9 @@ function turningRival(car,sign){
     near(travelled,rival.speed*dt)
     const inner=sign>0?1:0,outer=1-inner
     const wheels=rival.wheels
-    assert(wheels[inner].steer*sign>wheels[outer].steer*sign&&wheels[outer].steer*sign>0)
+    const innerTurn=wheels[inner].steer-wheels[inner].staticToe
+    const outerTurn=wheels[outer].steer-wheels[outer].staticToe
+    assert(innerTurn*sign>outerTurn*sign&&outerTurn*sign>0)
     for(const axle of [0,2]){
       const insideWheel=wheels[inner+axle],outsideWheel=wheels[outer+axle]
       assert(insideWheel.load<outsideWheel.load&&insideWheel.load>0)
@@ -1847,12 +1852,18 @@ function toeScrub(car,corner,wet,damage){
   rival.damage.corners=[0,0,0,0];rival.damage.corners[corner]=0.42
   sim.updateOpponents(1/120)
   const affected=rival.wheels[corner],other=rival.wheels[corner^1]
-  near(other.scrubDrag,0)
+  const baseline=car.id===46?Math.PI/3600:0
+  for(const wheel of rival.wheels){
+    near(wheel.staticToe,-wheel.side*baseline)
+    near(wheel.steer,wheel.staticToe+wheel.toeDamage)
+  }
+  if(baseline)assert(other.scrubDrag>0)
+  else near(other.scrubDrag,0)
   near(affected.pressureLoss,0)
   if(damage){
-    assert(affected.scrubDrag>0&&affected.tyreHeat>other.tyreHeat)
+    assert(affected.scrubDrag>other.scrubDrag&&affected.tyreHeat>other.tyreHeat)
     assert(affected.wear>other.wear)
-  }else near(affected.scrubDrag,0)
+  }else near(affected.scrubDrag,other.scrubDrag)
   return rival
 }
 for(const car of cars)for(const corner of [0,1,2,3])for(const wet of [false,true]){
@@ -2257,7 +2268,8 @@ for(const car of cars)for(const frequency of [60,120,240])for(const speed of [0.
   sim.updateOpponents(1/frequency)
   for(const wheel of rival.wheels){
     near(wheel.rollingForce,0.0134*wheel.load*Math.tanh(speed*2.1))
-    near(wheel.tyreHeat,wheel.brakeSlipPower*0.383+wheel.rollingForce*rival.travelSpeed*0.407)
+    if(car.id!==46)near(wheel.scrubForce,0)
+    near(wheel.tyreHeat,(wheel.brakeSlipPower+wheel.scrubForce*rival.travelSpeed)*0.383+wheel.rollingForce*rival.travelSpeed*0.407)
   }
 }
 console.log(`${cars.length*6} low-speed and unloaded rolling losses matched tyre heat at each wheel`)

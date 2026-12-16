@@ -1,6 +1,7 @@
 import * as T from 'three'
 import {mergeGeometries,mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
 import {bellFinish,caliperFinish,ventFinish} from './wheelSurface.js'
+import {discVanes,faceRatio,hatRatio} from './brakes.js'
 
 const tau=2*Math.PI
 const drillGroups=28,drillRows=4,boreRadius=.0035
@@ -118,6 +119,24 @@ function audiCeramicLetters(){
     [[5,-2.5],[1.8,-2.9],[1.2,-4.1],[2.1,-5],[3.4,-5],[5,-4.1]])
   glyph(32.5,[[0,-6],[0,1.4],[1.2,1.4],[1.2,0.8],[3,1.6],[4.6,0.6],[6.1,1.6],[7.9,1.1],[8.6,-0.4],[8.6,-6],[7.4,-6],[7.4,-0.8],[6.3,0.4],[5,-0.5],[5,-6],[3.7,-6],[3.7,-0.6],[2.6,0.4],[1.2,-0.5],[1.2,-6]])
   return curvedLetters(shapes,0.0011)
+}
+
+function blackwingBadge(front){
+  const scale=front?0.00108:0.00084
+  const path=points=>points.flatMap(([level,reach],index)=>{
+    const [nextLevel,nextReach]=points[(index+1)%points.length]
+    const steps=Math.ceil(Math.abs(nextLevel-level)/10)
+    return Array.from({length:steps},(_,step)=>{
+      const along=(T.MathUtils.lerp(level,nextLevel,step/steps)+2.5)*scale
+      return new T.Vector2(along,T.MathUtils.lerp(reach,nextReach,step/steps)*scale-0.008-2.4*along**2)
+    })
+  })
+  const flag=new T.Shape(path([[-47,10],[-36,10],[-34,-3],[-12,10],[42,10],[15,-10],[-44,-10]]))
+  for(const [start,end,top,bottom] of [[-12,6,8,2],[9,36,8,2],[-26,-3,0,-3],[0,25,0,-3],[-38,-11,-5,-8],[-8,18,-5,-8]]){
+    const shift=1.34*(top-bottom)
+    flag.holes.push(new T.Path(path([[start,top],[end,top],[end-shift,bottom],[start-shift,bottom]])))
+  }
+  return new T.ShapeGeometry(flag).rotateX(Math.PI/2).rotateZ(Math.PI/2)
 }
 
 function bugattiLetters(){
@@ -574,9 +593,9 @@ function carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark,profile){
 
 function ventilation(axle,steel,side,plane,rotor,thickness,shell,drilled,slotted,dimpled){
   const curved=slotted||dimpled||drilled
-  const count=drilled?2*drillGroups:slotted?48:dimpled?50:rotor>=0.16?44:36
-  const pitch=tau/count,outer=rotor-0.00075,inner=rotor*0.54
-  let width=Math.min(0.0044,inner*pitch*0.33)
+  const layout=discVanes(rotor,drilled?2*drillGroups:slotted?48:dimpled?50:undefined)
+  const {count,pitch,outer,inner}=layout
+  let width=layout.width
   const sections=curved?2:1
   const path=[]
   for(let row=0;row<=sections;row++){
@@ -631,12 +650,12 @@ function ventilation(axle,steel,side,plane,rotor,thickness,shell,drilled,slotted
   return {count,inner,outer,width,sections,curved,drilled}
 }
 
-export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,drilled,dimpled=false,pairedSlots=0,castBridge=false,casting,bellBolts=12,steel,silver,black,accent,dark,profile}){
-  const plane=face-(rotor<0.14?0.089:0.085),hat=rotor*0.47
+export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,vented,competition,carbonVents,pistonCount,padThickness,drilled,dimpled=false,pairedSlots=0,castBridge=false,casting,bellBolts=12,steel,silver,black,accent,dark,profile}){
+  const plane=face-(rotor<0.14?0.089:0.085),hat=rotor*hatRatio
   if(carbonVents){
     pivot.userData.brakeFit.vents=carbonDisc(axle,side,plane,rotor,hat,thickness,steel,dark.clone(),profile)
   }else if(vented){
-    const shell=thickness*0.285
+    const shell=thickness*faceRatio
     const outer=[[rotor-0.001,plane],[rotor,plane-0.001],[rotor,plane-shell]]
     const slots=pairedSlots||(competition?12:0)
     if(drilled||slots){
@@ -667,6 +686,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   const covers=floating?0:pistons/2
   const compact=covers<=1,longBody=covers>=4
   const sport=casting==='sport-sv',cayenne=casting==='cayenne',urus=casting==='urus'
+  const blackwing=castBridge==='blackwing',avant=castBridge==='audi-ceramic'
   steel.userData.caliperShade.value.z=(compact?0.082:longBody?0.125:0.116)/0.205
   Object.assign(pivot.userData.brakeFit,{pistons,thickness,plane})
   const boltLevel=compact?0.069:longBody?0.11:0.102
@@ -688,6 +708,14 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
     outline.moveTo(-shoulder,-0.03)
     if(competition){
       for(const [level,reach] of [[-0.114,0],[-0.082,0.02],[-0.035,0.033],[-0.021,0.025],[0.021,0.025],[0.035,0.033],[0.082,0.02],[0.114,0],[shoulder,-0.03]])outline.lineTo(level,reach)
+    }else if(blackwing){
+      outline.quadraticCurveTo(-0.121,-0.012,-0.109,-0.006)
+      outline.lineTo(-0.087,0.007);outline.lineTo(-0.082,0.014)
+      outline.quadraticCurveTo(-0.062,0.025,-0.038,0.029)
+      outline.lineTo(-0.023,0.024);outline.lineTo(0.023,0.024);outline.lineTo(0.038,0.029)
+      outline.quadraticCurveTo(0.062,0.025,0.082,0.014)
+      outline.lineTo(0.087,0.007);outline.lineTo(0.109,-0.006)
+      outline.quadraticCurveTo(0.121,-0.012,0.116,-0.03)
     }else if(sport){
       outline.quadraticCurveTo(-0.123,-0.018,-0.107,-0.003)
       outline.lineTo(-0.073,0.018);outline.lineTo(-0.046,0.029)
@@ -718,13 +746,19 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
     groupCasting(groups,geometry,material)
   }
   const padSweep=compact?0.653:longBody?1.065:0.99
-  for(const offset of [0.0013,-thickness-0.0073]){
-    fixed(arcSection(0.143,0.202,0,padSweep,0.006,0.0005),dark,offset,0,0)
+  const padDepth=(padThickness??0.007)-0.001
+  const padStart=padThickness?0.0008:0.0013
+  const backing=padThickness?padThickness+0.00075:0.008
+  for(const offset of [padStart,-thickness-padStart-padDepth]){
+    fixed(arcSection(0.143,0.202,0,padSweep,padDepth,0.0005),dark,offset,0,0)
   }
-  for(const offset of [0.008,-thickness-0.011]){
+  for(const offset of [backing,-thickness-backing-0.003]){
     fixed(arcSection(0.141,0.207,0,padSweep+0.06,0.003,0.00045),black,offset,0,0)
   }
-  if(!floating)fixed(housing.clone().scale(0.7,1,1).rotateZ(Math.PI),accent,-thickness-0.0145,0,0)
+  const padStack=backing+0.00345
+  const housingScale=padThickness?(0.0348-padStack)/0.034:0.7
+  const housingOffset=0.0348-0.029*housingScale
+  if(!floating)fixed(housing.clone().scale(housingScale,1,1).rotateZ(Math.PI),accent,-thickness-housingOffset,0,0)
   if(competition){
     for(const end of [-1,1]){
       const level=end*0.101
@@ -733,9 +767,10 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
       fixed(new T.CapsuleGeometry(0.0041,0.004,2,8),dark,0.019,level+end*0.026,-0.012)
     }
   }
-  fixed(housing.scale(0.7,1,1),accent,0.0145,0,0)
+  fixed(housing.scale(housingScale,1,1),accent,housingOffset,0,0)
   if(floating){
-    fixed(new T.CylinderGeometry(0.034,0.034,0.028,28).rotateZ(Math.PI/2),accent,-thickness-0.025,0,-0.008)
+    const pistonDepth=0.039-(padThickness?padStack:0.011)
+    fixed(new T.CylinderGeometry(0.034,0.034,pistonDepth,28).rotateZ(Math.PI/2),accent,-thickness-0.039+pistonDepth/2,0,-0.008)
     fixed(new T.CylinderGeometry(0.027,0.027,0.003,28).rotateZ(Math.PI/2),dark,-thickness-0.039,0,-0.008)
     fixed(arcSection(0.16,0.213,0,0.697,0.008,0.001),accent,-thickness-0.022,0,0)
     for(const end of [-1,1]){
@@ -760,7 +795,8 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
   }
   let letters,redLetters
   if(castBridge){
-    const bridge=arcSection(sport?0.15:0.154,cayenne?0.19:sport?0.198:0.194,0,compact?0.657:sport?0.66:urus?1.032:0.91,0.005,0.0035)
+    const sweep=blackwing?(front?0.816:0.656):compact?0.657:sport?0.66:urus?1.032:0.91
+    const bridge=arcSection(sport?0.15:0.154,cayenne?0.19:sport?0.198:0.194,0,sweep,0.005,0.0035)
     fixed(bridge,accent,0.032,0,0)
     if(cayenne||sport||urus){
       const ribs=cayenne?[-0.51,-0.358,0.358,0.51]:sport?[-0.434,-0.288,0.288,0.434]:[-0.397,-0.201,0,0.201,0.397]
@@ -773,13 +809,18 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
         fixed(arcSection(0.149,0.186,sign*0.414,0.126,0.004,0.0022),accent,0.032,0,0)
       }
     }
-    if(castBridge==='audi-ceramic'){
-      for(const angle of [-0.396,-0.198,0,0.198,0.396]){
-        const lobe=new T.LatheGeometry([[0,0],[0.018,0],[0.0188,-0.001],[0.019,-0.003],[0.019,-0.008]].reverse()
-          .map(pair=>new T.Vector2(...pair)),28).rotateZ(-Math.PI/2)
-        fixed(lobe,accent,0.0372,0.191*Math.sin(angle),0.191*Math.cos(angle)-0.182)
+    if(avant||blackwing){
+      const pitch=avant?0.198:front?0.327:0.473
+      const boss=avant?0.0178:front?0.024:0.026
+      const section=[[0,-1.3],[0.8,-1.3],[0.86,-1.6],[0.9,-2.3],[0.94,-0.6],[0.98,0],[1,-0.5],[1.04,-2.7],[1.04,-8]]
+      for(let index=0;index<covers;index++){
+        const angle=pitch*(index-(covers-1)/2)
+        for(const distance of avant?[0.15,0.191]:[0.18]){
+          const lobe=new T.LatheGeometry(section.map(([ratio,offset])=>new T.Vector2(boss*ratio,offset/1000)).reverse(),24).rotateZ(-Math.PI/2)
+          fixed(lobe,accent,0.0372,distance*Math.sin(angle),distance*Math.cos(angle)-0.182)
+        }
       }
-      letters=audiCeramicLetters()
+      letters=avant?audiCeramicLetters():blackwingBadge(front)
     }else if(castBridge==='ultra'){
       for(const angle of [-0.456,-0.295,-0.13,0.13,0.295,0.456]){
         const rib=arcSection(0.191,0.208,angle,0.026,0.004,0.0013)
@@ -813,7 +854,7 @@ export function wheelBrake({pivot,axle,side,face,rotor,barrel,thickness,front,ve
     fixed(recessedBolt(0.006,0.006),silver,0.031,end*boltLevel,-0.019)
     fixed(new T.CylinderGeometry(0.0028,0.0028,0.002,6).rotateZ(Math.PI/2),dark,0.0344,end*boltLevel,-0.019)
   }
-  const bridges=compact?[-0.046,0.046]:competition?[-0.078,-0.031,0.031,0.078]:cayenne?[-0.098,-0.052,0.052,0.098]:sport?[-0.079,-0.029,0.029,0.079]:[-0.08,0,0.08]
+  const bridges=compact?[-0.046,0.046]:competition?[-0.078,-0.031,0.031,0.078]:cayenne?[-0.098,-0.052,0.052,0.098]:sport?[-0.079,-0.029,0.029,0.079]:blackwing?(front?[-0.083,-0.032,0.032,0.083]:[-0.072,0,0.072]):[-0.08,0,0.08]
   for(const level of bridges){
     const angle=Math.asin(level/0.218)
     const sweep=competition?0.072:compact?0.091:0.104

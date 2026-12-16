@@ -815,7 +815,8 @@ assert.deepEqual(environment(),original)
 console.log('A compact 270 degree wheel spans the full 900 degree travel without a false clipping warning')
 
 const steeringRuns=new Map()
-let geometryChecks=0,rearSteeringChecks=0,limitedRearTurns=0
+const steeringDeflection=wheel=>wheel.steer-wheel.staticToe
+let geometryChecks=0,rearSteeringChecks=0,limitedRearTurns=0,toeSteps=0
 for(const car of cars)for(const wheelTravel of [270,900,2160]){
   const travel=steeringTravel(car),key=`${travel}/${wheelTravel}`
   if(!steeringRuns.has(key)){
@@ -833,23 +834,34 @@ for(const car of cars)for(const wheelTravel of [270,900,2160]){
   for(const speed of car.rearSteer?[0,55]:[0]){
     const sim=new Drive(circuit,car,{assist:false,stability:false,wet:false})
     sim.speed=speed
+    const aligned=sim.wheels.some(wheel=>wheel.staticToe!==0)&&!car.rearSteer
+    const baseline=aligned?sim.wheels.map(wheel=>wheel.staticToe):null
     for(const [frame,row] of sample.entries()){
       for(const input of row.steps){
         const previous=sim.steer
         sim.tick(1/120,input)
         assert(Math.abs(sim.steer-previous)<=2.65/120+1e-8,car.name)
+        if(aligned){
+          const center=Math.tan(sim.steer)
+          for(const [index,wheel] of sim.wheels.entries()){
+            const turn=wheel.front?Math.atan2(car.base*center,car.base-wheel.offset*center):0
+            assert.equal(wheel.staticToe,baseline[index],car.name)
+            assert(Math.abs(wheel.steer-turn-baseline[index])<1e-8,`${car.name} ${key} frame ${frame} wheel ${index}`)
+          }
+          toeSteps++
+        }
       }
       if(![8,18,25].includes(frame))continue
       const label=`${car.name} ${key} ${speed} m/s frame ${frame}`
       const angle=-steeringAngle(car,sim.steer)*180/Math.PI
       assert(Math.abs(angle-row.steer.appliedDegrees)<travel*0.005,label)
       if(frame===25){
-        assert(sim.wheels.every(wheel=>Math.abs(wheel.steer)<0.001),label)
+        assert(sim.wheels.every(wheel=>Math.abs(steeringDeflection(wheel))<0.001),label)
         continue
       }
       const side=Math.sign(row.steer.appliedDegrees)
       const bySide=(front,sign)=>sim.wheels.find(wheel=>wheel.front===front&&wheel.side===sign)
-      const inner=bySide(true,side).steer,outer=bySide(true,-side).steer
+      const inner=steeringDeflection(bySide(true,side)),outer=steeringDeflection(bySide(true,-side))
       assert(inner*side>outer*side&&outer*side>0,label)
       const frontTangent=Math.tan(sim.steer)
       let rearRatio=car.rearSteer?.[Number(speed>0)]??0
@@ -861,18 +873,19 @@ for(const car of cars)for(const wheelTravel of [270,900,2160]){
           const limited=Math.sign(requested)*Math.tan(car.rearLock)
           radius=(car.base-limited*inside.offset)/(frontTangent-limited)
           rearRatio=limited*(radius-inside.offset)/(frontTangent*radius)
-          assert(Math.abs(Math.abs(inside.steer)-car.rearLock)<1e-8,label)
+          assert(Math.abs(Math.abs(steeringDeflection(inside))-car.rearLock)<1e-8,label)
           limitedRearTurns++
         }
       }
       for(const sign of [-1,1]){
         const rear=bySide(false,sign),front=bySide(true,sign)
-        const frontAxis=Math.tan(front.steer)*(radius-front.offset)
-        const rearAxis=Math.tan(rear.steer)*(radius-rear.offset)
+        const frontAxis=Math.tan(steeringDeflection(front))*(radius-front.offset)
+        const rearTurn=steeringDeflection(rear)
+        const rearAxis=Math.tan(rearTurn)*(radius-rear.offset)
         assert(Math.abs(frontAxis-rearAxis-car.base)<1e-8,label)
-        if(!car.rearSteer)assert.equal(Math.abs(rear.steer),0,label)
+        if(!car.rearSteer)assert.equal(Math.abs(rearTurn),0,label)
         else{
-          if(car.rearLock)assert(Math.abs(rear.steer)<=car.rearLock+1e-8,label)
+          if(car.rearLock)assert(Math.abs(rearTurn)<=car.rearLock+1e-8,label)
           assert(Math.abs(rearAxis/frontAxis-rearRatio)<1e-8,label)
           rearSteeringChecks++
         }
@@ -882,6 +895,8 @@ for(const car of cars)for(const wheelTravel of [270,900,2160]){
   }
 }
 assert(limitedRearTurns>0)
+assert(toeSteps>0)
+console.log(`Static toe remained independent of steering across ${toeSteps} physical steps`)
 console.log(`Cockpit angle and inside wheel geometry passed ${geometryChecks} turns, including ${rearSteeringChecks} rear steer angle checks and ${limitedRearTurns} limited turns`)
 
 const stale=report([-120,-80,-80,-40],{brake:'b9'},{brake:inverted},

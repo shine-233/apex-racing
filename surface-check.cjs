@@ -2101,9 +2101,36 @@ async function brakeFrames(glen,laguna){
   assert.ok(lowest>-.015&&highest<0)
 }
 
+async function suzukaGravel(path){
+  const {wheelRoad,roadProfile}=await import('./tyres.js')
+  const {gravelContact}=await import('./weather-cover.js')
+  let contacts=0
+  for(const [index,row] of path.points.entries()){
+    const start=index*path.step
+    if(start<2460||start>=2595)continue
+    const expected=start>=2474&&start<2580?-1:Math.abs(row.curve)>.004?-Math.sign(row.curve):0
+    for(const side of [-1,1])for(const lap of [-1,0,1]){
+      const station=start+.5*path.step+lap*path.track.length
+      const wheel={side,arm:0,offset:0,treadWidth:.24,contactLength:.14}
+      const point=wheelRoad(path,row,station,wheel)
+      for(const edge of [1.4,1.56,1.8,4.5]){
+        const across=side*(point.width+edge)
+        roadProfile(wheel,path,point,edge,station,24,across)
+        const share=expected!==side||edge<1.56?0:edge===1.56?.5:1
+        assert.ok(Math.abs(wheel.gravelShare-share)<1e-9,`JP ${station} side ${side} edge ${edge}`)
+        if(edge>1.56)assert.equal(gravelContact(path,row,station,across,wheel,0,1),expected===side)
+        contacts++
+      }
+    }
+  }
+  assert.ok(contacts>1000)
+  console.log(`Suzuka Degner gravel: ${contacts} tyre overlaps and lap wrap checks passed`)
+}
+
 async function test(){
   const {tracks,route}=await import('./catalog.js')
   const {runningSurface,pitShoulder}=await import('./surface.js')
+  await suzukaGravel(route(tracks.find(track=>track.id==='JP')))
   const path=route(tracks.find(track=>track.id==='IT'))
   const surface=runningSurface(path)
   const driver={index:0,speed:35,side:0,slip:0.5,brake:0.4,started:true,rivals:[],settings:{wet:false}}

@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url'
 import {Worker,parentPort,workerData} from 'node:worker_threads'
 import {cars} from './catalog.js'
 import {steeringTravel} from './steering.js'
-import {calibratedInput,canReleaseTogether,pedalNoiseAssessment,releaseSignalWarning,steeringNoise,steeringOvertravel,windowStats} from './controls.js'
+import {axisRaw,calibratedInput,canReleaseTogether,pedalNoiseAssessment,releaseSignalWarning,steeringNoise,steeringOvertravel,windowStats} from './controls.js'
 
 const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice] [--steps]
 按原采样间隔在内存中重放转向轴、左右转向按键、油刹、手刹、换挡拨片和手动 DRS 请求，使用当前 controls.js。
@@ -93,17 +93,11 @@ function decodeDrs(report,times,primary,turnKeys){
   requireData(pressAbove===0.5&&releaseAtOrBelow===0.4,'DRS 按下或松开阈值与当前版本不一致。')
   const key=sourceKey(code),mode=code[0]
   const shared=primary.sources.get(key)??turnKeys?.buttons.sources.get(key)
-  if(shared){
-    const projected=raw=>mode==='p'?Math.max(0,raw):mode==='n'?Math.max(0,-raw):mode==='r'?(1-raw)/2:mode==='f'?(1+raw)/2:raw
-    requireData(shared.raw.every((raw,index)=>raw===null?values[index]===null:values[index]!==null&&Math.abs(projected(raw)-values[index])<1e-7),'DRS 与共用输入的原始曲线不一致。')
-    primary.profile.drs=bind(primary,'drs',code,shared.raw)
-  }else if(mode==='b')primary.profile.drs=bind(primary,'drs',code,values)
-  else{
-    const index=primary.buttons.push({value:0,pressed:false})-1
-    primary.sources.set('drs',{button:true,index,raw:values})
-    primary.profile.drs='b'+index
-  }
-  return values
+  const raw=shared?.raw??values.map(value=>value===null?null:axisRaw(mode,value))
+  primary.profile.drs=bind(primary,'drs',code,raw)
+  const projected=raw.map(value=>value===null?null:calibratedInput(primary.profile,'drs',value))
+  if(shared)requireData(projected.every((value,index)=>value===null?values[index]===null:values[index]!==null&&Math.abs(value-values[index])<1e-7),'DRS 与共用输入的原始曲线不一致。')
+  return projected
 }
 
 function decode(report){
@@ -312,7 +306,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
         if(actual!==0)channel.firstNonzeroMs??=time
         if(detail)row[field]={expected,actual}
         if(field==='steer'&&summary.steering){
-          const {wheelTravel,vehicleTravel}=summary.steering
+          const {vehicleTravel}=summary.steering
           const target=expected===null?null:expected*vehicleTravel/2
           if(angles&&target!==null){
             const difference=Math.abs(angles[sample]-target)
@@ -322,7 +316,7 @@ async function run({times,channels,car,pads,pedalsDisconnected,turns,drs,paddles
               mismatch.maximumDegrees=Math.max(mismatch.maximumDegrees,difference)
             }
           }
-          if(recorded!==null&&Math.abs(recorded)*wheelTravel>vehicleTravel+1e-7)summary.steering.clippedFrames++
+          if(recorded!==null&&controls.steeringClipped(pads[0].profile,car,recorded))summary.steering.clippedFrames++
           if(detail){
             if(angles)row.steer.recordedDegrees=angles[sample]
             row.steer.targetDegrees=target

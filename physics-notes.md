@@ -16,7 +16,7 @@ Taycan 在后桥换挡中途进入听觉范围时，按当前挡位和换挡剩�
 
 ## 2002 Honda NSX-R 动力、空气动力与悬架资料
 
-[本田日本 NSX Type R 规格表](https://www.honda.co.jp/auto-archive/nsx/2005/grade-data/r-spec.html) 为同代 NA2、2005 年 12 月存档。C32B 发动机的标称峰值为 5300 rpm 时 304 N·m、7300 rpm 时 206 kW；游戏在两处锚定扭矩，其他转速采用估算值和线性插值。六个前进挡使用 3.066、1.956、1.428、1.125、0.914、0.717 和 Type R 主减速比 4.235，区别于普通版 4.062。有效滚动半径 0.318 m、8450 rpm 转速上限、传动效率和换挡时间仍为游戏估算；倒车保留通用低速模型。`node work/handling-check.cjs --nsxr-engine` 对每挡逐 10 rpm 扫描全油门驱动力，按主减速比和传动效率反算曲轴端扭矩与功率峰值，不代表实车测功机曲线。
+[本田日本 NSX Type R 规格表](https://www.honda.co.jp/auto-archive/nsx/2005/grade-data/r-spec.html) 为同代 NA2、2005 年 12 月存档。C32B 发动机的标称峰值为 5300 rpm 时 304 N·m、7300 rpm 时 206 kW。游戏在两处锚定扭矩，其他转速采用估算值和线性插值。六个前进挡使用 3.066、1.956、1.428、1.125、0.914、0.717 和 Type R 主减速比 4.235，区别于普通版 4.062。有效滚动半径 0.318 m、8450 rpm 转速上限、传动效率和换挡时间仍为游戏估算。倒车转速按 3.186 的倒挡速比换算，牵引力沿用通用低速模型。`node work/handling-check.cjs --nsxr-engine` 对每挡逐 10 rpm 扫描全油门驱动力，按主减速比和传动效率反算曲轴端扭矩与功率峰值，不代表实车测功机曲线。
 
 按上述传动比计算，六挡 7300 rpm 对应 288.2 km/h，高于游戏车库给出的 280 km/h 目标极速，故只在一至五挡校验峰值功率。六挡验证峰值扭矩、限速前的功率和超过限速后的动力切断。该限速为游戏设定，非原厂电子限速数据。
 
@@ -42,9 +42,19 @@ Taycan 在后桥换挡中途进入听觉范围时，按当前挡位和换挡剩�
 
 从倒车切换至前进时，只要车辆仍在向后滑行，油门行程暂时作为行车制动请求；若同时踩下刹车，取两者中较大值。刹停后再按油门输出前进驱动力。此时制动热量与电动车能量回收沿用行车制动计算。未挂过倒挡的上坡溜车不触发该切换。
 
-倒挡使用通用低速牵引曲线，增压发动机继续按当前转速和松油状态更新增压余量。倒车时未额外增加驱动力。测试从满增压松油一秒，再以 2 m/s 倒车两秒，检查增压衰减和重新挂前进挡后的增压恢复。
+机械倒挡使用通用低速牵引曲线，增压发动机继续按当前转速和松油状态更新增压余量。倒车时未额外增加驱动力。测试从满增压松油一秒，再以 2 m/s 倒车两秒，检查增压衰减和重新挂前进挡后的增压恢复。
 
-GT-R NISMO 的机械倒挡依据[日产日规 GR6 规格表第 1 页](https://www-asia.nissan-cdn.net/content/dam/Nissan/jp/vehicles/gt-r/2503/pdf/gt-r_2503_nismo_specsheet_01.pdf)的倒挡速比 3.383 和终传比 3.700 换算发动机转速。有效滚动半径 0.351 m、红线转速 7100 rpm 沿用游戏估值。未提供特定倒挡速比的机械变速箱沿用 14 m/s 的估算红线车速。两者均按驱动轮失压后的滚动半径修正，保留通用倒车速度保护。松开倒车踏板后，车辆仍向后滑行时保留该换算，停稳后恢复前进挡换算。未挂倒挡的坡道后溜仍按前进挡计算。CVT 使用各自倒挡速比，Valkyrie 和 Revuelto 在电动倒车及减速滑行时保持发动机怠速。`node work/tyre-thermal-check.mjs` 在 60、120、240 Hz 下分别模拟每轮单独漏气与四轮健康的倒车、滑行、停车和坡道后溜。
+GT3 PDK 和 Touring 的倒挡参考[美规 2024 GT3 七挡 PDK 参数](https://www.caranddriver.com/porsche/911-gt3-gt3-rs/specs/2024/porsche_911-gt3-gt3-rs_porsche-gt3_2024)的 3.42。游戏沿用 4.19 的终传比和 0.350 m 滚动半径，资料的终传比为 3.97。两车的倒挡转速均作估算。
+
+飞度和卡罗拉的 CVT 倒车牵引力同时受发动机可用扭矩限制。`node work/tyre-thermal-check.mjs` 按每轴静载左右分配从 50/50、20/80 到 0/100，左右互换后恢复，检查驱动轮失压、离地和再接地时的滚动半径变化。倒车和后滑阶段按前轮转速均值与固定倒挡计算，停车后回到怠速，前进时检查 CVT 变速范围内的发动机峰值功率转速。载荷由测试直接给定，未模拟悬空轮的自由加速过程。
+
+倒车轮端牵引力的校验按发动机扭矩、倒挡速比、终传、效率、空气密度比与前轮等效滚动半径换算。先限制到整车质量乘 4.2 m/s²，再乘踏板需求、倒车限速系数和车损剩余比例。飞度检查 1800、2800、3750 rpm，卡罗拉检查 1900、2800、3900 rpm，对应游戏曲线的三个扭矩点。卡罗拉在正常胎压下倒车 3900 rpm 时超过 10 m/s，进入限速区。另查 12 和 13 m/s 时全踏板不再请求倒车驱动力。此处为轮胎附着限幅前的请求值。
+
+机械倒挡的红线车速由红线转速、有效滚动半径、倒挡速比和终传比换算。轮胎专项覆盖的倒挡 / 终传比包括 [GT-R NISMO](https://www-asia.nissan-cdn.net/content/dam/Nissan/jp/vehicles/gt-r/2503/pdf/gt-r_2503_nismo_specsheet_01.pdf) 3.383 / 3.700、GR Supra 3.712 / 3.154、NSX-R 3.186 / 4.235、MX-5 4.696 / 2.866、Cayenne Turbo GT 3.32 / 2.95、Civic Type R 3.757 / 3.842 和 Golf GTI 2.900 / 4.166。有效滚动半径沿用游戏估值，车型年款差异见[传动说明](transmission-notes.md)。未提供特定倒挡速比的机械变速箱沿用 14 m/s 的估算红线车速。纯燃油车按驱动轮失压后的滚动半径修正，保留通用倒车速度保护。918 Spyder 按机械倒挡 3.55 和终传 3.09 计算，沿用混动车的固定传动半径。轮胎专项对正常胎压、逐轮失压和六种双轮失压组合分别检查挂倒挡、收油后滑、停车及前进挡坡道后溜。
+
+拉力组的 Impreza WRC 采用倒挡 32/16、终传 (28/22) × (31/8)，Quattro S1 采用倒挡 38/11、终传 34/7。倒车时根据前后驱动分配加权四轮的失压影响。滚动半径为 0.318 和 0.323 米的模拟估值。
+
+低速带油门倒车按离合器接合时的转速下限计算。松开踏板后仍向后滑行时保留倒挡换算，下限回到怠速。未挂倒挡的坡道后溜仍按前进挡计算。CVT 使用各自倒挡速比，Valkyrie 和 Revuelto 在电动倒车及减速滑行时保持发动机怠速。`node work/tyre-thermal-check.mjs` 在 60、120、240 Hz 下分别模拟四轮健康、单轮失压及同轴、同侧、对角双轮失压时的倒车、滑行、停车和坡道后溜。两轮失压分别设为 62% 和 35%，用前后轴的平均轮速独立核算转速。
 
 坡道踩刹车停车后，松开制动可保持 1.25 秒。轻踩油门或倒车时，如果轮胎实际牵引力不足以克服坡度，车辆在剩余保持时间内继续静止。车辆成功起步后立即解除保持。超过时限后如果驱动力仍然不足，车辆会向坡下溜动。若接地车轮的纵向附着上限无法抵消坡道重力，则解除保持。单独拉手刹时仅计后轮，且可用制动力受手刹行程与制动效率限制。此功能为游戏辅助，未模拟各车型的制动液压阀。
 
@@ -80,7 +90,7 @@ Model S 的补偿按热衰退造成的损失恢复 55%，另按各轮盘面水�
 
 [保时捷 Touring 发布资料](https://newsroom.porsche.com/en/2021/products/porsche-911-gt3-touring-package-premiere-24794.html)给出的手动车型整备质量为 1418 kg。车库选择七挡 PDK 车型，整备质量为 1435 kg，标称功率为 510 PS。[保时捷 GT3 发动机技术资料](https://newsroom.porsche.com/en/2021/products/porsche-911-gt3-technical-fine-tuning-performance-enhancement-24111.html)给出 8400 rpm 时最大功率 375 kW、峰值扭矩 470 N·m 及 9000 rpm 限转。模型在 8400 rpm 处按功率反算扭矩为 426.3 N·m，峰值扭矩转速暂设 6100 rpm，其他转速区间以折线近似。
 
-模型采用七挡齿比 3.75、2.38、1.72、1.34、1.11、0.96、0.84，主减速比 4.19，有效滚动半径 0.35 m。齿比、轮胎滚动半径、铁质盘热参数及前后轴载荷分配均为游戏估算。318 km/h 是车库目标极速。Touring 的可伸缩后扰流板以固定等效气动面积近似，未启用 GT3 RS 的减阻及空气制动逻辑。
+[保时捷 2021 年 GT3 PDK 技术表第 2 页](https://newsroom.porsche.com/dam/jcr:15fa49de-7fc3-4770-a09d-1b8bf451ddbd/PAG-992-911GT3-PDK-EN.pdf#page=2)列出七个前进挡齿比 3.75、2.38、1.72、1.34、1.11、0.96、0.84，倒挡齿比 3.42，主减速比 4.19。两款车均采用这组数据。有效滚动半径 0.35 m、铁质盘热参数及前后轴载荷分配为游戏估算。318 km/h 是车库目标极速。Touring 的可伸缩后扰流板以固定等效气动面积近似，未启用 GT3 RS 的减阻及空气制动逻辑。
 
 [保时捷 GT3 RS 发布资料](https://newsroom.porsche.com/en/2022/products/porsche-911-gt3-rs-world-premiere-29177.html)指出 200 km/h 时其下压力约为同代 GT3 的三倍，故以 409 除以 3 得到约 136.3 kgf 的固定翼 GT3 参考值。按空气密度 1.224 kg/m³ 换算，等效负升力面积约为 0.708 m²。GT3 实车的前扩散器和尾翼可手动设定四档，游戏只模拟一种配置，无行驶中减阻。Touring 的等效负升力面积 0.48 m² 为游戏估算。两车的风阻面积也为估算。
 
@@ -262,11 +272,29 @@ GT-R Nismo、M3 Competition、CT5-V Blackwing、RS 6 Avant Performance、Urus、
 
 ## 小型车制动盘和后鼓
 
-MX-5、Civic Type R、Golf GTI、Cooper S、Fit 和 Corolla 采用 `compactBrakes` 共用轮组和热模型尺寸。盘径和轮胎来源见 `wheel-notes.md`。前通风盘 275 × 35、后实心盘 260 × 12 mm 是缩放基准。各车盘式制动器按直径平方及厚度缩放热容量。Golf GTI 的 340 × 30 和 310 × 23 mm 前后盘均通风。相对实心后盘计算热容量时，模型扣除通风空腔，保留两侧摩擦面及 36 片直叶。叶片和盘面尺寸与 `wheelBrake.js` 共用。其余紧凑车型的前盘厚度、后盘实心结构和部分盘径仍为估算。
+MX-5 采用[美规 2024 年原厂规格表第 10 页](https://news.mazdausa.com/download/2024+MX-5+Spec+Deck.pdf#page=10)所列标准制动配置。前通风盘、后实心盘均为 11 英寸，前后卡钳均为单活塞。未采用选装 Brembo 前制动套件。活塞数用于轮组外观建模。第四代 MX-5 维修资料的第三方存档列出[前盘 280 × 22 mm](https://www.mx5manual.com/page.html?docid=SH13150)和[后盘 280 × 9.5 mm](https://www.mx5manual.com/page.html?docid=SH13151)，同时将直径标为 11.0 英寸。游戏采用公制值，未逐件核对美规 2024 年零件号。[维修极限](https://www.mx5manual.com/page.html?docid=SM353040)为前 20、后 7.5 mm，仅供区分新盘规格。
+
+MX-5、Civic Type R、Golf GTI、Cooper S、Fit 和 Corolla 采用 `compactBrakes` 共用轮组和热模型尺寸。盘径和轮胎来源见 `wheel-notes.md`。前通风盘 275 × 35、后实心盘 260 × 12 mm 是缩放基准。各车盘式制动器按直径平方及厚度缩放热容量。Golf GTI 的 340 × 30 和 310 × 23 mm 前后盘均通风。相对实心后盘计算热容量时，模型扣除通风空腔，保留两侧摩擦面及 36 片直叶。叶片和盘面尺寸与 `wheelBrake.js` 共用。
+
+[丰田 2022 年美规 Corolla 手册第 18 页](https://www.toyota.com/content/dam/toyota/brochures/pdf/2022/corolla_ebrochure.pdf#page=18)列出前 10.8 英寸通风盘和后 10.2 英寸实心盘，精度为 0.1 英寸。[2022 年配件目录](https://partsavatar.ca/2022-toyota-corolla-brake-rotors)列出的 [Brembo 08.A534.31](https://www.bremboparts.com/europe/en/catalogue/disc/08-a534-31) 后盘为 259 × 9 mm。前盘参照 [Brembo 09.A535.11](https://www.bremboparts.com/europe/en/catalogue/disc/09-a535-11) 的 275 × 22 mm 等效尺寸，直径在手册精度范围内。未确认该前盘适用于同年美规 L 版，22 mm 厚度仍为估算。两盘均采用新盘厚度。对比 Fit 后鼓与 Corolla 后盘的冷却表现时，使用相对路面温度的温差保留比例，避免初始峰温差异掩盖散热速率。
+
+Civic Type R FL5 采用 Paragon 的[前盘](https://paragonbrakes.com/2-piece-rotors-front-honda-civic-type-r-fk8/) 350 × 32、[后盘](https://paragonbrakes.com/2-piece-rotors-rear-honda-civic-type-r-fk8/) 305 × 11 mm 新盘尺寸。厂商列明 2023 年以后的 FL5 可换用[适配原厂盘帽的前盘环](https://paragonbrakes.com/replacement-rotors-for-2020-honda-civic-type-r-fk8-oem-hats-front-pair/)。后盘取标准直径，未采用加大套件。盘帽和摩擦环的材质分布仍做简化。
+
+MINI Cooper S 双门 F66 参考[试车](https://www.caranddriver.com/mini/cooper-2025)的 13.2 和 11.0 英寸盘径和 JCW 卡钳照片。[DIXCEL 目录](https://www.dixcel.co.jp/sx/idr.php?maker=MINI&querystr=F66)中 22GD20 的 JCW TRIM 前通风盘 1218449 为 335 × 30，后实心盘 1258560 为 280 × 10 mm。[TAROX 5518](https://www.tarox.co.uk/product/front-tarox-brake-discs-mini-jcw-f66/) 同为 335 × 30 mm，而[普通版 5534](https://www.tarox.co.uk/product/front-tarox-brake-discs-mini-cooper-s-f66/) 为 307 × 24 mm。以上两车采用替换件等效几何，未取得车厂量产图纸。
+
+`node work/performance.cjs --road-circuits` 逐帧对比 AI 制动功率和各轮摩擦热、发动机制动、滑移耗散及电机回收，扣除转动动能单独释放的热量。湿地斯帕三圈中，Civic Type R、Golf GTI 和 Cooper S 的各轮都要在有摩擦功时升温、无摩擦功时降温。按铁盘低温段等效热容量，将摩擦功的 75% 减去对流、辐射、传导和蒸发净损失，与各盘相对初始温度的储热逐帧比对，累计误差须小于 0.001 J。初始盘温 80 °C，赛程内需要同时出现高于和低于初始值的温度。湿地制动功受抓地力、配速和发动机制动影响，未假定每车都会加热到 100 °C。
 
 Fit 的 201 mm 是后鼓内径。按 8 mm 鼓壁、55 mm 总深和 7 mm 底板估算铸铁体积，底板中央留 90 mm 孔径。相对热容量以 260 mm 实心盘、130 mm 内孔、12 mm 厚度为基准。估算散热面积包括鼓外侧圆面与圆柱面。考虑到制动蹄在鼓壳内，强制风冷乘 0.62，水膜进入速率为开放盘的十分之一，行驶气流的干燥系数由 0.019 降为 0.005，轮圈外部不累积后鼓磨屑。上述热参数未做实车台架验证。`node work/handling-check.cjs --compact-brakes` 在三种物理频率下对比相同后轮制动功率的升温、冷却和湿地进水。
 
 `roadDiscs` 还覆盖 GR Supra、NSX-R、Model S Plaid、McLaren F1、458 Italia、M3 Competition、CT5-V Blackwing、SU7 Ultra、EP9、Cayenne Turbo GT 和 Sport SV。2022 年英国 Toyota GR Supra 3.0 资料确认 348 × 36、345 × 24 mm；2021+ Model S 原厂维修手册确认标准通风盘 380 × 32、365 × 28 mm；2024/2025 同代 IONIQ 5 N 规格书确认 400 × 34、360 × 20 mm。McLaren F1 依照 [Supercar Nostalgia 车型资料](https://supercarnostalgia.com/blog/mclaren-f1)使用前 332、后 305 mm 钢制通风盘，热模型使用普通铁盘的材料参数。[保时捷澳洲官网](https://newsroom.porsche.com/en_AU/2023/products/porsche-cayenne-product-highlights-34078.html)确认 Cayenne Turbo GT 的 PCCB 盘前 441 × 40、后 410 × 32 mm。其余尺寸沿用轮组，资料缺失时前后厚度取 35、29 mm。`node work/handling-check.cjs --road-brakes` 对公路铁盘施加每轮 240 kW、其余每轮 300 kW 的热输入各 18 秒，随后冷却 18 秒。
+
+2002 款 NSX-R 保留轮组标称前 298、后 303 mm 盘径。盘厚沿用[同代 2005 Acura NSX 规格](https://www.caranddriver.com/acura/nsx/specs/2005/acura_nsx_acura-nsx_2005)的 1.1 和 0.9 英寸，换算为 28 和 23 mm。[TAROX 1996 至 2005 年 NSX 3.2 后通风盘](https://www.tarox.co.uk/product/rear-tarox-brake-discs-honda-nsx-bespoke/)标注 302 × 23 mm。两份资料均未单列日规 NSX-R，因此盘厚是同代参考值。[本田 NSX-R 手册第 7 页](https://www.honda.co.jp/factbook/auto/nsx-r/200205/NSX-R-200205.pdf#page=7)给出的盘面槽数及相位差用于轮组外观，热模型未扣除开槽体积。
+
+Ferrari 458 Italia 的前后碳陶盘采用 398 × 36、360 × 32 mm。[RacingBrake 配套目录](https://racingbrake.com/fer-crk-394-360/)指出原厂前盘为 398 × 36 mm，后盘标准尺寸为 360 × 32 mm。目录中的 394 mm 前盘和 390 mm 后盘为改装件。[Car and Driver](https://www.caranddriver.com/ferrari/458/specs) 标注的 15.7 和 14.2 英寸盘径与上述数值的舍入结果吻合。厂商未提供原车热衰退曲线，仍沿用碳陶盘热模型。
+
+BMW M3 Competition 采用 [BMW M 研发团队在 2021 年披露的 M Carbon Ceramic 数据](https://www.bmw-m.com/en/topics/magazine-article-pool/bmw-m3-m4-brakes.html)，前 400 × 38、后 380 × 28 mm，均为通风盘。手册中前 380 × 36、后 370 × 24 mm 对应 M Compound 配置。热模型按碳陶盘尺寸计算热容量和迎风面积。
+
+CT5-V Blackwing 选用 [Brembo 原厂碳陶盘套件](https://www.brembo.com/en/news-archive/all-new-cadillac-ct4-v-ct5-v-blackwing-will-brake-with-brembo)。每只前盘直径 400 mm、质量 7.5 kg，后盘 370 mm、5.8 kg，前后分别为六活塞和四活塞。制动盘外观厚度仍按 35、29 mm 估算。已知单盘质量时，模型直接按质量与比热计算热容量，取消该车型按体积及前后轴比例分配热容量的估算。以 [NIST 碳化硅](https://webbook.nist.gov/cgi/cbook.cgi?ID=C409212&Units=SI&Mask=2&Type=JANAFS&Table=on)的摩尔质量 40.0962 g/mol、500 K 时摩尔热容 38.59 J/(mol·K) 为基准，随温度按分段焓曲线积分。整盘用单一材料等效，未单独计算纤维、盘帽、紧固件和径向温差，实际热容量仍需台架验证。
 
 ## 现代方程式和耐力原型车制动
 
@@ -418,7 +446,7 @@ Model S Plaid 的 2021 年测试车使用 Michelin Pilot Sport 4S，前 265/35R2
 
 2022 美规 CT5-V Blackwing 使用前 275/35ZR19、后 305/30ZR19。依[通用车主手册第 227 页](https://my.gm.com/content/dam/gmownercenter/gmna/dynamic/manuals/2022/cadillac/ct5/2022-cadillac-ct5-owners-manual.pdf#page=228)将四轮赛道静置冷压设为 28 psi。手册列出的赛道热压观察范围为 35–38 psi。模型根据实际胎腔温度和气量计算压力，允许低于或超过该范围。实车跑圈中能否达到这一范围取决于胎温与工况。高速公路的冷压规定另列，比赛中不随瞬时车速切换。
 
-同一手册第 226 页的 Blackwing 场地赛定位建议给出前轮 −2.5°、后轮 −1.5° 静态外倾角。玩家与对手的悬架和胎肩磨耗以此为基础，主销后倾角和悬架压缩时的外倾增益仍沿用轿车类别估算。前后轴总前束各 0.1°，按左右对称内收分配。游戏右转为正，左轮的 `staticToe` 为 +0.05°，右轮为 −0.05°。每轮在阿克曼转角上叠加静态前束和 `toeDamage` 损伤偏角。静态前束在转向中始终保留，主销后倾引起的外倾变化相对于已定位的直行姿态计算。关闭损伤后仍保留静态前束。
+同一手册第 226 页的 Blackwing 场地赛定位建议给出前轮 −2.5°、后轮 −1.5° 静态外倾角。玩家与对手的悬架和胎肩磨耗以此为基础，主销后倾角和悬架压缩时的外倾增益仍沿用轿车类别估算。前后轴总前束各 0.1°，按左右对称内收分配。游戏右转为正，左轮的 `staticToe` 为 +0.05°，右轮为 −0.05°。每轮在阿克曼转角上叠加静态前束和 `toeDamage` 损伤偏角。静态前束在转向中始终保留，主销后倾引起的外倾变化相对于已定位的直行姿态计算。赛道复位时方向盘回正，车轮保留当前的合成前束。关闭损伤后仍保留静态前束。`node work/tyre-thermal-check.mjs` 用合成的单轮损伤抵消原厂前束，核对玩家复位后的角度、对手的摩擦发热和关闭损伤后的前束恢复。
 
 Ferrari 458 Italia 采用前 210、后 200 kPa 的冷态估值。HaynesPro 提供给 Tyre Pressures 的 [2011](https://www.tyre-pressures.com/bycar/ferrari/458/2011)、[2014](https://www.tyre-pressures.com/bycar/ferrari/458/2014) 和 [2015](https://www.tyre-pressures.com/bycar/ferrari/458/2015) 年款表均列前 235/35 R20、后 295/35 R20，压力前 2.1、后 2.0 bar。三张表来自同一数据库，未区分轮胎品牌或载荷，未获得法拉利原厂门柱数据。游戏按表中的 bar 换算，避免从取整后的 psi 反推。
 
@@ -880,7 +908,9 @@ RB19 和 SF-24 分别使用 2023 与 2024 年倍耐力赛前预览。表格链�
 | [卡塔尔](https://content.presspage.com/uploads/2363/a1306206-066b-43bf-bf40-c595138a9c71/1920_pressures-camber-preview-qt25-en.png?10000) | 28 | 23.5 |
 | [阿布扎比](https://content.presspage.com/uploads/2363/ff4d7e0e-c64c-47ed-ba4c-661110c60399/1920_pressures-camber-preview-ae25-en.png?10000) | 23.5 | 21.5 |
 
-[米其林 Pilot Sport Cup 2 R](https://www.michelinman.com/auto/tires/michelin-pilot-sport-cup-2-r)标注常见热态范围 2.3 至 2.7 bar，游戏取其中点 250 kPa 作为 GT3 RS、GT3 PDK 和 Touring 的热态参考值。GT-R NISMO、GR Supra、MX-5、Civic Type R 和 Fit 采用上文的冷态表压。缺少专用资料时，游戏按类别和车轴估算。以上数据仅用于游戏模拟，实车请遵循对应车辆和轮胎的专用要求。
+[米其林 Pilot Sport Cup 2 R](https://www.michelinman.com/auto/tires/michelin-pilot-sport-cup-2-r)标注常见热态范围 2.3 至 2.7 bar，部分车型需要更高压力。游戏取中点 250 kPa 作为[配备 Cup 2 R 的 AMG ONE 和 GT3 RS](wheel-notes.md)的参考值，湿地仍按同一目标估算。实际比赛中胎压会随着温度与漏气量变化。冷态压力由模型反推，专项核对其是否落在米其林建议的 2.0 至 2.4 bar 最低冷压取值范围，以及静态外倾角是否落在 −3° 到 −1.5° 之间。上述数值未经过车型专用标牌或赛道实测确认。
+
+GT3 PDK 和 Touring 的游戏轮组使用 Cup 2，热态压力借用上述 250 kPa。[Jesko Absolut 原厂技术表](https://www.koenigsegg.com/technical-specifications-jesko-absolut)将 Cup 2 R 列为选装，本车按标准 Cup 2 建模，继续使用超跑类别估算值。GT-R NISMO、GR Supra、MX-5、Civic Type R 和 Fit 采用上文的冷态表压。缺少专用资料时，游戏按类别和车轴估算。以上数据仅用于游戏模拟，实车请遵循对应车辆和轮胎的专用要求。
 
 | 电动车与市场 | 前、后轮规格 | 游戏初始充气依据 | 资料及局限 |
 |---|---|---|---|
@@ -902,7 +932,7 @@ RB19 和 SF-24 分别使用 2023 与 2024 年倍耐力赛前预览。表格链�
 
 三车沿用车库静态轴荷比例来计算每侧轮荷。充气量在开赛前确定，动态载荷转移只改变接地和轮胎生热，车速通过轮胎发热、冷却和空气动力载荷影响实际胎压或接地。由于缺少分速度表，三车没有额外的高速充气设定。专项覆盖停车、80、159、160、161 km/h 和各车最高设定车速，核对轮荷变化时气量守恒。实车胎压需以对应的轮胎标签和车主手册为准。
 
-[本田日本 NSX-R 规格表](https://www.honda.co.jp/auto-archive/nsx/2005/grade-data/r-spec.html)列出前 215/40R17 83Y、后 255/40R17 94Y。[2002 年美规 Acura NSX 手册第 210 页](https://techinfo.honda.com/rjanisis/pubs/OM/AH/BNS0202OM/enu/NS0202OM.PDF#page=213)对应轮组标示前 230、后 275 kPa，并说明高速与普通行驶用同一冷压。游戏借用这组数据估算日规 NSX-R，未核实轻量版的专用标牌。
+[本田日本 NSX-R 规格表](https://www.honda.co.jp/auto-archive/nsx/2005/grade-data/r-spec.html)列出前 215/40R17 83Y、后 255/40R17 94Y。游戏采用同规格日规 NSX 的冷压，前 230、后 280 kPa，见[本田日本 2002 年手册第 243 页](https://www.honda.co.jp/ownersmanual/pdf/auto/nsx/30SL0661_web.pdf#page=245)和[2004 年手册第 261 页](https://www.honda.co.jp/ownersmanual/pdf/auto/nsx/30SL0670_web.pdf#page=262)。两份手册的车型表均未单列 Type R，轻量版的专用标牌仍待核实。[美规 Acura NSX 手册第 210 页](https://techinfo.honda.com/rjanisis/pubs/OM/AH/BNS0202OM/enu/NS0202OM.PDF#page=213)标示后轮冷压为 275 kPa。
 
 采用冷态表压的公路车以 101.325 kPa 大气压换算支撑和水滑所用的参考值，这样同款轮胎在相同冷态表压、相同载荷下的接地尺寸不会因赛道海拔而改变。实际充气量、温升后的表压和漏气仍使用当地大气压。`node work/tyre-thermal-check.mjs` 对比巴库、海平面、银石、凯拉米和墨西哥城的干湿工况，另以三款电动车、三款 SUV、NSX-R、GR Supra 和 Civic Type R 检验两轴在冷态、预热和热态下的接地面积、长度和失压下沉。
 

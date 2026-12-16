@@ -1,12 +1,12 @@
 const assert=require('node:assert/strict')
 const {buildSync}=require('esbuild')
 const bundle=buildSync({
-  stdin:{contents:`export {cars} from './catalog.js';export {transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive} from './transmission.js';export {chassis,footprint,powertrain} from './tyres.js';export {powerStorage} from './energy.js';export {Drive} from './drive.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars} from './catalog.js';export {transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive} from './transmission.js';export {chassis,footprint,powertrain} from './tyres.js';export {powerStorage,accountPower} from './energy.js';export {Drive} from './drive.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
 new Function('module','exports','require',bundle.outputFiles[0].text)(runtime,runtime.exports,require)
-const {cars,transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive,chassis,footprint,powertrain,powerStorage,Drive}=runtime.exports
+const {cars,transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive,chassis,footprint,powertrain,powerStorage,accountPower,Drive}=runtime.exports
 
 function near(actual,expected,tolerance=1e-9){
   assert(Math.abs(actual-expected)<tolerance,`${actual} vs ${expected}`)
@@ -26,12 +26,13 @@ function reference(initial,throttle,seconds){
   const [lag,,knee,retention]=setup.turbo
   const opening=throttle*(shift?0.08:1)
   const inlet=Math.min(1,opening*2)
-  assert(initial.rev>=knee)
-  const target=retention+(1-retention)*Math.sqrt(opening)
-  const time=target>initial.turbine?lag*setup.compressionWork*0.96:0.45
+  const fraction=Math.max(0,Math.min(1,(initial.rev-0.28)/(knee-0.28)))
+  const flow=3*fraction**2-2*fraction**3
+  const target=flow*(retention+(1-retention)*Math.sqrt(opening))
+  const time=target>initial.turbine?lag*setup.compressionWork*(1.7-0.74*flow):0.45
+  const turbineAt=elapsed=>target+(initial.turbine-target)*Math.exp(-elapsed/time)
   const slope=(elapsed,pressure)=>{
-    const turbine=target+(initial.turbine-target)*Math.exp(-elapsed/time)
-    const difference=inlet*turbine-pressure
+    const difference=inlet*turbineAt(elapsed)-pressure
     return difference/(difference>0?0.072:0.045)
   }
   const count=12000,dt=seconds/count
@@ -43,26 +44,71 @@ function reference(initial,throttle,seconds){
     const end=slope(elapsed+dt,pressure+dt*(2*middle-start))
     pressure+=dt*(start+4*middle+end)/6
   }
-  return pressure
+  return {boost:pressure,turbine:turbineAt(seconds)}
 }
 
 let pressureTrials=0,torqueTrials=0,hybridTrials=0
 for(const track of ['A01','MX','AZ']){
   const setup=chassis(mp4,false,track)
-  for(const [boost,turbine,throttle,shift] of [[0.8,0.05,1,0],[0.1,1,0.5,0],[0.6,1,0.5,0],[0.01,0.96,1,0.1],[0.3,0.3,0.9,0],[0.4,0.6,0,0]]){
+  for(const [boost,turbine,throttle,shift] of [[0.8,0.05,1,0],[0.1,1,0.5,0],[0.6,1,0.5,0],[0.01,0.96,1,0.5],[0.3,0.3,0.9,0],[0.4,0.6,0,0]]){
     const initial={setup,rev:0.85,boost,turbine,shift}
     const expected=reference(initial,throttle,0.5)
     for(const frequency of [2,60,120,240]){
       const sim={...initial}
       for(let frame=0;frame<frequency/2;frame++)boostFactor(sim,1/frequency,throttle)
-      near(sim.boost,expected,1e-8)
+      near(sim.boost,expected.boost,1e-8)
+      near(sim.turbine,expected.turbine)
+      pressureTrials++
+    }
+  }
+  for(const rev of [0.2,0.28,0.35,0.49,0.66,0.67,0.9])for(const throttle of [0.2,0.5,1]){
+    const initial={setup,rev,boost:0.15,turbine:0.28,shift:setup.shiftTime}
+    const cut=reference(initial,throttle,initial.shift)
+    const resumed=reference({...initial,...cut,shift:0},throttle,0.5-initial.shift)
+    for(const frequency of [2,60,120,240]){
+      const sim={...initial}
+      for(let frame=0;frame<frequency/2;frame++){
+        sim.shift=Math.max(0,initial.shift-frame/frequency)
+        boostFactor(sim,1/frequency,throttle)
+      }
+      near(sim.boost,resumed.boost,1e-8)
+      near(sim.turbine,resumed.turbine)
       pressureTrials++
     }
   }
 }
 
+let boostShifts=0
+for(const track of ['A01','MX','AZ'])for(const car of cars){
+  const setup=chassis(car,false,track)
+  if(!setup.turbo)continue
+  const initial={setup,rev:0.88,boost:0.86,turbine:0.95,shift:setup.shiftTime}
+  const referenceStep={...initial}
+  boostFactor(referenceStep,setup.shiftTime,1)
+  referenceStep.shift=0
+  const expected=boostFactor(referenceStep,0.5-setup.shiftTime,1)
+  for(const frequency of [2,60,120,240]){
+    const sim={...initial}
+    let output
+    for(let frame=0;frame<frequency/2;frame++){
+      sim.shift=Math.max(0,setup.shiftTime-frame/frequency)
+      output=boostFactor(sim,1/frequency,1)
+    }
+    near(output,expected)
+    near(sim.boost,referenceStep.boost)
+    near(sim.turbine,referenceStep.turbine)
+    boostShifts++
+  }
+}
+console.log(`${boostShifts} partial-frame boost cut and recovery cases passed`)
+
 for(const car of cars){
   const sea=chassis(car,false,'A01')
+  assert(sea.gears.length>0,car.name)
+  for(const [index,gear] of sea.gears.entries()){
+    assert(Number.isFinite(gear)&&gear>(sea.gears[index-1]??0),`${car.name} gear ${index+1}`)
+  }
+  assert(Number.isFinite(sea.reverseRedline)&&sea.reverseRedline>0,car.name)
   assert.equal(sea.compressionWork,1)
   assert.equal(transmission(car,{densityRatio:1}).compressionWork,1)
   const warm=transmission(car,{densityRatio:1,temperatureRatio:1.05})
@@ -106,26 +152,138 @@ const count=400,step=3,track={length:count*step,width:240}
 const point=index=>({x:0,y:0,z:-index*step,yaw:0,rx:1,rz:0,bank:0,grade:0,curve:0})
 const points=Array.from({length:count},(_,index)=>point(index))
 const path={get:index=>points[index]??point(index),points,track,step,count}
-const nismo=cars[36],gr6=transmission(nismo)
-near(gr6.reverseRedline,20.8492463696626)
-near(gr6.reverseRedline/(gr6.gears[0]*nismo.limit/3.6),4.056/3.383)
-near(transmission(cars[20]).reverseRedline,14)
-for(const frequency of [60,120,240]){
-  const driver=new Drive(path,nismo,{stability:false})
-  for(const speed of [6,10,11,12]){
-    driver.speed=-speed
-    const expectedRpm=60*speed*3.383*3.700/(2*Math.PI*0.351)
-    let force
-    for(let frame=0;frame<frequency;frame++)force=powertrain(driver,1/frequency,0.25,true)
-    near(driver.rev*nismo.rpm,expectedRpm,1e-6)
-    near(force,-nismo.mass*4.2*0.25*Math.min(1,(12-speed)/2))
-    driver.reverseCoast=true
-    powertrain(driver,1/frequency,0,false)
-    near(driver.rev*nismo.rpm,expectedRpm,1e-6)
-    driver.reverseCoast=false
+let paddleBoostCases=0
+for(const id of [3,36,41,56])for(const frequency of [60,120,240]){
+  const car=cars[id],player=new Drive(path,car,{race:true})
+  for(const driver of [player,player.rivals[0]]){
+    const {setup}=driver
+    Object.assign(driver,{speed:0.95*setup.gears[0]*car.limit/3.6,gear:1,rev:0.95,boost:0.86,turbine:0.95,shift:0})
+    const baseline={setup,rev:driver.rev,boost:driver.boost,turbine:driver.turbine,shift:setup.shiftTime}
+    boostFactor(baseline,setup.shiftTime,1)
+    baseline.shift=0
+    boostFactor(baseline,0.5-setup.shiftTime,1)
+    for(let frame=0;frame<frequency/2;frame++){
+      powertrain(driver,1/frequency,1,false,frame===0?1:0)
+      assert.equal(driver.gear,2)
+      assert(driver.rev>=setup.turbo[2])
+    }
+    near(driver.boost,baseline.boost)
+    near(driver.turbine,baseline.turbine)
+    paddleBoostCases++
   }
 }
-console.log('GT-R NISMO GR6 reverse gearing, coasting and speed cap passed')
+console.log(`${paddleBoostCases} player and rival paddle-shift boost timing cases passed`)
+near(transmission(cars[20]).reverseRedline,14)
+const reverseModels=[
+  [29,3.91,3.55,3.09,0.354,30.92189788],
+  [33,3.75,3.42,4.54,0.353,21.42712356],
+  [36,4.056,3.383,3.700,0.351,20.84924637],
+  [37,5.250,3.712,3.154,0.328,20.53670880],
+  [38,3.066,3.186,4.235,0.318,20.85514726],
+  [39,5.087,4.696,2.866,0.300,17.50680369],
+  [41,38/13,32/16,28/22*31/8,0.318,26.67139776],
+  [42,28/8,38/11,34/7,0.323,17.13476993],
+  [44,5.00,3.48,3.15,0.331,22.76665941],
+  [45,4.71,3.32,3.20,0.354,23.72754090],
+  [46,2.29,3.11,3.73,0.324,19.30404596],
+  [52,4.71,3.32,3.56,0.382,23.01509712],
+  [53,4.71,3.32,2.95,0.380,27.62873670],
+  [54,5.50,3.99,3.73,0.389,19.70738442],
+  [55,3.625,3.757,3.842,0.313,15.89543582],
+  [56,3.400,2.900,4.166,0.316,18.35157064],
+  [57,14.96,13.44,1,0.308,15.59888019],
+  [60,3.75,3.42,4.19,0.350,23.01966731],
+  [61,3.75,3.42,4.19,0.350,23.01966731]
+]
+const forwardOnly=[0,3,5,31,34,43]
+const gt3PDK=transmission(cars[61])
+assert.equal(transmission(cars[60]).gears,gt3PDK.gears)
+for(const [index,ratio] of [3.75,2.38,1.72,1.34,1.11,0.96,0.84].entries()){
+  const speed=gt3PDK.gears[index]*318/3.6
+  near(speed*ratio*4.19*30/(Math.PI*0.350),9000)
+}
+const mechanicalModels=[...forwardOnly,...reverseModels.map(([id])=>id)]
+for(const id of mechanicalModels){
+  const car=cars[id],standardSetup=transmission(car)
+  const adjusted=transmission({...car,rpm:car.rpm*0.95,limit:car.limit*0.90})
+  assert.equal(adjusted.gears.length,standardSetup.gears.length)
+  for(const [index,gear] of standardSetup.gears.entries())near(adjusted.gears[index],gear*0.95/0.90)
+  near(adjusted.reverseRedline,forwardOnly.includes(id)?14:standardSetup.reverseRedline*0.95)
+  assert.deepEqual(transmission(car).gears,standardSetup.gears)
+}
+assert.equal(transmission(cars[60]).gears,gt3PDK.gears)
+console.log(`${mechanicalModels.length} mechanical gearsets tracked altered engine redline and vehicle speed limit`)
+for(const [id,first,reverse,finalDrive,radius,redline] of reverseModels)for(const frequency of [60,120,240]){
+  const car=cars[id],driver=new Drive(path,car,{stability:false})
+  near(driver.setup.reverseRedline,redline,1e-8)
+  near(driver.setup.reverseRedline/(driver.setup.gears[0]*car.limit/3.6),first/reverse)
+  for(const speed of [2,6,10,11,12]){
+    driver.speed=-speed
+    const expectedRpm=60*speed*reverse*finalDrive/(2*Math.PI*radius)
+    let force
+    for(let frame=0;frame<frequency;frame++)force=powertrain(driver,1/frequency,0.25,true)
+    near(driver.rev*car.rpm,Math.max((0.114+0.25*0.414)*car.rpm,expectedRpm),1e-6)
+    near(force,-car.mass*4.2*0.25*Math.min(1,(12-speed)/2))
+    driver.reverseCoast=true
+    for(let frame=0;frame<frequency;frame++)powertrain(driver,1/frequency,0,false)
+    near(driver.rev*car.rpm,Math.max(0.114*car.rpm,expectedRpm),1e-6)
+    driver.reverseCoast=false
+  }
+  driver.speed=-10
+  for(const wheel of driver.wheels){
+    wheel.rollingRadius=wheel.radius*0.94
+    const weight=driver.energy?0:(wheel.front?driver.setup.drivenFront:1-driver.setup.drivenFront)/2
+    const rpm=60*10*reverse*finalDrive/(2*Math.PI*radius)*(1-weight+weight/0.94)
+    for(let frame=0;frame<frequency;frame++)powertrain(driver,1/frequency,0.25,true)
+    near(driver.rev*car.rpm,rpm,1e-6)
+    wheel.rollingRadius=wheel.radius
+  }
+}
+console.log(`${reverseModels.length} road and rally cars passed reverse gearing, coasting and speed cap checks`)
+function reverseToDrive(driver,frequency,reverse,finalDrive,radius){
+  const {car}=driver
+  const dt=1/frequency
+  driver.totalIndex=180
+  driver.reset(true)
+  for(let frame=0;frame<frequency*5&&driver.speed> -7;frame++)driver.tick(dt,{brake:1})
+  assert(driver.reversing&&driver.speed<=-7,car.name)
+  for(let frame=0;frame<frequency*3&&driver.speed<0;frame++){
+    const prior=driver.rev,braking=frame>=frequency/4
+    const target=Math.max(0.114,-driver.speed*reverse*finalDrive*30/(Math.PI*radius*car.rpm))
+    driver.tick(dt,braking?{throttle:1}:{})
+    assert(driver.reverseCoast&&!driver.reversing&&driver.throttle===0,car.name)
+    near(driver.rev,target+(prior-target)*Math.exp(-42*dt))
+    near(driver.brake,braking?1:0)
+    if(driver.setup.variator)near(driver.cvtRatio,driver.setup.variator.low)
+  }
+  near(driver.speed,0)
+  driver.tick(dt,{throttle:1})
+  assert(!driver.reverseCoast&&driver.speed>0&&driver.throttle===1,car.name)
+}
+let shiftToDriveCases=0
+for(const [id,,reverse,finalDrive,radius] of reverseModels)for(const wet of [false,true])for(const frequency of [60,120,240]){
+  reverseToDrive(new Drive(path,cars[id],{stability:true,wet}),frequency,reverse,finalDrive,radius)
+  shiftToDriveCases++
+}
+console.log(`${shiftToDriveCases} mechanical reverse-to-drive rpm transitions passed`)
+let meshCases=0
+for(const [id,teeth,reverseTeeth,finalDrive,radius] of [
+  [41,[38,34,30,28,25,25],32,28/22*31/8,0.318],
+  [42,[28,25,29,29,26,24],38,34/7,0.323]
+]){
+  const car=cars[id],setup=transmission(car)
+  assert.equal(setup.gearTeeth.length,setup.gears.length)
+  for(const speed of [0,2,7,12]){
+    const outputRate=speed*finalDrive/(2*Math.PI*radius)
+    near(speed*car.rpm*setup.reverseTeeth/(60*setup.reverseRedline),outputRate*reverseTeeth)
+    for(const [index,ratio] of setup.gears.entries()){
+      const inputRate=speed*3.6*car.rpm/(60*car.limit*ratio)
+      near(inputRate*setup.gearTeeth[index],outputRate*teeth[index])
+    }
+    meshCases+=teeth.length+1
+  }
+}
+console.log(`${meshCases} FIA gear tooth mesh rates matched at both shafts`)
 let rollingTrials=0,cvtTrials=0,combustionCars=0
 for(const car of cars){
   const driver=new Drive(path,car,{race:true})
@@ -200,25 +358,10 @@ for(const car of cars){
 console.log(`${rollingTrials} single tyre pressure losses and repairs, ${combustionCars} combustion cars, ${cvtTrials} CVT cruise/reverse cases passed`)
 let reverseRuns=0
 for(const id of [58,59])for(const wet of [false,true])for(const frequency of [60,120,240]){
-  const car=cars[id],driver=new Drive(path,car,{wet,stability:true})
-  const {radius,finalDrive,reverse,low}=driver.setup.variator
-  const dt=1/frequency
-  driver.totalIndex=180
-  driver.reset(true)
-  for(let frame=0;frame<4*frequency&&driver.speed> -7;frame++)driver.tick(dt,{brake:1})
-  assert(driver.reversing&&driver.speed<=-7)
-  for(let frame=0;frame<3*frequency&&driver.speed<0;frame++){
-    const prior=driver.rev,speed=-driver.speed,braking=frame>=frequency/4
-    const target=Math.max(0.114,speed*30*reverse*finalDrive/(Math.PI*radius*car.rpm))
-    driver.tick(dt,braking?{throttle:1}:{})
-    assert(driver.reverseCoast&&!driver.reversing&&driver.throttle===0)
-    near(driver.brake,braking?1:0)
-    near(driver.rev,target+(prior-target)*Math.exp(-42*dt))
-    near(driver.cvtRatio,low)
-  }
-  assert.equal(driver.speed,0)
-  driver.tick(dt,{throttle:1})
-  assert(!driver.reverseCoast&&driver.speed>0&&driver.throttle===1)
+  const driver=new Drive(path,cars[id],{wet,stability:true})
+  const {radius,finalDrive,reverse}=driver.setup.variator
+  near(driver.setup.reverseRedline,2*Math.PI*radius*driver.car.rpm/(60*finalDrive*reverse))
+  reverseToDrive(driver,frequency,reverse,finalDrive,radius)
   reverseRuns++
 }
 console.log(`${reverseRuns} CVT reverse, coast, brake and forward launches passed`)
@@ -249,6 +392,31 @@ for(const id of [15,26,41]){
   }
 }
 console.log(`${axleTrials} differential cases with asymmetric pressure loss and wheelspin passed`)
+let isolatedSpinCases=0
+for(const id of [15,26,41]){
+  const car=cars[id],player=new Drive(path,car,{race:true})
+  for(const entry of [player,player.rivals[0]]){
+    const redline=entry.setup.gears[1]*car.limit/3.6
+    const speed=redline*0.6
+    for(const wheel of entry.wheels){
+      if(wheel.front&&!entry.setup.drivenFront)continue
+      const {load,capacity}=wheel
+      Object.assign(wheel,{hubSpeed:speed,rimSpeed:speed+5,overspeed:5})
+      for(const isolated of [{capacity:0},{load:0},{handLocked:true}]){
+        Object.assign(wheel,isolated)
+        Object.assign(entry,{gear:2,speed,manualHold:1,shift:0,rev:0.6})
+        powertrain(entry,1/120,0.5,false)
+        near(entry.rev,0.6)
+        Object.assign(wheel,{capacity,load,handLocked:false})
+        powertrain(entry,1/120,0.5,false)
+        assert(entry.rev>0.6)
+        isolatedSpinCases++
+      }
+      Object.assign(wheel,{rimSpeed:speed,overspeed:0})
+    }
+  }
+}
+console.log(`${isolatedSpinCases} stale wheelspin isolation and restored contact cases passed`)
 let couplingTrials=0
 for(const id of [41,42,43]){
   const car=cars[id],entry=new Drive(path,car,{stability:false})
@@ -313,6 +481,10 @@ for(const id of [45,52]){
       wheel.load=0
       near(frontDrive(driver),0.40)
       wheel.load=original
+      const capacity=wheel.capacity
+      wheel.capacity=0
+      near(frontDrive(driver),0.40)
+      wheel.capacity=capacity
       wheel.handLocked=true
       near(frontDrive(driver),0.40)
       wheel.handLocked=false
@@ -338,6 +510,10 @@ for(const direction of [-1,1])for(const speed of [0,5,10]){
     wheel.handLocked=true
     near(frontDrive(entry),nominal)
     wheel.handLocked=false
+    const capacity=wheel.capacity
+    wheel.capacity=0
+    near(frontDrive(entry),nominal)
+    wheel.capacity=capacity
     if(direction<0&&speed){
       entry.reverseTime=0
       entry.reverseCoast=true
@@ -496,4 +672,28 @@ for(const id of [1,6,24,29,40,48]){
     near(gearRecovery(entry),0)
   }
 }
+let recoveryTrials=0
+for(const id of [1,6,24,29,40,48])for(const frequency of [60,120,240]){
+  const car=cars[id],driver=new Drive(path,car,{race:true})
+  for(const entry of [driver,driver.rivals[0]])for(const speed of [20,-10,257/3.6,265/3.6])for(const rearDirection of [-1,0,1]){
+    entry.speed=speed
+    entry.energy.soc=0.7
+    for(const [corner,wheel] of entry.wheels.entries()){
+      const signedSpeed=corner===3?speed*rearDirection:speed
+      Object.assign(wheel,{shaftPower:0,shaftForce:0,signedSpeed,recoverable:30000,brakeHeat:30000})
+    }
+    accountPower(entry,1/frequency)
+    const [frontLeft,frontRight,rearLeft,rearRight]=entry.wheels
+    const rear=60000-rearLeft.brakeHeat-rearRight.brakeHeat
+    const front=60000-frontLeft.brakeHeat-frontRight.brakeHeat
+    if(id===29&&speed>=265/3.6)near(front,0)
+    if(rearDirection!==1)near(rear,0)
+    const throughBox=id===1||id===24||id===29
+    const expected=throughBox?Math.sqrt(0.88*rear/(car.hp*735.5)):0
+    near(gearRecovery(entry),expected)
+    near(entry.energy.regenKW*1000,(rear+front)*(id===48?0.81:0.88),1e-6)
+    recoveryTrials++
+  }
+}
+console.log(`${recoveryTrials} recovery sound loads matched brake energy and axle connection`)
 console.log(`${pressureTrials} pressure responses, ${torqueTrials} full-load drivetrain and ${hybridTrials} hybrid budget cases passed for ${cars.length} cars`)

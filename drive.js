@@ -1,5 +1,5 @@
 import {clamp,wrap,speeds} from './catalog.js'
-import {chassis,powertrain,engineResistance,contactPatch,canHoldSlope,normalGravity,loadCurve,slopeAt,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,runoffFootprint,groundGrip,rollingResistance,bodyMotion,suspensionPose,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation,steerWheels,wheelToe,impactWheels,driveSplit} from './tyres.js'
+import {chassis,powertrain,engineResistance,contactPatch,canHoldSlope,normalGravity,loadCurve,slopeAt,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,runoffFootprint,groundGrip,rollingResistance,bodyMotion,suspensionPose,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,alignDamagedWheel,footprint,wheelRotation,steerWheels,wheelToe,impactWheels,driveSplit} from './tyres.js'
 import {drsZones,drsAllowed,aeroLoads,gt3Wing,speedWing,dragArea} from './aero.js'
 import {steeringLock,rearSteerRatio,rearTangent,frontTangent} from './steering.js'
 import {frontDrive} from './transmission.js'
@@ -1709,11 +1709,16 @@ export class Drive {
     Object.assign(this,{x:point.x+side*point.rx,z:point.z+side*point.rz,y:point.y-point.bank*side,yaw:point.yaw,side,yawRate:0,speed:0,lat:0,gear:1,shift:0,rev:this.car.cyl?0.114:0,steer:0,accel:0,lateral:0,spin:0,impact:0,slip:0,reverseTime:0,throttle:0,brake:0,curb:0,roll:0,pitch:0,heave:0,sideTransfer:0,longTransfer:0,abs:false,tc:false})
     for(const wheel of this.wheels)Object.assign(wheel,{
       flatAngle:(wheel.flatAngle-wheel.spin)%(2*Math.PI),flatDepth:0,lockWork:0,crossLoad:0,rimStrike:0,rimStrikePeak:0,
-      compression:0,bump:0,bumpVelocity:0,velocity:0,stop:0,barForce:0,barLoad:0,spin:0,rotationRate:0,rotorLoss:0,airborne:false,handLocked:false,releaseDirection:0,landingSlip:0,landingHeat:0,rimSpeed:0,hubSpeed:0,overspeed:0,spinHeat:0,spinBrakeHeat:0,slip:0,steer:wheel.staticToe,camber:wheel.staticCamber,
+      compression:0,bump:0,bumpVelocity:0,velocity:0,stop:0,barForce:0,barLoad:0,spin:0,rotationRate:0,rotorLoss:0,airborne:false,handLocked:false,releaseDirection:0,landingSlip:0,landingHeat:0,rimSpeed:0,hubSpeed:0,overspeed:0,spinHeat:0,spinBrakeHeat:0,slip:0,
+      camber:wheel.staticCamber,
       load:wheel.staticLoad,capacity:wheel.staticLoad*this.car.grip,slipRatio:0,relaxedRatio:null,slipAngle:0,sideReserve:1,abs:false,absRelease:0,stabilityRelease:0,tc:false,tcRelease:0,road:'asphalt',forceLong:0,forceLat:0,shoulderBias:0,
       water:0,hydro:0,waterTrail:null,curb:0,curbPeak:0,curbShare:0,paintShare:0,looseShare:0,gravelShare:0,paverShare:0,runoffShare:0,redZoneShare:0,rollingSpeed:0,signedSpeed:0,brakeHeat:0,tyreHeat:0,shaftForce:0,shaftPower:0,recoverable:0,recoveryForce:0
     })
-    for(const wheel of this.wheels)footprint(wheel)
+    for(const wheel of this.wheels){
+      alignDamagedWheel(wheel,this.settings.damage===false?null:this.damage)
+      wheel.steer=wheelToe(wheel)
+      footprint(wheel)
+    }
     if(!first)this.valid=false
   }
   locate(elapsed=0,priorHeave=this.heave,priorPitch=this.pitch,priorRoll=this.roll){

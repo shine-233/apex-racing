@@ -55,11 +55,19 @@ async function checkVanes(){
         assert.equal(thickness,front?(id===24?0.038:0.036):0.034)
       }
       if(id===29||id===33||id===48||id===53||id===60||id===61)assert.equal(options.castBridge,id<60?'porsche-black':'porsche-white')
+      if(id===44){
+        assert.equal(rotor,front?0.2:0.19)
+        assert.equal(thickness,front?0.038:0.028)
+        assert.equal(options.pistonCount,front?6:1)
+        assert.equal(vented,true)
+      }
       if(id===45)assert.equal(options.castBridge,front?'audi-ceramic':false)
       if(id===46){
         assert.equal(options.castBridge,'blackwing')
+        assert.equal(spec.pistons,roadDiscs[id].pistons)
         assert.equal(options.pistonCount,front?6:4)
-        assert.equal(rotor,front?0.1995:0.1855)
+        assert.equal(rotor,front?0.2:0.185)
+        assert.equal(spec.mass[front?0:1],front?7.5:5.8)
       }
       if(id===47)assert.equal(options.castBridge,'ultra')
       if(id===50)assert.equal(options.castBridge,'nextev')
@@ -68,6 +76,36 @@ async function checkVanes(){
       if(id===37||id===49||id===51){
         assert.equal(options.pistonCount,front?4:1)
         assert.equal(vented,true)
+      }
+      if(id===34){
+        assert.equal(rotor,front?0.199:0.18)
+        assert.equal(thickness,front?0.036:0.032)
+        assert.equal(vented,true)
+      }
+      if(id===38){
+        assert.equal(rotor,front?0.149:0.1515)
+        assert.equal(thickness,front?0.028:0.023)
+        assert.equal(vented,true)
+      }
+      if(id===39){
+        assert.equal(spec.pistons,compactBrakes[id].pistons)
+        assert.equal(options.pistonCount,1)
+        assert.equal(rotor,0.14)
+        assert.equal(thickness,front?0.022:0.0095)
+        assert.equal(vented,front)
+        assert.equal(drum,false)
+      }
+      if(id===55||id===57){
+        assert.equal(rotor,id===55?(front?0.175:0.1525):(front?0.1675:0.14))
+        assert.equal(thickness,id===55?(front?0.032:0.011):(front?0.03:0.01))
+        assert.equal(vented,front)
+        assert.equal(drum,false)
+      }
+      if(id===59){
+        assert.equal(rotor,front?0.1375:0.1295)
+        assert.equal(thickness,front?0.022:0.009)
+        assert.equal(vented,front)
+        assert.equal(drum,false)
       }
       if(id===56){
         assert.equal(rotor,front?0.17:0.155)
@@ -823,6 +861,95 @@ async function checkDistant(){
       assert.equal(center.geometry.attributes.color.count,center.geometry.attributes.position.count)
       axle.updateMatrixWorld(true)
       caster.ray.direction.set(-side,0,0)
+      if(car.id===34){
+        assert.equal(fit.rotor,front?0.199:0.18)
+        assert.equal(fit.thickness,front?0.036:0.032)
+      }
+      if(car.id===38){
+        assert.equal(fit.rotor,front?0.149:0.1515)
+        assert.equal(fit.thickness,front?0.028:0.023)
+      }
+      if(car.id===39){
+        assert.equal(fit.rotor,0.14)
+        assert.equal(fit.thickness,front?0.022:0.0095)
+        assert.equal(fit.drum,false)
+      }
+      if(car.id===39||car.id===56){
+        const mazda=car.id===39
+        const marks=mazda?[[69,0,true],[98,0,false],[146,0,false],[146,0.131,true],[146,-0.131,true],[193,0.131,true],[193,-0.131,true]]:
+          [[135,-0.175,true],[135,-0.28,false],[135,-0.385,true],[206,-0.257,true],[206,-0.35,false],[206,-0.448,true],[206,0,true]]
+        for(let group=0;group<fit.spokes;group++)for(const [radius,shift,occupied] of marks){
+          const angle=(group+(mazda?0.5:0))*2*Math.PI/fit.spokes+side*shift
+          caster.ray.origin.set(side*0.5,radius*Math.cos(angle)/1000,radius*Math.sin(angle)/1000)
+          assert.equal(caster.intersectObject(center).length>0,occupied,car.name+' distant branch '+[side,group,radius,shift])
+        }
+        for(const [radius,bright] of mazda?[[-3,true],[6,false],[11.7,true]]:[[3,true],[-3,true],[13,false],[27,true]]){
+          caster.ray.origin.set(side*0.5,radius/1000,0)
+          const vertex=caster.intersectObject(center)[0].face.a
+          assert.equal(center.geometry.attributes.color.getX(vertex)>0.9,bright,car.name+' distant cap mark '+radius)
+        }
+      }
+      if(car.id===58){
+        for(let arm=0;arm<10;arm++){
+          const angle=side*(arm*Math.PI/5+(arm%2?1:-1)*(0.047-Math.atan2(8,154)))
+          caster.ray.origin.set(side*0.5,0.154*Math.cos(angle),0.154*Math.sin(angle))
+          const vertex=caster.intersectObject(center)[0].face.a,color=center.geometry.attributes.color
+          assert.equal(color.getX(vertex)>color.getY(vertex)*2,arm===4||arm===5,car.name+' distant stripe '+arm)
+        }
+      }
+      if(car.id===59){
+        assert.equal(fit.rotor,front?0.1375:0.1295)
+        assert.equal(fit.thickness,front?0.022:0.009)
+        assert.equal(fit.drum,false)
+      }
+      if(car.id===55||car.id===57){
+        assert.equal(fit.rotor,car.id===55?(front?0.175:0.1525):(front?0.1675:0.14))
+        assert.equal(fit.thickness,car.id===55?(front?0.032:0.011):(front?0.03:0.01))
+        assert.equal(fit.drum,false)
+        if(car.id===57)for(const radius of [25,27.4,29]){
+          caster.ray.origin.set(side*0.5,radius/1000,0)
+          const vertex=caster.intersectObject(center)[0].face.a,color=center.geometry.attributes.color
+          assert.equal(color.getX(vertex)>0.8&&color.getY(vertex)<0.1,radius===27.4,car.name+' distant cap ring')
+        }
+      }
+      if(car.id>=6&&car.id<=9){
+        const samples=car.id===6?[[154,-9,true],[154,9,true],[154,14,false],[154,-14,false]]:
+          car.id===9?[[154,0,false],[154,26,true],[154,-26,true],[154,36,false],[195,-49,true],[195,49,true]]:
+          car.id===7?[[94,0,true],[138,0,false],[138,18,true],[138,-18,true],[178,29,true],[178,-29,true],[178,42,false]]:
+          [[92,-5,true],[92,15,false],[154,8,true],[154,12,false],[198,10,true],[198,-15,false]]
+        for(let arm=0;arm<fit.spokes;arm++)for(const [reach,offset,expected] of samples){
+          const angle=arm*2*Math.PI/fit.spokes+side*Math.atan2(offset,reach),distance=Math.hypot(reach,offset)/1000
+          caster.ray.origin.set(side*0.5,distance*Math.cos(angle),distance*Math.sin(angle))
+          assert.equal(caster.intersectObject(center).length>0,expected,car.name+' distant prototype spoke '+[side,arm,reach,offset])
+        }
+      }
+      if(car.id===3||car.id===5||car.id>=12&&car.id<=14){
+        const expected={3:15,5:23,12:21,13:12,14:19}[car.id]
+        for(let arm=0;arm<fit.spokes;arm++)for(const offset of [0,expected-2,expected+3]){
+          const angle=arm*2*Math.PI/fit.spokes+Math.atan2(offset,126),distance=Math.hypot(126,offset)/1000
+          caster.ray.origin.set(side*0.5,distance*Math.cos(angle),distance*Math.sin(angle))
+          assert.equal(caster.intersectObject(center).length>0,offset<expected,car.name+' distant classic spoke '+[arm,offset])
+        }
+        const position=center.geometry.attributes.position,face=fit.plane+0.068
+        const junction=new Vector3(),rimPoint=new Vector3()
+        let joined=false
+        for(let index=0;index<position.count;index++){
+          junction.fromBufferAttribute(position,index)
+          const reach=Math.hypot(junction.y,junction.z)
+          if(Math.abs(reach-fit.rim+0.022)<0.00004&&Math.abs(junction.x-face+0.006)<0.00004)joined=true
+          if(junction.x>rimPoint.x)rimPoint.copy(junction)
+        }
+        assert.ok(joined&&Math.abs(face/rimPoint.x-(front?0.74:0.51))<0.001,car.name+' distant classic rim depth')
+      }
+      if([15,17,20,21,22].includes(car.id)){
+        const samples=car.id===21?[[0,false],[25,true],[-25,true],[34,false]]:car.id===22?[[1,true],[7,true],[-5,true],[12,false]]:
+          car.id===17?[[3,true],[22,false],[42,true],[-42,false]]:car.id===15?[[8,true],[-8,true],[11,false]]:[[14,true],[-14,true],[19,false]]
+        for(let arm=0;arm<fit.spokes;arm++)for(const [offset,expected] of samples){
+          const angle=arm*2*Math.PI/fit.spokes+side*Math.atan2(offset,154),distance=Math.hypot(154,offset)/1000
+          caster.ray.origin.set(side*0.5,distance*Math.cos(angle),distance*Math.sin(angle))
+          assert.equal(caster.intersectObject(center).length>0,expected,car.name+' distant GT3 spoke '+[side,arm,offset])
+        }
+      }
       if(car.id===24||car.id===26){
         const amg=car.id===24
         for(let arm=0;arm<fit.spokes;arm++){
@@ -837,8 +964,17 @@ async function checkDistant(){
           }
         }
       }
-      if(car.id===25||car.id===31){
-        const tests=car.id===25?[[64,0,false],[64,0.21,true],[64,0.345,false],[94,0,true],[165,0.038,true],[165,0.06,false]]:
+      if(car.id===44){
+        assert.equal(fit.rotor,front?0.2:0.19)
+        assert.equal(fit.thickness,front?0.038:0.028)
+      }
+      if([25,29,31,33,35,44].includes(car.id)){
+        const tip=fit.rim*1000-28,offset=Math.atan2(81,tip)
+        const tests=car.id===29?[[152,0.105,true],[206,0,false],[Math.hypot(tip+2,39),Math.atan2(39,tip+2),true]]:
+          car.id===44?[[94,0,false],[115,0,true],[142,0,false],[125,Math.PI/10,true],[196,Math.PI/10,true]]:
+          car.id===33?[[68,0,false],[68,0.19,true],[103,0,true],[145,0,false],[154,0.136,true],[201,0.185,true]]:
+          car.id===35?[[135,0,true],[156,0,false],[tip+6,offset,true],[tip+6,offset*0.6,false]]:
+          car.id===25?[[64,0,false],[64,0.21,true],[64,0.345,false],[94,0,true],[165,0.038,true],[165,0.06,false]]:
           [[122,0,true],[155,0,true],[163,0,false],[174,0,false],[174,0.1,true],[174,0.22,false],[186,0,false],[195,0,true]]
         for(let arm=0;arm<fit.spokes;arm++)for(const [radius,offset,expected] of tests)for(const flank of offset?[-1,1]:[0]){
           const angle=arm*2*Math.PI/fit.spokes+flank*offset
@@ -847,21 +983,31 @@ async function checkDistant(){
           assert.equal(visible,expected,car.name+' distant opening '+[side,arm,radius,flank])
         }
       }
-      if([23,27,28,30,34,36,37,38].includes(car.id)){
+      if([23,27,28,30,32,34,36,37,38,55,57,59].includes(car.id)){
         const marks={23:[[133,10,true],[133,15,false]],27:[[97,-25,true],[153,-2,true],[153,9,false],[153,22,true],[153,-22,false],[216,22,true],[216,-2,true]],
-          28:[[141,14,true],[141,18,false]],30:[97,142,211].flatMap(reach=>[-24,-12,0,12,24].map(offset=>[reach,offset,Math.abs(offset)===12])),34:[[153,15,true],[153,19,false]],
-          36:[[165,0,true],[165,14,false]],37:[[182,-12,true],[182,23,false],[182,66,true]],38:[[154,12,true],[154,21,false]]}[car.id]
+          28:[[141,14,true],[141,18,false]],30:[97,142,211].flatMap(reach=>[-24,-12,0,12,24].map(offset=>[reach,offset,Math.abs(offset)===12])),
+          32:[[120,0,false],[207,0,false],[207,-79,true],[207,-46,true],[207,-23,true],[207,33,true]],34:[[153,15,true],[153,19,false]],
+          36:[[165,0,true],[165,14,false]],37:[[182,-12,true],[182,23,false],[182,66,true]],38:[[154,12,true],[154,21,false]],
+          55:[[90,10,true],[160,8,true],[160,12,false],[160,-12,false]],
+          57:[[91,0,false],[91,-32,true],[91,32,true],[155,0,false],[155,-38,true],[155,38,true],[155,52,false]],
+          59:[[83,24,true],[83,-24,true],[119,0,false],[119,49,true],[119,-49,true],[178,90,true],[178,-90,true],[178,0,false]]}[car.id]
+        if(car.id===37||car.id===59)for(const [along,rise,bright] of [[0,13,true],[19,0,true],[5.3,0,true],[0,1.7,true],[0,-5.5,false]]){
+          caster.ray.origin.set(side*0.5,rise/1000,-side*along/1000)
+          const vertex=caster.intersectObject(center)[0].face.a
+          assert.equal(center.geometry.attributes.color.getX(vertex)>0.9,bright,car.name+' distant ovals '+[along,rise])
+        }
         if(car.id<36){
           caster.ray.origin.set(side*0.5,0.019,0.003)
           const cap=caster.intersectObject(center)[0].face.a,color=center.geometry.attributes.color
           const red=color.getX(cap),blue=color.getZ(cap)
           assert(car.id===23?blue>red*5:car.id===34?red>blue*5:red<0.2&&blue<0.2,car.name+' distant hub color')
         }
-        if(car.id===38)for(const [along,rise,letter] of [[1,2,true],[0,9,false],[10,8,true],[-10,8,true],[0,-7,false],[0,20,false]]){
+        if(car.id===38||car.id===55)for(const [along,rise,letter] of [[1,2,true],[0,9,false],[10,8,true],[-10,8,true],[0,-7,false],[0,20,false]]){
           caster.ray.origin.set(side*0.5,rise/1000,-side*along/1000)
           const color=center.geometry.attributes.color,vertex=caster.intersectObject(center)[0].face.a
           const red=color.getX(vertex),green=color.getY(vertex),blue=color.getZ(vertex)
-          assert(letter?red>green*2&&red>blue*2:Math.min(red,green,blue)>0.9,car.name+' distant H mark '+[side,along,rise])
+          const background=car.id===55?Math.max(red,green,blue)<0.1:Math.min(red,green,blue)>0.9
+          assert(letter?red>green*2&&red>blue*2:background,car.name+' distant H mark '+[side,along,rise])
         }
         for(let group=0;group<fit.spokes;group++)for(const [reach,offset,occupied] of marks){
           const angle=group*2*Math.PI/fit.spokes+side*Math.atan2(offset,reach),distance=Math.hypot(reach,offset)/1000
@@ -869,7 +1015,37 @@ async function checkDistant(){
           assert.equal(caster.intersectObject(center).length>0,occupied,car.name+' distant forging '+[side,reach,offset])
         }
       }
+      if(car.id>=40&&car.id<=43){
+        caster.ray.origin.set(side*0.5,0.01,0.003)
+        const cap=caster.intersectObject(center)[0].face.a
+        assert(center.geometry.attributes.color.getX(cap)<0.17,car.name+' distant cap')
+        if(car.id===40||car.id===43){
+          const colors=center.geometry.attributes.color
+          function redAt(vertical,lateral){
+            caster.ray.origin.set(side*0.5,vertical,side*lateral)
+            const vertex=caster.intersectObject(center)[0].face.a
+            return colors.getX(vertex)>0.8&&colors.getY(vertex)<0.1
+          }
+          if(car.id===40)assert(redAt(0,-0.008)&&!redAt(0,0.008),car.name+' distant GR cap orientation')
+          else for(const start of [0,Math.PI])for(let mark=0;mark<6;mark++){
+            const angle=start+(mark-2.5)*0.084
+            assert(redAt(0.101*Math.cos(angle),0.101*Math.sin(angle)),car.name+' distant disc marking '+mark)
+            assert(!redAt(0.101*Math.cos(angle+0.042),0.101*Math.sin(angle+0.042)),car.name+' merged disc marking '+mark)
+          }
+        }
+        for(let arm=0;arm<fit.spokes;arm++){
+          const reach=car.id===42?100:154,shift=car.id===42?(arm%2?-2:2):0
+          const half=[6,11,8,9][car.id-40]
+          for(const flank of [-1,1])for(const offset of [half-2,half+3]){
+            const tangent=shift+flank*offset,angle=arm*2*Math.PI/fit.spokes+side*Math.atan2(tangent,reach)
+            const distance=Math.hypot(tangent,reach)/1000
+            caster.ray.origin.set(side*0.5,distance*Math.cos(angle),distance*Math.sin(angle))
+            assert.equal(caster.intersectObject(center).length>0,offset<half,car.name+' distant rally spoke '+[side,arm,tangent])
+          }
+        }
+      }
       if(car.id===45||car.id===46){
+        if(car.id===46)assert.equal(fit.rotor,front?0.2:0.185)
         const avant=car.id===45
         for(let group=0;group<5;group++){
           const base=(group+(avant?0:0.5))*2*Math.PI/5
@@ -1029,7 +1205,7 @@ async function checkDistant(){
 }
 
 function rimMeasurements({Vector3,Raycaster}){
-  const spokes={7:16,23:7,24:10,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,33:14,34:5,35:10,36:9,37:10,38:7,39:16,40:15,41:10,42:12,43:16,44:10,45:10,46:20,47:10,48:10,49:10,50:10,51:10,52:5,53:10,54:10,55:10,56:10,57:10,58:10,59:10,60:20,61:20}
+  const spokes={3:6,5:4,6:10,7:16,8:10,9:10,12:5,13:8,14:5,15:10,17:10,20:6,21:10,22:12,23:7,24:10,25:9,26:5,27:10,28:5,29:20,30:14,31:5,32:10,33:14,34:5,35:10,36:9,37:10,38:7,39:16,40:15,41:10,42:12,43:16,44:10,45:10,46:20,47:10,48:10,49:10,50:10,51:10,52:5,53:10,54:10,55:10,56:10,57:10,58:10,59:10,60:20,61:20}
   function measureSpokes(axle,id,side,name){
     const arms=spokes[id]
     if(!arms)return
@@ -1044,7 +1220,7 @@ function rimMeasurements({Vector3,Raycaster}){
       return hits.length>0
     }
     const arc=Math.PI/180
-    const probe=id===50?0.2:id===45?0.22:id===24||id===26||id===32?0.115:0.154
+    const probe=id===50?0.2:id===45?0.22:id===3||id===5||id===24||id===26||id===32?0.115:0.154
     let prior=sample(-arc,probe),count=0
     for(let index=0;index<360;index++){
       const occupied=sample(index*arc,probe)
@@ -1053,6 +1229,71 @@ function rimMeasurements({Vector3,Raycaster}){
       if(id===43&&index%5===0&&!sample(index*arc,0.102))throw Error(name+' missing central rally disc')
     }
     if(count!==arms)throw Error(name+' expected '+arms+' distinct spokes but measured '+count)
+    if(id>=6&&id<=9){
+      const scale=new Vector3().setFromMatrixScale(axle.matrixWorld).x
+      const groups=id===7?8:id===9?5:10
+      for(let arm=0;arm<groups;arm++){
+        const angle=arm*2*Math.PI/groups
+        if(id===9){
+          if(sample(angle,0.154))throw Error(name+' blocked spoke pair '+arm)
+          for(const offset of [-0.026,0.026])if(!sample(angle+Math.atan2(offset,0.154),Math.hypot(0.154,offset)))throw Error(name+' missing spoke pair '+arm)
+        }else if(id===7){
+          if(!sample(angle,0.094)||sample(angle,0.138))throw Error(name+' incorrect spoke fork '+arm)
+          for(const offset of [-0.029,0.029])if(!sample(angle+Math.atan2(offset,0.178),Math.hypot(0.178,offset)))throw Error(name+' missing fork tip '+arm)
+        }else{
+          if(!sample(angle,0.154))throw Error(name+' missing spoke face '+arm)
+          const basin=hits[0].distance
+          for(const edge of [-0.008,0.008]){
+            if(!sample(angle+Math.atan2(edge,0.154),Math.hypot(0.154,edge)))throw Error(name+' missing spoke edge '+arm)
+            const relief=(basin-hits[0].distance)/scale
+            if(id===8?relief<0.0014:relief>-0.001)throw Error(name+' incorrect spoke relief '+arm)
+          }
+        }
+      }
+    }
+    if(id===3||id===5||id>=12&&id<=14){
+      const half={3:14,5:22,12:21,13:12,14:19}[id]
+      for(let arm=0;arm<arms;arm++)for(const flank of [-1,1])for(const offset of [half-2,half+3]){
+        const angle=arm*2*Math.PI/arms+flank*Math.atan2(offset,126)
+        if(sample(angle,Math.hypot(126,offset)/1000)!==(offset<half))throw Error(name+' incorrect classic spoke width '+[arm,offset])
+      }
+    }
+    if([15,17,20,21,22].includes(id)){
+      const groups=id===17||id===21?5:arms
+      const marks=id===21?[[154,0,false],[154,25,true],[154,-25,true],[191,46,true],[191,-46,true]]:
+        id===22?[[92,-14,true],[92,10,false],[154,7,true],[154,-5,true],[154,12,false]]:
+        id===17?[[154,3,true],[154,22,false],[154,42,true],[154,-42,false],[195,-9,true],[195,50,true]]:
+        id===15?[[154,8,true],[154,11,false],[81,12,true],[81,16,false]]:[[154,14,true],[154,19,false],[104,17,true],[104,22,false]]
+      for(let arm=0;arm<groups;arm++)for(const [reach,offset,expected] of marks){
+        const angle=arm*2*Math.PI/groups+side*Math.atan2(offset,reach)
+        if(sample(angle,Math.hypot(reach,offset)/1000)!==expected)throw Error(name+' GT3 spoke '+[side,arm,reach,offset])
+      }
+    }
+    if(id>=40&&id<=43){
+      const marks={40:[[-11,2,12],[2,2,10],[12,13,8],[0,27,14]],41:[[0,10,14],[0,18,1],[0,24,14]],
+        42:[[0,10,2],[0,16,14],[0,19,1]],43:[[-9.5,8,12],[11,8,12],[0,18,1],[0,25,10]]}[id]
+      for(const [along,rise,kind] of marks){
+        if(!sample(Math.atan2(-side*along,rise),Math.hypot(along,rise)/1000)||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==kind)throw Error(name+' rally cap '+[side,along,rise,kind])
+      }
+      for(let arm=0;arm<arms;arm++){
+        const angle=arm*2*Math.PI/arms,reach=id===42?100:154,shift=id===42?(arm%2?-4:4):0
+        const half=[6,11,9,9][id-40]
+        for(const flank of [-1,1])for(const offset of [half-2,half+3]){
+          const tangent=shift+flank*offset
+          if(sample(angle+side*Math.atan2(tangent,reach),Math.hypot(tangent,reach)/1000)!==(offset<half))throw Error(name+' rally spoke '+[side,arm,tangent])
+        }
+      }
+      if(id===43)for(const start of [0,Math.PI])for(let mark=0;mark<6;mark++){
+        if(!sample(start+(mark-2.5)*0.084,0.101)||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==10)throw Error(name+' disc marking '+mark)
+      }
+      if(id===42){
+        const rim=axle.parent.userData.brakeFit.rim,seat=rim-0.021
+        for(let bolt=0;bolt<arms;bolt++)for(const [offset,kind] of [[0,1],[0.0026,2],[0.0048,14]]){
+          const angle=(bolt+0.5)*2*Math.PI/arms+Math.atan2(offset,seat)
+          if(!sample(angle,Math.hypot(seat,offset))||wheel.geometry.attributes.fitting.getX(hits[0].face.a)!==kind)throw Error(name+' rim fastener '+[side,bolt,kind])
+        }
+      }
+    }
     if([23,28,34].includes(id)){
       const marks=id===23?[[0,29,11],[0,15,1],[11,2,14],[1,1,1]]:id===28?[[0,15,1],[1,-2,14]]:[[0,27,1],[0,20,7],[1,-2,1]]
       for(const [along,rise,finish] of marks){
@@ -1530,7 +1771,7 @@ async function check(){
      const environment=new RoomEnvironment(),pmrem=new PMREMGenerator(renderer),map=pmrem.fromScene(environment)
      scene.environment=map.texture
      const paint=()=>new MeshStandardMaterial()
-     for(const id of [23,24,26,27,28,29,30,33,34,35,36,37,38,39,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59])for(const front of [true,false]){
+     for(const id of [6,7,8,9,15,17,20,21,22,23,24,26,27,28,29,30,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59])for(const front of [true,false]){
        const car=cars[id],pivot=new Group(),axle=new Group(),side=front?-1:1
        const [,width,radius]=car.wheels[front?0:1]
        pivot.add(axle);scene.add(pivot)
@@ -2715,6 +2956,11 @@ async function check(){
      if(stripe!==(id===47?516:0))throw Error(name+' incorrect lip stripe')
      if(inserts.size!==(id===50?5:0)||[...inserts.values()].some(count=>count!==64))throw Error(name+' incorrect carbon inserts')
      if(Math.abs(Math.hypot(center.y,center.z)-rim+0.022)>0.00001||Math.abs(edge.distanceTo(center)-0.0038)>0.00001)throw Error(name+' incorrect valve position')
+     if(id===42)for(let bolt=0;bolt<12;bolt++){
+       const angle=(bolt+0.5)*Math.PI/6,seat=rim-0.021
+       const separation=Math.hypot(center.y-seat*Math.cos(angle),center.z-seat*Math.sin(angle))
+       if(separation<0.0168)throw Error(name+' insufficient rim fastener clearance '+separation)
+     }
      const witness=wheel.material.userData.witness?.value
      if(witness){
        const angle=Math.PI/2-side*witness.z*2*Math.PI
@@ -3240,8 +3486,19 @@ async function check(){
        if([33,34,47].includes(id)&&fit.machining?.slotted!==false)throw Error(car.name+' expected drilled rotor')
        if(id>=6&&id<=9)measureCarbonDisc(axle,fit,side,car.name)
        if(id===6&&fit.pistons!==6)throw Error(car.name+' incorrect 499P caliper layout')
+       if(id===39&&(fit.pistons!==1||Boolean(fit.vanes)!==front||fit.drum))throw Error(car.name+' incorrect standard single-piston brakes')
+       if(id===39&&(fit.rotor!==0.14||fit.thickness!==(front?0.022:0.0095)))throw Error(car.name+' incorrect standard disc dimensions')
+       if(id===59&&(fit.rotor!==(front?0.1375:0.1295)||fit.thickness!==(front?0.022:0.009)||Boolean(fit.vanes)!==front||fit.drum))throw Error(car.name+' incorrect Corolla brake package')
+       if(id===55||id===57){
+         const diameter=id===55?(front?350:305):(front?335:280),thickness=id===55?(front?32:11):(front?30:10)
+         if(fit.rotor!==diameter/2000||fit.thickness!==thickness/1000||Boolean(fit.vanes)!==front||fit.drum)throw Error(car.name+' incorrect compact brake package')
+       }
        if(id===17&&!fit.machining?.slotted)throw Error(car.name+' expected slotted rotor')
        if(id===38&&fit.machining?.pairedSlots!==6)throw Error(car.name+' expected six slots on each rotor face')
+       if(id===34&&(fit.rotor!==(front?0.199:0.18)||fit.thickness!==(front?0.036:0.032)||!fit.vanes))throw Error(car.name+' incorrect 458 Italia brake package')
+       if(id===44&&(fit.rotor!==(front?0.2:0.19)||fit.thickness!==(front?0.038:0.028)||fit.pistons!==(front?6:1)||!fit.vanes))throw Error(car.name+' incorrect M3 carbon-ceramic brake package')
+       if(id===46&&(fit.rotor!==(front?0.2:0.185)||fit.pistons!==(front?6:4)||!fit.vanes))throw Error(car.name+' incorrect Blackwing carbon-ceramic brake package')
+       if(id===38&&(fit.rotor!==(front?0.149:0.1515)||fit.thickness!==(front?0.028:0.023)||!fit.vanes))throw Error(car.name+' incorrect NSX-R brake package')
        if(id===28&&(fit.thickness!==(front?0.036:0.034)||fit.rotor!==(front?0.199:0.19)))throw Error(car.name+' incorrect LaFerrari brake dimensions')
        if(id===15&&(!fit.machining?.slotted||Math.abs(fit.thickness*1000-(front?35.7:32.1))>0.001||fit.rotor!==(front?0.195:0.185)))throw Error(car.name+' incorrect GT3 R brake package')
        if(id===45&&(fit.pistons!==(front?10:4)||fit.rotor!==(front?0.22:0.185)))throw Error(car.name+' incorrect RS Dynamic Plus brake package')

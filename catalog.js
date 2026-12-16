@@ -202,6 +202,12 @@ export function route(track){
       for(let index=Math.round(begin/step);index<Math.round(end/step);index++)get(index)[field]|=mask
     }
   }
+  if(track.id==='JP'){
+    for(let index=0;index<count;index++){
+      const point=get(index),station=index*step
+      point.gravelSide=station>=2474&&station<2580?-1:Math.abs(point.curve)>.004?-Math.sign(point.curve):0
+    }
+  }
   if(track.id==='NL'){
     const [tarzan,,hugenholtz,,slotemaker,,,masters,ninth,,hans,,,arie]=track.landmarks
     markSections('apronMask',1,[[tarzan.entry-58,tarzan.exit+20],[masters.exit-28,ninth.entry+12],[hans.entry-18,hans.distance+12],[arie.entry,arie.exit]])

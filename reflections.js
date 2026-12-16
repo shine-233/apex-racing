@@ -465,6 +465,7 @@ const probeLighting=`
       vec3 ground=normalize(direction*travel+correction);
       vec3 horizon=normalize(direction*13.+correction);
       vec3 lookup=mix(direction,horizon,.65*(1.-smoothstep(.025,.32,abs(down))));
+      lookup=mix(lookup,ground,smoothstep(.045,.32,down));
       if(barrierLimits.w>0.){
         float above=barrierLimits.w-dot(offset,roadNormal);
         float distanceUp=above/max(.05,-down);
@@ -556,10 +557,11 @@ const probeLighting=`
         float mesh=1.-smoothstep(meshHeight-.25,meshHeight+.04,height);
         float confidence=smoothstep(.08,.5,width)*smoothstep(.2,.62,approach)*(1.-smoothstep(9.,16.,reach));
         confidence*=contact*smoothstep(.0,.23,height)*max(solid,.29*mesh);
+        confidence*=smoothstep(-.16,0.,opaqueDistance-reach);
         vec3 wall=normalize(direction*max(.1,reach)+correction);
         lookup=mix(lookup,wall,confidence);
       }
-      lookup=normalize(mix(lookup,ground,smoothstep(.045,.32,down)));
+      lookup=normalize(lookup);
       float firstDepth,secondDepth;
       vec4 first=trafficLookup(direction,offset,poses[0],opaqueDistance,firstDepth);
       vec4 second=trafficLookup(direction,offset,poses[1],opaqueDistance,secondDepth);
@@ -774,7 +776,7 @@ export function paintProbe(renderer,rig,quality,opponents=[]){
       if(layer.snapshot)shader.defines={...shader.defines,PROBE_SNAPSHOT:1}
       shader.fragmentShader=shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>',probeLighting)
     }
-    layer.signature=cache+(snapshot?'-photo-probe-v10':'-local-probe-v10')
+    layer.signature=cache+(snapshot?'-photo-probe-v11':'-local-probe-v11')
     layer.cacheKey=()=>layer.active?layer.signature:cache
     probeCallbacks.set(layer.inject,layer)
     surface.onBeforeCompile=layer.inject

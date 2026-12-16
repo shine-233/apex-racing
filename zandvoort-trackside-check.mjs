@@ -97,7 +97,18 @@ for(const quality of [.8,1,2])for(const wet of [false,true]){
   assert.ok(steel>60)
   assert.ok(stones.every(count=>count>20))
   assert.equal(!!apron.material.bumpMap,quality>.8)
-  assert.equal(apron.material.roughness,wet?.51:.91)
+  assert.equal(apron.material.roughness,wet?.51:.93)
+  assert.equal(!!apron.geometry.attributes.wearUv,quality>.8)
+  if(quality>.8){
+    const wear=apron.geometry.attributes.wearUv
+    assert.equal(wear.count,position.count)
+    const columns=new Set()
+    for(let index=0;index<wear.count;index++){
+      assert.ok(wear.getX(index)>=0&&wear.getX(index)<=1&&wear.getY(index)>=0&&wear.getY(index)<=1)
+      if(wear.getX(index)>0)columns.add(Math.floor(wear.getX(index)*6))
+    }
+    assert.equal(columns.size,6)
+  }
   if(quality>.8)for(const turn of [1,7,14]){
     const progress=track.landmarks[turn-1].distance
     const index=Math.round(progress/step),road=get(index)

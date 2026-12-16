@@ -1,43 +1,85 @@
 import {clamp} from './catalog.js'
 
-function redlineSpeeds(ratios,finalDrive,radius,rpm,limit){
+const gearsets=new WeakMap()
+
+function forwardSpeeds(ratios,{rpm,limit}){
+  const cached=gearsets.get(ratios)
+  if(cached&&cached.rpm===rpm&&cached.limit===limit)return cached.gears
+  const {forward,finalDrive,radius}=ratios
   const speed=2*Math.PI*radius*rpm*3.6/(60*finalDrive*limit)
-  return ratios.map(ratio=>speed/ratio)
+  const gears=forward.map(ratio=>speed/ratio)
+  if(!cached)gearsets.set(ratios,{rpm,limit,gears})
+  return gears
 }
 
-const gr6={ratios:[4.056,2.301,1.595,1.248,1.001,0.796],reverse:3.383,finalDrive:3.700,radius:0.351}
+function toothedBox(pairs,reversePair,finalDrive,radius){
+  const forward=pairs.map(([driven,driving])=>driven/driving)
+  const gearTeeth=pairs.map(([,driving])=>driving)
+  const [driven,reverseTeeth]=reversePair
+  return {forward,gearTeeth,reverse:driven/reverseTeeth,reverseTeeth,finalDrive,radius}
+}
+
+const quattroRatios=[4.71,3.14,2.11,1.67,1.28,1,0.84,0.67]
+const touringPDK={forward:[3.75,2.38,1.72,1.34,1.11,0.96,0.84],reverse:3.42,finalDrive:4.19,radius:0.35}
+const mechanicalRatios={
+  0:{forward:[3.49,2.47,1.87,1.47,1.21,1.025,0.876],finalDrive:3.71,radius:0.346},
+  3:{forward:[4,2.94,2.29,1.85,1.55,1.33],finalDrive:3.30,radius:0.321},
+  5:{forward:[3.47,2.28,1.71,1.34,1.05],finalDrive:3.92,radius:0.326},
+  29:{forward:[3.91,2.29,1.58,1.19,0.97,0.83,0.67],reverse:3.55,finalDrive:3.09,radius:0.354},
+  31:{forward:[3.23,2.19,1.71,1.39,1.16,0.93],finalDrive:2.37,radius:0.350},
+  33:{...touringPDK,finalDrive:4.54,radius:0.353},
+  34:{forward:[3.077,2.185,1.626,1.286,1.028,0.839,0.693],finalDrive:5.143,radius:0.345},
+  36:{forward:[4.056,2.301,1.595,1.248,1.001,0.796],reverse:3.383,finalDrive:3.700,radius:0.351},
+  37:{forward:[5.250,3.360,2.172,1.720,1.316,1,0.822,0.640],reverse:3.712,finalDrive:3.154,radius:0.328},
+  38:{forward:[3.066,1.956,1.428,1.125,0.914,0.717],reverse:3.186,finalDrive:4.235,radius:0.318},
+  39:{forward:[5.087,2.991,2.035,1.594,1.286,1],reverse:4.696,finalDrive:2.866,radius:0.300},
+  41:toothedBox([[38,13],[34,16],[30,18],[28,21],[25,23],[25,28]],[32,16],28/22*31/8,0.318),
+  42:toothedBox([[28,8],[25,11],[29,17],[29,22],[26,25],[24,27]],[38,11],34/7,0.323),
+  43:{forward:[3.18,2.46,1.875,1.473,1.238,1.043],finalDrive:3.75,radius:0.303},
+  44:{forward:[5,3.20,2.14,1.72,1.31,1,0.82,0.64],reverse:3.48,finalDrive:3.15,radius:0.331},
+  45:{forward:quattroRatios,reverse:3.32,finalDrive:3.20,radius:0.354},
+  46:{forward:[2.29,1.61,1.21,1,0.82,0.54],reverse:3.11,finalDrive:3.73,radius:0.324},
+  52:{forward:quattroRatios,reverse:3.32,finalDrive:3.56,radius:0.382},
+  53:{forward:[4.71,3.14,2.11,1.67,1.29,1,0.84,0.67],reverse:3.32,finalDrive:2.95,radius:0.38},
+  54:{forward:[5.50,3.52,2.20,1.72,1.32,1,0.82,0.64],reverse:3.99,finalDrive:3.73,radius:0.389},
+  55:{forward:[3.625,2.115,1.529,1.125,0.911,0.734],reverse:3.757,finalDrive:3.842,radius:0.313},
+  56:{forward:[3.400*4.166,2.750*3.125,1.766*3.125,0.924*4.166,0.704*4.166,0.754*3.125,0.634*3.125],reverse:2.900*4.166,finalDrive:1,radius:0.316},
+  57:{forward:[14.96,8.78,5.46,3.79,2.97,2.35,1.90],reverse:13.44,finalDrive:1,radius:0.308},
+  60:touringPDK,
+  61:touringPDK
+}
 
 const profiles={
   modern:[0.039,0.72,[0.317,0.405,0.498,0.591,0.694,0.807,0.922,1.027]],
-  mp4:[0.156,0.07,redlineSpeeds([4,2.94,2.29,1.85,1.55,1.33],3.30,0.321,12300,333)],
-  lotus:[0.225,0.02,redlineSpeeds([3.47,2.28,1.71,1.34,1.05],3.92,0.326,10600,305)],
+  mp4:[0.156,0.07],
+  lotus:[0.225,0.02],
   endurance:[0.062,0.35,[0.298,0.406,0.526,0.647,0.781,0.905,1.031]],
   rotary:[0.178,0.06,[0.289,0.449,0.621,0.806,1.024]],
   classic4:[0.257,0.025,[0.338,0.542,0.775,1.035]],
   classic5:[0.221,0.025,[0.328,0.459,0.634,0.82,1.04]],
   gt:[0.073,0.24,[0.307,0.431,0.564,0.706,0.859,1.029]],
   super:[0.078,0.54,[0.265,0.381,0.513,0.652,0.790,0.914,1.033]],
-  volt:[0.081,0.48,redlineSpeeds([3.49,2.47,1.87,1.47,1.21,1.025,0.876],3.71,0.346,8500,328)],
+  volt:[0.081,0.48],
   jesko:[0.031,0.76,[0.224,0.307,0.392,0.477,0.568,0.669,0.785,0.904,1.042]],
   hyper8:[0.064,0.51,[0.255,0.36,0.471,0.587,0.70,0.814,0.935,1.047]],
   single:[0.124,0.04,[0.268,0.368,0.479,0.61,0.742,0.888,1.043]],
-  blackwing:[0.224,0.018,redlineSpeeds([2.29,1.61,1.21,1,0.82,0.54],3.73,0.324,6600,322)],
-  civicFL5:[0.238,0.018,redlineSpeeds([3.625,2.115,1.529,1.125,0.911,0.734],3.842,0.313,7000,275)],
-  f1road:[0.192,0.018,redlineSpeeds([3.23,2.19,1.71,1.39,1.16,0.93],2.37,0.350,7500,386)],
-  double6:[0.105,0.586,redlineSpeeds(gr6.ratios,gr6.finalDrive,gr6.radius,7100,315)],
+  blackwing:[0.224,0.018],
+  civicFL5:[0.238,0.018],
+  f1road:[0.192,0.018],
+  double6:[0.105,0.586],
   chiron:[0.113,0.456,[0.238,0.352,0.478,0.644,0.772,0.917,1.074]],
-  nsxr:[0.187,0.016,redlineSpeeds([3.066,1.956,1.428,1.125,0.914,0.717],4.235,0.318,8450,280)],
-  mx5:[0.247,0.014,redlineSpeeds([5.087,2.991,2.035,1.594,1.286,1],2.866,0.300,7500,219)],
+  nsxr:[0.187,0.016],
+  mx5:[0.247,0.014],
   auto8:[0.159,0.41,[0.211,0.32,0.471,0.596,0.766,0.912,1.07,1.236]],
   rally5:[0.066,0.17,[0.333,0.466,0.617,0.794,1.035]],
-  rally6:[0.094,0.19,redlineSpeeds([38/13,34/16,30/18,28/21,25/23,25/28],28/22*31/8,0.318,7900,214)],
-  quattro:[0.184,0.026,redlineSpeeds([28/8,25/11,29/17,29/22,26/25,24/27],34/7,0.323,8500,227)],
-  rallyOld:[0.186,0.02,redlineSpeeds([3.18,2.46,1.875,1.473,1.238,1.043],3.75,0.303,7800,220)],
+  rally6:[0.094,0.19],
+  quattro:[0.184,0.026],
+  rallyOld:[0.186,0.02],
   street:[0.168,0.31,[0.246,0.362,0.501,0.635,0.779,0.94,1.147]],
-  pdk:[0.083,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.54,0.353,9000,296)],
-  spyder:[0.081,0.54,redlineSpeeds([3.91,2.29,1.58,1.19,0.97,0.83,0.67],3.09,0.354,9150,345)],
-  touringPDK:[0.092,0.48,redlineSpeeds([3.75,2.38,1.72,1.34,1.11,0.96,0.84],4.19,0.35,9000,318)],
-  italia:[0.117,0.41,redlineSpeeds([3.077,2.185,1.626,1.286,1.028,0.839,0.693],5.143,0.345,9000,325)],
+  pdk:[0.083,0.48],
+  spyder:[0.081,0.54],
+  touringPDK:[0.092,0.48],
+  italia:[0.117,0.41],
   electric:[0,1,[1]],
   taycan:[0.104,0.54,[0.313,1]],
   cvt:[0,1,[1.028]]
@@ -51,18 +93,6 @@ const specials={
 }
 
 const types={F:'modern',P:'endurance',G:'gt',D:'auto8',U:'auto8',B:'street'}
-const quattroRatios=[4.71,3.14,2.11,1.67,1.28,1,0.84,0.67]
-const gtiRatios=[3.400*4.166,2.750*3.125,1.766*3.125,0.924*4.166,0.704*4.166,0.754*3.125,0.634*3.125]
-const modelGears={
-  37:redlineSpeeds([5.25,3.36,2.172,1.72,1.316,1,0.822,0.64],3.154,0.328,7000,250),
-  44:redlineSpeeds([5,3.20,2.14,1.72,1.31,1,0.82,0.64],3.15,0.331,7200,290),
-  45:redlineSpeeds(quattroRatios,3.20,0.354,6800,305),
-  52:redlineSpeeds(quattroRatios,3.56,0.382,6800,305),
-  53:redlineSpeeds([4.71,3.14,2.11,1.67,1.29,1,0.84,0.67],2.95,0.38,6800,305),
-  54:redlineSpeeds([5.50,3.52,2.20,1.72,1.32,1,0.82,0.64],3.73,0.389,7200,290),
-  56:redlineSpeeds(gtiRatios,1,0.316,6700,250),
-  57:redlineSpeeds([14.96,8.78,5.46,3.79,2.97,2.35,1.90],1,0.308,6500,242)
-}
 const prototypeAxles={6:[190,0.389],8:[190,0.385],9:[150,0.375],10:[120,0.348]}
 const variators={
   58:{low:2.53,high:0.41,reverse:2.71,finalDrive:4.62,radius:0.294,peak:6600},
@@ -71,11 +101,12 @@ const variators={
 
 export function variableDrive(sim,dt,throttle,reverse){
   const {car,setup}=sim,{low,high,finalDrive,peak}=setup.variator
-  const radius=setup.variator.radius*rollingGearScale(sim)
+  const gearScale=rollingGearScale(sim)
   if(reverse||sim.reverseCoast&&sim.speed<0){
     sim.cvtRatio=low
-    return car.rpm*Math.PI*radius/(30*finalDrive*setup.variator.reverse)
+    return setup.reverseRedline*gearScale
   }
+  const radius=setup.variator.radius*gearScale
   const inputSpeed=Math.abs(sim.speed)*finalDrive*30/(Math.PI*radius)
   const targetRpm=car.rpm*0.24+(peak-car.rpm*0.24)*throttle
   const target=clamp(targetRpm/Math.max(1,inputSpeed),high,low)
@@ -131,8 +162,12 @@ const rallyDiffs={
   43:{nominal:0.45,center:0.16,front:0.4,rear:0.9,coast:0.4,preload:0.58,release:0.36}
 }
 
+function tractionContact(wheel){
+  return wheel.load>0&&wheel.capacity>0&&!wheel.handLocked
+}
+
 export function drivenSlip(wheel){
-  if(!wheel.load||!wheel.capacity||wheel.handLocked)return 0
+  if(!tractionContact(wheel))return 0
   const direction=(wheel.hubSpeed||wheel.overspeed)<0?-1:1
   const excess=Math.max(0,direction*(wheel.slipRatio??0)-0.06)
   return Math.max(0,direction*(wheel.overspeed??0))+excess*6
@@ -150,7 +185,7 @@ export function drivenSpin(sim){
   const rolling=sim.car.cyl&&!sim.energy
   let excess=0,share=0
   for(const wheel of sim.wheels){
-    if(!wheel.load||wheel.handLocked)continue
+    if(!tractionContact(wheel))continue
     const weight=(wheel.front?front:rear)*(rolling?rotationScale(wheel):1)
     excess+=weight*Math.max(0,Math.min(wheel.overspeed,wheel.rimSpeed-wheel.hubSpeed))
     share+=weight
@@ -165,8 +200,8 @@ export function prototypeFrontDrive(speed,id){
 }
 
 function axleSlip(left,right){
-  const leftSlip=left.load===0||left.handLocked?0:left.slipRatio
-  const rightSlip=right.load===0||right.handLocked?0:right.slipRatio
+  const leftSlip=tractionContact(left)?left.slipRatio:0
+  const rightSlip=tractionContact(right)?right.slipRatio:0
   return (leftSlip+rightSlip)/2
 }
 
@@ -246,12 +281,21 @@ function manifoldPressure(pressure,supply,target,spoolTime,dt){
 
 export function boostFactor(sim,dt,throttle){
   if(!sim.setup.turbo)return 1
+  const cut=sim.shift>0?Math.min(sim.shift,dt):0
+  if(cut>0&&cut<dt){
+    updateBoost(sim,cut,throttle,true)
+    return updateBoost(sim,dt-cut,throttle,false)
+  }
+  return updateBoost(sim,dt,throttle,cut>0)
+}
+
+function updateBoost(sim,dt,throttle,shifting){
   const [lag,share,knee,retention]=sim.setup.turbo
   const rise=lag*(sim.setup.compressionWork??1)
   if(sim.setup.gearbox==='mp4'){
     const rotation=clamp((sim.rev-0.28)/(knee-0.28))
     const flow=rotation*rotation*(3-2*rotation)
-    const opening=sim.shift>0?throttle*0.08:throttle
+    const opening=shifting?throttle*0.08:throttle
     const demand=flow*(retention+(1-retention)*Math.sqrt(opening))
     const spoolTime=demand>sim.turbine?rise*(1.7-0.74*flow):0.45
     const inlet=clamp(opening*2)
@@ -260,7 +304,7 @@ export function boostFactor(sim,dt,throttle){
     return 1-share*(1-sim.boost)
   }
   const rotation=clamp((sim.rev-0.09)/(knee-0.09))
-  const vane=throttle*(sim.shift>0?0.45:1)
+  const vane=throttle*(shifting?0.45:1)
   const demand=rotation*(retention+(1-retention)*Math.sqrt(vane))
   const response=demand>sim.boost?rise*(1.75-0.84*rotation):lag*0.72
   sim.boost+=(demand-sim.boost)*(1-Math.exp(-dt/response))
@@ -270,13 +314,17 @@ export function boostFactor(sim,dt,throttle){
 export function transmission(car,atmosphere){
   const gearbox=specials[car.id]??(!car.cyl?'electric':types[car.type]??'super')
   const [shiftTime,shiftTorque,defaultGears]=profiles[gearbox]
-  const gears=modelGears[car.id]??defaultGears
-  const reverseRedline=car.id===36?car.rpm*Math.PI*gr6.radius/(30*gr6.finalDrive*gr6.reverse):14
+  const mechanical=mechanicalRatios[car.id]
+  const gears=mechanical?forwardSpeeds(mechanical,car):defaultGears
+  const variator=variators[car.id]
+  const ratios=mechanical??variator
+  const reverseRedline=ratios?.reverse?car.rpm*Math.PI*ratios.radius/(30*ratios.finalDrive*ratios.reverse):14
   const charger=Object.keys(turboIds).find(key=>turboIds[key].includes(car.id))
   const turbo=chargers[charger]
   const aspiration=!car.cyl?'electric':turbo?'turbo':car.id===46?'supercharged':'natural'
   const rallyDiff=rallyDiffs[car.id]
   const axleDiff=gearbox==='gt'?gtDiff:car.type==='C'?classicDiff:electronicDiffs[car.id]??rallyDiff
   const drivenFront=car.drive==='RWD'?0:car.drive==='FWD'?1:car.id===53?0.35:car.id===45||car.id===52?0.40:rallyDiff?.nominal??0.44
-  return {gearbox,shiftTime,shiftTorque,gears,reverseRedline,variator:variators[car.id],turbo,aspiration,compressionWork:compressionWork(turbo,atmosphere),prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
+  return {gearbox,shiftTime,shiftTorque,gears,reverseRedline,gearTeeth:ratios?.gearTeeth,reverseTeeth:ratios?.reverseTeeth,
+    variator,turbo,aspiration,compressionWork:compressionWork(turbo,atmosphere),prototypeAxle:prototypeAxles[car.id],rallyDiff,axleDiff,drivenFront}
 }

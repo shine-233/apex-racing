@@ -134,10 +134,10 @@ const hotPressures={F:[192,181],P:[196,190],G:[188,188],C:[183,183],R:[210,200],
 const psiToKPa=6.894757293
 const seaLevelKPa=101.325
 const sportSvGrossMass=7160*0.45359237
-const trackHotKPa={33:[250,250],51:[230,220],60:[250,250],61:[250,250]}
+const trackHotKPa={24:[250,250],33:[250,250],51:[230,220],60:[250,250],61:[250,250]}
 const coldPressuresKPa={
   34:[210,200],
-  36:[230,230],37:[260,260],38:[230,275],39:[29*psiToKPa,29*psiToKPa],
+  36:[230,230],37:[260,260],38:[230,280],39:[29*psiToKPa,29*psiToKPa],
   44:[32*psiToKPa,33*psiToKPa],46:[28*psiToKPa,28*psiToKPa],48:[270,260],49:[276,276],
   52:[240,240],53:[38*psiToKPa,41*psiToKPa],
   55:[240,230],56:[39*psiToKPa,39*psiToKPa],57:[39*psiToKPa,32*psiToKPa],
@@ -887,7 +887,7 @@ export function roadProfile(wheel,path,point,edge,position,speed,across=wheel.si
   const laguna=path.track.id==='US9'
   const pit=(glen||laguna)&&edge+width*.5>1.56&&pitShoulder(path.track,wrap(Math.floor(position/path.step),path.count)*path.step,Math.sign(across))
   const hardstand=pit||point.apronMask&(across<0?1:2)
-  const edgeLimit=glen?1.56:laguna?lagunaShoulder:1.63
+  const edgeLimit=glen||path.track.id==='JP'?1.56:laguna?lagunaShoulder:1.63
   const travel=glen||laguna?Math.max(Math.abs(distance),wheel.contactLength??0):0
   const swept=travel>1e-6&&edge+width*.5>edgeLimit
   const looseEdge=across<0&&point.grassEdge<Infinity?point.grassEdge:point.gravelSide*across>0?point.gravelEdge??Infinity:Infinity
@@ -1022,6 +1022,15 @@ export function rollingResistance(sim,wheel){
   return 0.0134+urban+displacedDrag(sim,wheel)+wheel.paverShare*0.0386+wheel.runoffShare*runoffDrag.blue+wheel.redZoneShare*runoffDrag.redExtra+deflationDrag(wheel)+0.084*wheel.rimStrike
 }
 
+export function alignDamagedWheel(wheel,damage){
+  const {left,right,front,rear,corners}=damage??healthy
+  const flank=wheel.side<0?left:right,axle=wheel.front?front:rear
+  const local=corners?.[wheel.corner]??0
+  wheel.suspensionDamage=clamp((local-0.08)/0.92)
+  const toe=wheel.side*(flank*0.009+axle*0.003+wheel.suspensionDamage*0.008)
+  wheel.toeDamage=wheel.front?toe:-toe*0.24
+}
+
 export function cornerDamage(wheel,damage){
   const {left,right,front,rear,corners}=damage??healthy
   const flank=wheel.side<0?left:right,axle=wheel.front?front:rear
@@ -1035,9 +1044,7 @@ export function cornerDamage(wheel,damage){
     if(!rate){wheel.rimStrike=0;wheel.rimStrikePeak=0}
     footprint(wheel)
   }
-  wheel.suspensionDamage=clamp((local-0.08)/0.92)
-  const toe=wheel.side*(flank*0.009+axle*0.003+wheel.suspensionDamage*0.008)
-  wheel.toeDamage=wheel.front?toe:-toe*0.24
+  alignDamagedWheel(wheel,damage)
 }
 
 function cornerHeight(wheel){

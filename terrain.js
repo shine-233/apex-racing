@@ -1342,7 +1342,7 @@ function tiledGround(land,group,track,shoreline,site,settings,castle){
   if((cliffs||grass)&&settings.quality>.8)terrainRelief(material)
   if(castle)villageLane(material,castle.point)
   if(speedwaySites[track.id])speedwayGround(material,track.id,settings.wet)
-  if((track.id==='US9'||track.id==='US5')&&!settings.wet)foothillHaze(material)
+  if(foothillSurveys[track.id]&&!settings.wet)foothillHaze(material)
   if(track.id==='FR2')castelletGround(material)
   if(track.id==='GB')silverstoneGround(material)
   if(track.id==='CN')jiadingGround(material)
@@ -1384,6 +1384,7 @@ function cropland(track,noise,borders){
     US5:[-.064,108,156,.56,0x84984b,0xb3af67],
     GB:[.41,171,234,.31,0x879452,0xc1af67],
     AT:[-.26,102,163,.56,0x839f4a,0xb3bc68],
+    JP:[.67,68,95,.56,0x7e994e,0xb5ac59],
     IT3:[.54,95,139,.51,0x909d5c,0xc5aa68],
     FR3:[-.59,214,312,.25,0x90a15a,0xcbad64]
   }[track.id]
@@ -1400,8 +1401,9 @@ function cropland(track,noise,borders){
     if(!clearing||distance<107||distance>640||slope>.25)return false
     const row=Math.floor(along/depth),offset=across+row*width*.367
     const column=Math.floor(offset/width),seed=noise(column,row,1)
-    const fraction=mappedCrops?.(east,south,track.id==='US5'?0:.5)
-    if(track.id==='US5'&&fraction<.14)return false
+    const fraction=mappedCrops?.(east,south,track.id==='US5'||track.id==='JP'?0:.5)
+    if(track.id==='JP'&&fraction<.32)return false
+    if((track.id==='US5'||track.id==='AT')&&fraction<.14)return false
     const fieldEdge=mappedCrops?T.MathUtils.lerp(.95,.15,fraction):edge
     if(seed<fieldEdge)return false
     const roadside=track.id==='US5'?smooth(6,18,laneDistance(east,south,watkinsSegments)):1
@@ -2040,6 +2042,29 @@ const spielbergSlopes=[
   [28,35,51,37,51,28,32,33,36,49,101]
 ]
 
+const spielbergHillside=[
+  [19,26,49,66,77,93,84,71,80,65,48,49,49,54,66,73,90,127,167,199],
+  [25,40,67,81,88,90,77,62,57,42,39,42,48,58,66,73,95,132,166,199],
+  [26,36,64,73,68,62,57,45,38,34,35,42,51,60,68,78,103,139,165,191],
+  [38,48,54,47,39,35,30,26,25,29,35,42,51,61,70,81,109,142,165,183],
+  [36,37,31,26,22,21,21,22,25,29,35,44,53,61,71,85,112,138,160,178],
+  [24,19,16,15,16,18,21,24,27,30,36,43,53,62,72,87,120,141,157,178],
+  [15,12,8,10,13,16,20,24,28,32,38,45,55,64,73,86,125,151,171,197],
+  [5,6,7,9,11,15,19,24,28,34,40,48,56,65,74,87,123,149,183,213],
+  [4,5,6,9,14,19,23,27,30,35,41,49,56,66,77,86,122,154,180,191],
+  [3,5,5,10,12,24,26,28,34,39,45,50,57,66,78,89,122,141,152,164],
+  [0,4,5,7,12,16,25,28,37,43,47,54,61,69,78,91,117,134,151,173],
+  [-1,2,6,8,11,14,24,27,34,41,49,59,67,76,85,100,128,153,175,196],
+  [-1,1,4,8,12,14,22,26,31,39,50,63,71,80,91,106,134,170,194,212],
+  [-1,3,6,11,15,14,23,27,30,39,50,62,71,81,90,109,135,172,205,231],
+  [4,10,17,22,20,21,26,30,32,40,50,61,69,81,88,115,141,171,207,238],
+  [7,17,37,24,34,46,37,32,35,42,52,63,72,83,96,120,152,180,208,235],
+  [9,29,35,25,39,57,58,41,42,48,59,70,90,98,110,128,159,184,208,234],
+  [7,17,26,25,45,61,73,76,72,79,75,92,114,118,115,136,164,185,211,245],
+  [7,15,20,24,38,57,77,82,69,74,83,96,113,123,122,140,163,183,217,247],
+  [9,15,17,24,30,45,58,56,59,65,73,86,99,107,117,139,160,185,229,257]
+]
+
 const ardennesSlopes=[
   [-13,11,57,75,72,60,44,57,83,58],
   [30,55,99,106,100,76,59,72,83,82],
@@ -2082,6 +2107,25 @@ const algarveSlopes=[
   [7,6,-8,9,5,6,-3,25,3,-41],
   [-4,12,-20,2,3,17,11,-15,-9,-44],
   [7,-15,-21,-10,-9,11,0,-16,-11,-46]
+]
+
+const algarveRavines=[
+  [-1,4,8,9,14,23,28,26,24,28,42,45,25,12,10,5,14],
+  [1,1,3,8,11,18,23,16,17,28,37,48,37,21,4,-1,7],
+  [-3,-1,0,1,4,16,17,16,24,32,43,36,41,35,13,-3,7],
+  [-4,-1,0,2,3,13,18,18,32,29,36,24,25,34,15,-7,4],
+  [-4,2,7,11,14,17,19,21,19,12,24,20,10,18,18,-9,-2],
+  [0,2,9,14,16,21,26,21,10,2,12,20,2,2,11,-7,-14],
+  [1,1,10,15,19,23,23,11,0,-7,2,10,8,-9,-3,-10,-16],
+  [2,1,9,15,16,19,14,1,1,-10,-12,-7,-2,-11,-3,-12,-19],
+  [2,1,11,14,11,15,19,12,19,2,-10,-19,-15,-15,-10,-15,-23],
+  [1,2,7,9,12,16,23,24,12,5,-1,-14,-21,-23,-20,-15,-25],
+  [2,1,5,5,16,17,26,26,23,20,8,-5,-11,-22,-26,-22,-27],
+  [2,2,2,3,5,15,22,27,37,32,20,14,5,-1,-14,-25,-30],
+  [0,2,3,7,8,13,21,24,32,36,36,35,24,25,13,-3,-24],
+  [-2,0,7,11,14,18,17,26,24,30,32,26,36,38,16,-5,-15],
+  [-4,2,13,17,19,15,16,17,20,28,22,18,37,46,38,24,11],
+  [-5,0,16,19,13,11,14,10,17,23,12,11,28,37,32,24,24]
 ]
 
 const mugelloSlopes=[
@@ -2187,6 +2231,54 @@ const corkscrewSlopes=[
   [23,28,32,36,41,45,49,54,55,55,54,49,45,40,36,31,27,23,23,25,24,24,25,27,30,29,25,22,22,23],
   [21,28,33,38,43,48,53,56,56,56,55,53,48,43,38,32,27,21,21,25,26,27,28,30,31,30,28,24,25,25]
 ]
+const zandvoortDunes=[
+  [17,8,4,7,5,3,4,13,5,4,8,5,3,3,5,4,2,3,4,13,4],
+  [17,9,6,9,4,3,4,10,4,4,9,3,3,4,8,5,2,4,5,10,5],
+  [17,10,10,11,4,3,3,5,3,4,9,3,4,3,13,8,4,6,6,12,4],
+  [16,8,9,9,4,5,10,3,3,4,6,3,2,2,9,4,4,4,6,8,6],
+  [17,10,10,9,3,4,5,4,4,5,7,4,5,3,6,3,3,3,10,8,6],
+  [16,10,9,13,9,7,10,6,3,4,7,6,9,6,3,3,3,7,8,8,4],
+  [15,9,11,8,6,6,7,7,3,2,2,3,7,7,6,4,4,4,6,6,4],
+  [18,8,9,7,5,4,6,5,3,3,2,7,10,7,6,9,6,4,11,3,4],
+  [18,10,8,7,6,4,7,6,5,6,5,6,5,4,5,8,4,6,12,5,2],
+  [18,13,10,7,6,4,5,8,5,4,4,5,4,5,8,6,4,6,12,7,4],
+  [18,14,11,5,4,5,7,8,7,5,3,5,4,4,7,8,4,3,8,8,4],
+  [17,15,9,5,5,4,3,5,7,7,6,4,4,3,7,5,4,3,9,5,3],
+  [15,14,10,5,5,4,3,4,6,2,7,2,4,6,8,4,3,5,7,3,2],
+  [16,16,11,5,5,3,3,5,2,2,4,2,3,4,4,4,4,5,3,3,3],
+  [16,14,10,5,6,3,3,3,3,4,2,3,4,4,4,6,5,5,3,3,4],
+  [15,14,12,5,7,6,6,4,6,3,4,5,4,4,6,7,4,4,4,5,5],
+  [15,12,11,4,7,5,4,5,8,4,4,5,2,2,5,7,4,4,5,8,5],
+  [14,12,11,10,7,8,8,9,12,4,4,4,2,3,8,11,6,7,6,8,8],
+  [13,15,10,8,7,4,5,6,11,5,5,3,2,6,9,10,6,6,6,6,8],
+  [12,12,10,8,7,4,3,5,7,5,6,6,9,18,7,8,6,6,6,6,6],
+  [11,13,10,7,3,5,4,5,6,9,6,8,11,7,8,7,6,6,8,5,6],
+  [11,12,10,5,2,4,4,5,4,6,6,10,6,6,6,7,8,9,5,6,5],
+  [10,12,11,5,4,5,4,6,4,6,8,6,6,6,9,9,7,6,6,6,5]
+]
+
+const suzukaWest=[
+  [4,8,6,2,1,4,12,-5,-5,-5,-8,-14,-13,-13,-14,-13,-11],
+  [5,9,7,5,4,6,13,3,-3,-2,-2,-9,-9,-11,-12,-11,-11],
+  [6,10,7,7,9,14,9,4,-1,1,-3,-1,-6,-9,-5,-9,-10],
+  [10,16,10,12,16,13,9,11,0,1,8,5,-3,3,-3,-7,-8],
+  [18,20,16,16,19,16,13,14,14,13,12,9,2,-6,-6,-2,7],
+  [21,23,27,26,22,20,19,19,19,17,12,10,-5,5,6,9,8],
+  [23,21,22,27,26,27,28,29,26,19,13,6,7,6,6,8,7],
+  [23,24,29,32,31,30,29,31,31,18,11,7,6,7,8,8,2],
+  [28,29,26,26,31,30,31,33,29,13,7,15,17,17,9,9,-4],
+  [27,29,29,26,30,31,33,31,21,18,20,24,22,23,8,6,-5],
+  [30,35,34,33,31,31,32,25,23,28,27,25,20,14,10,14,-4],
+  [28,33,35,32,32,32,31,33,33,29,27,27,24,17,25,4,2],
+  [28,32,29,29,29,31,27,30,29,27,29,30,31,17,11,6,24],
+  [30,30,27,27,24,24,23,21,23,31,35,34,30,23,17,7,20],
+  [27,24,23,22,23,23,20,19,33,40,36,32,28,24,15,7,19],
+  [24,23,17,15,14,15,18,28,38,37,35,33,25,24,20,21,19],
+  [12,15,11,10,11,14,17,23,33,36,37,35,26,24,23,27,34],
+  [8,8,8,11,21,22,22,22,25,34,39,33,27,27,26,37,34],
+  [8,8,8,9,15,25,24,24,22,23,26,22,25,38,37,35,36]
+]
+
 const valleySurveys={
   US9:{pitch:100,originX:17,originZ:13,rows:[
     [-79,-83,-75,-97,-91,-99,-94,-74,-65,-78,-75,-85,-69,-54,-69,-91,-83,-78,-75,-62,-76,-76,-59,-37,-18,-4,-1],
@@ -2483,6 +2575,21 @@ const valleySurveys={
 }
 
 const forestSurveys={
+  NL:{pitch:80,originX:4,originZ:11,rows:[
+    '030124811041000000000','030024711000000001220','000001073220000001000','000052033100000002001',
+    '000054007200100000000','010041001662542340100','010000004311459810100','000000501024000640100',
+    '000000013000000100000','001010000000000542000','000000000000052997000','022000000171040799200',
+    '002000000032233326100','013000001311000122104','011000004102000012535','000001206531000300341',
+    '000002205312002113324','000000013005014745235','000000014141288910022','000000022023896430101',
+    '000100012657862002604','011000002647700002334','002210182214401102100'
+  ],grass:[
+    '469874188957877978999','569965288999979987779','489988926779879998999','599947956898689997998',
+    '699934982799689999999','489948997337447659899','489522895367530189899','799412498634872258889',
+    '585224976977775598998','573212899957867347999','551203653735847002999','531105257602946200799',
+    '330210126662745613778','420330364280799854785','464360073711986942263','402284470114876697548',
+    '303247541423995886434','344025576854765251020','344012345754201030002','301021114013000000000',
+    '201263200002110000001','301122200000100000000','413101001010000000000'
+  ]},
   US9:{pitch:70,originX:20,originZ:14,rows:[
     '434807989982002950000000057046','566969496110059800000000282012','124982668560039920000000510026','489750588585168800000000371222',
     '889144696386288100000000130012','338054053486046300000000003000','739476310410031300000000011100','103256202210000100000000005110',
@@ -2548,6 +2655,24 @@ const forestSurveys={
     '878202300765366965897','362552255789635489794','770792433598303699884','310881573656310697658',
     '104662264146430397999','100001884601183577799','005864277641068599899','003566122444364149899',
     '000002102014312138599','000012443000003412868','000000241001689523419'
+  ],grass:[
+    '000000000000200000117','000312100000100010002','000020102114010231012','011121002101010000000',
+    '121500000001010000011','021401400000120000002','034530340001000000430','105430160000062002111',
+    '233200000000021110001','120000000000001010001','000000010000000100011','000000000000000110000',
+    '000000000003524110000','200000001102142401000','200100001012421002200','000010000144101111100',
+    '000032004424003620000','023100283202001100100','412100020000030000000','401000002333210100000',
+    '000001015223400001000','001030011000120000000','000000000001331000000','200000000013230100000',
+    '310000001322300100000','000200004057712100000','000000000143110100000','000000000010002200000',
+    '001100001252133760000','001000002563243211000','000010000222000020110'
+  ],crops:[
+    '677830199503248989862','813202465102006935882','977106620000016400100','830027701100019800000',
+    '543187000000039500002','024341100000049400001','230001000000019730038','500000000000007972247',
+    '201000000000007738611','000000000000002959800','000000000000178489801','000000000000399716920',
+    '000000000001132878930','000000001002000384830','000000000001116621620','000000000000041200430',
+    '000000000000000000000','000000000000000011000','000000000000000033000','000000000000000042000',
+    '000000221010210032002','000000132010220000004','000000000000320000015','100000111000200000241',
+    '100004732000200000000','617102112210000001200','564000001112110000100','585000137544312160000',
+    '188200020011111002400','025373010101221067222','000010000003110012120'
   ]},
   IT2:{pitch:100,originX:14,originZ:17,rows:[
     '698601200000632244560','695776733001221233240','644577523411171442343','866597555711042253433',
@@ -2676,6 +2801,20 @@ const forestSurveys={
     '0000110100110001299999','0000000000000000699999','0000000000000020599999','0000300015410002699999',
     '0048920177950039999999','0119970076986799999999','1108980051891122789999','4237994107600000699987',
     '7559999999620000799999','0314799999950000799999','0000022346894000148999','1001000000021000000999'
+  ],grass:[
+    '1003237983134451253000','2023368584699964971000','2002426683776659993000','1100157877867752670000',
+    '1110164154589489850000','4211540498762610210000','5322503762010104300000','2262655200200032600000',
+    '6884263720001423700000','0233384300255587400000','1011572255322887401002','1131671254674978400000',
+    '7176240001437887700000','2166310011328677200000','3245120014237769400000','3756200460244997300000',
+    '5821002621011960000000','4780003611002200000000','3790001507104677210000','1352000101391778300012',
+    '0010000000362999200000','7684100000045998100000','9968951223106997751000','6377830433447998999000'
+  ],crops:[
+    '4996762000000000000000','4976631015100000000000','5997560016220000000000','5899540000001200000000',
+    '6886321000010000000000','4660330000000000000000','4675494000000000000000','7736344000000000000000',
+    '3115720000000000000000','9766600000000000000000','8987400001100100000000','8858200100000000000000',
+    '2412000000120000000000','7733630100001000000000','6300400000012000000000','5121000010010000000000',
+    '4000000100000000000000','2000001000000000000000','2000000000004200000000','0000000000008201000000',
+    '0000000000007000000000','1000000000004001000000','0031036530000001000000','2611169566431001000000'
   ]},
   BE:{pitch:125,originX:12,originZ:5,rows:[
     '99999101067579867999789','99995000099379637999989','98410000029766859999898','72000013786417999999999',
@@ -2753,7 +2892,7 @@ const forestSurveys={
   ]}
 }
 
-function landUse(track,category){
+export function landUse(track,category){
   const survey=forestSurveys[track.id]
   if(!survey?.[category])return
   const {pitch,originX,originZ}=survey,rows=survey[category].map(row=>Float32Array.from(row,value=>Number(value)/9))
@@ -3092,7 +3231,7 @@ function hills(scene,path,settings,noise,group){
   const vertices=ponds?.total??total
   const shoreline=harborSite?.waterHeight??box.min.y-2.9,positions=new Float32Array(vertices*3),colors=new Float32Array(vertices*3)
   const waterline=new Float32Array(vertices)
-  const borders=settings.quality>.8&&(track.id==='GB'||track.id==='FR3'||track.id==='IT3'||track.id==='US5')?[]:null
+  const borders=settings.quality>.8&&(track.id==='GB'||track.id==='FR3'||track.id==='IT3'||track.id==='US5'||track.id==='AT')?[]:null
   const farmland=cropland(track,noise,borders),crop=farmland?new Float32Array(3*vertices):null
   const altitude=new Float32Array(total),color=new T.Color(),mask=new Float32Array(total)
   const mist=settings.wet&&settings.quality>.8&&(forest||upland||valleySurvey)?new Float32Array(vertices):null
@@ -3116,10 +3255,10 @@ function hills(scene,path,settings,noise,group){
     const across=T.MathUtils.clamp((east-left)/spacing,0,width-1),down=T.MathUtils.clamp((south-top)/spacing,0,height-1)
     return gridSample(samples,across,down,width,height)
   }
-  function groundMinimum(east,south,across,along,rise=0){
+  function groundMinimum(east,south,across,along,rise=0,shore=false){
     let low=Infinity
     function sample(fraction){
-      const ground=groundAt(east+across*fraction,south+along*fraction)
+      const ground=shore?.39-groundAt(east+across*fraction,south+along*fraction,waterline):groundAt(east+across*fraction,south+along*fraction)
       low=Math.min(low,ground-rise*fraction)
     }
     function crossings(start,delta,pitch){
@@ -3136,6 +3275,18 @@ function hills(scene,path,settings,noise,group){
     crossings(south-top,along,pitch)
     crossings(east-left+south-top,across+along,pitch)
     return low
+  }
+  function drySpan(east,south,span,rotation){
+    const across=Math.cos(rotation)*.5,along=-Math.sin(rotation)*.5
+    const clear=length=>groundMinimum(east-across*length,south-along*length,2*across*length,2*along*length,0,true)>=0
+    if(clear(span))return span
+    let dry=0,wet=span
+    for(let sample=0;sample<7;sample++){
+      const width=(dry+wet)*.5
+      if(clear(width))dry=width
+      else wet=width
+    }
+    return dry
   }
   function settleRoots(matrix){
     const axes=matrix.elements
@@ -3235,8 +3386,22 @@ function hills(scene,path,settings,noise,group){
       const corkscrew=monterey?smooth(0,81,Math.min(east+840,-260-east,south+120,460-south)):0
       const boot=track.id==='US5'?smooth(0,55,Math.min(east+50,550-east,south-650,1550-south)):0
       const esses=track.id==='US5'?smooth(0,38,Math.min(east-300,560-east,south+500,-220-south)):0
+      const spielberg=track.id==='AT'?smooth(0,132,Math.min(east-120,1260-east,south+720,420-south)):0
+      const ravine=algarve?smooth(0,145,Math.min(east,1280-east,600-Math.abs(south))):0
+      const suzuka=track.id==='JP'?smooth(0,150,Math.min(east+160,1120-east,south-120,1560-south)):0
       let target=ground+texture
-      if(corkscrew){
+      if(suzuka){
+        const level=meadowHeight(suzukaWest,east/80+2,(south-120)/80)
+        target=T.MathUtils.lerp(target,level-5.4*mappedForest(east,south,0)+(detail-.5)*1.4,suzuka)
+      }else if(spielberg){
+        const level=meadowHeight(spielbergHillside,east/60-2,south/60+12)
+        const cover=mappedForest(east,south,0)
+        target=T.MathUtils.lerp(target,level-cover*9+(detail-.5)*1.1,spielberg)
+      }else if(ravine){
+        const level=meadowHeight(algarveRavines,east/80,(south+600)/80)
+        const scrub=mappedShrubs(east,south,0),cover=mappedForest(east,south,0)
+        target=T.MathUtils.lerp(target,level-cover*4.1-scrub*1.2+(detail-.5)*1.3,ravine)
+      }else if(corkscrew){
         const level=meadowHeight(corkscrewSlopes,east/20+42,south/20+6)
         target=T.MathUtils.lerp(target,level+(detail-.5)*.78,corkscrew)
       }else if(boot){
@@ -3246,7 +3411,7 @@ function hills(scene,path,settings,noise,group){
         const level=meadowHeight(essesSlopes,east/20-15,south/20+25)
         target=T.MathUtils.lerp(target,level+(detail-.5)*.46,esses)
       }
-      const blendWidth=T.MathUtils.clamp(Math.abs(target-shoulder)*2.6,77-42*Math.max(corkscrew,boot,esses),210)
+      const blendWidth=T.MathUtils.clamp(Math.abs(target-shoulder)*2.6,77-42*Math.max(corkscrew,boot,esses,spielberg*.67,ravine*.59,suzuka*.59),210)
       elevation=T.MathUtils.lerp(shoulder,target,smooth(44,44+blendWidth,distance))
     }
     const foothill=castle&&Math.abs(east-castle.east)<300&&Math.abs(south-castle.south)<300?castle.radius(east,south):Infinity
@@ -3301,6 +3466,11 @@ function hills(scene,path,settings,noise,group){
     if(track.id==='NL'){
       const inland=east-harborSite.edge(south)
       const sand=shoreline+inland*.041+(rough-.5)*.56
+      const survey=smooth(0,122,Math.min(1280-east,880-Math.abs(south)))*smooth(61,122,inland)
+      const dune=meadowHeight(zandvoortDunes,east/80+4,south/80+11)-5
+      const shoulder=point.y-Math.abs(point.bank)*(track.width+5.52)-3.53
+      const target=dune+(ridge-.5)*5.4-2.3*mappedForest(east,south,0)
+      elevation=T.MathUtils.lerp(elevation,T.MathUtils.lerp(shoulder,target,smooth(44,113,distance)),survey)
       heightLimit=Math.min(heightLimit,T.MathUtils.lerp(sand,elevation,smooth(74,154,inland)))
     }
     if(baku&&south>36&&south<2064){
@@ -3417,7 +3587,9 @@ function hills(scene,path,settings,noise,group){
     }
     if(track.id==='NL'){
       const inland=east-harborSite.edge(south)
-      color.lerp(beachGrass,smooth(0.36,0.66,mask[site])*0.87*smooth(58,117,inland))
+      const grass=mappedGrass(east,south,mask[site])
+      const cover=Math.max(mask[site],grass*(.57+.36*variation))
+      color.lerp(beachGrass,smooth(.22,.72,cover)*.87*smooth(58,117,inland))
       color.multiplyScalar(.69+.31*smooth(2,29,inland+variation*4))
     }
     if(algarve||monterey){
@@ -3456,7 +3628,7 @@ function hills(scene,path,settings,noise,group){
       }
     }
     const infield=track.id==='GB'&&silverstoneDistance(east,south)<17
-    const cultivated=!infield&&farmland?.(east,south,distance,slope,color,crop,site,!mappedForest||mask[site]<.39)
+    const cultivated=!infield&&farmland?.(east,south,distance,slope,color,crop,site,(!mappedForest||mask[site]<.39)&&(track.id!=='JP'||waterline[site]<.03))
     if(shade&&distance>44&&distance<reach-50){
       const fade=smooth(44,74,distance)*(1-smooth(reach-181,reach-50,distance))
       color.multiplyScalar(1-(1-shade(site))*fade)
@@ -3678,7 +3850,7 @@ function hills(scene,path,settings,noise,group){
   const clearance=(east,south)=>groundAt(east,south,distances)
   if(monterey)harborSite.site.onRoad=(east,south)=>speedwayDistance(east,south,true)<5.5
   if(estate)oilPalms(estate,groundAt,clearance,shadeGrove,group,settings,harborSite.bank,scene)
-  return {...resources,groves,plots,forest,berths,marina:harborSite?.marina,docks:harborSite?.docks,lakeside:!!surface,shoreline,groundAt,groundMinimum,settleRoots,waterAt,clearance,coastMask,footing,shadeGrove,site:harborSite?.site,group,castle,camps}
+  return {...resources,groves,plots,forest,berths,marina:harborSite?.marina,docks:harborSite?.docks,lakeside:!!surface,shoreline,groundAt,groundMinimum,drySpan,settleRoots,waterAt,clearance,coastMask,footing,shadeGrove,site:harborSite?.site,group,castle,camps}
 }
 
 function stoneFields(stones,groundAt,group,gravel){
@@ -3970,6 +4142,21 @@ function streamBed(scene,land,settings){
   if(stones.length||riverGravel.length){
     rocks=new T.InstancedMesh(new T.DodecahedronGeometry(),new T.MeshStandardMaterial({roughness:.67}),stones.length+riverGravel.length)
     rocks.name=rouge?'eau-rouge-rocks':'lambro-rocks'
+    const fall=(level(start)-level(end))/(end-start)
+    const heightPlane=new T.Vector4(across*fall,1,along*fall,-level(0)-fall*(across*apex.x+along*apex.z))
+    rocks.material.customProgramCacheKey=()=>`creek-stones-${settings.wet}`
+    rocks.material.onBeforeCompile=shader=>{
+      shader.uniforms.creekLevel={value:heightPlane}
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
+        uniform vec4 creekLevel;
+        varying float stoneHeight;`).replace('#include <project_vertex>',`#include <project_vertex>
+        stoneHeight=dot(creekLevel,instanceMatrix*vec4(transformed,1.));`)
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+        varying float stoneHeight;`).replace('#include <color_fragment>',`#include <color_fragment>
+        float tideWet=1.-smoothstep(.025,${settings.wet?'.34':'.165'}+fwidth(stoneHeight),stoneHeight);
+        diffuseColor.rgb*=mix(vec3(1.),vec3(.54,.61,.57),tideWet);`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+        roughnessFactor=mix(roughnessFactor,.23,tideWet);`)
+    }
     stones.concat(riverGravel).forEach(([transform,tint],index)=>{rocks.setMatrixAt(index,transform);rocks.setColorAt(index,tint)})
     land.group(apex.x,apex.z).add(rocks)
   }
@@ -3984,6 +4171,17 @@ function streamBed(scene,land,settings){
     if(batch===banks){
       mesh.computeBoundingBox()
       land.group.include(apex.x,apex.z,mesh.boundingBox)
+      if(settings.quality>.8){
+        const shoreWet=new Int16Array(batch.uv.length)
+        for(let index=0;index<shoreWet.length;index+=2){
+          const height=batch.points[index*1.5+1]-level(batch.uv[index+1]*11)
+          const margin=1-smooth(1.7,8,Math.abs(batch.uv[index]*11)-width(batch.uv[index+1]*11))
+          shoreWet[index]=Math.round(32767*margin)
+          shoreWet[index+1]=T.MathUtils.clamp(Math.round(height*512),-32767,32767)
+        }
+        mesh.setAttribute('shoreWet',new T.BufferAttribute(shoreWet,2,true))
+        shorelineSediment(material,settings.wet,settings.reflections!==false)
+      }
     }
     if(batch===water){
       mesh.setAttribute('surf',new T.Float32BufferAttribute(shoals,1))
@@ -4148,7 +4346,11 @@ function cuttings(path,land,settings){
     const lip=high-.14,ditch=Math.min(high-.39,T.MathUtils.lerp(high,low,.29))
     const rise=T.MathUtils.lerp(high,low,.53)-.14
     const shape=[[0,high],[.72,lip],[width,ditch],[3.94,rise],[9,low-.42]]
-    return {east,south,across,along,shape,station}
+    return {east,south,across,along,shape,station,toeEast,toeSouth}
+  }
+  function lowerToe(sample,gap){
+    sample.shape[4][1]-=gap
+    if(sample.section)sample.section.positions[(sample.start+4)*3+1]=sample.shape[4][1]
   }
   function append(section,sample,side,station){
     const {positions,colors,uv}=section,start=positions.length/3
@@ -4165,6 +4367,10 @@ function cuttings(path,land,settings){
     return start
   }
   function connect(from,to,side,station){
+    const foot=from.shape[4][1]
+    const low=land.groundMinimum(from.toeEast,from.toeSouth,to.toeEast-from.toeEast,to.toeSouth-from.toeSouth,to.shape[4][1]-foot)
+    const gap=foot-low+.08
+    if(gap>0){lowerToe(from,gap);lowerToe(to,gap)}
     const region=land.group(from.east,from.south)
     if(!sections.has(region))sections.set(region,{positions:[],colors:[],indices:[],uv:[]})
     const section=sections.get(region),{indices}=section
@@ -5576,12 +5782,19 @@ function canopyMap(pines){
   })
   canopyMaps.set(pines,map);return map
 }
+function vegetationWind(vector,strength){
+  return vector.set(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(strength)
+}
+
 function crownBreeze(scene,material,settings,mixed){
   const update=scene.userData.update,time={value:0}
-  const breeze={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(settings.wet?.036:.019)}
+  const strength=settings.wet?.036:.019,breeze={value:vegetationWind(new T.Vector2(),strength)}
   const moving=settings.quality>.8
   const sun=(scene.userData.sunOffset?.clone()??new T.Vector3(75,51,-31)).normalize()
-  if(moving)scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
+  if(moving)scene.userData.update=sim=>{
+    update?.(sim);time.value=sim.clock??0
+    vegetationWind(breeze.value,strength)
+  }
   material.customProgramCacheKey=()=>`grove-wind-${moving}-${mixed}`
   material.onBeforeCompile=shader=>{
     if(mixed){
@@ -5612,7 +5825,7 @@ function crownBreeze(scene,material,settings,mixed){
       varying vec2 canopyLight;
       uniform vec2 crownBreeze;`).replace('#include <project_vertex>',`
       vec4 grovePoint=instanceMatrix*vec4(transformed,1.);
-      float delay=dot(instanceMatrix[3].xz,normalize(crownBreeze))*.087;
+      float delay=dot(instanceMatrix[3].xz,crownBreeze/max(.0001,length(crownBreeze)))*.087;
       float swell=.53+.39*sin(crownTime*.83-delay)+.17*sin(crownTime*1.43-delay*1.66);
       float flutter=sin(dot(grovePoint.xz,vec2(.76,.32))-crownTime*3.25);
       grovePoint.xz+=crownBreeze*instanceMatrix[1].y*uv.y*uv.y*(swell+.11*flutter);
@@ -5640,29 +5853,36 @@ function crownBreeze(scene,material,settings,mixed){
 }
 
 let brambleLeaves
-function watkinsUnderstory(scene,land,settings,noise){
-  const canopy=landUse({id:'US5'},'rows'),sections=new Map(),frame=new T.Object3D()
-  const random=generator(417280),moss=new T.Color(0x788750),fern=new T.Color(0xb5cb8d),tone=new T.Color()
-  for(const [west,north,limit,bottom,step] of [[-28,692,538,1521,4.1],[309,-476,533,-238,3.4]]){
+function forestUnderstory(scene,land,settings,noise,track){
+  const alpine=track.id==='AT',watkins=track.id==='US5',dry=track.id==='PT'
+  const suzuka=track.id==='JP',grass=alpine||suzuka?landUse(track,'grass'):null,shrubs=dry?landUse(track,'shrubs'):null
+  const canopy=landUse(track,'rows'),sections=new Map(),frame=new T.Object3D()
+  const random=generator(alpine?495328:dry?148726:417280),tone=new T.Color()
+  const moss=new T.Color(alpine?0x657b45:dry?0x9a894e:0x788750),fern=new T.Color(alpine?0xbccf86:dry?0xccc38c:0xb5cb8d)
+  const patches=alpine?[[120,-720,1260,420,5.1]]:dry?[[0,-600,1280,600,4.5]]:suzuka?[[-160,120,1120,1560,6.7]]:[[-28,692,538,1521,4.1],[309,-476,533,-238,3.4]]
+  for(const [west,north,limit,bottom,step] of patches){
     for(let south=north;south<bottom;south+=step)for(let east=west;east<limit;east+=step){
       const across=east+random()*step,along=south+random()*step,distance=land.clearance(across,along)
       if(distance<55**2||distance>133**2||land.waterAt(across,along)>.03)continue
       const cover=canopy(across,along,0),cluster=noise(across,along,21)*.71+noise(across,along,6)*.29
-      const edge=smooth(.05,.57,cover)*(1-.69*smooth(.68,1,cover))
+      if(grass&&(cover<.12||grass(across,along,0)<.07))continue
+      const scrub=shrubs?.(across,along,0)??0
+      if(dry&&scrub<.11)continue
+      const edge=dry?smooth(.07,.53,scrub):smooth(.05,.57,cover)*(1-.69*smooth(.68,1,cover))
       const level=land.groundAt(across,along)
       const uphill=land.groundAt(across,along+4)-land.groundAt(across,along-4)
       const incline=land.groundAt(across+4,along)-land.groundAt(across-4,along)
       const slope=Math.hypot(uphill,incline)/8,bank=smooth(.11,.28,slope)*(1-smooth(.39,.68,slope))
-      if(random()>smooth(.24,.77,cluster)*(.73*edge+.44*bank)||laneDistance(across,along,watkinsSegments)<8.1)continue
+      if(random()>smooth(.24,.77,cluster)*(.73*edge+.44*bank)||watkins&&laneDistance(across,along,watkinsSegments)<8.1)continue
       const heading=Math.atan2(incline,uphill)+random()*.9-.45,shade=1-.29*cover
-      const height=.68+.67*random()+edge*.83+cluster*.32
+      const height=(.68+.67*random()+edge*.83+cluster*.32)*(dry?.62:1)
       tone.copy(moss).lerp(fern,cluster).multiplyScalar(shade*(settings.wet?.72:.97)*(.83+.28*random()))
-      const mown=toeMeadow(across,along)<3
+      const mown=watkins&&toeMeadow(across,along)<3
       const region=land.group(across,along)
       if(!mown&&!sections.has(region))sections.set(region,new TerrainBatch())
       for(let panel=0;panel<3;panel++){
         const rotation=heading+panel*1.047,span=height*(1.53+.61*random())
-        if(mown)continue
+        if(mown||suzuka&&land.drySpan(across,along,span,rotation)<span)continue
         const deltaEast=Math.cos(rotation)*span*.5,deltaSouth=-Math.sin(rotation)*span*.5
         const left=land.groundAt(across-deltaEast,along-deltaSouth),right=land.groundAt(across+deltaEast,along+deltaSouth)
         frame.rotation.set(0,rotation,0);frame.scale.set(span,height,1)
@@ -5691,26 +5911,30 @@ function watkinsUnderstory(scene,land,settings,noise){
       }
     }
   })
-  hillsideFoliage(scene,land,settings,sections,brambleLeaves,.57)
+  hillsideFoliage(scene,land,settings,sections,brambleLeaves,dry?.33:.57,watkins?0:settings.wet?206:293)
 }
 
 let wildOats
-function corkscrewGrass(scene,land,settings,noise){
-  const random=generator(419615),sections=new Map(),frame=new T.Object3D()
-  const scrub=landUse({id:'US9'},'shrubs')
-  const golden=new T.Color(0xe4c17b),sage=new T.Color(0x82915a),tone=new T.Color()
-  for(let south=90;south<386;south+=3.1)for(let east=-793;east< -472;east+=3.1){
-    const across=east+(random()-.5)*3.1,along=south+(random()-.5)*3.1
+function meadowGrass(scene,land,settings,noise,track){
+  const alpine=track.id==='AT',coastal=track.id==='NL',suzuka=track.id==='JP',pasture=alpine||coastal||suzuka
+  const random=generator(alpine?810497:coastal?542876:419615),sections=new Map(),frame=new T.Object3D()
+  const cover=landUse(track,pasture?'grass':'shrubs')
+  const golden=new T.Color(alpine||suzuka?0xd7ca72:coastal?0xd7bd79:0xe4c17b),sage=new T.Color(alpine||suzuka?0x88b653:coastal?0xa1ae6a:0x82915a),tone=new T.Color()
+  const [west,north,limit,bottom,step]=alpine?[120,-720,1260,420,5.3]:coastal?[-320,-880,1280,880,5.6]:suzuka?[-160,120,1120,1560,5.7]:[-793,90,-472,386,3.1]
+  for(let south=north;south<bottom;south+=step)for(let east=west;east<limit;east+=step){
+    const across=east+(random()-.5)*step,along=south+(random()-.5)*step
     const offset=land.clearance(across,along)
-    if(offset<54**2||offset>148**2||speedwayDistance(across,along,true)<3)continue
+    if(offset<54**2||offset>148**2||!pasture&&speedwayDistance(across,along,true)<3)continue
+    if((coastal||suzuka)&&land.waterAt(across,along)>.01)continue
+    const density=cover(across,along,0)
+    if(pasture&&density<(suzuka?.24:.46))continue
     const cluster=noise(across,along,16)*.65+noise(across,along,4)*.35
     if(cluster<.32||random()>smooth(.29,.8,cluster)*.8)continue
-    const density=scrub(across,along,0)
     const shade=smooth(.41,.89,cluster+density*.42)*(.35+.63*random())
     const region=land.group(across,along)
     if(!sections.has(region))sections.set(region,new TerrainBatch())
     const batch=sections.get(region),heading=random()*Math.PI
-    const height=.42+cluster*.77+shade*.51
+    const height=pasture?.27+cluster*.48+shade*.21:.42+cluster*.77+shade*.51
     tone.copy(golden).lerp(sage,shade).multiplyScalar((settings.wet?.63:.91)*(.81+.39*random()))
     for(let panel=0;panel<2;panel++){
       const angle=heading+panel*1.53,span=1.7+random()*1.9
@@ -5740,30 +5964,55 @@ function corkscrewGrass(scene,land,settings,noise){
       context.beginPath();context.ellipse(lean,top,1.9,8,-Math.atan2(bend*.79,-29),0,tau);context.fill()
     }
   })
-  hillsideFoliage(scene,land,settings,sections,wildOats,1)
+  hillsideFoliage(scene,land,settings,sections,wildOats,alpine?.63:1,pasture?(settings.wet?147:203):0)
 }
 
-function hillsideFoliage(scene,land,settings,sections,map,flex){
+function hillsideFoliage(scene,land,settings,sections,map,flex,reach){
   const blade=land.leafShape??=new T.PlaneGeometry(1,1,2,2)
   const straw=new T.MeshBasicMaterial({map,alphaTest:.39,side:T.DoubleSide})
   const time={value:0},update=scene.userData.update
-  scene.userData.update=sim=>{update?.(sim);time.value=sim.clock??0}
-  straw.customProgramCacheKey=()=>'corkscrew-grass'
+  const strength=flex*(settings.wet?.21:.115),wind=vegetationWind(new T.Vector2(),strength)
+  const patches=[]
+  scene.userData.update=sim=>{
+    update?.(sim);time.value=sim.clock??0
+    vegetationWind(wind,strength)
+    if(reach)for(const {mesh,bounds} of patches){
+      const east=Math.max(0,bounds.min.x-sim.x,sim.x-bounds.max.x)
+      const south=Math.max(0,bounds.min.z-sim.z,sim.z-bounds.max.z)
+      mesh.visible=east*east+south*south<(reach+32)**2
+    }
+  }
+  straw.customProgramCacheKey=()=>`meadow-grass-${reach}`
   straw.onBeforeCompile=shader=>{
     shader.uniforms.oatTime=time
-    shader.uniforms.oatWind={value:new T.Vector2(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(flex*(settings.wet?.21:.115))}
+    shader.uniforms.oatWind={value:wind}
     shader.vertexShader=shader.vertexShader.replace('#include <common>',`#include <common>
       uniform float oatTime;
       uniform vec2 oatWind;`).replace('#include <project_vertex>',`
       vec4 stalk=instanceMatrix*vec4(transformed,1.);
-      float phase=dot(stalk.xz,normalize(oatWind))*.64-oatTime*2.66;
-      stalk.xz+=oatWind*uv.y*uv.y*(.72+.42*sin(phase)+.24*cos(phase*2.71));
+      ${reach?`float oatVisibility=1.-smoothstep(${(reach*.7).toFixed(1)},${reach}.,distance(instanceMatrix[3].xz,cameraPosition.xz));
+      stalk.y-=instanceMatrix[1].y*uv.y*(1.-oatVisibility);`:''}
+      vec2 root=instanceMatrix[3].xz;
+      vec2 direction=oatWind/max(.0001,length(oatWind));
+      float phase=dot(root,direction)*.64-oatTime*2.66;
+      float seed=fract(dot(root,vec2(.1347,.2583)));
+      float gust=.67+.4*sin(phase)+.17*cos(phase*2.71+seed*4.9);
+      float quiver=sin(phase*3.1+seed*12.4+dot(stalk.xz-root,vec2(1.3,.8)));
+      float flexion=uv.y*uv.y*min(1.,instanceMatrix[1].y*1.2)${reach?'*oatVisibility':''};
+      vec2 bend=(oatWind*gust+vec2(-oatWind.y,oatWind.x)*(.15*quiver))*flexion;
+      float stem=max(.001,instanceMatrix[1].y*uv.y);
+      stalk.xz+=bend;
+      stalk.y-=stem-sqrt(max(0.,stem*stem-dot(bend,bend)));
       vec4 mvPosition=modelViewMatrix*stalk;
       gl_Position=projectionMatrix*mvPosition;`)
   }
   for(const [region,batch] of sections){
     const meadow=batch.mesh(blade,straw)
     meadow.name='terrain-understory'
+    if(reach){
+      meadow.computeBoundingBox()
+      patches.push({mesh:meadow,bounds:meadow.boundingBox})
+    }
     region.add(meadow)
   }
 }
@@ -5900,34 +6149,48 @@ function woodland(scene,group,land,settings,track){
   const segments=settings.quality>.8?2:1
   const geometry=!temperate&&segments===2?(land.leafShape??=new T.PlaneGeometry(1,1,2,2)):new T.PlaneGeometry(1,1,temperate?segments*2:segments,segments)
   const material=new T.MeshBasicMaterial({map:canopyMap(pines),alphaTest:0.41,side:T.DoubleSide})
-  const foothills=track.id==='US9'||track.id==='US5'
+  const foothills=foothillSurveys[track.id]
   crownBreeze(scene,material,settings,typeof pines==='number')
   if(foothills&&!settings.wet)foothillHaze(material)
   const picker=generator(16482+track.index*61),slots=Math.min(groves.length,settings.quality>.8?4700:2100)
   const oaks=track.id==='US9'&&settings.quality>.8?coastOaks(scene,settings,group,land):null
   const sections=new Map(),transform=new T.Object3D()
   if(foothills&&!settings.wet&&settings.quality>.8){
-    const mapped=landUse(track,'rows'),random=generator(412635+track.index*87),watkins=track.id==='US5'
-    const [west,north,east,south]=watkins?[-649,-1001,1418,2030]:[-1493,-1186,920,1162]
+    const mapped=landUse(track,'rows'),random=generator(412635+track.index*87)
+    const [west,north,east,south]=foothills.bounds
+    const fieldCover=foothills.restrict?landUse(track,'crops'):null
+    const pasture=foothills.restrict?landUse(track,'grass'):null
     const patch=field(9847+track.index*39)
     for(let row=north;row<south;row+=22)for(let col=west;col<east;col+=22){
       const center=col+random()*22,depth=row+random()*22
       const distance=clearance(center,depth)
       if(distance<375**2||distance>632**2||waterAt(center,depth)>.04)continue
-      const cover=mapped(center,depth,smooth(.31,.75,patch(center,depth,138)))
+      const cover=mapped(center,depth,foothills.restrict?0:smooth(.31,.75,patch(center,depth,138)))
+      if(foothills.restrict&&(cover<.24||fieldCover(center,depth,0)>.24||pasture(center,depth,0)>.57))continue
       if(random()>.87*smooth(.16,.73,cover))continue
-      const span=canopyWidth(center,depth,37+random()*38)
-      if(span<26)continue
-      const heading=random()*Math.PI,across=Math.cos(heading)*span*.5,along=-Math.sin(heading)*span*.5
+      const available=canopyWidth(center,depth,37+random()*38)
+      if(available<26)continue
+      const heading=random()*Math.PI
+      let span=land.drySpan(center,depth,available,heading)
+      if(foothills.restrict){
+        const lateral=Math.cos(heading),forward=-Math.sin(heading)
+        for(const side of [-1,1])for(let length=7;length<span*.5;length+=5){
+          const sampleEast=center+side*lateral*length,sampleSouth=depth+side*forward*length
+          if(mapped(sampleEast,sampleSouth,0)<.12||fieldCover(sampleEast,sampleSouth,0)>.32){span=2*(length-2.5);break}
+        }
+      }
+      const across=Math.cos(heading)*span*.5,along=-Math.sin(heading)*span*.5
       const from=groundAt(center-across,depth-along),to=groundAt(center+across,depth+along)
       const level=groundAt(center,depth),rise=to-from
       if(Math.abs(rise)>span*.44)continue
-      const height=(watkins?16+random()*10:9+random()*6)*(.69+.31*cover)
+      const height=(foothills.base+random()*foothills.growth)*(.69+.31*cover)
+      const tintSeed=random()
+      if(span<10)continue
       transform.scale.set(span,height,1)
       transform.position.set(center,Math.min(level,(from+to)/2)+height*.34,depth)
       transform.rotation.y=heading;transform.updateMatrix();transform.matrix.elements[1]=rise
       land.settleRoots(transform.matrix)
-      const region=group(center,depth),color=tint(...tones,random())
+      const region=group(center,depth),color=tint(...tones,tintSeed)
       if(!sections.has(region))sections.set(region,new TerrainBatch())
       sections.get(region).append(transform.matrix,color)
     }
@@ -5953,17 +6216,13 @@ function woodland(scene,group,land,settings,track){
       oaks.grow(east,level,south,height,width,angle,random)
       continue
     }
-    if(!sections.has(region))sections.set(region,new TerrainBatch())
     for(let panel=0;panel<2;panel++){
       const rotation=angle+panel*(Math.PI/2+(random()-.5)*.83)
       const panelHeight=height*(panel?.74+random()*.29:1)
-      let span=width*(panel?.71+random()*.29:1),across=Math.cos(rotation)*span*.42,along=-Math.sin(rotation)*span*.42
-      if(lakeside){
-        for(let sample=0;sample<4;sample++){
-          if(Math.max(waterAt(east-across,south-along),waterAt(east+across,south+along))<.39)break
-          span*=.78;across*=.78;along*=.78
-        }
-      }
+      const available=width*(panel?.71+random()*.29:1)
+      const span=lakeside?land.drySpan(east,south,available,rotation):available
+      if(span<available*.18)continue
+      const across=Math.cos(rotation)*span*.42,along=-Math.sin(rotation)*span*.42
       const left=groundAt(east-across,south-along),right=groundAt(east+across,south+along)
       const shrink=Math.min(1,panelHeight*0.65/Math.max(0.01,Math.abs(right-left)))
       const center=Math.min(level,(left+right)*0.5)
@@ -5973,6 +6232,7 @@ function woodland(scene,group,land,settings,track){
       transform.rotation.y=rotation;transform.updateMatrix()
       transform.matrix.elements[1]=rise
       land.settleRoots(transform.matrix)
+      if(!sections.has(region))sections.set(region,new TerrainBatch())
       sections.get(region).append(transform.matrix,color)
     }
   }
@@ -6497,6 +6757,39 @@ const watkinsFoothills=[
   [-116,-120,-124,-127,-124,-116,-108,-95,-83,-79,-85,-99,-90,-78,-72,-72,-85,-107,-113,-105,-104,-109,-103,-99,-102,-104,-111,-107,-100,-92,-87,-88,-96,-110,-123,-132,-129,-114,-106,-88,-79,-79,-78,-86,-74,-68,-68,-69,-66,-55,-45,-44,-29,-18,-1,21,30,36,39,40,39,33,29,16,0,-22,-58,-82,-89,-105,-111,-113]
 ]
 
+const suzukaFoothills=[
+  [32,36,34,26,17,9,4,0,0,3,-4,-8,-10,-11,-11,-12,-15,-18,-21,-22,-22,-22,-11,-10,-9,-9,-9,-16,-16,-11,-9,-5,-5,-7,0,10,14,16,20,19,26,27,29,31,26,23,20,19],
+  [21,24,25,27,31,16,15,7,-1,0,14,2,2,-3,-2,-5,-14,-15,-10,-12,-22,-24,-11,-12,-10,-14,-23,-23,-21,-21,-21,-19,-18,-10,2,5,6,11,14,11,13,23,20,16,8,8,14,22],
+  [22,25,24,26,24,13,6,-2,-4,-10,-13,-9,4,5,-6,-12,-17,-15,-19,-24,-25,-26,-25,-26,-27,-29,-28,-25,-26,-25,-20,-8,-6,-2,-6,-1,6,9,9,6,10,13,2,5,7,15,19,23],
+  [13,15,22,22,21,31,18,10,4,2,-5,-14,-19,-17,-19,-21,-21,-25,-28,-28,-27,-27,-27,-28,-28,-29,-29,-30,-19,-26,-18,-12,-12,-4,-9,-4,0,0,4,3,-3,-1,3,6,7,9,11,12],
+  [7,6,11,16,21,38,11,11,0,-7,-8,-7,-19,-19,-23,-22,-26,-26,-26,-27,-27,-29,-28,-29,-29,-29,-30,-30,-25,-24,-22,-18,-15,-9,-10,-10,-5,-7,-7,-5,-3,-1,0,4,8,8,8,9],
+  [-1,6,8,10,14,38,17,18,20,16,3,1,1,-18,-23,-27,-25,-25,-26,-27,-27,-29,-29,-29,-30,-30,-30,-28,-25,-20,-17,-17,-15,-16,-13,-9,-11,-10,-7,-7,-4,-3,-2,1,11,16,8,7]
+]
+
+const spielbergFoothills=[
+  [49,50,65,88,101,135,173,205,233,252,237,205,195,217,212,205,190,152,101,72,55,42,32,28,24,21,17,13,9,4,0,-3,-5,-7,-9,-10,-10,-11,-11,-9,4,31,23,12,15,26,46,51],
+  [50,54,67,76,102,158,196,249,307,337,359,331,287,306,334,273,244,198,170,102,63,53,50,62,62,32,5,-4,-4,-3,-5,-6,-7,-10,-11,-13,-14,-14,-15,-14,-10,5,29,45,43,44,46,47],
+  [19,23,29,35,66,82,101,159,204,285,340,380,411,362,339,278,232,170,134,107,72,78,85,73,61,12,-2,-3,-4,-5,-6,-8,-8,-10,-13,-14,-15,-16,-17,-17,-16,-2,26,34,50,39,39,16],
+  [17,22,24,27,31,35,38,74,136,213,214,289,312,401,357,296,221,172,164,104,94,62,42,24,12,6,1,-1,-3,-4,-5,-7,-9,-10,-12,-14,-16,-17,-18,-19,-18,-13,21,36,47,9,11,13],
+  [22,31,43,85,117,106,68,45,51,110,153,221,287,390,419,312,231,248,231,136,109,105,64,31,15,11,2,1,0,-3,-5,-6,-8,-10,-12,-14,-16,-18,-19,-20,-18,-14,5,33,3,4,8,13],
+  [19,63,163,194,226,195,215,171,70,56,181,313,401,448,497,390,295,371,250,197,199,131,98,34,24,18,5,3,1,-2,-4,-6,-8,-10,-13,-14,-16,-18,-20,-21,-19,-13,-9,-3,0,1,3,7]
+]
+
+const foothillSurveys={
+  JP:{origin:[465,385],pitch:300,source:suzukaFoothills,bounds:[-500,-1000,1500,2000],base:11,growth:9,restrict:true,forest:[
+    '563057756322210100011420264110011354116887343454','414468788503478852102022773011224684303666344266',
+    '011188989969898412622143304521622514211377104222','345159978804443000000000000074514213060520000001',
+    '023639409812410000000100000000301123010000012111','311017509968910000003100000200021100200000000001'
+  ]},
+  AT:{origin:[500,-225],pitch:300,source:spielbergFoothills,bounds:[-600,-1400,1500,900],base:16,growth:11,restrict:true,forest:[
+    '410037999999999999951122111100000000000279866798','000039989999999999971455772100000000000012642000',
+    '349669999989979999883389740000000000000013027444','121102597896899999815344231000000000000001567740',
+    '898999845999979989934994200000000000000000795013','699999997599999879999982100000000000000001354202'
+  ]},
+  US5:{origin:[375,505],pitch:200,source:watkinsFoothills,bounds:[-649,-1001,1418,2030],base:16,growth:10},
+  US9:{origin:ridgeSurveys.US9.origin,pitch:150,source:montereyFoothills,bounds:[-1493,-1186,920,1162],base:9,growth:6}
+}
+
 function foothillShade(positions,index,rows,normal,sun){
   const stride=rows+1,row=index%stride,vertices=positions.length/3
   const center=index*3
@@ -6522,18 +6815,19 @@ function foothillShade(positions,index,rows,normal,sun){
 
 function surveyedHills(scene,land,settings,noise,survey,sun,track){
   const columns=settings.quality>.8?576:288,rows=settings.quality>.8?28:15
-  const watkins=track.id==='US5',source=watkins?watkinsFoothills:montereyFoothills
-  const [centerEast,centerSouth,datum]=watkins?[375,505,480.57]:survey.origin
-  const pitch=watkins?200:150,distance=900+(source.length-1)*pitch
+  const {source,pitch,forest,origin:[centerEast,centerSouth,datum]}=foothillSurveys[track.id]
+  const canopy=forest?.map(row=>Float32Array.from(row,value=>Number(value)/9))
+  const monterey=track.id==='US9',distance=900+(source.length-1)*pitch
   const positions=new Float32Array(columns*(rows+1)*3),colors=new Float32Array(positions.length)
   const indices=new Uint16Array(columns*rows*6),ground=valleySurveys[track.id]
-  const grass=new T.Color(watkins?0x869954:0xb29460),scrub=new T.Color(watkins?0x354f36:0x535f39),color=new T.Color()
+  const grass=new T.Color(monterey?0xb29460:0x869954),scrub=new T.Color(monterey?0x535f39:0x354f36),color=new T.Color()
   const trees=landUse(track,'rows')
   let cursor=0
   for(let column=0;column<columns;column++){
     const phase=column/columns,east=Math.sin(phase*tau),south=Math.cos(phase*tau)
     const radial=source.map(contour=>ridgeHeight(contour,phase))
-    const crest=ridgeHeight(survey.contours[2],phase)-datum
+    const growth=canopy?.map(contour=>T.MathUtils.clamp(ridgeHeight(contour,phase),0,1))
+    const crest=monterey?ridgeHeight(survey.contours[2],phase)-datum:0
     let inset=630
     while(inset<distance-184&&land.clearance(centerEast+east*inset,centerSouth+south*inset)<606**2)inset+=14
     const anchor=land.groundAt(centerEast+east*inset,centerSouth+south*inset)
@@ -6541,13 +6835,15 @@ function surveyedHills(scene,land,settings,noise,survey,sun,track){
       const ratio=row/rows,radius=T.MathUtils.lerp(inset,distance,ratio)
       const worldEast=centerEast+east*radius,worldSouth=centerSouth+south*radius
       const wide=noise(worldEast,worldSouth,171),detail=noise(worldEast,worldSouth,53)
-      const cover=trees(worldEast,worldSouth,smooth(.26,.68,wide))
       const local=meadowHeight(ground.rows,worldEast/ground.pitch+ground.originX,worldSouth/ground.pitch+ground.originZ)
       const departure=smooth(0,129,radius-inset),summit=smooth(.1,1,ratio)
       const sample=Math.max(0,(radius-900)/pitch),start=Math.min(radial.length-2,Math.floor(sample))
-      const floor=T.MathUtils.lerp(radial[start],radial[start+1],smooth(0,1,sample-start))
+      const blend=smooth(0,1,sample-start)
+      const floor=T.MathUtils.lerp(radial[start],radial[start+1],blend)
+      const woodland=growth?T.MathUtils.lerp(growth[start],growth[start+1],blend):smooth(.26,.68,wide)
+      const cover=trees(worldEast,worldSouth,woodland)
       const slope=T.MathUtils.lerp(local,floor,smooth(780,980,radius))
-      const horizon=watkins?slope:T.MathUtils.lerp(slope,Math.max(crest,slope),smooth(.79,1,ratio))
+      const horizon=monterey?T.MathUtils.lerp(slope,Math.max(crest,slope),smooth(.79,1,ratio)):slope
       const fold=((wide-.5)*9+(detail-.5)*11)*departure*(1-summit*.58)
       const seam=radius-inset<75?land.groundAt(worldEast,worldSouth)-.78:anchor
       const base=T.MathUtils.lerp(seam,anchor,smooth(0,73,radius-inset))
@@ -6562,6 +6858,13 @@ function surveyedHills(scene,land,settings,noise,survey,sun,track){
         indices[cursor++]=site-1;indices[cursor++]=previous-1;indices[cursor++]=previous
       }
     }
+  }
+  for(let column=0;column<columns;column++){
+    const first=column*(rows+1)*3,last=(column+1)%columns*(rows+1)*3
+    const east=positions[first],south=positions[first+2],height=positions[first+1]
+    const low=land.groundMinimum(east,south,positions[last]-east,positions[last+2]-south,positions[last+1]-height)
+    const gap=Math.max(0,height-low+.18)
+    positions[first+1]-=gap;positions[last+1]-=gap
   }
   const meshGeometry=new T.BufferGeometry()
   meshGeometry.setAttribute('position',new T.BufferAttribute(positions,3))
@@ -6675,9 +6978,9 @@ function ridges(scene,path,settings,noise,land){
   const terrainDetail=settings.quality>.8&&(alpine||woodland||hilly||monaco||range||survey)
   const color=new T.Color()
   for(let layer=0;layer<(settings.wet?1:3);layer++){
-    if((track.id==='US9'||track.id==='US5')&&layer===2){
+    if(foothillSurveys[track.id]&&layer===2){
       surveyedHills(scene,land,settings,noise,survey,sun,track)
-      if(track.id==='US9')continue
+      if(track.id!=='US5')continue
     }
     const radius=(survey?1770:1890)-410*layer
     const distance=survey?.ranges[layer]
@@ -6769,7 +7072,7 @@ function ridges(scene,path,settings,noise,land){
     ring.setAttribute('position',new T.BufferAttribute(positions,3))
     ring.setAttribute('color',new T.BufferAttribute(colors,channels))
     ring.setIndex(new T.BufferAttribute(indices,1))
-    const mesh=new T.Mesh(ring,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false,depthWrite:!survey}))
+    const mesh=new T.Mesh(ring,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false,depthWrite:!survey&&!foothillSurveys[track.id]}))
     mesh.name='terrain-ridgeline'
     if(settings.wet){
       mesh.material.transparent=true;mesh.material.depthWrite=false
@@ -6812,7 +7115,7 @@ export function terrain(scene,path,settings,fitBanks){
     land.bankToe=scene.userData.bankToe=banks.bankToe
     surface=banks.forestFloor
   }
-  scene.userData.fitWoodlandRoots?.(surface,land.shadeGrove)
+  scene.userData.fitWoodlandRoots?.(surface,land.shadeGrove,land.lakeside?land.waterAt:null)
   scene.userData.fitRaidillonFlags?.(surface)
   scene.userData.fitMonzaStairs?.(surface)
   if(path.track.id==='US9')scene.userData.fitLagunaCrossings?.(land.groundAt,surface)
@@ -6823,8 +7126,10 @@ export function terrain(scene,path,settings,fitBanks){
   if(path.track.id==='SG')flyerPalms(scene,land,settings)
   if(path.track.id==='MC')hairpinGarden(scene,path,land,settings)
   if(speedwaySites[path.track.id])speedwayParking(scene,land,settings,path.track.id)
-  if(path.track.id==='US9'&&settings.quality>.8)corkscrewGrass(scene,land,settings,noise)
-  if(path.track.id==='US5'&&settings.quality>.8)watkinsUnderstory(scene,land,settings,noise)
+  if(settings.quality>.8){
+    if(['US9','AT','NL','JP'].includes(path.track.id))meadowGrass(scene,land,settings,noise,path.track)
+    if(['US5','AT','PT','JP'].includes(path.track.id))forestUnderstory(scene,land,settings,noise,path.track)
+  }
   if(path.track.id==='US8')speedwayRails(scene,land)
   if(land.castle)nurburgVillage(land,settings)
   woodland(scene,group,land,settings,path.track)

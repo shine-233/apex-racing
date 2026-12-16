@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import {cars} from './catalog.js'
+import {Drive} from './drive.js'
 import {powerStorage} from './energy.js'
-import {bodyMotion,chassis,cornerDamage,footprint,heat,powertrain,rollingResistance,steerWheels,suspension,tyreCondition,tyreWork,wetGrip} from './tyres.js'
+import {bodyMotion,chassis,contactPatch,cornerDamage,footprint,heat,powertrain,rollingResistance,steerWheels,suspension,tyreCondition,tyreWork,wetGrip} from './tyres.js'
 
 const near=(actual,expected,tolerance=1e-10)=>assert(Math.abs(actual-expected)<=tolerance,`${actual} vs ${expected}`)
 const settingsFor=wet=>({wet,wear:true})
@@ -13,7 +14,7 @@ for(const [index,front,rear] of [[1,26.5,23],[2,26.5,23.5],[4,25,21]]){
   const {wheels}=chassis(cars[index],false,track.id)
   for(const wheel of wheels)near(wheel.startPressureKPa/psi,wheel.front?front:rear)
 }
-for(const index of [33,60,61]){
+for(const index of [24,33,60,61]){
   const {wheels}=chassis(cars[index],false,track.id)
   for(const wheel of wheels)near(wheel.hotPressureKPa,250)
 }
@@ -21,7 +22,7 @@ for(const index of [33,60,61]){
 let altitudeSamples=0
 const svLoadRatio=2560/(7160*0.45359237)
 const coldSpecs=[
-  [34,210,200],[36,230,230],[37,260,260],[38,230,275],[39,29*psi,29*psi],
+  [34,210,200],[36,230,230],[37,260,260],[38,230,280],[39,29*psi,29*psi],
   [44,32*psi,33*psi],[46,28*psi,28*psi],[48,270,260],[49,276,276],
   [52,240,240],[53,38*psi,41*psi],[54,44*psi*svLoadRatio,50*psi*svLoadRatio],[55,240,230],
   [56,39*psi,39*psi],[57,39*psi,32*psi],[58,33*psi,32*psi],[59,230,210]
@@ -65,9 +66,11 @@ console.log(`${altitudeSamples} cross-altitude cold footprints, shoulder loads a
 
 let axleSamples=0
 const axleTargets=[
+  [24,0.447,[250,250],[285,335]],
+  [33,0.398,[250,250],[275,335]],
   [34,0.42,[210,200],[235,295]],
   [37,0.512,[260,260],[255,275]],
-  [38,0.417,[230,275],[215,255]],
+  [38,0.417,[230,280],[215,255]],
   [44,0.527,[32*psi,33*psi],[275,285]],
   [46,0.531,[28*psi,28*psi],[275,305]],
   [48,0.482,[270,260],[265,305]],
@@ -79,6 +82,7 @@ const axleTargets=[
   [55,0.612,[240,230],[265,265]],
   [56,0.607,[39*psi,39*psi],[235,235]],
   [57,0.621,[39*psi,32*psi],[215,215]],
+  [58,0.617,[33*psi,32*psi],[185,185]],
   [59,0.606,[230,210],[225,225]]
 ]
 for(const [index,frontShare,pressures,widths] of axleTargets){
@@ -90,16 +94,23 @@ for(const [index,frontShare,pressures,widths] of axleTargets){
     for(const original of wheels){
       const axle=original.front?0:1
       const target=pressures[axle],width=widths[axle]/1000
-      const hotTarget=index===51
+      const hotTarget=index===24||index===33||index===51
       const cold=hotTarget?target-(target+atmosphereKPa)*(hotTemp-roadTemperature)/(hotTemp+273.15):target
       const staticLoad=car.mass*9.81*(original.front?frontShare:1-frontShare)/2
       const hot=hotTarget?target:cold+(cold+atmosphereKPa)*(hotTemp-roadTemperature)/(roadTemperature+273.15)
       near(original.tyreWidth,width)
+      if(index===24||index===33){
+        const rim=(index===24?19:20)+axle
+        near(original.radius,rim*0.0127+width*(original.front?0.35:0.30))
+        assert(cold>=200&&cold<=240)
+        assert(original.staticCamber>=-3*Math.PI/180&&original.staticCamber<=-1.5*Math.PI/180)
+      }
       if(index===34)near(original.radius,20*0.0127+width*0.35,0.0005)
       if(index===44)near(original.radius,original.front?19*0.0127+width*0.35:20*0.0127+width*0.30)
       if(index===46)near(original.radius,19*0.0127+width*(original.front?0.35:0.30))
       if(index===56)near(original.radius,19*0.0127+width*0.35)
       if(index===57||index===59)near(original.radius,18*0.0127+width*0.40)
+      if(index===58)near(original.radius,16*0.0127+width*0.55)
       if(car.type==='E'){
         const aspect=original.front||index===51?0.35:0.30
         near(original.radius,21*0.0127+width*aspect)
@@ -185,29 +196,122 @@ for(const car of cars)for(const wet of [false,true]){
 }
 console.log(`${toeSamples} Blackwing static toe, Ackermann and damage combinations passed.`)
 
+const straightPoints=Array.from({length:120},(_,station)=>({x:0,y:0,z:-station*3,rx:1,rz:0,yaw:0,bank:0,grade:0,curve:0}))
+const straight={track:{width:7,length:360},step:3,count:120,points:straightPoints,get:station=>straightPoints[(station%120+120)%120]}
+let cancellationSamples=0
+for(const wet of [false,true])for(const frequency of [60,120,240])for(const corner of [0,1]){
+  const driver=new Drive(straight,cars[46],{race:true,wet,damage:true})
+  const rival=driver.rivals[0]
+  driver.rivals.length=1
+  driver.traffic=[rival,driver.player]
+  driver.clock=1
+  driver.limits.fill(100)
+  const original=driver.wheels[corner].staticToe
+  const damage=0.08+0.92*Math.abs(original)/0.008
+  for(const enabled of [true,false]){
+    driver.settings.damage=enabled
+    Object.assign(rival,{distance:60,speed:38,side:0,target:0,plan:5})
+    rival.damage.corners=[0,0,0,0]
+    rival.damage.corners[corner]=damage
+    driver.updateOpponents(1/frequency)
+    const wheel=rival.wheels[corner],other=rival.wheels[corner^1]
+    const player=driver.wheels[corner]
+    driver.damage.corners=[...rival.damage.corners]
+    cornerDamage(player,enabled?driver.damage:null)
+    steerWheels(driver)
+    near(player.staticToe,original)
+    near(wheel.staticToe,original)
+    near(wheel.toeDamage,enabled?-original:0)
+    near(player.steer,enabled?0:original)
+    near(wheel.steer,player.steer)
+    near(other.steer,-original)
+    cornerDamage(player,enabled?null:driver.damage)
+    driver.steer=0.12
+    steerWheels(driver)
+    driver.reset(true)
+    near(player.steer,enabled?0:original)
+    near(player.staticToe,original)
+    near(player.toeDamage,enabled?-original:0)
+    assert(other.scrubDrag>0)
+    if(enabled){
+      near(wheel.scrubDrag,0)
+      near(wheel.scrubForce,0)
+      assert(wheel.tyreHeat<other.tyreHeat)
+    }else near(wheel.scrubDrag,other.scrubDrag)
+    cancellationSamples++
+  }
+}
+console.log(`${cancellationSamples} Blackwing player/rival toe cancellation and restoration cases passed.`)
+
+let toeFeedbackSamples=0
+for(const wet of [false,true])for(const frequency of [60,120,240])for(const speed of [-7,-2,2,7,28]){
+  const run=(corner,enabled)=>{
+    const driver=new Drive(straight,cars[46],{wet,damage:enabled,stability:false})
+    driver.speed=speed
+    driver.damage.corners=[0,0,0,0]
+    if(corner>=0)driver.damage.corners[corner]=0.42
+    contactPatch(driver,1/frequency,straightPoints[0],0,0)
+    return driver
+  }
+  const healthy=run(-1,true),disabled=run(0,false),left=run(0,true),right=run(1,true)
+  for(const channel of ['steeringTorque','steeringPull','lateral','yawRate']){
+    near(healthy[channel],0)
+    near(disabled[channel],0)
+    near(left[channel],-right[channel])
+  }
+  near(left.accel,right.accel)
+  near(disabled.accel,healthy.accel)
+  assert(Math.abs(left.steeringTorque)>1e-5)
+  for(const offset of [0,2]){
+    const first=healthy.wheels[offset],second=healthy.wheels[offset+1]
+    near(first.steer,-second.steer)
+    near(first.tyreHeat,second.tyreHeat)
+    near(first.forceLat,-second.forceLat)
+    near(first.hubSpeed,speed*Math.cos(first.staticToe))
+  }
+  toeFeedbackSamples++
+}
+console.log(`${toeFeedbackSamples} Blackwing straight-line and mirrored toe feedback cases passed.`)
+
+const reverseGearing={
+  29:[9150,0.354,3.09,3.55],33:[9000,0.353,4.54,3.42],
+  36:[7100,0.351,3.700,3.383],37:[7000,0.328,3.154,3.712],38:[8450,0.318,4.235,3.186],
+  39:[7500,0.300,2.866,4.696],41:[7900,0.318,28/22*31/8,32/16],42:[8500,0.323,34/7,38/11],
+  44:[7200,0.331,3.15,3.48],45:[6800,0.354,3.20,3.32],46:[6600,0.324,3.73,3.11],
+  52:[6800,0.382,3.56,3.32],53:[6800,0.38,2.95,3.32],54:[7200,0.389,3.73,3.99],
+  55:[7000,0.313,3.842,3.757],56:[6700,0.316,4.166,2.900],57:[6500,0.308,1,13.44],
+  60:[9000,0.350,4.19,3.42],61:[9000,0.350,4.19,3.42]
+}
+const punctures=[[],[0],[1],[2],[3],[0,1],[2,3],[0,2],[1,3],[0,3],[1,2]]
 let backingRpmSamples=0
-for(const index of [23,35,36,39,44,55]){
+for(const index of [23,35,0,...Object.keys(reverseGearing).map(Number)]){
   const car=cars[index],setup=chassis(car,false,track.id)
-  for(const flat of [-1,0,1,2,3]){
+  const gearing=reverseGearing[index]
+  const [rpm,radius,finalDrive,reverseRatio]=gearing??[]
+  const redline=gearing?rpm*Math.PI*radius/(30*finalDrive*reverseRatio):14
+  near(setup.reverseRedline,redline)
+  if(index===0)delete setup.reverseRedline
+  for(const corners of punctures){
     const wheels=setup.wheels.map(wheel=>({...wheel}))
-    let scale=1
-    if(flat>=0){
-      const wheel=wheels[flat]
+    for(const [position,corner] of corners.entries()){
+      const wheel=wheels[corner]
       wheel.leakRate=0.03
-      wheel.lostCharge=0.62*(wheel.charge-wheel.atmosphereKPa/(wheel.gasTemp+273.15))
+      const loss=position===0?0.62:0.35
+      wheel.lostCharge=loss*(wheel.charge-wheel.atmosphereKPa/(wheel.gasTemp+273.15))
       footprint(wheel)
-      const share=(wheel.front?setup.drivenFront:1-setup.drivenFront)/2
-      scale=1/(1+share*(wheel.radius/wheel.rollingRadius-1))
+      near(wheel.pressureLoss,loss)
     }
+    const rotation=wheels.map(wheel=>wheel.radius/wheel.rollingRadius)
+    const scale=[23,29,35].includes(index)?1:2/((rotation[0]+rotation[1])*setup.drivenFront+(rotation[2]+rotation[3])*(1-setup.drivenFront))
     const idle=car.id===23?1200/car.rpm:0.114
-    for(const frequency of [60,120,240]){
+    for(const frequency of [60,120,240])for(const speed of [0.8,7,10]){
       const energy=powerStorage(car,track.id)
-      const sim={car,setup,wheels,energy,speed:-7,gear:1,rev:0.32,shift:0,manualHold:0,handTravel:0,boost:0,turbine:0,settings:{damage:false}}
-      const redline=index===36?7100*Math.PI*0.351/(30*3.700*3.383):14
-      near(setup.reverseRedline??14,redline)
-      const target=energy?.road?.electricReverse?idle:7/(redline*scale)
-      for(let frame=0;frame<frequency;frame++)assert(powertrain(sim,1/frequency,0.2,true)<0)
-      near(sim.rev,target)
+      const sim={car,setup,wheels,energy,speed:-speed,gear:1,rev:0.32,shift:0,manualHold:0,handTravel:0,boost:0,turbine:0,settings:{damage:false}}
+      const throttle=0.2
+      const target=energy?.road?.electricReverse?idle:Math.max(idle,speed/(redline*scale))
+      const engaged=energy?.road?.electricReverse?idle:Math.max(target,idle+throttle*(setup.torque?0.414:0.319))
+      for(let frame=0;frame<frequency;frame++)assert(powertrain(sim,1/frequency,throttle,true)<0)
+      near(sim.rev,engaged)
       sim.reverseCoast=true
       for(let frame=0;frame<frequency;frame++)assert(powertrain(sim,1/frequency,0,false)>=0)
       near(sim.rev,target)
@@ -215,14 +319,85 @@ for(const index of [23,35,36,39,44,55]){
       for(let frame=0;frame<frequency;frame++)powertrain(sim,1/frequency,0,false)
       near(sim.rev,idle)
       sim.reverseCoast=false
-      sim.speed=-7
+      sim.speed=-speed
       for(let frame=0;frame<frequency;frame++)powertrain(sim,1/frequency,0,false)
-      near(sim.rev,Math.max(idle,7*3.6/(setup.gears[0]*car.limit*(energy?1:scale))))
+      near(sim.rev,Math.max(idle,speed*3.6/(setup.gears[0]*car.limit*scale)))
       backingRpmSamples++
     }
   }
 }
 console.log(`${backingRpmSamples} non-CVT reverse and reverse-coast rpm samples passed.`)
+
+const cvtSpecs=[
+  [58,2.53,2.71,4.62,0.294,6600],
+  [59,2.48,2.60,4.76,0.308,6100]
+]
+let loadTransferSamples=0,reverseForceSamples=0
+for(const [index,low,reverse,finalDrive,radius,peak] of cvtSpecs)for(const wet of [false,true]){
+  const car=cars[index],setup=chassis(car,wet,wet?'MX':'A01')
+  const directSpeed=car.rpm*Math.PI*radius/(30*finalDrive)
+  near(setup.reverseRedline,directSpeed/reverse)
+  for(const frequency of [60,120,240])for(const corners of punctures){
+    const wheels=setup.wheels.map(wheel=>({...wheel}))
+    for(const [position,corner] of corners.entries()){
+      const wheel=wheels[corner]
+      wheel.leakRate=0.03
+      wheel.lostCharge=(position?0.35:0.62)*wheel.pressureKPa/(wheel.gasTemp+273.15)
+    }
+    const sim={car,setup,wheels,gear:1,rev:0.114,shift:0,manualHold:0,handTravel:0,settings:{damage:false}}
+    for(const transfer of [0,0.6,1,-1,-0.6,0]){
+      let rotation=0
+      for(const wheel of wheels){
+        const ratio=1+wheel.side*transfer
+        wheel.load=wheel.staticLoad*ratio
+        footprint(wheel)
+        const fault=corners.indexOf(wheel.corner)
+        const loss=fault===0?0.62:fault===1?0.35:0
+        const fraction=1-0.075*loss**2*Math.min(ratio,1.2)
+        near(wheel.rollingRadius,wheel.radius*fraction)
+        if(wheel.front)rotation+=0.5/fraction
+        if(!ratio)near(wheel.contactArea,0)
+      }
+      const step=1/frequency
+      sim.speed=-9
+      sim.reverseCoast=false
+      for(let frame=0;frame<frequency;frame++)assert(powertrain(sim,step,0.3,true)<0)
+      near(sim.rev,9*reverse*rotation/directSpeed)
+      near(sim.cvtRatio,low)
+      const efficiency=index===58?0.853:0.857
+      const wheelForce=reverse*finalDrive*rotation*efficiency*setup.densityRatio/radius
+      const anchors=index===58?[[1800,115],[2800,137],[3750,148]]:[[1900,139],[2800,160],[3900,170.8]]
+      for(const [rpm,torque] of anchors){
+        const speed=rpm*Math.PI*radius/(30*finalDrive*reverse*rotation)
+        const sample={...sim,speed:-speed,rev:rpm/car.rpm}
+        const force=0.3*Math.min(car.mass*4.2,torque*wheelForce)*Math.min(1,(12-speed)/2)
+        near(powertrain(sample,step,0.3,true),-force,1e-8)
+        sample.damage={total:0.2,front:0.4,rear:0.1}
+        sample.settings={damage:true}
+        near(powertrain(sample,step,0.3,true),-force*(1-0.2*0.12-0.4*0.22-0.1*0.08),1e-8)
+        sample.settings={damage:false}
+        near(powertrain(sample,step,0.3,true),-force,1e-8)
+        reverseForceSamples++
+      }
+      for(const speed of [12,13])near(powertrain({...sim,speed:-speed},step,1,true),0)
+      sim.reverseCoast=true
+      for(let frame=0;frame<frequency;frame++)assert(powertrain(sim,step,0,false)>=0)
+      near(sim.rev,9*reverse*rotation/directSpeed)
+      near(sim.cvtRatio,low)
+      sim.speed=0
+      for(let frame=0;frame<frequency;frame++)powertrain(sim,step,0,false)
+      near(sim.rev,0.114)
+      sim.reverseCoast=false
+      sim.speed=30
+      for(let frame=0;frame<5*frequency;frame++)powertrain(sim,step,1,false)
+      near(sim.cvtRatio,peak/car.rpm*directSpeed/(30*rotation),1e-8)
+      near(sim.rev,peak/car.rpm,1e-8)
+      loadTransferSamples++
+    }
+  }
+}
+console.log(`${loadTransferSamples} CVT load shifts, wheel lifts and reverse-to-drive transitions passed.`)
+console.log(`${reverseForceSamples} CVT reverse force limits, damage losses and restoration cases passed.`)
 
 let suvSamples=0
 for(const [index,rim,frontAspect,rearAspect] of [[52,21,45,40],[53,22,40,35],[54,23,40,35]]){

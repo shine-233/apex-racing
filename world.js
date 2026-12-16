@@ -1810,7 +1810,7 @@ export function racetrack(path,settings){
     if(track.id==='MC')ribbon(curb,edge(0),edge(1.05),.003,.003,1,(point,index)=>turn(point)&&!raised(point,index),paint)
     if(laguna||glen)ribbon(curb,edge(0),edge(1.05),.003,.003,step,point=>point.kerbMask&(side<0?4:8),side>0?()=>glen?0xdbcfc2:0x289578:paint)
     if(!glen)ribbon(white,edge(laguna?lagunaStripe.inner:1.49),edge(laguna?lagunaStripe.outer:1.57),0.003,0.003,1,laguna?raised:turn)
-    const gravel=(point,index)=>pavers||glen?point.gravelSide===side:laguna?lagunaGravel(path,index,side):!track.oval&&!track.city&&(Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004||suzuka&&side<0&&index*step>=2474&&index*step<2580)
+    const gravel=(point,index)=>pavers||glen||suzuka?point.gravelSide===side:laguna?lagunaGravel(path,index,side):!track.oval&&!track.city&&point.curve*side<-.004
     const paved=(point,index)=>glen?point.apronMask&(side<0?1:2):montreal&&railInset(point,side)<0&&railInset(get(index+1),side)<0
     const barrier=concrete||glen?(point,across,height)=>offset(point,side*Math.max(width+.04,side*across-railInset(point,side)),height):offset
     const shoulder=laguna||glen?(point,across,height)=>Math.abs(across)===wall?barrier(point,across,height):offset(point,across,height):offset

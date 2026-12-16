@@ -373,6 +373,10 @@ Outer Loop 外侧的模拟营地和停放房车共用一处 108 × 44 米的缓�
 
 ## 赞德沃特与埃斯托里尔
 
+赞德沃特的海边沙脊与内陆洼地参考下文 Copernicus WorldDEM-30 [N52E004 图幅](https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N52_00_E004_00_DEM/Copernicus_DSM_COG_10_N52_00_E004_00_DEM.tif)。起跑线参考 `circuits.json` 中 `nl-1948` 的首点北纬 52.388408°、东经 4.540491°，按首段方向投影。以 5 米为高程基准，21 × 23 个地块中心相距 80 米，各点取 40 米见方内九个高程样本的第 30 百分位。为减弱树梢影响，按植被覆盖率估计扣除至多 2.3 米。坡面还叠加了小尺度的程序风积起伏。现有道路与海岸线保留各自的地形过渡。
+
+按 ESA WorldCover v200 [N51E003 图幅](https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N51E003_Map.tif)，在相同的 483 个地块各取 64 个样本，记录第 10 类树木和第 30 类草地覆盖率，量化为十档。中高画质在草地占比较高的坡面生成矮草。草高、颜色和风摆均为视觉估计。
+
 参考赞德沃特[起跑直道](https://www.openstreetmap.org/way/1311522211)与[北海海岸线](https://www.openstreetmap.org/way/1323654259)的相对方位，海面设在主直道左侧约 450 米。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。程序以缓弯函数表示海岸，滩涂向海倾斜，约 74 米后逐渐衔接沙丘。离岸沙脊、潮湿带宽度与浪花均为视觉估计值。
 
 [埃斯托里尔赛道](https://en.wikipedia.org/wiki/Circuito_do_Estoril)位于葡萄牙里维埃拉内陆，移除先前沿赛道各弯内侧生成的海面，保留山丘与林地。原创潮汐湾仍使用近岸水域布局。
@@ -443,7 +447,11 @@ Outer Loop 外侧的模拟营地和停放房车共用一处 108 × 44 米的缓�
 
 另参考场外[第一处水塘](https://www.openstreetmap.org/way/144286351)、[第二处](https://www.openstreetmap.org/way/144286367)、[第三处](https://www.openstreetmap.org/way/144286372)及[第四处](https://www.openstreetmap.org/way/144533524)。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。三处较大水塘按双岸截面拟合，较小一处用椭圆近似。水位统一按起跑线下方约 12.9 米估计，植物、湿石、倒影和近岸颜色由程序生成，未测量各处水位。
 
-## 红牛环远山
+## 红牛环山坡与远山
+
+晴天中景取下文同一张 Copernicus WorldDEM-30 N47E014 图幅，沿用红牛环起跑线坐标和 680 米高程基准。以场地坐标 (500,−225) 为圆心，半径从 900 米至 2400 米，每隔 300 米取一圈，每圈沿 48 个方位取样。每点从 130 米见方的九个高程样本中取第 30 百分位。六圈共 288 个点，保留北侧陡坡和南侧河谷的高度变化。`node terrain-check.cjs --foothills` 在红牛环和铃鹿各取四个路面上方 46 米的视点，对照中景显示、隐藏和恢复后的像素。
+
+该专项另沿两条赛道各取 24 个路面上方 1.25 米的视点，朝向约 74 米前方，使用 58° 垂直视场角。只生成地形模块，未计入车身、护栏和其他模块的建筑遮挡。
 
 参考[赛道所在地](https://en.wikipedia.org/wiki/Red_Bull_Ring)、[主直道](https://www.openstreetmap.org/way/822592410)与 [Open-Meteo 高程服务](https://open-meteo.com/en/docs/elevation-api)公开资料，采用西偏南约 15.4° 的车头朝向，赛道中部海拔估计约 705 米。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。高程资料参考 Open-Meteo 与 Copernicus DEM。
 
@@ -451,7 +459,25 @@ Outer Loop 外侧的模拟营地和停放房车共用一处 108 × 44 米的缓�
 
 按 [Zirbitzkogel](https://de.wikipedia.org/wiki/Zirbitzkogel)、[Geierhaupt](https://de.wikipedia.org/wiki/Geierhaupt)、[Hochreichart](https://de.wikipedia.org/wiki/Hochreichart)、[Seckauer Zinken](https://de.wikipedia.org/wiki/Seckauer_Zinken)、[Speikkogel](https://de.wikipedia.org/wiki/Speikkogel_(Gleinalpe)) 与 [Steinplan](https://de.wikipedia.org/wiki/Steinplan) 的坐标和海拔估算远山仰角。晴天采用绿色林坡与裸岩峰顶，基础视差距离 16.6 公里。山峰间的鞍部和前方较低山丘用噪声与函数近似。
 
+北坡和场内草甸另参考下文 Copernicus WorldDEM-30 的 [N47E014 图幅](https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N47_00_E014_00_DEM/Copernicus_DSM_COG_10_N47_00_E014_00_DEM.tif)。按 `circuits.json` 中 `at-1969` 的起点北纬 47.220023°、东经 14.765119°，局部坐标横向 120 至 1260 米、纵向 −720 至 420 米内每隔 60 米取一个高程点。每点在周围 40 米见方取九个双线性插值样本的第 30 百分位，按 680 米基准换算并取整。20 × 20 个点在边缘 132 米内过渡到外部坡面。为减弱树冠高度对地表高程的影响，按树木覆盖率估计扣除最多 9 米。该参数以及草坡细节均按场景估计。
+
+沿用下文 ESA WorldCover v200 的 [N45E012 图幅](https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E012_Map.tif)，按现有 22 × 24 个百米地块各取 100 个样本，分别统计第 30 类草地、第 40 类耕地覆盖率，量化为十档。中高画质在距赛道 54 至 148 米的草地上布置随风草丛，草地与林地交错处加入低矮灌丛，接近农田边界的部分地块布置树篱。位置、植株高度与密度由程序估算。
+
+晴天草丛和灌木在距镜头 203 米、293 米处收至地表，雨天距离缩短为 147 米、206 米。分区整体移出视距 32 米后停止绘制。`node terrain-check.cjs --meadows` 用红牛环和赞德沃特近景检查叶片随时间摆动、时间回退以及远处分区隐藏。
+
+草丛和低灌木按植株中心与风向计算阵风传播，相邻植株的高频摆动按位置错开。根部固定，梢端按横向偏移估算弯曲后的垂向高度。远景树冠同步读取场景风向。摆幅属于视觉参数。`--meadows` 覆盖铃鹿、红牛环、波尔蒂芒与赞德沃特，分别观察草丛、灌木和树冠，检查风向反转、无风静止和回退到初始时刻时的像素变化。
+
+`node terrain-check.cjs --meadow-drive` 通过 `racetrack` 与 `Drive` 生成红牛环、赞德沃特、波尔蒂芒和铃鹿的赛道场景。每组按线路均分 20 个位置更新植被可见性，另从四个位置绘制 256 × 144 的路面视角。可见数按启用的分区统计，未扣除镜头视野外的面片。
+
 ## 铃鹿山脉
+
+近景和中景采用 [Copernicus DEM GLO-30 的 N34E136 图幅](https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N34_00_E136_00_DEM/Copernicus_DSM_COG_10_N34_00_E136_00_DEM.tif)，数据归属及许可见下文 Copernicus WorldDEM-30。以 `circuits.json` 中 `jp-1962` 的起点北纬 34.843344°、东经 136.540283° 为参考，方位与主直道一致。图幅插值所得起点海拔约 33.43 米，网格按 33 米基准取整。西段以 80 米间距记录 17 × 19 个高程点，每点从 60 米见方的九个双线性插值样本取第 30 百分位。按下文 ESA WorldCover 树木覆盖率估算扣除至多 5.4 米树冠，边缘 150 米内逐渐接回较粗的外场坡面。
+
+晴天沿局部坐标 (465,385) 向外按 7.5° 间隔取 48 个方向，自 900 米起每隔 300 米取样至 2400 米。共六圈 288 个高程点，各取 130 米见方九个样本的第 30 百分位。环面内缘距赛道约 606 米，沿地形折线向下收口，至少预留 18 厘米埋深。超过 1850 米的相机纵深沿视线压缩。保留更远的两层山脊及各峰的移动视差，关闭远山深度写入，避免挡住中景。雨天不加载环面。高差、树冠扣除量和近远景衔接用于游戏表现。
+
+铃鹿和红牛环在晴天中高画质下，将林带从近景延伸至距赛道约 632 米的坡面。每处候选位置按 ESA WorldCover 第 10、30、40 类的地块覆盖率筛选。树木覆盖率低于 24%、草地超过 57% 或耕地超过 24% 时跳过。面片沿根线每隔约 5 米检查林地和农田分界，接近林缘时缩窄。树高和冠幅为场景估计。`--seams` 对林带位置、根线埋深和水面净空抽样复核。
+
+两站沿各自的六圈高程点补充 ESA WorldCover v200 树木覆盖率。铃鹿采用 N33E135，红牛环采用 N45E012。每个高程点周围的 180 米见方区域按 10 米间隔取 19 × 19 个分类样本，统计第 10 类占比并量化成十档。两站共 576 个林地覆盖率值用于中景山坡颜色，在近景林地资料范围内优先使用较小地块的统计数据。
 
 根据[赛车场](https://en.wikipedia.org/wiki/Suzuka_International_Racing_Course)与[主直道](https://www.openstreetmap.org/way/183391665)朝向，按约 45 米的场地海拔，使用[藤原岳](https://ja.wikipedia.org/wiki/藤原岳)、[龙岳](https://ja.wikipedia.org/wiki/竜ヶ岳_(三重県・滋賀県))、[御在所岳](https://en.wikipedia.org/wiki/Mount_Gozaisho)、[镰岳](https://ja.wikipedia.org/wiki/鎌ヶ岳)、[入道岳](https://ja.wikipedia.org/wiki/入道ヶ岳)及[经峰](https://ja.wikipedia.org/wiki/経ヶ峰)的公开坐标和高程估算西侧天际线。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。基础视差距离约 20 公里，峰形及山脚过渡为近似值。
 
@@ -469,6 +495,10 @@ Outer Loop 外侧的模拟营地和停放房车共用一处 108 × 44 米的缓�
 
 ## 铃鹿
 
+根据下文 ESA WorldCover 2021 v200 的 [N33E135 图幅](https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N33E135_Map.tif)，沿用 21 × 31 个百米地块，在每个地块内取 100 个样本，分别统计第 30 类草地和第 40 类耕地的面积比例并量化为十档。西段中高画质在草地覆盖率达到 24% 的地块布置矮草，林缘灌丛按林地和草地的交错程度布置。耕地覆盖率低于 32% 或接近岸线的地块跳过田垄。田块朝向、植被高度与位置按场景估计。
+
+`--seams` 从生成后的实例矩阵提取位置，逐片核对铃鹿和红牛环的林缘灌木中心是否达到 12% 树木覆盖率和 7% 草地覆盖率，同时复核铃鹿、红牛环和赞德沃特的草丛以及波尔蒂芒的灌木所在位置。铃鹿中高画质各生成 1882 个草丛面片与 3876 个灌木面片，低画质省略。此项检查使用游戏内插值后的地块数据，只验证生成与分布规则的一致性。
+
 以[主直道](https://www.openstreetmap.org/way/183391665)为轴线，参考[直道和 S 弯之间的池塘](https://www.openstreetmap.org/way/184005565)、[二号弯后的蓄水池](https://www.openstreetmap.org/way/184415331)与[西之宫池](https://www.openstreetmap.org/way/132793888)的相对位置。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。三处水域共用估算水位，每处分别设置湖岸曲线，芦苇沿坡面与水面相接的区域分布。
 
 ## 纽博格林北环
@@ -480,6 +510,8 @@ Outer Loop 外侧的模拟营地和停放房车共用一处 108 × 44 米的缓�
 红牛环、斯帕、纽北和摩纳哥在高画质下沿八个方位取样近处和较远的地形高度，估算山谷中天空被遮挡的程度。晴天沿阳光方向再取六个样点，降低背山一侧的地表亮度。结果写入地形顶点颜色，仅计算一次，雨天只保留较弱的环境遮蔽。此效果不覆盖赛道路面、车辆和建筑。
 
 ## 波尔蒂芒
+
+东侧沟谷补充下文 Copernicus WorldDEM-30 [N37W009 图幅](https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N37_00_W009_00_DEM/Copernicus_DSM_COG_10_N37_00_W009_00_DEM.tif) 的 272 个坡面控制点。起点取 `circuits.json` 中 `pt-2008` 的北纬 37.232113°、西经 8.63081°，沿用北偏西 16° 的方向和 100 米基准。按 17 × 16 个点、80 米间隔布置，各点取 40 米见方内九个高程样本的第 30 百分位。根据下文 WorldCover 的树木和灌木覆盖率，估计分别扣除至多 4.1 米和 1.2 米的冠层高度。中高画质在灌木覆盖率达到 11% 的坡地按坡向生成干燥色调的低灌丛。`--meadows` 同时检查此处的风动与远景隐藏。
 
 参考[阿尔加维赛道主直道](https://www.openstreetmap.org/way/363133199)的朝向，起跑方向取北偏西约 16°。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。以估计起跑线海拔约 100 米为基准，按照 [Open-Meteo](https://open-meteo.com/en/docs/elevation-api) 的 [Copernicus DEM GLO-90](https://doi.org/10.5270/ESA-c5d3d65) 高程信息，用 10×11 个间隔约 250 米的样点估算周围地势，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 标明来源。干草与灌木色块采用程序分布。
 
@@ -502,6 +534,8 @@ Outer Loop 外侧的模拟营地和停放房车共用一处 108 × 44 米的缓�
 高画质下，斯帕与蒙扎两条小河在砾石聚集处增加不规则白沫，同时叠加两组沿河道移动的波纹。雨天加入局部雨滴水环。砾石仅用于估计白沫位置，未计算逐石水流碰撞。
 
 两条小河的岸坡外侧沿地形网格折线逐段收口，保留至少 8 厘米的预估埋深。在涵洞之外的断流处将河床抬高至水面以上，再用 1.5 米的短坡接入原有地表。斯帕涵洞内侧保留暗渠断面。`--seams` 核对河岸三角面方向，并沿非涵洞边界检查埋深。
+
+中高画质的岸坡和溪石使用相同的沿程水位。石块沾水后变暗、反光变强。晴天石面湿痕向上延伸约 16.5 厘米，雨天约 34 厘米，两者均按场景效果估算。`node terrain-check.cjs --creeks` 在 288 × 162 视口中分别开关岸坡与溪石的湿痕，比较前后像素并检查恢复效果。
 
 土地类型参考[银石农田](https://www.openstreetmap.org/way/1304549858)、[施皮尔贝格草甸](https://www.openstreetmap.org/way/180751627)及[马尼库尔农田](https://www.openstreetmap.org/way/482336189)。地图资料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 提供，遵循 ODbL。模型从距赛道约 107 米处逐步加入缓坡耕地与草甸，按田块切换耕作方向和植被色调，靠近陡坡、护栏时降低覆盖率。地块范围和农机轮迹为程序绘制，未使用地籍数据。
 
@@ -629,7 +663,7 @@ MX-5 的软顶收在座椅后方，模型在前风挡上沿和折叠软顶各采
 
 高画质下的交叉林带水平方向分两段，温带林区增加至四段，垂直方向分两段。林梢起伏和冠顶的曲率随树丛位置变化。顶点按相机与太阳相对位置估算受光方向，向阳一侧偏暖，逆光透过枝叶时加入浅黄绿色。雨天弱化直射光。远景仍使用成片的树冠贴图，未逐棵构建枝叶。
 
-临水林带沿两个交叉方向分别采样近岸水深权重，并在树丛横跨水面时缩窄其宽度。偏斜岸线两侧的收缩程度可以不同。
+临水林带沿两个交叉方向分别采样整条根线与地形网格横边、纵边和对角线的交点。若任何一点的水域权重超过 0.39，就通过七次二分查找缩短该方向的树丛，避开权重达到 0.58 的水面。`--seams --all` 同时抽样核对根线水域权重。
 
 地形模块生成的普通城市楼群也沿楼体周界和中心采样，圆塔使用外接矩形，地基下探时保留原楼顶高程。高层窗格以约 3.2 米层高、2.6 米窗宽换算。上海、新加坡、巴库、拉斯维加斯、迈阿密、吉达、亚斯码头、墨尔本、蒙特利尔、圣保罗、墨西哥城和雅卡雷帕瓜各自设定楼层变化、圆塔比例及外墙色系，未使用真实建筑登记资料。
 
@@ -689,6 +723,10 @@ Wolf Hill 停车区路面标线由着色器按约 3.05 米车列间距和 5.04 �
 同一分区的连续坡面复用五点横截面，跨分区和起终点则共用两侧的平均法线并对齐纹理相位。晴天高画质下，US5 的 3336 段边坡仅需 3383 个横截面，US9 的 1793 段仅需 1824 个，分别节省 723580、387640 字节几何缓冲。三角面与基础绘制次数不变。
 
 排水沟宽度、坡面斑块和细碎色差的正弦变化以赛道长度为周期，每圈均包含整数个波段。起点和终点共用一道横截面，避免经过终点前最后一段突然变宽或变色。`--geometry` 逐段检查每米的宽度变化与相对色差。
+
+普通路外边坡的地形侧在每个断面预留 42 厘米埋深。若两个断面之间穿过地形凹陷，按三角网格交点向下修正坡脚，使整段至少埋入 8 厘米。道路侧顶点保持原位。`--seams` 每段取 17 个样本，分别记录调整前后的最小埋深。
+
+`node terrain-check.cjs --seams --all` 遍历所有路线的晴天高画质版本，另加 `--matrix` 覆盖晴雨天气和三档画质。没有普通边坡或林带的场地，相应的最小埋深以 `null` 表示。铃鹿西段高程加密前的 3118 段边坡样本中，按原有固定埋深估算的最大间隙约 7.9 毫米。高程加密后共 3119 段，修正后的最浅埋深约 8.1 厘米。
 
 拉古纳塞卡和沃特金斯格伦的低矮草片、灌木叶面及近景树冠根线沿实际地形网格的网格线和三角对角线加密取样。根线向下延伸至离地间隙消失，顶部保持原高。湖盆加密网格内改用四分之一网格间距。`--geometry` 在生成后逐段检查根线离地间隙。公开 USGS 高程用于场地坡面约束，植被位置由程序估算。
 

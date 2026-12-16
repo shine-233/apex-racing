@@ -149,6 +149,33 @@ try{
     assert.deepEqual(matches,['f0'])
   }
   console.log('Axis shortcut discovery keeps its original rest direction after invalid samples and gaps')
+  for(const mode of ['p','n','f','r'])for(const precision of [Number,Math.fround]){
+    const matches=[]
+    const raw=value=>precision(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value)
+    const state={field:'drs',buttons:[],axes:[raw(0)],deadline:12000,note:{},finish:code=>matches.push(code),axisRecovery:new Map([[0,{releaseMode:mode}]])}
+    const sample=(time,value)=>identifyBinding(state,{axes:[raw(value)],buttons:[]},time)
+    sample(0,0.1);sample(35,0.1);sample(45,1);sample(65,1)
+    assert.deepEqual(matches,[],`${mode} ${precision.name} accepted 10% as released`)
+    sample(80,0.099);sample(115,0.099);sample(125,1);sample(145,1)
+    assert.deepEqual(matches,[mode+'0'],`${mode} ${precision.name} missed release`)
+  }
+  console.log('DRS axis discovery requires a true sub-10% release for single and double precision input')
+  for(const field of ['pause','cam','drs','shiftUp','shiftDown','hand','throttle','brake','steer'])for(const rollback of [true,false]){
+    const matches=[]
+    const rest=field==='steer'?0:-1
+    const state={field,buttons:[],axes:[rest],deadline:12000,note:{},finish:code=>matches.push(code)}
+    const sample=(time,value)=>identifyBinding(state,{axes:[value],buttons:[]},time)
+    sample(0,NaN);sample(10,rest);sample(40,rest)
+    if(!rollback)sample(NaN,rest)
+    const restart=rollback?30:41
+    sample(restart,rest);sample(restart+34,rest)
+    for(const offset of [40,80,120,160])sample(restart+offset,1)
+    assert.deepEqual(matches,[],`${field} ${rollback} counted neutral time across a discontinuity`)
+    sample(300,rest);sample(335,rest)
+    for(const time of [350,390,430,470])if(!matches.length)sample(time,1)
+    assert.deepEqual(matches,[field==='steer'?'a0':'f0'],`${field} ${rollback}`)
+  }
+  console.log('18 binding recovery timers require a fresh stable neutral interval after a clock interruption')
 
   const pinned=controller(2,'pinned'),pedals=controller(3,'pairing')
   pinned.id='Prototype HID';pedals.id='Split pedals'
@@ -393,9 +420,70 @@ try{
       assert.equal(read(rest),0,label)
       read(raw(0.029999**(1/expo)),0)
       assert.equal(read(rest),0,`${label} tap below 3%`)
+      read(NaN)
+      assert.equal(read(Math.fround(raw(0.03))),0,label)
+      assert.equal(read(full),0,`${label} single-precision release guard`)
+      read(Math.fround(raw(0.029999)))
+      assert.equal(read(full),1,label)
+      read(rest)
+      read(Math.fround(raw(0.03**(1/expo))),0)
+      assert.equal(read(rest),0.03,`${label} single-precision short tap`)
+      assert.equal(read(rest),0,label)
     }
   }
   console.log('16 primary and split trigger reconnects discard taps, enforce strict 3% release and preserve calibrated thresholds')
+  for(const mode of ['p','n','f','r'])for(const field of ['throttle','brake','hand'])for(const reverse of [false,true]){
+    const range=reverse?{rest:0.92,full:0.08}:{rest:0.08,full:0.92}
+    const expo=field==='hand'?1:2.5
+    const profile={[field]:mode+'0',[field+'Dead']:0.1,[field+'Range']:range,[field+'Expo']:expo,analogHand:true}
+    for(const linear of [false,true]){
+      const read=value=>{
+        const fraction=0.1+0.9*value**(1/(linear?1:expo))
+        const position=range.rest+(range.full-range.rest)*fraction
+        const raw=mode==='p'?position:mode==='n'?-position:mode==='f'?2*position-1:1-2*position
+        return racing.calibratedInput(profile,field,Math.fround(raw),linear)
+      }
+      const label=`${mode} ${field} reverse ${reverse} linear ${linear}`
+      assert.equal(read(0.03),0.03,label)
+      assert(read(0.029999)<0.03,label)
+      assert(read(0.030001)>0.03,label)
+    }
+  }
+  console.log('48 single-precision pedal axis boundaries preserve calibrated half, full and inverted travel')
+  for(const mode of ['b','p','n','f','r']){
+    const main=controller(0,'switches')
+    main.axes.push(0)
+    pads.splice(0,pads.length,main)
+    freshPage()
+    const code=mode==='b'?'b14':mode+'1'
+    const profile={hand:code,drs:code,cam:code,turnLeft:mode==='b'?code:'-'}
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify(profile):null
+    const session=await import(`./controls.js?switchThreshold=${mode}`)
+    const events=[]
+    const sample=value=>{
+      now+=10
+      const position=Math.fround(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value)
+      if(mode==='b')main.buttons[14].value=position
+      else main.axes[1]=position
+      const input=session.poll(field=>events.push(field),undefined,1)
+      const result=[input.hand,input.drs,input.steer]
+      session.keys.consumeHandbrake(input)
+      return result
+    }
+    const released=[false,false,0],active=[true,true,mode==='b'?-1:0]
+    assert.deepEqual(sample(0.1),released,mode)
+    assert.deepEqual(sample(0.9),released,mode)
+    sample(0.099)
+    assert.deepEqual(sample(0.5),released,mode)
+    assert.deepEqual(sample(0.6),active,mode)
+    assert.deepEqual(events,[],mode)
+    assert.deepEqual(sample(0.601),active,mode)
+    assert.deepEqual(sample(0.401),active,mode)
+    assert.deepEqual(sample(0.4),released,mode)
+    sample(0.35);sample(0.601)
+    assert.deepEqual(events,['cam','cam'],mode)
+  }
+  console.log('Five single-precision switch mappings preserve recovery, hold and shortcut thresholds')
   for(const mode of ['hotplug','focus','replacement','layout'])for(const gap of [0,250,251]){
     const label=`${mode} ${gap} ms`
     let device=controller(0,'active')
@@ -924,10 +1012,24 @@ try{
       const close=(actual,expected)=>assert(Math.abs(actual-expected)<1e-10,`${label} ${actual} expected ${expected}`)
       close(sample(side*0.015,1),side*0.015)
       close(sample(0,1),0)
+      for(const rest of [0.015,0.0299,0.03]){
+        close(sample(side*0.64,1),side*0.64)
+        close(sample(side*rest,1),side*rest)
+        sample(side*0.42)
+        close(sample(0,1),rest<0.03?side*0.42:0)
+        close(sample(0,1),0)
+      }
       sample(side*0.029)
       close(sample(0,1),0)
       sample(side*0.03)
       close(sample(0,1),side*0.03)
+      for(const level of [0.0299,0.03]){
+        now+=2
+        axis.axes[0]=Math.fround(axisRaw(side*level))
+        const live=session.poll(()=>{},car,0)
+        close(sample(0,1),level===0.03?live.steer:0)
+        close(sample(0,1),0)
+      }
       sample(side*0.6);sample(0);sample(side*0.35)
       close(sample(0,1),side*0.6)
       sample(side*0.6);sample(0);sample(-side*0.03)
@@ -948,6 +1050,9 @@ try{
       const edge=side<0?profile.steerLow:profile.steerHigh
       const boundary=profile.center+(edge-profile.center)*profile.dead
       assert.equal(session.calibratedInput(profile,'steer',boundary),0,label)
+      assert.equal(session.calibratedInput(profile,'steer',Math.fround(boundary)),0,label)
+      const outside=Math.fround(boundary+side*0.000001)
+      assert.equal(Math.sign(session.calibratedInput(profile,'steer',outside)),side*(steer==='i0'?-1:1),label)
       sample(side*0.6)
       close(sample(NaN,1),0)
       close(sample(side,1),0)
@@ -957,7 +1062,7 @@ try{
       close(sample(0,1,15),0)
       close(sample(side,1),0)
       close(sample(0,1),0)
-      axis.axes[0]=boundary
+      axis.axes[0]=Math.fround(boundary)
       now+=35
       const centered=session.poll(()=>{},car,1)
       close(centered.steer,0)
@@ -983,6 +1088,12 @@ try{
         for(const value of short.slice(1))close(value,0)
       }
       if(!wheelTravel)continue
+      for(const limit of [0.94,1]){
+        const position=target=>session.calibratedInput(profile,'steer',Math.fround(axisRaw(side*target)))
+        assert.equal(session.wheelTarget(profile,car,position(limit)),side*limit,label)
+        const before=position(limit-0.00001)
+        assert(Math.abs(session.wheelTarget(profile,car,before))<limit,label)
+      }
       const sim={started:true,clock:0,speed:20,wheels:[]}
       const send=async (target,elapsed)=>{
         const position=sample(target,1,elapsed)
@@ -1003,7 +1114,39 @@ try{
     }
   }
   console.log('36 asymmetric steering sweeps preserve the final countersteer peak, reject tiny return noise and respect both wheel stops')
+  console.log('108 same-side steering reattacks rearm below 3% and preserve live fine steering')
+  console.log('48 single-precision steering boundaries preserve both the exact stop and the adjacent approach')
   console.log('216 low-rate steering arcs preserve peak direction and consume the return supplement for one physics step')
+  for(const steer of ['a0','i0'])for(const expo of [0.55,1]){
+    const main=controller(0,'wheel')
+    pads.splice(0,pads.length,main)
+    freshPage()
+    const profile={steer,wheelSteer:true,wheelTravel:2160,center:0.31,steerLow:-0.82,steerHigh:0.53,dead:0,expo}
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify(profile):null
+    const session=await import(`./controls.js?singlePrecisionCenter=${steer}-${expo}`)
+    for(const side of [-1,1])for(const target of [0.0999,0.1,0.1001]){
+      const label=`${steer} ${expo} ${side} ${target}`
+      const end=side<0?profile.steerLow:profile.steerHigh
+      const raw=Math.fround(profile.center+(end-profile.center)*(target/6)**(1/expo))
+      const sample=(value,elapsed)=>{
+        now+=elapsed;main.axes[0]=value
+        const input=session.poll(()=>{},car,1)
+        const position=input.steer
+        session.keys.consumeHandbrake(input)
+        return position
+      }
+      assert.equal(sample(NaN,2),0,label)
+      assert.equal(sample(raw,2),0,label)
+      assert.equal(sample(raw,34),0,label)
+      const ready=target<0.1
+      assert.equal(Math.abs(sample(raw,1))>0,ready,label)
+      assert.equal(Math.abs(sample(end,2)),Number(ready),label)
+      assert.equal(sample(profile.center,2),0,label)
+      assert.equal(sample(profile.center,35),0,label)
+      assert.equal(Math.abs(sample(end,2)),1,label)
+    }
+  }
+  console.log('24 high-gain recovery sweeps require strictly less than 10% steering at single precision')
   for(const hand of ['b0','p1','n1'])for(const paired of [false,true])for(const steps of [1,4]){
     const analogHand=hand!=='b0',label=`${hand} ${paired} ${steps}`
     const main=controller(0,'main'),pedals=controller(1,'pedals')
@@ -1136,6 +1279,77 @@ try{
   }
   assert.deepEqual(cameraEvents,['cam','cam'])
   console.log('Keyboard physical holds survive clock regression while stale tap spans are discarded')
+  for(const split of [false,true])for(const steps of [1,2])for(const pointer of [undefined,12])for(const sign of [-1,1]){
+    const label=`split ${split} steps ${steps} pointer ${pointer} sign ${sign}`
+    const main=controller(0,'wheel'),pedals=controller(1,'pedals')
+    pads.splice(0,pads.length,main,pedals)
+    freshPage()
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify({dead:0,expo:1}):null
+    const session=await import(`./controls.js?tapResume=${encodeURIComponent(label)}`)
+    const throttle=(split?pedals:main).buttons[7]
+    const sample=(count,elapsed=2)=>{
+      now+=elapsed
+      const input=session.poll(()=>{},car,count)
+      const result=[]
+      for(let step=0;step<count;step++){
+        result.push([input.steer,input.throttle,input.brake])
+        session.keys.consumeHandbrake(input)
+      }
+      return result
+    }
+    sample(1)
+    if(split)assert(session.pairPedals(1),label)
+    sample(1,40)
+    main.axes[0]=sign*0.43;throttle.value=0.72
+    const live=[main.axes[0],throttle.value,0]
+    assert.deepEqual(sample(1),[live],label)
+    for(const key of [sign>0?'KeyA':'KeyD','KeyS']){
+      const code=pointer?'Touch'+key:key
+      session.keys.add(code,pointer)
+      now+=2
+      session.keys.delete(code,false,pointer)
+    }
+    const applied=sample(steps)
+    assert.deepEqual(applied[0],[-sign,0,1],label)
+    if(steps===2)assert.deepEqual(applied[1],live,label)
+    session.keys.clearForPause();session.keys.resumeDriving(car)
+    assert.deepEqual(sample(1),[steps===1?[0,0,0]:live],label)
+    main.axes[0]=throttle.value=0
+    sample(1);sample(1,35)
+    main.axes[0]=sign*0.43;throttle.value=0.72
+    assert.deepEqual(sample(1),[live],label)
+  }
+  console.log('16 pause snapshots guard physical steering and pedal inputs masked by the last keyboard or touch step')
+  for(const split of [false,true])for(const digital of [false,true])for(const side of [-1,1]){
+    const main=controller(0,'wheel'),pedals=controller(1,'pedals')
+    pads.splice(0,pads.length,main,pedals)
+    freshPage()
+    localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify({dead:0,expo:1,turnLeft:'b14',turnRight:'b15'}):null
+    const session=await import(`./controls.js?beforeStepPause=${split}-${digital}-${side}`)
+    const sample=(pressed,steps=1,elapsed=2)=>{
+      now+=elapsed
+      main.axes[0]=pressed&&!digital?side:0
+      main.buttons[side<0?14:15].value=Number(pressed&&digital)
+      const pedal=(split?pedals:main).buttons[side<0?6:7]
+      pedal.value=pressed?0.68:0
+      const input=session.poll(()=>{},car,steps)
+      const result=[input.steer,input[side<0?'brake':'throttle']]
+      if(steps)session.keys.consumeHandbrake(input)
+      return result
+    }
+    sample(false)
+    if(split)assert(session.pairPedals(1))
+    sample(false,1,40)
+    for(const consumed of [0,1]){
+      const label=`split ${split} digital ${digital} side ${side} steps ${consumed}`
+      assert.deepEqual(sample(true,consumed),[side,0.68],label)
+      session.keys.clearForPause();session.keys.resumeDriving(car)
+      assert.deepEqual(sample(true),consumed?[side,0.68]:[0,0],label)
+      assert.deepEqual(sample(false),[0,0],label)
+      sample(false,1,35)
+    }
+  }
+  console.log('16 pre-step pauses guard fresh axis, button and pedal taps while preserving physically applied holds')
   for(const axis of [false,true]){
     const profile=axis?{steer:'-',shiftUp:'p0',shiftDown:'n0'}:{shiftUp:'b12',shiftDown:'b13'}
     localStorage.getItem=key=>key==='apex5.pad.Custom racer'?JSON.stringify(profile):null

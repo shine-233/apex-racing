@@ -31,19 +31,20 @@ export const hyperDiscs={
 const hyperReference={disc:[400,390],thick:[36,32]}
 const gt3Iron={disc:[408,380],thick:[34,30]}
 export const compactBrakes={
-  39:{disc:[279,279],thick:[35,12],solidRear:true},
-  55:{disc:[351,305],thick:[35,12],solidRear:true},
+  39:{disc:[280,280],thick:[22,9.5],solidRear:true,pistons:[1,1]},
+  55:{disc:[350,305],thick:[32,11],solidRear:true},
   56:{disc:[340,310],thick:[30,23]},
-  57:{disc:[335,279],thick:[35,12],solidRear:true},
+  57:{disc:[335,280],thick:[30,10],solidRear:true},
   58:{disc:[262,201],thick:[21,55],drumRear:true},
-  59:{disc:[274,259],thick:[35,12],solidRear:true}
+  59:{disc:[275,259],thick:[22,9],solidRear:true}
 }
 export const roadDiscs={
   0:{disc:[410,390],thick:[35,29],iron:true},
   31:{disc:[332,305],thick:[35,29],iron:true},32:{disc:[390,390],thick:[35,29]},
-  33:{disc:[410,390],thick:[35,29]},34:{disc:[398,360],thick:[35,29]},36:{disc:[410,390],thick:[35,29]},
-  37:{disc:[348,345],thick:[36,24],pistons:[4,1],iron:true},38:{disc:[298,303],thick:[35,29],iron:true},
-  44:{disc:[399,381],thick:[35,29]},45:{disc:[440,370],thick:[40,30]},46:{disc:[399,371],thick:[35,29]},
+  33:{disc:[410,390],thick:[35,29]},34:{disc:[398,360],thick:[36,32]},36:{disc:[410,390],thick:[35,29]},
+  37:{disc:[348,345],thick:[36,24],pistons:[4,1],iron:true},38:{disc:[298,303],thick:[28,23],iron:true},
+  44:{disc:[400,380],thick:[38,28]},45:{disc:[440,370],thick:[40,30]},
+  46:{disc:[400,370],thick:[35,29],mass:[7.5,5.8],pistons:[6,4]},
   47:{disc:[430,410],thick:[35,29]},48:{disc:[420,410],thick:[40,32]},49:{disc:[380,365],thick:[32,28],pistons:[4,1],pad:[10.5,8.5],iron:true},
   50:{disc:[408,408],thick:[40,36]},51:{disc:[400,360],thick:[34,20],iron:true},
   52:{disc:[440,370],thick:[40,30]},53:{disc:[441,410],thick:[40,32]},
@@ -110,7 +111,9 @@ const carbonCurve=capacityCurve(14.623,[[250,6.816],[298.15,8.517],[300,8.581],[
   [450,13.289],[500,14.623],[600,16.844],[700,18.537],[800,19.827],[900,20.824],[1000,21.610],
   [1100,22.244],[1200,22.766],[1300,23.204],[1400,23.578],[1500,23.904]])
 
-const ceramicCurve=capacityCurve(38.59,[[298,26.74],[300,26.93],[400,34.11],[500,38.59],[600,41.72],
+const ceramicMolarCapacity=38.59
+const ceramicSpecificHeat=ceramicMolarCapacity/0.0400962
+const ceramicCurve=capacityCurve(ceramicMolarCapacity,[[298,26.74],[300,26.93],[400,34.11],[500,38.59],[600,41.72],
   [700,44.02],[800,45.77],[900,47.16],[1000,48.32],[1100,49.29],[1200,50.12],[1300,50.83],[1400,51.45],[1500,52.01]])
 
 function discTemperature(curve,initial,increment){
@@ -137,10 +140,11 @@ const rotor={
   compact:{material:'compact',capacity:3930,fade:415,range:228,loss:0.492,cooling:1.16,emissivity:0.70}
 }
 
-function sizedBrakes({disc,thick,solidRear,drumRear},base,material){
+function sizedBrakes({disc,thick,solidRear,drumRear,mass},base,material){
   const frontScale=(disc[0]/base.disc[0])**2,rearScale=(disc[1]/base.disc[1])**2
   const frontVolume=frontScale*thick[0]/base.thick[0],rearVolume=rearScale*thick[1]/base.thick[1]
-  return {...material,discs:disc,thickness:thick,frontScale,rearScale,frontVolume,rearVolume,
+  const measuredCapacity=mass&&material===rotor.ceramic?mass.map(kg=>kg*ceramicSpecificHeat):null
+  return {...material,discs:disc,thickness:thick,frontScale,rearScale,frontVolume,rearVolume,measuredCapacity,
     frontPump:disc[0]/2000*0.55,rearPump:disc[1]/2000*(drumRear?0.15:solidRear?0.24:0.55),
     frontArea:discArea(disc[0]),rearArea:discArea(disc[1])}
 }
@@ -249,7 +253,7 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   const areaScale=(wheel.front?brakes.frontScale:brakes.rearScale)??1
   const radiatingArea=(wheel.front?brakes.frontArea:brakes.rearArea)??defaultArea
   const volume=(wheel.front?brakes.frontVolume:brakes.rearVolume)??areaScale
-  const rotorSize=volume*(wheel.front?1.09:0.88)
+  const capacity=brakes.measuredCapacity?.[wheel.front?0:1]??brakes.capacity*(volume*(wheel.front?1.09:0.88))
   const drum=brakes.drumRear&&!wheel.front
   const frictionPower=Math.max(0,wheel.brakeHeat)
   const heat=frictionPower*0.75
@@ -288,7 +292,8 @@ export function brakeCooling(sim,dt,wheel,spray=0){
   const cooling=areaScale*(wheel.brakeTemp-roadTemperature)*(16+brakes.cooling*forcedFlow*flow*(1+0.18*spray))
   const radiation=stefanBoltzmann*brakes.emissivity*radiatingArea*((wheel.brakeTemp+273.15)**4-(roadTemperature+273.15)**4)
   const conduction=(wheel.brakeTemp-wheel.temperature)*1.04
-  const increment=(dt*(heat-cooling-radiation-conduction)-evaporation)/(brakes.capacity*rotorSize)
+  wheel.brakeHeatLoss=dt*(cooling+radiation+conduction)+evaporation
+  const increment=(dt*heat-wheel.brakeHeatLoss)/capacity
   const curve=brakes.material==='carbon'?carbonCurve:brakes.material==='ceramic'?ceramicCurve:ironCurve
   const next=discTemperature(curve,wheel.brakeTemp,increment)
   wheel.brakeTemp=clamp(next,roadTemperature,1190)

@@ -3694,7 +3694,7 @@ function createEffects(layer,scene,path,settings,rig,opponents){
         const discCarry=wet&&state.disc.active
         const inactive=!smokePending&&!discCarry&&!carrying&&(resting&&!waterFilm||idleTread)
         if(inactive&&!state.active){disconnect(state);continue}
-        if(wet)releaseWater(wheel,sim.clock,wheelSpeed,settings.wear,sameWheel)
+        if(wet)releaseWater(wheel,sim.clock,wheelSpeed,settings.wear,sameWheel,yaw-here.yaw+wheel.steer,rival)
         const waterLink=wet&&sameWheel&&(waterFilm||state.depth>0)
         if(state.rolling&&!linked){
           state.mud=state.grit=0

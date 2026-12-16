@@ -409,6 +409,76 @@ try{
     const wheels=Array.from({length:4},(_,index)=>({front:index<2,load:3000,staticLoad:3000,hubSpeed:12,rimSpeed:12,overspeed:0}))
     return {started:true,speed:12,car:{id:33},clock:0,resetSerial:1,setup:{drivenFront:Number(frontDrive)},settings:{stability:false},throttle:1,brake:0,wheels}
   }
+  for(const front of [true,false])for(const index of [0,1,2,3])for(const direction of [1,-1]){
+    for(const mode of ['normal','counter','slowing','released','braking','landing','hand','disconnected','electric','freewheel']){
+      const sim=poweredWheel(front),wheel=sim.wheels[index]
+      sim.speed=direction*0.5;sim.reversing=direction<0;sim.reverseCoast=direction<0
+      Object.assign(wheel,{overspeed:direction*8,hubSpeed:sim.speed,rimSpeed:direction*8.5})
+      if(mode==='counter'){wheel.overspeed*=-1;wheel.rimSpeed*=-1}
+      if(mode==='slowing')wheel.rimSpeed=direction*2.5
+      if(mode==='released')sim.throttle=0
+      if(mode==='braking')wheel.spinBrakeHeat=45
+      if(mode==='landing')wheel.landingSlip=1
+      if(mode==='hand')wheel.handLocked=true
+      if(mode==='disconnected'){sim.setup.rallyDiff={release:0.2};sim.handTravel=1}
+      if(mode==='electric'||mode==='freewheel'){
+        sim.energy={frontSplit:0.5,traction:[0,0,0,0]}
+        if(mode==='electric')sim.energy.traction[index]=direction*1000
+      }
+      const pulse=drivingPulse(sim,{},0,1)
+      const active=mode==='electric'||wheel.front===front&&(mode==='normal'||mode==='disconnected'&&front)
+      const label=`${front} ${index} ${direction} ${mode}`
+      assert.equal(pulse?.source,active?'起步空转':undefined,label)
+      if(active){
+        assert.equal(pulse[direction<0?'brakePulse':'throttlePulse'],0.6*0.32,label)
+        assert.equal(pulse[direction<0?'throttlePulse':'brakePulse'],0,label)
+      }
+    }
+  }
+  console.log('160 launch cues follow axle coupling, signed wheel speed and independent electric wheel torque')
+  const launchMotor=pad.vibrationActuator
+  for(const direction of [-1,1])for(const intermediate of [false,true])for(const mode of ['active','lift','swap','grounded','reduced','reverse','release','moving','stability','expired']){
+    const sent=[]
+    let refuse
+    pad.vibrationActuator={effects:['trigger-rumble'],playEffect(type,settings){
+      sent.push(settings)
+      return new Promise(resolve=>{refuse=resolve})
+    }}
+    pad.hapticActuators=[{effects:['trigger-rumble'],async playEffect(type,settings){sent.push(settings);return 'complete'}}]
+    const sim=poweredWheel(),wheel=sim.wheels[2]
+    sim.speed=direction*0.5;sim.reversing=direction<0
+    Object.assign(wheel,{overspeed:direction*8,hubSpeed:sim.speed,rimSpeed:direction*8.5})
+    if(mode==='grounded')Object.assign(sim.wheels[3],wheel)
+    now+=250;poll(()=>{});feedback(sim)
+    const label=`${direction} ${mode} ${intermediate}`
+    assert.equal(sent.length,1,label)
+    if(mode==='swap')Object.assign(sim.wheels[3],wheel)
+    if(['lift','swap','grounded'].includes(mode))wheel.airborne=true
+    if(mode==='reduced')wheel.load=1500
+    if(mode==='reverse')sim.reversing=!sim.reversing
+    if(mode==='release')sim.throttle=0
+    if(mode==='moving')sim.speed=8*direction
+    if(mode==='stability')sim.settings.stability=true
+    now+=mode==='expired'?121:24;sim.clock=0.01
+    if(intermediate){
+      sampleRoadFeedback(sim,0.005)
+      wheel.airborne=false;wheel.load=3000;sim.throttle=1;sim.settings.stability=false
+      sim.reversing=direction<0;sim.speed=direction*0.5;sim.clock=0.015
+      poll(()=>{});feedback(sim)
+    }
+    refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
+    const valid=['active','grounded','reduced'].includes(mode)
+    assert.equal(sent.length,valid?2:1,label)
+    if(valid){
+      const scale=mode==='reduced'?0.5:1
+      const field=direction<0?'leftTrigger':'rightTrigger'
+      assert(sent[0][field]>0,label)
+      assert.equal(sent[1][field],sent[0][field]*scale,label)
+      assert.equal(sent[1].weakMagnitude,sent[0].weakMagnitude*scale,label)
+    }
+  }
+  pad.vibrationActuator=launchMotor;pad.hapticActuators=[]
+  console.log('40 delayed launch retries respect original powered wheels, direction, load and spin')
   for(const front of [true,false])for(const index of [0,1,2,3]){
     const sim=poweredWheel(front),wheel=sim.wheels[index]
     Object.assign(wheel,{overspeed:6,rimSpeed:18})
@@ -1543,6 +1613,59 @@ try{
   }
   console.log('24 successive wall-hit pairs preserve the second contact independently of motor acknowledgement timing')
 
+  for(const first of [-1,1])for(const wall of [false,true])for(const reverseRoad of [false,true])for(const speed of [0,18]){
+    for(const event of ['opposite','saturated','same','central','stale','light','repeated']){
+      const state={reverseRoad}
+      const sim={speed,clock:0,car:{width:2},damage:{contact:hit(first,12,true,0)},impact:1}
+      const original=drivingPulse(sim,state,0,1)
+      const expected=event==='saturated'?1:event==='light'?0.08:0.36
+      const side=event==='same'?first:event==='central'?0.3*first:-first
+      sim.clock=event==='repeated'?0:0.012
+      sim.impact=Math.max(expected,1-sim.clock*3)
+      sim.damage.contact=hit(side,expected*(wall?10:15),wall,event==='stale'?0:sim.clock)
+      assert.equal(drivingPulse(sim,state,12,1),null)
+      sim.clock=0.26;sim.impact=0.22
+      const pulse=drivingPulse(sim,state,260,1)
+      const label=`${first} ${wall} ${reverseRoad} ${speed} ${event}`
+      if(event==='opposite'||event==='saturated'){
+        assert.equal(pulse?.source,first<0?'右侧碰撞':'左侧碰撞',label)
+        assert((pulse.strong-pulse.weak)*(original.strong-original.weak)<0,label)
+        assert(Math.abs(Math.max(pulse.strong,pulse.weak)-expected)<1e-8,label)
+      }else assert.equal(pulse,null,label)
+      sim.clock=0.4;sim.impact=0
+      assert.equal(drivingPulse(sim,state,400,1),null,label)
+    }
+  }
+  console.log('112 successive impacts preserve opposite-side contact energy beneath a fading or saturated impact')
+  for(const first of [-1,1])for(const firstHeavy of [false,true])for(const intermediate of [false,true])for(const speed of [0,18]){
+    const sent=[]
+    pad.vibrationActuator={effects:['dual-rumble'],async playEffect(type,settings){if(settings.duration)sent.push(settings);return 'complete'}}
+    const sim={speed,clock:0,started:true,impact:0,car:{width:2},wheels:[],damage:{}}
+    now+=500;poll(()=>{});feedback(sim)
+    now+=25
+    sim.clock=0.01;sim.impact=1;sim.damage.contact=hit(first,firstHeavy?20:11,true,sim.clock)
+    if(intermediate){
+      sampleRoadFeedback(sim,0.015)
+      sim.clock=0.02;sim.damage.contact=hit(-first,firstHeavy?17:30,false,sim.clock)
+      sampleRoadFeedback(sim,0.005)
+    }else{
+      const state={pending:true}
+      drivingPulse(sim,state,now,1)
+      sim.clock=0.02;sim.damage.contact=hit(-first,firstHeavy?17:30,false,sim.clock)
+      drivingPulse(sim,state,now+10,1)
+      sim.clock=0.025;state.pending=false
+      const pulse=drivingPulse(sim,state,now+15,1)
+      assert((pulse.weak-pulse.strong)*(firstHeavy?first:-first)>0)
+      continue
+    }
+    sim.clock=0.025;sim.impact=0.985
+    poll(()=>{});feedback(sim)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(sent.length,1)
+    assert((sent[0].weakMagnitude-sent[0].strongMagnitude)*(firstHeavy?first:-first)>0)
+  }
+  console.log('16 saturated wall and vehicle pairs preserve the stronger side across physics substeps and pending requests')
+
   for(const mode of ['dual','single','trigger'])for(const delay of [16,60,120,121]){
     const sent=[]
     let decline
@@ -1890,7 +2013,7 @@ try{
   console.log(`Brake film re-arms below 8% on intermediate steps and mixed wet and thermal losses match ${cars.length} cars`)
 
   for(const torque of [false,true])for(const sign of [-1,1])for(const restore of [false,true]){
-    for(const mode of ['steady','weaker','reversed','released','airborne','stopped','lost','unloaded','otherFront','changedCue']){
+    for(const mode of ['steady','weaker','reversed','released','airborne','stopped','lost','unloaded','otherFront','changedCue','sideways','reverse','reverseCoast','reverseSpeed','finished']){
       const sent=[]
       let refuse
       pad.vibrationActuator={effects:['dual-rumble'],playEffect(type,settings){
@@ -1909,6 +2032,11 @@ try{
       if(mode==='released')sim[field]=0
       if(mode==='airborne')wheel.airborne=true
       if(mode==='stopped')sim.speed=0
+      if(mode==='sideways'){sim.speed=2;sim.lat=17}
+      if(mode==='reverse')sim.reversing=true
+      if(mode==='reverseCoast')sim.reverseCoast=true
+      if(mode==='reverseSpeed')sim.speed=-22
+      if(mode==='finished')sim.finished=true
       if(mode==='lost')sim[field]=NaN
       if(mode==='unloaded')wheel.load=0
       if(mode==='otherFront'){wheel.airborne=true;sim.wheels.push({...wheel,airborne:false})}
@@ -1917,10 +2045,11 @@ try{
       if(restore){
         sampleRoadFeedback(sim,1/120)
         wheel.airborne=false;wheel.load=3000;sim[field]=value;sim[other]=0;sim.speed=22;sim.clock+=1/120
+        sim.reversing=sim.reverseCoast=sim.finished=false;sim.lat=0
         poll(()=>{});feedback(sim)
       }
       refuse('not-supported');await new Promise(resolve=>setImmediate(resolve))
-      const valid=mode==='steady'||mode==='weaker'||mode==='otherFront'
+      const valid=mode==='steady'||mode==='weaker'||mode==='otherFront'||torque&&['reverse','reverseCoast','reverseSpeed'].includes(mode)
       assert.equal(sent.length,valid?2:1,`${field} ${sign} ${mode} restore ${restore}`)
       if(valid)assert.deepEqual(sent[1],['pulse',torque?32:sign<0?20:50])
       now+=16;sim.clock+=0.016;sim.impact=0.8
@@ -1928,7 +2057,7 @@ try{
       assert.deepEqual(sent.at(-1),['dual',110])
     }
   }
-  console.log('Directional steering retries discard reversed or interrupted loads across 80 driver delays')
+  console.log('Directional steering retries discard reversed or interrupted loads across 120 driver delays')
 
   for(const shift of [false,true])for(const restore of [false,true]){
     const changes=shift?[{gear:4},{gear:2},{speed:4},{speed:-12},{reversing:true}]:[{drsReady:false},{drsRequest:true},{drsRequest:null},{trim:0.2},{settings:{wet:true}},{brake:0.2},{handTravel:0.4}]

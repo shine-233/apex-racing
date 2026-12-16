@@ -23,8 +23,10 @@ function acceptsDrivingTap(){
 function activePedal(throttle,brake){
   return brake>=travelRestLimit?'brake':throttle>=travelRestLimit?'throttle':null
 }
-function steeringDirection(target){
-  return Math.abs(target)<travelRestLimit-steeringTolerance?0:Math.sign(target)
+function steeringDirection(target,raw,car){
+  const magnitude=Math.abs(target)
+  if(magnitude>=travelRestLimit-steeringTolerance)return Math.sign(target)
+  return magnitude>0&&raw===steeringBoundary(config,car,target,travelRestLimit)?Math.sign(target):0
 }
 function drivingEventTime(timeStamp){
   if(!Number.isFinite(timeStamp)||timeStamp<=0)return undefined
@@ -268,13 +270,13 @@ class DrivingKeys extends Set{
     }
     this.lastControllerSample=now
   }
-  sampleSteering(input,now,enabled){
+  sampleSteering(input,now,enabled,raw,car){
     if(!enabled||this.turnTap||this.has('KeyR')||previous.resetActive||previous.pauseActive||!acceptsDrivingTap()){
       this.axisTap=null
       this.axisDirection=0
       return
     }
-    const direction=steeringDirection(input.steer)
+    const direction=steeringDirection(input.steer,raw,car)
     if(this.axisTap&&now-this.axisTap.start>=tapWindow)this.axisTap=null
     const tap=this.axisTap
     if(direction){
@@ -284,9 +286,8 @@ class DrivingKeys extends Set{
       this.axisDirection=direction
       return
     }
-    if(input.steer)return
     this.axisDirection=0
-    if(!tap)return
+    if(input.steer||!tap)return
     tap.input=input
     input.steer=tap.steer
   }
@@ -528,6 +529,8 @@ class DrivingKeys extends Set{
       else input.hand=false
     }
     if(previous.driving){
+      previous.driving.steeringCovered=this.turnTap?.input===input
+      previous.driving.pedalsCovered=this.pedalTap?.input===input&&this.pedalTap.sequence.length>0
       previous.driving.handCovered=this.held('hand')||this.handTap?.input===input
       previous.driving.hand=Number(input.handTravel??input.hand)
     }
@@ -598,7 +601,7 @@ class DrivingKeys extends Set{
     const steeringRaw=rawInput(config.steer,primary)
     guardPausedInputs(car,recoveringInputs,steeringRaw,{primary,pedals})
     const ready=steeringReady(steeringRaw,this.acceptFrom,car)
-    this.axisDirection=ready?steeringDirection(wheelTarget(config,car,calibratedInput(config,'steer',steeringRaw))):0
+    this.axisDirection=ready?steeringDirection(wheelTarget(config,car,calibratedInput(config,'steer',steeringRaw)),steeringRaw,car):0
     const hand=calibratedInput(config,'hand',rawInput(config.hand,primary))
     this.handActive=!releaseRequired.has('hand')&&(usesHandAxis(config)?hand>=travelRestLimit:!!previous.hand)
     const profile=pedalSource?.profile??config
@@ -1893,9 +1896,20 @@ function axisValue(mode,raw){
   if(mode==='b')return clamp(raw)
   return clamp(({p:raw,n:-raw,f:(1+raw)/2,r:(1-raw)/2})[mode]||0)
 }
+export function axisRaw(mode,position){
+  return mode==='n'?-position:mode==='f'?2*position-1:mode==='r'?1-2*position:position
+}
+function axisThreshold(mode,position){
+  return Math.fround(axisRaw(mode,position))
+}
+function switchPosition(mode,raw){
+  if(raw===axisThreshold(mode,buttonRestLimit)||raw===axisRaw(mode,buttonRestLimit))return buttonRestLimit
+  if(raw===axisThreshold(mode,holdRelease))return holdRelease
+  return axisValue(mode,raw)
+}
 function axisAtRest(mode,value){
   if(!valid(value,-1,1))return false
-  return (mode==='p'||mode==='n'?Math.abs(value):axisValue(mode,value))<buttonRestLimit
+  return (mode==='p'||mode==='n'?Math.abs(value):switchPosition(mode,value))<buttonRestLimit
 }
 function pedalPosition(value,range){
   return range?stableTravel(clamp((value-range.rest)/(range.full-range.rest))):value
@@ -1904,6 +1918,13 @@ function stableTravel(value){
   const tolerance=16*Number.EPSILON
   if(value<=tolerance)return 0
   return Math.abs(value-travelRestLimit)<=tolerance?travelRestLimit:value
+}
+function pedalThreshold(profile,field,raw,value,exponent){
+  if(Math.abs(value-travelRestLimit)>0.00001||raw!==Math.fround(raw))return value
+  const dead=profile[field+'Dead'],range=profile[field+'Range']
+  const normalized=dead+(1-dead)*travelRestLimit**(1/exponent)
+  const position=range?range.rest+(range.full-range.rest)*normalized:normalized
+  return raw===axisThreshold(profile[field][0],position)?travelRestLimit:value
 }
 export function combinedPedals(index,rest,throttle,brake){
   if(!Number.isSafeInteger(index)||index<0||![rest,throttle,brake].every(value=>valid(value,-1,1)))return null
@@ -2116,15 +2137,21 @@ export function calibratedInput(profile,field,raw,linear=false){
   if(field==='steer'){
     const travel=raw<profile.center?profile.center-profile.steerLow:profile.steerHigh-profile.center
     const corrected=(raw-profile.center)/Math.max(minimumTravel,travel)
-    if(Math.abs(corrected)<=profile.dead+16*Number.EPSILON)return 0
+    if(Math.abs(corrected)<=profile.dead+16*Number.EPSILON||raw===Math.fround(profile.center+Math.sign(corrected)*travel*profile.dead))return 0
     return (mode==='i'?-1:1)*Math.sign(corrected)*clamp((Math.abs(corrected)-profile.dead)/(1-profile.dead))**profile.expo
   }
-  const value=axisValue(mode,raw)
-  if(!pedalFields.includes(field)&&!(field==='hand'&&usesHandAxis(profile)))return value
-  const normalized=pedalPosition(value,profile[field+'Range'])
+  if(!pedalFields.includes(field)&&!(field==='hand'&&usesHandAxis(profile))){
+    if(shortcutPriority.includes(field)){
+      if(raw===axisThreshold(mode,0.6))return 0.6
+      if(raw===axisThreshold(mode,0.35))return 0.35
+    }
+    return switchPosition(mode,raw)
+  }
+  const normalized=pedalPosition(axisValue(mode,raw),profile[field+'Range'])
   const dead=profile[field+'Dead']
-  const position=stableTravel(clamp((normalized-dead)/(1-dead)))
-  return linear?position:stableTravel(position**(profile[field+'Expo']??1))
+  const position=pedalThreshold(profile,field,raw,stableTravel(clamp((normalized-dead)/(1-dead))),1)
+  const exponent=profile[field+'Expo']??1
+  return linear||exponent===1?position:pedalThreshold(profile,field,raw,stableTravel(position**exponent),exponent)
 }
 function binding(field){
   return calibratedInput(config,field,rawInput(config[field]))
@@ -2152,7 +2179,7 @@ export function axisCandidates(field,axes,values,recovery,now){
         continue
       }
       if(sample){
-        if(now-sample.last>sampleGap)sample.releasedAt=null
+        if(now<sample.last||now-sample.last>sampleGap)sample.releasedAt=null
         sample.last=now
         if(sample.releaseMode){
           if(!axisAtRest(sample.releaseMode,value))sample.releasedAt=null
@@ -2307,6 +2334,10 @@ export function identifyBinding(state,controller,now){
       return
     }
     state.axisHold=null;state.pendingButton=null;state.shortButton=null;state.mixedRestAt=null
+    for(const sample of state.axisRecovery?.values()??[]){
+      sample.releasedAt=null
+      if(sample.baseline)sample.baseline={}
+    }
     const mixed=state.mixedInputs??=new Map()
     for(const [index,rest] of axes.entries()){
       if(!turnButtons.includes(field)&&valid(rest,-1,1)&&Math.abs(controller.axes[index]-rest)>0.06)mixed.set('a'+index,rest)
@@ -2516,7 +2547,8 @@ function drivingValue(field,travel){
   }
   if(!travel)return calibratedInput(profile,field,raw)
   travel[field]=calibratedInput(profile,field,raw,true)
-  return stableTravel(travel[field]**profile[field+'Expo'])
+  const exponent=profile[field+'Expo']
+  return exponent===1?travel[field]:pedalThreshold(profile,field,raw,stableTravel(travel[field]**exponent),exponent)
 }
 function awaitingRelease(field,profile,raw){
   return releaseRequired.has(field)&&Number.isFinite(raw)&&!releasedInput(profile,field,raw)
@@ -2567,7 +2599,10 @@ function settlingController(now){
 }
 function steeringCentered(raw,car,target=wheelTarget(config,car,calibratedInput(config,'steer',raw))){
   const travel=raw<config.center?config.center-config.steerLow:config.steerHigh-config.center
-  return Number.isFinite(raw)&&Math.abs(raw-config.center)<=travel*Math.max(travelRestLimit,config.dead)+16*Number.EPSILON&&Math.abs(target)<0.1-steeringTolerance
+  const margin=travel*Math.max(travelRestLimit,config.dead)
+  const within=Math.abs(raw-config.center)<=margin+16*Number.EPSILON||raw===Math.fround(config.center+Math.sign(raw-config.center)*margin)
+  if(!Number.isFinite(raw)||!within||Math.abs(target)>=0.1-steeringTolerance)return false
+  return !target||raw!==steeringBoundary(config,car,target,0.1)
 }
 function steeringReady(raw,now,car){
   if(previous.steerReady&&Number.isFinite(raw))return true
@@ -2592,14 +2627,14 @@ function pausedSteeringHint(axisReady,raw,centered){
 function releasedBeforePause(){
   const released=new Set(),state=previous.driving
   if(!state)return new Set(['steer',...gatedInputs])
-  const steeringCovered=keys.held('turnLeft')||keys.held('turnRight')||keys.turnTap?.applied
-  if(steeringCovered||state.steer===0)released.add('steer')
-  if(steeringCovered||!state.turnLeft)released.add('turnLeft')
-  if(steeringCovered||!state.turnRight)released.add('turnRight')
+  const steeringCovered=state.steeringCovered||keys.held('turnLeft')||keys.held('turnRight')||keys.turnTap?.applied
+  if(steeringCovered||keys.axisTap||state.steer===0)released.add('steer')
+  if(steeringCovered||keys.turnTap?.physical||!state.turnLeft)released.add('turnLeft')
+  if(steeringCovered||keys.turnTap?.physical||!state.turnRight)released.add('turnRight')
   const profile=pedalSource?.profile??config
   for(const field of pedalFields){
-    const covered=state[field+'Covered']||keys.held(field)||keys.pedalTap?.applied&&keys.pedalTap.field===field
-    if(covered||travelReleased(profile,field,state[field]))released.add(field)
+    const covered=state.pedalsCovered||state[field+'Covered']||keys.held(field)
+    if(covered||keys.pedalSample?.field===field||travelReleased(profile,field,state[field]))released.add(field)
   }
   if(state.handCovered||keys.held('hand')||keys.handTap?.applied||state.hand<travelRestLimit)released.add('hand')
   return released
@@ -3335,12 +3370,29 @@ function paddleRequest(now,blocked,recovering){
   samplePaddles(pad,now)
   return keys.nextPaddle(now)
 }
+function steeringBoundary(profile,car,target,limit){
+  const scale=car&&profile.wheelSteer?Math.max(1,profile.wheelTravel/steeringTravel(car)):1
+  const direction=Math.sign(target)*(profile.steer[0]==='i'?-1:1)
+  const end=direction<0?profile.steerLow:profile.steerHigh
+  const fraction=profile.dead+(1-profile.dead)*(limit/scale)**(1/profile.expo)
+  return Math.fround(profile.center+(end-profile.center)*fraction)
+}
+export function steeringClipped(profile,car,position){
+  if(!car||!profile.wheelSteer||Math.abs(position)*profile.wheelTravel<=steeringTravel(car)+1e-7)return false
+  return calibratedInput(profile,'steer',steeringBoundary(profile,car,position,1))!==position
+}
 export function wheelTarget(profile,car,position){
   if(!car||!profile.wheelSteer||!profile.wheelTravel)return position
-  const target=position*Math.max(1,profile.wheelTravel/steeringTravel(car))
+  const scale=Math.max(1,profile.wheelTravel/steeringTravel(car))
+  const target=position*scale
   const magnitude=Math.abs(target)
   if(magnitude>=1-steeringTolerance)return Math.sign(target)
   if(Math.abs(magnitude-0.94)<steeringTolerance)return Math.sign(target)*0.94
+  if(profile.steer&&(magnitude>0.99999||Math.abs(magnitude-0.94)<0.00001)){
+    const limit=magnitude>0.97?1:0.94
+    const raw=steeringBoundary(profile,car,target,limit)
+    if(calibratedInput(profile,'steer',raw)===position)return Math.sign(target)*limit
+  }
   return target
 }
 function showWheelTravel(car){
@@ -3653,7 +3705,7 @@ export function poll(action,car,availableSteps=0){
     input.steer=wheelTarget(config,car,input.steer)
   }
   const physicalTarget=input.steer
-  keys.sampleSteering(input,now,axisSteering&&sampleDriving)
+  keys.sampleSteering(input,now,axisSteering&&sampleDriving,steeringRaw,car)
   keys.applyTap('turnTap',input,now,availableSteps)
   feedbackState.wheelTarget=input.wheelSteer&&car&&config.wheelTravel>steeringTravel(car)?physicalTarget:null
   releaseWheelStop(feedbackState)
@@ -5207,7 +5259,7 @@ function pedalRoute(sim,state,reverse){
   const appliedBrake=brake>=brakeDemand?brake:0,appliedThrottle=throttle>=throttleDemand?throttle:0
   return {coasting,stopping,assistBrake:sim.assistBrake,pressure:stopping?appliedThrottle:appliedBrake,drive:reverse?appliedBrake:appliedThrottle}
 }
-function impactLocation(sim,impact){
+function impactLocation(sim,impact,previous){
   if(!(sim.car?.width>0)||!Number.isFinite(sim.clock)||!sim.damage?.contact)return
   const {contact,priorContacts}=sim.damage
   const intensity=hit=>hit?.clock===sim.clock&&Number.isFinite(hit.right)&&Number.isFinite(hit.speed)?hit.speed/(hit.wall?10:15):0
@@ -5216,9 +5268,13 @@ function impactLocation(sim,impact){
     const level=intensity(entry.contact)
     if(level>peak){peak=level;hit=entry.contact}
   }
-  if(clamp(peak)!==impact)return
+  const level=clamp(peak)
+  if(level<=0.08||level>impact)return
+  const bias=clamp(2*hit.right/sim.car.width,-1,1)
+  const opposite=previous&&previous.clock<sim.clock&&sim.clock-previous.clock<=0.3&&Math.abs(previous.bias)>0.5&&Math.abs(bias)>0.5&&previous.bias*bias<0
+  if(level!==impact&&!opposite)return
   const padded=hit.wall&&paddedBarrier(sim.path,hit.pose?.wallStation,hit.pose?.side)
-  return {bias:clamp(2*hit.right/sim.car.width,-1,1),padded}
+  return {bias,padded,level,peak,clock:sim.clock,opposite}
 }
 function impactPulse(level,{bias=0,padded=false}={},expiresAt,reverseRoad=false){
   if(padded)level*=0.68
@@ -5302,11 +5358,14 @@ function releaseWheelStop(state){
 function waterLiftAvailable(sim,wheel){
   return sim.settings?.wet!==false&&Number.isFinite(wheel.hydro)&&(wheel.looseShare!==1||sim.path?.track?.city)
 }
+function poweredAxles(sim){
+  const front=sim.energy?.frontSplit??frontDrive(sim)
+  return (front>0?1:0)|(front<1&&rearCoupling(sim.setup,sim.handTravel)>0?2:0)
+}
 function spinningAxles(sim){
   if(!(sim.speed>7&&sim.throttle>0.1)||sim.settings?.stability!==false||sim.reversing||sim.reverseCoast||sim.hillHold>0)return 0
   if(!sim.setup||!sim.car||sim.wheels?.length!==4)return 0
-  const front=sim.energy?.frontSplit??frontDrive(sim)
-  return (front>0?1:0)|(front<1&&rearCoupling(sim.setup,sim.handTravel)>0?2:0)
+  return poweredAxles(sim)
 }
 function drivenContact(wheel,axles){
   return !!(axles&(wheel.front?1:2))&&roadContact(wheel)>0&&wheel.hubSpeed>2&&!wheel.handLocked&&!wheel.abs&&!wheel.tc&&!(wheel.spinHeat>0||wheel.spinBrakeHeat>0||wheel.landingSlip)
@@ -5314,6 +5373,15 @@ function drivenContact(wheel,axles){
 function staleDriverCue(sim,pulse,now){
   if(pulse.cueUntil===undefined)return false
   if(!pulse.cueUntil||now>pulse.cueUntil)return true
+  if(pulse.launch){
+    const {reverse,level,contacts,pressure}=pulse.launch
+    if(reverse!==(sim.reversing??(sim.reverseTime>0.42)))return true
+    const remaining=launchSpin(sim,groundSpeed(sim),contacts)
+    pulse.peakScale=Math.min(pulse.peakScale??1,remaining/level)
+    const field=reverse?'brakePulse':'throttlePulse'
+    pulse[field]=Math.min(pulse[field],pressure*pulse.peakScale)
+    return remaining*0.44<minimumFeedback
+  }
   if(pulse.peakContacts){
     const water=pulse.peakSignal==='hydro',stability=pulse.peakSignal==='stability'
     const spin=pulse.peakSignal==='powerSpin',axles=spin&&spinningAxles(sim)
@@ -5356,7 +5424,7 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   if(state?.limitUntil&&!(Math.abs(sim.speed)>1))state.limitUntil=0
   if(state)sampleDriverCues(sim,state,now)
   if(state&&intermediate&&sim.damage?.mirrorStrikes)mirrorFeedback(sim,state,now)
-  if(pending?.steeringCue&&!pending.steeringExpired&&steeringCue(sim,speed)!==pending.steeringCue)pending.steeringExpired=true
+  if(pending?.steeringCue&&!pending.steeringExpired&&steeringCue(sim)!==pending.steeringCue)pending.steeringExpired=true
   if(pending?.rimContacts&&!pending.rimExpired&&!rimContactsCurrent(sim,pending))pending.rimExpired=true
   const reverse=sim.reversing??(sim.reverseTime>0.42)
   const route=state&&pedalRoute(sim,state,reverse)
@@ -5373,7 +5441,8 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   const clock=Number.isFinite(sim.clock)?sim.clock*1000:now
   if(state&&(!moving||sim.settings?.damage===false))state.rimPhases=null
   const previous=state?.roadSample??state?.lastFrame
-  const continuous=moving&&reverse===state.reversePulse&&now>=previous&&now-previous<=sampleGap&&clock>=state.roadClock&&clock-state.roadClock<=sampleGap
+  const uninterrupted=state&&now>=previous&&now-previous<=sampleGap&&clock>=state.roadClock&&clock-state.roadClock<=sampleGap
+  const continuous=moving&&reverse===state.reversePulse&&uninterrupted
   if(state&&!continuous){state.roadPeaks=null;state.suspensionPeaks=null;state.scrape=null}
   if(moving)sampleScrape(sim,state,now)
   const axles=moving&&!reverse&&spinningAxles(sim)
@@ -5500,10 +5569,15 @@ function takeRoadPeaks(sim,state,now,speed,intermediate=false){
   }
   if(!state)return
   const impact=clamp(sim.impact||0)
-  if(impact>0.08&&impact-(state.impact||0)>0.06&&!(now<state.retryAt)&&impact>=(state.impactPeak||0)){
-    state.impactPeak=impact
-    state.impactAt=now
-    state.impactLocation=impactLocation(sim,impact)
+  if(impact>0.08&&!(now<state.retryAt)){
+    const location=impactLocation(sim,impact,uninterrupted&&state.impactLocation)
+    const level=location?.level??impact
+    const previousPeak=state.impactPeak&&(state.impactLocation?.peak??state.impactPeak)
+    if((impact-(state.impact||0)>0.06||location?.opposite)&&(location?.peak??level)>=(previousPeak||0)){
+      state.impactPeak=level
+      state.impactAt=now
+      state.impactLocation=location
+    }
   }
   state.impact=impact
   state.roadSample=now
@@ -5583,17 +5657,17 @@ function advanceRimSpin(phase){
   phase.anchor=previous+Math.sign(delta)*turns*turn
   phase.ready=false
 }
-function steeringCue(sim,speed=groundSpeed(sim)){
-  if(speed<4)return 0
+function steeringCue(sim){
+  if(!Number.isFinite(sim.speed)||Math.abs(sim.speed)<4||sim.finished)return 0
   const torque=Number.isFinite(sim.steeringTorque)?Math.abs(sim.steeringTorque):0
   const pull=Number.isFinite(sim.steeringPull)?sim.steeringPull:0
-  if(torque<4&&(Math.abs(pull)<0.14||Math.abs(sim.steer||0)>=0.06))return 0
+  if(torque<4&&(sim.speed<0||sim.reversing||sim.reverseCoast||Math.abs(pull)<0.14||Math.abs(sim.steer??0)>=0.06))return 0
   if(sim.wheels?.length&&!sim.wheels.some(wheel=>wheel.front!==false&&roadContact(wheel)))return 0
   if(torque>=4)return sim.steeringTorque<0?'negativeTorque':'positiveTorque'
   return pull<0?'向左跑偏':'向右跑偏'
 }
 function steeringPulse(sim,state,now,speed,strength,steeringGain){
-  const cue=steeringCue(sim,speed)
+  const cue=steeringCue(sim)
   if(!cue)return null
   if(cue==='向左跑偏'||cue==='向右跑偏'){
     const pull=sim.steeringPull
@@ -5678,13 +5752,23 @@ function pedalFeedback(pulse,sim,state,braking,traction){
   pulse.brakePulse=state.reversePulse?power:stopping?0:service
   pulse.throttlePulse=state.reversePulse?0:stopping?service:power
 }
-function launchSpin(sim,speed){
-  if(speed>=7||!(sim.throttle>0.03)||sim.settings?.stability||sim.hillHold>0)return 0
+function launchSpin(sim,speed,contacts,capture=false){
+  if(speed>=7||!(sim.throttle>0.03)||sim.settings?.stability||sim.hillHold>0||sim.finished)return 0
+  const direction=(sim.reversing??(sim.reverseTime>0.42))?-1:1
+  if(sim.reverseCoast&&direction>0)return 0
+  const axles=sim.setup&&sim.car&&sim.wheels?.length===4?poweredAxles(sim):3
   let spin=0
-  for(const wheel of sim.wheels||[]){
-    const excess=Math.abs(wheel.overspeed||0)
-    if(excess<=2||wheel.rimSpeed===0||wheel.spinHeat>0)continue
-    spin=Math.max(spin,roadContact(wheel)*clamp((excess-2)/10))
+  for(const [index,wheel] of (sim.wheels||[]).entries()){
+    if(contacts&&!capture&&!contacts.has(wheel))continue
+    if(!(axles&(wheel.front?1:2))||wheel.handLocked||wheel.abs||wheel.tc||wheel.spinHeat>0||wheel.spinBrakeHeat>0||wheel.landingSlip)continue
+    const force=sim.energy?.traction?.[index]
+    if(force!==undefined&&!(direction*force>0))continue
+    const excess=Math.min(direction*(wheel.overspeed||0),direction*(wheel.rimSpeed-(wheel.hubSpeed??sim.speed)))
+    if(!(excess>2&&direction*wheel.rimSpeed>0))continue
+    const level=roadContact(wheel)*clamp((excess-2)/10)
+    if(capture&&level>spin)contacts.clear()
+    if(capture&&level&&level>=spin)contacts.add(wheel)
+    spin=Math.max(spin,level)
   }
   return spin*clamp((7-speed)/3)
 }
@@ -5761,7 +5845,8 @@ export function drivingPulse(sim,state,now,strength,steeringGain=1){
   if(now>state.impactUntil)state.queuedImpact=0
   const cooling=now<state.nextImpact
   if(mirror&&(strike||state.queuedImpact))mirror.until=0
-  if(strike&&strike>=(state.queuedImpact||0)&&(!cooling||state.pending||state.impactLocation)){
+  const queuedPeak=state.queuedImpact&&(state.queuedLocation?.peak??state.queuedImpact)
+  if(strike&&(state.impactLocation?.peak??strike)>=(queuedPeak||0)&&(!cooling||state.pending||state.impactLocation)){
     if(state.pendingPulse&&!state.pendingPulse.expiresAt)state.pendingPulse.superseded=true
     state.queuedImpact=strike
     state.queuedLocation=state.impactLocation
@@ -6066,6 +6151,12 @@ export function feedback(sim){
     }
   }
   if(pulse.source==='换挡'){pulse.cueUntil=state.shiftUntil;pulse.cueGear=sim.gear}
+  if(pulse.source==='起步空转'){
+    const reverse=state.reversePulse,contacts=new Set()
+    const level=launchSpin(sim,groundSpeed(sim),contacts,true)
+    pulse.launch={level,contacts,reverse,pressure:reverse?pulse.brakePulse:pulse.throttlePulse}
+    pulse.cueUntil=performance.now()+roadRetryWindow
+  }
   if(state.peakSignal){
     const signal=state.peakSignal,contacts=new Map()
     let deadline=0

@@ -1290,6 +1290,22 @@ async function exercise({fleet,byte,edge,edgeCar,surface,probeCost,finish,barrie
       wall.visible=false
       result[name+'Rotation']=delta(tapered,pixels(profile))
       wall.visible=true
+      const descending=side=>{
+        probe.update(profile,true,{road,side})
+        wall.visible=false
+        const frame=pixels(profile)
+        wall.visible=true
+        const width=context.drawingBufferWidth,mid=context.drawingBufferHeight/2
+        return frame.slice((mid-4)*width*4,(mid+4)*width*4)
+      }
+      wall.position.x=direction*2
+      sample.position.y=1.45
+      camera.position.set(0,2.8,3);camera.lookAt(0,1.45,0)
+      const distant=descending(0)
+      result[name+'Descending']=delta(distant,descending(direction*9.02))
+      result[name+'GroundFirst']=delta(distant,descending(direction*3))
+      sample.position.y=1
+      camera.position.set(0,1,3);camera.lookAt(0,1,0)
     }
     wall.position.set(0,7.07,0)
     wall.rotation.set(Math.PI*.5,0,0)
@@ -1658,13 +1674,15 @@ async function exercise({fleet,byte,edge,edgeCar,surface,probeCost,finish,barrie
     sample.rotation.y=0
     const rival={road:{x:0,y:0,z:-7,rx:1,rz:0,bank:0,yaw:0},side:-1.1,heading:0,speed:55,distance:7,
       wheels:Array.from({length:4},(_,index)=>({front:index<2,load:1000,staticLoad:1000,water:2.5,hydro:0}))}
-    const spray={clock:0,settings:{wet:true},x:0,z:0,yaw:0,progress:0,car,path:{track:{length:3337,city:true}},rivals:[rival]}
-    function sprayPanel(material,distance,side){
+    const spray={settings:{wet:true},x:0,z:0,yaw:0,progress:0,car,path:{track:{length:3337,city:true}}}
+    function sprayPanel(material,distance,side,clock=.4){
       droplets.render(panel,camera,0,0,51)
-      if(side!==null)rival.side=side
-      droplets.render(panel,camera,.4,0,51,side===null?{yaw:spray.yaw}:spray)
+      const motion={...spray,clock,rivals:side===null?[]:[{...rival,side}]}
+      droplets.render(panel,camera,clock,0,51,motion)
       return sampleFinish(material,distance)
     }
+    const beforeArrival=(rival.distance-car.length*.5)/rival.speed*.5
+    result.earlySpray=delta(sprayPanel(glass,.42,null,beforeArrival),sprayPanel(glass,.42,-1.1,beforeArrival))
     function glassExposure(lateral){
       sample.geometry=flatPanel.clone().translate(lateral,0,0)
       sample.position.x=-lateral
@@ -5560,6 +5578,8 @@ async function run(){
       }
       for(const key of ['leftCurve','rightCurve'])assert.ok(result[key].changed>30,'Curvature should change the reflected wall on '+key)
       for(const side of ['left','right']){
+        assert.ok(result[side+'Descending'].changed>30,'Near wall must displace the road for descending rays on '+side)
+        assert.equal(result[side+'GroundFirst'].changed,0,'A wall beyond the ground hit must not affect '+side)
         assert.ok(result[side+'Taper'].changed>100,'Taper should change the reflected wall on '+side)
         assert.ok(result[side+'Rotation'].changed<10,'Taper should match a rotated straight wall on '+side)
       }
@@ -5611,6 +5631,7 @@ async function run(){
       assert.equal(result.tunnelWind.changed,0,'An enclosed tunnel should shield side windows from the outdoor wind')
       assert.equal(result.mistRestored.changed,0,'A newly wet windshield should recover the same mist attenuation')
       for(const key of ['unwipedPanel','unwipedPaint','parkedAgain'])assert.equal(result[key].changed,0,key)
+      assert.equal(result.earlySpray.changed,0,'The spray must travel from the front car before it can reach the glass')
       assert.ok(result.port.left>result.starboard.left*3,'Left spray should mainly affect the left glass')
       assert.ok(result.starboard.right>result.port.right*3,'Right spray should mainly affect the right glass')
       assert.ok(result.sprayCoat.changed>20,'Spray should reach the paint')

@@ -918,6 +918,10 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
       const {variator}=sim.setup
       const {energy}=rival
       const initial=energy?.soc
+      const wetCompact=wet&&fleetIds===fleets.road&&sim.setup.brakes.material==='compact'
+      const thermal=wetCompact?rival.wheels.map(wheel=>({initial:wheel.brakeTemp,previous:wheel.brakeTemp,
+        capacity:sim.setup.brakes.capacity*(wheel.front?1.09*sim.setup.brakes.frontVolume:0.88*sim.setup.brakes.rearVolume),
+        input:0,loss:0,heated:false,cooled:false})):null
       let draw=0,recovered=0,friction=0,lowestBrake=Infinity
       let shortest=Infinity,longest=0
       for(let frame=0;frame<60*(variator?1080:900)&&!rival.finished;frame++){
@@ -931,15 +935,26 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
           if(energy.type==='ERS')assert(energy.lapUsed<=energy.lapUseLimit+1e-7&&energy.lapRecovered<=energy.lapRegenLimit+1e-7)
           draw+=energy.driveKW*1000*dt
           recovered+=energy.regenKW*1000*dt
-          let brakePower=0
-          for(const wheel of rival.wheels){
-            const regenerative=wheel.recoveryForce*wheel.signedSpeed
-            friction+=wheel.brakeHeat*dt
-            brakePower+=wheel.brakeHeat+wheel.engineBrakePower+wheel.brakeSlipPower+regenerative-wheel.rotorLoss
-            lowestBrake=Math.min(lowestBrake,wheel.brakeTemp)
-          }
-          assert(Math.abs(brakePower-rival.brakeForce*rival.travelSpeed)<1e-6,`${car.name} ${id} braking energy`)
         }
+        let brakePower=0
+        for(const [index,wheel] of rival.wheels.entries()){
+          const regenerative=energy?wheel.recoveryForce*wheel.signedSpeed:0
+          friction+=wheel.brakeHeat*dt
+          brakePower+=wheel.brakeHeat+wheel.engineBrakePower+wheel.brakeSlipPower+regenerative-wheel.rotorLoss
+          lowestBrake=Math.min(lowestBrake,wheel.brakeTemp)
+          peakBrake=Math.max(peakBrake,wheel.brakeTemp)
+          if(thermal){
+            const rotor=thermal[index]
+            rotor.input+=wheel.brakeHeat*dt*0.75
+            rotor.loss+=wheel.brakeHeatLoss
+            rotor.heated||=wheel.brakeHeat>0&&wheel.brakeTemp>rotor.previous
+            rotor.cooled||=wheel.brakeHeat===0&&wheel.brakeTemp<rotor.previous
+            rotor.previous=wheel.brakeTemp
+            const stored=rotor.capacity*(wheel.brakeTemp-rotor.initial)
+            assert(Math.abs(rotor.input-rotor.loss-stored)<0.001,`${car.name} ${id} rotor ${index} thermal balance`)
+          }
+        }
+        assert(Math.abs(brakePower-rival.brakeForce*rival.travelSpeed)<1e-6,`${car.name} ${id} braking energy`)
         if(variator){
           assert(rival.cvtRatio>=variator.high&&rival.cvtRatio<=variator.low&&rival.shift===0)
           shortest=Math.min(shortest,rival.cvtRatio)
@@ -949,13 +964,15 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
         down+=Number(rival.gear<priorGear)
         priorGear=rival.gear
         peakSpeed=Math.max(peakSpeed,rival.speed*3.6)
-        for(const wheel of rival.wheels)peakBrake=Math.max(peakBrake,wheel.brakeTemp)
       }
       const minimumPace=car.type==='B'&&wet?0.69:0.74
       if(energy){
         assert(draw>0&&recovered>0&&Math.abs((initial-energy.soc)*energy.capacity-draw+recovered)<0.001,`${car.name} ${id} energy balance`)
         assert(friction>0&&lowestBrake<80&&Number.isFinite(peakBrake),`${car.name} ${id} thermal response`)
         assert(up<120&&down<120,`${car.name} ${id} gear hunting`)
+      }else if(thermal){
+        assert(thermal.every(rotor=>rotor.heated&&rotor.cooled&&rotor.loss>0&&rotor.input>0),`${car.name} ${id} rotor response`)
+        assert(lowestBrake<thermal[0].initial&&peakBrake>thermal[0].initial,`${car.name} ${id} brake temperature range`)
       }else assert(peakBrake>(wet&&car.type==='F'?90:100),`${car.name} ${id} brake temperature`)
       if(variator)assert(up===0&&down===0&&longest-shortest>1.4)
       else if(!car.cyl)assert(car.id===48?up>0&&down>0:up===0&&down===0)
@@ -967,7 +984,7 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
         assert(up<limit&&down<limit,`${car.name} ${id} gear hunting`)
       }
       const battery=energy?`, ${(draw/3.6e6).toFixed(2)} kWh drawn ${(recovered/3.6e6).toFixed(2)} kWh recovered, ${(energy.soc*100).toFixed(1)}% remaining`:''
-      console.log(`${car.name} ${id} ${wet?'wet':'dry'} 3 laps ${rival.finishTime.toFixed(1)} s, ${up} up ${down} down, peak ${peakSpeed.toFixed(1)} km/h ${peakBrake.toFixed(1)} C${battery}`)
+      console.log(`${car.name} ${id} ${wet?'wet':'dry'} 3 laps ${rival.finishTime.toFixed(1)} s, ${up} up ${down} down, peak ${peakSpeed.toFixed(1)} km/h ${peakBrake.toFixed(1)} C, min ${lowestBrake.toFixed(1)} C, ${(friction/1e6).toFixed(2)} MJ friction${battery}`)
     }
   }
   process.exit()

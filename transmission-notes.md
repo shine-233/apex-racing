@@ -19,6 +19,14 @@
 
 ## 公路车
 
+### 2021 Porsche 911 GT3 与 GT3 Touring 七挡 PDK
+
+[保时捷 2021 年 3 月版 GT3 PDK 技术表第 1、2 页](https://newsroom.porsche.com/dam/jcr:15fa49de-7fc3-4770-a09d-1b8bf451ddbd/PAG-992-911GT3-PDK-EN.pdf#page=2)标注欧规车型限转 9000 rpm，七个前进挡为 3.75、2.38、1.72、1.34、1.11、0.96、0.84，倒挡 3.42，后桥终传 4.19。保时捷美国新闻室的 [GT3](https://newsroom.porsche.com/en_US/model-range/911/911-GT3.html) 和 [Touring](https://newsroom.porsche.com/en_US/model-range/911/911-GT3-touring.html) 页面共用该技术表。游戏中两款 992.1 PDK 按相同齿比和 0.350 米估算有效半径换算，倒挡理论红线车速约 23.020 m/s，实际倒车仍保留 12 m/s 牵引力截止。2025 年新款的变更不套用到这两台车。GT3 RS 单独使用 4.54 的游戏终传和 0.353 米的有效半径。
+
+25 款已配置机械前进挡速比的车直接读取车库的限转和限速。改变限速只会改变单挡红线车速相对整车限速的比例，改变限转会同步改变各机械挡位的红线车速。相同变速器、限转和限速的两款 PDK 共用挡位表。传动专项覆盖修改规格后重新计算的情况，并逐挡反算 GT3 的发动机转速。
+
+### 其他车型
+
 | 车型与资料 | 主减速比 | 有效半径 | 全油门达到车库限速时的模拟挡位 |
 |---|---:|---:|---:|
 | [Cayenne Turbo GT，保时捷技术表](https://newsroom.porsche.com/dam/jcr:55db0d6f-6767-435b-9781-728df022bdd4/PAG_Cayenne_Turbo_GT_Coupe_TD_EN-neu.pdf) | 2.95 | 380 mm | 6 / 8 |
@@ -43,6 +51,10 @@ Impreza WRC、Quattro S1 和 Delta 的后桥随手刹行程逐步脱开。基础
 [日产 2024 年美规 GT-R 手册第 5 页](https://www.nissanusa.com/content/dam/Nissan/us/vehicle-brochures/2024/2024-nissan-gt-r-brochure-en.pdf#page=5)说明 ATTESA E-TS 可将最多 50% 扭矩送至前轴，后轴可获得接近全部的扭矩。游戏保留前轴上限。后轮驱动滑差按前进、倒车方向区分，避免把倒车制动当成后轮加速空转。倒车时的具体扭矩响应沿用游戏估算，未取得原厂控制器标定数据。
 
 [日产日规 GT-R NISMO 规格表第 1 页](https://www-asia.nissan-cdn.net/content/dam/Nissan/jp/vehicles/gt-r/2503/pdf/gt-r_2503_nismo_specsheet_01.pdf#page=1)给出 GR6 一挡 4.056、倒挡 3.383、终传 3.700。沿用前进挡的有效滚动半径估计值 0.351 m 和模拟限转 7100 rpm，倒挡红线对应车速为 `7100 × 2π × 0.351 / (60 × 3.383 × 3.700) ≈ 20.849 m/s`。健康轮胎下，倒车 10 m/s 时传动轴折算发动机转速约 3405 rpm。低速起步时仍受模拟离合器滑差影响。游戏从 10 m/s 起逐渐削减倒车牵引力，12 m/s 时停止输出。车库中的 GT-R GT3 沿用独立的赛车设置。
+
+[马自达美规 2024 MX-5 规格表第 10 页](https://news.mazdausa.com/download/2024+MX-5+Spec+Deck.pdf#page=10)的 6MT 列列出倒挡 4.696、终传 2.866。沿用游戏有效滚动半径 0.300 m 和 7500 rpm 红线，对应倒挡红线车速约 17.507 m/s。[本田日规 Civic Type R FL5 规格表第 1 页](https://www.honda.co.jp/CIVICTYPE-R/common/pdf/civictype-r_spec_list.pdf#page=1)列出倒挡 3.757、终传 3.842。游戏按 0.313 m 和 7000 rpm 换算为 15.895 m/s。两车的前进挡和倒车牵引力保护曲线保持原值。专项测试在 60、120、240 Hz 下逐车检查 6、10、11、12 m/s 倒车和滑行转速。
+
+[本田日规 NSX Type R 存档规格](https://www.honda.co.jp/auto-archive/nsx/2005/grade-data/r-spec.html)给出倒挡 3.186、终传 4.235，按 8450 rpm 和 0.318 m 换算为 20.855 m/s。[保时捷 Cayenne Turbo GT 技术表第 2 页](https://newsroom.porsche.com/dam/jcr:55db0d6f-6767-435b-9781-728df022bdd4/PAG_Cayenne_Turbo_GT_Coupe_TD_EN-neu.pdf#page=2)给出倒挡 3.32、终传 2.95，按 6800 rpm 和 0.380 m 换算为 27.629 m/s。Cayenne 沿用前进挡的 640 PS 版配齿，尚未核实 659 PS 版的差异。专项测试对五款车另查 2 m/s 时的起步转速下限与收油回怠速。
 
 飞度和卡罗拉的无级变速箱使用修正后的半径计算输入转速、目标速比和倒挡转速。驱动轮失压时，若速比仍在调节范围内，变速箱会减小速比，发动机逐渐回到目标转速。倒挡速比固定，失压后同车速下的转速升高。混动和纯电车沿用原来的动力分配与速比模型。专项测试使用轮胎接地模型逐轮模拟失压和修复，覆盖玩家和对手。
 

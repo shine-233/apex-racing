@@ -561,7 +561,7 @@ function prepare(){
     const track=route(tracks.find(track=>track.id==='IT'))
     const driver=new Drive(track,sim.car,{...settings,wet:true,race:true})
     Object.assign(driver,{started:true,speed:20,x:0,y:0,z:0,yaw:0,eyeOffset:0})
-    const tail=.485*driver.car.length,lift=.26*driver.car.height
+    const tail=2.315,lift=.19
     const ear=.801*driver.car.height
     const offsets=[-15,15,tail,tail,125],lanes=[0,0,-3,3,0]
     const flat={rx:1,rz:0,yaw:0,grade:0,bank:0}
@@ -620,6 +620,19 @@ function prepare(){
     if(original.targets.get(original.opponents[0].engine.balance)!==0)throw Error('Exhaust motion arrived before the sound wave')
     banked(0)
     if(Math.abs(banked(0)-outlet.x/Math.hypot(outlet.length(),1))>1e-6)throw Error('Exhaust tone detached from the moving body')
+    driver.settings.cam=1
+    for(const eye of [-.35,.35])for(const side of [-1,1]){
+      driver.eyeOffset=eye
+      Object.assign(rival,{pitch:side*.091,roll:-side*.113,heave:side*.043})
+      const listener=new THREE.Vector3(eye,ear,-.24).applyEuler(chassis)
+      listener.y+=driver.heave
+      const emitter=new THREE.Vector3(0,lift,tail).applyEuler(new THREE.Euler(rival.pitch,0,rival.roll))
+      emitter.add(new THREE.Vector3(0,3+rival.heave,-15))
+      const vector=emitter.sub(listener)
+      banked(0)
+      if(Math.abs(banked(0)-right.dot(vector)/Math.hypot(vector.length(),1))>1e-6)throw Error(`911 exhaust projection at seat ${eye}, roll ${rival.roll}`)
+    }
+    driver.eyeOffset=0
     rival.roll=rival.pitch=rival.heave=0
     driver.roll=driver.pitch=driver.heave=0;driver.settings.cam=1
     for(const velocity of [-63,0,63]){

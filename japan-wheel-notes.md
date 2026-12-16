@@ -8,4 +8,6 @@
 
 轮辐截面、凹入量、轮心尺寸、字标位置及涂层明度均由照片估算。轮圈外观修改不改变物理轮径、轮胎接地或制动参数。
 
+NSX-R 盘径沿用前 298、后 303 毫米。厚度参考[同代美规 2005 Acura NSX](https://www.caranddriver.com/acura/nsx/specs/2005/acura_nsx_acura-nsx_2005) 的 1.1 和 0.9 英寸，按前 28、后 23 毫米建模。[TAROX 1996–2005 NSX 3.2 后盘](https://www.tarox.co.uk/product/rear-tarox-brake-discs-honda-nsx-bespoke/)为 302 × 23 毫米，可交叉核对后盘厚度。与模型盘径相差 1 毫米。日规 Type R 专用厚度仍待确认。
+
 `node wheel-check.cjs --spokes 36 37 38` 逐轮测量轮辐、徽章与卡钳间隙。`node wheel-check.cjs --distant` 检查简化轮圈的开口与内存占用。`node wheel-check.cjs --alloy-gl` 检查材质响应。`node wheel-check.cjs --japan-wheels` 输出三车型独立照明对照图。

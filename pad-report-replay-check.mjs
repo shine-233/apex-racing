@@ -317,6 +317,21 @@ const sharedAxis={...report([-120,-80,-40,0],{throttle:'p7',drs:'r07'},
 const replayAxis=await replayReport(sharedAxis,{detail:true})
 assert.deepEqual(replayAxis.timeline.map(row=>row.drs.requested),[false,false,true,false])
 await assert.rejects(replayReport({...sharedAxis,drs:{...drs,values:[0,0.5,1,0]}}),/DRS 与共用输入/)
+for(const mode of ['b','p','n','f','r'])for(const precision of [Number,Math.fround]){
+  const raw=[0.1,1,0.099,0.5,0.501,0.401,0.4,0.5,1].map(value=>precision(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value))
+  const values=raw.map(value=>mode==='n'?-value:mode==='f'?(1+value)/2:mode==='r'?(1-value)/2:value)
+  const capture=report(values.map((_,index)=>(index-values.length+1)*20),{drs:mode+'1'},{},{},{})
+  capture.drs={...drs,values}
+  const standalone=await replayReport(capture,{detail:true,steps:true})
+  capture.bindings.hand=mode+'1'
+  capture.switches={hand:raw}
+  const shared=await replayReport(capture,{detail:true,steps:true})
+  const label=`${mode} ${precision.name}`
+  assert.deepEqual(standalone.timeline.map(row=>Number(row.drs.requested)),[0,0,0,0,1,1,0,0,1],label)
+  assert.deepEqual(shared.timeline.map(row=>row.drs),standalone.timeline.map(row=>row.drs),label)
+  assert.equal(shared.steps.drs,standalone.steps.drs,label)
+}
+console.log('Standalone and shared DRS traces agree at release and recovery thresholds for all five input modes')
 assert.deepEqual(environment(),original)
 console.log('Manual DRS requests honor release, hysteresis and signal loss independently of turn keys')
 
@@ -759,6 +774,22 @@ assert.deepEqual(aligned.steering,{wheelTravel:900,vehicleTravel:360,clippedFram
 assert.deepEqual(aligned.timeline.map(row=>row.steer.targetDegrees),wheelReport.trace.targetDegrees)
 assert.deepEqual(aligned.timeline.map(row=>row.steer.appliedDegrees),[0,0,0,0,0,90,-180,0,0,0,-90,180])
 assert.deepEqual(aligned.timeline.map(row=>row.steer.recordedDegrees),wheelReport.trace.targetDegrees)
+for(const mode of ['a0','i0'])for(const expo of [0.55,1,2.5]){
+  const profile={...fixed,steer:mode,center:0.31,steerLow:-0.82,steerHigh:0.53,dead:0.07,expo}
+  const sweep=[profile.center,profile.center]
+  for(const side of [-1,1]){
+    const travel=(side<0?profile.steerLow:profile.steerHigh)-profile.center
+    for(const limit of [0.99999,1,1.00001]){
+      const raw=profile.center+travel*(profile.dead+(1-profile.dead)*(limit/2.5)**(1/expo))
+      sweep.push(Math.fround(raw))
+    }
+  }
+  const capture=controllerReport({...wheelStats,times:sweep.map((_,index)=>650+index*50),values:[sweep],raw:[sweep.at(-1),NaN,NaN]},profile,wheel)
+  const replay=await replayReport(capture,{detail:true})
+  assert.equal(replay.steering.clippedFrames,2,`${mode} exponent ${expo}`)
+  for(const frame of [3,4,6,7])assert.equal(Math.abs(replay.timeline[frame].steer.appliedDegrees),180)
+}
+console.log('Single-precision wheel samples count only overtravel beyond the physical stop in 36 asymmetric turns')
 const changedTargets=structuredClone(wheelReport)
 changedTargets.trace.targetDegrees[5]=73.75
 changedTargets.trace.targetDegrees[6]=-170

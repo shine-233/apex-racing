@@ -47,7 +47,7 @@ const circuitLamps={
   CA:[[6,-1],[399,-1],[544,-1],[781,1],[927,-1],[1180,1],[1420,-1],[1618,-1],[1860,-1],[2094,1],[2539,1],[2840,-1],[3084,1],[3818,-1],[4131,1]],
   IT:[[-10,-1],[320,-1],[537,-1],[780,1],[1005,-1],[1194,-1],[1591,1],[2019,-1],[2494,-1],[2830,1],[3180,1],[3336,-1],[3460,1],[4102,1],[4670,-1],[5065,-1],[5414,-1]],
   CN:[[292,-1],[624,-1],[760,-1],[919,-1],[1054,1],[1207,-1],[1447,-1],[1640,1],[2019,1],[2236,-1],[2610,1],[2834,1],[2894,1],[3027,-1],[3212,-1],[3705,-1],[4308,-1],[4712,-1],[4959,1],[5418,-1]],
-  JP:[[43,-1],[521,-1],[757,-1],[1074,1],[1367,1],[1547,-1],[1723,1],[2015,1],[2341,-1],[2482,-1],[2807,1],[2953,1],[3269,-1],[3490,-1],[3622,1],[3873,1],[4159,1],[4375,1],[4536,1],[4760,1],[5161,-1],[5364,-1]],
+  JP:[[43,-1],[521,-1],[757,-1],[1074,1],[1367,1],[1547,-1],[1723,1],[2015,1],[2341,-1],[2470,-1],[2807,1],[2935,1],[3269,-1],[3490,-1],[3622,1],[3873,1],[4159,1],[4375,1],[4536,1],[4760,1],[5161,-1],[5364,-1]],
   BE:[[0,1],[149,1],[423,-1],[746,-1],[976,-1],[1397,-1],[2160,-1],[2598,-1],[2800,-1],[3057,-1],[3411,1],[3715,1],[4098,-1],[4465,1],[4628,-1],[5041,-1],[5474,-1],[5683,-1],[6233,1],[6493,-1],[6744,1]],
   NL:[[12,1],[297,-1],[513,-1],[612,-1],[758,-1],[1021,1],[1229,-1],[1641,-1],[1843,-1],[2074,-1],[2310,-1],[2545,-1],[2830,1],[3206,-1],[3434,1],[3519,-1],[3710,-1],[3955,-1]]
 }
@@ -339,35 +339,42 @@ function marshalPost(){
   })
 }
 
-function marshalFoundations(scene,posts,wet){
-  if(!posts.length)return
+function marshalFoundations(scene,posts,stations,wet,path){
+  if(!posts.length&&!stations.length)return
+  const bank=path&&vergeContact(path,null,5.52,44-path.track.width,-.069,-3.82)
   const fitRoots=scene.userData.fitWoodlandRoots
-  scene.userData.fitWoodlandRoots=(surface,shadeGrove)=>{
+  scene.userData.fitWoodlandRoots=(surface,shadeGrove,waterAt)=>{
     delete scene.userData.fitWoodlandRoots
-    fitRoots?.(surface,shadeGrove)
-    const supports=[],sample=new T.Vector3(),top=-.6
-    for(const {base} of posts){
-      let low=Infinity
-      for(const edge of [-1,1])for(let tick=-4;tick<=4;tick++){
-        for(const lateral of [false,true]){
-          if(lateral&&Math.abs(tick)===4)continue
-          sample.set(1.65*(lateral?edge:tick/4),0,1.155*(lateral?tick/4:edge)).applyMatrix4(base)
-          const ground=surface(sample.x,sample.z)
-          if(Number.isFinite(ground))low=Math.min(low,ground-sample.y)
+    fitRoots?.(surface,shadeGrove,waterAt)
+    const sample=new T.Vector3()
+    function support(sites,name,halfWidth,halfLength,top){
+      const supports=[]
+      for(const {base,position,side} of sites){
+        let low=Infinity
+        for(const edge of [-1,1])for(let tick=-6;tick<=6;tick++){
+          for(const lateral of [false,true]){
+            if(lateral&&Math.abs(tick)===6)continue
+            sample.set(halfWidth*(lateral?edge:tick/6),0,halfLength*(lateral?tick/6:edge)).applyMatrix4(base)
+            let ground=surface(sample.x,sample.z)
+            if(bank)ground=Math.max(ground,bank(Math.round(position/path.step),side,sample)??-Infinity)
+            if(Number.isFinite(ground))low=Math.min(low,ground-sample.y)
+          }
         }
+        if(low>top-.02)continue
+        const bottom=low-.12
+        const local=new T.Matrix4().makeScale(halfWidth*2,top-bottom,halfLength*2).setPosition(0,(top+bottom)/2,0)
+        supports.push(local.premultiply(base))
       }
-      if(low>-.62)continue
-      const bottom=low-.12
-      const local=new T.Matrix4().makeScale(3.3,top-bottom,2.31).setPosition(0,(top+bottom)/2,0)
-      supports.push(local.premultiply(base))
+      if(!supports.length)return
+      const material=new T.MeshStandardMaterial({color:wet?0x515858:0x727979,roughness:wet?.62:.93})
+      const mesh=new T.InstancedMesh(new T.BoxGeometry(),material,supports.length)
+      mesh.name=name
+      mesh.receiveShadow=true
+      supports.forEach((pose,index)=>mesh.setMatrixAt(index,pose))
+      scene.add(mesh)
     }
-    if(!supports.length)return
-    const material=new T.MeshStandardMaterial({color:wet?0x515858:0x727979,roughness:wet?.62:.93})
-    const mesh=new T.InstancedMesh(new T.BoxGeometry(),material,supports.length)
-    mesh.name='marshal-foundations'
-    mesh.receiveShadow=true
-    supports.forEach((pose,index)=>mesh.setMatrixAt(index,pose))
-    scene.add(mesh)
+    support(posts,'marshal-foundations',1.65,1.155,-.6)
+    support(stations,'rescue-foundations',1.57,3.234,-.76)
   }
 }
 
@@ -435,6 +442,59 @@ function monzaLightArm(detail){
   })
   arm.name='monza-light-arm'
   return arm
+}
+
+function circuitLightArm(id,reach){
+  const japanese=id==='JP',paint=japanese?0xe0e4df:0x485968
+  const arm=model(({box})=>{
+    const span=reach+.21
+    box(paint,0,1.837,-.056,.148,2.32,.151)
+    box(steel,0,2.681,reach/2,.154,.126,span)
+    box(ink,0,2.763,reach,.245,.072,.258)
+    if(japanese){
+      for(const flank of [-1,1])box(paint,flank*.081,2.266,reach*.426,.043,.072,Math.hypot(reach*.851,.76),-Math.atan2(.76,reach*.851))
+    }else{
+      box(paint,0,2.333,reach*.4,.095,.105,Math.hypot(reach*.8,.637),-Math.atan2(.637,reach*.8))
+      box(steel,0,2.93,.055,.124,.102,.325)
+    }
+    for(const level of [.956,1.774,2.651])box(0x59636d,0,level,-.02,.242,.13,.252)
+  })
+  arm.name=japanese?'suzuka-light-arm':'silverstone-light-arm'
+  return arm
+}
+
+function circuitLightDetails(scene,arm,instances,reach,material,quality){
+  const paint=arm.name==='suzuka-light-arm'?0xe0e4df:0x485968
+  const detail=model(({box,disc})=>{
+    for(const level of [.956,1.774,2.651])for(const side of [-1,1])disc(steel,side*.081,level,.114,.039,.032,.039,Math.PI/2)
+    box(ink,0,3.006,-.056,.167,.031,.164)
+    box(0x303539,.07,2.753,reach*.48,.043,.031,reach)
+    box(0x303539,.082,1.877,-.086,.034,1.732,.034)
+    box(0x48505a,.083,2.724,-.021,.042,.093,.149)
+    for(const fraction of [.19,.52,.86])box(paint,0,2.699,reach*fraction,.196,.165,.034)
+    for(const flank of [-1,1])box(paint,flank*.086,2.683,reach-.054,.021,.184,.305)
+  })
+  const mesh=new T.InstancedMesh(detail,material,instances.length)
+  mesh.name=arm.name+'-details';mesh.visible=false;mesh.frustumCulled=false
+  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  mesh.receiveShadow=true
+  scene.add(mesh)
+  const radius=quality>=2?95:64
+  let previous=0
+  return sim=>{
+    let mask=0,count=0
+    for(const [index,[pose]] of instances.entries()){
+      const origin=pose.elements,bit=1<<index
+      const range=radius+(previous&bit?12:0)
+      if((sim.x-origin[12])**2+(sim.z-origin[14])**2>range**2)continue
+      mask|=bit
+      mesh.setMatrixAt(count++,pose)
+    }
+    if(previous===mask)return
+    previous=mask
+    mesh.count=count;mesh.visible=count>0
+    if(count)mesh.instanceMatrix.needsUpdate=true
+  }
 }
 
 function signalHousing(square=false,distant=false){
@@ -1252,6 +1312,33 @@ function amberSpill(scene,panels,wet){
   return halo
 }
 
+function rainPanelGlow(scene,panels){
+  const positions=[],colors=[],indices=[]
+  for(const [radius,intensity] of [[0,.19],[.061,.094],[.16,.022],[.32,0]]){
+    const start=positions.length/3
+    for(const [horizontal,vertical] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
+      positions.push(horizontal*(.466+radius),vertical*(.35+radius),.018+radius*.56)
+      colors.push(intensity,intensity,intensity)
+    }
+    if(!start)continue
+    for(let edge=0;edge<4;edge++){
+      const first=start+edge,next=start+(edge+1)%4
+      indices.push(first-4,first,next,first-4,next,next-4)
+    }
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(indices)
+  const material=new T.MeshBasicMaterial({transparent:true,blending:T.AdditiveBlending,depthWrite:false,vertexColors:true,toneMapped:false})
+  const halo=new T.InstancedMesh(geometry,material,panels.instanceMatrix.count)
+  halo.name=panels.name+'-glow'
+  halo.instanceMatrix=panels.instanceMatrix
+  halo.visible=false;halo.frustumCulled=false
+  scene.add(halo)
+  return halo
+}
+
 function hazardPanels(scene,posts,lamps,length,slowZones,settings){
   if(!lamps.length)return
   const ordinary=slowZones?posts.map(({position})=>({position,clear:-1,blockedUntil:-1})):posts
@@ -1295,7 +1382,8 @@ function hazardPanels(scene,posts,lamps,length,slowZones,settings){
     new T.InstancedMesh(new T.PlaneGeometry(width,height),ledMaterial(false),lamps.length)
   if(twin)panels.name='glen-caution-lenses'
   if(lamps[0].monza)panels.name='monza-signal-panels'
-  const spill=twin&&settings.quality>.8?amberSpill(scene,panels,settings.wet):null
+  if(lamps[0].circuit)panels.name=lamps[0].circuit+'-signal-panels'
+  const spill=settings.quality<=.8?null:twin?amberSpill(scene,panels,settings.wet):lamps[0].circuit&&settings.wet?rainPanelGlow(scene,panels):null
   const doubleYellow=[-1,1].map(side=>new T.Matrix4().makeScale(.49,1,1).setPosition(side*width*.255,0,0))
   const transform=new T.Matrix4()
   panels.instanceMatrix.setUsage(T.DynamicDrawUsage)
@@ -1351,7 +1439,10 @@ function hazardPanels(scene,posts,lamps,length,slowZones,settings){
       panels.setColorAt(count++,warning?(post.caution?amber:green):blue)
     }
     panels.count=count;panels.visible=count>0
-    if(spill){spill.count=count;spill.visible=panels.visible}
+    if(spill){
+      spill.count=count;spill.visible=panels.visible
+      if(!twin)spill.instanceColor=panels.instanceColor
+    }
     if(count)panels.instanceMatrix.needsUpdate=true
     if(count&&!twin)panels.instanceColor.needsUpdate=true
   }
@@ -1811,11 +1902,45 @@ function serviceVan(){
   })
 }
 
-function rescueSignals(scene,stations,length){
+function rescueGlow(scene,lights){
+  const positions=[],colors=[],indices=[]
+  const segments=16
+  for(const [reach,power] of [[.84,.34],[1.25,.18],[1.88,.045],[2.6,0]]){
+    const start=positions.length/3
+    for(let step=0;step<segments;step++){
+      const angle=step*Math.PI*2/segments
+      positions.push(.263*Math.sin(angle)*reach,.154*Math.cos(angle)*reach,0)
+      colors.push(power,power,power)
+      if(!start)continue
+      const here=start+step,next=start+(step+1)%segments
+      indices.push(here-segments,here,next,here-segments,next,next-segments)
+    }
+  }
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(indices)
+  const material=new T.MeshBasicMaterial({color:0x65baff,transparent:true,blending:T.AdditiveBlending,depthWrite:false,vertexColors:true,toneMapped:false,side:T.DoubleSide,forceSinglePass:true})
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>',`
+      vec4 mvPosition=modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.);
+      mvPosition.xy+=position.xy*vec2(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz));
+      gl_Position=projectionMatrix*mvPosition;`)
+  }
+  const glow=new T.InstancedMesh(geometry,material,lights.instanceMatrix.count)
+  glow.name='rescue-light-glow';glow.visible=false;glow.frustumCulled=false
+  glow.instanceMatrix=lights.instanceMatrix
+  scene.add(glow)
+  return glow
+}
+
+function rescueSignals(scene,stations,length,settings){
   if(!stations.length)return
   const geometry=new T.BoxGeometry(.411,.154,.335)
   const light=new T.MeshBasicMaterial({color:0x7ccfff,toneMapped:false})
   const lights=new T.InstancedMesh(geometry,light,stations.length*3)
+  lights.name='rescue-lights'
+  const glow=settings.wet&&settings.quality>.8?rescueGlow(scene,lights):null
   scene.add(lights)
   lights.frustumCulled=false
   lights.visible=false
@@ -1849,12 +1974,13 @@ function rescueSignals(scene,stations,length){
     }
     lights.visible=count>0
     lights.count=count
-    lights.instanceMatrix.needsUpdate=true
+    if(count)lights.instanceMatrix.needsUpdate=true
+    if(glow){glow.visible=lights.visible;glow.count=count}
   }
 }
 
 function incidentSignals(scene,stations,posts,lamps,length,scuffs,finish,beacons,slowZones,settings){
-  const rescue=rescueSignals(scene,stations,length),caution=beacons?null:hazardPanels(scene,posts,lamps,length,slowZones,settings)
+  const rescue=rescueSignals(scene,stations,length,settings),caution=beacons?null:hazardPanels(scene,posts,lamps,length,slowZones,settings)
   const wave=marshalFlags(scene,posts,finish,beacons),passing=blueFlags(posts,lamps,length)
   const incidents=[],status=new Map()
   let previous=-1,impact=0,until=-1,frame=-1,blue=false,finishing=false,restart=-1
@@ -2040,6 +2166,8 @@ function railMark(path,station,side,projector,angles,size,rails){
 
 function wallScuffs(scene,tiles,tires,buffer,path,steelWall){
   const rails=scene.userData.glenRails,dents=rails?glenDents(path,rails):null
+  const graded=!!steelWall||path.track.id==='JP'||path.track.id==='GB'
+  const sloped=path.track.id==='US5'||path.track.id==='US9'
   const walls=tiles.filter(tile=>tile.geometry===tires||tile.geometry===buffer||tile.geometry===steelWall)
   const map=texture(256,64,ctx=>{
     const random=generator(93431)
@@ -2143,7 +2271,7 @@ function wallScuffs(scene,tiles,tires,buffer,path,steelWall){
     projector.x+=gap*contact.rz;projector.z-=gap*contact.rx;projector.y+=gap*contact.grade
     size.set(streak,.18+.26*force,.48)
     angles.set(0,-contact.yaw-side*Math.PI/2,-side*contact.grade,'YXZ')
-    if(sim.path.track.id==='US5'||sim.path.track.id==='US9'||sim.path.track.id==='NL'&&guarded||concrete&&!guarded){
+    if(sloped||(guarded?graded:concrete)){
       const segment=Math.floor(position),ratio=position-segment
       const start=sim.path.get(segment),end=sim.path.get(segment+1)
       const field=side<0?'wallInsetLeft':'wallInsetRight'
@@ -2151,7 +2279,7 @@ function wallScuffs(scene,tiles,tires,buffer,path,steelWall){
       const from=side*(start.width+face-(guarded?start[field]:railInset(start,side)))
       const to=side*(end.width+face-(guarded?end[field]:railInset(end,side)))
       const limit=sim.path.track.width+5.52
-      const altitude=(row,edge)=>steelWall?roadHeight(row,edge,limit):row.y-row.bank*edge
+      const altitude=(row,edge)=>graded?roadHeight(row,edge,limit):row.y-row.bank*edge
       const east=start.x+start.rx*from,south=start.z+start.rz*from,up=altitude(start,from)
       const across=end.x+end.rx*to-east,along=end.z+end.rz*to-south,rise=altitude(end,to)-up
       projector.set(east+across*ratio,up+rise*ratio+height,south+along*ratio)
@@ -2192,7 +2320,7 @@ function wallScuffs(scene,tiles,tires,buffer,path,steelWall){
         const depth=(rubber ? .39 : .225)*Math.min(1,force)*Math.exp(-delta*.44)
         strike(key,previous,tile,index,rubber,depth,time)
         const entry={tile,mark,key}
-        if(sim.path.track.id==='US5'||sim.path.track.id==='US9'||sim.path.track.id==='NL'){
+        if(graded||sloped){
           entry.projections=new Map([[tile.geometry,decal]])
           entry.base=active.get(key).base
           entry.at=projector.clone();entry.rotation=angles.clone();entry.extent=size.clone()
@@ -2301,8 +2429,8 @@ function wallFinish(wet){
 }
 
 function gravelFringe(scene,path,settings,contact,verge){
-  const {track,points,get}=path,glen=track.id==='US5',dunes=track.id==='NL'
-  if(!contact&&!dunes)return
+  const {track,points,get}=path,glen=track.id==='US5',dunes=track.id==='NL',suzuka=track.id==='JP'
+  if(!contact&&!dunes&&!suzuka)return
   const traps=dunes?[track.landmarks[1],track.landmarks[6],track.landmarks[12]]:null
   const random=generator(glen?8511:9508),tiles=[]
   const {quality,wet}=settings,low=quality<=.8
@@ -2339,11 +2467,12 @@ function gravelFringe(scene,path,settings,contact,verge){
     }
     for(const [index,row] of points.entries()){
       const next=get(index+1)
-      const gravel=dunes?side===-1&&row.curve>.004&&traps.some(mark=>index*path.step>=mark.entry&&index*path.step<mark.exit):
+      const gravel=suzuka?row.gravelSide===side&&!pitShoulder(track,index*path.step,side):
+        dunes?side===-1&&row.curve>.004&&traps.some(mark=>index*path.step>=mark.entry&&index*path.step<mark.exit):
         glen?row.gravelSide===side&&next.gravelSide===side:lagunaGravel(path,index,side)
       if(!gravel||index%20===0)flush()
       if(!gravel)continue
-      const start=dunes?1.65:glen?row.gravelEdge:lagunaGravelEdge(row,side),end=dunes?1.65:glen?next.gravelEdge:lagunaGravelEdge(next,side)
+      const start=!contact?1.65:glen?row.gravelEdge:lagunaGravelEdge(row,side),end=!contact?1.65:glen?next.gravelEdge:lagunaGravelEdge(next,side)
       const first=row.width+start,last=next.width+end
       const length=Math.hypot(next.x-row.x+side*(next.rx*last-row.rx*first),next.z-row.z+side*(next.rz*last-row.rz*first))
       const amount=Math.ceil(length*density)
@@ -2356,7 +2485,7 @@ function gravelFringe(scene,path,settings,contact,verge){
         const from=side*(first+offset),to=side*(last+offset)
         const east=T.MathUtils.lerp(row.x+row.rx*from,next.x+next.rx*to,fraction)
         const south=T.MathUtils.lerp(row.z+row.rz*from,next.z+next.rz*to,fraction)
-        const ground=dunes?verge(index,side,center.set(east,row.y,south),slope):contact.roadHeight(index,east,south,NaN,slope)-.009
+        const ground=contact?contact.roadHeight(index,east,south,NaN,slope)-.009:verge(index,side,center.set(east,row.y,south),slope)
         if(!Number.isFinite(ground))continue
         const radius=low?.012+random()*.008:.006+random()**1.5*.014
         normal.set(-slope.x,1,-slope.y).normalize()
@@ -2397,7 +2526,19 @@ function zandvoortRunoff(scene,path,turns,settings){
   })
   grain.wrapS=grain.wrapT=T.RepeatWrapping
   const shoulder=[1.56,5.52],stripe=[1.09,1.45]
-  function segment(index,side,paint=false){
+  const runs=[]
+  for(const side of [-1,1]){
+    const mask=side<0?1:2
+    for(let index=0;index<path.count;index++){
+      if(!(get(index).apronMask&mask))continue
+      const start=index
+      while(index<path.count&&get(index).apronMask&mask)index++
+      runs.push({start,end:index,side})
+    }
+  }
+  const wear=quality>.8?zandvoortWear(runs,step,quality):null
+  function segment(index,side,run){
+    const paint=!run
     const initial=positions.length/3
     tint.setHex(paint?(index%2?0xc52f25:0xefece2):0x85837d).multiplyScalar(.95+random()*.05)
     for(const rowIndex of [index,index+1]){
@@ -2407,33 +2548,68 @@ function zandvoortRunoff(scene,path,turns,settings){
         const height=paint?-.002:edge===shoulder[0]?-.005:-.013
         positions.push(row.x+row.rx*across,roadHeight(row,across,wall)+height,row.z+row.rz*across)
         uv.push(edge*.37,rowIndex*step*.37)
+        if(wear){
+          if(paint)wear.uv.push(0,0)
+          else wear.uv.push((run.column+(edge-1.56)/3.96*.94+.03)/runs.length,.01+.98*(rowIndex-run.start)/(run.end-run.start))
+        }
         colors.push(tint.r,tint.g,tint.b)
       }
     }
     if(side>0)indices.push(initial,initial+1,initial+2,initial+1,initial+3,initial+2)
     else indices.push(initial,initial+2,initial+1,initial+1,initial+2,initial+3)
   }
-  for(const [index,row] of path.points.entries()){
-    if(row.apronMask&1)segment(index,-1)
-    if(row.apronMask&2)segment(index,1)
+  for(const run of runs){
+    for(let index=run.start;index<run.end;index++)segment(index,run.side,run)
   }
   const [,gerlach,,,,,,masters,ninth,tenth,,,kumho]=turns
   for(const [bend,begin,end] of [[gerlach,gerlach.entry-10,gerlach.exit+15],[masters,masters.exit-28,ninth.entry-6],
     [tenth,tenth.exit-25,tenth.exit+30],[kumho,kumho.exit-24,kumho.exit+28]]){
-    for(let index=Math.round(begin/step);index<Math.round(end/step);index++)segment(index,bend.side,true)
+    for(let index=Math.round(begin/step);index<Math.round(end/step);index++)segment(index,bend.side)
   }
-  const geometry=new T.BufferGeometry()
-  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3))
-  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-  geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
-  geometry.setIndex(indices);geometry.computeVertexNormals()
-  const material=new T.MeshStandardMaterial({map:grain,vertexColors:true,roughness:wet?.51:.91,color:wet?0xc3c5c5:0xffffff,
-    bumpMap:quality>.8?grain:null,bumpScale:.009,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})
-  const mesh=new T.Mesh(geometry,material)
-  mesh.name='zandvoort-runoff';mesh.receiveShadow=true
-  scene.add(mesh)
-  const release=scene.userData.dispose
-  scene.userData.dispose=()=>{grain.dispose();release?.()}
+  const mesh=apronSurface(scene,grain,wet,positions,uv,colors,indices,wear)
+  mesh.name='zandvoort-runoff'
+  mesh.material.color.setHex(wet?0xc3c5c5:0xffffff)
+  if(quality>.8){mesh.material.bumpMap=grain;mesh.material.bumpScale=.009}
+}
+
+function zandvoortWear(runs,step,quality){
+  const random=generator(81831),width=quality===2?1024:512,height=width*2
+  const map=texture(width,height,context=>{
+    context.fillStyle='white';context.fillRect(0,0,width,height)
+    for(const [column,run] of runs.entries()){
+      run.column=column
+      const length=(run.end-run.start)*step
+      context.save()
+      context.translate(width*(column+.03)/runs.length,height*.01)
+      context.scale(width*.94/runs.length/3.96,height*.98/length)
+      context.beginPath();context.rect(0,0,3.96,length);context.clip()
+      const seam=2.06+random()*.46
+      context.fillStyle='#25231f0b';context.fillRect(seam,0,3.96-seam,length)
+      context.strokeStyle='#463c3240';context.lineWidth=.043
+      context.beginPath();context.moveTo(seam,0)
+      for(let station=0;station<length;station+=2)context.lineTo(seam+random()*.05,station)
+      context.stroke()
+      for(let pass=0;pass<4;pass++){
+        const start=length*(.03+random()*.22),finish=length*(.72+random()*.26)
+        const outer=2.33+random()*.99,inner=1.78+random()*.92
+        for(const tire of [-.79,.79])for(let streak=0;streak<12;streak++){
+          const shift=tire+streak*.017
+          context.strokeStyle=pass?'#211d1b18':'#17151135'
+          context.lineWidth=.017+random()*.039
+          context.beginPath();context.moveTo(-1.16+shift,start)
+          context.bezierCurveTo(outer+shift,length*.34,inner+shift,length*.69,-1.12+shift,finish)
+          context.stroke()
+        }
+      }
+      for(let piece=0;piece<length*8;piece++){
+        context.fillStyle=piece%2?'#211f1b80':'#2c262065'
+        context.fillRect(random()**2*3.96,random()*length,.04+random()*.07,.06+random()*.11)
+      }
+      context.restore()
+    }
+  })
+  map.flipY=false;map.colorSpace=T.NoColorSpace
+  return {map,uv:[]}
 }
 
 function tireStack(quality){
@@ -2658,7 +2834,7 @@ function distanceFrame(detail,mounted=false,italian=false,hinged=false){
   })
 }
 
-function vergeContact(path,aprons){
+function vergeContact(path,aprons,innerEdge=1.56,outerEdge=5.52,innerLevel=-.008,outerLevel=-.016){
   const {track,get,step}=path,wall=track.width+5.52
   const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0))
   const hit=new T.Vector3(),normal=new T.Vector3()
@@ -2697,11 +2873,12 @@ function vergeContact(path,aprons){
       const segment=index+shift,first=get(segment),last=get(segment+1)
       const station=((segment%path.count)+path.count)%path.count*step
       const pit=pitShoulder(track,station,side)
-      const inner=pit?0:1.56
-      edge(nearStart,first,side*(first.width+inner),pit?-.006:-.008)
-      edge(farStart,first,side*(first.width+5.52),-.016)
-      edge(nearEnd,last,side*(last.width+inner),pit?-.006:-.008)
-      edge(farEnd,last,side*(last.width+5.52),-.016)
+      const entrance=pit&&innerEdge<5.52
+      const inner=entrance?0:innerEdge
+      edge(nearStart,first,side*(first.width+inner),entrance?-.006:innerLevel)
+      edge(farStart,first,side*(first.width+outerEdge),outerLevel)
+      edge(nearEnd,last,side*(last.width+inner),entrance?-.006:innerLevel)
+      edge(farEnd,last,side*(last.width+outerEdge),outerLevel)
       if(triangle(nearStart,farStart,nearEnd,slope)||triangle(farStart,farEnd,nearEnd,slope))return hit.y
     }
   }
@@ -2880,6 +3057,7 @@ function apronSurface(scene,map,wet,positions,uv,shades,indices,wear){
   material.addEventListener('dispose',()=>map.dispose())
   const mesh=new T.Mesh(geometry,material)
   mesh.receiveShadow=true;scene.add(mesh)
+  return mesh
 }
 
 function rejoinWear(track,zones){
@@ -3069,6 +3247,32 @@ function escapeChevron(direction,base=white,paint=red){
     box(carbon,0,.027,0,1.19,.059,.382)
     for(let index=-1;index<=1;index++)for(const sign of [-1,1]){
       box(paint,index*.371,.343+sign*.157,.099,.141,.381,.009,0,0,-direction*sign*.55)
+    }
+  })
+}
+
+function cornerBoard(detail){
+  return model(({box,disc})=>{
+    for(const side of [-1,1])box(steel,side*1.097,1.012,0,.094,2.185,.07)
+    box(ink,0,1.845,0,3.309,.851,.094)
+    box(steel,0,2.279,0,3.317,.021,.105)
+    if(!detail)return
+    box(0x8d989e,0,1.845,-.051,3.284,.834,.013)
+    for(const side of [-1,1]){
+      const across=side*1.097
+      box(0x4e5c62,across,1.573,-.084,.085,1.23,.058)
+      box(0x505960,across,.092,0,.113,.19,.11)
+      box(0xadb5b5,across,.166,0,.134,.034,.127)
+      box(0x45545b,across,1.041,-.043,.129,.082,.171)
+      for(const level of [1.58,2.101]){
+        box(0xb4bcbc,across,level,-.123,.174,.094,.034)
+        for(const shift of [-.054,.054])disc(0x48535d,across+shift,level,-.142,.031,.013,.031,Math.PI/2)
+      }
+      const rise=1.845+side*.26
+      box(0x6b797d,0,rise,-.071,3.215,.06,.033)
+      box(0xb7c0be,0,rise+.03,-.074,3.215,.009,.047)
+      box(0x576369,0,rise-.03,-.074,3.215,.009,.047)
+      box(0xd0d4d0,side*1.633,1.845,-.061,.025,.842,.022)
     }
   })
 }
@@ -3370,10 +3574,10 @@ function brakeMarkers(scene,boards,sites,settings,atlas,contact,verge){
   }
 }
 
-function flexiblePosts(mesh,instances,halfWidth=.055){
+function flexiblePosts(mesh,instances,halfWidth=.055,face){
   const markers=instances.map(([base])=>({base,bend:0,velocity:0}))
   const transform=new T.Matrix4()
-  const flexibleCone=mesh.geometry.name==='glen-cone'
+  const flexibleCone=mesh.geometry.name==='glen-cone'||mesh.geometry.name==='suzuka-cone'
   mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
   mesh.computeBoundingSphere()
   mesh.boundingSphere.radius+=2.4
@@ -3387,6 +3591,7 @@ function flexiblePosts(mesh,instances,halfWidth=.055){
         if(!marker.bend&&!marker.velocity)continue
         marker.bend=marker.velocity=0
         mesh.setMatrixAt(index,marker.base)
+        face?.(marker.base,marker.base)
         mesh.instanceMatrix.needsUpdate=true
       }
       return
@@ -3412,6 +3617,7 @@ function flexiblePosts(mesh,instances,halfWidth=.055){
         transform.setPosition(0,rim*Math.sin(marker.bend),rim*(1-Math.cos(marker.bend)))
       }
       mesh.setMatrixAt(index,transform.premultiply(marker.base))
+      face?.(marker.base,transform)
       if(marker.bend||marker.velocity)moving=true
       dirty=true
     }
@@ -3693,9 +3899,11 @@ function signs(track,turns,sections){
       ctx.fillStyle='#fff0d3';ctx.font='900 112px Arial';ctx.fillText(symbols[digit],0,0,94);ctx.restore()
     }
   })
-  const vertices=[],indices=[],uv=[]
-  function place(index,base,offset,up,south,width,height,rotate=0){
+  const vertices=[],indices=[],uv=[],corners=new Map()
+  let faces
+  function place(index,base,offset,up,south,width,height,rotate=0,moving=false){
     const first=vertices.length/3
+    if(moving)corners.set(base,{first,offset,up,south,width,height})
     for(const vertical of [0,1])for(const horizontal of [0,1]){
       const delta=(horizontal-0.5)*width
       center.set(offset+delta*Math.cos(rotate),up+(vertical-0.5)*height,south-delta*Math.sin(rotate)).applyMatrix4(base)
@@ -3703,6 +3911,17 @@ function signs(track,turns,sections){
       uv.push((index%2+0.004+horizontal*0.992)*0.5,1-(Math.floor(index/2)+0.01+(1-vertical)*0.98)/rows)
     }
     indices.push(first,first+1,first+2,first+1,first+3,first+2)
+  }
+  function moveCorner(base,pose){
+    const {first,offset,up,south,width,height}=corners.get(base)
+    const {position,normal}=faces.attributes
+    const axis=pose.elements
+    for(let vertex=0;vertex<4;vertex++){
+      center.set(offset+((vertex&1)-.5)*width,up+((vertex>>1)-.5)*height,south).applyMatrix4(pose)
+      position.setXYZ(first+vertex,center.x,center.y,center.z)
+      normal.setXYZ(first+vertex,axis[8],axis[9],axis[10])
+    }
+    position.needsUpdate=normal.needsUpdate=true
   }
   function finish(scene){
     const release=scene.userData.dispose
@@ -3712,6 +3931,13 @@ function signs(track,turns,sections){
     geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3));geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
     geometry.setIndex(indices);geometry.computeVertexNormals()
     const mesh=new T.Mesh(geometry,new T.MeshLambertMaterial({map,side:T.DoubleSide}))
+    if(corners.size){
+      faces=geometry
+      geometry.attributes.position.setUsage(T.DynamicDrawUsage)
+      geometry.attributes.normal.setUsage(T.DynamicDrawUsage)
+      geometry.computeBoundingSphere();geometry.boundingSphere.radius+=2.4
+      mesh.name='trackside-sign-faces'
+    }
     scene.add(mesh)
   }
   function drsFace(){
@@ -3737,7 +3963,7 @@ function signs(track,turns,sections){
   function fenceDistance(base,distance){
     place(turns.length+2+distances.indexOf(distance),base,1.113,2.796,.025,1.787,.986)
   }
-  return {place,number,finish,map,drsFace,fenceDistance}
+  return {place,number,finish,map,drsFace,fenceDistance,moveCorner}
 }
 
 export function trackside(scene,path,settings,boards){
@@ -3746,11 +3972,8 @@ export function trackside(scene,path,settings,boards){
   const turns=corners(path),sections=track.id==='DE2'?eifelSections(turns):turns,atlas=signs(track,turns,sections),random=generator(track.index*3917+519)
   const palette=monza||track.id==='IT2'?[0x008453,white,0xcb1b21]:track.id==='BE'?[0x171717,0xf4bf25,red]:track.id==='FR'?[0x293e82,white,red]:track.id==='AT'?[red,white,red]:[white,0xed6717,ink]
   const post=marshalPost(),photo=cameraStand(),van=serviceVan(),tires=tireStack(settings.quality),buffer=barrier(),arrow=chevron(1),reverseArrow=chevron(-1)
-  const nameplate=track.id==='DE2'?eifelPanel():model(({box})=>{
-    for(const side of [-1,1])box(steel,side*1.097,1.012,0,0.094,2.185,0.07)
-    box(ink,0,1.845,0,3.309,0.851,0.094)
-    box(steel,0,2.279,0,3.317,0.021,0.105)
-  })
+  const circuit=track.id==='JP'?'suzuka':track.id==='GB'?'silverstone':null
+  const nameplate=track.id==='DE2'?eifelPanel():cornerBoard(circuit&&settings.quality>.8)
   const batches=new Map(),obstacles=[],roads=new Map()
   const hash=(east,south)=>Math.floor(east/32)*100000+Math.floor(south/32)
   for(const point of points){
@@ -3763,7 +3986,7 @@ export function trackside(scene,path,settings,boards){
   const behind=Math.max(pitEntry+4,shanghai?203:monza?175:track.id==='GB'?194:106)
   const reserved=({
     IT:[[894,-1,24],[1611,0,12],[2751,1,24],[3027,0,21],[3287,1,24],[4389,0,12],[track.length-231,-1,18]],
-    BE:[[864,-1,42],[1063,0,76],[1387,0,12]],JP:[[4691,0,45],[2610,0,34]],
+    BE:[[864,-1,42],[1063,0,76],[1387,0,12]],JP:[[4691,0,54],[2610,0,34]],
     FR:[[759,0,16],[3090,-1,24],[6740,-1,24],[9490,-1,24],[11630,-1,24]],
     GB:[[1430,0,16],[2980,-1,26],[3440,1,26],[3865,1,26]],AT:[[1262,0,16],[2026,-1,26],[3480,-1,26]],
     MC:[[1695,0,132],[1873,1,26],[2690,-1,26]],US:[[3227,0,16]],BH:[[1152,0,16]],
@@ -3792,7 +4015,7 @@ export function trackside(scene,path,settings,boards){
   }
   function add(geometry,place,angle,color=0xffffff,lateral=1,tilt=0){
     const {row,east,south,up}=place
-    const tileSpan=glen&&geometry===tires?54:235
+    const tileSpan=layeredTires&&geometry===tires?54:235
     const tile=geometry===arrow||geometry===reverseArrow||geometry===nameplate||geometry===drsBoard||geometry===boardHeader||geometry===fenceBoard||geometry===lightArm?0:Math.floor(east/tileSpan)*30000+Math.floor(south/tileSpan)
     const key=geometry.id+'_'+tile
     if(!batches.has(key))batches.set(key,{geometry,instances:[]})
@@ -3803,6 +4026,7 @@ export function trackside(scene,path,settings,boards){
   }
   let drsBoard,boardHeader,fenceBoard,lightArm
   const glen=track.id==='US5',laguna=track.id==='US9'
+  const layeredTires=glen||!!circuit
   const frame=distanceFrame(true,glen,monza&&settings.quality>.8,laguna&&!!boards),boardSites=new Map(),glenMarkers=[]
   const contact=laguna||glen?roadContact(path,settings.quality):null
   const aprons=kerbZones[track.id]&&escapeAprons(scene,path,turns,settings.wet)
@@ -3937,6 +4161,7 @@ export function trackside(scene,path,settings,boards){
     }
   }
   const springSigns=new Map([[arrow,.055],[reverseArrow,.055]])
+  if(circuit)springSigns.set(nameplate,1.655)
   if(track.id==='GB'){
     for(const [turn,lead] of [[6,27],[9,31],[16,29]]){
       const bend=turns[turn-1],station=bend.entry-lead
@@ -3961,14 +4186,14 @@ export function trackside(scene,path,settings,boards){
   }
   if(track.id==='FR'||track.id==='JP'||glen&&!settings.race){
     const taper=new T.CylinderGeometry(.039,.15,.684,16)
-    const pad=glen?model(({box,disc})=>{
+    const pad=glen||track.id==='JP'?model(({box,disc})=>{
       box(carbon,0,.034,0,.409,.068,.41)
       box(ink,0,.072,0,.376,.011,.376)
       disc(0x2b2721,0,.081,0,.318,.019,.318)
       for(const side of [-1,1])for(const end of [-1,1])disc(ink,side*.163,.079,end*.163,.026,.009,.026)
     }):null
     const cone=model(({box,disc,piece})=>{
-      if(!glen)box(carbon,0,.041,0,.409,.082,.41)
+      if(!pad)box(carbon,0,.041,0,.409,.082,.41)
       piece(taper,0xfa5020,0,.419,0,1,1,1)
       if(!glen)for(const height of [.275,.498]){
         const band=new T.CylinderGeometry(.15-(height-.025)*.162,.15-(height-.132)*.162,.107,16)
@@ -3997,9 +4222,16 @@ export function trackside(scene,path,settings,boards){
         add(cone,place,0).copy(base).multiply(local.makeTranslation(0,.082,0))
       }
     }else if(track.id==='JP'){
+      pad.name='suzuka-cone-base'
+      cone.name='suzuka-cone'
+      cone.translate(0,-.082,0)
+      const hinge=new T.Matrix4().makeTranslation(0,.082,0)
+      const apronContact=vergeContact(path,null,0,1.56,.006,.006)
       for(const [station,side,edge] of [[2520,-1,.53],[2558,-1,.46],[2586,1,3.81],[2590,1,3.21],[2594,1,2.63],[2598,1,2.26]]){
         const place=position(station,side,edge-5.52)
-        add(cone,place,0).multiply(new T.Matrix4().makeRotationZ(-place.row.bank))
+        const base=add(pad,place,0)
+        fitBoard(base,Math.round(station/step),side,side<0?apronContact:verge,.2045,0,.205,-.205,0)
+        add(cone,place,0).copy(base).multiply(hinge)
       }
     }else for(const index of [6,8]){
       const bend=turns[index]
@@ -4139,6 +4371,7 @@ export function trackside(scene,path,settings,boards){
   const rescueStations=[],posts=[]
   const beacons=track.oval?ovalBeacons(scene,path,position,add):null
   const square=track.id==='US4'
+  const reach=track.id==='JP'?1.53:track.id==='GB'?1.64:monzaReach
   const mappedLamps=square?[[16,-1],[254,-1],...turns.map(turn=>[turn.entry-22,turn.side]),[2280,-1],[3620,-1],[3950,-1]]:circuitLamps[track.id]
   const distant=distantModels(tires,buffer,post,photo,van)
   const lamps=glen?glenCautionLights(mappedLamps,position,add,obstacles,glenMarkers,path,distant,settings.quality):track.id==='DE2'?eifelSignals(path,site,add,distant):mappedLamps?[]:posts
@@ -4158,6 +4391,7 @@ export function trackside(scene,path,settings,boards){
   if(mappedLamps&&!glen){
     housing=signalHousing(square)
     if(monza)lightArm=monzaLightArm(settings.quality>.8)
+    if(circuit)lightArm=circuitLightArm(track.id,reach)
     const bracket=track.id==='MC'&&model(({box,disc})=>{
       box(steel,-1.261,3.43,0,.107,1.12,.706,0,-.445)
       box(ink,0,3.118,.091,.35,.266,.05)
@@ -4169,7 +4403,7 @@ export function trackside(scene,path,settings,boards){
       }
     })
     const mast=model(({box})=>{
-      if(monza){
+      if(lightArm){
         box(steel,0,3.067,0,.112,.612,.112)
         box(0x48525b,0,2.824,0,.181,.077,.181)
         box(steel,0,3.118,.077,.398,.308,.031)
@@ -4187,12 +4421,12 @@ export function trackside(scene,path,settings,boards){
     for(const [distance,side,number] of mappedLamps){
       const station=(distance+track.length)%track.length
       const inside=tunnel(station)
-      const place=position(station,side,inside?-2.31:monza?0:.56)
+      const place=position(station,side,inside?-2.31:lightArm?0:.56)
       if(inside)place.up=place.row.y
       let angle=-side*.445
-      if(monza){
+      if(lightArm){
         const arm=add(lightArm,place,-side*Math.PI/2)
-        center.set(0,0,monzaReach).applyMatrix4(arm)
+        center.set(0,0,reach).applyMatrix4(arm)
         place.east=center.x;place.south=center.z
         const eye=get(Math.round((station-48)/step))
         angle=place.row.yaw+Math.atan2(eye.x-place.east,eye.z-place.south)
@@ -4202,7 +4436,7 @@ export function trackside(scene,path,settings,boards){
       atlas.number({base},lampNumber-1,true)
       const panel=add(housing,{...place,up:place.up+(square?3.903:4.006)},angle)
       const screen=panel.clone().multiply(new T.Matrix4().makeTranslation(0,0,.119))
-      lamps.push({position:station,screen,clear:-1,square,monza})
+      lamps.push({position:station,screen,clear:-1,square,monza,circuit})
       obstacles.push({...place,radius:.71})
     }
   }
@@ -4257,7 +4491,7 @@ export function trackside(scene,path,settings,boards){
       if(place){
         const base=add(nameplate,place,-side*0.119)
         if(!stockOval(track))fitBoard(base,Math.round(place.station/step),side,verge,1.144,1.05,.035,-.035,-.017)
-        atlas.place(index,base,0,1.845,0.053,3.268,0.806)
+        atlas.place(index,base,0,1.845,0.053,3.268,0.806,0,!!circuit)
         lastSign=entry
       }
     }
@@ -4272,7 +4506,7 @@ export function trackside(scene,path,settings,boards){
       const place=site(entry-(feature?35:67),side,3.418,3.717,shifts)
       if(place){
         const base=add(van,place,-side*0.054)
-        rescueStations.push({base,east:place.east,south:place.south,position:place.station})
+        rescueStations.push({base,east:place.east,south:place.south,position:place.station,side})
         for(const face of [-1,1])atlas.place(turns.length,base,face*1.031,1.912,-1.243,2.362,0.592,face*Math.PI/2)
         previousVan=distance
       }
@@ -4306,7 +4540,7 @@ export function trackside(scene,path,settings,boards){
     }
   }
   posts.sort((first,second)=>first.position-second.position)
-  if(glen||laguna||monza||track.id==='BE'||track.id==='GB')marshalFoundations(scene,posts,settings.wet)
+  if(glen||laguna||monza||track.id==='BE'||circuit)marshalFoundations(scene,posts,rescueStations,settings.wet,circuit?path:null)
   posts.forEach((post,index)=>atlas.number(post,index))
   const blocked=new Set()
   const tireGrade=new T.Vector2(),tireBank=new T.Matrix4()
@@ -4451,16 +4685,16 @@ export function trackside(scene,path,settings,boards){
     new T.MeshStandardMaterial({vertexColors:true,roughness:settings.wet?0.49:0.78,metalness:0.062,side:T.DoubleSide})
   const pitExit=sarthe?sarthePitExit(scene,position,add):null
   const tiles=[],postsToAnimate=[]
-  const middleTires=glen&&settings.quality>.8?tireStack(.8):null
+  const middleTires=layeredTires&&settings.quality>.8?tireStack(.8):null
   if(steelWall)distant.set(steelWall,zandvoortSteelWall(false))
   distant.set(frame,distanceFrame(false,glen,false,laguna&&!!boards))
-  let worn,rubberFinish
+  let worn,rubberFinish,lampHardware
   if(tower)distant.set(tower,mediaTower(false))
   if(housing)distant.set(housing,signalHousing(square,true))
   for(const {geometry,instances} of batches.values()){
     const protection=geometry===tires||geometry===buffer||geometry===steelWall
     if(protection&&settings.quality>.8)worn??=wallFinish(settings.wet)
-    const tread=geometry===tires&&worn&&(glen||laguna||dunes)
+    const tread=geometry===tires&&worn&&(layeredTires||laguna||dunes)
     if(tread&&!rubberFinish){
       const relief=tireWallRelief()
       rubberFinish=worn.clone()
@@ -4471,16 +4705,21 @@ export function trackside(scene,path,settings,boards){
     }
     const mesh=new T.InstancedMesh(geometry,tread?rubberFinish:protection&&worn?worn:finish,instances.length)
     if(geometry===post)mesh.name='marshal-posts'
-    if(geometry.name.startsWith('silverstone-'))mesh.name=geometry.name
+    if(geometry===van)mesh.name='rescue-vans'
+    if(geometry.name.startsWith('silverstone-')||geometry.name.startsWith('suzuka-'))mesh.name=geometry.name
     if(geometry===boardHeader||geometry===fenceBoard||geometry===lightArm)mesh.name=geometry.name
+    if(circuit&&geometry===lightArm&&settings.quality>.8)lampHardware=circuitLightDetails(scene,geometry,instances,reach,finish,settings.quality)
     if(monza&&geometry===housing)mesh.name='monza-light-housing'
+    if(circuit&&geometry===housing)mesh.name=circuit+'-light-housing'
+    if(circuit&&geometry===nameplate)mesh.name=circuit+'-corner-board'
+    if(circuit&&protection)mesh.name=circuit+(geometry===tires?'-tire-wall':'-pad-wall')
     if(track.id==='BE'&&geometry===buffer)mesh.name='spa-pad-wall'
     if(glen&&geometry===tires)mesh.name='glen-tire-wall'
     if(dunes&&geometry===tires)mesh.name='zandvoort-tire-wall'
     if(geometry===steelWall)mesh.name='zandvoort-steel-wall'
     if(laguna&&protection)mesh.name=geometry===tires?'laguna-tire-wall':'laguna-pad-wall'
     instances.forEach(([transform,tint],index)=>{mesh.setMatrixAt(index,transform);mesh.setColorAt(index,tint)})
-    if(springSigns.has(geometry))postsToAnimate.push(flexiblePosts(mesh,instances,springSigns.get(geometry)))
+    if(springSigns.has(geometry))postsToAnimate.push(flexiblePosts(mesh,instances,springSigns.get(geometry),geometry===nameplate?atlas.moveCorner:null))
     if((geometry===frame||geometry===drsBoard)&&boards){
       if(geometry===frame)mesh.name='braking-board-frames'
       mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
@@ -4531,6 +4770,7 @@ export function trackside(scene,path,settings,boards){
     if(moved){
       lastEast=sim.x;lastSouth=sim.z
       stones?.(sim)
+      lampHardware?.(sim)
       for(const tile of tiles){
         const distance=(sim.x-tile.center.x)**2+(sim.z-tile.center.z)**2
         tile.mesh.visible=distance<(tile.mesh.visible?tile.hide:tile.far)

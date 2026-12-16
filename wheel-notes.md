@@ -182,20 +182,20 @@ GR010 与 M4 GT3 的轮圈安装宽度独立控制两侧胎唇，胎壁向胎肩
 |[2024 911 GT3 RS](https://www.caranddriver.com/porsche/911-gt3-gt3-rs/specs/2024/porsche_911-gt3-gt3-rs_porsche-gt3-rs_2024)|10、13|
 |[2027 M3 Competition](https://www.caranddriver.com/bmw/m3/specs/2027/bmw_m3_bmw-m3_2027/485110)|9.5、10.5|
 
-MX-5 Club 配 205/45 R17 轮胎和前后 11 英寸盘式制动器，盘径取整至 279 毫米，前盘通风、后盘按实心盘估算。Fit Sport 配 185/55 R16 轮胎和黑色铝合金轮圈，前通风盘与后制动鼓分别取 10.3 和 7.9 英寸，换算为 262 和 201 毫米。后鼓把 201 毫米作为摩擦面内径，鼓壁厚约 8 毫米，后缘加厚至 12 毫米。外壳、加强环和固定防尘罩为估算。专项脚本从轮轴中心径向测量鼓腔半径。
+MX-5 Club 配 205/45 R17 轮胎。[标准制动器](compact-wheel-notes.md)采用前 280 × 22 毫米通风盘和后 280 × 9.5 毫米实心盘，前后均为单活塞卡钳。Fit Sport 配 185/55 R16 轮胎和黑色铝合金轮圈，前通风盘与后制动鼓分别取 10.3 和 7.9 英寸，换算为 262 和 201 毫米。后鼓把 201 毫米作为摩擦面内径，鼓壁厚约 8 毫米，后缘加厚至 12 毫米。外壳、加强环和固定防尘罩为估算。专项脚本从轮轴中心径向测量鼓腔半径。
 
 下列轮组采用《Car and Driver》所列测试车选装方案。盘径由英寸换算至毫米并四舍五入，后盘厚度和轮距为估算。
 
 |车型|前胎|后胎|前盘和后盘直径（毫米）|
 |---|---|---|---|
-|[BMW M3 Competition](https://www.caranddriver.com/bmw/m3-2022)|275/35 R19|285/30 R20|399、381|
-|[Cadillac CT5-V Blackwing](https://www.caranddriver.com/cadillac/ct5-v-blackwing-2022)|275/35 ZR19|305/30 ZR19|399、371|
+|[BMW M3 Competition](https://www.caranddriver.com/bmw/m3-2022)|275/35 R19|285/30 R20|[400、380](https://www.bmw-m.com/en/topics/magazine-article-pool/bmw-m3-m4-brakes.html)|
+|[Cadillac CT5-V Blackwing](https://www.caranddriver.com/cadillac/ct5-v-blackwing-2022)|275/35 ZR19|305/30 ZR19|[400、370](https://www.brembo.com/en/news-archive/all-new-cadillac-ct4-v-ct5-v-blackwing-will-brake-with-brembo)|
 |[Hyundai IONIQ 5 N](https://www.hyundai-n.com/en/models/n/ioniq-5-n)|275/35 ZR21|275/35 ZR21|400、360|
 |[Lamborghini Urus](https://www.lamborghini.com/en-en/models/urus/urus)|285/45 ZR21|315/40 ZR21|440、370|
-|[Honda Civic Type R](https://www.caranddriver.com/honda/civic-type-r-2023)|265/30 ZR19|265/30 ZR19|351、305|
+|[Honda Civic Type R FL5](https://www.caranddriver.com/honda/civic-type-r-2023)|265/30 ZR19|265/30 ZR19|[350、305](compact-wheel-notes.md)|
 |[Volkswagen Golf GTI 自动挡](https://www.caranddriver.com/volkswagen/golf-gti-2022)|235/35 R19|235/35 R19|340、310|
-|[MINI Cooper S](https://www.caranddriver.com/mini/cooper-hardtop)|215/40 R18|215/40 R18|335、279|
-|[Toyota Corolla 混动轿车](https://www.caranddriver.com/toyota/corolla-2024)|225/40 R18|225/40 R18|274、259|
+|[MINI Cooper S F66 JCW Trim](https://www.caranddriver.com/mini/cooper-hardtop)|215/40 R18|215/40 R18|[335、280](compact-wheel-notes.md)|
+|[Toyota Corolla 混动轿车](https://www.caranddriver.com/toyota/corolla-2024)|225/40 R18|225/40 R18|[275、259](compact-wheel-notes.md)|
 
 M3 和 CT5-V 按媒体试车的打孔碳陶瓷制动盘绘制。IONIQ 5 N 使用前后通风盘，按 Hyundai N 原厂资料配前四活塞、后单活塞卡钳。2024 澳大利亚及同代规格书给出的盘厚为前 34、后 20 mm，热模型已采用。[大众美国 2022 年规格表](https://media.vw.com/assets/documents/original/14657-2022GolfGTITechnicalSpecsFinalv2.pdf)确认 GTI 前后均为通风盘，按英寸换算并取整后为 340 × 30、310 × 23 mm。Civic、MINI 和 Corolla 采用前通风盘，后盘按资料中未标注通风的盘式结构绘制为实心盘。表中数据对应特定年份、配置和市场的测试样车，可能与车库设定存在差别。
 

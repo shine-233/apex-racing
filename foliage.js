@@ -354,7 +354,8 @@ export function foliage(scene,path,settings){
           position.y+=up-bankOffset-descent
         }
         const growth=0.5+0.28*Math.sin(distance*0.085+side)+0.22*Math.cos(distance*0.174-side*1.35)
-        const gravel=clipped?point.gravelSide===side:Math.sign(point.curve)===-side&&Math.abs(point.curve)>0.004
+        const gravel=track.id==='JP'?point.gravelSide===side||next.gravelSide===side||get(index-1).gravelSide===side:
+          clipped?point.gravelSide===side:point.curve*side<-.004
         const hardstand=(point.apronMask|next.apronMask|get(index-1).apronMask)&(side<0?1:2)
         const paved=hardstand||point.paverSide===side||next.paverSide===side||get(index-1).paverSide===side||aprons.some(zone=>zone.side===side&&distance+step+.5>=zone.start&&distance-.5<=zone.end)
         if(!gravel&&!paved&&!pitShoulder(track,distance,side)){

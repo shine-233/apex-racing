@@ -350,6 +350,10 @@ export function checkDamageMaterials(rig,car,low,damage){
   for(const mesh of body.children){
     const attributes=mesh.geometry?.attributes
     const rest=attributes?.panelRest
+    if(attributes?.glassPane){
+      if(attributes.glassPane.count!==attributes.position.count||attributes.glassPane.array.BYTES_PER_ELEMENT!==1)throw Error(car.name+' incorrect glass partition buffer')
+      stats.restBytes+=attributes.glassPane.array.byteLength
+    }
     if(!rest||rest===attributes.position)continue
     if(rest.version||rest.count!==attributes.position.count||rest.itemSize!==3)throw Error('Invalid scuff coordinates on '+car.name)
     stats.restBytes+=rest.array.byteLength
@@ -421,7 +425,7 @@ export function checkDamageMaterials(rig,car,low,damage){
   if(!stats.paint||stats.glass!==(car.type==='F'?0:1))throw Error(car.name+' missing or duplicated damage materials')
   damage.restore()
   if(released!==detached||[...initialMaterials].some(([mesh,original])=>mesh.material!==original))throw Error(car.name+' failed to restore shared body materials')
-  if(body.children.some(mesh=>mesh.geometry?.attributes.panelRest))throw Error(car.name+' retained rest coordinates after repair')
+  if(body.children.some(mesh=>mesh.geometry?.attributes.panelRest||mesh.geometry?.attributes.glassPane))throw Error(car.name+' retained rest coordinates after repair')
   if(!low)wetFinish([rig],false)
   if(films!==(car.id===33?1:0))throw Error('Unexpected door stripe count for '+car.name)
   if(sills!==Number(car.id===15||car.id===36))throw Error('Unexpected sill count for '+car.name)
@@ -451,11 +455,13 @@ export function checkRays(car,point,wipers,anchor,previous){
   }
   if(!previous)return
   const same=(first,second)=>first.across===second?.across&&first.height===second?.height
+  const extent=tip=>wipers.sample(sample,tip.across,tip.height).distanceTo(anchor)
   for(const early of previous.rays){
     const grown=rays.find(ray=>ray.sector===early.sector)
     if(!grown)throw Error(car.name+' lost a radial crack')
     for(const branch of ['points','fork']){
       if(grown[branch].length<early[branch].length)throw Error(car.name+' crack shrank at '+branch)
+      if(early[branch].length&&extent(grown[branch].at(-1))+.00002<extent(early[branch].at(-1)))throw Error(car.name+' crack tip receded at '+branch+' in sector '+early.sector)
       for(let index=0;index<early[branch].length-1;index++){
         if(!same(early[branch][index],grown[branch][index]))throw Error(car.name+' crack shifted at '+branch)
       }
@@ -483,13 +489,27 @@ export function checkScreenMesh(body,car,damage,renderer,firstOffset=-.46,second
   const points=hit.windshieldHits??[]
   const error=points.map((point,index)=>wipers.sample(new Vector3(),point.across,point.height).distanceTo(anchors[index*4]))
   const correct=first?.across*firstOffset>0&&points.length===2&&points[1].across*secondOffset>0&&error.every(distance=>distance<=.004)
-  const glass=body.children.find(mesh=>mesh.material===glazing).geometry.attributes.panelRest
-  const sample=new Vector3()
+  const {panelRest:glass,glassPane:labels}=body.children.find(mesh=>mesh.material===glazing).geometry.attributes
+  const panes=shader.uniforms.crackPanes.value
+  if(!labels||labels.count!==glass.count||labels.itemSize!==1||labels.normalized)throw Error(car.name+' invalid glass partition')
+  if(panes[0]!==panes[4])throw Error(car.name+' windshield split at centreline')
+  const triangle=new Triangle(),sample=new Vector3(),target=new Vector3()
+  let interior=0
   if(correct)points.forEach((point,index)=>{
     const anchor=anchors[index*4]
-    let closest=Infinity
-    for(let vertex=0;vertex<glass.count&&closest>0;vertex++)closest=Math.min(closest,sample.fromBufferAttribute(glass,vertex).distanceToSquared(anchor))
-    if(closest>1e-10)throw Error(car.name+' fracture left glass vertex by '+Math.sqrt(closest)*1000+' mm')
+    let closest=Infinity,corner=Infinity
+    target.copy(anchor)
+    for(let vertex=0;vertex<glass.count;vertex+=3){
+      if(labels.getX(vertex)!==panes[index*4])continue
+      triangle.a.fromBufferAttribute(glass,vertex)
+      triangle.b.fromBufferAttribute(glass,vertex+1)
+      triangle.c.fromBufferAttribute(glass,vertex+2)
+      corner=Math.min(corner,triangle.a.distanceToSquared(target),triangle.b.distanceToSquared(target),triangle.c.distanceToSquared(target))
+      triangle.closestPointToPoint(target,sample)
+      closest=Math.min(closest,sample.distanceToSquared(target))
+    }
+    if(!(closest<1e-12))throw Error(car.name+' fracture left glass surface by '+Math.sqrt(closest)*1000+' mm')
+    if(corner>1e-10)interior++
     checkRays(car,point,wipers,anchor,index===0&&first)
   })
   const detail=correct?null:{firstOffset,secondOffset,points:points.map(({across,height})=>[across,height]),anchors:[anchors[0].toArray(),anchors[4].toArray()]}
@@ -513,12 +533,68 @@ export function checkScreenMesh(body,car,damage,renderer,firstOffset=-.46,second
   }
   damage.restore()
   if(hit.windshieldHits)throw Error(car.name+' retained points')
-  return {id:car.id,name:car.name,available:true,correct,growth,error:Math.max(0,...error),detail,rays:rays.length,forks:rays.filter(ray=>ray.fork.length).length,rings:rays.reduce((count,ray)=>count+ray.rings.length,0)}
+  return {id:car.id,name:car.name,available:true,correct,growth,interior,error:Math.max(0,...error),detail,rays:rays.length,forks:rays.filter(ray=>ray.fork.length).length,rings:rays.reduce((count,ray)=>count+ray.rings.length,0)}
 }
 
 export function checkLampSurface(body,car,low,damage,renderer){
   const result={samples:0,misses:[],error:0,replayed:0,windows:0}
   const glass=body.userData.glazing
+  if(glass){
+    const state={front:0,rear:0,left:.63,right:.63,total:.79,contact:{serial:1,forward:car.base*.385,right:0}}
+    damage.dent(state)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    glass.onBeforeCompile(shader,renderer)
+    const mesh=body.children.find(mesh=>mesh.material===glass)
+    const {glassPane,panelRest}=mesh.geometry.attributes
+    const {crackPanes,glassBreaks}=shader.uniforms
+    const paneTriangle=new Triangle(),candidate=new Vector3(),nearest=new Vector3()
+    function checkSurface(slot){
+      const anchor=glassBreaks.value[slot],pane=crackPanes.value[slot]
+      candidate.copy(anchor)
+      let error=Infinity
+      for(let vertex=0;vertex<glassPane.count;vertex+=3){
+        if(glassPane.getX(vertex)!==pane)continue
+        paneTriangle.a.fromBufferAttribute(panelRest,vertex)
+        paneTriangle.b.fromBufferAttribute(panelRest,vertex+1)
+        paneTriangle.c.fromBufferAttribute(panelRest,vertex+2)
+        paneTriangle.closestPointToPoint(candidate,nearest)
+        error=Math.min(error,nearest.distanceToSquared(candidate))
+        if(error<1e-18)break
+      }
+      if(!(error<1e-12))throw Error(car.name+' glass anchor left its pane by '+Math.sqrt(error)*1000+' mm')
+      const east=shader.uniforms.glassAcross.value[slot],rise=shader.uniforms.glassRise.value[slot]
+      if(!(Math.abs(east.lengthSq()-1)+Math.abs(rise.lengthSq()-1)+Math.abs(east.dot(rise))<1e-6))throw Error(car.name+' invalid pane tangent at slot '+slot)
+    }
+    const bounds=new Map()
+    for(let index=0;index<glassPane.count;index++){
+      const pane=glassPane.getX(index),east=panelRest.getX(index)
+      const limits=bounds.get(pane)??[Infinity,-Infinity,Infinity]
+      limits[0]=Math.min(limits[0],east);limits[1]=Math.max(limits[1],east)
+      limits[2]=Math.min(limits[2],panelRest.getZ(index))
+      bounds.set(pane,limits)
+    }
+    damage.dent({...state,left:.96,right:.96,total:.99,contact:{serial:2,forward:-car.base*.385,right:0}})
+    for(const slot of [2,3,6,7]){
+      const hit=glassBreaks.value[slot]
+      if(!hit.w)continue
+      checkSurface(slot)
+      const [minimum,maximum]=bounds.get(crackPanes.value[slot])
+      if(slot%2?minimum<-.001:maximum>.001)throw Error(car.name+' side impact transferred to a screen')
+    }
+    for(const slot of [2,3]){
+      const expected=[...bounds.values()].some(([minimum,maximum])=>slot===2?maximum<-.001:minimum>.001)
+      if(expected!==!!glassBreaks.value[slot].w)throw Error(car.name+' incorrect side glazing in slot '+slot)
+    }
+    const rearPanes=[...bounds].filter(([,limits])=>limits[0]<-.001&&limits[1]>.001&&limits[2]>0)
+    damage.dent({...state,rear:.67,total:.96,contact:{serial:3,forward:-car.length*.5,right:-car.width*.4}})
+    damage.dent({...state,rear:1,total:1,contact:{serial:4,forward:-car.length*.5,right:car.width*.4}})
+    for(const slot of [1,5]){
+      const anchor=glassBreaks.value[slot]
+      if(!!anchor.w!==!!rearPanes.length||anchor.w&&!rearPanes.some(([label])=>label===crackPanes.value[slot]))throw Error(car.name+' rear collision missed rear glass in slot '+slot)
+      if(anchor.w)checkSurface(slot)
+    }
+    damage.restore()
+  }
   const original=new Map(body.children.filter(mesh=>mesh.material===glass).map(mesh=>[mesh.geometry,mesh.geometry.attributes.position.array.slice()]))
   const bound=new Map()
   damage.dent({front:.13,rear:.16,total:.23})
@@ -561,6 +637,10 @@ export function checkLampSurface(body,car,low,damage,renderer){
       }
       const shader={...(material.userData.lampCover?ShaderLib.standard:ShaderLib.basic),uniforms:{}}
       material.onBeforeCompile(shader,renderer)
+      if(tilt){
+        if(!shader.vertexShader.includes('panelRest.z/lampPower.z')||!shader.vertexShader.includes('smoothstep(-.12,.12,panelRest.x)'))throw Error(car.name+' lamp brightness follows deformed body bounds')
+        for(const mesh of body.children)if(mesh.material===material&&!mesh.geometry.attributes.panelRest)throw Error(car.name+' missing initial emitter coordinates')
+      }
       const hits=shader.uniforms.lampHits?.value??shader.uniforms.coverHits?.value
       if(!hits)continue
       if(!shader.fragmentShader.includes('lensBead(plane,footprint,')||!shader.vertexShader.includes('=panelRest;'))throw Error(car.name+' detached water on lamp cracks')
@@ -1482,6 +1562,29 @@ function lampSpray(car){
       if(single.results.some((point,index)=>!point.w||!point.equals(grouped.results[index])))throw Error('Lamp fracture bound to the wrong impact in a batch')
       if(single.basis.some((vector,index)=>!vector.equals(grouped.basis[index])||single.angles[index]!==grouped.angles[index]))throw Error('Lamp fracture rotated in a batch')
     }
+    const history=[0,3,1,2].map((corner,index,order)=>({
+      front:.56+index*.08,rear:.54+index*.08,total:.68+index*.08,
+      corners:[0,1,2,3].map(slot=>order.indexOf(slot)<=index?.86:.1),
+      contact:{serial:index+1,right:corner%2?.71:-.61,forward:corner<2?front:-front,paintRise:.026*index-.039}
+    }))
+    let expected
+    for(const consumed of [3,0,1,2]){
+      for(let index=0;index<consumed;index++)damage.dent(history[index])
+      damage.dent({...history[3],priorContacts:history.slice(0,3)})
+      const result=[]
+      for(const lens of covered?[cover]:[head,tail]){
+        const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+        lens.onBeforeCompile(shader)
+        const {uniforms}=shader
+        const frames=(uniforms.coverFrame??uniforms.lampFrame).value
+        const angles=(uniforms.coverAngles??uniforms.lampAngles).value
+        if(frames.some(frame=>frame.equals(new Matrix3())))throw Error('Missing one of four lamp fractures')
+        result.push(JSON.stringify([frames,angles]))
+      }
+      expected??=result
+      if(result.some((value,index)=>value!==expected[index]))throw Error('Four corner lamp phases changed with '+consumed+' previously rendered impacts')
+      damage.restore()
+    }
     for(const end of [0,2])for(const side of [-1,1]){
       const forward=end?-front:front,right=.65*side
       const corner=end+(side>0?1:0),corners=[0,0,0,0]
@@ -1521,6 +1624,41 @@ function lampSpray(car){
     for(const mesh of body.children)mesh.geometry.dispose()
     for(const finish of [material,head,tail,cover])finish.dispose()
   }
+}
+
+function stackedGlazing(car){
+  if(car.type==='F')return
+  const body=new Group(),material=new MeshStandardMaterial(),height=car.height*.72
+  const half=car.width*.42,depth=car.length*.18,points=[]
+  for(const face of [0,1,2,3]){
+    const sign=face%2?1:-1
+    for(const [east,up] of [[-.2,-.09],[.2,-.09],[.2,.12],[-.2,-.09],[.2,.12],[-.2,.12]]){
+      if(face<2)points.push(east,height+up,sign*depth)
+      else points.push(sign*half,height+up,east)
+    }
+  }
+  const geometry=surface(body,material,points),damage=deformation(body,car)
+  body.userData.glazing=material
+  const strike=(amount,paintRise)=>damage.dent({front:amount,rear:amount,left:amount,right:amount,total:amount,contact:{forward:0,right:0,paintRise}})
+  const travel=car.height*('PCGH'.includes(car.type)?.509:.574)*.24
+  const level=(sign,face)=>height+Math.max(-.08,Math.min(.1,sign*travel*(face>=2?.7:.43)))
+  for(const sign of [-1,1]){
+    strike(.56,sign*.3)
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+    material.onBeforeCompile(shader)
+    const breaks=shader.uniforms.glassBreaks.value
+    const first=breaks.slice(0,4).map(anchor=>anchor.clone())
+    strike(.95,-sign*.3)
+    for(const [face,anchor] of first.entries()){
+      if(!anchor.w||Math.abs(anchor.y-level(sign,face))>1e-6)throw Error('Wrong glazing height at '+face+' '+anchor.y+' vs '+level(sign,face))
+      if(anchor.y!==breaks[face].y)throw Error('Second impact shifted glass height at '+face)
+      const other=breaks[face+4]
+      const separate=level(1,face)-level(-1,face)>=.14
+      if(separate?(!other.w||Math.abs(other.y-level(-sign,face))>1e-6):other.w)throw Error('Incorrect stacked fracture at '+face)
+    }
+    damage.restore()
+  }
+  geometry.dispose();material.dispose()
 }
 
 function groupedGlazing(car){
@@ -1567,6 +1705,18 @@ function groupedGlazing(car){
       if(projected?.length!==2||projected[1].strain!==fracturePoints[4].w||projected[1].across*side>=0)throw Error('Delayed cockpit fracture after a sub-percent impact')
       if(initial.windshieldHits||second.windshieldHits)throw Error('Stale projection retained by a past contact')
       const baseline=JSON.stringify(projected)
+      damage.restore()
+      for(const impact of [initial,second,third])damage.dent(impact)
+      if(JSON.stringify(third.windshieldHits)!==baseline)throw Error('Repair and reimpact changed windshield crack paths')
+      const current={uniforms:{},vertexShader:'',fragmentShader:''}
+      material.onBeforeCompile(current)
+      const {glassBreaks,glassAcross,glassRise,crackAngles}=current.uniforms
+      const partial={...event(.4,4),rear:.65,total:.8}
+      damage.dent(partial)
+      const cleared=index=>!glassBreaks.value[index].lengthSq()&&!glassAcross.value[index].lengthSq()&&!glassRise.value[index].lengthSq()&&!crackAngles.value[index]
+      if(!cleared(0)||!cleared(4)||!glassBreaks.value[1].w||partial.windshieldHits?.length)throw Error('Front repair retained fracture state or cleared rear impact')
+      damage.restore()
+      if(!glassBreaks.value.every((point,index)=>cleared(index)))throw Error('Repair retained inactive glass coordinates')
       for(const consumed of [0,1,2]){
         damage.restore()
         const grouped={...third,priorContacts:[initial,second]}
@@ -1594,6 +1744,24 @@ function groupedGlazing(car){
         damage.dent(later)
         if(later.windshieldHits?.length!==1||later.windshieldHits[0].across*hidden>=0)throw Error('Lost the projected fracture with an unavailable neighbour')
       }
+      body.userData.wipers.sample=sample
+      damage.restore()
+      let samples=0
+      body.userData.wipers.sample=(target,across,rise)=>{
+        samples++
+        return sample(target,across,rise)
+      }
+      const high=event(.54,1),low=event(.76,2)
+      high.contact.paintRise=.25
+      low.contact.paintRise=-.25
+      low.contact.right=high.contact.right
+      damage.dent(high);damage.dent(low)
+      const prior=low.windshieldHits
+      if(prior?.length!==1||!samples)throw Error('Overlapping impacts created a second glass crack')
+      samples=0
+      const rear={...low,contact:{serial:3,right:0,forward:-car.length*.5},rear:.6,total:.91}
+      damage.dent(rear)
+      if(samples||rear.windshieldHits?.[0]!==prior[0])throw Error('Rear impact resampled an unchanged windshield')
       body.userData.wipers.sample=sample
     }
     damage.restore()
@@ -2026,6 +2194,7 @@ export function checkPanels(car){
   sprayLocation(car)
   lampSpray(car)
   groupedGlazing(car)
+  stackedGlazing(car)
   groupedContacts(car)
   fineContacts(car)
   paintCoordinates(car)

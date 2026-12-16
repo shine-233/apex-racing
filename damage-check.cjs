@@ -1312,7 +1312,8 @@ async function snapshots(cars,meshChecks){
     const materials=process.argv.includes('--materials')?checkDamageMaterials(rig,car,low,damage):null
     const lamps=process.argv.includes('--lamp-mesh')&&car.type!=='F'?checkLampSurface(rig.body,car,low,damage):null
     if(lamps)assert.deepEqual(lamps.misses,[],car.name+' lamp mesh '+JSON.stringify(lamps.misses))
-    const angles=process.argv.includes('--angles')?checkImpactAngles(rig.body,car,damage):null
+    const single=process.argv.includes('--angles'),paired=process.argv.includes('--paired-angles')
+    const angles=single||paired?checkImpactAngles(rig.body,car,damage,single,paired):null
     const joints=process.argv.includes('--joints')?checkJoints(rig.body,car,damage):null
     if(!process.argv.includes('--snapshots')){
       dispose(rig.root)
@@ -1459,7 +1460,7 @@ async function lampMatrices(){
 
 async function check(){
   if(process.argv.includes('--lamp-matrices'))return lampMatrices()
-  const meshChecks=['--snapshots','--angles','--lamp-mesh','--joints','--materials','--screen-mesh','--mirror-mesh']
+  const meshChecks=['--snapshots','--angles','--paired-angles','--lamp-mesh','--joints','--materials','--screen-mesh','--mirror-mesh']
   const offline=['--panels','--tyres',...meshChecks]
   if(process.argv.some(arg=>offline.includes(arg))){
     const {cars}=await import('./catalog.js')
@@ -2473,10 +2474,59 @@ async function check(){
       dispose(rig.root)
       return result
     }
+    window.lampPanes=()=>{
+      const car=cars[33],results=[]
+      renderer.setSize(480,300,false)
+      const canvas=document.createElement('canvas'),context=canvas.getContext('2d',{willReadFrequently:true})
+      canvas.width=480;canvas.height=300
+      for(const covered of [false,true]){
+        const rig=vehicle(car,car.color),body=rig.body
+        const material=covered?body.children.find(mesh=>mesh.material?.userData.lampCover).material:body.userData.stopLens
+        if(!covered)for(const mesh of body.children)if(mesh.material?.userData.lampCover)mesh.material.userData.lampCover='front'
+        const lamp=body.children.find(mesh=>mesh.material===material)
+        const depth=car.length*.45,points=[]
+        for(const side of [-1,1])for(const start of [.51,.642]){
+          const end=start+.126
+          const lower=[side*start,.43,depth],upper=[side*end,.57,depth]
+          points.push(...lower,side*end,.43,depth,...upper,...lower,...upper,side*start,.57,depth)
+        }
+        const reference=lamp.geometry,geometry=new BufferGeometry()
+        geometry.setAttribute('position',new Float32BufferAttribute(points,3))
+        geometry.computeVertexNormals()
+        lamp.geometry=geometry
+        const damage=deformation(body,car)
+        damage.dent({rear:.84,total:.84,corners:[0,0,0,.76],contact:{right:.637,forward:-depth}})
+        const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+        material.onBeforeCompile(shader,renderer)
+        const index=covered?3:1,labels=geometry.attributes.glassPane
+        const panes=(shader.uniforms.coverPanes??shader.uniforms.lampPanes).value
+        const hit=(shader.uniforms.coverHits??shader.uniforms.lampHits).value[index]
+        const frame=(shader.uniforms.coverFrame??shader.uniforms.lampFrame).value[index]
+        const pane=panes.getComponent(index),extent=hit.w
+        if(!extent||pane!==labels.getX(12)||pane===labels.getX(18))throw Error('Lamp fracture missed separate panel '+JSON.stringify({covered,pane,extent,point:frame.elements.slice(0,3)}))
+        const sample=new Mesh(geometry,material)
+        scene.add(sample)
+        camera.position.set(hit.x,hit.y,hit.z+.25);camera.lookAt(hit.x,hit.y,hit.z)
+        const capture=(start,radius,joined)=>{
+          geometry.setDrawRange(start,6)
+          hit.w=radius
+          panes.setComponent(index,joined?labels.getX(18):pane)
+          renderer.render(scene,camera)
+          context.drawImage(renderer.domElement,0,0)
+          return context.getImageData(0,0,480,300).data
+        }
+        const initial=capture(18,0,false),isolated=changedPixels(initial,capture(18,extent,false))
+        const joined=changedPixels(initial,capture(18,extent,true))
+        const fractured=changedPixels(capture(12,0,false),capture(12,extent,false))
+        results.push({covered,isolated,joined,fractured})
+        scene.remove(sample);damage.restore();lamp.geometry=reference;geometry.dispose();dispose(rig.root)
+      }
+      return results
+    }
     window.captureLamps=()=>{
       const car=cars[33],rig=vehicle(car,'#f5f3ec'),damage=deformation(rig.body,car)
       const image=document.createElement('canvas'),context=image.getContext('2d',{willReadFrequently:true})
-      const width=560,height=350,counts=[],beadCounts=[]
+      const width=560,height=350,counts=[],beadCounts=[],hazeCounts=[],emitterCounts=[]
       const cover=rig.body.children.find(mesh=>mesh.material?.userData.lampCover)
       if(!cover)throw Error(car.name+' missing marked lamp cover')
       image.width=3*width;image.height=2*height
@@ -2489,15 +2539,25 @@ async function check(){
         const state={[face]:.63,total:.75,corners:[0,.63,0,.63],contact:{right:.64,forward:-direction*car.length*.5}}
         damage.dent(state)
         const material=rig.body.children.find(mesh=>mesh.material?.userData[field]).material
+        const source=material.onBeforeCompile,emitter={value:1}
+        material.onBeforeCompile=function(program,renderer){
+          source.call(this,program,renderer)
+          program.uniforms.testEmitter=emitter
+          program.fragmentShader='uniform float testEmitter;\\n'+program.fragmentShader
+            .replace('1.-.81*localLoss','1.-testEmitter*.81*localLoss')
+        }
         const shader={uniforms:{},vertexShader:'',fragmentShader:''}
         material.onBeforeCompile(shader,renderer)
         const coverShader={uniforms:{},vertexShader:'',fragmentShader:''}
         cover.material.onBeforeCompile(coverShader,renderer)
-        const compile=cover.material.onBeforeCompile,beads={value:1}
+        const compile=cover.material.onBeforeCompile,beads={value:1},haze={value:1}
         cover.material.onBeforeCompile=function(program,renderer){
           compile.call(this,program,renderer)
           program.uniforms.testBeads=beads
-          program.fragmentShader='uniform float testBeads;\\n'+program.fragmentShader.replace('bead=lensBead(', 'bead=testBeads*lensBead(')
+          program.uniforms.testHaze=haze
+          program.fragmentShader='uniform float testBeads,testHaze;\\n'+program.fragmentShader
+            .replace('bead=lensBead(', 'bead=testBeads*lensBead(')
+            .replace('float haze=lensCrazing(', 'float haze=testHaze*lensCrazing(')
         }
         const hit=coverShader.uniforms.coverHits.value[row?3:1],extent=hit.w
         if(shader.fragmentShader.includes('radialCracks')||!hit.w)throw Error(car.name+' lamp cover lost its impact anchor')
@@ -2511,21 +2571,24 @@ async function check(){
         }
         const pixels=column=>context.getImageData(column*width,row*height,width,height).data
         counts.push([changedPixels(pixels(0),pixels(1)),changedPixels(pixels(1),pixels(2))])
-        beads.value=0
-        const differences=[]
-        for(const wet of [0,1]){
-          coverShader.uniforms.coverMoisture.value.setComponent(row?3:1,wet)
-          renderer.render(scene,camera)
-          const reference=pixels(1+wet)
-          context.drawImage(renderer.domElement,(1+wet)*width,row*height)
-          differences.push(changedPixels(reference,pixels(1+wet)))
-          context.putImageData(new ImageData(reference,width,height),(1+wet)*width,row*height)
+        for(const [effect,output] of [[beads,beadCounts],[haze,hazeCounts],[emitter,emitterCounts]]){
+          effect.value=0
+          const differences=[]
+          for(const wet of [0,1]){
+            coverShader.uniforms.coverMoisture.value.setComponent(row?3:1,wet)
+            renderer.render(scene,camera)
+            const reference=pixels(1+wet)
+            context.drawImage(renderer.domElement,(1+wet)*width,row*height)
+            differences.push(changedPixels(reference,pixels(1+wet)))
+            context.putImageData(new ImageData(reference,width,height),(1+wet)*width,row*height)
+          }
+          output.push(differences)
+          effect.value=1
         }
-        beadCounts.push(differences)
         damage.restore()
       }
       scene.remove(rig.root);dispose(rig.root)
-      return {counts,beadCounts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
+      return {counts,beadCounts,hazeCounts,emitterCounts,image:image.toDataURL('image/jpeg',.97).split(',')[1]}
     }
     window.captureMirror=async(viewport)=>{
       const car=cars[44],rig=vehicle(car,car.color),sim=new Drive(path,car,{damage:true,wet:false,quality:1.5})
@@ -2858,6 +2921,86 @@ async function check(){
         if(disabled)damage.dent({total:.98},{settings:{damage:false}})
         else damage.dent({total:0})
         repair()
+      }
+      dispose(rig.root)
+      return counts
+    }
+    window.contactFacing=()=>{
+      const car=cars[44],body=new Group(),east=car.width*.5
+      const material=new MeshPhysicalMaterial({side:2}),height=car.height*.574*.54
+      const geometry=new BufferGeometry(),points=[]
+      for(const horizontal of [false,true]){
+        for(const [depth,lift] of [[-.3,0],[.3,0],[-.3,.12],[.3,0],[.3,.12],[-.3,.12]]){
+          if(horizontal)points.push(east-lift,height,depth)
+          else points.push(east,height+lift,depth)
+        }
+      }
+      geometry.setAttribute('position',new Float32BufferAttribute(points,3));geometry.computeVertexNormals()
+      body.add(new Mesh(geometry,material))
+      const damage=deformation(body,car),legacy={value:0}
+      damage.dent({right:.61,total:.61,contact:{right:east,forward:.13,slideForward:-13,slideRight:0,paintColor:0x45adf9,speed:9}})
+      const compile=material.onBeforeCompile
+      material.onBeforeCompile=function(shader,renderer){
+        compile.call(this,shader,renderer)
+        shader.uniforms.testFacing=legacy
+        shader.fragmentShader='uniform float testFacing;\\n'+shader.fragmentShader
+          .replace('vec2 masks=panelMask(', 'contactFacing=mix(contactFacing,vec2(1.),testFacing); vec2 masks=panelMask(')
+          .replace('#include <dithering_fragment>','#include <dithering_fragment>\\ngl_FragColor=vec4(abrasion,transferredPaint,0.,1.);')
+      }
+      renderer.setSize(512,320,false)
+      camera.position.set(east+.36,height+.43,0);camera.lookAt(east-.06,height,0)
+      const samples=[]
+      for(const start of [0,6]){
+        geometry.setDrawRange(start,6)
+        legacy.value=0
+        const current=render(body)
+        legacy.value=1
+        const previous=render(body)
+        const masked=channel=>{
+          let before=0,after=0
+          for(let offset=channel;offset<current.length;offset+=4){
+            before+=Number(previous[offset]>12);after+=Number(current[offset]>12)
+          }
+          return {before,after}
+        }
+        samples.push({abrasion:masked(0),transfer:masked(1)})
+      }
+      damage.restore();geometry.dispose();material.dispose()
+      return samples
+    }
+    window.crossedWear=()=>{
+      const car=cars[44],rig=vehicle(car,'#eee7d7'),damage=deformation(rig.body,car)
+      const paint=rig.finish[1],east=car.width*.5,active={value:1}
+      renderer.setSize(640,400,false)
+      camera.position.set(east+.64,.46,0);camera.lookAt(east-.09,.46,0)
+      const clean=render(rig.root)
+      function configure(){
+        const compile=paint.onBeforeCompile
+        paint.onBeforeCompile=function(shader,renderer){
+          compile.call(this,shader,renderer)
+          shader.uniforms.crossingWeight=active
+          shader.fragmentShader='uniform float crossingWeight;\\n'+shader.fragmentShader
+            .replace('float overlap=max(endWear.y', 'float overlap=crossingWeight*max(endWear.y')
+        }
+      }
+      const counts=[]
+      for(const direction of [-1,1]){
+        const strike=(total,sign)=>damage.dent({right:total,total,contact:{right:east,forward:.44*sign,slideForward:8,slideUp:1.52*sign}})
+        strike(.45,direction)
+        configure()
+        function compare(){
+          active.value=1
+          const current=render(rig.root)
+          active.value=0
+          const changed=changedPixels(current,render(rig.root))
+          active.value=1
+          return changed
+        }
+        const single=compare()
+        strike(.9,-direction)
+        const double=compare()
+        damage.restore()
+        counts.push({single,double,repaired:changedPixels(clean,render(rig.root))})
       }
       dispose(rig.root)
       return counts
@@ -3389,12 +3532,23 @@ async function check(){
         assert(coreCounts.every(count=>count>0))
         return
       }
+      if(process.argv.includes('--lamp-panes')){
+        const results=await page.evaluate(()=>window.lampPanes())
+        assert.deepEqual(errors,[])
+        console.log('Separated lens pixels across a 6 mm gap',results)
+        assert(results.every(({isolated,joined,fractured})=>isolated===0&&joined>10&&fractured>10))
+        return
+      }
       if(process.argv.includes('--lamps')){
-        const {image,counts,beadCounts}=await page.evaluate(()=>window.captureLamps())
+        const {image,counts,beadCounts,hazeCounts,emitterCounts}=await page.evaluate(()=>window.captureLamps())
         assert.deepEqual(errors,[])
         require('node:fs').writeFileSync('damage-lamps.jpg',Buffer.from(image,'base64'))
         console.log('Dry and wet front/rear lamp crack pixels',counts)
         console.log('Dry and wet front/rear isolated bead pixels',beadCounts)
+        console.log('Dry and wet front/rear isolated lens crazing pixels',hazeCounts)
+        console.log('Dry and wet front/rear localized emitter loss pixels',emitterCounts)
+        assert(emitterCounts.every(([dry,wet])=>dry>10&&wet>10))
+        assert(hazeCounts.every(([dry,wet])=>dry>20&&dry>wet))
         assert(counts.every(([fracture,wet])=>fracture>80&&wet>20))
         assert(beadCounts.every(([dry,wet])=>dry===0&&wet>10))
         return
@@ -3427,6 +3581,23 @@ async function check(){
         assert.deepEqual(errors,[])
         console.log('Corner front and side folds, bare metal grain, transferred paint relief, seam fracture, sliding angle and direction pixels',counts,'and three clean repairs')
         assert(counts.every(count=>count>=80))
+        return
+      }
+      if(process.argv.includes('--contact-facing')){
+        const [door,lip]=await page.evaluate(()=>window.contactFacing())
+        assert.deepEqual(errors,[])
+        console.log('Door and perpendicular lip abrasion and paint pixels',door,lip)
+        for(const channel of ['abrasion','transfer']){
+          assert(door[channel].before>80&&door[channel].after===door[channel].before)
+          assert(lip[channel].before>80&&lip[channel].after===0)
+        }
+        return
+      }
+      if(process.argv.includes('--crossed-wear')){
+        const counts=await page.evaluate(()=>window.crossedWear())
+        assert.deepEqual(errors,[])
+        console.log('Secondary scratch line pixels for both strike orders',counts)
+        assert(counts.every(({single,double,repaired})=>single===0&&double>50&&repaired===0))
         return
       }
       if(process.argv.includes('--stacked')){

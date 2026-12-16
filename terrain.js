@@ -1426,26 +1426,43 @@ function cropland(track,noise,borders){
   }
 }
 
-function fieldHedges(borders,groundAt,group,noise,resources){
+function fieldHedges(borders,groundAt,group,noise,resources,track){
   const occupied=new Set(),zones=new Map(),shrub=new T.Object3D()
+  const profile={GB:[0x364c29,0x77994d,1.08],FR3:[0x475829,0x8b9842,.91],IT3:[0x525623,0x98974e,.84]}[track.id]
+  const canopy=profile&&landUse(track,'rows'),crop=profile&&landUse(track,'crops')
   for(const [east,south,heading] of borders){
     const sine=Math.sin(heading),cosine=Math.cos(heading)
     for(const offset of [-5.4,-1.8,1.8,5.4]){
       const center=east+offset*sine,station=south+offset*cosine
+      if(profile&&crop(center,station,0)<.21)continue
+      if(track.id==='GB'&&silverstoneDistance(center,station)<20)continue
       const parcel=Math.floor(center/3.2)*65536+Math.floor(station/3.2)
       if(occupied.has(parcel))continue
       occupied.add(parcel)
       const random=generator(1+siteSeed(center,station,68414)%2147483646)
       if(random()<.063)continue
-      const growth=noise(center,station,18),height=1.35+growth*1.36+random()*.66
-      const tone=tint(0x3a502b,0x73834a,growth*.64+random()*.31)
-      const left=groundAt(center-2*sine,station-2*cosine),right=groundAt(center+2*sine,station+2*cosine)
-      shrub.position.set(center,(left+right)*.5+.31*height,station)
-      shrub.rotation.set(-Math.atan2(right-left,4),heading+random()*.25-.125,0,'YXZ')
+      const growth=noise(center,station,18),cover=canopy?.(center,station,0)??0
+      const height=(1.35+growth*1.36+random()*.66)*(profile?profile[2]*(.84+.42*cover):1)
+      const tone=tint(profile?.[0]??0x3a502b,profile?.[1]??0x73834a,growth*.64+random()*.31)
+      const angle=heading+random()*.25-.125
+      const across=profile?Math.sin(angle):sine,along=profile?Math.cos(angle):cosine
+      const left=groundAt(center-2*across,station-2*along),right=groundAt(center+2*across,station+2*along)
+      const middle=(left+right)*.5
+      const base=profile?Math.min(groundAt(center,station),middle):middle
+      shrub.position.set(center,base+.31*height,station)
+      shrub.rotation.set(-Math.atan2(right-left,4),angle,0,'YXZ')
       shrub.scale.set(1.1+random()*.47,.75*height,2.35+random()*.7);shrub.updateMatrix()
       const region=group(center,station)
       if(!zones.has(region))zones.set(region,[])
       zones.get(region).push([shrub.matrix.clone(),tone])
+      if(profile&&cover>.17&&random()<.29+.43*cover){
+        const shift=(random()<.5?-1:1)*(1.17+random()*.43)
+        const edge=center+along*shift,depth=station-across*shift
+        const low=groundAt(edge,depth),size=height*(.37+random()*.21)
+        shrub.position.set(edge,low+size*.27,depth)
+        shrub.scale.set(.77+random()*.33,size*.74,1.08+random()*.83);shrub.updateMatrix()
+        zones.get(region).push([shrub.matrix.clone(),tone.clone().multiplyScalar(.69+random()*.23)])
+      }
     }
   }
   if(!zones.size)return
@@ -2279,6 +2296,73 @@ const suzukaWest=[
   [8,8,8,9,15,25,24,24,22,23,26,22,25,38,37,35,36]
 ]
 
+const localHills={
+  DE:{west:-1100,north:-1700,canopy:8.6,seed:605312,grass:0xc2c581,leaf:0x75964b,base:15,growth:11,rows:[
+    [-2,-26,-40,-59,-77,-89,-90,-70,-60,-57,-54,-61,-69,-63,-74,-76,-70,-74,-95,-101,-116,-100,-83],
+    [1,-21,-44,-63,-79,-88,-82,-66,-50,-53,-50,-58,-65,-57,-65,-68,-66,-69,-83,-101,-106,-94,-75],
+    [-1,-18,-41,-63,-78,-80,-74,-69,-52,-54,-51,-58,-59,-53,-57,-55,-52,-62,-62,-71,-76,-69,-72],
+    [-2,-8,-27,-59,-73,-75,-62,-64,-54,-51,-46,-51,-53,-47,-45,-45,-47,-53,-50,-53,-45,-52,-64],
+    [-4,-6,-24,-56,-68,-71,-53,-47,-45,-46,-40,-42,-42,-32,-32,-34,-46,-43,-38,-47,-50,-49,-59],
+    [-9,-10,-19,-49,-61,-63,-50,-40,-36,-39,-32,-26,-23,-18,-18,-34,-50,-34,-38,-46,-43,-50,-56],
+    [-12,-8,-14,-42,-52,-57,-48,-36,-31,-32,-26,-23,-18,1,-18,-32,-37,-37,-44,-43,-39,-44,-50],
+    [-15,-11,-10,-35,-40,-47,-42,-34,-27,-24,-19,-19,-18,-16,-20,-28,-35,-38,-39,-41,-37,-41,-48],
+    [-25,-20,-10,-32,-33,-37,-38,-27,-22,-19,-14,-17,-19,-23,-23,-28,-32,-34,-41,-42,-39,-43,-47],
+    [-29,-20,-13,-15,-23,-27,-34,-31,-24,-17,-14,-16,-15,-13,-17,-20,-31,-37,-40,-44,-45,-46,-49],
+    [-21,-11,-4,6,-8,-16,-22,-26,-25,-17,-15,-9,-14,-14,-19,-24,-36,-38,-27,-39,-42,-46,-57],
+    [-17,-7,-10,-10,-7,-8,-16,-23,-22,-15,-7,-10,-13,-15,-20,-31,-37,-43,-43,-54,-56,-49,-62],
+    [-34,-16,-20,-19,-10,-18,-23,-22,-17,-12,-9,-8,-10,-11,-24,-33,-37,-42,-34,-33,-35,-40,-49],
+    [-49,-40,-39,-34,-31,-26,-24,-20,-12,-10,-6,-5,-6,-8,-27,-33,-39,-41,-25,-24,-32,-40,-39],
+    [-57,-51,-48,-43,-38,-27,-15,-11,-15,-11,1,-2,-4,-10,-29,-30,-39,-42,-46,-39,-44,-39,-41],
+    [-61,-55,-51,-44,-27,-21,-21,-21,-14,-12,-8,0,-3,-17,-28,-28,-36,-39,-31,-38,-40,-34,-38],
+    [-68,-65,-49,-32,-28,-16,-7,-6,-10,-11,-4,2,-4,-19,-24,-31,-33,-29,-15,-16,-22,-28,-52],
+    [-72,-55,-44,-36,-27,-15,3,3,-2,-4,-1,0,-3,-14,-25,-26,-20,-12,-5,-9,-17,-30,-48],
+    [-68,-53,-46,-40,-29,-13,-1,8,0,-3,-3,0,-4,-9,-12,-8,-6,-2,-10,-24,-25,-31,-49],
+    [-64,-62,-40,-43,-36,-22,-11,-4,-7,-8,-4,0,-2,-3,1,4,-1,-15,-24,-28,-44,-53,-51],
+    [-57,-66,-54,-49,-40,-21,-16,-6,-11,-12,-5,0,2,3,7,-4,-10,-32,-46,-43,-34,-44,-56],
+    [-59,-66,-65,-58,-47,-34,-16,-14,-15,-16,-9,-4,0,3,1,-21,-26,-35,-53,-52,-43,-37,-50],
+    [-58,-63,-68,-64,-51,-39,-27,-23,-20,-18,-12,-9,-9,-8,-6,-36,-49,-40,-33,-43,-59,-62,-60],
+    [-63,-68,-66,-61,-53,-44,-36,-26,-21,-19,-15,-17,-17,-15,-20,-43,-61,-58,-36,-48,-63,-79,-93],
+    [-59,-52,-61,-62,-59,-56,-43,-29,-19,-17,-21,-24,-26,-19,-19,-22,-40,-47,-56,-59,-68,-87,-105],
+    [-63,-56,-65,-69,-65,-67,-56,-50,-41,-24,-26,-28,-31,-26,-18,-20,-32,-31,-45,-58,-66,-83,-90],
+    [-65,-69,-68,-74,-72,-73,-39,-31,-48,-21,-26,-35,-34,-27,-18,-11,-21,-34,-45,-55,-67,-70,-69],
+    [-73,-75,-77,-79,-78,-47,-20,-16,-41,-35,-33,-37,-32,-23,-15,-4,2,-13,-29,-47,-61,-66,-64],
+    [-78,-77,-86,-77,-55,-33,-25,-18,-12,-27,-39,-36,-29,-19,-12,3,18,16,-16,-41,-53,-58,-59],
+    [-81,-91,-84,-62,-50,-36,-27,-17,-3,-12,-30,-31,-25,-19,-9,4,36,35,-5,-33,-45,-59,-61]
+  ]},
+  IT2:{west:-1400,north:-1700,canopy:4.3,seed:565872,grass:0xd8b878,leaf:0x9eac59,base:9,growth:9,rows:[
+    [29,17,2,6,6,6,6,5,5,5,5,5,11,11,11,13,14,16,15,13,12],
+    [41,25,15,5,4,6,5,5,5,5,5,5,8,8,9,11,12,13,12,12,11],
+    [48,37,27,20,4,1,5,5,5,5,6,5,6,9,9,12,12,12,13,12,12],
+    [57,46,38,29,19,1,3,4,4,5,4,5,4,6,6,9,9,14,13,12,11],
+    [68,60,49,40,29,16,1,2,3,3,3,4,4,4,6,6,8,12,11,11,12],
+    [85,71,62,46,32,19,7,0,1,2,4,4,5,5,4,5,8,9,9,10,11],
+    [97,84,62,53,42,20,10,6,-1,-1,4,6,4,3,5,5,6,7,8,10,10],
+    [77,99,87,61,47,30,12,5,4,3,-1,-1,5,4,3,3,6,5,5,9,10],
+    [53,69,81,66,47,37,16,5,4,4,4,6,-2,-2,1,5,5,6,8,7,9],
+    [32,39,45,69,44,37,27,6,5,4,7,8,5,3,-2,2,3,3,4,8,10],
+    [27,29,32,45,45,39,32,13,5,6,15,20,16,4,0,0,2,4,4,5,8],
+    [39,35,30,33,35,36,32,19,7,9,18,33,13,5,3,-3,2,2,4,6,5],
+    [60,49,35,26,19,21,30,28,14,19,11,18,11,3,4,-2,2,5,8,6,6],
+    [86,79,69,48,32,17,21,26,29,16,14,19,7,5,6,-1,4,4,6,4,7],
+    [96,76,62,60,44,25,17,16,18,16,21,19,5,1,2,-2,3,5,6,6,9],
+    [96,83,71,58,47,43,25,17,19,23,25,10,2,0,2,-5,2,4,4,6,5],
+    [91,77,73,57,46,42,39,30,29,29,32,11,0,-1,2,-2,3,3,4,4,6],
+    [84,74,69,55,43,39,37,36,34,34,33,30,3,-1,0,-2,2,2,3,5,6],
+    [82,64,56,52,41,35,35,34,33,33,30,30,3,0,0,-3,0,1,4,5,5],
+    [79,62,51,44,38,33,34,34,32,31,28,31,12,-2,0,-2,-1,1,3,3,4],
+    [79,67,52,40,35,30,31,35,30,28,28,26,25,4,-1,-3,-2,0,2,4,3],
+    [70,70,54,43,33,28,28,32,29,28,27,25,24,23,1,-4,-4,0,0,3,3],
+    [57,65,52,43,34,27,25,27,26,25,24,23,24,19,5,-3,-4,-2,-1,1,4],
+    [48,62,51,42,33,24,23,24,25,23,20,20,19,12,3,-1,-3,-2,-2,0,5],
+    [41,59,50,40,30,23,20,18,15,15,14,9,7,4,1,0,1,3,-1,2,3],
+    [28,39,52,40,29,24,23,23,19,16,9,6,6,8,6,0,0,2,-1,-3,-1],
+    [22,25,38,41,29,27,27,26,24,13,12,17,18,19,18,1,0,0,-1,-3,-3],
+    [29,25,24,36,32,28,27,25,16,11,24,23,21,19,17,3,0,-1,-4,-4,-3],
+    [53,37,22,28,33,29,27,21,13,22,26,27,22,19,18,8,-2,-4,-5,-5,-3],
+    [50,42,34,22,29,30,24,20,20,25,24,23,20,19,17,13,-1,-4,-5,-5,-3]
+  ]}
+}
+
 const valleySurveys={
   US9:{pitch:100,originX:17,originZ:13,rows:[
     [-79,-83,-75,-97,-91,-99,-94,-74,-65,-78,-75,-85,-69,-54,-69,-91,-83,-78,-75,-62,-76,-76,-59,-37,-18,-4,-1],
@@ -2683,6 +2767,15 @@ const forestSurveys={
     '210100185033595253011','131100433054773117201','041400200046883003410','041022220103151126831',
     '081002020041010299730','167102501757636338740','613501216972179527650','161140012664016747042',
     '677251224579831622033','669215044024101400036'
+  ],grass:[
+    '300220000001004000138','304201001001334300046','355300000000100003100','033400330000303225001',
+    '102110010000254420460','000172105100033600110','015026422300041001100','200055342301022115300',
+    '300394455920010000000','001086689500120137000','302210428500011003000','831010529400022016200',
+    '241044312110061021000','132012520020011100000','143011521021473010000','450585141013930000000',
+    '200382022541940000010','011210037235220000000','020001696454140020000','000016421381270010000',
+    '000369500155400001000','211397320024215111200','846367422020015515400','754435436772746603100',
+    '610101059858942000110','621100315242340000131','345000012027810001243','836400031235933002124',
+    '212611303310163212002','120241855963677533012'
   ]},
   GB:{pitch:100,originX:5,originZ:8,rows:[
     '0007999961110000000000015200','3019999796100100000000001300','9669787899800210000010234200',
@@ -2852,6 +2945,15 @@ const forestSurveys={
     '82643869200001399999999','93134895000127899999999','98646410313412999999999','99402026933251899999996',
     '99510299932435699999996','99632699952810369999999','99916699998610139574899','99858998998211016870059',
     '99689841960232026991059','96964200792301038887517'
+  ],grass:[
+    '00000300000000030040000','00000013000010220000000','00000113000210310000000','00003422101110000000000',
+    '00000132001110000000001','00000100001000000000012','00000124030000200001000','00000071132000504110000',
+    '00000000043000101350000','00000140023111103720000','00000000012000104300002','00000001010000005300002',
+    '00000003010000013200000','53210001100000428500000','84000000000003607200033','32000000000003201003641',
+    '44246100000005201100000','34997100000001420000000','05997100210001100000000','17187410200024710000000',
+    '17146120840002500000000','06865103930000000000000','01353589670440000000000','00067974062720100000003',
+    '00389700065450000000003','00445300045183100000000','00053300000282400425100','00021001001687951129940',
+    '00310157039667950008940','03010799207498510012483'
   ]},
   US5:{pitch:60,originX:7,originZ:13,rows:[
     '0021000000000000000000025441','0000000000000000000004997930','0420000010000000000677999911','0000000000000000008999999999',
@@ -2892,16 +2994,26 @@ const forestSurveys={
   ]}
 }
 
+const woodlandMargins={
+  BE:{seed:385421,grass:0x9fba68,leaf:0x688648,base:17,growth:11},
+  DE3:{seed:427753,grass:0xc1bd79,leaf:0x859449,base:13,growth:10}
+}
+
+const landUseSamplers=new WeakMap()
 export function landUse(track,category){
   const survey=forestSurveys[track.id]
   if(!survey?.[category])return
-  const {pitch,originX,originZ}=survey,rows=survey[category].map(row=>Float32Array.from(row,value=>Number(value)/9))
-  return (east,south,natural)=>{
+  const source=survey[category],cached=landUseSamplers.get(source)
+  if(cached)return cached
+  const {pitch,originX,originZ}=survey,rows=source.map(row=>Float32Array.from(row,value=>Number(value)/9))
+  const sample=(east,south,natural)=>{
     const across=east/pitch+originX,along=south/pitch+originZ
     const inset=Math.min(across,along,rows[0].length-1-across,rows.length-1-along)
     if(inset<-1.5)return natural
     return T.MathUtils.lerp(natural,meadowHeight(rows,across,along),smooth(-1.5,.45,inset))
   }
+  landUseSamplers.set(source,sample)
+  return sample
 }
 
 function meadowHeight(rows,across,along){
@@ -3203,7 +3315,8 @@ function hills(scene,path,settings,noise,group){
   const forest=['BE','DE2','DE','AT','A02'].includes(track.id)
   const park=track.id==='IT',mixed=track.id==='DE3'||track.id==='US5'||track.id==='US8'||track.id==='JP'||track.id==='IT2'||park
   const estate=track.id==='MY'?sepangEstate(path):null
-  const valleySurvey=valleySurveys[track.id]
+  const valleySurvey=valleySurveys[track.id],localSurvey=localHills[track.id]
+  const margin=woodlandMargins[track.id]
   const mappedForest=landUse(track,'rows'),mappedShrubs=landUse(track,'shrubs')
   const mappedGrass=landUse(track,'grass')
   const slopes=track.id==='DE2'?eifelSlopes(path,box):null
@@ -3389,8 +3502,15 @@ function hills(scene,path,settings,noise,group){
       const spielberg=track.id==='AT'?smooth(0,132,Math.min(east-120,1260-east,south+720,420-south)):0
       const ravine=algarve?smooth(0,145,Math.min(east,1280-east,600-Math.abs(south))):0
       const suzuka=track.id==='JP'?smooth(0,150,Math.min(east+160,1120-east,south-120,1560-south)):0
+      let localBlend=0
       let target=ground+texture
-      if(suzuka){
+      if(localSurvey){
+        const {west,north,rows,canopy}=localSurvey,across=east-west,down=south-north
+        localBlend=smooth(0,180,Math.min(across,down,(rows[0].length-1)*100-across,(rows.length-1)*100-down))
+        if(track.id==='IT2')localBlend*=smooth(20,74,harborSite.bank(east,south))
+        const level=meadowHeight(rows,across/100,down/100)
+        target=T.MathUtils.lerp(target,level-canopy*mappedForest(east,south,0)+(detail-.5)*1.5,localBlend)
+      }else if(suzuka){
         const level=meadowHeight(suzukaWest,east/80+2,(south-120)/80)
         target=T.MathUtils.lerp(target,level-5.4*mappedForest(east,south,0)+(detail-.5)*1.4,suzuka)
       }else if(spielberg){
@@ -3411,7 +3531,7 @@ function hills(scene,path,settings,noise,group){
         const level=meadowHeight(essesSlopes,east/20-15,south/20+25)
         target=T.MathUtils.lerp(target,level+(detail-.5)*.46,esses)
       }
-      const blendWidth=T.MathUtils.clamp(Math.abs(target-shoulder)*2.6,77-42*Math.max(corkscrew,boot,esses,spielberg*.67,ravine*.59,suzuka*.59),210)
+      const blendWidth=T.MathUtils.clamp(Math.abs(target-shoulder)*2.6,77-42*Math.max(corkscrew,boot,esses,spielberg*.67,ravine*.59,suzuka*.59,localBlend*.48),210)
       elevation=T.MathUtils.lerp(shoulder,target,smooth(44,44+blendWidth,distance))
     }
     const foothill=castle&&Math.abs(east-castle.east)<300&&Math.abs(south-castle.south)<300?castle.radius(east,south):Infinity
@@ -3512,7 +3632,7 @@ function hills(scene,path,settings,noise,group){
     if(mappedForest){
       const cover=mappedForest(east,south,mask[site])+(mappedShrubs?.(east,south,0)??0)*.79
       const density=.04+cover*.72+(rough-.5)*.18
-      mask[site]=T.MathUtils.lerp(mask[site],density,.8)
+      mask[site]=T.MathUtils.lerp(mask[site],density,margin?.91:.8)
     }
     if(park)mask[site]=Math.min(.96,(.13+.88*mask[site])*monzaPark(east,south,wide))
   }
@@ -3583,6 +3703,15 @@ function hills(scene,path,settings,noise,group){
         const understory=smooth(56,99,distance)*(1-smooth(.34,.89,slope))*canopy
         color.lerp(litter,understory*smooth(.31,.79,patch)*.72)
         color.lerp(fern,understory*(1-.63*light)*(1-smooth(.24,.59,patch))*.84)
+        if((localSurvey||margin)&&understory>.01&&waterline[site]<.03){
+          const canopyDepth=smooth(.27,.82,mask[site])
+          const daylight=light*(settings.wet?.26:1)
+          const opening=smooth(.01,.18,understory)*smooth(.08,.63,lawn)*(1-canopyDepth)*daylight
+          const shade=understory*canopyDepth*(.16-.055*daylight)
+          color.r*=1-shade+opening*.12
+          color.g*=1-shade*.76+opening*.086
+          color.b*=1-shade*.39
+        }
       }
     }
     if(track.id==='NL'){
@@ -3697,7 +3826,7 @@ function hills(scene,path,settings,noise,group){
     land.setAttribute('shoreWet',new T.BufferAttribute(shoreWet,2,true))
   }
   const resources={}
-  if(borders?.length)fieldHedges(borders,groundAt,group,noise,resources)
+  if(borders?.length)fieldHedges(borders,groundAt,group,noise,resources,track)
   if(stones.length)stoneFields(stones,groundAt,group,gravel)
   if(crop)land.setAttribute('crop',new T.BufferAttribute(crop,3))
   if(mist)land.setAttribute('valleyHaze',new T.BufferAttribute(mist,1))
@@ -3848,9 +3977,10 @@ function hills(scene,path,settings,noise,group){
   }
   const waterAt=(east,south)=>groundAt(east,south,waterline)
   const clearance=(east,south)=>groundAt(east,south,distances)
+  const nearestRoad=(east,south)=>points[near[Math.round((south-top)/spacing)*width+Math.round((east-left)/spacing)]]
   if(monterey)harborSite.site.onRoad=(east,south)=>speedwayDistance(east,south,true)<5.5
   if(estate)oilPalms(estate,groundAt,clearance,shadeGrove,group,settings,harborSite.bank,scene)
-  return {...resources,groves,plots,forest,berths,marina:harborSite?.marina,docks:harborSite?.docks,lakeside:!!surface,shoreline,groundAt,groundMinimum,drySpan,settleRoots,waterAt,clearance,coastMask,footing,shadeGrove,site:harborSite?.site,group,castle,camps}
+  return {...resources,groves,plots,forest,berths,marina:harborSite?.marina,docks:harborSite?.docks,lakeside:!!surface,shoreline,groundAt,groundMinimum,drySpan,settleRoots,waterAt,clearance,nearestRoad,coastMask,footing,shadeGrove,site:harborSite?.site,valley:harborSite?.valley,group,castle,camps}
 }
 
 function stoneFields(stones,groundAt,group,gravel){
@@ -5786,16 +5916,24 @@ function vegetationWind(vector,strength){
   return vector.set(rainfallWind.east,rainfallWind.south).normalize().multiplyScalar(strength)
 }
 
-function crownBreeze(scene,material,settings,mixed){
+function crownBreeze(scene,material,settings,mixed,layered){
   const update=scene.userData.update,time={value:0}
   const strength=settings.wet?.036:.019,breeze={value:vegetationWind(new T.Vector2(),strength)}
   const moving=settings.quality>.8
   const sun=(scene.userData.sunOffset?.clone()??new T.Vector3(75,51,-31)).normalize()
+  const atlasRows=layered?`
+      float ridgeVariant=step(.5,fract(dot(groveCenter,vec2(.0321,.0749))));
+      float acrossRidge=step(abs(instanceMatrix[0].x),abs(instanceMatrix[0].z));
+      groveRow+=2.*abs(ridgeVariant-acrossRidge);
+      float crownCurve=vMapUv.x*(1.-vMapUv.x);
+      float crownShift=fract(groveSeed*7.17)-.5;
+      vMapUv.x+=crownCurve*(crownShift*.46+(vMapUv.x-.5)*(groveSeed-.5)*.72);`:
+      'groveRow+=2.*step(.5,fract(groveSeed*3.71));'
   if(moving)scene.userData.update=sim=>{
     update?.(sim);time.value=sim.clock??0
     vegetationWind(breeze.value,strength)
   }
-  material.customProgramCacheKey=()=>`grove-wind-${moving}-${mixed}`
+  material.customProgramCacheKey=()=>`grove-wind-${moving}-${mixed}-${layered}`
   material.onBeforeCompile=shader=>{
     if(mixed){
       shader.uniforms.forestSlope={value:new T.Vector2(sun.x,sun.z)}
@@ -5813,7 +5951,7 @@ function crownBreeze(scene,material,settings,mixed){
       float aspect=normalize(instanceMatrix[0].xyz).y*dot(normalize(instanceMatrix[0].xz),forestSlope.xy);
       float broadleaf=clamp(.41+patchSeed+.35*aspect-elevation,.09,.93);
       groveRow=1.-step(broadleaf,fract(dot(groveCenter,vec2(.01374,.07635))));
-      groveRow+=2.*step(.5,fract(groveSeed*3.71));`:''}
+      ${atlasRows}`:''}
       vMapUv.y=(vMapUv.y*240.+8.+groveRow*256.)/${mixed?'1024.':'512.'};`)
     if(!moving)return
     shader.uniforms.crownTime=time
@@ -5842,6 +5980,12 @@ function crownBreeze(scene,material,settings,mixed){
       float direct=max(0.,dot(crownNormal,crownSun.xyz));
       float glow=pow(max(0.,dot(crownSun.xyz,viewToTree)),4.);
       canopyLight=vec2((direct-.37)*crownSun.w,glow*crownSun.w*uv.y);
+      ${layered?`
+      float canopyTop=smoothstep(.32,.94,uv.y);
+      float sunward=dot(groveSide,crownSun.xyz)*lateral;
+      canopyLight.x+=(canopyTop-.53)*(.09+.19*crownSun.w);
+      canopyLight.x+=sunward*(.07+.16*canopyTop)*crownSun.w;
+      canopyLight.y*=.36+.64*canopyTop;`:''}
       vec4 mvPosition=modelViewMatrix*grovePoint;
       gl_Position=projectionMatrix*mvPosition;`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
@@ -5852,22 +5996,97 @@ function crownBreeze(scene,material,settings,mixed){
   }
 }
 
+function hillsidePlots(track,step){
+  const {originX,originZ,pitch,rows}=forestSurveys[track.id]
+  return [-originX*pitch,-originZ*pitch,(rows[0].length-1-originX)*pitch,(rows.length-1-originZ)*pitch,step]
+}
+
+function forestLight(scene,land,settings,canopy){
+  const sunlight=scene.userData.sunOffset
+  if(!sunlight||!canopy)return
+  const aspect=new T.Vector2(sunlight.x,sunlight.z).normalize()
+  return (color,east,south,level,cover,understory=false)=>{
+    const facing=canopy(east+aspect.x*48,south+aspect.y*48,cover)
+    const shaded=smooth(.22,.91,cover*.4+facing*.6)
+    let opening=smooth(.04,.55,cover-facing)
+    if(opening>0){
+      const rise=land.groundAt(east+aspect.x*18,south+aspect.y*18)-(level??land.groundAt(east,south))
+      opening*=(1-smooth(-3,5,rise))*(settings.wet?.25:1)
+    }
+    color.r*=1-.15*shaded+.17*opening
+    color.g*=1-.09*shaded+.096*opening
+    color.b*=1-.028*shaded-.043*opening
+    if(understory)color.multiplyScalar(1-.21*shaded+.09*opening)
+  }
+}
+
+function patchSector(track,limit){
+  const {originX,originZ,pitch,rows:coverage}=forestSurveys[track.id]
+  const columns=coverage[0].length-1,rows=coverage.length-1
+  return (east,south)=>{
+    const across=east/pitch+originX,down=south/pitch+originZ
+    const col=Math.floor(across),row=Math.floor(down)
+    if(col<0||col>=columns||row<0||row>=rows)return -1
+    const index=col+row*columns
+    const angle=Math.atan2(down-row-.5,across-col-.5)/tau+.5
+    const sector=Math.floor(((angle+index*.381966)%1)*limit)
+    return index*limit+sector
+  }
+}
+
+function patchBudget(track,limit){
+  const sector=patchSector(track,limit),{rows}=forestSurveys[track.id]
+  const occupied=new Uint8Array((rows[0].length-1)*(rows.length-1)*limit)
+  return (east,south)=>{
+    const index=sector(east,south)
+    if(index<0||occupied[index])return false
+    occupied[index]=1
+    return true
+  }
+}
+
 let brambleLeaves
 function forestUnderstory(scene,land,settings,noise,track){
   const alpine=track.id==='AT',watkins=track.id==='US5',dry=track.id==='PT'
-  const suzuka=track.id==='JP',grass=alpine||suzuka?landUse(track,'grass'):null,shrubs=dry?landUse(track,'shrubs'):null
+  const margin=woodlandMargins[track.id],local=localHills[track.id]??margin
+  const suzuka=track.id==='JP',grass=alpine||suzuka||local?landUse(track,'grass'):null,shrubs=dry?landUse(track,'shrubs'):null
+  const clearing=track.id==='BE'?scene.userData.woodlandClearance?.meadow:null
   const canopy=landUse(track,'rows'),sections=new Map(),frame=new T.Object3D()
-  const random=generator(alpine?495328:dry?148726:417280),tone=new T.Color()
+  const illumination=local&&forestLight(scene,land,settings,canopy)
+  const sector=(margin||track.id==='DE')&&patchSector(track,3),choices=sector&&new Map()
+  const available=local&&!sector&&patchBudget(track,3)
+  const random=generator(local?.seed??(alpine?495328:dry?148726:417280)),tone=new T.Color()
   const moss=new T.Color(alpine?0x657b45:dry?0x9a894e:0x788750),fern=new T.Color(alpine?0xbccf86:dry?0xccc38c:0xb5cb8d)
-  const patches=alpine?[[120,-720,1260,420,5.1]]:dry?[[0,-600,1280,600,4.5]]:suzuka?[[-160,120,1120,1560,6.7]]:[[-28,692,538,1521,4.1],[309,-476,533,-238,3.4]]
+  const patches=local?[hillsidePlots(track,margin?11.4:8.2)]:alpine?[[120,-720,1260,420,5.1]]:dry?[[0,-600,1280,600,4.5]]:suzuka?[[-160,120,1120,1560,6.7]]:[[-28,692,538,1521,4.1],[309,-476,533,-238,3.4]]
+  if(local){moss.setHex(local.leaf).multiplyScalar(.72);fern.setHex(local.grass).lerp(moss,.31)}
+  function place(across,along,level,heading,height,color){
+    const mown=watkins&&toeMeadow(across,along)<3
+    const region=land.group(across,along)
+    let section=sections.get(region)
+    for(let panel=0;panel<3;panel++){
+      const rotation=heading+panel*1.047,span=height*(1.53+.61*random())
+      if(mown||(suzuka||track.id==='IT2')&&land.drySpan(across,along,span,rotation)<span)continue
+      const deltaEast=Math.cos(rotation)*span*.5,deltaSouth=-Math.sin(rotation)*span*.5
+      const left=land.groundAt(across-deltaEast,along-deltaSouth),right=land.groundAt(across+deltaEast,along+deltaSouth)
+      frame.rotation.set(0,rotation,0);frame.scale.set(span,height,1)
+      frame.position.set(across,Math.min(level,(left+right)*.5)+height*.38,along);frame.updateMatrix()
+      frame.matrix.elements[1]=right-left
+      land.settleRoots(frame.matrix)
+      if(!section)sections.set(region,section=new TerrainBatch())
+      section.append(frame.matrix,color)
+    }
+  }
   for(const [west,north,limit,bottom,step] of patches){
     for(let south=north;south<bottom;south+=step)for(let east=west;east<limit;east+=step){
       const across=east+random()*step,along=south+random()*step,distance=land.clearance(across,along)
       if(distance<55**2||distance>133**2||land.waterAt(across,along)>.03)continue
-      const cover=canopy(across,along,0),cluster=noise(across,along,21)*.71+noise(across,along,6)*.29
+      const cover=canopy(across,along,0)
+      if(margin&&(cover<.15||cover>.84||clearing?.(across,along)<3))continue
+      if(land.valley&&land.valley(across,along)?.bank<land.site.clearance+4)continue
       if(grass&&(cover<.12||grass(across,along,0)<.07))continue
       const scrub=shrubs?.(across,along,0)??0
       if(dry&&scrub<.11)continue
+      const cluster=noise(across,along,21)*.71+noise(across,along,6)*.29
       const edge=dry?smooth(.07,.53,scrub):smooth(.05,.57,cover)*(1-.69*smooth(.68,1,cover))
       const level=land.groundAt(across,along)
       const uphill=land.groundAt(across,along+4)-land.groundAt(across,along-4)
@@ -5877,21 +6096,25 @@ function forestUnderstory(scene,land,settings,noise,track){
       const heading=Math.atan2(incline,uphill)+random()*.9-.45,shade=1-.29*cover
       const height=(.68+.67*random()+edge*.83+cluster*.32)*(dry?.62:1)
       tone.copy(moss).lerp(fern,cluster).multiplyScalar(shade*(settings.wet?.72:.97)*(.83+.28*random()))
-      const mown=watkins&&toeMeadow(across,along)<3
-      const region=land.group(across,along)
-      if(!mown&&!sections.has(region))sections.set(region,new TerrainBatch())
-      for(let panel=0;panel<3;panel++){
-        const rotation=heading+panel*1.047,span=height*(1.53+.61*random())
-        if(mown||suzuka&&land.drySpan(across,along,span,rotation)<span)continue
-        const deltaEast=Math.cos(rotation)*span*.5,deltaSouth=-Math.sin(rotation)*span*.5
-        const left=land.groundAt(across-deltaEast,along-deltaSouth),right=land.groundAt(across+deltaEast,along+deltaSouth)
-        frame.rotation.set(0,rotation,0);frame.scale.set(span,height,1)
-        frame.position.set(across,Math.min(level,(left+right)*.5)+height*.38,along);frame.updateMatrix()
-        frame.matrix.elements[1]=right-left
-        land.settleRoots(frame.matrix)
-        sections.get(region).append(frame.matrix,tone)
+      if(!sector){
+        if(available&&!available(across,along))continue
+        illumination?.(tone,across,along,level,cover,true)
+        place(across,along,level,heading,height,tone)
+        continue
       }
+      const index=sector(across,along)
+      if(index<0)continue
+      const road=land.nearestRoad(across,along),offset=Math.sqrt(distance)
+      const facing=((across-road.x)*incline+(along-road.z)*uphill)/(8*offset)
+      const score=height+2.4*smooth(-3,5,level-road.y+height)+smooth(-.05,.22,facing)-offset*.012
+      const previous=choices.get(index)
+      if(previous&&previous.score>=score)continue
+      choices.set(index,{score,across,along,level,heading,height,cover,color:tone.clone()})
     }
+  }
+  if(choices)for(const {across,along,level,heading,height,cover,color} of choices.values()){
+    illumination?.(color,across,along,level,cover,true)
+    place(across,along,level,heading,height,color)
   }
   if(!sections.size)return
   brambleLeaves??=texture(512,256,context=>{
@@ -5916,34 +6139,42 @@ function forestUnderstory(scene,land,settings,noise,track){
 
 let wildOats
 function meadowGrass(scene,land,settings,noise,track){
-  const alpine=track.id==='AT',coastal=track.id==='NL',suzuka=track.id==='JP',pasture=alpine||coastal||suzuka
-  const random=generator(alpine?810497:coastal?542876:419615),sections=new Map(),frame=new T.Object3D()
+  const local=localHills[track.id],alpine=track.id==='AT',coastal=track.id==='NL',suzuka=track.id==='JP',pasture=alpine||coastal||suzuka||!!local
+  const random=generator(local?local.seed+27:alpine?810497:coastal?542876:419615),sections=new Map(),frame=new T.Object3D()
   const cover=landUse(track,pasture?'grass':'shrubs')
+  const available=local&&patchBudget(track,4)
+  const canopy=local&&landUse(track,'rows'),illumination=local&&forestLight(scene,land,settings,canopy)
+  const waterside=suzuka||track.id==='IT2'
   const golden=new T.Color(alpine||suzuka?0xd7ca72:coastal?0xd7bd79:0xe4c17b),sage=new T.Color(alpine||suzuka?0x88b653:coastal?0xa1ae6a:0x82915a),tone=new T.Color()
-  const [west,north,limit,bottom,step]=alpine?[120,-720,1260,420,5.3]:coastal?[-320,-880,1280,880,5.6]:suzuka?[-160,120,1120,1560,5.7]:[-793,90,-472,386,3.1]
+  const [west,north,limit,bottom,step]=local?hillsidePlots(track,7.6):alpine?[120,-720,1260,420,5.3]:coastal?[-320,-880,1280,880,5.6]:suzuka?[-160,120,1120,1560,5.7]:[-793,90,-472,386,3.1]
+  if(local){golden.setHex(local.grass);sage.setHex(local.leaf)}
   for(let south=north;south<bottom;south+=step)for(let east=west;east<limit;east+=step){
     const across=east+(random()-.5)*step,along=south+(random()-.5)*step
     const offset=land.clearance(across,along)
     if(offset<54**2||offset>148**2||!pasture&&speedwayDistance(across,along,true)<3)continue
-    if((coastal||suzuka)&&land.waterAt(across,along)>.01)continue
+    if((coastal||waterside)&&land.waterAt(across,along)>.01)continue
     const density=cover(across,along,0)
-    if(pasture&&density<(suzuka?.24:.46))continue
+    if(pasture&&density<(local?.32:suzuka?.24:.46))continue
     const cluster=noise(across,along,16)*.65+noise(across,along,4)*.35
     if(cluster<.32||random()>smooth(.29,.8,cluster)*.8)continue
+    if(available&&!available(across,along))continue
     const shade=smooth(.41,.89,cluster+density*.42)*(.35+.63*random())
-    const region=land.group(across,along)
-    if(!sections.has(region))sections.set(region,new TerrainBatch())
-    const batch=sections.get(region),heading=random()*Math.PI
+    const region=land.group(across,along),heading=random()*Math.PI
+    let batch=sections.get(region)
     const height=pasture?.27+cluster*.48+shade*.21:.42+cluster*.77+shade*.51
     tone.copy(golden).lerp(sage,shade).multiplyScalar((settings.wet?.63:.91)*(.81+.39*random()))
+    illumination?.(tone,across,along,null,canopy(across,along,0),true)
     for(let panel=0;panel<2;panel++){
-      const angle=heading+panel*1.53,span=1.7+random()*1.9
+      const angle=heading+panel*1.53,width=1.7+random()*1.9
+      const span=waterside?land.drySpan(across,along,width,angle):width
+      if(span<1)continue
       const segment=Math.cos(angle)*span*.5,depth=-Math.sin(angle)*span*.5
       const left=land.groundAt(across-segment,along-depth),right=land.groundAt(across+segment,along+depth)
       frame.rotation.set(0,angle,0);frame.scale.set(span,height,1)
       frame.position.set(across,(left+right)*.5+height*.32,along);frame.updateMatrix()
       frame.matrix.elements[1]=right-left
       land.settleRoots(frame.matrix)
+      if(!batch)sections.set(region,batch=new TerrainBatch())
       batch.append(frame.matrix,tone)
     }
   }
@@ -6123,6 +6354,10 @@ function woodland(scene,group,land,settings,track){
   }
   function canopyWidth(east,south,width){
     if(park)width=Math.min(width,1.72*park.meadow(east,south))
+    if(track.id==='BE'){
+      const stream=land.valley(east,south)
+      if(stream)width=Math.min(width,1.4*(stream.bank-land.site.clearance))
+    }
     if(cultivated){
       const farm=cultivated(east,south,0)
       const meadow=scene.userData.woodlandClearance?.meadow
@@ -6149,48 +6384,54 @@ function woodland(scene,group,land,settings,track){
   const segments=settings.quality>.8?2:1
   const geometry=!temperate&&segments===2?(land.leafShape??=new T.PlaneGeometry(1,1,2,2)):new T.PlaneGeometry(1,1,temperate?segments*2:segments,segments)
   const material=new T.MeshBasicMaterial({map:canopyMap(pines),alphaTest:0.41,side:T.DoubleSide})
-  const foothills=foothillSurveys[track.id]
-  crownBreeze(scene,material,settings,typeof pines==='number')
+  const local=localHills[track.id]??woodlandMargins[track.id],foothills=foothillSurveys[track.id]
+  const layered=!!local||track.id==='AT'||track.id==='JP'
+  const coverMap=layered?landUse(track,'rows'):null
+  const woodlandLight=forestLight(scene,land,settings,coverMap)
+  crownBreeze(scene,material,settings,typeof pines==='number',layered)
   if(foothills&&!settings.wet)foothillHaze(material)
   const picker=generator(16482+track.index*61),slots=Math.min(groves.length,settings.quality>.8?4700:2100)
   const oaks=track.id==='US9'&&settings.quality>.8?coastOaks(scene,settings,group,land):null
   const sections=new Map(),transform=new T.Object3D()
-  if(foothills&&!settings.wet&&settings.quality>.8){
-    const mapped=landUse(track,'rows'),random=generator(412635+track.index*87)
-    const [west,north,east,south]=foothills.bounds
-    const fieldCover=foothills.restrict?landUse(track,'crops'):null
-    const pasture=foothills.restrict?landUse(track,'grass'):null
+  if((foothills||local)&&!settings.wet&&settings.quality>.8){
+    const mapped=coverMap??landUse(track,'rows'),random=generator(412635+track.index*87)
+    const [west,north,east,south]=local?hillsidePlots(track,22):foothills.bounds
+    const restrict=!!local||foothills.restrict,stature=local??foothills
+    const fieldCover=restrict?landUse(track,'crops'):null
+    const pasture=restrict?landUse(track,'grass'):null
+    const room=local&&patchBudget(track,3)
     const patch=field(9847+track.index*39)
     for(let row=north;row<south;row+=22)for(let col=west;col<east;col+=22){
       const center=col+random()*22,depth=row+random()*22
       const distance=clearance(center,depth)
       if(distance<375**2||distance>632**2||waterAt(center,depth)>.04)continue
-      const cover=mapped(center,depth,foothills.restrict?0:smooth(.31,.75,patch(center,depth,138)))
-      if(foothills.restrict&&(cover<.24||fieldCover(center,depth,0)>.24||pasture(center,depth,0)>.57))continue
+      const cover=mapped(center,depth,restrict?0:smooth(.31,.75,patch(center,depth,138)))
+      if(restrict&&(cover<.24||fieldCover?.(center,depth,0)>.24||pasture?.(center,depth,0)>.57))continue
       if(random()>.87*smooth(.16,.73,cover))continue
       const available=canopyWidth(center,depth,37+random()*38)
       if(available<26)continue
       const heading=random()*Math.PI
       let span=land.drySpan(center,depth,available,heading)
-      if(foothills.restrict){
+      if(restrict){
         const lateral=Math.cos(heading),forward=-Math.sin(heading)
         for(const side of [-1,1])for(let length=7;length<span*.5;length+=5){
           const sampleEast=center+side*lateral*length,sampleSouth=depth+side*forward*length
-          if(mapped(sampleEast,sampleSouth,0)<.12||fieldCover(sampleEast,sampleSouth,0)>.32){span=2*(length-2.5);break}
+          if(mapped(sampleEast,sampleSouth,0)<.12||fieldCover?.(sampleEast,sampleSouth,0)>.32){span=2*(length-2.5);break}
         }
       }
       const across=Math.cos(heading)*span*.5,along=-Math.sin(heading)*span*.5
       const from=groundAt(center-across,depth-along),to=groundAt(center+across,depth+along)
       const level=groundAt(center,depth),rise=to-from
       if(Math.abs(rise)>span*.44)continue
-      const height=(foothills.base+random()*foothills.growth)*(.69+.31*cover)
+      const height=(stature.base+random()*stature.growth)*(.69+.31*cover)
       const tintSeed=random()
-      if(span<10)continue
+      if(span<10||room&&!room(center,depth))continue
       transform.scale.set(span,height,1)
       transform.position.set(center,Math.min(level,(from+to)/2)+height*.34,depth)
       transform.rotation.y=heading;transform.updateMatrix();transform.matrix.elements[1]=rise
       land.settleRoots(transform.matrix)
       const region=group(center,depth),color=tint(...tones,tintSeed)
+      woodlandLight?.(color,center,depth,level,cover)
       if(!sections.has(region))sections.set(region,new TerrainBatch())
       sections.get(region).append(transform.matrix,color)
     }
@@ -6207,18 +6448,27 @@ function woodland(scene,group,land,settings,track){
     const height=T.MathUtils.lerp(...(scrub?[1.45,3.89]:heightRange),random())*(1-fringe*.19)*stature/(1+slope*0.42)
     const spread=height*((scrub?3.52:forest?1.55:riviera?0.88:1.9)+random()*1.08)*(1-fringe*.18)/(1+slope*1.4)
     const width=canopyWidth(east,south,spread)
-    const color=tint(...tones,random()),angle=random()*Math.PI
+    const color=tint(...tones,random()),bearing=random()
+    let angle=bearing*Math.PI
     color.multiplyScalar(1+.081*fringe-.11*smooth(.66,.94,density))
     if(width<spread*0.53)continue
+    const cover=coverMap?.(east,south,density)??density
+    woodlandLight?.(color,east,south,level,cover)
+    if(layered&&clearance(east,south)<210**2){
+      const road=land.nearestRoad(east,south)
+      const approach=Math.atan2(east-road.x+road.rz*86,south-road.z-road.rx*86)
+      angle=approach+(bearing-.5)*1.18
+    }
     const region=group(east,south)
-    shadeGrove(east,south,width,height,color)
+    const upper=layered?height*(.91+.14*smooth(.22,.84,cover)):height
+    shadeGrove(east,south,width,upper,color)
     if(oaks&&!scrub&&clearance(east,south)<174**2){
       oaks.grow(east,level,south,height,width,angle,random)
       continue
     }
     for(let panel=0;panel<2;panel++){
       const rotation=angle+panel*(Math.PI/2+(random()-.5)*.83)
-      const panelHeight=height*(panel?.74+random()*.29:1)
+      const panelHeight=upper*(panel?(layered?.56+.17*cover:.74)+random()*.29:1)
       const available=width*(panel?.71+random()*.29:1)
       const span=lakeside?land.drySpan(east,south,available,rotation):available
       if(span<available*.18)continue
@@ -7127,8 +7377,8 @@ export function terrain(scene,path,settings,fitBanks){
   if(path.track.id==='MC')hairpinGarden(scene,path,land,settings)
   if(speedwaySites[path.track.id])speedwayParking(scene,land,settings,path.track.id)
   if(settings.quality>.8){
-    if(['US9','AT','NL','JP'].includes(path.track.id))meadowGrass(scene,land,settings,noise,path.track)
-    if(['US5','AT','PT','JP'].includes(path.track.id))forestUnderstory(scene,land,settings,noise,path.track)
+    if(localHills[path.track.id]||['US9','AT','NL','JP'].includes(path.track.id))meadowGrass(scene,land,settings,noise,path.track)
+    if(localHills[path.track.id]||woodlandMargins[path.track.id]||['US5','AT','PT','JP'].includes(path.track.id))forestUnderstory(scene,land,settings,noise,path.track)
   }
   if(path.track.id==='US8')speedwayRails(scene,land)
   if(land.castle)nurburgVillage(land,settings)

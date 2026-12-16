@@ -413,7 +413,9 @@ function tunnelApertures(){
   const path={...flat,track:{id:'MC',length:3300,width:8}}
   const pane=()=>[0,1.542,0]
   Object.assign(rainfallWind,{east:5,south:0})
-  for(const distance of [6,12])for(const direction of [-1,1])for(const offset of [-.07,0,.07]){
+  let maximum=0,count=0
+  for(const distance of [6,12])for(const direction of [-1,1])for(let tick=-10;tick<=10;tick++){
+    const offset=tick*.01
     const driver={car:cars[33],path,side:-11,started:true,speed:100*direction}
     const start=1689+offset
     place(driver,start,1)
@@ -422,12 +424,94 @@ function tunnelApertures(){
     place(driver,start+direction*distance,1+distance/100)
     driver.x=driver.side
     const exposure=windscreenRain(driver,pane).mean
-    assert.ok(Math.abs(exposure-(1-1.15/6))<.03,`Pillar exposure ${exposure} at ${distance} m`)
+    const error=Math.abs(exposure-(1-1.15/6))
+    assert.ok(error<.003,`Pillar exposure ${exposure} at ${distance} m`)
+    maximum=Math.max(maximum,error);count++
     assert.equal(windscreenRain(driver,pane).mean,exposure)
     driver.clock+=1/60
     driver.speed=0
     assert.equal(windscreenRain(driver,pane).mean,1)
   }
+  console.log('Swept tunnel pillar exposure',{maximum,count})
+}
+
+function tunnelGusts(){
+  const path={...flat,track:{id:'MC',length:3300,width:8}}
+  const pane=(side,level)=>[side*.53,1.24+.65*level,-.47+.32*level]
+  const series=(wind,prior,repeat,direction)=>{
+    const driver={car:cars[33],path,side:-11,started:true,speed:60*direction}
+    const fields=[]
+    for(let frame=0;frame<=8;frame++){
+      place(driver,1692+direction*frame*.84,1+frame*.014)
+      driver.x=driver.side
+      Object.assign(rainfallWind,{east:frame?wind:prior,south:1.4})
+      if(frame&&repeat){
+        rainfallWind.east=-wind
+        windscreenRain(driver,pane)
+        rainfallWind.east=wind
+      }
+      const field=windscreenRain(driver,pane)
+      if(frame)fields.push([field.mean,field.peak,...field.levels])
+      assert.equal(windscreenRain(driver,pane),field)
+    }
+    return fields
+  }
+  for(const wind of [5,7])for(const direction of [-1,1]){
+    const steady=series(wind,wind,false,direction)
+    assert.deepEqual(series(wind,-wind,false,direction),steady)
+    assert.deepEqual(series(wind,wind,true,direction),steady)
+  }
+}
+
+function rotatingTunnelPane(){
+  const path={...flat,track:{id:'MC',length:3300,width:8}}
+  Object.assign(rainfallWind,{east:5,south:0})
+  let count=0,maximum=0
+  for(const hand of [-1,1])for(const sign of [-1,1])for(const center of [0,Math.PI]){
+    const pane=()=>[hand,1.542,0]
+    const driver={car:cars[33],path,started:true,speed:0,yawRate:sign*2,side:-11-hand*Math.cos(center)}
+    for(const offset of [-.06,-.03,0,.03,.06]){
+      const station=1698-.575+offset
+      place(driver,station,1)
+      driver.x=driver.side;driver.yaw=center-sign*.1
+      windscreenRain(driver,pane)
+      driver.clock+=.1
+      driver.yaw=Math.atan2(Math.sin(center+sign*.1),Math.cos(center+sign*.1))
+      const exposure=windscreenRain(driver,pane).mean
+      const reference=.5-Math.asin(offset)/.2
+      const error=Math.abs(exposure-reference)
+      maximum=Math.max(maximum,error);count++
+      assert.ok(error<.0021,JSON.stringify({offset,sign,hand,center,exposure,reference}))
+    }
+  }
+  console.log('Turning in place next to pillar',{count,maximum})
+}
+
+function tiltedTunnelPane(){
+  const path={...flat,track:{id:'MC',length:3300,width:8}},pane=()=>[0,1.55,0]
+  let count=0,maximum=0
+  for(const motion of ['pitch','roll','grade','bank'])for(const sign of [-1,1]){
+    const turned=motion==='roll'||motion==='bank',yaw=turned?Math.PI*.5:0
+    Object.assign(rainfallWind,{east:5,south:0})
+    for(const offset of [-.04,-.02,0,.02,.04]){
+      const driver={car:cars[33],path,started:true,speed:0,side:-11}
+      const position=(clock,angle)=>{
+        place(driver,1698-.575+offset,clock)
+        driver.x=driver.side;driver.yaw=yaw
+        if(motion==='grade'||motion==='bank')Object.assign(driver.road,{rx:Math.cos(yaw),rz:Math.sin(yaw),[motion]:angle})
+        else driver[motion]=angle
+      }
+      position(1,-sign*.05)
+      windscreenRain(driver,pane)
+      position(1.1,sign*.05)
+      const actual=windscreenRain(driver,pane).mean
+      const expected=.5-offset/.155
+      const difference=Math.abs(expected-actual)
+      assert.ok(difference<.003,JSON.stringify({motion,sign,offset,expected,actual}))
+      maximum=Math.max(maximum,difference);count++
+    }
+  }
+  console.log('Pitch, roll and gradient at pillar',{count,maximum})
 }
 
 function waterFilmBoundary(path){
@@ -1463,6 +1547,84 @@ function mistEdges(){
   console.log('Overlapping particles along glass edges',{maximum,peak})
 }
 
+function liftingMist(){
+  const car=cars[33],open={z:0,w:0},elapsed=.125,age=.4,duration=.8
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  const sample=(vertical,lateral,along,count,continuous)=>{
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:0,rivals:[{wheels:[]}]}
+    const moment=age-.35*elapsed,travel=moment*(1-.41*moment/duration)
+    const origin=attribute(car.width*.31-lateral*travel,car.height*.61+.008-vertical*travel,-100-car.base*.28-along*travel)
+    const geometry={attributes:{origin,speed:attribute(lateral,vertical,along),timing:attribute(0,duration,.11)},instanceCount:count}
+    const water=[.8,.8]
+    if(continuous){
+      place(driver,100,1-elapsed)
+      sampleSpray(driver,geometry,water,age-elapsed,open,open)
+    }
+    place(driver,100,1)
+    sampleSpray(driver,geometry,water,age,open,open)
+    return sampledWash(driver).right
+  }
+  let cases=0
+  for(const vertical of [-35,35])for(const lateral of [-35,0,35])for(const along of [0,36]){
+    const single=sample(vertical,lateral,along,1,true),double=sample(vertical,lateral,along,2,true)
+    const noHistory=sample(vertical,lateral,along,1,false)
+    assert.ok(single>noHistory&&single>0,JSON.stringify({vertical,lateral,along,single,noHistory}))
+    assert.ok(Math.abs(double-single*(2-single))<1e-12)
+    cases++
+  }
+  console.log('Vertical and diagonal mist contacts',{cases})
+}
+
+function angledMist(){
+  const car=cars[33],open={z:0,w:0},elapsed=.125,age=.4,duration=.8
+  const attribute=(east,level,south)=>({version:0,getX:()=>east,getY:()=>level,getZ:()=>south})
+  Object.assign(rainfallWind,{east:0,south:0})
+  let maximum=0,count=0
+  for(const slope of [.4,.7,1])for(const direction of [-1,1])for(const lateral of [false,true]){
+    const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:40,rivals:[{wheels:[]}]}
+    const incline=1/Math.hypot(1,slope),offset=.38*direction
+    const normal={x:lateral?direction*slope*incline:0,y:lateral?0:direction*slope*incline,z:-incline}
+    const point={center:{x:0,y:1,z:-1},normal}
+    const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:1,far:1}
+    const origin=attribute(lateral?offset:0,1.008+(lateral?0:offset),-99)
+    const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,.42)},instanceCount:1}
+    for(const back of [elapsed,0]){
+      place(driver,100-driver.speed*back,1-back)
+      sampleSpray(driver,geometry,[1],age-back,open,open,glass)
+    }
+    const time=(2-Math.abs(offset)*slope)/driver.speed,life=(age-time)/duration
+    const radius=.42*(.26+1.37*Math.sqrt(life))+.64
+    const pressure=(1-life)**2*(1-(Math.abs(offset)*slope/1.8)**2)*(1-(offset/radius)**2)*(.31+.94*driver.speed*incline/59)*(1-time/elapsed)
+    const fullRadius=.42*(.26+1.37*Math.sqrt(age/duration))+.64
+    const fade=Math.min(1,((2-Math.abs(offset)*slope)*incline/fullRadius-.45)/.55)
+    const expected=-Math.expm1(-pressure*fade*fade*(3-2*fade)),actual=sampledWash(driver).right
+    maximum=Math.max(maximum,Math.abs(expected-actual));count++
+  }
+  assert.ok(maximum<1e-10,JSON.stringify({maximum,count}))
+  console.log('Angled glass mist vs tangent plane',{count,maximum})
+  let jump=0
+  for(const sign of [-1,1]){
+    let prior
+    const normal={x:0,y:.6,z:-.8},point={center:{x:0,y:1,z:-1},normal}
+    const glass={points:Array(6).fill(point),left:0,right:0,low:1,high:1,near:1,far:1}
+    for(let tick=-50;tick<=50;tick++){
+      const driver={car,path:flat,started:true,settings:{wet:true},side:0,speed:40,rivals:[{wheels:[]}]}
+      const origin=attribute(0,1.008+sign*.41,-101+.81+tick*.0001)
+      const geometry={attributes:{origin,speed:attribute(0,0,0),timing:attribute(0,duration,.24)},instanceCount:1}
+      for(const back of [elapsed,0]){
+        place(driver,100-driver.speed*back,1-back)
+        sampleSpray(driver,geometry,[1],age-back,open,open,glass)
+      }
+      const current=sampledWash(driver).right
+      if(prior!==undefined)jump=Math.max(jump,Math.abs(current-prior))
+      prior=current
+    }
+  }
+  assert.ok(jump<.0001,`Angled glass compensation discontinuity ${jump}`)
+  console.log('Tangent plane onset',{jump})
+}
+
 function rotatedMist(){
   const car=cars[33],open={z:0,w:0},elapsed=.125
   const sample=(yaw,east,south,turn)=>{
@@ -1731,6 +1893,48 @@ function paneFlow(){
   console.log('Curved glass exposure',values)
 }
 
+function suspensionRain(){
+  const car=cars[33],setup={trackFront:1.71,trackRear:1.68}
+  const driver={car,path:flat,setup,side:0,started:true,speed:18,lat:2,yawRate:.43,pitch:.08,roll:-.055,
+    wheels:Array.from({length:4},()=>({velocity:0,bumpVelocity:0}))}
+  const pane=(across,level)=>[across,.45+level,-1+.4*level+.2*across*level+.14*across*across+.08*level*level]
+  place(driver,coveredSection(flat.track,1611)[0]-2.5,1)
+  Object.assign(rainfallWind,{east:1.7,south:0})
+  const stationary=windscreenRain(driver,pane).mean
+  let maximum=0,count=0
+  for(const [pitchRate,rollRate,heave] of [[0,0,.8],[0,.72,0],[.88,0,0],[-.78,.36,-.66],[.6,-.7,.34]]){
+    for(const [index,wheel] of driver.wheels.entries()){
+      wheel.bumpVelocity=.13*index
+      wheel.velocity=wheel.bumpVelocity-heave-pitchRate*car.base*(index<2?.5:-.5)-
+        rollRate*(index%2?.5:-.5)*(index<2?setup.trackFront:setup.trackRear)
+    }
+    const exposed=windscreenRain(driver,pane)
+    assert.notEqual(exposed.mean,stationary)
+    const transform=(side,height,depth,time)=>{
+      const roll=driver.roll+time*rollRate,pitch=driver.pitch+time*pitchRate,turn=-driver.yawRate*time
+      const right=side*Math.cos(roll)-height*Math.sin(roll),up=height*Math.cos(roll)+side*Math.sin(roll)
+      const back=depth*Math.cos(pitch)+up*Math.sin(pitch)
+      return [right*Math.cos(turn)+back*Math.sin(turn)+time*(driver.lat-rainfallWind.east),
+        up*Math.cos(pitch)-depth*Math.sin(pitch)+time*(heave+7.655),back*Math.cos(turn)-right*Math.sin(turn)-time*driver.speed]
+    }
+    const interval=.000001
+    let water=0,flow=0,left=0
+    for(let row=0;row<5;row++)for(let column=0;column<5;column++){
+      const across=column*.5-1,level=row*.25,point=pane(across,level)
+      const before=transform(...point,-interval),after=transform(...point,interval)
+      const normal=transform(.2*level+.28*across,.4+.2*across+.16*level,-1,0)
+      const speed=normal.reduce((sum,axis,index)=>sum+axis*(after[index]-before[index])/(2*interval),0)
+      const weight=(column===0||column===4?.5:1)*(row===0||row===4?.5:1)*Math.max(0,speed)
+      flow+=weight;water+=weight*exposed.at(across,level)
+      left+=weight*(column<2?1:column===2?.5:0)
+    }
+    maximum=Math.max(maximum,Math.abs(water/flow-exposed.mean),Math.abs(left/flow-exposed.leftShare))
+    count++
+  }
+  assert.ok(maximum<1e-9,JSON.stringify({maximum,count}))
+  console.log('Suspension rain vs numerical velocity',{maximum,count})
+}
+
 function bridgeThreshold(){
   const station=coveredSection(flat.track,1611)[0],pane=()=>[0,.992,0]
   Object.assign(rainfallWind,{east:0,south:0})
@@ -1826,6 +2030,9 @@ try{
   stationaryRain()
   gustCrossing()
   tunnelApertures()
+  tunnelGusts()
+  rotatingTunnelPane()
+  tiltedTunnelPane()
   waterFilmBoundary()
   waterFilmBoundary(route(tracks.find(track=>track.id==='MC')))
   tunnelIngress()
@@ -1855,6 +2062,8 @@ try{
   crossingDiscontinuity()
   overlapSpray()
   mistEdges()
+  liftingMist()
+  angledMist()
   rotatedMist()
   mistClock()
   mistExpiry()
@@ -1863,6 +2072,7 @@ try{
   sprayBarrier()
   reverseBridge()
   paneFlow()
+  suspensionRain()
   bridgeThreshold()
   compareCurved()
   crossings()

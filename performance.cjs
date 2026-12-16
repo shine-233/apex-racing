@@ -1,7 +1,7 @@
 const esbuild=require('esbuild')
 const assert=require('node:assert/strict')
 const bundle=esbuild.buildSync({
-  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain,driveSplit,groundGrip,footprint} from './tyres.js';export {frontDrive} from './transmission.js';export {accountPower} from './energy.js';export {runningSurface} from './surface.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars,route,tracks} from './catalog.js';export {Drive} from './drive.js';export {contactPatch,powertrain,driveSplit,groundGrip,footprint} from './tyres.js';export {frontDrive} from './transmission.js';export {accountPower} from './energy.js';export {runningSurface} from './surface.js';export {storedBrakeHeat} from './brakes.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
@@ -53,6 +53,12 @@ if(process.argv.includes('--urus')){
       const torque=force*redline*30/(Math.PI*car.rpm)
       if(rpm===6000)assert(Math.abs(force*driver.speed-478000)<1e-6)
       else assert(Math.abs(torque-850)<1e-6)
+    }
+    for(const [kmh,hold,expected] of [[275,0,6],[299,0,7],[299,1,6]]){
+      const driver=new Drive(path,car,{stability:true})
+      Object.assign(driver,{gear:6,manualHold:hold,boost:1,speed:kmh/3.6,rev:kmh/(driver.setup.gears[5]*car.limit)})
+      powertrain(driver,1/frequency,1,false)
+      assert.equal(driver.gear,expected)
     }
     const [first,second,distance,peak]=measure(car,false,frequency)
     assert(Math.abs(first-3.6)<0.15&&Math.abs(second-12.8)<0.55)
@@ -918,10 +924,9 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
       const {variator}=sim.setup
       const {energy}=rival
       const initial=energy?.soc
-      const wetCompact=wet&&fleetIds===fleets.road&&sim.setup.brakes.material==='compact'
-      const thermal=wetCompact?rival.wheels.map(wheel=>({initial:wheel.brakeTemp,previous:wheel.brakeTemp,
-        capacity:sim.setup.brakes.capacity*(wheel.front?1.09*sim.setup.brakes.frontVolume:0.88*sim.setup.brakes.rearVolume),
+      const thermal=fleetIds===fleets.road?rival.wheels.map(wheel=>({initial:wheel.brakeTemp,previous:wheel.brakeTemp,
         input:0,loss:0,heated:false,cooled:false})):null
+      let peakThermalError=0
       let draw=0,recovered=0,friction=0,lowestBrake=Infinity
       let shortest=Infinity,longest=0
       for(let frame=0;frame<60*(variator?1080:900)&&!rival.finished;frame++){
@@ -950,8 +955,10 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
             rotor.heated||=wheel.brakeHeat>0&&wheel.brakeTemp>rotor.previous
             rotor.cooled||=wheel.brakeHeat===0&&wheel.brakeTemp<rotor.previous
             rotor.previous=wheel.brakeTemp
-            const stored=rotor.capacity*(wheel.brakeTemp-rotor.initial)
-            assert(Math.abs(rotor.input-rotor.loss-stored)<0.001,`${car.name} ${id} rotor ${index} thermal balance`)
+            const stored=runtime.exports.storedBrakeHeat(sim.setup.brakes,wheel,rotor.initial)
+            const error=Math.abs(rotor.input-rotor.loss-stored)
+            assert(error<0.001,`${car.name} ${id} rotor ${index} thermal balance ${error} J`)
+            peakThermalError=Math.max(peakThermalError,error)
           }
         }
         assert(Math.abs(brakePower-rival.brakeForce*rival.travelSpeed)<1e-6,`${car.name} ${id} braking energy`)
@@ -973,6 +980,7 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
       }else if(thermal){
         assert(thermal.every(rotor=>rotor.heated&&rotor.cooled&&rotor.loss>0&&rotor.input>0),`${car.name} ${id} rotor response`)
         assert(lowestBrake<thermal[0].initial&&peakBrake>thermal[0].initial,`${car.name} ${id} brake temperature range`)
+        if(!wet||sim.setup.brakes.material!=='compact')assert(peakBrake>100,`${car.name} ${id} brake temperature`)
       }else assert(peakBrake>(wet&&car.type==='F'?90:100),`${car.name} ${id} brake temperature`)
       if(variator)assert(up===0&&down===0&&longest-shortest>1.4)
       else if(!car.cyl)assert(car.id===48?up>0&&down>0:up===0&&down===0)
@@ -984,7 +992,8 @@ if(process.argv.some(option=>/^--(gt|classic|hyper|sports|historic|road|rally|cv
         assert(up<limit&&down<limit,`${car.name} ${id} gear hunting`)
       }
       const battery=energy?`, ${(draw/3.6e6).toFixed(2)} kWh drawn ${(recovered/3.6e6).toFixed(2)} kWh recovered, ${(energy.soc*100).toFixed(1)}% remaining`:''
-      console.log(`${car.name} ${id} ${wet?'wet':'dry'} 3 laps ${rival.finishTime.toFixed(1)} s, ${up} up ${down} down, peak ${peakSpeed.toFixed(1)} km/h ${peakBrake.toFixed(1)} C, min ${lowestBrake.toFixed(1)} C, ${(friction/1e6).toFixed(2)} MJ friction${battery}`)
+      const balance=thermal?`, peak thermal error ${peakThermalError.toExponential(2)} J`:''
+      console.log(`${car.name} ${id} ${wet?'wet':'dry'} 3 laps ${rival.finishTime.toFixed(1)} s, ${up} up ${down} down, peak ${peakSpeed.toFixed(1)} km/h ${peakBrake.toFixed(1)} C, min ${lowestBrake.toFixed(1)} C, ${(friction/1e6).toFixed(2)} MJ friction${battery}${balance}`)
     }
   }
   process.exit()

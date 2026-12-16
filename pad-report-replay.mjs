@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url'
 import {Worker,parentPort,workerData} from 'node:worker_threads'
 import {cars} from './catalog.js'
 import {steeringTravel} from './steering.js'
-import {axisRaw,calibratedInput,canReleaseTogether,pedalNoiseAssessment,releaseSignalWarning,steeringNoise,steeringOvertravel,windowStats} from './controls.js'
+import {axisRaw,calibratedInput,canReleaseTogether,paddleWarning,pedalNoiseAssessment,releaseSignalWarning,steeringNoise,steeringOvertravel,windowStats} from './controls.js'
 
 const usage=`node pad-report-replay.mjs <诊断报告.json | --demo> [--detail] [--advice] [--steps]
 按原采样间隔在内存中重放转向轴、左右转向按键、油刹、手刹、换挡拨片和手动 DRS 请求，使用当前 controls.js。
@@ -108,6 +108,9 @@ function decode(report){
   const primary=device(0),pedals=report.pedals==null?null:device(1),channels=[],absent=[]
   primary.pressed=report.pressed
   if(pedals)pedals.pressed=report.pedals.pressed
+  for(const [pad,timestamp] of [[primary,report.timing?.timestamp],[pedals,report.pedals?.timestamp]]){
+    if(pad&&timestamp?.source==='Gamepad.timestamp'&&['nonmonotonic','stale'].includes(timestamp.status))pad.clockIssue=timestamp.status
+  }
   const pedalsDisconnected=report.pedalsDisconnected===true
   let car
   for(const field of fields){
@@ -149,8 +152,6 @@ function decode(report){
       if(hand)profile.analogHand=true
       else profile[field+'Expo']=input.expo??1
     }
-    const timestamp=paired?source.timestamp:report.timing?.timestamp
-    if(timestamp?.source==='Gamepad.timestamp'&&['nonmonotonic','stale'].includes(timestamp.status))pad.clockIssue=timestamp.status
     channels.push({field,raw,output,profile,angles:steer?trace.targetDegrees:undefined})
   }
   const hand=report.bindings?.hand
@@ -165,7 +166,7 @@ function decode(report){
   requireData(channels.length||turnKeys||drs||paddles||handSwitch,pedalsDisconnected?'分体踏板已断开，没有其他可重放曲线。请重新配对后导出报告。':'报告没有可重放的驾驶曲线。')
   if(!primary.sources.size)primary.axes.push(0)
   const pads=pedals?.sources.size?[primary,pedals]:[primary]
-  return {times,channels,absent,car,pads,pedalsDisconnected,turnKeys,drs,paddles,handSwitch}
+  return {times,channels,absent,car,pads,pedalsDisconnected,turnKeys,drs,paddles,handSwitch,paddleIssue:paddles&&paddleWarning(report.bindings)}
 }
 
 function setSample(pads,sample){
@@ -374,16 +375,19 @@ function vibrationAdvice(vibration){
   }
   return tips
 }
-function calibrationAdvice({times,channels,pads}){
+function calibrationAdvice({times,channels,pads},interrupted){
   const tips=[]
   const samples=times.map(time=>time+2001)
   const excluded=new Set()
   for(const pad of pads){
     if(!pad.clockIssue)continue
     const reason=pad.clockIssue==='nonmonotonic'?'出现倒退':'更新时已超过两秒'
-    tips.push(`${pad.index?'分体踏板':'主手柄'}时间戳${reason}，已跳过该设备的静置死区建议。请重新操作后静置两秒，再导出报告。`)
+    const analog=channels.some(channel=>channel.profile===pad.profile)
+    const message=analog?'已跳过该设备的静置死区建议。请重新操作后静置两秒，再导出报告。':'请重新操作按键，再导出报告。'
+    tips.push(`${pad.index?'分体踏板':'主手柄'}时间戳${reason}。${message}`)
     excluded.add(pad.profile)
   }
+  if(interrupted)return tips
   for(const {field,raw,profile,output} of channels){
     if(excluded.has(profile))continue
     const reading=windowStats(raw,samples,2001)
@@ -426,7 +430,7 @@ function playerAdvice(summary,decoded,vibration){
   }
   tips.push(...signalWarnings)
   const {duplicates,longGaps,maximumMs,interruptions}=summary.timing
-  if(!duplicates&&!longGaps)tips.push(...calibrationAdvice(decoded))
+  tips.push(...calibrationAdvice(decoded,duplicates||longGaps))
   if(summary.steps?.turnTaps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.turnTaps} 次转向短按在松开后补入一次更新。可用 --steps --detail 对照按键与每步转向。`)
   if(summary.steps?.axisTaps)tips.push(`按 120 Hz 重放时，转向轴有 ${summary.steps.axisTaps} 次短暂偏转在回正后补入一次更新。可用 --steps --detail 对照轴读数与每步转向。`)
   for(const field of ['throttle','brake']){
@@ -437,6 +441,12 @@ function playerAdvice(summary,decoded,vibration){
   if(longGaps)tips.push(`采样窗口内有 ${longGaps} 次间隔超过 250 毫秒，最长 ${Number(maximumMs.toFixed(2))} 毫秒。等待转向回正时，稳定时间会重新计算。`)
   else if(interruptions)tips.push(`本轮诊断曾有 ${interruptions} 次采样中断。当前曲线只包含中断后的窗口，无法据此判断手柄是否掉线。`)
   if(summary.pedalsDisconnected)tips.push('分体踏板已断开，未重放主手柄上的油门和刹车。请重新配对后再采样。')
+  if(decoded.paddleIssue)tips.push(decoded.paddleIssue)
+  else if(decoded.paddles?.shiftUp&&decoded.paddles.shiftDown){
+    const profile=pads[0].profile
+    const simultaneous=summary.timeline.filter(({paddles})=>calibratedInput(profile,'shiftUp',paddles.up)>0.5&&calibratedInput(profile,'shiftDown',paddles.down)>0.5).length
+    if(simultaneous)tips.push(`升挡和降挡拨片有 ${simultaneous} 帧同时超过 50%。同时按下会取消换挡请求，请松开两侧再换挡。`)
+  }
   if(summary.paddles?.invalid)tips.push(`拨片有 ${summary.paddles.invalid} 帧缺少有效读数。恢复信号后请先松开，再按下。`)
   if(summary.handSwitch?.invalid)tips.push(`开关手刹有 ${summary.handSwitch.invalid} 帧缺少有效读数。恢复信号后请先松开，再拉起。`)
   if(summary.steps?.handSwitch?.taps)tips.push(`按 120 Hz 重放时，有 ${summary.steps.handSwitch.taps} 次手刹短按在松开后补入一次更新。`)

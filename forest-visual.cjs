@@ -7,6 +7,7 @@ async function capture(page,spec,mobile){
   const info=await page.evaluate(data=>window.inspection(...data),[track,Number(distance),Number(pan),weather==='wet',Number(vehicle)])
   await page.screenshot({path:'wood-'+spec+(mobile?'-mobile':'')+'.jpg',quality:94})
   assert.ok(info)
+  if(pan==='48'&&track==='JP')assert.ok(info.spectatorRows>0&&info.spectatorDepth>.45,JSON.stringify(info))
   if(info.mirrors)assert.equal(info.mapOverlap,0,JSON.stringify(info))
   if(weather==='wet'){
     assert.equal(info.rainSky.width,2048)
@@ -101,7 +102,23 @@ async function run(){
         settings.cam=pan===6?0:2
         chaseBack=Infinity
       }
+      let towerBase,towerAim
+      if(pan===48){
+        towerBase=new T.Matrix4()
+        scene.getObjectByName('media-tower').getMatrixAt(0,towerBase)
+        towerAim=new T.Vector3(0,3.73,0).applyMatrix4(towerBase)
+        let nearest=Infinity
+        sim.path.points.forEach((road,index)=>{
+          const gap=towerAim.distanceToSquared(road)
+          if(gap<nearest){nearest=gap;sim.index=index}
+        })
+        sim.totalIndex=sim.index;sim.progress=sim.index*sim.path.step;sim.reset(true);sim.started=true;cameraYaw=sim.yaw;sim.clock=.04
+      }
       drawRace(.016)
+      if(towerBase){
+        view.position.set(6.18,6.68,-7.65).applyMatrix4(towerBase)
+        view.lookAt(towerAim);renderer.render(scene,view)
+      }
       const shadow=scene.userData.sun.shadow
       if(shadow.camera.zoom!==1||!shadow.map)throw Error('Missing driving shadow map')
       if(pan===12){
@@ -212,6 +229,21 @@ async function run(){
         drawGridView()
       }
       const stats={...renderer.info.render}
+      if(towerBase){
+        stats.spectatorRows=0;stats.spectatorDepth=Infinity
+        const matrix=new T.Matrix4(),position=new T.Vector3()
+        scene.traverseVisible(mesh=>{
+          const geometry=mesh.geometry
+          if(geometry?.name!=='terrace-spectators')return
+          geometry.computeBoundingBox()
+          for(let index=0;index<mesh.count;index++){
+            mesh.getMatrixAt(index,matrix)
+            if(position.setFromMatrixPosition(matrix).distanceTo(view.position)>20)continue
+            stats.spectatorRows++
+            stats.spectatorDepth=Math.min(stats.spectatorDepth,geometry.boundingBox.max.z-geometry.boundingBox.min.z)
+          }
+        })
+      }
       if(pan===16||pan===17){
         const probe=document.createElement('canvas')
         probe.width=96;probe.height=54

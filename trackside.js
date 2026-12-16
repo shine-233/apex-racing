@@ -174,11 +174,32 @@ function legs({box,disc},east,up,south,suit){
 function operator(parts,east,up,south,photo=false,flagger=false){
   const {box,disc,oval}=parts,suit=photo?navy:orange,vest=photo?0x8fb753:orange
   if(!photo)legs(parts,east,up,south,suit)
+  function sleeve(start,end,diameter){
+    const across=end[0]-start[0],rise=end[1]-start[1],depth=end[2]-start[2]
+    const length=Math.hypot(across,rise,depth)
+    oval(navy,east+start[0]+across/2,up+start[1]+rise/2,south+start[2]+depth/2,diameter,length+.088,diameter,
+      Math.atan2(Math.hypot(across,depth),rise),Math.atan2(across,depth))
+  }
   for(const side of [-1,1]){
+    if(photo){
+      const trigger=side<0,elbow=[side*(trigger?.292:.229),trigger?1.233:1.123,trigger?.111:.169]
+      const wrist=trigger?[-.154,1.463,.219]:[.102,1.399,.384]
+      sleeve([side*.18,1.322,.003],elbow,.142)
+      sleeve(elbow,wrist,.132)
+      oval(ink,east+wrist[0],up+wrist[1],south+wrist[2],.108,.119,.132)
+      if(trigger){
+        oval(carbon,east-.129,up+1.522,south+.227,.094,.139,.139)
+        box(ink,east-.105,up+1.608,south+.241,.076,.031,.041)
+      }else{
+        oval(carbon,east+.06,up+1.451,south+.389,.144,.094,.138)
+        for(let finger=0;finger<3;finger++)box(ink,east+.008,up+1.461,south+.346+finger*.032,.093,.038,.028,0,0,-.367)
+      }
+      continue
+    }
     oval(suit,east+side*0.223,up+1.223,south+0.063,0.147,0.368,0.173,-0.47,0,side*0.22)
     if(flagger&&side===-1)continue
-    oval(suit,east+side*0.207,up+(photo?1.263:1.078),south+0.219,0.136,0.406,0.15,photo?0.94:1.67,0,-side*0.359)
-    oval(carbon,east+side*0.159,up+(photo?1.408:1.066),south+0.34,0.1,0.139,0.125)
+    oval(suit,east+side*.207,up+1.078,south+.219,.136,.406,.15,1.67,0,-side*.359)
+    oval(carbon,east+side*.159,up+1.066,south+.34,.1,.139,.125)
   }
   disc(vest,east,up+1.105,south,0.413,0.573,0.287)
   for(const band of [0.965,1.254])disc(white,east,up+band,south,0.421,0.056,0.296)
@@ -217,6 +238,9 @@ function operator(parts,east,up,south,photo=false,flagger=false){
     for(const side of [-1,1]){
       box(white,east+side*.123,up+1.309,south+.077,.046,.216,.052,-.35)
       box(ink,east+side*.12,up+1.373,south+.108,.025,.195,.026,.57)
+      disc(ink,east+side*.104,up+1.57,south,.107,.041,.118,0,0,Math.PI/2)
+      disc(0x434c4f,east+side*.127,up+1.571,south,.085,.016,.094,0,0,Math.PI/2)
+      box(ink,east+side*.11,up+1.635,south,.018,.101,.032,0,0,side*.14)
     }
   }
 }
@@ -339,31 +363,36 @@ function marshalPost(){
   })
 }
 
-function marshalFoundations(scene,posts,stations,wet,path){
-  if(!posts.length&&!stations.length)return
+function marshalFoundations(scene,posts,stations,media,wet,path){
+  if(!posts.length&&!stations.length&&!media.length)return
   const bank=path&&vergeContact(path,null,5.52,44-path.track.width,-.069,-3.82)
   const fitRoots=scene.userData.fitWoodlandRoots
+  let footings
   scene.userData.fitWoodlandRoots=(surface,shadeGrove,waterAt)=>{
     delete scene.userData.fitWoodlandRoots
     fitRoots?.(surface,shadeGrove,waterAt)
     const sample=new T.Vector3()
+    function groundAt({base,position,side},east,south){
+      sample.set(east,0,south).applyMatrix4(base)
+      let ground=surface(sample.x,sample.z)
+      if(bank)ground=Math.max(ground,bank(Math.round(position/path.step),side,sample)??-Infinity)
+      return ground-sample.y
+    }
     function support(sites,name,halfWidth,halfLength,top){
       const supports=[]
-      for(const {base,position,side} of sites){
+      for(const site of sites){
         let low=Infinity
         for(const edge of [-1,1])for(let tick=-6;tick<=6;tick++){
           for(const lateral of [false,true]){
             if(lateral&&Math.abs(tick)===6)continue
-            sample.set(halfWidth*(lateral?edge:tick/6),0,halfLength*(lateral?tick/6:edge)).applyMatrix4(base)
-            let ground=surface(sample.x,sample.z)
-            if(bank)ground=Math.max(ground,bank(Math.round(position/path.step),side,sample)??-Infinity)
-            if(Number.isFinite(ground))low=Math.min(low,ground-sample.y)
+            const ground=groundAt(site,halfWidth*(lateral?edge:tick/6),halfLength*(lateral?tick/6:edge))
+            if(Number.isFinite(ground))low=Math.min(low,ground)
           }
         }
         if(low>top-.02)continue
         const bottom=low-.12
         const local=new T.Matrix4().makeScale(halfWidth*2,top-bottom,halfLength*2).setPosition(0,(top+bottom)/2,0)
-        supports.push(local.premultiply(base))
+        supports.push(local.premultiply(site.base))
       }
       if(!supports.length)return
       const material=new T.MeshStandardMaterial({color:wet?0x515858:0x727979,roughness:wet?.62:.93})
@@ -375,6 +404,66 @@ function marshalFoundations(scene,posts,stations,wet,path){
     }
     support(posts,'marshal-foundations',1.65,1.155,-.6)
     support(stations,'rescue-foundations',1.57,3.234,-.76)
+    if(media.length)footings=cameraFootings(scene,media,groundAt,wet)
+  }
+  return sim=>footings?.(sim)
+}
+
+function cameraFootings(scene,media,groundAt,wet){
+  const blocks=[]
+  for(const site of media){
+    const {base,tower}=site
+    site.first=blocks.length
+    const width=tower?.52:.228,top=tower?.631:.18,leg=tower?.336:.058
+    for(const side of [-1,1])for(const end of [-1,1]){
+      const east=side*(tower?1.32:.616),south=end*(tower?1.27:.6)
+      let low=Infinity,high=-Infinity
+      for(const across of [-.5,.5])for(const along of [-.5,.5]){
+        const height=groundAt(site,east+across*width,south+along*width)
+        low=Math.min(low,height);high=Math.max(high,height)
+      }
+      if(!Number.isFinite(low)||high>top)continue
+      function block(span,bottom,level,color){
+        const local=new T.Matrix4().makeScale(span,level-bottom,span).setPosition(east,(level+bottom)*.5,south)
+        blocks.push([local.premultiply(base),color])
+      }
+      const pad=high+(tower?.103:.025)
+      block(width,low-.079,pad,tower?0x62696b:0x474a48)
+      block(width*.77,pad,pad+.021,steel)
+      if(pad<top)block(leg,pad,top,tower?0x3a444a:ink)
+      block(leg*1.23,pad+.018,pad+.066,0x969f9d)
+    }
+    site.end=blocks.length
+  }
+  if(!blocks.length)return
+  const material=new T.MeshStandardMaterial({roughness:wet?.49:.86,metalness:.17})
+  const mesh=new T.InstancedMesh(new T.BoxGeometry(),material,blocks.length)
+  mesh.name='media-footings';mesh.receiveShadow=true
+  const tint=new T.Color()
+  function write(slot,block){
+    mesh.setMatrixAt(slot,block[0]);mesh.setColorAt(slot,tint.set(block[1]))
+  }
+  blocks.forEach((block,slot)=>write(slot,block))
+  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  mesh.instanceColor.setUsage(T.DynamicDrawUsage)
+  mesh.frustumCulled=false
+  scene.add(mesh)
+  return sim=>{
+    let changed=false
+    for(const site of media){
+      const origin=site.base.elements
+      const reach=(site.tower?405:245)+(site.visible?20:0)
+      const visible=(sim.x-origin[12])**2+(sim.z-origin[14])**2<reach**2
+      if(visible!==site.visible){site.visible=visible;changed=true}
+    }
+    if(!changed)return
+    let count=0
+    for(const site of media){
+      if(!site.visible)continue
+      for(let index=site.first;index<site.end;index++)write(count++,blocks[index])
+    }
+    mesh.count=count;mesh.visible=count>0
+    if(count)mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true
   }
 }
 
@@ -1609,30 +1698,37 @@ function closeRailJoints(scene,path,settings){
   }
 }
 
-function cameraStand(){
+function cameraStand(fitted){
   return model(parts=>{
     const {box}=parts
     box(steel,0,0.651,0,1.413,0.117,1.419)
     box(ink,0,0.724,0,1.393,0.034,1.397)
     for(let strip=-5;strip<=5;strip++)box(steel,strip*0.119,0.746,0,0.027,0.012,1.319)
     for(const side of [-1,1]){
-      for(const end of [-1,1])box(ink,side*0.616,0.146,end*0.6,0.058,1.373,0.058)
+      for(const end of [-1,1])box(ink,side*.616,fitted?.491:.146,end*.6,.058,fitted?.683:1.373,.058)
       box(steel,side*0.616,0.221,0,0.047,0.047,1.462,side*0.624)
       box(steel,side*0.67,1.189,-0.619,0.035,1.077,0.035)
       box(steel,side*0.67,1.711,-0.619,0.041,0.043,0.833)
       box(ink,side*0.616,0.16,-0.6,0.131,0.042,0.131)
+      if(fitted){
+        box(steel,side*.67,1.21,-.219,.036,1.027,.036)
+        box(ink,side*.67,1.715,-.405,.048,.049,.327)
+        box(steel,side*.67,1.211,-.419,.033,.042,.402)
+        for(const end of [-1,1])box(steel,side*.616,.789,end*.6,.105,.039,.102)
+        box(steel,side*.616,.19,0,.043,.043,1.46,-side*.624)
+      }
     }
     box(steel,0,1.726,-0.619,1.382,0.038,0.047)
     box(ink,0,1.694,-0.619,0.832,0.025,0.044)
     for(const side of [-1,1]){
-      box(steel,side*0.472,0.848,-0.46,0.032,0.384,0.032,0,0,side*0.55)
-      box(ink,side*0.472,0.848,-0.46,0.052,0.072,0.052)
+      box(steel,side*.533,.906,-.619,.032,.434,.032,0,0,-side*.681)
+      box(ink,side*.533,.906,-.619,.052,.072,.052,0,0,-side*.681)
     }
     legs(parts,0,0.752,0,navy)
   })
 }
 
-function mediaTower(detail){
+function mediaTower(detail,fitted=false,hardware=false){
   return model(parts=>{
     const {box,disc}=parts
     box(steel,0,4.12,0,3.06,.21,2.94)
@@ -1641,17 +1737,28 @@ function mediaTower(detail){
     box(navy,0,6.93,1.79,3.65,.43,.09)
     for(const side of [-1,1]){
       for(const end of [-1,1]){
-        box(steel,side*1.32,2.45,end*1.27,.127,8.86,.127)
-        box(ink,side*1.32,-.11,end*1.27,.52,1.65,.52)
+        box(steel,side*1.32,fitted&&detail?3.721:2.45,end*1.27,.127,fitted&&detail?6.318:8.86,.127)
+        if(!fitted)box(ink,side*1.32,-.11,end*1.27,.52,1.65,.52)
+        else box(ink,side*1.32,.615,end*1.27,.447,.121,.447)
         if(detail)for(let story=0;story<2;story++){
-          const height=story*2+1.02
-          box(steel,side*1.32,height,0,.064,.065,3.24,end*.663)
-          box(steel,0,height,side*1.27,3.31,.063,.066,0,0,end*.648)
+          const bottom=story?2.03:fitted?.637:.047,top=story?4.04:2.03
+          const height=(bottom+top)/2,rise=top-bottom
+          box(steel,side*1.32,height,0,.064,.065,Math.hypot(2.54,rise),end*Math.atan2(rise,2.54))
+          box(steel,0,height,side*1.27,Math.hypot(2.64,rise),.063,.066,0,0,end*Math.atan2(rise,2.64))
+        }
+        if(hardware){
+          for(const level of [.708,2.03,3.936,5.25])box(0x67717a,side*1.32,level,end*1.27,.183,.096,.182)
+          box(steel,side*1.32,6.511,end*1.046,.062,.769,.063,end*.718)
+          box(0x87959b,side*1.32,6.744,end*1.27,.377,.046,.256)
         }
       }
       for(const up of [2.03,4.74,5.26]){
         box(steel,side*1.32,up,0,.069,.066,2.59)
-        box(steel,0,up,side*1.27,2.72,.064,.07)
+        if(side>0||up<4||!hardware)box(steel,0,up,side*1.27,2.72,.064,.07)
+        else{
+          box(steel,-1.222,up,-1.27,.276,.064,.07)
+          box(steel,.458,up,-1.27,1.804,.064,.07)
+        }
       }
       if(detail){
         disc(steel,-.76+side*.24,2.17,-1.52,.052,5.27,.052)
@@ -1660,6 +1767,43 @@ function mediaTower(detail){
     }
     if(detail){
       for(let rung=0;rung<15;rung++)box(steel,-.76,.28+rung*.31,-1.52,.49,.036,.042)
+      if(hardware){
+        for(const side of [-1,1]){
+          const upright=-.76+side*.326
+          box(steel,upright,4.829,-1.27,.057,1.03,.064)
+          box(0xe3ae27,upright,5.146,-1.27,.064,.212,.072)
+          for(const up of [4.62,5.202])disc(ink,upright,up,-1.233,.074,.089,.074)
+        }
+        for(const up of [4.62,5.202])box(0xd1a53e,-.76,up,-1.195,.618,.047,.046)
+        box(0xd1a53e,-.476,4.91,-1.195,.045,.62,.046)
+        box(0xd1a53e,-1.044,4.91,-1.195,.045,.62,.046)
+        box(steel,-.76,4.326,-1.47,.667,.048,.317)
+        for(const south of [-1.398,-1.484,-1.57])box(ink,-.76,4.354,south,.58,.01,.021)
+        for(const side of [-1,1]){
+          box(0x74858a,side*1.32,6.767,0,.114,.152,3.178,-.063)
+          for(const level of [.804,2.03,4.101])box(0x505e6a,-.76+side*.24,level,-1.392,.058,.058,.279)
+        }
+        for(let rib=-7;rib<=7;rib++)box(0xb6c3c4,rib*.229,7.067,0,.028,.033,3.557,-.063)
+        for(let joist=-2;joist<=2;joist++)box(0x72818a,joist*.584,4.003,0,.072,.111,2.939)
+        box(steel,0,6.773,-1.788,3.709,.116,.159)
+        box(0x415060,0,6.833,-1.788,3.677,.016,.126)
+        disc(0x637078,1.443,3.706,-1.438,.091,6.216,.091)
+        disc(0x637078,1.443,6.743,-1.608,.098,.373,.098,Math.PI/2)
+        for(const level of [1.02,2.78,4.909,6.628])box(0x85929a,1.39,level,-1.37,.226,.044,.219)
+        box(ink,.613,4.782,-1.215,.736,.81,.361)
+        box(0x596168,.613,4.782,-1.022,.693,.753,.035)
+        for(let slit=0;slit<6;slit++)box(ink,.613,4.573+slit*.037,-.998,.459,.016,.016)
+        box(steel,.613,5.192,-1.212,.811,.043,.422)
+        for(const side of [-1,1]){
+          const east=.603+side*.123
+          const level=2.03+side*.027
+          disc(ink,east,(level+4.418)/2,-1.187,.037,4.418-level,.037)
+          for(const clamp of [2.03,3.974,4.411])box(0x9ea9ab,east,clamp,-1.213,.053,.034,.113)
+          disc(ink,(east+1.203)/2,level,-1.187,.037,1.203-east,.037,0,0,Math.PI/2)
+        }
+        box(0x566268,1.201,1.974,-1.219,.19,.337,.198)
+        box(ink,1.201,1.974,-1.116,.132,.211,.013)
+      }
       legs(parts,-.41,4.35,.57,navy)
       legs(parts,.49,4.35,.14,navy)
     }else{
@@ -1709,7 +1853,7 @@ function trackTraffic(){
   }
 }
 
-function photographers(scene,tiles,stand,tower,quality){
+function photographers(scene,tiles,stand,tower,{quality,wet}){
   const people=[]
   for(const tile of tiles){
     if(tile.geometry!==stand&&tile.geometry!==tower)continue
@@ -1725,7 +1869,16 @@ function photographers(scene,tiles,stand,tower,quality){
     }
   }
   if(!people.length)return
-  const geometry=model(parts=>operator(parts,0,0,0,true))
+  const geometry=model(parts=>{
+    operator(parts,0,0,0,true)
+    if(!wet||quality<=.8)return
+    const {box,disc,oval}=parts
+    oval(0x555e5d,0,1.554,.244,.322,.221,.299)
+    disc(0x586261,0,1.528,.474,.161,.34,.175,Math.PI/2)
+    for(const offset of [.345,.421,.571,.631])disc(0x343f44,0,1.526,offset,.169,.024,.186,Math.PI/2)
+    for(const side of [-1,1])box(0x9aa09e,side*.071,1.567,.493,.012,.013,.21)
+    box(0x464e4d,0,1.585,.666,.144,.022,.142)
+  })
   const support=model(({disc})=>{
     disc(ink,0,.5,0,.024,1,.024)
     disc(steel,0,.49,0,.03,.03,.03)
@@ -1733,6 +1886,7 @@ function photographers(scene,tiles,stand,tower,quality){
   })
   const mesh=new T.InstancedMesh(geometry,people[0].tile.mesh.material,people.length)
   const mounts=new T.InstancedMesh(support,mesh.material,people.length)
+  mesh.name='media-photographers';mounts.name='media-monopods'
   for(const group of [mesh,mounts]){
     group.instanceMatrix.setUsage(T.DynamicDrawUsage)
     group.castShadow=quality>0.8;group.receiveShadow=true
@@ -1791,9 +1945,12 @@ function photographers(scene,tiles,stand,tower,quality){
       pose.makeRotationX(person.tilt).setPosition(0,waist*(1-cosine),-waist*sine)
       mesh.setMatrixAt(index,pose.premultiply(pan))
       const rise=waist+(1.443-waist)*cosine-.417*sine
-      const reach=(1.443-waist)*sine+.417*(cosine-1)
-      pose.makeRotationX(Math.atan2(reach,rise)).scale(scale.set(1,Math.hypot(rise,reach),1)).setPosition(0,0,.417)
-      mounts.setMatrixAt(index,pose.premultiply(pan))
+      const reach=(1.443-waist)*sine+.417*cosine
+      const across=reach*Math.sin(person.pan),forward=reach*Math.cos(person.pan)-.417
+      const length=Math.hypot(across,rise,forward)
+      quaternion.setFromEuler(rotation.set(Math.atan2(Math.hypot(across,forward),rise),Math.atan2(across,forward),0,'YXZ'))
+      pose.compose(center.set(0,0,.417),quaternion,scale.set(1,length,1))
+      mounts.setMatrixAt(index,pose.premultiply(person.anchor))
       person.slot=index
     }
     mesh.instanceMatrix.needsUpdate=true;mounts.instanceMatrix.needsUpdate=true
@@ -1801,7 +1958,35 @@ function photographers(scene,tiles,stand,tower,quality){
   return {ready,update}
 }
 
-function serviceVan(){
+function rescueWindscreen(parts,wet){
+  const {box,disc,piece}=parts,angle=-.62,sine=Math.sin(angle),cosine=Math.cos(angle)
+  function trim(color,east,up,depth,width,height,thick,roll=0){
+    box(color,east,1.836+up*cosine-depth*sine,1.819+up*sine+depth*cosine,width,height,thick,angle,0,roll)
+  }
+  const glass=new T.PlaneGeometry(1.818,1.144,12,10)
+  const vertices=glass.attributes.position
+  for(let vertex=0;vertex<vertices.count;vertex++){
+    const across=vertices.getX(vertex)
+    vertices.setZ(vertex,.024*(1-(across/.91)**2))
+  }
+  glass.computeVertexNormals()
+  piece(glass,wet?0x527082:0x466277,0,1.836-.031*sine,1.819+.031*cosine,1,1,1,angle)
+  trim(0x1c3443,0,.511,.056,1.815,.117,.009)
+  trim(0x324b53,0,.447,.057,1.812,.012,.008)
+  trim(0x17242d,0,-.532,.057,1.83,.087,.012)
+  trim(0x2f3e47,0,.391,.063,.232,.078,.015)
+  trim(ink,0,.452,.06,.042,.094,.013)
+  for(const side of [-1,1]){
+    trim(ink,side*.902,0,.036,.028,1.15,.022)
+    trim(ink,side*.463,-.397,.075,.764,.023,.018,.072)
+    trim(0x343f49,side*.463,-.383,.082,.675,.008,.009,.072)
+    trim(ink,side*.463-.158,-.473,.086,.364,.024,.021,.407)
+    trim(0x434d53,side*.463,-.399,.091,.085,.037,.017,.072)
+    disc(ink,side*.463-.323,1.836-.546*cosine-.085*sine,1.819-.546*sine+.085*cosine,.054,.036,.054,Math.PI/2+angle)
+  }
+}
+
+function serviceVan({quality,wet}){
   return model(parts=>{
     const {box,disc,oval}=parts
     box(ink,0,0.424,0,1.91,0.292,4.931)
@@ -1811,6 +1996,7 @@ function serviceVan(){
     box(white,0,1.831,1.037,1.987,1.117,0.829)
     box(ink,0,1.812,1.781,1.973,1.337,0.121,-0.62)
     box(0x537387,0,1.836,1.819,1.829,1.157,0.057,-0.62)
+    if(quality>.8)rescueWindscreen(parts,wet)
     box(white,0,1.359,2.323,2.064,0.12,0.668,0.116)
     box(ink,0,0.576,2.704,2.098,0.302,0.168)
     box(ink,0,0.961,2.697,1.329,0.42,0.096)
@@ -1838,8 +2024,10 @@ function serviceVan(){
     for(const side of [-1,1]){
       box(0x226ce5,side*0.541,2.642,0.882,0.394,0.139,0.316)
       box(0x97e2ff,side*0.538,2.651,1.047,0.311,0.059,0.015)
-      box(ink,side*.467,1.446,2.154,.759,.032,.024,-.62,0,.068)
-      box(ink,side*.328,1.389,2.194,.396,.026,.025,-.62,0,.329)
+      if(quality<=.8){
+        box(ink,side*.467,1.446,2.154,.759,.032,.024,-.62,0,.068)
+        box(ink,side*.328,1.389,2.194,.396,.026,.025,-.62,0,.329)
+      }
       box(white,side*.979,1.82,1.818,.102,1.343,.164,-.62)
       box(0x263946,side*.499,1.897,-2.796,.792,.72,.024)
       box(0x53697b,side*.499,2.174,-2.811,.776,.14,.014)
@@ -1934,6 +2122,43 @@ function rescueGlow(scene,lights){
   return glow
 }
 
+function wetRescuePad(scene,count){
+  const vertices=[],colors=[],indices=[],random=generator(1789)
+  function patch(east,south,across,along,strength){
+    const columns=20,rows=12
+    for(let row=0;row<=rows;row++)for(let column=0;column<=columns;column++){
+      const offset=column*2/columns-1,depth=row*2/rows-1
+      const energy=strength*Math.max(0,1-offset**2-depth**2)**2*(.58+random()*.42)
+      const index=vertices.length/3
+      vertices.push(east+offset*across,.026,south+depth*along)
+      colors.push(energy*.113,energy*.497,energy)
+      if(!column||!row)continue
+      const previous=index-columns-1
+      indices.push(previous-1,index-1,previous,previous,index-1,index)
+    }
+  }
+  patch(1.286,.882,.279,1.653,.175)
+  patch(-.451,2.973,.735,.249,.433)
+  patch(-.761,-3.019,.742,.206,.271)
+  const geometry=new T.BufferGeometry()
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geometry.setIndex(indices)
+  const material=new T.MeshBasicMaterial({transparent:true,blending:T.AdditiveBlending,depthWrite:false,vertexColors:true,toneMapped:false})
+  const phase={value:1}
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.lampSide=phase
+    shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nuniform float lampSide;')
+      .replace('#include <begin_vertex>','#include <begin_vertex>\ntransformed.x*=lampSide;')
+  }
+  material.side=T.DoubleSide;material.forceSinglePass=true
+  const mesh=new T.InstancedMesh(geometry,material,count)
+  mesh.name='rescue-light-pool';mesh.visible=false;mesh.frustumCulled=false
+  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  scene.add(mesh)
+  return {mesh,phase}
+}
+
 function rescueSignals(scene,stations,length,settings){
   if(!stations.length)return
   const geometry=new T.BoxGeometry(.411,.154,.335)
@@ -1941,6 +2166,7 @@ function rescueSignals(scene,stations,length,settings){
   const lights=new T.InstancedMesh(geometry,light,stations.length*3)
   lights.name='rescue-lights'
   const glow=settings.wet&&settings.quality>.8?rescueGlow(scene,lights):null
+  const pool=glow?wetRescuePad(scene,stations.length):null
   scene.add(lights)
   lights.frustumCulled=false
   lights.visible=false
@@ -1967,15 +2193,23 @@ function rescueSignals(scene,stations,length,settings){
       }
       if(nearest)nearest.until=Math.max(nearest.until,clear)
     }
-    let count=0
+    let count=0,reflections=0
     for(const station of stations){
-      if(time>=station.until||(station.east-sim.x)**2+(station.south-sim.z)**2>440**2)continue
+      if(time>=station.until)continue
+      const squared=(station.east-sim.x)**2+(station.south-sim.z)**2
+      if(squared>440**2)continue
       for(const signal of station.signals[frame%2])lights.setMatrixAt(count++,signal)
+      if(pool&&squared<112**2)pool.mesh.setMatrixAt(reflections++,station.base)
     }
     lights.visible=count>0
     lights.count=count
     if(count)lights.instanceMatrix.needsUpdate=true
     if(glow){glow.visible=lights.visible;glow.count=count}
+    if(pool){
+      pool.phase.value=frame%2?1:-1
+      pool.mesh.visible=reflections>0;pool.mesh.count=reflections
+      if(reflections)pool.mesh.instanceMatrix.needsUpdate=true
+    }
   }
 }
 
@@ -2668,7 +2902,7 @@ function zandvoortSteelWall(detail){
   })
 }
 
-function distantModels(tires,buffer,post,photo,van){
+function distantModels(tires,buffer,post,photo,van,fitted){
   const models=new Map()
   models.set(tires,model(({box})=>{
     box(0xbebebe,0,0.49,0,0.673,1.021,0.621)
@@ -2704,7 +2938,10 @@ function distantModels(tires,buffer,post,photo,van){
   }))
   models.set(photo,model(({box})=>{
     box(steel,0,0.651,0,1.413,0.117,1.419)
-    for(const side of [-1,1])box(ink,side*.616,.17,.51,.082,1.03,.09)
+    for(const side of [-1,1]){
+      if(fitted)for(const end of [-1,1])box(ink,side*.616,-.4,end*.6,.082,2.15,.09)
+      else box(ink,side*.616,.17,.51,.082,1.03,.09)
+    }
     box(navy,0,1.209,0,0.308,0.959,0.178)
     box(0x8fb753,0,1.821,0,0.471,0.579,0.292)
     box(ink,0,2.26,0.09,0.227,0.289,0.355)
@@ -3971,8 +4208,9 @@ export function trackside(scene,path,settings,boards){
   const tunnel=station=>track.id==='MC'&&station>=1564&&station<=1828
   const turns=corners(path),sections=track.id==='DE2'?eifelSections(turns):turns,atlas=signs(track,turns,sections),random=generator(track.index*3917+519)
   const palette=monza||track.id==='IT2'?[0x008453,white,0xcb1b21]:track.id==='BE'?[0x171717,0xf4bf25,red]:track.id==='FR'?[0x293e82,white,red]:track.id==='AT'?[red,white,red]:[white,0xed6717,ink]
-  const post=marshalPost(),photo=cameraStand(),van=serviceVan(),tires=tireStack(settings.quality),buffer=barrier(),arrow=chevron(1),reverseArrow=chevron(-1)
   const circuit=track.id==='JP'?'suzuka':track.id==='GB'?'silverstone':null
+  const fitted=!!circuit||monza||['US5','US9','BE'].includes(track.id)
+  const post=marshalPost(),photo=cameraStand(fitted),van=serviceVan(settings),tires=tireStack(settings.quality),buffer=barrier(),arrow=chevron(1),reverseArrow=chevron(-1)
   const nameplate=track.id==='DE2'?eifelPanel():cornerBoard(circuit&&settings.quality>.8)
   const batches=new Map(),obstacles=[],roads=new Map()
   const hash=(east,south)=>Math.floor(east/32)*100000+Math.floor(south/32)
@@ -4358,14 +4596,16 @@ export function trackside(scene,path,settings,boards){
     FR:['Dunlop Chicane I','Mulsanne','Arnage','Porsche'],IT2:['Tosa','Rivazza I'],US:['Stadium','Infield III'],
     NL:['Tarzanbocht','Scheivlak'],BR:['S do Senna I','Junção'],ES:['Elf','La Caixa'],HU:['Hairpin','Final Corner']
   })[track.id]??[]
+  const media=[]
   let tower
   for(const [index,mark] of turns.entries()){
     if(!mediaSites.includes(mark.name))continue
     const place=site(mark.exit+23,mark.side,3.66,2.64,shifts)??site(mark.exit+23,-mark.side,3.66,2.64,shifts)
     if(!place)continue
-    tower??=mediaTower(true)
+    tower??=mediaTower(true,fitted,settings.quality>.8)
     const direction=(place.east-place.row.x)*place.row.rx+(place.south-place.row.z)*place.row.rz
     const base=add(tower,place,-Math.sign(direction)*1.14)
+    if(fitted)media.push({base,position:place.station,side:Math.sign(direction),tower:true})
     atlas.place(index,base,0,6.93,1.85,3.58,.42)
   }
   const rescueStations=[],posts=[]
@@ -4373,7 +4613,7 @@ export function trackside(scene,path,settings,boards){
   const square=track.id==='US4'
   const reach=track.id==='JP'?1.53:track.id==='GB'?1.64:monzaReach
   const mappedLamps=square?[[16,-1],[254,-1],...turns.map(turn=>[turn.entry-22,turn.side]),[2280,-1],[3620,-1],[3950,-1]]:circuitLamps[track.id]
-  const distant=distantModels(tires,buffer,post,photo,van)
+  const distant=distantModels(tires,buffer,post,photo,van,fitted)
   const lamps=glen?glenCautionLights(mappedLamps,position,add,obstacles,glenMarkers,path,distant,settings.quality):track.id==='DE2'?eifelSignals(path,site,add,distant):mappedLamps?[]:posts
   let housing
   function addPost(place,side,code){
@@ -4513,7 +4753,10 @@ export function trackside(scene,path,settings,boards){
     }
     if(feature||index%2===1){
       const place=site(feature?entry-3:exit+6,side,1.847,1.067,shifts)
-      if(place)add(photo,place,-side*(0.7+random()*0.54))
+      if(place){
+        const base=add(photo,place,-side*(.7+random()*.54))
+        if(fitted)media.push({base,position:place.station,side})
+      }
     }
     if(glen||(mark.radius??0)>202||track.id==='US7'||track.id==='DE2'||track.id==='FR2'||laguna&&[7,8,'8A',11].includes(mark.turn)||kerbZones[track.id]?.some(zone=>zone.turn===mark.serial))continue
     for(const offset of feature?[-6,0,6,12]:[0,9,18]){
@@ -4540,7 +4783,7 @@ export function trackside(scene,path,settings,boards){
     }
   }
   posts.sort((first,second)=>first.position-second.position)
-  if(glen||laguna||monza||track.id==='BE'||circuit)marshalFoundations(scene,posts,rescueStations,settings.wet,circuit?path:null)
+  const footings=fitted?marshalFoundations(scene,posts,rescueStations,media,settings.wet,circuit?path:null):null
   posts.forEach((post,index)=>atlas.number(post,index))
   const blocked=new Set()
   const tireGrade=new T.Vector2(),tireBank=new T.Matrix4()
@@ -4689,7 +4932,7 @@ export function trackside(scene,path,settings,boards){
   if(steelWall)distant.set(steelWall,zandvoortSteelWall(false))
   distant.set(frame,distanceFrame(false,glen,false,laguna&&!!boards))
   let worn,rubberFinish,lampHardware
-  if(tower)distant.set(tower,mediaTower(false))
+  if(tower)distant.set(tower,mediaTower(false,fitted))
   if(housing)distant.set(housing,signalHousing(square,true))
   for(const {geometry,instances} of batches.values()){
     const protection=geometry===tires||geometry===buffer||geometry===steelWall
@@ -4706,6 +4949,8 @@ export function trackside(scene,path,settings,boards){
     const mesh=new T.InstancedMesh(geometry,tread?rubberFinish:protection&&worn?worn:finish,instances.length)
     if(geometry===post)mesh.name='marshal-posts'
     if(geometry===van)mesh.name='rescue-vans'
+    if(geometry===tower)mesh.name='media-tower'
+    if(geometry===photo)mesh.name='media-platform'
     if(geometry.name.startsWith('silverstone-')||geometry.name.startsWith('suzuka-'))mesh.name=geometry.name
     if(geometry===boardHeader||geometry===fenceBoard||geometry===lightArm)mesh.name=geometry.name
     if(circuit&&geometry===lightArm&&settings.quality>.8)lampHardware=circuitLightDetails(scene,geometry,instances,reach,finish,settings.quality)
@@ -4752,7 +4997,7 @@ export function trackside(scene,path,settings,boards){
   const slowZones=sarthe?sartheSlowZones(scene,posts,track.length,pitExit):null
   const signals=incidentSignals(scene,rescueStations,posts,lamps,track.length,scuffs,platform,beacons,slowZones,settings),wind=postFlags(scene,track,posts,settings)
   roadsideDrains(scene,path,settings,tunnel)
-  const follow=photographers(scene,tiles,photo,tower,settings.quality),traffic=trackTraffic()
+  const follow=photographers(scene,tiles,photo,tower,settings),traffic=trackTraffic()
   const joints=closeRailJoints(scene,path,settings)
   const stones=gravelFringe(scene,path,settings,contact,verge)
   const update=scene.userData.update,dispose=scene.userData.dispose
@@ -4771,6 +5016,7 @@ export function trackside(scene,path,settings,boards){
       lastEast=sim.x;lastSouth=sim.z
       stones?.(sim)
       lampHardware?.(sim)
+      footings?.(sim)
       for(const tile of tiles){
         const distance=(sim.x-tile.center.x)**2+(sim.z-tile.center.z)**2
         tile.mesh.visible=distance<(tile.mesh.visible?tile.hide:tile.far)

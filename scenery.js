@@ -1760,12 +1760,15 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
     if(mat===structure&&width*height*depth>2.4&&(color===concrete||color===0x878b8b))mat=castStone
     piece(box,mat,point,east,up,forward,width,height,depth,color,0,rotZ,rotX,casts)
   }
+  function crowdVariation(){
+    return {index:Math.floor(random()*crowds.length),shade:.49+.2*random(),shift:(random()-.5)*.18}
+  }
   function decal(point,east,up,forward,width,height,mat,side,shade=0xffffff,tilt=0){
     if(mat===crowd||mat===rainy){
-      const index=Math.floor(random()*crowds.length)
-      mat=mat===rainy?rainMaterial(index):crowds[index]
-      shade=new T.Color(shade).multiplyScalar(0.49+0.2*random())
-      forward+=(random()-0.5)*0.18
+      const variation=crowdVariation()
+      mat=mat===rainy?rainMaterial(variation.index):crowds[variation.index]
+      shade=new T.Color(shade).multiplyScalar(variation.shade)
+      forward+=variation.shift
     }
     piece(crowdMaterials.has(mat)?terraces.terrace:quad,mat,point,east,up,forward,width,height,1,shade,-side*Math.PI/2,0,tilt)
   }
@@ -2024,7 +2027,7 @@ export function surroundings(scene,path,offset,wall,settings={},wallRows=null){
   }
   const moduleStep=Math.max(1,Math.round(12/step)),bay=moduleStep*step
   const galleries=shanghai?[-9.5*bay,10.5*bay]:[]
-  const details=paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet:settings.wet,detail:settings.quality>.8,singleBay:miami||laguna||track.id==='CA'||track.id==='ZA'||!!pitPlan})
+  const details=paddock({block,box,piece,decal,crowdVariation,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet:settings.wet,detail:settings.quality>.8,singleBay:miami||laguna||track.id==='CA'||track.id==='ZA'||!!pitPlan})
   if(liveSuite)liveSuite.value=details.screenFace.map
   terraces.bind(details.fans)
   let exitSign

@@ -1,16 +1,56 @@
 const assert=require('node:assert/strict')
 const {buildSync}=require('esbuild')
 const bundle=buildSync({
-  stdin:{contents:`export {cars} from './catalog.js';export {transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive} from './transmission.js';export {chassis,footprint,powertrain} from './tyres.js';export {powerStorage,accountPower} from './energy.js';export {Drive} from './drive.js'`,resolveDir:__dirname},
+  stdin:{contents:`export {cars} from './catalog.js';export {transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive,clutchTorqueFactor} from './transmission.js';export {chassis,footprint,powertrain} from './tyres.js';export {powerStorage,accountPower} from './energy.js';export {Drive} from './drive.js'`,resolveDir:__dirname},
   bundle:true,platform:'node',format:'cjs',write:false
 })
 const runtime={exports:{}}
 new Function('module','exports','require',bundle.outputFiles[0].text)(runtime,runtime.exports,require)
-const {cars,transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive,chassis,footprint,powertrain,powerStorage,accountPower,Drive}=runtime.exports
+const {cars,transmission,boostFactor,rollingGearScale,gearRecovery,frontDrive,clutchTorqueFactor,chassis,footprint,powertrain,powerStorage,accountPower,Drive}=runtime.exports
 
 function near(actual,expected,tolerance=1e-9){
   assert(Math.abs(actual-expected)<tolerance,`${actual} vs ${expected}`)
 }
+
+const dualClutchModels=[27,33,36,56,57,60,61]
+let clutchCases=0
+for(const car of cars){
+  const setup=chassis(car,false,'A01')
+  const shaped=dualClutchModels.includes(car.id)
+  for(const throttle of [0,0.1,0.5,1]){
+    const sample=phase=>clutchTorqueFactor({car,setup,throttle,shift:(1-phase)*setup.shiftTime})
+    near(sample(1),1)
+    near(sample(1.1),1)
+    if(!setup.shiftTime)continue
+    if(!shaped){
+      for(const phase of [0,0.25,0.5,0.75,0.99])near(sample(phase),setup.shiftTorque)
+      continue
+    }
+    near(sample(0),1)
+    near(sample(0.25),sample(0.5))
+    near(sample(0.75),sample(0.5))
+    near(sample(0.125),(1+sample(0.5))/2)
+    let previous=1,average=0
+    for(let index=1;index<=400;index++){
+      const phase=index/400,factor=sample(phase)
+      assert(factor>=0&&factor<=1)
+      near(factor,sample(1-phase))
+      if(phase<=0.5)assert(factor<=previous+1e-12)
+      else assert(factor>=previous-1e-12)
+      average+=(previous+factor)/800
+      previous=factor
+    }
+    near(average,setup.shiftTorque)
+    for(const frequency of [60,120,240]){
+      const frames=frequency*setup.shiftTime
+      let deficit=0
+      for(let frame=0;frame<frames;frame++)deficit+=1-sample(frame/frames)
+      near(1-deficit/frames,setup.shiftTorque,0.016)
+      clutchCases++
+    }
+  }
+}
+console.log(`${clutchCases} dual-clutch torque transfer curves and shift averages passed`)
 
 const mp4=cars[3]
 const standard=transmission(mp4)
@@ -152,6 +192,83 @@ const count=400,step=3,track={length:count*step,width:240}
 const point=index=>({x:0,y:0,z:-index*step,yaw:0,rx:1,rz:0,bank:0,grade:0,curve:0})
 const points=Array.from({length:count},(_,index)=>point(index))
 const path={get:index=>points[index]??point(index),points,track,step,count}
+let clutchForceCases=0
+for(const id of dualClutchModels){
+  const car=cars[id],player=new Drive(path,car,{race:true})
+  for(const driver of [player,player.rivals[0]]){
+    const {setup}=driver
+    const full={...setup,shiftTorque:1}
+    for(const [index,ratio] of setup.gears.entries())for(const frequency of [60,120,240]){
+      const dt=1/frequency,gear=index+1,rev=0.58
+      const speed=car.limit*ratio*rev/3.6
+      for(const throttle of [0,0.12,0.48,1])for(const remaining of [1,0.875,0.5,0.125]){
+        const shift=remaining*setup.shiftTime
+        const sim={...driver,car,gear,rev,speed,throttle,shift:shift+dt,manualHold:1,boost:0.65,turbine:0.7}
+        const coasting=powertrain({...sim},dt,0,false)
+        const uncut=powertrain({...sim,setup:full},dt,throttle,false)
+        const actual=powertrain(sim,dt,throttle,false)
+        const drag=-coasting*(1-throttle)**2
+        const factor=clutchTorqueFactor({setup,shift})
+        near(actual+drag,(uncut+drag)*factor,1e-7)
+        if(!throttle)near(actual,coasting)
+        else if(factor<1)assert(actual<uncut,car.name)
+        clutchForceCases++
+      }
+    }
+  }
+}
+console.log(`${clutchForceCases} player and rival clutch force cases isolated engine braking from torque transfer`)
+let clutchPaddleCases=0
+for(const id of dualClutchModels){
+  const car=cars[id],player=new Drive(path,car,{race:true})
+  for(const driver of [player,player.rivals[0]])for(const frequency of [60,120,240]){
+    const {setup}=driver,dt=1/frequency
+    for(const direction of [-1,1])for(const throttle of [0,0.35,1]){
+      const speed=car.limit*setup.gears[1]*0.85/3.6
+      const gear=direction===1?2:3
+      const rev=speed*3.6/(car.limit*setup.gears[gear-1])
+      Object.assign(driver,{speed,rev,gear,throttle,boost:0.73,turbine:0.9,shift:0,manualHold:0})
+      let deficit=0,elapsed=0
+      for(let frame=0;frame<=Math.ceil(setup.shiftTime*frequency);frame++){
+        const paddle=frame===0?direction:driver.shift>dt?-direction:0
+        powertrain(driver,dt,throttle,false,paddle)
+        assert.equal(driver.gear,gear+direction)
+        near(driver.shift,Math.max(0,setup.shiftTime-elapsed))
+        deficit+=dt*(1-clutchTorqueFactor(driver))
+        elapsed+=dt
+      }
+      near(1-deficit/setup.shiftTime,setup.shiftTorque,0.016)
+      near(clutchTorqueFactor(driver),1)
+      clutchPaddleCases++
+    }
+  }
+}
+console.log(`${clutchPaddleCases} live dual-clutch shifts blocked conflicting paddles and restored torque`)
+let chironShifts=0
+const chiron=new Drive(path,cars[27],{race:true})
+for(const driver of [chiron,chiron.rivals[0]])for(const frequency of [60,120,240]){
+  const {setup,car}=driver
+  for(const scale of [1,0.97]){
+    for(const wheel of driver.wheels)wheel.rollingRadius=wheel.radius*scale
+    for(const kph of [402.99,403.01]){
+      const speed=kph*scale/3.6
+      Object.assign(driver,{speed,gear:6,rev:0.984,shift:0,manualHold:0,boost:1,turbine:1})
+      const force=powertrain(driver,1/frequency,1,false)
+      assert(force>0)
+      assert.equal(driver.gear,kph<403?6:7)
+      near(driver.shift,kph<403?0:setup.shiftTime)
+      near(kph*car.rpm/(setup.gears[5]*car.limit),kph*7100*0.984/403)
+      chironShifts++
+    }
+    for(const kph of [402,405]){
+      Object.assign(driver,{speed:kph*scale/3.6,gear:7,rev:0.85,shift:0,manualHold:0,boost:1,turbine:1})
+      powertrain(driver,1/frequency,0.7,false,-1)
+      assert.equal(driver.gear,kph===402?6:7)
+      chironShifts++
+    }
+  }
+}
+console.log(`${chironShifts} Chiron Super Sport 403 km/h upshift and overrev protection cases passed`)
 let paddleBoostCases=0
 for(const id of [3,36,41,56])for(const frequency of [60,120,240]){
   const car=cars[id],player=new Drive(path,car,{race:true})
@@ -176,7 +293,7 @@ console.log(`${paddleBoostCases} player and rival paddle-shift boost timing case
 near(transmission(cars[20]).reverseRedline,14)
 const reverseModels=[
   [29,3.91,3.55,3.09,0.354,30.92189788],
-  [33,3.75,3.42,4.54,0.353,21.42712356],
+  [33,3.75,3.42,4.30,0.353,22.62305603],
   [36,4.056,3.383,3.700,0.351,20.84924637],
   [37,5.250,3.712,3.154,0.328,20.53670880],
   [38,3.066,3.186,4.235,0.318,20.85514726],
@@ -186,7 +303,7 @@ const reverseModels=[
   [44,5.00,3.48,3.15,0.331,22.76665941],
   [45,4.71,3.32,3.20,0.354,23.72754090],
   [46,2.29,3.11,3.73,0.324,19.30404596],
-  [52,4.71,3.32,3.56,0.382,23.01509712],
+  [52,4.71,3.32,3.20,0.382,25.60429555],
   [53,4.71,3.32,2.95,0.380,27.62873670],
   [54,5.50,3.99,3.73,0.389,19.70738442],
   [55,3.625,3.757,3.842,0.313,15.89543582],
@@ -198,11 +315,47 @@ const reverseModels=[
 const forwardOnly=[0,3,5,31,34,43]
 const gt3PDK=transmission(cars[61])
 assert.equal(transmission(cars[60]).gears,gt3PDK.gears)
+const gt3RS=transmission(cars[33])
+const topRpmPerMph=9000*1.609344/(gt3RS.gears[6]*cars[33].limit)
+near(topRpmPerMph,43.4,0.43)
 for(const [index,ratio] of [3.75,2.38,1.72,1.34,1.11,0.96,0.84].entries()){
   const speed=gt3PDK.gears[index]*318/3.6
   near(speed*ratio*4.19*30/(Math.PI*0.350),9000)
+  const rsSpeed=gt3RS.gears[index]*296/3.6
+  near(rsSpeed*ratio*4.30*30/(Math.PI*0.353),9000)
+}
+const urus=transmission(cars[52])
+for(const [index,ratio] of [4.71,3.14,2.11,1.67,1.28,1,0.84,0.67].entries()){
+  const speed=urus.gears[index]*305/3.6
+  near(speed*ratio*3.20*30/(Math.PI*0.382),6800)
 }
 const mechanicalModels=[...forwardOnly,...reverseModels.map(([id])=>id)]
+const publishedGearsets=[
+  [29,[3.91,2.29,1.58,1.19,0.97,0.83,0.67],3.09,0.354],
+  [34,[3.077,2.185,1.626,1.286,1.028,0.839,0.693],5.143,0.345],
+  [43,[3.18,2.46,1.875,1.473,1.238,1.043],3.75,0.303]
+]
+for(const [id,forward,finalDrive,radius] of publishedGearsets){
+  const car=cars[id],setup=transmission(car)
+  assert.equal(setup.gears.length,forward.length)
+  for(const [index,ratio] of forward.entries()){
+    const speed=car.limit*setup.gears[index]/3.6
+    near(speed*60*ratio*finalDrive/(2*Math.PI*radius),car.rpm)
+  }
+}
+for(const [id,reference] of [[25,28.8],[29,49.1],[34,43.5],[35,29.6]]){
+  const car=cars[id],setup=transmission(car)
+  const rpmPerMph=car.rpm*1.609344/(car.limit*setup.gears.at(-1))
+  const speed=100/3.6
+  const player=new Drive(path,car,{stability:true,race:true})
+  for(const driver of [player,player.rivals[0]])for(const frequency of [60,120,240]){
+    Object.assign(driver,{speed,gear:setup.gears.length,rev:0.4,manualHold:1,shift:0})
+    for(let frame=0;frame<frequency/2;frame++)powertrain(driver,1/frequency,0,false)
+    assert.equal(driver.gear,setup.gears.length)
+    near(driver.rev*car.rpm,100*rpmPerMph/1.609344,0.0001)
+  }
+  console.log(`${car.name} top gear rpm/mph ${rpmPerMph.toFixed(2)}, EPA N/V comparison only ${reference.toFixed(1)}`)
+}
 for(const id of mechanicalModels){
   const car=cars[id],standardSetup=transmission(car)
   const adjusted=transmission({...car,rpm:car.rpm*0.95,limit:car.limit*0.90})
@@ -526,6 +679,33 @@ for(const direction of [-1,1])for(const speed of [0,5,10]){
   }
 }
 console.log(`${attesaCases} GT-R traction and braking slip direction cases passed`)
+let supportCases=0
+for(const [id,minimum,maximum] of [[36,0.055,0.50],[45,0.15,0.70],[52,0.13,0.70]]){
+  const player=new Drive(path,cars[id],{race:true})
+  for(const driver of [player,player.rivals[0]])for(const direction of [-1,1]){
+    driver.speed=direction*15
+    const healthy=frontDrive(driver)
+    const gearScale=rollingGearScale(driver)
+    for(const weakFront of [false,true])for(const grip of [0.45,1.3]){
+      const limit=weakFront?minimum:maximum
+      for(const [fraction,weight] of [[1,0],[0.5,0],[1/3,0],[1/6,0.5],[0,1],[1/6,0.5],[1,0]]){
+        for(const wheel of driver.wheels){
+          const share=wheel.front===weakFront?fraction:1
+          wheel.load=wheel.staticLoad*share
+          wheel.capacity=grip*wheel.load
+          wheel.slipRatio=share?0:direction*0.9
+        }
+        near(frontDrive(driver),healthy+(limit-healthy)*weight)
+        near(rollingGearScale(driver),gearScale)
+        supportCases++
+      }
+    }
+    for(const wheel of driver.wheels)wheel.capacity=0
+    near(frontDrive(driver),healthy)
+    for(const wheel of driver.wheels)wheel.capacity=wheel.staticLoad
+  }
+}
+console.log(`${supportCases} axle load transfer and grip recovery cases passed`)
 for(const [id,ratios,transfer,axle,radius] of [
   [41,[2.923,2.125,1.667,1.333,1.087,0.893],1.273,3.875,0.318],
   [42,[3.500,2.273,1.706,1.318,1.040,0.889],1,4.857,0.323]

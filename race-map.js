@@ -1,4 +1,4 @@
-import {blueFlagGap,chaseChange,finalCornerGuide,flankStatus,formatRaceTime,liveTraffic,mapRivalMarker,nearbyLapGap,nearbyRaceRelation,nearbyRoles,nearDistanceLabel,nextTimedSplit,openingBest,overlappingRoads,practiceBrakeFeedback,practiceGoal,practiceOutcome,practiceReferenceLabel,practiceSpeeds,practiceTargetInfo,practiceTemporary,practiceTimeChange,previousBrakeDistance,raceDistanceLeft,raceFieldSize,raceFinishDistance,raceFinishPose,raceFinishStatus,raceFinishTime,raceLapIssue,raceRunIn,recordNearby,repeatedStarts,repeatedTimingLine,restoredOpening,returnLineNotice,reverseMotion,rivalLineGap,sideTraffic,timedCheckpoint,timedFocusEntry,timedInterruption,timedReferenceNumber,timedReturnPoint,timedSplitDistance,timedStopDescription} from './lap-results.js'
+import {blueFlagGap,changedSinceOpening,chaseChange,finalCornerGuide,flankStatus,formatRaceTime,liveTraffic,mapRivalMarker,nearbyLapGap,nearbyRaceRelation,nearbyRoles,nearDistanceLabel,nextTimedSplit,openingBest,overlappingRoads,possibleRank,practiceBrakeFeedback,practiceGoal,practiceOutcome,practiceReferenceLabel,practiceSpeeds,practiceTargetInfo,practiceTemporary,practiceTimeChange,previousBrakeDistance,raceDistanceLeft,raceFieldSize,raceFinishDistance,raceFinishPose,raceFinishStatus,raceFinishTime,raceLapIssue,raceRunIn,recordNearby,repeatedStarts,repeatedTimingLine,restoredOpening,returnLineNotice,reverseMotion,rivalLineGap,sideTraffic,timedCheckpoint,timedFocusEntry,timedInterruption,timedReferenceNumber,timedReturnPoint,timedSplitDistance,timedStopDescription} from './lap-results.js'
 
 export {practiceGoal}
 
@@ -461,19 +461,23 @@ function directOpponents(map,game,length){
   map.ahead=null
   map.behind=null
   map.playerRank=0
+  map.rankRange=''
+  map.compactRange=''
   if(!game.settings.race||game.finished||!game.rivals?.length)return 0
-  map.playerRank=1
+  const validProgress=Number.isFinite(game.progress)
+  map.playerRank=validProgress?1:0
   let forward=length/2,backward=-forward,unknown=0
   for(let index=0;index<game.rivals.length;index++){
     const rival=game.rivals[index]
     const slot=map.locations[index]??={}
     slot.marker=mapRivalMarker(game,index,length)
     if(slot.marker.uncertain)unknown++
-    if(!rival)continue
     const location=liveTraffic(game,rival,length,slot)
+    if(!rival)continue
     recordNearby(game,rival,location?.direction)
-    if(unknown)continue
+    if(!validProgress||slot.marker.uncertain)continue
     if(rival.finished||rival.distance>game.progress)map.playerRank++
+    if(unknown)continue
     if(rival.finished!==false||!Number.isFinite(rival.distance))continue
     const gap=rival.distance-game.progress
     const visible=location&&location.direction!==null
@@ -488,6 +492,10 @@ function directOpponents(map,game,length){
   if(unknown){
     map.ahead=null
     map.behind=null
+    if(validProgress){
+      map.rankRange=possibleRank(map.playerRank,unknown,game.rivals.length+1)
+      map.compactRange=possibleRank(map.playerRank,unknown,game.rivals.length+1,true)
+    }
     map.playerRank=0
   }
   return unknown
@@ -506,7 +514,7 @@ function nearbyRank(game,driver){
 function flankLabel(game,map,driver,length,unconfirmed){
   const rival=game.rivals[driver-1]
   const {gap,marker}=map.locations[driver-1]
-  const rank=unconfirmed||rival.finished?0:nearbyRank(game,driver)
+  const rank=unconfirmed||!map.playerRank||rival.finished?0:nearbyRank(game,driver)
   return flankStatus(rival.finished,gap,length,rank,driver,marker.uncertain)
 }
 
@@ -1265,7 +1273,8 @@ export function drawMap(canvas,track,light=false,game=null){
   const finishStatus=game?.finished&&game.settings.race?raceFinishStatus(game):null
   const next=nextTimedSplit(game)
   const interrupted=timed&&!next?timedInterruption(game):''
-  const restored=timed&&restoredOpening(game)
+  const different=timed&&changedSinceOpening(game)
+  const restored=timed&&!different&&restoredOpening(game)
   const stopDescription=interrupted?timedStopDescription(game,interrupted,true):''
   const reference=next||interrupted?timedReferenceNumber(game):undefined
   const {width,height,course,sections,mapX,mapY,startX,startY,startAngle,traffic,placed,nearby,goal,splits,slowOverlay,drsAtFinish}=map
@@ -1391,7 +1400,7 @@ export function drawMap(canvas,track,light=false,game=null){
     const fallback=toStart&&interrupted?changed?restored?compactStatus:'条件变，本圈不对比':game.valid===true?'分段停，整圈继续':interrupted:toStart?distance:''
     mapLabel(ctx,stacked?0:width-targetWidth,targetWidth,label,'#ffdc57',rowHeight,stacked?rowHeight:0,fallback)
   }else if(showSplit){
-    const source=crossed?`分段 ${crossed} 不重计`:reference?`参考第 ${reference} 圈`:game.lap===1?'首圈采样':'采样中'
+    const source=crossed?`分段 ${crossed} 不重计`:reference?`${different?'同条件':''}参考第 ${reference} 圈`:different?'仅本场对比':restored?'恢复采样':game.lap===1?'首圈采样':'采样中'
     const point=next===3?'计时线':`分段 ${next}`
     const label=`${point} ${Math.ceil(splitDistance)} m`
     lineDescription=`距下一计时点 ${Math.ceil(splitDistance)} m`
@@ -1572,7 +1581,7 @@ export function drawMap(canvas,track,light=false,game=null){
   const nearbyLabel=cluster+(cluster&&nearestDirection!=='近车'?` · 最近在${nearestDirection}`:'')
   const nearestFinished=nearestDriver&&nearestDriver===closestFinisher
   const nearLocation=nearestDriver&&game.clock>0?map.locations[nearestDriver-1]:null
-  const nearRank=nearLocation&&!nearestFinished&&!unconfirmed?nearbyRank(game,nearestDriver):0
+  const nearRank=nearLocation&&!nearestFinished&&!unconfirmed&&map.playerRank?nearbyRank(game,nearestDriver):0
   const nearestUnknown=nearLocation?.marker?.uncertain
   const nearRelation=!nearLocation?'':nearestFinished?'已冲线':nearestUnknown?'记录待确认':nearbyRaceRelation(nearLocation.gap,track.length,nearRank,map.playerRank)
   const nearest=nearLocation?`对手 ${nearestDriver}（${nearRelation}）${relativePosition(nearestDirection)}，车心相距 ${nearDistanceLabel(Math.sqrt(nearestRange),true)}`:''
@@ -1605,7 +1614,7 @@ export function drawMap(canvas,track,light=false,game=null){
   const progressLabel=leaders&&remainingRace?`${leaders} · ${remainingRace}`:leaders||remainingRace
   const sinceFirst=completed&&!unconfirmed?Math.max(0,Math.floor(clock-firstFinish)):null
   const elapsed=sinceFirst==null?'':sinceFirst?`首车冲线已过 ${sinceFirst} 秒`:'首车刚冲线'
-  const raceProgress=elapsed?`${progressLabel} · ${elapsed}`:progressLabel
+  const raceProgress=progressLabel+(elapsed?' · '+elapsed:'')+(map.rankRange?' · '+map.rankRange:'')
   const passing=passingDriver>0
   const finalApproach=game.settings.race&&game.lap===3&&game.progress>=2*track.length&&track.landmarks?.length
   const lastCorner=finalApproach&&!lastStraight&&!retreat?finalCornerGuide(game,track):''
@@ -1686,16 +1695,17 @@ export function drawMap(canvas,track,light=false,game=null){
   const sideWarning=extra&&sideCar?leftCount&&rightCount?'双侧并排':leftCount?'左并排':'右并排':''
   if(arrowWidth)courseDirection(ctx,forwardYaw,rowHeight)
   if(game.finished&&game.settings.race){
-    const {position:rank,pending,groups,pursuit,compactPursuit,lapPursuit,uncertain,unknown,decision,compactDecision,first,adjacent,movement,finalMove,margin,laterLabel}=finishStatus
+    const {position:rank,pending,groups,pursuit,compactPursuit,lapPursuit,uncertain,unknown,decision,compactDecision,confirmedGap,compactRange,first,adjacent,movement,finalMove,margin,laterLabel}=finishStatus
     const status=uncertain?'已完赛 · 名次待确认':Number.isSafeInteger(rank)&&rank>0&&rank<=fieldSize?`完赛 P${rank} / ${fieldSize}`:'已完赛'
     const remaining=pending?` · ${pending} 名对手未冲线`:''
     const room=width-rowHeight-12
-    const interval=decision||adjacent
+    const interval=decision||adjacent||compactRange
     const combinedGap=interval&&first?`${interval} · ${first}`:''
-    const extra=combinedGap&&labelFits(ctx,stacked?combinedGap:status+' · '+combinedGap,stacked?width:room,rowHeight)?combinedGap:interval||first||margin||movement||(unknown?`${unknown} 人记录待确认`:'')
+    const comparison=confirmedGap?[compactRange,confirmedGap].filter(Boolean).join(' · '):combinedGap
+    const extra=comparison&&labelFits(ctx,stacked?comparison:status+' · '+comparison,stacked?width:room,rowHeight)?comparison:interval||first||margin||movement||(unknown?`${unknown} 人记录待确认`:'')
     const detail=extra?' · '+extra:''
     const combine=detail&&!stacked&&labelFits(ctx,status+detail,room,rowHeight)
-    const compactRank=compactDecision&&!stacked&&!combine?`P${rank} · ${compactDecision}`:''
+    const compactRank=rank&&compactDecision&&!stacked&&!combine?`P${rank} · ${compactDecision}`:''
     const result=compactRank||status+(combine?detail:'')
     const briefCount=pending?` · ${pending}人未冲线`:''
     const count=remaining&&labelFits(ctx,result+remaining,room,rowHeight)?remaining:
@@ -1784,7 +1794,8 @@ export function drawMap(canvas,track,light=false,game=null){
     const point=!timed&&game.lap===3?'终点':'下圈'
     const remaining=Math.ceil(game.lap*track.length-game.progress)
     const distance=`正向距${point} ${remaining} m`
-    const message=interrupted?`${interrupted} · ${reminder}`:reminder
+    const interruption=restored&&interrupted==='计时条件已改变'?'下圈恢复对比':interrupted
+    const message=interruption?`${interruption} · ${reminder}`:reminder
     const full=message+' · '+distance
     mapLabel(ctx,0,width,stacked?message:full,'#ffdc57',rowHeight,0,reminder)
     if(stacked)mapLabel(ctx,0,width,distance,'#ffdc57',rowHeight,rowHeight)
@@ -1819,7 +1830,8 @@ export function drawMap(canvas,track,light=false,game=null){
   }else if(leaders&&!reverse&&!nearCount&&!entryLabel&&(!wingBar||stacked||!raceBar)&&!chequered&&!passing){
     const left=wingBar&&!stacked?wingWidth:0
     const compact=labelFits(ctx,progressLabel,width-left,rowHeight)?progressLabel:leaders
-    mapLabel(ctx,left,width-left,raceProgress,'#d1dbe6',rowHeight,wingBar&&stacked?rowHeight:0,compact)
+    const estimate=map.compactRange?`${leaders} · ${map.compactRange}`:''
+    mapLabel(ctx,left,width-left,estimate||raceProgress,'#d1dbe6',rowHeight,wingBar&&stacked?rowHeight:0,compact)
   }
   let wingStatus
   if(!game.finished&&(sections?.length||gt3)){
@@ -1828,7 +1840,8 @@ export function drawMap(canvas,track,light=false,game=null){
     wingStatus=drawDrs(ctx,game,sections,track.length,reverse,drsWidth,rowHeight,gt3,caution,occupied,chequered)
   }
   const descriptionWithWing=wingStatus&&description?`${description}，${wingStatus}`:wingStatus||description
-  const context=[entryLabel||lastCorner,targetDescription,lapNotice,restored&&next?'已恢复发车条件，本圈重新参与同条件对比':''].filter(Boolean).join('，')
+  const conditions=different?'与发车条件不同，不更新个人最佳':restored&&next?'已恢复发车条件，本圈重新参与同条件对比':restored&&interrupted!=='计时条件已改变'?'已恢复发车条件':''
+  const context=[entryLabel||lastCorner,targetDescription,lapNotice,conditions].filter(Boolean).join('，')
   const summary=context&&descriptionWithWing?`${descriptionWithWing}，${context}`:context||descriptionWithWing
   if(slow){
     ctx.lineCap='butt'
@@ -1901,7 +1914,7 @@ export function drawMap(canvas,track,light=false,game=null){
       mapSummary=[summary,`${coverage}，完整名单见${list}`].filter(Boolean).join('，')
     }
   }
-  mapDescription(canvas,map,game,finishStatus,next,reference,stopDescription,proximity,finished?'':raceProgress,mapSummary,checkpoint,focusEntry)
+  mapDescription(canvas,map,game,finishStatus,next,reference,stopDescription,proximity,finished?finishStatus.rankRange||'':raceProgress,mapSummary,checkpoint,focusEntry)
   if(showFinish){
     const {wings,rows}=map.flag
     flagLeader(ctx,map,retreat>0?yellowFlag:'#d1dbe6')

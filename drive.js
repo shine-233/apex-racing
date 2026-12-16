@@ -1,5 +1,5 @@
 import {clamp,wrap,speeds} from './catalog.js'
-import {chassis,powertrain,engineResistance,contactPatch,canHoldSlope,normalGravity,loadCurve,slopeAt,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,runoffFootprint,groundGrip,rollingResistance,bodyMotion,suspensionPose,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,alignDamagedWheel,footprint,wheelRotation,steerWheels,wheelToe,impactWheels,driveSplit} from './tyres.js'
+import {chassis,powertrain,engineResistance,contactPatch,canHoldSlope,normalGravity,loadCurve,slopeAt,wetGrip,recordWaterTrail,suspension,antiRoll,wheelRoad,roadProfile,runoffFootprint,groundGrip,rollingResistance,bodyMotion,suspensionPose,tyreCondition,tyreWork,heat,dragPenalty,cornerDamage,footprint,wheelRotation,steerWheels,wheelToe,impactWheels,driveSplit} from './tyres.js'
 import {drsZones,drsAllowed,aeroLoads,gt3Wing,speedWing,dragArea} from './aero.js'
 import {steeringLock,rearSteerRatio,rearTangent,frontTangent} from './steering.js'
 import {frontDrive} from './transmission.js'
@@ -1715,7 +1715,7 @@ export class Drive {
       water:0,hydro:0,waterTrail:null,curb:0,curbPeak:0,curbShare:0,paintShare:0,looseShare:0,gravelShare:0,paverShare:0,runoffShare:0,redZoneShare:0,rollingSpeed:0,signedSpeed:0,brakeHeat:0,tyreHeat:0,shaftForce:0,shaftPower:0,recoverable:0,recoveryForce:0
     })
     for(const wheel of this.wheels){
-      alignDamagedWheel(wheel,this.settings.damage===false?null:this.damage)
+      cornerDamage(wheel,this.settings.damage===false?null:this.damage)
       wheel.steer=wheelToe(wheel)
       footprint(wheel)
     }

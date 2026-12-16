@@ -1463,6 +1463,9 @@ function motorList(controller){
   for(let index=0;index<secondary?.length;index++)motors.add(secondary[index])
   return motors
 }
+function attachedMotor(controller,motor){
+  return controller?.vibrationActuator===motor||Array.prototype.includes.call(controller?.hapticActuators??[],motor)
+}
 function reportCapabilities(controller){
   const motors=motorList(controller)
   const vibration={triggerRumble:false,dualRumble:false,pulse:false,reset:false}
@@ -2916,7 +2919,7 @@ export function pairPedals(index){
   const reported=controllerSnapshot()
   if(!matchingSnapshot(reported,device,activeIndex,pad,activeLayout))return false
   if(index!==-1&&(!entry||device===entry.key||!matchingSnapshot(reported,entry.key,index,entry.pad,entry.layout)))return false
-  if(pedalSource?.key!==entry?.key||pedalSource?.index!==entry?.index)stopMotor()
+  stopMotor()
   if(entry){
     const {key,pad:controller}=entry
     const profile=loadProfile(keyForLayout(key,controller))
@@ -2949,21 +2952,24 @@ function checkPedals(){
   releaseInput();showPedalSource()
   return true
 }
+function searchTravelRange(profile,field){
+  return profile[field+'Range']??(profile[field+'Dead']>0?{rest:0,full:1}:null)
+}
 function deviceSearchAxes(profile){
   const calibration=new Map()
   for(const field of travelFields){
-    const code=profile?.[field],range=profile?.[field+'Range']
+    const code=profile[field],range=searchTravelRange(profile,field)
     if(!range||!code||!/[pnfr]/.test(code[0])||field==='hand'&&!profile.analogHand)continue
     const index=Number(code.slice(1)),mode=code[0]
-    const raw=value=>mode==='p'?value:mode==='n'?-value:mode==='f'?2*value-1:1-2*value
-    const rest=raw(range.rest),travel=raw(range.full)-rest,span=Math.abs(travel)
+    const rest=axisRaw(mode,range.rest),travel=axisRaw(mode,range.full)-rest,span=Math.abs(travel)
     if(!(span>=minimumTravel))continue
     const previous=calibration.get(index)
     if(previous===null||previous&&Math.abs(previous.rest-rest)>1e-6){
       calibration.set(index,null)
       continue
     }
-    const axis=previous??{rest,tolerance:0.04}
+    const axis=previous??{rest,tolerance:0.04,profile,fields:[]}
+    axis.fields.push(field)
     axis[Math.sign(travel)]=Math.min(0.16,span*0.7)
     axis.tolerance=Math.min(axis.tolerance,span*0.08)
     calibration.set(index,axis)
@@ -2972,22 +2978,40 @@ function deviceSearchAxes(profile){
 }
 function searchAxisOrigin(axis,value){
   if(!axis)return value
-  if(valid(value,-1,1)&&Math.abs(value-axis.rest)<=axis.tolerance)return axis.rest
+  if(!valid(value,-1,1))return
+  if(!axis[Math.sign(value-axis.rest)]&&Math.abs(value-axis.rest)>axis.tolerance)return
+  if(axis.fields.every(field=>calibratedInput(axis.profile,field,value,true)<travelRestLimit))return axis.rest
+}
+function searchAxisReleased(sample,axis,value,time){
+  const origin=searchAxisOrigin(axis,value)
+  return returnedToRest(sample,origin,time,axis?.tolerance??0.04)
 }
 function searchTriggerHeld(button,range,value){
   return !!range&&(!(value<travelRestLimit)||button?.pressed===true&&!allowsPressedRest(range))
 }
+function mirrorsSearchTrigger(start,value,buttons,origins){
+  return origins.some((origin,index)=>{
+    const current=buttonValue(buttons[index])
+    if(!valid(current,0,1)||Math.abs(current-origin)<0.075)return false
+    return ['p','n','f','r'].some(mode=>Math.abs(axisRaw(mode,origin)-start)<=0.004&&Math.abs(axisRaw(mode,current)-value)<=0.004)
+  })
+}
 export function searchByControl(entries,now,announce,profileFor){
   const deadline=now+12000
   const pads=entries.map(({key,index,pad})=>{
-    const profile=profileFor?.(key,pad),ranges=[]
+    const profile={brakeDead:0,throttleDead:0,handDead:0,...profileFor?.(key,pad)},ranges=[],fields=[]
     for(const field of pedalFields){
-      const range=profile?.[field+'Range']
-      if(range&&profile[field][0]==='b')ranges[Number(profile[field].slice(1))]=range
+      const range=searchTravelRange(profile,field)
+      if(!range||profile[field]?.[0]!=='b')continue
+      const button=Number(profile[field].slice(1))
+      ranges[button]=range
+      fields[button]=field
     }
     const readButton=(button,index)=>{
       const value=buttonValue(button)
-      return valid(value,0,1)?pedalPosition(value,ranges[index]):undefined
+      if(!valid(value,0,1))return
+      const field=fields[index]
+      return field?calibratedInput(profile,field,value,true):value
     }
     const heldTriggers=new Map()
     const rest=Array.from(pad.buttons,(button,index)=>{
@@ -2996,8 +3020,18 @@ export function searchByControl(entries,now,announce,profileFor){
       return value<=0.2?value:undefined
     })
     const calibration=deviceSearchAxes(profile)
-    const axes=Array.from(pad.axes,(value,index)=>searchAxisOrigin(calibration.get(index),value))
-    return {key,index,layout:padLayout(pad),rest,readButton,ranges,axes,calibration,heldTriggers,recoveringAxes:new Map()}
+    const recoveringAxes=new Map()
+    const axes=Array.from(pad.axes,(value,index)=>{
+      const axis=calibration.get(index)
+      const origin=searchAxisOrigin(axis,value)
+      if(axis&&origin===undefined){
+        recoveringAxes.set(index,{rest:axis.rest})
+        return axis.rest
+      }
+      return origin
+    })
+    const origins=ranges.map((range,index)=>buttonValue(pad.buttons[index]))
+    return {key,index,layout:padLayout(pad),rest,readButton,ranges,axes,calibration,origins,heldTriggers,recoveringAxes}
   })
   let lastControl,lastTime,returning,releaseHint
   return (current,time)=>{
@@ -3015,7 +3049,7 @@ export function searchByControl(entries,now,announce,profileFor){
     const conflict={message:'多只手柄同时响应，请松开按键并回正后重新查找。'}
     let candidate,control,waitingFor
     for(const [position,entry] of current.entries()){
-      const {rest,axes,readButton,ranges,calibration,heldTriggers,recoveringAxes}=pads[position]
+      const {rest,axes,readButton,ranges,calibration,origins,heldTriggers,recoveringAxes}=pads[position]
       let waiting=heldTriggers.size>0
       for(let index=0;index<entry.pad.buttons.length;index++){
         const button=entry.pad.buttons[index],value=readButton(button,index)
@@ -3030,7 +3064,10 @@ export function searchByControl(entries,now,announce,profileFor){
         if(held){
           if(!(time>=lastTime&&time-lastTime<=sampleGap))held.releasedAt=null
           const active=searchTriggerHeld(button,ranges[index],value)
-          if(returnedToRest(held,active?undefined:value,time,travelRestLimit))heldTriggers.delete(index)
+          if(returnedToRest(held,active?undefined:value,time,travelRestLimit)){
+            heldTriggers.delete(index)
+            origins[index]=buttonValue(button)
+          }
           else{
             if(value===undefined)waitingFor??=`接口 ${entry.index+1} 的 B${index} 扳机信号异常，请检查连接。`
             else if(active&&value<travelRestLimit)waitingFor??=`接口 ${entry.index+1} 的 B${index} 扳机行程已归零，但设备仍报告按下。请检查松开信号。`
@@ -3061,14 +3098,16 @@ export function searchByControl(entries,now,announce,profileFor){
         const recovery=recoveringAxes.get(index)
         if(recovery){
           if(!(time>=lastTime&&time-lastTime<=sampleGap))recovery.releasedAt=null
-          if(returnedToRest(recovery,value,time,axis?.tolerance??0.04))recoveringAxes.delete(index)
+          if(searchAxisReleased(recovery,axis,value,time))recoveringAxes.delete(index)
           continue
         }
         const movement=value-start,direction=Math.sign(movement)
         if(Math.abs(movement)<(axis?.[direction]??0.16)||candidate===entry&&(typeof control==='string'||control.trigger))continue
+        if(axis?.[direction]&&!axis.fields.some(field=>calibratedInput(axis.profile,field,value,true)>=0.16-1e-7))continue
+        if(!axis&&mirrorsSearchTrigger(start,value,entry.pad.buttons,origins))continue
         if(candidate&&candidate!==entry)return conflict
         candidate=entry
-        control={position,index,direction,rest:start,tolerance:axis?.tolerance??0.04}
+        control={position,index,direction,rest:start}
       }
     }
     lastTime=time
@@ -3081,7 +3120,7 @@ export function searchByControl(entries,now,announce,profileFor){
         if(returnedToRest(returning,held?undefined:value,time))return {candidate:entry,message:`已选中接口 ${entry.index+1} · 配置 ${entry.slot}，B${index} 已松开。`}
         return
       }
-      if(returnedToRest(returning,entry.pad.axes[index],time,returning.tolerance))return {candidate:entry,message:`已选中接口 ${entry.index+1} · 配置 ${entry.slot}，A${index} 已回正。`}
+      if(searchAxisReleased(returning,pads[position].calibration.get(index),entry.pad.axes[index],time))return {candidate:entry,message:`已选中接口 ${entry.index+1} · 配置 ${entry.slot}，A${index} 已回正。`}
       return
     }
     if(!candidate){
@@ -3211,6 +3250,14 @@ export function pedalWarnings(profile,controller){
   const conflict=throttle[0]==='b'?'油门和刹车分配到同一按键，请检查踏板设置。':pedalOverlap(profile)||''
   return releaseWarnings({...profile,hand:'-'}).join('')+conflict
 }
+export function paddleWarning(profile){
+  const up=mappingCode('shiftUp',profile.shiftUp),down=mappingCode('shiftDown',profile.shiftDown)
+  if(!up||!down||up==='-'||inputChannel(up)!==inputChannel(down))return ''
+  const name=(up[0]==='b'?'B':'A')+up.slice(1)
+  if(up===down)return `升挡和降挡拨片都分配到 ${name} 的同一输入，按下时换挡请求会互相取消。请分开分配。`
+  if(!canReleaseTogether(profile,['shiftUp','shiftDown']))return `升挡和降挡拨片共用 ${name} 且无法同时松开。请改用独立输入或回中式轴的正、负半轴。`
+  return ''
+}
 export function mappingWarnings(profile,controller,splitPedals=false){
   const warnings=[],sources=new Map()
   for(const [field,title] of Object.entries(labels)){
@@ -3228,6 +3275,13 @@ export function mappingWarnings(profile,controller,splitPedals=false){
   }
   for(const [name,bindings] of sources){
     if(bindings.length<2)continue
+    if(bindings.some(item=>item.field==='shiftUp')&&bindings.some(item=>item.field==='shiftDown')){
+      const warning=paddleWarning(profile)
+      if(warning){
+        warnings.push(warning)
+        if(bindings.length===2)continue
+      }
+    }
     const modes=bindings.map(item=>item.mode).sort().join('')
     if(name[0]==='B'){
       const reversed=bindings.find(({field})=>{
@@ -3496,6 +3550,8 @@ export function poll(action,car,availableSteps=0){
   }
   const now=performance.now(),steeringRaw=rawInput(config.steer)
   syncMotorClock(now)
+  const runningMotor=activeMotor??(now<feedbackState.motorUntil?feedbackState.motor:null)
+  if(runningMotor&&!attachedMotor(pad,runningMotor))stopMotor()
   keys.beginControllerSample(now)
   const settling=settlingController(now)
   const recovering=recoveringInputs
@@ -3799,7 +3855,7 @@ export function padSettings(){
   else{
     let help='请逐项识别转向、油门和刹车，核对轴与按键编号后再校准行程。'
     if(!activeLayout.axes)help='此设备仅提供按键。请分配「按键左转」与「按键右转」，或使用键盘 A 和 D。'
-    else if(!activeLayout.buttons)help='此设备仅提供轴。若是独立踏板，请先分配并校准油门和刹车，再切回方向盘配对分体踏板。'
+    else if(!activeLayout.buttons)help='此设备仅提供轴。若是独立踏板，请先把「转向」设为「未分配」，再分配并校准油门和刹车，最后切回方向盘配对分体踏板。'
     else if(activeLayout.mapping==='standard')help='默认左摇杆转向，RT 加速，LT 刹车，A 手刹，Y 视角，X 复位，Start 开始或暂停。'
     layoutHint.textContent=`${layoutName(activeLayout)}。${help}设置按设备和布局单独保存。`
   }
@@ -4568,11 +4624,13 @@ export function padSettings(){
           code=null
           message='识别完成前输入信号已变化，请确认设备后重试。原分配和行程不变。'
         }
+        let steeringConflict=false
         if(code){
           const conflict=learnedAxisConflict(config,field,code,range)
           if(conflict){
             note.dataset.conflict='true'
-            message=conflict+'原分配和行程不变。请核对输入后手动分配。'
+            steeringConflict=pedalFields.includes(field)&&inputChannel(code)===inputChannel(config.steer)
+            message=steeringConflict?`A${code.slice(1)} 已用于转向。原分配和行程不变。若此接口仅用于踏板，请将「转向」改为「未分配」，再重新识别${label}。`:conflict+'原分配和行程不变。请核对输入后手动分配。'
             code=null
           }
         }
@@ -4589,6 +4647,12 @@ export function padSettings(){
           if(code[0]==='b'&&Object.values(menuButtons).includes(+code.slice(1)))message+='该按键原有的菜单快捷操作已停用。'
         }
         note.hidden=!message;note.textContent=message||''
+        if(steeringConflict){
+          const edit=document.createElement('button')
+          edit.type='button';edit.textContent='查看转向分配'
+          edit.onclick=()=>{if(currentPanel())get('mapsteer').focus()}
+          note.append(edit)
+        }
       }}
     }
     get('bindings').append(row,note,progress)
@@ -4794,11 +4858,12 @@ export function padSettings(){
   preview.disabled=!pad
   async function tryPulse(pulse,success){
     if(suspended||document.hidden){message.textContent='请将游戏窗口切回前台再试振。';return}
-    if(!activeDeviceReady()){message.textContent='手柄尚未就绪，请确认连接后再试振。';return}
-    if(!actuator()){message.textContent='浏览器或设备未提供可用的振动支持。';return}
+    const current=activeDeviceReady()&&matchingSnapshot(controllerSnapshot(),device,activeIndex,pad,activeLayout)
+    if(!current){message.textContent='手柄尚未就绪，请确认连接后再试振。';return}
+    if(!actuator(current)){message.textContent='浏览器或设备未提供可用的振动支持。';return}
     for(const button of testButtons)button.disabled=true
     message.textContent='正在等待设备响应。'
-    const status={owner:message},pending=vibrate(pulse,status),sequence=motorSequence
+    const status={owner:message,current},pending=vibrate(pulse,status),sequence=motorSequence
     const response=await pending
     if(!message.isConnected)return
     for(const button of testButtons)button.disabled=false
@@ -4860,10 +4925,10 @@ export function padSettings(){
 function usableMotor(motor){
   return supportsMotor(motor,'dual-rumble')||supportsMotor(motor,'trigger-rumble')||supportsMotor(motor,'pulse')
 }
-function actuator(){
-  const primary=pad?.vibrationActuator
+function actuator(controller=pad){
+  const primary=controller?.vibrationActuator
   if(usableMotor(primary))return primary
-  const secondary=pad?.hapticActuators
+  const secondary=controller?.hapticActuators
   if(secondary)return Array.prototype.find.call(secondary,usableMotor)
 }
 async function vibrate(pulse,status){
@@ -4927,8 +4992,8 @@ function tuneGrip(pulse,profile){
 }
 function feedbackDevicesReady(reported){
   if(!pad||disconnected||pedalSource?.disconnected&&pedalSource.pad)return false
-  if(pad.connected===false||pad.index!==activeIndex||pad.id!==activeId||!matchesLayout(activeLayout,pad)||
-    reported&&!matchingSnapshot(reported,device,activeIndex,pad,activeLayout)){
+  const current=reported?matchingSnapshot(reported,device,activeIndex,pad,activeLayout):pad
+  if(!current||pad.connected===false||pad.index!==activeIndex||pad.id!==activeId||!matchesLayout(activeLayout,pad)){
     disconnected=true
     stopMotor()
     return false
@@ -4939,7 +5004,11 @@ function feedbackDevicesReady(reported){
     stopMotor()
     return false
   }
-  return true
+  if(activeMotor&&!attachedMotor(current,activeMotor)){
+    stopMotor()
+    return false
+  }
+  return current
 }
 function syncMotorClock(now){
   const reversed=now<lastMotorClock
@@ -4952,9 +5021,20 @@ function syncMotorClock(now){
 function motorRequestCurrent(sequence,status){
   if(sequence===motorSequence&&status?.sim)syncMotorClock(performance.now())
   if(sequence!==motorSequence||suspended||document.hidden)return false
-  if(status?.sim&&!feedbackDevicesReady(controllerSnapshot()))return false
+  if(status?.sim){
+    const current=feedbackDevicesReady(controllerSnapshot())
+    if(!current)return false
+    status.current=current
+  }
   if(!activeDeviceReady(!!status?.sim))return false
-  if(status?.owner)return status.owner.isConnected&&get('dialog').open
+  if(status?.owner){
+    status.current=matchingSnapshot(controllerSnapshot(),device,activeIndex,pad,activeLayout)
+    if(!status.current||activeMotor&&!attachedMotor(status.current,activeMotor)){
+      stopMotor(false)
+      return false
+    }
+    return status.owner.isConnected&&get('dialog').open
+  }
   if(status?.sim)return status.sim.resetSerial===status.resetSerial&&!get('dialog').open
   return true
 }
@@ -4962,7 +5042,7 @@ async function sendPulse(pulse,sequence,status){
   const startedAt=performance.now()
   const {strong:strongMagnitude,weak:weakMagnitude,duration}=pulse
   const initial={duration,strongMagnitude:clamp(strongMagnitude),weakMagnitude:clamp(weakMagnitude),startDelay:0}
-  const motors=motorList(pad)
+  const motors=motorList(status?.current??pad)
   let triggers=triggerLevels(pulse,pedalSource?{}:config,activeLayout)
   const triggerPulse=triggers.leftTrigger||triggers.rightTrigger
   const types=pulse.triggerOnly?['trigger-rumble']:triggerPulse?['trigger-rumble','dual-rumble','pulse']:['dual-rumble','trigger-rumble','pulse']
@@ -4973,6 +5053,7 @@ async function sendPulse(pulse,sequence,status){
     const routes=motorRetries.get(motor),prior=routes?.get(type)
     if(status?.sim&&performance.now()<prior?.retryAt)continue
     if(retry&&!motorRequestCurrent(sequence,status))return false
+    if(retry&&status?.current&&!attachedMotor(status.current,motor))continue
     if(retry&&status?.sim&&pulse.superseded)return false
     if(retry&&status?.sim&&staleDriverCue(status.sim,pulse,performance.now())){
       status.expired=true

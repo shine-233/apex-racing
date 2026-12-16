@@ -37,6 +37,20 @@ const tyres={
   59:[[225,40,18,1531.62],[225,40,18,1549.4]]
 }
 
+const roadRims={
+  23:[20,21],24:[19,20],25:[20],26:[20,21],27:[20,21],28:[19,20],29:[20,21],30:[20,21],
+  31:[17],32:[20],33:[20,21],34:[20],35:[20,21],36:[20],37:[19],38:[17],39:[17],
+  44:[19,20],45:[22],47:[21],48:[21],49:[21],51:[21],56:[19],57:[18],60:[20,21],61:[20,21]
+}
+
+export function roadRimInches(carId,front){
+  const end=front?0:1
+  const pair=tyres[carId]
+  const diameter=(pair?.[end]??pair?.[0])?.[2]
+  const rims=roadRims[carId]
+  return diameter||rims?.[end]||rims?.[0]||null
+}
+
 export function fitWheels(profile){
   const pair=tyres[profile.id]
   if(!pair||profile.wheels)return

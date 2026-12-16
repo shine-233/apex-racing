@@ -208,15 +208,15 @@ export function checkJoints(body,car,damage){
   return {same,cross}
 }
 
-export function checkImpactAngles(body,car,damage){
+export function checkImpactAngles(body,car,damage,single=true,paired=false){
   const panels=body.children.filter(mesh=>mesh.isMesh).map(({geometry})=>{
     const positions=geometry.attributes.position.array
     return {positions,original:positions.slice()}
   })
   const edge=new Vector3(),before=new Vector3(),after=new Vector3()
   let minimum=1,triangles=0,impacts=0
-  function strike(face,total,right,forward,paintRise){
-    damage.dent({[face]:total,total,contact:{right,forward,paintRise}})
+  function strike(face,total,right,forward,paintRise,slideUp=0){
+    damage.dent({[face]:total,total,contact:{right,forward,paintRise,slideUp,slideForward:8,slideRight:8}})
     impacts++
     for(const [panel,{positions,original}] of panels.entries()){
       for(let index=0;index<original.length;index+=9){
@@ -234,9 +234,19 @@ export function checkImpactAngles(body,car,damage){
     }
     damage.restore()
   }
-  for(const end of [-1,1])for(const side of [-1,1])for(const total of [.18,.52,.9]){
-    strike(end>0?'front':'rear',total,side*car.width*.365,end*car.length*.5,side*end*.06)
-    strike(side>0?'right':'left',total,side*car.width*.5,end*car.base*.24,-side*end*.06)
+  for(const end of [-1,1])for(const side of [-1,1]){
+    const bumper=end>0?'front':'rear',door=side>0?'right':'left'
+    if(single)for(const total of [.18,.52,.9]){
+      strike(bumper,total,side*car.width*.365,end*car.length*.5,side*end*.06)
+      strike(door,total,side*car.width*.5,end*car.base*.24,-side*end*.06)
+    }
+    if(paired){
+      const across=side*car.width*.38,along=end*car.base*.38,height=side*end*.081
+      damage.dent({[bumper]:.48,total:.48,contact:{right:-across,forward:end*car.length*.5,paintRise:-height,slideUp:1.6,slideRight:8}})
+      strike(bumper,.96,across,end*car.length*.5,height,-1.6)
+      damage.dent({[door]:.72,total:.72,contact:{right:side*car.width*.5,forward:-along,paintRise:height,slideUp:-1.6,slideForward:8}})
+      strike(door,.99,side*car.width*.5,along,-height,1.6)
+    }
   }
   if(!triangles)throw Error(car.name+' no triangles moved')
   return {impacts,triangles,minimum}
@@ -351,7 +361,7 @@ export function checkDamageMaterials(rig,car,low,damage){
     const attributes=mesh.geometry?.attributes
     const rest=attributes?.panelRest
     if(attributes?.glassPane){
-      if(attributes.glassPane.count!==attributes.position.count||attributes.glassPane.array.BYTES_PER_ELEMENT!==1)throw Error(car.name+' incorrect glass partition buffer')
+      if(attributes.glassPane.count!==attributes.position.count||mesh.material===rig.body.userData.glazing&&attributes.glassPane.array.BYTES_PER_ELEMENT!==1)throw Error(car.name+' incorrect glass partition buffer')
       stats.restBytes+=attributes.glassPane.array.byteLength
     }
     if(!rest||rest===attributes.position)continue
@@ -619,7 +629,7 @@ export function checkLampSurface(body,car,low,damage,renderer){
   const initial={...state},frames=new Map()
   function frame(shader){
     const {uniforms}=shader
-    return JSON.stringify([uniforms.lampHits??uniforms.coverHits,uniforms.lampAcross??uniforms.coverAcross,uniforms.lampRise??uniforms.coverRise,uniforms.lampAngles??uniforms.coverAngles,uniforms.lampFrame??uniforms.coverFrame])
+    return JSON.stringify([uniforms.lampHits??uniforms.coverHits,uniforms.lampAcross??uniforms.coverAcross,uniforms.lampRise??uniforms.coverRise,uniforms.lampAngles??uniforms.coverAngles,uniforms.lampFrame??uniforms.coverFrame,uniforms.lampPanes??uniforms.coverPanes])
   }
   for(const repeat of [false,true]){
     if(repeat)Object.assign(state,{front:1,rear:1,left:.99,right:1,contact:{serial:2,right:-.71,forward:-car.length*.41,paintRise:-.025}})
@@ -648,9 +658,10 @@ export function checkLampSurface(body,car,low,damage,renderer){
       const rise=shader.uniforms.lampRise?.value??shader.uniforms.coverRise.value
       const angles=shader.uniforms.lampAngles?.value??shader.uniforms.coverAngles.value
       const bindings=(shader.uniforms.lampFrame??shader.uniforms.coverFrame).value
+      const panes=(shader.uniforms.lampPanes??shader.uniforms.coverPanes).value
       const water=shader.uniforms.lampMoisture?.value??shader.uniforms.coverMoisture?.value
       const power=shader.uniforms.coverPower?.value
-      if(repeat)repairs.push({hits,across,rise,angles,frames:bindings,water,power})
+      if(repeat)repairs.push({hits,across,rise,angles,frames:bindings,water,power,panes})
       if(!repeat)restFrames.set(material,bindings.map(binding=>binding.clone()))
       else if(bindings.some((binding,index)=>!binding.equals(restFrames.get(material)[index])))throw Error(car.name+' lamp fracture changed material coordinates')
       if(!repeat)phases.set(material,angles.clone())
@@ -671,8 +682,12 @@ export function checkLampSurface(body,car,low,damage,renderer){
           if(mesh.material!==material)continue
           const vertices=mesh.geometry.attributes.position.array
           const rest=mesh.geometry.attributes.panelRest?.array
+          const labels=mesh.geometry.attributes.glassPane?.array
+          if(!labels||labels.length!==vertices.length/3)throw Error(car.name+' missing lamp pane boundaries')
           if(!rest)throw Error(car.name+' missing lamp rest coordinates')
           for(let offset=0;offset<vertices.length;offset+=9){
+            if(labels[offset/3]!==panes.getComponent(slot))continue
+            if(labels[offset/3+1]!==labels[offset/3]||labels[offset/3+2]!==labels[offset/3])throw Error(car.name+' inconsistent lamp pane boundary')
             triangle.a.fromArray(vertices,offset);triangle.b.fromArray(vertices,offset+3);triangle.c.fromArray(vertices,offset+6)
             if(!triangle.getArea())continue
             triangle.closestPointToPoint(point,closest)
@@ -703,8 +718,9 @@ export function checkLampSurface(body,car,low,damage,renderer){
     result.replayed+=(shader.uniforms.lampHits??shader.uniforms.coverHits).value.filter(anchor=>anchor.w).length
   }
   damage.restore()
-  if(body.children.some(mesh=>mesh.geometry?.attributes.panelRest))throw Error(car.name+' retained lamp coordinates after repair')
-  for(const {hits,across,rise,angles,frames,water,power} of repairs){
+  if(body.children.some(mesh=>mesh.geometry?.attributes.panelRest||mesh.geometry?.attributes.glassPane))throw Error(car.name+' retained lamp coordinates after repair')
+  for(const {hits,across,rise,angles,frames,water,power,panes} of repairs){
+    if(panes.toArray().some(value=>value!==-1))throw Error(car.name+' retained a lamp pane after repair')
     if(hits.some(hit=>hit.lengthSq()))throw Error(car.name+' retained a lamp fracture anchor after repair')
     if(frames.some(frame=>!frame.equals(new Matrix3())))throw Error(car.name+' retained a lamp fracture frame after repair')
     if(across?.some(vector=>vector.distanceTo(new Vector3(1,0,0))>1e-7)||rise?.some(vector=>vector.distanceTo(new Vector3(0,1,0))>1e-7))throw Error(car.name+' retained a lamp fracture axis after repair')
@@ -928,6 +944,35 @@ function passiveSnapshots(car){
     strip.dispose();roof.dispose();material.dispose()
   }
   if(!displaced)throw Error('Passive correction was not exercised')
+}
+
+function cornerPaint(car){
+  const body=new Group(),material=new MeshPhysicalMaterial(),half=car.width*.5,nose=car.length*.5
+  const geometry=surface(body,material,[half,.31,0,half,.39,.04,half,.4,.31])
+  const damage=deformation(body,car)
+  for(const forward of [-nose,nose])for(const right of [-half,half])for(const direction of [-1,1]){
+    const end=forward<0?1:0,side=right<0?2:3
+    for(const wrap of [true,false]){
+      const contact={forward,right,paintColor:0x378ce1,speed:10,slideUp:.65,
+        slideForward:direction*Math.sign(forward)*9,slideRight:(wrap?-1:1)*direction*Math.sign(right)*8}
+      damage.dent({front:.4,rear:.4,left:.4,right:.4,total:.76,contact})
+      const shader={uniforms:{},vertexShader:'',fragmentShader:''}
+      material.onBeforeCompile(shader)
+      const {transferStreaks,transferPigments,transferAxes}=shader.uniforms
+      const streaks=transferStreaks.value
+      for(const [slot,streak] of streaks.entries()){
+        const required=slot===side||slot===end&&wrap
+        if(!!streak.w!==required)throw Error('Incorrect corner transfer at '+slot+' wrapping '+wrap)
+        if(!required)continue
+        const axis=transferAxes.value[slot],slide=slot===end?contact.slideRight:-contact.slideForward
+        if(transferPigments.value[slot].getHex()!==contact.paintColor||axis.x!==(slot===end?right:-forward)||Math.abs(axis.y-contact.slideUp/slide)>1e-8)throw Error('Wrong transferred corner pigment or slope')
+      }
+      if(wrap&&streaks[side].z!==streaks[end].z)throw Error('Corner transfer jumped in height')
+      damage.restore()
+      if(streaks.some(mark=>mark.w))throw Error('Repair did not remove transferred corner paint')
+    }
+  }
+  geometry.dispose();material.dispose()
 }
 
 function slidingPaint(car){
@@ -2105,6 +2150,96 @@ function barrierBoundary(car){
   geometry.dispose();material.dispose()
 }
 
+function tiltedPanels(car){
+  const belt=car.height*('PCGH'.includes(car.type)?.509:.574)
+  for(const lateral of [true,false])for(const sign of [-1,1]){
+    const body=new Group(),material=new MeshPhysicalMaterial(),points=[]
+    const edge=sign*(lateral?car.width:car.length)*.5,run=(lateral?car.base:car.width)*.19
+    const face=lateral?(sign<0?'left':'right'):(sign<0?'front':'rear')
+    for(const offset of [-run,run]){
+      const height=belt*.36
+      if(lateral)points.push(edge,height,offset,edge,height+.012,offset,edge,height,offset+.013)
+      else points.push(offset,height,edge,offset,height+.012,edge,offset+.013,height,edge)
+    }
+    const geometry=surface(body,material,points),position=geometry.attributes.position,damage=deformation(body,car)
+    const rest=position.array.slice(),component=lateral?0:2
+    function strike(direction){
+      const contact={right:lateral?edge:0,forward:lateral?0:-edge,slideForward:-8,slideRight:8,slideUp:direction*1.6}
+      damage.dent({[face]:.82,total:.82,contact})
+      const result=[0,9].map(index=>Math.abs(position.array[index+component]-rest[index+component]))
+      damage.restore()
+      if(rest.some((value,index)=>value!==position.array[index]))throw Error('Tilted impact survived repair on '+face)
+      return result
+    }
+    const positive=strike(1),neutral=strike(0),negative=strike(-1)
+    if(!(positive[0]>neutral[0]&&neutral[0]>negative[0]&&positive[1]<neutral[1]&&neutral[1]<negative[1]))throw Error('Dent failed to follow contact slope on '+face+' '+JSON.stringify({positive,neutral,negative}))
+    geometry.dispose();material.dispose()
+  }
+}
+
+function separatedDents(car){
+  const height=car.height*('PCGH'.includes(car.type)?.509:.574)*.54
+  for(const direction of [-1,1]){
+    const depth=direction*car.length*.5,reach=car.width*.38
+    const face=direction<0?'front':'rear'
+    const body=new Group(),material=new MeshPhysicalMaterial(),points=[]
+    for(const offset of [-reach,0,reach])points.push(offset,height,depth,offset+.01,height,depth,offset,height+.01,depth)
+    const geometry=surface(body,material,points),position=geometry.attributes.position,damage=deformation(body,car)
+    const rest=position.array.slice()
+    const strike=(right,total)=>damage.dent({[face]:total,total,contact:{forward:-depth,right}})
+    const compression=index=>Math.abs(position.getZ(index)-Math.fround(depth))
+    strike(0,.94)
+    const centered=compression(3)
+    damage.restore()
+    for(const side of [-1,1]){
+      const first=side<0?0:6,second=6-first
+      strike(side*reach,.47)
+      const initial=compression(first)
+      strike(-side*reach,.94)
+      const middle=compression(3)/centered
+      if(!(middle>.3&&middle<.55&&compression(first)>=initial&&compression(second)>0))throw Error('Separated '+face+' dents merged or receded at '+middle)
+      damage.restore()
+      if(rest.some((value,index)=>position.array[index]!==value))throw Error('Separated '+face+' dents survived repair')
+    }
+    geometry.dispose();material.dispose()
+  }
+}
+
+function retainedDents(car){
+  const height=car.height*('PCGH'.includes(car.type)?.509:.574)*.54
+  for(const lateral of [false,true])for(const sign of [-1,1]){
+    const face=lateral?(sign<0?'left':'right'):(sign<0?'front':'rear')
+    const edge=sign*(lateral?car.width:car.length)*.5,radius=(lateral?car.base:car.width)*.5
+    const body=new Group(),material=new MeshPhysicalMaterial(),points=[]
+    for(let index=-36;index<=36;index++){
+      const offset=radius*index/40
+      if(lateral)points.push(edge,height,offset,edge,height+.006,offset,edge,height,offset+.006)
+      else points.push(offset,height,edge,offset,height+.006,edge,offset+.006,height,edge)
+    }
+    const geometry=surface(body,material,points),position=geometry.attributes.position,damage=deformation(body,car)
+    const rest=position.array.slice(),component=lateral?0:2
+    const strike=(side,total)=>{
+      const offset=radius*.76*side
+      const contact=lateral?{right:edge,forward:-offset}:{right:offset,forward:-edge}
+      damage.dent({[face]:total,total,contact})
+      return Array.from({length:73},(_,index)=>sign*(rest[9*index+component]-position.array[9*index+component]))
+    }
+    for(const side of [-1,1]){
+      const first=lateral?.72:.24,second=lateral?.27:.10,total=first+second
+      const prior=strike(side,first),both=strike(-side,total)
+      if(Math.max(...prior)<.006)throw Error('No first impact on '+face)
+      if(both.some((depth,index)=>depth+1e-6<prior[index]))throw Error('Remote contact reversed a permanent dent on '+face)
+      damage.restore()
+      strike(-side,second)
+      const reverse=strike(side,total)
+      if(reverse.some((depth,index)=>Math.abs(depth-both[index])>1e-6))throw Error('Dent overlap depended on contact order on '+face)
+      damage.restore()
+      if(rest.some((value,index)=>position.array[index]!==value))throw Error('Permanent dent survived repair on '+face)
+    }
+    geometry.dispose();material.dispose()
+  }
+}
+
 function cornerSpread(car){
   for(const direction of [-1,1])for(const lateral of [false,true]){
     const body=new Group(),material=new MeshPhysicalMaterial(),points=[]
@@ -2182,6 +2317,7 @@ export function checkPanels(car){
   panelSnapshots(car)
   passiveSnapshots(car)
   slidingPaint(car)
+  cornerPaint(car)
   rubberPrints(car)
   timedTyreWash(car)
   timedTransfers(car)
@@ -2195,6 +2331,9 @@ export function checkPanels(car){
   lampSpray(car)
   groupedGlazing(car)
   stackedGlazing(car)
+  tiltedPanels(car)
+  separatedDents(car)
+  retainedDents(car)
   groupedContacts(car)
   fineContacts(car)
   paintCoordinates(car)

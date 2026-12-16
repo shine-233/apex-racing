@@ -528,6 +528,18 @@ function frontSeats(piece,track,wet){
   const boxRows=[]
   const balconyRows=[]
   const ridgeRows=new Map()
+  function terraceAudience(point,east,height,forward,width,side,row,rain,variation){
+    const key=3000+variation.index+3*(row%2)+(rain?6:0)
+    let audience=ridgeRows.get(key)
+    if(!audience){
+      audience=firstRow(key,track,rain)
+      audience.name='terrace-spectators'
+      Object.assign(audience.userData,{drawDistance:36,grounded:true})
+      ridgeRows.set(key,audience)
+    }
+    const tint=new T.Color(0xffffff).multiplyScalar(.44+variation.shade*.84)
+    piece(audience,material,point,east,height,forward+variation.shift,width/11.25,1,1,tint,-side*Math.PI/2)
+  }
   function ridgeAudience(point,east,height,forward,width,side,columns,index,row){
     const front=row<=2,close=row<6,variant=(row*7+index*3+Math.floor(row/3))%(front?3:5),key=columns*10+variant+(front?2000:close?1000:0)
     let audience=ridgeRows.get(key)
@@ -719,7 +731,7 @@ function frontSeats(piece,track,wet){
       if(entries.value===field.value.length)break
     }
   }
-  return {place,boxRow,guests,ridgeAudience,animate,material,distant,proxy,dispose,field,entries}
+  return {place,boxRow,guests,ridgeAudience,terraceAudience,animate,material,distant,proxy,dispose,field,entries}
 }
 
 function pitWallData(release){
@@ -1886,7 +1898,7 @@ function spareTyreFinish(wheel,proxy,release,wet){
   return finish
 }
 
-export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet,detail,singleBay}){
+export function paddock({block,box,piece,decal,crowdVariation,structure,glass,roofMetal,crowd,rainy,release,wall,bay,monza,track,wet,detail,singleBay}){
   const bleacher=detail&&(track.id==='US5'||track.id==='US9')?foldedBench(wet,release):null
   const aimCar={value:new T.Vector3()}
   let broadcast
@@ -4060,7 +4072,9 @@ export function paddock({block,box,piece,decal,structure,glass,roofMetal,crowd,r
       }
       if(landing)continue
       if(row===0)fans.place(point,east,height+0.062,bay-central-0.38,side,central/2,exposed)
-      else if(!raidillon||!detail)decal(point,east,height+0.784,central/2,bay-central-0.48,1.54,exposed?rainy:crowd,side,new T.Color().setScalar(0.87+row*0.014))
+      else if(detail&&(suzuka||silverstone)){
+        fans.terraceAudience(point,east,height+.068,central/2,bay-central-.48,side,row,exposed,crowdVariation())
+      }else if(!raidillon||!detail)decal(point,east,height+0.784,central/2,bay-central-0.48,1.54,exposed?rainy:crowd,side,new T.Color().setScalar(0.87+row*0.014))
     }
     if(aisle)for(const edge of [.143,1.57]){
       const lane=edge-beamSpan

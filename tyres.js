@@ -1,13 +1,13 @@
 import {clamp,wrap} from './catalog.js'
 import {electricDemand,hybridDemand,distributePower,accountPower,motorWheelPower} from './energy.js'
-import {transmission,variableDrive,boostFactor,frontDrive,drivenSlip,rearCoupling,drivenSpin,rollingGearScale} from './transmission.js'
+import {transmission,variableDrive,boostFactor,frontDrive,drivenSlip,rearCoupling,drivenSpin,rollingGearScale,clutchTorqueFactor} from './transmission.js'
 import {brakeSystem,brakeCapacity,brakeCooling,discDrying} from './brakes.js'
 import {aeroProfile,straightLineTrim,aeroLoads,dragArea} from './aero.js'
 import {shelter} from './weather-cover.js'
 import {glenPaint,lagunaGravel,pitShoulder,kerbProfile,railInset} from './surface.js'
 import {lagunaShoulder,lagunaStripe,lagunaGravelEdge,lipCoverage,lipBands,yellowLip} from './laguna.js'
 import {steeringTravel,steeringLock,rearSteerRatio,rearTangent} from './steering.js'
-import {rallyTreads} from './wheelFitment.js'
+import {rallyTreads,roadRimInches} from './wheelFitment.js'
 
 const gravity=9.81
 const degrees=Math.PI/180
@@ -24,7 +24,7 @@ export const dragPenalty=damage=>0.23*damage.front+0.12*damage.rear+0.08*damage.
 const axleLoads=[
   43.3,45.4,45.7,43.8,45.2,42.5,46.2,46.9,47.1,47.7,
   46.8,43.6,42.1,41.7,42.2,39.8,48.3,49.2,43.1,42.5,
-  52.4,43.5,51.2,42.4,44.7,42.1,44.3,44.9,41.0,43.2,
+  52.4,43.5,51.2,42.4,44.7,42.1,44.3,44.9,41.0,43,
   43.7,42.1,48.4,39.8,42,43,53.8,51.2,41.7,52,
   56.4,57.5,59.2,60.2,52.7,55.8,53.1,50.4,48.2,48.1,
   46.3,49.2,56.1,54.8,53.2,61.2,60.7,62.1,61.7,60.6,
@@ -83,7 +83,7 @@ const engines={
   44:[0.86,1.28,[[0,185],[1200,329],[1900,490],[2750,650],[5400,650],[6250,573],[6900,505],[7200,461]]],
   45:[0.77,1.17,[[0,208],[1100,465],[1900,752],[2300,850],[4500,850],[5250,823],[6000,737],[6500,671],[6800,614]]],
   46:[0.75,1.26,[[0,382],[1200,634],[2400,803],[3600,893.5],[4800,868],[5600,824],[6500,731.8],[6600,699]]],
-  52:[0.785,1.10,[[0,214],[1100,481],[1800,705],[2250,850],[4500,850],[5300,824],[6000,478000/(200*Math.PI)],[6500,685],[6800,627]]],
+  52:[0.785,1.10,[[0,214],[1100,481],[1800,705],[2250,850],[4500,850],[5300,824],[5700,797],[6000,478000/(200*Math.PI)],[6500,685],[6800,627]]],
   53:[0.808,1.25,[[0,228],[1100,481],[1800,705],[2300,850],[4500,850],[5300,835],[6000,772],[6500,702],[6800,641]]],
   54:[0.846,1.184,[[0,238],[1100,505],[1550,697],[1800,750],[5000,750],[5700,741],[6200,709],[6700,661],[7000,637.13],[7200,602]]],
   55:[0.747,1.327,[[0,105],[1200,196],[1800,275],[2600,420],[4000,420],[5400,395],[6500,357],[7000,324]]],
@@ -143,7 +143,7 @@ const coldPressuresKPa={
   55:[240,230],56:[39*psiToKPa,39*psiToKPa],57:[39*psiToKPa,32*psiToKPa],
   58:[33*psiToKPa,32*psiToKPa],59:[230,210]
 }
-const runFlatProfiles={35:[0.35,0.30],36:[0.40,0.35]}
+const runFlatCars=new Set([35,36])
 
 function tyreCharge(car,startPsi,front,optimum,ambient,atmosphereKPa){
   const gasTemp=ambient+0.48*(optimum-15-ambient)
@@ -158,7 +158,7 @@ function tyreCharge(car,startPsi,front,optimum,ambient,atmosphereKPa){
   const carcassPressureKPa=coldKPa?referenceCharge*(hotTemp+273.15)-seaLevelKPa:hotPressureKPa
   const sidewallPressureKPa=coldKPa?referenceCharge*(gasTemp+273.15)-seaLevelKPa:startPressureKPa
   return {gasTemp,charge,atmosphereKPa,startPressureKPa,hotPressureKPa,carcassPressureKPa,sidewallPressureKPa,
-    leakRate:0,lostCharge:0,pressureLoss:0,pressureDrag:runFlatProfiles[car.id]?0.052:0.065}
+    leakRate:0,lostCharge:0,pressureLoss:0,pressureDrag:runFlatCars.has(car.id)?0.052:0.065}
 }
 
 function contactPressure(wheel,pressure=wheel.pressureKPa){
@@ -179,6 +179,13 @@ export function footprint(wheel){
   const sagLimit=wheel.runFlatHeight?Math.min(0.075*wheel.radius,0.22*wheel.runFlatHeight):0.075*wheel.radius
   wheel.rollingRadius=wheel.radius-sagLimit*wheel.pressureLoss**2*clamp(wheel.load/wheel.staticLoad,0,1.2)
   wheel.loadedRadius=Math.sqrt(wheel.rollingRadius**2-0.25*wheel.contactLength**2)
+  if(wheel.sectionHeight){
+    wheel.loadedSectionHeight=Math.max(0,wheel.loadedRadius-wheel.rimRadius)
+    const reserve=wheel.sectionHeight*(0.38+0.4*wheel.pressureLoss)
+    wheel.rimClearance=Math.max(0.003,wheel.loadedSectionHeight-reserve)
+  }else{
+    wheel.rimClearance=Math.max(0.003,wheel.radius*(0.19-0.12*wheel.pressureLoss)-(wheel.radius-wheel.loadedRadius))
+  }
 }
 
 export function chassis(car,wet,trackId){
@@ -190,7 +197,8 @@ export function chassis(car,wet,trackId){
   const rivalEngine=!!car.cyl
   const frontShare=(axleLoads[platform]??50)*0.01
   const touring=platform===60
-  const cg=gt3?0.468:touring?0.464:car.id===34?0.445:car.height*(cgHeights[car.type]??0.367)
+  const cg=gt3?0.468:touring?0.464:car.id===34?0.445:car.id===29?
+    frontShare*car.wheels[0][2]+(1-frontShare)*car.wheels[1][2]:car.height*(cgHeights[car.type]??0.367)
   const trackFront=car.wheels?.[0][0]??car.width-(formula?0.32:0.324)
   const trackRear=car.wheels?.[1][0]??car.width-(formula?0.40:0.324)
   const optimum=wet?57:competition?83:gt3?78:touring?73:64
@@ -205,12 +213,15 @@ export function chassis(car,wet,trackId){
     const arm=car.base*(front?1-frontShare:-frontShare)
     const radius=car.wheels?.[front?0:1][2]??car.wheelRadius??(formula?0.36:car.type==='U'?0.404:car.type==='B'?0.312:0.35)
     const tyreWidth=car.wheels?.[front?0:1][1]??(formula?(front?0.32:0.4):0.262)
-    const runFlatHeight=tyreWidth*(runFlatProfiles[car.id]?.[front?0:1]??0)
+    const rimInches=roadRimInches(car.id,front)
+    const rimRadius=rimInches?rimInches*0.0127:null
+    const sectionHeight=rimRadius?radius-rimRadius:null
+    const runFlatHeight=runFlatCars.has(car.id)?tyreWidth*Math.round(sectionHeight/tyreWidth*20)/20:0
     const treadWidth=[1,2,4].includes(car.id)?(front?0.305:0.405):rallyTreads[car.id]??tyreWidth
     const workLife=(formula?6.9:competition?9.1:gt3?13.8:18.4)*1e6*treadWidth/0.262
     const staticCamber=Math.max(front?frontCamber:rearCamber,slicks?.[front?2:3]??-Infinity)*degrees
     const staticToe=car.id===46?-side*0.05*degrees:0
-    wheels.push({front,side,offset,arm,radius,tyreWidth,treadWidth,runFlatHeight,staticLoad:load,load,temperature:optimum-15,brakeTemp:80,brakeDust:0,rotorFilm:0,
+    wheels.push({front,side,offset,arm,radius,rimRadius,sectionHeight,tyreWidth,treadWidth,runFlatHeight,staticLoad:load,load,temperature:optimum-15,brakeTemp:80,brakeDust:0,rotorFilm:0,
       ...tyreCharge(car,slicks?.[front?0:1],front,optimum,roadTemperature,aero.atmosphereKPa),tcRelease:0,
       staticCamber,camber:staticCamber,camberGain:front?frontGain:rearGain,casterSin:front?Math.sin(caster*degrees):0,
       wetTyre:!!wet,innerTemp:optimum-15,outerTemp:optimum-15,innerWear:0,outerWear:0,shoulderBias:0,corner:wheels.length,suspensionDamage:0,toeDamage:0,
@@ -237,10 +248,9 @@ export function drivetrainLoss(sim){
   return damage.total*0.12+damage.front*(frontHeavy?0.22:0.08)+damage.rear*(frontHeavy?0.08:0.22)
 }
 
-function powerGear(sim,fraction){
+function powerGear(sim,shaft){
   const {gear,car,setup}=sim
   const {gears,torque}=setup
-  const shaft=fraction+drivenSpin(sim)*3.6/car.limit
   const current=gears[gear-1]
   let best=gear,force=torqueAt(torque,car.rpm*shaft/current)/current*1.035
   for(let lower=gear-1;lower>0;lower--){
@@ -278,6 +288,8 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   const driveLoss=drivetrainLoss(sim)
   const speed=Math.abs(sim.speed),gearScale=rollingGearScale(sim),roadFraction=speed*3.6/car.limit
   const fraction=roadFraction/gearScale
+  const shaftSpeed=setup.axleDiff&&!reverse&&sim.speed>=0?speed+drivenSpin(sim):speed
+  const shaftFraction=shaftSpeed*3.6/(car.limit*gearScale)
   sim.shift=Math.max(0,sim.shift-dt)
   sim.manualHold=reverse?0:Math.max(0,(sim.manualHold||0)-dt)
   if(!sim.shift&&!reverse){
@@ -290,7 +302,7 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
     const downshift=automatic?threshold*0.814:0.858
     const requested=previous+(paddle??0)
     if((paddle===1||paddle===-1)&&sim.speed>0&&requested>0&&requested<=gears.length&&setup.gearbox!=='cvt'){
-      const rpm=fraction/gears[requested-1]
+      const rpm=(paddle<0?shaftFraction:fraction)/gears[requested-1]
       if(rpm<0.988&&(paddle<0||rpm>0.19)){
         sim.gear=requested
         sim.manualHold=2.5
@@ -300,8 +312,10 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
       if(sim.manualHold){
         if(previous<gears.length&&fraction>=gears[previous-1]*0.995)sim.gear++
         else if(previous>1&&fraction<gears[previous-1]*0.149)sim.gear--
-      }else if(sim.gear<gears.length&&fraction>gears[sim.gear-1]*threshold&&(throttle>0.04||sim.rev>0.985))sim.gear++
-      else if(lst&&throttle>=0.9&&previous>1)sim.gear=powerGear(sim,fraction)
+      }else if(car.id===52&&previous===6&&throttle>0.9&&fraction*car.rpm>6000*gears[5]&&
+        torqueAt(torque,fraction*car.rpm/gears[6])/gears[6]>torqueAt(torque,fraction*car.rpm/gears[5])/gears[5])sim.gear++
+      else if(sim.gear<gears.length&&fraction>gears[sim.gear-1]*threshold&&(throttle>0.04||sim.rev>0.985))sim.gear++
+      else if(lst&&throttle>=0.9&&previous>1)sim.gear=powerGear(sim,shaftFraction)
       else if(sim.gear>1&&fraction<gears[sim.gear-2]*downshift){
         sim.gear--
         if(setup.gearbox==='auto8'&&throttle>0.88){
@@ -309,6 +323,7 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
         }
       }
     }
+    if(sim.gear<previous&&shaftFraction>=0.988*gears[sim.gear-1])sim.gear=previous
     if(sim.gear!==previous)sim.shift=setup.shiftTime
   }
   const topSpeed=setup.variator?variableDrive(sim,dt,throttle,reverse):gears[sim.gear-1]*car.limit*gearScale/3.6
@@ -316,13 +331,12 @@ export function powertrain(sim,dt,throttle,reverse,paddle){
   const idle=car.id===23?1200/car.rpm:0.114
   const floor=car.cyl?idle+(clutch?throttle*(torque?0.414:0.319):0):0
   const motorFraction=car.finalDrive?speed*car.finalDrive*30/(Math.PI*car.wheels[0][2]*car.rpm):0
-  const shaftSpeed=setup.axleDiff&&!reverse&&sim.speed>=0?speed+drivenSpin(sim):speed
   const backing=reverse||sim.reverseCoast&&sim.speed<0
   const electricReverse=backing&&sim.energy?.road?.electricReverse
   const redlineSpeed=backing&&!setup.variator?(setup.reverseRedline??14)*gearScale:topSpeed
   const desired=electricReverse?idle:car.finalDrive?clamp(motorFraction):clamp(Math.max(floor,shaftSpeed/redlineSpeed))
   sim.rev+=(desired-sim.rev)*(1-Math.exp(-dt*(sim.shift?28:42)))
-  const shift=sim.shift>0?setup.shiftTorque:1
+  const shift=clutchTorqueFactor(sim)
   const assist=car.id===54?launchAssist(sim,dt,throttle,reverse):0
   if(sim.energy){sim.energy.engineShare=0;sim.energy.engineLoad=0}
   if(sim.energy?.type==='EV')return electricDemand(sim,dt,throttle,reverse,driveLoss)
@@ -364,10 +378,10 @@ export function suspension(wheel,setup,dt,rise,cornerLoad){
   const steps=Math.max(1,Math.ceil(dt*240))
   const loss=wheel.pressureLoss
   const rate=(setup.formula?86:setup.competition?73:61)*Math.sqrt(1-0.56*loss)
-  const clearance=Math.max(0.003,wheel.radius*(0.19-0.12*loss)-(wheel.radius-(wheel.loadedRadius??wheel.rollingRadius)))
+  const impactTravel=wheel.sectionHeight?0.30*wheel.sectionHeight:0.085*wheel.radius
   let impulse=0
   for(let step=0;step<steps;step++){
-    const impact=loss?clamp((rise-wheel.bump-clearance)/(0.085*wheel.radius))*loss:0
+    const impact=loss?clamp((rise-wheel.bump-wheel.rimClearance)/impactTravel)*loss:0
     springStep(wheel,setup,dt/steps,rise,cornerLoad,rate,impact)
     impulse+=impact
   }
@@ -1649,11 +1663,11 @@ export function heat(sim,dt,wheel){
   wheel.innerTemp=wheel.temperature+bias;wheel.outerTemp=wheel.temperature-bias
   const rimHeat=Math.max(0,wheel.brakeTemp-wheel.temperature)*0.018
   const equilibrium=ambient+(wheel.temperature-ambient)*0.56+rimHeat
-  wheel.gasTemp+=(equilibrium-wheel.gasTemp)*(1-Math.exp(-dt/(sim.setup.competition?27:39)))
+  wheel.gasTemp+=(equilibrium-wheel.gasTemp)*-Math.expm1(-dt/(sim.setup.competition?27:39))
   if(wheel.leakRate){
     const excess=wheel.charge-wheel.atmosphereKPa/(wheel.gasTemp+273.15)
     const flex=1+0.4*clamp(speed/42)*clamp(wheel.load/wheel.staticLoad)
-    const escape=1-Math.exp(-wheel.leakRate*flex*dt)
+    const escape=-Math.expm1(-wheel.leakRate*flex*dt)
     wheel.lostCharge+=Math.max(0,0.84*excess-wheel.lostCharge)*escape
   }
   footprint(wheel)

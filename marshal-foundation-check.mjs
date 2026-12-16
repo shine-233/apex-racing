@@ -69,8 +69,103 @@ for(const id of sites.length?sites:['US5','US9','BE','IT','GB','JP']){
     assert.ok(worst<.001)
   }
   const lights=scene.getObjectByName('rescue-lights'),glow=scene.getObjectByName('rescue-light-glow')
+  const pool=scene.getObjectByName('rescue-light-pool'),shader={uniforms:{},vertexShader:'#include <common>\n#include <begin_vertex>'}
+  assert.equal(!!pool,wet&&quality>.8)
+  if(pool){
+    pool.material.onBeforeCompile(shader)
+    const {position}=pool.geometry.attributes
+    for(let index=0;index<position.count;index++){
+      assert.ok(Math.abs(position.getX(index))<1.57&&Math.abs(position.getZ(index))<3.235)
+      assert.ok(Math.abs(position.getY(index)-.026)<.0001)
+    }
+  }
   assert.equal(!!glow,wet&&quality>.8)
   if(glow)assert.equal(glow.instanceMatrix,lights.instanceMatrix)
+  const platforms=scene.children.filter(mesh=>mesh.name==='media-tower'||mesh.name==='media-platform')
+  const feet=scene.getObjectByName('media-footings'),people=scene.getObjectByName('media-photographers'),mounts=scene.getObjectByName('media-monopods')
+  assert.ok(platforms.length&&feet&&people&&mounts)
+  const pads=[]
+  for(let slot=0;slot<feet.count;slot++){
+    feet.getMatrixAt(slot,support)
+    const width=new Vector3().setFromMatrixColumn(support,0).length()
+    if(Math.abs(width-.228)<.00001||Math.abs(width-.52)<.00001)pads.push(support.clone())
+  }
+  let checkedFeet=0,views=0
+  for(const mesh of platforms)for(let slot=0;slot<mesh.count;slot++){
+    const tower=mesh.name==='media-tower'
+    mesh.getMatrixAt(slot,base)
+    for(const side of [-1,1])for(const end of [-1,1]){
+      point.set(side*(tower?1.32:.616),0,end*(tower?1.27:.6)).applyMatrix4(base)
+      const pad=pads.find(item=>Math.hypot(item.elements[12]-point.x,item.elements[14]-point.z)<.001)
+      assert.ok(pad,`${id} ${mesh.name} ${slot} ${side} ${end} missing pad`)
+      for(const across of [-.5,.5])for(const along of [-.5,.5]){
+        point.set(across,.5,along).applyMatrix4(pad)
+        cast.ray.origin.copy(point);cast.ray.origin.y+=.5
+        const hit=cast.intersectObjects(surface,false)[0]
+        assert.ok(hit&&hit.distance>.499&&hit.distance<.501+pad.elements[5],`${id} ${mesh.name} footing height ${hit?.distance}`)
+      }
+      checkedFeet++
+    }
+    const local=base.clone().invert()
+    point.setFromMatrixPosition(base)
+    let nearest=Infinity,index
+    path.points.forEach((road,station)=>{
+      const gap=point.distanceToSquared(road)
+      if(gap<nearest){nearest=gap;index=station}
+    })
+    for(const offset of [-12,0,12]){
+      const road=path.get(index+offset)
+      const sim={path,settings,car:cars[15],index:index+offset,progress:(index+offset)*path.step,x:road.x,y:road.y,z:road.z,road,yaw:road.yaw,side:0,speed:22,impact:0,clock:4+offset*.15}
+      scene.userData.update(sim)
+      assert.ok(people.visible&&mounts.visible&&people.count===mounts.count)
+      assert.ok(feet.visible&&feet.count>=16)
+      if(!offset){
+        function nearby(){
+          const blocks=[]
+          for(let part=0;part<feet.count;part++){
+            feet.getMatrixAt(part,support)
+            const [east,,south]=support.elements.slice(12)
+            if(Math.hypot(east-road.x,south-road.z)<180)blocks.push(...support.elements,...feet.instanceColor.array.slice(part*3,part*3+3))
+          }
+          assert.ok(blocks.length>=16*19)
+          return blocks
+        }
+        const before=nearby()
+        sim.x+=20000;sim.clock+=.1;scene.userData.update(sim)
+        assert.ok(!feet.visible&&feet.count===0)
+        sim.x=road.x;sim.clock+=.1;scene.userData.update(sim)
+        assert.ok(feet.visible&&feet.count>=16)
+        assert.deepEqual(nearby(),before)
+      }
+      let onDeck=0
+      for(let person=0;person<people.count;person++){
+        people.getMatrixAt(person,base);mounts.getMatrixAt(person,support)
+        const head=new Vector3(0,1.443,.417).applyMatrix4(base)
+        const tip=new Vector3(0,1,0).applyMatrix4(support)
+        assert.ok(head.distanceTo(tip)<.001)
+        const foot=point.setFromMatrixPosition(support).applyMatrix4(local)
+        if(Math.hypot(foot.x,foot.z)>2.5)continue
+        const expected=tower?(foot.x<0?[-.41,4.35,.987]:[.49,4.35,.557]):[0,.752,.417]
+        assert.ok(foot.distanceTo(new Vector3(...expected))<.001)
+        head.applyMatrix4(local)
+        if(tower)assert.ok(Math.abs(head.x)<1.24&&Math.abs(head.z)<1.2)
+        else assert.ok(Math.abs(head.x)<.61&&head.z>-.16)
+        onDeck++
+      }
+      assert.equal(onDeck,tower?2:1)
+      views++
+    }
+    const detailed=mesh.geometry,road=path.get(index)
+    const sim={path,settings,car:cars[15],index,progress:index*path.step,x:road.x+450,y:road.y,z:road.z,road,yaw:road.yaw,side:0,speed:22,impact:0,clock:8}
+    scene.userData.update(sim)
+    assert.notEqual(mesh.geometry,detailed)
+    mesh.geometry.computeBoundingBox()
+    assert.ok(mesh.geometry.boundingBox.min.y<-1.4)
+    sim.x=road.x;sim.clock+=.2;scene.userData.update(sim)
+    assert.equal(mesh.geometry,detailed)
+  }
+  assert.equal(checkedFeet,pads.length)
+  console.log({id,checkedFeet,views,cameraVertices:people.geometry.attributes.position.count})
   for(const van of vans)for(let slot=0;slot<van.count;slot++){
     van.getMatrixAt(slot,base)
     point.setFromMatrixPosition(base)
@@ -82,20 +177,28 @@ for(const id of sites.length?sites:['US5','US9','BE','IT','GB','JP']){
     const road=path.get(index),inverse=base.clone().invert()
     const sim={path,settings,car:cars[15],index,progress:index*path.step,x:road.x,y:road.y,z:road.z,road,yaw:road.yaw,side:0,speed:22,impact:0,clock:0}
     scene.userData.resetTrackSignal(sim);scene.userData.update(sim)
-    assert.ok(!lights.visible&&!glow?.visible)
+    assert.ok(!lights.visible&&!glow?.visible&&!pool?.visible)
     for(const side of [-1,1]){
       sim.impact=.68;sim.clock=side<0?.02:.14;scene.userData.update(sim)
       assert.equal(lights.count,3)
       assert.ok(lights.visible)
       if(glow)assert.ok(glow.visible&&glow.count===3)
+      if(pool){
+        assert.ok(pool.visible&&pool.count===1)
+        assert.equal(shader.uniforms.lampSide.value,side)
+        pool.getMatrixAt(0,support)
+        assert.ok(support.equals(base))
+      }
       for(const [serial,offset] of [[0,[side*.541,2.642,.882]],[1,[-side*.451,.99,2.766]],[2,[-side*.761,2.374,-2.774]]]){
         lights.getMatrixAt(serial,support)
         point.setFromMatrixPosition(support).applyMatrix4(inverse)
         assert.ok(point.distanceTo(new Vector3(...offset))<.0006)
       }
     }
-    sim.impact=0;sim.clock=1;sim.x+=600;scene.userData.update(sim)
-    assert.ok(!lights.visible&&!glow?.visible)
+    sim.impact=0;sim.clock=.5;sim.x+=175;scene.userData.update(sim)
+    assert.ok(lights.visible&&!pool?.visible)
+    sim.clock=1;sim.x+=425;scene.userData.update(sim)
+    assert.ok(!lights.visible&&!glow?.visible&&!pool?.visible)
     sim.clock=2;sim.x=road.x;scene.userData.update(sim)
     assert.ok(lights.visible)
     sim.clock=13;scene.userData.update(sim)

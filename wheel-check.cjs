@@ -835,6 +835,14 @@ async function checkHeat(){
 
 async function checkDistant(){
   const assert=require('node:assert/strict')
+  const {roadRimInches}=await import('./wheelFitment.js')
+  assert.equal(roadRimInches(-1,true),null)
+  assert.equal(roadRimInches(999,false),null)
+  const roadDiameters=[
+    [[20,21],[0,23,26,27,29,30,33,35,60,61]],[[19,20],[24,28,44]],
+    [[16,16],[58]],[[17,17],[31,38,39]],[[18,18],[57,59]],[[19,19],[37,46,55,56]],
+    [[20,20],[25,32,34,36]],[[21,21],[47,48,49,51,52]],[[22,22],[45,53]],[[23,23],[54]]
+  ]
   const {Group,MeshStandardMaterial,Raycaster,Vector3,ShaderLib}=await import('three')
   const {lowWheel}=await import('./rims.js')
   const {cars}=await import('./catalog.js')
@@ -853,6 +861,9 @@ async function checkDistant(){
       const [,width,radius]=car.wheels[front?0:1]
       lowWheel(pivot,axle,side,width,radius,front,car.id,{rubber})
       const fit=pivot.userData.brakeFit
+      const diameter=roadDiameters.find(([,ids])=>ids.includes(car.id))?.[0][front?0:1]??null
+      assert.equal(roadRimInches(car.id,front),diameter,car.name+' shared rim diameter')
+      if(diameter)assert.equal(fit.rim,diameter*0.0127,car.name+' distant rim radius')
       const brake=axle.children.find(mesh=>mesh.material.name==='wheel-brake')
       const center=axle.children.find(mesh=>mesh.material.name==='wheel-alloy')
       const casing=axle.children[0].material
@@ -1044,6 +1055,82 @@ async function checkDistant(){
           }
         }
       }
+      if([0,10,16,18,19,60,61].includes(car.id)){
+        const touring=car.id===60||car.id===61
+        const marks=touring?[[103,0,true],[153,0,false],[153,14,true],[153,-14,true],[209,23,true],[209,-23,true]]:
+          car.id===0?[[202,0,false],[202,21,true],[202,-19,true]]:
+          car.id===16?[[155,0,false],[155,26,true],[155,-26,true]]:
+          car.id===19?[[154,4,true],[154,23,false],[154,41,true],[154,-41,false]]:
+          [[154,0,true],[154,17,false],[154,-17,false]]
+        if(touring){
+          assert.equal(center.material.color.getHex(),car.id===60?0xbac0c4:0x444649)
+          caster.ray.origin.set(side*0.5,0.019,0)
+          const lock=caster.intersectObject(center)[0].face.a
+          assert(center.geometry.attributes.color.getX(lock)<0.1,car.name+' distant centre lock')
+        }
+        for(let group=0;group<fit.spokes;group++)for(const [reach,sweep,occupied] of marks){
+          const angle=group*2*Math.PI/fit.spokes+Math.atan2(sweep,reach),radius=Math.hypot(reach,sweep)/1000
+          caster.ray.origin.set(side*0.5,radius*Math.cos(angle),radius*Math.sin(angle))
+          assert.equal(caster.intersectObject(center).length>0,occupied,car.name+' distant wheel branch '+[group,reach,sweep])
+        }
+      }
+      if(car.id>=52&&car.id<=54){
+        const milled=car.id===53
+        const marks=car.id===52?[[183,0,true],[183,16,true],[183,21,false],[235,22,true]]:
+          milled?[[117,44,true],[167,52,true],[217,59,true],[251,50,true],[167,0,false],[260,0,false]]:
+          [[85,0,true],[130,0,false],[132,34,true],[173,50,true],[257,75,true]]
+        for(let arm=0;arm<5;arm++){
+          const axis=(arm+(milled?0.5:0))*2*Math.PI/5
+          for(const [reach,sweep,occupied] of marks)for(const flank of [-1,1]){
+            const angle=axis+flank*Math.atan2(sweep,reach),radius=Math.hypot(reach,sweep)/1000
+            caster.ray.origin.set(side*0.5,radius*Math.cos(angle),radius*Math.sin(angle))
+            assert.equal(caster.intersectObject(center).length>0,occupied,car.name+' distant SUV spoke '+[side,arm,reach,sweep])
+          }
+          if(milled){
+            const angle=axis+Math.PI/5+0.13
+            caster.ray.origin.set(side*0.5,0.26*Math.cos(angle),0.26*Math.sin(angle))
+            assert(caster.intersectObject(center).length,car.name+' distant rim pocket '+[side,arm])
+          }
+        }
+      }
+      if(car.id===49||car.id===50){
+        const tesla=car.id===49,colors=center.geometry.attributes.color
+        const marks=tesla?[[85,0,true],[99,0,false],[212,0,false],[222,0,true],[104,34,true],[160,63,true],[191,80,true]]:
+          [[140,0,true],[177,0,false],[112,21,true],[172,41,true],[198,54,true]]
+        for(let arm=0;arm<5;arm++)for(const [reach,sweep,occupied] of marks)for(const flank of [-1,1]){
+          const angle=arm*2*Math.PI/5+flank*Math.atan2(sweep,reach),radius=Math.hypot(reach,sweep)/1000
+          caster.ray.origin.set(side*0.5,radius*Math.cos(angle),radius*Math.sin(angle))
+          const hit=caster.intersectObject(center)[0]
+          assert.equal(Boolean(hit),occupied,car.name+' distant spoke window '+[side,arm,reach,sweep])
+          if(hit&&!tesla)assert.equal(colors.getX(hit.face.a)<0.3,sweep===0,car.name+' distant carbon insert')
+        }
+        if(tesla)for(const [height,bright] of [[-9,true],[9,false],[13,true]]){
+          caster.ray.origin.set(side*0.5,height/1000,0)
+          const vertex=caster.intersectObject(center)[0].face.a
+          assert.equal(colors.getX(vertex)>0.9,bright,car.name+' distant T mark')
+        }
+      }
+      if([47,48,51].includes(car.id)){
+        const marks=car.id===47?[[78,0,true],[150,0,false],[150,53,true],[206,71,true]]:
+          car.id===48?[[76,0,true],[129,0,false],[129,44,true],[174,69,true],[207,87,true]]:
+          [[103,22,true],[156,26,true],[228,32,true],[214,80,true],[220,59,false]]
+        for(let group=0;group<5;group++)for(const [reach,sweep,occupied] of marks)for(const flank of [-1,1]){
+          const angle=group*2*Math.PI/5+flank*Math.atan2(sweep,reach),radius=Math.hypot(reach,sweep)/1000
+          caster.ray.origin.set(side*0.5,radius*Math.cos(angle),radius*Math.sin(angle))
+          assert.equal(caster.intersectObject(center).length>0,occupied,car.name+' distant spoke '+[side,group,reach,sweep])
+        }
+        const colors=center.geometry.attributes.color
+        if(car.id===47){
+          caster.ray.origin.set(side*0.5,fit.rim-0.0075,0)
+          const vertex=caster.intersectObject(center)[0].face.a
+          assert(colors.getX(vertex)>0.9&&colors.getY(vertex)>0.7&&colors.getZ(vertex)<0.04,car.name+' distant yellow lip')
+        }
+        if(car.id===51)for(const [along,rise,red] of [[0,1,false],[5,5,true]]){
+          caster.ray.origin.set(side*0.5,rise/1000,-side*along/1000)
+          const vertex=caster.intersectObject(center)[0].face.a
+          assert(colors.getX(vertex)>0.9&&(red?colors.getY(vertex)<0.1:colors.getY(vertex)>0.9),car.name+' distant N mark')
+        }
+      }
       if(car.id===45||car.id===46){
         if(car.id===46)assert.equal(fit.rotor,front?0.2:0.185)
         const avant=car.id===45
@@ -1229,6 +1316,13 @@ function rimMeasurements({Vector3,Raycaster}){
       if(id===43&&index%5===0&&!sample(index*arc,0.102))throw Error(name+' missing central rally disc')
     }
     if(count!==arms)throw Error(name+' expected '+arms+' distinct spokes but measured '+count)
+    if(id===60||id===61)for(let group=0;group<10;group++){
+      const angle=group*Math.PI/5
+      if(!sample(angle,0.103)||sample(angle,0.153))throw Error(name+' incorrect touring fork opening')
+      for(const flank of [-1,1])for(const [reach,sweep] of [[153,14],[209,23]]){
+        if(!sample(angle+flank*Math.atan2(sweep,reach),Math.hypot(reach,sweep)/1000))throw Error(name+' missing touring spoke tip')
+      }
+    }
     if(id>=6&&id<=9){
       const scale=new Vector3().setFromMatrixScale(axle.matrixWorld).x
       const groups=id===7?8:id===9?5:10
@@ -2008,7 +2102,7 @@ async function check(){
      dust:[15,38,60],brakes:[4,15,36],pressure:[4,15,48],conditions:[1,36,61],details:[23,34,37,38,40,41,42,43,60]
    }[preview]??[1,4,8,12,14,17,33,34,47]
    const seatSpecs={
-     41:[8,8,18],42:[9,9,16],43:[9,9,17],
+     40:[8,8,18],41:[8,8,18],42:[9,9,16],43:[9,9,17],
      3:[11,16,13],5:[9,18,13],50:[13,13,19],
      6:[12.5,14,18],7:[12.5,14,18],8:[12.5,14,18],9:[13,13,18],12:[9.5,14,15],13:[8,12,15],14:[10.15,12.15,15],15:[12.5,13.5,18],17:[12.5,13,18],20:[13,13,18],
      23:[9.5,11.5,20,21],26:[9.5,12.5,20,21],29:[9.5,12.5,20,21],31:[9,11.5,17],33:[10,13,20,21],34:[8.5,10.5,20],35:[9.5,12,20,21],36:[10,10.5,20],37:[9,10,19],38:[7,9,17],39:[7,7,17],

@@ -36,7 +36,7 @@ try{
     originals.set(name,Object.getOwnPropertyDescriptor(globalThis,name))
     Object.defineProperty(globalThis,name,{value,configurable:true})
   }
-  const {poll,feedback,pairPedals,identifyBinding,keys}=await import('./controls.js')
+  const {poll,feedback,pairPedals,identifyBinding,searchByControl,keys}=await import('./controls.js')
   const frame=(elapsed=16)=>{now+=elapsed;return poll(action=>actions.push(action))}
   const drive={speed:20,wheels:[{load:100,staticLoad:100,abs:true}]}
   frame();frame(35)
@@ -149,6 +149,112 @@ try{
     assert.deepEqual(matches,['f0'])
   }
   console.log('Axis shortcut discovery keeps its original rest direction after invalid samples and gaps')
+  for(const field of ['brake','throttle'])for(const inverted of [false,true])for(const dead of [0.04,0.2]){
+    const [rest,full]=inverted?[0.9,0.35]:[0.05,0.75]
+    const profile={[field]:'b0',[field+'Range']:{rest,full},[field+'Dead']:dead,[field+'Expo']:2.5}
+    const button={value:full,pressed:full>=0.5}
+    const entry={key:'pedals',index:0,slot:1,pad:{buttons:[button],axes:[]}}
+    const search=searchByControl([entry],0,undefined,()=>profile)
+    const sample=(time,travel)=>{
+      button.value=Math.fround(rest+(full-rest)*(dead+travel*(1-dead)))
+      button.pressed=button.value>=0.5
+      return search([entry],time)
+    }
+    for(const time of [10,45])assert.equal(sample(time,0.029),undefined)
+    for(const time of [60,180,290,390])assert.equal(sample(time,0.6),undefined)
+    for(const time of [410,460])assert.equal(sample(time,0.03),undefined)
+    assert.equal(sample(470,0.029),undefined)
+    assert.equal(sample(504,0.029),undefined)
+    assert.equal(sample(505,0.029)?.candidate,entry,`${field} ${inverted} ${dead}`)
+  }
+  console.log('Eight calibrated trigger searches honor dead zones and the strict 3% linear release threshold')
+  for(const mode of ['p','n','f','r'])for(const dead of [0,0.2])for(const inverted of [false,true]){
+    const rest=inverted?0.84:0.15,full=inverted?0.2:0.82
+    const profile={brake:mode+'0',brakeRange:{rest,full},brakeDead:dead,brakeExpo:2.5}
+    const raw=travel=>{
+      const value=rest+(full-rest)*(dead+travel*(1-dead))
+      return Math.fround(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value)
+    }
+    const entry={key:'pedals',index:0,slot:1,pad:{buttons:[],axes:[raw(0.029)]}}
+    const hints=[]
+    const search=searchByControl([entry],0,text=>hints.push(text),()=>profile)
+    const sample=(time,travel)=>{entry.pad.axes[0]=raw(travel);return search([entry],time)}
+    for(const time of [10,80,140,220])assert.equal(sample(time,0.02),undefined)
+    assert.equal(hints.length,0)
+    for(const time of [250,325,390,435])assert.equal(sample(time,0.8),undefined)
+    assert.match(hints.at(-1),/A0/)
+    for(const time of [460,510])assert.equal(sample(time,0.03),undefined)
+    assert.equal(sample(520,0.029),undefined)
+    assert.equal(sample(554,0.029),undefined)
+    assert.equal(sample(555,0.029)?.candidate,entry,`${mode} ${dead} ${inverted}`)
+  }
+  for(const direction of [-1,1]){
+    const entry={key:'combined',index:0,slot:1,pad:{buttons:[],axes:[0]}}
+    const profile={throttle:'f0',brake:'r0',throttleRange:{rest:0.5,full:1},brakeRange:{rest:0.5,full:1},brakeDead:0.2}
+    const search=searchByControl([entry],0,null,()=>profile)
+    const sample=(time,value)=>{entry.pad.axes[0]=value;return search([entry],time)}
+    for(const time of [10,80,140,220])assert.equal(sample(time,direction),undefined)
+    for(const time of [230,280])assert.equal(sample(time,0.031),undefined)
+    assert.equal(sample(290,-0.2),undefined)
+    assert.equal(sample(325,-0.2)?.candidate,entry)
+  }
+  console.log('18 pedal axis searches share driving dead zones and wait for both halves of a combined pedal to release')
+  for(const mode of ['b','p','n','f','r'])for(const field of ['brake','throttle']){
+    const profile={[field]:mode+'0',[field+'Dead']:0.2}
+    const raw=value=>Math.fround(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value)
+    const input=[raw(0.2)]
+    const entry={key:'offset',index:0,slot:1,pad:{buttons:mode==='b'?input:[],axes:mode==='b'?[]:input}}
+    const hints=[]
+    const search=searchByControl([entry],0,text=>hints.push(text),()=>profile)
+    const sample=(time,value)=>{input[0]=raw(value);return search([entry],time)}
+    for(const time of [10,125,235,355])assert.equal(sample(time,0.19),undefined)
+    assert.equal(hints.length,0)
+    for(const time of [370,485,590,720])assert.equal(sample(time,0.83),undefined)
+    assert.match(hints.at(-1),mode==='b'?/B0/:/A0/)
+    assert.equal(sample(730,0.2),undefined)
+    assert.equal(sample(765,0.2)?.candidate,entry,`${field} ${mode}`)
+  }
+  console.log('Ten dead-zone-only configurations reject resting noise without a stored travel range')
+  for(const mode of ['p','n','f','r'])for(const mirrored of [false,true]){
+    const raw=value=>Math.fround(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value)
+    const entry={key:'hybrid',index:0,slot:1,pad:{buttons:[0],axes:[raw(0)]}}
+    const hints=[]
+    const search=searchByControl([entry],0,text=>hints.push(text),()=>({brake:'b0',brakeDead:0.2}))
+    const sample=(time,value)=>{
+      entry.pad.buttons[0]=mirrored?value:0
+      entry.pad.axes[0]=raw(value)
+      return search([entry],time)
+    }
+    for(const time of [10,80,140,220])assert.equal(sample(time,0.19),undefined)
+    assert.equal(hints.length,mirrored?0:1)
+    assert.equal(sample(235,0),undefined)
+    assert.equal(sample(270,0)?.candidate,mirrored?undefined:entry)
+    if(!mirrored)continue
+    for(const time of [300,415,520,625])assert.equal(sample(time,0.84),undefined)
+    assert.match(hints.at(-1),/B0/)
+    assert.equal(sample(635,0),undefined)
+    assert.equal(sample(670,0)?.candidate,entry)
+  }
+  console.log('Eight hybrid searches distinguish mirrored trigger noise from independent controller axes')
+  for(const mode of ['p','n','f','r'])for(const initial of [1,NaN])for(const interruption of ['held','gap','rollback']){
+    const raw=value=>Math.fround(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value)
+    const entry={key:'pedals',index:0,slot:1,pad:{buttons:[],axes:[raw(initial)]}}
+    const hints=[]
+    const search=searchByControl([entry],0,text=>hints.push(text),()=>({brake:mode+'0',brakeRange:{rest:0,full:1}}))
+    const sample=(time,value)=>{entry.pad.axes[0]=raw(value);return search([entry],time)}
+    sample(10,0);sample(44,0)
+    if(interruption==='gap')sample(295,0)
+    if(interruption==='rollback')sample(40,0)
+    const restart=interruption==='gap'?300:45
+    for(const offset of [0,70,150,220])assert.equal(sample(restart+offset,1),undefined)
+    assert.equal(hints.length,0,`${mode} ${initial} ${interruption}`)
+    sample(600,0);sample(635,0)
+    for(const time of [650,720,810,875])assert.equal(sample(time,1),undefined)
+    assert.match(hints.at(-1),/A0/)
+    assert.equal(sample(900,0),undefined)
+    assert.equal(sample(935,0)?.candidate,entry)
+  }
+  console.log('24 initial pedal holds and invalid axis samples require 35 ms at rest before device selection')
   for(const mode of ['p','n','f','r'])for(const precision of [Number,Math.fround]){
     const matches=[]
     const raw=value=>precision(mode==='n'?-value:mode==='f'?2*value-1:mode==='r'?1-2*value:value)
@@ -578,6 +684,64 @@ try{
     assert.deepEqual(sent,[45,'stop'],label)
   }
   console.log('42 primary and split-pedal interruptions stop active motors on device events and suppress retries before the next poll')
+  for(const split of [false,true])for(const change of ['active','backup','order'])for(const result of ['complete','not-supported']){
+    const label=`${split} ${change} ${result}`
+    const primary=controller(0,'primary'),pedals=controller(1,'pedals')
+    pads.splice(0,pads.length,primary,pedals)
+    freshPage()
+    const session=await import(`./controls.js?motorMove=${split}-${change}-${result}`)
+    const actions=[],sent=[]
+    let finish
+    const active={effects:['dual-rumble'],playEffect(){sent.push('active');return new Promise(resolve=>{finish=resolve})},async reset(){sent.push('stop')}}
+    const backup={async pulse(){sent.push('backup');return true}}
+    const incoming={async pulse(){sent.push('incoming');return true}}
+    primary.vibrationActuator=active;primary.hapticActuators=[backup]
+    const read=()=>session.poll(action=>actions.push(action),undefined,1)
+    read()
+    if(split)assert(session.pairPedals(1))
+    read()
+    const source=split?pedals:primary
+    source.buttons[6].value=0.8
+    assert.equal(read().brake,0.8,label)
+    const sim={started:true,clock:1,speed:23,brake:0.8,wheels:[{front:true,abs:true,hubSpeed:23}]}
+    session.feedback(sim)
+    pads[0]={...primary,vibrationActuator:change==='active'?incoming:change==='order'?backup:active,
+      hapticActuators:change==='active'?[backup]:change==='order'?[active]:[incoming]}
+    now+=8;finish(result);await tick()
+    const expected=change==='active'?['active','stop']:change==='order'&&result==='not-supported'?['active','backup']:['active']
+    assert.deepEqual(sent,expected,label)
+    assert.equal(read().brake,0.8,label)
+    assert.deepEqual(actions,[],label)
+    if(change==='active'){
+      sim.clock+=0.02;now+=20;read();session.feedback(sim);await tick()
+      assert.deepEqual(sent,[...expected,'incoming'],label)
+    }
+  }
+  console.log('12 motor-only changes preserve pedal control and skip detached actuator routes during retries')
+  for(const type of ['pulse','dual-rumble','trigger-rumble'])for(const acknowledged of [false,true]){
+    const primary=controller(0,'primary')
+    pads.splice(0,pads.length,primary)
+    freshPage()
+    const session=await import(`./controls.js?motorPort=${type}-${acknowledged}`)
+    const sent=[]
+    let finish
+    const command=()=>{
+      sent.push(type)
+      return acknowledged?Promise.resolve(type==='pulse'?true:'complete'):new Promise(resolve=>{finish=resolve})
+    }
+    primary.vibrationActuator={effects:[type],[type==='pulse'?'pulse':'playEffect']:command,async reset(){sent.push('stop')}}
+    const read=()=>session.poll(()=>{},undefined,1)
+    read();primary.buttons[6].value=0.82;read()
+    const sim={started:true,clock:1,speed:23,brake:0.82,wheels:[{front:true,abs:true,hubSpeed:23}]}
+    session.feedback(sim);await tick()
+    now+=10;primary.vibrationActuator={async pulse(){sent.push('new');return true}}
+    assert.equal(read().brake,0.82)
+    assert.deepEqual(sent,[type,'stop'])
+    now+=10;sim.clock+=0.02;read();session.feedback(sim);await tick()
+    finish?.('not-supported');await tick()
+    assert.deepEqual(sent,[type,'stop','new'])
+  }
+  console.log('Six hot-swapped motor routes resume without waiting for stale acknowledgements')
   for(const split of [false,true])for(const mode of ['missing','moved','layout']){
     const label=`timeout ${split} ${mode}`
     const main=controller(0,'wheel'),pedals=controller(1,'pedals')
@@ -676,6 +840,34 @@ try{
     }
   }
   console.log('15 same-name device swaps, enumeration changes and pedal routing changes preserve only current motor requests')
+  for(const split of [false,true])for(const response of ['early','complete','not-supported'])for(const braking of [false,true]){
+    const label=`repeat pairing ${split} ${response} ${braking}`
+    const primary=controller(0,'main'),pedals=controller(1,'pedals')
+    pads.splice(0,pads.length,primary,pedals)
+    freshPage()
+    const session=await import(`./controls.js?repeatPair=${split}-${response}-${braking}`)
+    const sent=[]
+    let finish
+    primary.vibrationActuator={effects:['dual-rumble'],playEffect(type,{duration}){
+      sent.push(duration)
+      return response==='early'?Promise.resolve('complete'):new Promise(resolve=>{finish=resolve})
+    },async reset(){sent.push('stop')},async pulse(){sent.push('fallback');return true}}
+    const read=()=>session.poll(()=>{},undefined,1)
+    const field=braking?'brake':'throttle',index=split?1:-1
+    const pedal=(split?pedals:primary).buttons[braking?6:7]
+    read();assert(session.pairPedals(index));read()
+    pedal.value=0.8
+    assert.equal(read()[field],0.8,label)
+    session.feedback({started:true,clock:1,speed:23,[field]:0.8,wheels:[{front:true,abs:braking,tc:!braking,hubSpeed:23}]})
+    await tick()
+    assert.equal(sent.length,1,label)
+    now+=4;assert(session.pairPedals(index));finish?.(response);await tick()
+    assert.deepEqual(sent,[sent[0],'stop'],label)
+    assert.equal(read()[field],0,label)
+    pedal.value=0;read();pedal.value=0.64
+    assert.equal(read()[field],0.64,label)
+  }
+  console.log('12 repeated pedal selections stop acknowledged and pending ABS or traction pulses and rearm on release')
   for(const paired of [false,true])for(const source of ['empty','error','wrongId','order'])for(const sign of [-1,1]){
     const label=`${paired} ${source} ${sign}`
     const main=controller(0,'wheel'),split=controller(1,'pedals')

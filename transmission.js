@@ -27,7 +27,7 @@ const mechanicalRatios={
   5:{forward:[3.47,2.28,1.71,1.34,1.05],finalDrive:3.92,radius:0.326},
   29:{forward:[3.91,2.29,1.58,1.19,0.97,0.83,0.67],reverse:3.55,finalDrive:3.09,radius:0.354},
   31:{forward:[3.23,2.19,1.71,1.39,1.16,0.93],finalDrive:2.37,radius:0.350},
-  33:{...touringPDK,finalDrive:4.54,radius:0.353},
+  33:{...touringPDK,finalDrive:4.30,radius:0.353},
   34:{forward:[3.077,2.185,1.626,1.286,1.028,0.839,0.693],finalDrive:5.143,radius:0.345},
   36:{forward:[4.056,2.301,1.595,1.248,1.001,0.796],reverse:3.383,finalDrive:3.700,radius:0.351},
   37:{forward:[5.250,3.360,2.172,1.720,1.316,1,0.822,0.640],reverse:3.712,finalDrive:3.154,radius:0.328},
@@ -39,7 +39,7 @@ const mechanicalRatios={
   44:{forward:[5,3.20,2.14,1.72,1.31,1,0.82,0.64],reverse:3.48,finalDrive:3.15,radius:0.331},
   45:{forward:quattroRatios,reverse:3.32,finalDrive:3.20,radius:0.354},
   46:{forward:[2.29,1.61,1.21,1,0.82,0.54],reverse:3.11,finalDrive:3.73,radius:0.324},
-  52:{forward:quattroRatios,reverse:3.32,finalDrive:3.56,radius:0.382},
+  52:{forward:quattroRatios,reverse:3.32,finalDrive:3.20,radius:0.382},
   53:{forward:[4.71,3.14,2.11,1.67,1.29,1,0.84,0.67],reverse:3.32,finalDrive:2.95,radius:0.38},
   54:{forward:[5.50,3.52,2.20,1.72,1.32,1,0.82,0.64],reverse:3.99,finalDrive:3.73,radius:0.389},
   55:{forward:[3.625,2.115,1.529,1.125,0.911,0.734],reverse:3.757,finalDrive:3.842,radius:0.313},
@@ -67,7 +67,7 @@ const profiles={
   civicFL5:[0.238,0.018],
   f1road:[0.192,0.018],
   double6:[0.105,0.586],
-  chiron:[0.113,0.456,[0.238,0.352,0.478,0.644,0.772,0.917,1.074]],
+  chiron:[0.113,0.456,[0.238,0.352,0.478,0.644,0.772,403/(440*0.984),1.074]],
   nsxr:[0.187,0.016],
   mx5:[0.247,0.014],
   auto8:[0.159,0.41,[0.211,0.32,0.471,0.596,0.766,0.912,1.07,1.236]],
@@ -180,6 +180,19 @@ export function rearCoupling(setup,hand){
   return 1-travel*travel*(3-2*travel)
 }
 
+const dualClutch=new Set(['double6','pdk','touringPDK','street','chiron'])
+
+export function clutchTorqueFactor(sim){
+  const {setup,shift}=sim
+  if(!(shift>0))return 1
+  const baseline=clamp(setup.shiftTorque)
+  if(!(setup.shiftTime>0)||!dualClutch.has(setup.gearbox))return baseline
+  const remaining=clamp(shift/setup.shiftTime)
+  const ramp=clamp(4*Math.min(remaining,1-remaining))
+  const handover=ramp*ramp*(3-2*ramp)
+  return clamp(1-(1-baseline)*handover*4/3)
+}
+
 export function drivenSpin(sim){
   const front=frontDrive(sim),rear=(1-front)*rearCoupling(sim.setup,sim.handTravel)
   const rolling=sim.car.cyl&&!sim.energy
@@ -205,6 +218,22 @@ function axleSlip(left,right){
   return (leftSlip+rightSlip)/2
 }
 
+function axleSupport(left,right){
+  const usable=(tractionContact(left)?left.capacity:0)+(tractionContact(right)?right.capacity:0)
+  return usable/(left.staticLoad+right.staticLoad||1)
+}
+
+function tractionBias(wheels,demand,minimum,maximum){
+  const front=axleSupport(wheels[0],wheels[1])
+  const rear=axleSupport(wheels[2],wheels[3])
+  const stronger=Math.max(front,rear)
+  const base=clamp(demand,minimum,maximum)
+  if(!stronger||3*Math.min(front,rear)>=stronger)return base
+  const transfer=1-3*Math.min(front,rear)/stronger
+  const limit=front>rear?maximum:minimum
+  return base+(limit-base)*transfer*transfer*(3-2*transfer)
+}
+
 export function frontDrive(sim,setup=sim.setup){
   if(setup.rallyDiff?.center){
     const {nominal,center,active}=setup.rallyDiff
@@ -220,14 +249,14 @@ export function frontDrive(sim,setup=sim.setup){
     const wheels=sim.wheels
     const front=Math.abs(axleSlip(wheels[0],wheels[1]))
     const rear=Math.abs(axleSlip(wheels[2],wheels[3]))
-    return clamp(setup.drivenFront+1.5*(rear-front),sim.car.id===52?0.13:0.15,0.70)
+    return tractionBias(wheels,setup.drivenFront+1.5*(rear-front),sim.car.id===52?0.13:0.15,0.70)
   }
   if(sim.car.id===36){
     const launch=clamp(1-Math.abs(sim.speed)/33)
     const load=clamp((sim.longTransfer??sim.acceleration??0)/9.81)
     const backing=sim.reversing||sim.reverseCoast&&sim.speed<0
     const slip=clamp(axleSlip(sim.wheels[2],sim.wheels[3])*(backing?-10:10))
-    return clamp(0.082+0.326*launch+0.184*slip-0.045*load,0.055,0.5)
+    return tractionBias(sim.wheels,0.082+0.326*launch+0.184*slip-0.045*load,0.055,0.5)
   }
   return setup.prototypeAxle?prototypeFrontDrive(sim.speed,sim.car.id):setup.drivenFront
 }

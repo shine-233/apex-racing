@@ -2494,6 +2494,22 @@ async function diagnostics(){
     assert.deepEqual(responses['dual-rumble'],{complete:2,rejected:1,timeout:1,preempted:1,recovered:0})
     assert.deepEqual(responses.pulse,{complete:2,rejected:0,timeout:0,preempted:0,recovered:1})
     await page.click('#sensorPanel summary')
+    for(const response of ['complete','not-supported']){
+      await page.evaluate(result=>{
+        window.detachedMotor=[]
+        let finish
+        window.testPad.vibrationActuator={
+          playEffect(){window.detachedMotor.push('started');return new Promise(resolve=>{finish=resolve})},
+          async reset(){window.detachedMotor.push('stopped')}
+        }
+        document.querySelector('#vibrate').click()
+        window.testPad.vibrationActuator={async playEffect(){window.detachedMotor.push('unexpected');return 'complete'}}
+        finish(result)
+      },response)
+      await expectMotorResult('#vibrate','试振已停止。')
+      assert.deepEqual(await page.evaluate(()=>window.detachedMotor),['started','stopped'])
+      assert.equal(await page.evaluate(()=>window.pulses.length),4)
+    }
     await page.evaluate(()=>{window.testPad.vibrationActuator=null})
     const directional=[
       ['路肩',35,73],['草地',57,87],['植草砖',24,40],['砂石',28,48],['缓冲区',36,60],

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {cars} from './catalog.js'
 import {Drive} from './drive.js'
 import {powerStorage} from './energy.js'
-import {bodyMotion,chassis,contactPatch,cornerDamage,footprint,heat,powertrain,rollingResistance,steerWheels,suspension,tyreCondition,tyreWork,wetGrip} from './tyres.js'
+import {bodyMotion,chassis,contactPatch,cornerDamage,footprint,heat,powertrain,rollingResistance,steerWheels,suspension,tyreCondition,tyreWork,wetGrip,wheelRotation} from './tyres.js'
 
 const near=(actual,expected,tolerance=1e-10)=>assert(Math.abs(actual-expected)<=tolerance,`${actual} vs ${expected}`)
 const settingsFor=wet=>({wet,wear:true})
@@ -103,7 +103,8 @@ for(const [index,frontShare,pressures,widths] of axleTargets){
         const rim=(index===24?19:20)+axle
         near(original.radius,rim*0.0127+width*(original.front?0.35:0.30))
         assert(cold>=200&&cold<=240)
-        assert(original.staticCamber>=-3*Math.PI/180&&original.staticCamber<=-1.5*Math.PI/180)
+        const camber=original.staticCamber*180/Math.PI
+        assert(camber>=-3-1e-10&&camber<=-1.5+1e-10)
       }
       if(index===34)near(original.radius,20*0.0127+width*0.35,0.0005)
       if(index===44)near(original.radius,original.front?19*0.0127+width*0.35:20*0.0127+width*0.30)
@@ -198,6 +199,97 @@ console.log(`${toeSamples} Blackwing static toe, Ackermann and damage combinatio
 
 const straightPoints=Array.from({length:120},(_,station)=>({x:0,y:0,z:-station*3,rx:1,rz:0,yaw:0,bank:0,grade:0,curve:0}))
 const straight={track:{width:7,length:360},step:3,count:120,points:straightPoints,get:station=>straightPoints[(station%120+120)%120]}
+let spyderSamples=0
+for(const wet of [false,true])for(const frequency of [60,120,240]){
+  const car=cars[29],driver=new Drive(straight,car,{wet,damage:false})
+  const hubHeight=0.43*(20*0.0127+0.265*0.35)+0.57*(21*0.0127+0.325*0.30)
+  near(driver.setup.frontShare,0.43)
+  near(driver.setup.cg,hubHeight)
+  for(const wheel of driver.wheels)near(wheel.staticLoad,1674*9.81*(wheel.front?0.43:0.57)/2)
+  for(const longitudinal of [-8,0,8])for(const lateral of [-7,0,7]){
+    driver.longTransfer=longitudinal
+    driver.sideTransfer=lateral
+    contactPatch(driver,1/frequency,straightPoints[0],0,0)
+    const [frontLeft,frontRight,rearLeft,rearRight]=driver.wheels.map(wheel=>wheel.cornerLoad)
+    const change=1674*longitudinal*hubHeight/2.73
+    near(frontLeft+frontRight,1674*9.81*0.43-change,1e-8)
+    near(rearLeft+rearRight,1674*9.81*0.57+change,1e-8)
+    const rollMoment=((frontLeft-frontRight)*1.664+(rearLeft-rearRight)*1.612)/2
+    near(rollMoment,1674*lateral*hubHeight,1e-8)
+    spyderSamples++
+  }
+}
+console.log(`${spyderSamples} 918 Spyder axle loads and longitudinal and lateral moments passed.`)
+
+let resetPressureSamples=0
+for(const index of [35,36,46,58])for(const wet of [false,true])for(const corner of [0,1,2,3]){
+  const driver=new Drive(straight,cars[index],{wet,damage:true})
+  const wheel=driver.wheels[corner]
+  const healthy={...wheel}
+  driver.damage.corners=[0,0,0,0]
+  driver.damage.corners[corner]=1
+  driver.reset(true)
+  near(wheel.leakRate,0.045)
+  near(wheel.pressureLoss,0)
+  const retained=0.64*wheel.pressureKPa/(wheel.gasTemp+273.15)
+  wheel.lostCharge=retained
+  for(const enabled of [true,false,true]){
+    driver.settings.damage=enabled
+    wheel.load=0
+    footprint(wheel)
+    wheel.rimStrike=1
+    wheel.rimStrikePeak=1
+    driver.reset(true)
+    near(wheel.leakRate,enabled?0.045:0)
+    near(wheel.lostCharge,retained)
+    near(wheel.pressureLoss,enabled?0.64:0)
+    near(wheel.pressureKPa,healthy.pressureKPa*(enabled?0.36:1))
+    near(wheel.load,wheel.staticLoad)
+    near(wheel.rimStrike,0)
+    near(wheel.rimStrikePeak,0)
+    near(wheel.steer,healthy.staticToe+(enabled?wheel.side*0.008*(wheel.front?1:-0.24):0))
+    if(enabled){
+      assert(wheel.contactArea>healthy.contactArea)
+      assert(wheel.rollingRadius<healthy.rollingRadius)
+    }else{
+      near(wheel.contactArea,healthy.contactArea)
+      near(wheel.rollingRadius,healthy.rollingRadius)
+    }
+    for(const other of driver.wheels)if(other.corner!==corner){
+      near(other.leakRate,0)
+      near(other.lostCharge,0)
+      near(other.steer,other.staticToe)
+    }
+    resetPressureSamples++
+  }
+}
+console.log(`${resetPressureSamples} immediate pressure, rim and steering resets before the next frame passed.`)
+
+let leakSamples=0
+for(const index of [1,36,58])for(const wet of [false,true]){
+  const car=cars[index],setup=chassis(car,wet,wet?'MX':'A01'),ambient=setup.roadTemperature
+  const sim={car,setup,settings:settingsFor(wet)}
+  for(const damage of [0.43,0.43+1e-13,0.715,1])for(const frequency of [60,120,240]){
+    for(const [speed,load,flex] of [[0,1,1],[42,0,1],[21,0.5,1.1],[42,1,1.4],[63,1.5,1.4]]){
+      const wheel={...setup.wheels[0],temperature:ambient,innerTemp:ambient,outerTemp:ambient,gasTemp:ambient,
+        brakeTemp:ambient,rollingSpeed:speed,rimSpeed:speed,tyreHeat:0,brakeHeat:0}
+      wheel.load*=load
+      cornerDamage(wheel,{front:0,rear:0,left:0,right:0,corners:[damage,0,0,0]})
+      footprint(wheel)
+      const pressure=wheel.pressureKPa
+      const level=(damage-0.43)/0.57,rate=level*(0.009+0.036*level)
+      for(let frame=0;frame<frequency;frame++)heat(sim,1/frequency,wheel)
+      const loss=-0.84*Math.expm1(-rate*flex)
+      near(wheel.pressureLoss,loss,Math.max(1e-30,loss*1e-11))
+      near(wheel.pressureKPa,pressure*(1-loss))
+      near(wheel.temperature,ambient)
+      near(wheel.gasTemp,ambient)
+      leakSamples++
+    }
+  }
+}
+console.log(`${leakSamples} isothermal leaks at the damage threshold and under varying wheel loads passed.`)
+
 let cancellationSamples=0
 for(const wet of [false,true])for(const frequency of [60,120,240])for(const corner of [0,1]){
   const driver=new Drive(straight,cars[46],{race:true,wet,damage:true})
@@ -274,15 +366,104 @@ for(const wet of [false,true])for(const frequency of [60,120,240])for(const spee
 console.log(`${toeFeedbackSamples} Blackwing straight-line and mirrored toe feedback cases passed.`)
 
 const reverseGearing={
-  29:[9150,0.354,3.09,3.55],33:[9000,0.353,4.54,3.42],
+  29:[9150,0.354,3.09,3.55],33:[9000,0.353,4.30,3.42],
   36:[7100,0.351,3.700,3.383],37:[7000,0.328,3.154,3.712],38:[8450,0.318,4.235,3.186],
   39:[7500,0.300,2.866,4.696],41:[7900,0.318,28/22*31/8,32/16],42:[8500,0.323,34/7,38/11],
   44:[7200,0.331,3.15,3.48],45:[6800,0.354,3.20,3.32],46:[6600,0.324,3.73,3.11],
-  52:[6800,0.382,3.56,3.32],53:[6800,0.38,2.95,3.32],54:[7200,0.389,3.73,3.99],
+  52:[6800,0.382,3.20,3.32],53:[6800,0.38,2.95,3.32],54:[7200,0.389,3.73,3.99],
   55:[7000,0.313,3.842,3.757],56:[6700,0.316,4.166,2.900],57:[6500,0.308,1,13.44],
   60:[9000,0.350,4.19,3.42],61:[9000,0.350,4.19,3.42]
 }
 const punctures=[[],[0],[1],[2],[3],[0,1],[2,3],[0,2],[1,3],[0,3],[1,2]]
+function puncturedWheels(setup,corners){
+  const wheels=setup.wheels.map(wheel=>({...wheel}))
+  for(const [position,corner] of corners.entries()){
+    const wheel=wheels[corner]
+    wheel.leakRate=0.03
+    const loss=position===0?0.62:0.35
+    wheel.lostCharge=loss*wheel.pressureKPa/(wheel.gasTemp+273.15)
+    footprint(wheel)
+    near(wheel.pressureLoss,loss)
+  }
+  return wheels
+}
+
+let handoverSamples=0
+for(const index of [33,36,56,57,60,61])for(const wet of [false,true]){
+  const car=cars[index],setup=chassis(car,wet,track.id)
+  const minimum=1-(1-setup.shiftTorque)*4/3
+  const stages=[[1,1],[0.875,(1+minimum)/2],[0.75,minimum],[0.5,minimum],[0.25,minimum],[0.125,(1+minimum)/2],[0,1]]
+  for(const corners of punctures){
+    const wheels=puncturedWheels(setup,corners)
+    const rotation=wheels.reduce((sum,wheel)=>sum+wheel.radius/wheel.rollingRadius*(wheel.front?setup.drivenFront:1-setup.drivenFront)/2,0)
+    const speed=0.72*setup.gears[1]*car.limit/(3.6*rotation)
+    for(const frequency of [60,120,240])for(const [remaining,expected] of stages){
+      const step=1/frequency
+      const sim={car,setup,wheels,gear:2,manualHold:1,shift:remaining*setup.shiftTime+step,rev:0.72,speed,boost:0.7,turbine:0.7,settings:{damage:false}}
+      const full=powertrain({...sim,setup:{...setup,shiftTorque:1}},step,1,false)
+      const delivered=powertrain(sim,step,1,false)
+      assert(full>0)
+      near(delivered/full,expected)
+      near(sim.rev,0.72)
+      handoverSamples++
+    }
+  }
+}
+console.log(`${handoverSamples} clutch handover torque factors with asymmetric tyre pressure passed.`)
+
+let kickdownSamples=0
+for(const wet of [false,true])for(const frequency of [60,120,240]){
+  const car=cars[26],setup=chassis(car,wet,track.id)
+  for(const corners of punctures)for(const spinning of [2,3]){
+    const wheels=puncturedWheels(setup,corners)
+    const rotation=wheels.map(wheel=>wheel.radius/wheel.rollingRadius)
+    for(const offset of [-0.001,0.001]){
+      const threshold=(0.95+offset)*setup.gears[1]*car.limit/3.6
+      const speed=(2*threshold-9*rotation[spinning])/(rotation[2]+rotation[3])
+      for(const wheel of wheels){
+        wheel.hubSpeed=speed
+        wheel.overspeed=wheel.corner===spinning?9:0
+        wheel.rimSpeed=speed+wheel.overspeed
+      }
+      const sim={car,setup,wheels,gear:9,manualHold:0,shift:0,rev:0.4,speed,boost:1,settings:{damage:false}}
+      powertrain(sim,1/frequency,1,false)
+      assert.equal(sim.gear,offset>0?3:2)
+      const target=threshold*3.6/(car.limit*setup.gears[sim.gear-1])
+      near(sim.rev,0.4+(target-0.4)*(1-Math.exp(-28/frequency)))
+      kickdownSamples++
+    }
+  }
+}
+console.log(`${kickdownSamples} Jesko kickdown thresholds with wheelspin and pressure loss passed.`)
+
+let paddleGuardSamples=0
+for(const index of [0,15,26,30])for(const wet of [false,true])for(const frequency of [60,120,240]){
+  const car=cars[index],setup=chassis(car,wet,track.id)
+  for(const corners of punctures)for(const spinning of [2,3]){
+    const wheels=puncturedWheels(setup,corners)
+    const rotation=wheels.map(wheel=>wheel.radius/wheel.rollingRadius)
+    const first=setup.gears[0]*car.limit/3.6
+    for(const target of [0.987,0.989]){
+      const speed=0.82*first*2/(rotation[2]+rotation[3])
+      for(const wheel of wheels){
+        wheel.hubSpeed=speed
+        wheel.overspeed=wheel.corner===spinning?(target-0.82)*first*2/rotation[spinning]:0
+        wheel.rimSpeed=speed+wheel.overspeed
+      }
+      for(const manual of [true,false]){
+        const sim={car,setup,wheels,gear:2,manualHold:0,shift:0,rev:0.56,speed,boost:1,settings:{damage:false}}
+        powertrain(sim,1/frequency,0.45,false,manual?-1:0)
+        const accepted=target<0.988
+        assert.equal(sim.gear,accepted?1:2)
+        near(sim.shift,accepted?setup.shiftTime:0)
+        near(sim.manualHold,accepted&&manual?2.5:0)
+        paddleGuardSamples++
+      }
+    }
+  }
+}
+console.log(`${paddleGuardSamples} paddle and automatic downshifts respected driven-axle speed at the rev limit.`)
+
 let backingRpmSamples=0
 for(const index of [23,35,0,...Object.keys(reverseGearing).map(Number)]){
   const car=cars[index],setup=chassis(car,false,track.id)
@@ -292,15 +473,7 @@ for(const index of [23,35,0,...Object.keys(reverseGearing).map(Number)]){
   near(setup.reverseRedline,redline)
   if(index===0)delete setup.reverseRedline
   for(const corners of punctures){
-    const wheels=setup.wheels.map(wheel=>({...wheel}))
-    for(const [position,corner] of corners.entries()){
-      const wheel=wheels[corner]
-      wheel.leakRate=0.03
-      const loss=position===0?0.62:0.35
-      wheel.lostCharge=loss*(wheel.charge-wheel.atmosphereKPa/(wheel.gasTemp+273.15))
-      footprint(wheel)
-      near(wheel.pressureLoss,loss)
-    }
+    const wheels=puncturedWheels(setup,corners)
     const rotation=wheels.map(wheel=>wheel.radius/wheel.rollingRadius)
     const scale=[23,29,35].includes(index)?1:2/((rotation[0]+rotation[1])*setup.drivenFront+(rotation[2]+rotation[3])*(1-setup.drivenFront))
     const idle=car.id===23?1200/car.rpm:0.114
@@ -338,12 +511,7 @@ for(const [index,low,reverse,finalDrive,radius,peak] of cvtSpecs)for(const wet o
   const directSpeed=car.rpm*Math.PI*radius/(30*finalDrive)
   near(setup.reverseRedline,directSpeed/reverse)
   for(const frequency of [60,120,240])for(const corners of punctures){
-    const wheels=setup.wheels.map(wheel=>({...wheel}))
-    for(const [position,corner] of corners.entries()){
-      const wheel=wheels[corner]
-      wheel.leakRate=0.03
-      wheel.lostCharge=(position?0.35:0.62)*wheel.pressureKPa/(wheel.gasTemp+273.15)
-    }
+    const wheels=puncturedWheels(setup,corners)
     const sim={car,setup,wheels,gear:1,rev:0.114,shift:0,manualHold:0,handTravel:0,settings:{damage:false}}
     for(const transfer of [0,0.6,1,-1,-0.6,0]){
       let rotation=0
@@ -499,15 +667,134 @@ for(const [index,frontHeight,rearHeight] of [[35,92.75,103.5],[36,102,99.75]])fo
 }
 console.log(`${radiusSamples} pressure, sidewall support and loaded-radius samples passed.`)
 
-const roadCars=[33,34,35,36,37,39,44,45,46,49,51,55,56,57,58,59]
-const tyreWidths={33:[275,335],35:[265,345],36:[255,285],39:[205,205],46:[275,305],51:[275,275],56:[235,235],57:[215,215],58:[185,185],59:[225,225]}
+const sectionSpecs=[
+  [24,19,20],[29,20,21],[35,20,21],[36,20,20],[38,17,17],[45,22,22],
+  [46,19,19],[52,21,21],[54,23,23],[55,19,19],[58,16,16],[59,18,18]
+]
+let clearanceSamples=0
+for(const [index,front,rear] of sectionSpecs)for(const wet of [false,true]){
+  const setup=chassis(cars[index],wet,track.id)
+  for(const original of setup.wheels){
+    const rim=(original.front?front:rear)*0.0127
+    near(original.rimRadius,rim)
+    near(original.sectionHeight,original.radius-rim)
+    for(const load of [0,0.5,1,1.6]){
+      let previous=Infinity
+      for(const loss of [0,0.25,0.6,0.84]){
+        const wheel={...original,load:load*original.staticLoad,leakRate:0.03}
+        wheel.lostCharge=loss*wheel.pressureKPa/(wheel.gasTemp+273.15)
+        footprint(wheel)
+        near(wheel.loadedSectionHeight,wheel.loadedRadius-rim)
+        assert(wheel.rimClearance<=previous&&wheel.rimClearance>=0.003)
+        const strike=rise=>{
+          const sample={...wheel}
+          suspension(sample,setup,1/240,rise,sample.load)
+          return sample.rimStrike
+        }
+        near(strike(wheel.rimClearance),0)
+        near(strike(wheel.rimClearance+wheel.sectionHeight*0.15),loss/2)
+        near(strike(wheel.rimClearance+wheel.sectionHeight*0.4),loss)
+        previous=wheel.rimClearance
+        clearanceSamples++
+      }
+    }
+  }
+}
+for(const index of [1,6,15,41]){
+  const setup=chassis(cars[index],false,track.id)
+  for(const wheel of setup.wheels){
+    assert.equal(wheel.rimRadius,null)
+    wheel.leakRate=0.03
+    wheel.lostCharge=0.65*wheel.pressureKPa/(wheel.gasTemp+273.15)
+    footprint(wheel)
+    near(wheel.rimClearance,Math.max(0.003,0.112*wheel.radius-(wheel.radius-wheel.loadedRadius)))
+  }
+}
+console.log(`${clearanceSamples} loaded sidewall heights and rim strikes plus racing fallback clearances passed.`)
+
+let profileSamples=0
+for(const index of [45,46,52,54,56])for(const wet of [false,true]){
+  const setup=chassis(cars[index],wet,track.id)
+  for(const original of setup.wheels)for(const load of [0.5,1,1.5]){
+    const samples=[-1,0,1].map(change=>{
+      const rimRadius=original.rimRadius+change*0.0127
+      const wheel={...original,rimRadius,sectionHeight:original.radius-rimRadius,load:load*original.staticLoad,leakRate:0.03}
+      wheel.lostCharge=0.4*wheel.pressureKPa/(wheel.gasTemp+273.15)
+      footprint(wheel)
+      return wheel
+    })
+    const [tall,stock,short]=samples
+    for(const wheel of samples){
+      near(wheel.loadedRadius,stock.loadedRadius)
+      near(wheel.contactArea,stock.contactArea)
+      suspension(wheel,setup,1/240,stock.rimClearance+stock.sectionHeight*0.15,wheel.load)
+    }
+    assert(tall.rimClearance>stock.rimClearance&&stock.rimClearance>short.rimClearance)
+    assert(tall.rimStrike<stock.rimStrike&&stock.rimStrike<short.rimStrike)
+    near(stock.rimStrike,0.2)
+    profileSamples++
+  }
+}
+console.log(`${profileSamples} matched-load plus and minus one-inch rim comparisons passed.`)
+
+let airborneSamples=0
+for(const index of [33,35,36,46,58,59])for(const wet of [false,true]){
+  const setup=chassis(cars[index],wet,track.id)
+  for(const original of setup.wheels)for(const frequency of [60,120,240])for(const direction of [-1,1]){
+    const step=1/frequency,speed=direction*22
+    const inertia=(original.staticLoad/9.81*0.046+6)*original.radius**2
+    for(const loss of [0,0.4,0.84]){
+      const wheel={...original,leakRate:0.03}
+      wheel.lostCharge=loss*wheel.pressureKPa/(wheel.gasTemp+273.15)
+      footprint(wheel)
+      const loaded=wheel.rollingRadius
+      wheelRotation(wheel,step,speed,speed)
+      near(wheel.rotationRate,speed/loaded)
+      wheel.load=0
+      footprint(wheel)
+      near(wheel.rollingRadius,wheel.radius)
+      near(wheel.contactArea,0)
+      const free=speed/loaded*Math.exp(-0.12*step)
+      for(const fraction of [0,0.35,1.1]){
+        const sample={...wheel}
+        const brake=fraction*Math.abs(free)*inertia/(sample.radius*step)
+        wheelRotation(sample,step,speed,0,brake)
+        const final=free*Math.max(0,1-fraction)
+        near(sample.rotationRate,final)
+        near(sample.rimSpeed,final*wheel.radius)
+        near(sample.rotorLoss*step,0.5*inertia*(free**2-final**2),1e-8)
+        sample.load=sample.staticLoad
+        footprint(sample)
+        near(sample.rollingRadius,loaded)
+        wheelRotation(sample,step,speed,speed)
+        near(sample.rotationRate,speed/loaded)
+        near(sample.landingSerial,1)
+        near(sample.rotorLoss,0)
+        airborneSamples++
+      }
+    }
+  }
+}
+console.log(`${airborneSamples} wheel lift, braking energy and recontact cases at varying pressures passed.`)
+
+const roadCars=cars.filter(car=>'HSDEUB'.includes(car.type))
+const tyreWidths={
+  23:[265,325],24:[285,335],25:[245,315],26:[265,325],27:[285,355],28:[265,345],29:[265,325],
+  30:[255,355],31:[235,315],32:[275,315],33:[275,335],34:[235,295],35:[265,345],36:[255,285],
+  37:[255,275],38:[215,255],39:[205,205],44:[275,285],45:[285,285],46:[275,305],47:[265,305],
+  48:[265,305],49:[265,295],50:[320,320],51:[275,275],52:[285,315],53:[285,315],54:[285,305],
+  55:[265,265],56:[235,235],57:[215,215],58:[185,185],59:[225,225],60:[255,315],61:[255,315]
+}
 const trackPath={track:{...track,city:false}}
 let pressureDragSamples=0,coldGripSamples=0
-for(const index of roadCars)for(const wet of [false,true]){
-  const setup=chassis(cars[index],wet,track.id),{optimum,roadTemperature,wheels}=setup
-  const sim={settings:settingsFor(wet),setup,path:trackPath}
+for(const car of roadCars)for(const wet of [false,true]){
+  const index=car.id,setup=chassis(car,wet,track.id),{optimum,roadTemperature,wheels}=setup
+  const sim={car,settings:settingsFor(wet),setup,path:trackPath}
   for(const original of wheels){
-    if(tyreWidths[index])near(original.tyreWidth*1000,tyreWidths[index][original.front?0:1])
+    const axle=original.front?0:1
+    near(original.tyreWidth*1000,tyreWidths[index][axle])
+    near(original.radius,car.wheels[axle][2])
+    near(2*Math.abs(original.offset),car.wheels[axle][0])
     const sample=loss=>{
       const wheel={...original,rollingSpeed:28,brakeHeat:0,leakRate:0.03}
       wheel.lostCharge=loss*wheel.pressureKPa/(wheel.gasTemp+273.15)
@@ -531,6 +818,33 @@ for(const index of roadCars)for(const wet of [false,true]){
     coldGripSamples++
   }
 }
+
+let conductionSamples=0
+for(const index of [24,29,36,46,58,59])for(const wet of [false,true]){
+  const car=cars[index],setup=chassis(car,wet,wet?'MX':'A01')
+  const sim={car,settings:settingsFor(wet),setup,path:trackPath}
+  for(const original of setup.wheels)for(const frequency of [60,120,240])for(const loss of [0,0.6]){
+    const step=1/frequency
+    const run=brakeTemp=>{
+      const wheel={...original,rollingSpeed:32,rimSpeed:32,water:wet?0.55:0,brakeTemp,brakeHeat:90000,leakRate:loss?0.03:0}
+      wheel.lostCharge=loss*wheel.pressureKPa/(wheel.gasTemp+273.15)
+      footprint(wheel)
+      const drag=rollingResistance(sim,wheel)*wheel.load*wheel.rollingSpeed
+      tyreWork(sim,wheel,step,wheel.rollingSpeed,0,drag)
+      heat(sim,step,wheel)
+      near(wheel.temperature,(wheel.innerTemp+wheel.outerTemp)/2)
+      near(wheel.pressureKPa,(wheel.charge-wheel.lostCharge)*(wheel.gasTemp+273.15)-wheel.atmosphereKPa)
+      return wheel
+    }
+    const cool=run(70),hot=run(470)
+    near((hot.temperature-cool.temperature)*10400/step,400*1.04,1e-6)
+    near(hot.wear,cool.wear)
+    assert(hot.gasTemp>cool.gasTemp&&hot.pressureKPa>cool.pressureKPa)
+    assert(hot.contactArea<cool.contactArea)
+    conductionSamples++
+  }
+}
+console.log(`${conductionSamples} brake heat transfer, tyre pressure and footprint responses passed.`)
 
 function checkShoulders(sim,original){
   const {optimum,roadTemperature}=sim.setup

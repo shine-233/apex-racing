@@ -221,6 +221,16 @@ assert.doesNotMatch(singlePlayback.advice.join('\n'),/同时松开/)
 assert(!JSON.stringify(singlePlayback).includes(oneSide.id))
 assert.deepEqual(environment(),original)
 console.log('Digital turn keys replay held inputs, recovery and conflicts independently of analog steering')
+for(const status of ['nonmonotonic','stale'])for(const interval of [0,30,251]){
+  const timing={timestamp:{source:'Gamepad.timestamp',status}}
+  const sample={...report([-interval,0],{turnLeft:'b0'},{},{},{}),timing,turnKeys:{turnLeft:[0,1]}}
+  const advice=(await replayReport(sample,{advice:true})).advice.join('\n')
+  assert.match(advice,status==='nonmonotonic'?/主手柄时间戳出现倒退/:/主手柄时间戳更新时已超过两秒/)
+  assert.doesNotMatch(advice,/静置死区/)
+  if(interval===0)assert.match(advice,/采样时间相同/)
+  if(interval===251)assert.match(advice,/间隔超过 250 毫秒/)
+}
+console.log('Six digital-only reports retain timestamp warnings alongside duplicate and missing frames')
 
 const veryShort={...report([-26,-22,-18,-14,-10,-6,0],{turnRight:'b9'},{},{},{}),turnKeys:{turnRight:[0,1,0,0,0,0,0]}}
 const stepped=await replayReport(veryShort,{steps:true,detail:true,advice:true})
@@ -443,6 +453,16 @@ await assert.rejects(replayReport({...paddleOnly,debounceMs:201}),/拨片防抖/
 await assert.rejects(replayReport({...paddleOnly,switches:{shiftUp:[1]}}),/拨片曲线/)
 await assert.rejects(replayReport({...paddleOnly,pressed:{b0:[true]}}),/按下状态/)
 await assert.rejects(replayReport({...paddleOnly,bindings:{shiftUp:'b0',shiftDown:'b00'}}),/共用输入/)
+for(const [up,down,expected] of [['b0','b00',/同一输入/],['p1','p01',/同一输入/],['f1','r1',/无法同时松开/],['p1','n1',null],['b0','b1',/有 1 帧同时超过/],['b0','-',null],['-','b1',null]]){
+  const signals={}
+  if(up!=='-')signals.shiftUp=[0,1,0]
+  if(down!=='-')signals.shiftDown=[0,1,0]
+  const capture={...report([-80,-40,0],{shiftUp:up,shiftDown:down},{},{},{}),debounceMs:0,switches:signals}
+  const replay=await replayReport(capture,{advice:true,steps:true})
+  if(expected)assert.match(replay.advice.join('\n'),expected)
+  else assert.doesNotMatch(replay.advice.join('\n'),/升挡和降挡拨片/)
+}
+console.log('Seven paddle diagnostics distinguish duplicates, incompatible axes, simultaneous shifts and single controls')
 console.log('Button and axis paddles retain debounce, switch state and unique requests at physics updates')
 
 for(const button of [false,true]){

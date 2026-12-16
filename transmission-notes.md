@@ -19,13 +19,41 @@
 
 ## 公路车
 
+### 美国环保署试验车数据的换算口径
+
+[EPA 试验车清单](https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy)按车型年款分表。依据 [40 CFR § 600.002](https://www.law.cornell.edu/cfr/text/40/600.002)，`Axle Ratio` 表示驱动轮转一圈时差速器输入轴或等效输入轴转过的圈数。计算总速比时，将该值与选中挡位的变速箱速比相乘一次。Urus 按分动箱前后桥共用等效终传处理，未叠加额外减速级。
+
+依据 [40 CFR § 86.1803-01](https://www.law.cornell.edu/cfr/text/40/86.1803-01)，`N/V Ratio` 的单位为 rpm/mph。厂商可选择直接挡或数值最小的挡位申报。以米为单位的有效滚动半径为 `r`，则理论值为 `0.44704 × 60 × 挡位速比 × 终传比 / (2πr)`。这里仅用于对照记录，车轮转速与发动机转速之间的换算仍按选中挡位和终传执行。
+
 ### 2021 Porsche 911 GT3 与 GT3 Touring 七挡 PDK
 
-[保时捷 2021 年 3 月版 GT3 PDK 技术表第 1、2 页](https://newsroom.porsche.com/dam/jcr:15fa49de-7fc3-4770-a09d-1b8bf451ddbd/PAG-992-911GT3-PDK-EN.pdf#page=2)标注欧规车型限转 9000 rpm，七个前进挡为 3.75、2.38、1.72、1.34、1.11、0.96、0.84，倒挡 3.42，后桥终传 4.19。保时捷美国新闻室的 [GT3](https://newsroom.porsche.com/en_US/model-range/911/911-GT3.html) 和 [Touring](https://newsroom.porsche.com/en_US/model-range/911/911-GT3-touring.html) 页面共用该技术表。游戏中两款 992.1 PDK 按相同齿比和 0.350 米估算有效半径换算，倒挡理论红线车速约 23.020 m/s，实际倒车仍保留 12 m/s 牵引力截止。2025 年新款的变更不套用到这两台车。GT3 RS 单独使用 4.54 的游戏终传和 0.353 米的有效半径。
+[保时捷 2021 年 3 月版 GT3 PDK 技术表第 1、2 页](https://newsroom.porsche.com/dam/jcr:15fa49de-7fc3-4770-a09d-1b8bf451ddbd/PAG-992-911GT3-PDK-EN.pdf#page=2)标注欧规车型限转 9000 rpm，七个前进挡为 3.75、2.38、1.72、1.34、1.11、0.96、0.84，倒挡 3.42，后桥终传 4.19。保时捷美国新闻室的 [GT3](https://newsroom.porsche.com/en_US/model-range/911/911-GT3.html) 和 [Touring](https://newsroom.porsche.com/en_US/model-range/911/911-GT3-touring.html) 页面共用该技术表。游戏中两款 992.1 PDK 按相同齿比和 0.350 米估算有效半径换算，倒挡理论红线车速约 23.020 m/s，实际倒车仍保留 12 m/s 牵引力截止。2025 年新款的变更不套用到这两台车。
+
+[2024 GT3 RS 的美规车型表](https://www.caranddriver.com/porsche/911-gt3-gt3-rs/specs/2024/porsche_911-gt3-gt3-rs_porsche-gt3-rs_2024)列出与 GT3 相同的七个前进挡和 3.42 倒挡。美国环保署 EPA 的[2023 年款试验车数据第 3248 行](https://www.epa.gov/system/files/documents/2024-05/23-testcar-2024-05-17_0.xlsx)和[2024 年款试验车数据第 3003 行](https://www.epa.gov/system/files/documents/2025-05/24-testcar-2025-05.xlsx)中，911 GT3 RS 的 `Axle Ratio` 均为 4.30，`N/V Ratio` 为 43.4。游戏使用 4.30 终传和 0.353 米的估算有效半径，七挡理论红线车速约 331.59 km/h，最高挡每英里时速对应约 43.68 rpm。车库限速仍为 296 km/h，倒挡理论红线车速为 22.623 m/s。
+
+### Lamborghini Urus 650 CV
+
+EPA 的 [2019 年款第 4542 行](https://www.epa.gov/sites/default/files/2020-10/19tstcar-2020-10-02.xlsx)、[2020 年款第 4325 行](https://www.epa.gov/sites/default/files/2021-03/20tstcar-2021-03-02.xlsx)、[2021 年款第 4113 行](https://www.epa.gov/system/files/documents/2022-04/21-tstcar-2022-04-15.xlsx)和 [2022 年款第 4329 行](https://www.epa.gov/system/files/documents/2023-06/22-testcar-2023-06-13.xlsx)均列出 Urus 八挡变速箱的 `Axle Ratio` 为 3.20。四份表格的 `N/V Ratio` 同为 4.2，与八挡齿比和滚动半径换算值不符，因此此处只采用终传数据。各挡齿比沿用 [2021 美规参数](https://www.caranddriver.com/lamborghini/urus/specs/2021/lamborghini_urus_lamborghini-urus_2021)，有效半径估计为 0.382 米，按 6800 rpm 限转换算倒挡理论红线车速为 25.604 m/s。
+
+### Bugatti Chiron Super Sport
+
+[布加迪原厂发布资料](https://newsroom.bugatti.com/press-releases/the-bugatti-chiron-super-sport-the-quintessence-of-luxury-and-speed)列出七挡双离合、7100 rpm 限转和满负荷时六升七的 403 km/h 换挡点。游戏自动升挡阈值为限转的 98.4%，对应六挡理论红线车速约 409.55 km/h。由该车的 440 km/h 车库限速换算六挡归一化车速。专项以 402.99 和 403.01 km/h 检查玩家和对手的自动升挡，另测主动降挡保护和滚动半径缩小 3% 后的换挡点。
+
+厂方另述七挡比普通版加长 3.6%，但缺少同版本普通车的七挡绝对速比。游戏保留原有七挡车速比例和其他五个前进挡的估值，六挡也只标定换挡车速。当前尚未取得各挡齿数、限转前的控制策略或变速箱输入轴实测转速。
 
 25 款已配置机械前进挡速比的车直接读取车库的限转和限速。改变限速只会改变单挡红线车速相对整车限速的比例，改变限转会同步改变各机械挡位的红线车速。相同变速器、限转和限速的两款 PDK 共用挡位表。传动专项覆盖修改规格后重新计算的情况，并逐挡反算 GT3 的发动机转速。
 
 ### 其他车型
+
+下列车型仅对照资料，保留现有动力参数。`node transmission-check.cjs` 在固定 100 km/h 时以最高挡松油滑行，等待发动机转速收敛后独立反算模拟转速，并同时列出 EPA 数据。EPA 值可能采用不同挡位或车型配置，未用来断言游戏转速必须与其相同。
+
+- [2019 年 EPA 第 2922 至 2925 行](https://www.epa.gov/sites/default/files/2020-10/19tstcar-2020-10-02.xlsx)列出 McLaren Senna、3.994 升 V8、发动机代码 `40JBAJ`、后驱、七挡超速挡、终传 3.31 和 N/V 28.8。[《Car and Driver》Senna 测试](https://www.caranddriver.com/reviews/a25293693/2019-mclaren-senna-supercar-drive/)确认七挡双离合。仅按 N/V 折算 100 km/h 约为 1790 rpm。现有游戏七挡齿比按车库限速比例估计，全套齿比、倒挡和实测受载滚动半径仍待确认。
+- [2015 年 EPA 第 3735 行](https://www.epa.gov/sites/default/files/2016-07/15tstcar.csv)列出 Porsche 918 Spyder 七挡、终传 4.24 和 N/V 49.1。[《Car and Driver》同车规格表](https://www.caranddriver.com/porsche/918/specs)列出 3.91、2.29、1.58、1.19、0.97、0.83、0.67 七挡速比、倒挡 3.55 和终传 3.09。两份数据之间差异尚未解决，沿用后一份完整配置和估算有效半径 0.354 米。
+- [2014 年 EPA 第 1409 行](https://www.epa.gov/sites/default/files/2016-07/14tstcar.csv)和 [2015 年第 1567 行](https://www.epa.gov/sites/default/files/2016-07/15tstcar.csv)为 458 Italia Spyder 七挡，列出终传 5.14、N/V 43.5。仅作敞篷版对照，游戏硬顶 458 Italia 继续使用 5.143 和估算有效半径 0.345 米。
+- [2024 年 EPA 第 4145 行](https://www.epa.gov/system/files/documents/2025-05/24-testcar-2025-05.xlsx)和 [2025 年第 4120 行](https://www.epa.gov/system/files/documents/2026-01/25-testcar-2026-01-21.xlsx)列出 Lamborghini Revuelto 八挡、终传 2.55 和 N/V 29.6。缺少完整八挡速比，游戏保留现有八挡估算。
+- [1990 年沥青赛段 Delta Integrale 16V](https://rallycars.com/cars/lancia-delta-integrale-car/lancia-delta-integrale-16v-competition-version-tarmac-spec-1990/myspecs/)列出六挡直齿配比 3.18、2.46、1.875、1.473、1.238 和 1.043。游戏借用于 1992 年车型，终传 3.75、滚动半径 0.303 米与倒车红线速度为估算，缺少具体赛段的装车记录。
+
+### 其他公路车型的机械配齿
 
 | 车型与资料 | 主减速比 | 有效半径 | 全油门达到车库限速时的模拟挡位 |
 |---|---:|---:|---:|
@@ -49,6 +77,22 @@ Impreza WRC、Quattro S1 和 Delta 的后桥随手刹行程逐步脱开。基础
 [奥迪 RS 6 Avant performance 原厂说明](https://www.audi.com/en/the-audi-rs-6-avant-and-the-new-audi-rs-6-avant-performance-12345/transmission-12349)给出机械自锁中央差速器的常态前后扭矩分配为 40% 和 60%，前轴最高 70%，后轴最高 85%。RS 6 和 Urus 沿用各自原有上下限。两车在逐轮轮荷更新后、轮胎滑移率刷新前计算扭矩分配，因此对轮荷为零或手刹锁死的轮胎，跳过旧滑移率的贡献。这个处理属于游戏数值模型。整轴悬空时能传递的绝对扭矩仍缺少实测数据。
 
 [日产 2024 年美规 GT-R 手册第 5 页](https://www.nissanusa.com/content/dam/Nissan/us/vehicle-brochures/2024/2024-nissan-gt-r-brochure-en.pdf#page=5)说明 ATTESA E-TS 可将最多 50% 扭矩送至前轴，后轴可获得接近全部的扭矩。游戏保留前轴上限。后轮驱动滑差按前进、倒车方向区分，避免把倒车制动当成后轮加速空转。倒车时的具体扭矩响应沿用游戏估算，未取得原厂控制器标定数据。
+
+同一页介绍 GT-R 的奇偶挡双离合和相邻挡位预选。上述 GT3 技术表和 [992 GT3 RS 原厂发布资料第 6 页](https://newsroom.porsche.com/dam/jcr:46a23375-e7ee-4507-a577-d9761b784d33/992%20911%20GT3%20RS%20Press%20Kit%201.pdf#page=6)确认七挡 PDK。Golf GTI Performance 采用上述日规目录的七挡 DSG，[2025 MINI Cooper S 车型介绍](https://www.caranddriver.com/mini/cooper-2025)也列出七挡双离合变速箱。
+
+| 采用双离合交接曲线的车型 | 模拟换挡时长 | 连续时间平均可传递比例 |
+|---|---:|---:|
+| GT-R NISMO | 105 毫秒 | 58.6% |
+| Chiron Super Sport | 113 毫秒 | 45.6% |
+| 911 GT3 RS | 83 毫秒 | 48% |
+| 911 GT3 PDK、911 GT3 Touring PDK | 92 毫秒 | 48% |
+| Golf GTI、MINI Cooper S | 168 毫秒 | 31% |
+
+开始与结束各四分之一段采用三次平滑曲线，中间一半保持最大减扭。两段平滑曲线的平均减扭各为最大值的一半，因此最大减扭取原固定减扭的 4/3，连续时间平均值与原配置一致。油门开度在原动力计算中只乘一次。各车型换挡时长、交接形状和减扭量均为估算。离散帧采样可带来小幅差异，专项比较 60、120 和 240 Hz 以及四种踏板开度，并逐挡区分离合器减扭与发动机制动。
+
+GT-R NISMO、RS 6 和 [Urus](https://www.lamborghini.com/en-en/history/urus) 逐轮取接地轮胎的附着力上限，手刹抱死轮不参与。各轴合力除以本轴静态轮荷，以免把原始配重差误计为抓地差。弱轴剩余能力低于强轴三分之一时，扭矩分配从当前滑差请求平滑过渡到车型允许的范围边界。剩余能力为强轴六分之一时过渡到一半。两轴均无接地能力时保留基础请求，轮胎模块限制可传递的力。正常等附着直行、健康一侧单轮离地和轮胎缩径换算维持原逻辑。
+
+GT-R 前轴范围取 5.5% 至 50%，RS 6 取 15% 至 70%，Urus 取 13% 至 70%。兰博基尼车型档案列出 Torsen 型中央差速器，[《Car and Driver》2019 款 Urus 试驾](https://www.caranddriver.com/reviews/a20089284/2019-lamborghini-urus-first-drive-review/)给出前轴最高 70%、后轴最高 87%。GT-R 下限、三分之一触发点和中间曲线均为游戏估算。此模型没有求解差速器内部预紧、轴间扭转或摩擦片温度。专项覆盖前后轴分别卸载及恢复、两种路面附着、前进和后退、玩家和对手。
 
 [日产日规 GT-R NISMO 规格表第 1 页](https://www-asia.nissan-cdn.net/content/dam/Nissan/jp/vehicles/gt-r/2503/pdf/gt-r_2503_nismo_specsheet_01.pdf#page=1)给出 GR6 一挡 4.056、倒挡 3.383、终传 3.700。沿用前进挡的有效滚动半径估计值 0.351 m 和模拟限转 7100 rpm，倒挡红线对应车速为 `7100 × 2π × 0.351 / (60 × 3.383 × 3.700) ≈ 20.849 m/s`。健康轮胎下，倒车 10 m/s 时传动轴折算发动机转速约 3405 rpm。低速起步时仍受模拟离合器滑差影响。游戏从 10 m/s 起逐渐削减倒车牵引力，12 m/s 时停止输出。车库中的 GT-R GT3 沿用独立的赛车设置。
 
